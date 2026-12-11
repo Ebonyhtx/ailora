@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="light dark" />
+<title>Ailora · 架构与决策总览 (v0.2.0)</title>
+<style>
+  :root {
+    --bg: #f5f0e6;
+    --panel: #fbf8f1;
+    --panel2: #ece5d8;
+    --ink: #26221d;
+    --muted: #776e64;
+    --faint: #a0968a;
+    --line: rgba(38, 34, 29, 0.10);
+    --accent: #496b5b;
+    --accent-soft: #e8efe9;
+    --coral: #c45a3b;
+    --coral-soft: #f7ebe6;
+    --ok: #3d7457;
+    --ok-soft: #e7f1eb;
+    --serif: "Noto Serif SC", "Songti SC", "STSong", Georgia, serif;
+    --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "PingFang SC", monospace;
+    --ease: cubic-bezier(.16, 1, .3, 1);
+  }
+  :root[data-paper="celadon-mist"] {
+    --bg: #eef3ef; --panel: #f7faf8; --panel2: #e2ebe5; --ink: #1f2825;
+    --muted: #606d67; --faint: #8b9892; --line: rgba(31, 40, 37, 0.10);
+    --accent: #3f6d63; --accent-soft: #dcebe6; --coral: #ba5841; --coral-soft: #f5e9e6;
+  }
+  :root[data-paper="midnight-study"] {
+    --bg: #141210; --panel: #221e1a; --panel2: #1e1b18; --ink: #ede6da;
+    --muted: #a1988c; --faint: #6f685f; --line: rgba(237, 230, 218, 0.10);
+    --accent: #7fa893; --accent-soft: #1d2b24; --coral: #df7a5b; --coral-soft: #30201a;
+    --ok: #67b98e; --ok-soft: #182b21;
+  }
+  :root[data-paper="ink-slate"] {
+    --bg: #101417; --panel: #181e23; --panel2: #20282e; --ink: #e3e9ed;
+    --muted: #96a2aa; --faint: #636f78; --line: rgba(227, 233, 237, 0.10);
+    --accent: #7bb0a6; --accent-soft: #172b28; --coral: #d97a63; --coral-soft: #2d1e1b;
+    --ok: #62b891; --ok-soft: #152b22;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-paper="cotton-paper"]):not([data-paper="celadon-mist"]) {
+      --bg: #141210; --panel: #221e1a; --panel2: #1e1b18; --ink: #ede6da;
+      --muted: #a1988c; --faint: #6f685f; --line: rgba(237, 230, 218, 0.10);
+      --accent: #7fa893; --accent-soft: #1d2b24; --coral: #df7a5b; --coral-soft: #30201a;
+      --ok: #67b98e; --ok-soft: #182b21;
+    }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    ::view-transition-old(root), ::view-transition-new(root) {
+      animation-duration: 240ms;
+      animation-timing-function: var(--ease);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--sans);
+    line-height: 1.7;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 36px 24px 88px; }
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+    padding-bottom: 18px; border-bottom: 1px solid var(--line); margin-bottom: 28px;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .chop {
+    width: 34px; height: 34px; border-radius: 8px; background: var(--coral); color: #fbf8f1;
+    display: grid; place-items: center; font-family: var(--serif); font-weight: 700; font-size: 16px;
+  }
+  .brand-title h1 { margin: 0; font-family: var(--serif); font-size: 24px; line-height: 1.2; }
+  .brand-title p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+  .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .pill {
+    min-height: 40px; padding: 6px 14px; border-radius: 999px; border: 1px solid var(--line);
+    background: var(--panel); color: var(--ink); font-size: 13px; font-weight: 600;
+    text-decoration: none; display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+    transition: transform 150ms ease, background 150ms ease, border-color 150ms ease;
+  }
+  .pill:hover { transform: translateY(-1px); background: var(--panel2); }
+  .pill.active { background: var(--coral-soft); border-color: var(--coral); color: var(--coral); }
+  .pill.accent { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  h2 { font-family: var(--serif); font-size: 21px; margin: 44px 0 14px; display: flex; align-items: center; gap: 10px; }
+  h2 .num { font-size: 12px; font-family: var(--mono); color: var(--coral); background: var(--coral-soft); padding: 2px 8px; border-radius: 8px; }
+  .lede { color: var(--muted); max-width: 780px; margin: 0 0 22px; font-size: 15px; }
+  .grid { display: grid; gap: 14px; }
+  .cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  @media (max-width: 900px) { .cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 640px) { .cols-2, .cols-4 { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 18px 20px;
+    transition: transform 150ms ease, border-color 150ms ease;
+  }
+  .card.interactive { cursor: pointer; }
+  .card.interactive:hover { transform: translateY(-2px); border-color: var(--accent); }
+  .card.selected { border-color: var(--coral); background: var(--coral-soft); }
+  .badge {
+    display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 9px; border-radius: 999px;
+    background: var(--accent-soft); color: var(--accent); margin-bottom: 8px; font-family: var(--mono);
+  }
+  .badge.coral { background: var(--coral-soft); color: var(--coral); }
+  .card h3 { margin: 0 0 6px; font-family: var(--serif); font-size: 16.5px; }
+  .card p { margin: 0; font-size: 13.5px; color: var(--muted); }
+  .detail-box {
+    margin-top: 14px; background: var(--panel); border: 1px solid var(--line);
+    border-left: 4px solid var(--accent); border-radius: 16px; padding: 18px 22px;
+  }
+  .detail-box h4 { margin: 0 0 8px; font-family: var(--serif); font-size: 16px; }
+  .detail-box ul { margin: 0; padding-left: 18px; color: var(--muted); font-size: 13.5px; }
+  .detail-box code, p code { font-family: var(--mono); font-size: 12px; background: var(--panel2); padding: 1px 6px; border-radius: 6px; }
+  .adr-table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+  .adr-table th, .adr-table td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+  .adr-table th { font-size: 12px; color: var(--muted); background: var(--panel2); }
+  .adr-table tr:last-child td { border-bottom: 0; }
+  .adr-table a { color: var(--accent); font-weight: 600; text-decoration: none; }
+  .adr-table a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="topbar">
+    <div class="brand">
+      <div class="chop" aria-hidden="true">笺</div>
+      <div class="brand-title">
+        <h1>Ailora · 架构与工程决策总览</h1>
+        <p>v0.2.0 地基规格 · 4-Plane Durable Kernel + 素笺案头体验 + 纵深供应链安全</p>
+      </div>
+    </div>
+    <nav class="toolbar" aria-label="视图与主题切换">
+      <button class="pill active" data-overview-theme="cotton-paper" type="button">素笺暖纸</button>
+      <button class="pill" data-overview-theme="celadon-mist" type="button">青瓷雾纸</button>
+      <button class="pill" data-overview-theme="midnight-study" type="button">松烟墨夜</button>
+      <button class="pill" data-overview-theme="ink-slate" type="button">寒潭玄墨</button>
+      <a class="pill accent" href="prototype/ailora-ui-v4-preview.html">打开四端交互原型 →</a>
+    </nav>
+  </header>
+
+  <p class="lede">
+    Ailora（代号 <code>Attn</code>）将极度克制的「素笺案头」文艺伴侣界面，与一台单机 2C/2G 即可 7×24 稳定运行的持久执行内核解耦分离：用户只见温润书信流与活态小像；工程复杂度、状态机、加密替身与沙箱隔离全部安静沉入四正交平面之内。
+  </p>
+
+  <h2><span class="num">01</span>四正交平面与两道横切安全防线</h2>
+  <p class="lede">点选任意平面卡片查看边界铁律（由 <code>eslint-plugin-boundaries</code> 与 <code>scripts/check-boundaries.mjs</code> 强校验）：</p>
+  <div class="grid cols-4" id="planeCards"></div>
+  <div class="detail-box" id="planeDetail" aria-live="polite"></div>
+
+  <h2><span class="num">02</span>双轨执行、可恢复流与端侧隐私管道</h2>
+  <div class="grid cols-2">
+    <div class="card">
+      <span class="badge">RESUMABLE STREAMS · ADR-0014</span>
+      <h3>断线不中断 × 显式停止 × 多标签共享套接字</h3>
+      <p>生成进度实时落盘至 SQLite <code>event_log</code>，页面刷新或手机切后台可通过 <code>since_seq</code> 无损续接；仅显式调用 <code>POST /api/runs/:id/stop</code> 会中止任务。Web 端通过 <code>SharedWorker</code>（降级 <code>BroadcastChannel</code>）多标签复用同一 WSS 长连。</p>
+    </div>
+    <div class="card">
+      <span class="badge">LOCAL VOICE · ZERO CLOUD FALLBACK</span>
+      <h3>Silero VAD → Moonshine / Whisper.cpp → Kokoro-82M</h3>
+      <p>v1.1 端侧语音按需下载至 OPFS / IndexedDB（总权重 <code>&lt;= 350 MB</code>），由 Silero VAD 静音门控唤醒并由闲置 5 分钟自动卸载；绝不在后台静默回退到第三方云端录音接口。</p>
+    </div>
+    <div class="card">
+      <span class="badge coral">BROWSER QUARANTINE · ADR-0014</span>
+      <h3>`ailora-browser` 无 Cookie 上下文与下载隔离区</h3>
+      <p>自主浏览严格使用一次性无痕 <code>BrowserContext</code>，清除隐藏文本（<code>display:none</code> / 零透明度）并封装于 <code>&lt;external_data trust="untrusted"&gt;</code>；所有下载物进入只读隔离区 <code>tasks/&lt;run-id&gt;/quarantine/</code>，经无网沙箱清洗后方可读入。</p>
+    </div>
+    <div class="card">
+      <span class="badge coral">SUPPLY CHAIN · SLSA L3 + COSIGN</span>
+      <h3>独立签名校验 × 无密钥 OIDC × SBOM 溯源</h3>
+      <p>公开仓由 <code>check-public-repo.mjs</code> 与 <code>check-public-history.mjs</code> 护航；发布流水线固定全量 40 位 Action SHA，产出 CycloneDX SBOM、无密钥 Sigstore Cosign 签名与 SLSA Level 3 构造成果证明。</p>
+    </div>
+  </div>
+
+  <h2><span class="num">03</span>架构决策台账 (`ADR-0001` – `ADR-0014`)</h2>
+  <div class="toolbar" style="margin-bottom: 14px;" id="adrFilters">
+    <button class="pill active" data-cat="all" type="button">全部 (14)</button>
+    <button class="pill" data-cat="Storage" type="button">存储与同步</button>
+    <button class="pill" data-cat="Runtime" type="button">执行与协议</button>
+    <button class="pill" data-cat="Security" type="button">安全与供应链</button>
+    <button class="pill" data-cat="UI" type="button">界面与体验</button>
+  </div>
+  <table class="adr-table">
+    <thead>
+      <tr>
+        <th style="width:110px;">编号</th>
+        <th style="width:120px;">领域</th>
+        <th>决策要点</th>
+      </tr>
+    </thead>
+    <tbody id="adrBody"></tbody>
+  </table>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var PLANES = [
+    {
+      id: 'p1', badge: 'PLANE 1', title: 'Interaction (`interaction/`)',
+      summary: '唯一对话声音、HttpOnly 会话鉴权、Prefix-Cache 组装与 Direct Turn / Durable Handoff 分流。',
+      bullets: [
+        '纯衬线书信体验唯一入口：绝不阻塞于长任务，简单问答与 Spark <5s 直答。',
+        'Prefix-Stable Context Composer：静态人格 + 工具 Schema + 核心记忆前置，最大化 Prompt Cache 命中。',
+        '严禁导入 `capabilities/` 沙箱驱动、Playwright 内部细节或 `vault/` 原始解密接口。'
+      ]
+    },
+    {
+      id: 'p2', badge: 'PLANE 2', title: 'Orchestrator (`orchestrator/`)',
+      summary: 'SQLite 持久化状态机、SOP/DAG 引擎、步级 Checkpoint、Cron 调度与只读 Watchdog。',
+      bullets: [
+        '每个 Run 强制携带 `max_rounds`、`max_cost_usd`、`timeout_ms` 与 3 次异常熔断（`escalated`）。',
+        '状态变更与 `event_log` 增量写入严格包裹在 `BEGIN IMMEDIATE ... COMMIT` 单事务中。',
+        'Watchdog 保持严格只读，绝不主动修改模型提示词或绕过 Interaction 直接联系用户。'
+      ]
+    },
+    {
+      id: 'p3', badge: 'PLANE 3', title: 'Capabilities (`capabilities/`)',
+      summary: 'Host Connectors、Pinned MCP、--network=none 计算沙箱代理与懒启动隔离浏览器。',
+      bullets: [
+        '`sandbox-broker` 强制执行 `--network=none --read-only --cap-drop=ALL`，核心容器永不挂载 `docker.sock`。',
+        '所有外部写副作用必须声明幂等键 `idempotency_key` 与 Vault 替身作用域 `cred://`。',
+        'MCP 2026 支持 OAuth 2.1 + PKCE (`S256`) + RFC 8707，并忽略服务端不可信工具 hints。'
+      ]
+    },
+    {
+      id: 'p4', badge: 'PLANE 4 + ENFORCERS', title: 'Steward + Approval & Vault',
+      summary: '后台双时态记忆归拢、注意力分诊、夜间 Dreaming，以及独立审批网关与 Argon2id 加密库。',
+      bullets: [
+        '`steward/` 静默对账并投射为极简三手稿 (`IDENTITY/SOUL/MEMORY.md`)，绝不制造第二人格或未许可打扰。',
+        '`approval/` 带外四元组失败即闭锁（fail-closed），支付与高危操作强制单次 + 移动端 FaceID 确认。',
+        '`vault/vault.enc` 采用 KEK/DEK 双层信封，原始秘钥永不触及模型上下文或数据库文件。'
+      ]
+    }
+  ];
+
+  var ADRS = [
+    { id: 'ADR-0001', cat: 'Storage', href: 'adr/0001-sqlite-and-node-sqlite.md', desc: '内置 `node:sqlite` + `sqlite-vec` + FTS5 + Drizzle 作为唯一事务真源。' },
+    { id: 'ADR-0002', cat: 'Runtime', href: 'adr/0002-custom-model-client-over-litellm.md', desc: '嵌入式 `ModelGateway`（Vercel AI SDK Core）替代独立 LiteLLM 代理。' },
+    { id: 'ADR-0003', cat: 'Storage', href: 'adr/0003-outbox-sync-over-crdt.md', desc: '客户端 Outbox + 单调 `event_log` 增量同步替代整文档 CRDT。' },
+    { id: 'ADR-0004', cat: 'UI', href: 'adr/0004-shared-core-native-ui.md', desc: '零 JSX 纯 TS 共享核心 + Web PWA / Uniwind Mobile / Tauri 2 原生 UI。' },
+    { id: 'ADR-0005', cat: 'Security', href: 'adr/0005-brokered-sandbox-and-vault-egress.md', desc: 'Broker 隔离子容器 + 懒启动 `ailora-browser` + Vault 替身出口代理。' },
+    { id: 'ADR-0006', cat: 'Runtime', href: 'adr/0006-connectivity-and-tls-model.md', desc: 'Caddy TLS / 局域网 QR 固定 SPKI / `cloudflared` 三级零配置星型组网。' },
+    { id: 'ADR-0007', cat: 'Runtime', href: 'adr/0007-four-plane-durable-kernel.md', desc: '四正交平面持久化内核替代多层链式 Agent。' },
+    { id: 'ADR-0008', cat: 'Runtime', href: 'adr/0008-mcp-and-prefix-cache.md', desc: 'Pinned MCP 集成与前缀缓存稳定态上下文组装。' },
+    { id: 'ADR-0009', cat: 'UI', href: 'adr/0009-ailora-attention-ui-paradigm.md', desc: '「素笺案头 · 开卷双翼」人文交互范式：纯衬线、案头小像与瞬态纸条。' },
+    { id: 'ADR-0010', cat: 'UI', href: 'adr/0010-cross-platform-ergonomics-and-auth.md', desc: '四端原生人机工学 + Web `HttpOnly` Cookie + 移动端生物识别步进。' },
+    { id: 'ADR-0011', cat: 'Security', href: 'adr/0011-broker-rpc-vault-crypto-and-db-invariants.md', desc: 'Broker 恒定时间鉴权、Argon2id+AES-256-GCM 双层信封与触发器防篡改。' },
+    { id: 'ADR-0012', cat: 'UI', href: 'adr/0012-whisper-seeded-ux-boards-and-three-file-identity.md', desc: '借图标起笔引导、空源沙箱「画板」(`BoardBridge`) 与三文档身份面。' },
+    { id: 'ADR-0013', cat: 'Security', href: 'adr/0013-bitemporal-memory-mcp-oauth-skill-vetting-and-otel.md', desc: '双时态 `claims`、MCP OAuth 2.1 PKCE、`SKILL.md` 静态准入与脱敏 OTel。' },
+    { id: 'ADR-0014', cat: 'Security', href: 'adr/0014-resumable-streams-local-voice-browser-quarantine-and-supply-chain.md', desc: 'SQLite 可恢复流 + `SharedWorker`、端侧三段语音、浏览器下载隔离区与 Cosign/SLSA。' }
+  ];
+
+  var activePlane = 'p1';
+  var activeCat = 'all';
+
+  function renderPlanes() {
+    var box = document.getElementById('planeCards');
+    var detail = document.getElementById('planeDetail');
+    box.innerHTML = '';
+    PLANES.forEach(function (p) {
+      var card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'card interactive' + (p.id === activePlane ? ' selected' : '');
+      card.style.textAlign = 'left';
+      card.innerHTML = '<span class="badge">' + p.badge + '</span><h3>' + p.title + '</h3><p>' + p.summary + '</p>';
+      card.addEventListener('click', function () {
+        activePlane = p.id;
+        renderPlanes();
+      });
+      box.appendChild(card);
+    });
+    var cur = PLANES.find(function (x) { return x.id === activePlane; }) || PLANES[0];
+    detail.innerHTML = '<h4>' + cur.title + ' · 关键边界约定</h4><ul>' + cur.bullets.map(function (b) { return '<li>' + b + '</li>'; }).join('') + '</ul>';
+  }
+
+  function renderAdrs() {
+    var tbody = document.getElementById('adrBody');
+    var rows = ADRS.filter(function (a) { return activeCat === 'all' || a.cat === activeCat; });
+    tbody.innerHTML = rows.map(function (a) {
+      return '<tr><td><a href="' + a.href + '">' + a.id + '</a></td><td><code>' + a.cat + '</code></td><td>' + a.desc + '</td></tr>';
+    }).join('');
+  }
+
+  document.querySelectorAll('[data-overview-theme]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var id = btn.getAttribute('data-overview-theme');
+      var apply = function () {
+        document.documentElement.setAttribute('data-paper', id);
+        document.querySelectorAll('[data-overview-theme]').forEach(function (b) {
+          b.classList.toggle('active', b.getAttribute('data-overview-theme') === id);
+        });
+      };
+      var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (!reduced && typeof document.startViewTransition === 'function') {
+        document.startViewTransition(apply);
+      } else {
+        apply();
+      }
+    });
+  });
+
+  document.querySelectorAll('#adrFilters [data-cat]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      activeCat = btn.getAttribute('data-cat');
+      document.querySelectorAll('#adrFilters [data-cat]').forEach(function (b) {
+        b.classList.toggle('active', b.getAttribute('data-cat') === activeCat);
+      });
+      renderAdrs();
+    });
+  });
+
+  renderPlanes();
+  renderAdrs();
+})();
+</script>
+</body>
+</html>

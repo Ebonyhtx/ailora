@@ -43,6 +43,10 @@ Paired clients race LAN mDNS (`300ms`) before transparently falling back to publ
 
 **Lightweight Local Mode (`pnpm dev`)**: Runs `apps/server` + `apps/web` locally with `node:sqlite` (local unsandboxed tools clearly marked `[DEV-LOCAL]` in `audit_logs`).
 
+### 3.1 Container Supply-Chain Verification & Optional Relay E2E (`ADR-0014`)
+- Official container images (`ailora-core`, `ailora-broker`, `ailora-sandbox`) are built via `.github/workflows/release.yml` with **SLSA Level 3 Build Provenance**, **CycloneDX SBOM** attestations, and **keyless Sigstore Cosign OIDC** signatures.
+- If a zero-trust third-party relay transport profile is added in a future release, application frames MUST wrap payloads inside ephemeral **X25519 + HKDF-SHA256 + XChaCha20-Poly1305** E2E envelopes and surface any plaintext fallback visibly in UI chrome.
+
 ---
 
 ## 4. Operations, Health & Zero-Loss Upgrades

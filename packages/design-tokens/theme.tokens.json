@@ -1,10 +1,10 @@
 {
   "$schema": "https://tr.designtokens.org/format/",
-  "$description": "Ailora W3C DTCG 2025.10 Semantic Design Tokens — Living Folio & Quiet Craft (v7.0)",
+  "$description": "Ailora W3C DTCG 2025.10 Semantic Design Tokens — Living Folio & Quiet Craft (v8.1)",
   "color": {
     "$type": "color",
     "light": {
-      "bg": { "$value": "#f5f0e6", "$description": "Warm cotton paper study canvas" },
+      "bg": { "$value": "#f5f0e6", "$description": "Default cotton-paper study canvas" },
       "chatBg": { "$value": "#f5f0e6", "$description": "Seamless unified cotton-paper conversation surface" },
       "panel": { "$value": "#fbf8f1", "$description": "Warm ivory letter paper & Ailora bubble surface" },
       "panelSubtle": { "$value": "#ece5d8", "$description": "Folded linen subtle elevation & hover surface" },
@@ -22,7 +22,7 @@
       "danger": { "$value": "#b3453b", "$description": "Gentle vermilion decline tone" }
     },
     "dark": {
-      "bg": { "$value": "#141210", "$description": "Midnight study obsidian linen canvas" },
+      "bg": { "$value": "#141210", "$description": "Default midnight-study obsidian linen canvas" },
       "chatBg": { "$value": "#141210", "$description": "Seamless midnight conversation canvas" },
       "panel": { "$value": "#221e1a", "$description": "Elevated dark letter paper & Ailora bubble surface" },
       "panelSubtle": { "$value": "#1e1b18", "$description": "Dark folded linen subtle hover surface" },
@@ -38,6 +38,95 @@
       "coralSoft": { "$value": "#30201a", "$description": "Dark vermilion soft tint" },
       "success": { "$value": "#67b98e", "$description": "Dark confirmed moss green" },
       "danger": { "$value": "#e47970", "$description": "Dark decline tone" }
+    },
+    "themes": {
+      "cotton-paper": {
+        "bg": { "$value": "#f5f0e6", "$description": "Warm cotton paper study canvas" },
+        "chatBg": { "$value": "#f5f0e6" },
+        "panel": { "$value": "#fbf8f1" },
+        "panelSubtle": { "$value": "#ece5d8" },
+        "meBubble": { "$value": "#2c2722" },
+        "ink": { "$value": "#26221d" },
+        "muted": { "$value": "#776e64" },
+        "faint": { "$value": "#a0968a" },
+        "line": { "$value": "rgba(38, 34, 29, 0.085)" },
+        "accent": { "$value": "#496b5b" },
+        "accentSoft": { "$value": "#e8efe9" },
+        "coral": { "$value": "#c45a3b" },
+        "coralDeep": { "$value": "#a8462b" },
+        "coralSoft": { "$value": "#f7ebe6" },
+        "success": { "$value": "#3d7457" },
+        "danger": { "$value": "#b3453b" }
+      },
+      "celadon-mist": {
+        "bg": { "$value": "#eef3ef", "$description": "Cool mineral celadon mist paper canvas" },
+        "chatBg": { "$value": "#eef3ef" },
+        "panel": { "$value": "#f7faf8" },
+        "panelSubtle": { "$value": "#e2ebe5" },
+        "meBubble": { "$value": "#26312d" },
+        "ink": { "$value": "#1f2825" },
+        "muted": { "$value": "#606d67" },
+        "faint": { "$value": "#8b9892" },
+        "line": { "$value": "rgba(31, 40, 37, 0.09)" },
+        "accent": { "$value": "#3f6d63" },
+        "accentSoft": { "$value": "#dcebe6" },
+        "coral": { "$value": "#ba5841" },
+        "coralDeep": { "$value": "#9d4531" },
+        "coralSoft": { "$value": "#f5e9e6" },
+        "success": { "$value": "#356e55" },
+        "danger": { "$value": "#b0473d" }
+      },
+      "midnight-study": {
+        "bg": { "$value": "#141210", "$description": "Warm obsidian linen midnight study canvas" },
+        "chatBg": { "$value": "#141210" },
+        "panel": { "$value": "#221e1a" },
+        "panelSubtle": { "$value": "#1e1b18" },
+        "meBubble": { "$value": "#363029" },
+        "ink": { "$value": "#ede6da" },
+        "muted": { "$value": "#a1988c" },
+        "faint": { "$value": "#6f685f" },
+        "line": { "$value": "rgba(237, 230, 218, 0.09)" },
+        "accent": { "$value": "#7fa893" },
+        "accentSoft": { "$value": "#1d2b24" },
+        "coral": { "$value": "#df7a5b" },
+        "coralDeep": { "$value": "#ec9377" },
+        "coralSoft": { "$value": "#30201a" },
+        "success": { "$value": "#67b98e" },
+        "danger": { "$value": "#e47970" }
+      },
+      "ink-slate": {
+        "bg": { "$value": "#101417", "$description": "Cool slate obsidian evening canvas" },
+        "chatBg": { "$value": "#101417" },
+        "panel": { "$value": "#181e23" },
+        "panelSubtle": { "$value": "#20282e" },
+        "meBubble": { "$value": "#28333c" },
+        "ink": { "$value": "#e3e9ed" },
+        "muted": { "$value": "#96a2aa" },
+        "faint": { "$value": "#636f78" },
+        "line": { "$value": "rgba(227, 233, 237, 0.095)" },
+        "accent": { "$value": "#7bb0a6" },
+        "accentSoft": { "$value": "#172b28" },
+        "coral": { "$value": "#d97a63" },
+        "coralDeep": { "$value": "#ea9681" },
+        "coralSoft": { "$value": "#2d1e1b" },
+        "success": { "$value": "#62b891" },
+        "danger": { "$value": "#e07972" }
+      }
+    }
+  },
+  "font": {
+    "$type": "fontFamily",
+    "serif": {
+      "$value": ["Newsreader Variable", "Noto Serif SC Variable", "Songti SC", "STSong", "Georgia", "serif"],
+      "$description": "Self-hosted variable editorial & literary dialogue serif stack"
+    },
+    "sans": {
+      "$value": ["Inter Variable", "-apple-system", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "sans-serif"],
+      "$description": "Compact chrome & label sans stack"
+    },
+    "mono": {
+      "$value": ["JetBrains Mono Variable", "ui-monospace", "SFMono-Regular", "Consolas", "PingFang SC", "Microsoft YaHei", "monospace"],
+      "$description": "Monospace stack with explicit CJK sans fallback"
     }
   },
   "dimension": {

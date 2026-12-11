@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" width="1200" height="360" role="img" aria-labelledby="heroTitle heroDesc">
+  <title id="heroTitle">Ailora — 收住注意力，替你干活</title>
+  <desc id="heroDesc">Warm cotton-paper literary companion showcase banner for Ailora with Living Orb portrait and four-plane kernel pills.</desc>
+  <defs>
+    <linearGradient id="paperBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#faf6ee"/>
+      <stop offset="55%" stop-color="#f5f0e6"/>
+      <stop offset="100%" stop-color="#ece5d8"/>
+    </linearGradient>
+    <radialGradient id="deskLamp" cx="55%" cy="15%" r="65%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#f5f0e6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="orbGrad" cx="38%" cy="32%" r="72%">
+      <stop offset="0%" stop-color="#fff8ef"/>
+      <stop offset="58%" stop-color="#e8dfd0"/>
+      <stop offset="100%" stop-color="#b5a692"/>
+    </radialGradient>
+    <filter id="softShadow" x="-10%" y="-10%" width="125%" height="130%">
+      <feDropShadow dx="0" dy="10" stdDeviation="16" flood-color="#26221d" flood-opacity="0.09"/>
+    </filter>
+  </defs>
+
+  <rect x="8" y="8" width="1184" height="344" rx="28" fill="url(#paperBg)" stroke="#26221d" stroke-opacity="0.10" stroke-width="1.5"/>
+  <rect x="8" y="8" width="1184" height="344" rx="28" fill="url(#deskLamp)"/>
+  <rect x="22" y="22" width="1156" height="316" rx="20" fill="none" stroke="#c45a3b" stroke-opacity="0.16" stroke-width="1"/>
+
+  <!-- Left Framed Living Desk Portrait -->
+  <g transform="translate(88, 92)" filter="url(#softShadow)">
+    <rect x="0" y="0" width="152" height="152" rx="34" fill="#fbf8f1" stroke="#26221d" stroke-opacity="0.10" stroke-width="1.5"/>
+    <circle cx="76" cy="76" r="46" fill="url(#orbGrad)"/>
+    <circle cx="76" cy="76" r="39" fill="none" stroke="#c45a3b" stroke-width="2" stroke-opacity="0.52"/>
+    <path d="M 46 88 A 32 32 0 0 0 106 88" fill="none" stroke="#496b5b" stroke-width="2.5" stroke-linecap="round" stroke-opacity="0.62"/>
+    <circle cx="64" cy="74" r="3.6" fill="#26221d"/>
+    <circle cx="88" cy="74" r="3.6" fill="#26221d"/>
+    <circle cx="136" cy="136" r="8" fill="#496b5b" stroke="#fbf8f1" stroke-width="3"/>
+  </g>
+  <text x="164" y="272" text-anchor="middle" font-family="Georgia, 'Noto Serif SC', 'Songti SC', serif" font-size="13" fill="#776e64" letter-spacing="1.2">案头伴侣 · 安生在侧</text>
+
+  <!-- Right Editorial Typography -->
+  <g transform="translate(292, 84)">
+    <!-- Vermilion seal chop + eyebrow -->
+    <rect x="0" y="0" width="28" height="28" rx="6" fill="#c45a3b"/>
+    <text x="14" y="19.5" text-anchor="middle" font-family="Georgia, 'Noto Serif SC', 'Songti SC', serif" font-size="14" font-weight="700" fill="#fbf8f1">笺</text>
+    <text x="40" y="19.5" font-family="-apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="600" fill="#776e64" letter-spacing="1.8">AILORA · 素笺案头 · 开卷双翼</text>
+
+    <!-- Title -->
+    <text x="0" y="88" font-family="Georgia, 'Noto Serif SC', 'Songti SC', serif" font-size="60" font-weight="700" fill="#26221d" letter-spacing="-0.8">Ailora</text>
+    <text x="194" y="84" font-family="Georgia, 'Noto Serif SC', 'Songti SC', serif" font-size="28" font-weight="600" fill="#496b5b">收住注意力，替你干活</text>
+
+    <!-- Subtitle -->
+    <text x="0" y="130" font-family="-apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="16" fill="#5e564d">
+      自托管个人注意力管家 · 外在零噪音衬线陪伴，内在 SQLite 持久化执行与隐私沙箱内核
+    </text>
+
+    <!-- Subtle Status & Capability Pills -->
+    <g transform="translate(0, 162)" font-family="-apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="600">
+      <rect x="0" y="0" width="144" height="34" rx="17" fill="#e8efe9" stroke="#496b5b" stroke-opacity="0.25"/>
+      <text x="72" y="21.5" text-anchor="middle" fill="#3b5a4b">4-Plane SQLite 内核</text>
+
+      <rect x="156" y="0" width="142" height="34" rx="17" fill="#f7ebe6" stroke="#c45a3b" stroke-opacity="0.28"/>
+      <text x="227" y="21.5" text-anchor="middle" fill="#a8462b">带外四元组审批</text>
+
+      <rect x="310" y="0" width="142" height="34" rx="17" fill="#fbf8f1" stroke="#26221d" stroke-opacity="0.12"/>
+      <text x="381" y="21.5" text-anchor="middle" fill="#26221d">Vault 加密替身代理</text>
+
+      <rect x="464" y="0" width="136" height="34" rx="17" fill="#fbf8f1" stroke="#26221d" stroke-opacity="0.12"/>
+      <text x="532" y="21.5" text-anchor="middle" fill="#26221d">沙箱「画板」&amp; 双翼</text>
+
+      <rect x="612" y="0" width="132" height="34" rx="17" fill="#fbf8f1" stroke="#26221d" stroke-opacity="0.12"/>
+      <text x="678" y="21.5" text-anchor="middle" fill="#26221d">Local-First 主权</text>
+    </g>
+  </g>
+</svg>

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-12
+
+### Added — Repository Governance, Visual Showcase & Wave 2 Hardening
+- **Toolchain & Public-Repo Gate Suite**: Pinned Node `24.22.2` and pnpm `10.33.2` via [`mise.toml`](mise.toml), [`.nvmrc`](.nvmrc), and [`.npmrc`](.npmrc); added [`.architecture-baseline.json`](.architecture-baseline.json) and four zero-dependency ESM validation scripts ([`check-public-repo.mjs`](scripts/check-public-repo.mjs), [`check-public-history.mjs`](scripts/check-public-history.mjs), [`check-boundaries.mjs`](scripts/check-boundaries.mjs), [`check-foundation.mjs`](scripts/check-foundation.mjs)).
+- **Apache-2.0 Legal & Design Constitutions**: Added [`LICENSING.md`](LICENSING.md), [`NOTICE.md`](NOTICE.md) (replacing legacy `NOTICE`), [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), [`TRADEMARKS.md`](TRADEMARKS.md), portable [`DESIGN.md`](DESIGN.md), and Public Repository Rules inside [`CONTRIBUTING.md`](CONTRIBUTING.md).
+- **Bilingual Showcase & Pure-Vector Assets**: Added [`README.en.md`](README.en.md), pure-vector SVG showcase and architecture plates ([`hero-banner.svg`](docs/assets/hero-banner.svg), [`hero-banner-en.svg`](docs/assets/hero-banner-en.svg), [`showcase-surfaces.svg`](docs/assets/showcase-surfaces.svg), [`architecture-diagram.svg`](docs/assets/architecture-diagram.svg)), and the interactive [`ailora-architecture-overview.html`](docs/ailora-architecture-overview.html).
+- **Wave 2 Architecture & Supply Chain ([`ADR-0014`](docs/adr/0014-resumable-streams-local-voice-browser-quarantine-and-supply-chain.md) & [`ADR-INDEX.md`](docs/adr/ADR-INDEX.md))**: Added SQLite-backed resumable streams + explicit `/stop` endpoints + `SharedWorker` multi-tab sync, opt-in local voice stack (`Silero VAD + Moonshine / Whisper.cpp + Kokoro-82M`), `ailora-browser` ephemeral contexts & Download Quarantine pipeline, detached Ed25519 anti-rollback registry pattern, and [`.github/workflows/release.yml`](.github/workflows/release.yml) (Cosign OIDC + CycloneDX SBOM + SLSA Level 3).
+
+### Changed
+- **UI/UX v8.1 & 4 Paper-and-Ink Themes**: Extended [`packages/design-tokens/theme.tokens.json`](packages/design-tokens/theme.tokens.json) and [`docs/prototype/ailora-ui-v4-preview.html`](docs/prototype/ailora-ui-v4-preview.html) with four WCAG-AA themes (`cotton-paper`, `celadon-mist`, `midnight-study`, `ink-slate`) + `system`, View Transition cross-fades respecting `prefers-reduced-motion`, a 5-card Settings swatch gallery, and self-hosted `@fontsource-variable/*` typography definitions.
+- **CI Hardening**: Upgraded [`.github/workflows/ci.yml`](.github/workflows/ci.yml) to full 40-char commit-SHA-pinned Node 24 actions (`actions/checkout`, `actions/setup-node`, `pnpm/action-setup`) executing public-repo, commit-history, boundary, and foundation gates.
+
 ## [0.1.0] - 2026-12-12
 
 ### Added — Foundation, Architecture, Security & UI/UX Specification
@@ -16,4 +28,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Security & Operations Readiness**: `vault.enc` two-layer KEK/DEK cryptographic specification, post-DNS SSRF + socket-pinning defense, non-root distroless container templates (`deploy/docker/`), Caddy reverse proxy, Litestream v0.5+ backup template, [`14-operations-and-runbooks.md`](docs/14-operations-and-runbooks.md), and 15 deterministic [`evals/promptfooconfig.yaml`](evals/promptfooconfig.yaml) behavioral/security gates.
 - **Open-Source Benchmarks & ADRs (`0001`–`0013`)**: Documented industry alignments and explicit rejections across Letta/MemGPT, Zep/Graphiti, LangGraph, DBOS/Restate, OpenClaw, OpenHands, MCP 2026, OWASP Agentic Top 10 2026, and CNCF OTel GenAI in [`15-landscape-and-architecture-benchmarks.md`](docs/15-landscape-and-architecture-benchmarks.md).
 - **v8.0 Literary Companion UI/UX & 4-Platform Interactive Prototype**: Built [`docs/prototype/ailora-ui-v4-preview.html`](docs/prototype/ailora-ui-v4-preview.html) (`网页 / 桌面 / 手机 / 侧栏`) featuring cohesive literary serif craft, main-screen Living Desk Portrait, ephemeral auto-dismissing slips archived to `Ailora 的请求`, top Floating Studio Ribbon, asymmetric Open-Book Dual Wings, and bespoke Mobile ergonomics.
-- **Public Repository Governance**: Established Apache-2.0 [`LICENSE`](LICENSE) & [`NOTICE`](NOTICE), [`SECURITY.md`](SECURITY.md), [`CONTRIBUTING.md`](CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md), Dependabot, Issue Forms, PR template, `CODEOWNERS`, and least-privilege CI workflow.
+- **Public Repository Governance**: Established Apache-2.0 [`LICENSE`](LICENSE) & [`NOTICE.md`](NOTICE.md), [`SECURITY.md`](SECURITY.md), [`CONTRIBUTING.md`](CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md), Dependabot, Issue Forms, PR template, `CODEOWNERS`, and least-privilege CI workflow.

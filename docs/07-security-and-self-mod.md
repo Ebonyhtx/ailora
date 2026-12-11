@@ -67,6 +67,14 @@
 - **MCP Containment**: Untrusted local MCP stdio servers spawn inside `sandbox-broker`; remote MCP endpoints route through Host Egress with pinned manifest hashes, **OAuth 2.1 + PKCE (`S256`) + RFC 9728 / RFC 8707 Resource Indicators** (Confused Deputy prevention), `approval/`-gated server `elicitation`, and advisory-only server tool hints (`mcp.schema.json`).
 - **`SKILL.md` Least-Privilege & Static Vetting (`docs/schemas/skill.schema.json`)**: Inspired by OpenClaw / ClawHub ecosystem audits, every installed skill MUST declare explicit `allowed_tools` (bare `*` wildcards forbidden), explicit `egress_domains`, and a pinned `sha256`, passing pre-install static inspection (`vetting_status = 'verified'`) before entering active execution.
 
+#### 2.4.1 `ailora-browser` Ephemeral Contexts, Semantic DOM Extraction & Download Quarantine (`ADR-0014`)
+- **Zero Personal Profile Exposure**: Autonomous runs use fresh ephemeral `BrowserContext` instances with zero inherited cookies, bookmarks, or credential autofill—neutralizing the Browser-Use "Lethal Trifecta".
+- **Semantic DOM Stripping**: Extractor removes `display:none`, `visibility:hidden`, zero-opacity elements, comments, and inline scripts before returning visible text and interactive coordinates wrapped inside `<external_data source="..." trust="untrusted">`.
+- **Download Quarantine Pipeline**: Downloads route strictly into non-executable `tasks/<run-id>/quarantine/` and MUST pass MIME/size checks and sandboxed flat-text/image inspection inside `sandbox-broker` (`--network=none`) prior to model access.
+
+#### 2.4.2 Detached Ed25519 Signed Registry & Anti-Rollback (`ADR-0014`)
+- Optional remote catalog refreshes for curated `SKILL.md` / Board packs verify a detached 64-byte **Ed25519** `.sig` over raw index bytes *before* `JSON.parse`, persist monotonic `(catalog_id, revision, index_sha256)` pins to block rollback attacks, and enforce immutable package `sha256` / SRI digests.
+
 ---
 
 ## 3. Safe Evolution & Customization Governance

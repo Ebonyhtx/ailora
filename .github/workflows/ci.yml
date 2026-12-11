@@ -1,104 +1,63 @@
 name: CI
 
+# Architecture, public-repository security, history, SQLite/schema & UI foundation gates.
+# Public-repo policy: GitHub-hosted runners only, read-only permissions, full SHA-pinned actions,
+# zero pull_request_target, and zero secrets referenced on PR/branch runs.
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   foundation-validate:
-    name: Static Validation (Docs, Config & Boundaries)
+    name: Static & Foundation Gates
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Node.js 24 LTS
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: '24'
+          fetch-depth: 0
+
+      - name: Setup Node.js 24.22.2
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.22.2'
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - name: Validate JSON, Schemas, ESLint, SQLite & Infra
+      - name: Public-repository hygiene gate (check-public-repo)
+        run: node scripts/check-public-repo.mjs
+
+      - name: Commit history hygiene gate (check-public-history)
         run: |
-          node --check eslint.config.mjs
-          node -e "
-            const fs = require('fs');
-            const { DatabaseSync } = require('node:sqlite');
-            const jsonFiles = [
-              'package.json',
-              'turbo.json',
-              'tsconfig.base.json',
-              '.prettierrc.json',
-              'packages/design-tokens/theme.tokens.json',
-              'docs/schemas/character.schema.json',
-              'docs/schemas/mcp.schema.json',
-              'docs/schemas/sop.schema.json',
-              'docs/schemas/board.schema.json',
-              'docs/schemas/skill.schema.json',
-            ];
-            for (const f of jsonFiles) {
-              JSON.parse(fs.readFileSync(f, 'utf8'));
-              console.log('Valid JSON:', f);
-            }
-            const ls = fs.readFileSync('deploy/litestream.yml', 'utf8');
-            if (/^\s*age\s*:/m.test(ls)) throw new Error('Litestream age: block is unsupported in v0.5+');
-            for (const req of ['evals/promptfooconfig.yaml', 'deploy/compose.yaml', 'deploy/docker/Dockerfile.core', 'NOTICE', 'CODE_OF_CONDUCT.md', 'SECURITY.md', '.github/dependabot.yml']) {
-              if (!fs.existsSync(req)) throw new Error('Missing required file: ' + req);
-            }
-            const db = new DatabaseSync(':memory:');
-            db.exec('PRAGMA foreign_keys = ON;');
-            db.exec(fs.readFileSync('docs/schemas/0001_initial.sql', 'utf8'));
-            const tables = db.prepare(\"SELECT name FROM sqlite_master WHERE type='table'\").all().map(r => r.name);
-            for (const req of ['boards', 'identity_docs']) {
-              if (!tables.includes(req)) throw new Error('Missing table: ' + req);
-            }
-            const claimCols = db.prepare('PRAGMA table_info(claims)').all().map(r => r.name);
-            if (!claimCols.includes('valid_at') || !claimCols.includes('invalid_at')) {
-              throw new Error('claims table missing bi-temporal valid_at/invalid_at columns');
-            }
-            const idxNames = db.prepare(\"SELECT name FROM sqlite_master WHERE type='index'\").all().map(r => r.name);
-            if (!idxNames.includes('idx_claims_validity')) {
-              throw new Error('Missing index idx_claims_validity');
-            }
-            const secretRe = new RegExp('(gh[pou]_[A-Za-z0-9]{12,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)');
-            const scanTextFiles = (dir) => {
-              for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-                if (ent.name === '.git' || ent.name === 'node_modules') continue;
-                const full = dir + '/' + ent.name;
-                if (ent.isDirectory()) scanTextFiles(full);
-                else if (/\.(md|yml|yaml|json|mjs|cjs|ts|sql|html|env\.example)$/.test(ent.name) || ent.name === 'Caddyfile') {
-                  if (secretRe.test(fs.readFileSync(full, 'utf8'))) throw new Error('Potential secret detected in ' + full);
-                }
-              }
-            };
-            scanTextFiles('.');
-            db.exec(\"INSERT INTO threads(id,kind,title,created_at,updated_at) VALUES ('t1','main','Main','2026-01-01','2026-01-01');\");
-            db.exec(\"INSERT INTO runs(id,thread_id,idempotency_key,trace_id,title,mode,status,created_at,updated_at) VALUES ('r1','t1','ik1','tr1','Test','sop','running','2026-01-01','2026-01-01');\");
-            db.exec(\"INSERT INTO audit_logs(id,timestamp,actor,plane,action) VALUES ('a1','2026-01-01','sys','db','init');\");
-            let caught = 0;
-            for (const sql of [
-              \"UPDATE audit_logs SET action='tamper' WHERE id='a1'\",
-              \"DELETE FROM audit_logs WHERE id='a1'\",
-              \"INSERT INTO threads(id,kind,title,created_at,updated_at) VALUES ('t2','main','Dup','2026-01-01','2026-01-01')\",
-              \"INSERT INTO approvals(id,run_id,card_message_id,connector,destination,use_case,impact_summary,scope,risk_tier,created_at) VALUES ('ap1','r1','m1','pay','x','buy','pay','always','high','2026-01-01')\"
-            ]) {
-              try { db.exec(sql); } catch { caught++; }
-            }
-            if (caught !== 4) throw new Error('Expected 4 DB invariant violations to fail, got ' + caught);
-            console.log('Valid SQLite DDL + 4/4 invariants');
-          "
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+          else
+            BASE="${{ github.event.before }}"
+          fi
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] \
+             || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            BASE="HEAD~1"
+          fi
+          node scripts/check-public-history.mjs "$BASE..HEAD"
 
-      - name: Install & Run Gates (Active once workspace packages exist)
+      - name: Architecture boundary gate (check-boundaries)
+        run: node scripts/check-boundaries.mjs
+
+      - name: Foundation contracts, SQLite DDL & prototype gate (check-foundation)
+        run: node scripts/check-foundation.mjs
+
+      - name: Workspace Code Gates (Active once apps/packages are scaffolded)
         run: |
           if [ -d "apps/server" ] || [ -d "packages/protocol" ]; then
             pnpm install --frozen-lockfile

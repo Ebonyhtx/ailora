@@ -60,4 +60,6 @@ PRAGMA temp_store = MEMORY;
 | **Core Web Vitals** | `LCP < 1.8s`, `INP < 100ms`, `CLS = 0` | `60/120fps` scroll on `10,000+` messages (`@legendapp/list`) |
 | **DOM / Layout Motion** | Strictly GPU `transform` & `opacity`; zero `width`/`height` drawer transitions | Native Reanimated worklets on UI thread |
 | **Background Battery / Radio** | Pause WS keepalive pings on `document.visibilityState === 'hidden'`; instant `?since_seq` delta catchup on focus | No constant background polling (`AppState` foreground-driven pull sync) |
+| **Multi-Tab Socket & Resumability** | Single `SharedWorker` WS multiplexer (`BroadcastChannel` fallback); server SQLite stream resume avoids token loss on refresh | Instant `since_seq` + `stream_id` gap catchup on foreground resume |
+| **Local Voice Cache (v1.1 Opt-In)** | Lazy OPFS/IndexedDB model pack `<= 350 MB` (`Silero VAD` + `Moonshine` / `Kokoro-82M`), **unloaded after 5m idle** | Lazy on-device CoreML/NNAPI cache `<= 350 MB`, released immediately on backgrounding |
 | **Reconnect Backoff** | Exponential jittered backoff (`1s → 2s → 4s ... cap 30s`) | Exponential jittered backoff (`1s ... 30s`) |

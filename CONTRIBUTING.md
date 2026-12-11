@@ -28,11 +28,26 @@ Read [`AGENTS.md`](AGENTS.md), [`docs/README.md`](docs/README.md), and [`docs/10
 
 ---
 
-## 4. PR Verification Checklist
+## 4. Public Repository Rules
 
-- [ ] Architecture boundaries pass `eslint-plugin-boundaries` & TypeScript Project References
+These rules are enforced by `node scripts/check-public-repo.mjs` and CI on every push and pull request:
+
+1. **No Secrets or Credentials**: Never commit tokens, private keys, certificates, keystore passwords, or real API keys. Any test fixtures MUST use obviously synthetic placeholder strings.
+2. **No Internal Infrastructure**: Do not commit private IPs, internal hostnames, VPN/SSH configs, or operator server paths (public endpoints such as `127.0.0.1` / `localhost` / example domains are fine).
+3. **No Private Local Paths**: Never commit local filesystem paths containing personal usernames or drive mappings (for example `/Users/<name>/...`).
+4. **GitHub-Hosted Runners Only**: Public CI/release workflows must run exclusively on GitHub-hosted runners (`ubuntu-latest`), never `self-hosted`.
+5. **Never Use `pull_request_target`**: Untrusted fork pull requests use `pull_request` with least-privilege permissions (`permissions: contents: read`) and zero secret access.
+6. **Pin Actions by Commit SHA**: Every third-party `uses:` in `.github/workflows/*.yml` MUST be pinned to a full 40-character commit SHA.
+7. **Sanitized Visual Assets**: Strip EXIF/XMP/comment metadata from committed PNG/GIF images and never embed `<script>` or remote `https://` assets inside SVGs under `docs/assets/`.
+
+---
+
+## 5. PR Verification Checklist
+
+- [ ] Architecture boundaries pass `.architecture-baseline.json`, `node scripts/check-boundaries.mjs`, and `eslint-plugin-boundaries`
+- [ ] Public-repo & foundation gates pass (`node scripts/check-public-repo.mjs && node scripts/check-foundation.mjs`)
 - [ ] All external inputs validated with `zod` and untrusted content framed cleanly
 - [ ] Side-effecting steps enforce `idempotency_key` and Approval 4-tuple checks
-- [ ] UI changes follow [`docs/06-ui-ux-spec.md`](docs/06-ui-ux-spec.md) (`transform`/`opacity`-only motion, accessible labels, ≥44px targets)
+- [ ] UI changes follow [`DESIGN.md`](DESIGN.md) and [`docs/06-ui-ux-spec.md`](docs/06-ui-ux-spec.md) (`transform`/`opacity`-only motion, accessible labels, `>= 44px` targets)
 - [ ] Schema changes include forward-only SQL migrations and `event_log` updates inside `BEGIN IMMEDIATE`
-- [ ] `pnpm typecheck`, `pnpm lint`, and `pnpm test` pass cleanly
+- [ ] `pnpm typecheck`, `pnpm lint`, and `pnpm test` pass cleanly once application workspaces are scaffolded

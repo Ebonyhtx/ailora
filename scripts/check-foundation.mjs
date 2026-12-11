@@ -1,0 +1,236 @@
+#!/usr/bin/env node
+/**
+ * Foundation verification gate: JSON & Schema parsing, SQLite DDL + 4/4 invariants,
+ * Litestream/deploy hygiene, inline HTML script syntax & UI invariants, and Markdown link integrity.
+ */
+
+import { execFileSync } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, normalize, relative, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
+
+const ROOT = process.cwd();
+
+function verifyJsonAndSchemas() {
+  const jsonFiles = [
+    'package.json',
+    'turbo.json',
+    'tsconfig.base.json',
+    '.prettierrc.json',
+    '.architecture-baseline.json',
+    'packages/design-tokens/theme.tokens.json',
+    'docs/schemas/character.schema.json',
+    'docs/schemas/mcp.schema.json',
+    'docs/schemas/sop.schema.json',
+    'docs/schemas/board.schema.json',
+    'docs/schemas/skill.schema.json',
+  ];
+  for (const rel of jsonFiles) {
+    JSON.parse(readFileSync(join(ROOT, rel), 'utf8'));
+  }
+
+  const tokens = JSON.parse(readFileSync(join(ROOT, 'packages/design-tokens/theme.tokens.json'), 'utf8'));
+  for (const theme of ['cotton-paper', 'celadon-mist', 'midnight-study', 'ink-slate']) {
+    if (!tokens.color?.themes?.[theme]) {
+      throw new Error(`theme.tokens.json missing color.themes.${theme}`);
+    }
+  }
+  for (const family of ['serif', 'sans', 'mono']) {
+    if (!tokens.font?.[family]) {
+      throw new Error(`theme.tokens.json missing font.${family}`);
+    }
+  }
+  console.log(`[foundation] OK: parsed ${jsonFiles.length} JSON & Schema files + 4-theme DTCG tokens.`);
+}
+
+function verifyDeployAndEvalConfigs() {
+  const ls = readFileSync(join(ROOT, 'deploy/litestream.yml'), 'utf8');
+  if (/^\s*age\s*:/m.test(ls)) {
+    throw new Error('deploy/litestream.yml must not include unsupported age: block in v0.5+');
+  }
+  const required = [
+    'evals/promptfooconfig.yaml',
+    'deploy/compose.yaml',
+    'deploy/Caddyfile',
+    'deploy/docker/Dockerfile.core',
+    'deploy/docker/Dockerfile.broker',
+    'deploy/docker/Dockerfile.sandbox',
+  ];
+  for (const rel of required) {
+    if (!existsSync(join(ROOT, rel))) {
+      throw new Error(`Missing required deployment/eval file: ${rel}`);
+    }
+  }
+  execFileSync(process.execPath, ['--check', join(ROOT, 'eslint.config.mjs')], { stdio: 'pipe' });
+  console.log('[foundation] OK: ESLint syntax, Promptfoo config & Docker/Caddy/Litestream files verified.');
+}
+
+function verifySqliteDdl() {
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = ON;');
+  db.exec(readFileSync(join(ROOT, 'docs/schemas/0001_initial.sql'), 'utf8'));
+
+  const tables = db
+    .prepare("SELECT name FROM sqlite_master WHERE type='table'")
+    .all()
+    .map((r) => r.name);
+  for (const req of ['threads', 'messages', 'runs', 'claims', 'boards', 'identity_docs', 'audit_logs']) {
+    if (!tables.includes(req)) throw new Error(`Missing SQLite table: ${req}`);
+  }
+
+  const claimCols = db.prepare('PRAGMA table_info(claims)').all().map((r) => r.name);
+  if (!claimCols.includes('valid_at') || !claimCols.includes('invalid_at')) {
+    throw new Error('claims table missing bi-temporal valid_at/invalid_at columns');
+  }
+
+  const idxNames = db
+    .prepare("SELECT name FROM sqlite_master WHERE type='index'")
+    .all()
+    .map((r) => r.name);
+  if (!idxNames.includes('idx_claims_validity')) {
+    throw new Error('Missing bi-temporal index idx_claims_validity');
+  }
+
+  db.exec("INSERT INTO threads(id,kind,title,created_at,updated_at) VALUES ('t1','main','Main','2026-01-01','2026-01-01');");
+  db.exec("INSERT INTO runs(id,thread_id,idempotency_key,trace_id,title,mode,status,created_at,updated_at) VALUES ('r1','t1','ik1','tr1','Test','sop','running','2026-01-01','2026-01-01');");
+  db.exec("INSERT INTO audit_logs(id,timestamp,actor,plane,action) VALUES ('a1','2026-01-01','sys','db','init');");
+
+  const invariantQueries = [
+    "UPDATE audit_logs SET action='tamper' WHERE id='a1'",
+    "DELETE FROM audit_logs WHERE id='a1'",
+    "INSERT INTO threads(id,kind,title,created_at,updated_at) VALUES ('t2','main','Dup','2026-01-01','2026-01-01')",
+    "INSERT INTO approvals(id,run_id,card_message_id,connector,destination,use_case,impact_summary,scope,risk_tier,created_at) VALUES ('ap1','r1','m1','pay','x','buy','pay','always','high','2026-01-01')",
+  ];
+  let caught = 0;
+  for (const sql of invariantQueries) {
+    try {
+      db.exec(sql);
+    } catch {
+      caught += 1;
+    }
+  }
+  if (caught !== 4) {
+    throw new Error(`Expected 4 DB invariant violations to fail, got ${caught}`);
+  }
+  console.log(`[foundation] OK: SQLite DDL verified (${tables.length} tables, bi-temporal claims, 4/4 invariants enforced).`);
+}
+
+function verifyHtmlPages() {
+  const pages = [
+    'docs/prototype/ailora-ui-v4-preview.html',
+    'docs/ailora-architecture-overview.html',
+  ];
+  for (const rel of pages) {
+    const html = readFileSync(join(ROOT, rel), 'utf8');
+    const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
+    if (scripts.length === 0) {
+      throw new Error(`No inline scripts found in ${rel}`);
+    }
+    scripts.forEach((match, idx) => {
+      try {
+        new Function(match[1]);
+      } catch (err) {
+        throw new Error(`JS syntax error in ${rel} script#${idx}: ${err.message}`);
+      }
+    });
+  }
+
+  const proto = readFileSync(join(ROOT, 'docs/prototype/ailora-ui-v4-preview.html'), 'utf8');
+  for (const needle of [
+    '#deskPortrait',
+    'Ailora 的请求',
+    'cotton-paper',
+    'celadon-mist',
+    'midnight-study',
+    'ink-slate',
+    'startViewTransition',
+    'prefers-reduced-motion',
+  ]) {
+    if (!proto.includes(needle)) {
+      throw new Error(`UI prototype missing required v8.1 invariant/token: ${needle}`);
+    }
+  }
+  console.log(`[foundation] OK: HTML inline JS syntax & v8.1 UI invariants verified across ${pages.length} interactive HTML files.`);
+}
+
+function* walkMarkdown(dir) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (['.git', 'node_modules', 'ailora-docs'].includes(entry.name)) continue;
+      yield* walkMarkdown(full);
+    } else if (entry.name.endsWith('.md')) {
+      yield full;
+    }
+  }
+}
+
+function verifyMarkdownLinks() {
+  const broken = [];
+  let checked = 0;
+
+  for (const file of walkMarkdown(ROOT)) {
+    const raw = readFileSync(file, 'utf8');
+    const stripped = raw.replace(/```[\s\S]*?```/g, '');
+    const baseDir = dirname(file);
+
+    for (const match of stripped.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)) {
+      const targetRaw = match[1].trim();
+      if (!targetRaw || /^(?:https?:|mailto:|#)/i.test(targetRaw)) continue;
+      const targetPath = targetRaw.split('#')[0];
+      if (!targetPath) continue;
+      checked += 1;
+      const resolved = normalize(resolve(baseDir, targetPath));
+      if (!existsSync(resolved)) {
+        broken.push(`${relative(ROOT, file)} -> ${targetRaw}`);
+      }
+    }
+
+    for (const match of stripped.matchAll(/(?:href|src)=["']([^"']+)["']/gi)) {
+      const targetRaw = match[1].trim();
+      if (!targetRaw || /^(?:https?:|mailto:|data:|#)/i.test(targetRaw)) continue;
+      const targetPath = targetRaw.split('#')[0];
+      if (!targetPath) continue;
+      checked += 1;
+      const resolved = normalize(resolve(baseDir, targetPath));
+      if (!existsSync(resolved)) {
+        broken.push(`${relative(ROOT, file)} -> ${targetRaw}`);
+      }
+    }
+  }
+
+  for (const htmlRel of ['docs/prototype/ailora-ui-v4-preview.html', 'docs/ailora-architecture-overview.html']) {
+    const htmlFile = join(ROOT, htmlRel);
+    const html = readFileSync(htmlFile, 'utf8');
+    const baseDir = dirname(htmlFile);
+    for (const match of html.matchAll(/<a\b[^>]*href=["']([^"']+)["']/gi)) {
+      const targetRaw = match[1].trim();
+      if (!targetRaw || /^(?:https?:|mailto:|#)/i.test(targetRaw)) continue;
+      const targetPath = targetRaw.split('#')[0];
+      if (!targetPath) continue;
+      checked += 1;
+      const resolved = normalize(resolve(baseDir, targetPath));
+      if (!existsSync(resolved)) {
+        broken.push(`${htmlRel} -> ${targetRaw}`);
+      }
+    }
+  }
+
+  if (broken.length > 0) {
+    throw new Error(`Broken relative links:\n- ${broken.join('\n- ')}`);
+  }
+  console.log(`[foundation] OK: ${checked} relative Markdown & HTML links verified with 0 dead targets.`);
+}
+
+function main() {
+  verifyJsonAndSchemas();
+  verifyDeployAndEvalConfigs();
+  verifySqliteDdl();
+  verifyHtmlPages();
+  verifyMarkdownLinks();
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main();
+}

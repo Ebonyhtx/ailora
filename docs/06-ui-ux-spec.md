@@ -19,8 +19,8 @@
    - **Compact Web (`<= 979px`), Mobile & Side-Panel**: The portrait docks cleanly as a `36px × 36px` framed thumbnail inside the top-left `Ailora` anchor.
 4. **Borderless Top Margin, Dual Open-Book Wings & Custom「画板」(`千人千面`)**  
    Top Floating Studio Ribbon holds `对话/旁聊`, `惦记`, `Ailora 的家`, peer custom `画板`, and `＋` (`"帮我加一个画板，用来 "`). Clicking left portrait/signature opens **Left Companion Folio** (`足迹` live spinning steps + `Ailora 的请求` ledger + 3-file `IDENTITY/SOUL/MEMORY.md`); clicking `开卷对照` opens **Right Open-Book Spread** side-by-side. HTML Boards isolate in `<iframe sandbox="allow-scripts">` via Zod `BoardBridge`.
-5. **Cotton Paper Craft, Local Voice & GPU Motion**  
-   Cotton paper (`#F5F0E6` + warm top radial wash) / Midnight study (`#141210`), sumi ink (`#26221D` / `#EDE6DA`), vermilion seal (`#C45A3B` / `#DF7A5B`), pine celadon (`#496B5B` / `#7FA893`), `>= 44×44px` hit targets, local-first Voice (`端侧识别 · 不上传云端`), and GPU-composited `transform`/`opacity` motion (`linear(...)` spring with fallback, zero `width`/`height` transitions, ambient loops inside `@media (prefers-reduced-motion: no-preference)`).
+5. **Four Paper-and-Ink Themes (`DESIGN.md`), Self-Hosted Variable Fonts & GPU Motion**  
+   Four WCAG-AA themes (`cotton-paper`, `celadon-mist`, `midnight-study`, `ink-slate`) + `system` live as DTCG canonical tokens inside [`packages/design-tokens/theme.tokens.json`](../packages/design-tokens/theme.tokens.json) (`>= 44×44px` hit targets, `2.6%–3.2%` grain, self-hosted `@fontsource-variable/*` typography, View Transitions only when `prefers-reduced-motion` is not set). Animate strictly `transform` and `opacity` (`150ms / 300ms / 480ms`, `linear(...)` spring with fallback); local-first Voice (`Silero VAD + Moonshine/Whisper.cpp + Kokoro-82M`).
 
 ---
 

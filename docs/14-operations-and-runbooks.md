@@ -35,8 +35,12 @@
    ```sh
    sqlite3 /var/lib/ailora-data/data/ailora.db "PRAGMA wal_checkpoint(TRUNCATE); VACUUM INTO '/tmp/ailora-pre-upgrade.db';"
    ```
-3. **Pull & Swap Containers**:
+3. **Verify Official Image Signatures & Pull Containers** *(recommended for prebuilt GHCR releases per `ADR-0014`)*:
    ```sh
+   cosign verify ghcr.io/ebonyhtx/ailora/ailora-core:v1.0.0 \
+     --certificate-identity-regexp="https://github.com/Ebonyhtx/ailora/" \
+     --certificate-oidc-issuer="https://token.actions.githubusercontent.com"
+   gh attestation verify oci://ghcr.io/ebonyhtx/ailora/ailora-core:v1.0.0 -R Ebonyhtx/ailora
    docker compose -f deploy/compose.yaml pull
    docker compose -f deploy/compose.yaml up -d --remove-orphans
    ```

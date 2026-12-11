@@ -1,10 +1,10 @@
-# Ailora Engineering Documentation (v8.0 Authoritative)
+# Ailora Engineering Documentation (v8.1 / Foundation v0.2.0)
 
-> **Status**: Authoritative Full-Lifecycle Architecture, Security & Literary Companion Design (`v8.0`, 2026-12-12)  
-> **Interactive Prototype**: Open [`prototype/ailora-ui-v4-preview.html`](prototype/ailora-ui-v4-preview.html) directly in a browser to explore all 4 platform adaptations.  
-> **Project Rules**: See [`../AGENTS.md`](../AGENTS.md) for hard architectural invariants and coding constraints.
+> **Status**: Authoritative Full-Lifecycle Architecture, Security & Literary Companion Design (`v0.2.0`, 2026-12-12)  
+> **Visual Explorers**: Open [`ailora-architecture-overview.html`](ailora-architecture-overview.html) for the interactive architecture & ADR explorer, or [`prototype/ailora-ui-v4-preview.html`](prototype/ailora-ui-v4-preview.html) for the 4-platform / 4-theme UI preview.  
+> **Governance & Design**: See [`../AGENTS.md`](../AGENTS.md) for hard architectural invariants and [`../DESIGN.md`](../DESIGN.md) for portable UI design rules.
 
-This directory (`docs/`) is the **sole authoritative engineering & product design specification** for Ailora. v8.0 unifies deep backend invariants (SQLite DDL constraints, Vault KEK/DEK envelope, SSRF defense, Broker RPC, Ops Runbooks, Promptfoo evals) with Ailora's **「素笺案头 · 开卷双翼」** UI (immersive zero-avatar/zero-timestamp serif dialogue, ephemeral auto-dismissing interactive slips → `Ailora 的请求` ledger, main-screen Living Desk Portrait, bespoke Mobile ergonomics, Top Floating Studio Ribbon, custom `画板`, 3-file `IDENTITY/SOUL/MEMORY.md`, Right Open-Book Spread, and live `足迹` steps).
+This directory (`docs/`) is the **sole authoritative engineering & product design specification** for Ailora. Foundation v0.2.0 unifies deep backend invariants (SQLite DDL constraints, Vault KEK/DEK envelope, SSRF defense, Broker RPC, resumable streams + `SharedWorker`, `ailora-browser` Download Quarantine, local opt-in voice stack, Ops Runbooks, Cosign/SLSA release signing, and Promptfoo evals) with Ailora's **「素笺案头 · 开卷双翼」** UI across **4 paper-and-ink themes** (`cotton-paper`, `celadon-mist`, `midnight-study`, `ink-slate`).
 
 ---
 
@@ -27,11 +27,12 @@ This directory (`docs/`) is the **sole authoritative engineering & product desig
 | [`12-cross-platform-ux-matrix.md`](12-cross-platform-ux-matrix.md) | Multi-Platform UX | Web Browser / Desktop Tauri / Mobile Expo / Compact Web Adaptation, Shortcuts & i18n |
 | [`13-performance-and-efficiency.md`](13-performance-and-efficiency.md) | Efficiency & Budgets | 2C/2G RAM Allocation, SQLite Pragmas, Compact 768d Vectors & CWV Budgets |
 | [`14-operations-and-runbooks.md`](14-operations-and-runbooks.md) | Ops & Runbooks | Production Bootstrap, Drain/Upgrade Procedure, Restore Drill & Incident Playbooks |
-| [`15-landscape-and-architecture-benchmarks.md`](15-landscape-and-architecture-benchmarks.md) | OSS Benchmarks | Architecture & Security Lessons from Letta, Zep/Graphiti, LangGraph, DBOS, OpenClaw, OpenHands, MCP 2026 & OTel |
-| [`prototype/ailora-ui-v4-preview.html`](prototype/ailora-ui-v4-preview.html) | Interactive Prototype | Self-contained 4-platform live UI/UX preview sharing one reactive state |
+| [`15-landscape-and-architecture-benchmarks.md`](15-landscape-and-architecture-benchmarks.md) | OSS Benchmarks | Lessons from Letta, Zep/Graphiti, LangGraph, DBOS, OpenClaw, OpenHands, MCP 2026, AG-UI, Local Voice, Cosign/SLSA & NIBI |
+| [`ailora-architecture-overview.html`](ailora-architecture-overview.html) | Visual Overview | Interactive self-contained architecture explorer, security boundary cards & filterable ADR table |
+| [`prototype/ailora-ui-v4-preview.html`](prototype/ailora-ui-v4-preview.html) | Interactive Prototype | Self-contained 4-platform / 4-theme live UI/UX preview sharing one reactive state |
 | [`../evals/promptfooconfig.yaml`](../evals/promptfooconfig.yaml) | Golden Eval Baseline | 15 deterministic Promptfoo behavioral & security red-team gates |
 | [`../deploy/docker/Dockerfile.core`](../deploy/docker/Dockerfile.core) | Container Templates | Production distroless Core / Broker & `--network=none` Sandbox Dockerfiles |
-| [`adr/`](adr/0001-sqlite-and-node-sqlite.md) | Decision Records | 13 ADRs capturing architectural, security, crypto, broker RPC, Boards, UI/UX & benchmark choices (`0001`–`0013`) |
+| [`adr/ADR-INDEX.md`](adr/ADR-INDEX.md) | Decision Records | Indexed Architecture Decision Records (`0001`–`0014`) |
 
 ---
 

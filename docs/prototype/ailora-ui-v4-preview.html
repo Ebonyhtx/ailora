@@ -6,9 +6,16 @@
 <meta name="color-scheme" content="light dark" />
 <script>
 try {
-  var savedScheme = localStorage.getItem('ailora-color-scheme');
-  if (savedScheme === 'light' || savedScheme === 'dark' || savedScheme === 'light dark') {
-    document.querySelector('meta[name="color-scheme"]').setAttribute('content', savedScheme);
+  var savedPaper = localStorage.getItem('ailora-paper-theme') || 'system';
+  var metaScheme = document.querySelector('meta[name="color-scheme"]');
+  if (savedPaper === 'cotton-paper' || savedPaper === 'celadon-mist') {
+    document.documentElement.setAttribute('data-paper', savedPaper);
+    metaScheme.setAttribute('content', 'light');
+  } else if (savedPaper === 'midnight-study' || savedPaper === 'ink-slate') {
+    document.documentElement.setAttribute('data-paper', savedPaper);
+    metaScheme.setAttribute('content', 'dark');
+  } else {
+    metaScheme.setAttribute('content', 'light dark');
   }
 } catch (e) {}
 </script>
@@ -93,11 +100,35 @@ try {
   }
 }
 
-:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+:root[data-paper="celadon-mist"] {
+  --bg-l: #eef3ef; --chat-l: #eef3ef; --panel-l: #f7faf8; --panel2-l: #e2ebe5;
+  --me-l: #26312d; --ink-l: #1f2825; --muted-l: #606d67; --faint-l: #8b9892;
+  --line-l: rgba(31, 40, 37, 0.09); --accent-l: #3f6d63; --accent-soft-l: #dcebe6;
+  --coral-l: #ba5841; --coral-deep-l: #9d4531; --coral-soft-l: #f5e9e6;
+  --green-l: #356e55; --green-soft-l: #e2efe8; --red-l: #b0473d;
+  --glass-l: rgba(247, 250, 248, 0.88); --sheen-l: rgba(255, 255, 255, 0.56);
+  --lamp-l: radial-gradient(72% 42% at 50% 0%, rgba(244, 250, 246, 0.78) 0%, rgba(238, 243, 239, 0) 100%);
+  --desk-l: linear-gradient(145deg, #dce5df 0%, #cdd8d1 100%);
+}
+:root[data-paper="ink-slate"] {
+  --bg-d: #101417; --chat-d: #101417; --panel-d: #181e23; --panel2-d: #20282e;
+  --me-d: #28333c; --ink-d: #e3e9ed; --muted-d: #96a2aa; --faint-d: #636f78;
+  --line-d: rgba(227, 233, 237, 0.095); --accent-d: #7bb0a6; --accent-soft-d: #172b28;
+  --coral-d: #d97a63; --coral-deep-d: #ea9681; --coral-soft-d: #2d1e1b;
+  --green-d: #62b891; --green-soft-d: #152b22; --red-d: #e07972;
+  --glass-d: rgba(24, 30, 35, 0.88); --sheen-d: rgba(227, 233, 237, 0.05);
+  --lamp-d: radial-gradient(72% 44% at 50% 0%, rgba(44, 62, 74, 0.24) 0%, rgba(16, 20, 23, 0) 100%);
+  --desk-d: linear-gradient(145deg, #090c0e 0%, #141a1e 100%);
+}
+:root:has(> head > meta[name="color-scheme"][content="dark"]),
+:root[data-paper="midnight-study"],
+:root[data-paper="ink-slate"] {
   color-scheme: dark;
   --lamp: var(--lamp-d); --desk: var(--desk-d); --grain-op: var(--grain-op-d);
 }
-:root:has(> head > meta[name="color-scheme"][content="light"]) {
+:root:has(> head > meta[name="color-scheme"][content="light"]),
+:root[data-paper="cotton-paper"],
+:root[data-paper="celadon-mist"] {
   color-scheme: light;
   --lamp: var(--lamp-l); --desk: var(--desk-l); --grain-op: var(--grain-op-l);
 }
@@ -105,6 +136,14 @@ try {
 :root[data-warmth="amber"] {
   --bg-l: #f9eedc; --chat-l: #f9eedc; --panel-l: #fff9ef; --panel2-l: #f0e1cb;
   --bg-d: #18140f; --chat-d: #18140f; --panel-d: #262018; --panel2-d: #2d251c;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 240ms;
+    animation-timing-function: var(--ease);
+  }
 }
 
 * { box-sizing: border-box; }
@@ -145,6 +184,9 @@ button { cursor: pointer; font: inherit; color: inherit; }
   border-radius: 999px;
   padding: 6px 10px;
   min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
   font-size: 12px;
   font-weight: 600;
   color: var(--muted);
@@ -1194,6 +1236,39 @@ button { cursor: pointer; font: inherit; color: inherit; }
 }
 .set-row .sb b { display: block; font-size: 14px; }
 .set-row .sb span { display: block; font-size: 12.5px; color: var(--muted); }
+.theme-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(108px, 1fr));
+  gap: 8px;
+  width: 100%;
+  margin-top: 4px;
+}
+.theme-card {
+  min-height: 74px;
+  border-radius: 14px;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  background: var(--panel2);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 7px;
+  transition: transform var(--dur-micro) ease, border-color var(--dur-micro) ease, background var(--dur-micro) ease;
+}
+.theme-card:hover { transform: translateY(-1px); }
+.theme-card:active { transform: scale(0.97); }
+.theme-card[aria-pressed="true"] {
+  border-color: var(--coral);
+  background: var(--coral-soft);
+}
+.theme-swatches { display: inline-flex; align-items: center; gap: 4px; }
+.theme-dot {
+  width: 12px; height: 12px; border-radius: 50%;
+  border: 1px solid rgba(128, 128, 128, 0.25);
+}
+.theme-meta b { display: block; font-size: 12.5px; line-height: 1.25; }
+.theme-meta span { display: block; font-size: 11px; color: var(--muted); line-height: 1.25; }
 .switch {
   width: 46px;
   height: 28px;
@@ -1506,6 +1581,8 @@ button { cursor: pointer; font: inherit; color: inherit; }
 .stage-shell.mode-sidepanel .page-scroll { padding: 4px 14px 28px; }
 .stage-shell.mode-mobile .lib-grid,
 .stage-shell.mode-sidepanel .lib-grid { grid-template-columns: 1fr; }
+.stage-shell.mode-mobile .theme-gallery,
+.stage-shell.mode-sidepanel .theme-gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .stage-shell.mode-mobile .set-row.is-stack,
 .stage-shell.mode-sidepanel .set-row.is-stack { flex-direction: column; align-items: stretch; }
 
@@ -1620,7 +1697,8 @@ dialog::backdrop { background: rgba(20, 18, 16, 0.36); backdrop-filter: blur(4px
   <button class="w-btn" data-plat="mobile">手机</button>
   <button class="w-btn" data-plat="sidepanel">侧栏</button>
   <span class="w-sep" aria-hidden="true"></span>
-  <button class="w-btn" id="btnThemeCycle" aria-label="切换浅色或深色">浅 · 深</button>
+  <button class="w-btn" id="btnThemeCycle" aria-label="切换纸色与墨色外观">跟随系统</button>
+  <a class="w-btn" href="../ailora-architecture-overview.html" aria-label="打开 Ailora 架构总览">架构总览</a>
 </div>
 
 <main id="viewportHost">
@@ -2123,9 +2201,11 @@ dialog::backdrop { background: rgba(20, 18, 16, 0.36); backdrop-filter: blur(4px
     platform: 'web',
     schemeIndex: 0,
     schemes: [
-      { val: 'light dark', label: '浅 · 深' },
-      { val: 'light', label: '浅色' },
-      { val: 'dark', label: '深色' }
+      { id: 'system', mode: 'light dark', label: '跟随系统', mood: '随日夜流转', swatches: ['#f5f0e6', '#26221d', '#c45a3b'] },
+      { id: 'cotton-paper', mode: 'light', label: '素笺暖纸', mood: '暖宣温润', swatches: ['#f5f0e6', '#26221d', '#c45a3b'] },
+      { id: 'celadon-mist', mode: 'light', label: '青瓷雾纸', mood: '晴窗青瓷', swatches: ['#eef3ef', '#1f2825', '#3f6d63'] },
+      { id: 'midnight-study', mode: 'dark', label: '松烟墨夜', mood: '灯下松烟', swatches: ['#141210', '#ede6da', '#df7a5b'] },
+      { id: 'ink-slate', mode: 'dark', label: '寒潭玄墨', mood: '深夜寒潭', swatches: ['#101417', '#e3e9ed', '#7bb0a6'] }
     ],
     avatarKey: 'orb',
     customAvatarSrc: null,
@@ -3415,32 +3495,71 @@ dialog::backdrop { background: rgba(20, 18, 16, 0.36); backdrop-filter: blur(4px
     syncComposeAction();
   }
 
+  /* ========= Paper-and-Ink Themes (4 Themes + System View Transition) ========= */
+  function syncSavedPaperState() {
+    var saved = 'system';
+    try { saved = localStorage.getItem('ailora-paper-theme') || 'system'; } catch (e) {}
+    var idx = state.schemes.findIndex(function (s) { return s.id === saved; });
+    state.schemeIndex = idx >= 0 ? idx : 0;
+    $('#btnThemeCycle').textContent = state.schemes[state.schemeIndex].label;
+  }
+
+  function applyPaperTheme(paperId, animateTransition) {
+    var idx = state.schemes.findIndex(function (s) { return s.id === paperId; });
+    if (idx < 0) idx = 0;
+    state.schemeIndex = idx;
+    var chosen = state.schemes[idx];
+    var commitTheme = function () {
+      if (chosen.id === 'system') {
+        document.documentElement.removeAttribute('data-paper');
+      } else {
+        document.documentElement.setAttribute('data-paper', chosen.id);
+      }
+      document.querySelector('meta[name="color-scheme"]').setAttribute('content', chosen.mode);
+      $('#btnThemeCycle').textContent = chosen.label;
+      try { localStorage.setItem('ailora-paper-theme', chosen.id); } catch (e) {}
+      if (state.view === 'settings') renderSettingsView();
+    };
+    var prefersReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (animateTransition && !prefersReduced && typeof document.startViewTransition === 'function') {
+      document.startViewTransition(commitTheme);
+    } else {
+      commitTheme();
+    }
+  }
+
   /* ========= Settings ========= */
   function renderSettingsView() {
     var box = $('#settingsBody'); box.innerHTML = '';
 
     var s0 = document.createElement('div'); s0.className = 'sec-ttl'; s0.textContent = '纸色与外观'; box.appendChild(s0);
     var thRow = document.createElement('div'); thRow.className = 'set-row is-stack';
+    thRow.style.flexDirection = 'column';
+    thRow.style.alignItems = 'stretch';
     var thL = document.createElement('div'); thL.className = 'sb';
-    var thB = document.createElement('b'); thB.textContent = '浅色 / 深色';
-    var thS = document.createElement('span'); thS.textContent = '默认跟随系统，也可以在聊天里叫我调暖底色';
+    var thB = document.createElement('b'); thB.textContent = '四款纸墨主题与跟随系统';
+    var thS = document.createElement('span'); thS.textContent = '素笺暖纸、青瓷雾纸、松烟墨夜、寒潭玄墨；在对话里也可以随时让我调暖或调暗';
     thL.appendChild(thB); thL.appendChild(thS);
-    var thActs = document.createElement('div'); thActs.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap';
+    var gallery = document.createElement('div'); gallery.className = 'theme-gallery';
     state.schemes.forEach(function (sc, idx) {
-      var sb = document.createElement('button');
-      sb.className = 'btn-soft' + (state.schemeIndex === idx ? ' btn-coral' : '');
-      sb.style.minHeight = '38px'; sb.style.padding = '6px 12px';
-      sb.textContent = sc.label;
-      sb.addEventListener('click', function () {
-        state.schemeIndex = idx;
-        document.querySelector('meta[name="color-scheme"]').setAttribute('content', sc.val);
-        $('#btnThemeCycle').textContent = sc.label;
-        try { localStorage.setItem('ailora-color-scheme', sc.val); } catch (e) {}
-        renderSettingsView();
+      var card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'theme-card';
+      card.setAttribute('aria-pressed', String(state.schemeIndex === idx));
+      var swRow = document.createElement('span'); swRow.className = 'theme-swatches';
+      sc.swatches.forEach(function (hex) {
+        var dot = document.createElement('span'); dot.className = 'theme-dot'; dot.style.background = hex;
+        swRow.appendChild(dot);
       });
-      thActs.appendChild(sb);
+      var meta = document.createElement('span'); meta.className = 'theme-meta';
+      var lbl = document.createElement('b'); lbl.textContent = sc.label;
+      var mood = document.createElement('span'); mood.textContent = sc.mood;
+      meta.appendChild(lbl); meta.appendChild(mood);
+      card.appendChild(swRow); card.appendChild(meta);
+      card.addEventListener('click', function () { applyPaperTheme(sc.id, true); });
+      gallery.appendChild(card);
     });
-    thRow.appendChild(thL); thRow.appendChild(thActs); box.appendChild(thRow);
+    thRow.appendChild(thL); thRow.appendChild(gallery); box.appendChild(thRow);
 
     var s1 = document.createElement('div'); s1.className = 'sec-ttl'; s1.textContent = '消息流细调'; box.appendChild(s1);
     [
@@ -3785,12 +3904,10 @@ dialog::backdrop { background: rgba(20, 18, 16, 0.36); backdrop-filter: blur(4px
   }
 
   $$('[data-plat]').forEach(function (b) { b.addEventListener('click', function () { setPlatform(b.getAttribute('data-plat')); }); });
+  syncSavedPaperState();
   $('#btnThemeCycle').addEventListener('click', function () {
-    state.schemeIndex = (state.schemeIndex + 1) % state.schemes.length;
-    var next = state.schemes[state.schemeIndex];
-    document.querySelector('meta[name="color-scheme"]').setAttribute('content', next.val);
-    this.textContent = next.label;
-    try { localStorage.setItem('ailora-color-scheme', next.val); } catch (e) {}
+    var nextIdx = (state.schemeIndex + 1) % state.schemes.length;
+    applyPaperTheme(state.schemes[nextIdx].id, true);
   });
 
   $('#ailoraAnchor').addEventListener('click', function () {

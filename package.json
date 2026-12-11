@@ -1,11 +1,11 @@
 {
   "name": "ailora",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Self-hosted Personal Attention Steward & Durable Cloud Agent (Attn)",
   "license": "Apache-2.0",
   "type": "module",
-  "packageManager": "pnpm@10.0.0",
+  "packageManager": "pnpm@10.33.2",
   "engines": {
     "node": ">=24.0.0"
   },
@@ -16,6 +16,11 @@
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",
     "test": "turbo run test",
+    "check:public-repo": "node scripts/check-public-repo.mjs",
+    "check:public-history": "node scripts/check-public-history.mjs",
+    "check:boundaries": "node scripts/check-boundaries.mjs",
+    "check:foundation": "node scripts/check-foundation.mjs",
+    "verify": "node scripts/check-public-repo.mjs && node scripts/check-boundaries.mjs && node scripts/check-foundation.mjs",
     "eval": "echo \"Promptfoo deterministic golden eval suite will run here once apps/server is scaffolded.\""
   },
   "devDependencies": {

@@ -21,6 +21,8 @@
 | **Browser Engine** | **Two-tier**: `fetch`/search API fast path + **`ailora-browser`** (Playwright Chromium CDP sidecar with **lazy startup + 5m idle reap**) | Bundling Chromium in core; keeping Chromium permanently warm | Keeps core distroless tiny and avoids burning 400–700MB RAM when idle on 2C/2G hosts |
 | **Compute Sandbox** | **`sandbox-broker` + hardened `ailora-sandbox`** (`--network=none`, `--read-only`, `--cap-drop=ALL`), optional **gVisor (`runsc`)** in v1.1 | Mounting `/var/run/docker.sock` in core; Firecracker (requires KVM) | Zero root-socket leak into Brain; works on standard VPS without nested virtualization |
 | **Replication & Backup** | **Litestream v0.5+** sidecar (`S3 SSE`) + daily client-side encrypted tarball | PowerSync, ElectricSQL, Automerge/Yjs CRDT, Litestream `age:` block | Native to single SQLite file; compatible with v0.5+ LTX format |
+| **Typography & Tokens** | Self-hosted `@fontsource-variable/*` (**Newsreader**, **Noto Serif SC**, **Inter**, **JetBrains Mono**) + **W3C DTCG 2025.10** tokens (`DESIGN.md`) | Runtime Google Fonts CDN calls; hardcoded hex colors | Zero third-party font beacons; offline-first desktop/PWA parity & guaranteed CJK monospace fallback |
+| **Local Voice (v1.1 Opt-In)** | **Silero VAD** (gate) + **Moonshine / Whisper.cpp** (ASR) + **Kokoro-82M** (TTS) via ONNX Runtime WebGPU / CoreML / NNAPI | Silent cloud STT/TTS fallback; continuously loaded heavy models | Strict privacy (zero audio leaves device by default); `<= 350 MB` opt-in cache unloaded after 5m idle ([`ADR-0014`](adr/0014-resumable-streams-local-voice-browser-quarantine-and-supply-chain.md)) |
 
 ---
 
