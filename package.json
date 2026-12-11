@@ -19,7 +19,7 @@
     "eval": "echo \"Promptfoo deterministic golden eval suite will run here once apps/server is scaffolded.\""
   },
   "devDependencies": {
-    "@eslint/js": "^9.0.0",
+    "@eslint/js": "^10.0.1",
     "eslint": "^9.0.0",
     "eslint-import-resolver-typescript": "^4.0.0",
     "eslint-plugin-boundaries": "^5.0.0",
