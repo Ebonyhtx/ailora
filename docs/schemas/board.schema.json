@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ailora.cloud/schemas/board.schema.json",
+  "title": "Ailora Custom Board Manifest (画板)",
+  "description": "Schema for user-grown Left-Rail Custom Boards (html_app, gallery, collection, dashboard, note).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "slug",
+    "title",
+    "icon",
+    "kind",
+    "pinned_to_rail",
+    "entry_path",
+    "data_bindings",
+    "allowed_actions"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]{2,48}$"
+    },
+    "slug": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]{2,48}$"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 48
+    },
+    "icon": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["html_app", "gallery", "collection", "dashboard", "note"]
+    },
+    "pinned_to_rail": {
+      "type": "boolean",
+      "default": true
+    },
+    "entry_path": {
+      "type": "string",
+      "pattern": "^library/[a-zA-Z0-9._/-]+$"
+    },
+    "data_bindings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "source", "readonly"],
+        "properties": {
+          "key": { "type": "string", "minLength": 1 },
+          "source": {
+            "type": "string",
+            "enum": ["goals", "library", "memories", "runs", "board_state"]
+          },
+          "readonly": { "type": "boolean", "default": true }
+        }
+      }
+    },
+    "allowed_actions": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": ["quote_to_chat", "update_board_state", "propose_goal", "request_approval"]
+      }
+    }
+  }
+}

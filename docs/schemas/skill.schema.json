@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ailora.cloud/schemas/skill.schema.json",
+  "title": "Ailora Vetted SKILL.md Manifest",
+  "description": "Schema for vetted SKILL.md frontmatter & runtime skill registry entries under $AILORA_DATA_DIR/config/skills/. Enforces least-privilege tool allowlists and pre-install static vetting.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "name",
+    "description",
+    "version",
+    "sha256",
+    "allowed_tools",
+    "egress_domains",
+    "vetting_status"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{1,63}$"
+    },
+    "description": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 400
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40
+    },
+    "license": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "author": {
+      "type": "string",
+      "maxLength": 120
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$",
+      "description": "Pinned SHA-256 digest of SKILL.md plus bundled scripts/references."
+    },
+    "allowed_tools": {
+      "type": "array",
+      "description": "Explicit least-privilege tool scopes; bare '*' wildcards are forbidden.",
+      "items": {
+        "type": "string",
+        "minLength": 2,
+        "maxLength": 96,
+        "pattern": "^(?!\\*$)[a-zA-Z0-9._:/()-]+$"
+      }
+    },
+    "egress_domains": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "string",
+        "minLength": 3,
+        "maxLength": 253,
+        "pattern": "^(?!\\*$)([a-z0-9-]+\\.)+[a-z]{2,}$"
+      }
+    },
+    "requires_approval_tiers": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": ["low", "medium", "high"]
+      }
+    },
+    "vetting_status": {
+      "type": "string",
+      "enum": ["verified", "untrusted_quarantined"]
+    },
+    "vetted_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

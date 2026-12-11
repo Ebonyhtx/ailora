@@ -1,0 +1,180 @@
+# 03 · Contracts, State Machines & Wire Protocols
+
+> **Document Status**: Authoritative v4.0 (2026-12-12)  
+> **Implementation Home**: All schemas live in `packages/protocol` using **`zod`** and are shared across `apps/server`, `apps/web`, and future v1.1 clients.
+
+---
+
+## 1. Internal Command & Capability Contracts
+
+### 1.1 Spawn Run Command (`Interaction → Orchestrator`)
+```typescript
+export interface SpawnRunCommand {
+  schema_version: '1.0';
+  idempotency_key: string;        // Deterministic per user turn / schedule tick
+  trace_id: string;               // Root correlation ID
+  thread_id: string;              // Target conversation (main or contextual branch)
+  session_key: string;            // "<agent>:<channel>:<user_identity>"
+  title: string;                  // Short title for Track & Attention Hub
+  intent: string;                 // Distilled goal
+  acceptance_criteria: string[];
+  mode: 'sop' | 'react';
+  sop_id?: string;
+  credential_scope: string[];     // Minimal allowed surrogate handles (cred://...)
+  constraints: {
+    max_rounds: number;           // Default: 12
+    max_cost_usd: number;
+    timeout_ms: number;           // Default: 3_600_000 (60m)
+    durability: 'async' | 'exit' | 'sync';
+  };
+  input_refs: string[];
+}
+```
+
+### 1.2 Step Execution & Interrupt Contract (`Capabilities → Orchestrator`)
+```typescript
+export interface StepExecutionResult {
+  step_id: string;
+  attempt: number;
+  status: 'succeeded' | 'failed' | 'interrupted';
+  summary: string;                // Max 500 chars; full summary in RESULT.md
+  outputs: Record<string, unknown>;
+  artifacts: Array<{
+    relative_path: string;        // Within tasks/<run-id>/
+    kind: 'markdown' | 'table' | 'code_diff' | 'mermaid' | 'html_preview' | 'media' | 'file';
+    mime_type: string;
+    bytes: number;
+    title: string;
+  }>;
+  error?: {
+    code: string;                 // Typed AiloraError code
+    retryable: boolean;
+    message: string;
+  };
+  interrupt?: InterruptSpec;
+}
+
+export interface InterruptSpec {
+  awaiting: 'approval' | 'choice' | 'browser_takeover' | 'clarification';
+  expires_at: string | null;
+  approval_request?: {
+    connector: string;
+    destination: string;
+    use_case: string;
+    impact_summary: string;       // Plain human summary: What + Impact + Cost
+    script_preview?: string;      // Collapsed behind "查看脚本"
+    risk_tier: 'low' | 'medium' | 'high';
+    allowed_scopes: Array<'once' | 'run' | 'always'>; // 'high' risk strictly enforces ['once'] only
+  };
+  choice_request?: {
+    multi: boolean;
+    prompt: string;
+    options: Array<{ id: string; label: string; meta?: string }>;
+  };
+}
+```
+
+---
+
+## 2. Durable Run State Machine
+
+```text
+                 ┌──────────────────────────┐
+                 │          queued          │
+                 └────────────┬─────────────┘
+                              │ lease acquired
+                              ▼
+     ┌──────────►┌──────────────────────────┐◄───────────┐
+     │           │         running          │            │
+     │ resume    └─┬──────────┬───────────┬─┘            │ bounded retry
+     │             │          │           │              │ (exp backoff)
+     │    interrupt│          │done       │fail/timeout  │
+     │             ▼          │           ▼              │
+     │  ┌──────────────────┐  │  ┌───────────────────┐   │
+     │  │awaiting_approval │  │  │  failed /         ├───┘
+     │  │  (or choice)     │  │  │  escalated        │
+     │  └─────────┬────────┘  │  └───────────────────┘
+     │            │           │
+     └────────────┘           ▼
+     (approved / selected)  ┌───────────┐
+           │                │ completed │
+           │ denied/expired └───────────┘
+           ▼
+     ┌───────────┐
+     │ cancelled │  (or paused for v1.1 checkpoint fork)
+     └───────────┘
+```
+
+### Mandatory Transition & UI Compression Rules
+1. **Atomic Persistence**: Every state transition executes inside `BEGIN IMMEDIATE` alongside `run_checkpoints` and `event_log` inserts.
+2. **Circuit Breaker**: Reopening an incident `(run_id, category, fingerprint)` **3 times** transitions the Run to `escalated` and informs the user concisely.
+3. **Card Resolution & Expiry (Ephemeral Chat Slips → Request Ledger)**:
+   - Deciding an `ApprovalCard` or `ChoiceCard` (single-select, multi-select, or theme confirmation) emits `card.updated` (`state = 'resolved'`), **smoothly dismisses the slip from the main conversation stream**, and leaves only Ailora & User dialogue bubbles in `#chatScroll`. Resolved approvals persist in **`Ailora 的请求`** inside Left Companion Folio (`requestLedger`).
+   - If TTL expires, `approval.status = 'expired'` removes the stale slip from the active main conversation stream and files it under **`Ailora 的请求`** (`已过期`); clicking an expired item in `Ailora 的请求` triggers `POST /api/cards/:id/interact`, waking Ailora to explain and cleanly issue a fresh pending slip into chat—never executing stale grants.
+
+---
+
+## 3. Client ↔ Brain Wire Protocol & `event_log` Sync
+
+Authentication is enforced according to client surface trust boundaries (never passing raw tokens in URL query strings):
+- **Web / PWA**: Authenticated via **`HttpOnly; Secure; SameSite=Strict` session cookie** paired with strict `Origin` header validation on all mutating routes (`POST` / `PATCH` / `DELETE`) and cookie-authenticated WebSocket upgrades. Raw bearer tokens NEVER touch `localStorage`.
+- **Native Mobile / Desktop / CLI**: Authenticated via `Authorization: Bearer <device_token>` stored in OS hardware-backed storage (`expo-secure-store` / OS Keychain).
+- **WebSocket (`GET /ws?since_seq=N`)**: Accepts Web session cookie, native `Authorization: Bearer` header, or a single-use 30-second opaque ticket minted via `POST /api/ws-ticket` (never raw `?token=...` query parameters).
+
+### 3.1 REST Endpoints (MVP)
+
+| Group | Endpoints | Notes |
+| :--- | :--- | :--- |
+| **Health & Focus** | `GET /healthz`<br>`GET /api/attention/capsule`<br>`PATCH /api/focus-mode` | Attention Capsule returns active approvals, unread Digests, unreviewed Sparks; Focus Mode toggles `deep_focus \| work \| life \| quiet` |
+| **Pairing, Tickets & Devices** | `POST /api/pairing/invites` · `POST /api/pairing/redeem`<br>`POST /api/ws-ticket`<br>`GET /api/devices` · `DELETE /api/devices/:id` | Server persists only `SHA-256(device_token)`; `ws-ticket` issues single-use 30s WebSocket upgrade ticket |
+| **Threads, Sparks & Chat** | `GET /api/threads` · `POST /api/threads` (`kind='branch'`) · `PATCH /api/threads/:id` · `DELETE /api/threads/:id`<br>`GET /api/threads/:id/messages` · `POST /api/threads/:id/messages`<br>`GET /api/sparks` · `POST /api/sparks` · `PATCH /api/sparks/:id` | Main thread cannot be deleted; branches anchor to optional `parent_message_id`; `client_mutation_id` enforces Outbox idempotency |
+| **Approvals & Cards** | `POST /api/approvals/:id/decide`<br>`POST /api/cards/:id/interact` | Out-of-band approval gateway; expired card clicks re-trigger dialogue |
+| **Receipts, Home, Boards & Mind** | `GET /api/messages/:id/receipt`<br>`GET /api/runs` · `GET /api/runs/:id`<br>`GET /api/goals` · `PATCH /api/goals/:id`<br>`GET /api/boards` · `POST /api/boards` · `PATCH /api/boards/:id` · `DELETE /api/boards/:id`<br>`GET /api/library` · `GET /api/library/:id/content` · `DELETE /api/library/:id`<br>`GET /api/fs/tree` · `GET /api/fs/file` | `/boards` manages user-grown Top Studio Ribbon Custom Boards (`pinned_to_rail`, `sort_order`, `archived_to_home_at` into `Ailora 的家`); `/runs/:id` powers `足迹` step inspection |
+| **Memory, Identity Docs & Search** | `GET /api/identity/files` · `PUT /api/identity/files/:name`<br>`GET /api/memory/claims` · `PATCH /api/memory/claims/:id` · `DELETE /api/memory/claims/:id`<br>`POST /api/memory/rollback`<br>`GET /api/search?q=...` | `/identity/files` serves `IDENTITY.md`, `SOUL.md`, `MEMORY.md` (`PUT` invokes `steward/` reconciler into `claims`); backend claims retain provenance & rollback |
+| **Settings & Backup** | `GET /api/settings` · `PATCH /api/settings`<br>`GET /api/usage/summary`<br>`POST /api/backup/export` · `POST /api/backup/restore` | Validates DTCG tokens + WCAG AA contrast before persistence |
+| **Delta Sync** | `GET /api/sync/events?since_seq=N` | Replays `event_log` deltas (`410 SyncCursorExpired` if >30d) |
+
+### 3.2 Multiplexed WebSocket (`GET /ws?since_seq=N`)
+- **Ephemeral Presence & Streams**: `presence.state` (`idle | listening | working | wait | quiet | done`), `avatar.updated`, `chat.delta`, `ping` / `pong` (`25s`).
+- **Sequenced `event_log` Events**: `{ seq, event_type, entity_type, entity_id, payload, is_tombstone }` covering `message.created`, `card.updated`, `capsule.updated`, `spark.updated`, `run.updated`, `run.step.updated`, `goal.updated`, `library.updated`, `board.updated`, `identity.updated`, `claim.updated`, `focus.updated`, `settings.updated`, `device.revoked`. Note: `run.step.updated` updates active step progress inside expanded `足迹` views without polluting main chat.
+
+### 3.3 Offline Outbox & Convergence
+- Clients write outgoing messages, Sparks, and card interactions into local persistent Outbox (`IndexedDB` on Web PWA, `expo-sqlite` on Mobile) with UUID `client_mutation_id`, rendering immediately with a subtle `待同步` marker.
+- On reconnect, Outbox flushes FIFO; server deduplicates via `client_mutation_id` unique constraint and WebSocket replays missed `event_log` rows from `since_seq`.
+- Stateful entities (`runs`, `approvals`, `claims`) are **server-authoritative**; mutable user labels use commit-ordered per-field LWW.
+
+### 3.4 Canonical Error Envelope, Cursor Pagination & Rate Limits
+- **Error Envelope**: All non-2xx JSON responses return `{ error: { code, message, retryable, trace_id, details? } }` where `code` maps to `AiloraError` (`docs/10-engineering-standards.md`).
+- **Cursor Pagination**: List endpoints (`messages`, `runs`, `claims`, `library`) accept `?cursor=<opaque>&limit=50` (hard max `limit=200`) and return `{ items, next_cursor }`.
+- **Pairing Anti-Brute-Force**: `POST /api/pairing/redeem` enforces max **5 failed attempts per invite/IP per 15 minutes** and automatically revokes an invite (`status = 'revoked'`) after **3 invalid secret/SAS attempts**.
+
+---
+
+## 4. Internal `sandbox-broker` & Lazy `ailora-browser` RPC Contracts
+
+All internal broker calls originate solely from `apps/server/src/capabilities/` on the private Docker `internal` bridge and authenticate via `X-Ailora-Broker-Token` compared in constant time (`crypto.timingSafeEqual`) against `AILORA_BROKER_SECRET`:
+
+- **`POST /v1/jobs/exec`**:
+  - Request: `{ job_id, run_id, image, command[], env_safe{}, timeout_ms, memory_mb, cpus, pids_limit, workspace_subdir }`.
+  - Broker enforces: `workspace_subdir` MUST match `^tasks/[a-zA-Z0-9_-]+$` (zero `..` traversal, clean host bind only); container MUST launch with `--network=none`, `--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`; captured `stdout`/`stderr` truncated cleanly at `512 KB`.
+- **`POST /v1/jobs/:job_id/kill`** & **`GET /v1/health`**: Terminates timed-out/cancelled jobs or reports Docker daemon connectivity & active sandbox count (`max 2`).
+- **`POST /v1/browser/acquire` & `POST /v1/browser/release`**: Reference-counted lazy start of `ailora-browser` CDP sidecar; stops container automatically after **5 minutes idle** (`0 MB` idle RAM).
+
+---
+
+## 5. Encrypted Backup Archive Manifest (`ailora-archive-v1.tar.zst.enc`)
+
+Portable client-side encrypted archives embed a top-level signed `manifest.json` verified prior to restore:
+```json
+{
+  "format_version": "1.0",
+  "schema_version": "0001",
+  "created_at": "2026-12-12T00:00:00Z",
+  "embedding_model": "default-local",
+  "embedding_dim": 768,
+  "includes_vault": false,
+  "files": [
+    { "path": "data/ailora.db", "bytes": 0, "sha256": "<64-hex>" }
+  ]
+}
+```

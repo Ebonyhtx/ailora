@@ -1,0 +1,10 @@
+# Default owner for Ailora repository
+* @Ebonyhtx
+
+# Architectural constitutions, schemas & security boundaries
+/AGENTS.md @Ebonyhtx
+/SECURITY.md @Ebonyhtx
+/docs/adr/ @Ebonyhtx
+/docs/schemas/ @Ebonyhtx
+/.github/ @Ebonyhtx
+/deploy/ @Ebonyhtx

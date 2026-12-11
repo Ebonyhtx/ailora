@@ -1,0 +1,30 @@
+{$AILORA_DOMAIN:localhost} {
+  encode zstd gzip
+
+  request_body {
+    max_size 25MB
+  }
+
+  header {
+    X-Content-Type-Options "nosniff"
+    Referrer-Policy "no-referrer"
+    X-Frame-Options "DENY"
+    Permissions-Policy "camera=(), microphone=(self), geolocation=()"
+    -Server
+  }
+
+  # WebSocket & SSE require zero proxy buffering
+  @realtime {
+    path /ws /api/sync/* /api/threads/*/stream
+  }
+
+  handle @realtime {
+    reverse_proxy ailora-core:8080 {
+      flush_interval -1
+    }
+  }
+
+  handle {
+    reverse_proxy ailora-core:8080
+  }
+}

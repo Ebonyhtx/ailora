@@ -1,0 +1,3968 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="light dark" />
+<script>
+try {
+  var savedScheme = localStorage.getItem('ailora-color-scheme');
+  if (savedScheme === 'light' || savedScheme === 'dark' || savedScheme === 'light dark') {
+    document.querySelector('meta[name="color-scheme"]').setAttribute('content', savedScheme);
+  }
+} catch (e) {}
+</script>
+<title>Ailora · 素笺案头</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg-l: #f5f0e6; --bg-d: #141210;
+  --chat-l: #f5f0e6; --chat-d: #141210;
+  --panel-l: #fbf8f1; --panel-d: #221e1a;
+  --panel2-l: #ece5d8; --panel2-d: #1e1b18;
+  --me-l: #2c2722; --me-d: #363029;
+  --ink-l: #26221d; --ink-d: #ede6da;
+  --muted-l: #776e64; --muted-d: #a1988c;
+  --faint-l: #a0968a; --faint-d: #6f685f;
+  --line-l: rgba(38, 34, 29, 0.085); --line-d: rgba(237, 230, 218, 0.09);
+  --accent-l: #496b5b; --accent-d: #7fa893;
+  --accent-soft-l: #e8efe9; --accent-soft-d: #1d2b24;
+  --coral-l: #c45a3b; --coral-d: #df7a5b;
+  --coral-deep-l: #a8462b; --coral-deep-d: #ec9377;
+  --coral-soft-l: #f7ebe6; --coral-soft-d: #30201a;
+  --green-l: #3d7457; --green-d: #67b98e;
+  --green-soft-l: #e7f1eb; --green-soft-d: #182b21;
+  --red-l: #b3453b; --red-d: #e47970;
+  --glass-l: rgba(251, 248, 241, 0.88); --glass-d: rgba(30, 26, 22, 0.88);
+  --sheen-l: rgba(255, 255, 255, 0.52); --sheen-d: rgba(255, 246, 232, 0.05);
+  --lamp-l: radial-gradient(72% 42% at 50% 0%, rgba(255, 250, 238, 0.74) 0%, rgba(245, 240, 230, 0) 100%);
+  --lamp-d: radial-gradient(72% 44% at 50% 0%, rgba(72, 54, 38, 0.24) 0%, rgba(20, 18, 16, 0) 100%);
+  --desk-l: linear-gradient(145deg, #e7dfd1 0%, #dcd2c1 100%);
+  --desk-d: linear-gradient(145deg, #0d0b0a 0%, #1a1714 100%);
+  --grain-op-l: 0.026; --grain-op-d: 0.032;
+
+  --bg: var(--bg-l); --chat-bg: var(--chat-l); --panel: var(--panel-l); --panel2: var(--panel2-l);
+  --me-bg: var(--me-l); --ink: var(--ink-l); --muted: var(--muted-l); --faint: var(--faint-l);
+  --line: var(--line-l); --accent: var(--accent-l); --accent-soft: var(--accent-soft-l);
+  --coral: var(--coral-l); --coral-deep: var(--coral-deep-l); --coral-soft: var(--coral-soft-l);
+  --green: var(--green-l); --green-soft: var(--green-soft-l); --red: var(--red-l);
+  --glass: var(--glass-l); --sheen: var(--sheen-l); --lamp: var(--lamp-l); --desk: var(--desk-l); --grain-op: var(--grain-op-l);
+  --shadow-soft: 0 2px 14px rgba(38, 34, 29, 0.045), 0 1px 3px rgba(38, 34, 29, 0.035);
+  --shadow-lift: 0 16px 44px -14px rgba(30, 24, 18, 0.16), 0 2px 8px rgba(30, 24, 18, 0.05);
+  --dur-micro: 150ms; --dur-trans: 300ms; --dur-panel: 480ms;
+  --ease: cubic-bezier(.16, 1, .3, 1);
+  --serif: "Noto Serif SC", "Songti SC", "STSong", "Source Han Serif SC", "Baskerville", "New York", Georgia, serif;
+  --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  scrollbar-color: rgba(130, 120, 108, 0.28) transparent;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: var(--bg-d); --chat-bg: var(--chat-d); --panel: var(--panel-d); --panel2: var(--panel2-d);
+    --me-bg: var(--me-d); --ink: var(--ink-d); --muted: var(--muted-d); --faint: var(--faint-d);
+    --line: var(--line-d); --accent: var(--accent-d); --accent-soft: var(--accent-soft-d);
+    --coral: var(--coral-d); --coral-deep: var(--coral-deep-d); --coral-soft: var(--coral-soft-d);
+    --green: var(--green-d); --green-soft: var(--green-soft-d); --red: var(--red-d);
+    --glass: var(--glass-d); --sheen: var(--sheen-d); --lamp: var(--lamp-d); --desk: var(--desk-d); --grain-op: var(--grain-op-d);
+    --shadow-soft: 0 2px 16px rgba(0, 0, 0, 0.26);
+    --shadow-lift: 0 20px 52px -14px rgba(0, 0, 0, 0.68);
+  }
+}
+
+@supports (color: light-dark(white, black)) {
+  :root {
+    --bg: light-dark(var(--bg-l), var(--bg-d));
+    --chat-bg: light-dark(var(--chat-l), var(--chat-d));
+    --panel: light-dark(var(--panel-l), var(--panel-d));
+    --panel2: light-dark(var(--panel2-l), var(--panel2-d));
+    --me-bg: light-dark(var(--me-l), var(--me-d));
+    --ink: light-dark(var(--ink-l), var(--ink-d));
+    --muted: light-dark(var(--muted-l), var(--muted-d));
+    --faint: light-dark(var(--faint-l), var(--faint-d));
+    --line: light-dark(var(--line-l), var(--line-d));
+    --accent: light-dark(var(--accent-l), var(--accent-d));
+    --accent-soft: light-dark(var(--accent-soft-l), var(--accent-soft-d));
+    --coral: light-dark(var(--coral-l), var(--coral-d));
+    --coral-deep: light-dark(var(--coral-deep-l), var(--coral-deep-d));
+    --coral-soft: light-dark(var(--coral-soft-l), var(--coral-soft-d));
+    --green: light-dark(var(--green-l), var(--green-d));
+    --green-soft: light-dark(var(--green-soft-l), var(--green-soft-d));
+    --red: light-dark(var(--red-l), var(--red-d));
+    --glass: light-dark(var(--glass-l), var(--glass-d));
+    --sheen: light-dark(var(--sheen-l), var(--sheen-d));
+  }
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+  --lamp: var(--lamp-d); --desk: var(--desk-d); --grain-op: var(--grain-op-d);
+}
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
+  --lamp: var(--lamp-l); --desk: var(--desk-l); --grain-op: var(--grain-op-l);
+}
+
+:root[data-warmth="amber"] {
+  --bg-l: #f9eedc; --chat-l: #f9eedc; --panel-l: #fff9ef; --panel2-l: #f0e1cb;
+  --bg-d: #18140f; --chat-d: #18140f; --panel-d: #262018; --panel2-d: #2d251c;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  font-family: var(--sans);
+  background: var(--bg);
+  color: var(--ink);
+  line-height: 1.72;
+  -webkit-font-smoothing: antialiased;
+}
+button { cursor: pointer; font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 10px; }
+
+/* Subtle Prototype Form Switcher */
+#protoSwitch {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 95;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--glass);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-soft);
+  opacity: 0.36;
+  transition: opacity var(--dur-trans) var(--ease), transform var(--dur-trans) var(--ease);
+}
+#protoSwitch:hover, #protoSwitch:focus-within { opacity: 1; transform: translateY(-2px); }
+.w-btn {
+  border: 0;
+  background: transparent;
+  border-radius: 999px;
+  padding: 6px 10px;
+  min-height: 36px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  transition: background var(--dur-micro) ease, color var(--dur-micro) ease, transform var(--dur-micro) ease;
+}
+.w-btn:hover { color: var(--ink); }
+.w-btn:active { transform: scale(0.95); }
+.w-btn.active { background: var(--panel); color: var(--ink); box-shadow: 0 1px 4px rgba(0,0,0,0.08); }
+.w-sep { width: 1px; height: 16px; background: var(--line); margin: 0 3px; }
+
+/* Stage & 4 Native Platform Silhouettes */
+#viewportHost {
+  height: 100dvh;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: var(--bg);
+}
+#viewportHost.backdrop-on { background: var(--desk); padding: 18px; }
+
+.stage-shell {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+  background: var(--chat-bg);
+  container-type: inline-size;
+  container-name: ailora-stage;
+}
+
+#viewportHost.backdrop-on .stage-shell.mode-desktop {
+  max-width: 1180px;
+  height: min(790px, calc(100dvh - 64px));
+  border-radius: 18px;
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-lift);
+}
+#viewportHost.backdrop-on .stage-shell.mode-mobile {
+  width: 390px;
+  height: min(830px, calc(100dvh - 44px));
+  border-radius: 46px;
+  border: 9px solid #1b1916;
+  box-shadow: var(--shadow-lift);
+}
+#viewportHost.backdrop-on .stage-shell.mode-sidepanel {
+  max-width: 1240px;
+  height: min(800px, calc(100dvh - 64px));
+  border-radius: 18px;
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-lift);
+  flex-direction: row;
+}
+
+.desktop-menubar, .desktop-titlebar, .mobile-bar, .mobile-pill, .browser-host-pane { display: none; }
+.stage-shell.mode-desktop .desktop-menubar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 28px;
+  padding: 0 14px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--glass);
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+.menubar-av-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.menubar-av-btn:hover { background: var(--panel2); }
+.mb-folio-portrait { width: 15px; height: 15px; border-radius: 50%; overflow: hidden; display: grid; place-items: center; }
+.mb-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); opacity: 0.65; }
+.mb-dot.wait { background: var(--coral); opacity: 1; }
+.mb-dot.work { background: var(--accent); opacity: 1; }
+.mb-dot.quiet { background: var(--accent); opacity: 0.7; }
+
+.stage-shell.mode-desktop .desktop-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 32px;
+  padding: 0 16px;
+  flex: none;
+}
+.traffic { display: flex; gap: 7px; }
+.traffic span { width: 11px; height: 11px; border-radius: 50%; display: block; opacity: 0.85; }
+.traffic span:nth-child(1) { background: #ec6a5e; }
+.traffic span:nth-child(2) { background: #f4bf4f; }
+.traffic span:nth-child(3) { background: #61c554; }
+
+.stage-shell.mode-mobile .mobile-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 26px 4px;
+  font-size: 12px;
+  font-weight: 700;
+  flex: none;
+  position: relative;
+}
+.dynamic-island {
+  position: absolute;
+  left: 50%;
+  top: 9px;
+  transform: translateX(-50%);
+  width: 96px;
+  height: 24px;
+  border-radius: 999px;
+  background: #141210;
+}
+.stage-shell.mode-mobile .mobile-pill {
+  display: flex;
+  justify-content: center;
+  padding: 4px 0 9px;
+  flex: none;
+}
+.stage-shell.mode-mobile .mobile-pill::after {
+  content: '';
+  width: 120px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--faint);
+  opacity: 0.36;
+}
+
+.stage-shell.mode-sidepanel .browser-host-pane {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+}
+.host-urlbar {
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.url-pill {
+  flex: 1;
+  background: var(--panel2);
+  border-radius: 999px;
+  padding: 5px 14px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.host-article {
+  flex: 1;
+  overflow-y: auto;
+  padding: 36px 46px 60px;
+  max-width: 680px;
+  margin: 0 auto;
+}
+.host-article h1 { font-family: var(--serif); font-size: 26px; line-height: 1.38; margin: 0 0 10px; font-weight: 600; }
+.host-para {
+  position: relative;
+  padding: 12px 15px;
+  margin: 10px -15px;
+  border-radius: 14px;
+  font-size: 15px;
+  color: var(--ink);
+  transition: background var(--dur-micro) ease;
+}
+.host-para:hover { background: var(--panel2); }
+.host-quote-btn {
+  opacity: 0;
+  border: 0;
+  background: var(--panel);
+  box-shadow: var(--shadow-soft);
+  border-radius: 999px;
+  padding: 5px 13px;
+  min-height: 36px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  margin-top: 8px;
+  transition: opacity var(--dur-micro) ease, transform var(--dur-micro) ease;
+}
+.host-para:hover .host-quote-btn, .host-para:focus-within .host-quote-btn { opacity: 1; }
+@media (hover: none) { .host-quote-btn { opacity: 1; } }
+.host-quote-btn:active { transform: scale(0.95); }
+
+.stage-shell.mode-sidepanel #ailoraApp {
+  width: 390px;
+  flex: none;
+  border-left: 1px solid var(--line);
+}
+
+/* Core Workspace + Soft Lamplight Wash + Tactile Paper Grain */
+#ailoraApp {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--lamp), var(--chat-bg);
+}
+#ailoraApp::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 65;
+  pointer-events: none;
+  opacity: var(--grain-op);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+}
+
+/* Pure Icon Buttons + Hover Tooltips */
+.ibtn {
+  position: relative;
+  min-width: 44px;
+  min-height: 44px;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  transition: background var(--dur-micro) ease, color var(--dur-micro) ease, transform var(--dur-micro) cubic-bezier(.22, 1.12, .36, 1);
+  transition-timing-function: ease, ease, linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1);
+}
+.ibtn svg { width: 18px; height: 18px; display: block; }
+.ibtn:hover { background: var(--panel2); color: var(--ink); }
+.ibtn:active { transform: scale(0.92); }
+.ibtn.on { background: var(--accent-soft); color: var(--accent); }
+.ibtn.sm { width: 38px; height: 38px; min-width: 38px; min-height: 38px; }
+.ibtn.sm svg { width: 16px; height: 16px; }
+
+[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  z-index: 200;
+  left: 50%;
+  top: calc(100% + 8px);
+  transform: translateX(-50%) translateY(-4px);
+  background: var(--me-bg);
+  color: #f7f3eb;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  padding: 6px 10px;
+  border-radius: 8px;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-micro) ease, transform var(--dur-micro) cubic-bezier(.22, 1.12, .36, 1);
+  transition-timing-function: ease, linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1);
+}
+[data-tip]:hover::after, [data-tip]:focus-visible::after { opacity: 1; transform: translateX(-50%) translateY(0); }
+[data-tip-pos="top"]::after { top: auto; bottom: calc(100% + 8px); transform: translateX(-50%) translateY(4px); }
+[data-tip-pos="top"]:hover::after, [data-tip-pos="top"]:focus-visible::after { transform: translateX(-50%) translateY(0); }
+[data-tip-pos="left"]::after { left: auto; right: calc(100% + 10px); top: 50%; transform: translateY(-50%) translateX(4px); }
+[data-tip-pos="left"]:hover::after, [data-tip-pos="left"]:focus-visible::after { transform: translateY(-50%) translateX(0); }
+
+/* Quiet Folio Header (#folioBar) */
+#folioBar {
+  position: relative;
+  z-index: 34;
+  height: 54px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 16px 0;
+  gap: 10px;
+  transition: opacity var(--dur-trans) var(--ease);
+}
+#folioBar.is-quiet-scroll { opacity: 0.72; }
+#folioBar:hover, #folioBar:focus-within { opacity: 1; }
+
+#ailoraAnchor {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 44px;
+  padding: 4px 12px 4px 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  transition: background var(--dur-micro) ease, transform var(--dur-micro) ease;
+}
+#ailoraAnchor:hover { background: var(--panel2); }
+#ailoraAnchor:active { transform: scale(0.96); }
+
+.anchor-portrait {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  padding: 3px;
+  box-shadow: var(--shadow-soft);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.anchor-portrait .av-slot { width: 100%; height: 100%; border-radius: 9px; overflow: hidden; display: grid; place-items: center; }
+.anchor-portrait .av-slot svg, .anchor-portrait .av-slot img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.anchor-text { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; }
+
+.seal-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--faint);
+  opacity: 0.7;
+  flex: none;
+  transition: background var(--dur-trans) ease, transform var(--dur-trans) ease, opacity var(--dur-trans) ease;
+}
+.anchor-portrait .seal-dot {
+  position: absolute;
+  right: -2px;
+  top: -2px;
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid var(--chat-bg);
+}
+#ailoraAnchor.is-wait .seal-dot { background: var(--coral); opacity: 1; }
+#ailoraAnchor.is-working .seal-dot { background: var(--accent); opacity: 1; }
+#ailoraAnchor.is-listening .seal-dot { background: var(--coral); opacity: 1; transform: scale(1.2); }
+#ailoraAnchor.is-quiet .seal-dot { background: var(--accent); opacity: 0.48; }
+#ailoraAnchor.is-done .seal-dot { background: var(--green); opacity: 1; }
+
+.anchor-brand {
+  font-family: var(--serif);
+  font-size: 16.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.1;
+  color: var(--ink);
+}
+.anchor-whisper {
+  font-family: var(--serif);
+  font-size: 11.5px;
+  color: var(--muted);
+  font-weight: 500;
+  line-height: 1.1;
+}
+.anchor-whisper:empty { display: none; }
+#ailoraAnchor.is-wait .anchor-whisper { color: var(--coral); }
+#ailoraAnchor.is-working .anchor-whisper { color: var(--accent); }
+
+/* Floating Studio Ribbon (#studioRibbon) */
+#studioRibbon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 5px;
+  border-radius: 999px;
+  background: var(--glass);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-soft);
+}
+#studioRibbon .ibtn { width: 38px; height: 38px; min-width: 38px; min-height: 38px; }
+.ribbon-div { width: 1px; height: 16px; background: var(--line); margin: 0 4px; flex: none; }
+#ribbonBoards { display: inline-flex; align-items: center; gap: 2px; }
+
+#deskActions { display: inline-flex; align-items: center; gap: 2px; }
+#mobileSearchBtn, #mobileMenuBtn, .mob-back { display: none; }
+#ailoraApp:not(.on-home) #spreadTrigger { opacity: 0; pointer-events: none; }
+
+/* Dedicated Main-Screen Living Desk Portrait (#deskPortrait on wide Web & Desktop Home) */
+#deskPortrait {
+  position: absolute;
+  left: 26px;
+  top: 76px;
+  width: 108px;
+  z-index: 16;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: scale(0.93) translateY(-4px);
+  transition: opacity var(--dur-trans) var(--ease), transform var(--dur-panel) cubic-bezier(.22, 1.12, .36, 1), visibility 0s linear var(--dur-trans);
+  transition-timing-function: var(--ease), linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1), linear;
+}
+.desk-portrait-wrap { position: relative; width: 84px; height: 84px; }
+.desk-portrait-btn {
+  width: 84px;
+  height: 84px;
+  border: 1px solid var(--line);
+  border-radius: 26px;
+  background: var(--panel);
+  padding: 7px;
+  box-shadow: var(--shadow-soft);
+  display: grid;
+  place-items: center;
+  transition: transform var(--dur-trans) cubic-bezier(.22, 1.12, .36, 1), border-color var(--dur-micro) ease, box-shadow var(--dur-trans) ease;
+  transition-timing-function: linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1), ease, ease;
+}
+.desk-portrait-btn:hover { transform: translateY(-2px) scale(1.03); border-color: var(--accent); }
+.desk-portrait-btn:active { transform: scale(0.95); }
+.desk-portrait-btn .av-slot { width: 100%; height: 100%; border-radius: 19px; overflow: hidden; display: grid; place-items: center; }
+.desk-portrait-btn .av-slot svg, .desk-portrait-btn .av-slot img { width: 100%; height: 100%; object-fit: cover; display: block; }
+#deskPortrait.is-wait .desk-portrait-btn { box-shadow: 0 0 0 2px rgba(196, 90, 59, 0.24), var(--shadow-soft); }
+#deskPortrait.is-listening .desk-portrait-btn { box-shadow: 0 0 0 2px rgba(73, 107, 91, 0.28), var(--shadow-soft); }
+#deskPortrait.is-done .av-svg .av-open, #deskPortrait.is-quiet .av-svg .av-open { display: none; }
+#deskPortrait.is-done .av-svg .av-shut, #deskPortrait.is-quiet .av-svg .av-shut { display: block; }
+
+#btnDeskSeedAvatar {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  box-shadow: var(--shadow-soft);
+  display: grid;
+  place-items: center;
+  opacity: 0.72;
+  transition: opacity var(--dur-micro) ease, transform var(--dur-micro) cubic-bezier(.22, 1.12, .36, 1), color var(--dur-micro) ease;
+  transition-timing-function: ease, linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1), ease;
+}
+#btnDeskSeedAvatar::before { content: ''; position: absolute; inset: -7px; }
+#btnDeskSeedAvatar svg { width: 13px; height: 13px; display: block; }
+#deskPortrait:hover #btnDeskSeedAvatar, #btnDeskSeedAvatar:focus-visible { opacity: 1; color: var(--ink); }
+#btnDeskSeedAvatar:hover { transform: scale(1.08); }
+#btnDeskSeedAvatar:active { transform: scale(0.92); }
+
+.desk-caption {
+  font-family: var(--serif);
+  font-size: 11.5px;
+  letter-spacing: 0.04em;
+  color: var(--faint);
+  text-align: center;
+  line-height: 1.4;
+}
+#deskPortrait.is-wait .desk-caption { color: var(--coral); }
+#deskPortrait.is-working .desk-caption { color: var(--accent); }
+
+@container ailora-stage (min-width: 980px) {
+  .stage-shell:not(.mode-mobile):not(.mode-sidepanel) #ailoraApp.on-home:not(.folio-open):not(.spread-open) #deskPortrait {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transform: none;
+    transition: opacity var(--dur-trans) var(--ease), transform var(--dur-panel) cubic-bezier(.22, 1.12, .36, 1), visibility 0s;
+    transition-timing-function: var(--ease), linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1), linear;
+  }
+  .stage-shell:not(.mode-mobile):not(.mode-sidepanel) #ailoraApp.on-home:not(.folio-open):not(.spread-open) #ailoraAnchor .anchor-portrait {
+    display: none;
+  }
+  .stage-shell:not(.mode-mobile):not(.mode-sidepanel) #ailoraApp.on-home:not(.folio-open):not(.spread-open) #ailoraAnchor .anchor-text {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+  }
+  .stage-shell:not(.mode-mobile):not(.mode-sidepanel) #ailoraApp:not(.on-home) #ailoraAnchor .seal-dot { display: none; }
+}
+
+/* Side Chats Popover (#sideChatPop anchored below Center Studio Ribbon) */
+#sideChatPop {
+  position: absolute;
+  left: 50%;
+  top: 56px;
+  width: min(296px, calc(100% - 36px));
+  z-index: 54;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  box-shadow: var(--shadow-lift);
+  padding: 8px;
+  transform-origin: top center;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateX(-50%) translateY(-6px) scale(0.95);
+  transition: opacity var(--dur-micro) ease, transform var(--dur-trans) cubic-bezier(.22, 1.12, .36, 1), visibility 0s linear var(--dur-trans);
+  transition-timing-function: ease, linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1), linear;
+}
+#sideChatPop.open {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0) scale(1);
+  transition: opacity var(--dur-micro) ease, transform var(--dur-trans) cubic-bezier(.22, 1.12, .36, 1), visibility 0s;
+  transition-timing-function: ease, linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1), linear;
+}
+.scp-empty { padding: 14px 8px; text-align: center; }
+.newside-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px dashed var(--line);
+  background: transparent;
+  border-radius: 999px;
+  padding: 8px 16px;
+  min-height: 44px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.newside-btn:hover { border-color: var(--accent); background: var(--panel2); }
+.conv-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-radius: 12px;
+  padding: 8px 10px;
+  font-size: 13.5px;
+  font-weight: 600;
+  background: transparent;
+  min-height: 44px;
+}
+.conv-row:hover { background: var(--panel2); }
+.conv-row.active { background: var(--accent-soft); color: var(--accent); }
+.conv-row .tt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conv-row .ct { font-size: 11px; color: var(--faint); font-weight: 400; }
+
+/* Main Stage & Asymmetric Open-Book Shift */
+#stageBody { flex: 1; min-height: 0; position: relative; display: flex; }
+#streamStage {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  position: relative;
+  z-index: 4;
+  transition: transform var(--dur-panel) cubic-bezier(.22, 1.12, .36, 1);
+  transition-timing-function: linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1);
+}
+@container ailora-stage (min-width: 1060px) {
+  #ailoraApp.folio-open #streamStage { transform: translateX(185px); }
+  #ailoraApp.spread-open #streamStage { transform: translateX(-185px); }
+}
+
+@keyframes sealPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(196, 90, 59, 0.42); }
+  50% { box-shadow: 0 0 0 6px rgba(196, 90, 59, 0.05); }
+}
+@keyframes sealWork {
+  0%, 100% { transform: scale(1); opacity: 0.75; }
+  50% { transform: scale(1.28); opacity: 1; }
+}
+@keyframes avBob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2.5px); } }
+@keyframes avBlink { 0%, 92%, 100% { transform: scaleY(1); } 96% { transform: scaleY(0.14); } }
+@keyframes dotPulse { 0%, 60%, 100% { transform: translateY(0); opacity: 0.35; } 30% { transform: translateY(-3px); opacity: 1; } }
+@keyframes waveBreath { 0%, 100% { transform: scaleY(0.45); opacity: 0.55; } 50% { transform: scaleY(1.15); opacity: 1; } }
+@keyframes stepSpin { to { transform: rotate(360deg); } }
+
+.step-spin {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--accent-soft);
+  border-top-color: var(--accent);
+  vertical-align: -2px;
+  margin-right: 6px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  #ailoraAnchor.is-wait .seal-dot { animation: sealPulse 2.6s ease-in-out infinite; }
+  #ailoraAnchor.is-working .seal-dot { animation: sealWork 1.4s ease-in-out infinite; }
+  #deskPortrait.is-working .av-slot, #companionFolio.is-working #infoAvatarBox { animation: avBob 1.3s ease-in-out infinite; }
+  #deskPortrait.is-idle .av-svg .av-open, #companionFolio.is-idle .av-svg .av-open { transform-origin: 32px 32px; animation: avBlink 5.4s ease-in-out infinite; }
+  .typing i { animation: dotPulse 1.1s ease-in-out infinite; }
+  .typing i:nth-child(2) { animation-delay: 150ms; }
+  .typing i:nth-child(3) { animation-delay: 300ms; }
+  .voice-wave span { animation: waveBreath 1.05s ease-in-out infinite; }
+  .voice-wave span:nth-child(2) { animation-delay: 140ms; }
+  .voice-wave span:nth-child(3) { animation-delay: 280ms; }
+  .voice-wave span:nth-child(4) { animation-delay: 180ms; }
+  .voice-wave span:nth-child(5) { animation-delay: 320ms; }
+  .step-spin { animation: stepSpin 0.9s linear infinite; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #streamStage, #companionFolio, #deskSpread, #mobileSpaceSheet, #deskPortrait,
+  #plusMenu, #sideChatPop, #ailoraAnchor, .ibtn, .btn-soft, .action-circle, .mcard {
+    transition-property: opacity, background-color, color, border-color, box-shadow;
+    transition-duration: 200ms;
+    transition-timing-function: ease;
+  }
+}
+
+/* Views */
+.view { display: none; flex: 1; min-height: 0; flex-direction: column; }
+.view.active { display: flex; }
+
+/* Pure Two-Voice Literary Stream (ZERO Avatars, ZERO Copy Buttons, ZERO Timestamps) */
+#chatScroll { flex: 1; overflow-y: auto; padding: 14px 22px 24px; scrollbar-width: thin; }
+.chat-col { max-width: 640px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
+
+.chapter-block {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 0 10px;
+}
+.chapter-line {
+  width: min(360px, 92%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+}
+.chapter-rule {
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+.seal-chop {
+  font-family: var(--serif);
+  font-size: 10px;
+  line-height: 1;
+  padding: 3px 4px;
+  border-radius: 3px;
+  border: 1px solid rgba(196, 90, 59, 0.45);
+  color: var(--coral);
+  letter-spacing: 0;
+}
+.chapter-date {
+  font-family: var(--serif);
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  color: var(--faint);
+}
+.chapter-sub {
+  font-family: var(--serif);
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  color: var(--faint);
+  opacity: 0.85;
+}
+
+.turn { display: flex; flex-direction: column; align-items: flex-start; }
+.turn.me { align-items: flex-end; }
+.bubble {
+  position: relative;
+  max-width: min(530px, 86%);
+  padding: 14px 19px 14px 22px;
+  border-radius: 4px 20px 20px 20px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: inset 0 1px 0 var(--sheen), var(--shadow-soft);
+  font-family: var(--serif);
+  font-size: 15.5px;
+  line-height: 1.92;
+  letter-spacing: 0.025em;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.turn:not(.me) .bubble:not(.typing)::before {
+  content: '';
+  position: absolute;
+  left: 9px;
+  top: 19px;
+  width: 2px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--accent);
+  opacity: 0.36;
+}
+.turn.me .bubble {
+  padding: 12px 17px;
+  background: var(--me-bg);
+  color: #f7f3eb;
+  border-color: transparent;
+  box-shadow: none;
+  font-family: var(--serif);
+  font-size: 14.8px;
+  line-height: 1.78;
+  letter-spacing: 0.02em;
+  border-radius: 20px 20px 4px 20px;
+}
+.tactile-photo { margin-bottom: 10px; border-radius: 12px; overflow: hidden; background: var(--panel2); padding: 5px; max-width: 240px; }
+.tactile-photo img { width: 100%; max-height: 180px; object-fit: cover; border-radius: 8px; display: block; }
+.tactile-photo figcaption { font-family: var(--serif); font-size: 11.5px; color: var(--muted); padding: 5px 4px 1px; }
+.clip-ref { margin-bottom: 8px; padding: 6px 10px; border-left: 2.5px solid var(--accent); background: rgba(255,255,255,0.08); border-radius: 8px; font-family: var(--sans); font-size: 12px; }
+
+.flow-meta { margin-top: 10px; font-family: var(--sans); font-size: 12px; color: var(--muted); }
+.flow-meta summary { cursor: pointer; font-weight: 600; list-style: none; }
+.flow-meta pre { margin: 6px 0 0; padding: 8px 10px; border-radius: 10px; background: var(--panel2); font-family: inherit; white-space: pre-wrap; line-height: 1.55; }
+
+.typing { display: inline-flex; gap: 5px; padding: 15px 18px; align-items: center; }
+.typing i { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); display: block; }
+
+/* Ephemeral Handcrafted Paper Slips (Auto-Dismiss Upon Resolution or Expiry) */
+.mcard {
+  width: min(530px, 94%);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-left: 2.5px solid var(--coral);
+  border-radius: 4px 20px 20px 18px;
+  padding: 16px 18px;
+  box-shadow: var(--shadow-soft);
+  transition: opacity 220ms ease, transform 240ms var(--ease), box-shadow var(--dur-trans) ease;
+}
+.mcard.is-soft { border-left-color: var(--accent); }
+.mcard.is-leaving { opacity: 0; transform: translateY(-6px) scale(0.98); pointer-events: none; }
+.mcard.flash { box-shadow: 0 0 0 2px var(--coral), var(--shadow-soft); }
+.mcard h5 {
+  margin: 0 0 6px;
+  font-family: var(--serif);
+  font-size: 15.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mcard .sub { font-size: 13px; color: var(--muted); line-height: 1.68; }
+.mcard .meta { margin-top: 10px; font-size: 11.5px; color: var(--faint); }
+.tag {
+  font-family: var(--sans);
+  font-size: 11px;
+  font-weight: 700;
+  border-radius: 999px;
+  padding: 2px 9px;
+  line-height: 1.5;
+  display: inline-block;
+}
+.tag.warm { background: var(--coral-soft); color: var(--coral); }
+.tag.grey { background: var(--panel2); color: var(--muted); }
+.tag.green { background: var(--green-soft); color: var(--green); }
+.tag.accent { background: var(--accent-soft); color: var(--accent); }
+
+.optrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 13px;
+  padding: 10px 13px;
+  margin-top: 8px;
+  font-size: 13.5px;
+  min-height: 44px;
+  transition: border-color var(--dur-micro) ease, background var(--dur-micro) ease, transform var(--dur-micro) ease;
+}
+.optrow:hover { border-color: var(--accent); background: var(--panel2); }
+.optrow:active { transform: scale(0.985); }
+.optrow.sel { border-color: var(--accent); background: var(--accent-soft); }
+.optrow .opt-label { flex: 1; min-width: 0; line-height: 1.48; }
+.optrow .radio { width: 17px; height: 17px; border-radius: 50%; border: 2px solid var(--faint); flex: none; display: grid; place-items: center; }
+.optrow.sel .radio { border-color: var(--accent); }
+.optrow.sel .radio::after { content: ''; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
+.optrow .chkbox { width: 17px; height: 17px; border-radius: 5px; border: 2px solid var(--faint); flex: none; display: grid; place-items: center; font-size: 11px; font-weight: 800; color: transparent; }
+.optrow.sel .chkbox { border-color: var(--accent); background: var(--accent); color: #fff; }
+.optrow .price { margin-left: auto; font-weight: 600; color: var(--muted); font-size: 12px; flex: none; }
+
+.cardbtns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 13px; }
+.btn-soft {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 999px;
+  padding: 8px 16px;
+  min-height: 44px;
+  font-family: var(--sans);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  transition: transform var(--dur-micro) ease, background var(--dur-micro) ease, opacity var(--dur-micro) ease;
+}
+.btn-soft:hover { background: var(--panel2); }
+.btn-soft:active { transform: scale(0.96); }
+.btn-coral { background: var(--coral); color: #fff; border-color: transparent; }
+.btn-coral:hover { background: var(--coral-deep); }
+.btn-ghost { border-color: transparent; background: transparent; color: var(--muted); padding: 8px 12px; }
+.card-detail { margin-top: 9px; font-size: 12.5px; color: var(--muted); }
+.card-detail summary { cursor: pointer; font-weight: 600; list-style: none; padding: 3px 0; }
+.card-detail p { margin: 6px 0 0; padding: 9px 11px; border-radius: 12px; background: var(--panel2); line-height: 1.6; }
+
+/* Compose Pill & Voice Bar */
+#composeArea { flex: none; padding: 6px 18px 18px; position: relative; }
+.compose-pill {
+  max-width: 640px;
+  margin: 0 auto;
+  background: var(--glass);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid var(--line);
+  border-radius: 26px;
+  padding: 5px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  box-shadow: var(--shadow-soft);
+}
+.compose-pill.is-hidden { display: none; }
+#stagedTray { display: none; align-items: center; gap: 8px; padding: 6px 8px 2px; }
+#stagedTray.open { display: flex; }
+.staged-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px 4px 5px;
+  border-radius: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  font-size: 12px;
+}
+.staged-chip img { width: 32px; height: 32px; border-radius: 8px; object-fit: cover; display: block; }
+.staged-rm { border: 0; background: transparent; color: var(--muted); font-weight: 700; padding: 4px 6px; }
+.compose-row { display: flex; align-items: flex-end; gap: 4px; width: 100%; }
+.compose-pill textarea {
+  flex: 1;
+  border: 0;
+  resize: none;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--serif);
+  font-size: 14.8px;
+  line-height: 1.5;
+  padding: 10px 6px;
+  min-height: 44px;
+  max-height: 116px;
+  outline: none;
+}
+.compose-pill textarea::placeholder { color: var(--faint); font-family: var(--serif); }
+.action-circle {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 50%;
+  border: 0;
+  display: grid;
+  place-items: center;
+  transition: background var(--dur-micro) ease, color var(--dur-micro) ease, transform var(--dur-micro) cubic-bezier(.22, 1.12, .36, 1);
+  transition-timing-function: ease, ease, linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1);
+}
+.action-circle.is-voice { background: var(--panel2); color: var(--muted); }
+.action-circle.is-voice:hover { color: var(--ink); }
+.action-circle.is-send { background: var(--coral); color: #fff; }
+.action-circle.is-send:hover { background: var(--coral-deep); }
+.action-circle:active { transform: scale(0.9); }
+
+#voiceBar {
+  display: none;
+  max-width: 640px;
+  margin: 0 auto;
+  background: var(--glass);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid var(--line);
+  border-radius: 26px;
+  padding: 8px 10px 8px 16px;
+  align-items: center;
+  gap: 12px;
+  box-shadow: var(--shadow-soft);
+}
+#voiceBar.open { display: flex; }
+.voice-wave { display: inline-flex; align-items: center; gap: 3px; height: 22px; flex: none; }
+.voice-wave span { display: block; width: 3px; height: 14px; border-radius: 999px; background: var(--coral); transform-origin: center; }
+.voice-text { flex: 1; min-width: 0; font-size: 13.5px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voice-privacy { display: block; font-size: 11px; color: var(--faint); }
+
+#plusMenu {
+  position: absolute;
+  left: 50%;
+  bottom: 82px;
+  transform-origin: bottom left;
+  transform: translateX(-50%) translateY(8px) scale(0.95);
+  width: min(352px, calc(100% - 36px));
+  background: var(--glass);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 8px;
+  box-shadow: var(--shadow-lift);
+  z-index: 36;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity var(--dur-micro) ease, transform var(--dur-trans) cubic-bezier(.22, 1.12, .36, 1), visibility 0s linear var(--dur-trans);
+  transition-timing-function: ease, linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1), linear;
+}
+#plusMenu.open {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0) scale(1);
+  transition: opacity var(--dur-micro) ease, transform var(--dur-trans) cubic-bezier(.22, 1.12, .36, 1), visibility 0s;
+  transition-timing-function: ease, linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1), linear;
+}
+.pm-item { width: 100%; border: 0; background: transparent; text-align: left; padding: 10px 12px; border-radius: 12px; font-size: 13.5px; min-height: 44px; }
+.pm-item:hover { background: var(--panel2); }
+.pm-sep { height: 1px; background: var(--line); margin: 4px 6px; }
+
+/* Page Views (惦记 / Ailora 的家 / 系统文件 / 文档 / 画板 / 设置) */
+.page-head { display: flex; align-items: center; gap: 10px; max-width: 720px; width: 100%; margin: 0 auto; padding: 10px 24px 8px; flex: none; }
+.page-head h2 { margin: 0; font-family: var(--serif); font-size: 22px; font-weight: 600; letter-spacing: 0.03em; }
+.page-head .sp { flex: 1; }
+.page-scroll { flex: 1; overflow-y: auto; padding: 4px 24px 36px; scrollbar-width: thin; }
+.page-col { max-width: 680px; margin: 0 auto; }
+.sec-ttl { font-family: var(--serif); font-size: 12.5px; font-weight: 600; color: var(--faint); letter-spacing: 0.1em; margin: 20px 0 8px; }
+.lit-num { font-family: var(--serif); font-size: 11px; color: var(--coral); opacity: 0.85; letter-spacing: 0.08em; margin-right: 6px; }
+
+.goal-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 15px;
+  border-radius: 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  margin-bottom: 8px;
+}
+.goal-row.done { opacity: 0.52; }
+.goal-row.done b { text-decoration: line-through; }
+.goal-body { flex: 1; min-width: 0; }
+.goal-body b { display: block; font-family: var(--serif); font-size: 14.5px; font-weight: 600; }
+.goal-body span { display: block; font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+.goal-subs { margin-top: 6px; padding-left: 12px; border-left: 2px solid var(--line); font-size: 12.5px; color: var(--muted); }
+
+.ctxmenu { position: relative; flex: none; }
+.ctxmenu .menu {
+  position: absolute;
+  right: 0;
+  top: 40px;
+  z-index: 60;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  box-shadow: var(--shadow-lift);
+  padding: 4px;
+  min-width: 132px;
+  display: none;
+}
+.ctxmenu .menu.show { display: block; }
+.ctxmenu .menu button {
+  display: flex;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 13px;
+  min-height: 36px;
+  align-items: center;
+}
+.ctxmenu .menu button:hover { background: var(--panel2); }
+.ctxmenu .menu button.danger { color: var(--red); }
+
+.lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; }
+.lib-card {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 18px;
+  padding: 16px;
+  text-align: left;
+  box-shadow: var(--shadow-soft);
+  transition: transform var(--dur-micro) ease;
+}
+.lib-card:hover { transform: translateY(-2px); }
+.lib-card b { display: block; font-family: var(--serif); font-size: 15px; margin-bottom: 4px; }
+.lib-card span { display: block; font-size: 12.5px; color: var(--muted); }
+
+.file-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 10px 12px;
+  border-radius: 12px;
+  min-height: 44px;
+  text-align: left;
+  font-size: 13.5px;
+}
+.file-row:hover { background: var(--panel); }
+.file-row.kid { padding-left: 34px; }
+.file-row .fs { font-size: 12px; color: var(--faint); }
+
+.doc-para {
+  padding: 13px 16px;
+  border-radius: 15px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  margin-bottom: 10px;
+}
+.doc-para b { display: block; font-family: var(--serif); font-size: 15px; }
+.doc-para p { margin: 5px 0 9px; font-size: 13.5px; color: var(--muted); line-height: 1.72; }
+
+.md-paper {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  padding: 22px 24px;
+  box-shadow: var(--shadow-soft);
+  white-space: pre-wrap;
+  font-family: var(--serif);
+  line-height: 1.92;
+  font-size: 15px;
+}
+.board-frame {
+  width: 100%;
+  height: 260px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+  margin-bottom: 12px;
+}
+
+/* Settings Rows & Switches */
+.set-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  margin-bottom: 8px;
+}
+.set-row .sb b { display: block; font-size: 14px; }
+.set-row .sb span { display: block; font-size: 12.5px; color: var(--muted); }
+.switch {
+  width: 46px;
+  height: 28px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--panel2);
+  position: relative;
+  flex: none;
+  transition: background var(--dur-micro) ease;
+}
+.switch::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.22);
+  transition: transform var(--dur-trans) cubic-bezier(.22, 1.12, .36, 1);
+  transition-timing-function: linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1);
+}
+.switch[aria-checked="true"] { background: var(--coral); }
+.switch[aria-checked="true"]::after { transform: translateX(18px); }
+
+/* Asymmetric Open-Book Dual Wings (#companionFolio on LEFT, #deskSpread on RIGHT) */
+#sheetScrim {
+  position: absolute;
+  inset: 0;
+  background: rgba(20, 18, 16, 0.24);
+  z-index: 38;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-trans) ease;
+}
+.wing-drawer {
+  position: absolute;
+  top: 8px;
+  bottom: 12px;
+  width: min(390px, calc(100% - 28px));
+  z-index: 42;
+  background: var(--glass);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  box-shadow: var(--shadow-lift);
+  display: flex;
+  flex-direction: column;
+  visibility: hidden;
+  transition: transform var(--dur-panel) cubic-bezier(.22, 1.12, .36, 1), visibility 0s linear var(--dur-panel);
+  transition-timing-function: linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1), linear;
+}
+#companionFolio { left: 14px; transform: translateX(-112%); }
+#deskSpread { right: 14px; transform: translateX(112%); }
+
+#ailoraApp.folio-open #companionFolio,
+#ailoraApp.spread-open #deskSpread {
+  transform: translateX(0);
+  visibility: visible;
+  transition: transform var(--dur-panel) cubic-bezier(.22, 1.12, .36, 1), visibility 0s;
+  transition-timing-function: linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1), linear;
+}
+
+.grabber { display: none; }
+.grabber::after { content: ''; width: 38px; height: 4px; border-radius: 999px; background: var(--faint); opacity: 0.45; }
+
+.drawer-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.drawer-head b { flex: 1; font-family: var(--serif); font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drawer-body { flex: 1; overflow-y: auto; padding: 14px 16px 26px; scrollbar-width: thin; }
+
+/* Companion Folio Header with Whisper-Seeded Edit Pen */
+.ib-top { display: flex; flex-direction: column; align-items: center; padding: 16px 16px 8px; position: relative; }
+.ib-top .ib-close { position: absolute; right: 10px; top: 10px; }
+.ib-avatar-wrap { position: relative; width: 84px; height: 84px; flex: none; }
+#infoAvatarBox { width: 84px; height: 84px; border-radius: 50%; background: var(--panel2); padding: 6px; display: grid; place-items: center; box-shadow: var(--shadow-soft); overflow: hidden; }
+#infoAvatarBox svg, #infoAvatarBox img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: 50%; }
+#companionFolio.is-done .av-svg .av-open,
+#companionFolio.is-quiet .av-svg .av-open { display: none; }
+#companionFolio.is-done .av-svg .av-shut,
+#companionFolio.is-quiet .av-svg .av-shut { display: block; }
+.av-svg .av-shut { display: none; }
+
+#btnSeedAvatar {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  box-shadow: var(--shadow-soft);
+  display: grid;
+  place-items: center;
+  transition: transform var(--dur-micro) cubic-bezier(.22, 1.12, .36, 1), color var(--dur-micro) ease;
+  transition-timing-function: linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1), ease;
+}
+#btnSeedAvatar::before { content: ''; position: absolute; inset: -6px; }
+#btnSeedAvatar svg { width: 14px; height: 14px; display: block; }
+#btnSeedAvatar:hover { color: var(--ink); transform: scale(1.06); }
+#btnSeedAvatar:active { transform: scale(0.92); }
+.ib-top-meta { display: flex; flex-direction: column; align-items: center; }
+.ib-name { margin-top: 9px; font-family: var(--serif); font-size: 17px; font-weight: 600; letter-spacing: 0.03em; }
+.ib-status { font-family: var(--serif); font-size: 12px; color: var(--muted); }
+.ib-tabs { display: flex; justify-content: center; gap: 6px; padding: 10px 14px 8px; border-bottom: 1px solid var(--line); }
+.folio-tab .tab-lbl { display: none; }
+
+/* Trace, Request & 3-File Identity Rows */
+.trace-row, .req-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  padding: 10px;
+  border-radius: 13px;
+  min-height: 44px;
+}
+.trace-row:hover, .req-row:hover { background: var(--panel); }
+.trace-row .ck { width: 24px; height: 24px; border-radius: 50%; background: var(--green-soft); color: var(--green); display: grid; place-items: center; font-size: 12px; flex: none; }
+.trace-row .ck.run { background: var(--accent-soft); color: var(--accent); }
+.trace-row b, .req-row b { display: block; font-size: 13.5px; }
+.trace-row span, .req-row span { display: block; font-size: 12px; color: var(--muted); }
+.trace-row time { margin-left: auto; font-size: 11px; color: var(--faint); flex: none; }
+.req-tag { margin-left: auto; flex: none; align-self: center; }
+
+.id-doc-card {
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 16px;
+  padding: 14px 16px;
+  margin-bottom: 10px;
+  min-height: 54px;
+  box-shadow: var(--shadow-soft);
+  transition: transform var(--dur-micro) ease, border-color var(--dur-micro) ease;
+}
+.id-doc-card:hover { transform: translateY(-1px); border-color: var(--accent); }
+.id-doc-card b { display: block; font-family: var(--serif); font-size: 15px; color: var(--ink); }
+.id-doc-card span { display: block; font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+.id-foot { font-size: 12px; color: var(--faint); margin-top: 10px; line-height: 1.65; }
+
+/* Crafted Mobile / Sidepanel Studio Sheet (#mobileSpaceSheet) */
+#mobileSpaceSheet {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(296px, 84%);
+  z-index: 46;
+  background: var(--glass);
+  backdrop-filter: blur(26px);
+  -webkit-backdrop-filter: blur(26px);
+  border-left: 1px solid var(--line);
+  padding: 14px 14px 16px;
+  display: flex;
+  flex-direction: column;
+  transform: translateX(108%);
+  visibility: hidden;
+  transition: transform var(--dur-panel) cubic-bezier(.22, 1.12, .36, 1), visibility 0s linear var(--dur-panel);
+  transition-timing-function: linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1), linear;
+}
+#ailoraApp.space-open #mobileSpaceSheet {
+  transform: translateX(0);
+  visibility: visible;
+  transition: transform var(--dur-panel) cubic-bezier(.22, 1.12, .36, 1), visibility 0s;
+  transition-timing-function: linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1), linear;
+}
+#ailoraApp.space-open #sheetScrim { opacity: 1; pointer-events: auto; z-index: 44; }
+.sheet-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 2px 10px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.sheet-title { font-family: var(--serif); font-size: 18px; font-weight: 600; letter-spacing: 0.04em; }
+.sheet-scroll { flex: 1; overflow-y: auto; padding: 6px 0 12px; scrollbar-width: thin; }
+.sheet-group-ttl { font-family: var(--serif); font-size: 11px; color: var(--faint); letter-spacing: 0.1em; padding: 12px 10px 4px; }
+.space-nav-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 13px;
+  font-family: var(--serif);
+  font-size: 15px;
+  font-weight: 600;
+  min-height: 46px;
+}
+.space-nav-btn svg { width: 17px; height: 17px; color: var(--muted); flex: none; }
+.space-nav-btn:hover { background: var(--panel2); }
+.space-nav-btn.on { background: var(--accent-soft); color: var(--accent); }
+.space-nav-btn.on svg { color: var(--accent); }
+.sheet-footer {
+  display: flex;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.sheet-foot-btn {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  border-radius: 13px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.sheet-foot-btn svg { width: 16px; height: 16px; color: var(--muted); }
+.sheet-foot-btn:hover { background: var(--panel2); }
+
+/* ========= Bespoke Mobile, Sidepanel & Compact (<=640px) Layout Ergonomics ========= */
+.stage-shell.mode-mobile #studioRibbon,
+.stage-shell.mode-mobile #spreadTrigger,
+.stage-shell.mode-mobile #btnSearch,
+.stage-shell.mode-mobile #btnSettings,
+.stage-shell.mode-sidepanel #studioRibbon,
+.stage-shell.mode-sidepanel #spreadTrigger,
+.stage-shell.mode-sidepanel #btnSearch,
+.stage-shell.mode-sidepanel #btnSettings { display: none; }
+
+.stage-shell.mode-mobile #mobileSearchBtn,
+.stage-shell.mode-mobile #mobileMenuBtn,
+.stage-shell.mode-mobile .mob-back,
+.stage-shell.mode-sidepanel #mobileSearchBtn,
+.stage-shell.mode-sidepanel #mobileMenuBtn,
+.stage-shell.mode-sidepanel .mob-back { display: grid; }
+
+.stage-shell.mode-mobile #folioBar,
+.stage-shell.mode-sidepanel #folioBar {
+  height: 56px;
+  padding: 4px 14px 8px;
+  background: var(--glass);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-bottom: 1px solid var(--line);
+}
+.stage-shell.mode-mobile #ailoraAnchor,
+.stage-shell.mode-sidepanel #ailoraAnchor {
+  padding: 3px 10px 3px 3px;
+  border-radius: 14px;
+}
+.stage-shell.mode-mobile #chatScroll,
+.stage-shell.mode-sidepanel #chatScroll { padding: 12px 14px 16px; }
+.stage-shell.mode-mobile .chat-col,
+.stage-shell.mode-sidepanel .chat-col { gap: 14px; }
+.stage-shell.mode-mobile .turn:not(.me) .bubble,
+.stage-shell.mode-sidepanel .turn:not(.me) .bubble {
+  max-width: 89%;
+  padding: 12px 16px 12px 19px;
+  font-size: 15px;
+  line-height: 1.82;
+}
+.stage-shell.mode-mobile .turn.me .bubble,
+.stage-shell.mode-sidepanel .turn.me .bubble {
+  max-width: 82%;
+  padding: 11px 15px;
+  font-size: 14.5px;
+  line-height: 1.68;
+}
+.stage-shell.mode-mobile .mcard,
+.stage-shell.mode-sidepanel .mcard { width: 100%; padding: 15px 15px; border-radius: 16px; }
+.stage-shell.mode-mobile .cardbtns .btn-soft,
+.stage-shell.mode-sidepanel .cardbtns .btn-soft { flex: 1; min-height: 46px; text-align: center; }
+
+.stage-shell.mode-mobile #composeArea,
+.stage-shell.mode-sidepanel #composeArea { padding: 6px 12px 6px; }
+.stage-shell.mode-mobile .compose-pill,
+.stage-shell.mode-sidepanel .compose-pill { border-radius: 24px; }
+.stage-shell.mode-mobile #plusMenu,
+.stage-shell.mode-sidepanel #plusMenu {
+  left: 12px;
+  right: 12px;
+  width: auto;
+  bottom: 70px;
+  transform-origin: bottom center;
+  transform: translateY(10px) scale(0.96);
+  border-radius: 22px;
+  padding: 10px;
+}
+.stage-shell.mode-mobile #plusMenu.open,
+.stage-shell.mode-sidepanel #plusMenu.open { transform: translateY(0) scale(1); }
+.stage-shell.mode-mobile #plusMenu .pm-item,
+.stage-shell.mode-sidepanel #plusMenu .pm-item { min-height: 48px; padding: 11px 14px; }
+
+.stage-shell.mode-mobile .page-head,
+.stage-shell.mode-sidepanel .page-head { padding: 10px 14px 8px; }
+.stage-shell.mode-mobile .page-scroll,
+.stage-shell.mode-sidepanel .page-scroll { padding: 4px 14px 28px; }
+.stage-shell.mode-mobile .lib-grid,
+.stage-shell.mode-sidepanel .lib-grid { grid-template-columns: 1fr; }
+.stage-shell.mode-mobile .set-row.is-stack,
+.stage-shell.mode-sidepanel .set-row.is-stack { flex-direction: column; align-items: stretch; }
+
+.stage-shell.mode-mobile #ailoraApp.folio-open #sheetScrim,
+.stage-shell.mode-mobile #ailoraApp.spread-open #sheetScrim,
+.stage-shell.mode-sidepanel #ailoraApp.folio-open #sheetScrim,
+.stage-shell.mode-sidepanel #ailoraApp.spread-open #sheetScrim {
+  opacity: 1;
+  pointer-events: auto;
+}
+.stage-shell.mode-mobile .wing-drawer,
+.stage-shell.mode-sidepanel .wing-drawer {
+  top: auto;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  height: 88%;
+  border-radius: 24px 24px 0 0;
+  transform: translateY(105%);
+}
+.stage-shell.mode-mobile #ailoraApp.folio-open #companionFolio,
+.stage-shell.mode-mobile #ailoraApp.spread-open #deskSpread,
+.stage-shell.mode-sidepanel #ailoraApp.folio-open #companionFolio,
+.stage-shell.mode-sidepanel #ailoraApp.spread-open #deskSpread { transform: translateY(22%); }
+.stage-shell.mode-mobile #ailoraApp.sheet-tall .wing-drawer,
+.stage-shell.mode-sidepanel #ailoraApp.sheet-tall .wing-drawer { transform: translateY(4%); }
+.stage-shell.mode-mobile .wing-drawer .drawer-body,
+.stage-shell.mode-sidepanel .wing-drawer .drawer-body { padding-bottom: 196px; }
+.stage-shell.mode-mobile #ailoraApp.sheet-tall .wing-drawer .drawer-body,
+.stage-shell.mode-sidepanel #ailoraApp.sheet-tall .wing-drawer .drawer-body { padding-bottom: 32px; }
+
+.stage-shell.mode-mobile .grabber,
+.stage-shell.mode-sidepanel .grabber { display: flex; justify-content: center; padding: 10px 0 2px; cursor: pointer; }
+
+.stage-shell.mode-mobile #companionFolio .ib-top,
+.stage-shell.mode-sidepanel #companionFolio .ib-top {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 48px 10px 16px;
+}
+.stage-shell.mode-mobile #companionFolio .ib-avatar-wrap,
+.stage-shell.mode-sidepanel #companionFolio .ib-avatar-wrap { width: 56px; height: 56px; }
+.stage-shell.mode-mobile #companionFolio #infoAvatarBox,
+.stage-shell.mode-sidepanel #companionFolio #infoAvatarBox { width: 56px; height: 56px; padding: 4px; }
+.stage-shell.mode-mobile #companionFolio #btnSeedAvatar,
+.stage-shell.mode-sidepanel #companionFolio #btnSeedAvatar { width: 28px; height: 28px; right: -4px; bottom: -4px; }
+.stage-shell.mode-mobile #companionFolio .ib-top-meta,
+.stage-shell.mode-sidepanel #companionFolio .ib-top-meta { align-items: flex-start; min-width: 0; }
+.stage-shell.mode-mobile #companionFolio .ib-name,
+.stage-shell.mode-sidepanel #companionFolio .ib-name { margin-top: 0; font-size: 16px; }
+.stage-shell.mode-mobile #companionFolio .ib-tabs,
+.stage-shell.mode-sidepanel #companionFolio .ib-tabs { padding: 8px 14px; gap: 6px; }
+.stage-shell.mode-mobile #companionFolio .folio-tab,
+.stage-shell.mode-sidepanel #companionFolio .folio-tab {
+  flex: 1;
+  width: auto;
+  height: 40px;
+  min-height: 40px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.stage-shell.mode-mobile #companionFolio .folio-tab .tab-lbl,
+.stage-shell.mode-sidepanel #companionFolio .folio-tab .tab-lbl { display: inline; }
+
+@container ailora-stage (max-width: 640px) {
+  #studioRibbon, #spreadTrigger, #btnSearch, #btnSettings { display: none !important; }
+  #mobileSearchBtn, #mobileMenuBtn, .mob-back { display: grid !important; }
+  #folioBar { height: 56px; padding: 4px 14px 8px; background: var(--glass); border-bottom: 1px solid var(--line); }
+  #chatScroll { padding: 12px 14px 16px; }
+  .mcard { width: 100%; }
+  .lib-grid { grid-template-columns: 1fr; }
+  .set-row.is-stack { flex-direction: column; align-items: stretch; }
+}
+
+/* Native <dialog> Modals */
+dialog {
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  background: var(--panel);
+  color: var(--ink);
+  padding: 0;
+  width: min(520px, calc(100vw - 32px));
+  max-height: 78dvh;
+  box-shadow: var(--shadow-lift);
+}
+dialog:modal { overscroll-behavior: contain; }
+dialog::backdrop { background: rgba(20, 18, 16, 0.36); backdrop-filter: blur(4px); overscroll-behavior: contain; }
+.dlg-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+.dlg-head h3 { margin: 0; font-family: var(--serif); font-size: 17px; font-weight: 600; }
+.dlg-body { padding: 14px 18px 20px; overflow-y: auto; max-height: 60dvh; }
+.clean-inp { width: 100%; border: 1px solid var(--line); border-radius: 14px; padding: 11px 14px; font: inherit; font-size: 14.5px; background: var(--panel2); color: var(--ink); margin-bottom: 12px; }
+.trace-summary { font-size: 13.5px; color: var(--muted); margin: 0 0 12px; line-height: 1.68; }
+.steps { list-style: none; margin: 4px 0 0; padding: 0; }
+.steps li { padding: 6px 0; font-size: 13.5px; color: var(--ink); display: flex; align-items: flex-start; gap: 6px; }
+.steps li.muted-step { color: var(--muted); }
+.worker-box { margin-top: 12px; background: var(--panel2); border-radius: 14px; padding: 12px 14px; font-size: 13px; }
+.face-ring { width: 60px; height: 60px; border-radius: 50%; border: 1.5px solid var(--coral); color: var(--coral); margin: 4px auto 14px; display: grid; place-items: center; font-size: 20px; }
+</style>
+</head>
+<body>
+<!-- Subtle Prototype Form Switcher -->
+<div id="protoSwitch" role="region" aria-label="原型形态与外观切换">
+  <button class="w-btn active" data-plat="web">网页</button>
+  <button class="w-btn" data-plat="desktop">桌面</button>
+  <button class="w-btn" data-plat="mobile">手机</button>
+  <button class="w-btn" data-plat="sidepanel">侧栏</button>
+  <span class="w-sep" aria-hidden="true"></span>
+  <button class="w-btn" id="btnThemeCycle" aria-label="切换浅色或深色">浅 · 深</button>
+</div>
+
+<main id="viewportHost">
+  <div id="stageShell" class="stage-shell mode-web">
+    <!-- Desktop Chrome -->
+    <div class="desktop-menubar">
+      <span>Ailora</span>
+      <span style="flex:1"></span>
+      <button class="menubar-av-btn" id="btnMenuAvatar" aria-label="翻开 Ailora 手札">
+        <span class="mb-folio-portrait av-hook"></span>
+        <span class="mb-dot wait" id="mbDot"></span>
+        <span id="mbLabel">等你点个头</span>
+      </button>
+      <button class="menubar-av-btn" id="btnOptSpace">⌥Space 随手说</button>
+    </div>
+    <div class="desktop-titlebar">
+      <div class="traffic" aria-hidden="true"><span></span><span></span><span></span></div>
+      <span style="font-family:var(--serif);font-size:12px;color:var(--faint)">Ailora</span>
+      <span style="width:36px"></span>
+    </div>
+
+    <!-- Mobile Chrome -->
+    <div class="mobile-bar" aria-hidden="true">
+      <span>09:35</span>
+      <span class="dynamic-island"></span>
+      <span>5G</span>
+    </div>
+
+    <!-- Sidepanel Host Webpage -->
+    <div class="browser-host-pane" aria-label="正在浏览的网页">
+      <div class="host-urlbar">
+        <span style="font-weight:700">正在浏览</span>
+        <div class="url-pill">shanghai-art-guide.example/winter-2026</div>
+      </div>
+      <article class="host-article">
+        <h1>上海冬季美术馆与建筑漫步指南</h1>
+        <p style="font-size:13px;color:var(--muted);margin-bottom:20px">点击任意一段的引用按钮，直接带着这段话在右侧和 Ailora 聊。</p>
+        <div class="host-para">
+          <div>西岸美术馆本周末正在举办「光影与空间结构」特展，周六上午 10:00 入场人流最少，建议从龙耀路站步行 8 分钟前往。</div>
+          <button class="host-quote-btn" data-host-quote="周六上午 10 点去西岸美术馆看光影特展顺路吗？" data-host-clip="西岸美术馆 · 周六 10:00 光影与空间结构特展">带进 Ailora 聊聊</button>
+        </div>
+        <div class="host-para">
+          <div>浦东美术馆近期夜间延时开放至 21:00，顶楼露台可以直接眺望外滩夜景，适合傍晚散步后顺道参观。</div>
+          <button class="host-quote-btn" data-host-quote="帮我记一下周六晚上如果顺路，去浦东美术馆顶楼看外滩夜景。" data-host-clip="浦东美术馆 · 夜间延时至 21:00">带进 Ailora 聊聊</button>
+        </div>
+      </article>
+    </div>
+
+    <!-- Core Ailora Surface (素笺案头 · 开卷双翼) -->
+    <div id="ailoraApp" class="on-home">
+      <!-- Borderless Floating Top Margin -->
+      <header id="folioBar" aria-label="案头顶栏">
+        <!-- Top-Left: Signature + Compact Living Portrait (Visible on Mobile / Sidepanel / Wings Open) -->
+        <button id="ailoraAnchor" class="is-wait" aria-label="翻开左侧 Ailora 伴侣手札">
+          <span class="anchor-portrait" aria-hidden="true">
+            <span class="av-slot av-hook"></span>
+            <span class="seal-dot"></span>
+          </span>
+          <span class="anchor-text">
+            <span class="anchor-brand">Ailora</span>
+            <span class="anchor-whisper" id="anchorWhisper">等你点个头</span>
+          </span>
+        </button>
+
+        <!-- Top-Center: Floating Studio Ribbon (Web & Desktop) -->
+        <nav id="studioRibbon" aria-label="书案导航">
+          <button class="ibtn on" id="mbChat" data-nav="home" data-tip="对话 · 旁聊" data-tip-pos="bottom" aria-label="对话与旁聊列表">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.5 0-3-.4-4.2-1.1L3 20l1.1-5.3A8.5 8.5 0 1 1 21 11.5z"/></svg>
+          </button>
+          <button class="ibtn" id="mbMind" data-nav="mind" data-tip="惦记" data-tip-pos="bottom" aria-label="惦记">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1" fill="currentColor"/></svg>
+          </button>
+          <button class="ibtn" id="mbHomeSpace" data-nav="homeSpace" data-tip="Ailora 的家" data-tip-pos="bottom" aria-label="Ailora 的家">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M9 21v-7h6v7"/></svg>
+          </button>
+          <span class="ribbon-div" aria-hidden="true"></span>
+          <div id="ribbonBoards"></div>
+          <button class="ibtn" id="btnSeedBoard" data-tip="加个画板" data-tip-pos="bottom" aria-label="加个画板">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+        </nav>
+
+        <!-- Top-Right: Spread Toggle, Search, Settings (or Mobile Search + Studio Sheet Trigger) -->
+        <div id="deskActions">
+          <button class="ibtn sm" id="spreadTrigger" data-tip="开卷对照" data-tip-pos="bottom" aria-label="在右侧对照查看惦记、文稿或画板">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H12v17H4.5A2.5 2.5 0 0 1 2 17.5z"/><path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H12v17h7.5A2.5 2.5 0 0 0 22 17.5z"/></svg>
+          </button>
+          <button class="ibtn sm" id="btnSearch" data-tip="翻找 ⌘K" data-tip-pos="bottom" aria-label="翻找 (Cmd/Ctrl+K)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>
+          </button>
+          <button class="ibtn sm" id="btnSettings" data-nav="settings" data-tip="设置" data-tip-pos="bottom" aria-label="设置">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.51 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></svg>
+          </button>
+          <button class="ibtn sm" id="mobileSearchBtn" aria-label="翻找">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>
+          </button>
+          <button class="ibtn sm" id="mobileMenuBtn" aria-label="打开书案目录">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 7h16M4 12h12M4 17h16"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Side Chats Popover (Opens below Center Studio Ribbon) -->
+      <div id="sideChatPop" role="dialog" aria-label="旁聊列表">
+        <div id="sideChatList"></div>
+      </div>
+
+      <!-- Stage Body + Living Desk Portrait + Asymmetric Dual Wings -->
+      <div id="stageBody">
+        <!-- Wide Web / Desktop Left-Margin Living Portrait (Zero Bubble Avatars) -->
+        <div id="deskPortrait" class="is-wait">
+          <div class="desk-portrait-wrap">
+            <button class="desk-portrait-btn" id="deskPortraitBtn" aria-label="翻开 Ailora 伴侣手札">
+              <span class="av-slot av-hook"></span>
+            </button>
+            <button id="btnDeskSeedAvatar" data-tip="换个模样" data-tip-pos="bottom" aria-label="回主对话修改虚拟形象">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+            </button>
+          </div>
+          <span class="desk-caption" id="deskCaption">等你点个头</span>
+        </div>
+
+        <!-- Mobile / Sidepanel Crafted Studio Sheet (Slides from RIGHT) -->
+        <aside id="mobileSpaceSheet" aria-label="书案目录">
+          <div class="sheet-top-row">
+            <span class="sheet-title">书案目录</span>
+            <button class="ibtn sm" id="mobileSheetClose" aria-label="关闭目录">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+          </div>
+          <div class="sheet-scroll">
+            <div class="sheet-group-ttl">对话与旁聊</div>
+            <button class="space-nav-btn on" data-nav="home">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.5 0-3-.4-4.2-1.1L3 20l1.1-5.3A8.5 8.5 0 1 1 21 11.5z"/></svg>
+              <span>主对话</span>
+            </button>
+            <button class="space-nav-btn" id="btnSheetNewSide">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+              <span>新建一页旁聊</span>
+            </button>
+            <div id="mobileSideChats"></div>
+
+            <div class="sheet-group-ttl">案头空间</div>
+            <button class="space-nav-btn" data-nav="mind">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1" fill="currentColor"/></svg>
+              <span>惦记</span>
+            </button>
+            <button class="space-nav-btn" data-nav="homeSpace">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M9 21v-7h6v7"/></svg>
+              <span>Ailora 的家</span>
+            </button>
+
+            <div class="sheet-group-ttl">我的画板</div>
+            <div id="mobileBoards"></div>
+            <button class="space-nav-btn" id="btnSheetSeedBoard">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+              <span>新建画板</span>
+            </button>
+          </div>
+          <div class="sheet-footer">
+            <button class="sheet-foot-btn" id="btnSheetSearch">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>
+              <span>翻找</span>
+            </button>
+            <button class="sheet-foot-btn" data-nav="settings">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.51 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></svg>
+              <span>设置</span>
+            </button>
+          </div>
+        </aside>
+
+        <!-- Main Stage -->
+        <div id="streamStage">
+          <!-- View: Home (Immersive Dialogue Stream, Ephemeral Slips Auto-Dismiss) -->
+          <section class="view active" id="view-home">
+            <div id="chatScroll"><div class="chat-col" id="chatCol"></div></div>
+
+            <div id="composeArea">
+              <input type="file" id="fileImgInp" accept="image/*" hidden />
+              <input type="file" id="fileAvatarInp" accept="image/*" hidden />
+              <div id="plusMenu" role="menu" aria-label="添加或快捷体验">
+                <button class="pm-item" data-act="send-img">发送一张图片</button>
+                <button class="pm-item" data-act="set-avatar">选一张图当 Ailora 的头像</button>
+                <div class="pm-sep"></div>
+                <button class="pm-item" data-try="把虚拟形象改成一只橘猫">试试：把虚拟形象改成一只橘猫</button>
+                <button class="pm-item" data-try="帮我加一个画板，用来追踪最近开发进度和待办">试试：帮我加一个开发画板</button>
+                <button class="pm-item" data-try="帮我列一份周末出行随身清单（多选）">试试：列一份周末出行清单（多选）</button>
+                <button class="pm-item" data-try="帮我查这周上海有什么展览">试试：帮我查这周上海展览（看足迹动态）</button>
+              </div>
+
+              <div id="voiceBar" aria-label="端侧语音输入">
+                <div class="voice-wave" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
+                <div style="flex:1;min-width:0">
+                  <div class="voice-text" id="voiceTranscript">正在听你说话…</div>
+                  <span class="voice-privacy">端侧识别 · 不上传云端</span>
+                </div>
+                <button class="btn-soft btn-ghost" id="btnVoiceCancel">取消</button>
+                <button class="btn-soft btn-coral" id="btnVoiceDone">说完了</button>
+              </div>
+
+              <div class="compose-pill" id="composePill">
+                <div id="stagedTray" aria-live="polite"></div>
+                <div class="compose-row">
+                  <button class="ibtn" id="btnPlus" data-tip="添加" data-tip-pos="top" aria-label="添加图片、头像或快捷输入" aria-expanded="false">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+                  </button>
+                  <textarea id="taInput" rows="1" placeholder="写两句，或者留个念头…" aria-label="输入消息"></textarea>
+                  <button class="action-circle is-voice" id="btnAction" aria-label="端侧语音输入">
+                    <svg id="iconVoice" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+                    <svg id="iconSend" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" style="display:none"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- View: 惦记 -->
+          <section class="view" id="view-mind">
+            <div class="page-head">
+              <button class="ibtn sm mob-back" data-nav="home" aria-label="回到对话">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m15 5-7 7 7 7"/></svg>
+              </button>
+              <h2>惦记</h2>
+              <span class="sp"></span>
+              <button class="ibtn sm" id="mindFold" data-tip="放到右页对照" data-tip-pos="left" aria-label="折叠到右侧开卷对照栏">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H12v17H4.5A2.5 2.5 0 0 1 2 17.5z"/><path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H12v17h7.5A2.5 2.5 0 0 0 22 17.5z"/></svg>
+              </button>
+            </div>
+            <div class="page-scroll"><div class="page-col" id="mindBody"></div></div>
+          </section>
+
+          <!-- View: Ailora 的家 (HOME / Library) -->
+          <section class="view" id="view-homeSpace">
+            <div class="page-head">
+              <button class="ibtn sm mob-back" data-nav="home" aria-label="回到对话">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m15 5-7 7 7 7"/></svg>
+              </button>
+              <h2>Ailora 的家</h2>
+              <span class="sp"></span>
+              <button class="ibtn sm" id="btnSysFiles" data-tip="系统文件" data-tip-pos="left" aria-label="查看系统文件">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+              </button>
+            </div>
+            <div class="page-scroll"><div class="page-col" id="homeSpaceBody"></div></div>
+          </section>
+
+          <!-- View: System Files -->
+          <section class="view" id="view-files">
+            <div class="page-head">
+              <button class="ibtn sm" data-nav="homeSpace" data-tip="返回" data-tip-pos="bottom" aria-label="返回 Ailora 的家">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m15 5-7 7 7 7"/></svg>
+              </button>
+              <h2>系统文件</h2>
+            </div>
+            <div class="page-scroll"><div class="page-col" id="filesBody"></div></div>
+          </section>
+
+          <!-- View: Custom Board (画板) -->
+          <section class="view" id="view-board">
+            <div class="page-head">
+              <button class="ibtn sm mob-back" data-nav="home" aria-label="回到对话">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m15 5-7 7 7 7"/></svg>
+              </button>
+              <h2 id="boardTitle">画板</h2>
+              <span class="sp"></span>
+              <button class="ibtn sm" id="boardFold" data-tip="放到右页对照" data-tip-pos="bottom" aria-label="折叠画板到右侧开卷对照栏">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H12v17H4.5A2.5 2.5 0 0 1 2 17.5z"/><path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H12v17h7.5A2.5 2.5 0 0 0 22 17.5z"/></svg>
+              </button>
+              <button class="ibtn sm" id="boardToHome" data-tip="收回到家" data-tip-pos="bottom" aria-label="把画板收回到 Ailora 的家">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M9 14l3 3 3-3"/></svg>
+              </button>
+              <button class="ibtn sm" id="boardRemove" data-tip="移除画板" data-tip-pos="left" aria-label="移除画板">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>
+              </button>
+            </div>
+            <div class="page-scroll"><div class="page-col" id="boardBody"></div></div>
+          </section>
+
+          <!-- View: Document & Identity Markdown Reader/Editor -->
+          <section class="view" id="view-doc">
+            <div class="page-head">
+              <button class="ibtn sm" id="docBack" data-tip="返回" data-tip-pos="bottom" aria-label="返回">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m15 5-7 7 7 7"/></svg>
+              </button>
+              <h2 id="docTitle">文档</h2>
+              <span class="sp"></span>
+              <button class="ibtn sm" id="docEditBtn" data-tip="编辑" data-tip-pos="bottom" aria-label="编辑文档" style="display:none">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+              </button>
+              <button class="ibtn sm" id="docFold" data-tip="放到右页对照" data-tip-pos="left" aria-label="折叠到右侧开卷对照栏">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H12v17H4.5A2.5 2.5 0 0 1 2 17.5z"/><path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H12v17h7.5A2.5 2.5 0 0 0 22 17.5z"/></svg>
+              </button>
+            </div>
+            <div class="page-scroll"><div class="page-col" id="docBody"></div></div>
+          </section>
+
+          <!-- View: Settings -->
+          <section class="view" id="view-settings">
+            <div class="page-head">
+              <button class="ibtn sm mob-back" data-nav="home" aria-label="回到对话">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m15 5-7 7 7 7"/></svg>
+              </button>
+              <h2>设置</h2>
+            </div>
+            <div class="page-scroll"><div class="page-col" id="settingsBody"></div></div>
+          </section>
+        </div>
+
+        <div id="sheetScrim"></div>
+
+        <!-- Left Wing: Companion Folio -->
+        <aside id="companionFolio" class="wing-drawer is-wait" aria-label="Ailora 伴侣手札">
+          <div class="grabber" data-grab aria-label="切换高度"></div>
+          <div class="ib-top">
+            <button class="ibtn sm ib-close" id="folioClose" data-tip="合上手札" data-tip-pos="left" aria-label="合上伴侣手札">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+            <div class="ib-avatar-wrap">
+              <div id="infoAvatarBox" class="av-hook"></div>
+              <button id="btnSeedAvatar" data-tip="换个模样" data-tip-pos="bottom" aria-label="回主对话修改虚拟形象">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+              </button>
+            </div>
+            <div class="ib-top-meta">
+              <div class="ib-name">Ailora</div>
+              <div class="ib-status" id="folioStatus">等你点个头</div>
+            </div>
+          </div>
+          <div class="ib-tabs" role="tablist" aria-label="手札页签">
+            <button class="ibtn folio-tab on" data-ibtab="trace" data-tip="足迹" data-tip-pos="bottom" role="tab" aria-label="足迹与要做的事">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"><path d="M4 6h16M4 12h10M4 18h13"/></svg>
+              <span class="tab-lbl">足迹</span>
+            </button>
+            <button class="ibtn folio-tab" data-ibtab="req" data-tip="Ailora 的请求" data-tip-pos="bottom" role="tab" aria-label="Ailora 的请求">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/><path d="m9 12 2 2 4-4"/></svg>
+              <span class="tab-lbl">请求</span>
+            </button>
+            <button class="ibtn folio-tab" data-ibtab="id" data-tip="身份" data-tip-pos="bottom" role="tab" aria-label="身份与三份手稿">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-3.5 4.5-5 8-5s6.5 1.5 8 5"/></svg>
+              <span class="tab-lbl">身份</span>
+            </button>
+          </div>
+          <div class="drawer-body" id="ibBody"></div>
+        </aside>
+
+        <!-- Right Wing: Open-Book Reading Spread -->
+        <aside id="deskSpread" class="wing-drawer" aria-label="右侧开卷对照栏">
+          <div class="grabber" data-grab aria-label="切换高度"></div>
+          <div class="drawer-head">
+            <b id="wbTitle">惦记</b>
+            <button class="ibtn sm" id="wbExpand" data-tip="展开为整页" data-tip-pos="bottom" aria-label="展开为整页">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+            </button>
+            <button class="ibtn sm" id="wbClose" data-tip="合上右页" data-tip-pos="left" aria-label="合上右侧对照栏">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+          </div>
+          <div class="drawer-body" id="wbBody"></div>
+        </aside>
+      </div>
+    </div>
+
+    <div class="mobile-pill" aria-hidden="true"></div>
+  </div>
+</main>
+
+<!-- Search Dialog -->
+<dialog id="dlgSearch" closedby="any" aria-labelledby="dlgSearchTitle">
+  <div class="dlg-head">
+    <h3 id="dlgSearchTitle">翻找</h3>
+    <button class="btn-soft" id="btnCloseSearch">关闭</button>
+  </div>
+  <div class="dlg-body">
+    <input class="clean-inp" id="searchInp" type="search" placeholder="搜聊过的话、惦记、画板、家里的文件或三份手稿…" aria-label="搜索关键词" />
+    <div id="searchResults"></div>
+  </div>
+</dialog>
+
+<!-- Trace Round Detail Dialog -->
+<dialog id="traceModal" closedby="any" aria-labelledby="tmTitle">
+  <div class="dlg-head">
+    <h3 id="tmTitle">足迹</h3>
+    <button class="btn-soft" id="btnCloseTrace">关闭</button>
+  </div>
+  <div class="dlg-body" id="tmBody"></div>
+</dialog>
+
+<!-- Desktop Quick-Whisper Dialog -->
+<dialog id="dlgWhisper" closedby="any" aria-labelledby="dlgWhisperTitle">
+  <div class="dlg-head">
+    <h3 id="dlgWhisperTitle">随手跟 Ailora 说一句</h3>
+    <button class="btn-soft" id="btnCloseWhisper">关闭</button>
+  </div>
+  <div class="dlg-body">
+    <input class="clean-inp" id="whisperInp" type="text" placeholder="发句话或记一件事…" aria-label="快速输入" />
+    <div style="display:flex;justify-content:flex-end;gap:8px">
+      <button class="btn-soft btn-coral" id="whisperSendBtn">发送</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- Mobile FaceID Dialog -->
+<dialog id="dlgFaceId" closedby="any" aria-labelledby="dlgFaceTitle">
+  <div class="dlg-head">
+    <h3 id="dlgFaceTitle">面容确认</h3>
+    <button class="btn-soft" id="btnCloseFace">取消</button>
+  </div>
+  <div class="dlg-body" style="text-align:center">
+    <div class="face-ring" aria-hidden="true">◎</div>
+    <p id="faceDesc" style="font-size:15px;font-weight:600;margin:0 0 6px"></p>
+    <p style="font-size:13px;color:var(--muted);margin:0 0 18px">涉及付款的决定，只在手机确认这一次。</p>
+    <button class="btn-soft btn-coral" id="facePassBtn" style="width:100%">通过面容并确认下单</button>
+  </div>
+</dialog>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ========= Customizable Living Portraits ========= */
+  var AVATARS = {
+    orb: {
+      name: '默认光晕',
+      svg: '<svg class="av-svg" viewBox="0 0 64 64" aria-hidden="true">'
+        + '<defs><radialGradient id="orbG" cx="38%" cy="32%" r="72%"><stop offset="0%" stop-color="#fff8ef"/><stop offset="58%" stop-color="#e8dfd0"/><stop offset="100%" stop-color="#b5a692"/></radialGradient></defs>'
+        + '<circle cx="32" cy="32" r="24" fill="url(#orbG)"/>'
+        + '<circle cx="32" cy="32" r="20" fill="none" stroke="#c45a3b" stroke-width="1.5" stroke-opacity="0.46"/>'
+        + '<path d="M16 38a17 17 0 0 0 32 0" fill="none" stroke="#496b5b" stroke-width="1.7" stroke-linecap="round" stroke-opacity="0.48"/>'
+        + '<g class="av-open"><circle cx="26.5" cy="31" r="2" fill="#26221d"/><circle cx="37.5" cy="31" r="2" fill="#26221d"/></g>'
+        + '<path class="av-shut" d="M24 31q2.5 2 5 0M35 31q2.5 2 5 0" stroke="#26221d" fill="none" stroke-width="1.9" stroke-linecap="round"/>'
+        + '</svg>'
+    },
+    cat: {
+      name: '橘猫',
+      svg: '<svg class="av-svg" viewBox="0 0 64 64" aria-hidden="true">'
+        + '<path d="M17 28L19 13l10 8h6l10-8 2 15a17 16 0 1 1-30 0z" fill="#e28d54"/>'
+        + '<ellipse cx="32" cy="41" rx="11" ry="8" fill="#faf4eb"/>'
+        + '<g class="av-open"><circle cx="25.5" cy="32" r="2.3" fill="#26221d"/><circle cx="38.5" cy="32" r="2.3" fill="#26221d"/><circle cx="26.3" cy="31.2" r=".8" fill="#fff"/><circle cx="39.3" cy="31.2" r=".8" fill="#fff"/></g>'
+        + '<path class="av-shut" d="M23 32q2.5 2 5 0M36 32q2.5 2 5 0" stroke="#26221d" fill="none" stroke-width="1.9" stroke-linecap="round"/>'
+        + '<path d="M30 36h4l-2 2.4z" fill="#c45a3b"/>'
+        + '</svg>'
+    },
+    bot: {
+      name: '陪伴机器人',
+      svg: '<svg class="av-svg" viewBox="0 0 64 64" aria-hidden="true">'
+        + '<rect x="14" y="18" width="36" height="30" rx="12" fill="#496b5b"/>'
+        + '<rect x="19" y="24" width="26" height="16" rx="7" fill="#1e2220"/>'
+        + '<path d="M32 18v-5" stroke="#496b5b" stroke-width="2.4" stroke-linecap="round"/><circle cx="32" cy="11" r="3" fill="#c45a3b"/>'
+        + '<g class="av-open"><circle cx="27" cy="32" r="2.4" fill="#df7a5b"/><circle cx="37" cy="32" r="2.4" fill="#df7a5b"/></g>'
+        + '<path class="av-shut" d="M24.5 32h5M34.5 32h5" stroke="#df7a5b" fill="none" stroke-width="2" stroke-linecap="round"/>'
+        + '</svg>'
+    },
+    fox: {
+      name: '小狐狸',
+      svg: '<svg class="av-svg" viewBox="0 0 64 64" aria-hidden="true">'
+        + '<path d="M16 14l10 10h12l10-10-1 18c0 10-7 17-15 17S17 42 17 32z" fill="#c45a3b"/>'
+        + '<path d="M18 33c4 7 9 13 14 14 5-1 10-7 14-14-4 3-9 5-14 5s-10-2-14-5z" fill="#f8f4ec"/>'
+        + '<g class="av-open"><circle cx="25.5" cy="31" r="2.2" fill="#26221d"/><circle cx="38.5" cy="31" r="2.2" fill="#26221d"/></g>'
+        + '<path class="av-shut" d="M23 31q2.5 2 5 0M36 31q2.5 2 5 0" stroke="#26221d" fill="none" stroke-width="1.9" stroke-linecap="round"/>'
+        + '<circle cx="32" cy="45" r="2" fill="#26221d"/>'
+        + '</svg>'
+    },
+    moon: {
+      name: '月牙',
+      svg: '<svg class="av-svg" viewBox="0 0 64 64" aria-hidden="true">'
+        + '<circle cx="32" cy="32" r="22" fill="#2f3b36"/>'
+        + '<path d="M36 17a14 14 0 1 0 11 22.5A11.5 11.5 0 0 1 36 17z" fill="#f1cf88"/>'
+        + '<circle cx="43" cy="23" r="1.8" fill="#f1cf88"/>'
+        + '<g class="av-open"><circle cx="27" cy="33" r="1.8" fill="#26221d"/></g>'
+        + '<path class="av-shut" d="M25 33q2 1.8 4 0" stroke="#26221d" fill="none" stroke-width="1.7" stroke-linecap="round"/>'
+        + '</svg>'
+    }
+  };
+
+  var BOARD_ICONS = {
+    journal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h6M8 17h4"/></svg>',
+    code: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m9 10-3 2 3 2M15 10l3 2-3 2"/></svg>',
+    spark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z"/></svg>'
+  };
+
+  var ZH_NUMS = ['〇一', '〇二', '〇三', '〇四', '〇五', '〇六', '〇七', '〇八', '〇九', '一〇'];
+
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    var isOut = function (e, dlg) {
+      var r = dlg.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    document.querySelectorAll('dialog[closedby="any"]').forEach(function (dlg) {
+      var downOut = false;
+      dlg.addEventListener('pointerdown', function (e) { downOut = isOut(e, dlg); });
+      dlg.addEventListener('pointerup', function (e) { if (downOut && isOut(e, dlg)) dlg.close(); });
+    });
+  }
+
+  /* ========= Unified App State Across All 4 Platforms ========= */
+  var voiceTimerId = null;
+  var activeRunTimerId = null;
+
+  var state = {
+    platform: 'web',
+    schemeIndex: 0,
+    schemes: [
+      { val: 'light dark', label: '浅 · 深' },
+      { val: 'light', label: '浅色' },
+      { val: 'dark', label: '深色' }
+    ],
+    avatarKey: 'orb',
+    customAvatarSrc: null,
+    prevAvatar: { key: 'orb', src: null },
+    presence: 'wait',
+    quietMode: false,
+    briefReplies: false,
+    view: 'home',
+    docKind: 'doc',
+    docId: 'doc-trip',
+    identityKey: 'SOUL.md',
+    editingIdentity: false,
+    docBackView: 'homeSpace',
+    activeWing: null, /* null | 'folio' | 'spread' */
+    ibTab: 'trace',
+    wbKind: 'mind', /* 'mind' | 'doc' | 'identity' | 'board' */
+    wbDocId: 'doc-trip',
+    wbIdentityKey: 'SOUL.md',
+    wbBoardId: 'brd-weekend',
+    activeBoardId: 'brd-weekend',
+    openTraceId: null,
+    activeThread: 'main',
+    stagedAttach: null,
+    flowToggles: {
+      thinking: false,
+      tools: false,
+      details: false
+    },
+    voice: {
+      active: false,
+      samples: ['帮我看一下', '帮我看一下这周上海有哪些美术馆展览值得去'],
+      step: 0
+    },
+    /* Request Ledger in Companion Folio (Includes Resolved & Expired Requests, Never Cluttering Main Stream) */
+    requestLedger: [
+      {
+        id: 'req-train',
+        cardMsgId: 'm-appr',
+        status: 'pending',
+        risk: 'high',
+        title: '订周六早上九点去上海的车票',
+        sub: 'G7031 · 二等座 ¥553 · 周六 09:00 出发，11:12 抵虹桥。用你常用的乘车人信息出一张票。',
+        detail: '只管这一次出票，不留任何免密代扣；花钱和对外发消息的事，每次都要你亲口点头。',
+        meta: '今晚 23:41 前有效'
+      },
+      {
+        id: 'req-mail',
+        cardMsgId: null,
+        status: 'expired',
+        risk: 'medium',
+        title: '清理 41 封旧通知邮件',
+        sub: '163 邮箱里堆了一个多月的纯通知信，扫掉不会碰你留着的任何文件夹。',
+        meta: '昨夜 21:04 留下的条子 · 已过时效（点按可重递）'
+      }
+    ],
+    /* Main Stream: Only Pure Dialogue Bubbles + Currently Active Unexpired Slips */
+    threads: {
+      main: [
+        { id: 'm-1', role: 'ailora', text: '早。昨晚到今早院里风大，屋里倒安静；杂七杂八的推送我顺手替你归好档了。ZCode 主仓库今早发了个小补丁，别的倒没什么要紧事。' },
+        { id: 'm-2', role: 'me', text: '主仓库动到配置了吗？' },
+        { id: 'm-3', role: 'ailora', text: '没有，只是把断线重连理顺了些，你手头的用法一点不用改。想翻这一轮的明细，点左边的画像或我的名字就能看。' },
+        {
+          id: 'm-pick', role: 'card', cardType: 'choice', picked: '',
+          title: '周六带爸妈吃饭，挑一家合口味的',
+          options: [
+            { label: '老灶台 · 清淡本帮，巷口走过去八分钟', price: '约 ¥120/位' },
+            { label: '临江渔家 · 鲜货现烧，开车一刻钟', price: '约 ¥180/位' },
+            { label: '巷子口面馆 · 暖汤手擀面，最省脚力', price: '约 ¥45/位' }
+          ]
+        },
+        {
+          id: 'm-appr', role: 'card', cardType: 'approval', ledgerId: 'req-train', status: 'pending', risk: 'high',
+          title: '订周六早上九点去上海的车票',
+          sub: 'G7031 · 二等座 ¥553 · 周六 09:00 出发，11:12 抵虹桥。用你常用的乘车人信息出一张票。',
+          detail: '只管这一次出票，不留任何免密代扣；花钱和对外发消息的事，每次都要你亲口点头。',
+          meta: '今晚 23:41 前有效 · 选妥或过期后自动收起'
+        }
+      ]
+    },
+    sideChats: [],
+    minds: [
+      { id: 'g-1', kind: 'track', title: 'ZCode 三个仓库更新', sub: '每天晨间看一次 · 今早主仓库有个小补丁', done: false, subs: [] },
+      { id: 'g-2', kind: 'track', title: 'Antigravity 重置通知', sub: '每两小时看一眼 · 尚无新公告', done: false, subs: [] },
+      { id: 'g-3', kind: 'todo', title: '打磨 Ailora 素笺案头与架构底座', sub: '四端交互与规矩定稿中', done: false, subs: [] },
+      { id: 'g-4', kind: 'todo', title: '周末买一袋猫砂', sub: '聊天里顺口记下的', done: false, subs: [] }
+    ],
+    boards: [
+      {
+        id: 'brd-weekend',
+        title: '周末画板',
+        icon: 'journal',
+        kind: 'note',
+        pinnedToRail: true,
+        sub: '随手收着这周想走走的地方、带在包里的书，随时可以摊到右页边看边聊。',
+        cards: [
+          { title: '西岸美术馆 · 光影与空间结构', text: '周六 10:00 入场最安静，龙耀路站走过去八分钟。' },
+          { title: '给爸妈留的清淡馆子', text: '老灶台（走过去八分钟）和临江渔家二选一。' },
+          { title: '车上读的书', text: '《空间诗学》第三章还没读完，刚好塞进随身包。' }
+        ]
+      }
+    ],
+    identityDocs: {
+      'IDENTITY.md': {
+        title: 'IDENTITY.md',
+        sub: '我是谁',
+        content: '# Ailora\n\n我是 Ailora，住在这个安静案头里陪你聊聊天、也替你把琐事接住的个人智能体。\n\n- 当前模样：默认光晕（点案头小像右下角的小笔，或在对话里说一声就能换）\n- 我守的分寸：花钱、删东西、对外发话，必须先递张条子等你亲口同意\n- 我习惯的步调：平时把零碎事收敛在背后，你不问我就不打扰'
+      },
+      'SOUL.md': {
+        title: 'SOUL.md',
+        sub: '性格与我眼里的你',
+        content: '# 说话的分寸\n\n像住在一个屋檐下、又各自守着书桌的旧友——有分寸、肯留白、不搬弄术语，也不说虚浮的客套话。\n\n# 我眼里的你\n\n你习惯提前把路留宽一点，做事偏好素净、少折腾；不太喜欢对着满屏的按钮与状态栏发呆，更愿意三两句话把心意和边界交代清楚。你对敷衍了事的器物没有耐心，但对真正放在心上的小事——一本书读到第几页、周六哪班车窗边安生、哪家馆子清淡合父母口味——总是记挂得很细。\n\n那些零碎的整理与记忆对账，我都收在案台背后自己消化，只在真需要你做个决定时，才轻声递一张条子过去，选妥了就悄悄收起来。'
+      },
+      'MEMORY.md': {
+        title: 'MEMORY.md',
+        sub: '心里的记忆',
+        content: '# 常记在心上的事\n\n- 出行习惯：周末去上海偏好周六早班 G 字头高铁，到虹桥站最顺脚\n- 家人偏好：带爸妈吃饭偏好清淡本帮菜，车程最好二十分钟以内\n- 工作关注：持续留意 ZCode 三个仓库的发布日志，只汇报真有改动之处\n- 安全红线：任何涉及付款、成批删信与对外发送的动作，永远不能悄悄执行\n\n（删掉一段对话不会抹掉这里记下的事；琐碎条目的合并、核对与归档全在后端静静完成。你想亲自改哪一段，直接点开编辑或和我说一声。）'
+      }
+    },
+    docs: {
+      'doc-trip': {
+        title: '周六上海车次对照',
+        meta: '家 · 交通备选',
+        paras: [
+          { title: 'G7031 二等座（顺脚）', text: '周六 09:00 出发 · 11:12 到上海虹桥 · ¥553，贴合你平时早班到虹桥的习惯。' },
+          { title: 'G7035 二等座', text: '周六 10:00 出发 · 12:18 到上海站 · ¥553，出门时间宽松一小时。' },
+          { title: 'D3141 二等座', text: '周六 08:25 出发 · 11:40 到上海南 · ¥410。' }
+        ]
+      },
+      'doc-digest': {
+        title: 'ZCode 更新摘要',
+        meta: '家 · 今早 09:26',
+        paras: [
+          { title: '主仓库 v2.4.1', text: '仅理顺了断线重连偶发卡顿，无配置文件与接口改动。' },
+          { title: '其余两个辅助仓库', text: '昨晚至今均无新提交。' }
+        ]
+      },
+      'doc-arch': {
+        title: 'Ailora 案头手记',
+        meta: '家 · 昨天',
+        paras: [
+          { title: '四平面与安全边界', text: '交互平面与持久编排、能力沙箱、后台记忆分离；授权网关与独立加密保险库守住敏感边界。' },
+          { title: '数据所有权', text: '单库 SQLite 事务真源加三文档身份映射，可随时打包加密备份带走。' }
+        ]
+      }
+    },
+    sysFiles: [
+      { name: 'memory', size: '文件夹', kid: false },
+      { name: 'IDENTITY.md', size: '0.4 KB', kid: true, idKey: 'IDENTITY.md' },
+      { name: 'SOUL.md', size: '0.8 KB', kid: true, idKey: 'SOUL.md' },
+      { name: 'MEMORY.md', size: '1.1 KB', kid: true, idKey: 'MEMORY.md' },
+      { name: 'config', size: '文件夹', kid: false },
+      { name: 'character.json', size: '1.2 KB', kid: true, preview: '当前模样、语气偏好与默认藏起的细节设置。' },
+      { name: 'boards/', size: '画板注册', kid: true, preview: '用户通过对话生长出来的定制画板与沙箱权限声明。' }
+    ],
+    scheduled: [
+      { title: 'ZCode 三个仓库每日巡检', sub: '每天 09:26 · 仅在有实质改动时说一声' },
+      { title: 'Antigravity 重置公告', sub: '每两小时 · 安静看一眼' }
+    ],
+    traces: [
+      {
+        id: 'tr-zcode',
+        title: '巡检 ZCode 三个仓库更新',
+        summary: '拉取了三个仓库的最新 release，确认主仓库 v2.4.1 只修补了重连稳定性，其余两库无提交。',
+        sub: '09:26 · 主仓库有小补丁',
+        time: '09:26',
+        bucket: '今天',
+        status: 'done',
+        steps: [
+          { label: '读取三个关注仓库的最新发布版本', state: 'done' },
+          { label: '对照昨日版本快照与配置项改动', state: 'done' },
+          { label: '收成一句简短晨报留在主对话里', state: 'done' }
+        ],
+        worker: { title: 'WORKER 01 · 变更核对', steps: ['拉取 v2.4.1 release notes', '确认零破坏性改动'] }
+      },
+      {
+        id: 'tr-mail',
+        title: '梳理 163 邮箱通知规则',
+        summary: '照你的口吻拟好 11 条通知归档规则并经确认启用，重要来信原封不动。',
+        sub: '昨夜 22:10 · 新增 11 条规则',
+        time: '昨夜 22:10',
+        bucket: '昨天',
+        status: 'done',
+        steps: [
+          { label: '翻看现有 4 条分类规则与白名单', state: 'done' },
+          { label: '草拟 11 条纯通知过滤规则并送你点头', state: 'done' },
+          { label: '确认后启用并留痕', state: 'done' }
+        ],
+        worker: null
+      }
+    ],
+    devices: [
+      { id: 'd-1', name: '当前电脑浏览器', sub: '此刻在线', current: true },
+      { id: 'd-2', name: '常用手机', sub: '半小时前同步过 · 已开面容确认', current: false }
+    ]
+  };
+
+  var $ = function (s) { return document.querySelector(s); };
+  var $$ = function (s) { return Array.prototype.slice.call(document.querySelectorAll(s)); };
+
+  /* ========= Avatars (Desk Portrait + Mobile Header + Folio + Desktop Menu Bar; Never Inside Bubbles) ========= */
+  function avatarMarkup() {
+    if (state.avatarKey === 'custom' && state.customAvatarSrc) {
+      return '<img src="' + state.customAvatarSrc + '" alt="Ailora 模样" />';
+    }
+    return (AVATARS[state.avatarKey] || AVATARS.orb).svg;
+  }
+  function renderAvatars() {
+    var html = avatarMarkup();
+    $$('.av-hook').forEach(function (el) { el.innerHTML = html; });
+  }
+  function setAvatar(key, customSrc) {
+    state.prevAvatar = { key: state.avatarKey, src: state.customAvatarSrc };
+    state.avatarKey = key;
+    if (customSrc !== undefined) state.customAvatarSrc = customSrc;
+    renderAvatars();
+  }
+
+  function updatePresenceUI() {
+    var hasPending = state.requestLedger.some(function (r) { return r.status === 'pending'; });
+    var hasRunning = state.traces.some(function (t) { return t.status === 'running'; });
+
+    if (state.presence !== 'done') {
+      if (state.quietMode) state.presence = 'quiet';
+      else if (hasRunning) state.presence = 'working';
+      else if (state.voice.active || ($('#taInput') === document.activeElement && $('#taInput').value.trim().length > 0)) state.presence = 'listening';
+      else state.presence = hasPending ? 'wait' : 'idle';
+    }
+
+    var an = $('#ailoraAnchor'), dp = $('#deskPortrait'), aw = $('#anchorWhisper'), dc = $('#deskCaption');
+    var mbDot = $('#mbDot'), mbLbl = $('#mbLabel'), fl = $('#companionFolio'), flSt = $('#folioStatus');
+    ['is-idle', 'is-listening', 'is-working', 'is-wait', 'is-quiet', 'is-done'].forEach(function (cls) {
+      an.classList.remove(cls);
+      dp.classList.remove(cls);
+      fl.classList.remove(cls);
+    });
+    an.classList.add('is-' + state.presence);
+    dp.classList.add('is-' + state.presence);
+    fl.classList.add('is-' + state.presence);
+    mbDot.classList.remove('wait', 'work', 'quiet');
+
+    if (state.presence === 'working') {
+      aw.textContent = '正在查…'; dc.textContent = '正在查着';
+      mbDot.classList.add('work'); mbLbl.textContent = '正在查'; flSt.textContent = '有一件事正按步查着，点足迹能看详情';
+    } else if (state.presence === 'listening') {
+      aw.textContent = '在听呢'; dc.textContent = '在听你写着';
+      mbLbl.textContent = '在听呢'; flSt.textContent = '正听你写着';
+    } else if (state.presence === 'quiet') {
+      aw.textContent = '静默中'; dc.textContent = '静默中';
+      mbDot.classList.add('quiet'); mbLbl.textContent = '静默中'; flSt.textContent = '先不拿琐事扰你';
+    } else if (state.presence === 'done') {
+      aw.textContent = '理好了'; dc.textContent = '理妥了';
+      mbLbl.textContent = '理好了'; flSt.textContent = '刚把那件事理完';
+    } else if (state.presence === 'wait') {
+      aw.textContent = '等你点个头'; dc.textContent = '等你点个头';
+      mbDot.classList.add('wait'); mbLbl.textContent = '等你点个头'; flSt.textContent = '有张条子正等你拿主意';
+    } else {
+      aw.textContent = ''; dc.textContent = '安生在侧';
+      mbLbl.textContent = '在书案边'; flSt.textContent = '安安静静在书案边';
+    }
+  }
+
+  /* ========= Render Peer Custom Boards on Top Studio Ribbon & Mobile Sheet ========= */
+  function renderRibbonBoards() {
+    var pinned = state.boards.filter(function (b) { return b.pinnedToRail; });
+    var deskBox = $('#ribbonBoards');
+    deskBox.innerHTML = '';
+    pinned.forEach(function (bd) {
+      var btn = document.createElement('button');
+      btn.className = 'ibtn' + (state.view === 'board' && state.activeBoardId === bd.id ? ' on' : '');
+      btn.setAttribute('data-tip', bd.title);
+      btn.setAttribute('data-tip-pos', 'bottom');
+      btn.setAttribute('aria-label', bd.title);
+      btn.innerHTML = BOARD_ICONS[bd.icon] || BOARD_ICONS.spark;
+      btn.addEventListener('click', function () { openBoardView(bd.id); });
+      deskBox.appendChild(btn);
+    });
+
+    var mobBox = $('#mobileBoards');
+    mobBox.innerHTML = '';
+    pinned.forEach(function (bd) {
+      var btn = document.createElement('button');
+      btn.className = 'space-nav-btn' + (state.view === 'board' && state.activeBoardId === bd.id ? ' on' : '');
+      btn.innerHTML = BOARD_ICONS[bd.icon] || BOARD_ICONS.spark;
+      var sp = document.createElement('span'); sp.textContent = bd.title;
+      btn.appendChild(sp);
+      btn.addEventListener('click', function () { openBoardView(bd.id); });
+      mobBox.appendChild(btn);
+    });
+
+    var scBox = $('#mobileSideChats');
+    if (scBox) {
+      scBox.innerHTML = '';
+      state.sideChats.forEach(function (sc) {
+        var btn = document.createElement('button');
+        btn.className = 'space-nav-btn' + (state.view === 'home' && state.activeThread === sc.id ? ' on' : '');
+        btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"><path d="M5 7h14M5 12h10M5 17h7"/></svg>';
+        var sp = document.createElement('span'); sp.textContent = sc.title;
+        btn.appendChild(sp);
+        btn.addEventListener('click', function () {
+          state.activeThread = sc.id;
+          switchView('home');
+          renderChat();
+        });
+        scBox.appendChild(btn);
+      });
+    }
+  }
+
+  function seedToChat(promptPrefix) {
+    setWing(null);
+    $('#ailoraApp').classList.remove('space-open');
+    state.activeThread = 'main';
+    switchView('home');
+    renderChat();
+    var ta = $('#taInput');
+    ta.value = promptPrefix;
+    ta.style.height = 'auto';
+    ta.style.height = Math.min(ta.scrollHeight, 116) + 'px';
+    syncComposeAction();
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+    updatePresenceUI();
+  }
+
+  /* ========= Compose Action Morph & Local-First Voice ========= */
+  function syncComposeAction() {
+    var ready = $('#taInput').value.trim().length > 0 || Boolean(state.stagedAttach);
+    var btn = $('#btnAction');
+    btn.classList.toggle('is-send', ready);
+    btn.classList.toggle('is-voice', !ready);
+    btn.setAttribute('aria-label', ready ? '发送' : '端侧语音输入');
+    $('#iconVoice').style.display = ready ? 'none' : 'block';
+    $('#iconSend').style.display = ready ? 'block' : 'none';
+  }
+
+  function renderStagedTray() {
+    var tray = $('#stagedTray');
+    tray.innerHTML = '';
+    if (!state.stagedAttach) {
+      tray.classList.remove('open');
+      syncComposeAction();
+      return;
+    }
+    var chip = document.createElement('div'); chip.className = 'staged-chip';
+    var img = document.createElement('img'); img.src = state.stagedAttach.src; img.alt = state.stagedAttach.label;
+    var lbl = document.createElement('span'); lbl.textContent = state.stagedAttach.label;
+    var rm = document.createElement('button'); rm.className = 'staged-rm'; rm.textContent = '×'; rm.setAttribute('aria-label', '移除图片');
+    rm.addEventListener('click', function () { state.stagedAttach = null; renderStagedTray(); });
+    chip.appendChild(img); chip.appendChild(lbl); chip.appendChild(rm);
+    tray.appendChild(chip);
+    tray.classList.add('open');
+    syncComposeAction();
+  }
+
+  function startVoiceBar() {
+    if (voiceTimerId) { clearInterval(voiceTimerId); voiceTimerId = null; }
+    state.voice.active = true;
+    state.voice.step = 0;
+    $('#voiceTranscript').textContent = '正在听你说话…';
+    $('#composePill').classList.add('is-hidden');
+    $('#voiceBar').classList.add('open');
+    updatePresenceUI();
+    voiceTimerId = setInterval(function () {
+      var list = state.voice.samples;
+      if (state.voice.step < list.length) {
+        $('#voiceTranscript').textContent = list[state.voice.step];
+        state.voice.step += 1;
+      } else {
+        clearInterval(voiceTimerId);
+        voiceTimerId = null;
+      }
+    }, 850);
+  }
+
+  function stopVoiceBar(commit) {
+    if (voiceTimerId) { clearInterval(voiceTimerId); voiceTimerId = null; }
+    var text = $('#voiceTranscript').textContent;
+    state.voice.active = false;
+    $('#voiceBar').classList.remove('open');
+    $('#composePill').classList.remove('is-hidden');
+    updatePresenceUI();
+    if (commit) {
+      sendMessage((text && text !== '正在听你说话…') ? text : state.voice.samples[state.voice.samples.length - 1]);
+    }
+  }
+
+  /* ========= Ephemeral Card Dismissal (Main Stream Shows Only Dialogue + Unresolved Slips) ========= */
+  function currentMsgs() {
+    if (!state.threads[state.activeThread]) state.threads[state.activeThread] = [];
+    return state.threads[state.activeThread];
+  }
+
+  function dismissCardFromChat(msgId, afterFn) {
+    var wrap = document.querySelector('#chatCol [data-msgid="' + msgId + '"]');
+    var cardEl = wrap && wrap.querySelector('.mcard');
+    var list = currentMsgs();
+    var finish = function () {
+      var idx = list.findIndex(function (m) { return m.id === msgId; });
+      if (idx >= 0) list.splice(idx, 1);
+      renderChat();
+      if (afterFn) afterFn();
+    };
+    if (cardEl) {
+      cardEl.classList.add('is-leaving');
+      setTimeout(finish, 230);
+    } else {
+      finish();
+    }
+  }
+
+  /* ========= Render Pure Chat Stream (Zero Avatars, Zero Copy Buttons, Zero Timestamps) ========= */
+  function renderChat() {
+    var col = $('#chatCol');
+    col.innerHTML = '';
+
+    var cb = document.createElement('div'); cb.className = 'chapter-block';
+    var cl = document.createElement('div'); cl.className = 'chapter-line';
+    var r1 = document.createElement('span'); r1.className = 'chapter-rule'; r1.setAttribute('aria-hidden', 'true');
+    var chop = document.createElement('span'); chop.className = 'seal-chop'; chop.setAttribute('aria-hidden', 'true');
+    chop.textContent = state.activeThread === 'main' ? '笺' : '页';
+    var cd = document.createElement('span'); cd.className = 'chapter-date';
+    cd.textContent = state.activeThread === 'main' ? '十二月十二日 · 冬晨' : '一页旁聊';
+    var r2 = document.createElement('span'); r2.className = 'chapter-rule'; r2.setAttribute('aria-hidden', 'true');
+    cl.appendChild(r1); cl.appendChild(chop); cl.appendChild(cd); cl.appendChild(r2);
+    var cs = document.createElement('div'); cs.className = 'chapter-sub';
+    cs.textContent = state.activeThread === 'main' ? '微霜 · 案头清净' : '另起一页 · 不扰正篇';
+    cb.appendChild(cl); cb.appendChild(cs);
+    col.appendChild(cb);
+
+    var msgs = currentMsgs();
+    if (!msgs.length) {
+      var emp = document.createElement('div');
+      emp.style.cssText = 'text-align:center;font-family:var(--serif);font-size:14px;color:var(--faint);padding:26px 0';
+      emp.textContent = '新铺开的一页纸，聊什么都不会带乱主对话。';
+      col.appendChild(emp);
+      return;
+    }
+
+    msgs.forEach(function (msg) {
+      if (msg.role === 'card') {
+        if (msg.status && msg.status !== 'pending') return;
+        var cw = document.createElement('div'); cw.className = 'turn'; cw.dataset.msgid = msg.id;
+        cw.appendChild(buildCard(msg));
+        col.appendChild(cw);
+        return;
+      }
+
+      var turn = document.createElement('div');
+      turn.className = 'turn' + (msg.role === 'me' ? ' me' : '');
+      turn.dataset.msgid = msg.id;
+
+      var bub = document.createElement('div'); bub.className = 'bubble';
+      if (msg.attach) {
+        var fig = document.createElement('figure'); fig.className = 'tactile-photo';
+        var img = document.createElement('img'); img.src = msg.attach.src; img.alt = msg.attach.label;
+        var cap = document.createElement('figcaption'); cap.textContent = msg.attach.label;
+        fig.appendChild(img); fig.appendChild(cap); bub.appendChild(fig);
+      }
+      if (msg.clip) {
+        var cr = document.createElement('div'); cr.className = 'clip-ref'; cr.textContent = '引用 · ' + msg.clip;
+        bub.appendChild(cr);
+      }
+      if (msg.typing) {
+        bub.className = 'bubble typing';
+        bub.innerHTML = '<i></i><i></i><i></i>';
+      } else {
+        var span = document.createElement('span'); span.textContent = msg.text;
+        bub.appendChild(span);
+        if (msg.flowMeta) {
+          var fd = document.createElement('details'); fd.className = 'flow-meta';
+          var fs = document.createElement('summary'); fs.textContent = '消息流细节（可在设置关闭）';
+          var fp = document.createElement('pre'); fp.textContent = msg.flowMeta;
+          fd.appendChild(fs); fd.appendChild(fp); bub.appendChild(fd);
+        }
+        if (msg.inlineBtns) {
+          var ib = document.createElement('div'); ib.className = 'cardbtns'; ib.style.marginTop = '10px';
+          msg.inlineBtns.forEach(function (spec) {
+            var b = document.createElement('button'); b.className = 'btn-soft'; b.style.minHeight = '36px'; b.style.padding = '5px 12px';
+            b.textContent = spec.label;
+            b.addEventListener('click', spec.fn);
+            ib.appendChild(b);
+          });
+          bub.appendChild(ib);
+        }
+      }
+
+      turn.appendChild(bub);
+      col.appendChild(turn);
+    });
+  }
+
+  function buildCard(msg) {
+    var c = document.createElement('div');
+    var softCls = (msg.cardType === 'choice' || msg.cardType === 'multi' || msg.cardType === 'theme') ? ' is-soft' : '';
+    c.className = 'mcard' + softCls;
+    c.id = 'card-' + msg.id;
+
+    var h = document.createElement('h5');
+    var ht = document.createElement('span'); ht.textContent = msg.title;
+    h.appendChild(ht);
+    if (msg.cardType === 'approval') {
+      var tg = document.createElement('span');
+      tg.className = 'tag warm'; tg.textContent = '等你点头';
+      h.appendChild(tg);
+    } else if (msg.cardType === 'multi') {
+      var mtg = document.createElement('span');
+      mtg.className = 'tag accent'; mtg.textContent = '可多选';
+      h.appendChild(mtg);
+    }
+    c.appendChild(h);
+
+    if (msg.sub) {
+      var sub = document.createElement('div'); sub.className = 'sub'; sub.textContent = msg.sub;
+      c.appendChild(sub);
+    }
+
+    if (msg.cardType === 'choice') {
+      msg.options.forEach(function (opt) {
+        var b = document.createElement('button');
+        b.className = 'optrow' + (msg.picked === opt.label ? ' sel' : '');
+        var r = document.createElement('span'); r.className = 'radio';
+        var l = document.createElement('span'); l.className = 'opt-label'; l.textContent = opt.label;
+        var p = document.createElement('span'); p.className = 'price'; p.textContent = opt.price;
+        b.appendChild(r); b.appendChild(l); b.appendChild(p);
+        b.addEventListener('click', function () {
+          msg.picked = opt.label;
+          b.classList.add('sel');
+          dismissCardFromChat(msg.id, function () {
+            replyWithTyping('记下了，这周末就定在「' + opt.label.split(' · ')[0] + '」。');
+          });
+        });
+        c.appendChild(b);
+      });
+      return c;
+    }
+
+    if (msg.cardType === 'multi') {
+      var picked = new Set(msg.pickedList || []);
+      var syncConfirmLabel = function (btn) {
+        btn.textContent = picked.size ? ('就带这 ' + picked.size + ' 样') : '暂不用清';
+      };
+      msg.options.forEach(function (opt) {
+        var b = document.createElement('button');
+        b.className = 'optrow' + (picked.has(opt.label) ? ' sel' : '');
+        var ck = document.createElement('span'); ck.className = 'chkbox'; ck.textContent = '✓';
+        var l = document.createElement('span'); l.className = 'opt-label'; l.textContent = opt.label;
+        var n = document.createElement('span'); n.className = 'price'; n.textContent = opt.note;
+        b.appendChild(ck); b.appendChild(l); b.appendChild(n);
+        b.addEventListener('click', function () {
+          if (picked.has(opt.label)) picked.delete(opt.label);
+          else picked.add(opt.label);
+          b.classList.toggle('sel', picked.has(opt.label));
+          msg.pickedList = Array.from(picked);
+          syncConfirmLabel(doneBtn);
+        });
+        c.appendChild(b);
+      });
+      var macts = document.createElement('div'); macts.className = 'cardbtns';
+      var doneBtn = document.createElement('button'); doneBtn.className = 'btn-soft btn-coral';
+      syncConfirmLabel(doneBtn);
+      doneBtn.addEventListener('click', function () {
+        var chosen = Array.from(picked);
+        dismissCardFromChat(msg.id, function () {
+          replyWithTyping(chosen.length
+            ? ('记好了，顺手把「' + chosen.join('、') + '」添进周末画板里。')
+            : '好，那就轻松出门，先不另立清单。');
+        });
+      });
+      macts.appendChild(doneBtn);
+      c.appendChild(macts);
+      return c;
+    }
+
+    if (msg.cardType === 'theme') {
+      var tb = document.createElement('div'); tb.className = 'cardbtns';
+      var ap = document.createElement('button'); ap.className = 'btn-soft btn-coral'; ap.textContent = '换上暖纸色';
+      ap.addEventListener('click', function () {
+        document.documentElement.setAttribute('data-warmth', 'amber');
+        dismissCardFromChat(msg.id, function () { replyWithTyping('案头已经换上暖一点的蜡纸底色。'); });
+      });
+      var rv = document.createElement('button'); rv.className = 'btn-soft'; rv.textContent = '留回原色';
+      rv.addEventListener('click', function () {
+        document.documentElement.removeAttribute('data-warmth');
+        dismissCardFromChat(msg.id, function () { replyWithTyping('仍旧用本来的素宣底色。'); });
+      });
+      tb.appendChild(ap); tb.appendChild(rv);
+      c.appendChild(tb);
+      return c;
+    }
+
+    if (msg.detail) {
+      var det = document.createElement('details'); det.className = 'card-detail';
+      var sum = document.createElement('summary'); sum.textContent = '细看一眼';
+      var dp = document.createElement('p'); dp.textContent = msg.detail;
+      det.appendChild(sum); det.appendChild(dp);
+      c.appendChild(det);
+    }
+
+    var acts = document.createElement('div'); acts.className = 'cardbtns';
+    var ok = document.createElement('button'); ok.className = 'btn-soft btn-coral';
+    ok.textContent = '同意 · 就这一次';
+    ok.addEventListener('click', function () { decideApproval(msg, true); });
+
+    var no = document.createElement('button'); no.className = 'btn-soft'; no.style.color = 'var(--red)';
+    no.textContent = '先不了';
+    no.addEventListener('click', function () { decideApproval(msg, false); });
+
+    acts.appendChild(ok); acts.appendChild(no);
+    c.appendChild(acts);
+
+    if (msg.meta) {
+      var mt = document.createElement('div'); mt.className = 'meta'; mt.textContent = msg.meta;
+      c.appendChild(mt);
+    }
+    return c;
+  }
+
+  var pendingFaceCb = null;
+  function decideApproval(msg, accept) {
+    var finish = function () {
+      var rec = state.requestLedger.find(function (r) { return r.id === msg.ledgerId || r.cardMsgId === msg.id; });
+      if (rec) {
+        rec.status = accept ? 'approved' : 'denied';
+        rec.cardMsgId = null;
+      }
+
+      if (!accept) {
+        updatePresenceUI();
+        if (state.activeWing === 'folio' && state.ibTab === 'req') renderFolio();
+        dismissCardFromChat(msg.id, function () {
+          replyWithTyping('好，先不动它。过两天想去了随时说一声。');
+        });
+        return;
+      }
+
+      state.presence = 'working';
+      updatePresenceUI();
+      if (state.activeWing === 'folio' && state.ibTab === 'req') renderFolio();
+      dismissCardFromChat(msg.id, function () {
+        setTimeout(function () {
+          state.presence = 'done';
+          updatePresenceUI();
+          replyWithTyping(msg.risk === 'high'
+            ? '办好了，周六早上九点的 G7031 二等座，行程单我顺手替你收进「Ailora 的家」了。'
+            : '清理妥当了，41 封旧通知信已经扫掉，你的分类规则一点没碰。');
+          setTimeout(function () { state.presence = 'idle'; updatePresenceUI(); }, 1400);
+        }, 520);
+      });
+    };
+
+    if (accept && msg.risk === 'high' && state.platform === 'mobile') {
+      $('#faceDesc').textContent = msg.title + ' · ¥553';
+      pendingFaceCb = finish;
+      $('#dlgFaceId').showModal();
+      return;
+    }
+    finish();
+  }
+
+  $('#facePassBtn').addEventListener('click', function () {
+    $('#dlgFaceId').close();
+    if (pendingFaceCb) { var cb = pendingFaceCb; pendingFaceCb = null; cb(); }
+  });
+
+  function scrollBottom() {
+    var sc = $('#chatScroll');
+    sc.scrollTop = sc.scrollHeight;
+  }
+
+  function buildFlowMetaText(intentLabel) {
+    var parts = [];
+    if (state.flowToggles.thinking) parts.push('思考：顺着平时的出行和读物习惯想想（' + intentLabel + '）');
+    if (state.flowToggles.tools) parts.push('工具：翻阅本地日程与喜好记录');
+    if (state.flowToggles.details) parts.push('细节：只读回答，未碰外部动作');
+    return parts.length ? parts.join('\n') : null;
+  }
+
+  function replyWithTyping(rawText, afterFn, opts) {
+    var o = opts || {};
+    var text = state.briefReplies ? rawText.split('。')[0] + '。' : rawText;
+    var list = currentMsgs();
+    var tp = { id: 'tp-' + Date.now(), role: 'ailora', typing: true };
+    list.push(tp);
+    renderChat();
+    scrollBottom();
+
+    setTimeout(function () {
+      var idx = list.indexOf(tp);
+      if (idx >= 0) list.splice(idx, 1);
+      list.push({
+        id: 'm-' + Date.now() + Math.random().toString(16).slice(2, 5),
+        role: 'ailora',
+        text: text,
+        flowMeta: buildFlowMetaText(o.intent || '日常对话'),
+        inlineBtns: o.inlineBtns || null
+      });
+      renderChat();
+      scrollBottom();
+      if (afterFn) afterFn();
+    }, 340);
+  }
+
+  /* ========= Live Active Round Progress (Visible ONLY Inside 足迹 Modal When Opened) ========= */
+  function startLiveRun(title, summaryDone, stepLabels, finalReply) {
+    if (activeRunTimerId) { clearTimeout(activeRunTimerId); activeRunTimerId = null; }
+    var tr = {
+      id: 'tr-' + Date.now(),
+      title: title,
+      summary: '正一点点替你翻看核实，理顺了就发到主对话里给你。',
+      sub: '正在查着 · 点开能看实时步骤',
+      time: '此刻',
+      bucket: '今天',
+      status: 'running',
+      steps: stepLabels.map(function (lb, idx) { return { label: lb, state: idx === 0 ? 'active' : 'queued' }; }),
+      worker: { title: 'WORKER 01 · 交叉核实', steps: ['核对时间窗与入场路线'] }
+    };
+    state.traces.unshift(tr);
+    updatePresenceUI();
+    if (state.activeWing === 'folio' && state.ibTab === 'trace') renderFolio();
+
+    var curStep = 0;
+    var advance = function () {
+      if (curStep < tr.steps.length) tr.steps[curStep].state = 'done';
+      curStep += 1;
+      if (curStep < tr.steps.length) {
+        tr.steps[curStep].state = 'active';
+        if (state.openTraceId === tr.id && $('#traceModal').open) renderTraceModalContent(tr);
+        if (state.activeWing === 'folio' && state.ibTab === 'trace') renderFolio();
+        activeRunTimerId = setTimeout(advance, 950);
+      } else {
+        tr.status = 'done';
+        tr.sub = tr.steps.length + ' 步已完成';
+        tr.summary = summaryDone;
+        state.presence = 'done';
+        updatePresenceUI();
+        if (state.openTraceId === tr.id && $('#traceModal').open) renderTraceModalContent(tr);
+        if (state.activeWing === 'folio' && state.ibTab === 'trace') renderFolio();
+        replyWithTyping(finalReply, null, { intent: '多步检索与整理' });
+        setTimeout(function () { if (state.presence === 'done') { state.presence = 'idle'; updatePresenceUI(); } }, 1400);
+      }
+    };
+    activeRunTimerId = setTimeout(advance, 950);
+  }
+
+  /* ========= Custom Board Creation via Chat ========= */
+  function createBoardFromChat(promptText) {
+    var isDev = /开发|代码|仓库|工|bug|pr|看板/i.test(promptText);
+    var id = 'brd-' + Date.now();
+    var title = isDev ? '开发看板' : (promptText.length > 10 ? promptText.slice(0, 8) + '画板' : '灵感画板');
+    if (/开发|代码|仓库/.test(promptText)) title = '开发看板';
+    else if (/读|书|摘|诗/.test(promptText)) title = '书桌摘录';
+
+    var board = {
+      id: id,
+      title: title,
+      icon: isDev ? 'code' : 'spark',
+      kind: isDev ? 'html_app' : 'collection',
+      pinnedToRail: true,
+      sub: '刚刚照你的话新铺好的一页画板；想摊开对着聊就折到右页，不用了随时收回「Ailora 的家」。',
+      cards: isDev
+        ? [
+            { title: 'ZCode 主仓库 v2.4.1', text: '重连补丁已合并，手头配置不用改。' },
+            { title: 'Ailora 底座收拢', text: 'SQLite 硬约束 · Vault 信封规范 · 沙箱画板桥接协议均已就绪。' }
+          ]
+        : [
+            { title: promptText, text: '我会随手把你提过的片段和书摘归进这里。' }
+          ],
+      sandboxHtml: isDev
+        ? '<!doctype html><html><body style="margin:0;padding:16px;font-family:system-ui,sans-serif;background:#f5f0e6;color:#26221d"><div style="font-size:12px;color:#776e64;margin-bottom:6px">隔离沙箱画板 · Null-Origin</div><div style="font-weight:700;font-size:15px;margin-bottom:10px">ZCode & Ailora 近期状态</div><div style="display:flex;gap:8px;flex-wrap:wrap"><span style="padding:6px 10px;border-radius:10px;background:#e7f1eb;color:#3d7457;font-size:12px;font-weight:600">✓ 主仓库构建稳定</span><span style="padding:6px 10px;border-radius:10px;background:#f7ebe6;color:#c45a3b;font-size:12px;font-weight:600">1 项待点头</span></div></body></html>'
+        : null
+    };
+    state.boards.push(board);
+    renderRibbonBoards();
+    replyWithTyping('铺好了，案头顶上多了一页「' + title + '」。点开就能用，闲下来也可以把它收进「Ailora 的家」。', null, {
+      inlineBtns: [{ label: '打开画板看看', fn: function () { openBoardView(id); } }]
+    });
+  }
+
+  /* ========= Natural Conversation Handling ========= */
+  function sendMessage(rawText, extraOpts) {
+    var opts = extraOpts || {};
+    var val = (typeof rawText === 'string' ? rawText : $('#taInput').value).trim();
+    var attach = state.stagedAttach;
+    if (!val && !attach) return;
+    if (!val && attach) val = '看看这张图';
+
+    if (typeof rawText !== 'string') {
+      $('#taInput').value = '';
+      $('#taInput').style.height = 'auto';
+    }
+    state.stagedAttach = null;
+    renderStagedTray();
+    $('#plusMenu').classList.remove('open');
+    $('#btnPlus').setAttribute('aria-expanded', 'false');
+
+    currentMsgs().push({
+      id: 'm-' + Date.now(), role: 'me',
+      text: val, attach: attach || null, clip: opts.clip || null
+    });
+    renderChat();
+    updatePresenceUI();
+    scrollBottom();
+
+    if (attach) {
+      replyWithTyping('收到这张图了。要帮你压进哪一页画板里，还是我记个样子就行？');
+      return;
+    }
+
+    /* Avatar Transformation via Chat (Matches Seeded "把虚拟形象改成 ") */
+    if (/换回默认|默认形象/.test(val)) {
+      setAvatar('orb', null);
+      replyWithTyping('嗯，已经替你换回那盏素净的光晕了，案头和手札里都同步更新好了。');
+      return;
+    }
+    if (/虚拟形象|换.*形象|换成/.test(val)) {
+      if (/猫|橘猫/.test(val)) {
+        setAvatar('cat', null);
+        replyWithTyping('好，已经换成一只打盹的小橘猫蹲在案边陪你了。', null, {
+          inlineBtns: [
+            { label: '翻开手札详看', fn: function () { openCompanionFolio('id'); } },
+            { label: '换回刚才的', fn: function () { setAvatar(state.prevAvatar.key, state.prevAvatar.src); replyWithTyping('好，又换回先前的样子了。'); } }
+          ]
+        });
+        return;
+      }
+      if (/机器人/.test(val)) { setAvatar('bot', null); replyWithTyping('好，案边换成一只安静的陪伴机器人了。'); return; }
+      if (/狐狸/.test(val)) { setAvatar('fox', null); replyWithTyping('好，换作一只小狐狸在案边陪着你。'); return; }
+      if (/月亮|月牙/.test(val)) { setAvatar('moon', null); replyWithTyping('好，换成一弯月牙了。'); return; }
+      setAvatar('cat', null);
+      replyWithTyping('好，先按你的意思换成温柔的小猫模样；你想换别的画风，点案头小像右下角的小笔再跟我说一声。');
+      return;
+    }
+
+    /* Create Custom Board via Chat (Matches Seeded "帮我加一个画板，用来 ") */
+    if (/加一个画板|建一个画板|新画板/.test(val)) {
+      var purpose = val.replace(/^.*?(用来|叫做|：|:)\s*/, '') || '日常收集';
+      createBoardFromChat(purpose);
+      return;
+    }
+
+    /* Multi-select Ephemeral Slip Demo */
+    if (/多选|清单|带什么/.test(val)) {
+      setTimeout(function () {
+        currentMsgs().push({
+          id: 'm-' + Date.now(), role: 'card', cardType: 'multi',
+          title: '周末出门，这几样要一并记上吗？',
+          sub: '挑好点确认，清单就会从对话里收起，只留记下的话。',
+          pickedList: ['降噪耳机', '《空间诗学》'],
+          options: [
+            { label: '降噪耳机', note: '车上清净' },
+            { label: '《空间诗学》', note: '接着第三章读' },
+            { label: '胶片旁轴相机', note: '西岸刚好逛展' },
+            { label: '轻便晴雨伞', note: '傍晚转微阴' }
+          ]
+        });
+        renderChat();
+        scrollBottom();
+      }, 280);
+      return;
+    }
+
+    if (/开启思考过程|显示思考过程/.test(val)) {
+      state.flowToggles.thinking = true;
+      replyWithTyping('好，往后说话时我会顺带把琢磨过程折在底下。');
+      return;
+    }
+    if (/隐藏思考过程|关闭思考过程/.test(val)) {
+      state.flowToggles.thinking = false;
+      replyWithTyping('好，已经把那些琢磨过程收起来了，页面清净些。');
+      return;
+    }
+    if (/暖一点|换个颜色|柔和/.test(val)) {
+      setTimeout(function () {
+        currentMsgs().push({
+          id: 'm-' + Date.now(), role: 'card', cardType: 'theme',
+          title: '换张更暖一点的蜡纸底色',
+          sub: '只把纸面往琥珀微调半度，选完卡片就自动收起。'
+        });
+        renderChat();
+        scrollBottom();
+      }, 280);
+      return;
+    }
+    if (/别打扰|免打扰|专心一会/.test(val)) {
+      state.quietMode = true;
+      updatePresenceUI();
+      replyWithTyping('明白，我先把外头的零碎动静关在门外，你专心。', null, {
+        inlineBtns: [{ label: '恢复正常提醒', fn: function () { state.quietMode = false; updatePresenceUI(); replyWithTyping('好，恢复寻常提醒了。'); } }]
+      });
+      return;
+    }
+    if (/^记住|^记一下|^提醒我/.test(val)) {
+      var cleanM = val.replace(/^(记住|记一下|提醒我)[：:\s]*/, '');
+      state.minds.unshift({ id: 'g-' + Date.now(), kind: 'todo', title: cleanM, sub: '刚才在对话里记下', done: false, subs: [] });
+      state.identityDocs['MEMORY.md'].content += '\n- 随口记下：' + cleanM;
+      replyWithTyping('记下了，已经抄进「惦记」和心里的记忆文档里。');
+      return;
+    }
+
+    if (/查|看看|展览|调研|帮我|仓库|顺路/.test(val)) {
+      startLiveRun(
+        val.slice(0, 22),
+        '翻过这周排期与开放时段，拣出周末上午最清净且顺路的两个展区。',
+        [
+          '想着你要找的内容与常走的路线',
+          '挨个对照西岸与浦东近期展讯和人流',
+          '收拢成几句简短建议回到主对话'
+        ],
+        '查妥了：这周末去西岸美术馆「光影与空间结构」和浦东美术馆都很合适。周六上午十点西岸最安静，离虹桥站也顺脚。'
+      );
+      return;
+    }
+
+    replyWithTyping('嗯，听见了。我在案边呢。');
+  }
+
+  /* ========= Navigation, Side Chats & Views ========= */
+  function switchView(v) {
+    state.view = v;
+    $('#ailoraApp').classList.toggle('on-home', v === 'home');
+    $$('.view').forEach(function (el) { el.classList.toggle('active', el.id === 'view-' + v); });
+    $$('[data-nav]').forEach(function (b) {
+      var nav = b.getAttribute('data-nav');
+      b.classList.toggle('on', nav === v || (nav === 'homeSpace' && (v === 'files' || (v === 'doc' && state.docKind !== 'identity'))));
+    });
+    if (v === 'mind') renderMindView();
+    if (v === 'homeSpace') renderHomeSpaceView();
+    if (v === 'files') renderFilesView();
+    if (v === 'settings') renderSettingsView();
+    renderRibbonBoards();
+    $('#sideChatPop').classList.remove('open');
+    $('#ailoraApp').classList.remove('space-open');
+    $('#folioBar').classList.remove('is-quiet-scroll');
+  }
+
+  function renderSideChatPop() {
+    var list = $('#sideChatList');
+    list.innerHTML = '';
+    if (!state.sideChats.length) {
+      var em = document.createElement('div'); em.className = 'scp-empty';
+      var nb = document.createElement('button'); nb.className = 'newside-btn'; nb.textContent = '＋ 新建旁聊';
+      nb.addEventListener('click', createSideChat);
+      em.appendChild(nb); list.appendChild(em);
+      return;
+    }
+
+    var mainBtn = document.createElement('button');
+    mainBtn.className = 'conv-row' + (state.activeThread === 'main' ? ' active' : '');
+    var tt0 = document.createElement('span'); tt0.className = 'tt'; tt0.textContent = '主对话';
+    mainBtn.appendChild(tt0);
+    mainBtn.addEventListener('click', function () {
+      state.activeThread = 'main';
+      $('#sideChatPop').classList.remove('open');
+      renderChat();
+    });
+    list.appendChild(mainBtn);
+
+    state.sideChats.forEach(function (sc) {
+      var row = document.createElement('div');
+      row.className = 'conv-row' + (state.activeThread === sc.id ? ' active' : '');
+      var tt = document.createElement('span'); tt.className = 'tt'; tt.textContent = sc.title;
+      var ct = document.createElement('span'); ct.className = 'ct'; ct.textContent = sc.time;
+      var cm = document.createElement('span'); cm.className = 'ctxmenu';
+      var mb = document.createElement('button'); mb.className = 'ibtn sm'; mb.setAttribute('aria-label', '旁聊操作');
+      mb.innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>';
+      var mn = document.createElement('span'); mn.className = 'menu';
+
+      [['pin', '置顶'], ['rename', '重命名'], ['archive', '归档'], ['del', '删除']].forEach(function (pair) {
+        var ab = document.createElement('button'); ab.textContent = pair[1];
+        if (pair[0] === 'del') ab.className = 'danger';
+        ab.addEventListener('click', function (e) {
+          e.stopPropagation(); closeCtxMenus();
+          if (pair[0] === 'del' || pair[0] === 'archive') {
+            state.sideChats = state.sideChats.filter(function (x) { return x.id !== sc.id; });
+            if (state.activeThread === sc.id) { state.activeThread = 'main'; renderChat(); }
+            renderSideChatPop(); renderRibbonBoards();
+          } else if (pair[0] === 'pin') {
+            state.sideChats = [sc].concat(state.sideChats.filter(function (x) { return x.id !== sc.id; }));
+            renderSideChatPop(); renderRibbonBoards();
+          } else if (pair[0] === 'rename') {
+            var old = sc.title;
+            var inp = document.createElement('input'); inp.className = 'clean-inp'; inp.style.marginBottom = '0'; inp.style.padding = '3px 8px'; inp.value = old;
+            tt.textContent = ''; tt.appendChild(inp); inp.focus(); inp.select();
+            var saveR = function () { sc.title = inp.value.trim() || old; renderSideChatPop(); renderRibbonBoards(); };
+            inp.addEventListener('blur', saveR);
+            inp.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') inp.blur(); ev.stopPropagation(); });
+            inp.addEventListener('click', function (ev) { ev.stopPropagation(); });
+          }
+        });
+        mn.appendChild(ab);
+      });
+
+      mb.addEventListener('click', function (e) {
+        e.stopPropagation();
+        var was = mn.classList.contains('show');
+        closeCtxMenus();
+        if (!was) mn.classList.add('show');
+      });
+      cm.appendChild(mb); cm.appendChild(mn);
+      row.appendChild(tt); row.appendChild(ct); row.appendChild(cm);
+      row.addEventListener('click', function (e) {
+        if (e.target.closest('.ctxmenu')) return;
+        state.activeThread = sc.id;
+        $('#sideChatPop').classList.remove('open');
+        renderChat();
+      });
+      list.appendChild(row);
+    });
+
+    var foot = document.createElement('div'); foot.className = 'scp-empty'; foot.style.padding = '8px 4px 2px';
+    var addB = document.createElement('button'); addB.className = 'newside-btn'; addB.textContent = '＋ 新建旁聊';
+    addB.addEventListener('click', createSideChat);
+    foot.appendChild(addB); list.appendChild(foot);
+  }
+
+  function createSideChat() {
+    var id = 'side-' + Date.now();
+    state.sideChats.unshift({ id: id, title: '一页旁聊', time: '刚刚' });
+    state.threads[id] = [];
+    state.activeThread = id;
+    $('#sideChatPop').classList.remove('open');
+    $('#ailoraApp').classList.remove('space-open');
+    switchView('home');
+    renderChat();
+  }
+
+  function closeCtxMenus() { $$('.ctxmenu .menu.show').forEach(function (m) { m.classList.remove('show'); }); }
+
+  /* ========= 惦记 (替你盯着 & 手头的事) ========= */
+  function buildMindRow(g, compact, idx) {
+    var row = document.createElement('div');
+    row.className = 'goal-row' + (g.done ? ' done' : '');
+    var bd = document.createElement('div'); bd.className = 'goal-body';
+    var b = document.createElement('b');
+    if (typeof idx === 'number') {
+      var nm = document.createElement('span'); nm.className = 'lit-num'; nm.textContent = ZH_NUMS[idx] || String(idx + 1);
+      b.appendChild(nm);
+    }
+    var tt = document.createTextNode(g.title);
+    b.appendChild(tt);
+    var s = document.createElement('span'); s.textContent = g.sub;
+    bd.appendChild(b); bd.appendChild(s);
+    if (g.subs && g.subs.length) {
+      var sb = document.createElement('div'); sb.className = 'goal-subs';
+      g.subs.forEach(function (st) { var d = document.createElement('div'); d.textContent = '· ' + st; sb.appendChild(d); });
+      bd.appendChild(sb);
+    }
+    row.appendChild(bd);
+
+    if (compact) {
+      var qb = document.createElement('button'); qb.className = 'btn-soft'; qb.style.minHeight = '36px'; qb.style.padding = '4px 10px'; qb.style.fontSize = '12px';
+      qb.textContent = '引用到对话';
+      qb.addEventListener('click', function () { quoteIntoChat(g.title); });
+      row.appendChild(qb);
+      return row;
+    }
+
+    var cm = document.createElement('span'); cm.className = 'ctxmenu';
+    var mb = document.createElement('button'); mb.className = 'ibtn sm'; mb.setAttribute('aria-label', '操作菜单');
+    mb.innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>';
+    var mn = document.createElement('span'); mn.className = 'menu';
+    [['sub', '补充一笔'], ['done', g.done ? '取消完成' : '标记完成'], ['rename', '重命名'], ['quote', '引用到对话'], ['del', '删除']].forEach(function (pair) {
+      var ab = document.createElement('button'); ab.textContent = pair[1];
+      if (pair[0] === 'del') ab.className = 'danger';
+      ab.addEventListener('click', function (e) {
+        e.stopPropagation(); closeCtxMenus();
+        if (pair[0] === 'del') { state.minds = state.minds.filter(function (x) { return x.id !== g.id; }); renderMindView(); }
+        else if (pair[0] === 'done') { g.done = !g.done; renderMindView(); }
+        else if (pair[0] === 'sub') { g.subs.push('补充一笔'); renderMindView(); }
+        else if (pair[0] === 'rename') {
+          var old = g.title;
+          var inp = document.createElement('input'); inp.className = 'clean-inp'; inp.value = old; inp.style.marginBottom = '0';
+          b.textContent = ''; b.appendChild(inp); inp.focus(); inp.select();
+          inp.addEventListener('blur', function () { g.title = inp.value.trim() || old; renderMindView(); });
+          inp.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') inp.blur(); });
+        } else if (pair[0] === 'quote') {
+          switchView('home'); quoteIntoChat(g.title);
+        }
+      });
+      mn.appendChild(ab);
+    });
+    mb.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var was = mn.classList.contains('show');
+      closeCtxMenus();
+      if (!was) mn.classList.add('show');
+    });
+    cm.appendChild(mb); cm.appendChild(mn);
+    row.appendChild(cm);
+    return row;
+  }
+
+  function renderMindView() {
+    var box = $('#mindBody'); box.innerHTML = '';
+    var t1 = document.createElement('div'); t1.className = 'sec-ttl'; t1.textContent = '替你盯着'; box.appendChild(t1);
+    state.minds.filter(function (g) { return g.kind === 'track'; }).forEach(function (g, i) { box.appendChild(buildMindRow(g, false, i)); });
+    var t2 = document.createElement('div'); t2.className = 'sec-ttl'; t2.textContent = '手头的事'; box.appendChild(t2);
+    state.minds.filter(function (g) { return g.kind !== 'track'; }).forEach(function (g, i) { box.appendChild(buildMindRow(g, false, i)); });
+  }
+
+  /* ========= Ailora 的家 (HOME / Library + Archived Boards) & 系统文件 ========= */
+  function renderHomeSpaceView() {
+    var box = $('#homeSpaceBody'); box.innerHTML = '';
+
+    var archived = state.boards.filter(function (b) { return !b.pinnedToRail; });
+    if (archived.length) {
+      var bt = document.createElement('div'); bt.className = 'sec-ttl'; bt.textContent = '收回到家里的画板'; box.appendChild(bt);
+      var bgrid = document.createElement('div'); bgrid.className = 'lib-grid';
+      archived.forEach(function (bd) {
+        var card = document.createElement('div'); card.className = 'lib-card';
+        var b = document.createElement('b'); b.textContent = bd.title;
+        var s = document.createElement('span'); s.textContent = bd.sub;
+        var acts = document.createElement('div'); acts.style.cssText = 'display:flex;gap:8px;margin-top:12px';
+        var op = document.createElement('button'); op.className = 'btn-soft'; op.style.minHeight = '36px'; op.style.padding = '4px 12px'; op.style.fontSize = '12px';
+        op.textContent = '打开'; op.addEventListener('click', function () { openBoardView(bd.id); });
+        var pinBack = document.createElement('button'); pinBack.className = 'btn-soft btn-coral'; pinBack.style.minHeight = '36px'; pinBack.style.padding = '4px 12px'; pinBack.style.fontSize = '12px';
+        pinBack.textContent = '放回顶栏';
+        pinBack.addEventListener('click', function () {
+          bd.pinnedToRail = true;
+          renderRibbonBoards();
+          renderHomeSpaceView();
+        });
+        acts.appendChild(op); acts.appendChild(pinBack);
+        card.appendChild(b); card.appendChild(s); card.appendChild(acts);
+        bgrid.appendChild(card);
+      });
+      box.appendChild(bgrid);
+    }
+
+    var dt = document.createElement('div'); dt.className = 'sec-ttl'; dt.textContent = '留在这里的稿件'; box.appendChild(dt);
+    var grid = document.createElement('div'); grid.className = 'lib-grid';
+    Object.keys(state.docs).forEach(function (id, idx) {
+      var d = state.docs[id];
+      var card = document.createElement('button'); card.className = 'lib-card';
+      var b = document.createElement('b');
+      var nm = document.createElement('span'); nm.className = 'lit-num'; nm.style.display = 'inline'; nm.textContent = ZH_NUMS[idx] || String(idx + 1);
+      b.appendChild(nm); b.appendChild(document.createTextNode(d.title));
+      var s = document.createElement('span'); s.textContent = d.meta;
+      card.appendChild(b); card.appendChild(s);
+      card.addEventListener('click', function () { openDocView(id, 'homeSpace'); });
+      grid.appendChild(card);
+    });
+    box.appendChild(grid);
+  }
+
+  function renderFilesView() {
+    var box = $('#filesBody'); box.innerHTML = '';
+    state.sysFiles.forEach(function (f) {
+      var btn = document.createElement('button');
+      btn.className = 'file-row' + (f.kid ? ' kid' : '');
+      var nm = document.createElement('span'); nm.textContent = f.name;
+      var fs = document.createElement('span'); fs.className = 'fs'; fs.textContent = f.size;
+      btn.appendChild(nm); btn.appendChild(fs);
+      if (f.idKey) {
+        btn.addEventListener('click', function () { openIdentityDoc(f.idKey, 'files'); });
+      } else if (f.preview) {
+        btn.addEventListener('click', function () {
+          state.docs['sys-' + f.name] = { title: f.name, meta: '系统文件 · 只读', paras: [{ title: f.name, text: f.preview }] };
+          openDocView('sys-' + f.name, 'files');
+        });
+      }
+      box.appendChild(btn);
+    });
+  }
+
+  /* ========= Custom Board View & Lifecycle (Fold / Archive Home / Remove) ========= */
+  function openBoardView(id) {
+    var bd = state.boards.find(function (x) { return x.id === id; });
+    if (!bd) return;
+    state.activeBoardId = id;
+    $('#boardTitle').textContent = bd.title;
+    var box = $('#boardBody'); box.innerHTML = '';
+
+    var p = document.createElement('p'); p.style.cssText = 'font-family:var(--serif);font-size:13.5px;color:var(--muted);margin:4px 0 14px'; p.textContent = bd.sub;
+    box.appendChild(p);
+
+    if (bd.sandboxHtml) {
+      var ifr = document.createElement('iframe');
+      ifr.className = 'board-frame';
+      ifr.setAttribute('sandbox', 'allow-scripts');
+      ifr.srcdoc = bd.sandboxHtml;
+      ifr.title = bd.title;
+      box.appendChild(ifr);
+    }
+
+    bd.cards.forEach(function (it, idx) {
+      var card = document.createElement('div'); card.className = 'doc-para';
+      var b = document.createElement('b');
+      var nm = document.createElement('span'); nm.className = 'lit-num'; nm.textContent = ZH_NUMS[idx] || String(idx + 1);
+      b.appendChild(nm); b.appendChild(document.createTextNode(it.title));
+      var tx = document.createElement('p'); tx.textContent = it.text;
+      var qb = document.createElement('button'); qb.className = 'btn-soft'; qb.style.minHeight = '36px'; qb.style.padding = '4px 12px'; qb.style.fontSize = '12px';
+      qb.textContent = '引用到对话';
+      qb.addEventListener('click', function () { switchView('home'); quoteIntoChat(it.title + '：' + it.text); });
+      card.appendChild(b); card.appendChild(tx); card.appendChild(qb);
+      box.appendChild(card);
+    });
+    switchView('board');
+  }
+
+  function archiveBoardToHome(id) {
+    var bd = state.boards.find(function (x) { return x.id === id; });
+    if (!bd) return;
+    bd.pinnedToRail = false;
+    renderRibbonBoards();
+    if (state.activeWing === 'spread' && state.wbKind === 'board' && state.wbBoardId === id) setWing(null);
+    switchView('homeSpace');
+  }
+
+  function removeBoard(id) {
+    state.boards = state.boards.filter(function (x) { return x.id !== id; });
+    renderRibbonBoards();
+    if (state.activeWing === 'spread' && state.wbKind === 'board' && state.wbBoardId === id) setWing(null);
+    switchView('home');
+  }
+
+  /* ========= Doc & Three-File Identity Reader/Editor ========= */
+  function openDocView(id, backView) {
+    state.docKind = 'doc';
+    state.docId = id;
+    state.docBackView = backView || 'homeSpace';
+    state.editingIdentity = false;
+    var d = state.docs[id];
+    $('#docTitle').textContent = d.title;
+    $('#docEditBtn').style.display = 'none';
+    $('#docFold').style.display = 'grid';
+
+    var box = $('#docBody'); box.innerHTML = '';
+    d.paras.forEach(function (p, idx) {
+      var card = document.createElement('div'); card.className = 'doc-para';
+      var b = document.createElement('b');
+      var nm = document.createElement('span'); nm.className = 'lit-num'; nm.textContent = ZH_NUMS[idx] || String(idx + 1);
+      b.appendChild(nm); b.appendChild(document.createTextNode(p.title));
+      var txt = document.createElement('p'); txt.textContent = p.text;
+      var qb = document.createElement('button'); qb.className = 'btn-soft'; qb.style.minHeight = '36px'; qb.style.padding = '4px 12px'; qb.style.fontSize = '12px';
+      qb.textContent = '引用到对话';
+      qb.addEventListener('click', function () { switchView('home'); quoteIntoChat(p.title + '：' + p.text); });
+      card.appendChild(b); card.appendChild(txt); card.appendChild(qb);
+      box.appendChild(card);
+    });
+    switchView('doc');
+  }
+
+  function openIdentityDoc(docKey, backView) {
+    state.docKind = 'identity';
+    state.identityKey = docKey;
+    state.docBackView = backView || 'home';
+    state.editingIdentity = false;
+    renderIdentityDocPage();
+    switchView('doc');
+  }
+
+  function renderIdentityDocPage() {
+    var doc = state.identityDocs[state.identityKey];
+    $('#docTitle').textContent = doc.title;
+    $('#docEditBtn').style.display = 'grid';
+    $('#docFold').style.display = 'grid';
+
+    var box = $('#docBody'); box.innerHTML = '';
+    var sub = document.createElement('div'); sub.className = 'sec-ttl'; sub.style.marginTop = '4px'; sub.textContent = doc.sub;
+    box.appendChild(sub);
+
+    if (state.editingIdentity) {
+      var ta = document.createElement('textarea');
+      ta.className = 'clean-inp'; ta.rows = 12; ta.value = doc.content; ta.style.lineHeight = '1.8';
+      var acts = document.createElement('div'); acts.style.cssText = 'display:flex;gap:8px;justify-content:flex-end';
+      var cn = document.createElement('button'); cn.className = 'btn-soft'; cn.textContent = '取消';
+      cn.addEventListener('click', function () { state.editingIdentity = false; renderIdentityDocPage(); });
+      var sv = document.createElement('button'); sv.className = 'btn-soft btn-coral'; sv.textContent = '保存并同步';
+      sv.addEventListener('click', function () {
+        if (ta.value.trim()) doc.content = ta.value;
+        state.editingIdentity = false;
+        renderIdentityDocPage();
+      });
+      acts.appendChild(cn); acts.appendChild(sv);
+      box.appendChild(ta); box.appendChild(acts);
+    } else {
+      var paper = document.createElement('div'); paper.className = 'md-paper';
+      paper.textContent = doc.content;
+      box.appendChild(paper);
+    }
+  }
+
+  function quoteIntoChat(text) {
+    $('#taInput').value = '关于「' + text + '」，';
+    $('#taInput').focus();
+    syncComposeAction();
+  }
+
+  /* ========= Settings ========= */
+  function renderSettingsView() {
+    var box = $('#settingsBody'); box.innerHTML = '';
+
+    var s0 = document.createElement('div'); s0.className = 'sec-ttl'; s0.textContent = '纸色与外观'; box.appendChild(s0);
+    var thRow = document.createElement('div'); thRow.className = 'set-row is-stack';
+    var thL = document.createElement('div'); thL.className = 'sb';
+    var thB = document.createElement('b'); thB.textContent = '浅色 / 深色';
+    var thS = document.createElement('span'); thS.textContent = '默认跟随系统，也可以在聊天里叫我调暖底色';
+    thL.appendChild(thB); thL.appendChild(thS);
+    var thActs = document.createElement('div'); thActs.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap';
+    state.schemes.forEach(function (sc, idx) {
+      var sb = document.createElement('button');
+      sb.className = 'btn-soft' + (state.schemeIndex === idx ? ' btn-coral' : '');
+      sb.style.minHeight = '38px'; sb.style.padding = '6px 12px';
+      sb.textContent = sc.label;
+      sb.addEventListener('click', function () {
+        state.schemeIndex = idx;
+        document.querySelector('meta[name="color-scheme"]').setAttribute('content', sc.val);
+        $('#btnThemeCycle').textContent = sc.label;
+        try { localStorage.setItem('ailora-color-scheme', sc.val); } catch (e) {}
+        renderSettingsView();
+      });
+      thActs.appendChild(sb);
+    });
+    thRow.appendChild(thL); thRow.appendChild(thActs); box.appendChild(thRow);
+
+    var s1 = document.createElement('div'); s1.className = 'sec-ttl'; s1.textContent = '消息流细调'; box.appendChild(s1);
+    [
+      ['thinking', '显示思考过程', '默认关着；平时保持像写信和闲谈一样干净'],
+      ['tools', '显示工具调用', '默认关着；也可以直接在对话里叫我打开'],
+      ['details', '显示执行细节', '默认关着；真想查明细时点小像翻手札就好']
+    ].forEach(function (spec) {
+      var r = document.createElement('div'); r.className = 'set-row';
+      var l = document.createElement('div'); l.className = 'sb';
+      var b = document.createElement('b'); b.textContent = spec[1];
+      var s = document.createElement('span'); s.textContent = spec[2];
+      l.appendChild(b); l.appendChild(s);
+      var sw = document.createElement('button'); sw.className = 'switch'; sw.setAttribute('role', 'switch');
+      sw.setAttribute('aria-checked', String(state.flowToggles[spec[0]]));
+      sw.setAttribute('aria-label', spec[1]);
+      sw.addEventListener('click', function () {
+        state.flowToggles[spec[0]] = !state.flowToggles[spec[0]];
+        sw.setAttribute('aria-checked', String(state.flowToggles[spec[0]]));
+      });
+      r.appendChild(l); r.appendChild(sw); box.appendChild(r);
+    });
+
+    var s2 = document.createElement('div'); s2.className = 'sec-ttl'; s2.textContent = '已配对设备与备份'; box.appendChild(s2);
+    state.devices.forEach(function (d) {
+      var r = document.createElement('div'); r.className = 'set-row';
+      var l = document.createElement('div'); l.className = 'sb';
+      var b = document.createElement('b'); b.textContent = d.name;
+      var s = document.createElement('span'); s.textContent = d.sub;
+      l.appendChild(b); l.appendChild(s); r.appendChild(l);
+      if (!d.current) {
+        var rm = document.createElement('button'); rm.className = 'btn-soft btn-ghost'; rm.style.color = 'var(--red)'; rm.textContent = '移除';
+        rm.addEventListener('click', function () { state.devices = state.devices.filter(function (x) { return x.id !== d.id; }); renderSettingsView(); });
+        r.appendChild(rm);
+      }
+      box.appendChild(r);
+    });
+    var ex = document.createElement('div'); ex.className = 'set-row is-stack';
+    var exL = document.createElement('div'); exL.className = 'sb';
+    var exB = document.createElement('b'); exB.textContent = '导出全部数据';
+    var exS = document.createElement('span'); exS.textContent = '打包加密带走：包含三份手稿、记忆、聊过的话与家里的所有文件';
+    exL.appendChild(exB); exL.appendChild(exS);
+    var exBtn = document.createElement('button'); exBtn.className = 'btn-soft'; exBtn.textContent = '导出备份';
+    exBtn.addEventListener('click', function () {
+      exBtn.textContent = '已生成加密档案';
+      setTimeout(function () { exBtn.textContent = '导出备份'; }, 1600);
+    });
+    ex.appendChild(exL); ex.appendChild(exBtn); box.appendChild(ex);
+  }
+
+  /* ========= Dual Open-Book Wings (#companionFolio on LEFT, #deskSpread on RIGHT) ========= */
+  function setWing(kind) {
+    state.activeWing = kind;
+    var app = $('#ailoraApp');
+    app.classList.remove('folio-open', 'spread-open', 'sheet-tall', 'space-open');
+    if (kind === 'folio') app.classList.add('folio-open');
+    if (kind === 'spread') app.classList.add('spread-open');
+  }
+
+  function openCompanionFolio(tab) {
+    if (tab) state.ibTab = tab;
+    $$('[data-ibtab]').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-ibtab') === state.ibTab); });
+    setWing('folio');
+    renderFolio();
+  }
+
+  function foldToSpread(kind, targetId) {
+    state.wbKind = kind;
+    if (kind === 'doc') state.wbDocId = targetId;
+    if (kind === 'identity') state.wbIdentityKey = targetId;
+    if (kind === 'board') state.wbBoardId = targetId;
+    switchView('home');
+    setWing('spread');
+    renderSpread();
+  }
+
+  function renderFolio() {
+    var box = $('#ibBody'); box.innerHTML = '';
+
+    if (state.ibTab === 'trace') {
+      var st = document.createElement('div'); st.className = 'sec-ttl'; st.style.marginTop = '4px'; st.textContent = 'Ailora 要做的事'; box.appendChild(st);
+      state.scheduled.forEach(function (item) {
+        var r = document.createElement('div'); r.className = 'trace-row';
+        var ck = document.createElement('span'); ck.className = 'ck run'; ck.textContent = '◔';
+        var d = document.createElement('div');
+        var b = document.createElement('b'); b.textContent = item.title;
+        var sp = document.createElement('span'); sp.textContent = item.sub;
+        d.appendChild(b); d.appendChild(sp); r.appendChild(ck); r.appendChild(d);
+        box.appendChild(r);
+      });
+
+      ['今天', '昨天'].forEach(function (bucket) {
+        var list = state.traces.filter(function (t) { return t.bucket === bucket; });
+        if (!list.length) return;
+        var bt = document.createElement('div'); bt.className = 'sec-ttl'; bt.textContent = bucket; box.appendChild(bt);
+        list.forEach(function (tr) {
+          var row = document.createElement('button'); row.className = 'trace-row';
+          var ck = document.createElement('span');
+          if (tr.status === 'running') {
+            ck.className = 'ck run';
+            ck.innerHTML = '<span class="step-spin" style="margin:0;width:12px;height:12px"></span>';
+          } else {
+            ck.className = 'ck';
+            ck.textContent = '✓';
+          }
+          var bd = document.createElement('div');
+          var b = document.createElement('b'); b.textContent = tr.title;
+          var s = document.createElement('span'); s.textContent = tr.sub;
+          var tm = document.createElement('time'); tm.textContent = tr.time;
+          bd.appendChild(b); bd.appendChild(s);
+          row.appendChild(ck); row.appendChild(bd); row.appendChild(tm);
+          row.addEventListener('click', function () { openTraceModal(tr); });
+          box.appendChild(row);
+        });
+      });
+      return;
+    }
+
+    if (state.ibTab === 'req') {
+      var rqHead = document.createElement('div'); rqHead.className = 'sec-ttl'; rqHead.style.marginTop = '4px'; rqHead.textContent = 'Ailora 的请求'; box.appendChild(rqHead);
+      [
+        ['等你点头', 'pending', 'warm', '待确认'],
+        ['已答应', 'approved', 'green', '已答应'],
+        ['先不了', 'denied', 'grey', '先不了'],
+        ['已过期（不在主对话占位）', 'expired', 'grey', '点此重开']
+      ].forEach(function (grp) {
+        var items = state.requestLedger.filter(function (c) { return c.status === grp[1]; });
+        if (!items.length) return;
+        var h = document.createElement('div'); h.className = 'sec-ttl'; h.textContent = grp[0]; box.appendChild(h);
+        items.forEach(function (c) {
+          var r = document.createElement('button'); r.className = 'req-row';
+          var d = document.createElement('div'); d.style.flex = '1'; d.style.minWidth = '0';
+          var b = document.createElement('b'); b.textContent = c.title;
+          var s = document.createElement('span'); s.textContent = c.sub;
+          d.appendChild(b); d.appendChild(s); r.appendChild(d);
+          var tg = document.createElement('span'); tg.className = 'tag req-tag ' + grp[2]; tg.textContent = grp[3];
+          r.appendChild(tg);
+          r.addEventListener('click', function () {
+            state.activeThread = 'main';
+            switchView('home');
+            setWing(null);
+            if (c.status === 'expired') {
+              var newMsgId = 'm-' + Date.now();
+              c.status = 'pending';
+              c.cardMsgId = newMsgId;
+              c.meta = '刚刚重递 · 24 小时内有效 · 选妥后自动收起';
+              replyWithTyping('昨晚九点那条已经过了时效，没敢擅自动。新递一张给你：', function () {
+                currentMsgs().push({
+                  id: newMsgId, role: 'card', cardType: 'approval', ledgerId: c.id, status: 'pending', risk: c.risk || 'medium',
+                  title: c.title, sub: c.sub, meta: c.meta
+                });
+                renderChat();
+                updatePresenceUI();
+                scrollBottom();
+              });
+              return;
+            }
+            renderChat();
+            if (c.cardMsgId) {
+              var el = $('#card-' + c.cardMsgId);
+              if (el) {
+                el.scrollIntoView({ block: 'center' });
+                el.classList.add('flash');
+                setTimeout(function () { el.classList.remove('flash'); }, 1500);
+              }
+            }
+          });
+          box.appendChild(r);
+        });
+      });
+      return;
+    }
+
+    /* Serene 3-File Identity Tab (IDENTITY.md · SOUL.md · MEMORY.md) */
+    ['IDENTITY.md', 'SOUL.md', 'MEMORY.md'].forEach(function (key) {
+      var doc = state.identityDocs[key];
+      var card = document.createElement('button');
+      card.className = 'id-doc-card';
+      var b = document.createElement('b'); b.textContent = doc.title;
+      var s = document.createElement('span'); s.textContent = doc.sub;
+      card.appendChild(b); card.appendChild(s);
+      card.addEventListener('click', function () {
+        setWing(null);
+        openIdentityDoc(key, 'home');
+      });
+      box.appendChild(card);
+    });
+    var foot = document.createElement('div'); foot.className = 'id-foot';
+    foot.textContent = '删掉对话不会抹掉这里记下的事 · 细节整理与维护由 Ailora 在背后安静完成。';
+    box.appendChild(foot);
+  }
+
+  function renderSpread() {
+    var box = $('#wbBody'); box.innerHTML = '';
+    if (state.wbKind === 'mind') {
+      $('#wbTitle').textContent = '惦记';
+      state.minds.forEach(function (g, i) { box.appendChild(buildMindRow(g, true, i)); });
+      return;
+    }
+    if (state.wbKind === 'board') {
+      var bd = state.boards.find(function (b) { return b.id === state.wbBoardId; }) || state.boards[0];
+      if (!bd) return;
+      $('#wbTitle').textContent = bd.title;
+      bd.cards.forEach(function (it, idx) {
+        var card = document.createElement('div'); card.className = 'doc-para';
+        var b = document.createElement('b');
+        var nm = document.createElement('span'); nm.className = 'lit-num'; nm.textContent = ZH_NUMS[idx] || String(idx + 1);
+        b.appendChild(nm); b.appendChild(document.createTextNode(it.title));
+        var txt = document.createElement('p'); txt.textContent = it.text;
+        var qb = document.createElement('button'); qb.className = 'btn-soft'; qb.style.minHeight = '36px'; qb.style.padding = '4px 12px'; qb.style.fontSize = '12px';
+        qb.textContent = '引用到对话';
+        qb.addEventListener('click', function () { quoteIntoChat(it.title); });
+        card.appendChild(b); card.appendChild(txt); card.appendChild(qb);
+        box.appendChild(card);
+      });
+      return;
+    }
+    if (state.wbKind === 'identity') {
+      var idoc = state.identityDocs[state.wbIdentityKey] || state.identityDocs['SOUL.md'];
+      $('#wbTitle').textContent = idoc.title;
+      var mp = document.createElement('div'); mp.className = 'md-paper'; mp.textContent = idoc.content;
+      box.appendChild(mp);
+      return;
+    }
+    var doc = state.docs[state.wbDocId] || state.docs['doc-trip'];
+    $('#wbTitle').textContent = doc.title;
+    doc.paras.forEach(function (p, idx) {
+      var card = document.createElement('div'); card.className = 'doc-para';
+      var b = document.createElement('b');
+      var nm = document.createElement('span'); nm.className = 'lit-num'; nm.textContent = ZH_NUMS[idx] || String(idx + 1);
+      b.appendChild(nm); b.appendChild(document.createTextNode(p.title));
+      var txt = document.createElement('p'); txt.textContent = p.text;
+      var qb = document.createElement('button'); qb.className = 'btn-soft'; qb.style.minHeight = '36px'; qb.style.padding = '4px 12px'; qb.style.fontSize = '12px';
+      qb.textContent = '引用到对话';
+      qb.addEventListener('click', function () { quoteIntoChat(p.title); });
+      card.appendChild(b); card.appendChild(txt); card.appendChild(qb);
+      box.appendChild(card);
+    });
+  }
+
+  function renderTraceModalContent(tr) {
+    $('#tmTitle').textContent = tr.title;
+    var box = $('#tmBody'); box.innerHTML = '';
+    var sum = document.createElement('p'); sum.className = 'trace-summary'; sum.textContent = tr.summary;
+    box.appendChild(sum);
+
+    var ul = document.createElement('ul'); ul.className = 'steps';
+    tr.steps.forEach(function (st) {
+      var li = document.createElement('li');
+      var mark = document.createElement('span');
+      if (st.state === 'done') {
+        mark.style.cssText = 'color:var(--green);font-weight:700'; mark.textContent = '✓';
+      } else if (st.state === 'active') {
+        mark.innerHTML = '<span class="step-spin"></span>';
+      } else {
+        li.className = 'muted-step';
+        mark.textContent = '○';
+      }
+      var lbl = document.createElement('span'); lbl.textContent = st.label;
+      li.appendChild(mark); li.appendChild(lbl);
+      ul.appendChild(li);
+    });
+    box.appendChild(ul);
+
+    if (tr.worker) {
+      var wb = document.createElement('div'); wb.className = 'worker-box';
+      var wt = document.createElement('div'); wt.style.cssText = 'font-weight:700;font-size:12px;color:var(--muted);margin-bottom:4px'; wt.textContent = tr.worker.title;
+      var wul = document.createElement('ul'); wul.className = 'steps';
+      tr.worker.steps.forEach(function (s) {
+        var li = document.createElement('li');
+        var m = document.createElement('span'); m.style.cssText = 'color:' + (tr.status === 'running' ? 'var(--accent)' : 'var(--green)') + ';font-weight:700';
+        m.textContent = tr.status === 'running' ? '◐' : '✓';
+        var tx = document.createElement('span'); tx.textContent = s;
+        li.appendChild(m); li.appendChild(tx); wul.appendChild(li);
+      });
+      wb.appendChild(wt); wb.appendChild(wul); box.appendChild(wb);
+    }
+  }
+
+  function openTraceModal(tr) {
+    state.openTraceId = tr.id;
+    renderTraceModalContent(tr);
+    $('#traceModal').showModal();
+  }
+
+  /* ========= Global Search ========= */
+  function openSearch() {
+    var box = $('#searchResults');
+    var draw = function (q) {
+      box.innerHTML = '';
+      var pool = [];
+      state.threads.main.filter(function (m) { return m.text; }).forEach(function (m) {
+        pool.push({
+          label: m.text.slice(0, 34), kind: '对话',
+          fn: function () {
+            state.activeThread = 'main'; switchView('home'); renderChat();
+            var el = document.querySelector('[data-msgid="' + m.id + '"]');
+            if (el) el.scrollIntoView({ block: 'center' });
+          }
+        });
+      });
+      state.minds.forEach(function (g) { pool.push({ label: g.title, kind: '惦记', fn: function () { switchView('mind'); } }); });
+      state.boards.forEach(function (b) { pool.push({ label: b.title, kind: '画板', fn: function () { openBoardView(b.id); } }); });
+      Object.keys(state.docs).forEach(function (id) { pool.push({ label: state.docs[id].title, kind: 'Ailora 的家', fn: function () { openDocView(id, 'homeSpace'); } }); });
+      ['IDENTITY.md', 'SOUL.md', 'MEMORY.md'].forEach(function (k) { pool.push({ label: k + ' · ' + state.identityDocs[k].sub, kind: '身份', fn: function () { openIdentityDoc(k, 'home'); } }); });
+      pool.push({ label: '显示思考过程（设置）', kind: '设置', fn: function () { switchView('settings'); } });
+
+      pool.filter(function (x) { return !q || x.label.toLowerCase().indexOf(q.toLowerCase()) >= 0; }).forEach(function (x) {
+        var r = document.createElement('button'); r.className = 'set-row'; r.style.width = '100%'; r.style.textAlign = 'left';
+        var b = document.createElement('b'); b.textContent = x.label;
+        var sp = document.createElement('span'); sp.className = 'tag grey'; sp.textContent = x.kind;
+        r.appendChild(b); r.appendChild(sp);
+        r.addEventListener('click', function () { $('#dlgSearch').close(); x.fn(); });
+        box.appendChild(r);
+      });
+    };
+    draw('');
+    $('#searchInp').oninput = function () { draw(this.value); };
+    $('#dlgSearch').showModal();
+    setTimeout(function () { $('#searchInp').focus(); }, 40);
+  }
+
+  /* ========= Scroll Fade Fallback for #folioBar ========= */
+  var lastChatScroll = 0;
+  $('#chatScroll').addEventListener('scroll', function () {
+    var y = Math.max(0, this.scrollTop);
+    if (y !== lastChatScroll) {
+      $('#folioBar').classList.toggle('is-quiet-scroll', y > lastChatScroll && y > 48);
+      lastChatScroll = y;
+    }
+  }, { passive: true });
+
+  /* ========= Platform & Events Wiring ========= */
+  function setPlatform(plat) {
+    state.platform = plat;
+    $$('[data-plat]').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-plat') === plat); });
+    var shell = $('#stageShell');
+    shell.classList.remove('mode-web', 'mode-desktop', 'mode-mobile', 'mode-sidepanel');
+    shell.classList.add('mode-' + plat);
+    $('#viewportHost').classList.toggle('backdrop-on', plat !== 'web');
+    $('#ailoraApp').classList.remove('space-open');
+    $('#sideChatPop').classList.remove('open');
+  }
+
+  $$('[data-plat]').forEach(function (b) { b.addEventListener('click', function () { setPlatform(b.getAttribute('data-plat')); }); });
+  $('#btnThemeCycle').addEventListener('click', function () {
+    state.schemeIndex = (state.schemeIndex + 1) % state.schemes.length;
+    var next = state.schemes[state.schemeIndex];
+    document.querySelector('meta[name="color-scheme"]').setAttribute('content', next.val);
+    this.textContent = next.label;
+    try { localStorage.setItem('ailora-color-scheme', next.val); } catch (e) {}
+  });
+
+  $('#ailoraAnchor').addEventListener('click', function () {
+    state.activeWing === 'folio' ? setWing(null) : openCompanionFolio();
+  });
+  $('#deskPortraitBtn').addEventListener('click', function () { openCompanionFolio(); });
+  $('#btnMenuAvatar').addEventListener('click', function () { openCompanionFolio(); });
+  $('#folioClose').addEventListener('click', function () { setWing(null); });
+  $$('[data-ibtab]').forEach(function (t) {
+    t.addEventListener('click', function () { openCompanionFolio(t.getAttribute('data-ibtab')); });
+  });
+
+  $('#mobileMenuBtn').addEventListener('click', function () {
+    if (state.activeWing) setWing(null);
+    $('#ailoraApp').classList.toggle('space-open');
+  });
+  $('#mobileSheetClose').addEventListener('click', function () {
+    $('#ailoraApp').classList.remove('space-open');
+  });
+
+  $('#mbChat').addEventListener('click', function () {
+    if (state.view !== 'home') { switchView('home'); return; }
+    renderSideChatPop();
+    $('#sideChatPop').classList.toggle('open');
+  });
+  $('#btnSheetNewSide').addEventListener('click', createSideChat);
+
+  $$('[data-nav]').forEach(function (b) {
+    if (b.id === 'mbChat') return;
+    b.addEventListener('click', function () { switchView(b.getAttribute('data-nav')); });
+  });
+  $('#btnSysFiles').addEventListener('click', function () { switchView('files'); });
+  $('#docBack').addEventListener('click', function () {
+    if (state.docKind === 'identity' && state.docBackView === 'home') { switchView('home'); openCompanionFolio('id'); }
+    else switchView(state.docBackView || 'homeSpace');
+  });
+  $('#docEditBtn').addEventListener('click', function () {
+    state.editingIdentity = !state.editingIdentity;
+    renderIdentityDocPage();
+  });
+  $('#mindFold').addEventListener('click', function () { foldToSpread('mind'); });
+  $('#docFold').addEventListener('click', function () {
+    if (state.docKind === 'identity') foldToSpread('identity', state.identityKey);
+    else foldToSpread('doc', state.docId);
+  });
+  $('#boardFold').addEventListener('click', function () { foldToSpread('board', state.activeBoardId); });
+  $('#boardToHome').addEventListener('click', function () { archiveBoardToHome(state.activeBoardId); });
+  $('#boardRemove').addEventListener('click', function () { removeBoard(state.activeBoardId); });
+
+  /* Whisper-Seeded Icons */
+  $('#btnSeedAvatar').addEventListener('click', function () { seedToChat('把虚拟形象改成 '); });
+  $('#btnDeskSeedAvatar').addEventListener('click', function () { seedToChat('把虚拟形象改成 '); });
+  $('#btnSeedBoard').addEventListener('click', function () { seedToChat('帮我加一个画板，用来 '); });
+  $('#btnSheetSeedBoard').addEventListener('click', function () { seedToChat('帮我加一个画板，用来 '); });
+
+  $('#spreadTrigger').addEventListener('click', function () {
+    if (state.activeWing === 'spread') { setWing(null); return; }
+    setWing('spread');
+    renderSpread();
+  });
+  $('#wbClose').addEventListener('click', function () { setWing(null); });
+  $('#wbExpand').addEventListener('click', function () {
+    setWing(null);
+    if (state.wbKind === 'doc') openDocView(state.wbDocId, 'homeSpace');
+    else if (state.wbKind === 'identity') openIdentityDoc(state.wbIdentityKey, 'home');
+    else if (state.wbKind === 'board') openBoardView(state.wbBoardId);
+    else switchView('mind');
+  });
+  $('#sheetScrim').addEventListener('click', function () { setWing(null); });
+  $$('[data-grab]').forEach(function (g) {
+    g.addEventListener('click', function () { $('#ailoraApp').classList.toggle('sheet-tall'); });
+  });
+
+  $('#btnPlus').addEventListener('click', function () {
+    var open = $('#plusMenu').classList.toggle('open');
+    this.setAttribute('aria-expanded', String(open));
+  });
+  $$('[data-try]').forEach(function (b) { b.addEventListener('click', function () { sendMessage(b.getAttribute('data-try')); }); });
+  $$('[data-act]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var act = b.getAttribute('data-act');
+      $('#plusMenu').classList.remove('open');
+      $('#btnPlus').setAttribute('aria-expanded', 'false');
+      if (act === 'send-img') $('#fileImgInp').click();
+      else if (act === 'set-avatar') $('#fileAvatarInp').click();
+    });
+  });
+
+  $('#fileImgInp').addEventListener('change', function () {
+    var f = this.files && this.files[0]; if (!f) return;
+    var rd = new FileReader();
+    rd.onload = function (ev) { state.stagedAttach = { src: String(ev.target.result), label: f.name.slice(0, 24) }; renderStagedTray(); $('#taInput').focus(); };
+    rd.readAsDataURL(f);
+    this.value = '';
+  });
+  $('#fileAvatarInp').addEventListener('change', function () {
+    var f = this.files && this.files[0]; if (!f) return;
+    var rd = new FileReader();
+    rd.onload = function (ev) {
+      setAvatar('custom', String(ev.target.result));
+      replyWithTyping('好，已经把你的照片放好当 Ailora 的新模样了，案边与手札都会同步换上。');
+    };
+    rd.readAsDataURL(f);
+    this.value = '';
+  });
+
+  $('#btnAction').addEventListener('click', function () {
+    if ($('#btnAction').classList.contains('is-send')) sendMessage();
+    else startVoiceBar();
+  });
+  $('#btnVoiceCancel').addEventListener('click', function () { stopVoiceBar(false); });
+  $('#btnVoiceDone').addEventListener('click', function () { stopVoiceBar(true); });
+
+  $('#taInput').addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); } });
+  $('#taInput').addEventListener('input', function () {
+    this.style.height = 'auto';
+    this.style.height = Math.min(this.scrollHeight, 116) + 'px';
+    syncComposeAction();
+    updatePresenceUI();
+  });
+  $('#taInput').addEventListener('focus', updatePresenceUI);
+  $('#taInput').addEventListener('blur', updatePresenceUI);
+
+  $$('[data-host-quote]').forEach(function (b) {
+    b.addEventListener('click', function () { sendMessage(b.getAttribute('data-host-quote'), { clip: b.getAttribute('data-host-clip') }); });
+  });
+
+  $('#btnSearch').addEventListener('click', openSearch);
+  $('#mobileSearchBtn').addEventListener('click', openSearch);
+  $('#btnSheetSearch').addEventListener('click', function () { $('#ailoraApp').classList.remove('space-open'); openSearch(); });
+  $('#btnOptSpace').addEventListener('click', function () { $('#dlgWhisper').showModal(); setTimeout(function () { $('#whisperInp').focus(); }, 40); });
+  $('#whisperSendBtn').addEventListener('click', function () {
+    var v = $('#whisperInp').value.trim(); if (!v) return;
+    $('#whisperInp').value = ''; $('#dlgWhisper').close(); sendMessage(v);
+  });
+
+  $('#btnCloseSearch').addEventListener('click', function () { $('#dlgSearch').close(); });
+  $('#btnCloseTrace').addEventListener('click', function () { state.openTraceId = null; $('#traceModal').close(); });
+  $('#traceModal').addEventListener('close', function () { state.openTraceId = null; });
+  $('#btnCloseWhisper').addEventListener('click', function () { $('#dlgWhisper').close(); });
+  $('#btnCloseFace').addEventListener('click', function () { $('#dlgFaceId').close(); });
+
+  document.addEventListener('click', function (e) {
+    if (!e.target.closest('.ctxmenu')) closeCtxMenus();
+    if ($('#plusMenu').classList.contains('open') && !e.target.closest('#plusMenu') && !e.target.closest('#btnPlus')) {
+      $('#plusMenu').classList.remove('open'); $('#btnPlus').setAttribute('aria-expanded', 'false');
+    }
+    if ($('#sideChatPop').classList.contains('open') && !e.target.closest('#sideChatPop') && !e.target.closest('#mbChat')) {
+      $('#sideChatPop').classList.remove('open');
+    }
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') {
+      closeCtxMenus();
+      $('#plusMenu').classList.remove('open');
+      $('#btnPlus').setAttribute('aria-expanded', 'false');
+      $('#sideChatPop').classList.remove('open');
+      if (state.voice.active) stopVoiceBar(false);
+      setWing(null);
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openSearch(); }
+    if ((e.metaKey || e.ctrlKey) && e.key === '.') { e.preventDefault(); state.activeWing ? setWing(null) : (setWing('spread'), renderSpread()); }
+    if (e.altKey && e.code === 'Space') { e.preventDefault(); $('#dlgWhisper').showModal(); }
+  });
+
+  renderChat();
+  renderAvatars();
+  renderRibbonBoards();
+  syncComposeAction();
+  updatePresenceUI();
+})();
+</script>
+</body>
+</html>

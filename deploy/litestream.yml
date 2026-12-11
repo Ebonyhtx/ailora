@@ -1,0 +1,14 @@
+# Litestream v0.5+ Replication Configuration
+# Note: Do NOT add an `age:` encryption block here (unsupported in Litestream v0.5.1+ and causes boot exit).
+# Protect remote replicas using S3-compatible server-side encryption (SSE-S3 / SSE-KMS) plus
+# Ailora's client-side encrypted daily archive snapshots and physically isolated vault/vault.enc.
+
+dbs:
+  - path: /var/lib/ailora/data/ailora.db
+    replicas:
+      - type: s3
+        url: ${LITESTREAM_REPLICA_URL}
+        region: ${LITESTREAM_S3_REGION}
+        sync-interval: 15s
+        snapshot-interval: 24h
+        retention: 720h

@@ -1,0 +1,72 @@
+{
+  "$schema": "https://tr.designtokens.org/format/",
+  "$description": "Ailora W3C DTCG 2025.10 Semantic Design Tokens — Living Folio & Quiet Craft (v7.0)",
+  "color": {
+    "$type": "color",
+    "light": {
+      "bg": { "$value": "#f5f0e6", "$description": "Warm cotton paper study canvas" },
+      "chatBg": { "$value": "#f5f0e6", "$description": "Seamless unified cotton-paper conversation surface" },
+      "panel": { "$value": "#fbf8f1", "$description": "Warm ivory letter paper & Ailora bubble surface" },
+      "panelSubtle": { "$value": "#ece5d8", "$description": "Folded linen subtle elevation & hover surface" },
+      "meBubble": { "$value": "#2c2722", "$description": "Warm sumi charcoal user bubble" },
+      "ink": { "$value": "#26221d", "$description": "Warm sumi primary ink (WCAG AA)" },
+      "muted": { "$value": "#776e64", "$description": "Secondary labels & calm metadata" },
+      "faint": { "$value": "#a0968a", "$description": "Whisper chapter marks & subtle hints" },
+      "line": { "$value": "rgba(38, 34, 29, 0.08)", "$description": "Whisper hairline used sparingly" },
+      "accent": { "$value": "#496b5b", "$description": "Pine celadon calm interactive accent" },
+      "accentSoft": { "$value": "#e8efe9", "$description": "Soft pine celadon tint" },
+      "coral": { "$value": "#c45a3b", "$description": "Vermilion seal accent reserved for Send CTA, signature dot halo & primary approvals" },
+      "coralDeep": { "$value": "#a8462b", "$description": "Vermilion seal pressed state" },
+      "coralSoft": { "$value": "#f7ebe6", "$description": "Soft vermilion paper wash" },
+      "success": { "$value": "#3d7457", "$description": "Confirmed moss green" },
+      "danger": { "$value": "#b3453b", "$description": "Gentle vermilion decline tone" }
+    },
+    "dark": {
+      "bg": { "$value": "#141210", "$description": "Midnight study obsidian linen canvas" },
+      "chatBg": { "$value": "#141210", "$description": "Seamless midnight conversation canvas" },
+      "panel": { "$value": "#221e1a", "$description": "Elevated dark letter paper & Ailora bubble surface" },
+      "panelSubtle": { "$value": "#1e1b18", "$description": "Dark folded linen subtle hover surface" },
+      "meBubble": { "$value": "#363029", "$description": "Warm sumi charcoal user bubble in dark mode" },
+      "ink": { "$value": "#ede6da", "$description": "Soft warm ivory ink" },
+      "muted": { "$value": "#a1988c", "$description": "Secondary dark-mode text" },
+      "faint": { "$value": "#6f685f", "$description": "Whisper chapter marks & hints" },
+      "line": { "$value": "rgba(237, 230, 218, 0.09)", "$description": "Whisper dark hairline" },
+      "accent": { "$value": "#7fa893", "$description": "Calm dark-mode pine celadon accent" },
+      "accentSoft": { "$value": "#1d2b24", "$description": "Dark celadon soft tint" },
+      "coral": { "$value": "#df7a5b", "$description": "Dark-mode vermilion seal reserved for Send CTA, waiting halo & primary approvals" },
+      "coralDeep": { "$value": "#ec9377", "$description": "Dark vermilion hover/pressed state" },
+      "coralSoft": { "$value": "#30201a", "$description": "Dark vermilion soft tint" },
+      "success": { "$value": "#67b98e", "$description": "Dark confirmed moss green" },
+      "danger": { "$value": "#e47970", "$description": "Dark decline tone" }
+    }
+  },
+  "dimension": {
+    "$type": "dimension",
+    "chatMaxWidth": { "$value": "660px", "$description": "Generous quiet reading measure" },
+    "touchTargetMin": { "$value": "44px", "$description": "Accessible minimum click/touch target" },
+    "radiusCard": { "$value": "20px", "$description": "Tactile paper card & bubble radius" },
+    "radiusMedium": { "$value": "14px", "$description": "Nested row & sheet radius" },
+    "radiusSmall": { "$value": "10px", "$description": "Subtle chip radius" },
+    "radiusPill": { "$value": "999px", "$description": "Compose pill, studio ribbon & frosted toggles" }
+  },
+  "duration": {
+    "$type": "duration",
+    "micro": { "$value": "150ms", "$description": "Hover, press, micro-state feedback" },
+    "transition": { "$value": "300ms", "$description": "View switch, card transitions" },
+    "panel": { "$value": "480ms", "$description": "GPU-only spring open-book dual-wing slide" }
+  },
+  "texture": {
+    "$type": "number",
+    "paperGrainOpacityLight": { "$value": 0.026, "$description": "Subtle organic paper grain overlay opacity in light mode" },
+    "paperGrainOpacityDark": { "$value": 0.032, "$description": "Subtle organic paper grain overlay opacity in dark mode" }
+  },
+  "easing": {
+    "$type": "string",
+    "spring": {
+      "$value": "linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1)",
+      "$description": "Physics-based spring timing curve for transform-only motion"
+    },
+    "springFallback": { "$value": "cubic-bezier(0.22, 1.12, 0.36, 1)", "$description": "Fallback spring curve for browsers without CSS linear()" },
+    "calm": { "$value": "cubic-bezier(0.16, 1, 0.3, 1)", "$description": "Calm ease-out curve for opacity & gentle dissolves" }
+  }
+}
