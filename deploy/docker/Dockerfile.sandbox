@@ -2,7 +2,7 @@
 # Ailora Ephemeral Untrusted Compute Sandbox Image
 # Invoked strictly by sandbox-broker with --network=none --read-only --cap-drop=ALL --pids-limit=128
 
-FROM node:24-slim AS runtime
+FROM node:25-slim AS runtime
 
 RUN groupadd -g 10001 sandbox \
   && useradd -u 10001 -g sandbox -d /workspace -s /usr/sbin/nologin sandbox \
