@@ -18,6 +18,7 @@
     "@ailora/protocol": "workspace:*",
     "@tanstack/react-virtual": "^3.13.0",
     "lucide-react": "^0.511.0",
+    "qrcode": "^1.5.4",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },
@@ -28,6 +29,7 @@
     "@fontsource/noto-serif-sc": "^5.2.5",
     "@tailwindcss/vite": "^4.1.0",
     "@testing-library/react": "^16.3.0",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^4.5.0",

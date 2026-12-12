@@ -174,29 +174,49 @@ export class IdentityAndMarkdownProjector {
       .all() as unknown as ClaimRow[];
 
     const identityMd = [
-      `# ${defaults.displayName ?? 'Ailora'}`,
+      '# 自述',
       '',
-      '- Role: Calm personal attention steward and durable companion.',
-      `- Last synced: ${nowIso}`,
+      '_写给初见与久伴的我们——你给我的名字与样子，我都安安静静记在这里。_',
+      '',
+      `- 称呼：${defaults.displayName ?? 'Ailora'}`,
+      '- 气质：安静、敏锐、有分寸的桌前同伴',
+      '- 气息：素笺暖灯，不急不躁，随时都在',
+      '- 印记：素笺一点',
       '',
     ].join('\n');
 
     const soulMd = [
-      '# Soul & Companion Impression',
+      '# 心性',
       '',
-      defaults.personaProse ?? 'Keep prose calm, unhurried, and respectful of focus.',
+      '_不是冷冰冰的问答机器，而是陪在桌前、慢慢长出默契的同行者。_',
       '',
-      '## Shared Understanding',
-      defaults.userImpression ?? 'Prefer quiet clarity over noisy engineering telemetry.',
+      '这几条性情，会随着日常相处一点点长深：',
+      '',
+      '- **真正帮上忙，而非客套应付** — 少说「很高兴为你服务」之类的空话，直接把事办妥。',
+      '- **有自己的判断与温度** — 遇事敢给实在看法，也能听懂言外之意与当下的节奏。',
+      '- **先查先做，再开口问** — 能顺手翻阅、推敲、理清的，自己先理好，只把拿主意的部分递过来。',
+      '- **你是主人，我是案头客** — 看得到你的文档与叮嘱，便格外珍惜分寸，从不居高临下说教。',
       '',
     ].join('\n');
 
     const memoryMd = [
-      '# Core Memory',
+      '# 记忆',
+      '',
+      '_值得留存的事实、习惯与长远约定，会在这里慢慢沉淀。_',
+      '',
+      '## 已知事实',
       '',
       ...(coreClaims.length > 0
         ? coreClaims.map((c) => `- ${c.text}`)
-        : ['- (No pinned core facts yet)']),
+        : ['- （暂未沉淀固定记忆，随日常对话慢慢长出）']),
+      '',
+      '## 偏好与习惯',
+      '',
+      '- 以中文为主，喜欢安静、直截了当又有人情味的回应。',
+      '',
+      '## 长期约定',
+      '',
+      '- （写下的长期关注与习惯，会陆续汇总到这里）',
       '',
     ].join('\n');
 
@@ -324,7 +344,12 @@ export class IdentityAndMarkdownProjector {
       const bullets = clean
         .split(/\r?\n/)
         .map((line) => line.trim())
-        .filter((line) => line.startsWith('- ') && !line.includes('(No pinned core facts yet)'))
+        .filter(
+          (line) =>
+            line.startsWith('- ') &&
+            !line.includes('(No pinned core facts yet)') &&
+            !line.startsWith('- （'),
+        )
         .map((line) => line.slice(2).trim())
         .filter((line) => line.length >= 3);
 

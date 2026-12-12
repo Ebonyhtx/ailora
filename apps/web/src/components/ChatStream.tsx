@@ -13,6 +13,8 @@ export interface ChatStreamProps {
   readonly locale: LocaleCode;
   readonly timezone: string;
   readonly chapterDate: string;
+  readonly highlightedMessageId?: string | null | undefined;
+  readonly scrollTarget?: { readonly id: string; readonly seq: number } | null | undefined;
   readonly onResolveChoice: (messageId: string, label: string, selectedIds: string[]) => void;
   readonly onApproveSlip: (
     messageId: string,
@@ -49,6 +51,8 @@ export function ChatStream({
   locale,
   timezone,
   chapterDate,
+  highlightedMessageId,
+  scrollTarget,
   onResolveChoice,
   onApproveSlip,
   onSelectThemeFromSlip,
@@ -86,9 +90,21 @@ export function ChatStream({
 
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el) return;
+    if (!el || scrollTarget) return;
     el.scrollTop = el.scrollHeight;
-  }, [visibleItems.length, streamingText]);
+  }, [visibleItems.length, streamingText, scrollTarget]);
+
+  useEffect(() => {
+    if (!scrollTarget) return;
+    const idx = visibleItems.findIndex((m) => m.id === scrollTarget.id);
+    if (idx >= 0) {
+      rowVirtualizer.scrollToIndex(idx, { align: 'center', behavior: 'smooth' });
+      window.setTimeout(() => {
+        const node = scrollRef.current?.querySelector(`[data-message-id="${scrollTarget.id}"]`);
+        node?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+      }, 60);
+    }
+  }, [scrollTarget, visibleItems, rowVirtualizer]);
 
   const dismissSoon = (msgId: string) => {
     setDismissedIds((prev) => new Set([...prev, msgId]));
@@ -131,18 +147,24 @@ export function ChatStream({
         <div
           key={msg.id}
           data-index={index}
+          data-message-id={msg.id}
           ref={absoluteTop === undefined ? undefined : rowVirtualizer.measureElement}
           style={wrapperStyle}
         >
-          <div className="ephemeral-slip" data-slip-kind={slip.kind}>
+          <div
+            className="ephemeral-slip"
+            data-slip-kind={slip.kind}
+            style={
+              highlightedMessageId === msg.id
+                ? { boxShadow: '0 0 0 2.5px var(--ailora-accent-seal)' }
+                : undefined
+            }
+          >
             {slip.title ? (
               <div className="ailora-serif mb-2 text-base font-medium">{slip.title}</div>
             ) : null}
             {slip.prompt ? (
-              <p
-                className="mb-3 text-sm leading-relaxed"
-                style={{ color: 'var(--ailora-text-secondary)' }}
-              >
+              <p className="mb-3 text-sm" style={{ color: 'var(--ailora-text-secondary)' }}>
                 {slip.prompt}
               </p>
             ) : null}
@@ -153,10 +175,11 @@ export function ChatStream({
                   <button
                     key={opt.id}
                     type="button"
-                    className="ailora-hit rounded-xl px-4 py-2 text-sm font-medium cursor-pointer"
+                    className="ailora-hit rounded-xl px-4 py-2 text-sm cursor-pointer"
                     style={{
                       background: 'var(--ailora-surface-paper)',
                       border: '1px solid var(--ailora-border-strong)',
+                      color: 'var(--ailora-text-primary)',
                     }}
                     onClick={() => {
                       dismissSoon(msg.id);
@@ -187,14 +210,14 @@ export function ChatStream({
                           color: active ? '#fff' : 'var(--ailora-text-primary)',
                           border: '1px solid var(--ailora-border-strong)',
                         }}
-                        onClick={() => {
+                        onClick={() =>
                           setMultiPicked((prev) => ({
                             ...prev,
                             [msg.id]: active
-                              ? picked.filter((id) => id !== opt.id)
+                              ? picked.filter((x) => x !== opt.id)
                               : [...picked, opt.id],
-                          }));
-                        }}
+                          }))
+                        }
                       >
                         {opt.label}
                       </button>
@@ -204,19 +227,17 @@ export function ChatStream({
                 <button
                   type="button"
                   disabled={picked.length === 0}
-                  className="ailora-hit rounded-xl px-4 py-2 text-sm font-medium cursor-pointer disabled:opacity-45"
+                  className="ailora-hit rounded-xl px-4 py-2 text-sm font-medium cursor-pointer border-0 disabled:opacity-40"
                   style={{
                     background: 'var(--ailora-accent-seal)',
                     color: 'var(--ailora-accent-seal-ink)',
-                    border: 0,
                   }}
                   onClick={() => {
-                    const labels = (slip.options ?? [])
-                      .filter((o) => picked.includes(o.id))
-                      .map((o) => o.label)
-                      .join('、');
+                    const labels = slip.options
+                      ?.filter((o) => picked.includes(o.id))
+                      .map((o) => o.label);
                     dismissSoon(msg.id);
-                    onResolveChoice(msg.id, labels, picked);
+                    onResolveChoice(msg.id, labels?.join('、') ?? '', picked);
                   }}
                 >
                   {copy.composerSend}
@@ -234,6 +255,7 @@ export function ChatStream({
                     style={{
                       background: 'var(--ailora-surface-paper)',
                       border: '1px solid var(--ailora-border-strong)',
+                      color: 'var(--ailora-text-primary)',
                     }}
                     onClick={() => {
                       dismissSoon(msg.id);
@@ -254,11 +276,10 @@ export function ChatStream({
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
                   type="button"
-                  className="ailora-hit rounded-xl px-4 py-2 text-sm font-medium cursor-pointer"
+                  className="ailora-hit rounded-xl px-4 py-2 text-sm font-medium cursor-pointer border-0"
                   style={{
                     background: 'var(--ailora-accent-seal)',
                     color: 'var(--ailora-accent-seal-ink)',
-                    border: 0,
                   }}
                   onClick={() => {
                     dismissSoon(msg.id);
@@ -274,6 +295,7 @@ export function ChatStream({
                     style={{
                       background: 'var(--ailora-surface-paper)',
                       border: '1px solid var(--ailora-border-strong)',
+                      color: 'var(--ailora-text-primary)',
                     }}
                     onClick={() => {
                       dismissSoon(msg.id);
@@ -305,7 +327,7 @@ export function ChatStream({
       );
     }
 
-    /* Pure serif dialogue bubble: ZERO per-message avatars, ZERO copy buttons, ZERO timestamps */
+    /* Pure serif dialogue bubble: zero per-message avatars, copy buttons, or timestamps */
     return (
       <div
         key={msg.id}
@@ -313,7 +335,12 @@ export function ChatStream({
         ref={absoluteTop === undefined ? undefined : rowVirtualizer.measureElement}
         style={wrapperStyle}
       >
-        <div className="bubble-row" data-role={msg.role === 'user' ? 'user' : 'ailora'}>
+        <div
+          className="bubble-row"
+          data-role={msg.role === 'user' ? 'user' : 'ailora'}
+          data-message-id={msg.id}
+          data-highlighted={highlightedMessageId === msg.id ? 'true' : undefined}
+        >
           <div className="bubble-paper">{renderLiteraryMarkdown(parsed.text ?? '')}</div>
           {msg.pending_sync ? (
             <span className="mt-1 px-1 text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
@@ -332,7 +359,7 @@ export function ChatStream({
       className="chat-scroll ailora-scroll"
       role="log"
       aria-live="polite"
-      aria-label={copy.navDialogue}
+      aria-label={copy.ribbonDialogue}
     >
       <div className="chapter-block">
         <span className="seal-chop" aria-hidden="true">

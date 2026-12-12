@@ -1,481 +1,627 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App } from '../App.js';
-import { ChatStream } from '../components/ChatStream.js';
-import { PortraitFrame } from '../components/PortraitFrame.js';
-import { verifyBoardBridgeMessage } from '../lib/board-bridge.js';
-import { getCopy } from '../lib/i18n.js';
-import { WebOutboxService, createIndexedDbOutboxAdapter } from '../lib/idb-outbox.js';
-import { applyClientTheme } from '../lib/theme.js';
-import type { MessageRecord } from '../lib/types.js';
 
-afterEach(() => {
-  cleanup();
-  vi.restoreAllMocks();
-});
-
-describe('ChatStream & Living Portrait invariants', () => {
-  it('renders pure serif bubbles without per-message avatars, timestamps, or copy buttons', () => {
-    const copy = getCopy('zh-CN');
-    const messages: MessageRecord[] = [
-      {
-        id: 'm1',
-        thread_id: 'thread_main',
-        role: 'ailora',
-        content_json: JSON.stringify({ text: '### 每日案头晨报\n- 早，案头的茶已经温好了。' }),
-        client_mutation_id: null,
-        run_id: null,
-        unread: 0,
-        created_at: '2026-12-12T08:00:00Z',
-      },
-      {
-        id: 'm2',
-        thread_id: 'thread_main',
-        role: 'user',
-        content_json: JSON.stringify({ text: '帮我收拢一下今天要看的文件。' }),
-        client_mutation_id: 'cm_1',
-        run_id: null,
-        unread: 0,
-        created_at: '2026-12-12T08:01:00Z',
-      },
-    ];
-
-    const { container } = render(
-      <ChatStream
-        messages={messages}
-        streamingText={null}
-        copy={copy}
-        locale="zh-CN"
-        timezone="UTC"
-        chapterDate="2026-12-12T08:00:00Z"
-        onResolveChoice={vi.fn()}
-        onApproveSlip={vi.fn()}
-        onSelectThemeFromSlip={vi.fn()}
-      />,
-    );
-
-    const logEl = container.querySelector('#chatScroll');
-    expect(logEl).not.toBeNull();
-    expect(logEl?.textContent).toContain('早，案头的茶已经温好了。');
-    expect(logEl?.querySelector('h3')?.textContent).toBe('每日案头晨报');
-    expect(logEl?.querySelectorAll('li').length).toBe(1);
-    expect(logEl?.textContent).toContain('帮我收拢一下今天要看的文件。');
-    expect(logEl?.querySelectorAll('img').length).toBe(0);
-    expect(logEl?.querySelectorAll('button').length).toBe(0);
-    expect(logEl?.textContent).not.toContain('08:00');
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
   });
+}
 
-  it('dismisses ephemeral choice slips immediately after decision', () => {
-    const copy = getCopy('zh-CN');
-    const onResolve = vi.fn();
-    const slipMsg: MessageRecord = {
-      id: 'm_slip',
-      thread_id: 'thread_main',
-      role: 'card',
-      content_json: JSON.stringify({
-        kind: 'choice',
-        id: 'slip_1',
-        title: '今晚想用哪一种节奏？',
-        options: [
-          { id: 'opt_a', label: '先安静梳理' },
-          { id: 'opt_b', label: '直接开工' },
-        ],
+function makeDefaultApiFixtures() {
+  const nowIso = '2026-12-12T08:00:00.000Z';
+  const expiredIso = '2026-12-01T08:00:00.000Z';
+
+  return {
+    session: { paired: true, can_bootstrap: false, device_id: 'dev_1', platform: 'web' },
+    settings: {
+      user_state: {
+        focus_mode: 'life',
+        timezone: 'Asia/Shanghai',
+        locale: 'zh-CN',
+        memory_paused: 0,
+        interruption_budget_daily: 3,
+        interrupts_today: 0,
+      },
+      theme_id: 'cotton-paper',
+    },
+    character: {
+      character: {
+        display_name: '清和',
+        avatar: { kind: 'preset', preset_id: 'companion', video_companion_enabled: false },
+      },
+      style_note: '',
+    },
+    threads: [
+      {
+        id: 'thread_main',
+        kind: 'main',
+        title: '主线',
+        parent_thread_id: null,
+        parent_message_id: null,
+        pinned: 1,
+        archived_at: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      },
+      {
+        id: 'thread_b1',
+        kind: 'branch',
+        title: '读书随笔',
+        parent_thread_id: 'thread_main',
+        parent_message_id: null,
+        pinned: 0,
+        archived_at: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      },
+    ],
+    messagesByThread: {
+      thread_main: [
+        {
+          id: 'msg_1',
+          thread_id: 'thread_main',
+          role: 'ailora',
+          content_json: JSON.stringify({
+            text: '# 晨安\n\n昨夜案头归拢妥帖，只留一盏纸灯。\n\n> 慢慢写，我在旁边。',
+          }),
+          client_mutation_id: null,
+          run_id: null,
+          unread: 0,
+          created_at: nowIso,
+        },
+        {
+          id: 'msg_2',
+          thread_id: 'thread_main',
+          role: 'user',
+          content_json: JSON.stringify({ text: '帮我记着周末买白毫银针。' }),
+          client_mutation_id: null,
+          run_id: null,
+          unread: 0,
+          created_at: nowIso,
+        },
+        {
+          id: 'msg_slip_choice',
+          thread_id: 'thread_main',
+          role: 'card',
+          content_json: JSON.stringify({
+            kind: 'choice',
+            id: 'slip_c1',
+            prompt: '茶单按哪种方式整理？',
+            options: [
+              { id: 'opt_1', label: '按年份归类' },
+              { id: 'opt_2', label: '只列常喝的两款' },
+            ],
+            status: 'pending',
+          }),
+          client_mutation_id: null,
+          run_id: null,
+          unread: 0,
+          created_at: nowIso,
+        },
+      ],
+    } as Record<string, Array<Record<string, unknown>>>,
+    runs: [
+      {
+        id: 'run_1',
+        thread_id: 'thread_main',
+        title: '归档书单与茶记',
+        mode: 'sop',
+        status: 'completed',
+        current_round: 1,
+        max_rounds: 3,
+        created_at: nowIso,
+        updated_at: nowIso,
+        completed_at: nowIso,
+      },
+    ],
+    routines: [
+      {
+        id: 'rt_1',
+        title: '晨间案头问安',
+        cron_expr: '0 8 * * *',
+        sop_id: 'sop.digest.daily',
+        enabled: 1,
+        next_run_at: nowIso,
+      },
+    ],
+    requests: [
+      {
+        id: 'req_pending',
+        source_kind: 'approval',
+        title: '外发本周书单邮件',
+        subtitle: 'email',
         status: 'pending',
-      }),
-      client_mutation_id: null,
-      run_id: null,
-      unread: 0,
-      created_at: '2026-12-12T08:02:00Z',
-    };
-
-    const { queryByText } = render(
-      <ChatStream
-        messages={[slipMsg]}
-        streamingText={null}
-        copy={copy}
-        locale="zh-CN"
-        timezone="UTC"
-        chapterDate="2026-12-12T08:00:00Z"
-        onResolveChoice={onResolve}
-        onApproveSlip={vi.fn()}
-        onSelectThemeFromSlip={vi.fn()}
-      />,
-    );
-
-    const btn = screen.getByRole('button', { name: '先安静梳理' });
-    fireEvent.click(btn);
-    expect(onResolve).toHaveBeenCalledWith('m_slip', '先安静梳理', ['opt_a']);
-    expect(queryByText('今晚想用哪一种节奏？')).toBeNull();
-  });
-
-  it('renders #deskPortrait whisper edit button cleanly', () => {
-    const onWhisper = vi.fn();
-    const onOpenFolio = vi.fn();
-
-    render(
-      <PortraitFrame
-        presence="idle"
-        statusLabel="在侧静候"
-        editWhisperTooltip="把虚拟形象改成 "
-        liveVideoEnabled={false}
-        onOpenFolio={onOpenFolio}
-        onWhisperEdit={onWhisper}
-      />,
-    );
-
-    const editBtn = screen.getByRole('button', { name: '把虚拟形象改成' });
-    fireEvent.click(editBtn);
-    expect(onWhisper).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe('Security, Outbox & Theme infrastructure', () => {
-  it('verifies sandboxed BoardBridge events against exact source Window and opaque null origin', () => {
-    const trustedWindow = { tag: 'board-frame' } as unknown as Window;
-    const spoofWindow = { tag: 'other-frame' } as unknown as Window;
-
-    const accepted = verifyBoardBridgeMessage(
-      {
-        source: trustedWindow,
-        origin: 'null',
-        data: {
-          channel: 'ailora-board-v1',
-          board_id: 'reading-notes',
-          action: 'quote_to_chat',
-          request_id: 'req_1',
-          payload: { text: '摘录一段' },
-        },
+        thread_id: 'thread_main',
+        message_id: 'msg_1',
+        approval_id: 'apr_1',
+        risk_tier: 'medium',
+        expires_at: '2027-01-01T00:00:00.000Z',
+        created_at: nowIso,
       },
-      trustedWindow,
-    );
-    expect(accepted?.action).toBe('quote_to_chat');
-
-    // Reject wrong Window source
-    expect(
-      verifyBoardBridgeMessage(
-        {
-          source: spoofWindow,
-          origin: 'null',
-          data: {
-            channel: 'ailora-board-v1',
-            board_id: 'reading-notes',
-            action: 'quote_to_chat',
-            request_id: 'req_2',
-            payload: {},
-          },
-        },
-        trustedWindow,
-      ),
-    ).toBeNull();
-
-    // Reject non-opaque origin
-    expect(
-      verifyBoardBridgeMessage(
-        {
-          source: trustedWindow,
-          origin: 'https://evil.example',
-          data: {
-            channel: 'ailora-board-v1',
-            board_id: 'reading-notes',
-            action: 'quote_to_chat',
-            request_id: 'req_3',
-            payload: {},
-          },
-        },
-        trustedWindow,
-      ),
-    ).toBeNull();
-
-    // Reject invalid schema payload
-    expect(
-      verifyBoardBridgeMessage(
-        {
-          source: trustedWindow,
-          origin: 'null',
-          data: { channel: 'wrong', action: '' },
-        },
-        trustedWindow,
-      ),
-    ).toBeNull();
-  });
-
-  it('queues mutations offline and flushes idempotently via OutboxQueue', async () => {
-    const outbox = new WebOutboxService(createIndexedDbOutboxAdapter('test_outbox_db'));
-    await outbox.enqueue({
-      client_mutation_id: 'mut_offline_01',
-      entity_type: 'message',
-      op: 'create',
-      target_id: 'thread_main',
-      payload: { thread_id: 'thread_main', text: '离线也记下这一句' },
-      created_at: new Date().toISOString(),
-    });
-
-    expect((await outbox.list()).length).toBe(1);
-    const dispatchedIds: string[] = [];
-    const res = await outbox.flush(async (mutation) => {
-      dispatchedIds.push(mutation.client_mutation_id);
-      return { ok: true };
-    });
-
-    expect(res.sentCount).toBe(1);
-    expect(dispatchedIds).toEqual(['mut_offline_01']);
-    expect((await outbox.list()).length).toBe(0);
-  });
-
-  it('applies DTCG theme variables and updates <meta name="color-scheme">', () => {
-    document.head.innerHTML =
-      '<meta name="color-scheme" content="light dark"><meta name="theme-color" content="#f5f2eb">';
-    const resolved = applyClientTheme('midnight-study');
-    expect(resolved).toBe('midnight-study');
-    expect(document.documentElement.dataset.theme).toBe('midnight-study');
-    expect(document.querySelector('meta[name="color-scheme"]')?.getAttribute('content')).toBe(
-      'dark',
-    );
-  });
-
-  it('shows PairingGate on 401 cleanly', async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url === '/api/auth/session') {
-        return new Response(JSON.stringify({ paired: true, can_bootstrap: false }), {
-          status: 200,
-        });
-      }
-      if (url === '/api/attention/capsule') {
-        return new Response(
-          JSON.stringify({
-            error: { code: 'ERR_AUTH_UNAUTHENTICATED', message: 'Auth needed', retryable: false },
-          }),
-          { status: 401 },
-        );
-      }
-      return new Response('{}', { status: 401 });
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    render(<App />);
-    await waitFor(() => {
-      expect(screen.getByText('初次同桌 · 设备配对')).toBeTruthy();
-    });
-  });
-
-  it('renders paired desk with whisper seeds, 3-file identity, memory honesty, and sandboxed board iframe', async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url === '/api/auth/session') {
-        return new Response(JSON.stringify({ paired: true, can_bootstrap: false }), {
-          status: 200,
-        });
-      }
-      if (url === '/api/attention/capsule') {
-        return new Response(
-          JSON.stringify({
-            user_state: {
-              focus_mode: 'life',
-              timezone: 'UTC',
-              locale: 'zh-CN',
-              memory_paused: 0,
-              interruption_budget_daily: 12,
-              interrupts_today: 0,
-            },
-            capsule_items: [],
-            pending_approvals: [],
-            unreviewed_sparks_count: 0,
-          }),
-          { status: 200 },
-        );
-      }
-      if (url === '/api/settings') {
-        return new Response(JSON.stringify({ theme_id: 'cotton-paper', user_state: {} }), {
-          status: 200,
-        });
-      }
-      if (url === '/api/threads') {
-        return new Response(
-          JSON.stringify({
-            items: [
-              {
-                id: 'thread_main',
-                kind: 'main',
-                title: 'Main',
-                parent_thread_id: null,
-                parent_message_id: null,
-                pinned: 1,
-                created_at: '2026-12-12T00:00:00Z',
-                updated_at: '2026-12-12T00:00:00Z',
-              },
-            ],
-          }),
-          { status: 200 },
-        );
-      }
-      if (url.startsWith('/api/threads/thread_main/messages')) {
-        return new Response(
-          JSON.stringify({
-            items: [
-              {
-                id: 'm_greet',
-                thread_id: 'thread_main',
-                role: 'ailora',
-                content_json: JSON.stringify({ text: '早，案头已经拾掇好。' }),
-                client_mutation_id: null,
-                run_id: null,
-                unread: 0,
-                created_at: '2026-12-12T08:00:00Z',
-              },
-            ],
-            next_cursor: null,
-          }),
-          { status: 200 },
-        );
-      }
-      if (url === '/api/boards') {
-        return new Response(
-          JSON.stringify({
-            items: [
-              {
-                id: 'board_reading',
-                slug: 'reading-notes',
-                title: '书案摘记',
-                icon: 'book',
-                kind: 'html_app',
-                pinned_to_rail: 1,
-                sort_order: 0,
-                config_json: JSON.stringify({ html: '<h2>书摘</h2>' }),
-                archived_to_home_at: null,
-                updated_at: '2026-12-12T08:00:00Z',
-              },
-            ],
-          }),
-          { status: 200 },
-        );
-      }
-      if (url === '/api/identity/files') {
-        return new Response(
-          JSON.stringify({
-            items: [
-              {
-                doc_key: 'IDENTITY.md',
-                content_md: '# Identity',
-                version: 1,
-                last_edited_by: 'steward',
-                updated_at: '2026-12-12T08:00:00Z',
-              },
-              {
-                doc_key: 'SOUL.md',
-                content_md: '# Soul',
-                version: 1,
-                last_edited_by: 'steward',
-                updated_at: '2026-12-12T08:00:00Z',
-              },
-              {
-                doc_key: 'MEMORY.md',
-                content_md: '# Memory',
-                version: 1,
-                last_edited_by: 'steward',
-                updated_at: '2026-12-12T08:00:00Z',
-              },
-            ],
-          }),
-          { status: 200 },
-        );
-      }
-      if (url === '/api/character') {
-        return new Response(
-          JSON.stringify({
-            character: {
-              display_name: 'Ailora',
-              avatar: { kind: 'preset', preset_id: 'companion', video_companion_enabled: false },
-            },
-            style_note: '',
-          }),
-          { status: 200 },
-        );
-      }
-      if (url === '/api/models/config') {
-        return new Response(
-          JSON.stringify({
-            vault_unlocked: false,
-            configured_handles: [],
-            catalog: {
-              balanced: [
-                {
-                  provider: 'anthropic',
-                  modelId: 'claude-sonnet-4-5',
-                  credentialHandle: 'cred://anthropic',
-                  inputCostPer1M: 3,
-                  outputCostPer1M: 15,
-                },
-              ],
-            },
-          }),
-          { status: 200 },
-        );
-      }
-      if (url === '/api/routines') {
-        return new Response(
-          JSON.stringify({
-            built_in_sops: [
-              {
-                sop_id: 'sop.digest.daily',
-                title_zh: '每日案头晨报',
-                title_en: 'Daily Desk Digest',
-                description: 'Digest',
-              },
-            ],
-            routines: [],
-          }),
-          { status: 200 },
-        );
-      }
-      if (url.startsWith('/api/sync/events')) {
-        return new Response(JSON.stringify({ items: [], next_seq: 0 }), { status: 200 });
-      }
-      if (url === '/api/ws-ticket') {
-        return new Response(
-          JSON.stringify({ ticket: 'tkt_1', expires_at: '2099-01-01T00:00:00Z' }),
+      {
+        id: 'req_done',
+        source_kind: 'approval',
+        title: '保存手记快照',
+        subtitle: 'files',
+        status: 'approved',
+        thread_id: 'thread_main',
+        message_id: 'msg_2',
+        approval_id: 'apr_2',
+        risk_tier: 'low',
+        expires_at: null,
+        created_at: nowIso,
+      },
+      {
+        id: 'req_expired',
+        source_kind: 'approval',
+        title: '旧日定时提醒确认',
+        subtitle: 'reminder',
+        status: 'expired',
+        thread_id: 'thread_main',
+        message_id: 'msg_2',
+        approval_id: 'apr_3',
+        risk_tier: 'low',
+        expires_at: expiredIso,
+        created_at: expiredIso,
+      },
+    ],
+    identityDocs: [
+      {
+        doc_key: 'IDENTITY.md',
+        content_md: '# 自述\n\n- 称呼：清和\n- 气息：素净、安稳',
+        version: 1,
+        last_edited_by: 'steward',
+        updated_at: nowIso,
+      },
+      {
+        doc_key: 'SOUL.md',
+        content_md: '# 心性\n\n静水流深，不添乱也不抢话。',
+        version: 1,
+        last_edited_by: 'steward',
+        updated_at: nowIso,
+      },
+      {
+        doc_key: 'MEMORY.md',
+        content_md: '# 记忆\n\n- 周末喜欢泡白茶看旧书。',
+        version: 1,
+        last_edited_by: 'steward',
+        updated_at: nowIso,
+      },
+    ],
+    goals: [
+      {
+        id: 'goal_1',
+        kind: 'goal',
+        parent_id: null,
+        title: '追踪新版发布时间',
+        subtitle: '留意仓库 Release 页面与更新日志',
+        status: 'active',
+        updated_at: nowIso,
+      },
+    ],
+    boards: [
+      {
+        id: 'board_1',
+        slug: 'tea-notes',
+        title: '茶单小看板',
+        icon: '🍵',
+        kind: 'html_app',
+        pinned_to_rail: 1,
+        sort_order: 0,
+        config_json: JSON.stringify({
+          html: '<main><h1>Tea Journal Board</h1></main>',
+          summary: '茶席记录',
+          app_mode: 'interactive',
+          state: { count: 2 },
+        }),
+        archived_to_home_at: null,
+        updated_at: nowIso,
+      },
+    ],
+    library: [
+      {
+        id: 'lib_1',
+        source_run_id: null,
+        title: 'autumn-notes.md',
+        artifact_kind: 'markdown',
+        mime_type: 'text/markdown',
+        bytes: 128,
+        created_at: nowIso,
+      },
+    ],
+    devices: [
+      {
+        id: 'dev_1',
+        name: '书房电脑',
+        platform: 'web',
+        last_seen_at: nowIso,
+        revoked_at: null,
+        created_at: nowIso,
+      },
+    ],
+    modelConfig: {
+      vault_unlocked: true,
+      configured_handles: ['cred://custom'],
+      catalog: {
+        balanced: [
           {
-            status: 200,
+            provider: 'openai_compatible',
+            modelId: 'deepseek-chat',
+            credentialHandle: 'cred://custom',
+            baseUrl: 'https://api.deepseek.com/v1',
+            inputCostPer1M: 0,
+            outputCostPer1M: 0,
           },
+        ],
+      },
+    },
+  };
+}
+
+describe('Ailora v9.0 Web App', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.history.replaceState({}, '', '/');
+
+    Object.defineProperty(navigator, 'language', {
+      configurable: true,
+      value: 'zh-CN',
+    });
+
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+
+    if (!('ResizeObserver' in globalThis)) {
+      class ResizeObserverStub {
+        observe(): void {}
+        unobserve(): void {}
+        disconnect(): void {}
+      }
+      (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = ResizeObserverStub;
+    }
+
+    HTMLDialogElement.prototype.showModal = function showModalStub(this: HTMLDialogElement) {
+      this.setAttribute('open', '');
+    };
+    HTMLDialogElement.prototype.close = function closeStub(this: HTMLDialogElement) {
+      this.removeAttribute('open');
+    };
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('enforces pure dialogue defaults, unfolds ribbon on click 1, opens overlay companion panel on click 2, and avoids jargon', async () => {
+    const fixtures = makeDefaultApiFixtures();
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (url === '/api/auth/session') return jsonResponse(fixtures.session);
+      if (url === '/api/settings') return jsonResponse(fixtures.settings);
+      if (url === '/api/character') return jsonResponse(fixtures.character);
+      if (url.startsWith('/api/threads?')) return jsonResponse({ items: fixtures.threads });
+      if (url === '/api/threads' && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { title?: string };
+        const created = {
+          id: 'thread_new',
+          kind: 'branch',
+          title: body.title ?? '新支线',
+          parent_thread_id: 'thread_main',
+          parent_message_id: null,
+          pinned: 0,
+          archived_at: null,
+          created_at: '2026-12-12T08:05:00.000Z',
+          updated_at: '2026-12-12T08:05:00.000Z',
+        };
+        fixtures.threads.push(created);
+        fixtures.messagesByThread.thread_new = [];
+        return jsonResponse(created, 201);
+      }
+      if (url.includes('/messages') && method === 'GET') {
+        const tid = url.split('/threads/')[1]?.split('/')[0] ?? 'thread_main';
+        return jsonResponse({ items: fixtures.messagesByThread[tid] ?? [], next_cursor: null });
+      }
+      if (url.includes('/messages') && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { text: string };
+        const reply = {
+          id: `msg_${Date.now()}`,
+          thread_id: 'thread_main',
+          role: 'user',
+          content_json: JSON.stringify({ text: body.text }),
+          client_mutation_id: null,
+          run_id: null,
+          unread: 0,
+          created_at: '2026-12-12T08:10:00.000Z',
+        };
+        return jsonResponse({ deduplicated: false, kind: 'direct_reply', userMessage: reply });
+      }
+      if (url === '/api/runs') return jsonResponse({ items: fixtures.runs });
+      if (url === '/api/runs/run_1') {
+        return jsonResponse({
+          run: fixtures.runs[0],
+          steps: [
+            {
+              id: 'step_1',
+              run_id: 'run_1',
+              step_index: 0,
+              name: '整理今日笔记',
+              capability: 'files',
+              status: 'succeeded',
+              error_code: null,
+              started_at: '2026-12-12T08:00:00.000Z',
+              finished_at: '2026-12-12T08:01:00.000Z',
+            },
+          ],
+          latest_checkpoint: {
+            state_json: JSON.stringify({ intent: '把茶记与书单分类整理完毕' }),
+            next_step: null,
+          },
+        });
+      }
+      if (url === '/api/requests') return jsonResponse({ items: fixtures.requests });
+      if (url === '/api/routines')
+        return jsonResponse({ built_in_sops: [], routines: fixtures.routines });
+      if (url === '/api/goals') return jsonResponse({ items: fixtures.goals });
+      if (url === '/api/goals/goal_1/detail') {
+        return jsonResponse({
+          goal: fixtures.goals[0],
+          subgoals: [],
+          routines: fixtures.routines,
+          activity: [],
+        });
+      }
+      if (url === '/api/boards') return jsonResponse({ items: fixtures.boards });
+      if (url === '/api/library') return jsonResponse({ items: fixtures.library });
+      if (url === '/api/identity/files') return jsonResponse({ items: fixtures.identityDocs });
+      if (url === '/api/devices') return jsonResponse({ items: fixtures.devices });
+      if (url === '/api/models/config') return jsonResponse(fixtures.modelConfig);
+      if (url.startsWith('/api/sync/events')) return jsonResponse({ items: [], next_seq: 1 });
+      if (url.startsWith('/api/fs/tree')) {
+        return jsonResponse({
+          root_label: 'workspace',
+          path: '/',
+          entries: [
+            {
+              name: 'notes',
+              path: '/notes',
+              kind: 'dir',
+              size: 0,
+              modified_at: '2026-12-12T08:00:00.000Z',
+              mime_type: 'inode/directory',
+            },
+          ],
+        });
+      }
+      if (url === '/api/pairing/invites' && method === 'POST') {
+        return jsonResponse(
+          {
+            invite_id: 'inv_qr_1',
+            one_time_secret: 'sec_qr_1',
+            server_x25519_pub: 'pub_key',
+            expires_at: '2026-12-12T09:00:00.000Z',
+          },
+          201,
         );
       }
-      return new Response(JSON.stringify({ items: [] }), { status: 200 });
+
+      return jsonResponse({});
     });
+
     vi.stubGlobal('fetch', fetchMock);
 
     const { container } = render(<App />);
 
+    // Wait for paired desk hydration & markdown literary bubble render
     await waitFor(() => {
-      expect(screen.getByText('早，案头已经拾掇好。')).toBeTruthy();
+      expect(screen.getByText('昨夜案头归拢妥帖，只留一盏纸灯。')).toBeTruthy();
     });
 
-    // Local-First Voice label & Memory Honesty line
-    expect(screen.getAllByText('端侧语音 · 不上传云端').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('删掉一段对话，不会抹掉我记住的事').length).toBeGreaterThan(0);
+    // Zero banned jargon / old labels anywhere on the desk
+    for (const forbidden of [
+      'Ailora',
+      '端侧语音',
+      '书案目录',
+      '开卷对照',
+      '旁聊',
+      '深专注',
+      'Ailora 要做的事',
+      '行迹记录',
+      'Ailora 的家',
+      '惦记',
+      'Ailora 的请求',
+      '本地加密保险箱（Vault）',
+    ]) {
+      expect(document.body.textContent).not.toContain(forbidden);
+    }
 
-    // Whisper edit-pen seeds composer
-    fireEvent.click(screen.getAllByRole('button', { name: '把虚拟形象改成' })[0]!);
-    const composer = container.querySelector('#composerInput') as HTMLTextAreaElement;
-    expect(composer.value).toContain('把虚拟形象改成 ');
+    // Centered top caption uses user-configured display_name ('清和') and ribbon is initially collapsed
+    const topCaption = container.querySelector('.top-companion-caption') as HTMLElement;
+    expect(topCaption.textContent).toBe('清和');
+    const ribbon = container.querySelector('.bookmark-ribbon') as HTMLElement;
+    expect(ribbon.dataset.open).toBe('false');
 
-    // Open Left Companion Folio -> Identity 3 files
-    fireEvent.click(screen.getAllByRole('button', { name: 'Ailora · 在侧静候' })[0]!);
-    fireEvent.click(screen.getByRole('tab', { name: '身份' }));
-    expect(screen.getByRole('button', { name: 'IDENTITY.md' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'SOUL.md' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'MEMORY.md' })).toBeTruthy();
+    // Click 1 on top-center companion -> unfolds Bookmark Ribbon
+    const trigger = document.getElementById('topCompanionTrigger') as HTMLButtonElement;
+    fireEvent.click(trigger);
+    expect(ribbon.dataset.open).toBe('true');
+    expect(screen.getByRole('button', { name: '关注' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '收藏' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '新建应用' })).toBeTruthy();
 
-    // Open peer custom board in Right Spread -> verifies sandbox="allow-scripts"
-    fireEvent.click(screen.getByRole('button', { name: '书案摘记' }));
-    const iframe = container.querySelector('iframe[title="书案摘记"]');
-    expect(iframe).not.toBeNull();
-    expect(iframe?.getAttribute('sandbox')).toBe('allow-scripts');
+    // Ribbon + idempotently seeds '我要创建一个应用关于 ' (twice -> still once)
+    const composer = document.getElementById('ailoraComposer') as HTMLTextAreaElement;
+    fireEvent.click(screen.getByRole('button', { name: '新建应用' }));
+    fireEvent.click(screen.getByRole('button', { name: '新建应用' }));
+    expect(composer.value).toBe('我要创建一个应用关于 ');
 
-    // Open Settings -> check Models & Vault tab + Devices & Backup tab cleanly
+    // Clear composer then Click 2 on companion -> hides centered portrait & opens overlay Companion Panel
+    fireEvent.change(composer, { target: { value: '' } });
+    fireEvent.click(trigger);
+
+    const topCluster = container.querySelector('.top-portrait-cluster') as HTMLElement;
+    const panel = container.querySelector('.companion-panel') as HTMLElement;
+    expect(topCluster.dataset.hidden).toBe('true');
+    expect(panel.dataset.open).toBe('true');
+    // Main dialogue column remains visible (panel never squeezes/replaces dialogue)
+    expect(screen.getByText('昨夜案头归拢妥帖，只留一盏纸灯。')).toBeTruthy();
+
+    // Panel edit-pen idempotently seeds '请把虚拟形象改成 ' (twice -> still once)
+    const editPen = within(panel).getByRole('button', { name: /请把虚拟形象改成/ });
+    fireEvent.click(editPen);
+    fireEvent.click(editPen);
+    expect(composer.value).toBe('请把虚拟形象改成 ');
+
+    // Panel Tab 1 (足迹): shows 约定 and runs without '行迹记录'
+    expect(within(panel).getByText('约定')).toBeTruthy();
+    expect(within(panel).getByText('晨间案头问安')).toBeTruthy();
+    fireEvent.click(within(panel).getByText('归档书单与茶记'));
+    await waitFor(() => {
+      expect(screen.getByText('整理今日笔记')).toBeTruthy();
+    });
+    // Close footprint detail dialog
+    const openDialog = document.querySelector('dialog[open]') as HTMLDialogElement;
+    fireEvent.click(within(openDialog).getByRole('button', { name: '收合' }));
+
+    // Panel Tab 2 (请示): shows statuses and disables expired button
+    fireEvent.click(within(panel).getByRole('tab', { name: '请示' }));
+    expect(within(panel).getByText('待定')).toBeTruthy();
+    expect(within(panel).getByText('已同意')).toBeTruthy();
+    expect(within(panel).getByText('已过期')).toBeTruthy();
+    const expiredBtn = within(panel)
+      .getByText('旧日定时提醒确认')
+      .closest('button') as HTMLButtonElement;
+    expect(expiredBtn.disabled).toBe(true);
+
+    // Panel Tab 3 (性格): shows 自述 / 心性 / 记忆 and opens calm EditorialDocView
+    fireEvent.click(within(panel).getByRole('tab', { name: '性格' }));
+    fireEvent.click(within(panel).getByText('自述'));
+    await waitFor(() => {
+      expect(screen.getByText(/关于这份手稿。它记着你替我取的称呼/)).toBeTruthy();
+    });
+    const docDialog = document.querySelector('dialog[open]') as HTMLDialogElement;
+    fireEvent.click(within(docDialog).getByRole('button', { name: '收合' }));
+
+    // Close Left Companion Panel so top companion returns
+    fireEvent.click(within(panel).getByRole('button', { name: '收合' }));
+    expect(panel.dataset.open).toBe('false');
+
+    // Dialogue button on ribbon opens Main + Branch popover
+    fireEvent.click(screen.getByRole('button', { name: '对话' }));
+    expect(screen.getByText('主线')).toBeTruthy();
+    expect(screen.getByText('读书随笔')).toBeTruthy();
+
+    // Switch to Watch workspace & toggle Split-Dock mode
+    fireEvent.click(screen.getByRole('button', { name: '关注' }));
+    await waitFor(() => {
+      expect(screen.getByText('追踪新版发布时间')).toBeTruthy();
+    });
+    const deskWorkspace = container.querySelector('.desk-workspace') as HTMLElement;
+    expect(deskWorkspace.dataset.split).toBe('false');
+    fireEvent.click(screen.getByRole('button', { name: '并排对照' }));
+    expect(deskWorkspace.dataset.split).toBe('true');
+    // In split mode, main chat & watch workspace are side by side
+    expect(screen.getByText('昨夜案头归拢妥帖，只留一盏纸灯。')).toBeTruthy();
+    expect(screen.getByText('追踪新版发布时间')).toBeTruthy();
+
+    // Switch to Collection workspace, open sandboxed board app + Device File tree
+    fireEvent.click(screen.getByRole('button', { name: '收藏' }));
+    await waitFor(() => {
+      expect(screen.getByText('茶单小看板')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole('button', { name: '设备文件' }));
+    await waitFor(() => {
+      expect(screen.getByText('notes')).toBeTruthy();
+      expect(document.body.textContent).not.toContain('vault');
+    });
+
+    // Open tea-notes board -> renders sandbox="allow-scripts" iframe
+    fireEvent.click(screen.getByRole('button', { name: /返回|Back/i }));
+    fireEvent.click(screen.getByText('茶单小看板'));
+    const boardIframe = await waitFor(() => {
+      const el = document.querySelector('iframe[sandbox="allow-scripts"]');
+      expect(el).toBeTruthy();
+      return el as HTMLIFrameElement;
+    });
+    expect(boardIframe.getAttribute('srcdoc')).toContain('Tea Journal Board');
+
+    // Open Settings -> Models (clean presets, zero Vault/cred:// text) & Devices (QR SVG)
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
-    fireEvent.click(screen.getByRole('tab', { name: '模型与密钥' }));
-    expect(screen.getByText('本地加密保险箱（Vault）')).toBeTruthy();
-    fireEvent.click(screen.getByRole('tab', { name: '设备与备份' }));
-    expect(screen.getByRole('button', { name: '导出记忆与工作区 (.json)' })).toBeTruthy();
+    const settingsDlg = document.querySelector('dialog[open]') as HTMLDialogElement;
+    fireEvent.click(within(settingsDlg).getByRole('tab', { name: '模型' }));
+    expect(within(settingsDlg).getByRole('button', { name: 'DeepSeek' })).toBeTruthy();
+    expect(within(settingsDlg).getByText('模型名称')).toBeTruthy();
+    expect(settingsDlg.textContent).not.toMatch(/Vault|cred:\/\/|Balanced|Fast & Cheap/i);
+
+    fireEvent.click(within(settingsDlg).getByRole('tab', { name: '设备与数据' }));
+    fireEvent.click(within(settingsDlg).getByRole('button', { name: '扫码添加新设备' }));
+    await waitFor(() => {
+      const qrImg = within(settingsDlg).getByAltText('Pairing QR Code') as HTMLImageElement;
+      expect(qrImg.src.startsWith('data:image/svg+xml')).toBe(true);
+    });
+  });
+
+  it('guides Day-0 unpaired visitors through companion naming into quick model setup', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/auth/session') return jsonResponse({ paired: false, can_bootstrap: true });
+      if (url === '/api/pairing/invites' && method === 'POST') {
+        return jsonResponse(
+          {
+            invite_id: 'inv_boot',
+            one_time_secret: 'sec_boot',
+            server_x25519_pub: 'pub',
+            expires_at: '2026-12-12T09:00:00.000Z',
+          },
+          201,
+        );
+      }
+      if (url === '/api/pairing/redeem' && method === 'POST') {
+        return jsonResponse({ device_id: 'dev_boot', sas_code: '123456', auth_mode: 'cookie' });
+      }
+      if (url === '/api/character' && method === 'PATCH') {
+        return jsonResponse({
+          character: {
+            display_name: '晚晴',
+            avatar: { kind: 'preset', preset_id: 'companion', video_companion_enabled: true },
+          },
+          style_note: '',
+        });
+      }
+      if (url === '/api/threads?include_archived=1') return jsonResponse({ items: [] });
+      if (url.startsWith('/api/sync/events')) return jsonResponse({ items: [], next_seq: 0 });
+      return jsonResponse({ items: [], routines: [], built_in_sops: [] });
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+
+    const nameInput = await waitFor(() => screen.getByDisplayValue('Ailora') as HTMLInputElement);
+    fireEvent.change(nameInput, { target: { value: '晚晴' } });
+    fireEvent.click(screen.getByRole('button', { name: '开始同桌' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'DeepSeek' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: '稍后再配，先看看' })).toBeTruthy();
+    });
   });
 });

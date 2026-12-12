@@ -1,20 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bot, Cat, CircleDot, Moon, Pencil, Sparkles } from 'lucide-react';
+import { Bot, Cat, CircleDot, Moon, Sparkles } from 'lucide-react';
 import type { PresenceState } from '@ailora/protocol';
 import { prefersReducedMotion } from '../lib/theme.js';
 import type { PresetAvatarId } from '../lib/types.js';
-
-export interface PortraitFrameProps {
-  readonly presence: PresenceState;
-  readonly statusLabel: string;
-  readonly editWhisperTooltip: string;
-  readonly liveVideoEnabled: boolean;
-  readonly presetId?: PresetAvatarId | undefined;
-  readonly displayName?: string | undefined;
-  readonly compact?: boolean | undefined;
-  readonly onOpenFolio: () => void;
-  readonly onWhisperEdit: () => void;
-}
 
 export function PresetGlyph({ presetId, size }: { presetId: PresetAvatarId; size: number }) {
   switch (presetId) {
@@ -42,17 +30,27 @@ const VALID_VIDEO_STATES = new Set<PresenceState>([
   'done',
 ]);
 
-export function PortraitFrame({
+export interface CompanionVisualProps {
+  readonly presence: PresenceState;
+  readonly liveVideoEnabled: boolean;
+  readonly presetId?: PresetAvatarId | undefined;
+  readonly sizePx: number;
+  readonly alt?: string | undefined;
+  readonly className?: string | undefined;
+}
+
+/**
+ * Shared living companion portrait media renderer (subtle video loop with graceful reduced-motion
+ * poster fallback or custom preset glyph).
+ */
+export function CompanionVisual({
   presence,
-  statusLabel,
-  editWhisperTooltip,
   liveVideoEnabled,
   presetId = 'companion',
-  displayName = 'Ailora',
-  compact = false,
-  onOpenFolio,
-  onWhisperEdit,
-}: PortraitFrameProps) {
+  sizePx,
+  alt = 'Companion visual',
+  className = '',
+}: CompanionVisualProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [reduced, setReduced] = useState<boolean>(() => prefersReducedMotion());
   const [pageHidden, setPageHidden] = useState<boolean>(() =>
@@ -62,7 +60,7 @@ export function PortraitFrame({
   const safeState = VALID_VIDEO_STATES.has(presence) ? presence : 'idle';
   const posterSrc = `/assets/companion/ailora-${safeState}-poster.jpg`;
   const videoSrc = `/assets/companion/ailora-${safeState}.mp4`;
-  const playVideo = liveVideoEnabled && !reduced && !pageHidden;
+  const playVideo = liveVideoEnabled && !reduced && !pageHidden && presetId === 'companion';
 
   useEffect(() => {
     const onVisibility = () => setPageHidden(document.visibilityState === 'hidden');
@@ -85,96 +83,49 @@ export function PortraitFrame({
     if (!el) return;
     if (playVideo) {
       void el.play().catch(() => {
-        // Ignore autoplay policy denials gracefully
+        // Ignore browser autoplay policies gracefully
       });
     } else {
       el.pause();
     }
   }, [playVideo, videoSrc]);
 
-  if (compact) {
+  if (presetId !== 'companion') {
     return (
-      <button
-        type="button"
-        className="ailora-hit flex items-center gap-2 rounded-xl border-0 bg-transparent p-1 text-left cursor-pointer"
-        onClick={onOpenFolio}
-        aria-label={`${displayName} · ${statusLabel}`}
+      <span
+        className={`flex h-full w-full items-center justify-center ${className}`}
+        style={{
+          background: 'var(--ailora-surface-paper)',
+          color: 'var(--ailora-accent-seal)',
+        }}
       >
-        <span className="portrait-frame portrait-frame-compact flex items-center justify-center">
-          {presetId !== 'companion' ? (
-            <PresetGlyph presetId={presetId} size={18} />
-          ) : (
-            <img
-              src={posterSrc}
-              alt="Ailora companion portrait"
-              className="portrait-media"
-              width={32}
-              height={32}
-            />
-          )}
-        </span>
-      </button>
+        <PresetGlyph presetId={presetId} size={Math.round(sizePx * 0.48)} />
+      </span>
+    );
+  }
+
+  if (playVideo) {
+    return (
+      <video
+        ref={videoRef}
+        key={videoSrc}
+        src={videoSrc}
+        poster={posterSrc}
+        muted
+        loop
+        playsInline
+        className={`h-full w-full object-cover ${className}`}
+      />
     );
   }
 
   return (
-    <div id="deskPortrait" className="desk-portrait-margin" data-preset={presetId}>
-      <div className="portrait-frame">
-        <button
-          type="button"
-          onClick={onOpenFolio}
-          aria-label={`${displayName} · ${statusLabel}`}
-          className="h-full w-full overflow-hidden rounded-[14px] border-0 bg-transparent p-0 cursor-pointer flex items-center justify-center"
-        >
-          {presetId !== 'companion' ? (
-            <span
-              className="flex h-full w-full items-center justify-center rounded-[14px]"
-              style={{
-                background: 'var(--ailora-surface-paper)',
-                color: 'var(--ailora-accent-seal)',
-              }}
-            >
-              <PresetGlyph presetId={presetId} size={34} />
-            </span>
-          ) : playVideo ? (
-            <video
-              ref={videoRef}
-              key={videoSrc}
-              src={videoSrc}
-              poster={posterSrc}
-              muted
-              loop
-              playsInline
-              className="portrait-media"
-            />
-          ) : (
-            <img
-              src={posterSrc}
-              alt="Ailora companion portrait"
-              className="portrait-media"
-              width={78}
-              height={78}
-            />
-          )}
-        </button>
-        <button
-          type="button"
-          className="portrait-edit-pen"
-          title={editWhisperTooltip}
-          aria-label={editWhisperTooltip}
-          onClick={onWhisperEdit}
-        >
-          <span className="portrait-edit-badge">
-            <Pencil size={12} aria-hidden="true" />
-          </span>
-        </button>
-      </div>
-      <span
-        className="ailora-serif text-xs tracking-wide"
-        style={{ color: 'var(--ailora-text-muted)' }}
-      >
-        {statusLabel}
-      </span>
-    </div>
+    <img
+      src={posterSrc}
+      alt={alt}
+      width={sizePx}
+      height={sizePx}
+      className={`h-full w-full object-cover ${className}`}
+    />
   );
 }

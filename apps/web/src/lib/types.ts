@@ -1,9 +1,9 @@
 import type { FocusMode, PresenceState } from '@ailora/protocol';
 
 export type LocaleCode = 'zh-CN' | 'en-US';
-export type WingMode = 'none' | 'folio' | 'spread';
-export type FolioTab = 'tracks' | 'requests' | 'identity';
-export type SpreadTab = 'notes' | 'library' | 'board';
+export type WorkspaceView = 'dialogue' | 'watch' | 'collection';
+export type CompanionTab = 'tracks' | 'requests' | 'personality';
+export type ThreadViewFilter = 'active' | 'archived';
 
 export interface ThreadRecord {
   readonly id: string;
@@ -12,6 +12,7 @@ export interface ThreadRecord {
   readonly parent_thread_id: string | null;
   readonly parent_message_id: string | null;
   readonly pinned: number;
+  readonly archived_at: string | null;
   readonly created_at: string;
   readonly updated_at: string;
 }
@@ -120,11 +121,69 @@ export interface RunStepRecord {
   readonly finished_at: string | null;
 }
 
+export interface RunDetailPayload {
+  readonly run: RunRecord;
+  readonly steps: readonly RunStepRecord[];
+  readonly latest_checkpoint?: {
+    readonly state_json: string;
+    readonly next_step: string | null;
+  } | null;
+}
+
+export interface GoalDetailPayload {
+  readonly goal: GoalRecord;
+  readonly subgoals: readonly GoalRecord[];
+  readonly routines: readonly RoutineRecord[];
+  readonly activity: ReadonlyArray<{
+    readonly id: string;
+    readonly kind: string;
+    readonly summary: string;
+    readonly status: string;
+    readonly created_at: string;
+  }>;
+}
+
+export interface RequestEntry {
+  readonly id: string;
+  readonly source_kind: 'approval' | 'card';
+  readonly title: string;
+  readonly subtitle: string;
+  readonly status: 'pending' | 'approved' | 'denied' | 'expired';
+  readonly thread_id: string;
+  readonly message_id: string;
+  readonly approval_id?: string | undefined;
+  readonly risk_tier?: 'low' | 'medium' | 'high' | undefined;
+  readonly expires_at: string | null;
+  readonly created_at: string;
+}
+
 export interface BoardConfig {
   readonly html?: string | undefined;
   readonly summary?: string | undefined;
+  readonly app_mode?: 'static' | 'interactive' | undefined;
+  readonly state?: Record<string, unknown> | undefined;
   readonly data_bindings?: readonly string[] | undefined;
   readonly allowed_actions?: readonly string[] | undefined;
+}
+
+export interface FsEntryRecord {
+  readonly name: string;
+  readonly path: string;
+  readonly kind: 'dir' | 'file';
+  readonly size: number;
+  readonly modified_at: string;
+  readonly mime_type: string;
+}
+
+export interface FsFilePreview {
+  readonly path: string;
+  readonly name: string;
+  readonly kind: 'text' | 'media' | 'binary';
+  readonly mime_type: string;
+  readonly size: number;
+  readonly content?: string | undefined;
+  readonly truncated?: boolean | undefined;
+  readonly raw_url?: string | undefined;
 }
 
 export interface BoardRecord {

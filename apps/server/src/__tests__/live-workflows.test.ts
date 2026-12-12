@@ -103,6 +103,7 @@ function setupLiveHarness(options: { unlockVaultInitially?: boolean } = {}) {
     steward,
     projector: new IdentityAndMarkdownProjector(db, steward),
     triage: new AttentionTriageEngine(db),
+    dataDir: dir,
     gateway,
   });
 
@@ -299,6 +300,167 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         body: JSON.stringify(exported),
       });
       expect(restoreRes.status).toBe(200);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('supports watch goals CRUD, branch archive/restore, collection upload/edit/raw, strict fs tree security, reorder, quick model setup & requests', async () => {
+    const ctx = setupLiveHarness();
+    try {
+      // 1. Quick model setup + test
+      const quickRes = await ctx.app.request('/api/models/quick-setup', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({
+          provider: 'openai_compatible',
+          api_key: 'sk-quick-setup-sealed-secret',
+          model_id: 'deepseek-chat',
+          base_url: 'https://api.deepseek.com/v1',
+        }),
+      });
+      expect(quickRes.status).toBe(200);
+      const quickText = await quickRes.text();
+      expect(quickText).not.toContain('sk-quick-setup-sealed-secret');
+
+      const testRes = await ctx.app.request('/api/models/test', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: '{}',
+      });
+      expect(testRes.status).toBe(200);
+      expect(((await testRes.json()) as { ok: boolean }).ok).toBe(true);
+
+      // 2. Branch archive / restore (while main thread archive fails cleanly)
+      const mainArchRes = await ctx.app.request('/api/threads/thread_main', {
+        method: 'PATCH',
+        headers: ctx.headers,
+        body: JSON.stringify({ archived: true }),
+      });
+      expect(mainArchRes.status).toBe(409);
+
+      const brCreateRes = await ctx.app.request('/api/threads', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({ title: '调研草稿' }),
+      });
+      expect(brCreateRes.status).toBe(201);
+      const branch = (await brCreateRes.json()) as { id: string };
+
+      const brArchRes = await ctx.app.request(`/api/threads/${branch.id}`, {
+        method: 'PATCH',
+        headers: ctx.headers,
+        body: JSON.stringify({ archived: true }),
+      });
+      expect(brArchRes.status).toBe(200);
+
+      const activeThreads = (await (
+        await ctx.app.request('/api/threads', { headers: ctx.headers })
+      ).json()) as { items: Array<{ id: string }> };
+      expect(activeThreads.items.some((t) => t.id === branch.id)).toBe(false);
+
+      const allThreads = (await (
+        await ctx.app.request('/api/threads?include_archived=1', { headers: ctx.headers })
+      ).json()) as { items: Array<{ id: string }> };
+      expect(allThreads.items.some((t) => t.id === branch.id)).toBe(true);
+
+      // 3. Watch goals + subgoals CRUD + detail
+      const gRes = await ctx.app.request('/api/goals', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({ title: '秋季书展筹备', subtitle: '整理展签与预算' }),
+      });
+      expect(gRes.status).toBe(201);
+      const goal = (await gRes.json()) as { id: string };
+
+      const subRes = await ctx.app.request('/api/goals', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({ parent_id: goal.id, title: '联系印刷社' }),
+      });
+      expect(subRes.status).toBe(201);
+
+      const detailRes = await ctx.app.request(`/api/goals/${goal.id}/detail`, {
+        headers: ctx.headers,
+      });
+      expect(detailRes.status).toBe(200);
+      const detail = (await detailRes.json()) as { subgoals: Array<{ title: string }> };
+      expect(detail.subgoals.map((s) => s.title)).toContain('联系印刷社');
+
+      // 4. Collection upload + edit + ranged raw + device fs tree Vault isolation
+      const upRes = await ctx.app.request('/api/library/upload', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({
+          title: '读书记.md',
+          mime_type: 'text/markdown',
+          content_text: '# 第一节\n初稿内容',
+        }),
+      });
+      expect(upRes.status).toBe(201);
+      const uploaded = (await upRes.json()) as { id: string };
+
+      const putRes = await ctx.app.request(`/api/library/${uploaded.id}`, {
+        method: 'PUT',
+        headers: ctx.headers,
+        body: JSON.stringify({ content_text: '# 第一节\n修订后内容' }),
+      });
+      expect(putRes.status).toBe(200);
+
+      const rawRes = await ctx.app.request(`/api/library/${uploaded.id}/raw`, {
+        headers: ctx.headers,
+      });
+      expect(rawRes.status).toBe(200);
+      expect(await rawRes.text()).toContain('修订后内容');
+
+      // FS tree hides vault/ and rejects direct traversal
+      const fsRoot = (await (
+        await ctx.app.request('/api/fs/tree?path=/', { headers: ctx.headers })
+      ).json()) as { entries: Array<{ name: string }> };
+      expect(fsRoot.entries.some((e) => e.name === 'library')).toBe(true);
+      expect(fsRoot.entries.some((e) => e.name === 'vault')).toBe(false);
+
+      const vaultRead = await ctx.app.request('/api/fs/read?path=/vault/vault.enc', {
+        headers: ctx.headers,
+      });
+      expect(vaultRead.status).toBe(403);
+
+      const traversalRead = await ctx.app.request('/api/fs/tree?path=../../etc', {
+        headers: ctx.headers,
+      });
+      expect(traversalRead.status).toBe(403);
+
+      // 5. Reorder apps & persona / app intents & unified requests
+      const b1 = await ctx.app.request('/api/threads/thread_main/messages', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({ text: '我要创建一个应用关于 每日阅读追踪' }),
+      });
+      expect(b1.status).toBe(201);
+      await ctx.worker.drainQueuedRuns(3);
+
+      const p1 = await ctx.app.request('/api/threads/thread_main/messages', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({ text: '请把虚拟形象改成一只安静看书的小猫' }),
+      });
+      expect(p1.status).toBe(201);
+
+      const boards = (
+        (await (await ctx.app.request('/api/boards', { headers: ctx.headers })).json()) as {
+          items: Array<{ id: string }>;
+        }
+      ).items;
+      expect(boards.length).toBeGreaterThanOrEqual(1);
+      const reorderRes = await ctx.app.request('/api/boards/reorder', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({ ordered_ids: boards.map((b) => b.id).reverse() }),
+      });
+      expect(reorderRes.status).toBe(200);
+
+      const reqsRes = await ctx.app.request('/api/requests', { headers: ctx.headers });
+      expect(reqsRes.status).toBe(200);
     } finally {
       ctx.cleanup();
     }

@@ -197,13 +197,8 @@ function buildFallbackBoardTemplate(title: string, purpose: string): string {
     <button type="button" onclick="citeAll()">引用到对话</button>
   </div>
   <script>
-    var list = [];
-    function addEntry() {
-      var el = document.getElementById('noteInput');
-      var v = (el.value || '').trim();
-      if (!v) return;
-      list.push(v);
-      el.value = '';
+    var list = Array.isArray((window.__AILORA_BOARD_STATE__ || {}).entries) ? window.__AILORA_BOARD_STATE__.entries.slice() : [];
+    function renderEntries() {
       var ul = document.getElementById('entries');
       ul.innerHTML = '';
       list.forEach(function(item) {
@@ -212,9 +207,21 @@ function buildFallbackBoardTemplate(title: string, purpose: string): string {
         ul.appendChild(li);
       });
     }
+    renderEntries();
+    function addEntry() {
+      var el = document.getElementById('noteInput');
+      var v = (el.value || '').trim();
+      if (!v) return;
+      list.push(v);
+      el.value = '';
+      renderEntries();
+      if (window.ailoraBoard && window.ailoraBoard.updateState) {
+        window.ailoraBoard.updateState({ entries: list });
+      }
+    }
     function citeAll() {
       var text = list.length ? list.join('；') : '${esc(title)}';
-      window.ailoraBoard.citeToChat('来自画板「${esc(title)}」：' + text);
+      window.ailoraBoard.citeToChat('来自「${esc(title)}」：' + text);
     }
   </script>
 </article>`;
@@ -425,8 +432,11 @@ export class BuiltInRunWorker {
     const intent = typeof state['intent'] === 'string' ? state['intent'] : run.title;
     const isBoardRequest =
       state['action'] === 'create_board' ||
-      /^(?:帮我(?:加|建|做|新建|创建)一个?画板|Help me create a board)/i.test(intent) ||
-      intent.includes('画板');
+      /^(?:我要创建一个应用|创建一个应用|做个应用|帮我(?:加|建|做|新建|创建)一个?(?:画板|应用)|Help me create (?:a board|an app))/i.test(
+        intent,
+      ) ||
+      intent.includes('画板') ||
+      intent.includes('应用');
 
     if (isBoardRequest) {
       await this.executeBoardCreationRun(run, intent);
@@ -497,7 +507,7 @@ export class BuiltInRunWorker {
     this.postRunReplyToThread(
       run.thread_id,
       run.id,
-      `「${run.title}」我已记录进任务栏并整理好初步上下文；等你在「设置 -> 模型与密钥」里填好大模型 API Key，我就能继续调用模型深挖细节。`,
+      `「${run.title}」已记下并理出头绪；点开右上角设置填好大模型密钥后，就能继续替你深入推进。`,
     );
     this.onEventsFlushed?.();
   }
@@ -511,10 +521,15 @@ export class BuiltInRunWorker {
     const purpose =
       intent
         .replace(
-          /^(?:帮我(?:加|建|做|新建|创建)一个?画板[，,\s]*(?:用来)?|Help me create a board for\s*)/i,
+          /^(?:我要创建一个应用(?:关于)?|创建一个应用(?:关于)?|做个应用|帮我(?:加|建|做|新建|创建)一个?(?:画板|应用)[，,\s]*(?:用来)?|Help me create (?:a board|an app) for\s*)/i,
           '',
         )
         .trim() || '日常随手记';
+    const appMode: 'static' | 'interactive' = /原型|报告|对比表|简报|展示|static|report/.test(
+      purpose.toLowerCase(),
+    )
+      ? 'static'
+      : 'interactive';
     const shortTitle = purpose.slice(0, 14);
     const boardId = `brd_${randomUUID().slice(0, 12)}`;
     const slug = `board-${boardId.replace(/^brd_/, '')}`;
@@ -615,6 +630,8 @@ export class BuiltInRunWorker {
           JSON.stringify({
             html,
             summary: purpose,
+            app_mode: appMode,
+            state: {},
             data_bindings: [{ key: 'state', source: 'board_state', readonly: false }],
             allowed_actions: ['quote_to_chat', 'update_board_state'],
           }),
@@ -653,7 +670,7 @@ export class BuiltInRunWorker {
     this.postRunReplyToThread(
       run.thread_id,
       run.id,
-      `画板「${shortTitle}」已经替你铺好了，我也把它安安静静钉在上方顶栏了，随时点开就能用。`,
+      `应用「${shortTitle}」已经做好了，我把它放进书签栏了，随时点开就能用。`,
       nowIso,
     );
     this.onEventsFlushed?.();

@@ -50,12 +50,14 @@ function classifyTurnMode(
     return 'spark';
   }
   if (
-    /^(?:把虚拟形象改成|更改虚拟形象[:：\s]*|Change companion (?:persona )?look to)/i.test(trimmed)
+    /^(?:请?把虚拟形象改成|更改虚拟形象[:：\s]*|Change companion (?:persona )?look to)/i.test(
+      trimmed,
+    )
   ) {
     return 'persona';
   }
   if (
-    /^(?:\/run\s+|帮我(?:定时|每天|每周|在后台|自动|调研并整理|加一个?画板|建一个?画板|做个?画板|新建画板|创建画板)|Help me create a board)/i.test(
+    /^(?:\/run\s+|我要创建一个应用(?:关于)?|创建一个应用|做个应用|帮我(?:定时|每天|每周|在后台|自动|调研并整理|加一个?画板|建一个?画板|做个?画板|新建画板|创建画板|做个?应用|建一个?应用|加一个?应用)|Help me create (?:a board|an app))/i.test(
       trimmed,
     )
   ) {
@@ -246,7 +248,7 @@ export class DualModeTurnRouter {
       const lookDesc =
         cleanText
           .replace(
-            /^(?:把虚拟形象改成|更改虚拟形象[:：\s]*|Change companion (?:persona )?look to)\s*/i,
+            /^(?:请?把虚拟形象改成|更改虚拟形象[:：\s]*|Change companion (?:persona )?look to)\s*/i,
             '',
           )
           .trim() || 'quiet minimalist desk companion';
@@ -287,9 +289,10 @@ export class DualModeTurnRouter {
     }
 
     if (mode === 'durable_run') {
-      const isBoardIntent = /^(?:帮我(?:加|建|做|新建|创建)一个?画板|Help me create a board)/i.test(
-        cleanText,
-      );
+      const isBoardIntent =
+        /^(?:我要创建一个应用|创建一个应用|做个应用|帮我(?:加|建|做|新建|创建)一个?(?:画板|应用)|Help me create (?:a board|an app))/i.test(
+          cleanText,
+        );
       const cleanIntent = cleanText.replace(/^\/run\s+/i, '');
       const spawned = this.runStore.spawnRun(
         {
@@ -299,7 +302,7 @@ export class DualModeTurnRouter {
           thread_id: input.threadId,
           session_key: `ailora:web:${input.threadId}`,
           title: isBoardIntent
-            ? `创建画板 · ${cleanIntent.slice(0, 24)}`
+            ? `新建应用 · ${cleanIntent.slice(0, 24)}`
             : cleanIntent.slice(0, 64),
           intent: cleanIntent,
           acceptance_criteria: [],
@@ -321,8 +324,8 @@ export class DualModeTurnRouter {
         'ailora',
         {
           text: isBoardIntent
-            ? '好，我这就到台下给你铺一块新的画板，稍候马上放到顶栏。'
-            : '好，这件事我已记入任务，安安静静在台下替你推进。',
+            ? '好，我这就去台下把应用做好，稍候放上书签栏。'
+            : '好，这件事我已记下，安安静静在台下替你推进。',
         },
         { runId: spawned.run.id, nowIso },
       );
@@ -342,7 +345,7 @@ export class DualModeTurnRouter {
         input.threadId,
         'ailora',
         {
-          text: '我已收下这句话。目前还没有配置可用的大模型密钥，你可以点开右上角「设置 -> 模型与密钥」，解开本地 Vault 并填好 API Key；配妥后我就能实时为你回信并调用模型干活。',
+          text: '我收到了。现在还没接上大模型，点开右上角设置里的「模型」，挑一个常用服务并填上密钥，就能立刻开始聊天。',
         },
         { nowIso },
       );

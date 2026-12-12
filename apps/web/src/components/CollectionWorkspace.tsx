@@ -1,0 +1,855 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowUp,
+  Check,
+  FileText,
+  Film,
+  FolderTree,
+  Image as ImageIcon,
+  LayoutGrid,
+  Maximize2,
+  PanelRight,
+  Pencil,
+  Pin,
+  PinOff,
+  Quote,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import type { ThemeId } from '@ailora/design-tokens';
+import type { BoardBridgeEnvelope } from '@ailora/protocol';
+import { ailoraApi } from '../lib/api.js';
+import { buildSandboxedBoardDocument, verifyBoardBridgeMessage } from '../lib/board-bridge.js';
+import { formatDeskDate, type CopyBundle } from '../lib/i18n.js';
+import { renderLiteraryMarkdown } from '../lib/markdown.js';
+import type { BoardConfig, BoardRecord, LibraryItemRecord, LocaleCode } from '../lib/types.js';
+import { DeviceFileTree } from './DeviceFileTree.js';
+
+export interface CollectionWorkspaceProps {
+  readonly copy: CopyBundle;
+  readonly locale: LocaleCode;
+  readonly timezone: string;
+  readonly resolvedTheme: ThemeId;
+  readonly docked: boolean;
+  readonly boards: readonly BoardRecord[];
+  readonly libraryItems: readonly LibraryItemRecord[];
+  readonly selectedBoardId: string | null;
+  readonly onSelectBoard: (boardId: string | null) => void;
+  readonly onToggleDock: () => void;
+  readonly onCiteToChat: (text: string) => void;
+  readonly onUploadFile: (file: File) => Promise<void>;
+  readonly onUpdateLibraryItem: (
+    id: string,
+    input: { title?: string | undefined; content_text?: string | undefined },
+  ) => Promise<void>;
+  readonly onDeleteLibraryItem: (id: string) => Promise<void>;
+  readonly onPatchBoard: (
+    id: string,
+    input: {
+      title?: string | undefined;
+      pinned_to_rail?: boolean | undefined;
+      archived_to_home_at?: string | null | undefined;
+      state?: Record<string, unknown> | undefined;
+    },
+  ) => Promise<void>;
+  readonly onReorderBoards: (orderedIds: readonly string[]) => Promise<void>;
+  readonly onDeleteBoard: (id: string) => Promise<void>;
+}
+
+type CategoryFilter = 'all' | 'docs' | 'images' | 'videos' | 'apps';
+
+function parseBoardConfig(raw: string): BoardConfig {
+  try {
+    return JSON.parse(raw) as BoardConfig;
+  } catch {
+    return {};
+  }
+}
+
+function formatSeconds(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec));
+  const m = String(Math.floor(safe / 60)).padStart(2, '0');
+  const s = String(safe % 60).padStart(2, '0');
+  return `${m}:${s}`;
+}
+
+export function CollectionWorkspace({
+  copy,
+  locale,
+  timezone,
+  resolvedTheme,
+  docked,
+  boards,
+  libraryItems,
+  selectedBoardId,
+  onSelectBoard,
+  onToggleDock,
+  onCiteToChat,
+  onUploadFile,
+  onUpdateLibraryItem,
+  onDeleteLibraryItem,
+  onPatchBoard,
+  onReorderBoards,
+  onDeleteBoard,
+}: CollectionWorkspaceProps) {
+  const [filter, setFilter] = useState<CategoryFilter>('all');
+  const [viewingFilesTree, setViewingFilesTree] = useState(false);
+  const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const [rawText, setRawText] = useState('');
+  const [editingDoc, setEditingDoc] = useState(false);
+
+  const [renamingBoardId, setRenamingBoardId] = useState<string | null>(null);
+  const [renameBoardTitle, setRenameBoardTitle] = useState('');
+
+  // Image region selection (%) state
+  const imgContainerRef = useRef<HTMLDivElement | null>(null);
+  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
+  const [regionBox, setRegionBox] = useState<{
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  } | null>(null);
+
+  // Video segment mark state
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [videoStartSec, setVideoStartSec] = useState<number>(0);
+  const [videoEndSec, setVideoEndSec] = useState<number>(15);
+
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+
+  const activeBoard = selectedBoardId
+    ? (boards.find((b) => b.id === selectedBoardId) ?? null)
+    : null;
+  const activeItem = selectedItemId
+    ? (libraryItems.find((i) => i.id === selectedItemId) ?? null)
+    : null;
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      const iframeWindow = iframeRef.current?.contentWindow ?? null;
+      const envelope: BoardBridgeEnvelope | null = verifyBoardBridgeMessage(event, iframeWindow);
+      if (!envelope) return;
+      if (envelope.action === 'quote_to_chat') {
+        const text = typeof envelope.payload?.text === 'string' ? envelope.payload.text : '';
+        if (text) onCiteToChat(text);
+        return;
+      }
+      if (envelope.action === 'update_board_state' && activeBoard) {
+        void onPatchBoard(activeBoard.id, { state: envelope.payload ?? {} });
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [activeBoard, onCiteToChat, onPatchBoard]);
+
+  useEffect(() => {
+    if (!activeItem) return;
+    setRegionBox(null);
+    setEditingDoc(false);
+    setVideoStartSec(0);
+    setVideoEndSec(15);
+
+    const isMedia =
+      activeItem.mime_type.startsWith('image/') || activeItem.mime_type.startsWith('video/');
+    if (!isMedia) {
+      void ailoraApi
+        .getLibraryRawText(activeItem.id)
+        .then((txt) => setRawText(txt))
+        .catch(() => setRawText(''));
+    }
+  }, [activeItem?.id]);
+
+  const handleMoveBoard = async (boardId: string, delta: -1 | 1) => {
+    const idx = boards.findIndex((b) => b.id === boardId);
+    const targetIdx = idx + delta;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= boards.length) return;
+    const copyIds = boards.map((b) => b.id);
+    const [moved] = copyIds.splice(idx, 1);
+    if (!moved) return;
+    copyIds.splice(targetIdx, 0, moved);
+    await onReorderBoards(copyIds);
+  };
+
+  const filteredItems = libraryItems.filter((item) => {
+    if (filter === 'apps') return false;
+    if (filter === 'images') return item.mime_type.startsWith('image/');
+    if (filter === 'videos') return item.mime_type.startsWith('video/');
+    if (filter === 'docs') {
+      return !item.mime_type.startsWith('image/') && !item.mime_type.startsWith('video/');
+    }
+    return true;
+  });
+  const filteredBoards = filter === 'all' || filter === 'apps' ? boards : [];
+
+  const isViewingDetail = Boolean(activeBoard || activeItem || viewingFilesTree);
+
+  return (
+    <section
+      aria-label={copy.collectionTitle}
+      className="workspace-surface ailora-scroll"
+      data-docked={docked ? 'true' : 'false'}
+    >
+      <div className={docked ? 'space-y-4' : 'mx-auto max-w-[920px] space-y-5'}>
+        {/* Header */}
+        <header className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            {isViewingDetail ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectBoard(null);
+                  setSelectedItemId(null);
+                  setViewingFilesTree(false);
+                  if (docked) onToggleDock();
+                }}
+                aria-label={copy.backLabel}
+                className="icon-btn min-w-[36px] min-h-[36px]"
+              >
+                <ArrowLeft size={17} aria-hidden="true" />
+              </button>
+            ) : null}
+            <h1 className="ailora-serif text-xl font-medium m-0 truncate">
+              {activeBoard
+                ? activeBoard.title
+                : activeItem
+                  ? activeItem.title
+                  : viewingFilesTree
+                    ? copy.collectionDeviceFiles
+                    : copy.collectionTitle}
+            </h1>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {!isViewingDetail ? (
+              <>
+                <input
+                  ref={uploadInputRef}
+                  type="file"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void onUploadFile(f);
+                    e.currentTarget.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => uploadInputRef.current?.click()}
+                  className="rounded-full px-3.5 py-1.5 text-xs inline-flex items-center gap-1.5 border-0 cursor-pointer"
+                  style={{
+                    background: 'var(--ailora-surface-elevated)',
+                    color: 'var(--ailora-text-primary)',
+                  }}
+                >
+                  <Upload size={13} aria-hidden="true" />
+                  <span>{copy.collectionUpload}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectBoard(null);
+                    setSelectedItemId(null);
+                    setViewingFilesTree(true);
+                  }}
+                  className="rounded-full px-3.5 py-1.5 text-xs inline-flex items-center gap-1.5 border-0 cursor-pointer"
+                  style={{
+                    background: 'var(--ailora-surface-elevated)',
+                    color: 'var(--ailora-text-primary)',
+                  }}
+                >
+                  <FolderTree size={13} aria-hidden="true" />
+                  <span>{copy.collectionDeviceFiles}</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={docked ? copy.navExpandFull : copy.navDockSplit}
+                data-tooltip={docked ? copy.navExpandFull : copy.navDockSplit}
+                onClick={onToggleDock}
+              >
+                {docked ? (
+                  <Maximize2 size={17} aria-hidden="true" />
+                ) : (
+                  <PanelRight size={17} aria-hidden="true" />
+                )}
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Device Linux-style File Tree View */}
+        {viewingFilesTree ? (
+          <DeviceFileTree copy={copy} onCiteFile={onCiteToChat} />
+        ) : activeBoard ? (
+          /* Sandboxed App Fullscreen / Split-Docked Viewer */
+          (() => {
+            const cfg = parseBoardConfig(activeBoard.config_json);
+            const appModeLabel =
+              cfg.app_mode === 'static'
+                ? locale === 'en-US'
+                  ? 'Static Page'
+                  : '静态页面'
+                : locale === 'en-US'
+                  ? 'Interactive App'
+                  : '交互应用';
+            const srcDoc = buildSandboxedBoardDocument(
+              activeBoard.id,
+              activeBoard.title,
+              cfg.html ?? `<p>${activeBoard.title}</p>`,
+              resolvedTheme,
+              cfg.state ?? {},
+            );
+            return (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span
+                    className="rounded-full px-2.5 py-0.5 text-xs"
+                    style={{
+                      background: 'var(--ailora-surface-subtle)',
+                      color: 'var(--ailora-text-secondary)',
+                    }}
+                  >
+                    {appModeLabel}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onCiteToChat(`> 关于应用「${activeBoard.title}」：\n`)}
+                      className="rounded-full px-3 py-1.5 text-xs inline-flex items-center gap-1.5 border-0 cursor-pointer"
+                      style={{
+                        background: 'var(--ailora-surface-subtle)',
+                        color: 'var(--ailora-text-primary)',
+                      }}
+                    >
+                      <Quote size={12} aria-hidden="true" />
+                      <span>{copy.citeToChat}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void onPatchBoard(activeBoard.id, {
+                          pinned_to_rail: activeBoard.pinned_to_rail !== 1,
+                          archived_to_home_at:
+                            activeBoard.pinned_to_rail === 1 ? new Date().toISOString() : null,
+                        })
+                      }
+                      className="rounded-full px-3 py-1.5 text-xs border-0 cursor-pointer"
+                      style={{
+                        background: 'var(--ailora-surface-elevated)',
+                        color: 'var(--ailora-text-primary)',
+                      }}
+                    >
+                      {activeBoard.pinned_to_rail === 1 ? copy.moveToCollection : copy.pinToRibbon}
+                    </button>
+                  </div>
+                </div>
+
+                <iframe
+                  ref={iframeRef}
+                  title={activeBoard.title}
+                  sandbox="allow-scripts"
+                  srcDoc={srcDoc}
+                  className="w-full rounded-2xl border-0"
+                  style={{
+                    height: docked ? 'calc(100dvh - 170px)' : 'calc(100dvh - 200px)',
+                    minHeight: '420px',
+                    background: 'var(--ailora-surface-paper)',
+                  }}
+                />
+              </div>
+            );
+          })()
+        ) : activeItem ? (
+          /* Media / Document Viewer with Annotation & Inline Editing */
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
+                {formatDeskDate(activeItem.created_at, locale, timezone)}
+              </span>
+              <div className="flex items-center gap-2">
+                {!activeItem.mime_type.startsWith('image/') &&
+                !activeItem.mime_type.startsWith('video/') ? (
+                  editingDoc ? (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await onUpdateLibraryItem(activeItem.id, { content_text: rawText });
+                        setEditingDoc(false);
+                      }}
+                      className="rounded-full px-3.5 py-1.5 text-xs font-medium border-0 cursor-pointer"
+                      style={{
+                        background: 'var(--ailora-accent-seal)',
+                        color: 'var(--ailora-accent-seal-ink)',
+                      }}
+                    >
+                      {copy.docSaveBtn}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setEditingDoc(true)}
+                      className="rounded-full px-3 py-1.5 text-xs border-0 cursor-pointer"
+                      style={{
+                        background: 'var(--ailora-surface-elevated)',
+                        color: 'var(--ailora-text-primary)',
+                      }}
+                    >
+                      {copy.branchRename === 'Rename' ? 'Edit' : '编辑内容'}
+                    </button>
+                  )
+                ) : null}
+
+                <button
+                  type="button"
+                  onClick={() => onCiteToChat(`> 参照「${activeItem.title}」：\n`)}
+                  className="rounded-full px-3 py-1.5 text-xs inline-flex items-center gap-1.5 border-0 cursor-pointer"
+                  style={{
+                    background: 'var(--ailora-surface-subtle)',
+                    color: 'var(--ailora-text-primary)',
+                  }}
+                >
+                  <Quote size={12} aria-hidden="true" />
+                  <span>{copy.citeToChat}</span>
+                </button>
+              </div>
+            </div>
+
+            {activeItem.mime_type.startsWith('image/') ? (
+              <div className="space-y-3">
+                <div
+                  ref={imgContainerRef}
+                  className="relative inline-block max-w-full select-none overflow-hidden rounded-2xl cursor-crosshair"
+                  onPointerDown={(e) => {
+                    const rect = imgContainerRef.current?.getBoundingClientRect();
+                    if (!rect || rect.width === 0 || rect.height === 0) return;
+                    const x = Math.min(
+                      100,
+                      Math.max(0, ((e.clientX - rect.left) / rect.width) * 100),
+                    );
+                    const y = Math.min(
+                      100,
+                      Math.max(0, ((e.clientY - rect.top) / rect.height) * 100),
+                    );
+                    dragStartRef.current = { x, y };
+                    setRegionBox({ x, y, w: 0, h: 0 });
+                  }}
+                  onPointerMove={(e) => {
+                    if (!dragStartRef.current) return;
+                    const rect = imgContainerRef.current?.getBoundingClientRect();
+                    if (!rect || rect.width === 0 || rect.height === 0) return;
+                    const cx = Math.min(
+                      100,
+                      Math.max(0, ((e.clientX - rect.left) / rect.width) * 100),
+                    );
+                    const cy = Math.min(
+                      100,
+                      Math.max(0, ((e.clientY - rect.top) / rect.height) * 100),
+                    );
+                    const sx = dragStartRef.current.x;
+                    const sy = dragStartRef.current.y;
+                    setRegionBox({
+                      x: Math.min(sx, cx),
+                      y: Math.min(sy, cy),
+                      w: Math.abs(cx - sx),
+                      h: Math.abs(cy - sy),
+                    });
+                  }}
+                  onPointerUp={() => {
+                    dragStartRef.current = null;
+                  }}
+                >
+                  <img
+                    src={`/api/library/${encodeURIComponent(activeItem.id)}/raw`}
+                    alt={activeItem.title}
+                    draggable={false}
+                    className="block max-w-full max-h-[64dvh] rounded-2xl"
+                  />
+                  {regionBox && regionBox.w > 1 && regionBox.h > 1 ? (
+                    <div
+                      className="absolute pointer-events-none rounded-lg"
+                      style={{
+                        left: `${regionBox.x}%`,
+                        top: `${regionBox.y}%`,
+                        width: `${regionBox.w}%`,
+                        height: `${regionBox.h}%`,
+                        border: '2px dashed var(--ailora-accent-seal)',
+                        background: 'rgba(196, 90, 59, 0.12)',
+                      }}
+                    />
+                  ) : null}
+                </div>
+                {regionBox && regionBox.w > 1 ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onCiteToChat(
+                          `> 图片区域「${activeItem.title}」(${Math.round(regionBox.x)}%,${Math.round(regionBox.y)}% – ${Math.round(regionBox.x + regionBox.w)}%,${Math.round(regionBox.y + regionBox.h)}%)：\n`,
+                        )
+                      }
+                      className="rounded-full px-3.5 py-1.5 text-xs font-medium border-0 cursor-pointer"
+                      style={{
+                        background: 'var(--ailora-accent-seal)',
+                        color: 'var(--ailora-accent-seal-ink)',
+                      }}
+                    >
+                      {locale === 'en-US' ? 'Discuss Selected Area' : '把框选区域带去对话'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRegionBox(null)}
+                      className="rounded-full px-3 py-1.5 text-xs border-0 cursor-pointer"
+                      style={{
+                        background: 'var(--ailora-surface-elevated)',
+                        color: 'var(--ailora-text-secondary)',
+                      }}
+                    >
+                      {locale === 'en-US' ? 'Clear Box' : '清除框选'}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
+                    {locale === 'en-US'
+                      ? 'Drag across the image to highlight an area to discuss.'
+                      : '在图片上拖曳框选区域，可直接指给对话里的 Ailora 看。'}
+                  </div>
+                )}
+              </div>
+            ) : activeItem.mime_type.startsWith('video/') ? (
+              <div className="space-y-3">
+                <video
+                  ref={videoRef}
+                  src={`/api/library/${encodeURIComponent(activeItem.id)}/raw`}
+                  controls
+                  className="w-full max-h-[60dvh] rounded-2xl bg-black/80"
+                />
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const t = videoRef.current?.currentTime ?? 0;
+                      setVideoStartSec(Math.floor(t));
+                      if (videoEndSec < t) setVideoEndSec(Math.ceil(t + 5));
+                    }}
+                    className="rounded-full px-3 py-1.5 border-0 cursor-pointer"
+                    style={{
+                      background: 'var(--ailora-surface-elevated)',
+                      color: 'var(--ailora-text-primary)',
+                    }}
+                  >
+                    {locale === 'en-US' ? 'Mark Start' : '设当前为起点'} (
+                    {formatSeconds(videoStartSec)})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const t = videoRef.current?.currentTime ?? 0;
+                      setVideoEndSec(Math.max(videoStartSec + 1, Math.ceil(t)));
+                    }}
+                    className="rounded-full px-3 py-1.5 border-0 cursor-pointer"
+                    style={{
+                      background: 'var(--ailora-surface-elevated)',
+                      color: 'var(--ailora-text-primary)',
+                    }}
+                  >
+                    {locale === 'en-US' ? 'Mark End' : '设当前为终点'} ({formatSeconds(videoEndSec)}
+                    )
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onCiteToChat(
+                        `> 视频片段「${activeItem.title}」(${formatSeconds(videoStartSec)} – ${formatSeconds(videoEndSec)})：\n`,
+                      )
+                    }
+                    className="rounded-full px-3.5 py-1.5 font-medium border-0 cursor-pointer"
+                    style={{
+                      background: 'var(--ailora-accent-seal)',
+                      color: 'var(--ailora-accent-seal-ink)',
+                    }}
+                  >
+                    {locale === 'en-US' ? 'Cite Clip' : '带这段画面去对话'}
+                  </button>
+                </div>
+              </div>
+            ) : editingDoc ? (
+              <textarea
+                value={rawText}
+                onChange={(e) => setRawText(e.target.value)}
+                rows={16}
+                className="w-full rounded-2xl p-4 ailora-serif text-sm leading-relaxed resize-y"
+                style={{
+                  background: 'var(--ailora-surface-paper)',
+                  border: '1px solid var(--ailora-border-strong)',
+                  color: 'var(--ailora-text-primary)',
+                }}
+              />
+            ) : (
+              <div
+                className="rounded-2xl p-5 ailora-serif text-[15.5px] leading-relaxed"
+                style={{
+                  background: 'var(--ailora-surface-paper)',
+                  border: '1px solid var(--ailora-border-subtle)',
+                }}
+              >
+                {renderLiteraryMarkdown(rawText || ' ')}
+              </div>
+            )}
+          </div>
+        ) : (
+          /* Collection Grid + Apps Shelf */
+          <div className="space-y-5">
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  ['all', locale === 'en-US' ? 'All' : '全部'],
+                  ['apps', locale === 'en-US' ? 'Apps' : '应用'],
+                  ['docs', locale === 'en-US' ? 'Docs' : '文档'],
+                  ['images', locale === 'en-US' ? 'Images' : '图片'],
+                  ['videos', locale === 'en-US' ? 'Videos' : '视频'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setFilter(key)}
+                  className="rounded-full px-3.5 py-1.5 text-xs font-medium border-0 cursor-pointer"
+                  style={{
+                    background:
+                      filter === key
+                        ? 'var(--ailora-surface-subtle)'
+                        : 'var(--ailora-surface-paper)',
+                    color:
+                      filter === key
+                        ? 'var(--ailora-text-primary)'
+                        : 'var(--ailora-text-secondary)',
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {/* Apps Section */}
+            {filteredBoards.length > 0 ? (
+              <section className="space-y-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {filteredBoards.map((board, bIdx) => {
+                    const cfg = parseBoardConfig(board.config_json);
+                    const isPinned = board.pinned_to_rail === 1 && !board.archived_to_home_at;
+                    const isRenaming = renamingBoardId === board.id;
+
+                    return (
+                      <div
+                        key={board.id}
+                        className="rounded-2xl p-3.5 flex flex-col justify-between gap-3"
+                        style={{
+                          background: 'var(--ailora-surface-paper)',
+                          border: '1px solid var(--ailora-border-subtle)',
+                        }}
+                      >
+                        {isRenaming ? (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              const next = renameBoardTitle.trim();
+                              setRenamingBoardId(null);
+                              if (next) void onPatchBoard(board.id, { title: next });
+                            }}
+                            className="flex gap-1.5"
+                          >
+                            <input
+                              type="text"
+                              value={renameBoardTitle}
+                              onChange={(e) => setRenameBoardTitle(e.target.value)}
+                              autoFocus
+                              className="flex-1 min-w-0 rounded-xl px-2.5 py-1 text-xs"
+                              style={{
+                                background: 'var(--ailora-surface-elevated)',
+                                border: '1px solid var(--ailora-border-strong)',
+                                color: 'var(--ailora-text-primary)',
+                              }}
+                            />
+                            <button type="submit" className="icon-btn min-w-[30px] min-h-[30px]">
+                              <Check size={13} aria-hidden="true" />
+                            </button>
+                          </form>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onSelectBoard(board.id)}
+                            className="text-left border-0 bg-transparent p-0 cursor-pointer space-y-1"
+                            style={{ color: 'var(--ailora-text-primary)' }}
+                          >
+                            <div className="flex items-center gap-2">
+                              <LayoutGrid
+                                size={15}
+                                aria-hidden="true"
+                                style={{ color: 'var(--ailora-accent-seal)' }}
+                              />
+                              <span className="ailora-serif text-base font-medium truncate">
+                                {board.title}
+                              </span>
+                            </div>
+                            <div
+                              className="text-[11px]"
+                              style={{ color: 'var(--ailora-text-muted)' }}
+                            >
+                              {cfg.app_mode === 'static'
+                                ? locale === 'en-US'
+                                  ? 'Static Page'
+                                  : '静态页面'
+                                : locale === 'en-US'
+                                  ? 'Interactive App'
+                                  : '交互应用'}
+                            </div>
+                          </button>
+                        )}
+
+                        <div className="flex items-center justify-between pt-1">
+                          <div className="flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              aria-label={isPinned ? copy.moveToCollection : copy.pinToRibbon}
+                              data-tooltip={isPinned ? copy.moveToCollection : copy.pinToRibbon}
+                              onClick={() =>
+                                void onPatchBoard(board.id, {
+                                  pinned_to_rail: !isPinned,
+                                  archived_to_home_at: isPinned ? new Date().toISOString() : null,
+                                })
+                              }
+                              className="icon-btn min-w-[30px] min-h-[30px]"
+                            >
+                              {isPinned ? (
+                                <PinOff size={13} aria-hidden="true" />
+                              ) : (
+                                <Pin size={13} aria-hidden="true" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={copy.branchRename}
+                              data-tooltip={copy.branchRename}
+                              onClick={() => {
+                                setRenamingBoardId(board.id);
+                                setRenameBoardTitle(board.title);
+                              }}
+                              className="icon-btn min-w-[30px] min-h-[30px]"
+                            >
+                              <Pencil size={13} aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={bIdx === 0}
+                              aria-label="Move earlier"
+                              onClick={() => void handleMoveBoard(board.id, -1)}
+                              className="icon-btn min-w-[30px] min-h-[30px] disabled:opacity-35"
+                            >
+                              <ArrowUp size={13} aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={bIdx === filteredBoards.length - 1}
+                              aria-label="Move later"
+                              onClick={() => void handleMoveBoard(board.id, 1)}
+                              className="icon-btn min-w-[30px] min-h-[30px] disabled:opacity-35"
+                            >
+                              <ArrowDown size={13} aria-hidden="true" />
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            aria-label={copy.branchDelete}
+                            data-tooltip={copy.branchDelete}
+                            onClick={() => void onDeleteBoard(board.id)}
+                            className="icon-btn min-w-[30px] min-h-[30px]"
+                          >
+                            <Trash2 size={13} aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            ) : null}
+
+            {/* Deliverables & Media Files */}
+            {filteredItems.length === 0 && filteredBoards.length === 0 ? (
+              <div
+                className="py-12 text-center text-sm ailora-serif"
+                style={{ color: 'var(--ailora-text-muted)' }}
+              >
+                ·
+              </div>
+            ) : filteredItems.length > 0 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {filteredItems.map((item) => {
+                  const isImg = item.mime_type.startsWith('image/');
+                  const isVid = item.mime_type.startsWith('video/');
+                  return (
+                    <div
+                      key={item.id}
+                      className="rounded-2xl p-3.5 flex flex-col justify-between gap-2.5"
+                      style={{
+                        background: 'var(--ailora-surface-paper)',
+                        border: '1px solid var(--ailora-border-subtle)',
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setSelectedItemId(item.id)}
+                        className="text-left border-0 bg-transparent p-0 cursor-pointer space-y-2"
+                        style={{ color: 'var(--ailora-text-primary)' }}
+                      >
+                        {isImg ? (
+                          <img
+                            src={`/api/library/${encodeURIComponent(item.id)}/raw`}
+                            alt={item.title}
+                            className="w-full h-32 object-cover rounded-xl"
+                          />
+                        ) : null}
+                        <div className="flex items-center gap-2">
+                          {isImg ? (
+                            <ImageIcon size={14} aria-hidden="true" />
+                          ) : isVid ? (
+                            <Film size={14} aria-hidden="true" />
+                          ) : (
+                            <FileText size={14} aria-hidden="true" />
+                          )}
+                          <span className="ailora-serif text-sm font-medium truncate">
+                            {item.title}
+                          </span>
+                        </div>
+                      </button>
+
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span style={{ color: 'var(--ailora-text-muted)' }}>
+                          {formatDeskDate(item.created_at, locale, timezone)}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={copy.branchDelete}
+                          onClick={() => void onDeleteLibraryItem(item.id)}
+                          className="icon-btn min-w-[28px] min-h-[28px]"
+                        >
+                          <Trash2 size={13} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

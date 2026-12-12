@@ -20,7 +20,7 @@ export function getDefaultCharacterConfig(nowIso = new Date().toISOString()): Ch
     avatar: {
       kind: 'preset',
       preset_id: 'companion',
-      video_companion_enabled: false,
+      video_companion_enabled: true,
     },
     tone: {
       verbosity: 'balanced',

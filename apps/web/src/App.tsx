@@ -1,30 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, Mic, Plus, Square } from 'lucide-react';
+import { ArrowUp, Mic, MicOff, Plus, Square } from 'lucide-react';
+import type { EventLogEntry, PresenceState } from '@ailora/protocol';
 import type { ThemeId, ThemePreference } from '@ailora/design-tokens';
-import type { EventLogEntry, FocusMode, PresenceState } from '@ailora/protocol';
-import { ChatStream } from './components/ChatStream.js';
-import { CompanionFolio } from './components/CompanionFolio.js';
-import {
-  MobileDrawerDialog,
-  PairingGate,
-  RunDetailsDialog,
-  SearchDialog,
-  SettingsDialog,
-} from './components/Dialogs.js';
-import { PortraitFrame } from './components/PortraitFrame.js';
-import { ReadingSpread } from './components/ReadingSpread.js';
-import { StudioRibbon } from './components/StudioRibbon.js';
-import { ApiRequestError, ailoraApi } from './lib/api.js';
+import { ailoraApi, ApiRequestError } from './lib/api.js';
 import { getCopy } from './lib/i18n.js';
 import { WebOutboxService } from './lib/idb-outbox.js';
-import { applyClientTheme, getSavedThemePreference } from './lib/theme.js';
+import { runCalmViewTransition } from './lib/motion.js';
+import { applyClientTheme, getSavedThemePreference, THEME_PREF_STORAGE_KEY } from './lib/theme.js';
 import type {
-  ApprovalItem,
   BoardRecord,
-  BuiltInSopSummary,
-  CharacterViewState,
+  CompanionTab,
   DeviceRecord,
-  FolioTab,
   GoalRecord,
   IdentityDocRecord,
   LibraryItemRecord,
@@ -33,568 +19,1009 @@ import type {
   ModelConfigState,
   PairingInvitePayload,
   PresetAvatarId,
+  ProviderKind,
+  RequestEntry,
+  RoutineRecord,
+  RunDetailPayload,
   RunRecord,
-  RunStepRecord,
-  SparkRecord,
-  SpreadTab,
   ThreadRecord,
-  UsageSummaryItem,
-  WingMode,
+  UserStateRecord,
+  WorkspaceView,
 } from './lib/types.js';
 import { AiloraWsMultiplexer, type WsConnectionStatus } from './lib/ws-multiplexer.js';
+import { ChatStream } from './components/ChatStream.js';
+import { CollectionWorkspace } from './components/CollectionWorkspace.js';
+import { CompanionPanel } from './components/CompanionPanel.js';
+import { FootprintDetailDialog, SearchDialog, SettingsDialog } from './components/Dialogs.js';
+import { EditorialDocView } from './components/EditorialDocView.js';
+import { OnboardingHero } from './components/OnboardingHero.js';
+import { TopCompanionBar } from './components/TopCompanionBar.js';
+import { WatchWorkspace } from './components/WatchWorkspace.js';
 
-interface BrowserSpeechRecognition {
+interface SpeechRecognitionAlternativeLike {
+  readonly transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  readonly length: number;
+  readonly isFinal?: boolean;
+  readonly [index: number]: SpeechRecognitionAlternativeLike | undefined;
+}
+
+interface SpeechRecognitionEventLike {
+  readonly resultIndex?: number;
+  readonly results?: {
+    readonly length: number;
+    readonly [index: number]: SpeechRecognitionResultLike | undefined;
+  };
+}
+
+interface SpeechRecognitionLike {
   lang: string;
   interimResults: boolean;
-  maxAlternatives: number;
-  onresult: ((evt: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  continuous: boolean;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
   onerror: (() => void) | null;
   onend: (() => void) | null;
   start(): void;
   stop(): void;
 }
 
-type SpeechCtor = new () => BrowserSpeechRecognition;
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
 
-function getSpeechCtor(): SpeechCtor | null {
-  const w = window as unknown as {
-    SpeechRecognition?: SpeechCtor;
-    webkitSpeechRecognition?: SpeechCtor;
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
   };
-  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
+  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
+}
+
+function createMutationId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `mut_${crypto.randomUUID()}`;
+  }
+  return `mut_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function inferLocaleFromBrowser(): LocaleCode {
+  if (typeof navigator !== 'undefined' && navigator.language.toLowerCase().startsWith('en')) {
+    return 'en-US';
+  }
+  return 'zh-CN';
 }
 
 export function App() {
-  const [authState, setAuthState] = useState<'checking' | 'paired' | 'unpaired'>('checking');
-  const [pairingError, setPairingError] = useState<string | null>(null);
+  const [authStatus, setAuthStatus] = useState<
+    'checking' | 'unpaired' | 'onboarding_model' | 'paired'
+  >('checking');
+  const [canBootstrap, setCanBootstrap] = useState(true);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [pairPrefill, setPairPrefill] = useState<{ inviteId: string; secret: string }>({
+    inviteId: '',
+    secret: '',
+  });
 
+  // Theme & user preferences
   const [themePref, setThemePref] = useState<ThemePreference>(() => getSavedThemePreference());
   const [resolvedTheme, setResolvedTheme] = useState<ThemeId>(() =>
     applyClientTheme(getSavedThemePreference()),
   );
-  const [locale, setLocale] = useState<LocaleCode>('zh-CN');
-  const [timezone, setTimezone] = useState<string>('UTC');
-  const [focusMode, setFocusMode] = useState<FocusMode>('life');
-  const [memoryPaused, setMemoryPaused] = useState(false);
-  const [liveVideoEnabled, setLiveVideoEnabled] = useState(false);
+  const [userState, setUserState] = useState<UserStateRecord>({
+    focus_mode: 'life',
+    timezone:
+      typeof Intl !== 'undefined'
+        ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'
+        : 'Asia/Shanghai',
+    locale: inferLocaleFromBrowser(),
+    memory_paused: 0,
+    interruption_budget_daily: 3,
+    interrupts_today: 0,
+  });
 
+  const locale = userState.locale;
+  const copy = useMemo(() => getCopy(locale), [locale]);
+
+  // Companion look & presence
+  const [displayName, setDisplayName] = useState('Ailora');
+  const [presetId, setPresetId] = useState<PresetAvatarId>('companion');
+  const [liveVideoEnabled, setLiveVideoEnabled] = useState(true);
   const [presence, setPresence] = useState<PresenceState>('idle');
-  const [wsStatus, setWsStatus] = useState<WsConnectionStatus>('disconnected');
-  const [wingMode, setWingMode] = useState<WingMode>('none');
-  const [folioTab, setFolioTab] = useState<FolioTab>('tracks');
-  const [spreadTab, setSpreadTab] = useState<SpreadTab>('notes');
+
+  // Top-center & Dual-zone navigation state
+  const [ribbonOpen, setRibbonOpen] = useState(false);
+  const [companionPanelOpen, setCompanionPanelOpen] = useState(false);
+  const [companionTab, setCompanionTab] = useState<CompanionTab>('tracks');
+  const [workspaceView, setWorkspaceView] = useState<WorkspaceView>('dialogue');
+  const [splitDocked, setSplitDocked] = useState(false);
   const [activeBoardId, setActiveBoardId] = useState<string | null>(null);
 
+  // Domain datasets
   const [threads, setThreads] = useState<ThreadRecord[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string>('thread_main');
   const [messages, setMessages] = useState<MessageRecord[]>([]);
   const [streamingText, setStreamingText] = useState<string | null>(null);
-
-  const [sparks, setSparks] = useState<SparkRecord[]>([]);
-  const [goals, setGoals] = useState<GoalRecord[]>([]);
-  const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
-  const [runs, setRuns] = useState<RunRecord[]>([]);
-  const [boards, setBoards] = useState<BoardRecord[]>([]);
-  const [libraryItems, setLibraryItems] = useState<LibraryItemRecord[]>([]);
-  const [identityDocs, setIdentityDocs] = useState<IdentityDocRecord[]>([]);
-  const [devices, setDevices] = useState<DeviceRecord[]>([]);
-  const [latestInvite, setLatestInvite] = useState<PairingInvitePayload | null>(null);
-  const [characterState, setCharacterState] = useState<CharacterViewState | null>(null);
-  const [modelConfig, setModelConfig] = useState<ModelConfigState | null>(null);
-  const [usageSummary, setUsageSummary] = useState<UsageSummaryItem[]>([]);
-  const [builtInSops, setBuiltInSops] = useState<BuiltInSopSummary[]>([]);
-
-  const [composerText, setComposerText] = useState('');
-  const [isComposingIme, setIsComposingIme] = useState(false);
-  const [voiceHint, setVoiceHint] = useState<string | null>(null);
-  const [isListeningVoice, setIsListeningVoice] = useState(false);
-
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [inspectedRun, setInspectedRun] = useState<{
-    run: RunRecord;
-    steps: RunStepRecord[];
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const [scrollTarget, setScrollTarget] = useState<{
+    readonly id: string;
+    readonly seq: number;
   } | null>(null);
 
+  const [runs, setRuns] = useState<RunRecord[]>([]);
+  const [routines, setRoutines] = useState<RoutineRecord[]>([]);
+  const [requests, setRequests] = useState<RequestEntry[]>([]);
+  const [identityDocs, setIdentityDocs] = useState<IdentityDocRecord[]>([]);
+  const [goals, setGoals] = useState<GoalRecord[]>([]);
+  const [boards, setBoards] = useState<BoardRecord[]>([]);
+  const [libraryItems, setLibraryItems] = useState<LibraryItemRecord[]>([]);
+  const [devices, setDevices] = useState<DeviceRecord[]>([]);
+  const [latestInvite, setLatestInvite] = useState<PairingInvitePayload | null>(null);
+  const [modelConfig, setModelConfig] = useState<ModelConfigState | null>(null);
+
+  // Modals & readers
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [openDocKey, setOpenDocKey] = useState<IdentityDocRecord['doc_key'] | null>(null);
+  const [inspectRunDetail, setInspectRunDetail] = useState<RunDetailPayload | null>(null);
+
+  // Composer & transient notices
+  const [composerText, setComposerText] = useState('');
+  const [sending, setSending] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [transientNote, setTransientNote] = useState<string | null>(null);
+  const [wsStatus, setWsStatus] = useState<WsConnectionStatus>('disconnected');
+
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const noteTimerRef = useRef<number | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const inspectRunIdRef = useRef<string | null>(null);
+  const activeThreadIdRef = useRef(activeThreadId);
+  const sinceSeqRef = useRef(0);
   const outboxRef = useRef<WebOutboxService | null>(null);
   if (!outboxRef.current) {
     outboxRef.current = new WebOutboxService();
   }
-  const wsRef = useRef<AiloraWsMultiplexer | null>(null);
 
-  const copy = useMemo(() => getCopy(locale), [locale]);
-  const pinnedBoards = useMemo(
-    () => boards.filter((b) => b.pinned_to_rail === 1 && !b.archived_to_home_at),
-    [boards],
-  );
+  useEffect(() => {
+    activeThreadIdRef.current = activeThreadId;
+  }, [activeThreadId]);
 
-  const loadWorkspaceSnapshot = useCallback(async (targetThreadId: string) => {
-    const [
-      capsule,
-      settings,
-      threadsRes,
-      msgsRes,
-      sparksRes,
-      goalsRes,
-      approvalsRes,
-      runsRes,
-      boardsRes,
-      libraryRes,
-      identityRes,
-      devicesRes,
-    ] = await Promise.all([
-      ailoraApi.getAttentionCapsule(),
-      ailoraApi.getSettings(),
-      ailoraApi.listThreads(),
-      ailoraApi.listMessages(targetThreadId),
-      ailoraApi.listSparks(),
-      ailoraApi.listGoals(),
-      ailoraApi.listApprovals(),
-      ailoraApi.listRuns(),
-      ailoraApi.listBoards(),
-      ailoraApi.listLibrary(),
-      ailoraApi.listIdentityDocs(),
-      ailoraApi.listDevices(),
-    ]);
+  useEffect(() => {
+    inspectRunIdRef.current = inspectRunDetail?.run.id ?? null;
+  }, [inspectRunDetail]);
 
-    setFocusMode(capsule.user_state.focus_mode);
-    setLocale(capsule.user_state.locale);
-    setTimezone(capsule.user_state.timezone);
-    setMemoryPaused(Boolean(capsule.user_state.memory_paused));
-
-    if (settings.theme_id) {
-      const nextPref = settings.theme_id as ThemePreference;
-      setThemePref(nextPref);
-      setResolvedTheme(applyClientTheme(nextPref));
+  const showTransientNote = useCallback((text: string) => {
+    setTransientNote(text);
+    if (noteTimerRef.current !== null) {
+      window.clearTimeout(noteTimerRef.current);
     }
-
-    setThreads(threadsRes.items);
-    setMessages(msgsRes.items);
-    setSparks(sparksRes.items);
-    setGoals(goalsRes.items);
-    setApprovals(approvalsRes.items);
-    setRuns(runsRes.items);
-    setBoards(boardsRes.items);
-    setLibraryItems(libraryRes.items);
-    setIdentityDocs(identityRes.items);
-    setDevices(devicesRes.items);
-    setAuthState('paired');
-
-    void Promise.allSettled([
-      ailoraApi.getCharacter(),
-      ailoraApi.getModelConfig(),
-      ailoraApi.getUsageSummary(),
-      ailoraApi.listRoutines(),
-    ]).then(([charRes, modelRes, usageRes, routinesRes]) => {
-      if (charRes.status === 'fulfilled' && charRes.value.character) {
-        setCharacterState(charRes.value);
-        setLiveVideoEnabled(Boolean(charRes.value.character.avatar?.video_companion_enabled));
-      }
-      if (modelRes.status === 'fulfilled') setModelConfig(modelRes.value);
-      if (usageRes.status === 'fulfilled' && Array.isArray(usageRes.value.items)) {
-        setUsageSummary(usageRes.value.items);
-      }
-      if (routinesRes.status === 'fulfilled' && Array.isArray(routinesRes.value.built_in_sops)) {
-        setBuiltInSops(routinesRes.value.built_in_sops);
-      }
-    });
+    noteTimerRef.current = window.setTimeout(() => {
+      setTransientNote(null);
+      noteTimerRef.current = null;
+    }, 2800);
   }, []);
 
-  const refreshMessagesOnly = useCallback(async (threadId: string) => {
-    const res = await ailoraApi.listMessages(threadId);
-    setMessages(res.items);
-  }, []);
-
-  const handleSyncEvent = useCallback(
-    (evt: EventLogEntry) => {
-      if (evt.event_type === 'message.created' || evt.event_type === 'run.updated') {
-        void refreshMessagesOnly(activeThreadId);
-      }
-      if (evt.event_type.startsWith('run.') || evt.event_type.startsWith('approval.')) {
-        void ailoraApi
-          .listRuns()
-          .then((r) => {
-            setRuns(r.items);
-            const hasActive = r.items.some((x) => x.status === 'queued' || x.status === 'running');
-            if (!hasActive) {
-              setPresence((p) => (p === 'working' ? 'idle' : p));
-            }
-          })
-          .catch(() => undefined);
-        void ailoraApi
-          .listApprovals()
-          .then((a) => setApprovals(a.items))
-          .catch(() => undefined);
-      }
-      if (evt.event_type === 'spark.updated') {
-        void ailoraApi
-          .listSparks()
-          .then((s) => setSparks(s.items))
-          .catch(() => undefined);
-      }
-      if (evt.event_type === 'board.updated') {
-        void ailoraApi
-          .listBoards()
-          .then((b) => setBoards(b.items))
-          .catch(() => undefined);
-      }
-      if (evt.event_type === 'identity.updated') {
-        void ailoraApi
-          .getCharacter()
-          .then((ch) => {
-            if (ch.character) {
-              setCharacterState(ch);
-              setLiveVideoEnabled(Boolean(ch.character.avatar?.video_companion_enabled));
-            }
-          })
-          .catch(() => undefined);
-        void ailoraApi
-          .listIdentityDocs()
-          .then((d) => setIdentityDocs(d.items))
-          .catch(() => undefined);
-      }
-      if (evt.event_type === 'library.updated') {
-        void ailoraApi
-          .listLibrary()
-          .then((l) => setLibraryItems(l.items))
-          .catch(() => undefined);
-      }
-    },
-    [activeThreadId, refreshMessagesOnly],
-  );
-
-  // Boot session probe (zero Day-0 401 bursts when unpaired)
+  // Theme application & system color-scheme tracking
   useEffect(() => {
-    let active = true;
-    const boot = async () => {
-      try {
-        const session = await ailoraApi.getSessionStatus().catch(() => null);
-        if (!active) return;
-        if (session && session.paired === false) {
-          setAuthState('unpaired');
-          return;
-        }
-        await loadWorkspaceSnapshot(activeThreadId);
-      } catch (err) {
-        if (!active) return;
-        if (err instanceof ApiRequestError && (err.status === 401 || err.status === 403)) {
-          setAuthState('unpaired');
-        } else {
-          setAuthState('unpaired');
-          setPairingError(err instanceof Error ? err.message : 'Unable to reach brain server');
-        }
-      }
+    const resolved = applyClientTheme(themePref);
+    setResolvedTheme(resolved);
+    if (themePref !== 'system' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => {
+      setResolvedTheme(applyClientTheme('system'));
     };
-
-    void boot();
+    mq.addEventListener('change', onChange);
     return () => {
-      active = false;
+      mq.removeEventListener('change', onChange);
     };
-  }, [activeThreadId, loadWorkspaceSnapshot]);
+  }, [themePref]);
 
-  // Activate live WebSocket sync & Outbox flush as soon as authState becomes paired
+  // Global Escape key: dismiss hover tooltips cleanly (WCAG 1.4.13) & close non-modal companion drawer
   useEffect(() => {
-    if (authState !== 'paired') return;
-    let active = true;
-
-    const startRealtime = async () => {
-      try {
-        const events = await ailoraApi.getSyncEvents(0);
-        if (!active) return;
-
-        const mux = new AiloraWsMultiplexer({
-          onStatus: (st) => setWsStatus(st),
-          onPresence: (st) => setPresence(st),
-          onStreamUpdate: (stream) => {
-            if (stream.threadId !== activeThreadId) return;
-            if (stream.status !== 'streaming') {
-              setStreamingText(null);
-              void refreshMessagesOnly(activeThreadId);
-            } else {
-              setStreamingText(stream.text);
-            }
-          },
-          onEvent: handleSyncEvent,
-          onCursorExpired: () => {
-            void loadWorkspaceSnapshot(activeThreadId);
-          },
-          onAuthRequired: () => {
-            setAuthState('unpaired');
-          },
-        });
-        wsRef.current = mux;
-        mux.connect(events.next_seq);
-
-        await outboxRef.current?.flush((m) => ailoraApi.dispatchOutboxMutation(m));
-      } catch {
-        // Fallback delta poller covers transient WS handshake drops
-      }
-    };
-
-    void startRealtime();
-    return () => {
-      active = false;
-      wsRef.current?.disconnect();
-      wsRef.current = null;
-      setWsStatus('disconnected');
-    };
-  }, [authState, activeThreadId, handleSyncEvent, loadWorkspaceSnapshot, refreshMessagesOnly]);
-
-  // Safety delta-sync loop while runs are active or WS is not yet connected
-  useEffect(() => {
-    if (authState !== 'paired') return;
-    const hasActiveRuns = runs.some((r) => r.status === 'queued' || r.status === 'running');
-    if (!hasActiveRuns && wsStatus === 'connected') return;
-
-    const timer = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      const sinceSeq = wsRef.current?.cursor.currentSeq ?? 0;
-      void ailoraApi
-        .getSyncEvents(sinceSeq)
-        .then((res) => {
-          if (res.items.length > 0) {
-            const mux = wsRef.current;
-            if (mux) {
-              const applied = mux.cursor.applyBatch(res.items);
-              mux.updateSinceSeq(res.next_seq);
-              for (const evt of applied.accepted) {
-                handleSyncEvent(evt);
-              }
-            } else {
-              for (const evt of res.items) {
-                handleSyncEvent(evt);
-              }
-            }
-          } else if (wsRef.current) {
-            wsRef.current.updateSinceSeq(res.next_seq);
-          }
-        })
-        .catch(() => undefined);
-    }, 2000);
-
-    return () => window.clearInterval(timer);
-  }, [authState, handleSyncEvent, runs, wsStatus]);
-
-  // Flush queued Outbox automatically when coming online
-  useEffect(() => {
-    const onOnline = () => {
-      void outboxRef.current
-        ?.flush((m) => ailoraApi.dispatchOutboxMutation(m))
-        .then(() => refreshMessagesOnly(activeThreadId))
-        .catch(() => undefined);
-    };
-    window.addEventListener('online', onOnline);
-    return () => window.removeEventListener('online', onOnline);
-  }, [activeThreadId, refreshMessagesOnly]);
-
-  // Global keyboard shortcuts (docs/12-cross-platform-ux-matrix.md)
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setSearchOpen((prev) => !prev);
-      } else if ((e.metaKey || e.ctrlKey) && e.key === '.') {
-        e.preventDefault();
-        setWingMode((prev) => (prev === 'spread' ? 'none' : 'spread'));
-      } else if (e.key === 'Escape') {
-        setWingMode('none');
+    const onKeyDown = (evt: KeyboardEvent) => {
+      if (evt.key !== 'Escape') return;
+      document.documentElement.dataset.dismissTips = 'true';
+      const clearDismiss = () => {
+        delete document.documentElement.dataset.dismissTips;
+      };
+      window.addEventListener('pointermove', clearDismiss, { once: true });
+      if (companionPanelOpen && !searchOpen && !settingsOpen && !openDocKey && !inspectRunDetail) {
+        runCalmViewTransition(() => setCompanionPanelOpen(false));
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
-
-  const seedComposer = useCallback((seedText: string) => {
-    setComposerText((prev) => (prev.trim().length > 0 ? `${prev}\n${seedText}` : seedText));
-    window.setTimeout(() => {
-      const el = composerRef.current;
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(el.value.length, el.value.length);
-    }, 10);
-  }, []);
-
-  const handleSendMessage = async () => {
-    const trimmed = composerText.trim();
-    if (!trimmed) return;
-    setComposerText('');
-    setPresence('working');
-
-    const mutationId = `mut_${crypto.randomUUID()}`;
-    const optimisticUserMsg: MessageRecord = {
-      id: mutationId,
-      thread_id: activeThreadId,
-      role: 'user',
-      content_json: JSON.stringify({ text: trimmed }),
-      client_mutation_id: mutationId,
-      run_id: null,
-      unread: 0,
-      created_at: new Date().toISOString(),
-      pending_sync: typeof navigator !== 'undefined' && navigator.onLine === false,
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
     };
-    setMessages((prev) => [...prev, optimisticUserMsg]);
+  }, [companionPanelOpen, inspectRunDetail, openDocKey, searchOpen, settingsOpen]);
 
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      await outboxRef.current?.enqueue({
-        client_mutation_id: mutationId,
-        entity_type: 'message',
-        op: 'create',
-        target_id: activeThreadId,
-        payload: { thread_id: activeThreadId, text: trimmed },
-        created_at: optimisticUserMsg.created_at,
-      });
-      setPresence('idle');
-      return;
+  const loadMessagesForThread = useCallback(async (threadId: string) => {
+    try {
+      const res = await ailoraApi.listMessages(threadId);
+      setMessages(res.items);
+    } catch {
+      // Handled silently; sync loop retries if online
+    }
+  }, []);
+
+  const hydrateDeskData = useCallback(
+    async (explicitThreadId?: string) => {
+      const [
+        settingsRes,
+        charRes,
+        threadsRes,
+        runsRes,
+        requestsRes,
+        routinesRes,
+        goalsRes,
+        boardsRes,
+        libraryRes,
+        docsRes,
+        devicesRes,
+        modelRes,
+        eventsRes,
+      ] = await Promise.allSettled([
+        ailoraApi.getSettings(),
+        ailoraApi.getCharacter(),
+        ailoraApi.listThreads(true),
+        ailoraApi.listRuns(),
+        ailoraApi.listRequests(),
+        ailoraApi.listRoutines(),
+        ailoraApi.listGoals(),
+        ailoraApi.listBoards(),
+        ailoraApi.listLibrary(),
+        ailoraApi.listIdentityDocs(),
+        ailoraApi.listDevices(),
+        ailoraApi.getModelConfig(),
+        ailoraApi.getSyncEvents(0),
+      ]);
+
+      if (settingsRes.status === 'fulfilled' && settingsRes.value.user_state) {
+        setUserState(settingsRes.value.user_state);
+        try {
+          if (!window.localStorage.getItem(THEME_PREF_STORAGE_KEY) && settingsRes.value.theme_id) {
+            setThemePref(settingsRes.value.theme_id as ThemePreference);
+          }
+        } catch {
+          // Storage blocked
+        }
+      }
+
+      if (charRes.status === 'fulfilled' && charRes.value.character) {
+        setDisplayName(charRes.value.character.display_name || 'Ailora');
+        setLiveVideoEnabled(Boolean(charRes.value.character.avatar?.video_companion_enabled));
+        if (charRes.value.character.avatar?.preset_id) {
+          setPresetId(charRes.value.character.avatar.preset_id);
+        }
+      }
+
+      let resolvedThreadId = explicitThreadId ?? activeThreadIdRef.current;
+      if (threadsRes.status === 'fulfilled') {
+        const list = threadsRes.value.items;
+        setThreads(list);
+        const exists = list.some((t) => t.id === resolvedThreadId);
+        if (!exists) {
+          resolvedThreadId =
+            list.find((t) => t.kind === 'main')?.id ?? list[0]?.id ?? 'thread_main';
+          setActiveThreadId(resolvedThreadId);
+        }
+      }
+
+      if (runsRes.status === 'fulfilled') setRuns(runsRes.value.items);
+      if (requestsRes.status === 'fulfilled') setRequests(requestsRes.value.items);
+      if (routinesRes.status === 'fulfilled') setRoutines(routinesRes.value.routines);
+      if (goalsRes.status === 'fulfilled') setGoals(goalsRes.value.items);
+      if (boardsRes.status === 'fulfilled') setBoards(boardsRes.value.items);
+      if (libraryRes.status === 'fulfilled') setLibraryItems(libraryRes.value.items);
+      if (docsRes.status === 'fulfilled') setIdentityDocs(docsRes.value.items);
+      if (devicesRes.status === 'fulfilled') setDevices(devicesRes.value.items);
+      if (modelRes.status === 'fulfilled') setModelConfig(modelRes.value);
+      if (eventsRes.status === 'fulfilled') {
+        sinceSeqRef.current = eventsRes.value.next_seq;
+      }
+
+      await loadMessagesForThread(resolvedThreadId);
+    },
+    [loadMessagesForThread],
+  );
+
+  // Day-0 session probe + QR URL auto-prefill
+  useEffect(() => {
+    let active = true;
+    const params = new URLSearchParams(window.location.search);
+    const pairId = params.get('pair_id') ?? '';
+    const pairSecret = params.get('pair_secret') ?? '';
+    if (pairId || pairSecret) {
+      setPairPrefill({ inviteId: pairId, secret: pairSecret });
     }
 
-    try {
-      const outcome = await ailoraApi.postMessage(activeThreadId, {
-        text: trimmed,
-        client_mutation_id: mutationId,
+    void ailoraApi
+      .getSessionStatus()
+      .then(async (session) => {
+        if (!active) return;
+        setCanBootstrap(session.can_bootstrap);
+        if (session.paired) {
+          setAuthStatus('paired');
+          await hydrateDeskData();
+        } else {
+          setAuthStatus('unpaired');
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setCanBootstrap(true);
+        setAuthStatus('unpaired');
       });
-      setMessages((prev) => {
-        const filtered = prev.filter((m) => m.id !== mutationId);
-        const appended: MessageRecord[] = [outcome.userMessage];
-        if (outcome.replyMessage) appended.push(outcome.replyMessage);
-        return [...filtered, ...appended];
-      });
-      if (outcome.kind === 'durable_run' && outcome.run) {
-        setRuns((prev) => [outcome.run!, ...prev]);
-        setPresence('working');
-      } else {
-        setPresence('idle');
-      }
-      if (outcome.kind === 'spark') {
-        void ailoraApi.listSparks().then((s) => setSparks(s.items));
-      }
-      if (outcome.kind === 'direct_reply') {
+
+    return () => {
+      active = false;
+    };
+  }, [hydrateDeskData]);
+
+  // Flush IndexedDB outbox when back online
+  const flushOutbox = useCallback(async () => {
+    if (!outboxRef.current) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const summary = await outboxRef.current.flush((mutation) =>
+      ailoraApi.dispatchOutboxMutation(mutation),
+    );
+    if (summary.sentCount > 0) {
+      await loadMessagesForThread(activeThreadIdRef.current);
+      const reqRes = await ailoraApi.listRequests().catch(() => null);
+      if (reqRes) setRequests(reqRes.items);
+    }
+  }, [loadMessagesForThread]);
+
+  useEffect(() => {
+    const onOnline = () => {
+      void flushOutbox();
+    };
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+    };
+  }, [flushOutbox]);
+
+  // Process server sync events (via WS multiplexer or fallback delta polling)
+  const handleSyncEvent = useCallback(
+    (evt: EventLogEntry) => {
+      sinceSeqRef.current = Math.max(sinceSeqRef.current, evt.seq);
+      const t = evt.event_type;
+
+      if (t === 'message.created') {
+        void loadMessagesForThread(activeThreadIdRef.current);
+        void ailoraApi
+          .listRequests()
+          .then((r) => setRequests(r.items))
+          .catch(() => undefined);
+      } else if (t === 'run.updated' || t === 'run.step.updated') {
+        void ailoraApi
+          .listRuns()
+          .then((r) => setRuns(r.items))
+          .catch(() => undefined);
+        const inspectingId = inspectRunIdRef.current;
+        if (inspectingId && (evt.entity_id === inspectingId || t === 'run.step.updated')) {
+          void ailoraApi
+            .getRunDetails(inspectingId)
+            .then((d) => setInspectRunDetail(d))
+            .catch(() => undefined);
+        }
+      } else if (t === 'card.updated' || t === 'capsule.updated') {
+        void ailoraApi
+          .listRequests()
+          .then((r) => setRequests(r.items))
+          .catch(() => undefined);
+        void loadMessagesForThread(activeThreadIdRef.current);
+      } else if (t === 'goal.updated') {
+        void ailoraApi
+          .listGoals()
+          .then((r) => setGoals(r.items))
+          .catch(() => undefined);
+      } else if (t === 'board.updated') {
+        void ailoraApi
+          .listBoards()
+          .then((r) => setBoards(r.items))
+          .catch(() => undefined);
+      } else if (t === 'library.updated') {
+        void ailoraApi
+          .listLibrary()
+          .then((r) => setLibraryItems(r.items))
+          .catch(() => undefined);
+      } else if (t === 'identity.updated') {
+        void ailoraApi
+          .listIdentityDocs()
+          .then((r) => setIdentityDocs(r.items))
+          .catch(() => undefined);
         void ailoraApi
           .getCharacter()
-          .then((ch) => {
-            if (ch.character) {
-              setCharacterState(ch);
-              setLiveVideoEnabled(Boolean(ch.character.avatar?.video_companion_enabled));
+          .then((c) => {
+            if (!c?.character) return;
+            setDisplayName(c.character.display_name || 'Ailora');
+            setLiveVideoEnabled(Boolean(c.character.avatar?.video_companion_enabled));
+            if (c.character.avatar?.preset_id) setPresetId(c.character.avatar.preset_id);
+          })
+          .catch(() => undefined);
+      } else if (t === 'settings.updated' || t === 'focus.updated') {
+        void ailoraApi
+          .getSettings()
+          .then((s) => {
+            if (s?.user_state) setUserState(s.user_state);
+          })
+          .catch(() => undefined);
+        void ailoraApi
+          .getCharacter()
+          .then((c) => {
+            if (!c?.character) return;
+            setDisplayName(c.character.display_name || 'Ailora');
+            setLiveVideoEnabled(Boolean(c.character.avatar?.video_companion_enabled));
+            if (c.character.avatar?.preset_id) setPresetId(c.character.avatar.preset_id);
+          })
+          .catch(() => undefined);
+      } else if (t === 'device.revoked') {
+        void ailoraApi
+          .listDevices()
+          .then((r) => setDevices(r.items))
+          .catch(() => undefined);
+        void ailoraApi
+          .getSessionStatus()
+          .then((s) => {
+            if (!s.paired) {
+              setCanBootstrap(s.can_bootstrap);
+              setAuthStatus('unpaired');
             }
           })
           .catch(() => undefined);
       }
-    } catch {
-      await outboxRef.current?.enqueue({
-        client_mutation_id: mutationId,
-        entity_type: 'message',
-        op: 'create',
-        target_id: activeThreadId,
-        payload: { thread_id: activeThreadId, text: trimmed },
-        created_at: optimisticUserMsg.created_at,
+    },
+    [loadMessagesForThread],
+  );
+
+  // Realtime WS multiplexer when paired
+  useEffect(() => {
+    if (authStatus !== 'paired' && authStatus !== 'onboarding_model') return;
+
+    const mux = new AiloraWsMultiplexer({
+      onStatus: (st) => {
+        setWsStatus(st);
+        if (st === 'connected') {
+          void flushOutbox();
+        }
+      },
+      onEvent: handleSyncEvent,
+      onPresence: (st) => setPresence(st),
+      onStreamUpdate: (stream) => {
+        if (stream.threadId !== activeThreadIdRef.current) return;
+        if (stream.status !== 'streaming') {
+          setStreamingText(null);
+          void loadMessagesForThread(stream.threadId);
+        } else {
+          setStreamingText(stream.text);
+        }
+      },
+      onCursorExpired: () => {
+        void hydrateDeskData();
+      },
+      onAuthRequired: () => {
+        void ailoraApi
+          .getSessionStatus()
+          .then((s) => {
+            if (!s.paired) {
+              setCanBootstrap(s.can_bootstrap);
+              setAuthStatus('unpaired');
+            }
+          })
+          .catch(() => undefined);
+      },
+    });
+
+    mux.connect(sinceSeqRef.current);
+    return () => {
+      mux.disconnect();
+    };
+  }, [authStatus, flushOutbox, handleSyncEvent, hydrateDeskData, loadMessagesForThread]);
+
+  // 2s fallback poller whenever WS is not connected OR runs are currently active
+  const hasActiveRun = useMemo(
+    () => runs.some((r) => r.status === 'running' || r.status === 'queued'),
+    [runs],
+  );
+
+  useEffect(() => {
+    if (authStatus !== 'paired') return;
+    if (wsStatus === 'connected' && !hasActiveRun) return;
+
+    const timer = window.setInterval(() => {
+      void ailoraApi
+        .getSyncEvents(sinceSeqRef.current)
+        .then((res) => {
+          sinceSeqRef.current = res.next_seq;
+          for (const evt of res.items) {
+            handleSyncEvent(evt);
+          }
+        })
+        .catch(() => undefined);
+
+      if (hasActiveRun) {
+        void ailoraApi
+          .listRuns()
+          .then((r) => setRuns(r.items))
+          .catch(() => undefined);
+      }
+    }, 2000);
+
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [authStatus, handleSyncEvent, hasActiveRun, wsStatus]);
+
+  // Onboarding handlers
+  const handleBootstrapComplete = useCallback(
+    async (input: { companionName: string; deviceName: string }): Promise<boolean> => {
+      setAuthError(null);
+      try {
+        const invite = await ailoraApi.createPairingInvite(180);
+        await ailoraApi.redeemPairingInvite({
+          invite_id: invite.invite_id,
+          one_time_secret: invite.one_time_secret,
+          device_name: input.deviceName,
+        });
+        const cleanName = input.companionName.trim() || 'Ailora';
+        await ailoraApi.patchCharacter({ display_name: cleanName });
+        setDisplayName(cleanName);
+        setAuthStatus('onboarding_model');
+        void hydrateDeskData();
+        return true;
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Unable to start desk');
+        return false;
+      }
+    },
+    [hydrateDeskData],
+  );
+
+  const handleRedeemInvite = useCallback(
+    async (inviteId: string, secret: string, deviceName: string): Promise<boolean> => {
+      setAuthError(null);
+      try {
+        await ailoraApi.redeemPairingInvite({
+          invite_id: inviteId,
+          one_time_secret: secret,
+          device_name: deviceName,
+        });
+        if (window.location.search) {
+          window.history.replaceState({}, '', window.location.pathname);
+        }
+        setPairPrefill({ inviteId: '', secret: '' });
+        runCalmViewTransition(() => setAuthStatus('paired'));
+        await hydrateDeskData();
+        return true;
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Invalid or expired invite');
+        return false;
+      }
+    },
+    [hydrateDeskData],
+  );
+
+  const handleQuickModelSetup = useCallback(
+    async (input: {
+      provider: ProviderKind;
+      api_key?: string | undefined;
+      model_id: string;
+      base_url?: string | undefined;
+      allow_private_host?: boolean | undefined;
+    }) => {
+      await ailoraApi.quickSetupModel(input);
+      const cfg = await ailoraApi.getModelConfig();
+      setModelConfig(cfg);
+    },
+    [],
+  );
+
+  const handleEnterDeskAfterModel = useCallback(() => {
+    runCalmViewTransition(() => setAuthStatus('paired'));
+  }, []);
+
+  // Idempotent Whisper seeding (never duplicates prefix across repeated clicks)
+  const seedComposerIdempotent = useCallback(
+    (prefix: string) => {
+      if (workspaceView !== 'dialogue' && !splitDocked) {
+        runCalmViewTransition(() => setWorkspaceView('dialogue'));
+      }
+      const trimmed = prefix.trim();
+      const targetValuePrefix = `${trimmed} `;
+      setComposerText((prev) => {
+        if (prev.trimStart().startsWith(trimmed)) {
+          return prev;
+        }
+        return prev.trim() ? `${targetValuePrefix}${prev}` : targetValuePrefix;
       });
-      setMessages((prev) =>
-        prev.map((m) => (m.id === mutationId ? { ...m, pending_sync: true } : m)),
-      );
-      setPresence('idle');
-    }
-  };
+      window.requestAnimationFrame(() => {
+        const el = composerRef.current;
+        if (!el) return;
+        el.focus();
+        const len = el.value.length;
+        el.setSelectionRange(len, len);
+      });
+    },
+    [splitDocked, workspaceView],
+  );
 
-  const handleThemeChange = (nextPref: ThemePreference) => {
-    setThemePref(nextPref);
-    setResolvedTheme(applyClientTheme(nextPref, { animate: true }));
-    void ailoraApi.patchSettings({ theme_id: nextPref }).catch(() => undefined);
-  };
-
-  const handleToggleVoice = () => {
-    if (isListeningVoice) {
-      setIsListeningVoice(false);
-      setPresence('idle');
+  // Two-click companion progression: Click 1 -> unfold ribbon; Click 2 -> open Left Companion Panel
+  const handleClickCompanion = useCallback(() => {
+    if (!ribbonOpen && workspaceView === 'dialogue') {
+      setRibbonOpen(true);
       return;
     }
-    const SpeechApi = getSpeechCtor();
-    if (!SpeechApi) {
-      setVoiceHint(copy.voiceLocalUnsupported);
+    setRibbonOpen(true);
+    runCalmViewTransition(() => setCompanionPanelOpen(true));
+  }, [ribbonOpen, workspaceView]);
+
+  // Send message to active thread
+  const sendMessageText = useCallback(
+    async (explicitText?: string) => {
+      const raw = explicitText ?? composerText;
+      const text = raw.trim();
+      if (!text || sending) return;
+
+      const targetThreadId = activeThreadId;
+      const mutationId = createMutationId();
+      if (explicitText === undefined) {
+        setComposerText('');
+      }
+      setSending(true);
+
+      const optimistic: MessageRecord = {
+        id: `local_${mutationId}`,
+        thread_id: targetThreadId,
+        role: 'user',
+        content_json: JSON.stringify({ text }),
+        client_mutation_id: mutationId,
+        run_id: null,
+        unread: 0,
+        created_at: new Date().toISOString(),
+        pending_sync: true,
+      };
+      setMessages((prev) => [...prev, optimistic]);
+
+      const enqueueOffline = async () => {
+        await outboxRef.current?.enqueue({
+          client_mutation_id: mutationId,
+          entity_type: 'message',
+          op: 'create',
+          payload: { thread_id: targetThreadId, text },
+          created_at: new Date().toISOString(),
+        });
+      };
+
+      try {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          await enqueueOffline();
+          return;
+        }
+        await ailoraApi.postMessage(targetThreadId, {
+          text,
+          client_mutation_id: mutationId,
+        });
+        await Promise.all([
+          loadMessagesForThread(targetThreadId),
+          ailoraApi
+            .listRuns()
+            .then((r) => setRuns(r.items))
+            .catch(() => undefined),
+          ailoraApi
+            .listBoards()
+            .then((r) => setBoards(r.items))
+            .catch(() => undefined),
+          ailoraApi
+            .listLibrary()
+            .then((r) => setLibraryItems(r.items))
+            .catch(() => undefined),
+        ]);
+      } catch (err) {
+        if (
+          !(err instanceof ApiRequestError) ||
+          err.retryable ||
+          err.status === 0 ||
+          err.status >= 500
+        ) {
+          await enqueueOffline();
+        } else {
+          showTransientNote(err.message);
+          setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
+        }
+      } finally {
+        setSending(false);
+      }
+    },
+    [activeThreadId, composerText, loadMessagesForThread, sending, showTransientNote],
+  );
+
+  const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void sendMessageText();
+    }
+  };
+
+  // Stop running conversation turn
+  const handleStopGenerating = useCallback(async () => {
+    try {
+      await ailoraApi.stopThread(activeThreadId);
+      setStreamingText(null);
+      await ailoraApi
+        .listRuns()
+        .then((r) => setRuns(r.items))
+        .catch(() => undefined);
+    } catch {
+      // Ignore stop error if run already completed
+    }
+  }, [activeThreadId]);
+
+  // Local browser voice dictation
+  const handleToggleVoice = useCallback(() => {
+    if (recording && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setRecording(false);
+      return;
+    }
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      showTransientNote(copy.voiceUnsupported);
       return;
     }
     try {
-      const rec = new SpeechApi();
+      const rec = new Ctor();
       rec.lang = locale;
       rec.interimResults = false;
-      rec.maxAlternatives = 1;
-      setVoiceHint(copy.voiceLocalBadge);
-      setIsListeningVoice(true);
-      setPresence('listening');
+      rec.continuous = false;
       rec.onresult = (evt) => {
-        const transcript = evt.results[0]?.[0]?.transcript ?? '';
-        if (transcript) {
-          seedComposer(transcript);
+        const len = evt.results?.length ?? 0;
+        const parts: string[] = [];
+        for (let i = evt.resultIndex ?? 0; i < len; i += 1) {
+          const t = evt.results?.[i]?.[0]?.transcript;
+          if (t) parts.push(t);
+        }
+        const spoken = parts.join(' ').trim();
+        if (spoken) {
+          setComposerText((prev) => (prev ? `${prev.trimEnd()} ${spoken}` : spoken));
         }
       };
       rec.onerror = () => {
-        setIsListeningVoice(false);
-        setPresence('idle');
+        setRecording(false);
       };
       rec.onend = () => {
-        setIsListeningVoice(false);
-        setPresence('idle');
+        setRecording(false);
+        recognitionRef.current = null;
       };
+      recognitionRef.current = rec;
       rec.start();
+      setRecording(true);
     } catch {
-      setVoiceHint(copy.voiceLocalUnsupported);
-      setIsListeningVoice(false);
+      setRecording(false);
+      showTransientNote(copy.voiceUnsupported);
     }
-  };
+  }, [copy.voiceUnsupported, locale, recording, showTransientNote]);
 
-  const handleBootstrapPair = async (deviceName: string) => {
-    setPairingError(null);
-    try {
-      const invite = await ailoraApi.createPairingInvite();
-      await ailoraApi.redeemPairingInvite({
-        invite_id: invite.invite_id,
-        one_time_secret: invite.one_time_secret,
-        device_name: deviceName,
+  // Upload file into Collection
+  const handleUploadFile = useCallback(
+    async (file: File) => {
+      try {
+        const item = await ailoraApi.uploadLibraryFile(file);
+        setLibraryItems((prev) => [item, ...prev.filter((x) => x.id !== item.id)]);
+        showTransientNote(
+          locale === 'en-US' ? `Added: ${item.title}` : `已收进收藏：${item.title}`,
+        );
+      } catch (err) {
+        showTransientNote(err instanceof Error ? err.message : 'Upload failed');
+      }
+    },
+    [locale, showTransientNote],
+  );
+
+  // Thread / branch management
+  const handleSelectThread = useCallback(
+    (threadId: string) => {
+      setActiveThreadId(threadId);
+      setSplitDocked(false);
+      setActiveBoardId(null);
+      runCalmViewTransition(() => setWorkspaceView('dialogue'));
+      void loadMessagesForThread(threadId);
+    },
+    [loadMessagesForThread],
+  );
+
+  const handleCreateBranch = useCallback(
+    async (title: string) => {
+      const created = await ailoraApi.createBranchThread({
+        title,
+        parent_thread_id: activeThreadId,
       });
-      await loadWorkspaceSnapshot(activeThreadId);
-    } catch (err) {
-      setPairingError(
-        err instanceof Error
-          ? err.message
-          : 'Day-0 open pairing unavailable; paste an existing invite code below.',
-      );
-    }
-  };
+      const list = await ailoraApi.listThreads(true);
+      setThreads(list.items);
+      handleSelectThread(created.id);
+    },
+    [activeThreadId, handleSelectThread],
+  );
 
-  const handleRedeemInvite = async (inviteId: string, secret: string, deviceName: string) => {
-    setPairingError(null);
-    try {
-      await ailoraApi.redeemPairingInvite({
-        invite_id: inviteId,
-        one_time_secret: secret,
-        device_name: deviceName,
+  const handleRenameBranch = useCallback(async (threadId: string, title: string) => {
+    await ailoraApi.patchThread(threadId, { title });
+    const list = await ailoraApi.listThreads(true);
+    setThreads(list.items);
+  }, []);
+
+  const handleTogglePinBranch = useCallback(async (threadId: string, pinned: boolean) => {
+    await ailoraApi.patchThread(threadId, { pinned });
+    const list = await ailoraApi.listThreads(true);
+    setThreads(list.items);
+  }, []);
+
+  const handleToggleArchiveBranch = useCallback(
+    async (threadId: string, archived: boolean) => {
+      await ailoraApi.patchThread(threadId, { archived });
+      const list = await ailoraApi.listThreads(true);
+      setThreads(list.items);
+      if (archived && activeThreadIdRef.current === threadId) {
+        const mainId = list.items.find((t) => t.kind === 'main')?.id ?? 'thread_main';
+        setActiveThreadId(mainId);
+        void loadMessagesForThread(mainId);
+      }
+    },
+    [loadMessagesForThread],
+  );
+
+  const handleDeleteBranch = useCallback(
+    async (threadId: string) => {
+      await ailoraApi.deleteThread(threadId);
+      const list = await ailoraApi.listThreads(true);
+      setThreads(list.items);
+      if (activeThreadIdRef.current === threadId) {
+        const mainId = list.items.find((t) => t.kind === 'main')?.id ?? 'thread_main';
+        setActiveThreadId(mainId);
+        void loadMessagesForThread(mainId);
+      }
+    },
+    [loadMessagesForThread],
+  );
+
+  // Ephemeral chat slips
+  const handleResolveChoice = useCallback(
+    (messageId: string, label: string) => {
+      setMessages((prev) => prev.filter((m) => m.id !== messageId));
+      void sendMessageText(label);
+    },
+    [sendMessageText],
+  );
+
+  const handleApproveSlip = useCallback(
+    async (
+      messageId: string,
+      approvalId: string,
+      decision: 'approved' | 'denied',
+      scope: 'once' | 'run',
+    ) => {
+      setMessages((prev) => prev.filter((m) => m.id !== messageId));
+      try {
+        await ailoraApi.decideApproval(approvalId, { decision, scope });
+        const [reqRes, runRes] = await Promise.all([
+          ailoraApi.listRequests(),
+          ailoraApi.listRuns(),
+        ]);
+        setRequests(reqRes.items);
+        setRuns(runRes.items);
+      } catch {
+        await loadMessagesForThread(activeThreadIdRef.current);
+      }
+    },
+    [loadMessagesForThread],
+  );
+
+  const handleSelectTheme = useCallback((pref: ThemePreference) => {
+    setThemePref(pref);
+    const resolved = applyClientTheme(pref, { animate: true });
+    setResolvedTheme(resolved);
+    void ailoraApi.patchSettings({ theme_id: resolved }).catch(() => undefined);
+  }, []);
+
+  const handleSelectThemeFromSlip = useCallback(
+    (messageId: string, chosenThemeId: ThemeId) => {
+      setMessages((prev) => prev.filter((m) => m.id !== messageId));
+      handleSelectTheme(chosenThemeId);
+    },
+    [handleSelectTheme],
+  );
+
+  // Jump from CompanionPanel Requests tab -> dialogue message
+  const handleJumpToRequestMessage = useCallback(
+    (threadId: string, messageId: string) => {
+      runCalmViewTransition(() => {
+        setWorkspaceView('dialogue');
+        setSplitDocked(false);
+        setCompanionPanelOpen(false);
       });
-      await loadWorkspaceSnapshot(activeThreadId);
-    } catch (err) {
-      setPairingError(err instanceof Error ? err.message : 'Pairing code rejected');
-    }
-  };
+      if (threadId !== activeThreadIdRef.current) {
+        setActiveThreadId(threadId);
+        void loadMessagesForThread(threadId).then(() => {
+          setHighlightedMessageId(messageId);
+          setScrollTarget({ id: messageId, seq: Date.now() });
+        });
+      } else {
+        setHighlightedMessageId(messageId);
+        setScrollTarget({ id: messageId, seq: Date.now() });
+      }
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+      highlightTimerRef.current = window.setTimeout(() => {
+        setHighlightedMessageId(null);
+        highlightTimerRef.current = null;
+      }, 2600);
+    },
+    [loadMessagesForThread],
+  );
 
-  if (authState === 'checking') {
+  // Cite item from Watch or Collection directly into Composer (never auto-sends)
+  const handleCiteToChat = useCallback(
+    (seedText: string) => {
+      if (workspaceView !== 'dialogue' && !splitDocked) {
+        runCalmViewTransition(() => setWorkspaceView('dialogue'));
+      }
+      setComposerText((prev) => (prev.trim() ? `${prev.trimEnd()}\n${seedText}` : seedText));
+      window.requestAnimationFrame(() => {
+        const el = composerRef.current;
+        if (!el) return;
+        el.focus();
+        const len = el.value.length;
+        el.setSelectionRange(len, len);
+      });
+    },
+    [splitDocked, workspaceView],
+  );
+
+  // Pinned boards on top Bookmark Ribbon
+  const pinnedBoards = useMemo(
+    () =>
+      boards
+        .filter((b) => Boolean(b.pinned_to_rail) && !b.archived_to_home_at)
+        .sort((a, b) => a.sort_order - b.sort_order),
+    [boards],
+  );
+
+  const chapterDate = messages[0]?.created_at ?? new Date().toISOString();
+  const isSplit = splitDocked && workspaceView !== 'dialogue';
+  const showDialoguePane = workspaceView === 'dialogue' || splitDocked;
+  const openDocRecord = useMemo(
+    () => (openDocKey ? (identityDocs.find((d) => d.doc_key === openDocKey) ?? null) : null),
+    [identityDocs, openDocKey],
+  );
+
+  if (authStatus === 'checking') {
     return (
-      <div className="desk-stage items-center justify-center">
+      <div className="desk-stage flex items-center justify-center">
         <div className="ailora-grain" aria-hidden="true" />
-        <p className="ailora-serif text-sm" style={{ color: 'var(--ailora-text-muted)' }}>
-          {copy.appTitle}
-        </p>
       </div>
     );
   }
 
-  if (authState === 'unpaired') {
+  if (authStatus === 'unpaired' || authStatus === 'onboarding_model') {
     return (
       <div className="desk-stage">
         <div className="ailora-grain" aria-hidden="true" />
-        <PairingGate
-          copy={copy}
-          errorText={pairingError}
-          onBootstrapPair={handleBootstrapPair}
+        <OnboardingHero
+          locale={locale}
+          canBootstrap={canBootstrap}
+          prefillInviteId={pairPrefill.inviteId || undefined}
+          prefillSecret={pairPrefill.secret || undefined}
+          errorText={authError}
+          onBootstrapComplete={handleBootstrapComplete}
           onRedeemInvite={handleRedeemInvite}
+          onQuickModelSetup={handleQuickModelSetup}
+          onEnterDeskAfterModel={handleEnterDeskAfterModel}
         />
       </div>
     );
@@ -603,288 +1030,330 @@ export function App() {
   return (
     <div className="desk-stage">
       <div className="ailora-grain" aria-hidden="true" />
-      <a href="#composerInput" className="skip-link">
+      <a href="#ailoraComposer" className="skip-link">
         {copy.skipToComposer}
       </a>
 
-      <StudioRibbon
+      {/* Floating Top-Center Living Companion + Pure-Icon Bookmark Ribbon + Top-Right Controls */}
+      <TopCompanionBar
         copy={copy}
+        displayName={displayName}
         presence={presence}
-        presenceLabel={copy.presenceLabels[presence]}
         liveVideoEnabled={liveVideoEnabled}
-        presetId={characterState?.character.avatar.preset_id}
-        displayName={characterState?.character.display_name ?? 'Ailora'}
-        wingMode={wingMode}
-        spreadTab={spreadTab}
+        presetId={presetId}
+        ribbonOpen={ribbonOpen}
+        companionPanelOpen={companionPanelOpen}
+        workspaceView={workspaceView}
         activeBoardId={activeBoardId}
         threads={threads}
         activeThreadId={activeThreadId}
         pinnedBoards={pinnedBoards}
-        onSelectThread={(threadId) => {
-          setActiveThreadId(threadId);
-          setWingMode('none');
-          void refreshMessagesOnly(threadId);
+        onClickCompanion={handleClickCompanion}
+        onClickDialogueIcon={() => {
+          setSplitDocked(false);
+          setActiveBoardId(null);
+          runCalmViewTransition(() => setWorkspaceView('dialogue'));
         }}
-        onCreateBranch={async (title) => {
-          const created = await ailoraApi.createBranchThread({
-            title,
-            parent_thread_id: activeThreadId,
-          });
-          setThreads((prev) => [created, ...prev]);
-          setActiveThreadId(created.id);
-          await refreshMessagesOnly(created.id);
+        onOpenWatch={() => {
+          setActiveBoardId(null);
+          runCalmViewTransition(() => setWorkspaceView('watch'));
         }}
-        onOpenFolio={() => setWingMode((m) => (m === 'folio' ? 'none' : 'folio'))}
-        onSelectSpread={(tab, boardId) => {
-          setSpreadTab(tab);
-          if (boardId) setActiveBoardId(boardId);
-          setWingMode('spread');
+        onOpenCollection={() => {
+          setActiveBoardId(null);
+          runCalmViewTransition(() => setWorkspaceView('collection'));
         }}
-        onToggleSpread={() => setWingMode((m) => (m === 'spread' ? 'none' : 'spread'))}
-        onWhisperAddBoard={() => seedComposer(copy.navAddBoardWhisper)}
-        onWhisperEditPortrait={() => seedComposer(copy.portraitEditWhisper)}
+        onOpenBoard={(boardId) => {
+          setActiveBoardId(boardId);
+          runCalmViewTransition(() => setWorkspaceView('collection'));
+        }}
+        onWhisperCreateApp={() => seedComposerIdempotent(copy.whisperCreateApp)}
         onOpenSearch={() => setSearchOpen(true)}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onOpenMobileDrawer={() => setDrawerOpen(true)}
+        onOpenSettings={() => {
+          setSettingsOpen(true);
+          void ailoraApi
+            .listDevices()
+            .then((r) => setDevices(r.items))
+            .catch(() => undefined);
+        }}
+        onSelectThread={handleSelectThread}
+        onCreateBranch={handleCreateBranch}
+        onRenameBranch={handleRenameBranch}
+        onTogglePinBranch={handleTogglePinBranch}
+        onToggleArchiveBranch={handleToggleArchiveBranch}
+        onDeleteBranch={handleDeleteBranch}
       />
 
-      <div className="desk-body" data-wing={wingMode}>
-        <PortraitFrame
-          presence={presence}
-          statusLabel={copy.presenceLabels[presence]}
-          editWhisperTooltip={copy.portraitEditWhisper}
-          liveVideoEnabled={liveVideoEnabled}
-          presetId={characterState?.character.avatar.preset_id as PresetAvatarId | undefined}
-          displayName={characterState?.character.display_name ?? 'Ailora'}
-          onOpenFolio={() => setWingMode((m) => (m === 'folio' ? 'none' : 'folio'))}
-          onWhisperEdit={() => seedComposer(copy.portraitEditWhisper)}
-        />
+      {/* Non-Pushing Floating Left Companion Panel */}
+      <CompanionPanel
+        open={companionPanelOpen}
+        activeTab={companionTab}
+        displayName={displayName}
+        presence={presence}
+        liveVideoEnabled={liveVideoEnabled}
+        presetId={presetId}
+        copy={copy}
+        locale={locale}
+        timezone={userState.timezone}
+        routines={routines}
+        runs={runs}
+        requests={requests}
+        identityDocs={identityDocs}
+        onChangeTab={setCompanionTab}
+        onClose={() => runCalmViewTransition(() => setCompanionPanelOpen(false))}
+        onWhisperEditPortrait={() => seedComposerIdempotent(copy.whisperEditPortrait)}
+        onInspectRun={(runId) => {
+          void ailoraApi
+            .getRunDetails(runId)
+            .then((detail) => setInspectRunDetail(detail))
+            .catch(() => undefined);
+        }}
+        onJumpToRequestMessage={handleJumpToRequestMessage}
+        onOpenIdentityDoc={(docKey) => setOpenDocKey(docKey)}
+      />
 
-        <main className="desk-main-column">
-          <ChatStream
-            messages={messages}
-            streamingText={streamingText}
-            copy={copy}
-            locale={locale}
-            timezone={timezone}
-            chapterDate={messages[0]?.created_at ?? new Date().toISOString()}
-            onResolveChoice={async (_msgId, label) => {
-              await ailoraApi.postMessage(activeThreadId, {
-                text: label,
-                client_mutation_id: `slip_${crypto.randomUUID()}`,
-              });
-              await refreshMessagesOnly(activeThreadId);
-            }}
-            onApproveSlip={async (_msgId, approvalId, decision, scope) => {
-              const updated = await ailoraApi.decideApproval(approvalId, { decision, scope });
-              setApprovals((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
-            }}
-            onSelectThemeFromSlip={(_msgId, nextTheme) => handleThemeChange(nextTheme)}
-          />
-
-          <div className="composer-dock">
-            <div className="composer-pill">
-              <button
-                type="button"
-                className="ailora-hit rounded-full inline-flex items-center justify-center border-0 bg-transparent cursor-pointer"
-                title={copy.composerSparkTip}
-                aria-label={copy.composerSparkTip}
-                onClick={() => seedComposer('/spark ')}
-                style={{ color: 'var(--ailora-text-secondary)' }}
-              >
-                <Plus size={18} aria-hidden="true" />
-              </button>
-
-              <textarea
-                id="composerInput"
-                ref={composerRef}
-                rows={1}
-                value={composerText}
-                onChange={(e) => setComposerText(e.target.value)}
-                onCompositionStart={() => setIsComposingIme(true)}
-                onCompositionEnd={() => setIsComposingIme(false)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey && !isComposingIme) {
-                    e.preventDefault();
-                    void handleSendMessage();
-                  }
-                }}
-                placeholder={copy.composerPlaceholder}
-                className="composer-textarea"
+      {/* Main Stage (Single-column by default; side-by-side split only when user pins Watch/Collection) */}
+      <div className="desk-workspace" data-split={isSplit ? 'true' : 'false'}>
+        {showDialoguePane ? (
+          <main className="desk-dialogue-pane">
+            <div className="chat-top-fade" aria-hidden="true" />
+            <div className="desk-dialogue-column">
+              <ChatStream
+                messages={messages}
+                streamingText={streamingText}
+                copy={copy}
+                locale={locale}
+                timezone={userState.timezone}
+                chapterDate={chapterDate}
+                highlightedMessageId={highlightedMessageId}
+                scrollTarget={scrollTarget}
+                onResolveChoice={(messageId, label) => handleResolveChoice(messageId, label)}
+                onApproveSlip={handleApproveSlip}
+                onSelectThemeFromSlip={handleSelectThemeFromSlip}
               />
 
-              {composerText.trim().length === 0 ? (
-                <button
-                  type="button"
-                  onClick={handleToggleVoice}
-                  aria-label={copy.voiceLocalBadge}
-                  title={copy.voiceLocalBadge}
-                  aria-pressed={isListeningVoice}
-                  className="ailora-hit rounded-full inline-flex items-center justify-center border-0 bg-transparent cursor-pointer"
-                  style={{
-                    color: isListeningVoice
-                      ? 'var(--ailora-accent-seal)'
-                      : 'var(--ailora-text-secondary)',
-                  }}
-                >
-                  <Mic size={18} aria-hidden="true" />
-                </button>
-              ) : null}
+              <div className="composer-dock">
+                {transientNote ? (
+                  <div
+                    role="status"
+                    className="mb-2 mx-auto w-fit rounded-full px-3.5 py-1 text-xs"
+                    style={{
+                      background: 'var(--ailora-surface-elevated)',
+                      border: '1px solid var(--ailora-border-subtle)',
+                      color: 'var(--ailora-text-secondary)',
+                    }}
+                  >
+                    {transientNote}
+                  </div>
+                ) : null}
 
-              {streamingText ? (
-                <button
-                  type="button"
-                  onClick={() => void ailoraApi.stopThread(activeThreadId)}
-                  aria-label={copy.composerStop}
-                  className="ailora-hit rounded-full inline-flex items-center justify-center border-0 cursor-pointer"
-                  style={{
-                    background: 'var(--ailora-accent-seal)',
-                    color: 'var(--ailora-accent-seal-ink)',
-                  }}
-                >
-                  <Square size={14} aria-hidden="true" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={composerText.trim().length === 0}
-                  onClick={() => void handleSendMessage()}
-                  aria-label={copy.composerSend}
-                  className="ailora-hit rounded-full inline-flex items-center justify-center border-0 cursor-pointer disabled:opacity-40"
-                  style={{
-                    background: 'var(--ailora-accent-seal)',
-                    color: 'var(--ailora-accent-seal-ink)',
-                  }}
-                >
-                  <ArrowUp size={18} aria-hidden="true" />
-                </button>
-              )}
+                <div className="composer-pill">
+                  <input
+                    ref={uploadInputRef}
+                    type="file"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (f) void handleUploadFile(f);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="icon-btn shrink-0"
+                    data-tooltip={copy.composerAttach}
+                    aria-label={copy.composerAttach}
+                    onClick={() => uploadInputRef.current?.click()}
+                  >
+                    <Plus size={18} aria-hidden="true" />
+                  </button>
+
+                  <textarea
+                    id="ailoraComposer"
+                    ref={composerRef}
+                    rows={1}
+                    value={composerText}
+                    onChange={(e) => setComposerText(e.target.value)}
+                    onKeyDown={handleComposerKeyDown}
+                    placeholder={copy.composerPlaceholder}
+                    className="composer-textarea"
+                  />
+
+                  <button
+                    type="button"
+                    className={`icon-btn shrink-0 ${recording ? 'is-active' : ''}`}
+                    data-tooltip={copy.composerVoice}
+                    aria-label={copy.composerVoice}
+                    aria-pressed={recording}
+                    onClick={handleToggleVoice}
+                  >
+                    {recording ? (
+                      <MicOff
+                        size={17}
+                        aria-hidden="true"
+                        style={{ color: 'var(--ailora-accent-seal)' }}
+                      />
+                    ) : (
+                      <Mic size={17} aria-hidden="true" />
+                    )}
+                  </button>
+
+                  {hasActiveRun || streamingText !== null ? (
+                    <button
+                      type="button"
+                      className="icon-btn shrink-0"
+                      data-tooltip={copy.composerStop}
+                      aria-label={copy.composerStop}
+                      onClick={() => void handleStopGenerating()}
+                      style={{
+                        background: 'var(--ailora-surface-subtle)',
+                        color: 'var(--ailora-text-primary)',
+                      }}
+                    >
+                      <Square size={15} aria-hidden="true" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="icon-btn shrink-0"
+                      data-tooltip={copy.composerSend}
+                      aria-label={copy.composerSend}
+                      disabled={!composerText.trim() || sending}
+                      onClick={() => void sendMessageText()}
+                      style={{
+                        background: composerText.trim()
+                          ? 'var(--ailora-accent-seal)'
+                          : 'transparent',
+                        color: composerText.trim()
+                          ? 'var(--ailora-accent-seal-ink)'
+                          : 'var(--ailora-text-muted)',
+                      }}
+                    >
+                      <ArrowUp size={17} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
+          </main>
+        ) : null}
 
-            <div className="flex items-center justify-between px-3 pt-1.5 text-[11px]">
-              <span style={{ color: 'var(--ailora-text-muted)' }}>
-                {voiceHint ?? copy.memoryHonesty}
-              </span>
-              {composerText.trim().length === 0 ? (
-                <span style={{ color: 'var(--ailora-text-muted)' }}>{copy.voiceLocalBadge}</span>
-              ) : null}
-            </div>
-          </div>
-        </main>
+        {workspaceView === 'watch' ? (
+          <WatchWorkspace
+            copy={copy}
+            locale={locale}
+            timezone={userState.timezone}
+            docked={splitDocked}
+            goals={goals}
+            onToggleDock={() => runCalmViewTransition(() => setSplitDocked((v) => !v))}
+            onDiscussInChat={handleCiteToChat}
+            onCreateGoal={async (input) => {
+              const created = await ailoraApi.createGoal(input);
+              setGoals((prev) => [created, ...prev]);
+            }}
+            onPatchGoal={async (id, input) => {
+              const updated = await ailoraApi.patchGoal(id, input);
+              setGoals((prev) => prev.map((g) => (g.id === id ? updated : g)));
+            }}
+            onDeleteGoal={async (id) => {
+              await ailoraApi.deleteGoal(id);
+              setGoals((prev) => prev.filter((g) => g.id !== id && g.parent_id !== id));
+            }}
+            onCreateRoutine={async (input) => {
+              const created = await ailoraApi.createRoutine(input);
+              setRoutines((prev) => [created, ...prev]);
+            }}
+          />
+        ) : null}
 
-        <CompanionFolio
-          open={wingMode === 'folio'}
-          activeTab={folioTab}
-          presence={presence}
-          presenceLabel={copy.presenceLabels[presence]}
-          focusMode={focusMode}
-          presetId={characterState?.character.avatar.preset_id as PresetAvatarId | undefined}
-          copy={copy}
-          locale={locale}
-          timezone={timezone}
-          goals={goals}
-          runs={runs}
-          approvals={approvals}
-          identityDocs={identityDocs}
-          builtInSops={builtInSops}
-          onChangeTab={setFolioTab}
-          onClose={() => setWingMode('none')}
-          onChangeFocusMode={async (mode) => {
-            setFocusMode(mode);
-            await ailoraApi.setFocusMode(mode);
-          }}
-          onInspectRun={async (runId) => {
-            const details = await ailoraApi.getRunDetails(runId);
-            setInspectedRun(details);
-          }}
-          onTriggerSop={async (sopId) => {
-            const res = await ailoraApi.triggerRoutineSop(sopId, activeThreadId);
-            setRuns((prev) => [res.run, ...prev]);
-          }}
-          onDecideApproval={async (id, decision, scope) => {
-            const updated = await ailoraApi.decideApproval(id, { decision, scope });
-            setApprovals((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
-          }}
-          onSaveIdentityDoc={async (docKey, contentMd) => {
-            const res = await ailoraApi.updateIdentityDoc(docKey, contentMd);
-            setIdentityDocs((prev) => prev.map((d) => (d.doc_key === docKey ? res.doc : d)));
-          }}
-          onWhisperEditPortrait={() => {
-            setWingMode('none');
-            seedComposer(copy.portraitEditWhisper);
-          }}
-        />
-
-        <ReadingSpread
-          open={wingMode === 'spread'}
-          activeTab={spreadTab}
-          resolvedTheme={resolvedTheme}
-          copy={copy}
-          locale={locale}
-          timezone={timezone}
-          sparks={sparks}
-          libraryItems={libraryItems}
-          boards={boards}
-          activeBoardId={activeBoardId}
-          onClose={() => setWingMode('none')}
-          onChangeTab={(tab, boardId) => {
-            setSpreadTab(tab);
-            if (boardId) setActiveBoardId(boardId);
-          }}
-          onCreateSpark={async (content) => {
-            const created = await ailoraApi.createSpark({
-              content,
-              source_thread_id: activeThreadId,
-            });
-            setSparks((prev) => [created, ...prev]);
-          }}
-          onUpdateSparkStatus={async (id, status) => {
-            const updated = await ailoraApi.patchSpark(id, { status });
-            setSparks((prev) => prev.map((s) => (s.id === id ? updated : s)));
-          }}
-          onToggleBoardPin={async (id, pinned) => {
-            const updated = await ailoraApi.patchBoard(id, {
-              pinned_to_rail: pinned,
-              archived_to_home_at: pinned ? null : new Date().toISOString(),
-            });
-            setBoards((prev) => prev.map((b) => (b.id === id ? updated : b)));
-          }}
-          onCiteToChat={(excerpt) => seedComposer(excerpt)}
-          onBoardAction={(env) => {
-            if (env.action) {
-              seedComposer(`[${env.board_id}] ${env.action}`);
-            }
-          }}
-        />
+        {workspaceView === 'collection' ? (
+          <CollectionWorkspace
+            copy={copy}
+            locale={locale}
+            timezone={userState.timezone}
+            resolvedTheme={resolvedTheme}
+            docked={splitDocked}
+            boards={boards}
+            libraryItems={libraryItems}
+            selectedBoardId={activeBoardId}
+            onSelectBoard={setActiveBoardId}
+            onToggleDock={() => runCalmViewTransition(() => setSplitDocked((v) => !v))}
+            onCiteToChat={handleCiteToChat}
+            onUploadFile={handleUploadFile}
+            onUpdateLibraryItem={async (id, input) => {
+              const updated = await ailoraApi.updateLibraryItem(id, input);
+              setLibraryItems((prev) => prev.map((x) => (x.id === id ? updated : x)));
+            }}
+            onDeleteLibraryItem={async (id) => {
+              await ailoraApi.deleteLibraryItem(id);
+              setLibraryItems((prev) => prev.filter((x) => x.id !== id));
+            }}
+            onPatchBoard={async (id, input) => {
+              const updated = await ailoraApi.patchBoard(id, input);
+              setBoards((prev) => prev.map((b) => (b.id === id ? updated : b)));
+            }}
+            onReorderBoards={async (orderedIds) => {
+              const res = await ailoraApi.reorderBoards(orderedIds);
+              setBoards(res.items);
+            }}
+            onDeleteBoard={async (id) => {
+              await ailoraApi.deleteBoard(id);
+              setBoards((prev) => prev.filter((b) => b.id !== id));
+              if (activeBoardId === id) setActiveBoardId(null);
+            }}
+          />
+        ) : null}
       </div>
 
+      {/* Editorial 3-Document Reader & Editor (自述 / 心性 / 记忆) */}
+      <EditorialDocView
+        open={openDocKey !== null}
+        docKey={openDocKey}
+        doc={openDocRecord}
+        copy={copy}
+        onClose={() => setOpenDocKey(null)}
+        onSave={async (docKey, contentMd) => {
+          const res = await ailoraApi.updateIdentityDoc(docKey, contentMd);
+          setIdentityDocs((prev) => {
+            const exists = prev.some((d) => d.doc_key === docKey);
+            return exists
+              ? prev.map((d) => (d.doc_key === docKey ? res.doc : d))
+              : [...prev, res.doc];
+          });
+        }}
+      />
+
+      {/* Search Modal */}
       <SearchDialog
         open={searchOpen}
         copy={copy}
         onClose={() => setSearchOpen(false)}
         onRunSearch={(q) => ailoraApi.search(q)}
-        onSelectThread={(threadId) => {
-          setActiveThreadId(threadId);
-          void refreshMessagesOnly(threadId);
-        }}
+        onSelectThread={handleSelectThread}
       />
 
+      {/* Quiet Settings Modal */}
       <SettingsDialog
         open={settingsOpen}
         copy={copy}
+        displayName={displayName}
         themePref={themePref}
         locale={locale}
         liveVideoEnabled={liveVideoEnabled}
-        memoryPaused={memoryPaused}
+        memoryPaused={Boolean(userState.memory_paused)}
         devices={devices}
         latestInvite={latestInvite}
         modelConfig={modelConfig}
-        usageSummary={usageSummary}
         onClose={() => setSettingsOpen(false)}
-        onSelectTheme={handleThemeChange}
-        onSelectLocale={(nextLocale) => {
-          setLocale(nextLocale);
-          void ailoraApi.patchSettings({ locale: nextLocale });
+        onSaveDisplayName={async (name) => {
+          const updated = await ailoraApi.patchCharacter({ display_name: name });
+          setDisplayName(updated.character.display_name || name);
+          const docs = await ailoraApi.listIdentityDocs().catch(() => null);
+          if (docs) setIdentityDocs(docs.items);
+        }}
+        onSelectTheme={handleSelectTheme}
+        onSelectLocale={(loc) => {
+          setUserState((prev) => ({ ...prev, locale: loc }));
+          void ailoraApi.patchSettings({ locale: loc }).catch(() => undefined);
         }}
         onToggleLiveVideo={(enabled) => {
           setLiveVideoEnabled(enabled);
@@ -893,86 +1362,55 @@ export function App() {
             .catch(() => undefined);
         }}
         onToggleMemoryPaused={(paused) => {
-          setMemoryPaused(paused);
-          void ailoraApi.patchSettings({ memory_paused: paused });
+          setUserState((prev) => ({ ...prev, memory_paused: paused ? 1 : 0 }));
+          void ailoraApi.patchSettings({ memory_paused: paused }).catch(() => undefined);
         }}
         onCreateInvite={async () => {
-          const invite = await ailoraApi.createPairingInvite();
+          const invite = await ailoraApi.createPairingInvite(300);
           setLatestInvite(invite);
         }}
         onRevokeDevice={async (id) => {
           await ailoraApi.revokeDevice(id);
-          setDevices((prev) => prev.filter((d) => d.id !== id));
+          const res = await ailoraApi.listDevices();
+          setDevices(res.items);
         }}
-        onUnlockVault={async (masterKey) => {
-          const st = await ailoraApi.unlockVault(masterKey);
-          setModelConfig((prev) => (prev ? { ...prev, ...st } : { ...st, catalog: {} }));
+        onQuickSaveModel={async (input) => {
+          await ailoraApi.quickSetupModel(input);
+          const cfg = await ailoraApi.getModelConfig();
+          setModelConfig(cfg);
         }}
-        onSaveCredential={async (handle, secret) => {
-          const res = await ailoraApi.saveCredential(handle, secret);
-          setModelConfig((prev) =>
-            prev
-              ? { ...prev, configured_handles: res.configured_handles }
-              : { vault_unlocked: true, configured_handles: res.configured_handles, catalog: {} },
-          );
-        }}
-        onDeleteCredential={async (alias) => {
-          const res = await ailoraApi.deleteCredential(alias);
-          setModelConfig((prev) =>
-            prev ? { ...prev, configured_handles: res.configured_handles } : null,
-          );
-        }}
-        onSaveCatalog={async (catalog) => {
-          const res = await ailoraApi.updateModelCatalog(catalog);
-          setModelConfig((prev) =>
-            prev
-              ? { ...prev, catalog: res.catalog }
-              : { vault_unlocked: true, configured_handles: [], catalog: res.catalog },
-          );
-        }}
+        onTestModel={() => ailoraApi.testModelConnection()}
         onExportBackup={async () => {
-          const data = await ailoraApi.exportBackup();
-          const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+          const bundle = await ailoraApi.exportBackup();
+          const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
           const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `ailora-workspace-backup-${new Date().toISOString().slice(0, 10)}.json`;
-          a.click();
+          const anchor = document.createElement('a');
+          anchor.href = url;
+          anchor.download = `ailora-backup-${new Date().toISOString().slice(0, 10)}.json`;
+          anchor.click();
           URL.revokeObjectURL(url);
         }}
         onRestoreBackup={async (bundle) => {
           await ailoraApi.restoreBackup(bundle);
-          await loadWorkspaceSnapshot(activeThreadId);
+          await hydrateDeskData();
         }}
       />
 
-      <RunDetailsDialog
-        open={inspectedRun !== null}
-        run={inspectedRun?.run ?? null}
-        steps={inspectedRun?.steps ?? []}
+      {/* Footprint Floating Detail Modal */}
+      <FootprintDetailDialog
+        open={inspectRunDetail !== null}
+        detail={inspectRunDetail}
+        displayName={displayName}
         copy={copy}
         locale={locale}
-        timezone={timezone}
-        onClose={() => setInspectedRun(null)}
-        onStopRun={async (runId) => {
-          const updated = await ailoraApi.stopRun(runId);
-          setInspectedRun((prev) => (prev ? { ...prev, run: updated } : null));
-          setRuns((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+        timezone={userState.timezone}
+        onClose={() => setInspectRunDetail(null)}
+        onStopRun={(runId) => {
+          void ailoraApi.stopRun(runId).then(() => {
+            void ailoraApi.getRunDetails(runId).then((d) => setInspectRunDetail(d));
+            void ailoraApi.listRuns().then((r) => setRuns(r.items));
+          });
         }}
-      />
-
-      <MobileDrawerDialog
-        open={drawerOpen}
-        copy={copy}
-        pinnedBoards={pinnedBoards}
-        onClose={() => setDrawerOpen(false)}
-        onSelectDialogue={() => setWingMode('none')}
-        onOpenSpread={(tab, boardId) => {
-          setSpreadTab(tab);
-          if (boardId) setActiveBoardId(boardId);
-          setWingMode('spread');
-        }}
-        onOpenSettings={() => setSettingsOpen(true)}
       />
     </div>
   );

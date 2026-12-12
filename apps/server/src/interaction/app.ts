@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
@@ -37,6 +38,14 @@ import {
 } from '../steward/index.js';
 import type { AuthAndPairingService, AuthenticatedSession } from './auth.js';
 import { createAiloraLogger } from './logger.js';
+import {
+  buildRangedFileResponse,
+  listSafeDirectory,
+  readSafeFilePreview,
+  resolveSafeDataPath,
+  resolveUploadExt,
+  writeLibraryFile,
+} from './library-fs.js';
 import type { DualModeTurnRouter } from './router.js';
 import type { RealtimeWsHub, WsSendSink } from './ws-hub.js';
 
@@ -63,6 +72,7 @@ export interface CreateInteractionAppDeps {
   readonly logger?: Logger | undefined;
   readonly secureCookies?: boolean | undefined;
   readonly allowedOrigins?: readonly string[] | undefined;
+  readonly dataDir?: string | undefined;
   readonly staticDir?: string | undefined;
   readonly scheduler?: RoutineScheduler | undefined;
   readonly onRunSpawned?: (() => void) | undefined;
@@ -150,6 +160,36 @@ const BoardPatchSchema = z
     pinned_to_rail: z.boolean().optional(),
     sort_order: z.number().int().optional(),
     archived_to_home_at: z.string().datetime({ offset: true }).nullable().optional(),
+    state: z.record(z.unknown()).optional(),
+  })
+  .strict();
+
+const GoalCreateSchema = z
+  .object({
+    title: z.string().min(1).max(160),
+    subtitle: z.string().max(400).nullable().optional(),
+    kind: z.enum(['tracker', 'goal']).default('goal'),
+    parent_id: z.string().min(1).nullable().optional(),
+    routine_id: z.string().min(1).nullable().optional(),
+  })
+  .strict();
+
+const GoalPatchSchema = z
+  .object({
+    title: z.string().min(1).max(160).optional(),
+    subtitle: z.string().max(400).nullable().optional(),
+    status: z.enum(['active', 'done', 'archived']).optional(),
+    routine_id: z.string().min(1).nullable().optional(),
+  })
+  .strict();
+
+const QuickModelSetupSchema = z
+  .object({
+    provider: z.enum(['openai', 'anthropic', 'google', 'openai_compatible']),
+    api_key: z.string().max(2048).optional(),
+    model_id: z.string().min(1).max(160),
+    base_url: z.string().max(512).optional(),
+    allow_private_host: z.boolean().optional(),
   })
   .strict();
 
@@ -190,6 +230,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   readonly injectWebSocket: NodeWebSocket['injectWebSocket'];
 } {
   const logger = deps.logger ?? createAiloraLogger({ level: 'silent' });
+  const workspaceDataDir = deps.dataDir
+    ? resolve(deps.dataDir)
+    : mkdtempSync(join(tmpdir(), 'ailora-app-data-'));
+  mkdirSync(workspaceDataDir, { recursive: true });
   const app = new Hono<HonoEnv>();
   const { upgradeWebSocket, injectWebSocket } = createNodeWebSocket({ app });
 
@@ -399,11 +443,14 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   });
 
   app.get('/api/threads', (c) => {
-    const rows = deps.db
-      .prepare(
-        'SELECT * FROM threads WHERE archived_at IS NULL ORDER BY pinned DESC, updated_at DESC',
-      )
-      .all();
+    const includeArchived = c.req.query('include_archived') === '1';
+    const sql = includeArchived
+      ? `SELECT * FROM threads
+         ORDER BY CASE kind WHEN 'main' THEN 0 ELSE 1 END, (archived_at IS NOT NULL) ASC, pinned DESC, updated_at DESC`
+      : `SELECT * FROM threads
+         WHERE archived_at IS NULL
+         ORDER BY CASE kind WHEN 'main' THEN 0 ELSE 1 END, pinned DESC, updated_at DESC`;
+    const rows = deps.db.prepare(sql).all();
     return c.json({ items: rows });
   });
 
@@ -436,13 +483,21 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const body = await parseJsonRequest(
       c,
       z
-        .object({ title: z.string().min(1).max(120).optional(), pinned: z.boolean().optional() })
+        .object({
+          title: z.string().min(1).max(120).optional(),
+          pinned: z.boolean().optional(),
+          archived: z.boolean().optional(),
+        })
         .strict(),
     );
     const nowIso = new Date().toISOString();
     withImmediateTx(deps.db, () => {
-      const existing = deps.db.prepare('SELECT id FROM threads WHERE id = ?').get(id);
+      const existing = deps.db.prepare('SELECT id, kind FROM threads WHERE id = ?').get(id) as
+        { id: string; kind: string } | undefined;
       if (!existing) throw new AiloraError('ERR_NOT_FOUND', `Thread "${id}" not found`);
+      if (body.archived !== undefined && existing.kind === 'main') {
+        throw new AiloraError('ERR_CONFLICT', 'Main companion thread cannot be archived');
+      }
       if (body.title !== undefined) {
         deps.db
           .prepare('UPDATE threads SET title = ?, updated_at = ? WHERE id = ?')
@@ -452,6 +507,11 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         deps.db
           .prepare('UPDATE threads SET pinned = ?, updated_at = ? WHERE id = ?')
           .run(body.pinned ? 1 : 0, nowIso, id);
+      }
+      if (body.archived !== undefined) {
+        deps.db
+          .prepare('UPDATE threads SET archived_at = ?, updated_at = ? WHERE id = ?')
+          .run(body.archived ? nowIso : null, nowIso, id);
       }
     });
     return c.json(deps.db.prepare('SELECT * FROM threads WHERE id = ?').get(id));
@@ -557,6 +617,99 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     return c.json({ items: rows });
   });
 
+  app.get('/api/requests', (c) => {
+    const nowMs = Date.now();
+    const approvalRows = deps.db
+      .prepare(
+        `SELECT a.*, m.thread_id
+         FROM approvals a
+         LEFT JOIN messages m ON m.id = a.card_message_id
+         ORDER BY a.created_at DESC
+         LIMIT 100`,
+      )
+      .all() as Array<{
+      id: string;
+      run_id: string;
+      card_message_id: string;
+      thread_id: string | null;
+      connector: string;
+      destination: string;
+      impact_summary: string;
+      risk_tier: 'low' | 'medium' | 'high';
+      scope: 'once' | 'run' | 'always';
+      status: 'pending' | 'approved' | 'denied' | 'expired';
+      expires_at: string | null;
+      created_at: string;
+    }>;
+
+    const cardRows = deps.db
+      .prepare(
+        "SELECT id, thread_id, content_json, created_at FROM messages WHERE role = 'card' ORDER BY created_at DESC LIMIT 100",
+      )
+      .all() as Array<{
+      id: string;
+      thread_id: string;
+      content_json: string;
+      created_at: string;
+    }>;
+
+    const approvalMsgIds = new Set(approvalRows.map((a) => a.card_message_id));
+    const unified: Array<Record<string, unknown>> = approvalRows.map((a) => ({
+      id: a.id,
+      source_kind: 'approval',
+      title: a.impact_summary,
+      subtitle: `${a.connector} · ${a.destination}`,
+      status:
+        a.status === 'pending' && a.expires_at && Date.parse(a.expires_at) <= nowMs
+          ? 'expired'
+          : a.status,
+      thread_id: a.thread_id ?? 'thread_main',
+      message_id: a.card_message_id,
+      approval_id: a.id,
+      risk_tier: a.risk_tier,
+      expires_at: a.expires_at,
+      created_at: a.created_at,
+    }));
+
+    for (const msg of cardRows) {
+      if (approvalMsgIds.has(msg.id)) continue;
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(msg.content_json) as Record<string, unknown>;
+      } catch {
+        // Ignore unparseable card payload
+      }
+      const rawStatus = typeof parsed['status'] === 'string' ? parsed['status'] : 'pending';
+      const expiresAt = typeof parsed['expires_at'] === 'string' ? parsed['expires_at'] : null;
+      const effectiveStatus =
+        rawStatus === 'pending' && expiresAt && Date.parse(expiresAt) <= nowMs
+          ? 'expired'
+          : rawStatus === 'resolved'
+            ? 'approved'
+            : rawStatus;
+
+      unified.push({
+        id: msg.id,
+        source_kind: 'card',
+        title:
+          (typeof parsed['title'] === 'string' && parsed['title']) ||
+          (typeof parsed['prompt'] === 'string' && parsed['prompt']) ||
+          '轻声确认',
+        subtitle: typeof parsed['prompt'] === 'string' ? parsed['prompt'] : '',
+        status: effectiveStatus,
+        thread_id: msg.thread_id,
+        message_id: msg.id,
+        expires_at: expiresAt,
+        created_at: msg.created_at,
+      });
+    }
+
+    unified.sort((a, b) =>
+      String(b['created_at'] ?? '').localeCompare(String(a['created_at'] ?? '')),
+    );
+    return c.json({ items: unified });
+  });
+
   app.post('/api/approvals/:id/decide', async (c) => {
     const body = await parseJsonRequest(c, ApprovalDecisionInputSchema);
     const updated = deps.approvalGate.decideApproval(c.req.param('id'), body);
@@ -599,6 +752,132 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   app.get('/api/goals', (c) => {
     const rows = deps.db.prepare('SELECT * FROM goals ORDER BY updated_at DESC').all();
     return c.json({ items: rows });
+  });
+
+  app.post('/api/goals', async (c) => {
+    const body = await parseJsonRequest(c, GoalCreateSchema);
+    const id = `gol_${randomUUID()}`;
+    const nowIso = new Date().toISOString();
+    withImmediateTx(deps.db, () => {
+      deps.db
+        .prepare(
+          `INSERT INTO goals (id, kind, parent_id, title, subtitle, routine_id, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+        )
+        .run(
+          id,
+          body.kind ?? 'goal',
+          body.parent_id ?? null,
+          body.title.trim(),
+          body.subtitle ?? null,
+          body.routine_id ?? null,
+          nowIso,
+          nowIso,
+        );
+      appendEventLog(deps.db, {
+        eventType: 'goal.updated',
+        entityType: 'goal',
+        entityId: id,
+        payload: { goal_id: id, title: body.title.trim(), parent_id: body.parent_id ?? null },
+        createdAt: nowIso,
+      });
+    });
+    deps.wsHub.flushPendingEvents();
+    return c.json(deps.db.prepare('SELECT * FROM goals WHERE id = ?').get(id), 201);
+  });
+
+  app.patch('/api/goals/:id', async (c) => {
+    const id = c.req.param('id');
+    const body = await parseJsonRequest(c, GoalPatchSchema);
+    const nowIso = new Date().toISOString();
+    withImmediateTx(deps.db, () => {
+      const existing = deps.db.prepare('SELECT id FROM goals WHERE id = ?').get(id);
+      if (!existing) throw new AiloraError('ERR_NOT_FOUND', `Goal "${id}" not found`);
+      if (body.title !== undefined) {
+        deps.db
+          .prepare('UPDATE goals SET title = ?, updated_at = ? WHERE id = ?')
+          .run(body.title.trim(), nowIso, id);
+      }
+      if (body.subtitle !== undefined) {
+        deps.db
+          .prepare('UPDATE goals SET subtitle = ?, updated_at = ? WHERE id = ?')
+          .run(body.subtitle, nowIso, id);
+      }
+      if (body.status !== undefined) {
+        deps.db
+          .prepare('UPDATE goals SET status = ?, updated_at = ? WHERE id = ?')
+          .run(body.status, nowIso, id);
+      }
+      if (body.routine_id !== undefined) {
+        deps.db
+          .prepare('UPDATE goals SET routine_id = ?, updated_at = ? WHERE id = ?')
+          .run(body.routine_id, nowIso, id);
+      }
+      appendEventLog(deps.db, {
+        eventType: 'goal.updated',
+        entityType: 'goal',
+        entityId: id,
+        payload: { goal_id: id },
+        createdAt: nowIso,
+      });
+    });
+    deps.wsHub.flushPendingEvents();
+    return c.json(deps.db.prepare('SELECT * FROM goals WHERE id = ?').get(id));
+  });
+
+  app.delete('/api/goals/:id', (c) => {
+    const id = c.req.param('id');
+    withImmediateTx(deps.db, () => {
+      const res = deps.db.prepare('DELETE FROM goals WHERE id = ?').run(id);
+      if (res.changes === 0) throw new AiloraError('ERR_NOT_FOUND', `Goal "${id}" not found`);
+      appendEventLog(deps.db, {
+        eventType: 'goal.updated',
+        entityType: 'goal',
+        entityId: id,
+        payload: { goal_id: id },
+        isTombstone: true,
+      });
+    });
+    deps.wsHub.flushPendingEvents();
+    return c.json({ ok: true });
+  });
+
+  app.get('/api/goals/:id/detail', (c) => {
+    const id = c.req.param('id');
+    const goal = deps.db.prepare('SELECT * FROM goals WHERE id = ?').get(id) as
+      { id: string; title: string; routine_id: string | null } | undefined;
+    if (!goal) throw new AiloraError('ERR_NOT_FOUND', `Goal "${id}" not found`);
+
+    const subgoals = deps.db
+      .prepare('SELECT * FROM goals WHERE parent_id = ? ORDER BY created_at ASC')
+      .all(id);
+    const allRoutines = deps.db
+      .prepare('SELECT * FROM routines ORDER BY created_at DESC')
+      .all() as Array<{ id: string; title: string; config_json: string }>;
+    const linkedRoutines = allRoutines.filter(
+      (r) =>
+        (goal.routine_id && r.id === goal.routine_id) ||
+        r.config_json.includes(id) ||
+        r.title.includes(goal.title),
+    );
+    const recentRuns = deps.db
+      .prepare('SELECT id, title, status, updated_at FROM runs ORDER BY created_at DESC LIMIT 30')
+      .all() as Array<{ id: string; title: string; status: string; updated_at: string }>;
+    const activity = recentRuns
+      .filter(
+        (r) =>
+          r.title.includes(goal.title) || linkedRoutines.some((rt) => r.title.includes(rt.title)),
+      )
+      .slice(0, 12)
+      .map((r) => ({
+        id: r.id,
+        kind: 'run',
+        summary: r.title,
+        status: r.status,
+        created_at: r.updated_at,
+      }));
+
+    return c.json({ goal, subgoals, routines: linkedRoutines, activity });
   });
 
   app.get('/api/boards', (c) => {
@@ -650,22 +929,49 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const body = await parseJsonRequest(c, BoardPatchSchema);
     const nowIso = new Date().toISOString();
     withImmediateTx(deps.db, () => {
-      const row = deps.db.prepare('SELECT id FROM boards WHERE id = ?').get(id);
+      const row = deps.db.prepare('SELECT id, config_json FROM boards WHERE id = ?').get(id) as
+        { id: string; config_json: string } | undefined;
       if (!row) throw new AiloraError('ERR_NOT_FOUND', `Board "${id}" not found`);
       if (body.title !== undefined) {
         deps.db
           .prepare('UPDATE boards SET title = ?, updated_at = ? WHERE id = ?')
           .run(body.title, nowIso, id);
       }
+      if (body.icon !== undefined) {
+        deps.db
+          .prepare('UPDATE boards SET icon = ?, updated_at = ? WHERE id = ?')
+          .run(body.icon, nowIso, id);
+      }
       if (body.pinned_to_rail !== undefined) {
         deps.db
           .prepare('UPDATE boards SET pinned_to_rail = ?, updated_at = ? WHERE id = ?')
           .run(body.pinned_to_rail ? 1 : 0, nowIso, id);
       }
+      if (body.sort_order !== undefined) {
+        deps.db
+          .prepare('UPDATE boards SET sort_order = ?, updated_at = ? WHERE id = ?')
+          .run(body.sort_order, nowIso, id);
+      }
       if (body.archived_to_home_at !== undefined) {
         deps.db
           .prepare('UPDATE boards SET archived_to_home_at = ?, updated_at = ? WHERE id = ?')
           .run(body.archived_to_home_at, nowIso, id);
+      }
+      if (body.state !== undefined) {
+        let prevCfg: Record<string, unknown> = {};
+        try {
+          prevCfg = JSON.parse(row.config_json) as Record<string, unknown>;
+        } catch {
+          prevCfg = {};
+        }
+        const prevState =
+          prevCfg['state'] && typeof prevCfg['state'] === 'object'
+            ? (prevCfg['state'] as Record<string, unknown>)
+            : {};
+        const nextCfg = { ...prevCfg, state: { ...prevState, ...body.state } };
+        deps.db
+          .prepare('UPDATE boards SET config_json = ?, updated_at = ? WHERE id = ?')
+          .run(JSON.stringify(nextCfg), nowIso, id);
       }
       appendEventLog(deps.db, {
         eventType: 'board.updated',
@@ -677,6 +983,33 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     });
     deps.wsHub.flushPendingEvents();
     return c.json(deps.db.prepare('SELECT * FROM boards WHERE id = ?').get(id));
+  });
+
+  app.post('/api/boards/reorder', async (c) => {
+    const body = await parseJsonRequest(
+      c,
+      z.object({ ordered_ids: z.array(z.string().min(1)).max(100) }).strict(),
+    );
+    const nowIso = new Date().toISOString();
+    withImmediateTx(deps.db, () => {
+      body.ordered_ids.forEach((boardId, idx) => {
+        deps.db
+          .prepare('UPDATE boards SET sort_order = ?, updated_at = ? WHERE id = ?')
+          .run(idx, nowIso, boardId);
+      });
+      appendEventLog(deps.db, {
+        eventType: 'board.updated',
+        entityType: 'board',
+        entityId: 'reorder',
+        payload: { ordered_ids: body.ordered_ids },
+        createdAt: nowIso,
+      });
+    });
+    deps.wsHub.flushPendingEvents();
+    const rows = deps.db
+      .prepare('SELECT * FROM boards ORDER BY pinned_to_rail DESC, sort_order ASC, created_at ASC')
+      .all();
+    return c.json({ items: rows });
   });
 
   app.delete('/api/boards/:id', (c) => {
@@ -703,6 +1036,240 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       )
       .all();
     return c.json({ items: rows });
+  });
+
+  app.post('/api/library/upload', async (c) => {
+    const contentType = c.req.header('content-type') ?? '';
+    const maxBytes = 25 * 1024 * 1024;
+    let title = '未命名文件';
+    let mimeType = 'application/octet-stream';
+    let bytes: Buffer;
+
+    if (contentType.includes('multipart/form-data')) {
+      const form = await c.req.formData();
+      const fileEntry = form.get('file');
+      if (!fileEntry || typeof fileEntry === 'string') {
+        throw new AiloraError('ERR_VALIDATION', 'Missing uploaded file');
+      }
+      const suppliedTitle = form.get('title');
+      title =
+        (typeof suppliedTitle === 'string' && suppliedTitle.trim()) ||
+        fileEntry.name ||
+        '未命名文件';
+      mimeType = fileEntry.type || 'application/octet-stream';
+      const ab = await fileEntry.arrayBuffer();
+      if (ab.byteLength > maxBytes) {
+        throw new AiloraError('ERR_VALIDATION', 'File exceeds 25 MB limit');
+      }
+      bytes = Buffer.from(ab);
+    } else {
+      const body = await parseJsonRequest(
+        c,
+        z
+          .object({
+            title: z.string().min(1).max(200),
+            mime_type: z.string().min(1).max(120).default('text/markdown'),
+            content_text: z.string().optional(),
+            content_base64: z.string().optional(),
+          })
+          .strict(),
+      );
+      title = body.title.trim();
+      mimeType = body.mime_type ?? 'application/octet-stream';
+      if (body.content_base64 !== undefined) {
+        bytes = Buffer.from(body.content_base64, 'base64');
+      } else {
+        bytes = Buffer.from(body.content_text ?? '', 'utf8');
+      }
+      if (bytes.byteLength > maxBytes) {
+        throw new AiloraError('ERR_VALIDATION', 'File exceeds 25 MB limit');
+      }
+    }
+
+    const id = `lib_${randomUUID()}`;
+    const ext = resolveUploadExt(title, mimeType);
+    const storagePath = `library/${id}${ext}`;
+    const nowIso = new Date().toISOString();
+    const contentHash = createHash('sha256').update(bytes).digest('hex');
+
+    let artifactKind: 'markdown' | 'html_preview' | 'media' | 'file' = 'file';
+    if (
+      mimeType.startsWith('image/') ||
+      mimeType.startsWith('video/') ||
+      mimeType.startsWith('audio/')
+    ) {
+      artifactKind = 'media';
+    } else if (mimeType.includes('markdown') || ext === '.md') {
+      artifactKind = 'markdown';
+    } else if (mimeType.includes('html') || ext === '.html') {
+      artifactKind = 'html_preview';
+    }
+
+    writeLibraryFile(workspaceDataDir, storagePath, bytes);
+    withImmediateTx(deps.db, () => {
+      deps.db
+        .prepare(
+          `INSERT INTO library_items (
+             id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at
+           ) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, '["upload"]', ?)`,
+        )
+        .run(id, title, artifactKind, mimeType, contentHash, storagePath, bytes.byteLength, nowIso);
+      appendEventLog(deps.db, {
+        eventType: 'library.updated',
+        entityType: 'library_item',
+        entityId: id,
+        payload: { title, artifact_kind: artifactKind },
+        createdAt: nowIso,
+      });
+    });
+    deps.wsHub.flushPendingEvents();
+    return c.json(deps.db.prepare('SELECT * FROM library_items WHERE id = ?').get(id), 201);
+  });
+
+  app.get('/api/library/:id/raw', (c) => {
+    const id = c.req.param('id');
+    const item = deps.db
+      .prepare('SELECT * FROM library_items WHERE id = ? AND deleted_at IS NULL')
+      .get(id) as
+      | { id: string; mime_type: string; storage_path: string; source_run_id: string | null }
+      | undefined;
+    if (!item) throw new AiloraError('ERR_NOT_FOUND', `Collection item "${id}" not found`);
+
+    const safe = resolveSafeDataPath(workspaceDataDir, item.storage_path);
+    if (existsSync(safe.absPath) && statSync(safe.absPath).isFile()) {
+      return buildRangedFileResponse(safe.absPath, item.mime_type, c.req.header('range'));
+    }
+
+    // Fallback for deliverables created by SOP runs where content lives in a board or assistant message
+    const board = deps.db
+      .prepare('SELECT config_json FROM boards WHERE entry_library_item_id = ?')
+      .get(id) as { config_json: string } | undefined;
+    if (board) {
+      try {
+        const cfg = JSON.parse(board.config_json) as { html?: string };
+        if (typeof cfg.html === 'string') {
+          return new Response(cfg.html, {
+            status: 200,
+            headers: { 'content-type': 'text/html; charset=utf-8' },
+          });
+        }
+      } catch {
+        // Ignore invalid config JSON
+      }
+    }
+
+    if (item.source_run_id) {
+      const msg = deps.db
+        .prepare(
+          "SELECT content_json FROM messages WHERE run_id = ? AND role = 'ailora' ORDER BY created_at DESC LIMIT 1",
+        )
+        .get(item.source_run_id) as { content_json: string } | undefined;
+      if (msg) {
+        try {
+          const parsed = JSON.parse(msg.content_json) as { text?: string };
+          if (parsed.text) {
+            return new Response(parsed.text, {
+              status: 200,
+              headers: { 'content-type': 'text/markdown; charset=utf-8' },
+            });
+          }
+        } catch {
+          // Ignore invalid JSON
+        }
+      }
+    }
+
+    return new Response('', {
+      status: 200,
+      headers: { 'content-type': item.mime_type || 'text/plain; charset=utf-8' },
+    });
+  });
+
+  app.put('/api/library/:id', async (c) => {
+    const id = c.req.param('id');
+    const body = await parseJsonRequest(
+      c,
+      z
+        .object({
+          title: z.string().min(1).max(200).optional(),
+          content_text: z.string().max(4_000_000).optional(),
+        })
+        .strict(),
+    );
+    const existing = deps.db
+      .prepare('SELECT * FROM library_items WHERE id = ? AND deleted_at IS NULL')
+      .get(id) as
+      | { id: string; title: string; storage_path: string; bytes: number; content_hash: string }
+      | undefined;
+    if (!existing) throw new AiloraError('ERR_NOT_FOUND', `Collection item "${id}" not found`);
+
+    const nowIso = new Date().toISOString();
+    let nextBytes = existing.bytes;
+    let nextHash = existing.content_hash;
+    if (body.content_text !== undefined) {
+      const buf = Buffer.from(body.content_text, 'utf8');
+      writeLibraryFile(workspaceDataDir, existing.storage_path, buf);
+      nextBytes = buf.byteLength;
+      nextHash = createHash('sha256').update(buf).digest('hex');
+    }
+
+    withImmediateTx(deps.db, () => {
+      deps.db
+        .prepare('UPDATE library_items SET title = ?, bytes = ?, content_hash = ? WHERE id = ?')
+        .run(body.title?.trim() ?? existing.title, nextBytes, nextHash, id);
+      appendEventLog(deps.db, {
+        eventType: 'library.updated',
+        entityType: 'library_item',
+        entityId: id,
+        payload: { id },
+        createdAt: nowIso,
+      });
+    });
+    deps.wsHub.flushPendingEvents();
+    return c.json(deps.db.prepare('SELECT * FROM library_items WHERE id = ?').get(id));
+  });
+
+  app.delete('/api/library/:id', (c) => {
+    const id = c.req.param('id');
+    const nowIso = new Date().toISOString();
+    withImmediateTx(deps.db, () => {
+      const res = deps.db
+        .prepare('UPDATE library_items SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL')
+        .run(nowIso, id);
+      if (res.changes === 0) {
+        throw new AiloraError('ERR_NOT_FOUND', `Collection item "${id}" not found`);
+      }
+      appendEventLog(deps.db, {
+        eventType: 'library.updated',
+        entityType: 'library_item',
+        entityId: id,
+        payload: { id },
+        isTombstone: true,
+        createdAt: nowIso,
+      });
+    });
+    deps.wsHub.flushPendingEvents();
+    return c.json({ ok: true });
+  });
+
+  app.get('/api/fs/tree', (c) => {
+    const reqPath = c.req.query('path') ?? '/';
+    const listing = listSafeDirectory(workspaceDataDir, reqPath);
+    return c.json({ root_label: 'ailora-device', ...listing });
+  });
+
+  app.get('/api/fs/read', (c) => {
+    const reqPath = c.req.query('path') ?? '';
+    if (!reqPath) throw new AiloraError('ERR_VALIDATION', 'Query param "path" is required');
+    return c.json(readSafeFilePreview(workspaceDataDir, reqPath));
+  });
+
+  app.get('/api/fs/raw', (c) => {
+    const reqPath = c.req.query('path') ?? '';
+    if (!reqPath) throw new AiloraError('ERR_VALIDATION', 'Query param "path" is required');
+    const preview = readSafeFilePreview(workspaceDataDir, reqPath);
+    const { absPath } = resolveSafeDataPath(workspaceDataDir, reqPath);
+    return buildRangedFileResponse(absPath, preview.mime_type, c.req.header('range'));
   });
 
   app.get('/api/identity/files', (c) => {
@@ -866,6 +1433,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         .strict(),
     );
     const updated = updateCharacterState(deps.db, body);
+    if (body.display_name !== undefined) {
+      deps.projector.syncThreeIdentityDocs({ displayName: body.display_name });
+    }
     deps.wsHub.flushPendingEvents();
     return c.json(updated);
   });
@@ -914,6 +1484,89 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       body.catalog as Parameters<typeof deps.gateway.updateCatalog>[0],
     );
     return c.json({ ok: true, catalog: saved });
+  });
+
+  app.post('/api/models/quick-setup', async (c) => {
+    const body = await parseJsonRequest(c, QuickModelSetupSchema);
+    const credHandle =
+      body.provider === 'openai'
+        ? 'cred://openai'
+        : body.provider === 'anthropic'
+          ? 'cred://anthropic'
+          : body.provider === 'google'
+            ? 'cred://google'
+            : 'cred://custom';
+
+    if (!deps.gateway.getVaultStatus().vault_unlocked) {
+      const localSealPath = join(workspaceDataDir, 'vault', '.local-seal.key');
+      mkdirSync(join(workspaceDataDir, 'vault'), { recursive: true });
+      const sealKey = existsSync(localSealPath)
+        ? readFileSync(localSealPath, 'utf8').trim()
+        : randomUUID() + randomUUID();
+      if (!existsSync(localSealPath)) {
+        writeFileSync(localSealPath, `${sealKey}\n`, { encoding: 'utf8', mode: 0o600 });
+      }
+      deps.gateway.unlockOrInitializeVault(sealKey);
+    }
+
+    if (body.api_key && body.api_key.trim().length > 0) {
+      deps.gateway.setCredential(credHandle, body.api_key.trim());
+    } else if (body.base_url && body.allow_private_host) {
+      // Local models (e.g. Ollama) often require a placeholder token string for OpenAI SDK compat
+      if (!deps.gateway.getVaultStatus().configured_handles.includes(credHandle)) {
+        deps.gateway.setCredential(credHandle, 'local-ollama');
+      }
+    }
+
+    const baseUrl = body.base_url?.trim() ? body.base_url.trim() : undefined;
+    const candidate = {
+      provider: body.provider,
+      modelId: body.model_id.trim(),
+      credentialHandle: credHandle,
+      ...(baseUrl ? { baseUrl } : {}),
+      ...(body.allow_private_host ? { allowPrivateHost: true } : {}),
+      inputCostPer1M: 1.0,
+      outputCostPer1M: 4.0,
+    };
+    const nextCatalog = {
+      ...deps.gateway.getCatalog(),
+      balanced: [candidate],
+      fast_cheap: [candidate],
+      deep: [candidate],
+    };
+    const saved = await deps.gateway.updateCatalog(nextCatalog);
+    return c.json({
+      ok: true,
+      ...deps.gateway.getVaultStatus(),
+      catalog: saved,
+    });
+  });
+
+  app.post('/api/models/test', async (c) => {
+    const started = Date.now();
+    if (!deps.gateway.isTierReady('balanced')) {
+      return c.json({ ok: false, message: '请先填写 API 密钥并保存配置。' });
+    }
+    try {
+      const res = await deps.gateway.generateText({
+        tier: 'balanced',
+        plane: 'interaction',
+        traceId: c.get('traceId'),
+        prompt: '请只回复“OK”。',
+        maxOutputTokens: 12,
+      });
+      return c.json({
+        ok: true,
+        model: res.model,
+        provider: res.provider,
+        latency_ms: Math.max(1, Date.now() - started),
+      });
+    } catch (err) {
+      return c.json({
+        ok: false,
+        message: err instanceof Error ? err.message : '连接模型失败，请检查密钥与地址。',
+      });
+    }
   });
 
   const routineScheduler = deps.scheduler ?? new RoutineScheduler(deps.db, deps.runStore);

@@ -13,6 +13,9 @@ import type {
   BuiltInSopSummary,
   CharacterViewState,
   DeviceRecord,
+  FsEntryRecord,
+  FsFilePreview,
+  GoalDetailPayload,
   GoalRecord,
   IdentityDocRecord,
   LibraryItemRecord,
@@ -21,9 +24,11 @@ import type {
   ModelConfigState,
   PairingInvitePayload,
   PresetAvatarId,
+  ProviderKind,
+  RequestEntry,
   RoutineRecord,
+  RunDetailPayload,
   RunRecord,
-  RunStepRecord,
   SearchResultPayload,
   SparkRecord,
   ThreadRecord,
@@ -135,8 +140,8 @@ export const ailoraApi = {
     });
   },
 
-  listThreads(): Promise<{ items: ThreadRecord[] }> {
-    return requestJson('/api/threads');
+  listThreads(includeArchived = false): Promise<{ items: ThreadRecord[] }> {
+    return requestJson(includeArchived ? '/api/threads?include_archived=1' : '/api/threads');
   },
 
   createBranchThread(input: {
@@ -146,6 +151,20 @@ export const ailoraApi = {
   }): Promise<ThreadRecord> {
     return requestJson('/api/threads', {
       method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  patchThread(
+    id: string,
+    input: {
+      title?: string | undefined;
+      pinned?: boolean | undefined;
+      archived?: boolean | undefined;
+    },
+  ): Promise<ThreadRecord> {
+    return requestJson(`/api/threads/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
       body: JSON.stringify(input),
     });
   },
@@ -220,8 +239,48 @@ export const ailoraApi = {
     return requestJson('/api/goals');
   },
 
+  createGoal(input: {
+    title: string;
+    subtitle?: string | null | undefined;
+    kind?: 'tracker' | 'goal' | undefined;
+    parent_id?: string | null | undefined;
+    routine_id?: string | null | undefined;
+  }): Promise<GoalRecord> {
+    return requestJson('/api/goals', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  patchGoal(
+    id: string,
+    input: {
+      title?: string | undefined;
+      subtitle?: string | null | undefined;
+      status?: 'active' | 'done' | 'archived' | undefined;
+      routine_id?: string | null | undefined;
+    },
+  ): Promise<GoalRecord> {
+    return requestJson(`/api/goals/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+  },
+
+  deleteGoal(id: string): Promise<{ ok: boolean }> {
+    return requestJson(`/api/goals/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
+  getGoalDetail(id: string): Promise<GoalDetailPayload> {
+    return requestJson(`/api/goals/${encodeURIComponent(id)}/detail`);
+  },
+
   listApprovals(): Promise<{ items: ApprovalItem[] }> {
     return requestJson('/api/approvals');
+  },
+
+  listRequests(): Promise<{ items: RequestEntry[] }> {
+    return requestJson('/api/requests');
   },
 
   decideApproval(
@@ -242,7 +301,7 @@ export const ailoraApi = {
     return requestJson('/api/runs');
   },
 
-  getRunDetails(id: string): Promise<{ run: RunRecord; steps: RunStepRecord[] }> {
+  getRunDetails(id: string): Promise<RunDetailPayload> {
     return requestJson(`/api/runs/${encodeURIComponent(id)}`);
   },
 
@@ -262,7 +321,9 @@ export const ailoraApi = {
     input: {
       title?: string | undefined;
       pinned_to_rail?: boolean | undefined;
+      sort_order?: number | undefined;
       archived_to_home_at?: string | null | undefined;
+      state?: Record<string, unknown> | undefined;
     },
   ): Promise<BoardRecord> {
     return requestJson(`/api/boards/${encodeURIComponent(id)}`, {
@@ -271,8 +332,80 @@ export const ailoraApi = {
     });
   },
 
+  reorderBoards(ordered_ids: readonly string[]): Promise<{ items: BoardRecord[] }> {
+    return requestJson('/api/boards/reorder', {
+      method: 'POST',
+      body: JSON.stringify({ ordered_ids }),
+    });
+  },
+
+  deleteBoard(id: string): Promise<{ ok: boolean }> {
+    return requestJson(`/api/boards/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
   listLibrary(): Promise<{ items: LibraryItemRecord[] }> {
     return requestJson('/api/library');
+  },
+
+  async uploadLibraryFile(file: File, customTitle?: string): Promise<LibraryItemRecord> {
+    const fd = new FormData();
+    fd.append('file', file);
+    if (customTitle) fd.append('title', customTitle);
+    const res = await fetch('/api/library/upload', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'x-ailora-client': 'web-pwa' },
+      body: fd,
+    });
+    if (!res.ok) {
+      throw new ApiRequestError('ERR_UPLOAD', `Upload failed (${res.status})`, res.status);
+    }
+    return (await res.json()) as LibraryItemRecord;
+  },
+
+  uploadLibraryText(input: {
+    title: string;
+    mime_type: string;
+    content_text: string;
+  }): Promise<LibraryItemRecord> {
+    return requestJson('/api/library/upload', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async getLibraryRawText(id: string): Promise<string> {
+    const res = await fetch(`/api/library/${encodeURIComponent(id)}/raw`, {
+      credentials: 'include',
+    });
+    if (!res.ok) throw new ApiRequestError('ERR_HTTP', `HTTP ${res.status}`, res.status);
+    return res.text();
+  },
+
+  updateLibraryItem(
+    id: string,
+    input: { title?: string | undefined; content_text?: string | undefined },
+  ): Promise<LibraryItemRecord> {
+    return requestJson(`/api/library/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+
+  deleteLibraryItem(id: string): Promise<{ ok: boolean }> {
+    return requestJson(`/api/library/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
+  listFsTree(path = '/'): Promise<{
+    root_label: string;
+    path: string;
+    entries: FsEntryRecord[];
+  }> {
+    return requestJson(`/api/fs/tree?path=${encodeURIComponent(path)}`);
+  },
+
+  readFsPreview(path: string): Promise<FsFilePreview> {
+    return requestJson(`/api/fs/read?path=${encodeURIComponent(path)}`);
   },
 
   listIdentityDocs(): Promise<{ items: IdentityDocRecord[] }> {
@@ -365,12 +498,58 @@ export const ailoraApi = {
     });
   },
 
+  quickSetupModel(input: {
+    provider: ProviderKind;
+    api_key?: string | undefined;
+    model_id: string;
+    base_url?: string | undefined;
+    allow_private_host?: boolean | undefined;
+  }): Promise<{
+    ok: boolean;
+    vault_unlocked: boolean;
+    configured_handles: string[];
+    catalog: TierCatalogConfig;
+  }> {
+    return requestJson('/api/models/quick-setup', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  testModelConnection(): Promise<{
+    ok: boolean;
+    model?: string | undefined;
+    provider?: string | undefined;
+    latency_ms?: number | undefined;
+    message?: string | undefined;
+  }> {
+    return requestJson('/api/models/test', {
+      method: 'POST',
+      body: '{}',
+    });
+  },
+
   getUsageSummary(): Promise<{ items: UsageSummaryItem[] }> {
     return requestJson('/api/usage/summary');
   },
 
   listRoutines(): Promise<{ built_in_sops: BuiltInSopSummary[]; routines: RoutineRecord[] }> {
     return requestJson('/api/routines');
+  },
+
+  createRoutine(input: {
+    title: string;
+    cron_expr: string;
+    sop_id?: BuiltInSopId | undefined;
+  }): Promise<RoutineRecord> {
+    return requestJson('/api/routines', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: input.title,
+        cron_expr: input.cron_expr,
+        sop_id: input.sop_id ?? 'sop.digest.daily',
+      }),
+    });
   },
 
   triggerRoutineSop(sop_id: BuiltInSopId, thread_id?: string): Promise<{ run: RunRecord }> {

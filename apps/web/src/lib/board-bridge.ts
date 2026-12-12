@@ -49,6 +49,7 @@ export function buildSandboxedBoardDocument(
   title: string,
   boardHtml: string,
   themeId: ThemeId,
+  initialState: Record<string, unknown> = {},
 ): string {
   const colors = getThemeColors(themeId);
   const polarity = getThemePolarity(themeId);
@@ -77,9 +78,14 @@ export function buildSandboxedBoardDocument(
           payload: payload && typeof payload === 'object' ? payload : {}
         }, '*');
       }
+      window.__AILORA_BOARD_STATE__ = ${JSON.stringify(initialState)};
       window.ailoraBoard = Object.freeze({
         theme: ${JSON.stringify(themeId)},
+        state: ${JSON.stringify(initialState)},
         emitAction: emit,
+        updateState: function(patch) {
+          emit('update_board_state', patch && typeof patch === 'object' ? patch : {});
+        },
         citeToChat: function(text) {
           emit('quote_to_chat', { text: String(text || '').slice(0, 2000) });
         }

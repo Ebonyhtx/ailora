@@ -1,0 +1,444 @@
+import { useMemo, useState } from 'react';
+import {
+  Bell,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Footprints,
+  Loader2,
+  Pencil,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import type { PresenceState } from '@ailora/protocol';
+import { formatCronHuman, formatDeskDate, formatShortTime, type CopyBundle } from '../lib/i18n.js';
+import type {
+  CompanionTab,
+  IdentityDocRecord,
+  LocaleCode,
+  PresetAvatarId,
+  RequestEntry,
+  RoutineRecord,
+  RunRecord,
+} from '../lib/types.js';
+import { CompanionVisual } from './PortraitFrame.js';
+
+export interface CompanionPanelProps {
+  readonly open: boolean;
+  readonly activeTab: CompanionTab;
+  readonly displayName: string;
+  readonly presence: PresenceState;
+  readonly liveVideoEnabled: boolean;
+  readonly presetId?: PresetAvatarId | undefined;
+  readonly copy: CopyBundle;
+  readonly locale: LocaleCode;
+  readonly timezone: string;
+  readonly routines: readonly RoutineRecord[];
+  readonly runs: readonly RunRecord[];
+  readonly requests: readonly RequestEntry[];
+  readonly identityDocs: readonly IdentityDocRecord[];
+  readonly onChangeTab: (tab: CompanionTab) => void;
+  readonly onClose: () => void;
+  readonly onWhisperEditPortrait: () => void;
+  readonly onInspectRun: (runId: string) => void;
+  readonly onJumpToRequestMessage: (threadId: string, messageId: string) => void;
+  readonly onOpenIdentityDoc: (docKey: IdentityDocRecord['doc_key']) => void;
+}
+
+function getDateBucketLabel(
+  iso: string,
+  locale: LocaleCode,
+  timeZone: string,
+  copy: CopyBundle,
+): string {
+  try {
+    const fmt = new Intl.DateTimeFormat('en-CA', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      timeZone: timeZone || undefined,
+    });
+    const now = Date.now();
+    const targetDay = fmt.format(new Date(iso));
+    const todayDay = fmt.format(new Date(now));
+    const yesterdayDay = fmt.format(new Date(now - 24 * 60 * 60 * 1000));
+    if (targetDay === todayDay) return copy.todayLabel;
+    if (targetDay === yesterdayDay) return copy.yesterdayLabel;
+    return new Intl.DateTimeFormat(locale, {
+      month: 'short',
+      day: 'numeric',
+      timeZone: timeZone || undefined,
+    }).format(new Date(iso));
+  } catch {
+    return iso.slice(0, 10);
+  }
+}
+
+function stripDocExcerpt(md: string): string {
+  const lines = md
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !l.startsWith('#') && !l.startsWith('_'));
+  const first = lines[0]?.replace(/^[-*]\s+/, '').replace(/\*\*/g, '') ?? '';
+  return first.slice(0, 54);
+}
+
+export function CompanionPanel({
+  open,
+  activeTab,
+  displayName,
+  presence,
+  liveVideoEnabled,
+  presetId = 'companion',
+  copy,
+  locale,
+  timezone,
+  routines,
+  runs,
+  requests,
+  identityDocs,
+  onChangeTab,
+  onClose,
+  onWhisperEditPortrait,
+  onInspectRun,
+  onJumpToRequestMessage,
+  onOpenIdentityDoc,
+}: CompanionPanelProps) {
+  const [showAllCommitments, setShowAllCommitments] = useState(false);
+  const [collapsedDays, setCollapsedDays] = useState<Record<string, boolean>>({});
+
+  const visibleRoutines = showAllCommitments ? routines : routines.slice(0, 3);
+
+  const groupedRuns = useMemo(() => {
+    const buckets: Array<{ label: string; items: RunRecord[] }> = [];
+    const indexByLabel = new Map<string, number>();
+    for (const run of runs) {
+      const label = getDateBucketLabel(run.created_at, locale, timezone, copy);
+      let idx = indexByLabel.get(label);
+      if (idx === undefined) {
+        idx = buckets.length;
+        indexByLabel.set(label, idx);
+        buckets.push({ label, items: [] });
+      }
+      buckets[idx]?.items.push(run);
+    }
+    return buckets;
+  }, [copy, locale, runs, timezone]);
+
+  const toggleDay = (label: string, defaultCollapsed: boolean) => {
+    setCollapsedDays((prev) => ({
+      ...prev,
+      [label]: !(prev[label] ?? defaultCollapsed),
+    }));
+  };
+
+  return (
+    <aside
+      aria-label="Companion Panel"
+      aria-hidden={!open}
+      inert={!open}
+      className="companion-panel"
+      data-open={open ? 'true' : 'false'}
+    >
+      {/* Enlarged Left Companion Portrait + bottom-right Edit Pen */}
+      <div className="relative flex flex-col items-center pt-5 pb-4 px-4">
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label={copy.closeLabel}
+          className="icon-btn absolute right-3 top-3 min-w-[36px] min-h-[36px]"
+        >
+          <X size={17} aria-hidden="true" />
+        </button>
+
+        <div className="companion-portrait-lg">
+          <div className="h-full w-full overflow-hidden rounded-[21px]">
+            <CompanionVisual
+              presence={presence}
+              liveVideoEnabled={liveVideoEnabled}
+              presetId={presetId}
+              sizePx={132}
+              alt={displayName}
+            />
+          </div>
+          <button
+            type="button"
+            onClick={onWhisperEditPortrait}
+            aria-label={copy.whisperEditPortrait}
+            data-tooltip={copy.whisperEditPortrait}
+            className="companion-edit-pen"
+          >
+            <Pencil size={14} aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="mt-2.5 flex items-center gap-2">
+          <span className="ailora-serif text-base font-medium">{displayName || 'Ailora'}</span>
+          {presence !== 'idle' ? (
+            <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
+              · {copy.presenceLabels[presence]}
+            </span>
+          ) : null}
+        </div>
+      </div>
+
+      {/* 3 Equal Pure-Icon Tabs: Tracks (足迹) / Requests (请示) / Personality (性格) */}
+      <div
+        role="tablist"
+        aria-label="Companion sections"
+        className="grid grid-cols-3 gap-1.5 px-5 pb-3"
+        style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
+      >
+        {(
+          [
+            ['tracks', copy.companionTabTracks, Footprints],
+            ['requests', copy.companionTabRequests, Bell],
+            ['personality', copy.companionTabPersonality, Sparkles],
+          ] as const
+        ).map(([tabKey, tooltip, Icon]) => (
+          <button
+            key={tabKey}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tabKey}
+            aria-label={tooltip}
+            data-tooltip={tooltip}
+            onClick={() => onChangeTab(tabKey)}
+            className="icon-btn w-full rounded-xl"
+            style={{
+              background: activeTab === tabKey ? 'var(--ailora-surface-subtle)' : 'transparent',
+              color:
+                activeTab === tabKey
+                  ? 'var(--ailora-text-primary)'
+                  : 'var(--ailora-text-secondary)',
+            }}
+          >
+            <Icon size={17} aria-hidden="true" />
+          </button>
+        ))}
+      </div>
+
+      {/* Panel Body */}
+      <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 pb-8 ailora-scroll space-y-5">
+        {activeTab === 'tracks' ? (
+          <>
+            {/* Top Block: 约定 (Routines) */}
+            {routines.length > 0 ? (
+              <section className="space-y-2">
+                <div
+                  className="text-xs font-medium px-1"
+                  style={{ color: 'var(--ailora-text-muted)' }}
+                >
+                  {copy.companionCommitments}
+                </div>
+                <ul className="space-y-1.5 list-none p-0 m-0">
+                  {visibleRoutines.map((rt) => (
+                    <li
+                      key={rt.id}
+                      className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
+                      style={{ background: 'var(--ailora-surface-elevated)' }}
+                    >
+                      <span className="inline-flex items-center gap-1.5 min-w-0">
+                        <Clock
+                          size={12}
+                          aria-hidden="true"
+                          className="shrink-0"
+                          style={{ color: 'var(--ailora-accent-indigo)' }}
+                        />
+                        <span className="truncate font-medium">{rt.title}</span>
+                      </span>
+                      <span className="shrink-0" style={{ color: 'var(--ailora-text-muted)' }}>
+                        {formatCronHuman(rt.cron_expr, locale)} ·{' '}
+                        {formatShortTime(rt.next_run_at, locale, timezone)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                {routines.length > 3 ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllCommitments((v) => !v)}
+                    className="w-full text-center py-1 text-xs border-0 bg-transparent cursor-pointer"
+                    style={{ color: 'var(--ailora-text-secondary)' }}
+                  >
+                    {showAllCommitments
+                      ? copy.companionCollapseCommitments
+                      : copy.companionShowAllCommitments}
+                  </button>
+                ) : null}
+              </section>
+            ) : null}
+
+            {/* Chronological Date-Grouped Footprints (zero extra header noise) */}
+            {groupedRuns.length === 0 && routines.length === 0 ? (
+              <div
+                className="py-10 text-center text-xs"
+                style={{ color: 'var(--ailora-text-muted)' }}
+              >
+                ·
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {groupedRuns.map((bucket, bucketIndex) => {
+                  const defaultCollapsed = bucketIndex > 1;
+                  const isCollapsed = collapsedDays[bucket.label] ?? defaultCollapsed;
+                  return (
+                    <section key={bucket.label} className="space-y-1.5">
+                      <button
+                        type="button"
+                        onClick={() => toggleDay(bucket.label, defaultCollapsed)}
+                        className="flex items-center gap-1 px-1 py-0.5 text-xs font-medium border-0 bg-transparent cursor-pointer"
+                        style={{ color: 'var(--ailora-text-muted)' }}
+                      >
+                        {isCollapsed ? (
+                          <ChevronRight size={13} aria-hidden="true" />
+                        ) : (
+                          <ChevronDown size={13} aria-hidden="true" />
+                        )}
+                        <span>{bucket.label}</span>
+                      </button>
+
+                      {!isCollapsed ? (
+                        <ul className="space-y-1 list-none p-0 m-0">
+                          {bucket.items.map((run) => {
+                            const isRunning = run.status === 'running' || run.status === 'queued';
+                            return (
+                              <li key={run.id}>
+                                <button
+                                  type="button"
+                                  onClick={() => onInspectRun(run.id)}
+                                  className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-xs cursor-pointer border-0 transition-colors"
+                                  style={{
+                                    background: 'var(--ailora-surface-elevated)',
+                                    color: 'var(--ailora-text-primary)',
+                                  }}
+                                >
+                                  <span className="truncate font-medium">{run.title}</span>
+                                  <span
+                                    className="inline-flex items-center gap-1 shrink-0"
+                                    style={{ color: 'var(--ailora-text-muted)' }}
+                                  >
+                                    {isRunning ? (
+                                      <Loader2
+                                        size={12}
+                                        className="animate-spin"
+                                        aria-hidden="true"
+                                      />
+                                    ) : null}
+                                    <span>{formatShortTime(run.updated_at, locale, timezone)}</span>
+                                  </span>
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      ) : null}
+                    </section>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        ) : null}
+
+        {activeTab === 'requests' ? (
+          <section className="space-y-1.5">
+            {requests.length === 0 ? (
+              <div
+                className="py-10 text-center text-xs"
+                style={{ color: 'var(--ailora-text-muted)' }}
+              >
+                ·
+              </div>
+            ) : (
+              <ul className="space-y-1.5 list-none p-0 m-0">
+                {requests.map((req) => {
+                  const isExpired = req.status === 'expired';
+                  const pillBg =
+                    req.status === 'approved'
+                      ? 'rgba(61, 116, 87, 0.14)'
+                      : req.status === 'denied'
+                        ? 'rgba(179, 69, 59, 0.14)'
+                        : req.status === 'pending'
+                          ? 'rgba(176, 116, 40, 0.15)'
+                          : 'var(--ailora-surface-subtle)';
+                  const pillInk =
+                    req.status === 'approved'
+                      ? 'var(--ailora-accent-sage)'
+                      : req.status === 'denied'
+                        ? 'var(--ailora-accent-danger)'
+                        : req.status === 'pending'
+                          ? 'var(--ailora-accent-amber)'
+                          : 'var(--ailora-text-muted)';
+
+                  return (
+                    <li key={req.id}>
+                      <button
+                        type="button"
+                        disabled={isExpired}
+                        onClick={() => {
+                          if (!isExpired) {
+                            onJumpToRequestMessage(req.thread_id, req.message_id);
+                          }
+                        }}
+                        className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-xs border-0 transition-opacity disabled:opacity-55 disabled:cursor-default cursor-pointer"
+                        style={{
+                          background: 'var(--ailora-surface-elevated)',
+                          color: 'var(--ailora-text-primary)',
+                        }}
+                      >
+                        <span className="truncate font-medium min-w-0 flex-1">{req.title}</span>
+                        <span className="flex items-center gap-1.5 shrink-0">
+                          <span style={{ color: 'var(--ailora-text-muted)', fontSize: '11px' }}>
+                            {formatDeskDate(req.created_at, locale, timezone)}
+                          </span>
+                          <span
+                            className="rounded-full px-2 py-0.5 text-[11px] font-medium"
+                            style={{ background: pillBg, color: pillInk }}
+                          >
+                            {copy.requestStatus[req.status]}
+                          </span>
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+        ) : null}
+
+        {activeTab === 'personality' ? (
+          <section className="space-y-2.5">
+            {(['IDENTITY.md', 'SOUL.md', 'MEMORY.md'] as const).map((docKey) => {
+              const doc = identityDocs.find((d) => d.doc_key === docKey);
+              const excerpt = doc ? stripDocExcerpt(doc.content_md) : '';
+              return (
+                <button
+                  key={docKey}
+                  type="button"
+                  onClick={() => onOpenIdentityDoc(docKey)}
+                  className="w-full text-left rounded-2xl px-4 py-3.5 border-0 cursor-pointer transition-transform active:scale-[0.99]"
+                  style={{
+                    background: 'var(--ailora-surface-elevated)',
+                    color: 'var(--ailora-text-primary)',
+                  }}
+                >
+                  <div className="ailora-serif text-base font-medium">{copy.docTitles[docKey]}</div>
+                  {excerpt ? (
+                    <div
+                      className="mt-1 text-xs truncate"
+                      style={{ color: 'var(--ailora-text-muted)' }}
+                    >
+                      {excerpt}
+                    </div>
+                  ) : null}
+                </button>
+              );
+            })}
+          </section>
+        ) : null}
+      </div>
+    </aside>
+  );
+}

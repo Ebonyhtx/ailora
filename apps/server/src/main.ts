@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { loadServerConfig, type ServerConfig } from './config/env.js';
@@ -52,10 +53,20 @@ export function startAiloraServer(
     redactValue: (val) => redactor.redactValue(val),
   });
 
-  const vault = new SealedVault(join(config.dataDir, 'vault', 'vault.enc'), redactor);
-  if (config.masterKey) {
-    vault.unlockOrCreate(config.masterKey);
+  const vaultDir = join(config.dataDir, 'vault');
+  mkdirSync(vaultDir, { recursive: true });
+  const vault = new SealedVault(join(vaultDir, 'vault.enc'), redactor);
+  let resolvedMasterKey = config.masterKey;
+  if (!resolvedMasterKey) {
+    const localSealPath = join(vaultDir, '.local-seal.key');
+    if (existsSync(localSealPath)) {
+      resolvedMasterKey = readFileSync(localSealPath, 'utf8').trim();
+    } else {
+      resolvedMasterKey = randomBytes(32).toString('hex');
+      writeFileSync(localSealPath, `${resolvedMasterKey}\n`, { encoding: 'utf8', mode: 0o600 });
+    }
   }
+  vault.unlockOrCreate(resolvedMasterKey);
 
   const catalog: TierCatalog = customCatalog ?? {
     fast_cheap: [
@@ -149,6 +160,7 @@ export function startAiloraServer(
     gateway,
     logger,
     secureCookies: config.nodeEnv === 'production',
+    dataDir: config.dataDir,
     staticDir: resolvedStaticDir,
     scheduler,
     onRunSpawned: triggerRunDrain,
