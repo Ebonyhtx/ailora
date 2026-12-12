@@ -10,7 +10,11 @@
     "node": ">=24.0.0"
   },
   "scripts": {
-    "dev": "turbo run dev",
+    "dev": "node scripts/dev.mjs",
+    "dev:fresh": "node scripts/dev.mjs --fresh",
+    "dev:prod": "node scripts/dev.mjs --prod",
+    "dev:server": "pnpm --filter @ailora/server dev",
+    "dev:web": "pnpm --filter @ailora/web dev",
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
     "lint": "eslint . && prettier --check .",

@@ -1,26 +1,33 @@
 # syntax=docker/dockerfile:1.7
-# Ailora Brain Core Container Template (Debian glibc ABI matching sqlite-vec)
-# Multi-stage template wired to deploy/compose.yaml once apps/server & apps/web exist.
+# Ailora Brain Core Container Image (Debian glibc ABI matching node:sqlite & sqlite-vec)
 
 FROM node:24-slim AS base
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
-RUN corepack enable
+RUN corepack enable && corepack prepare pnpm@10.33.2 --activate
 
 FROM base AS builder
 WORKDIR /app
-COPY pnpm-workspace.yaml package.json pnpm-lock.yaml* turbo.json tsconfig.base.json ./
-# COPY packages/protocol/package.json packages/protocol/
-# COPY packages/design-tokens/package.json packages/design-tokens/
-# COPY packages/core/package.json packages/core/
-# COPY apps/server/package.json apps/server/
-# COPY apps/web/package.json apps/web/
-# RUN pnpm install --frozen-lockfile --prod=false
-# COPY packages packages
-# COPY apps/server apps/server
-# COPY apps/web apps/web
-# RUN pnpm --filter @ailora/server build && pnpm --filter @ailora/web build
-# RUN pnpm --filter @ailora/server --prod deploy /out/server
+COPY pnpm-workspace.yaml package.json pnpm-lock.yaml turbo.json tsconfig.base.json .npmrc ./
+COPY packages/protocol/package.json packages/protocol/
+COPY packages/design-tokens/package.json packages/design-tokens/
+COPY packages/core/package.json packages/core/
+COPY apps/server/package.json apps/server/
+COPY apps/web/package.json apps/web/
+COPY services/sandbox-broker/package.json services/sandbox-broker/
+RUN pnpm install --frozen-lockfile --prod=false
+
+COPY packages packages
+COPY apps/server apps/server
+COPY apps/web apps/web
+RUN pnpm --filter @ailora/protocol build \
+  && pnpm --filter @ailora/design-tokens build \
+  && pnpm --filter @ailora/core build \
+  && pnpm --filter @ailora/server build \
+  && pnpm --filter @ailora/web build
+RUN pnpm --filter @ailora/server --prod --legacy deploy /out/server \
+  && test -f /out/server/dist/main.js \
+  && test -d /out/server/dist/db/migrations
 
 FROM gcr.io/distroless/nodejs24-debian12:nonroot AS runtime
 WORKDIR /app
@@ -29,8 +36,8 @@ ENV AILORA_PORT=8080
 ENV AILORA_HOST=0.0.0.0
 ENV AILORA_DATA_DIR=/var/lib/ailora
 
-# COPY --from=builder /out/server /app
-# COPY --from=builder /app/apps/web/dist /app/public
+COPY --from=builder /out/server /app
+COPY --from=builder /app/apps/web/dist /app/public
 
 EXPOSE 8080
 USER nonroot

@@ -17,6 +17,7 @@ coverage/
 *.age
 /vault/
 .ailora-data/
+.ailora-dev-data/
 *.enc
 
 # Runtime Data & SQLite Artifacts

@@ -1,26 +1,36 @@
 # syntax=docker/dockerfile:1.7
-# Ailora Sandbox Broker Container Template
+# Ailora Sandbox Broker Container Image
 # Sole service accessing /var/run/docker.sock; enforces --network=none & --cap-drop=ALL on spawns.
 
 FROM node:24-slim AS base
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
-RUN corepack enable
+RUN corepack enable && corepack prepare pnpm@10.33.2 --activate
 
 FROM base AS builder
 WORKDIR /app
-COPY pnpm-workspace.yaml package.json pnpm-lock.yaml* turbo.json tsconfig.base.json ./
-# COPY services/sandbox-broker/package.json services/sandbox-broker/
-# RUN pnpm install --frozen-lockfile --prod=false
-# COPY services/sandbox-broker services/sandbox-broker
-# RUN pnpm --filter @ailora/sandbox-broker build && pnpm --filter @ailora/sandbox-broker --prod deploy /out/broker
+COPY pnpm-workspace.yaml package.json pnpm-lock.yaml turbo.json tsconfig.base.json .npmrc ./
+COPY packages/protocol/package.json packages/protocol/
+COPY packages/design-tokens/package.json packages/design-tokens/
+COPY packages/core/package.json packages/core/
+COPY apps/server/package.json apps/server/
+COPY apps/web/package.json apps/web/
+COPY services/sandbox-broker/package.json services/sandbox-broker/
+RUN pnpm install --frozen-lockfile --prod=false
+
+COPY packages/protocol packages/protocol
+COPY services/sandbox-broker services/sandbox-broker
+RUN pnpm --filter @ailora/protocol build \
+  && pnpm --filter @ailora/sandbox-broker build
+RUN pnpm --filter @ailora/sandbox-broker --prod --legacy deploy /out/broker \
+  && test -f /out/broker/dist/server.js
 
 FROM gcr.io/distroless/nodejs24-debian12:nonroot AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 ENV BROKER_PORT=9000
 
-# COPY --from=builder /out/broker /app
+COPY --from=builder /out/broker /app
 
 EXPOSE 9000
 USER nonroot

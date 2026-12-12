@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "files": [
+    "dist"
+  ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -11,6 +14,7 @@
   },
   "scripts": {
     "build": "tsc -b && node -e \"import('node:fs').then(fs=>{fs.mkdirSync('dist/db/migrations',{recursive:true});for(const f of fs.readdirSync('src/db/migrations'))if(f.endsWith('.sql'))fs.copyFileSync('src/db/migrations/'+f,'dist/db/migrations/'+f);})\"",
+    "dev": "node --watch --watch-path=dist dist/main.js",
     "start": "node dist/main.js",
     "typecheck": "tsc --noEmit -p tsconfig.typecheck.json",
     "test": "vitest run"
