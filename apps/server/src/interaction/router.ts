@@ -4,7 +4,12 @@ import { AiloraError, safeJsonParse, type FocusMode } from '@ailora/protocol';
 import { appendEventLog, withImmediateTx } from '../db/index.js';
 import { buildPrefixStablePrompt, type ModelGateway } from '../llm/index.js';
 import type { RunRow, RunStore } from '../orchestrator/index.js';
-import type { IdentityDocRow, MemorySteward } from '../steward/index.js';
+import {
+  inferPresetFromLookPrompt,
+  updateCharacterState,
+  type IdentityDocRow,
+  type MemorySteward,
+} from '../steward/index.js';
 import type { RealtimeWsHub } from './ws-hub.js';
 
 export interface MessageRow {
@@ -38,13 +43,22 @@ export interface HandleTurnOutcome {
 function classifyTurnMode(
   text: string,
   forceDurable?: boolean,
-): 'spark' | 'durable_run' | 'direct' {
+): 'spark' | 'durable_run' | 'persona' | 'direct' {
   if (forceDurable) return 'durable_run';
   const trimmed = text.trim();
   if (/^(?:\/spark\s+|记一下[:：\s]*)/i.test(trimmed)) {
     return 'spark';
   }
-  if (/^(?:\/run\s+|帮我(?:定时|每天|每周|在后台|自动|调研并整理|创建画板))/i.test(trimmed)) {
+  if (
+    /^(?:把虚拟形象改成|更改虚拟形象[:：\s]*|Change companion (?:persona )?look to)/i.test(trimmed)
+  ) {
+    return 'persona';
+  }
+  if (
+    /^(?:\/run\s+|帮我(?:定时|每天|每周|在后台|自动|调研并整理|加一个?画板|建一个?画板|做个?画板|新建画板|创建画板)|Help me create a board)/i.test(
+      trimmed,
+    )
+  ) {
     return 'durable_run';
   }
   return 'direct';
@@ -132,6 +146,7 @@ export class DualModeTurnRouter {
     private readonly steward: MemorySteward,
     private readonly gateway: ModelGateway,
     private readonly wsHub?: RealtimeWsHub | undefined,
+    private readonly onRunSpawned?: (() => void) | undefined,
   ) {}
 
   stopThreadGeneration(
@@ -227,7 +242,55 @@ export class DualModeTurnRouter {
       };
     }
 
+    if (mode === 'persona') {
+      const lookDesc =
+        cleanText
+          .replace(
+            /^(?:把虚拟形象改成|更改虚拟形象[:：\s]*|Change companion (?:persona )?look to)\s*/i,
+            '',
+          )
+          .trim() || 'quiet minimalist desk companion';
+      const inferred = inferPresetFromLookPrompt(lookDesc);
+      const updated = updateCharacterState(this.db, {
+        preset_id: inferred.preset_id,
+        video_companion_enabled: inferred.video_companion_enabled,
+        style_note: lookDesc,
+        nowIso,
+      });
+
+      const presetLabelMap: Readonly<Record<string, string>> = {
+        companion: '素笺默认小像',
+        orb: '案头微光星环',
+        cat: '案头伏案小猫',
+        bot: '极简小书童',
+        fox: '纸砚小狐',
+        moon: '窗边半月',
+      };
+      const appliedLabel =
+        presetLabelMap[updated.character.avatar.preset_id ?? 'companion'] ?? '素笺定制小像';
+
+      const replyMsg = this.insertMessage(
+        input.threadId,
+        'ailora',
+        {
+          text: `好，我把桌角小像换成了「${appliedLabel}」（${lookDesc}），这就立在纸面左缘陪着你。`,
+        },
+        { nowIso },
+      );
+      this.wsHub?.flushPendingEvents();
+      return {
+        deduplicated: false,
+        kind: 'direct_reply',
+        userMessage: userMsg,
+        replyMessage: replyMsg,
+      };
+    }
+
     if (mode === 'durable_run') {
+      const isBoardIntent = /^(?:帮我(?:加|建|做|新建|创建)一个?画板|Help me create a board)/i.test(
+        cleanText,
+      );
+      const cleanIntent = cleanText.replace(/^\/run\s+/i, '');
       const spawned = this.runStore.spawnRun(
         {
           schema_version: '1.0',
@@ -235,8 +298,10 @@ export class DualModeTurnRouter {
           trace_id: traceId,
           thread_id: input.threadId,
           session_key: `ailora:web:${input.threadId}`,
-          title: cleanText.replace(/^\/run\s+/i, '').slice(0, 64),
-          intent: cleanText.replace(/^\/run\s+/i, ''),
+          title: isBoardIntent
+            ? `创建画板 · ${cleanIntent.slice(0, 24)}`
+            : cleanIntent.slice(0, 64),
+          intent: cleanIntent,
           acceptance_criteria: [],
           mode: 'react',
           credential_scope: [],
@@ -254,16 +319,39 @@ export class DualModeTurnRouter {
       const replyMsg = this.insertMessage(
         input.threadId,
         'ailora',
-        { text: '好，这件事我已记入任务，安安静静在台下替你推进。' },
+        {
+          text: isBoardIntent
+            ? '好，我这就到台下给你铺一块新的画板，稍候马上放到顶栏。'
+            : '好，这件事我已记入任务，安安静静在台下替你推进。',
+        },
         { runId: spawned.run.id, nowIso },
       );
       this.wsHub?.flushPendingEvents();
+      this.onRunSpawned?.();
       return {
         deduplicated: false,
         kind: 'durable_run',
         userMessage: userMsg,
         replyMessage: replyMsg,
         run: spawned.run,
+      };
+    }
+
+    if (!this.gateway.isTierReady('balanced')) {
+      const replyMsg = this.insertMessage(
+        input.threadId,
+        'ailora',
+        {
+          text: '我已收下这句话。目前还没有配置可用的大模型密钥，你可以点开右上角「设置 -> 模型与密钥」，解开本地 Vault 并填好 API Key；配妥后我就能实时为你回信并调用模型干活。',
+        },
+        { nowIso },
+      );
+      this.wsHub?.flushPendingEvents();
+      return {
+        deduplicated: false,
+        kind: 'direct_reply',
+        userMessage: userMsg,
+        replyMessage: replyMsg,
       };
     }
 

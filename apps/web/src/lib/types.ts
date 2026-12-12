@@ -222,4 +222,71 @@ export interface CompanionVideoSetting {
   readonly enabled: boolean;
 }
 
+export type PresetAvatarId = 'companion' | 'orb' | 'cat' | 'bot' | 'fox' | 'moon';
+
+export interface CharacterViewState {
+  readonly character: {
+    readonly display_name: string;
+    readonly avatar: {
+      readonly kind: 'preset' | 'custom_file';
+      readonly preset_id?: PresetAvatarId | undefined;
+      readonly video_companion_enabled: boolean;
+    };
+  };
+  readonly style_note: string;
+}
+
+export type ProviderKind = 'openai' | 'anthropic' | 'google' | 'openai_compatible';
+
+export interface ModelRouteConfig {
+  readonly provider: ProviderKind;
+  readonly modelId: string;
+  readonly credentialHandle: string;
+  readonly baseUrl?: string | undefined;
+  readonly allowPrivateHost?: boolean | undefined;
+  readonly inputCostPer1M: number;
+  readonly outputCostPer1M: number;
+}
+
+export interface TierCatalogConfig {
+  readonly fast_cheap?: readonly ModelRouteConfig[] | undefined;
+  readonly balanced?: readonly ModelRouteConfig[] | undefined;
+  readonly deep?: readonly ModelRouteConfig[] | undefined;
+  readonly embedding?: readonly ModelRouteConfig[] | undefined;
+}
+
+export interface ModelConfigState {
+  readonly vault_unlocked: boolean;
+  readonly configured_handles: readonly string[];
+  readonly catalog: TierCatalogConfig;
+}
+
+export interface UsageSummaryItem {
+  readonly plane: string;
+  readonly provider: string;
+  readonly model: string;
+  readonly calls: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly costUsd: number;
+}
+
+export type BuiltInSopId = 'sop.digest.daily' | 'sop.review.weekly' | 'sop.library.triage';
+
+export interface BuiltInSopSummary {
+  readonly sop_id: BuiltInSopId;
+  readonly title_zh: string;
+  readonly title_en: string;
+  readonly description: string;
+}
+
+export interface RoutineRecord {
+  readonly id: string;
+  readonly title: string;
+  readonly cron_expr: string;
+  readonly sop_id: string;
+  readonly enabled: number;
+  readonly next_run_at: string;
+}
+
 export type ActivePresence = PresenceState;

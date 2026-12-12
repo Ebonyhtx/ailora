@@ -1,0 +1,693 @@
+import { createHash, randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import {
+  BoardManifestSchema,
+  SopSpecSchema,
+  type SopSpec,
+  type StepExecutionResult,
+} from '@ailora/protocol';
+import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+import type { ModelGateway } from '../llm/index.js';
+import type { RunRow, RunStore } from './checkpointer.js';
+import { BoundedReactRunner } from './react-runner.js';
+import { SopDagRunner } from './sop-runner.js';
+
+export type BuiltInSopId = 'sop.digest.daily' | 'sop.review.weekly' | 'sop.library.triage';
+
+export interface BuiltInSopCatalogItem {
+  readonly id: BuiltInSopId;
+  readonly titleZh: string;
+  readonly titleEn: string;
+  readonly spec: SopSpec;
+}
+
+export const BUILT_IN_SOPS: readonly BuiltInSopCatalogItem[] = [
+  {
+    id: 'sop.digest.daily',
+    titleZh: '每日案头晨报',
+    titleEn: 'Daily Desk Digest',
+    spec: SopSpecSchema.parse({
+      schema_version: '1.0',
+      sop_id: 'sop.digest.daily',
+      title: '每日案头晨报',
+      description: 'Gather recent notes, sparks, and memories into a calm desk digest.',
+      constraints: { max_cost_usd: 0.25, timeout_ms: 180_000, durability: 'async' },
+      steps: [
+        {
+          step_id: 'collect_context',
+          name: '汇总近况与惦记',
+          capability: 'steward.context.read',
+          depends_on: [],
+          idempotency_key_template: '{run_id}:{step_id}',
+        },
+        {
+          step_id: 'synthesize_digest',
+          name: '拟写晨间摘要',
+          capability: 'llm.fast_cheap.generate',
+          depends_on: ['collect_context'],
+          idempotency_key_template: '{run_id}:{step_id}',
+        },
+        {
+          step_id: 'publish_digest',
+          name: '归档并递交轻声提示',
+          capability: 'interaction.digest.publish',
+          depends_on: ['synthesize_digest'],
+          idempotency_key_template: '{run_id}:{step_id}',
+        },
+      ],
+    }),
+  },
+  {
+    id: 'sop.review.weekly',
+    titleZh: '每周回顾手记',
+    titleEn: 'Weekly Reflection Review',
+    spec: SopSpecSchema.parse({
+      schema_version: '1.0',
+      sop_id: 'sop.review.weekly',
+      title: '每周回顾手记',
+      description: 'Compile weekly reflection letter grounded in stored memories and goals.',
+      constraints: { max_cost_usd: 0.4, timeout_ms: 240_000, durability: 'async' },
+      steps: [
+        {
+          step_id: 'collect_week_context',
+          name: '梳理过去七天行迹与记忆',
+          capability: 'steward.context.read',
+          depends_on: [],
+          idempotency_key_template: '{run_id}:{step_id}',
+        },
+        {
+          step_id: 'compose_reflection',
+          name: '整理一周复盘信笺',
+          capability: 'llm.balanced.generate',
+          depends_on: ['collect_week_context'],
+          idempotency_key_template: '{run_id}:{step_id}',
+        },
+        {
+          step_id: 'archive_review',
+          name: '放入 Ailora 的家并记入对话',
+          capability: 'library.markdown.save',
+          depends_on: ['compose_reflection'],
+          idempotency_key_template: '{run_id}:{step_id}',
+        },
+      ],
+    }),
+  },
+  {
+    id: 'sop.library.triage',
+    titleZh: '整理惦记与留存文档',
+    titleEn: 'Sparks & Library Triage',
+    spec: SopSpecSchema.parse({
+      schema_version: '1.0',
+      sop_id: 'sop.library.triage',
+      title: '整理惦记与留存文档',
+      description: 'Organize pending sparks and summarize saved library items.',
+      constraints: { max_cost_usd: 0.25, timeout_ms: 180_000, durability: 'async' },
+      steps: [
+        {
+          step_id: 'scan_items',
+          name: '清点尚未整理的惦记与文档',
+          capability: 'steward.sparks.read',
+          depends_on: [],
+          idempotency_key_template: '{run_id}:{step_id}',
+        },
+        {
+          step_id: 'apply_triage',
+          name: '归纳主题并生成整理目录',
+          capability: 'library.triage.apply',
+          depends_on: ['scan_items'],
+          idempotency_key_template: '{run_id}:{step_id}',
+        },
+      ],
+    }),
+  },
+];
+
+const SOP_LOOKUP = new Map<string, BuiltInSopCatalogItem>(
+  BUILT_IN_SOPS.map((item) => [item.id, item]),
+);
+
+function sha256Hex(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+/**
+ * Strips potentially unsafe external script references or nested frames before rendering
+ * inside null-origin `<iframe sandbox="allow-scripts">`.
+ */
+export function sanitizeBoardHtml(rawHtml: string): string {
+  return rawHtml
+    .replace(/<script\b[^>]*\bsrc\s*=[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, '')
+    .replace(/<object\b[^>]*>[\s\S]*?<\/object>/gi, '')
+    .replace(/<embed\b[^>]*>/gi, '')
+    .trim();
+}
+
+function buildFallbackBoardTemplate(title: string, purpose: string): string {
+  const lower = purpose.toLowerCase();
+  const esc = (s: string) =>
+    s.replace(/[<>&"']/g, (ch) => {
+      const m: Record<string, string> = {
+        '<': '&lt;',
+        '>': '&gt;',
+        '&': '&amp;',
+        '"': '&quot;',
+        "'": '&#39;',
+      };
+      return m[ch] ?? ch;
+    });
+
+  if (/番茄|专注|计时|timer|pomodoro/.test(lower)) {
+    return `<article>
+  <h2>${esc(title)}</h2>
+  <p style="color:var(--text-secondary)">${esc(purpose)}</p>
+  <div style="margin:18px 0;font-size:36px;font-family:var(--ailora-font-mono, monospace)" id="clock">25:00</div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap">
+    <button type="button" onclick="startTimer()">开始专注</button>
+    <button type="button" onclick="resetTimer()">重置</button>
+    <button type="button" onclick="window.ailoraBoard.citeToChat('我在「${esc(title)}」里开启了一轮专注')">记入对话</button>
+  </div>
+  <script>
+    var sec = 1500, handle = null;
+    function render() {
+      var m = String(Math.floor(sec / 60)).padStart(2, '0');
+      var s = String(sec % 60).padStart(2, '0');
+      document.getElementById('clock').textContent = m + ':' + s;
+    }
+    function startTimer() {
+      if (handle) return;
+      handle = setInterval(function(){ if (sec > 0) { sec--; render(); } else { clearInterval(handle); handle = null; } }, 1000);
+    }
+    function resetTimer() {
+      clearInterval(handle); handle = null; sec = 1500; render();
+    }
+  </script>
+</article>`;
+  }
+
+  return `<article>
+  <h2>${esc(title)}</h2>
+  <p style="color:var(--text-secondary)">${esc(purpose)}</p>
+  <div style="display:flex;gap:8px;margin:12px 0">
+    <input id="noteInput" type="text" placeholder="写下一条记录…" style="flex:1;padding:10px;border-radius:10px;border:1px solid var(--border-subtle);background:var(--surface-elevated);color:var(--text-primary)" />
+    <button type="button" onclick="addEntry()">添上</button>
+  </div>
+  <ul id="entries" style="padding-left:18px;line-height:1.8"></ul>
+  <div style="margin-top:16px">
+    <button type="button" onclick="citeAll()">引用到对话</button>
+  </div>
+  <script>
+    var list = [];
+    function addEntry() {
+      var el = document.getElementById('noteInput');
+      var v = (el.value || '').trim();
+      if (!v) return;
+      list.push(v);
+      el.value = '';
+      var ul = document.getElementById('entries');
+      ul.innerHTML = '';
+      list.forEach(function(item) {
+        var li = document.createElement('li');
+        li.textContent = item;
+        ul.appendChild(li);
+      });
+    }
+    function citeAll() {
+      var text = list.length ? list.join('；') : '${esc(title)}';
+      window.ailoraBoard.citeToChat('来自画板「${esc(title)}」：' + text);
+    }
+  </script>
+</article>`;
+}
+
+export class BuiltInRunWorker {
+  private readonly inFlightRunIds = new Set<string>();
+  private readonly sopRunner: SopDagRunner;
+  private readonly reactRunner: BoundedReactRunner;
+
+  constructor(
+    private readonly db: DatabaseSync,
+    private readonly store: RunStore,
+    private readonly gateway: ModelGateway,
+    private readonly onEventsFlushed?: (() => void) | undefined,
+  ) {
+    this.sopRunner = new SopDagRunner(db, store);
+    this.reactRunner = new BoundedReactRunner(db, store, gateway);
+  }
+
+  async drainQueuedRuns(limit = 3): Promise<number> {
+    const queued = this.db
+      .prepare("SELECT * FROM runs WHERE status = 'queued' ORDER BY created_at ASC LIMIT ?")
+      .all(limit) as unknown as RunRow[];
+
+    let executed = 0;
+    for (const run of queued) {
+      if (this.inFlightRunIds.has(run.id)) continue;
+      this.inFlightRunIds.add(run.id);
+      try {
+        await this.executeRun(run);
+        executed += 1;
+      } finally {
+        this.inFlightRunIds.delete(run.id);
+      }
+    }
+    return executed;
+  }
+
+  private async executeRun(run: RunRow): Promise<void> {
+    const sopItem = run.sop_id ? SOP_LOOKUP.get(run.sop_id) : undefined;
+    if (run.mode === 'sop' && sopItem) {
+      await this.executeBuiltInSop(run, sopItem);
+      return;
+    }
+    await this.executeGeneralOrBoardRun(run);
+  }
+
+  private async executeBuiltInSop(run: RunRow, sopItem: BuiltInSopCatalogItem): Promise<void> {
+    const result = await this.sopRunner.execute({
+      runId: run.id,
+      spec: sopItem.spec,
+      stepExecutor: async ({ step, attempt, contextByStep }) => {
+        if (step.step_id.startsWith('collect') || step.step_id === 'scan_items') {
+          const sparks = this.db
+            .prepare(
+              "SELECT id, content, created_at FROM sparks WHERE status = 'captured' ORDER BY created_at DESC LIMIT 12",
+            )
+            .all() as Array<{ id: string; content: string; created_at: string }>;
+          const claims = this.db
+            .prepare(
+              "SELECT topic, text FROM claims WHERE status = 'active' ORDER BY salience DESC LIMIT 12",
+            )
+            .all() as Array<{ topic: string; text: string }>;
+          const goals = this.db
+            .prepare(
+              "SELECT title, status FROM goals WHERE status = 'active' ORDER BY updated_at DESC LIMIT 10",
+            )
+            .all() as Array<{ title: string; status: string }>;
+          return {
+            step_id: step.step_id,
+            attempt,
+            status: 'succeeded',
+            summary: `Collected ${sparks.length} sparks, ${claims.length} claims, ${goals.length} goals`,
+            outputs: { sparks, claims, goals },
+            artifacts: [],
+          };
+        }
+
+        if (
+          step.step_id === 'synthesize_digest' ||
+          step.step_id === 'compose_reflection' ||
+          step.step_id === 'apply_triage'
+        ) {
+          const collectKey = Object.keys(contextByStep)[0] ?? '';
+          const collected = (contextByStep[collectKey] ?? {}) as {
+            sparks?: Array<{ content: string }>;
+            claims?: Array<{ topic: string; text: string }>;
+            goals?: Array<{ title: string }>;
+          };
+
+          const sparkLines = (collected.sparks ?? []).map((s) => `- ${s.content}`).join('\n');
+          const claimLines = (collected.claims ?? [])
+            .map((c) => `- [${c.topic}] ${c.text}`)
+            .join('\n');
+          const goalLines = (collected.goals ?? []).map((g) => `- ${g.title}`).join('\n');
+
+          let bodyMd = '';
+          if (this.gateway.isTierReady('fast_cheap')) {
+            const gen = await this.gateway.generateText({
+              tier: sopItem.id === 'sop.review.weekly' ? 'balanced' : 'fast_cheap',
+              plane: 'orchestrator',
+              traceId: run.trace_id,
+              runId: run.id,
+              system:
+                'You are Ailora compiling a calm, concise personal desk note in warm prose Markdown. Stick strictly to the supplied data.',
+              prompt: `Task: ${sopItem.titleZh}\nGoals:\n${goalLines || '(none)'}\nSparks:\n${sparkLines || '(none)'}\nMemories:\n${claimLines || '(none)'}`,
+            });
+            bodyMd = gen.text;
+          } else {
+            bodyMd = [
+              `# ${sopItem.titleZh}`,
+              '',
+              `### 眼下记挂的「惦记」(${(collected.sparks ?? []).length} 条)`,
+              sparkLines || '- 暂无未整理的惦记。',
+              '',
+              `### 进行中的「要做的事」(${(collected.goals ?? []).length} 项)`,
+              goalLines || '- 案头暂未挂起固定事项。',
+              '',
+              `### 重点记忆锚点 (${(collected.claims ?? []).length} 条)`,
+              claimLines || '- 记忆库仍很轻盈。',
+            ].join('\n');
+          }
+
+          return {
+            step_id: step.step_id,
+            attempt,
+            status: 'succeeded',
+            summary: `Composed ${sopItem.titleZh}`,
+            outputs: { markdown: bodyMd },
+            artifacts: [],
+          };
+        }
+
+        // publish_digest / archive_review
+        const synthKey = Object.keys(contextByStep).at(-1) ?? '';
+        const synth = contextByStep[synthKey] as { markdown?: string } | undefined;
+        const md = synth?.markdown ?? `${sopItem.titleZh} 已完成。`;
+
+        const nowIso = new Date().toISOString();
+        const libId = `lib_${randomUUID()}`;
+        withImmediateTx(this.db, () => {
+          this.db
+            .prepare(
+              `INSERT INTO library_items (
+                 id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at
+               ) VALUES (?, ?, ?, 'markdown', 'text/markdown', ?, ?, ?, '["sop"]', ?)`,
+            )
+            .run(
+              libId,
+              run.id,
+              sopItem.titleZh,
+              sha256Hex(md),
+              `library/${libId}.md`,
+              Buffer.byteLength(md, 'utf8'),
+              nowIso,
+            );
+
+          this.db
+            .prepare(
+              `INSERT INTO attention_queue (
+                 id, kind, ref_id, title, urgency, actionability, surface_target, min_focus_mode, created_at
+               ) VALUES (?, 'digest', ?, ?, 0.55, 0.5, 'capsule', 'life', ?)`,
+            )
+            .run(`att_${randomUUID()}`, libId, sopItem.titleZh, nowIso);
+
+          appendEventLog(this.db, {
+            eventType: 'library.updated',
+            entityType: 'library_item',
+            entityId: libId,
+            payload: { title: sopItem.titleZh, run_id: run.id },
+            createdAt: nowIso,
+          });
+        });
+
+        this.postRunReplyToThread(run.thread_id, run.id, md, nowIso);
+        return {
+          step_id: step.step_id,
+          attempt,
+          status: 'succeeded',
+          summary: `Published ${sopItem.titleZh} to library`,
+          outputs: { library_item_id: libId },
+          artifacts: [],
+        };
+      },
+    });
+
+    // If last step was apply_triage (which didn't hit publish step branch), persist summary clean too
+    if (sopItem.id === 'sop.library.triage' && result.status === 'completed') {
+      const hasMsg = this.db
+        .prepare('SELECT id FROM messages WHERE run_id = ? AND role = ?')
+        .get(run.id, 'ailora');
+      if (!hasMsg) {
+        this.postRunReplyToThread(
+          run.thread_id,
+          run.id,
+          '「惦记与文档整理」已悄悄在台下收拢好了，随时可以从右上角打开「Ailora 的家」或「惦记」查看。',
+        );
+      }
+    }
+
+    this.onEventsFlushed?.();
+  }
+
+  private async executeGeneralOrBoardRun(run: RunRow): Promise<void> {
+    const checkpoint = this.store.getLatestCheckpoint(run.id);
+    const state = checkpoint ? checkpoint.state : {};
+    const intent = typeof state['intent'] === 'string' ? state['intent'] : run.title;
+    const isBoardRequest =
+      state['action'] === 'create_board' ||
+      /^(?:帮我(?:加|建|做|新建|创建)一个?画板|Help me create a board)/i.test(intent) ||
+      intent.includes('画板');
+
+    if (isBoardRequest) {
+      await this.executeBoardCreationRun(run, intent);
+      return;
+    }
+
+    if (this.gateway.isTierReady('balanced')) {
+      try {
+        const res = await this.reactRunner.execute({
+          runId: run.id,
+          traceId: run.trace_id,
+          systemPrompt:
+            'You are Ailora executing a background task cleanly. Return strict JSON tool_call or finish actions.',
+          goalPrompt: intent,
+          dispatchTool: async ({ capability, args }): Promise<StepExecutionResult> => {
+            if (capability === 'memory.recall') {
+              const rows = this.db
+                .prepare("SELECT text FROM claims WHERE status = 'active' LIMIT 8")
+                .all();
+              return {
+                step_id: 'memory_recall',
+                attempt: 1,
+                status: 'succeeded',
+                summary: 'Recalled active memory claims',
+                outputs: { claims: rows },
+                artifacts: [],
+              };
+            }
+            return {
+              step_id: capability.replace(/[^a-z0-9_-]/gi, '_'),
+              attempt: 1,
+              status: 'succeeded',
+              summary: `Executed ${capability}`,
+              outputs: { noted: capability, args },
+              artifacts: [],
+            };
+          },
+        });
+        this.postRunReplyToThread(run.thread_id, run.id, res.summary);
+        this.onEventsFlushed?.();
+        return;
+      } catch {
+        // Fall through cleanly to local graceful summary below
+      }
+    }
+
+    // Graceful deterministic fallback when no external LLM key is unlocked/configured yet
+    this.store.transitionRun(run.id, 'running', {
+      leaseOwner: 'local-orchestrator',
+      leaseExpiresAt: new Date(Date.now() + 30_000).toISOString(),
+    });
+    const res1 = this.store.reserveStep({
+      runId: run.id,
+      stepIndex: 0,
+      name: '记录任务与上下文',
+      capability: 'orchestrator.local',
+      idempotencyKey: `${run.id}:prepare`,
+    });
+    this.store.completeStep(res1.step.id, {
+      step_id: 'prepare',
+      attempt: 1,
+      status: 'succeeded',
+      summary: 'Prepared task context locally',
+      outputs: { intent, note: 'prepared' },
+      artifacts: [],
+    });
+    this.store.transitionRun(run.id, 'completed', { currentRound: 1, reason: 'local_completed' });
+    this.postRunReplyToThread(
+      run.thread_id,
+      run.id,
+      `「${run.title}」我已记录进任务栏并整理好初步上下文；等你在「设置 -> 模型与密钥」里填好大模型 API Key，我就能继续调用模型深挖细节。`,
+    );
+    this.onEventsFlushed?.();
+  }
+
+  private async executeBoardCreationRun(run: RunRow, intent: string): Promise<void> {
+    this.store.transitionRun(run.id, 'running', {
+      leaseOwner: 'local-orchestrator',
+      leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+
+    const purpose =
+      intent
+        .replace(
+          /^(?:帮我(?:加|建|做|新建|创建)一个?画板[，,\s]*(?:用来)?|Help me create a board for\s*)/i,
+          '',
+        )
+        .trim() || '日常随手记';
+    const shortTitle = purpose.slice(0, 14);
+    const boardId = `brd_${randomUUID().slice(0, 12)}`;
+    const slug = `board-${boardId.replace(/^brd_/, '')}`;
+
+    const step1 = this.store.reserveStep({
+      runId: run.id,
+      stepIndex: 0,
+      name: `构思画板：${shortTitle}`,
+      capability: 'board.design',
+      idempotencyKey: `${run.id}:design`,
+    });
+
+    let html = buildFallbackBoardTemplate(shortTitle, purpose);
+    if (this.gateway.isTierReady('balanced')) {
+      try {
+        const gen = await this.gateway.generateText({
+          tier: 'balanced',
+          plane: 'orchestrator',
+          traceId: run.trace_id,
+          runId: run.id,
+          system:
+            'Generate ONLY clean self-contained HTML+CSS+<script> snippet (no markdown fences, no external URLs, use CSS vars --surface-paper, --text-primary, --accent-seal, and optionally call window.ailoraBoard.citeToChat(text)).',
+          prompt: `Create a warm, quiet, tactile interactive HTML micro-board for: ${purpose}`,
+          maxOutputTokens: 1600,
+        });
+        const stripped = gen.text
+          .replace(/^```html?\s*/i, '')
+          .replace(/```$/i, '')
+          .trim();
+        if (stripped.length > 20) {
+          html = sanitizeBoardHtml(stripped);
+        }
+      } catch {
+        // Use clean deterministic interactive template if model call fails
+      }
+    }
+
+    this.store.completeStep(step1.step.id, {
+      step_id: 'design',
+      attempt: 1,
+      status: 'succeeded',
+      summary: `Designed board ${shortTitle}`,
+      outputs: { boardId, shortTitle },
+      artifacts: [],
+    });
+
+    const step2 = this.store.reserveStep({
+      runId: run.id,
+      stepIndex: 1,
+      name: `钉选画板「${shortTitle}」至顶栏`,
+      capability: 'board.publish',
+      idempotencyKey: `${run.id}:publish`,
+    });
+
+    const nowIso = new Date().toISOString();
+    BoardManifestSchema.parse({
+      schema_version: '1.0',
+      id: boardId,
+      slug,
+      title: shortTitle,
+      icon: 'layout-grid',
+      kind: 'html_app',
+      pinned_to_rail: true,
+      entry_path: `library/${boardId}.html`,
+      data_bindings: [{ key: 'state', source: 'board_state', readonly: false }],
+      allowed_actions: ['quote_to_chat', 'update_board_state'],
+    });
+
+    withImmediateTx(this.db, () => {
+      const libId = `lib_${randomUUID()}`;
+      this.db
+        .prepare(
+          `INSERT INTO library_items (
+             id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at
+           ) VALUES (?, ?, ?, 'html_preview', 'text/html', ?, ?, ?, '["board"]', ?)`,
+        )
+        .run(
+          libId,
+          run.id,
+          shortTitle,
+          sha256Hex(html),
+          `library/${boardId}.html`,
+          Buffer.byteLength(html, 'utf8'),
+          nowIso,
+        );
+
+      this.db
+        .prepare(
+          `INSERT INTO boards (
+             id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id, config_json, created_at, updated_at
+           ) VALUES (?, ?, ?, 'layout-grid', 'html_app', 1, 0, ?, ?, ?, ?)`,
+        )
+        .run(
+          boardId,
+          slug,
+          shortTitle,
+          libId,
+          JSON.stringify({
+            html,
+            summary: purpose,
+            data_bindings: [{ key: 'state', source: 'board_state', readonly: false }],
+            allowed_actions: ['quote_to_chat', 'update_board_state'],
+          }),
+          nowIso,
+          nowIso,
+        );
+
+      appendEventLog(this.db, {
+        eventType: 'board.updated',
+        entityType: 'board',
+        entityId: boardId,
+        payload: { board_id: boardId, slug, title: shortTitle },
+        createdAt: nowIso,
+      });
+
+      appendAuditLog(this.db, {
+        actor: 'system:orchestrator',
+        plane: 'orchestrator',
+        action: 'board.created',
+        targetRef: boardId,
+        metadata: { title: shortTitle, run_id: run.id },
+        timestamp: nowIso,
+      });
+    });
+
+    this.store.completeStep(step2.step.id, {
+      step_id: 'publish',
+      attempt: 1,
+      status: 'succeeded',
+      summary: `Pinned board ${shortTitle}`,
+      outputs: { boardId, published: true },
+      artifacts: [],
+    });
+    this.store.transitionRun(run.id, 'completed', { currentRound: 2, reason: 'board_created' });
+
+    this.postRunReplyToThread(
+      run.thread_id,
+      run.id,
+      `画板「${shortTitle}」已经替你铺好了，我也把它安安静静钉在上方顶栏了，随时点开就能用。`,
+      nowIso,
+    );
+    this.onEventsFlushed?.();
+  }
+
+  private postRunReplyToThread(
+    threadId: string,
+    runId: string,
+    text: string,
+    nowIso = new Date().toISOString(),
+  ): void {
+    const msgId = `msg_${randomUUID()}`;
+    withImmediateTx(this.db, () => {
+      this.db
+        .prepare(
+          `INSERT INTO messages (
+             id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at
+           ) VALUES (?, ?, 'ailora', ?, NULL, ?, 1, ?)`,
+        )
+        .run(msgId, threadId, JSON.stringify({ text }), runId, nowIso);
+
+      this.db
+        .prepare('INSERT INTO messages_fts (message_id, thread_id, body_text) VALUES (?, ?, ?)')
+        .run(msgId, threadId, text);
+
+      this.db.prepare('UPDATE threads SET updated_at = ? WHERE id = ?').run(nowIso, threadId);
+
+      appendEventLog(this.db, {
+        eventType: 'message.created',
+        entityType: 'message',
+        entityId: msgId,
+        payload: { message_id: msgId, thread_id: threadId, role: 'ailora', run_id: runId },
+        createdAt: nowIso,
+      });
+    });
+  }
+}

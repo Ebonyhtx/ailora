@@ -2,3 +2,4 @@ export * from './claims.js';
 export * from './projector.js';
 export * from './triage.js';
 export * from './housekeeping.js';
+export * from './character.js';

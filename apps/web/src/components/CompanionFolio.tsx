@@ -4,10 +4,13 @@ import type { FocusMode, PresenceState } from '@ailora/protocol';
 import { formatDeskDate, type CopyBundle } from '../lib/i18n.js';
 import type {
   ApprovalItem,
+  BuiltInSopId,
+  BuiltInSopSummary,
   FolioTab,
   GoalRecord,
   IdentityDocRecord,
   LocaleCode,
+  PresetAvatarId,
   RunRecord,
 } from '../lib/types.js';
 
@@ -17,6 +20,7 @@ export interface CompanionFolioProps {
   readonly presence: PresenceState;
   readonly presenceLabel: string;
   readonly focusMode: FocusMode;
+  readonly presetId?: PresetAvatarId | undefined;
   readonly copy: CopyBundle;
   readonly locale: LocaleCode;
   readonly timezone: string;
@@ -24,10 +28,12 @@ export interface CompanionFolioProps {
   readonly runs: readonly RunRecord[];
   readonly approvals: readonly ApprovalItem[];
   readonly identityDocs: readonly IdentityDocRecord[];
+  readonly builtInSops?: readonly BuiltInSopSummary[] | undefined;
   readonly onChangeTab: (tab: FolioTab) => void;
   readonly onClose: () => void;
   readonly onChangeFocusMode: (mode: FocusMode) => void;
   readonly onInspectRun: (runId: string) => void;
+  readonly onTriggerSop?: ((sopId: BuiltInSopId) => Promise<void>) | undefined;
   readonly onDecideApproval: (
     id: string,
     decision: 'approved' | 'denied',
@@ -54,6 +60,7 @@ export function CompanionFolio({
   presence,
   presenceLabel,
   focusMode,
+  presetId = 'companion',
   copy,
   locale,
   timezone,
@@ -61,10 +68,12 @@ export function CompanionFolio({
   runs,
   approvals,
   identityDocs,
+  builtInSops = [],
   onChangeTab,
   onClose,
   onChangeFocusMode,
   onInspectRun,
+  onTriggerSop,
   onDecideApproval,
   onSaveIdentityDoc,
   onWhisperEditPortrait,
@@ -107,6 +116,7 @@ export function CompanionFolio({
       {/* Header: horizontal companion posture on desktop/mobile Folio */}
       <div
         className="flex items-center justify-between gap-3 px-4 py-3.5"
+        data-preset={presetId}
         style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
       >
         <div className="flex items-center gap-3 min-w-0">
@@ -224,6 +234,25 @@ export function CompanionFolio({
               >
                 {copy.folioTodosTitle}
               </h2>
+              {builtInSops.length > 0 && onTriggerSop ? (
+                <div className="flex flex-wrap gap-1.5 mb-3">
+                  {builtInSops.map((sop) => (
+                    <button
+                      key={sop.sop_id}
+                      type="button"
+                      onClick={() => void onTriggerSop(sop.sop_id)}
+                      className="ailora-hit rounded-full px-3 text-xs font-medium cursor-pointer"
+                      style={{
+                        background: 'var(--ailora-surface-elevated)',
+                        border: '1px solid var(--ailora-border-strong)',
+                        color: 'var(--ailora-text-primary)',
+                      }}
+                    >
+                      {locale === 'en-US' ? sop.title_en : sop.title_zh}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
               {goals.length === 0 ? (
                 <p className="text-sm" style={{ color: 'var(--ailora-text-muted)' }}>
                   {locale === 'en-US' ? 'Everything is quiet.' : '眼下清静，没有挂起的约定。'}

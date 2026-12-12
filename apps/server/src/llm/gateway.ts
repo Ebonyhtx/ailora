@@ -10,6 +10,8 @@ import {
 } from 'ai';
 import { AiloraError } from '@ailora/protocol';
 import { withImmediateTx } from '../db/index.js';
+import { appendAuditLog } from '../db/index.js';
+import { CredentialHandleSchema } from '@ailora/protocol';
 import type { SealedVault, SecretRedactor } from '../vault/index.js';
 import {
   classifyModelError,
@@ -20,6 +22,7 @@ import {
   type ModelTier,
   type TierCatalog,
 } from './catalog.js';
+import { loadPersistedTierCatalog, validateAndPersistTierCatalog } from './config-store.js';
 import { OtelGenAiAdapter } from './otel-adapter.js';
 
 export type ServerPlane = 'interaction' | 'orchestrator' | 'capabilities' | 'steward';
@@ -137,11 +140,96 @@ export class ModelGateway {
   private readonly otel: OtelGenAiAdapter;
   private readonly maxAttemptsPerRoute: number;
   private readonly baseBackoffMs: number;
+  private activeCatalog: TierCatalog;
 
   constructor(private readonly options: ModelGatewayOptions) {
     this.otel = options.otel ?? new OtelGenAiAdapter({ redactor: options.redactor });
     this.maxAttemptsPerRoute = options.maxAttemptsPerRoute ?? 2;
     this.baseBackoffMs = options.baseBackoffMs ?? 150;
+    this.activeCatalog = loadPersistedTierCatalog(options.db) ?? options.catalog;
+  }
+
+  getCatalog(): TierCatalog {
+    return this.activeCatalog;
+  }
+
+  getVaultStatus(): {
+    readonly vault_unlocked: boolean;
+    readonly configured_handles: readonly string[];
+  } {
+    if (!this.options.vault.isUnlocked) {
+      return { vault_unlocked: false, configured_handles: [] };
+    }
+    return {
+      vault_unlocked: true,
+      configured_handles: this.options.vault.listHandles(),
+    };
+  }
+
+  isTierReady(tier: Exclude<ModelTier, 'embedding'>): boolean {
+    const candidates = this.activeCatalog[tier];
+    if (!candidates || candidates.length === 0) return false;
+    if (this.options.resolveLanguageModel) return true;
+    if (!this.options.vault.isUnlocked) return false;
+    const configured = new Set(this.options.vault.listHandles());
+    return candidates.some((c) => configured.has(c.credentialHandle));
+  }
+
+  unlockOrInitializeVault(masterKey: string): {
+    readonly vault_unlocked: boolean;
+    readonly configured_handles: readonly string[];
+  } {
+    this.options.vault.unlockOrCreate(masterKey);
+    appendAuditLog(this.options.db, {
+      actor: 'user',
+      plane: 'vault',
+      action: 'vault.unlocked_via_settings',
+      targetRef: 'vault/vault.enc',
+      metadata: { handle_count: this.options.vault.listHandles().length },
+    });
+    return this.getVaultStatus();
+  }
+
+  setCredential(handle: string, plaintextSecret: string): readonly string[] {
+    const validatedHandle = CredentialHandleSchema.parse(handle);
+    const trimmed = plaintextSecret.trim();
+    if (!trimmed) {
+      throw new AiloraError('ERR_VALIDATION', 'API credential cannot be empty');
+    }
+    this.options.vault.setSecret(validatedHandle, trimmed);
+    appendAuditLog(this.options.db, {
+      actor: 'user',
+      plane: 'vault',
+      action: 'vault.credential.upserted',
+      targetRef: validatedHandle,
+      metadata: { configured: true },
+    });
+    return this.options.vault.listHandles();
+  }
+
+  deleteCredential(handle: string): boolean {
+    const validatedHandle = CredentialHandleSchema.parse(handle);
+    const deleted = this.options.vault.deleteSecret(validatedHandle);
+    if (deleted) {
+      appendAuditLog(this.options.db, {
+        actor: 'user',
+        plane: 'vault',
+        action: 'vault.credential.deleted',
+        targetRef: validatedHandle,
+        metadata: { deleted: true },
+      });
+    }
+    return deleted;
+  }
+
+  async updateCatalog(catalog: TierCatalog): Promise<TierCatalog> {
+    const saved = await validateAndPersistTierCatalog(
+      this.options.db,
+      catalog,
+      this.options.allowPrivateEgressHosts,
+    );
+    this.activeCatalog = saved;
+    return saved;
   }
 
   async generateText(req: GenerateChatRequest): Promise<GenerateChatResponse> {
@@ -427,11 +515,20 @@ export class ModelGateway {
   }
 
   private getCandidates(tier: ModelTier): readonly ModelRouteCandidate[] {
-    const list = this.options.catalog[tier];
+    const list = this.activeCatalog[tier];
     if (!list || list.length === 0) {
       throw new AiloraError('ERR_LLM_INVALID', `No model candidates configured for tier "${tier}"`);
     }
-    return list;
+    if (
+      this.options.resolveLanguageModel ||
+      tier === 'embedding' ||
+      !this.options.vault.isUnlocked
+    ) {
+      return list;
+    }
+    const configured = new Set(this.options.vault.listHandles());
+    const ready = list.filter((c) => configured.has(c.credentialHandle));
+    return ready.length > 0 ? ready : list;
   }
 
   private async getLanguageModel(route: ModelRouteCandidate): Promise<LanguageModel> {

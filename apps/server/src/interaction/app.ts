@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -18,19 +18,22 @@ import {
   AiloraError,
   ApprovalDecisionInputSchema,
   BoardManifestSchema,
+  CredentialHandleSchema,
   CursorPageQuerySchema,
   FocusModeSchema,
   safeJsonParse,
 } from '@ailora/protocol';
 import type { ApprovalGate } from '../approval/index.js';
-import { appendEventLog, withImmediateTx } from '../db/index.js';
-import type { ModelGateway } from '../llm/index.js';
-import type { RunStore } from '../orchestrator/index.js';
-import type {
-  AttentionTriageEngine,
-  IdentityAndMarkdownProjector,
-  IdentityDocKey,
-  MemorySteward,
+import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+import { TierCatalogSchema, type ModelGateway } from '../llm/index.js';
+import { BUILT_IN_SOPS, RoutineScheduler, type RunStore } from '../orchestrator/index.js';
+import {
+  loadCharacterState,
+  updateCharacterState,
+  type AttentionTriageEngine,
+  type IdentityAndMarkdownProjector,
+  type IdentityDocKey,
+  type MemorySteward,
 } from '../steward/index.js';
 import type { AuthAndPairingService, AuthenticatedSession } from './auth.js';
 import { createAiloraLogger } from './logger.js';
@@ -61,6 +64,8 @@ export interface CreateInteractionAppDeps {
   readonly secureCookies?: boolean | undefined;
   readonly allowedOrigins?: readonly string[] | undefined;
   readonly staticDir?: string | undefined;
+  readonly scheduler?: RoutineScheduler | undefined;
+  readonly onRunSpawned?: (() => void) | undefined;
 }
 
 const InviteCreateSchema = z
@@ -815,6 +820,361 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     });
     deps.wsHub.flushPendingEvents();
     return c.json({ ok: true, updated_at: nowIso });
+  });
+
+  app.get('/api/character', (c) => c.json(loadCharacterState(deps.db)));
+
+  app.patch('/api/character', async (c) => {
+    const body = await parseJsonRequest(
+      c,
+      z
+        .object({
+          display_name: z.string().min(1).max(40).optional(),
+          preset_id: z.enum(['companion', 'orb', 'cat', 'bot', 'fox', 'moon']).optional(),
+          video_companion_enabled: z.boolean().optional(),
+          style_note: z.string().max(400).optional(),
+          locale: z.enum(['zh-CN', 'en-US']).optional(),
+        })
+        .strict(),
+    );
+    const updated = updateCharacterState(deps.db, body);
+    deps.wsHub.flushPendingEvents();
+    return c.json(updated);
+  });
+
+  app.get('/api/models/config', (c) => {
+    return c.json({
+      ...deps.gateway.getVaultStatus(),
+      catalog: deps.gateway.getCatalog(),
+    });
+  });
+
+  app.post('/api/models/vault/unlock', async (c) => {
+    const body = await parseJsonRequest(
+      c,
+      z.object({ master_key: z.string().min(16).max(512) }).strict(),
+    );
+    return c.json(deps.gateway.unlockOrInitializeVault(body.master_key));
+  });
+
+  app.put('/api/models/credentials', async (c) => {
+    const body = await parseJsonRequest(
+      c,
+      z
+        .object({
+          handle: CredentialHandleSchema,
+          secret: z.string().min(1).max(2048),
+        })
+        .strict(),
+    );
+    const handles = deps.gateway.setCredential(body.handle, body.secret);
+    return c.json({ ok: true, configured_handles: handles });
+  });
+
+  app.delete('/api/models/credentials/:alias', (c) => {
+    const handle = CredentialHandleSchema.parse(`cred://${c.req.param('alias')}`);
+    const deleted = deps.gateway.deleteCredential(handle);
+    if (!deleted) {
+      throw new AiloraError('ERR_NOT_FOUND', `Credential handle "${handle}" not found`);
+    }
+    return c.json({ ok: true, ...deps.gateway.getVaultStatus() });
+  });
+
+  app.put('/api/models/catalog', async (c) => {
+    const body = await parseJsonRequest(c, z.object({ catalog: TierCatalogSchema }).strict());
+    const saved = await deps.gateway.updateCatalog(
+      body.catalog as Parameters<typeof deps.gateway.updateCatalog>[0],
+    );
+    return c.json({ ok: true, catalog: saved });
+  });
+
+  const routineScheduler = deps.scheduler ?? new RoutineScheduler(deps.db, deps.runStore);
+
+  app.get('/api/routines', (c) => {
+    const routines = deps.db.prepare('SELECT * FROM routines ORDER BY created_at DESC').all();
+    return c.json({
+      built_in_sops: BUILT_IN_SOPS.map((s) => ({
+        sop_id: s.id,
+        title_zh: s.titleZh,
+        title_en: s.titleEn,
+        description: s.spec.description,
+      })),
+      routines,
+    });
+  });
+
+  app.post('/api/routines', async (c) => {
+    const body = await parseJsonRequest(
+      c,
+      z
+        .object({
+          title: z.string().min(1).max(100),
+          cron_expr: z.string().min(3).max(64),
+          sop_id: z.string().regex(/^sop\.[a-z0-9_]+(\.[a-z0-9_]+)+$/),
+          misfire_policy: z.enum(['skip', 'run_once']).optional(),
+        })
+        .strict(),
+    );
+    const created = routineScheduler.registerRoutine({
+      title: body.title,
+      cronExpr: body.cron_expr,
+      sopId: body.sop_id,
+      misfirePolicy: body.misfire_policy,
+    });
+    return c.json(created, 201);
+  });
+
+  app.patch('/api/routines/:id', async (c) => {
+    const body = await parseJsonRequest(c, z.object({ enabled: z.boolean() }).strict());
+    const res = deps.db
+      .prepare('UPDATE routines SET enabled = ? WHERE id = ?')
+      .run(body.enabled ? 1 : 0, c.req.param('id'));
+    if (res.changes === 0) {
+      throw new AiloraError('ERR_NOT_FOUND', `Routine "${c.req.param('id')}" not found`);
+    }
+    return c.json(deps.db.prepare('SELECT * FROM routines WHERE id = ?').get(c.req.param('id')));
+  });
+
+  app.post('/api/routines/trigger', async (c) => {
+    const body = await parseJsonRequest(
+      c,
+      z
+        .object({
+          sop_id: z.enum(['sop.digest.daily', 'sop.review.weekly', 'sop.library.triage']),
+          thread_id: z.string().min(1).optional(),
+        })
+        .strict(),
+    );
+    const sopMeta = BUILT_IN_SOPS.find((s) => s.id === body.sop_id);
+    if (!sopMeta) {
+      throw new AiloraError('ERR_NOT_FOUND', `SOP "${body.sop_id}" not found`);
+    }
+    const nowIso = new Date().toISOString();
+    const spawned = deps.runStore.spawnRun(
+      {
+        schema_version: '1.0',
+        idempotency_key: `manual:${body.sop_id}:${randomUUID()}`,
+        trace_id: c.get('traceId'),
+        thread_id: body.thread_id ?? 'thread_main',
+        session_key: `ailora:sop:${body.sop_id}`,
+        title: sopMeta.titleZh,
+        intent: sopMeta.spec.description,
+        acceptance_criteria: [],
+        mode: 'sop',
+        sop_id: body.sop_id,
+        credential_scope: [],
+        constraints: {
+          max_rounds: Math.max(4, sopMeta.spec.steps.length + 2),
+          max_cost_usd: sopMeta.spec.constraints.max_cost_usd,
+          timeout_ms: sopMeta.spec.constraints.timeout_ms,
+          durability: sopMeta.spec.constraints.durability,
+        },
+        input_refs: [],
+      },
+      nowIso,
+    );
+    deps.wsHub.flushPendingEvents();
+    deps.onRunSpawned?.();
+    return c.json({ run: spawned.run }, 201);
+  });
+
+  app.get('/api/backup/export', (c) => {
+    const snapshotData = {
+      threads: deps.db.prepare('SELECT * FROM threads').all(),
+      messages: deps.db.prepare('SELECT * FROM messages').all(),
+      sparks: deps.db.prepare('SELECT * FROM sparks').all(),
+      goals: deps.db.prepare('SELECT * FROM goals').all(),
+      boards: deps.db.prepare('SELECT * FROM boards').all(),
+      claims: deps.db.prepare('SELECT * FROM claims').all(),
+      identity_docs: deps.db.prepare('SELECT * FROM identity_docs').all(),
+      routines: deps.db.prepare('SELECT * FROM routines').all(),
+      character: loadCharacterState(deps.db),
+    };
+    const serialized = JSON.stringify(snapshotData);
+    const sha256 = createHash('sha256').update(serialized, 'utf8').digest('hex');
+    return c.json({
+      schema_version: '1.0',
+      exported_at: new Date().toISOString(),
+      sha256,
+      note: 'Vault encryption keys and raw API secrets reside solely in vault/vault.enc and are excluded cleanly.',
+      data: snapshotData,
+    });
+  });
+
+  app.post('/api/backup/restore', async (c) => {
+    const body = await parseJsonRequest(
+      c,
+      z
+        .object({
+          schema_version: z.literal('1.0'),
+          data: z
+            .object({
+              threads: z.array(z.record(z.unknown())).default([]),
+              messages: z.array(z.record(z.unknown())).default([]),
+              sparks: z.array(z.record(z.unknown())).default([]),
+              goals: z.array(z.record(z.unknown())).default([]),
+              boards: z.array(z.record(z.unknown())).default([]),
+              claims: z.array(z.record(z.unknown())).default([]),
+              identity_docs: z.array(z.record(z.unknown())).default([]),
+            })
+            .passthrough(),
+        })
+        .passthrough(),
+    );
+
+    const nowIso = new Date().toISOString();
+    const threads = body.data.threads ?? [];
+    const messages = body.data.messages ?? [];
+    const boards = body.data.boards ?? [];
+    const sparks = body.data.sparks ?? [];
+    const goals = body.data.goals ?? [];
+    const identityDocs = body.data.identity_docs ?? [];
+
+    withImmediateTx(deps.db, () => {
+      for (const t of threads) {
+        deps.db
+          .prepare(
+            `INSERT INTO threads (id, kind, title, parent_thread_id, parent_message_id, pinned, archived_at, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at`,
+          )
+          .run(
+            String(t['id']),
+            String(t['kind'] ?? 'branch'),
+            String(t['title'] ?? 'Restored Thread'),
+            (t['parent_thread_id'] as string | null) ?? null,
+            (t['parent_message_id'] as string | null) ?? null,
+            Number(t['pinned'] ?? 0),
+            (t['archived_at'] as string | null) ?? null,
+            String(t['created_at'] ?? nowIso),
+            String(t['updated_at'] ?? nowIso),
+          );
+      }
+      for (const m of messages) {
+        const msgId = String(m['id']);
+        const threadId = String(m['thread_id'] ?? 'thread_main');
+        const contentJson = String(m['content_json'] ?? '{}');
+        deps.db
+          .prepare(
+            `INSERT INTO messages (id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO NOTHING`,
+          )
+          .run(
+            msgId,
+            threadId,
+            String(m['role'] ?? 'ailora'),
+            contentJson,
+            (m['client_mutation_id'] as string | null) ?? null,
+            (m['run_id'] as string | null) ?? null,
+            Number(m['unread'] ?? 0),
+            String(m['created_at'] ?? nowIso),
+          );
+        try {
+          const parsed = JSON.parse(contentJson) as { text?: string };
+          if (typeof parsed.text === 'string' && parsed.text.length > 0) {
+            deps.db.prepare('DELETE FROM messages_fts WHERE message_id = ?').run(msgId);
+            deps.db
+              .prepare(
+                'INSERT INTO messages_fts (message_id, thread_id, body_text) VALUES (?, ?, ?)',
+              )
+              .run(msgId, threadId, parsed.text);
+          }
+        } catch {
+          // Ignore non-JSON body
+        }
+      }
+      for (const b of boards) {
+        deps.db
+          .prepare(
+            `INSERT INTO boards (id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id, config_json, archived_to_home_at, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET title = excluded.title, pinned_to_rail = excluded.pinned_to_rail, config_json = excluded.config_json, updated_at = excluded.updated_at`,
+          )
+          .run(
+            String(b['id']),
+            String(b['slug']),
+            String(b['title']),
+            String(b['icon'] ?? 'layout-grid'),
+            String(b['kind'] ?? 'html_app'),
+            Number(b['pinned_to_rail'] ?? 1),
+            Number(b['sort_order'] ?? 0),
+            null,
+            String(b['config_json'] ?? '{}'),
+            (b['archived_to_home_at'] as string | null) ?? null,
+            String(b['created_at'] ?? nowIso),
+            String(b['updated_at'] ?? nowIso),
+          );
+      }
+      for (const s of sparks) {
+        deps.db
+          .prepare(
+            `INSERT INTO sparks (id, content, source_thread_id, source_message_id, status, linked_goal_id, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO NOTHING`,
+          )
+          .run(
+            String(s['id']),
+            String(s['content']),
+            (s['source_thread_id'] as string | null) ?? null,
+            (s['source_message_id'] as string | null) ?? null,
+            String(s['status'] ?? 'captured'),
+            (s['linked_goal_id'] as string | null) ?? null,
+            String(s['created_at'] ?? nowIso),
+            String(s['updated_at'] ?? nowIso),
+          );
+      }
+      for (const g of goals) {
+        deps.db
+          .prepare(
+            `INSERT INTO goals (id, kind, parent_id, title, subtitle, routine_id, status, created_at, updated_at)
+             VALUES (?, ?, NULL, ?, ?, NULL, ?, ?, ?)
+             ON CONFLICT(id) DO NOTHING`,
+          )
+          .run(
+            String(g['id']),
+            String(g['kind'] ?? 'goal'),
+            String(g['title']),
+            (g['subtitle'] as string | null) ?? null,
+            String(g['status'] ?? 'active'),
+            String(g['created_at'] ?? nowIso),
+            String(g['updated_at'] ?? nowIso),
+          );
+      }
+      for (const doc of identityDocs) {
+        deps.db
+          .prepare(
+            `INSERT INTO identity_docs (doc_key, content_md, sha256, version, last_edited_by, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(doc_key) DO UPDATE SET content_md = excluded.content_md, sha256 = excluded.sha256, version = excluded.version, updated_at = excluded.updated_at`,
+          )
+          .run(
+            String(doc['doc_key']),
+            String(doc['content_md']),
+            String(doc['sha256']),
+            Number(doc['version'] ?? 1),
+            String(doc['last_edited_by'] ?? 'user'),
+            String(doc['updated_at'] ?? nowIso),
+          );
+      }
+      appendAuditLog(deps.db, {
+        actor: 'user',
+        plane: 'interaction',
+        action: 'backup.restored',
+        targetRef: 'workspace',
+        metadata: { threads: threads.length, boards: boards.length },
+        timestamp: nowIso,
+      });
+      appendEventLog(deps.db, {
+        eventType: 'settings.updated',
+        entityType: 'user_state',
+        entityId: '1',
+        payload: { restored_at: nowIso },
+        createdAt: nowIso,
+      });
+    });
+    deps.wsHub.flushPendingEvents();
+    return c.json({ ok: true, restored_at: nowIso });
   });
 
   app.get('/api/usage/summary', (c) => {

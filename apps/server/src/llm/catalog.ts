@@ -20,7 +20,7 @@ export interface ModelRouteCandidate {
   readonly cacheReadCostPer1M?: number | undefined;
 }
 
-export type TierCatalog = Partial<Record<ModelTier, readonly ModelRouteCandidate[]>>;
+export type TierCatalog = Partial<Record<ModelTier, readonly ModelRouteCandidate[] | undefined>>;
 
 export interface TokenCostInput {
   readonly inputTokens: number;

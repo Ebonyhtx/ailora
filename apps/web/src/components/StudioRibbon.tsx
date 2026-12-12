@@ -13,7 +13,13 @@ import {
 } from 'lucide-react';
 import type { PresenceState } from '@ailora/protocol';
 import type { CopyBundle } from '../lib/i18n.js';
-import type { BoardRecord, SpreadTab, ThreadRecord, WingMode } from '../lib/types.js';
+import type {
+  BoardRecord,
+  PresetAvatarId,
+  SpreadTab,
+  ThreadRecord,
+  WingMode,
+} from '../lib/types.js';
 import { PortraitFrame } from './PortraitFrame.js';
 
 export interface StudioRibbonProps {
@@ -21,6 +27,8 @@ export interface StudioRibbonProps {
   readonly presence: PresenceState;
   readonly presenceLabel: string;
   readonly liveVideoEnabled: boolean;
+  readonly presetId?: PresetAvatarId | undefined;
+  readonly displayName?: string | undefined;
   readonly wingMode: WingMode;
   readonly spreadTab: SpreadTab;
   readonly activeBoardId: string | null;
@@ -44,6 +52,8 @@ export function StudioRibbon({
   presence,
   presenceLabel,
   liveVideoEnabled,
+  presetId = 'companion',
+  displayName = 'Ailora',
   wingMode,
   spreadTab,
   activeBoardId,
@@ -86,6 +96,8 @@ export function StudioRibbon({
             statusLabel={presenceLabel}
             editWhisperTooltip={copy.portraitEditWhisper}
             liveVideoEnabled={liveVideoEnabled}
+            presetId={presetId}
+            displayName={displayName}
             onOpenFolio={onOpenFolio}
             onWhisperEdit={onWhisperEditPortrait}
           />
@@ -94,7 +106,7 @@ export function StudioRibbon({
           className="ailora-serif text-base font-medium tracking-wide truncate"
           style={{ color: 'var(--ailora-text-primary)' }}
         >
-          Ailora
+          {displayName}
         </span>
         {activeThread && activeThread.kind === 'branch' ? (
           <span

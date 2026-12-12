@@ -368,6 +368,54 @@ describe('Security, Outbox & Theme infrastructure', () => {
           { status: 200 },
         );
       }
+      if (url === '/api/character') {
+        return new Response(
+          JSON.stringify({
+            character: {
+              display_name: 'Ailora',
+              avatar: { kind: 'preset', preset_id: 'companion', video_companion_enabled: false },
+            },
+            style_note: '',
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === '/api/models/config') {
+        return new Response(
+          JSON.stringify({
+            vault_unlocked: false,
+            configured_handles: [],
+            catalog: {
+              balanced: [
+                {
+                  provider: 'anthropic',
+                  modelId: 'claude-sonnet-4-5',
+                  credentialHandle: 'cred://anthropic',
+                  inputCostPer1M: 3,
+                  outputCostPer1M: 15,
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === '/api/routines') {
+        return new Response(
+          JSON.stringify({
+            built_in_sops: [
+              {
+                sop_id: 'sop.digest.daily',
+                title_zh: '每日案头晨报',
+                title_en: 'Daily Desk Digest',
+                description: 'Digest',
+              },
+            ],
+            routines: [],
+          }),
+          { status: 200 },
+        );
+      }
       if (url.startsWith('/api/sync/events')) {
         return new Response(JSON.stringify({ items: [], next_seq: 0 }), { status: 200 });
       }
@@ -410,5 +458,12 @@ describe('Security, Outbox & Theme infrastructure', () => {
     const iframe = container.querySelector('iframe[title="书案摘记"]');
     expect(iframe).not.toBeNull();
     expect(iframe?.getAttribute('sandbox')).toBe('allow-scripts');
+
+    // Open Settings -> check Models & Vault tab + Devices & Backup tab cleanly
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    fireEvent.click(screen.getByRole('tab', { name: '模型与密钥' }));
+    expect(screen.getByText('本地加密保险箱（Vault）')).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: '设备与备份' }));
+    expect(screen.getByRole('button', { name: '导出记忆与工作区 (.json)' })).toBeTruthy();
   });
 });

@@ -16,11 +16,15 @@ import type {
   BoardRecord,
   DeviceRecord,
   LocaleCode,
+  ModelConfigState,
   PairingInvitePayload,
+  ProviderKind,
   RunRecord,
   RunStepRecord,
   SearchResultPayload,
   SpreadTab,
+  TierCatalogConfig,
+  UsageSummaryItem,
 } from '../lib/types.js';
 
 function useModalDialog(open: boolean, onClose: () => void) {
@@ -30,11 +34,21 @@ function useModalDialog(open: boolean, onClose: () => void) {
     const el = ref.current;
     if (!el) return;
     if (open) {
-      if (!el.open && typeof el.showModal === 'function') {
-        el.showModal();
+      if (!el.open) {
+        if (typeof el.showModal === 'function') {
+          el.showModal();
+        } else {
+          el.setAttribute('open', '');
+        }
       }
-    } else if (el.open && typeof el.close === 'function') {
-      el.close();
+    } else if (el.open) {
+      if (typeof el.close === 'function') {
+        el.close();
+      } else {
+        el.removeAttribute('open');
+      }
+    } else if (el.hasAttribute('open')) {
+      el.removeAttribute('open');
     }
   }, [open]);
 
@@ -318,6 +332,8 @@ export function SettingsDialog({
   memoryPaused,
   devices,
   latestInvite,
+  modelConfig,
+  usageSummary,
   onClose,
   onSelectTheme,
   onSelectLocale,
@@ -325,6 +341,12 @@ export function SettingsDialog({
   onToggleMemoryPaused,
   onCreateInvite,
   onRevokeDevice,
+  onUnlockVault,
+  onSaveCredential,
+  onDeleteCredential,
+  onSaveCatalog,
+  onExportBackup,
+  onRestoreBackup,
 }: {
   open: boolean;
   copy: CopyBundle;
@@ -334,6 +356,8 @@ export function SettingsDialog({
   memoryPaused: boolean;
   devices: readonly DeviceRecord[];
   latestInvite: PairingInvitePayload | null;
+  modelConfig: ModelConfigState | null;
+  usageSummary: readonly UsageSummaryItem[];
   onClose: () => void;
   onSelectTheme: (pref: ThemePreference) => void;
   onSelectLocale: (loc: LocaleCode) => void;
@@ -341,150 +365,703 @@ export function SettingsDialog({
   onToggleMemoryPaused: (paused: boolean) => void;
   onCreateInvite: () => void;
   onRevokeDevice: (id: string) => void;
+  onUnlockVault: (masterKey: string) => Promise<void>;
+  onSaveCredential: (handle: string, secret: string) => Promise<void>;
+  onDeleteCredential: (alias: string) => Promise<void>;
+  onSaveCatalog: (catalog: TierCatalogConfig) => Promise<void>;
+  onExportBackup: () => Promise<void>;
+  onRestoreBackup: (bundle: Record<string, unknown>) => Promise<void>;
 }) {
+  const [activeTab, setActiveTab] = useState<'appearance' | 'models' | 'backup'>('appearance');
+  const [vaultKeyInput, setVaultKeyInput] = useState('');
+  const [credHandle, setCredHandle] = useState('cred://openai');
+  const [credSecret, setCredSecret] = useState('');
+  const [balancedProvider, setBalancedProvider] = useState<ProviderKind>(
+    modelConfig?.catalog?.balanced?.[0]?.provider ?? 'anthropic',
+  );
+  const [balancedModelId, setBalancedModelId] = useState(
+    modelConfig?.catalog?.balanced?.[0]?.modelId ?? 'claude-sonnet-4-5',
+  );
+  const [balancedHandle, setBalancedHandle] = useState(
+    modelConfig?.catalog?.balanced?.[0]?.credentialHandle ?? 'cred://anthropic',
+  );
+  const [balancedBaseUrl, setBalancedBaseUrl] = useState(
+    modelConfig?.catalog?.balanced?.[0]?.baseUrl ?? '',
+  );
+  const [fastProvider, setFastProvider] = useState<ProviderKind>(
+    modelConfig?.catalog?.fast_cheap?.[0]?.provider ?? 'openai',
+  );
+  const [fastModelId, setFastModelId] = useState(
+    modelConfig?.catalog?.fast_cheap?.[0]?.modelId ?? 'gpt-4o-mini',
+  );
+  const [fastHandle, setFastHandle] = useState(
+    modelConfig?.catalog?.fast_cheap?.[0]?.credentialHandle ?? 'cred://openai',
+  );
+  const [fastBaseUrl, setFastBaseUrl] = useState(
+    modelConfig?.catalog?.fast_cheap?.[0]?.baseUrl ?? '',
+  );
+  const [allowLocalEndpoint, setAllowLocalEndpoint] = useState(false);
+  const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const b = modelConfig?.catalog?.balanced?.[0];
+    if (b) {
+      setBalancedProvider(b.provider);
+      setBalancedModelId(b.modelId);
+      setBalancedHandle(b.credentialHandle);
+      setBalancedBaseUrl(b.baseUrl ?? '');
+    }
+    const f = modelConfig?.catalog?.fast_cheap?.[0];
+    if (f) {
+      setFastProvider(f.provider);
+      setFastModelId(f.modelId);
+      setFastHandle(f.credentialHandle);
+      setFastBaseUrl(f.baseUrl ?? '');
+    }
+  }, [modelConfig]);
+
   return (
     <ModalShell open={open} title={copy.navSettings} onClose={onClose} closeLabel={copy.closeLabel}>
-      <div className="space-y-6">
-        <section>
-          <h3 className="text-xs font-medium mb-2.5" style={{ color: 'var(--ailora-text-muted)' }}>
-            {locale === 'en-US' ? 'Paper & Ink Theme' : '纸墨主题'}
-          </h3>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-            {THEME_OPTIONS.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                aria-pressed={themePref === t.id}
-                onClick={() => onSelectTheme(t.id)}
-                className="ailora-hit flex items-center gap-2 rounded-xl px-3 text-xs font-medium cursor-pointer"
-                style={{
-                  background:
-                    themePref === t.id
-                      ? 'var(--ailora-surface-user-bubble)'
-                      : 'var(--ailora-surface-elevated)',
-                  border: '1px solid var(--ailora-border-subtle)',
-                }}
-              >
-                <span
-                  className="inline-block h-4 w-4 rounded-full border border-black/15 shrink-0"
-                  style={{ background: t.dotColor }}
-                />
-                <span>{locale === 'en-US' ? t.labelEn : t.labelZh}</span>
-              </button>
-            ))}
-          </div>
-        </section>
-
-        <section className="flex flex-wrap gap-3 items-center justify-between">
-          <div>
-            <div className="text-sm font-medium">
-              {locale === 'en-US' ? 'Language' : '界面语言'}
-            </div>
-          </div>
-          <div className="flex gap-2">
-            {(['zh-CN', 'en-US'] as const).map((loc) => (
-              <button
-                key={loc}
-                type="button"
-                aria-pressed={locale === loc}
-                onClick={() => onSelectLocale(loc)}
-                className="ailora-hit rounded-xl px-3 text-xs font-medium cursor-pointer"
-                style={{
-                  background:
-                    locale === loc
-                      ? 'var(--ailora-surface-user-bubble)'
-                      : 'var(--ailora-surface-elevated)',
-                  border: '1px solid var(--ailora-border-subtle)',
-                }}
-              >
-                {loc === 'zh-CN' ? '简体中文' : 'English'}
-              </button>
-            ))}
-          </div>
-        </section>
-
-        <section className="space-y-2.5">
-          <label className="flex items-center justify-between gap-3 cursor-pointer">
-            <span className="text-sm">
-              {locale === 'en-US'
-                ? 'Living companion video loops (quiet static by default)'
-                : '伴侣形象微动循环（默认保持静图，减少动态打扰）'}
-            </span>
-            <input
-              type="checkbox"
-              checked={liveVideoEnabled}
-              onChange={(e) => onToggleLiveVideo(e.target.checked)}
-            />
-          </label>
-
-          <label className="flex items-center justify-between gap-3 cursor-pointer">
-            <span className="text-sm">
-              {locale === 'en-US' ? 'Pause automatic memory extraction' : '暂缓新记忆提炼'}
-            </span>
-            <input
-              type="checkbox"
-              checked={memoryPaused}
-              onChange={(e) => onToggleMemoryPaused(e.target.checked)}
-            />
-          </label>
-        </section>
-
-        <section className="space-y-2.5">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-medium m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-              {locale === 'en-US' ? 'Paired Devices' : '已配对设备'}
-            </h3>
+      <div className="space-y-5">
+        <div
+          role="tablist"
+          aria-label={copy.navSettings}
+          className="grid grid-cols-3 gap-1.5 p-1 rounded-xl"
+          style={{ background: 'var(--ailora-surface-elevated)' }}
+        >
+          {(
+            [
+              ['appearance', locale === 'en-US' ? 'Appearance' : '外观与习惯'],
+              ['models', locale === 'en-US' ? 'Models & Vault' : '模型与密钥'],
+              ['backup', locale === 'en-US' ? 'Devices & Backup' : '设备与备份'],
+            ] as const
+          ).map(([tabId, label]) => (
             <button
+              key={tabId}
               type="button"
-              onClick={onCreateInvite}
-              className="ailora-hit rounded-xl px-3 text-xs font-medium cursor-pointer"
+              role="tab"
+              aria-selected={activeTab === tabId}
+              onClick={() => {
+                setSettingsNotice(null);
+                setActiveTab(tabId);
+              }}
+              className="ailora-hit rounded-lg text-xs font-medium cursor-pointer border-0"
               style={{
-                background: 'var(--ailora-surface-elevated)',
-                border: '1px solid var(--ailora-border-strong)',
+                background: activeTab === tabId ? 'var(--ailora-surface-paper)' : 'transparent',
+                color:
+                  activeTab === tabId ? 'var(--ailora-text-primary)' : 'var(--ailora-text-muted)',
               }}
             >
-              {locale === 'en-US' ? 'New Pair Code' : '生成新配对码'}
+              {label}
             </button>
-          </div>
+          ))}
+        </div>
 
-          {latestInvite ? (
-            <div
-              className="rounded-xl p-3 text-xs ailora-mono space-y-1"
+        {settingsNotice ? (
+          <div
+            role="status"
+            className="rounded-xl px-3 py-2 text-xs"
+            style={{
+              background: 'var(--ailora-surface-user-bubble)',
+              color: 'var(--ailora-text-primary)',
+            }}
+          >
+            {settingsNotice}
+          </div>
+        ) : null}
+
+        {activeTab === 'appearance' ? (
+          <div className="space-y-6">
+            <section>
+              <h3
+                className="text-xs font-medium mb-2.5"
+                style={{ color: 'var(--ailora-text-muted)' }}
+              >
+                {locale === 'en-US' ? 'Paper & Ink Theme' : '纸墨主题'}
+              </h3>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {THEME_OPTIONS.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    aria-pressed={themePref === t.id}
+                    onClick={() => onSelectTheme(t.id)}
+                    className="ailora-hit flex items-center gap-2 rounded-xl px-3 text-xs font-medium cursor-pointer"
+                    style={{
+                      background:
+                        themePref === t.id
+                          ? 'var(--ailora-surface-user-bubble)'
+                          : 'var(--ailora-surface-elevated)',
+                      border: '1px solid var(--ailora-border-subtle)',
+                    }}
+                  >
+                    <span
+                      className="inline-block h-4 w-4 rounded-full border border-black/15 shrink-0"
+                      style={{ background: t.dotColor }}
+                    />
+                    <span>{locale === 'en-US' ? t.labelEn : t.labelZh}</span>
+                  </button>
+                ))}
+              </div>
+            </section>
+
+            <section className="flex flex-wrap gap-3 items-center justify-between">
+              <div className="text-sm font-medium">
+                {locale === 'en-US' ? 'Language' : '界面语言'}
+              </div>
+              <div className="flex gap-2">
+                {(['zh-CN', 'en-US'] as const).map((loc) => (
+                  <button
+                    key={loc}
+                    type="button"
+                    aria-pressed={locale === loc}
+                    onClick={() => onSelectLocale(loc)}
+                    className="ailora-hit rounded-xl px-3 text-xs font-medium cursor-pointer"
+                    style={{
+                      background:
+                        locale === loc
+                          ? 'var(--ailora-surface-user-bubble)'
+                          : 'var(--ailora-surface-elevated)',
+                      border: '1px solid var(--ailora-border-subtle)',
+                    }}
+                  >
+                    {loc === 'zh-CN' ? '简体中文' : 'English'}
+                  </button>
+                ))}
+              </div>
+            </section>
+
+            <section className="space-y-2.5">
+              <label className="flex items-center justify-between gap-3 cursor-pointer">
+                <span className="text-sm">
+                  {locale === 'en-US'
+                    ? 'Living companion video loops (quiet static by default)'
+                    : '伴侣形象微动循环（默认保持静图，减少动态打扰）'}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={liveVideoEnabled}
+                  onChange={(e) => onToggleLiveVideo(e.target.checked)}
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-3 cursor-pointer">
+                <span className="text-sm">
+                  {locale === 'en-US' ? 'Pause automatic memory extraction' : '暂缓新记忆提炼'}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={memoryPaused}
+                  onChange={(e) => onToggleMemoryPaused(e.target.checked)}
+                />
+              </label>
+            </section>
+          </div>
+        ) : null}
+
+        {activeTab === 'models' ? (
+          <div className="space-y-5">
+            <section
+              className="rounded-xl p-3.5 space-y-2.5"
               style={{
                 background: 'var(--ailora-surface-elevated)',
-                border: '1px solid var(--ailora-border-strong)',
+                border: '1px solid var(--ailora-border-subtle)',
               }}
             >
-              <div>invite_id: {latestInvite.invite_id}</div>
-              <div>secret: {latestInvite.one_time_secret}</div>
-            </div>
-          ) : null}
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium">
+                  {locale === 'en-US' ? 'Encrypted Local Vault' : '本地加密保险箱（Vault）'}
+                </span>
+                <span
+                  className="px-2 py-0.5 rounded-full"
+                  style={{
+                    background: 'var(--ailora-surface-user-bubble)',
+                    color: 'var(--ailora-text-primary)',
+                  }}
+                >
+                  {modelConfig?.vault_unlocked
+                    ? locale === 'en-US'
+                      ? 'Unlocked'
+                      : '已解锁'
+                    : locale === 'en-US'
+                      ? 'Locked'
+                      : '未解锁'}
+                </span>
+              </div>
 
-          <ul className="space-y-1.5 list-none p-0 m-0">
-            {devices.map((dev) => (
-              <li
-                key={dev.id}
-                className="flex items-center justify-between rounded-xl px-3 py-2 text-xs"
+              {!modelConfig?.vault_unlocked ? (
+                <div className="flex gap-2">
+                  <input
+                    type="password"
+                    value={vaultKeyInput}
+                    onChange={(e) => setVaultKeyInput(e.target.value)}
+                    placeholder={
+                      locale === 'en-US'
+                        ? 'Passphrase (>=16 chars)'
+                        : '输入至少 16 位主口令以开启/解锁 Vault'
+                    }
+                    className="flex-1 min-w-0 rounded-xl px-3 py-2 text-xs"
+                    style={{
+                      background: 'var(--ailora-surface-paper)',
+                      border: '1px solid var(--ailora-border-strong)',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await onUnlockVault(vaultKeyInput);
+                        setVaultKeyInput('');
+                        setSettingsNotice(
+                          locale === 'en-US' ? 'Vault unlocked.' : 'Vault 已解锁。',
+                        );
+                      } catch (err) {
+                        setSettingsNotice(
+                          err instanceof Error ? err.message : 'Vault unlock failed',
+                        );
+                      }
+                    }}
+                    className="ailora-hit rounded-xl px-3 text-xs font-medium cursor-pointer border-0"
+                    style={{
+                      background: 'var(--ailora-accent-seal)',
+                      color: 'var(--ailora-accent-seal-ink)',
+                    }}
+                  >
+                    {locale === 'en-US' ? 'Unlock' : '解开 Vault'}
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap gap-1.5">
+                    {(modelConfig.configured_handles ?? []).map((handle) => {
+                      const alias = handle.replace(/^cred:\/\//, '');
+                      return (
+                        <span
+                          key={handle}
+                          className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs ailora-mono"
+                          style={{ background: 'var(--ailora-surface-paper)' }}
+                        >
+                          <span>{handle}</span>
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteCredential(alias)}
+                            className="border-0 bg-transparent cursor-pointer text-[11px]"
+                            style={{ color: 'var(--ailora-accent-seal)' }}
+                            aria-label={`Remove ${handle}`}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      );
+                    })}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <select
+                      aria-label="Credential handle"
+                      value={credHandle}
+                      onChange={(e) => setCredHandle(e.target.value)}
+                      className="rounded-xl px-2.5 py-2 text-xs ailora-mono"
+                      style={{
+                        background: 'var(--ailora-surface-paper)',
+                        border: '1px solid var(--ailora-border-strong)',
+                      }}
+                    >
+                      <option value="cred://openai">cred://openai</option>
+                      <option value="cred://anthropic">cred://anthropic</option>
+                      <option value="cred://google">cred://google</option>
+                      <option value="cred://custom">cred://custom</option>
+                    </select>
+                    <input
+                      type="password"
+                      value={credSecret}
+                      onChange={(e) => setCredSecret(e.target.value)}
+                      placeholder="sk-..."
+                      className="sm:col-span-2 rounded-xl px-3 py-2 text-xs ailora-mono"
+                      style={{
+                        background: 'var(--ailora-surface-paper)',
+                        border: '1px solid var(--ailora-border-strong)',
+                      }}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!credSecret.trim()}
+                    onClick={async () => {
+                      try {
+                        await onSaveCredential(credHandle, credSecret);
+                        setCredSecret('');
+                        setSettingsNotice(
+                          locale === 'en-US'
+                            ? 'API credential sealed into Vault.'
+                            : '密钥已加密封存至 Vault（永不入库明文）。',
+                        );
+                      } catch (err) {
+                        setSettingsNotice(err instanceof Error ? err.message : 'Save failed');
+                      }
+                    }}
+                    className="ailora-hit rounded-xl px-3 text-xs font-medium cursor-pointer border-0 disabled:opacity-45"
+                    style={{
+                      background: 'var(--ailora-accent-seal)',
+                      color: 'var(--ailora-accent-seal-ink)',
+                    }}
+                  >
+                    {locale === 'en-US' ? 'Save Secret into Vault' : '写入 Vault 保险箱'}
+                  </button>
+                </div>
+              )}
+            </section>
+
+            <section className="space-y-3">
+              <h3 className="text-xs font-medium m-0" style={{ color: 'var(--ailora-text-muted)' }}>
+                {locale === 'en-US' ? 'Active Model Routes' : '对话与后台模型路由'}
+              </h3>
+
+              <div
+                className="rounded-xl p-3 space-y-2 text-xs"
                 style={{
                   background: 'var(--ailora-surface-elevated)',
                   border: '1px solid var(--ailora-border-subtle)',
                 }}
               >
-                <span>
-                  {dev.name} ({dev.platform})
-                </span>
+                <div className="font-medium">Balanced（主对话 / 思考）</div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <select
+                    aria-label="Balanced provider"
+                    value={balancedProvider}
+                    onChange={(e) => setBalancedProvider(e.target.value as ProviderKind)}
+                    className="rounded-lg px-2 py-2"
+                    style={{
+                      background: 'var(--ailora-surface-paper)',
+                      border: '1px solid var(--ailora-border-subtle)',
+                    }}
+                  >
+                    <option value="anthropic">anthropic</option>
+                    <option value="openai">openai</option>
+                    <option value="google">google</option>
+                    <option value="openai_compatible">openai_compatible</option>
+                  </select>
+                  <input
+                    type="text"
+                    aria-label="Balanced model ID"
+                    value={balancedModelId}
+                    onChange={(e) => setBalancedModelId(e.target.value)}
+                    placeholder="claude-sonnet-4-5"
+                    className="rounded-lg px-2.5 py-2 ailora-mono"
+                    style={{
+                      background: 'var(--ailora-surface-paper)',
+                      border: '1px solid var(--ailora-border-subtle)',
+                    }}
+                  />
+                  <input
+                    type="text"
+                    aria-label="Balanced credential handle"
+                    value={balancedHandle}
+                    onChange={(e) => setBalancedHandle(e.target.value)}
+                    placeholder="cred://anthropic"
+                    className="rounded-lg px-2.5 py-2 ailora-mono"
+                    style={{
+                      background: 'var(--ailora-surface-paper)',
+                      border: '1px solid var(--ailora-border-subtle)',
+                    }}
+                  />
+                </div>
+                {balancedProvider === 'openai_compatible' || balancedBaseUrl ? (
+                  <input
+                    type="url"
+                    aria-label="Balanced Base URL"
+                    value={balancedBaseUrl}
+                    onChange={(e) => setBalancedBaseUrl(e.target.value)}
+                    placeholder="https://api.example.com/v1"
+                    className="w-full rounded-lg px-2.5 py-2 ailora-mono"
+                    style={{
+                      background: 'var(--ailora-surface-paper)',
+                      border: '1px solid var(--ailora-border-subtle)',
+                    }}
+                  />
+                ) : null}
+              </div>
+
+              <div
+                className="rounded-xl p-3 space-y-2 text-xs"
+                style={{
+                  background: 'var(--ailora-surface-elevated)',
+                  border: '1px solid var(--ailora-border-subtle)',
+                }}
+              >
+                <div className="font-medium">Fast & Cheap（摘要 / 记忆提炼）</div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <select
+                    aria-label="Fast provider"
+                    value={fastProvider}
+                    onChange={(e) => setFastProvider(e.target.value as ProviderKind)}
+                    className="rounded-lg px-2 py-2"
+                    style={{
+                      background: 'var(--ailora-surface-paper)',
+                      border: '1px solid var(--ailora-border-subtle)',
+                    }}
+                  >
+                    <option value="openai">openai</option>
+                    <option value="anthropic">anthropic</option>
+                    <option value="google">google</option>
+                    <option value="openai_compatible">openai_compatible</option>
+                  </select>
+                  <input
+                    type="text"
+                    aria-label="Fast model ID"
+                    value={fastModelId}
+                    onChange={(e) => setFastModelId(e.target.value)}
+                    placeholder="gpt-4o-mini"
+                    className="rounded-lg px-2.5 py-2 ailora-mono"
+                    style={{
+                      background: 'var(--ailora-surface-paper)',
+                      border: '1px solid var(--ailora-border-subtle)',
+                    }}
+                  />
+                  <input
+                    type="text"
+                    aria-label="Fast credential handle"
+                    value={fastHandle}
+                    onChange={(e) => setFastHandle(e.target.value)}
+                    placeholder="cred://openai"
+                    className="rounded-lg px-2.5 py-2 ailora-mono"
+                    style={{
+                      background: 'var(--ailora-surface-paper)',
+                      border: '1px solid var(--ailora-border-subtle)',
+                    }}
+                  />
+                </div>
+                {fastProvider === 'openai_compatible' || fastBaseUrl ? (
+                  <input
+                    type="url"
+                    aria-label="Fast Base URL"
+                    value={fastBaseUrl}
+                    onChange={(e) => setFastBaseUrl(e.target.value)}
+                    placeholder="https://api.example.com/v1"
+                    className="w-full rounded-lg px-2.5 py-2 ailora-mono"
+                    style={{
+                      background: 'var(--ailora-surface-paper)',
+                      border: '1px solid var(--ailora-border-subtle)',
+                    }}
+                  />
+                ) : null}
+              </div>
+
+              {balancedProvider === 'openai_compatible' ||
+              fastProvider === 'openai_compatible' ||
+              balancedBaseUrl ||
+              fastBaseUrl ? (
+                <label className="flex items-center gap-2 text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={allowLocalEndpoint}
+                    onChange={(e) => setAllowLocalEndpoint(e.target.checked)}
+                  />
+                  <span>
+                    {locale === 'en-US'
+                      ? 'Allow localhost / private LAN endpoint (e.g. Ollama)'
+                      : '允许连接本机 / 内网兼容端点（如 Ollama 127.0.0.1）'}
+                  </span>
+                </label>
+              ) : null}
+
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const nextCatalog: TierCatalogConfig = {
+                      ...modelConfig?.catalog,
+                      balanced: [
+                        {
+                          provider: balancedProvider,
+                          modelId: balancedModelId.trim(),
+                          credentialHandle: balancedHandle.trim(),
+                          ...(balancedBaseUrl.trim() ? { baseUrl: balancedBaseUrl.trim() } : {}),
+                          ...(allowLocalEndpoint ? { allowPrivateHost: true } : {}),
+                          inputCostPer1M: 3.0,
+                          outputCostPer1M: 15.0,
+                        },
+                      ],
+                      fast_cheap: [
+                        {
+                          provider: fastProvider,
+                          modelId: fastModelId.trim(),
+                          credentialHandle: fastHandle.trim(),
+                          ...(fastBaseUrl.trim() ? { baseUrl: fastBaseUrl.trim() } : {}),
+                          ...(allowLocalEndpoint ? { allowPrivateHost: true } : {}),
+                          inputCostPer1M: 0.15,
+                          outputCostPer1M: 0.6,
+                        },
+                      ],
+                    };
+                    await onSaveCatalog(nextCatalog);
+                    setSettingsNotice(
+                      locale === 'en-US'
+                        ? 'Model routes updated live.'
+                        : '模型路由已热更新生效，无需重启。',
+                    );
+                  } catch (err) {
+                    setSettingsNotice(err instanceof Error ? err.message : 'Save catalog failed');
+                  }
+                }}
+                className="ailora-hit rounded-xl px-4 text-xs font-medium cursor-pointer border-0"
+                style={{
+                  background: 'var(--ailora-accent-seal)',
+                  color: 'var(--ailora-accent-seal-ink)',
+                }}
+              >
+                {locale === 'en-US' ? 'Save Model Catalog' : '保存并热更新路由'}
+              </button>
+            </section>
+
+            {usageSummary.length > 0 ? (
+              <section className="space-y-1.5">
+                <h3
+                  className="text-xs font-medium m-0"
+                  style={{ color: 'var(--ailora-text-muted)' }}
+                >
+                  {locale === 'en-US' ? 'Model Usage Ledger' : '用量与开销台账'}
+                </h3>
+                <ul className="space-y-1 list-none p-0 m-0 text-xs">
+                  {usageSummary.map((u, idx) => (
+                    <li
+                      key={`${u.plane}:${u.model}:${idx}`}
+                      className="flex justify-between rounded-lg px-3 py-1.5"
+                      style={{ background: 'var(--ailora-surface-elevated)' }}
+                    >
+                      <span className="ailora-mono truncate">
+                        {u.plane} · {u.model} ({u.calls}x)
+                      </span>
+                      <span className="ailora-mono shrink-0">${u.costUsd.toFixed(4)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+          </div>
+        ) : null}
+
+        {activeTab === 'backup' ? (
+          <div className="space-y-5">
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3
+                  className="text-xs font-medium m-0"
+                  style={{ color: 'var(--ailora-text-muted)' }}
+                >
+                  {locale === 'en-US' ? 'Paired Devices' : '已配对设备'}
+                </h3>
                 <button
                   type="button"
-                  onClick={() => onRevokeDevice(dev.id)}
-                  className="ailora-hit rounded-lg px-2 text-xs cursor-pointer border-0 bg-transparent"
-                  style={{ color: 'var(--ailora-accent-seal)' }}
+                  onClick={onCreateInvite}
+                  className="ailora-hit rounded-xl px-3 text-xs font-medium cursor-pointer"
+                  style={{
+                    background: 'var(--ailora-surface-elevated)',
+                    border: '1px solid var(--ailora-border-strong)',
+                  }}
                 >
-                  {locale === 'en-US' ? 'Revoke' : '撤销'}
+                  {locale === 'en-US' ? 'New Pair Code' : '生成新配对码'}
                 </button>
-              </li>
-            ))}
-          </ul>
-        </section>
+              </div>
+
+              {latestInvite ? (
+                <div
+                  className="rounded-xl p-3 text-xs ailora-mono space-y-1"
+                  style={{
+                    background: 'var(--ailora-surface-elevated)',
+                    border: '1px solid var(--ailora-border-strong)',
+                  }}
+                >
+                  <div>invite_id: {latestInvite.invite_id}</div>
+                  <div>secret: {latestInvite.one_time_secret}</div>
+                </div>
+              ) : null}
+
+              <ul className="space-y-1.5 list-none p-0 m-0">
+                {devices.map((dev) => (
+                  <li
+                    key={dev.id}
+                    className="flex items-center justify-between rounded-xl px-3 py-2 text-xs"
+                    style={{
+                      background: 'var(--ailora-surface-elevated)',
+                      border: '1px solid var(--ailora-border-subtle)',
+                    }}
+                  >
+                    <span>
+                      {dev.name} ({dev.platform})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onRevokeDevice(dev.id)}
+                      className="ailora-hit rounded-lg px-2 text-xs cursor-pointer border-0 bg-transparent"
+                      style={{ color: 'var(--ailora-accent-seal)' }}
+                    >
+                      {locale === 'en-US' ? 'Revoke' : '撤销'}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+
+            <section
+              className="rounded-xl p-3.5 space-y-2.5"
+              style={{
+                background: 'var(--ailora-surface-elevated)',
+                border: '1px solid var(--ailora-border-subtle)',
+              }}
+            >
+              <h3 className="text-xs font-medium m-0" style={{ color: 'var(--ailora-text-muted)' }}>
+                {locale === 'en-US' ? 'Workspace Export & Restore' : '数据迁移与备份恢复'}
+              </h3>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void onExportBackup()}
+                  className="ailora-hit rounded-xl px-3 text-xs font-medium cursor-pointer"
+                  style={{
+                    background: 'var(--ailora-surface-paper)',
+                    border: '1px solid var(--ailora-border-strong)',
+                  }}
+                >
+                  {locale === 'en-US' ? 'Export Backup (.json)' : '导出记忆与工作区 (.json)'}
+                </button>
+                <input
+                  ref={restoreInputRef}
+                  type="file"
+                  accept="application/json"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    try {
+                      const raw = await file.text();
+                      await onRestoreBackup(JSON.parse(raw) as Record<string, unknown>);
+                      setSettingsNotice(
+                        locale === 'en-US'
+                          ? 'Workspace restored cleanly.'
+                          : '工作区记录与画板已恢复导入。',
+                      );
+                    } catch (err) {
+                      setSettingsNotice(err instanceof Error ? err.message : 'Restore failed');
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => restoreInputRef.current?.click()}
+                  className="ailora-hit rounded-xl px-3 text-xs font-medium cursor-pointer"
+                  style={{
+                    background: 'var(--ailora-surface-paper)',
+                    border: '1px solid var(--ailora-border-strong)',
+                  }}
+                >
+                  {locale === 'en-US' ? 'Restore from JSON' : '从备份 JSON 恢复'}
+                </button>
+              </div>
+            </section>
+          </div>
+        ) : null}
       </div>
     </ModalShell>
   );

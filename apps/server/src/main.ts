@@ -8,6 +8,7 @@ import { SealedVault, SecretRedactor } from './vault/index.js';
 import { ApprovalGate } from './approval/index.js';
 import { ModelGateway, type TierCatalog } from './llm/index.js';
 import {
+  BuiltInRunWorker,
   RoutineScheduler,
   RunStore,
   enforceWatchdogFindings,
@@ -111,8 +112,21 @@ export function startAiloraServer(
 
   const auth = new AuthAndPairingService(db);
   const wsHub = new RealtimeWsHub(db);
-  const router = new DualModeTurnRouter(db, runStore, steward, gateway, wsHub);
   const scheduler = new RoutineScheduler(db, runStore);
+
+  let runWorker: BuiltInRunWorker | null = null;
+  const triggerRunDrain = () => {
+    setImmediate(() => {
+      void runWorker
+        ?.drainQueuedRuns(3)
+        .catch((err) => logger.warn({ err }, 'run_worker.drain_failed'));
+    });
+  };
+
+  runWorker = new BuiltInRunWorker(db, runStore, gateway, () => {
+    wsHub.flushPendingEvents();
+  });
+  const router = new DualModeTurnRouter(db, runStore, steward, gateway, wsHub, triggerRunDrain);
 
   const moduleDir = dirname(fileURLToPath(import.meta.url));
   const staticCandidates = [
@@ -136,6 +150,8 @@ export function startAiloraServer(
     logger,
     secureCookies: config.nodeEnv === 'production',
     staticDir: resolvedStaticDir,
+    scheduler,
+    onRunSpawned: triggerRunDrain,
   });
 
   const server = serve({
@@ -158,6 +174,7 @@ export function startAiloraServer(
     if (expiredCount > 0 || transitioned > 0 || ticks.length > 0) {
       wsHub.flushPendingEvents();
     }
+    triggerRunDrain();
   }, 15_000);
   maintenanceInterval.unref?.();
 

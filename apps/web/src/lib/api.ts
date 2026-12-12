@@ -9,18 +9,26 @@ import type {
   ApprovalItem,
   AttentionCapsulePayload,
   BoardRecord,
+  BuiltInSopId,
+  BuiltInSopSummary,
+  CharacterViewState,
   DeviceRecord,
   GoalRecord,
   IdentityDocRecord,
   LibraryItemRecord,
   LocaleCode,
   MessageRecord,
+  ModelConfigState,
   PairingInvitePayload,
+  PresetAvatarId,
+  RoutineRecord,
   RunRecord,
   RunStepRecord,
   SearchResultPayload,
   SparkRecord,
   ThreadRecord,
+  TierCatalogConfig,
+  UsageSummaryItem,
   UserStateRecord,
 } from './types.js';
 
@@ -291,6 +299,86 @@ export const ailoraApi = {
     return requestJson('/api/settings', {
       method: 'PATCH',
       body: JSON.stringify(input),
+    });
+  },
+
+  getCharacter(): Promise<CharacterViewState> {
+    return requestJson('/api/character');
+  },
+
+  patchCharacter(input: {
+    display_name?: string | undefined;
+    preset_id?: PresetAvatarId | undefined;
+    video_companion_enabled?: boolean | undefined;
+    style_note?: string | undefined;
+  }): Promise<CharacterViewState> {
+    return requestJson('/api/character', {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+  },
+
+  getModelConfig(): Promise<ModelConfigState> {
+    return requestJson('/api/models/config');
+  },
+
+  unlockVault(
+    master_key: string,
+  ): Promise<{ vault_unlocked: boolean; configured_handles: string[] }> {
+    return requestJson('/api/models/vault/unlock', {
+      method: 'POST',
+      body: JSON.stringify({ master_key }),
+    });
+  },
+
+  saveCredential(
+    handle: string,
+    secret: string,
+  ): Promise<{ ok: boolean; configured_handles: string[] }> {
+    return requestJson('/api/models/credentials', {
+      method: 'PUT',
+      body: JSON.stringify({ handle, secret }),
+    });
+  },
+
+  deleteCredential(alias: string): Promise<{ ok: boolean; configured_handles: string[] }> {
+    return requestJson(`/api/models/credentials/${encodeURIComponent(alias)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  updateModelCatalog(
+    catalog: TierCatalogConfig,
+  ): Promise<{ ok: boolean; catalog: TierCatalogConfig }> {
+    return requestJson('/api/models/catalog', {
+      method: 'PUT',
+      body: JSON.stringify({ catalog }),
+    });
+  },
+
+  getUsageSummary(): Promise<{ items: UsageSummaryItem[] }> {
+    return requestJson('/api/usage/summary');
+  },
+
+  listRoutines(): Promise<{ built_in_sops: BuiltInSopSummary[]; routines: RoutineRecord[] }> {
+    return requestJson('/api/routines');
+  },
+
+  triggerRoutineSop(sop_id: BuiltInSopId, thread_id?: string): Promise<{ run: RunRecord }> {
+    return requestJson('/api/routines/trigger', {
+      method: 'POST',
+      body: JSON.stringify({ sop_id, ...(thread_id ? { thread_id } : {}) }),
+    });
+  },
+
+  exportBackup(): Promise<Record<string, unknown>> {
+    return requestJson('/api/backup/export');
+  },
+
+  restoreBackup(bundle: Record<string, unknown>): Promise<{ ok: boolean; restored_at: string }> {
+    return requestJson('/api/backup/restore', {
+      method: 'POST',
+      body: JSON.stringify(bundle),
     });
   },
 

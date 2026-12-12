@@ -1,0 +1,306 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
+import { describe, expect, it } from 'vitest';
+import { ApprovalGate } from '../approval/index.js';
+import { openAiloraDatabase, runMigrations } from '../db/index.js';
+import {
+  AuthAndPairingService,
+  DualModeTurnRouter,
+  RealtimeWsHub,
+  createInteractionApp,
+} from '../interaction/index.js';
+import { ModelGateway } from '../llm/index.js';
+import { BuiltInRunWorker, RunStore, sanitizeBoardHtml } from '../orchestrator/index.js';
+import {
+  AttentionTriageEngine,
+  IdentityAndMarkdownProjector,
+  MemorySteward,
+} from '../steward/index.js';
+import { SealedVault, SecretRedactor } from '../vault/index.js';
+
+function setupLiveHarness(options: { unlockVaultInitially?: boolean } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'ailora-live-'));
+  const vaultPath = join(dir, 'vault.enc');
+  const db = openAiloraDatabase({ dbPath: ':memory:' });
+  runMigrations(db);
+
+  const redactor = new SecretRedactor();
+  const vault = new SealedVault(vaultPath, redactor);
+  if (options.unlockVaultInitially ?? true) {
+    vault.create('live-workflows-master-key');
+  }
+
+  const gateway = new ModelGateway({
+    db,
+    vault,
+    catalog: {
+      balanced: [
+        {
+          provider: 'openai',
+          modelId: 'gpt-4o',
+          credentialHandle: 'cred://openai',
+          inputCostPer1M: 2.5,
+          outputCostPer1M: 10,
+        },
+      ],
+      fast_cheap: [
+        {
+          provider: 'openai',
+          modelId: 'gpt-4o-mini',
+          credentialHandle: 'cred://openai',
+          inputCostPer1M: 0.15,
+          outputCostPer1M: 0.6,
+        },
+      ],
+    },
+    resolveLanguageModel: () =>
+      new MockLanguageModelV4({
+        doGenerate: async () => ({
+          content: [{ type: 'text', text: '## 晨间小记\n一切井然有序。' }],
+          finishReason: { unified: 'stop', raw: 'stop' },
+          usage: {
+            inputTokens: { total: 20, noCache: 20, cacheRead: 0, cacheWrite: 0 },
+            outputTokens: { total: 12, text: 12, reasoning: 0 },
+          },
+          warnings: [],
+        }),
+        doStream: async () => ({
+          stream: simulateReadableStream({
+            chunks: [
+              { type: 'text-delta', id: '1', delta: '早安，' },
+              { type: 'text-delta', id: '2', delta: '案头已经备好。' },
+            ],
+          }),
+        }),
+      }),
+  });
+
+  const auth = new AuthAndPairingService(db);
+  const invite = auth.createPairingInvite();
+  const redeemed = auth.redeemPairingInvite({
+    inviteId: invite.invite_id,
+    oneTimeSecret: invite.one_time_secret,
+    deviceName: 'Test Desk',
+    platform: 'web',
+    clientIp: '127.0.0.1',
+  });
+
+  const wsHub = new RealtimeWsHub(db);
+  const runStore = new RunStore(db);
+  const steward = new MemorySteward(db, gateway);
+  const worker = new BuiltInRunWorker(db, runStore, gateway, () => wsHub.flushPendingEvents());
+  const router = new DualModeTurnRouter(db, runStore, steward, gateway, wsHub);
+
+  const { app } = createInteractionApp({
+    db,
+    auth,
+    wsHub,
+    router,
+    runStore,
+    approvalGate: new ApprovalGate(db),
+    steward,
+    projector: new IdentityAndMarkdownProjector(db, steward),
+    triage: new AttentionTriageEngine(db),
+    gateway,
+  });
+
+  const headers = {
+    authorization: `Bearer ${redeemed.deviceToken}`,
+    'content-type': 'application/json',
+  };
+
+  return {
+    app,
+    db,
+    vault,
+    vaultPath,
+    gateway,
+    worker,
+    headers,
+    cleanup() {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Boards & Backup', () => {
+  it('stores LLM credentials solely inside sealed vault.enc and hot-updates catalog with SSRF defense', async () => {
+    const ctx = setupLiveHarness({ unlockVaultInitially: false });
+    try {
+      const unlockRes = await ctx.app.request('/api/models/vault/unlock', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({ master_key: 'super-secure-vault-passphrase' }),
+      });
+      expect(unlockRes.status).toBe(200);
+
+      const secretRes = await ctx.app.request('/api/models/credentials', {
+        method: 'PUT',
+        headers: ctx.headers,
+        body: JSON.stringify({
+          handle: 'cred://openai',
+          secret: 'sk-live-secret-should-stay-sealed',
+        }),
+      });
+      expect(secretRes.status).toBe(200);
+
+      // Config response never echoes raw plaintext secret
+      const cfgRes = await ctx.app.request('/api/models/config', { headers: ctx.headers });
+      const cfgText = await cfgRes.text();
+      expect(cfgRes.status).toBe(200);
+      expect(cfgText).not.toContain('sk-live-secret-should-stay-sealed');
+      expect(cfgText).toContain('cred://openai');
+
+      // Database tables also contain zero plaintext secret
+      const auditRows = JSON.stringify(ctx.db.prepare('SELECT * FROM audit_logs').all());
+      expect(auditRows).not.toContain('sk-live-secret-should-stay-sealed');
+      const vaultCiphertext = readFileSync(ctx.vaultPath, 'utf8');
+      expect(vaultCiphertext).not.toContain('sk-live-secret-should-stay-sealed');
+
+      // SSRF defense rejects link-local metadata IP in custom catalog route
+      const ssrfCatalogRes = await ctx.app.request('/api/models/catalog', {
+        method: 'PUT',
+        headers: ctx.headers,
+        body: JSON.stringify({
+          catalog: {
+            balanced: [
+              {
+                provider: 'openai_compatible',
+                modelId: 'bad-ssrf',
+                credentialHandle: 'cred://openai',
+                baseUrl: 'http://169.254.169.254/latest/meta-data',
+                inputCostPer1M: 0,
+                outputCostPer1M: 0,
+              },
+            ],
+          },
+        }),
+      });
+      expect(ssrfCatalogRes.status).toBe(403);
+
+      // Valid local Ollama-compatible route with allowPrivateHost hot-swaps catalog cleanly (zero DNS dependency in CI)
+      const validCatalogRes = await ctx.app.request('/api/models/catalog', {
+        method: 'PUT',
+        headers: ctx.headers,
+        body: JSON.stringify({
+          catalog: {
+            balanced: [
+              {
+                provider: 'openai_compatible',
+                modelId: 'qwen-max-compatible',
+                credentialHandle: 'cred://openai',
+                baseUrl: 'http://127.0.0.1:11434/v1',
+                allowPrivateHost: true,
+                inputCostPer1M: 0.4,
+                outputCostPer1M: 1.2,
+              },
+            ],
+          },
+        }),
+      });
+      expect(validCatalogRes.status).toBe(200);
+      expect(ctx.gateway.getCatalog().balanced?.[0]?.modelId).toBe('qwen-max-compatible');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('customizes companion look inline and creates sandboxed boards via conversation', async () => {
+    const ctx = setupLiveHarness();
+    try {
+      // 1. Persona edit inline
+      const personaRes = await ctx.app.request('/api/threads/thread_main/messages', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({ text: '把虚拟形象改成一只安静看书的小猫' }),
+      });
+      expect(personaRes.status).toBe(201);
+      const personaBody = (await personaRes.json()) as {
+        kind: string;
+        replyMessage?: { content_json: string };
+      };
+      expect(personaBody.kind).toBe('direct_reply');
+      expect(personaBody.replyMessage?.content_json).toContain('案头伏案小猫');
+
+      const charRes = await ctx.app.request('/api/character', { headers: ctx.headers });
+      const charData = (await charRes.json()) as { character: { avatar: { preset_id: string } } };
+      expect(charData.character.avatar.preset_id).toBe('cat');
+
+      // 2. Board creation turn -> background Run -> pinned board in ribbon
+      const boardTurnRes = await ctx.app.request('/api/threads/thread_main/messages', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({ text: '帮我加一个画板，用来 番茄钟专注计时' }),
+      });
+      expect(boardTurnRes.status).toBe(201);
+      const turnJson = (await boardTurnRes.json()) as { kind: string; run?: { id: string } };
+      expect(turnJson.kind).toBe('durable_run');
+
+      const drained = await ctx.worker.drainQueuedRuns(5);
+      expect(drained).toBeGreaterThanOrEqual(1);
+
+      const boardsRes = await ctx.app.request('/api/boards', { headers: ctx.headers });
+      const boardsData = (await boardsRes.json()) as {
+        items: Array<{ title: string; config_json: string }>;
+      };
+      expect(boardsData.items.length).toBe(1);
+      expect(boardsData.items[0]?.title).toContain('番茄钟');
+
+      // Sanitizer strips external script src & nested iframes
+      const cleaned = sanitizeBoardHtml(
+        '<script src="https://evil.example/pwn.js"></script><iframe src="https://x.com"></iframe><div>Safe</div>',
+      );
+      expect(cleaned).toBe('<div>Safe</div>');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('triggers built-in SOP digest, saves library deliverable, and exports/restores workspace backup cleanly', async () => {
+    const ctx = setupLiveHarness();
+    try {
+      const triggerRes = await ctx.app.request('/api/routines/trigger', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({ sop_id: 'sop.digest.daily' }),
+      });
+      expect(triggerRes.status).toBe(201);
+      const { run } = (await triggerRes.json()) as { run: { id: string } };
+
+      await ctx.worker.drainQueuedRuns(3);
+
+      const runDetailRes = await ctx.app.request(`/api/runs/${run.id}`, { headers: ctx.headers });
+      const runDetail = (await runDetailRes.json()) as {
+        run: { status: string };
+        steps: Array<{ status: string }>;
+      };
+      expect(runDetail.run.status).toBe('completed');
+      expect(runDetail.steps.length).toBe(3);
+      expect(runDetail.steps.every((s) => s.status === 'succeeded')).toBe(true);
+
+      const libRes = await ctx.app.request('/api/library', { headers: ctx.headers });
+      const libData = (await libRes.json()) as { items: Array<{ title: string }> };
+      expect(libData.items.some((i) => i.title.includes('每日案头晨报'))).toBe(true);
+
+      // Export & restore verification (Vault secrets must never appear in backup)
+      ctx.vault.setSecret('cred://openai', 'sk-never-exported-123456');
+      const exportRes = await ctx.app.request('/api/backup/export', { headers: ctx.headers });
+      expect(exportRes.status).toBe(200);
+      const exported = (await exportRes.json()) as Record<string, unknown>;
+      expect(exported['schema_version']).toBe('1.0');
+      expect(JSON.stringify(exported)).not.toContain('sk-never-exported-123456');
+
+      const restoreRes = await ctx.app.request('/api/backup/restore', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify(exported),
+      });
+      expect(restoreRes.status).toBe(200);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+});

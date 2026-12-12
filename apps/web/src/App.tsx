@@ -21,6 +21,8 @@ import { applyClientTheme, getSavedThemePreference } from './lib/theme.js';
 import type {
   ApprovalItem,
   BoardRecord,
+  BuiltInSopSummary,
+  CharacterViewState,
   DeviceRecord,
   FolioTab,
   GoalRecord,
@@ -28,12 +30,15 @@ import type {
   LibraryItemRecord,
   LocaleCode,
   MessageRecord,
+  ModelConfigState,
   PairingInvitePayload,
+  PresetAvatarId,
   RunRecord,
   RunStepRecord,
   SparkRecord,
   SpreadTab,
   ThreadRecord,
+  UsageSummaryItem,
   WingMode,
 } from './lib/types.js';
 import { AiloraWsMultiplexer } from './lib/ws-multiplexer.js';
@@ -93,6 +98,10 @@ export function App() {
   const [identityDocs, setIdentityDocs] = useState<IdentityDocRecord[]>([]);
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
   const [latestInvite, setLatestInvite] = useState<PairingInvitePayload | null>(null);
+  const [characterState, setCharacterState] = useState<CharacterViewState | null>(null);
+  const [modelConfig, setModelConfig] = useState<ModelConfigState | null>(null);
+  const [usageSummary, setUsageSummary] = useState<UsageSummaryItem[]>([]);
+  const [builtInSops, setBuiltInSops] = useState<BuiltInSopSummary[]>([]);
 
   const [composerText, setComposerText] = useState('');
   const [isComposingIme, setIsComposingIme] = useState(false);
@@ -171,6 +180,25 @@ export function App() {
     setIdentityDocs(identityRes.items);
     setDevices(devicesRes.items);
     setAuthState('paired');
+
+    void Promise.allSettled([
+      ailoraApi.getCharacter(),
+      ailoraApi.getModelConfig(),
+      ailoraApi.getUsageSummary(),
+      ailoraApi.listRoutines(),
+    ]).then(([charRes, modelRes, usageRes, routinesRes]) => {
+      if (charRes.status === 'fulfilled' && charRes.value.character) {
+        setCharacterState(charRes.value);
+        setLiveVideoEnabled(Boolean(charRes.value.character.avatar?.video_companion_enabled));
+      }
+      if (modelRes.status === 'fulfilled') setModelConfig(modelRes.value);
+      if (usageRes.status === 'fulfilled' && Array.isArray(usageRes.value.items)) {
+        setUsageSummary(usageRes.value.items);
+      }
+      if (routinesRes.status === 'fulfilled' && Array.isArray(routinesRes.value.built_in_sops)) {
+        setBuiltInSops(routinesRes.value.built_in_sops);
+      }
+    });
   }, []);
 
   const refreshMessagesOnly = useCallback(async (threadId: string) => {
@@ -221,6 +249,27 @@ export function App() {
               void ailoraApi
                 .listBoards()
                 .then((b) => setBoards(b.items))
+                .catch(() => undefined);
+            }
+            if (evt.event_type === 'identity.updated') {
+              void ailoraApi
+                .getCharacter()
+                .then((ch) => {
+                  if (ch.character) {
+                    setCharacterState(ch);
+                    setLiveVideoEnabled(Boolean(ch.character.avatar?.video_companion_enabled));
+                  }
+                })
+                .catch(() => undefined);
+              void ailoraApi
+                .listIdentityDocs()
+                .then((d) => setIdentityDocs(d.items))
+                .catch(() => undefined);
+            }
+            if (evt.event_type === 'library.updated') {
+              void ailoraApi
+                .listLibrary()
+                .then((l) => setLibraryItems(l.items))
                 .catch(() => undefined);
             }
           },
@@ -345,6 +394,17 @@ export function App() {
       }
       if (outcome.kind === 'spark') {
         void ailoraApi.listSparks().then((s) => setSparks(s.items));
+      }
+      if (outcome.kind === 'direct_reply') {
+        void ailoraApi
+          .getCharacter()
+          .then((ch) => {
+            if (ch.character) {
+              setCharacterState(ch);
+              setLiveVideoEnabled(Boolean(ch.character.avatar?.video_companion_enabled));
+            }
+          })
+          .catch(() => undefined);
       }
     } catch {
       await outboxRef.current?.enqueue({
@@ -478,6 +538,8 @@ export function App() {
         presence={presence}
         presenceLabel={copy.presenceLabels[presence]}
         liveVideoEnabled={liveVideoEnabled}
+        presetId={characterState?.character.avatar.preset_id}
+        displayName={characterState?.character.display_name ?? 'Ailora'}
         wingMode={wingMode}
         spreadTab={spreadTab}
         activeBoardId={activeBoardId}
@@ -518,6 +580,8 @@ export function App() {
           statusLabel={copy.presenceLabels[presence]}
           editWhisperTooltip={copy.portraitEditWhisper}
           liveVideoEnabled={liveVideoEnabled}
+          presetId={characterState?.character.avatar.preset_id as PresetAvatarId | undefined}
+          displayName={characterState?.character.display_name ?? 'Ailora'}
           onOpenFolio={() => setWingMode((m) => (m === 'folio' ? 'none' : 'folio'))}
           onWhisperEdit={() => seedComposer(copy.portraitEditWhisper)}
         />
@@ -640,6 +704,7 @@ export function App() {
           presence={presence}
           presenceLabel={copy.presenceLabels[presence]}
           focusMode={focusMode}
+          presetId={characterState?.character.avatar.preset_id as PresetAvatarId | undefined}
           copy={copy}
           locale={locale}
           timezone={timezone}
@@ -647,6 +712,7 @@ export function App() {
           runs={runs}
           approvals={approvals}
           identityDocs={identityDocs}
+          builtInSops={builtInSops}
           onChangeTab={setFolioTab}
           onClose={() => setWingMode('none')}
           onChangeFocusMode={async (mode) => {
@@ -656,6 +722,10 @@ export function App() {
           onInspectRun={async (runId) => {
             const details = await ailoraApi.getRunDetails(runId);
             setInspectedRun(details);
+          }}
+          onTriggerSop={async (sopId) => {
+            const res = await ailoraApi.triggerRoutineSop(sopId, activeThreadId);
+            setRuns((prev) => [res.run, ...prev]);
           }}
           onDecideApproval={async (id, decision, scope) => {
             const updated = await ailoraApi.decideApproval(id, { decision, scope });
@@ -734,13 +804,20 @@ export function App() {
         memoryPaused={memoryPaused}
         devices={devices}
         latestInvite={latestInvite}
+        modelConfig={modelConfig}
+        usageSummary={usageSummary}
         onClose={() => setSettingsOpen(false)}
         onSelectTheme={handleThemeChange}
         onSelectLocale={(nextLocale) => {
           setLocale(nextLocale);
           void ailoraApi.patchSettings({ locale: nextLocale });
         }}
-        onToggleLiveVideo={setLiveVideoEnabled}
+        onToggleLiveVideo={(enabled) => {
+          setLiveVideoEnabled(enabled);
+          void ailoraApi
+            .patchCharacter({ video_companion_enabled: enabled })
+            .catch(() => undefined);
+        }}
         onToggleMemoryPaused={(paused) => {
           setMemoryPaused(paused);
           void ailoraApi.patchSettings({ memory_paused: paused });
@@ -752,6 +829,46 @@ export function App() {
         onRevokeDevice={async (id) => {
           await ailoraApi.revokeDevice(id);
           setDevices((prev) => prev.filter((d) => d.id !== id));
+        }}
+        onUnlockVault={async (masterKey) => {
+          const st = await ailoraApi.unlockVault(masterKey);
+          setModelConfig((prev) => (prev ? { ...prev, ...st } : { ...st, catalog: {} }));
+        }}
+        onSaveCredential={async (handle, secret) => {
+          const res = await ailoraApi.saveCredential(handle, secret);
+          setModelConfig((prev) =>
+            prev
+              ? { ...prev, configured_handles: res.configured_handles }
+              : { vault_unlocked: true, configured_handles: res.configured_handles, catalog: {} },
+          );
+        }}
+        onDeleteCredential={async (alias) => {
+          const res = await ailoraApi.deleteCredential(alias);
+          setModelConfig((prev) =>
+            prev ? { ...prev, configured_handles: res.configured_handles } : null,
+          );
+        }}
+        onSaveCatalog={async (catalog) => {
+          const res = await ailoraApi.updateModelCatalog(catalog);
+          setModelConfig((prev) =>
+            prev
+              ? { ...prev, catalog: res.catalog }
+              : { vault_unlocked: true, configured_handles: [], catalog: res.catalog },
+          );
+        }}
+        onExportBackup={async () => {
+          const data = await ailoraApi.exportBackup();
+          const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `ailora-workspace-backup-${new Date().toISOString().slice(0, 10)}.json`;
+          a.click();
+          URL.revokeObjectURL(url);
+        }}
+        onRestoreBackup={async (bundle) => {
+          await ailoraApi.restoreBackup(bundle);
+          await loadWorkspaceSnapshot(activeThreadId);
         }}
       />
 
