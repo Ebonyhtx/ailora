@@ -131,7 +131,7 @@ const ZH: CopyBundle = {
   },
   whisperEditPortrait: '请把虚拟形象改成 ',
   whisperCreateApp: '我要创建一个应用关于 ',
-  composerPlaceholder: '写点什么，或顺手交代一件事…',
+  composerPlaceholder: '写点什么，或交代一件事…',
   composerSend: '寄出',
   composerStop: '停笔',
   composerAttach: '放入收藏',

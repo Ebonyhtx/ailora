@@ -138,19 +138,22 @@ export function TopCompanionBar({
     await onRenameBranch(id, trimmed);
   };
 
+  const compactMode = companionPanelOpen || workspaceView !== 'dialogue';
   const effectiveRibbonOpen = ribbonOpen || companionPanelOpen || workspaceView !== 'dialogue';
+  const companionAriaLabel =
+    presence === 'idle' ? displayName || 'Ailora' : `${displayName || 'Ailora'} · ${captionText}`;
 
   return (
     <>
-      <div className="top-companion-anchor">
-        {/* Centered floating living companion (hides cleanly when Left Companion Panel opens) */}
-        <div className="top-portrait-cluster" data-hidden={companionPanelOpen ? 'true' : 'false'}>
+      <div className="top-companion-anchor" data-compact={compactMode ? 'true' : 'false'}>
+        {/* Centered floating living companion (hides cleanly in workspaces or when Left Panel opens) */}
+        <div className="top-portrait-cluster" data-hidden={compactMode ? 'true' : 'false'}>
           <button
             id="topCompanionTrigger"
             type="button"
             className="top-companion-trigger"
             data-live={isLiveState ? 'true' : 'false'}
-            aria-label={`${displayName} · ${captionText}`}
+            aria-label={companionAriaLabel}
             onClick={onClickCompanion}
           >
             <span className="companion-halo" aria-hidden="true" />
@@ -169,13 +172,40 @@ export function TopCompanionBar({
 
         {/* Pure-Icon Bookmark Ribbon (zero visible text labels; hover/focus tooltips only) */}
         <nav
+          ref={branchContainerRef}
           aria-label="Workspace bookmark ribbon"
-          className="bookmark-ribbon"
+          className="bookmark-ribbon relative"
           data-open={effectiveRibbonOpen ? 'true' : 'false'}
           aria-hidden={!effectiveRibbonOpen}
           inert={!effectiveRibbonOpen}
         >
-          <div ref={branchContainerRef} className="relative">
+          {workspaceView !== 'dialogue' && !companionPanelOpen ? (
+            <button
+              type="button"
+              onClick={onClickCompanion}
+              aria-label={companionAriaLabel}
+              data-tooltip={displayName || 'Ailora'}
+              className="icon-btn p-0 overflow-hidden shrink-0"
+              style={{
+                width: 36,
+                height: 36,
+                minWidth: 36,
+                minHeight: 36,
+                background: 'var(--ailora-surface-paper)',
+                border: '1px solid var(--ailora-border-subtle)',
+              }}
+            >
+              <CompanionVisual
+                presence={presence}
+                liveVideoEnabled={liveVideoEnabled}
+                presetId={presetId}
+                sizePx={36}
+                alt={displayName}
+              />
+            </button>
+          ) : null}
+
+          <div>
             <button
               type="button"
               className="icon-btn"
@@ -323,7 +353,7 @@ export function TopCompanionBar({
                                 ) : null}
                                 <span className="truncate">{br.title}</span>
                               </button>
-                              <div className="flex items-center gap-0.5 shrink-0">
+                              <div className="flex items-center gap-0.5 shrink-0 opacity-45 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                                 <button
                                   type="button"
                                   aria-label={br.pinned === 1 ? copy.branchUnpin : copy.branchPin}

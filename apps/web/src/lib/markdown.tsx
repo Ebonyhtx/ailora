@@ -2,7 +2,8 @@ import type { ReactNode } from 'react';
 
 function renderInline(text: string, keyPrefix: string): ReactNode[] {
   const nodes: ReactNode[] = [];
-  const tokenPattern = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g;
+  const tokenPattern =
+    /(\*\*[^*]+\*\*|\*[^*]+\*|(?<!\w)_[^_\n]+_(?!\w)|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g;
   let lastIdx = 0;
   let match: RegExpExecArray | null;
   let idx = 0;
@@ -15,7 +16,10 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
     const key = `${keyPrefix}-${idx++}`;
     if (token.startsWith('**') && token.endsWith('**')) {
       nodes.push(<strong key={key}>{token.slice(2, -2)}</strong>);
-    } else if (token.startsWith('*') && token.endsWith('*')) {
+    } else if (
+      (token.startsWith('*') && token.endsWith('*')) ||
+      (token.startsWith('_') && token.endsWith('_'))
+    ) {
       nodes.push(<em key={key}>{token.slice(1, -1)}</em>);
     } else if (token.startsWith('`') && token.endsWith('`')) {
       nodes.push(

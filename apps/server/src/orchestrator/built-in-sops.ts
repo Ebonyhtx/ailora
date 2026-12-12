@@ -159,8 +159,7 @@ function buildFallbackBoardTemplate(title: string, purpose: string): string {
 
   if (/番茄|专注|计时|timer|pomodoro/.test(lower)) {
     return `<article>
-  <h2>${esc(title)}</h2>
-  <p style="color:var(--text-secondary)">${esc(purpose)}</p>
+  <p style="margin-top:0;color:var(--text-secondary)">${esc(purpose)}</p>
   <div style="margin:18px 0;font-size:36px;font-family:var(--ailora-font-mono, monospace)" id="clock">25:00</div>
   <div style="display:flex;gap:8px;flex-wrap:wrap">
     <button type="button" onclick="startTimer()">开始专注</button>
@@ -186,16 +185,12 @@ function buildFallbackBoardTemplate(title: string, purpose: string): string {
   }
 
   return `<article>
-  <h2>${esc(title)}</h2>
-  <p style="color:var(--text-secondary)">${esc(purpose)}</p>
+  <p style="margin-top:0;color:var(--text-secondary)">${esc(purpose)}</p>
   <div style="display:flex;gap:8px;margin:12px 0">
-    <input id="noteInput" type="text" placeholder="写下一条记录…" style="flex:1;padding:10px;border-radius:10px;border:1px solid var(--border-subtle);background:var(--surface-elevated);color:var(--text-primary)" />
+    <input id="noteInput" type="text" placeholder="写下一条记录…" style="flex:1;padding:10px;border-radius:10px;border:1px solid var(--border-subtle);background:var(--surface-paper);color:var(--text-primary)" />
     <button type="button" onclick="addEntry()">添上</button>
   </div>
   <ul id="entries" style="padding-left:18px;line-height:1.8"></ul>
-  <div style="margin-top:16px">
-    <button type="button" onclick="citeAll()">引用到对话</button>
-  </div>
   <script>
     var list = Array.isArray((window.__AILORA_BOARD_STATE__ || {}).entries) ? window.__AILORA_BOARD_STATE__.entries.slice() : [];
     function renderEntries() {
@@ -218,10 +213,6 @@ function buildFallbackBoardTemplate(title: string, purpose: string): string {
       if (window.ailoraBoard && window.ailoraBoard.updateState) {
         window.ailoraBoard.updateState({ entries: list });
       }
-    }
-    function citeAll() {
-      var text = list.length ? list.join('；') : '${esc(title)}';
-      window.ailoraBoard.citeToChat('来自「${esc(title)}」：' + text);
     }
   </script>
 </article>`;

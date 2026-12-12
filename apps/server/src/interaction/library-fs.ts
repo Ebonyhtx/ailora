@@ -85,7 +85,14 @@ export function isBlockedFsPath(relPosix: string): boolean {
       lower.endsWith('.key') ||
       lower.endsWith('.pem') ||
       lower.endsWith('.p12') ||
-      lower.endsWith('.pfx')
+      lower.endsWith('.pfx') ||
+      lower.endsWith('.db') ||
+      lower.endsWith('.db-wal') ||
+      lower.endsWith('.db-shm') ||
+      lower.endsWith('.sqlite') ||
+      lower.endsWith('.sqlite3') ||
+      lower.endsWith('.sqlite-wal') ||
+      lower.endsWith('.sqlite-shm')
     ) {
       return true;
     }

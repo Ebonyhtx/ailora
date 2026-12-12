@@ -419,6 +419,12 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       ).json()) as { entries: Array<{ name: string }> };
       expect(fsRoot.entries.some((e) => e.name === 'library')).toBe(true);
       expect(fsRoot.entries.some((e) => e.name === 'vault')).toBe(false);
+      expect(fsRoot.entries.some((e) => e.name.endsWith('.db'))).toBe(false);
+
+      const dbRead = await ctx.app.request('/api/fs/read?path=/ailora.db', {
+        headers: ctx.headers,
+      });
+      expect(dbRead.status).toBe(403);
 
       const vaultRead = await ctx.app.request('/api/fs/read?path=/vault/vault.enc', {
         headers: ctx.headers,
@@ -430,7 +436,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       });
       expect(traversalRead.status).toBe(403);
 
-      // 5. Reorder apps & persona / app intents & unified requests
+      // 5. Reorder apps & persona / app intents & unified requests & CJK substring search
       const b1 = await ctx.app.request('/api/threads/thread_main/messages', {
         method: 'POST',
         headers: ctx.headers,
@@ -438,6 +444,13 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       });
       expect(b1.status).toBe(201);
       await ctx.worker.drainQueuedRuns(3);
+
+      const searchRes = (await (
+        await ctx.app.request('/api/search?q=' + encodeURIComponent('阅读'), {
+          headers: ctx.headers,
+        })
+      ).json()) as { messages: Array<{ id: string }> };
+      expect(searchRes.messages.length).toBeGreaterThanOrEqual(1);
 
       const p1 = await ctx.app.request('/api/threads/thread_main/messages', {
         method: 'POST',

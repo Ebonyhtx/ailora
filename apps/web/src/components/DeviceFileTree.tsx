@@ -4,6 +4,12 @@ import { ailoraApi } from '../lib/api.js';
 import type { CopyBundle } from '../lib/i18n.js';
 import type { FsEntryRecord, FsFilePreview } from '../lib/types.js';
 
+function formatBytesHuman(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${bytes} B`;
+}
+
 export interface DeviceFileTreeProps {
   readonly copy: CopyBundle;
   readonly onCiteFile: (text: string) => void;
@@ -89,7 +95,7 @@ export function DeviceFileTree({ copy, onCiteFile }: DeviceFileTreeProps) {
 
       <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
         <div
-          className="md:col-span-5 rounded-2xl p-2 space-y-1 max-h-[65dvh] overflow-y-auto ailora-scroll"
+          className="md:col-span-5 rounded-2xl p-2 space-y-1 min-h-[58dvh] max-h-[68dvh] overflow-y-auto ailora-scroll"
           style={{
             background: 'var(--ailora-surface-paper)',
             border: '1px solid var(--ailora-border-subtle)',
@@ -135,7 +141,7 @@ export function DeviceFileTree({ copy, onCiteFile }: DeviceFileTreeProps) {
                     className="shrink-0 ailora-mono text-[11px]"
                     style={{ color: 'var(--ailora-text-muted)' }}
                   >
-                    {ent.size > 1024 ? `${Math.round(ent.size / 1024)}K` : `${ent.size}B`}
+                    {formatBytesHuman(ent.size)}
                   </span>
                 ) : null}
               </button>
@@ -144,7 +150,7 @@ export function DeviceFileTree({ copy, onCiteFile }: DeviceFileTreeProps) {
         </div>
 
         <div
-          className="md:col-span-7 rounded-2xl p-4 min-h-[280px] max-h-[65dvh] overflow-y-auto ailora-scroll"
+          className="md:col-span-7 rounded-2xl p-4 min-h-[58dvh] max-h-[68dvh] overflow-y-auto ailora-scroll"
           style={{
             background: 'var(--ailora-surface-paper)',
             border: '1px solid var(--ailora-border-subtle)',
@@ -180,16 +186,16 @@ export function DeviceFileTree({ copy, onCiteFile }: DeviceFileTreeProps) {
                 <pre className="ailora-md-pre whitespace-pre-wrap">{preview.content ?? ''}</pre>
               ) : (
                 <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-                  {preview.mime_type} ({preview.size} B)
+                  {formatBytesHuman(preview.size)}
                 </div>
               )}
             </div>
           ) : (
             <div
-              className="h-full flex items-center justify-center text-xs"
+              className="h-full flex items-center justify-center text-xs ailora-serif"
               style={{ color: 'var(--ailora-text-muted)' }}
             >
-              {copy.collectionDeviceFiles}
+              {copy.backLabel === 'Back' ? 'Select a file to preview' : '点选左侧文件以预览'}
             </div>
           )}
         </div>

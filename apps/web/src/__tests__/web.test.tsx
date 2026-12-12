@@ -170,7 +170,7 @@ function makeDefaultApiFixtures() {
     identityDocs: [
       {
         doc_key: 'IDENTITY.md',
-        content_md: '# 自述\n\n- 称呼：清和\n- 气息：素净、安稳',
+        content_md: '# 自述\n\n_写给初见与久伴的我们_\n\n- 称呼：清和\n- 气息：素净、安稳',
         version: 1,
         last_edited_by: 'steward',
         updated_at: nowIso,
@@ -495,6 +495,7 @@ describe('Ailora v9.0 Web App', () => {
     fireEvent.click(within(panel).getByText('归档书单与茶记'));
     await waitFor(() => {
       expect(screen.getByText('整理今日笔记')).toBeTruthy();
+      expect(document.querySelector('dialog[open]')).toBeTruthy();
     });
     // Close footprint detail dialog
     const openDialog = document.querySelector('dialog[open]') as HTMLDialogElement;
@@ -510,13 +511,19 @@ describe('Ailora v9.0 Web App', () => {
       .closest('button') as HTMLButtonElement;
     expect(expiredBtn.disabled).toBe(true);
 
-    // Panel Tab 3 (性格): shows 自述 / 心性 / 记忆 and opens calm EditorialDocView
+    // Panel Tab 3 (性格): shows 自述 / 心性 / 记忆, parses _italic_, hides toolbar until Edit
     fireEvent.click(within(panel).getByRole('tab', { name: '性格' }));
     fireEvent.click(within(panel).getByText('自述'));
     await waitFor(() => {
       expect(screen.getByText(/关于这份手稿。它记着你替我取的称呼/)).toBeTruthy();
+      expect(document.querySelector('dialog[open]')).toBeTruthy();
     });
     const docDialog = document.querySelector('dialog[open]') as HTMLDialogElement;
+    expect(docDialog.querySelector('em')?.textContent).toBe('写给初见与久伴的我们');
+    expect(within(docDialog).queryByRole('button', { name: 'Bold' })).toBeNull();
+    fireEvent.click(within(docDialog).getByRole('button', { name: '修改' }));
+    expect(within(docDialog).getByRole('button', { name: 'Bold' })).toBeTruthy();
+    fireEvent.click(within(docDialog).getByRole('button', { name: '取消' }));
     fireEvent.click(within(docDialog).getByRole('button', { name: '收合' }));
 
     // Close Left Companion Panel so top companion returns
@@ -541,7 +548,15 @@ describe('Ailora v9.0 Web App', () => {
     expect(screen.getByText('昨夜案头归拢妥帖，只留一盏纸灯。')).toBeTruthy();
     expect(screen.getByText('追踪新版发布时间')).toBeTruthy();
 
-    // Switch to Collection workspace, open sandboxed board app + Device File tree
+    // Verify bundled Noto Serif SC token & elevated surface separation in light theme
+    expect(document.documentElement.style.getPropertyValue('--ailora-font-serif')).toContain(
+      '"Noto Serif SC"',
+    );
+    expect(document.documentElement.style.getPropertyValue('--ailora-surface-elevated')).not.toBe(
+      document.documentElement.style.getPropertyValue('--ailora-surface-canvas'),
+    );
+
+    // Open Device File Tree inside Collection, then switch directly to pinned app from ribbon
     fireEvent.click(screen.getByRole('button', { name: '收藏' }));
     await waitFor(() => {
       expect(screen.getByText('茶单小看板')).toBeTruthy();
@@ -552,9 +567,8 @@ describe('Ailora v9.0 Web App', () => {
       expect(document.body.textContent).not.toContain('vault');
     });
 
-    // Open tea-notes board -> renders sandbox="allow-scripts" iframe
-    fireEvent.click(screen.getByRole('button', { name: /返回|Back/i }));
-    fireEvent.click(screen.getByText('茶单小看板'));
+    // Clicking pinned board in ribbon immediately exits DeviceFileTree into sandboxed iframe
+    fireEvent.click(within(ribbon).getByRole('button', { name: '茶单小看板' }));
     const boardIframe = await waitFor(() => {
       const el = document.querySelector('iframe[sandbox="allow-scripts"]');
       expect(el).toBeTruthy();
@@ -562,15 +576,27 @@ describe('Ailora v9.0 Web App', () => {
     });
     expect(boardIframe.getAttribute('srcdoc')).toContain('Tea Journal Board');
 
-    // Open Settings -> Models (clean presets, zero Vault/cred:// text) & Devices (QR SVG)
+    // Open Settings -> Appearance (dark theme surface hierarchy & custom switches), Models & Devices
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
-    const settingsDlg = document.querySelector('dialog[open]') as HTMLDialogElement;
+    const settingsDlg = await waitFor(() => {
+      const dlg = document.querySelector('dialog[open]');
+      expect(dlg).toBeTruthy();
+      return dlg as HTMLDialogElement;
+    });
+    expect(within(settingsDlg).getAllByRole('switch').length).toBe(2);
+    fireEvent.click(within(settingsDlg).getByRole('button', { name: /夜读/ }));
+    expect(document.documentElement.style.getPropertyValue('--ailora-surface-elevated')).not.toBe(
+      document.documentElement.style.getPropertyValue('--ailora-surface-canvas'),
+    );
+    fireEvent.click(within(settingsDlg).getByRole('button', { name: /棉纸/ }));
+
     fireEvent.click(within(settingsDlg).getByRole('tab', { name: '模型' }));
     expect(within(settingsDlg).getByRole('button', { name: 'DeepSeek' })).toBeTruthy();
     expect(within(settingsDlg).getByText('模型名称')).toBeTruthy();
     expect(settingsDlg.textContent).not.toMatch(/Vault|cred:\/\/|Balanced|Fast & Cheap/i);
 
     fireEvent.click(within(settingsDlg).getByRole('tab', { name: '设备与数据' }));
+    expect(within(settingsDlg).getByText('当前设备')).toBeTruthy();
     fireEvent.click(within(settingsDlg).getByRole('button', { name: '扫码添加新设备' }));
     await waitFor(() => {
       const qrImg = within(settingsDlg).getByAltText('Pairing QR Code') as HTMLImageElement;

@@ -120,23 +120,39 @@ export function SearchDialog({
   return (
     <ModalShell open={open} title={copy.navSearch} onClose={onClose} closeLabel={copy.closeLabel}>
       <form onSubmit={(e) => void handleSearch(e)} className="flex gap-2 mb-4">
-        <input
-          type="search"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder={copy.searchPlaceholder}
-          autoFocus
-          className="flex-1 min-w-0 rounded-xl px-3.5 py-2.5 text-sm"
-          style={{
-            background: 'var(--ailora-surface-elevated)',
-            border: '1px solid var(--ailora-border-strong)',
-            color: 'var(--ailora-text-primary)',
-          }}
-        />
+        <div className="relative flex-1 min-w-0">
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={copy.searchPlaceholder}
+            autoFocus
+            className="w-full rounded-xl pl-3.5 pr-9 py-2.5 text-sm outline-none"
+            style={{
+              background: 'var(--ailora-surface-elevated)',
+              border: '1px solid var(--ailora-border-strong)',
+              color: 'var(--ailora-text-primary)',
+            }}
+          />
+          {query ? (
+            <button
+              type="button"
+              aria-label={copy.closeLabel}
+              onClick={() => {
+                setQuery('');
+                setResult(null);
+              }}
+              className="icon-btn min-w-[28px] min-h-[28px]"
+              style={{ position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)' }}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
         <button
           type="submit"
           disabled={searching}
-          className="ailora-hit rounded-xl px-4 text-sm font-medium border-0 cursor-pointer"
+          className="ailora-hit rounded-xl px-4 text-sm font-medium border-0 cursor-pointer shrink-0"
           style={{
             background: 'var(--ailora-accent-seal)',
             color: 'var(--ailora-accent-seal-ink)',
@@ -154,7 +170,7 @@ export function SearchDialog({
             </h3>
             {result.claims.length === 0 ? (
               <p className="text-xs m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                ·
+                {copy.backLabel === 'Back' ? 'No matching memories yet.' : '没有找到相关的记忆片段'}
               </p>
             ) : (
               <ul className="space-y-2 list-none p-0 m-0">
@@ -188,7 +204,7 @@ export function SearchDialog({
             </h3>
             {result.messages.length === 0 ? (
               <p className="text-xs m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                ·
+                {copy.backLabel === 'Back' ? 'No matching messages found.' : '没有翻到匹配的对话'}
               </p>
             ) : (
               <ul className="space-y-1.5 list-none p-0 m-0">
@@ -236,6 +252,7 @@ export function SettingsDialog({
   liveVideoEnabled,
   memoryPaused,
   devices,
+  currentDeviceId = null,
   latestInvite,
   modelConfig,
   onClose,
@@ -259,6 +276,7 @@ export function SettingsDialog({
   liveVideoEnabled: boolean;
   memoryPaused: boolean;
   devices: readonly DeviceRecord[];
+  currentDeviceId?: string | null | undefined;
   latestInvite: PairingInvitePayload | null;
   modelConfig: ModelConfigState | null;
   onClose: () => void;
@@ -477,13 +495,16 @@ export function SettingsDialog({
                       color: 'var(--ailora-text-primary)',
                       border:
                         themePref === t.id
-                          ? '1px solid var(--ailora-border-strong)'
+                          ? '1.5px solid var(--ailora-accent-seal)'
                           : '1px solid var(--ailora-border-subtle)',
                     }}
                   >
                     <span
-                      className="inline-block h-4 w-4 rounded-full border border-black/15 shrink-0"
-                      style={{ background: t.dotColor }}
+                      className="inline-block h-4 w-4 rounded-full shrink-0"
+                      style={{
+                        background: t.dotColor,
+                        boxShadow: 'inset 0 0 0 1px rgba(128, 128, 128, 0.42)',
+                      }}
                     />
                     <span>{locale === 'en-US' ? t.labelEn : t.labelZh}</span>
                   </button>
@@ -509,7 +530,7 @@ export function SettingsDialog({
                       color: 'var(--ailora-text-primary)',
                       border:
                         locale === loc
-                          ? '1px solid var(--ailora-border-strong)'
+                          ? '1.5px solid var(--ailora-accent-seal)'
                           : '1px solid var(--ailora-border-subtle)',
                     }}
                   >
@@ -519,28 +540,42 @@ export function SettingsDialog({
               </div>
             </section>
 
-            <section className="space-y-2.5 text-sm">
-              <label className="flex items-center justify-between gap-3 cursor-pointer">
+            <section className="space-y-3 text-sm">
+              <div className="flex items-center justify-between gap-3">
                 <span>
                   {locale === 'en-US' ? 'Subtle living portrait motion' : '桌前形象微动循环'}
                 </span>
-                <input
-                  type="checkbox"
-                  checked={liveVideoEnabled}
-                  onChange={(e) => onToggleLiveVideo(e.target.checked)}
-                />
-              </label>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label={
+                    locale === 'en-US' ? 'Subtle living portrait motion' : '桌前形象微动循环'
+                  }
+                  aria-checked={liveVideoEnabled}
+                  onClick={() => onToggleLiveVideo(!liveVideoEnabled)}
+                  className="ailora-switch"
+                >
+                  <span className="ailora-switch-thumb" />
+                </button>
+              </div>
 
-              <label className="flex items-center justify-between gap-3 cursor-pointer">
+              <div className="flex items-center justify-between gap-3">
                 <span>
                   {locale === 'en-US' ? 'Pause automatic memory updates' : '暂缓自动记下新事项'}
                 </span>
-                <input
-                  type="checkbox"
-                  checked={memoryPaused}
-                  onChange={(e) => onToggleMemoryPaused(e.target.checked)}
-                />
-              </label>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label={
+                    locale === 'en-US' ? 'Pause automatic memory updates' : '暂缓自动记下新事项'
+                  }
+                  aria-checked={memoryPaused}
+                  onClick={() => onToggleMemoryPaused(!memoryPaused)}
+                  className="ailora-switch"
+                >
+                  <span className="ailora-switch-thumb" />
+                </button>
+              </div>
             </section>
           </div>
         ) : null}
@@ -566,7 +601,7 @@ export function SettingsDialog({
                       color: 'var(--ailora-text-primary)',
                       border:
                         presetId === p.id
-                          ? '1px solid var(--ailora-border-strong)'
+                          ? '1.5px solid var(--ailora-accent-seal)'
                           : '1px solid var(--ailora-border-subtle)',
                     }}
                   >
@@ -594,7 +629,15 @@ export function SettingsDialog({
                     type="password"
                     value={apiKeyInput}
                     onChange={(e) => setApiKeyInput(e.target.value)}
-                    placeholder={hasSavedKey ? '••••••••••••' : 'sk-...'}
+                    placeholder={
+                      hasSavedKey
+                        ? '••••••••••••'
+                        : activePreset.provider === 'anthropic'
+                          ? 'sk-ant-...'
+                          : activePreset.provider === 'google'
+                            ? 'AIza...'
+                            : 'sk-...'
+                    }
                     className="w-full rounded-xl px-3 py-2 text-xs ailora-mono"
                     style={{
                       background: 'var(--ailora-surface-elevated)',
@@ -762,8 +805,14 @@ export function SettingsDialog({
                       className="ailora-mono text-[11px] space-y-0.5"
                       style={{ color: 'var(--ailora-text-secondary)' }}
                     >
-                      <div>ID: {latestInvite.invite_id}</div>
-                      <div>Code: {latestInvite.one_time_secret}</div>
+                      <div>
+                        {locale === 'en-US' ? 'ID: ' : '配对号：'}
+                        {latestInvite.invite_id}
+                      </div>
+                      <div>
+                        {locale === 'en-US' ? 'Code: ' : '一次性口令：'}
+                        {latestInvite.one_time_secret}
+                      </div>
                     </div>
                     {pairUrl ? (
                       <button
@@ -807,14 +856,26 @@ export function SettingsDialog({
                     style={{ background: 'var(--ailora-surface-elevated)' }}
                   >
                     <span>{dev.name}</span>
-                    <button
-                      type="button"
-                      onClick={() => void onRevokeDevice(dev.id)}
-                      className="rounded-lg px-2 py-1 text-xs cursor-pointer border-0 bg-transparent"
-                      style={{ color: 'var(--ailora-accent-danger)' }}
-                    >
-                      {locale === 'en-US' ? 'Remove' : '移除'}
-                    </button>
+                    {currentDeviceId && dev.id === currentDeviceId ? (
+                      <span
+                        className="rounded-full px-2 py-0.5 text-[11px]"
+                        style={{
+                          background: 'var(--ailora-surface-subtle)',
+                          color: 'var(--ailora-text-secondary)',
+                        }}
+                      >
+                        {locale === 'en-US' ? 'This device' : '当前设备'}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void onRevokeDevice(dev.id)}
+                        className="rounded-lg px-2 py-1 text-xs cursor-pointer border-0 bg-transparent"
+                        style={{ color: 'var(--ailora-accent-danger)' }}
+                      >
+                        {locale === 'en-US' ? 'Remove' : '移除'}
+                      </button>
+                    )}
                   </li>
                 ))}
               </ul>

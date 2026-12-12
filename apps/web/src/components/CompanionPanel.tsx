@@ -80,7 +80,7 @@ function stripDocExcerpt(md: string): string {
     .map((l) => l.trim())
     .filter((l) => l.length > 0 && !l.startsWith('#') && !l.startsWith('_'));
   const first = lines[0]?.replace(/^[-*]\s+/, '').replace(/\*\*/g, '') ?? '';
-  return first.slice(0, 54);
+  return first.slice(0, 54).replace(/[:：]+$/, '');
 }
 
 export function CompanionPanel({
@@ -146,7 +146,7 @@ export function CompanionPanel({
           type="button"
           onClick={onClose}
           aria-label={copy.closeLabel}
-          className="icon-btn absolute right-3 top-3 min-w-[36px] min-h-[36px]"
+          className="icon-btn companion-panel-close min-w-[36px] min-h-[36px]"
         >
           <X size={17} aria-hidden="true" />
         </button>
@@ -275,7 +275,9 @@ export function CompanionPanel({
                 className="py-10 text-center text-xs"
                 style={{ color: 'var(--ailora-text-muted)' }}
               >
-                ·
+                {locale === 'en-US'
+                  ? 'Quiet desk — nothing recorded yet.'
+                  : '眼下清净，暂无足迹记录'}
               </div>
             ) : (
               <div className="space-y-4">
@@ -348,7 +350,7 @@ export function CompanionPanel({
                 className="py-10 text-center text-xs"
                 style={{ color: 'var(--ailora-text-muted)' }}
               >
-                ·
+                {locale === 'en-US' ? 'No pending requests right now.' : '眼下没有需要留意的请示'}
               </div>
             ) : (
               <ul className="space-y-1.5 list-none p-0 m-0">

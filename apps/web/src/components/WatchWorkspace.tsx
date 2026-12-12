@@ -204,15 +204,19 @@ export function WatchWorkspace({
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
               placeholder={copy.watchAddPlaceholder}
-              className="flex-1 min-w-0 rounded-xl px-3 py-2 text-sm border-0 bg-transparent outline-none"
-              style={{ color: 'var(--ailora-text-primary)' }}
+              className="flex-1 min-w-0 rounded-xl px-3 py-2 text-sm outline-none"
+              style={{
+                background: 'var(--ailora-surface-elevated)',
+                border: '1px solid var(--ailora-border-subtle)',
+                color: 'var(--ailora-text-primary)',
+              }}
             />
             <input
               type="text"
               value={newSubtitle}
               onChange={(e) => setNewSubtitle(e.target.value)}
               placeholder={locale === 'en-US' ? 'Brief note (optional)' : '一句摘要（可选）'}
-              className="sm:w-52 rounded-xl px-3 py-2 text-xs"
+              className="sm:w-52 rounded-xl px-3 py-2 text-xs outline-none"
               style={{
                 background: 'var(--ailora-surface-elevated)',
                 border: '1px solid var(--ailora-border-subtle)',
@@ -222,7 +226,7 @@ export function WatchWorkspace({
             <button
               type="submit"
               aria-label={copy.watchAddPlaceholder}
-              className="icon-btn rounded-xl px-3"
+              className="icon-btn rounded-xl px-3 shrink-0"
               style={{
                 background: 'var(--ailora-accent-seal)',
                 color: 'var(--ailora-accent-seal-ink)',
@@ -235,10 +239,16 @@ export function WatchWorkspace({
 
         {visibleList.length === 0 ? (
           <div
-            className="py-12 text-center text-sm ailora-serif"
+            className="py-12 text-center text-xs ailora-serif"
             style={{ color: 'var(--ailora-text-muted)' }}
           >
-            ·
+            {showCompleted
+              ? locale === 'en-US'
+                ? 'No completed items yet.'
+                : '还没有已完成的关注事项'
+              : locale === 'en-US'
+                ? 'Nothing watched yet — add something above.'
+                : '眼下清净，加一件需要长期留心的事吧'}
           </div>
         ) : (
           <ul className="space-y-2 list-none p-0 m-0">
@@ -250,7 +260,7 @@ export function WatchWorkspace({
               return (
                 <li
                   key={goal.id}
-                  className="rounded-2xl px-4 py-3 space-y-2"
+                  className="group rounded-2xl px-4 py-3 space-y-2"
                   style={{
                     background: 'var(--ailora-surface-paper)',
                     border: '1px solid var(--ailora-border-subtle)',
@@ -283,7 +293,7 @@ export function WatchWorkspace({
                       </button>
                     </form>
                   ) : (
-                    <div className="flex items-center justify-between gap-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                       <button
                         type="button"
                         onClick={() => setDetailGoalId(goal.id)}
@@ -316,7 +326,7 @@ export function WatchWorkspace({
                         ) : null}
                       </button>
 
-                      <div className="flex items-center gap-0.5 shrink-0">
+                      <div className="flex items-center justify-end gap-0.5 shrink-0 sm:opacity-60 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                         {!showCompleted ? (
                           <>
                             <button
@@ -414,7 +424,11 @@ export function WatchWorkspace({
                           color: 'var(--ailora-text-primary)',
                         }}
                       />
-                      <button type="submit" className="icon-btn min-w-[34px] min-h-[34px]">
+                      <button
+                        type="submit"
+                        aria-label={locale === 'en-US' ? 'Add sub-goal' : '添子目标'}
+                        className="icon-btn min-w-[34px] min-h-[34px]"
+                      >
                         <Plus size={14} aria-hidden="true" />
                       </button>
                     </form>
@@ -549,7 +563,11 @@ export function WatchWorkspace({
                       color: 'var(--ailora-text-primary)',
                     }}
                   />
-                  <button type="submit" className="icon-btn min-w-[36px] min-h-[36px]">
+                  <button
+                    type="submit"
+                    aria-label={locale === 'en-US' ? 'Add sub-goal' : '新增子目标'}
+                    className="icon-btn min-w-[36px] min-h-[36px]"
+                  >
                     <Plus size={14} aria-hidden="true" />
                   </button>
                 </form>
@@ -600,7 +618,7 @@ export function WatchWorkspace({
                     type="time"
                     value={detailRoutineTime}
                     onChange={(e) => setDetailRoutineTime(e.target.value)}
-                    aria-label="Reminder time"
+                    aria-label={locale === 'en-US' ? 'Reminder time' : '提醒时间'}
                     className="rounded-xl px-2 py-1.5 text-xs"
                     style={{
                       background: 'var(--ailora-surface-elevated)',
@@ -608,7 +626,11 @@ export function WatchWorkspace({
                       color: 'var(--ailora-text-primary)',
                     }}
                   />
-                  <button type="submit" className="icon-btn min-w-[36px] min-h-[36px]">
+                  <button
+                    type="submit"
+                    aria-label={locale === 'en-US' ? 'Add daily reminder' : '添加提醒约定'}
+                    className="icon-btn min-w-[36px] min-h-[36px]"
+                  >
                     <Plus size={14} aria-hidden="true" />
                   </button>
                 </form>
@@ -621,7 +643,7 @@ export function WatchWorkspace({
                 </div>
                 {detailData.activity.length === 0 ? (
                   <p className="text-xs m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                    ·
+                    {locale === 'en-US' ? 'No updates recorded yet.' : '暂时还没有跟踪动态'}
                   </p>
                 ) : (
                   <ul className="space-y-1.5 list-none p-0 m-0">

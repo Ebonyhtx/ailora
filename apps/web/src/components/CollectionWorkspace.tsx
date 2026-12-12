@@ -129,6 +129,13 @@ export function CollectionWorkspace({
     : null;
 
   useEffect(() => {
+    if (selectedBoardId) {
+      setViewingFilesTree(false);
+      setSelectedItemId(null);
+    }
+  }, [selectedBoardId]);
+
+  useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       const iframeWindow = iframeRef.current?.contentWindow ?? null;
       const envelope: BoardBridgeEnvelope | null = verifyBoardBridgeMessage(event, iframeWindow);
@@ -174,7 +181,11 @@ export function CollectionWorkspace({
     await onReorderBoards(copyIds);
   };
 
+  const boardTitleSet = new Set(boards.map((b) => b.title));
   const filteredItems = libraryItems.filter((item) => {
+    if (item.artifact_kind === 'html_preview' && boardTitleSet.has(item.title)) {
+      return false;
+    }
     if (filter === 'apps') return false;
     if (filter === 'images') return item.mime_type.startsWith('image/');
     if (filter === 'videos') return item.mime_type.startsWith('video/');
@@ -263,6 +274,19 @@ export function CollectionWorkspace({
                 >
                   <FolderTree size={13} aria-hidden="true" />
                   <span>{copy.collectionDeviceFiles}</span>
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label={docked ? copy.navExpandFull : copy.navDockSplit}
+                  data-tooltip={docked ? copy.navExpandFull : copy.navDockSplit}
+                  onClick={onToggleDock}
+                >
+                  {docked ? (
+                    <Maximize2 size={17} aria-hidden="true" />
+                  ) : (
+                    <PanelRight size={17} aria-hidden="true" />
+                  )}
                 </button>
               </>
             ) : (
@@ -357,8 +381,8 @@ export function CollectionWorkspace({
                   srcDoc={srcDoc}
                   className="w-full rounded-2xl border-0"
                   style={{
-                    height: docked ? 'calc(100dvh - 170px)' : 'calc(100dvh - 200px)',
-                    minHeight: '420px',
+                    height: docked ? 'calc(100dvh - 186px)' : 'calc(100dvh - 208px)',
+                    minHeight: '380px',
                     background: 'var(--ailora-surface-paper)',
                   }}
                 />
@@ -517,7 +541,7 @@ export function CollectionWorkspace({
                   <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
                     {locale === 'en-US'
                       ? 'Drag across the image to highlight an area to discuss.'
-                      : '在图片上拖曳框选区域，可直接指给对话里的 Ailora 看。'}
+                      : '在图片上拖曳框选区域，可直接带去对话。'}
                   </div>
                 )}
               </div>
@@ -619,7 +643,7 @@ export function CollectionWorkspace({
                   key={key}
                   type="button"
                   onClick={() => setFilter(key)}
-                  className="rounded-full px-3.5 py-1.5 text-xs font-medium border-0 cursor-pointer"
+                  className="rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer transition-colors"
                   style={{
                     background:
                       filter === key
@@ -629,6 +653,10 @@ export function CollectionWorkspace({
                       filter === key
                         ? 'var(--ailora-text-primary)'
                         : 'var(--ailora-text-secondary)',
+                    border:
+                      filter === key
+                        ? '1.5px solid var(--ailora-accent-seal)'
+                        : '1px solid var(--ailora-border-subtle)',
                   }}
                 >
                   {label}
@@ -747,7 +775,8 @@ export function CollectionWorkspace({
                             <button
                               type="button"
                               disabled={bIdx === 0}
-                              aria-label="Move earlier"
+                              aria-label={locale === 'en-US' ? 'Move earlier' : '前移'}
+                              data-tooltip={locale === 'en-US' ? 'Move earlier' : '前移'}
                               onClick={() => void handleMoveBoard(board.id, -1)}
                               className="icon-btn min-w-[30px] min-h-[30px] disabled:opacity-35"
                             >
@@ -756,7 +785,8 @@ export function CollectionWorkspace({
                             <button
                               type="button"
                               disabled={bIdx === filteredBoards.length - 1}
-                              aria-label="Move later"
+                              aria-label={locale === 'en-US' ? 'Move later' : '后移'}
+                              data-tooltip={locale === 'en-US' ? 'Move later' : '后移'}
                               onClick={() => void handleMoveBoard(board.id, 1)}
                               className="icon-btn min-w-[30px] min-h-[30px] disabled:opacity-35"
                             >
@@ -783,10 +813,12 @@ export function CollectionWorkspace({
             {/* Deliverables & Media Files */}
             {filteredItems.length === 0 && filteredBoards.length === 0 ? (
               <div
-                className="py-12 text-center text-sm ailora-serif"
+                className="py-12 text-center text-xs ailora-serif"
                 style={{ color: 'var(--ailora-text-muted)' }}
               >
-                ·
+                {locale === 'en-US'
+                  ? 'Nothing collected yet — upload files or ask to build an app.'
+                  : '这里还空着，上传文件或新建应用后会安静收在这里'}
               </div>
             ) : filteredItems.length > 0 ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">

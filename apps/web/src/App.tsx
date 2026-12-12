@@ -97,6 +97,7 @@ export function App() {
     'checking' | 'unpaired' | 'onboarding_model' | 'paired'
   >('checking');
   const [canBootstrap, setCanBootstrap] = useState(true);
+  const [currentDeviceId, setCurrentDeviceId] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [pairPrefill, setPairPrefill] = useState<{ inviteId: string; secret: string }>({
     inviteId: '',
@@ -345,6 +346,7 @@ export function App() {
       .then(async (session) => {
         if (!active) return;
         setCanBootstrap(session.can_bootstrap);
+        setCurrentDeviceId(session.device_id ?? null);
         if (session.paired) {
           setAuthStatus('paired');
           await hydrateDeskData();
@@ -565,11 +567,12 @@ export function App() {
       setAuthError(null);
       try {
         const invite = await ailoraApi.createPairingInvite(180);
-        await ailoraApi.redeemPairingInvite({
+        const redeemed = await ailoraApi.redeemPairingInvite({
           invite_id: invite.invite_id,
           one_time_secret: invite.one_time_secret,
           device_name: input.deviceName,
         });
+        setCurrentDeviceId(redeemed.device_id);
         const cleanName = input.companionName.trim() || 'Ailora';
         await ailoraApi.patchCharacter({ display_name: cleanName });
         setDisplayName(cleanName);
@@ -588,11 +591,12 @@ export function App() {
     async (inviteId: string, secret: string, deviceName: string): Promise<boolean> => {
       setAuthError(null);
       try {
-        await ailoraApi.redeemPairingInvite({
+        const redeemed = await ailoraApi.redeemPairingInvite({
           invite_id: inviteId,
           one_time_secret: secret,
           device_name: deviceName,
         });
+        setCurrentDeviceId(redeemed.device_id);
         if (window.location.search) {
           window.history.replaceState({}, '', window.location.pathname);
         }
@@ -741,6 +745,13 @@ export function App() {
     },
     [activeThreadId, composerText, loadMessagesForThread, sending, showTransientNote],
   );
+
+  useEffect(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(148, Math.max(40, el.scrollHeight))}px`;
+  }, [composerText]);
 
   const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -1114,7 +1125,11 @@ export function App() {
       {/* Main Stage (Single-column by default; side-by-side split only when user pins Watch/Collection) */}
       <div className="desk-workspace" data-split={isSplit ? 'true' : 'false'}>
         {showDialoguePane ? (
-          <main className="desk-dialogue-pane">
+          <main
+            className="desk-dialogue-pane"
+            data-ribbon-open={ribbonOpen ? 'true' : 'false'}
+            data-compact-top={companionPanelOpen || workspaceView !== 'dialogue' ? 'true' : 'false'}
+          >
             <div className="chat-top-fade" aria-hidden="true" />
             <div className="desk-dialogue-column">
               <ChatStream
@@ -1341,6 +1356,7 @@ export function App() {
         liveVideoEnabled={liveVideoEnabled}
         memoryPaused={Boolean(userState.memory_paused)}
         devices={devices}
+        currentDeviceId={currentDeviceId}
         latestInvite={latestInvite}
         modelConfig={modelConfig}
         onClose={() => setSettingsOpen(false)}

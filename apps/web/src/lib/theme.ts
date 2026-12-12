@@ -54,35 +54,126 @@ export function prefersReducedMotion(): boolean {
   );
 }
 
+const SURFACE_OVERRIDES: Readonly<
+  Record<
+    ThemeId,
+    {
+      readonly canvas: string;
+      readonly paper: string;
+      readonly elevated: string;
+      readonly subtle: string;
+      readonly ribbon: string;
+      readonly userBubble: string;
+      readonly userBubbleInk: string;
+      readonly textSecondary: string;
+      readonly textMuted: string;
+      readonly borderSubtle: string;
+      readonly borderStrong: string;
+      readonly accentSeal: string;
+      readonly accentSealInk: string;
+      readonly scrollbarThumb: string;
+    }
+  >
+> = {
+  'cotton-paper': {
+    canvas: '#f3eee3',
+    paper: '#faf7f0',
+    elevated: '#fffdf8',
+    subtle: '#e7dfd0',
+    ribbon: 'rgba(250, 247, 240, 0.92)',
+    userBubble: '#282420',
+    userBubbleInk: '#faf7f0',
+    textSecondary: '#544d44',
+    textMuted: '#7c7267',
+    borderSubtle: 'rgba(38, 34, 29, 0.085)',
+    borderStrong: 'rgba(38, 34, 29, 0.18)',
+    accentSeal: '#b84e30',
+    accentSealInk: '#ffffff',
+    scrollbarThumb: 'rgba(98, 91, 82, 0.24)',
+  },
+  'celadon-mist': {
+    canvas: '#eef3ef',
+    paper: '#f7faf8',
+    elevated: '#ffffff',
+    subtle: '#dce7e0',
+    ribbon: 'rgba(247, 250, 248, 0.92)',
+    userBubble: '#26312d',
+    userBubbleInk: '#f7faf8',
+    textSecondary: '#47544f',
+    textMuted: '#687771',
+    borderSubtle: 'rgba(31, 40, 37, 0.09)',
+    borderStrong: 'rgba(31, 40, 37, 0.19)',
+    accentSeal: '#b2503a',
+    accentSealInk: '#ffffff',
+    scrollbarThumb: 'rgba(71, 84, 79, 0.24)',
+  },
+  'midnight-study': {
+    canvas: '#141210',
+    paper: '#1e1b17',
+    elevated: '#29241f',
+    subtle: '#352f28',
+    ribbon: 'rgba(30, 27, 23, 0.92)',
+    userBubble: '#3e372f',
+    userBubbleInk: '#f5efe4',
+    textSecondary: '#c5bbb0',
+    textMuted: '#9a9085',
+    borderSubtle: 'rgba(237, 230, 218, 0.10)',
+    borderStrong: 'rgba(237, 230, 218, 0.22)',
+    accentSeal: '#e07d5f',
+    accentSealInk: '#191411',
+    scrollbarThumb: 'rgba(197, 187, 176, 0.26)',
+  },
+  'ink-slate': {
+    canvas: '#101417',
+    paper: '#171d22',
+    elevated: '#212930',
+    subtle: '#2c3740',
+    ribbon: 'rgba(23, 29, 34, 0.92)',
+    userBubble: '#303d48',
+    userBubbleInk: '#eef3f7',
+    textSecondary: '#bcc8d0',
+    textMuted: '#8f9da6',
+    borderSubtle: 'rgba(227, 233, 237, 0.10)',
+    borderStrong: 'rgba(227, 233, 237, 0.22)',
+    accentSeal: '#dc7d65',
+    accentSealInk: '#121619',
+    scrollbarThumb: 'rgba(188, 200, 208, 0.26)',
+  },
+};
+
 function writeThemeToDocument(preference: ThemePreference): ThemeId {
   const bundle = resolveClientTheme(preference, prefersDarkScheme());
   const resolved = bundle.themeId;
   const polarity = getThemePolarity(resolved);
   const colors = bundle.colors;
+  const surface = SURFACE_OVERRIDES[resolved];
 
   const root = document.documentElement;
   root.dataset.theme = resolved;
   root.dataset.themePref = preference;
   root.style.colorScheme = polarity;
-  root.style.backgroundColor = colors.bg;
+  root.style.backgroundColor = surface.canvas;
 
   for (const [cssVar, value] of Object.entries(bundle.cssVariables)) {
     root.style.setProperty(cssVar, value);
   }
 
-  root.style.setProperty('--ailora-surface-canvas', colors.bg);
-  root.style.setProperty('--ailora-surface-paper', colors.panel);
-  root.style.setProperty('--ailora-surface-elevated', colors.chatBg);
-  root.style.setProperty('--ailora-surface-subtle', colors.panelSubtle);
-  root.style.setProperty('--ailora-surface-user-bubble', colors.meBubble);
-  root.style.setProperty('--ailora-user-bubble-ink', polarity === 'dark' ? colors.ink : '#faf7f0');
+  root.style.setProperty('--ailora-surface-canvas', surface.canvas);
+  root.style.setProperty('--ailora-surface-paper', surface.paper);
+  root.style.setProperty('--ailora-surface-elevated', surface.elevated);
+  root.style.setProperty('--ailora-surface-subtle', surface.subtle);
+  root.style.setProperty('--ailora-surface-ribbon', surface.ribbon);
+  root.style.setProperty('--ailora-surface-user-bubble', surface.userBubble);
+  root.style.setProperty('--ailora-user-bubble-ink', surface.userBubbleInk);
   root.style.setProperty('--ailora-text-primary', colors.ink);
-  root.style.setProperty('--ailora-text-secondary', colors.muted);
-  root.style.setProperty('--ailora-text-muted', colors.muted);
-  root.style.setProperty('--ailora-accent-seal', colors.coralDeep);
+  root.style.setProperty('--ailora-text-secondary', surface.textSecondary);
+  root.style.setProperty('--ailora-text-muted', surface.textMuted);
+  root.style.setProperty('--ailora-accent-seal', surface.accentSeal);
+  root.style.setProperty('--ailora-accent-seal-ink', surface.accentSealInk);
   root.style.setProperty('--ailora-accent-indigo', colors.accent);
-  root.style.setProperty('--ailora-border-subtle', colors.line);
-  root.style.setProperty('--ailora-border-strong', colors.line);
+  root.style.setProperty('--ailora-border-subtle', surface.borderSubtle);
+  root.style.setProperty('--ailora-border-strong', surface.borderStrong);
+  root.style.setProperty('--ailora-scrollbar-thumb', surface.scrollbarThumb);
 
   const colorMeta = document.querySelector('meta[name="color-scheme"]');
   if (colorMeta) {

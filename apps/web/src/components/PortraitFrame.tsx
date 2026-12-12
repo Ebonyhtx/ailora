@@ -81,6 +81,10 @@ export function CompanionVisual({
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return;
+    el.defaultMuted = true;
+    el.muted = true;
+    el.setAttribute('muted', '');
+    el.setAttribute('autoplay', '');
     if (playVideo) {
       void el.play().catch(() => {
         // Ignore browser autoplay policies gracefully
@@ -93,7 +97,7 @@ export function CompanionVisual({
   if (presetId !== 'companion') {
     return (
       <span
-        className={`flex h-full w-full items-center justify-center ${className}`}
+        className={`companion-portrait-media flex h-full w-full items-center justify-center ${className}`}
         style={{
           background: 'var(--ailora-surface-paper)',
           color: 'var(--ailora-accent-seal)',
@@ -111,10 +115,17 @@ export function CompanionVisual({
         key={videoSrc}
         src={videoSrc}
         poster={posterSrc}
+        autoPlay
         muted
         loop
         playsInline
-        className={`h-full w-full object-cover ${className}`}
+        preload="auto"
+        onCanPlay={(e) => {
+          if (e.currentTarget.paused) {
+            void e.currentTarget.play().catch(() => undefined);
+          }
+        }}
+        className={`companion-portrait-media h-full w-full object-cover ${className}`}
       />
     );
   }
@@ -125,7 +136,7 @@ export function CompanionVisual({
       alt={alt}
       width={sizePx}
       height={sizePx}
-      className={`h-full w-full object-cover ${className}`}
+      className={`companion-portrait-media h-full w-full object-cover ${className}`}
     />
   );
 }

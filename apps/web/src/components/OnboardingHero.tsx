@@ -183,6 +183,13 @@ export function OnboardingHero({
     }
   };
 
+  const keyPlaceholder =
+    activePreset.provider === 'anthropic'
+      ? 'sk-ant-...'
+      : activePreset.provider === 'google'
+        ? 'AIza...'
+        : 'sk-...';
+
   return (
     <main className="h-full w-full flex items-center justify-center p-5 overflow-y-auto ailora-scroll">
       <div
@@ -196,13 +203,19 @@ export function OnboardingHero({
         {step === 'hero' ? (
           <>
             <div className="flex flex-col items-center text-center space-y-4">
-              <div className="relative h-24 w-24 rounded-3xl overflow-hidden shadow-md">
+              <div
+                className="relative h-24 w-24 rounded-2xl overflow-hidden"
+                style={{
+                  background: 'var(--ailora-surface-paper)',
+                  border: '1px solid var(--ailora-border-subtle)',
+                }}
+              >
                 <img
                   src="/assets/companion/ailora-idle-poster.jpg"
                   alt="Ailora"
                   width={96}
                   height={96}
-                  className="h-full w-full object-cover"
+                  className="companion-portrait-media h-full w-full object-cover"
                 />
               </div>
               <div className="space-y-2">
@@ -366,10 +379,16 @@ export function OnboardingHero({
                 <button
                   type="submit"
                   disabled={busy || !inviteId.trim() || !secret.trim()}
-                  className="ailora-hit w-full rounded-2xl py-3 text-sm font-medium border-0 cursor-pointer disabled:opacity-45"
+                  className="ailora-hit w-full rounded-2xl py-3 text-sm font-medium border-0 cursor-pointer disabled:cursor-default transition-colors"
                   style={{
-                    background: 'var(--ailora-accent-seal)',
-                    color: 'var(--ailora-accent-seal-ink)',
+                    background:
+                      busy || !inviteId.trim() || !secret.trim()
+                        ? 'var(--ailora-surface-subtle)'
+                        : 'var(--ailora-accent-seal)',
+                    color:
+                      busy || !inviteId.trim() || !secret.trim()
+                        ? 'var(--ailora-text-muted)'
+                        : 'var(--ailora-accent-seal-ink)',
                   }}
                 >
                   {locale === 'en-US' ? 'Confirm Pairing' : '确认接入'}
@@ -408,7 +427,7 @@ export function OnboardingHero({
                   key={p.id}
                   type="button"
                   onClick={() => handleSelectPreset(p)}
-                  className="rounded-full px-3 py-1.5 text-xs font-medium border-0 cursor-pointer"
+                  className="rounded-xl px-3 py-1.5 text-xs font-medium cursor-pointer transition-colors"
                   style={{
                     background:
                       selectedPreset === p.id
@@ -417,8 +436,8 @@ export function OnboardingHero({
                     color: 'var(--ailora-text-primary)',
                     border:
                       selectedPreset === p.id
-                        ? '1px solid var(--ailora-border-strong)'
-                        : '1px solid transparent',
+                        ? '1.5px solid var(--ailora-accent-seal)'
+                        : '1px solid var(--ailora-border-subtle)',
                   }}
                 >
                   {p.label}
@@ -449,8 +468,8 @@ export function OnboardingHero({
                     type="password"
                     value={apiKey}
                     onChange={(e) => setApiKey(e.target.value)}
-                    placeholder="sk-..."
-                    className="w-full rounded-xl px-3 py-2 text-xs ailora-mono"
+                    placeholder={keyPlaceholder}
+                    className="w-full rounded-2xl px-3.5 py-2.5 text-xs ailora-mono"
                     style={{
                       background: 'var(--ailora-surface-elevated)',
                       border: '1px solid var(--ailora-border-strong)',
@@ -469,7 +488,7 @@ export function OnboardingHero({
                   type="text"
                   value={modelId}
                   onChange={(e) => setModelId(e.target.value)}
-                  className="w-full rounded-xl px-3 py-2 text-xs ailora-mono"
+                  className="w-full rounded-2xl px-3.5 py-2.5 text-xs ailora-mono"
                   style={{
                     background: 'var(--ailora-surface-elevated)',
                     border: '1px solid var(--ailora-border-strong)',
@@ -489,7 +508,7 @@ export function OnboardingHero({
                     value={baseUrl}
                     onChange={(e) => setBaseUrl(e.target.value)}
                     placeholder="https://api.example.com/v1"
-                    className="w-full rounded-xl px-3 py-2 text-xs ailora-mono"
+                    className="w-full rounded-2xl px-3.5 py-2.5 text-xs ailora-mono"
                     style={{
                       background: 'var(--ailora-surface-elevated)',
                       border: '1px solid var(--ailora-border-strong)',
@@ -504,10 +523,16 @@ export function OnboardingHero({
               <button
                 type="submit"
                 disabled={busy || !modelId.trim() || (activePreset.needsKey && !apiKey.trim())}
-                className="ailora-hit w-full rounded-2xl py-2.5 text-sm font-medium border-0 cursor-pointer disabled:opacity-45"
+                className="ailora-hit w-full rounded-2xl py-2.5 text-sm font-medium border-0 cursor-pointer disabled:cursor-default transition-colors"
                 style={{
-                  background: 'var(--ailora-accent-seal)',
-                  color: 'var(--ailora-accent-seal-ink)',
+                  background:
+                    busy || !modelId.trim() || (activePreset.needsKey && !apiKey.trim())
+                      ? 'var(--ailora-surface-subtle)'
+                      : 'var(--ailora-accent-seal)',
+                  color:
+                    busy || !modelId.trim() || (activePreset.needsKey && !apiKey.trim())
+                      ? 'var(--ailora-text-muted)'
+                      : 'var(--ailora-accent-seal-ink)',
                 }}
               >
                 {locale === 'en-US' ? 'Save & Enter Desk' : '填好了，走进桌前'}

@@ -109,87 +109,105 @@ export function EditorialDocView({
       onClick={(e) => handleDialogBackdropDismiss(dialogRef.current, e, onClose)}
       {...dialogProps}
     >
-      <div className="flex flex-col h-[86dvh] max-h-[86dvh]">
-        {/* Serene document bar with formatting buttons centered */}
+      <div className="flex flex-col min-h-[340px] max-h-[84dvh]">
+        {/* Serene document bar with formatting buttons shown only in edit mode */}
         <header
           className="flex items-center justify-between gap-2 px-5 py-3"
           style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
         >
           <span className="ailora-serif text-base font-medium">{copy.docTitles[docKey]}</span>
 
-          <div className="hidden sm:flex items-center gap-0.5">
-            <button
-              type="button"
-              className="icon-btn min-w-[36px] min-h-[36px]"
-              aria-label="Bold"
-              onClick={() => applyFormat('**', '**')}
-            >
-              <Bold size={15} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="icon-btn min-w-[36px] min-h-[36px]"
-              aria-label="Italic"
-              onClick={() => applyFormat('_', '_')}
-            >
-              <Italic size={15} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="icon-btn min-w-[36px] min-h-[36px]"
-              aria-label="Heading 1"
-              onClick={() => applyFormat('# ', '', true)}
-            >
-              <Heading1 size={15} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="icon-btn min-w-[36px] min-h-[36px]"
-              aria-label="Heading 2"
-              onClick={() => applyFormat('## ', '', true)}
-            >
-              <Heading2 size={15} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="icon-btn min-w-[36px] min-h-[36px]"
-              aria-label="Heading 3"
-              onClick={() => applyFormat('### ', '', true)}
-            >
-              <Heading3 size={15} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="icon-btn min-w-[36px] min-h-[36px]"
-              aria-label="Bullet list"
-              onClick={() => applyFormat('- ', '', true)}
-            >
-              <List size={15} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="icon-btn min-w-[36px] min-h-[36px]"
-              aria-label="Numbered list"
-              onClick={() => applyFormat('1. ', '', true)}
-            >
-              <ListOrdered size={15} aria-hidden="true" />
-            </button>
-          </div>
+          {editing ? (
+            <div className="hidden sm:flex items-center gap-0.5">
+              <button
+                type="button"
+                className="icon-btn min-w-[36px] min-h-[36px]"
+                aria-label="Bold"
+                onClick={() => applyFormat('**', '**')}
+              >
+                <Bold size={15} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="icon-btn min-w-[36px] min-h-[36px]"
+                aria-label="Italic"
+                onClick={() => applyFormat('_', '_')}
+              >
+                <Italic size={15} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="icon-btn min-w-[36px] min-h-[36px]"
+                aria-label="Heading 1"
+                onClick={() => applyFormat('# ', '', true)}
+              >
+                <Heading1 size={15} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="icon-btn min-w-[36px] min-h-[36px]"
+                aria-label="Heading 2"
+                onClick={() => applyFormat('## ', '', true)}
+              >
+                <Heading2 size={15} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="icon-btn min-w-[36px] min-h-[36px]"
+                aria-label="Heading 3"
+                onClick={() => applyFormat('### ', '', true)}
+              >
+                <Heading3 size={15} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="icon-btn min-w-[36px] min-h-[36px]"
+                aria-label="Bullet list"
+                onClick={() => applyFormat('- ', '', true)}
+              >
+                <List size={15} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="icon-btn min-w-[36px] min-h-[36px]"
+                aria-label="Numbered list"
+                onClick={() => applyFormat('1. ', '', true)}
+              >
+                <ListOrdered size={15} aria-hidden="true" />
+              </button>
+            </div>
+          ) : null}
 
           <div className="flex items-center gap-2">
             {editing || draft !== (doc?.content_md ?? '') ? (
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void handleSave()}
-                className="rounded-full px-3.5 py-1.5 text-xs font-medium border-0 cursor-pointer disabled:opacity-50"
-                style={{
-                  background: 'var(--ailora-accent-seal)',
-                  color: 'var(--ailora-accent-seal-ink)',
-                }}
-              >
-                {saving ? copy.docSaving : copy.docSaveBtn}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraft(doc?.content_md ?? '');
+                    setEditing(false);
+                  }}
+                  className="rounded-full px-3 py-1.5 text-xs border-0 cursor-pointer"
+                  style={{
+                    background: 'var(--ailora-surface-subtle)',
+                    color: 'var(--ailora-text-secondary)',
+                  }}
+                >
+                  {copy.branchRename === 'Rename' ? 'Cancel' : '取消'}
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSave()}
+                  className="rounded-full px-3.5 py-1.5 text-xs font-medium border-0 cursor-pointer disabled:opacity-50"
+                  style={{
+                    background: 'var(--ailora-accent-seal)',
+                    color: 'var(--ailora-accent-seal-ink)',
+                  }}
+                >
+                  {saving ? copy.docSaving : copy.docSaveBtn}
+                </button>
+              </>
             ) : savedNotice ? (
               <span
                 className="inline-flex items-center gap-1 text-xs"
@@ -233,8 +251,8 @@ export function EditorialDocView({
                 aria-label={copy.docTitles[docKey]}
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
-                rows={18}
-                className="w-full rounded-2xl p-4 ailora-serif text-[15.5px] leading-[1.82] resize-y outline-none"
+                rows={16}
+                className="w-full rounded-2xl p-4 ailora-serif text-[15.5px] leading-[1.82] resize-none outline-none"
                 style={{
                   background: 'var(--ailora-surface-elevated)',
                   border: '1px solid var(--ailora-border-strong)',
