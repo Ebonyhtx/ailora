@@ -5,7 +5,7 @@
     "rootDir": "src",
     "outDir": "dist"
   },
-  "references": [{ "path": "../../packages/protocol" }],
+  "references": [{ "path": "../../packages/protocol" }, { "path": "../../packages/design-tokens" }],
   "include": ["src/**/*.ts"],
   "exclude": ["src/**/*.test.ts", "src/**/__tests__/**", "dist"]
 }

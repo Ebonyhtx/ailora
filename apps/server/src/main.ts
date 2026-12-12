@@ -1,0 +1,182 @@
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { serve } from '@hono/node-server';
+import { loadServerConfig, type ServerConfig } from './config/env.js';
+import { openAiloraDatabase, runMigrations } from './db/index.js';
+import { SealedVault, SecretRedactor } from './vault/index.js';
+import { ApprovalGate } from './approval/index.js';
+import { ModelGateway, type TierCatalog } from './llm/index.js';
+import {
+  RoutineScheduler,
+  RunStore,
+  enforceWatchdogFindings,
+  inspectActiveRunsReadOnly,
+} from './orchestrator/index.js';
+import {
+  AttentionTriageEngine,
+  IdentityAndMarkdownProjector,
+  MemorySteward,
+} from './steward/index.js';
+import {
+  AuthAndPairingService,
+  DualModeTurnRouter,
+  RealtimeWsHub,
+  createAiloraLogger,
+  createInteractionApp,
+} from './interaction/index.js';
+
+export interface BrainRuntimeHandle {
+  readonly port: number;
+  readonly host: string;
+  stop(): Promise<void>;
+}
+
+/**
+ * Boots the complete Ailora Single-Brain server (`ailora-core`) binding HTTP + WS + timers.
+ */
+export function startAiloraServer(
+  customConfig?: ServerConfig,
+  customCatalog?: TierCatalog,
+): BrainRuntimeHandle {
+  const config = customConfig ?? loadServerConfig();
+  mkdirSync(config.dataDir, { recursive: true });
+
+  const db = openAiloraDatabase({ dbPath: join(config.dataDir, 'data', 'ailora.db') });
+  runMigrations(db);
+
+  const redactor = new SecretRedactor();
+  const logger = createAiloraLogger({
+    level: config.logLevel,
+    redactValue: (val) => redactor.redactValue(val),
+  });
+
+  const vault = new SealedVault(join(config.dataDir, 'vault', 'vault.enc'), redactor);
+  if (config.masterKey) {
+    vault.unlockOrCreate(config.masterKey);
+  }
+
+  const catalog: TierCatalog = customCatalog ?? {
+    fast_cheap: [
+      {
+        provider: 'openai',
+        modelId: 'gpt-4o-mini',
+        credentialHandle: 'cred://openai',
+        inputCostPer1M: 0.15,
+        outputCostPer1M: 0.6,
+      },
+    ],
+    balanced: [
+      {
+        provider: 'anthropic',
+        modelId: 'claude-sonnet-4-5',
+        credentialHandle: 'cred://anthropic',
+        inputCostPer1M: 3.0,
+        outputCostPer1M: 15.0,
+      },
+    ],
+    deep: [
+      {
+        provider: 'anthropic',
+        modelId: 'claude-sonnet-4-5',
+        credentialHandle: 'cred://anthropic',
+        inputCostPer1M: 3.0,
+        outputCostPer1M: 15.0,
+      },
+    ],
+    embedding: [
+      {
+        provider: 'openai',
+        modelId: 'text-embedding-3-small',
+        credentialHandle: 'cred://openai',
+        inputCostPer1M: 0.02,
+        outputCostPer1M: 0,
+      },
+    ],
+  };
+
+  const approvalGate = new ApprovalGate(db);
+  const gateway = new ModelGateway({
+    db,
+    vault,
+    catalog,
+    allowPrivateEgressHosts: config.allowPrivateEgressHosts,
+    redactor,
+  });
+  const runStore = new RunStore(db);
+  const steward = new MemorySteward(db, gateway);
+  const projector = new IdentityAndMarkdownProjector(db, steward);
+  const triage = new AttentionTriageEngine(db);
+  projector.syncThreeIdentityDocs();
+
+  const auth = new AuthAndPairingService(db);
+  const wsHub = new RealtimeWsHub(db);
+  const router = new DualModeTurnRouter(db, runStore, steward, gateway, wsHub);
+  const scheduler = new RoutineScheduler(db, runStore);
+
+  const { app, injectWebSocket } = createInteractionApp({
+    db,
+    auth,
+    wsHub,
+    router,
+    runStore,
+    approvalGate,
+    steward,
+    projector,
+    triage,
+    gateway,
+    logger,
+    secureCookies: config.nodeEnv === 'production',
+  });
+
+  const server = serve({
+    fetch: app.fetch,
+    port: config.port,
+    hostname: config.host,
+  });
+  injectWebSocket(server);
+
+  const pingInterval = setInterval(() => {
+    wsHub.pingAll();
+  }, 25_000);
+  pingInterval.unref?.();
+
+  const maintenanceInterval = setInterval(() => {
+    const expiredCount = approvalGate.expireStaleApprovals();
+    const findings = inspectActiveRunsReadOnly(db);
+    const transitioned = enforceWatchdogFindings(runStore, findings);
+    const ticks = scheduler.tickDueRoutines({ threadId: 'thread_main' });
+    if (expiredCount > 0 || transitioned > 0 || ticks.length > 0) {
+      wsHub.flushPendingEvents();
+    }
+  }, 15_000);
+  maintenanceInterval.unref?.();
+
+  logger.info(
+    { host: config.host, port: config.port, env: config.nodeEnv },
+    'ailora.core.listening',
+  );
+
+  return {
+    host: config.host,
+    port: config.port,
+    async stop() {
+      clearInterval(pingInterval);
+      clearInterval(maintenanceInterval);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      vault.lock();
+      redactor.clearSecrets();
+      db.close();
+    },
+  };
+}
+
+// Execute server entrypoint directly only when launched as CLI process (skip during library imports).
+const invokedPath = process.argv[1] ?? '';
+if (invokedPath.endsWith('main.js') || invokedPath.endsWith('main.ts')) {
+  const handle = startAiloraServer();
+  const shutdown = () => {
+    void handle.stop().finally(() => process.exit(0));
+  };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
+}

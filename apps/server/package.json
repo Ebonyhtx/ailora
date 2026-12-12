@@ -11,6 +11,7 @@
   },
   "scripts": {
     "build": "tsc -b && node -e \"import('node:fs').then(fs=>{fs.mkdirSync('dist/db/migrations',{recursive:true});for(const f of fs.readdirSync('src/db/migrations'))if(f.endsWith('.sql'))fs.copyFileSync('src/db/migrations/'+f,'dist/db/migrations/'+f);})\"",
+    "start": "node dist/main.js",
     "typecheck": "tsc --noEmit -p tsconfig.typecheck.json",
     "test": "vitest run"
   },
@@ -19,9 +20,18 @@
     "@ai-sdk/google": "^4.0.139",
     "@ai-sdk/openai": "^4.0.134",
     "@ai-sdk/openai-compatible": "^3.0.104",
+    "@ailora/design-tokens": "workspace:*",
     "@ailora/protocol": "workspace:*",
+    "@hono/node-server": "^2.1.11",
+    "@hono/node-ws": "^1.3.2",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "ai": "^7.1.5",
+    "hono": "^4.13.24",
+    "pino": "^10.4.0",
+    "ws": "^8.23.2",
     "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.2"
   }
 }

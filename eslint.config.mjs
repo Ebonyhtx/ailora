@@ -130,6 +130,7 @@ export default tseslint.config(
                 'server-llm',
                 'server-db',
                 'server-config',
+                'design-tokens',
                 'protocol',
               ],
             },

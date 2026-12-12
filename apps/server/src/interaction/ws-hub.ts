@@ -1,0 +1,154 @@
+import type { DatabaseSync } from 'node:sqlite';
+import {
+  AiloraError,
+  safeJsonParse,
+  type EventLogEntry,
+  type PresenceState,
+  type WsServerFrame,
+} from '@ailora/protocol';
+
+export interface WsSendSink {
+  send(data: string): void;
+  readonly readyState: number;
+}
+
+const WS_READY_STATE_OPEN = 1;
+const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+
+interface RawEventRow {
+  readonly seq: number;
+  readonly event_type: EventLogEntry['event_type'];
+  readonly entity_type: string;
+  readonly entity_id: string;
+  readonly payload_json: string;
+  readonly is_tombstone: number;
+  readonly created_at: string;
+}
+
+/**
+ * Manages live WebSocket subscribers, monotonic SQLite `event_log` catchup,
+ * ephemeral presence/stream deltas, and 30-day cursor expiration detection.
+ */
+export class RealtimeWsHub {
+  private readonly clients = new Set<WsSendSink>();
+  private lastBroadcastSeq = 0;
+
+  constructor(private readonly db: DatabaseSync) {
+    const maxRow = this.db
+      .prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM event_log')
+      .get() as {
+      max_seq: number;
+    };
+    this.lastBroadcastSeq = maxRow.max_seq;
+  }
+
+  addClient(ws: WsSendSink): void {
+    this.clients.add(ws);
+  }
+
+  removeClient(ws: WsSendSink): void {
+    this.clients.delete(ws);
+  }
+
+  get clientCount(): number {
+    return this.clients.size;
+  }
+
+  /**
+   * Replays events strictly after `sinceSeq`, enforcing 410 `ERR_SYNC_CURSOR_EXPIRED` when
+   * client cursor predates the 30-day delta window or retained `event_log` floor.
+   */
+  readEventsSince(
+    sinceSeq: number,
+    options: { readonly limit?: number | undefined; readonly nowMs?: number | undefined } = {},
+  ): readonly EventLogEntry[] {
+    if (!Number.isInteger(sinceSeq) || sinceSeq < 0) {
+      throw new AiloraError('ERR_VALIDATION', 'since_seq must be a non-negative integer');
+    }
+
+    const nowMs = options.nowMs ?? Date.now();
+    const limit = Math.min(500, Math.max(1, options.limit ?? 200));
+
+    if (sinceSeq > 0) {
+      const bounds = this.db
+        .prepare('SELECT MIN(seq) AS min_seq, MAX(seq) AS max_seq FROM event_log')
+        .get() as { min_seq: number | null; max_seq: number | null };
+
+      if (bounds.min_seq !== null && sinceSeq < bounds.min_seq - 1) {
+        throw new AiloraError(
+          'ERR_SYNC_CURSOR_EXPIRED',
+          `Sync cursor ${sinceSeq} predates retained event floor (${bounds.min_seq}); full snapshot resync required`,
+        );
+      }
+
+      const cursorRow = this.db
+        .prepare('SELECT created_at FROM event_log WHERE seq = ?')
+        .get(sinceSeq) as { created_at: string } | undefined;
+      if (cursorRow) {
+        const cursorAge = nowMs - Date.parse(cursorRow.created_at);
+        if (Number.isFinite(cursorAge) && cursorAge > THIRTY_DAYS_MS) {
+          throw new AiloraError(
+            'ERR_SYNC_CURSOR_EXPIRED',
+            'Sync cursor older than 30 days; full snapshot resync required',
+          );
+        }
+      }
+    }
+
+    const rows = this.db
+      .prepare(
+        `SELECT seq, event_type, entity_type, entity_id, payload_json, is_tombstone, created_at
+         FROM event_log
+         WHERE seq > ?
+         ORDER BY seq ASC
+         LIMIT ?`,
+      )
+      .all(sinceSeq, limit) as unknown as RawEventRow[];
+
+    return rows.map((row) => ({
+      seq: row.seq,
+      event_type: row.event_type,
+      entity_type: row.entity_type,
+      entity_id: row.entity_id,
+      payload: safeJsonParse<Record<string, unknown>>(row.payload_json),
+      is_tombstone: row.is_tombstone === 1,
+      created_at: row.created_at,
+    }));
+  }
+
+  broadcastFrame(frame: WsServerFrame): void {
+    const encoded = JSON.stringify(frame);
+    for (const client of this.clients) {
+      if (client.readyState !== WS_READY_STATE_OPEN) continue;
+      try {
+        client.send(encoded);
+      } catch {
+        this.clients.delete(client);
+      }
+    }
+  }
+
+  emitPresence(state: PresenceState, nowIso = new Date().toISOString()): void {
+    this.broadcastFrame({
+      kind: 'presence.state',
+      state,
+      updated_at: nowIso,
+    });
+  }
+
+  /**
+   * Flushes any new `event_log` rows written since the last pump sequentially to connected clients.
+   */
+  flushPendingEvents(): number {
+    const events = this.readEventsSince(this.lastBroadcastSeq, { limit: 200 });
+    for (const event of events) {
+      this.broadcastFrame({ kind: 'event', event });
+      this.lastBroadcastSeq = event.seq;
+    }
+    return events.length;
+  }
+
+  pingAll(nowMs = Date.now()): void {
+    this.broadcastFrame({ kind: 'pong', ts: nowMs });
+  }
+}
