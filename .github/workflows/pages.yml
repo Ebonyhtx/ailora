@@ -34,14 +34,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Stage static website bundle
-        run: |
-          rm -rf _site
-          mkdir -p _site/assets
-          cp -R website/. _site/
-          cp -R docs/assets/brand _site/assets/brand
-          cp -R docs/assets/companion _site/assets/companion
-          cp -R docs/assets/editorial _site/assets/editorial
-          touch _site/.nojekyll
+        run: node scripts/stage-website.mjs
 
       - name: Setup Pages
         uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5

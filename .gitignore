@@ -45,3 +45,5 @@ Desktop.ini
 private-docs/
 .private/
 _site/
+.cloudflare/
+.wrangler/

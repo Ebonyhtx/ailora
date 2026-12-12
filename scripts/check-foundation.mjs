@@ -233,7 +233,14 @@ function verifyWebsiteBundle() {
   if (cname !== 'ailora.cloud') {
     throw new Error(`website/CNAME expected ailora.cloud, got ${cname}`);
   }
-  const websiteFiles = ['website/index.html', 'website/404.html', 'website/styles.css', 'website/app.js'];
+  const websiteFiles = [
+    'website/index.html',
+    'website/404.html',
+    'website/styles.css',
+    'website/app.js',
+    'website/_headers',
+    'cloudflare.config.ts',
+  ];
   let assetRefs = 0;
   for (const rel of websiteFiles) {
     const content = readFileSync(join(ROOT, rel), 'utf8');
@@ -242,7 +249,7 @@ function verifyWebsiteBundle() {
         throw new Error(`${rel} must not expose prototype reference: ${forbidden}`);
       }
     }
-    for (const m of content.matchAll(/(?:src|href|data-poster|data-src)=["'](assets\/[^"']+)["']/g)) {
+    for (const m of content.matchAll(/(?:src|href|data-poster|data-src)=["']\/?(assets\/[^"']+)["']/g)) {
       assetRefs += 1;
       const diskPath = join(ROOT, 'docs', m[1]);
       if (!existsSync(diskPath)) {
