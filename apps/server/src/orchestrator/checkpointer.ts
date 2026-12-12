@@ -1,0 +1,685 @@
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import {
+  AiloraError,
+  SpawnRunCommandSchema,
+  StepExecutionResultSchema,
+  isValidRunTransition,
+  safeJsonParse,
+  shouldEscalateIncident,
+  type RunStatus,
+  type SpawnRunCommand,
+  type StepExecutionResult,
+} from '@ailora/protocol';
+import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+
+export interface RunRow {
+  readonly id: string;
+  readonly thread_id: string;
+  readonly idempotency_key: string;
+  readonly trace_id: string;
+  readonly title: string;
+  readonly mode: 'sop' | 'react';
+  readonly sop_id: string | null;
+  readonly status: RunStatus;
+  readonly current_round: number;
+  readonly max_rounds: number;
+  readonly max_cost_usd: number;
+  readonly timeout_ms: number;
+  readonly durability: 'async' | 'exit' | 'sync';
+  readonly credential_scope_json: string;
+  readonly parent_run_id: string | null;
+  readonly forked_from_checkpoint_id: string | null;
+  readonly lease_owner: string | null;
+  readonly lease_expires_at: string | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+  readonly completed_at: string | null;
+}
+
+export interface RunStepRow {
+  readonly id: string;
+  readonly run_id: string;
+  readonly step_index: number;
+  readonly name: string;
+  readonly capability: string;
+  readonly status: 'pending' | 'running' | 'succeeded' | 'failed' | 'interrupted';
+  readonly idempotency_key: string;
+  readonly error_code: string | null;
+  readonly started_at: string;
+  readonly finished_at: string | null;
+}
+
+export interface IncidentRecord {
+  readonly id: string;
+  readonly run_id: string;
+  readonly category: string;
+  readonly fingerprint: string;
+  readonly reopen_count: number;
+  readonly status: 'open' | 'resolved' | 'circuit_broken';
+  readonly escalated: boolean;
+}
+
+const TERMINAL_STATUSES = new Set<RunStatus>(['completed', 'cancelled', 'escalated']);
+
+/**
+ * Persists Durable Run lifecycle state, step idempotency reservations, checkpoints,
+ * and incident circuit breakers atomically inside `BEGIN IMMEDIATE` (`docs/03` & `docs/10`).
+ */
+export class RunStore {
+  constructor(private readonly db: DatabaseSync) {}
+
+  getRunById(runId: string): RunRow | null {
+    const row = this.db.prepare('SELECT * FROM runs WHERE id = ?').get(runId) as RunRow | undefined;
+    return row ?? null;
+  }
+
+  requireRun(runId: string): RunRow {
+    const row = this.getRunById(runId);
+    if (!row) {
+      throw new AiloraError('ERR_NOT_FOUND', `Run "${runId}" not found`);
+    }
+    return row;
+  }
+
+  /**
+   * Idempotently spawns a Durable Run in `queued` state with initial checkpoint and event delta.
+   */
+  spawnRun(
+    rawCommand: SpawnRunCommand,
+    nowIso = new Date().toISOString(),
+  ): {
+    readonly run: RunRow;
+    readonly created: boolean;
+  } {
+    const parsed = SpawnRunCommandSchema.safeParse(rawCommand);
+    if (!parsed.success) {
+      throw new AiloraError('ERR_VALIDATION', 'Invalid SpawnRunCommand payload', {
+        details: { issues: parsed.error.issues },
+      });
+    }
+    const cmd = parsed.data;
+
+    return withImmediateTx(this.db, () => {
+      const existing = this.db
+        .prepare('SELECT * FROM runs WHERE idempotency_key = ?')
+        .get(cmd.idempotency_key) as RunRow | undefined;
+      if (existing) {
+        return { run: existing, created: false };
+      }
+
+      const id = `run_${randomUUID()}`;
+      this.db
+        .prepare(
+          `INSERT INTO runs (
+             id, thread_id, idempotency_key, trace_id, title, mode, sop_id,
+             status, current_round, max_rounds, max_cost_usd, timeout_ms, durability,
+             credential_scope_json, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          cmd.thread_id,
+          cmd.idempotency_key,
+          cmd.trace_id,
+          cmd.title,
+          cmd.mode,
+          cmd.sop_id ?? null,
+          cmd.constraints.max_rounds,
+          cmd.constraints.max_cost_usd,
+          cmd.constraints.timeout_ms,
+          cmd.constraints.durability,
+          JSON.stringify(cmd.credential_scope),
+          nowIso,
+          nowIso,
+        );
+
+      const initialState = {
+        intent: cmd.intent,
+        acceptance_criteria: cmd.acceptance_criteria,
+        input_refs: cmd.input_refs,
+        session_key: cmd.session_key,
+      };
+
+      this.db
+        .prepare(
+          `INSERT INTO run_checkpoints (
+             checkpoint_id, run_id, parent_id, step_index, durability, state_json, next_step, created_at
+           ) VALUES (?, ?, NULL, 0, ?, ?, NULL, ?)`,
+        )
+        .run(
+          `chk_${randomUUID()}`,
+          id,
+          cmd.constraints.durability,
+          JSON.stringify(initialState),
+          nowIso,
+        );
+
+      appendEventLog(this.db, {
+        eventType: 'run.updated',
+        entityType: 'run',
+        entityId: id,
+        payload: {
+          run_id: id,
+          thread_id: cmd.thread_id,
+          title: cmd.title,
+          status: 'queued',
+          mode: cmd.mode,
+        },
+        createdAt: nowIso,
+      });
+
+      appendAuditLog(this.db, {
+        actor: 'system:orchestrator',
+        plane: 'orchestrator',
+        action: 'run.spawned',
+        targetRef: id,
+        metadata: {
+          trace_id: cmd.trace_id,
+          mode: cmd.mode,
+          sop_id: cmd.sop_id ?? null,
+        },
+        timestamp: nowIso,
+      });
+
+      return { run: this.requireRun(id), created: true };
+    });
+  }
+
+  transitionRun(
+    runId: string,
+    toStatus: RunStatus,
+    options: {
+      readonly leaseOwner?: string | null | undefined;
+      readonly leaseExpiresAt?: string | null | undefined;
+      readonly currentRound?: number | undefined;
+      readonly checkpointState?: Record<string, unknown> | undefined;
+      readonly nextStep?: string | null | undefined;
+      readonly reason?: string | undefined;
+      readonly nowIso?: string | undefined;
+    } = {},
+  ): RunRow {
+    const nowIso = options.nowIso ?? new Date().toISOString();
+    return withImmediateTx(this.db, () => {
+      const current = this.requireRun(runId);
+      if (!isValidRunTransition(current.status, toStatus)) {
+        throw new AiloraError(
+          'ERR_CONFLICT',
+          `Illegal run status transition ${current.status} -> ${toStatus}`,
+        );
+      }
+
+      const completedAt = TERMINAL_STATUSES.has(toStatus) ? nowIso : null;
+      const nextRound = options.currentRound ?? current.current_round;
+      const leaseOwner =
+        options.leaseOwner !== undefined
+          ? options.leaseOwner
+          : TERMINAL_STATUSES.has(toStatus)
+            ? null
+            : current.lease_owner;
+      const leaseExpiresAt =
+        options.leaseExpiresAt !== undefined
+          ? options.leaseExpiresAt
+          : TERMINAL_STATUSES.has(toStatus)
+            ? null
+            : current.lease_expires_at;
+
+      this.db
+        .prepare(
+          `UPDATE runs
+           SET status = ?, current_round = ?, lease_owner = ?, lease_expires_at = ?,
+               updated_at = ?, completed_at = COALESCE(?, completed_at)
+           WHERE id = ?`,
+        )
+        .run(toStatus, nextRound, leaseOwner, leaseExpiresAt, nowIso, completedAt, runId);
+
+      if (options.checkpointState !== undefined) {
+        const parentRow = this.db
+          .prepare(
+            `SELECT checkpoint_id, step_index FROM run_checkpoints
+             WHERE run_id = ? ORDER BY created_at DESC LIMIT 1`,
+          )
+          .get(runId) as { checkpoint_id: string; step_index: number } | undefined;
+
+        this.db
+          .prepare(
+            `INSERT INTO run_checkpoints (
+               checkpoint_id, run_id, parent_id, step_index, durability, state_json, next_step, created_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            `chk_${randomUUID()}`,
+            runId,
+            parentRow?.checkpoint_id ?? null,
+            nextRound,
+            current.durability,
+            JSON.stringify(options.checkpointState),
+            options.nextStep ?? null,
+            nowIso,
+          );
+      }
+
+      appendEventLog(this.db, {
+        eventType: 'run.updated',
+        entityType: 'run',
+        entityId: runId,
+        payload: {
+          run_id: runId,
+          status: toStatus,
+          current_round: nextRound,
+          ...(options.reason !== undefined ? { reason: options.reason } : {}),
+        },
+        createdAt: nowIso,
+      });
+
+      appendAuditLog(this.db, {
+        actor: 'system:orchestrator',
+        plane: 'orchestrator',
+        action: `run.status.${toStatus}`,
+        targetRef: runId,
+        metadata: {
+          from: current.status,
+          to: toStatus,
+          round: nextRound,
+          reason: options.reason ?? null,
+        },
+        timestamp: nowIso,
+      });
+
+      return this.requireRun(runId);
+    });
+  }
+
+  /**
+   * Advances `current_round` and persists a new checkpoint for an actively running Run.
+   */
+  saveRoundCheckpoint(
+    runId: string,
+    input: {
+      readonly currentRound: number;
+      readonly checkpointState?: Record<string, unknown> | undefined;
+      readonly nextStep?: string | null | undefined;
+      readonly nowIso?: string | undefined;
+    },
+  ): RunRow {
+    const nowIso = input.nowIso ?? new Date().toISOString();
+    return withImmediateTx(this.db, () => {
+      const current = this.requireRun(runId);
+      if (current.status !== 'running') {
+        throw new AiloraError(
+          'ERR_CONFLICT',
+          `Cannot save round checkpoint while run is in "${current.status}"`,
+        );
+      }
+      this.db
+        .prepare('UPDATE runs SET current_round = ?, updated_at = ? WHERE id = ?')
+        .run(input.currentRound, nowIso, runId);
+
+      if (input.checkpointState !== undefined) {
+        const parentRow = this.db
+          .prepare(
+            `SELECT checkpoint_id FROM run_checkpoints
+             WHERE run_id = ? ORDER BY rowid DESC LIMIT 1`,
+          )
+          .get(runId) as { checkpoint_id: string } | undefined;
+
+        this.db
+          .prepare(
+            `INSERT INTO run_checkpoints (
+               checkpoint_id, run_id, parent_id, step_index, durability, state_json, next_step, created_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            `chk_${randomUUID()}`,
+            runId,
+            parentRow?.checkpoint_id ?? null,
+            input.currentRound,
+            current.durability,
+            JSON.stringify(input.checkpointState),
+            input.nextStep ?? null,
+            nowIso,
+          );
+      }
+
+      return this.requireRun(runId);
+    });
+  }
+
+  /**
+   * Atomically reserves a step `idempotency_key` prior to external capability dispatch.
+   */
+  reserveStep(input: {
+    readonly runId: string;
+    readonly stepIndex: number;
+    readonly name: string;
+    readonly capability: string;
+    readonly idempotencyKey: string;
+    readonly nowIso?: string | undefined;
+  }): { readonly alreadySucceeded: boolean; readonly step: RunStepRow } {
+    const nowIso = input.nowIso ?? new Date().toISOString();
+    return withImmediateTx(this.db, () => {
+      const existing = this.db
+        .prepare('SELECT * FROM run_steps WHERE idempotency_key = ?')
+        .get(input.idempotencyKey) as RunStepRow | undefined;
+      if (existing) {
+        if (existing.status === 'succeeded') {
+          return { alreadySucceeded: true, step: existing };
+        }
+        this.db
+          .prepare(
+            `UPDATE run_steps
+             SET status = 'running', error_code = NULL, started_at = ?, finished_at = NULL
+             WHERE id = ?`,
+          )
+          .run(nowIso, existing.id);
+
+        appendEventLog(this.db, {
+          eventType: 'run.step.updated',
+          entityType: 'run_step',
+          entityId: existing.id,
+          payload: {
+            run_id: existing.run_id,
+            step_id: existing.id,
+            name: existing.name,
+            status: 'running',
+          },
+          createdAt: nowIso,
+        });
+
+        const updated = this.db.prepare('SELECT * FROM run_steps WHERE id = ?').get(existing.id) as
+          RunStepRow | undefined;
+        if (!updated) throw new AiloraError('ERR_TX_INVARIANT', 'Missing run step after update');
+        return { alreadySucceeded: false, step: updated };
+      }
+
+      const id = `stp_${randomUUID()}`;
+      this.db
+        .prepare(
+          `INSERT INTO run_steps (
+             id, run_id, step_index, name, capability, status, idempotency_key, started_at
+           ) VALUES (?, ?, ?, ?, ?, 'running', ?, ?)`,
+        )
+        .run(
+          id,
+          input.runId,
+          input.stepIndex,
+          input.name,
+          input.capability,
+          input.idempotencyKey,
+          nowIso,
+        );
+
+      appendEventLog(this.db, {
+        eventType: 'run.step.updated',
+        entityType: 'run_step',
+        entityId: id,
+        payload: {
+          run_id: input.runId,
+          step_id: id,
+          step_index: input.stepIndex,
+          name: input.name,
+          status: 'running',
+        },
+        createdAt: nowIso,
+      });
+
+      const created = this.db.prepare('SELECT * FROM run_steps WHERE id = ?').get(id) as
+        RunStepRow | undefined;
+      if (!created) throw new AiloraError('ERR_TX_INVARIANT', 'Missing run step after insert');
+      return { alreadySucceeded: false, step: created };
+    });
+  }
+
+  completeStep(
+    stepRowId: string,
+    rawResult: StepExecutionResult,
+    options: {
+      readonly contextKey?: string | undefined;
+      readonly nextStep?: string | null | undefined;
+      readonly nowIso?: string | undefined;
+    } = {},
+  ): RunStepRow {
+    const parsed = StepExecutionResultSchema.safeParse(rawResult);
+    if (!parsed.success) {
+      throw new AiloraError('ERR_VALIDATION', 'Invalid StepExecutionResult payload', {
+        details: { issues: parsed.error.issues },
+      });
+    }
+    const result = parsed.data;
+    const nowIso = options.nowIso ?? new Date().toISOString();
+
+    return withImmediateTx(this.db, () => {
+      const step = this.db.prepare('SELECT * FROM run_steps WHERE id = ?').get(stepRowId) as
+        RunStepRow | undefined;
+      if (!step) {
+        throw new AiloraError('ERR_NOT_FOUND', `Run step "${stepRowId}" not found`);
+      }
+
+      const run = this.requireRun(step.run_id);
+      this.db
+        .prepare(
+          `UPDATE run_steps
+           SET status = ?, error_code = ?, finished_at = ?
+           WHERE id = ?`,
+        )
+        .run(result.status, result.error?.code ?? null, nowIso, stepRowId);
+
+      const ctxKey = options.contextKey ?? `step.${result.step_id}`;
+      this.db
+        .prepare(
+          `INSERT INTO run_context (run_id, key, value_json, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(run_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+        )
+        .run(
+          step.run_id,
+          ctxKey,
+          JSON.stringify({
+            summary: result.summary,
+            outputs: result.outputs,
+            artifacts: result.artifacts,
+          }),
+          nowIso,
+        );
+
+      const parentRow = this.db
+        .prepare(
+          `SELECT checkpoint_id FROM run_checkpoints
+           WHERE run_id = ? ORDER BY created_at DESC LIMIT 1`,
+        )
+        .get(step.run_id) as { checkpoint_id: string } | undefined;
+
+      this.db
+        .prepare(
+          `INSERT INTO run_checkpoints (
+             checkpoint_id, run_id, parent_id, step_index, durability, state_json, next_step, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          `chk_${randomUUID()}`,
+          step.run_id,
+          parentRow?.checkpoint_id ?? null,
+          step.step_index,
+          run.durability,
+          JSON.stringify({
+            last_step_id: result.step_id,
+            status: result.status,
+            summary: result.summary,
+            outputs: result.outputs,
+          }),
+          options.nextStep ?? null,
+          nowIso,
+        );
+
+      appendEventLog(this.db, {
+        eventType: 'run.step.updated',
+        entityType: 'run_step',
+        entityId: stepRowId,
+        payload: {
+          run_id: step.run_id,
+          step_id: stepRowId,
+          step_index: step.step_index,
+          name: step.name,
+          status: result.status,
+          summary: result.summary,
+          ...(result.error ? { error_code: result.error.code } : {}),
+        },
+        createdAt: nowIso,
+      });
+
+      const updated = this.db.prepare('SELECT * FROM run_steps WHERE id = ?').get(stepRowId) as
+        RunStepRow | undefined;
+      if (!updated) throw new AiloraError('ERR_TX_INVARIANT', 'Missing run step after completion');
+      return updated;
+    });
+  }
+
+  getLatestCheckpoint<T = Record<string, unknown>>(
+    runId: string,
+  ): {
+    readonly checkpointId: string;
+    readonly stepIndex: number;
+    readonly nextStep: string | null;
+    readonly state: T;
+  } | null {
+    const row = this.db
+      .prepare(
+        `SELECT checkpoint_id, step_index, next_step, state_json
+         FROM run_checkpoints
+         WHERE run_id = ?
+         ORDER BY rowid DESC LIMIT 1`,
+      )
+      .get(runId) as
+      | { checkpoint_id: string; step_index: number; next_step: string | null; state_json: string }
+      | undefined;
+
+    if (!row) return null;
+    return {
+      checkpointId: row.checkpoint_id,
+      stepIndex: row.step_index,
+      nextStep: row.next_step,
+      state: safeJsonParse<T>(row.state_json),
+    };
+  }
+
+  /**
+   * Records a deduplicated incident and escalates the Run after `max_reopens = 3`.
+   */
+  recordIncident(
+    runId: string,
+    category: string,
+    fingerprint: string,
+    evidenceRef?: string,
+    nowIso = new Date().toISOString(),
+  ): IncidentRecord {
+    return withImmediateTx(this.db, () => {
+      const run = this.requireRun(runId);
+      const existing = this.db
+        .prepare(
+          `SELECT id, run_id, category, fingerprint, reopen_count, status
+           FROM run_incidents
+           WHERE run_id = ? AND category = ? AND fingerprint = ?`,
+        )
+        .get(runId, category, fingerprint) as
+        | {
+            id: string;
+            run_id: string;
+            category: string;
+            fingerprint: string;
+            reopen_count: number;
+            status: 'open' | 'resolved' | 'circuit_broken';
+          }
+        | undefined;
+
+      const nextReopen = (existing?.reopen_count ?? 0) + 1;
+      const escalated = shouldEscalateIncident(nextReopen);
+      const nextStatus: 'open' | 'circuit_broken' = escalated ? 'circuit_broken' : 'open';
+      const incidentId = existing?.id ?? `inc_${randomUUID()}`;
+
+      if (existing) {
+        this.db
+          .prepare(
+            `UPDATE run_incidents
+             SET reopen_count = ?, status = ?, evidence_ref = COALESCE(?, evidence_ref), updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(nextReopen, nextStatus, evidenceRef ?? null, nowIso, existing.id);
+      } else {
+        this.db
+          .prepare(
+            `INSERT INTO run_incidents (
+               id, run_id, category, fingerprint, reopen_count, status, evidence_ref, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            incidentId,
+            runId,
+            category,
+            fingerprint,
+            nextReopen,
+            nextStatus,
+            evidenceRef ?? null,
+            nowIso,
+            nowIso,
+          );
+      }
+
+      if (
+        escalated &&
+        !TERMINAL_STATUSES.has(run.status) &&
+        isValidRunTransition(run.status, 'escalated')
+      ) {
+        this.db
+          .prepare(
+            `UPDATE runs
+             SET status = 'escalated', lease_owner = NULL, lease_expires_at = NULL,
+                 updated_at = ?, completed_at = ?
+             WHERE id = ?`,
+          )
+          .run(nowIso, nowIso, runId);
+
+        appendEventLog(this.db, {
+          eventType: 'run.updated',
+          entityType: 'run',
+          entityId: runId,
+          payload: {
+            run_id: runId,
+            status: 'escalated',
+            reason: `incident_circuit_breaker:${category}:${fingerprint}`,
+          },
+          createdAt: nowIso,
+        });
+
+        appendAuditLog(this.db, {
+          actor: 'system:circuit-breaker',
+          plane: 'orchestrator',
+          action: 'run.escalated',
+          targetRef: runId,
+          metadata: { category, fingerprint, reopen_count: nextReopen },
+          timestamp: nowIso,
+        });
+      }
+
+      return {
+        id: incidentId,
+        run_id: runId,
+        category,
+        fingerprint,
+        reopen_count: nextReopen,
+        status: nextStatus,
+        escalated,
+      };
+    });
+  }
+
+  requestExplicitStop(runId: string, nowIso = new Date().toISOString()): RunRow {
+    const current = this.requireRun(runId);
+    if (TERMINAL_STATUSES.has(current.status)) {
+      return current;
+    }
+    return this.transitionRun(runId, 'cancelled', {
+      reason: 'explicit_user_stop',
+      nowIso,
+    });
+  }
+}
