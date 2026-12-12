@@ -15,20 +15,21 @@ coverage/
 *.pem
 *.key
 *.age
-vault/
+/vault/
+.ailora-data/
 *.enc
 
 # Runtime Data & SQLite Artifacts
-data/
+/data/
 *.db
 *.db-wal
 *.db-shm
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
-tasks/
-cache/
-logs/
+/tasks/
+/cache/
+/logs/
 *.log
 
 # OS & Editor Files
