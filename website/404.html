@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="color-scheme" content="light dark" />
+  <script>
+    try {
+      var m = document.querySelector('meta[name="color-scheme"]');
+      var saved = localStorage.getItem('ailora-color-scheme');
+      if (m && (saved === 'light' || saved === 'dark')) m.content = saved;
+    } catch (e) {}
+  </script>
+  <title>404 — Ailora</title>
+  <link rel="icon" type="image/png" sizes="64x64" href="assets/brand/ailora-icon-64.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main class="not-found">
+    <div class="hero-mark" aria-hidden="true">
+      <img class="mark-light" src="assets/brand/ailora-icon-512.png" alt="" width="512" height="512" />
+      <img class="mark-dark" src="assets/brand/ailora-icon-dark-512.png" alt="" width="512" height="512" />
+    </div>
+    <p class="eyebrow">404 · 页面未找到</p>
+    <h1>这页纸暂未落墨</h1>
+    <p class="hero-sub">你访问的地址不在当前公开站点里，回到首页继续查看 Ailora。</p>
+    <a class="cta-btn solid" href="/">返回 Ailora 首页</a>
+  </main>
+</body>
+</html>

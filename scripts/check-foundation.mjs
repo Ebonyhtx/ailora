@@ -121,14 +121,17 @@ function verifyHtmlPages() {
     'docs/prototype/ailora-ui-v4-preview.html',
     'docs/ailora-architecture-overview.html',
     'docs/ailora-landing.html',
+    'website/index.html',
+    'website/404.html',
   ];
   for (const rel of pages) {
     const html = readFileSync(join(ROOT, rel), 'utf8');
     const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
-    if (scripts.length === 0) {
+    if (scripts.length === 0 && !rel.startsWith('website/')) {
       throw new Error(`No inline scripts found in ${rel}`);
     }
     scripts.forEach((match, idx) => {
+      if (!match[1].trim()) return;
       try {
         new Function(match[1]);
       } catch (err) {
@@ -136,6 +139,7 @@ function verifyHtmlPages() {
       }
     });
   }
+  execFileSync(process.execPath, ['--check', join(ROOT, 'website/app.js')], { stdio: 'pipe' });
 
   const proto = readFileSync(join(ROOT, 'docs/prototype/ailora-ui-v4-preview.html'), 'utf8');
   for (const needle of [
@@ -224,11 +228,37 @@ function verifyMarkdownLinks() {
   console.log(`[foundation] OK: ${checked} relative Markdown & HTML links verified with 0 dead targets.`);
 }
 
+function verifyWebsiteBundle() {
+  const cname = readFileSync(join(ROOT, 'website/CNAME'), 'utf8').trim();
+  if (cname !== 'ailora.cloud') {
+    throw new Error(`website/CNAME expected ailora.cloud, got ${cname}`);
+  }
+  const websiteFiles = ['website/index.html', 'website/404.html', 'website/styles.css', 'website/app.js'];
+  let assetRefs = 0;
+  for (const rel of websiteFiles) {
+    const content = readFileSync(join(ROOT, rel), 'utf8');
+    for (const forbidden of ['ailora-showcase', 'ailora-ui-v4-preview', 'prototype/']) {
+      if (content.includes(forbidden)) {
+        throw new Error(`${rel} must not expose prototype reference: ${forbidden}`);
+      }
+    }
+    for (const m of content.matchAll(/(?:src|href|data-poster|data-src)=["'](assets\/[^"']+)["']/g)) {
+      assetRefs += 1;
+      const diskPath = join(ROOT, 'docs', m[1]);
+      if (!existsSync(diskPath)) {
+        throw new Error(`${rel} references missing website asset: ${m[1]}`);
+      }
+    }
+  }
+  console.log(`[foundation] OK: official website bundle verified (${assetRefs} asset refs, zero prototype leaks).`);
+}
+
 function main() {
   verifyJsonAndSchemas();
   verifyDeployAndEvalConfigs();
   verifySqliteDdl();
   verifyHtmlPages();
+  verifyWebsiteBundle();
   verifyMarkdownLinks();
 }
 

@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="color-scheme" content="light dark" />
+  <script>
+    try {
+      var m = document.querySelector('meta[name="color-scheme"]');
+      var saved = localStorage.getItem('ailora-color-scheme');
+      if (m && (saved === 'light' || saved === 'dark')) m.content = saved;
+    } catch (e) {}
+  </script>
+  <title>Ailora — 收住注意力，静静替你把事办妥</title>
+  <meta name="description" content="Ailora（ailora.cloud）是一款克制、有人情味、可自托管的个人 AI 伴侣与专注管家，把琐碎留在台面之下，陪在你书桌旁静静把事办妥。" />
+  <link rel="canonical" href="https://ailora.cloud/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://ailora.cloud/" />
+  <meta property="og:title" content="Ailora — 收住注意力，静静替你把事办妥" />
+  <meta property="og:description" content="开源、自托管、本地优先的个人 AI 伴侣与关注管家。把繁杂留在台面之下，把清静留给你的书桌。" />
+  <meta property="og:image" content="https://ailora.cloud/assets/editorial/ailora-desk-reading.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="icon" type="image/png" sizes="64x64" href="assets/brand/ailora-icon-64.png" />
+  <link rel="apple-touch-icon" sizes="256x256" href="assets/brand/ailora-icon-256.png" />
+  <link rel="stylesheet" href="styles.css" />
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="nav-wrap">
+      <a class="brand-lockup" href="/">
+        <span class="brand-tile" aria-hidden="true">
+          <img class="mark-light" src="assets/brand/ailora-icon-256.png" alt="" width="256" height="256" />
+          <img class="mark-dark" src="assets/brand/ailora-icon-dark-256.png" alt="" width="256" height="256" />
+        </span>
+        <span>Ailora</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary Navigation">
+        <a href="#presence" data-i18n="navPresence">神态</a>
+        <a href="#philosophy" data-i18n="navPhilosophy">理念</a>
+        <a href="#architecture" data-i18n="navArch">架构</a>
+        <a href="https://github.com/Ebonyhtx/ailora" target="_blank" rel="noopener noreferrer" data-i18n="navRepo">GitHub</a>
+      </nav>
+      <div class="nav-controls">
+        <button class="control-btn" id="btnLang" type="button" aria-label="Switch language">EN</button>
+        <button class="control-btn" id="btnTheme" type="button" aria-label="切换到深夜墨夜外观">墨夜</button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <p class="eyebrow">
+        <span class="seal-dot" aria-hidden="true"></span>
+        <span data-i18n="eyebrow">ailora.cloud · 开源 · 自托管 · 本地优先</span>
+      </p>
+      <div class="hero-mark">
+        <img class="mark-light" src="assets/brand/ailora-icon-512.png" alt="Ailora 素墨形象徽章" width="512" height="512" fetchpriority="high" />
+        <img class="mark-dark" src="assets/brand/ailora-icon-dark-512.png" alt="Ailora 墨夜形象徽章" width="512" height="512" fetchpriority="high" />
+      </div>
+      <h1 class="hero-title" data-i18n-html="heroTitleHtml">
+        收住注意力，静静替你把事办妥。
+        <em>陪在书桌一侧，把安静留给你，把琐碎留在台面之下。</em>
+      </h1>
+      <p class="hero-sub" data-i18n="heroSub">
+        多数工具把人拉进提示气泡、状态栏与工程日志的喧闹里；Ailora 希望成为一位有分寸的数字伙伴——安静消化后台长任务、定时巡检与记忆整理，只把清晰的结果与真正需要你拍板的决定轻声递到面前。
+      </p>
+      <div class="hero-actions">
+        <a class="cta-btn solid" href="https://github.com/Ebonyhtx/ailora" target="_blank" rel="noopener noreferrer" data-i18n="ctaGithub">在 GitHub 上关注源码</a>
+        <a class="cta-btn" href="https://github.com/Ebonyhtx/ailora/blob/main/docs/README.md" target="_blank" rel="noopener noreferrer" data-i18n="ctaDocs">阅读架构与安全规格</a>
+      </div>
+    </section>
+
+    <section class="band" id="presence" aria-labelledby="heading-presence">
+      <div class="band-head">
+        <div>
+          <span class="band-kicker" data-i18n="presenceKicker">01 · 素墨伴侣</span>
+          <h2 class="band-title" id="heading-presence" data-i18n="presenceTitle">平时安生在侧，要紧处轻声示态</h2>
+        </div>
+        <p class="band-lead" data-i18n="presenceLead">
+          无需翻看密密麻麻的任务日志：应用徽章与案头形象同源，静态极省资源；需要感知状态时，克制的微动一目了然。
+        </p>
+      </div>
+
+      <div class="presence-shell">
+        <article class="editorial-card">
+          <div class="editorial-frame">
+            <img src="assets/editorial/ailora-desk-reading.jpg" alt="Ailora 书桌静读素墨插画" width="512" height="512" loading="lazy" />
+          </div>
+          <p class="editorial-note" data-i18n="editorialNote">
+            “删掉一段对话，不会抹掉真正被记住的事；繁杂条目的归纳、核对与归档，都在台面之下安静完成。”
+          </p>
+        </article>
+
+        <div class="mood-panel">
+          <div class="mood-head">
+            <h3 class="mood-head-title" data-i18n="moodHeading">四种日常伴态</h3>
+            <button class="control-btn" id="btnMotion" type="button">暂停微动</button>
+          </div>
+          <div class="mood-grid">
+            <figure class="mood-card">
+              <div class="mood-media">
+                <video width="480" height="480" loading="lazy" muted loop playsinline preload="none" data-poster="assets/companion/ailora-idle-poster.jpg" aria-hidden="true">
+                  <source data-src="assets/companion/ailora-idle.mp4" type="video/mp4" />
+                </video>
+              </div>
+              <figcaption class="mood-caption">
+                <span data-i18n="moodIdleTitle">安生在侧</span>
+                <small data-i18n="moodIdleSub">Idle · 静态低耗</small>
+              </figcaption>
+            </figure>
+
+            <figure class="mood-card">
+              <div class="mood-media">
+                <video width="480" height="480" loading="lazy" muted loop playsinline preload="none" data-poster="assets/companion/ailora-listening-poster.jpg" aria-hidden="true">
+                  <source data-src="assets/companion/ailora-listening.mp4" type="video/mp4" />
+                </video>
+              </div>
+              <figcaption class="mood-caption">
+                <span data-i18n="moodListenTitle">侧耳倾听</span>
+                <small data-i18n="moodListenSub">Listening · 等待交代</small>
+              </figcaption>
+            </figure>
+
+            <figure class="mood-card">
+              <div class="mood-media">
+                <video width="480" height="480" loading="lazy" muted loop playsinline preload="none" data-poster="assets/companion/ailora-working-poster.jpg" aria-hidden="true">
+                  <source data-src="assets/companion/ailora-working.mp4" type="video/mp4" />
+                </video>
+              </div>
+              <figcaption class="mood-caption">
+                <span data-i18n="moodWorkTitle">静默理纸</span>
+                <small data-i18n="moodWorkSub">Working · 后台执行</small>
+              </figcaption>
+            </figure>
+
+            <figure class="mood-card">
+              <div class="mood-media">
+                <video width="480" height="480" loading="lazy" muted loop playsinline preload="none" data-poster="assets/companion/ailora-quiet-poster.jpg" aria-hidden="true">
+                  <source data-src="assets/companion/ailora-quiet.mp4" type="video/mp4" />
+                </video>
+              </div>
+              <figcaption class="mood-caption">
+                <span data-i18n="moodQuietTitle">静默小憩</span>
+                <small data-i18n="moodQuietSub">Quiet · 勿扰守护</small>
+              </figcaption>
+            </figure>
+          </div>
+          <p class="mood-foot" data-i18n="moodFoot">
+            默认尊重系统减少动态设置（prefers-reduced-motion），也可随时点击上方按钮定格为静态版画。
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section class="band" id="philosophy" aria-labelledby="heading-philosophy">
+      <div class="band-head">
+        <div>
+          <span class="band-kicker" data-i18n="philKicker">02 · 产品承诺</span>
+          <h2 class="band-title" id="heading-philosophy" data-i18n="philTitle">人文温度与工程红线，并肩立住</h2>
+        </div>
+        <p class="band-lead" data-i18n="philLead">
+          接口与界面仍在持续打磨中，但以下四条写进仓库宪章的约束不会动摇。
+        </p>
+      </div>
+
+      <div class="principles-grid">
+        <article class="principle-cell">
+          <span class="principle-num">01</span>
+          <h3 data-i18n="p1Title">只占用你必要的注意力</h3>
+          <p data-i18n="p1Body">定时巡检、邮箱归档、资料对账与跨步任务全部沉在后台有序推进；没有变化时保持安静，需要决定时给出一目了然的摘要。</p>
+        </article>
+        <article class="principle-cell">
+          <span class="principle-num">02</span>
+          <h3 data-i18n="p2Title">敏感边界，永远等你亲口确认</h3>
+          <p data-i18n="p2Body">所有涉及资金支付、对外发信与不可逆删除的操作均走独立带外授权门禁，离线或超时严格 fail-closed，绝不擅自越权。</p>
+        </article>
+        <article class="principle-cell">
+          <span class="principle-num">03</span>
+          <h3 data-i18n="p3Title">记忆与数据完全归你所有</h3>
+          <p data-i18n="p3Body">单机友好的本地 SQLite 事务真源搭配明文三份 Markdown 身份与记忆手稿，附带可追溯的原始依据，随时可整体打包带走。</p>
+        </article>
+        <article class="principle-cell">
+          <span class="principle-num">04</span>
+          <h3 data-i18n="p4Title">凭证保险库与零网沙箱隔离</h3>
+          <p data-i18n="p4Body">密钥只存于宿主端加密保险库，模型与子代理始终只接触脱敏代号；不信任代码严格运行在无网络挂载的只读沙箱容器内。</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="band" id="architecture" aria-labelledby="heading-arch">
+      <div class="band-head">
+        <div>
+          <span class="band-kicker" data-i18n="archKicker">03 · 内核边界</span>
+          <h2 class="band-title" id="heading-arch" data-i18n="archTitle">四平面单向依赖 + 双执行闸门</h2>
+        </div>
+        <p class="band-lead" data-i18n="archLead">
+          从设计第一天起用边界检查守住结构清晰度，保证单台个人主机或轻量 VPS 也能稳妥长期运转。
+        </p>
+      </div>
+
+      <div class="planes-grid">
+        <article class="plane-card">
+          <span class="plane-tag" data-i18n="pl1Tag">PLANE 01 · INTERACTION</span>
+          <h3 data-i18n="pl1Title">对话交互平面</h3>
+          <p data-i18n="pl1Body">唯一面向用户的自然对话入口，简单问答即时响应，复杂长任务立刻转交持久编排，不卡住当下对话。</p>
+        </article>
+        <article class="plane-card">
+          <span class="plane-tag" data-i18n="pl2Tag">PLANE 02 · ORCHESTRATOR</span>
+          <h3 data-i18n="pl2Title">持久编排与巡检</h3>
+          <p data-i18n="pl2Body">依托 SQLite 检查点、定时调度、预算上限与只读看门狗，断网重启后仍能稳健续跑，杜绝无限循环。</p>
+        </article>
+        <article class="plane-card">
+          <span class="plane-tag" data-i18n="pl3Tag">PLANE 03 · CAPABILITIES</span>
+          <h3 data-i18n="pl3Title">沙箱化外部能力</h3>
+          <p data-i18n="pl3Body">外部内容一律按不可信数据加界定框处理，幂等键防重复执行，计算与浏览器自动化均经严格隔离代理。</p>
+        </article>
+        <article class="plane-card">
+          <span class="plane-tag" data-i18n="pl4Tag">PLANE 04 · STEWARD</span>
+          <h3 data-i18n="pl4Title">后台记忆与节制管家</h3>
+          <p data-i18n="pl4Body">异步整理双时态事实与反思笔记，把嘈杂信号收敛在专注节律之内，从不以第二个人格冒失插话。</p>
+        </article>
+      </div>
+
+      <div class="enforcers-bar">
+        <div>
+          <strong data-i18n="enforcersTitle">横切双闸门：Approval Gate &amp; Encrypted Vault</strong>
+          <p data-i18n="enforcersBody">权限授予四元组验证 + Argon2id / AES-256-GCM 宿主端凭证注入，任何绕过策略的行为都会被静态门禁拦截。</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="band" aria-labelledby="heading-stage">
+      <div class="status-card">
+        <div>
+          <span class="band-kicker" id="heading-stage" data-i18n="stageKicker">v0.3 · 当前进度</span>
+          <h2 data-i18n="stageTitle">地基规范已开源，客户端交互正在打磨</h2>
+          <p data-i18n="stageBody">目前已完成四平面架构、SQLite 双时态模型、安全红线门禁与多套纸墨主题体系；代码仓库全面采用 Apache-2.0 协议开放，欢迎 Star 或关注后续里程碑发布。</p>
+        </div>
+        <a class="cta-btn solid" href="https://github.com/Ebonyhtx/ailora" target="_blank" rel="noopener noreferrer" data-i18n="stageCta">查看 GitHub 仓库与文档</a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <span data-i18n="footerText">Ailora · ailora.cloud · Apache-2.0 开源协议</span>
+    <div class="footer-links">
+      <a href="https://github.com/Ebonyhtx/ailora" target="_blank" rel="noopener noreferrer" data-i18n="footerRepo">源码仓库</a>
+      <a href="https://github.com/Ebonyhtx/ailora/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer" data-i18n="footerSecurity">安全说明</a>
+      <a href="https://github.com/Ebonyhtx/ailora/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" data-i18n="footerLicense">开源协议</a>
+    </div>
+  </footer>
+</body>
+</html>
