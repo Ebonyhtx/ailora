@@ -1,0 +1,139 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ailora.cloud/schemas/character.schema.json",
+  "title": "Ailora Character & Persona Configuration",
+  "description": "Schema for $AILORA_DATA_DIR/config/character.json (Tier-1 declarative configuration).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "display_name",
+    "avatar",
+    "tone",
+    "stream_visibility",
+    "locale",
+    "updated_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "display_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40,
+      "default": "Ailora"
+    },
+    "avatar": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["preset", "custom_file"]
+        },
+        "preset_id": {
+          "type": "string",
+          "enum": ["companion", "orb", "cat", "bot", "fox", "moon"],
+          "default": "companion"
+        },
+        "video_companion_enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Opt-in subtle muted loop video playback in Desk Portrait and Folio (falls back to crisp static poster when disabled, hidden, or prefers-reduced-motion)."
+        },
+        "file_path": {
+          "type": "string",
+          "pattern": "^library/[a-zA-Z0-9._/-]+$"
+        },
+        "states": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "idle": { "$ref": "#/$defs/avatarStateMedia" },
+            "listening": { "$ref": "#/$defs/avatarStateMedia" },
+            "thinking": { "$ref": "#/$defs/avatarStateMedia" },
+            "working": { "$ref": "#/$defs/avatarStateMedia" },
+            "wait": { "$ref": "#/$defs/avatarStateMedia" },
+            "quiet": { "$ref": "#/$defs/avatarStateMedia" },
+            "done": { "$ref": "#/$defs/avatarStateMedia" }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "preset" } } },
+          "then": { "required": ["preset_id"] }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "custom_file" } } },
+          "then": { "required": ["file_path"] }
+        }
+      ]
+    },
+    "tone": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["verbosity", "warmth", "directness"],
+      "properties": {
+        "verbosity": {
+          "type": "string",
+          "enum": ["concise", "balanced", "detailed"],
+          "default": "balanced"
+        },
+        "warmth": {
+          "type": "string",
+          "enum": ["calm", "companion", "crisp"],
+          "default": "companion"
+        },
+        "directness": {
+          "type": "string",
+          "enum": ["gentle", "direct"],
+          "default": "direct"
+        }
+      }
+    },
+    "stream_visibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["show_thinking", "show_tools", "show_details"],
+      "properties": {
+        "show_thinking": { "type": "boolean", "default": false },
+        "show_tools": { "type": "boolean", "default": false },
+        "show_details": { "type": "boolean", "default": false }
+      }
+    },
+    "locale": {
+      "type": "string",
+      "enum": ["zh-CN", "en-US"],
+      "default": "zh-CN"
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "$defs": {
+    "avatarStateMedia": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["poster_image"],
+      "properties": {
+        "poster_image": {
+          "type": "string",
+          "pattern": "^(?:library|assets)/[a-zA-Z0-9._/-]+\\.(?:png|jpg|jpeg|webp)$"
+        },
+        "loop_video": {
+          "type": "string",
+          "pattern": "^(?:library|assets)/[a-zA-Z0-9._/-]+\\.(?:mp4|webm)$"
+        },
+        "animated_webp": {
+          "type": "string",
+          "pattern": "^(?:library|assets)/[a-zA-Z0-9._/-]+\\.webp$"
+        }
+      }
+    }
+  }
+}

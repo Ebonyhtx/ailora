@@ -1,0 +1,45 @@
+name: Bug Report
+description: Report unexpected behavior, UI layout bugs, schema issues, or documentation inaccuracies
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: Thank you for helping keep Ailora solid! Please do NOT report security vulnerabilities here—use GitHub Security Advisories instead.
+  - type: input
+    id: component
+    attributes:
+      label: Affected Surface / Plane
+      description: e.g., docs/prototype/ailora-ui-v4-preview.html, Mobile UI, SQLite DDL, MCP Schema, Sandbox Broker
+      placeholder: docs/prototype/ailora-ui-v4-preview.html
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Environment
+      options:
+        - Web Browser
+        - Desktop (Tauri)
+        - Mobile App
+        - Browser Side-Panel
+        - Server / Docker (2C/2G)
+        - Documentation / Schema
+    validations:
+      required: true

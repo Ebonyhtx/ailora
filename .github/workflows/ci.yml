@@ -1,0 +1,72 @@
+name: CI
+
+# Architecture, public-repository security, history, SQLite/schema & UI foundation gates.
+# Public-repo policy: GitHub-hosted runners only, read-only permissions, full SHA-pinned actions,
+# zero pull_request_target, and zero secrets referenced on PR/branch runs.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  foundation-validate:
+    name: Static & Foundation Gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 24.22.2
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.22.2'
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Public-repository hygiene gate (check-public-repo)
+        run: node scripts/check-public-repo.mjs
+
+      - name: Commit history & message hygiene gate
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+          else
+            BASE="${{ github.event.before }}"
+          fi
+          if [ -n "$BASE" ] && [ "$BASE" != "0000000000000000000000000000000000000000" ] \
+             && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            node scripts/check-public-history.mjs "$BASE..HEAD"
+            node scripts/check-commit-message.mjs --range "$BASE..HEAD"
+          else
+            node scripts/check-public-history.mjs --all
+            node scripts/check-commit-message.mjs --all
+          fi
+
+      - name: Architecture boundary gate (check-boundaries)
+        run: node scripts/check-boundaries.mjs
+
+      - name: Foundation contracts, SQLite DDL & prototype gate (check-foundation)
+        run: node scripts/check-foundation.mjs
+
+      - name: Workspace Code Gates (Active once apps/packages are scaffolded)
+        run: |
+          if [ -d "apps/server" ] || [ -d "packages/protocol" ]; then
+            pnpm install --frozen-lockfile
+            pnpm typecheck
+            pnpm lint
+            pnpm test
+          else
+            echo "Foundation phase: no app/package workspaces scaffolded yet; skipping code gates."
+          fi

@@ -1,0 +1,27 @@
+name: Feature Request
+description: Suggest an enhancement aligned with Ailora's calm, attention-protecting design philosophy
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What human friction does this solve?
+      description: Explain how it respects attention without adding UI clutter or background sprawl.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+    validations:
+      required: true
+  - type: dropdown
+    id: milestone
+    attributes:
+      label: Target horizon (see docs/09-mvp-roadmap-and-testing.md)
+      options:
+        - MVP (v1.0)
+        - Post-MVP (v1.1 / v1.2)
+        - UI/UX Prototype & Spec
+    validations:
+      required: true

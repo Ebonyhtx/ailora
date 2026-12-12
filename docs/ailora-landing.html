@@ -1,0 +1,565 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="light dark" />
+<title>Ailora — 收住注意力，静静替你把事办妥</title>
+<style>
+  :root {
+    --bg: #f3eee3;
+    --card: #faf7f0;
+    --card-2: #eae3d5;
+    --fg: #26221d;
+    --fg-2: #524a41;
+    --muted: #7b7166;
+    --line: rgba(38, 34, 29, 0.105);
+    --line-2: rgba(38, 34, 29, 0.055);
+    --accent: #496b5b;
+    --coral: #c45a3b;
+    --me-bg: #282420;
+    --me-fg: #faf7f0;
+    --tile-bg: #faf7f0;
+    --serif: "Noto Serif SC", "Songti SC", "STSong", Georgia, serif;
+    --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "PingFang SC", monospace;
+    --ease: cubic-bezier(0.23, 1, 0.32, 1);
+  }
+  :root[data-theme="dark"] {
+    --bg: #141210;
+    --card: #1d1916;
+    --card-2: #26211c;
+    --fg: #ede6da;
+    --fg-2: #c5bdb0;
+    --muted: #93897c;
+    --line: rgba(237, 230, 218, 0.11);
+    --line-2: rgba(237, 230, 218, 0.065);
+    --accent: #7fa893;
+    --coral: #df7a5b;
+    --me-bg: #363029;
+    --me-fg: #faf7f0;
+    --tile-bg: #161412;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    ::view-transition-old(root), ::view-transition-new(root) {
+      animation-duration: 240ms;
+      animation-timing-function: var(--ease);
+    }
+    .reveal { opacity: 1; transform: translateY(0); transition: opacity 320ms var(--ease), transform 320ms var(--ease); }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--sans);
+    font-size: 15px;
+    line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: inherit; text-decoration: none; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+
+  /* Sticky Minimal Header (Editorial Restraint) */
+  header.site-nav {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    background: color-mix(in srgb, var(--bg) 86%, transparent);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--line-2);
+  }
+  .nav-inner {
+    max-width: 1080px;
+    margin: 0 auto;
+    height: 58px;
+    padding: 0 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .nav-left { display: flex; align-items: center; gap: 26px; }
+  .logo-lockup { display: inline-flex; align-items: center; gap: 9px; font-weight: 600; font-size: 15px; letter-spacing: -0.01em; }
+  .mark-tile {
+    width: 26px; height: 26px; border-radius: 7px; overflow: hidden;
+    background: var(--tile-bg); border: 1px solid var(--line);
+    display: grid; place-items: center; flex: none;
+  }
+  .mark-tile img, .mark-tile svg { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .nav-links { display: flex; gap: 20px; color: var(--muted); font-size: 13.5px; }
+  .nav-links a:hover { color: var(--fg); }
+  .nav-actions { display: flex; align-items: center; gap: 8px; }
+  .btn-nav {
+    min-height: 36px; padding: 5px 12px; border-radius: 9px;
+    border: 1px solid var(--line); background: transparent;
+    font-size: 13px; color: var(--fg-2);
+    transition: background 150ms ease, transform 150ms ease;
+  }
+  .btn-nav:hover { background: var(--card-2); }
+  .btn-nav.primary { background: var(--fg); color: var(--bg); border-color: transparent; font-weight: 600; }
+
+  /* Hero */
+  .hero {
+    max-width: 980px;
+    margin: 0 auto;
+    padding: 36px 24px 30px;
+    text-align: center;
+  }
+  .hero-badge-pill {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 5px 13px; border-radius: 999px;
+    border: 1px solid var(--line); background: var(--card);
+    font-size: 12.5px; color: var(--muted);
+  }
+  .hero-badge-pill i {
+    width: 6px; height: 6px; border-radius: 50%; background: var(--coral); display: inline-block;
+  }
+  .hero-char-tile {
+    width: 78px; height: 78px;
+    margin: 22px auto 18px;
+    border-radius: 20px;
+    overflow: hidden;
+    background: var(--tile-bg);
+    border: 1px solid var(--line);
+    box-shadow: 0 12px 28px -14px rgba(38, 34, 29, 0.18), inset 0 0 0 1px rgba(255, 255, 255, 0.3);
+    display: grid; place-items: center;
+  }
+  .hero-char-tile img, .hero-char-tile video, .hero-char-tile svg {
+    width: 100%; height: 100%; object-fit: cover; display: block;
+  }
+  h1.hero-h1 {
+    margin: 0 auto 14px;
+    max-width: 920px;
+    font-family: var(--serif);
+    font-weight: 400;
+    font-size: clamp(28px, 3.85vw, 48px);
+    line-height: 1.24;
+    letter-spacing: -0.015em;
+    text-wrap: balance;
+    color: var(--fg);
+  }
+  h1.hero-h1 em, h2.sec-h2 em {
+    font-style: normal;
+    color: var(--muted);
+    display: block;
+  }
+  p.hero-sub {
+    margin: 0 auto 28px;
+    max-width: 620px;
+    font-size: 16.5px;
+    line-height: 1.72;
+    color: var(--fg-2);
+  }
+  .hero-ctas {
+    display: inline-flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px;
+  }
+  .cta-btn {
+    min-height: 44px; padding: 10px 20px; border-radius: 12px;
+    font-size: 14px; font-weight: 600; border: 1px solid var(--line);
+    background: var(--card); color: var(--fg);
+    display: inline-flex; align-items: center; gap: 8px;
+    transition: transform 150ms ease, background 150ms ease;
+  }
+  .cta-btn:hover { transform: translateY(-1px); background: var(--card-2); }
+  .cta-btn.solid { background: var(--fg); color: var(--bg); border-color: transparent; }
+
+  /* Bare 1px Hairline Window Preview */
+  .window-wrap {
+    max-width: 1060px;
+    margin: 18px auto 76px;
+    padding: 0 24px;
+  }
+  .desk-window {
+    border-radius: 14px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    overflow: hidden;
+  }
+  .win-bar {
+    height: 38px;
+    padding: 0 14px;
+    border-bottom: 1px solid var(--line-2);
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 12px; color: var(--muted);
+  }
+  .win-dots { display: flex; gap: 6px; }
+  .win-dots span { width: 10px; height: 10px; border-radius: 50%; background: var(--line); }
+  .win-body {
+    display: grid;
+    grid-template-columns: 220px minmax(0, 1fr);
+    min-height: 390px;
+  }
+  @media (max-width: 760px) {
+    .win-body { grid-template-columns: 1fr; }
+    .win-margin { border-right: 0 !important; border-bottom: 1px solid var(--line-2); flex-direction: row !important; justify-content: flex-start !important; padding: 16px 20px !important; }
+    .nav-links { display: none; }
+  }
+  .win-margin {
+    border-right: 1px solid var(--line-2);
+    padding: 36px 24px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+  }
+  .desk-portrait-box {
+    width: 96px; height: 96px; border-radius: 22px; overflow: hidden;
+    background: #faf7f0; border: 1px solid var(--line);
+    box-shadow: 0 4px 16px -6px rgba(38, 34, 29, 0.12);
+    display: grid; place-items: center;
+  }
+  .desk-portrait-box img, .desk-portrait-box video, .desk-portrait-box svg {
+    width: 100%; height: 100%; object-fit: cover; display: block;
+  }
+  .desk-cap { font-family: var(--serif); font-size: 12px; letter-spacing: 0.08em; color: var(--muted); }
+  .win-chat {
+    padding: 34px clamp(20px, 5vw, 64px);
+    display: flex; flex-direction: column; justify-content: center; gap: 16px;
+  }
+  .seal-row { display: flex; align-items: center; gap: 8px; font-family: var(--serif); font-size: 12px; letter-spacing: 0.08em; color: var(--muted); }
+  .seal-dot {
+    width: 19px; height: 19px; border-radius: 4px;
+    background: color-mix(in srgb, var(--coral) 10%, transparent);
+    border: 1px solid color-mix(in srgb, var(--coral) 45%, transparent);
+    color: var(--coral); font-size: 10px; font-weight: 600; display: grid; place-items: center;
+  }
+  .b-ai {
+    font-family: var(--serif); font-size: 16px; line-height: 1.85; color: var(--fg);
+    border-left: 2px solid color-mix(in srgb, var(--accent) 65%, transparent); padding: 4px 0 4px 16px; max-width: 560px;
+  }
+  .b-me {
+    align-self: flex-end; background: var(--me-bg); color: var(--me-fg);
+    font-family: var(--serif); font-size: 15px; line-height: 1.72; padding: 10px 17px; border-radius: 18px 18px 4px 18px;
+  }
+  .reading-vignette {
+    width: 96px; height: 96px; border-radius: 20px; overflow: hidden;
+    background: #faf7f0; border: 1px solid var(--line);
+    flex: none; display: grid; place-items: center;
+  }
+  .reading-vignette img, .reading-vignette svg { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .sec-lead-wrap { display: flex; align-items: center; gap: 18px; }
+  @media (max-width: 600px) { .sec-lead-wrap { flex-direction: column; align-items: flex-start; } }
+  .slip-inline {
+    margin-top: 6px; padding: 14px 18px; border-radius: 14px;
+    border: 1px solid color-mix(in srgb, var(--coral) 40%, var(--line));
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+    max-width: 560px;
+  }
+  .slip-inline b { display: block; font-family: var(--serif); font-size: 15px; }
+  .slip-inline span { display: block; font-size: 12.5px; color: var(--muted); }
+  .slip-inline .slip-yes { padding: 7px 14px; border-radius: 999px; background: var(--coral); color: #faf7f0; font-size: 12.5px; font-weight: 600; }
+
+  /* Sections */
+  section.sec { max-width: 1060px; margin: 0 auto 88px; padding: 0 24px; }
+  .sec-head { display: grid; grid-template-columns: 1.1fr 1fr; gap: 32px; align-items: end; margin-bottom: 32px; }
+  @media (max-width: 760px) { .sec-head { grid-template-columns: 1fr; gap: 12px; } }
+  .sec-label { font-family: var(--mono); font-size: 12px; color: var(--coral); margin-bottom: 6px; display: block; }
+  h2.sec-h2 {
+    margin: 0; font-family: var(--serif); font-weight: 400;
+    font-size: clamp(28px, 3.8vw, 42px); line-height: 1.15;
+  }
+  .sec-lead { margin: 0; color: var(--fg-2); font-size: 15.5px; line-height: 1.72; }
+
+  /* Hairline Split 2x2 Group */
+  .points-group {
+    border: 1px solid var(--line); border-radius: 14px; background: var(--card);
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); overflow: hidden;
+  }
+  @media (max-width: 720px) { .points-group { grid-template-columns: 1fr; } }
+  .point-cell {
+    padding: 26px 28px;
+    border-right: 1px solid var(--line-2);
+    border-bottom: 1px solid var(--line-2);
+  }
+  .point-cell:nth-child(2n) { border-right: 0; }
+  .point-cell:nth-last-child(-n+2) { border-bottom: 0; }
+  @media (max-width: 720px) {
+    .point-cell { border-right: 0; border-bottom: 1px solid var(--line-2); }
+    .point-cell:last-child { border-bottom: 0; }
+  }
+  .point-cell h3 { margin: 0 0 6px; font-family: var(--serif); font-size: 18px; font-weight: 600; }
+  .point-cell p { margin: 0; color: var(--fg-2); font-size: 14px; line-height: 1.65; }
+
+  footer.foot {
+    max-width: 1060px; margin: 0 auto; padding: 28px 24px 48px;
+    border-top: 1px solid var(--line-2);
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px;
+    color: var(--muted); font-size: 13px;
+  }
+</style>
+</head>
+<body>
+<header class="site-nav">
+  <div class="nav-inner">
+    <div class="nav-left">
+      <a class="logo-lockup" href="ailora-landing.html">
+        <span class="mark-tile" data-mark-slot></span>
+        <span>Ailora</span>
+      </a>
+      <nav class="nav-links" aria-label="页面导航">
+        <a href="#quiet" data-i18n="nav_quiet">素笺伴侣</a>
+        <a href="#soul" data-i18n="nav_soul">伴与事</a>
+        <a href="prototype/ailora-ui-v4-preview.html" data-i18n="nav_proto">交互原型</a>
+        <a href="README.md" data-i18n="nav_docs">开发文档</a>
+      </nav>
+    </div>
+    <div class="nav-actions">
+      <button class="btn-nav" id="btnLang" type="button">EN</button>
+      <button class="btn-nav" id="btnTheme" type="button" aria-label="切换纸色与墨色">素 / 墨</button>
+      <a class="btn-nav primary" href="prototype/ailora-ui-v4-preview.html" data-i18n="nav_try">立即体验</a>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="hero reveal in">
+    <span class="hero-badge-pill"><i></i><span data-i18n="hero_pill">素笺案头 · 个人伴侣与自托管智能体</span></span>
+    <div class="hero-char-tile" data-hero-mark></div>
+    <h1 class="hero-h1" data-i18n-html="hero_h1">
+      收住注意力，静静替你把事办妥。
+      <em>像老友住在案头，而不只是工具。</em>
+    </h1>
+    <p class="hero-sub" data-i18n="hero_sub">
+      Ailora 把日常的琐碎对账、巡检与安排收进安静的台面之下；主画面只留给你写信般的对话、一格温柔的小像，以及仅在真正需要你做主时递出的那一张纸条。
+    </p>
+    <div class="hero-ctas">
+      <a class="cta-btn solid" href="prototype/ailora-ui-v4-preview.html" data-i18n="cta_preview">打开四端交互预览</a>
+      <a class="cta-btn" href="README.md" data-i18n="cta_docs">阅读架构与安全规格</a>
+    </div>
+  </section>
+
+  <div class="window-wrap reveal in" id="quiet">
+    <div class="desk-window">
+      <div class="win-bar">
+        <div class="win-dots"><span></span><span></span><span></span></div>
+        <span>Ailora · 素笺案头</span>
+        <span style="font-family:var(--mono)">v0.3-spec</span>
+      </div>
+      <div class="win-body">
+        <div class="win-margin">
+          <div class="desk-portrait-box" data-desk-companion></div>
+          <span class="desk-cap" data-i18n="desk_cap">安生在侧</span>
+        </div>
+        <div class="win-chat">
+          <div class="seal-row"><span class="seal-dot">笺</span> <span data-i18n="chapter">十二月 · 案头笔记</span></div>
+          <div class="b-ai" data-i18n="b1">早。昨晚到今早院里风大，屋里倒安静；杂七杂八的推送我顺手归好档了，只留这一句晨报与你。</div>
+          <div class="b-me" data-i18n="b2">车票看好了吗？</div>
+          <div class="slip-inline">
+            <div>
+              <b data-i18n="slip_t">订周六 09:00 去上海的高铁票</b>
+              <span data-i18n="slip_s">G7031 · 二等座 ¥553 · 选妥或过期后自动收起，不打断聊天</span>
+            </div>
+            <span class="slip-yes" data-i18n="slip_btn">同意 · 就这一次</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <section class="sec reveal in" id="soul">
+    <div class="sec-head">
+      <div>
+        <span class="sec-label">COMPANION × CRAFT</span>
+        <h2 class="sec-h2" data-i18n-html="sec2_h2">平时素净如水，<em>要紧处自见分寸。</em></h2>
+      </div>
+      <div class="sec-lead-wrap">
+        <div class="reading-vignette" data-reading-vignette aria-hidden="true"></div>
+        <p class="sec-lead" data-i18n="sec2_lead">
+          日常轻省如一枚素墨版画徽章，需要陪伴与工作时点亮低频微动循环视频；重活留在台后，心意留在你手里。
+        </p>
+      </div>
+    </div>
+    <div class="points-group">
+      <div class="point-cell">
+        <h3 data-i18n="p1_t">LOGO 与伴侣合一的墨线识别</h3>
+        <p data-i18n="p1_d">一枚高对比度的暖纸素墨头像徽章贯穿顶栏、应用图标与案头小像；平时轻省静态，展开对话或开启陪伴模式时可无缝切换为轻声微动循环视频。</p>
+      </div>
+      <div class="point-cell">
+        <h3 data-i18n="p2_t">不刷屏、不催促的素笺对话</h3>
+        <p data-i18n="p2_d">去掉气泡里的刷屏头像、冗余时间戳与工具噪音；需要拍板时才递出一张温和纸条，决定之后立刻隐去。</p>
+      </div>
+      <div class="point-cell">
+        <h3 data-i18n="p3_t">删掉对话 ≠ 抹掉相处记忆</h3>
+        <p data-i18n="p3_d">繁琐条目的归纳与对账在后台静默完成，手边只保留三页温和手稿与随时能看回原句的记忆。</p>
+      </div>
+      <div class="point-cell">
+        <h3 data-i18n="p4_t">越聊越合拍的私人「画板」</h3>
+        <p data-i18n="p4_d">逛展路线、周末歌单或日常清单，都能随口一句长成一块隔离沙箱里的个人画板，展开在右翼边聊边看。</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="logo-lockup">
+    <span class="mark-tile" data-mark-slot></span>
+    <span>Ailora · Apache-2.0</span>
+  </div>
+  <div style="display:flex;gap:18px;">
+    <a href="prototype/ailora-ui-v4-preview.html">UI Prototype</a>
+    <a href="README.md">Docs</a>
+  </div>
+</footer>
+
+<script>
+(function () {
+  'use strict';
+
+  var STANDIN_MARK_SVG = '<svg viewBox="0 0 64 64" aria-hidden="true">'
+    + '<rect width="64" height="64" fill="#fbf8f1"/>'
+    + '<path d="M18 62c1.5-11 7-17 14-17s12.5 6 14 17" fill="#26221d"/>'
+    + '<path d="M25 47l7 5 7-5" fill="#fbf8f1"/>'
+    + '<circle cx="32" cy="28" r="10.5" fill="#fbf8f1" stroke="#26221d" stroke-width="2.1"/>'
+    + '<path d="M20.5 29c0-10.5 5.5-15.5 11.5-15.5S43.5 18.5 43.5 29c0 3.5-1 7-2.6 9.2-1.8-8.2-4.6-12.5-8.9-12.5s-7.1 4.3-8.9 12.5C21.5 36 20.5 32.5 20.5 29z" fill="#26221d"/>'
+    + '<circle cx="28.2" cy="29" r="1.4" fill="#26221d"/><circle cx="35.8" cy="29" r="1.4" fill="#26221d"/>'
+    + '<path d="M29.6 33.4q2.4 1.6 4.8 0" stroke="#26221d" stroke-width="1.5" stroke-linecap="round" fill="none"/>'
+    + '<rect x="38.5" y="19.5" width="6" height="2.4" rx="1.2" transform="rotate(-24 38.5 19.5)" fill="#c45a3b"/>'
+    + '</svg>';
+
+  var reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  var idlePauseTimer = null;
+  function clearIdleTimer() {
+    if (idlePauseTimer) { clearTimeout(idlePauseTimer); idlePauseTimer = null; }
+  }
+
+  function mountStaticImg(el, primarySrc, fallbackSrc, altText, pxSize) {
+    var img = document.createElement('img');
+    img.src = primarySrc;
+    img.alt = altText;
+    img.width = pxSize;
+    img.height = pxSize;
+    img.addEventListener('error', function () {
+      if (fallbackSrc && img.getAttribute('src') !== fallbackSrc && !img.dataset.triedLight) {
+        img.dataset.triedLight = '1';
+        img.src = fallbackSrc;
+      } else {
+        el.innerHTML = STANDIN_MARK_SVG;
+      }
+    });
+    el.replaceChildren(img);
+  }
+
+  function refreshThemeMarks() {
+    var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    document.querySelectorAll('[data-mark-slot], [data-hero-mark]').forEach(function (el) {
+      var lightSrc = 'assets/brand/ailora-icon-512.png';
+      var darkSrc = 'assets/brand/ailora-icon-dark-512.png';
+      mountStaticImg(el, isDark ? darkSrc : lightSrc, lightSrc, 'Ailora Mark', el.hasAttribute('data-hero-mark') ? 80 : 26);
+    });
+  }
+  refreshThemeMarks();
+
+  document.querySelectorAll('[data-reading-vignette]').forEach(function (el) {
+    mountStaticImg(el, 'assets/editorial/ailora-desk-reading.jpg', 'assets/companion/ailora-mark-512.jpg', 'Ailora Reading Desk', 96);
+  });
+
+  document.querySelectorAll('[data-desk-companion]').forEach(function (el) {
+    if (reducedMotion) {
+      mountStaticImg(el, 'assets/companion/ailora-mark-512.jpg', null, 'Ailora Companion', 512);
+      return;
+    }
+    var vid = document.createElement('video');
+    vid.src = 'assets/companion/ailora-idle.mp4';
+    vid.poster = 'assets/companion/ailora-mark-512.jpg';
+    vid.width = 480;
+    vid.height = 480;
+    vid.autoplay = true;
+    vid.muted = true;
+    vid.loop = false;
+    vid.playsInline = true;
+    vid.setAttribute('aria-hidden', 'true');
+    vid.addEventListener('ended', function () {
+      clearIdleTimer();
+      idlePauseTimer = setTimeout(function () {
+        if (!document.hidden && document.body.contains(vid)) {
+          vid.currentTime = 0;
+          vid.play().catch(function () {});
+        }
+      }, 9000);
+    });
+    vid.addEventListener('error', function () {
+      mountStaticImg(el, 'assets/companion/ailora-mark-512.jpg', null, 'Ailora Companion', 512);
+    }, { once: true });
+    el.replaceChildren(vid);
+  });
+
+  document.addEventListener('visibilitychange', function () {
+    document.querySelectorAll('[data-desk-companion] video').forEach(function (v) {
+      if (document.hidden) {
+        clearIdleTimer();
+        v.pause();
+      } else {
+        v.play().catch(function () {});
+      }
+    });
+  });
+
+  var I18N = {
+    zh: {
+      btnLang: 'EN',
+      nav_quiet: '素笺伴侣', nav_soul: '伴与事', nav_proto: '交互原型', nav_docs: '开发文档', nav_try: '立即体验',
+      hero_pill: '素笺案头 · 个人伴侣与自托管智能体',
+      hero_h1: '收住注意力，静静替你把事办妥。<em>像老友住在案头，而不只是工具。</em>',
+      hero_sub: 'Ailora 把日常的琐碎对账、巡检与安排收进安静的台面之下；主画面只留给你写信般的对话、一格温柔的小像，以及仅在真正需要你做主时递出的那一张纸条。',
+      cta_preview: '打开四端交互预览', cta_docs: '阅读架构与安全规格', desk_cap: '安生在侧',
+      chapter: '十二月 · 案头笔记',
+      b1: '早。昨晚到今早院里风大，屋里倒安静；杂七杂八的推送我顺手归好档了，只留这一句晨报与你。',
+      b2: '车票看好了吗？',
+      slip_t: '订周六 09:00 去上海的高铁票', slip_s: 'G7031 · 二等座 ¥553 · 选妥或过期后自动收起，不打断聊天', slip_btn: '同意 · 就这一次',
+      sec2_h2: '平时素净如水，<em>要紧处自见分寸。</em>',
+      sec2_lead: '日常轻省如一枚素墨版画徽章，需要陪伴与工作时点亮低频微动循环视频；重活留在台后，心意留在你手里。',
+      p1_t: 'LOGO 与伴侣合一的墨线识别', p1_d: '一枚高对比度的暖纸素墨头像徽章贯穿顶栏、应用图标与案头小像；平时轻省静态，展开对话或开启陪伴模式时可无缝切换为轻声微动循环视频。',
+      p2_t: '不刷屏、不催促的素笺对话', p2_d: '去掉气泡里的刷屏头像、冗余时间戳与工具噪音；需要拍板时才递出一张温和纸条，决定之后立刻隐去。',
+      p3_t: '删掉对话 ≠ 抹掉相处记忆', p3_d: '繁琐条目的归纳与对账在后台静默完成，手边只保留三页温和手稿与随时能看回原句的记忆。',
+      p4_t: '越聊越合拍的私人「画板」', p4_d: '逛展路线、周末歌单或日常清单，都能随口一句长成一块隔离沙箱里的个人画板，展开在右翼边聊边看。'
+    },
+    en: {
+      btnLang: '中文',
+      nav_quiet: 'Companion', nav_soul: 'Philosophy', nav_proto: 'Prototype', nav_docs: 'Docs', nav_try: 'Try Preview',
+      hero_pill: 'Quiet Folio · Self-Hosted Companion & Steward',
+      hero_h1: 'Hold your focus. Handle the rest quietly.<em>A friend at the desk, not another dashboard.</em>',
+      hero_sub: 'Ailora keeps memory tidying, checks, and background routines beneath the surface—leaving calm correspondence, one poised companion portrait, and a single slip only when your say-so counts.',
+      cta_preview: 'Open 4-Surface Preview', cta_docs: 'Architecture & Security Specs', desk_cap: 'At Ease',
+      chapter: 'Dec · Desk Notes',
+      b1: 'Morning. Rough wind outside overnight, quiet at the desk—I filed the routine noise away and left just this brief note for you.',
+      b2: 'How about Saturday trains?',
+      slip_t: 'Book Sat 09:00 Train to Shanghai', slip_s: 'G7031 · 2nd Class ¥553 · Dissolves cleanly once decided or expired', slip_btn: 'Approve · Once',
+      sec2_h2: 'Serene on the surface.<em>Measured where risk begins.</em>',
+      sec2_lead: 'Feather-light static ink art at rest, subtle ambient loop videos during active presence—always under your sovereignty.',
+      p1_t: 'Unified Character-as-Mark Identity', p1_d: 'One crisp sumi-ink character emblem across app icons and desk framing—crisp static art at rest, seamlessly switching to muted loop video when live presence is enabled.',
+      p2_t: 'Pure Serif Correspondence', p2_d: 'No cluttered message avatars, timestamps, or status banners; ephemeral slips rise only when a genuine decision is needed.',
+      p3_t: 'Your Memory, Plain & Honest', p3_d: 'Housekeeping runs unseen behind the scenes, keeping three serene Markdown pages and original quotes one tap away.',
+      p4_t: 'Custom Personal Boards', p4_d: 'Turn travel notes, reading trails, or checklists into calm sandboxed Boards directly from conversation.'
+    }
+  };
+
+  var lang = 'zh';
+  document.getElementById('btnLang').addEventListener('click', function () {
+    lang = lang === 'zh' ? 'en' : 'zh';
+    var dict = I18N[lang];
+    this.textContent = dict.btnLang;
+    document.querySelectorAll('[data-i18n]').forEach(function (el) {
+      var k = el.getAttribute('data-i18n');
+      if (dict[k]) el.textContent = dict[k];
+    });
+    document.querySelectorAll('[data-i18n-html]').forEach(function (el) {
+      var k = el.getAttribute('data-i18n-html');
+      if (dict[k]) el.innerHTML = dict[k];
+    });
+  });
+
+  document.getElementById('btnTheme').addEventListener('click', function () {
+    var apply = function () {
+      var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+      document.documentElement.setAttribute('data-theme', isDark ? 'light' : 'dark');
+      refreshThemeMarks();
+    };
+    var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!reduced && typeof document.startViewTransition === 'function') document.startViewTransition(apply);
+    else apply();
+  });
+})();
+</script>
+</body>
+</html>

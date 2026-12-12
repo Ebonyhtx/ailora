@@ -1,0 +1,6 @@
+#!/usr/bin/env sh
+
+node scripts/check-public-repo.mjs --staged && \
+  node scripts/check-public-repo.mjs && \
+  node scripts/check-boundaries.mjs && \
+  node scripts/check-foundation.mjs

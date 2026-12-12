@@ -1,0 +1,19 @@
+# syntax=docker/dockerfile:1.7
+# Ailora Ephemeral Untrusted Compute Sandbox Image
+# Invoked strictly by sandbox-broker with --network=none --read-only --cap-drop=ALL --pids-limit=128
+
+FROM node:24-slim AS runtime
+
+RUN groupadd -g 10001 sandbox \
+  && useradd -u 10001 -g sandbox -d /workspace -s /usr/sbin/nologin sandbox \
+  && apt-get update \
+  && apt-get install -y --no-install-recommends jq python3 ca-certificates \
+  && rm -rf /var/lib/apt/lists/* \
+  && rm -f /usr/bin/curl /usr/bin/wget /usr/bin/nc || true
+
+WORKDIR /workspace
+USER 10001:10001
+ENV HOME=/tmp
+ENV NODE_OPTIONS="--max-old-space-size=192"
+
+CMD ["node", "--version"]

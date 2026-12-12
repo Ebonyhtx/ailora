@@ -1,0 +1,25 @@
+name: ADR Proposal
+description: Propose a change to plane boundaries, wire contracts, SQLite DDL, security rules, or dependencies
+labels: ["adr", "architecture"]
+body:
+  - type: input
+    id: title_slug
+    attributes:
+      label: Proposed ADR Title
+      placeholder: "ADR 0014: ..."
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context & Trade-offs
+      description: Why existing ADRs (0001-0013) or constraints in AGENTS.md need extension or amendment.
+    validations:
+      required: true
+  - type: textarea
+    id: decision
+    attributes:
+      label: Decision & Invariants Preserved
+      description: Describe security, 2C/2G memory budget, and boundary enforcement impacts.
+    validations:
+      required: true

@@ -1,0 +1,46 @@
+# Dependencies & Build Outputs
+node_modules/
+.pnpm-store/
+.turbo/
+dist/
+build/
+out/
+coverage/
+*.tsbuildinfo
+
+# Environment & Local Secrets (ZERO tolerance)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.age
+vault/
+*.enc
+
+# Runtime Data & SQLite Artifacts
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+tasks/
+cache/
+logs/
+*.log
+
+# OS & Editor Files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+
+# Private Internal Documentation, Ideation Archives & Asset Prompts (LOCAL ONLY — NEVER PUBLISH)
+private-docs/
+.private/

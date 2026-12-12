@@ -1,0 +1,87 @@
+# 07 · Security Architecture & Safe Customization
+
+> **Document Status**: Authoritative v4.1 (2026-12-12)  
+> **Threat Premise**: *Assume all external inputs, web pages, and MCP/Worker outputs can contain hostile prompt injections.* Security guarantees live in deterministic code boundaries—never prompt instructions alone.
+
+---
+
+## 1. Threat Model Matrix
+
+| Protected Asset | Attack Vector | Mandatory Control |
+| :--- | :--- | :--- |
+| **Vault Secrets & Tokens** | Prompt injection exfiltrating keys via URL, logs, or memory | Isolated `vault/vault.enc` (AES-256-GCM + Argon2id); surrogate handles `cred://...`; host egress injection; log redactor |
+| **External World Actions** | Hijacked tool/MCP call sending mail, spending money, deleting data | Out-of-band `APPROVAL` gateway, 4-tuple exact verification, fail-closed when offline |
+| **Host OS & Brain DB** | Malicious shell/MCP escaping Worker or abusing `docker.sock` | Dedicated `sandbox-broker` forcing `--network=none`, `--read-only`, `--cap-drop=ALL`, workspace-only bind |
+| **Kernel & Memory Integrity** | Self-modification bricking server or poisoning verified facts | Immutable kernel boundaries, declarative-only customization in MVP, isolated `inferred` reflections |
+
+### 1.1 OWASP Top 10 for Agentic Applications (2026) Defense Mapping
+
+| Risk ID | Agentic Threat | Ailora Deterministic Control |
+| :--- | :--- | :--- |
+| **`ASI01` Goal Hijack** | Indirect prompt injection in mail/web/MCP redirecting run plan | `<external_data trust="untrusted">` delimiters + downstream `approval/` fail-closed gate |
+| **`ASI02` Tool Misuse** | Coerced parameters or dangerous shell/tool abuse | Typed `zod` connector schemas, `idempotency_key`, least-privilege `allowed_tools` (`skill.schema.json`) |
+| **`ASI03` Privilege Abuse** | Over-scoped API keys or OAuth token replay (Confused Deputy) | `vault/vault.enc` host injection + `cred://` surrogates + RFC 8707 OAuth resource indicators |
+| **`ASI04` Supply Chain** | Compromised community `SKILL.md` or remote MCP upgrade | Pinned `sha256` digests, static pre-install vetting (`vetting_status = 'verified'`), explicit `egress_domains` |
+| **`ASI05` Unexpected RCE** | Untrusted code or `SKILL.md` scripts executing on host | Dedicated `sandbox-broker` (`--network=none`, `--read-only`, `--cap-drop=ALL`); zero `docker.sock` in core |
+| **`ASI06` Memory Poisoning** | Injected text corrupting long-term `claims` or `SOUL.md` | Verifier stage + `source_quote` provenance + `inferred` isolation + `claim_versions` audit trail |
+| **`ASI07–ASI10` Cascade / Drift** | Runaway retries, budget exhaustion, rogue persistence | `max_rounds = 12`, `max_cost_usd`, circuit breaker (`max_reopens = 3`), append-only `audit_logs` |
+
+---
+
+## 2. Four Hard Security Enforcers
+
+### 2.1 Untrusted Data vs. Instruction Isolation
+- External inputs (emails, web scrapes, RSS, MCP tool results from external sources, notifications) MUST enter prompts inside explicit untrusted delimiters (`<external_data source="..." trust="untrusted">`) with immutable `source_uri`.
+- Mutating tool calls downstream of untrusted inputs **cannot auto-approve** and always require matching `approval/` clearance.
+
+### 2.2 Out-of-Band Approval Gateway (`src/approval/`)
+- **Separation of Duty**: Capabilities propose `InterruptSpec.approval_request`; `approval/` exclusively validates and records grants.
+- **Policy Intersection**: Execution proceeds iff `Policy Risk Rules ∩ Allowlist ∩ User Grant` agrees.
+- **4-Tuple Exact Match**: `(connector, destination, use_case, expires_at + scope)`. Write actions never permit destination wildcards (`*`).
+- **Out-of-Band Confirmation**: Decisions mutate strictly via `POST /api/approvals/:id/decide` authenticated by a paired device session—never parsed from chat text. Web clients use **`HttpOnly; Secure; SameSite=Strict` session cookies** + strict `Origin`/CSRF checks; Mobile clients require **OS Biometric Step-Up (`FaceID / TouchID`)** for `risk_tier = 'high'`.
+- **Fail-Closed & Financial Hard Stop**: Offline clients or expired TTL suspend/cancel safely. Payments, purchases, and irreversible deletes NEVER allow `always` auto-grant.
+- **Artifact Sandbox Isolation**: Interactive HTML/JS artifacts render strictly inside null-origin `<iframe sandbox="allow-scripts">` (never `allow-same-origin`) so untrusted generated HTML cannot access cookies or app APIs.
+
+#### 2.2.1 Custom Board Sandbox & Typed `BoardBridge`
+- User-grown HTML/JS Boards (`kind = 'html_app'` / `'dashboard'` in `boards`) render exclusively inside null-origin `<iframe sandbox="allow-scripts">` with zero access to cookies, DOM parent globals, or arbitrary HTTP fetches.
+- **Typed `BoardBridge` Protocol**: Read-only state is injected solely via declared `data_bindings` (`docs/schemas/board.schema.json`). Any mutating Board action (`propose_goal`, `update_board_state`, `request_approval`) emits a `postMessage` envelope validated by host `zod` schemas and routed through `approval/` before mutating Brain state.
+
+### 2.3 Vault & Host-Side Surrogate Egress (`src/vault/`)
+- **Physical Isolation**: `vault/vault.enc` (AES-256-GCM + Argon2id) never touches `ailora.db`, Markdown exports, logs, or sandbox containers. Initial onboarding emits a one-time printable **Master Key Recovery Kit** (24-word recovery mnemonic) so users never lock themselves out of encrypted backups.
+- **Surrogate Handles**: Models and sandboxes see only handles (`cred://github-personal`).
+- **Host Egress Gateway**: Sandbox compute runs with `--network=none`. Authenticated HTTP/MCP calls route through trusted Host Connectors / Egress RPC, which verifies allowlists + `approval/` 4-tuple + `credential_scope`, decrypts secrets in host memory, injects credentials outbound, strips auth headers from responses/logs, and returns sanitized payloads.
+
+#### 2.3.1 `vault/vault.enc` Cryptographic Envelope Specification
+- **Two-Layer KEK/DEK Wrapping**: Master password/key derives a Key-Encryption Key (KEK) via Argon2id (`m_kib = 65536`, `t = 3`, `p = 1`, 16-byte CSPRNG salt — tuned for <250ms unlock on 2C/2G hosts) that wraps a random 256-bit Data-Encryption Key (DEK), enabling clean master-key rotation without re-encrypting every handle or invalidating history.
+- **Envelope Schema**:
+  `{ version: 1, kdf: { alg: 'argon2id', m_kib: 65536, t: 3, p: 1, salt_b64 }, wrapped_dek: { alg: 'aes-256-gcm', iv_b64, tag_b64, ciphertext_b64 }, payload: { alg: 'aes-256-gcm', iv_b64, tag_b64, ciphertext_b64 } }`
+- **Integrity & Persistence Rules**: Every encryption binds AAD `ailora-vault-v1`, generates a fresh 12-byte CSPRNG IV per write (never reusing IV+key pairs), writes atomically (`vault.enc.tmp` mode `0600` → `fsync` → `rename`), and zero-fills decoded key buffers in host memory on drain/shutdown.
+
+#### 2.3.2 Host Egress SSRF & DNS-Rebinding Defense
+- **Post-DNS IP Validation**: Every outbound connector, web fetch, or `StreamableHTTPClientTransport` MCP request MUST resolve DNS before connecting and hard-deny loopback (`127.0.0.0/8`, `::1`), RFC1918 private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), link-local / cloud metadata (`169.254.0.0/16`, `fe80::/10`), CGNAT (`100.64.0.0/10`), and IPv6 ULA (`fc00::/7`)—unless a local self-hosted target is explicitly allowlisted by user configuration.
+- **Socket Pinning & Redirect Re-Check**: Connectors MUST pin the validated resolved IP on the outbound socket (preventing TOCTOU DNS rebinding) and re-run full SSRF + allowlist validation on every HTTP redirect hop (capped at max 5 redirects).
+
+### 2.4 Hardened Sandbox Execution (`sandbox-broker`)
+- `ailora-core` runs non-root in `distroless` and NEVER mounts `/var/run/docker.sock`.
+- `sandbox-broker` enforces immutable flags (`--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, `--read-only`, `--network=none`, CPU/RAM/PID limits, `tasks/<run-id>/:/workspace:rw` only).
+- **MCP Containment**: Untrusted local MCP stdio servers spawn inside `sandbox-broker`; remote MCP endpoints route through Host Egress with pinned manifest hashes, **OAuth 2.1 + PKCE (`S256`) + RFC 9728 / RFC 8707 Resource Indicators** (Confused Deputy prevention), `approval/`-gated server `elicitation`, and advisory-only server tool hints (`mcp.schema.json`).
+- **`SKILL.md` Least-Privilege & Static Vetting (`docs/schemas/skill.schema.json`)**: Inspired by OpenClaw / ClawHub ecosystem audits, every installed skill MUST declare explicit `allowed_tools` (bare `*` wildcards forbidden), explicit `egress_domains`, and a pinned `sha256`, passing pre-install static inspection (`vetting_status = 'verified'`) before entering active execution.
+
+#### 2.4.1 `ailora-browser` Ephemeral Contexts, Semantic DOM Extraction & Download Quarantine (`ADR-0014`)
+- **Zero Personal Profile Exposure**: Autonomous runs use fresh ephemeral `BrowserContext` instances with zero inherited cookies, bookmarks, or credential autofill—neutralizing the Browser-Use "Lethal Trifecta".
+- **Semantic DOM Stripping**: Extractor removes `display:none`, `visibility:hidden`, zero-opacity elements, comments, and inline scripts before returning visible text and interactive coordinates wrapped inside `<external_data source="..." trust="untrusted">`.
+- **Download Quarantine Pipeline**: Downloads route strictly into non-executable `tasks/<run-id>/quarantine/` and MUST pass MIME/size checks and sandboxed flat-text/image inspection inside `sandbox-broker` (`--network=none`) prior to model access.
+
+#### 2.4.2 Detached Ed25519 Signed Registry & Anti-Rollback (`ADR-0014`)
+- Optional remote catalog refreshes for curated `SKILL.md` / Board packs verify a detached 64-byte **Ed25519** `.sig` over raw index bytes *before* `JSON.parse`, persist monotonic `(catalog_id, revision, index_sha256)` pins to block rollback attacks, and enforce immutable package `sha256` / SRI digests.
+
+---
+
+## 3. Safe Evolution & Customization Governance
+
+| Tier | Customizable Surface | Gate & Safety Pipeline |
+| :--- | :--- | :--- |
+| **Tier 1: Instant & Reversible** | `theme.tokens.json` (DTCG palette), `character.json` (tone/bio), avatar assets, Focus Mode defaults | Zod schema + WCAG AA contrast check → Theme Preview Card → 1-click undo |
+| **Tier 2: Do + Inform** | `SKILL.md` playbooks, declarative Routines/SOP params, Attention Triage weights, non-destructive claims | Snapshot → schema/rule lint → apply → tell user (`"改回去"` restores snapshot) |
+| **Tier 3: Confirm + Sandbox Verify** | Memory deletes, core rules, outbound connectors/MCP servers, budget caps, sandboxed scripts | Restate exact impact → explicit approval → static check + `ailora-sandbox` test → single-run canary → promote |
+| **Tier 4: Immutable Kernel** | Plane 1–4 core code, `packages/protocol` Zod schemas, `approval/`, `vault/`, pairing/auth, `audit_logs` | **Agent NEVER edits at runtime.** Changes ship exclusively via reviewed human code & releases. |

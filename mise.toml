@@ -1,0 +1,4 @@
+# Toolchain versions (aligned with CI, .nvmrc, and package.json)
+[tools]
+node = "24.22.2"
+pnpm = "10.33.2"

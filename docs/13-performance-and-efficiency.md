@@ -1,0 +1,66 @@
+# 13 · Performance, Resource Budgets & Efficiency Baseline
+
+> **Document Status**: Authoritative v4.0 (2026-12-11)  
+> **Hardware Floor**: Smooth 24/7 operation on a **2 vCPU / 2 GB RAM** cloud VPS with `<30s` cold-ready boot and crisp 60/120fps client ergonomics.
+
+---
+
+## 1. 2 vCPU / 2 GB RAM Server Memory & Concurrency Budget
+
+Steady-state RAM stays **<= 450 MB** when idle (leaving >1.5 GB free) and **<= 1.35 GB** under peak browser + sandbox activity (leaving ~650 MB OS/page-cache headroom):
+
+| Component | Idle RAM | Peak Limit | Scheduling & Concurrency Discipline |
+| :--- | :--- | :--- | :--- |
+| **`ailora-core`** | `90–180 MB` | `768 MB` | Single Node.js event loop; max `3` concurrent active Runs |
+| **`caddy`** | `25–45 MB` | `96 MB` | Zero-allocation reverse proxy + static asset compression (`zstd`/`gzip`) |
+| **`sandbox-broker`** | `20–40 MB` | `128 MB` | Stateless RPC daemon; enforces concurrency cap |
+| **`litestream`** *(optional)* | `30–60 MB` | `128 MB` | Streams WAL frames every `15s`; `0` idle lock contention |
+| **`ailora-browser`** | **`0 MB` (Lazy)** | `768 MB` | **Starts on demand; auto-reaps after 5m idle**; max `1` Chromium instance |
+| **`ailora-sandbox`** | **`0 MB` (Ephemeral)** | `256 MB × 2` | Max `2` concurrent containers (`--cpus=1.0`, `--pids-limit=128`, `timeout=120s`) |
+
+---
+
+## 2. SQLite Engine Tuning & Embedding Efficiency
+
+### 2.1 Mandatory Connection Pragmas
+Every `node:sqlite` `DatabaseSync` connection executes at open:
+```sql
+PRAGMA foreign_keys = ON;
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;     -- Fast commits; sync WAL checkpoint before drain/backup
+PRAGMA busy_timeout = 5000;
+PRAGMA cache_size = -16000;      -- ~16 MB page cache
+PRAGMA mmap_size = 67108864;     -- 64 MB memory-mapped reads
+PRAGMA temp_store = MEMORY;
+```
+- **Nightly Maintenance (`steward/`)**: Runs `PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;` during low-traffic hours so WAL never bloats unboundedly.
+
+### 2.2 Compact Vector Embeddings & Safe Model Migration
+- **Default Dimension**: `768d` float32 (or `512d` Matryoshka / `int8` quantized when storage-constrained) stored in `sqlite-vec` (`claims_vec`)—cutting memory & index footprint by **50–75%** vs `1536d`/`3072d` with negligible personal-recall loss.
+- **Zero Silent Vector Corruption**: `system_meta` records `embedding_model` and `embedding_dim`. Changing embedding providers triggers a background re-embed Run rather than comparing incompatible vector spaces.
+
+---
+
+## 3. LLM Token & Latency Efficiency
+
+1. **Prefix-Cache Alignment (`composeState`)**: Static Persona + Active Tool/MCP Schemas + Pinned Core Memory sit at byte-identical prompt positions across turns, driving **80%+ prompt cache reuse** (`cache_read_tokens`).
+2. **Tiered Model Routing**:
+   - `fast_cheap`: Spark classification, thread compaction, milestone verification, Watchdog checks
+   - `balanced`: Daily conversation & standard SOP steps
+   - `deep`: Complex planning & debugging only
+3. **Coalesced Streaming**: Server batches token chunks every `30–50ms` over WebSocket (avoiding thousands of tiny WS frames); clients paint text inside `requestAnimationFrame` (`streamdown`) to eliminate layout thrashing.
+
+---
+
+## 4. Client Performance, Battery & Network Hygiene
+
+| Metric / Budget | Web / PWA (`apps/web`) | Mobile Native (`apps/mobile`) |
+| :--- | :--- | :--- |
+| **Initial JS Payload** | `<= 200 KB` gzipped (route/modal code-splitting; Shiki/Mermaid/Settings lazy-loaded) | Cold start `< 2.5s` via Hermes bytecode |
+| **Core Web Vitals** | `LCP < 1.8s`, `INP < 100ms`, `CLS = 0` | `60/120fps` scroll on `10,000+` messages (`@legendapp/list`) |
+| **DOM / Layout Motion** | Strictly GPU `transform` & `opacity`; zero `width`/`height` drawer transitions | Native Reanimated worklets on UI thread |
+| **Background Battery / Radio** | Pause WS keepalive pings on `document.visibilityState === 'hidden'`; instant `?since_seq` delta catchup on focus | No constant background polling (`AppState` foreground-driven pull sync) |
+| **Multi-Tab Socket & Resumability** | Single `SharedWorker` WS multiplexer (`BroadcastChannel` fallback); server SQLite stream resume avoids token loss on refresh | Instant `since_seq` + `stream_id` gap catchup on foreground resume |
+| **Local Voice Cache (v1.1 Opt-In)** | Lazy OPFS/IndexedDB model pack `<= 350 MB` (`Silero VAD` + `Moonshine` / `Kokoro-82M`), **unloaded after 5m idle** | Lazy on-device CoreML/NNAPI cache `<= 350 MB`, released immediately on backgrounding |
+| **Optional Companion Video (`ADR-0015`)** | Static `<= 80 KB` ink portrait at rest; opt-in muted MP4/WebM loops (`<= 480×480px`, `<= 80 MB` decode), paused when hidden or `prefers-reduced-motion` | Static portrait on low-battery; optional native hardware-decoded short loops paused in background |
+| **Reconnect Backoff** | Exponential jittered backoff (`1s → 2s → 4s ... cap 30s`) | Exponential jittered backoff (`1s ... 30s`) |
