@@ -16,7 +16,7 @@ export interface PortraitFrameProps {
   readonly onWhisperEdit: () => void;
 }
 
-function PresetGlyph({ presetId, size }: { presetId: PresetAvatarId; size: number }) {
+export function PresetGlyph({ presetId, size }: { presetId: PresetAvatarId; size: number }) {
   switch (presetId) {
     case 'cat':
       return <Cat size={size} aria-hidden="true" />;

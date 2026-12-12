@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ThemeId } from '@ailora/design-tokens';
 import type { CopyBundle } from '../lib/i18n.js';
+import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { THEME_OPTIONS } from '../lib/theme.js';
 import type { EphemeralSlipPayload, LocaleCode, MessageRecord } from '../lib/types.js';
 
@@ -313,7 +314,7 @@ export function ChatStream({
         style={wrapperStyle}
       >
         <div className="bubble-row" data-role={msg.role === 'user' ? 'user' : 'ailora'}>
-          <div className="bubble-paper">{parsed.text ?? ''}</div>
+          <div className="bubble-paper">{renderLiteraryMarkdown(parsed.text ?? '')}</div>
           {msg.pending_sync ? (
             <span className="mt-1 px-1 text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
               {copy.pendingSync}
@@ -359,7 +360,7 @@ export function ChatStream({
 
       {streamingText ? (
         <div className="bubble-row" data-role="ailora">
-          <div className="bubble-paper">{streamingText}</div>
+          <div className="bubble-paper">{renderLiteraryMarkdown(streamingText)}</div>
         </div>
       ) : null}
     </div>

@@ -26,7 +26,9 @@ export class AiloraWsMultiplexer {
   readonly streams = new ResumableStreamAssembler();
 
   private readonly callbacks: WsMuxCallbacks;
+  private worker: SharedWorker | null = null;
   private workerPort: MessagePort | null = null;
+  private workerFallbackTimer: number | null = null;
   private directSocket: WebSocket | null = null;
   private directReconnectTimer: number | null = null;
   private directStopped = false;
@@ -44,7 +46,14 @@ export class AiloraWsMultiplexer {
       try {
         const worker = new SharedWorker('/ws-worker.js', { name: 'ailora-ws-mux' });
         const port = worker.port;
+        this.worker = worker;
         this.workerPort = port;
+        worker.onerror = () => {
+          this.fallbackToDirectSocket();
+        };
+        this.workerFallbackTimer = window.setTimeout(() => {
+          this.fallbackToDirectSocket();
+        }, 2500);
         port.onmessage = (evt: MessageEvent) => {
           this.handleMuxEnvelope(evt.data);
         };
@@ -52,11 +61,37 @@ export class AiloraWsMultiplexer {
         port.postMessage({ type: 'connect', sinceSeq: this.cursor.currentSeq });
         return;
       } catch {
+        this.worker = null;
         this.workerPort = null;
       }
     }
 
     void this.openDirectSocket();
+  }
+
+  private clearWorkerFallbackTimer(): void {
+    if (this.workerFallbackTimer !== null) {
+      window.clearTimeout(this.workerFallbackTimer);
+      this.workerFallbackTimer = null;
+    }
+  }
+
+  private fallbackToDirectSocket(): void {
+    this.clearWorkerFallbackTimer();
+    if (this.directStopped) return;
+    if (this.workerPort) {
+      try {
+        this.workerPort.postMessage({ type: 'detach' });
+        this.workerPort.close();
+      } catch {
+        // Ignore already-closed worker port
+      }
+      this.workerPort = null;
+    }
+    this.worker = null;
+    if (!this.directSocket) {
+      void this.openDirectSocket();
+    }
   }
 
   updateSinceSeq(seq: number): void {
@@ -68,11 +103,17 @@ export class AiloraWsMultiplexer {
 
   disconnect(): void {
     this.directStopped = true;
+    this.clearWorkerFallbackTimer();
     if (this.workerPort) {
-      this.workerPort.postMessage({ type: 'detach' });
-      this.workerPort.close();
+      try {
+        this.workerPort.postMessage({ type: 'detach' });
+        this.workerPort.close();
+      } catch {
+        // Ignore cleanup errors
+      }
       this.workerPort = null;
     }
+    this.worker = null;
     if (this.directReconnectTimer !== null) {
       window.clearTimeout(this.directReconnectTimer);
       this.directReconnectTimer = null;
@@ -88,11 +129,14 @@ export class AiloraWsMultiplexer {
     if (!raw || typeof raw !== 'object') return;
     const msg = raw as Record<string, unknown>;
     if (msg.type === 'ws_status' && typeof msg.status === 'string') {
+      if (msg.status === 'connected') {
+        this.clearWorkerFallbackTimer();
+      }
       this.callbacks.onStatus(msg.status as WsConnectionStatus);
       return;
     }
     if (msg.type === 'auth_required') {
-      this.callbacks.onAuthRequired();
+      this.fallbackToDirectSocket();
       return;
     }
     if (msg.type === 'cursor_expired') {

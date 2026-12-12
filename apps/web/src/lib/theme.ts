@@ -73,7 +73,9 @@ function writeThemeToDocument(preference: ThemePreference): ThemeId {
   root.style.setProperty('--ailora-surface-canvas', colors.bg);
   root.style.setProperty('--ailora-surface-paper', colors.panel);
   root.style.setProperty('--ailora-surface-elevated', colors.chatBg);
+  root.style.setProperty('--ailora-surface-subtle', colors.panelSubtle);
   root.style.setProperty('--ailora-surface-user-bubble', colors.meBubble);
+  root.style.setProperty('--ailora-user-bubble-ink', polarity === 'dark' ? colors.ink : '#faf7f0');
   root.style.setProperty('--ailora-text-primary', colors.ink);
   root.style.setProperty('--ailora-text-secondary', colors.muted);
   root.style.setProperty('--ailora-text-muted', colors.muted);

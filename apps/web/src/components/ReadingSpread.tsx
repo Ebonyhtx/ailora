@@ -170,9 +170,15 @@ export function ReadingSpread({
           type="button"
           aria-pressed={activeTab === 'notes'}
           onClick={() => onChangeTab('notes')}
-          className="ailora-hit rounded-full px-3 text-xs font-medium cursor-pointer border-0 shrink-0"
+          className="ailora-hit rounded-full px-3 text-xs font-medium cursor-pointer shrink-0"
           style={{
-            background: activeTab === 'notes' ? 'var(--ailora-surface-user-bubble)' : 'transparent',
+            background: activeTab === 'notes' ? 'var(--ailora-surface-subtle)' : 'transparent',
+            color:
+              activeTab === 'notes' ? 'var(--ailora-text-primary)' : 'var(--ailora-text-secondary)',
+            border:
+              activeTab === 'notes'
+                ? '1px solid var(--ailora-border-strong)'
+                : '1px solid transparent',
           }}
         >
           {copy.navNotes}
@@ -181,31 +187,42 @@ export function ReadingSpread({
           type="button"
           aria-pressed={activeTab === 'library'}
           onClick={() => onChangeTab('library')}
-          className="ailora-hit rounded-full px-3 text-xs font-medium cursor-pointer border-0 shrink-0"
+          className="ailora-hit rounded-full px-3 text-xs font-medium cursor-pointer shrink-0"
           style={{
-            background:
-              activeTab === 'library' ? 'var(--ailora-surface-user-bubble)' : 'transparent',
+            background: activeTab === 'library' ? 'var(--ailora-surface-subtle)' : 'transparent',
+            color:
+              activeTab === 'library'
+                ? 'var(--ailora-text-primary)'
+                : 'var(--ailora-text-secondary)',
+            border:
+              activeTab === 'library'
+                ? '1px solid var(--ailora-border-strong)'
+                : '1px solid transparent',
           }}
         >
           {copy.navHome}
         </button>
-        {boards.map((board) => (
-          <button
-            key={board.id}
-            type="button"
-            aria-pressed={activeTab === 'board' && activeBoard?.id === board.id}
-            onClick={() => onChangeTab('board', board.id)}
-            className="ailora-hit rounded-full px-3 text-xs font-medium cursor-pointer border-0 shrink-0"
-            style={{
-              background:
-                activeTab === 'board' && activeBoard?.id === board.id
-                  ? 'var(--ailora-surface-user-bubble)'
-                  : 'transparent',
-            }}
-          >
-            {board.title}
-          </button>
-        ))}
+        {boards.map((board) => {
+          const isSelected = activeTab === 'board' && activeBoard?.id === board.id;
+          return (
+            <button
+              key={board.id}
+              type="button"
+              aria-pressed={isSelected}
+              onClick={() => onChangeTab('board', board.id)}
+              className="ailora-hit rounded-full px-3 text-xs font-medium cursor-pointer shrink-0"
+              style={{
+                background: isSelected ? 'var(--ailora-surface-subtle)' : 'transparent',
+                color: isSelected ? 'var(--ailora-text-primary)' : 'var(--ailora-text-secondary)',
+                border: isSelected
+                  ? '1px solid var(--ailora-border-strong)'
+                  : '1px solid transparent',
+              }}
+            >
+              {board.title}
+            </button>
+          );
+        })}
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 pb-10 ailora-scroll">

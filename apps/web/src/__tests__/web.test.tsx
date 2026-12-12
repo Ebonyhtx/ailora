@@ -22,7 +22,7 @@ describe('ChatStream & Living Portrait invariants', () => {
         id: 'm1',
         thread_id: 'thread_main',
         role: 'ailora',
-        content_json: JSON.stringify({ text: '早，案头的茶已经温好了。' }),
+        content_json: JSON.stringify({ text: '### 每日案头晨报\n- 早，案头的茶已经温好了。' }),
         client_mutation_id: null,
         run_id: null,
         unread: 0,
@@ -57,6 +57,8 @@ describe('ChatStream & Living Portrait invariants', () => {
     const logEl = container.querySelector('#chatScroll');
     expect(logEl).not.toBeNull();
     expect(logEl?.textContent).toContain('早，案头的茶已经温好了。');
+    expect(logEl?.querySelector('h3')?.textContent).toBe('每日案头晨报');
+    expect(logEl?.querySelectorAll('li').length).toBe(1);
     expect(logEl?.textContent).toContain('帮我收拢一下今天要看的文件。');
     expect(logEl?.querySelectorAll('img').length).toBe(0);
     expect(logEl?.querySelectorAll('button').length).toBe(0);
@@ -234,6 +236,11 @@ describe('Security, Outbox & Theme infrastructure', () => {
   it('shows PairingGate on 401 cleanly', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url === '/api/auth/session') {
+        return new Response(JSON.stringify({ paired: true, can_bootstrap: false }), {
+          status: 200,
+        });
+      }
       if (url === '/api/attention/capsule') {
         return new Response(
           JSON.stringify({
@@ -255,6 +262,11 @@ describe('Security, Outbox & Theme infrastructure', () => {
   it('renders paired desk with whisper seeds, 3-file identity, memory honesty, and sandboxed board iframe', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url === '/api/auth/session') {
+        return new Response(JSON.stringify({ paired: true, can_bootstrap: false }), {
+          status: 200,
+        });
+      }
       if (url === '/api/attention/capsule') {
         return new Response(
           JSON.stringify({

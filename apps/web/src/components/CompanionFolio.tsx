@@ -13,6 +13,7 @@ import type {
   PresetAvatarId,
   RunRecord,
 } from '../lib/types.js';
+import { PresetGlyph } from './PortraitFrame.js';
 
 export interface CompanionFolioProps {
   readonly open: boolean;
@@ -121,13 +122,27 @@ export function CompanionFolio({
       >
         <div className="flex items-center gap-3 min-w-0">
           <div className="relative shrink-0">
-            <img
-              src={`/assets/companion/ailora-${safeState}-poster.jpg`}
-              alt="Ailora companion"
-              width={48}
-              height={48}
-              className="rounded-xl object-cover"
-            />
+            {presetId !== 'companion' ? (
+              <div
+                className="flex h-12 w-12 items-center justify-center rounded-xl"
+                style={{
+                  background: 'var(--ailora-surface-elevated)',
+                  border: '1px solid var(--ailora-border-strong)',
+                  color: 'var(--ailora-accent-seal)',
+                }}
+                aria-label="Ailora companion"
+              >
+                <PresetGlyph presetId={presetId} size={24} />
+              </div>
+            ) : (
+              <img
+                src={`/assets/companion/ailora-${safeState}-poster.jpg`}
+                alt="Ailora companion"
+                width={48}
+                height={48}
+                className="rounded-xl object-cover"
+              />
+            )}
             <button
               type="button"
               onClick={onWhisperEditPortrait}
@@ -179,8 +194,12 @@ export function CompanionFolio({
             onClick={() => onChangeFocusMode(mode)}
             className="ailora-hit shrink-0 rounded-full px-3 text-xs font-medium cursor-pointer border-0"
             style={{
-              background: focusMode === mode ? 'var(--ailora-surface-user-bubble)' : 'transparent',
+              background: focusMode === mode ? 'var(--ailora-surface-subtle)' : 'transparent',
               color: focusMode === mode ? 'var(--ailora-text-primary)' : 'var(--ailora-text-muted)',
+              border:
+                focusMode === mode
+                  ? '1px solid var(--ailora-border-strong)'
+                  : '1px solid transparent',
             }}
           >
             {copy.focusLabels[mode]}
@@ -359,8 +378,8 @@ export function CompanionFolio({
                       <span
                         className="text-[11px] px-2 py-0.5 rounded-full shrink-0"
                         style={{
-                          background: 'var(--ailora-surface-user-bubble)',
-                          color: 'var(--ailora-text-secondary)',
+                          background: 'var(--ailora-surface-subtle)',
+                          color: 'var(--ailora-text-primary)',
                         }}
                       >
                         {ap.status}
@@ -416,9 +435,16 @@ export function CompanionFolio({
                   style={{
                     background:
                       selectedDocKey === key
-                        ? 'var(--ailora-surface-user-bubble)'
+                        ? 'var(--ailora-surface-subtle)'
                         : 'var(--ailora-surface-elevated)',
-                    border: '1px solid var(--ailora-border-subtle)',
+                    color:
+                      selectedDocKey === key
+                        ? 'var(--ailora-text-primary)'
+                        : 'var(--ailora-text-secondary)',
+                    border:
+                      selectedDocKey === key
+                        ? '1px solid var(--ailora-border-strong)'
+                        : '1px solid var(--ailora-border-subtle)',
                   }}
                 >
                   {key}

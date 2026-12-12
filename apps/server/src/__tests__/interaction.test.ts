@@ -364,6 +364,17 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       });
       expect(received.some((f) => f.includes('"kind":"event"'))).toBe(true);
       expect(received.some((f) => f.includes('"kind":"presence.state"'))).toBe(true);
+
+      // Unauthenticated probe returns HTTP 200 paired: false cleanly; authenticated probe returns paired: true
+      const anonSession = await fetch(`${httpBase}/api/auth/session`);
+      expect(anonSession.status).toBe(200);
+      expect(((await anonSession.json()) as { paired: boolean }).paired).toBe(false);
+
+      const authSession = await fetch(`${httpBase}/api/auth/session`, {
+        headers: { authorization: `Bearer ${creds.deviceToken}` },
+      });
+      expect(authSession.status).toBe(200);
+      expect(((await authSession.json()) as { paired: boolean }).paired).toBe(true);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       ctx.cleanup();

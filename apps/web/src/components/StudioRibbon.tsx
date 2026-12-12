@@ -112,8 +112,8 @@ export function StudioRibbon({
           <span
             className="text-xs px-2 py-0.5 rounded-full truncate max-w-[140px]"
             style={{
-              background: 'var(--ailora-surface-user-bubble)',
-              color: 'var(--ailora-text-secondary)',
+              background: 'var(--ailora-surface-subtle)',
+              color: 'var(--ailora-text-primary)',
             }}
           >
             {activeThread.title}
@@ -212,9 +212,7 @@ export function StudioRibbon({
                   className="ailora-hit w-full text-left rounded-xl px-3 py-2 text-sm cursor-pointer border-0"
                   style={{
                     background:
-                      thr.id === activeThreadId
-                        ? 'var(--ailora-surface-user-bubble)'
-                        : 'transparent',
+                      thr.id === activeThreadId ? 'var(--ailora-surface-subtle)' : 'transparent',
                     color: 'var(--ailora-text-primary)',
                   }}
                   onClick={() => {

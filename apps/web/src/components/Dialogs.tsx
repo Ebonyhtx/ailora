@@ -463,8 +463,9 @@ export function SettingsDialog({
             role="status"
             className="rounded-xl px-3 py-2 text-xs"
             style={{
-              background: 'var(--ailora-surface-user-bubble)',
+              background: 'var(--ailora-surface-subtle)',
               color: 'var(--ailora-text-primary)',
+              border: '1px solid var(--ailora-border-strong)',
             }}
           >
             {settingsNotice}
@@ -491,9 +492,13 @@ export function SettingsDialog({
                     style={{
                       background:
                         themePref === t.id
-                          ? 'var(--ailora-surface-user-bubble)'
+                          ? 'var(--ailora-surface-subtle)'
                           : 'var(--ailora-surface-elevated)',
-                      border: '1px solid var(--ailora-border-subtle)',
+                      color: 'var(--ailora-text-primary)',
+                      border:
+                        themePref === t.id
+                          ? '1px solid var(--ailora-border-strong)'
+                          : '1px solid var(--ailora-border-subtle)',
                     }}
                   >
                     <span
@@ -521,9 +526,13 @@ export function SettingsDialog({
                     style={{
                       background:
                         locale === loc
-                          ? 'var(--ailora-surface-user-bubble)'
+                          ? 'var(--ailora-surface-subtle)'
                           : 'var(--ailora-surface-elevated)',
-                      border: '1px solid var(--ailora-border-subtle)',
+                      color: 'var(--ailora-text-primary)',
+                      border:
+                        locale === loc
+                          ? '1px solid var(--ailora-border-strong)'
+                          : '1px solid var(--ailora-border-subtle)',
                     }}
                   >
                     {loc === 'zh-CN' ? '简体中文' : 'English'}
@@ -574,10 +583,11 @@ export function SettingsDialog({
                   {locale === 'en-US' ? 'Encrypted Local Vault' : '本地加密保险箱（Vault）'}
                 </span>
                 <span
-                  className="px-2 py-0.5 rounded-full"
+                  className="px-2 py-0.5 rounded-full font-medium"
                   style={{
-                    background: 'var(--ailora-surface-user-bubble)',
+                    background: 'var(--ailora-surface-subtle)',
                     color: 'var(--ailora-text-primary)',
+                    border: '1px solid var(--ailora-border-subtle)',
                   }}
                 >
                   {modelConfig?.vault_unlocked

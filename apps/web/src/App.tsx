@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, Mic, Plus, Square } from 'lucide-react';
 import type { ThemeId, ThemePreference } from '@ailora/design-tokens';
-import type { FocusMode, PresenceState } from '@ailora/protocol';
+import type { EventLogEntry, FocusMode, PresenceState } from '@ailora/protocol';
 import { ChatStream } from './components/ChatStream.js';
 import { CompanionFolio } from './components/CompanionFolio.js';
 import {
@@ -41,7 +41,7 @@ import type {
   UsageSummaryItem,
   WingMode,
 } from './lib/types.js';
-import { AiloraWsMultiplexer } from './lib/ws-multiplexer.js';
+import { AiloraWsMultiplexer, type WsConnectionStatus } from './lib/ws-multiplexer.js';
 
 interface BrowserSpeechRecognition {
   lang: string;
@@ -79,6 +79,7 @@ export function App() {
   const [liveVideoEnabled, setLiveVideoEnabled] = useState(false);
 
   const [presence, setPresence] = useState<PresenceState>('idle');
+  const [wsStatus, setWsStatus] = useState<WsConnectionStatus>('disconnected');
   const [wingMode, setWingMode] = useState<WingMode>('none');
   const [folioTab, setFolioTab] = useState<FolioTab>('tracks');
   const [spreadTab, setSpreadTab] = useState<SpreadTab>('notes');
@@ -206,85 +207,76 @@ export function App() {
     setMessages(res.items);
   }, []);
 
+  const handleSyncEvent = useCallback(
+    (evt: EventLogEntry) => {
+      if (evt.event_type === 'message.created' || evt.event_type === 'run.updated') {
+        void refreshMessagesOnly(activeThreadId);
+      }
+      if (evt.event_type.startsWith('run.') || evt.event_type.startsWith('approval.')) {
+        void ailoraApi
+          .listRuns()
+          .then((r) => {
+            setRuns(r.items);
+            const hasActive = r.items.some((x) => x.status === 'queued' || x.status === 'running');
+            if (!hasActive) {
+              setPresence((p) => (p === 'working' ? 'idle' : p));
+            }
+          })
+          .catch(() => undefined);
+        void ailoraApi
+          .listApprovals()
+          .then((a) => setApprovals(a.items))
+          .catch(() => undefined);
+      }
+      if (evt.event_type === 'spark.updated') {
+        void ailoraApi
+          .listSparks()
+          .then((s) => setSparks(s.items))
+          .catch(() => undefined);
+      }
+      if (evt.event_type === 'board.updated') {
+        void ailoraApi
+          .listBoards()
+          .then((b) => setBoards(b.items))
+          .catch(() => undefined);
+      }
+      if (evt.event_type === 'identity.updated') {
+        void ailoraApi
+          .getCharacter()
+          .then((ch) => {
+            if (ch.character) {
+              setCharacterState(ch);
+              setLiveVideoEnabled(Boolean(ch.character.avatar?.video_companion_enabled));
+            }
+          })
+          .catch(() => undefined);
+        void ailoraApi
+          .listIdentityDocs()
+          .then((d) => setIdentityDocs(d.items))
+          .catch(() => undefined);
+      }
+      if (evt.event_type === 'library.updated') {
+        void ailoraApi
+          .listLibrary()
+          .then((l) => setLibraryItems(l.items))
+          .catch(() => undefined);
+      }
+    },
+    [activeThreadId, refreshMessagesOnly],
+  );
+
+  // Boot session probe (zero Day-0 401 bursts when unpaired)
   useEffect(() => {
     let active = true;
     const boot = async () => {
       try {
-        await loadWorkspaceSnapshot(activeThreadId);
+        const session = await ailoraApi.getSessionStatus().catch(() => null);
         if (!active) return;
-
-        const mux = new AiloraWsMultiplexer({
-          onStatus: () => undefined,
-          onPresence: (st) => setPresence(st),
-          onStreamUpdate: (stream) => {
-            if (stream.threadId !== activeThreadId) return;
-            if (stream.status !== 'streaming') {
-              setStreamingText(null);
-              void refreshMessagesOnly(activeThreadId);
-            } else {
-              setStreamingText(stream.text);
-            }
-          },
-          onEvent: (evt) => {
-            if (evt.event_type === 'message.created' || evt.event_type === 'run.updated') {
-              void refreshMessagesOnly(activeThreadId);
-            }
-            if (evt.event_type.startsWith('run.') || evt.event_type.startsWith('approval.')) {
-              void ailoraApi
-                .listRuns()
-                .then((r) => setRuns(r.items))
-                .catch(() => undefined);
-              void ailoraApi
-                .listApprovals()
-                .then((a) => setApprovals(a.items))
-                .catch(() => undefined);
-            }
-            if (evt.event_type === 'spark.updated') {
-              void ailoraApi
-                .listSparks()
-                .then((s) => setSparks(s.items))
-                .catch(() => undefined);
-            }
-            if (evt.event_type === 'board.updated') {
-              void ailoraApi
-                .listBoards()
-                .then((b) => setBoards(b.items))
-                .catch(() => undefined);
-            }
-            if (evt.event_type === 'identity.updated') {
-              void ailoraApi
-                .getCharacter()
-                .then((ch) => {
-                  if (ch.character) {
-                    setCharacterState(ch);
-                    setLiveVideoEnabled(Boolean(ch.character.avatar?.video_companion_enabled));
-                  }
-                })
-                .catch(() => undefined);
-              void ailoraApi
-                .listIdentityDocs()
-                .then((d) => setIdentityDocs(d.items))
-                .catch(() => undefined);
-            }
-            if (evt.event_type === 'library.updated') {
-              void ailoraApi
-                .listLibrary()
-                .then((l) => setLibraryItems(l.items))
-                .catch(() => undefined);
-            }
-          },
-          onCursorExpired: () => {
-            void loadWorkspaceSnapshot(activeThreadId);
-          },
-          onAuthRequired: () => {
-            setAuthState('unpaired');
-          },
-        });
-        wsRef.current = mux;
-        const events = await ailoraApi.getSyncEvents(0);
-        mux.connect(events.next_seq);
-
-        await outboxRef.current?.flush((m) => ailoraApi.dispatchOutboxMutation(m));
+        if (session && session.paired === false) {
+          setAuthState('unpaired');
+          return;
+        }
+        await loadWorkspaceSnapshot(activeThreadId);
       } catch (err) {
         if (!active) return;
         if (err instanceof ApiRequestError && (err.status === 401 || err.status === 403)) {
@@ -299,9 +291,91 @@ export function App() {
     void boot();
     return () => {
       active = false;
-      wsRef.current?.disconnect();
     };
-  }, [activeThreadId, loadWorkspaceSnapshot, refreshMessagesOnly]);
+  }, [activeThreadId, loadWorkspaceSnapshot]);
+
+  // Activate live WebSocket sync & Outbox flush as soon as authState becomes paired
+  useEffect(() => {
+    if (authState !== 'paired') return;
+    let active = true;
+
+    const startRealtime = async () => {
+      try {
+        const events = await ailoraApi.getSyncEvents(0);
+        if (!active) return;
+
+        const mux = new AiloraWsMultiplexer({
+          onStatus: (st) => setWsStatus(st),
+          onPresence: (st) => setPresence(st),
+          onStreamUpdate: (stream) => {
+            if (stream.threadId !== activeThreadId) return;
+            if (stream.status !== 'streaming') {
+              setStreamingText(null);
+              void refreshMessagesOnly(activeThreadId);
+            } else {
+              setStreamingText(stream.text);
+            }
+          },
+          onEvent: handleSyncEvent,
+          onCursorExpired: () => {
+            void loadWorkspaceSnapshot(activeThreadId);
+          },
+          onAuthRequired: () => {
+            setAuthState('unpaired');
+          },
+        });
+        wsRef.current = mux;
+        mux.connect(events.next_seq);
+
+        await outboxRef.current?.flush((m) => ailoraApi.dispatchOutboxMutation(m));
+      } catch {
+        // Fallback delta poller covers transient WS handshake drops
+      }
+    };
+
+    void startRealtime();
+    return () => {
+      active = false;
+      wsRef.current?.disconnect();
+      wsRef.current = null;
+      setWsStatus('disconnected');
+    };
+  }, [authState, activeThreadId, handleSyncEvent, loadWorkspaceSnapshot, refreshMessagesOnly]);
+
+  // Safety delta-sync loop while runs are active or WS is not yet connected
+  useEffect(() => {
+    if (authState !== 'paired') return;
+    const hasActiveRuns = runs.some((r) => r.status === 'queued' || r.status === 'running');
+    if (!hasActiveRuns && wsStatus === 'connected') return;
+
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const sinceSeq = wsRef.current?.cursor.currentSeq ?? 0;
+      void ailoraApi
+        .getSyncEvents(sinceSeq)
+        .then((res) => {
+          if (res.items.length > 0) {
+            const mux = wsRef.current;
+            if (mux) {
+              const applied = mux.cursor.applyBatch(res.items);
+              mux.updateSinceSeq(res.next_seq);
+              for (const evt of applied.accepted) {
+                handleSyncEvent(evt);
+              }
+            } else {
+              for (const evt of res.items) {
+                handleSyncEvent(evt);
+              }
+            }
+          } else if (wsRef.current) {
+            wsRef.current.updateSinceSeq(res.next_seq);
+          }
+        })
+        .catch(() => undefined);
+    }, 2000);
+
+    return () => window.clearInterval(timer);
+  }, [authState, handleSyncEvent, runs, wsStatus]);
 
   // Flush queued Outbox automatically when coming online
   useEffect(() => {

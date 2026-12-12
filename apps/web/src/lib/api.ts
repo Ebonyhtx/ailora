@@ -83,6 +83,15 @@ export const ailoraApi = {
     return requestJson('/healthz');
   },
 
+  getSessionStatus(): Promise<{
+    paired: boolean;
+    can_bootstrap: boolean;
+    device_id?: string | undefined;
+    platform?: string | undefined;
+  }> {
+    return requestJson('/api/auth/session');
+  },
+
   createPairingInvite(ttlSeconds = 180): Promise<PairingInvitePayload> {
     return requestJson('/api/pairing/invites', {
       method: 'POST',

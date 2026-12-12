@@ -244,6 +244,34 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     });
   });
 
+  // Unauthenticated session state probe (prevents noisy Day-0 401 bursts before pairing)
+  app.get('/api/auth/session', (c) => {
+    const canBootstrap = countActiveDevices(deps.db) === 0;
+    const bearerToken = getBearerToken(c.req.header('authorization'));
+    const cookieSessionToken = getCookie(c, SESSION_COOKIE_NAME);
+    if (!bearerToken && !cookieSessionToken) {
+      return c.json({ paired: false, can_bootstrap: canBootstrap });
+    }
+    try {
+      const session = deps.auth.authenticateHttp({
+        method: 'GET',
+        bearerToken,
+        cookieSessionToken,
+        originHeader: c.req.header('origin'),
+        hostHeader: c.req.header('host'),
+        allowedOrigins: deps.allowedOrigins,
+      });
+      return c.json({
+        paired: true,
+        can_bootstrap: false,
+        device_id: session.deviceId,
+        platform: session.platform,
+      });
+    } catch {
+      return c.json({ paired: false, can_bootstrap: canBootstrap });
+    }
+  });
+
   // Pairing invites: bootstrap open only if 0 devices exist, otherwise require authenticated device
   app.post('/api/pairing/invites', async (c) => {
     const activeCount = countActiveDevices(deps.db);
@@ -1319,6 +1347,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       const isIndexOrSw =
         fileToServe.endsWith(`${sep}index.html`) ||
         fileToServe.endsWith(`${sep}sw.js`) ||
+        fileToServe.endsWith(`${sep}ws-worker.js`) ||
         fileToServe.endsWith(`${sep}manifest.webmanifest`) ||
         fileToServe.endsWith(`${sep}theme-init.js`);
       const bytes = readFileSync(fileToServe);
