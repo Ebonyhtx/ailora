@@ -1,12 +1,12 @@
 name: ADR Proposal
 description: Propose a change to plane boundaries, wire contracts, SQLite DDL, security rules, or dependencies
-labels: ["adr", "architecture"]
+labels: ['adr', 'architecture']
 body:
   - type: input
     id: title_slug
     attributes:
       label: Proposed ADR Title
-      placeholder: "ADR 0014: ..."
+      placeholder: 'ADR 0014: ...'
     validations:
       required: true
   - type: textarea

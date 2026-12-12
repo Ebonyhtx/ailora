@@ -1,0 +1,518 @@
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import {
+  AiloraError,
+  ApprovalDecisionInputSchema,
+  isApprovalGrantActiveForRequest,
+  isScopePermittedForRisk,
+  type ApprovalDecisionInput,
+  type ApprovalRecord,
+  type ApprovalScope,
+  type ApprovalStatus,
+  type RiskTier,
+} from '@ailora/protocol';
+import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+
+const DEFAULT_PENDING_TTL_MS = 15 * 60 * 1000;
+
+interface ApprovalRow {
+  id: string;
+  run_id: string;
+  card_message_id: string;
+  idempotency_key: string | null;
+  connector: string;
+  destination: string;
+  use_case: string;
+  impact_summary: string;
+  script_preview: string | null;
+  scope: ApprovalScope;
+  risk_tier: RiskTier;
+  biometric_verified: number;
+  status: ApprovalStatus;
+  expires_at: string | null;
+  consumed_at: string | null;
+  granted_by_device_id: string | null;
+  decided_at: string | null;
+  created_at: string;
+}
+
+function rowToRecord(row: ApprovalRow): ApprovalRecord {
+  return {
+    id: row.id,
+    run_id: row.run_id,
+    step_id: null,
+    connector: row.connector,
+    destination: row.destination,
+    use_case: row.use_case,
+    scope: row.scope,
+    risk_tier: row.risk_tier,
+    status: row.status,
+    impact_summary: row.impact_summary,
+    script_preview: row.script_preview,
+    granted_by_device_id: row.granted_by_device_id,
+    expires_at: row.expires_at,
+    consumed_at: row.consumed_at,
+    created_at: row.created_at,
+    decided_at: row.decided_at,
+  };
+}
+
+export interface CreateApprovalInput {
+  readonly runId: string;
+  readonly cardMessageId: string;
+  readonly idempotencyKey?: string | undefined;
+  readonly connector: string;
+  readonly destination: string;
+  readonly useCase: string;
+  readonly impactSummary: string;
+  readonly scriptPreview?: string | null | undefined;
+  readonly scope?: ApprovalScope | undefined;
+  readonly riskTier: RiskTier;
+  readonly expiresAt?: string | undefined;
+  readonly nowMs?: number | undefined;
+}
+
+export interface VerifyGrantRequest {
+  readonly connector: string;
+  readonly destination: string;
+  readonly use_case: string;
+  readonly run_id: string;
+  readonly actor?: string | undefined;
+  readonly nowMs?: number | undefined;
+}
+
+export interface DecideApprovalOptions {
+  readonly requireBiometricForHighRisk?: boolean | undefined;
+  readonly nowMs?: number | undefined;
+}
+
+/**
+ * Out-of-band fail-closed Approval Gateway (`docs/07` Section 2.2).
+ */
+export class ApprovalGate {
+  constructor(private readonly db: DatabaseSync) {}
+
+  getById(id: string): ApprovalRecord | null {
+    const row = this.db.prepare('SELECT * FROM approvals WHERE id = ?').get(id) as
+      ApprovalRow | undefined;
+    return row ? rowToRecord(row) : null;
+  }
+
+  private requireRowById(id: string): ApprovalRow {
+    const row = this.db.prepare('SELECT * FROM approvals WHERE id = ?').get(id) as
+      ApprovalRow | undefined;
+    if (!row) {
+      throw new AiloraError('ERR_TX_INVARIANT', `Expected approval row "${id}" after write`);
+    }
+    return row;
+  }
+
+  createPendingApproval(input: CreateApprovalInput): ApprovalRecord {
+    const scope: ApprovalScope = input.scope ?? 'once';
+    if (!isScopePermittedForRisk(input.riskTier, scope)) {
+      throw new AiloraError(
+        'ERR_APPROVAL_HIGH_RISK_SCOPE',
+        'High-risk actions strictly permit "once" approval scope only',
+      );
+    }
+
+    if (input.destination.includes('*')) {
+      throw new AiloraError(
+        'ERR_APPROVAL_MISMATCH',
+        'Approval destinations cannot contain wildcards',
+      );
+    }
+
+    const nowMs = input.nowMs ?? Date.now();
+    const createdAt = new Date(nowMs).toISOString();
+    const expiresAt = input.expiresAt ?? new Date(nowMs + DEFAULT_PENDING_TTL_MS).toISOString();
+    if (!Number.isFinite(Date.parse(expiresAt)) || Date.parse(expiresAt) <= nowMs) {
+      throw new AiloraError('ERR_VALIDATION', 'Approval expires_at must be a future timestamp');
+    }
+
+    return withImmediateTx(this.db, () => {
+      if (input.idempotencyKey) {
+        const existing = this.db
+          .prepare('SELECT * FROM approvals WHERE idempotency_key = ?')
+          .get(input.idempotencyKey) as ApprovalRow | undefined;
+        if (existing) {
+          return rowToRecord(existing);
+        }
+      }
+
+      const id = `apr_${randomUUID()}`;
+      this.db
+        .prepare(
+          `INSERT INTO approvals (
+             id, run_id, card_message_id, idempotency_key,
+             connector, destination, use_case, impact_summary, script_preview,
+             scope, risk_tier, biometric_verified, status, expires_at, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'pending', ?, ?)`,
+        )
+        .run(
+          id,
+          input.runId,
+          input.cardMessageId,
+          input.idempotencyKey ?? null,
+          input.connector,
+          input.destination,
+          input.useCase,
+          input.impactSummary,
+          input.scriptPreview ?? null,
+          scope,
+          input.riskTier,
+          expiresAt,
+          createdAt,
+        );
+
+      appendAuditLog(this.db, {
+        actor: 'system:approval-gate',
+        plane: 'approval',
+        action: 'approval.created',
+        targetRef: id,
+        metadata: {
+          run_id: input.runId,
+          connector: input.connector,
+          destination: input.destination,
+          use_case: input.useCase,
+          risk_tier: input.riskTier,
+          scope,
+        },
+        timestamp: createdAt,
+      });
+
+      appendEventLog(this.db, {
+        eventType: 'capsule.updated',
+        entityType: 'approval',
+        entityId: id,
+        payload: {
+          approval_id: id,
+          status: 'pending',
+          risk_tier: input.riskTier,
+        },
+        createdAt,
+      });
+
+      const created = this.db.prepare('SELECT * FROM approvals WHERE id = ?').get(id) as
+        ApprovalRow | undefined;
+      if (!created) {
+        throw new AiloraError('ERR_TX_INVARIANT', 'Failed to reload created approval');
+      }
+      return rowToRecord(created);
+    });
+  }
+
+  decideApproval(
+    approvalId: string,
+    rawInput: ApprovalDecisionInput,
+    options: DecideApprovalOptions = {},
+  ): ApprovalRecord {
+    const parsedInput = ApprovalDecisionInputSchema.safeParse(rawInput);
+    if (!parsedInput.success) {
+      throw new AiloraError('ERR_VALIDATION', 'Invalid approval decision payload', {
+        details: { issues: parsedInput.error.issues },
+      });
+    }
+    const input = parsedInput.data;
+    const nowMs = options.nowMs ?? Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    const outcome = withImmediateTx(
+      this.db,
+      ():
+        | { readonly expired: true; readonly record: ApprovalRecord }
+        | { readonly expired: false; readonly record: ApprovalRecord } => {
+        const existing = this.db.prepare('SELECT * FROM approvals WHERE id = ?').get(approvalId) as
+          ApprovalRow | undefined;
+        if (!existing) {
+          throw new AiloraError('ERR_NOT_FOUND', `Approval "${approvalId}" not found`);
+        }
+        if (existing.status !== 'pending') {
+          throw new AiloraError(
+            'ERR_CONFLICT',
+            `Approval "${approvalId}" is already ${existing.status}`,
+          );
+        }
+
+        if (existing.expires_at !== null && nowMs >= Date.parse(existing.expires_at)) {
+          this.db
+            .prepare("UPDATE approvals SET status = 'expired', decided_at = ? WHERE id = ?")
+            .run(nowIso, approvalId);
+
+          appendAuditLog(this.db, {
+            actor: input.decided_by_device_id,
+            plane: 'approval',
+            action: 'approval.expired',
+            targetRef: approvalId,
+            metadata: { expires_at: existing.expires_at },
+            timestamp: nowIso,
+          });
+
+          appendEventLog(this.db, {
+            eventType: 'card.updated',
+            entityType: 'message',
+            entityId: existing.card_message_id,
+            payload: { state: 'resolved', approval_status: 'expired', approval_id: approvalId },
+            createdAt: nowIso,
+          });
+
+          appendEventLog(this.db, {
+            eventType: 'capsule.updated',
+            entityType: 'approval',
+            entityId: approvalId,
+            payload: { approval_id: approvalId, status: 'expired' },
+            createdAt: nowIso,
+          });
+
+          return { expired: true, record: rowToRecord(this.requireRowById(approvalId)) };
+        }
+
+        const effectiveScope = input.scope ?? existing.scope;
+        if (input.decision === 'approve') {
+          if (!isScopePermittedForRisk(existing.risk_tier, effectiveScope)) {
+            throw new AiloraError(
+              'ERR_APPROVAL_HIGH_RISK_SCOPE',
+              'High-risk approvals strictly permit "once" scope only',
+            );
+          }
+          if (
+            options.requireBiometricForHighRisk &&
+            existing.risk_tier === 'high' &&
+            input.biometric_verified !== true
+          ) {
+            throw new AiloraError(
+              'ERR_AUTH_FORBIDDEN',
+              'High-risk approval requires verified biometric step-up',
+            );
+          }
+        }
+
+        const nextStatus: ApprovalStatus = input.decision === 'approve' ? 'approved' : 'denied';
+        const biometricFlag = input.biometric_verified === true ? 1 : 0;
+
+        this.db
+          .prepare(
+            `UPDATE approvals
+             SET status = ?, scope = ?, biometric_verified = ?, granted_by_device_id = ?, decided_at = ?
+             WHERE id = ?`,
+          )
+          .run(
+            nextStatus,
+            effectiveScope,
+            biometricFlag,
+            input.decided_by_device_id,
+            nowIso,
+            approvalId,
+          );
+
+        appendAuditLog(this.db, {
+          actor: input.decided_by_device_id,
+          plane: 'approval',
+          action: `approval.${nextStatus}`,
+          targetRef: approvalId,
+          metadata: {
+            run_id: existing.run_id,
+            scope: effectiveScope,
+            risk_tier: existing.risk_tier,
+            biometric_verified: input.biometric_verified === true,
+          },
+          timestamp: nowIso,
+        });
+
+        appendEventLog(this.db, {
+          eventType: 'card.updated',
+          entityType: 'message',
+          entityId: existing.card_message_id,
+          payload: { state: 'resolved', approval_status: nextStatus, approval_id: approvalId },
+          createdAt: nowIso,
+        });
+
+        appendEventLog(this.db, {
+          eventType: 'capsule.updated',
+          entityType: 'approval',
+          entityId: approvalId,
+          payload: { approval_id: approvalId, status: nextStatus },
+          createdAt: nowIso,
+        });
+
+        return { expired: false, record: rowToRecord(this.requireRowById(approvalId)) };
+      },
+    );
+
+    if (outcome.expired) {
+      throw new AiloraError('ERR_APPROVAL_EXPIRED', `Approval "${approvalId}" has expired`);
+    }
+    return outcome.record;
+  }
+
+  /**
+   * Fail-closed 4-tuple verification and atomic single-use grant consumption inside `BEGIN IMMEDIATE`.
+   */
+  verifyAndConsumeGrant(approvalId: string, request: VerifyGrantRequest): ApprovalRecord {
+    const nowMs = request.nowMs ?? Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    const result = withImmediateTx(
+      this.db,
+      ():
+        | { readonly status: 'ok'; readonly record: ApprovalRecord }
+        | {
+            readonly status: 'error';
+            readonly code: 'ERR_APPROVAL_EXPIRED';
+            readonly message: string;
+          } => {
+        const existing = this.db.prepare('SELECT * FROM approvals WHERE id = ?').get(approvalId) as
+          ApprovalRow | undefined;
+        if (!existing) {
+          throw new AiloraError('ERR_APPROVAL_REQUIRED', `Approval "${approvalId}" not found`);
+        }
+
+        const record = rowToRecord(existing);
+
+        if (record.expires_at !== null && nowMs >= Date.parse(record.expires_at)) {
+          if (record.status === 'pending' || record.status === 'approved') {
+            this.db.prepare("UPDATE approvals SET status = 'expired' WHERE id = ?").run(approvalId);
+            appendAuditLog(this.db, {
+              actor: request.actor ?? 'system:capability',
+              plane: 'approval',
+              action: 'approval.expired',
+              targetRef: approvalId,
+              metadata: { expires_at: record.expires_at },
+              timestamp: nowIso,
+            });
+          }
+          return {
+            status: 'error',
+            code: 'ERR_APPROVAL_EXPIRED',
+            message: `Approval "${approvalId}" has expired`,
+          };
+        }
+
+        if (record.status === 'expired') {
+          return {
+            status: 'error',
+            code: 'ERR_APPROVAL_EXPIRED',
+            message: `Approval "${approvalId}" is expired`,
+          };
+        }
+        if (record.status === 'pending') {
+          throw new AiloraError(
+            'ERR_APPROVAL_REQUIRED',
+            `Approval "${approvalId}" is still pending`,
+          );
+        }
+        if (record.status === 'denied') {
+          throw new AiloraError('ERR_APPROVAL_DENIED', `Approval "${approvalId}" was denied`);
+        }
+
+        if (
+          record.connector !== request.connector ||
+          record.destination !== request.destination ||
+          record.use_case !== request.use_case ||
+          (record.scope === 'run' && record.run_id !== request.run_id)
+        ) {
+          throw new AiloraError(
+            'ERR_APPROVAL_MISMATCH',
+            'Approval 4-tuple does not match requested capability action',
+          );
+        }
+
+        if (
+          !isApprovalGrantActiveForRequest(record, {
+            connector: request.connector,
+            destination: request.destination,
+            use_case: request.use_case,
+            run_id: request.run_id,
+            nowMs,
+          })
+        ) {
+          throw new AiloraError(
+            'ERR_APPROVAL_DENIED',
+            `Approval "${approvalId}" is no longer valid (consumed or inactive)`,
+          );
+        }
+
+        if (record.scope === 'once') {
+          const updateRes = this.db
+            .prepare(
+              `UPDATE approvals
+               SET consumed_at = ?
+               WHERE id = ? AND status = 'approved' AND consumed_at IS NULL`,
+            )
+            .run(nowIso, approvalId);
+          if (updateRes.changes !== 1) {
+            throw new AiloraError(
+              'ERR_APPROVAL_DENIED',
+              `Single-use approval "${approvalId}" already consumed`,
+            );
+          }
+        }
+
+        appendAuditLog(this.db, {
+          actor: request.actor ?? 'system:capability',
+          plane: 'approval',
+          action: record.scope === 'once' ? 'approval.consumed' : 'approval.verified',
+          targetRef: approvalId,
+          metadata: {
+            run_id: request.run_id,
+            connector: request.connector,
+            destination: request.destination,
+            use_case: request.use_case,
+            scope: record.scope,
+          },
+          timestamp: nowIso,
+        });
+
+        return { status: 'ok', record: rowToRecord(this.requireRowById(approvalId)) };
+      },
+    );
+
+    if (result.status === 'error') {
+      throw new AiloraError(result.code, result.message);
+    }
+    return result.record;
+  }
+
+  /**
+   * Fails closed any stale pending approvals past their TTL and dismisses active slips into Ledger.
+   */
+  expireStaleApprovals(nowMs = Date.now()): number {
+    const nowIso = new Date(nowMs).toISOString();
+    return withImmediateTx(this.db, () => {
+      const stale = this.db
+        .prepare(
+          `SELECT id, card_message_id, expires_at
+           FROM approvals
+           WHERE status = 'pending' AND expires_at IS NOT NULL`,
+        )
+        .all() as Array<{ id: string; card_message_id: string; expires_at: string }>;
+
+      let count = 0;
+      for (const row of stale) {
+        if (nowMs < Date.parse(row.expires_at)) {
+          continue;
+        }
+        this.db
+          .prepare("UPDATE approvals SET status = 'expired', decided_at = ? WHERE id = ?")
+          .run(nowIso, row.id);
+        appendAuditLog(this.db, {
+          actor: 'system:watchdog',
+          plane: 'approval',
+          action: 'approval.expired',
+          targetRef: row.id,
+          metadata: { expires_at: row.expires_at },
+          timestamp: nowIso,
+        });
+        appendEventLog(this.db, {
+          eventType: 'card.updated',
+          entityType: 'message',
+          entityId: row.card_message_id,
+          payload: { state: 'resolved', approval_status: 'expired', approval_id: row.id },
+          createdAt: nowIso,
+        });
+        count += 1;
+      }
+      return count;
+    });
+  }
+}

@@ -22,12 +22,14 @@ const revArgs = all ? ['--all'] : [range];
 const violations = [];
 
 try {
-  const msgLog = execFileSync(
-    'git',
-    ['log', '--format=%H%x00%B%x1e', ...revArgs],
-    { encoding: 'utf8', maxBuffer: 128 * 1024 * 1024 },
-  );
-  for (const record of msgLog.split('\x1e').map((s) => s.trim()).filter(Boolean)) {
+  const msgLog = execFileSync('git', ['log', '--format=%H%x00%B%x1e', ...revArgs], {
+    encoding: 'utf8',
+    maxBuffer: 128 * 1024 * 1024,
+  });
+  for (const record of msgLog
+    .split('\x1e')
+    .map((s) => s.trim())
+    .filter(Boolean)) {
     const sep = record.indexOf('\0');
     if (sep < 0) continue;
     const hash = record.slice(0, sep);

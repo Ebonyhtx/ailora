@@ -1,0 +1,99 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+import { AiloraError, type EventType } from '@ailora/protocol';
+
+const activeImmediateTx = new WeakSet<DatabaseSync>();
+
+/**
+ * Executes a synchronous SQLite mutation inside `BEGIN IMMEDIATE ... COMMIT` (`docs/10` Section 3).
+ * Prevents nested transaction mistakes cleanly and rolls back deterministically on failure.
+ */
+export function withImmediateTx<T>(db: DatabaseSync, fn: () => T): T {
+  if (activeImmediateTx.has(db)) {
+    throw new AiloraError(
+      'ERR_TX_INVARIANT',
+      'Nested withImmediateTx calls are forbidden; compose inside the enclosing transaction',
+    );
+  }
+
+  db.exec('BEGIN IMMEDIATE');
+  activeImmediateTx.add(db);
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // Original error preserves root cause if SQLite already auto-aborted the transaction.
+    }
+    throw error;
+  } finally {
+    activeImmediateTx.delete(db);
+  }
+}
+
+export function assertInImmediateTx(db: DatabaseSync): void {
+  if (!activeImmediateTx.has(db)) {
+    throw new AiloraError(
+      'ERR_TX_INVARIANT',
+      'Multi-table mutation attempted outside BEGIN IMMEDIATE transaction',
+    );
+  }
+}
+
+export interface AuditLogInput {
+  readonly actor: string;
+  readonly plane:
+    'interaction' | 'orchestrator' | 'capabilities' | 'steward' | 'approval' | 'vault' | 'db';
+  readonly action: string;
+  readonly targetRef?: string | null | undefined;
+  readonly metadata?: Record<string, unknown> | undefined;
+  readonly timestamp?: string | undefined;
+}
+
+export function appendAuditLog(db: DatabaseSync, input: AuditLogInput): string {
+  const id = `aud_${randomUUID()}`;
+  const timestamp = input.timestamp ?? new Date().toISOString();
+  db.prepare(
+    `INSERT INTO audit_logs (id, timestamp, actor, plane, action, target_ref, metadata_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    timestamp,
+    input.actor,
+    input.plane,
+    input.action,
+    input.targetRef ?? null,
+    JSON.stringify(input.metadata ?? {}),
+  );
+  return id;
+}
+
+export interface EventLogInput {
+  readonly eventType: EventType;
+  readonly entityType: string;
+  readonly entityId: string;
+  readonly payload: Record<string, unknown>;
+  readonly isTombstone?: boolean | undefined;
+  readonly createdAt?: string | undefined;
+}
+
+export function appendEventLog(db: DatabaseSync, input: EventLogInput): number {
+  const createdAt = input.createdAt ?? new Date().toISOString();
+  const res = db
+    .prepare(
+      `INSERT INTO event_log (event_type, entity_type, entity_id, payload_json, is_tombstone, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      input.eventType,
+      input.entityType,
+      input.entityId,
+      JSON.stringify(input.payload),
+      input.isTombstone ? 1 : 0,
+      createdAt,
+    );
+  return Number(res.lastInsertRowid);
+}

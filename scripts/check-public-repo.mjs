@@ -238,11 +238,11 @@ export function getPathHygieneViolation(file) {
 
 function listWorkspaceFiles(stagedOnly) {
   if (stagedOnly) {
-    return execFileSync(
-      'git',
-      ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z'],
-      { cwd: ROOT, encoding: 'buffer', maxBuffer: 32 * 1024 * 1024 },
-    )
+    return execFileSync('git', ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z'], {
+      cwd: ROOT,
+      encoding: 'buffer',
+      maxBuffer: 32 * 1024 * 1024,
+    })
       .toString('utf8')
       .split('\0')
       .filter(Boolean);
@@ -257,15 +257,11 @@ function listWorkspaceFiles(stagedOnly) {
     .split('\0')
     .filter(Boolean);
 
-  const untracked = execFileSync(
-    'git',
-    ['ls-files', '--others', '--exclude-standard', '-z'],
-    {
-      cwd: ROOT,
-      encoding: 'buffer',
-      maxBuffer: 32 * 1024 * 1024,
-    },
-  )
+  const untracked = execFileSync('git', ['ls-files', '--others', '--exclude-standard', '-z'], {
+    cwd: ROOT,
+    encoding: 'buffer',
+    maxBuffer: 32 * 1024 * 1024,
+  })
     .toString('utf8')
     .split('\0')
     .filter(Boolean);
@@ -286,7 +282,9 @@ function readTargetBuffer(file, stagedOnly) {
 
 export function isTextFile(file) {
   if (SKIP_FILES.has(file)) return false;
-  if (file.split('/').some((part) => part === 'node_modules' || part === 'dist' || part === 'build')) {
+  if (
+    file.split('/').some((part) => part === 'node_modules' || part === 'dist' || part === 'build')
+  ) {
     return false;
   }
   const base = file.split('/').pop() ?? '';
@@ -435,7 +433,8 @@ function checkAssetHygiene(files, violations, stagedOnly) {
   const MAX_DOC_VIDEO_BYTES = 8 * 1024 * 1024;
   for (const file of files) {
     const ext = extname(file).toLowerCase();
-    if (!['.png', '.gif', '.svg', '.jpg', '.jpeg', '.webp', '.mp4', '.webm'].includes(ext)) continue;
+    if (!['.png', '.gif', '.svg', '.jpg', '.jpeg', '.webp', '.mp4', '.webm'].includes(ext))
+      continue;
     let buf;
     try {
       buf = readTargetBuffer(file, stagedOnly);
@@ -473,7 +472,10 @@ function checkAssetHygiene(files, violations, stagedOnly) {
       continue;
     }
     if (ext === '.webp') {
-      if (buf.includes(Buffer.from('EXIF', 'ascii')) || buf.includes(Buffer.from('XMP ', 'ascii'))) {
+      if (
+        buf.includes(Buffer.from('EXIF', 'ascii')) ||
+        buf.includes(Buffer.from('XMP ', 'ascii'))
+      ) {
         violations.push({
           file,
           line: 0,

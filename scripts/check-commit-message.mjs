@@ -46,9 +46,7 @@ const MAX_SUMMARY_LENGTH = 72;
 
 export function validateCommitMessage(rawMessage) {
   const errors = [];
-  const lines = rawMessage
-    .split(/\r?\n/u)
-    .filter((line) => !line.startsWith('#'));
+  const lines = rawMessage.split(/\r?\n/u).filter((line) => !line.startsWith('#'));
 
   const firstLine = (lines[0] ?? '').replace(/\s+$/u, '');
   if (!firstLine) {
@@ -78,7 +76,9 @@ export function validateCommitMessage(rawMessage) {
     if (isAllowed(line)) continue;
     for (const [pattern, label] of INTERNAL_MARKERS) {
       if (pattern.test(line)) {
-        errors.push(`line ${i + 1} contains internal process marker (${label}): ${line.trim().slice(0, 120)}`);
+        errors.push(
+          `line ${i + 1} contains internal process marker (${label}): ${line.trim().slice(0, 120)}`,
+        );
         break;
       }
     }
@@ -101,12 +101,14 @@ function main() {
 
   if (all || rangeArg) {
     const revArgs = all ? ['--all'] : [rangeArg];
-    const raw = execFileSync(
-      'git',
-      ['log', '--format=%H%x00%B%x1e', ...revArgs],
-      { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
-    );
-    const records = raw.split('\x1e').map((s) => s.trim()).filter(Boolean);
+    const raw = execFileSync('git', ['log', '--format=%H%x00%B%x1e', ...revArgs], {
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    const records = raw
+      .split('\x1e')
+      .map((s) => s.trim())
+      .filter(Boolean);
     const failures = [];
     for (const record of records) {
       const sep = record.indexOf('\0');
@@ -133,7 +135,9 @@ function main() {
 
   const msgFile = args[0];
   if (!msgFile) {
-    console.error('Usage: node scripts/check-commit-message.mjs <commit-msg-file> | --range <rev> | --all');
+    console.error(
+      'Usage: node scripts/check-commit-message.mjs <commit-msg-file> | --range <rev> | --all',
+    );
     process.exit(1);
   }
   const body = readFileSync(msgFile, 'utf8');
@@ -141,7 +145,9 @@ function main() {
   if (errs.length > 0) {
     console.error('[commit-msg] Rejected:\n');
     for (const err of errs) console.error(`  - ${err}`);
-    console.error('\nExpected: <type>(<scope>): <imperative summary <= 72 chars>, zero internal notes or leaks.');
+    console.error(
+      '\nExpected: <type>(<scope>): <imperative summary <= 72 chars>, zero internal notes or leaks.',
+    );
     process.exit(1);
   }
   console.log('[commit-msg] OK');

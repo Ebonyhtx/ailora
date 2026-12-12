@@ -41,9 +41,11 @@
   --coral-soft: var(--coral-soft-light);
   --scheme-state: light;
 
-  --serif: "Noto Serif SC", "Songti SC", "STSong", Georgia, serif;
-  --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
-  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "PingFang SC", monospace;
+  --serif: 'Noto Serif SC', 'Songti SC', 'STSong', Georgia, serif;
+  --sans:
+    -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
+    system-ui, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'PingFang SC', monospace;
   --ease: cubic-bezier(0.23, 1, 0.32, 1);
 
   color-scheme: light dark;
@@ -68,7 +70,7 @@
   }
 }
 
-:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+:root:has(> head > meta[name='color-scheme'][content='dark']) {
   color-scheme: dark;
   --bg: var(--bg-dark);
   --panel: var(--panel-dark);
@@ -85,7 +87,7 @@
   --scheme-state: dark;
 }
 
-:root:has(> head > meta[name="color-scheme"][content="light"]) {
+:root:has(> head > meta[name='color-scheme'][content='light']) {
   color-scheme: light;
   --bg: var(--bg-light);
   --panel: var(--panel-light);
@@ -165,7 +167,7 @@ button {
   cursor: pointer;
 }
 
-:is(a, button, summary, [tabindex="0"]):focus-visible {
+:is(a, button, summary, [tabindex='0']):focus-visible {
   outline: 2px solid var(--coral);
   outline-offset: 3px;
 }
@@ -188,19 +190,19 @@ button {
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .mark-light {
+  :root:not(:has(> head > meta[name='color-scheme'][content='light'])) .mark-light {
     display: none;
   }
-  :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .mark-dark {
+  :root:not(:has(> head > meta[name='color-scheme'][content='light'])) .mark-dark {
     display: block;
   }
 }
 
-:root:has(> head > meta[name="color-scheme"][content="dark"]) .mark-light {
+:root:has(> head > meta[name='color-scheme'][content='dark']) .mark-light {
   display: none;
 }
 
-:root:has(> head > meta[name="color-scheme"][content="dark"]) .mark-dark {
+:root:has(> head > meta[name='color-scheme'][content='dark']) .mark-dark {
   display: block;
 }
 
@@ -271,7 +273,9 @@ header.site-header {
   align-items: center;
   font-size: 14px;
   color: var(--muted);
-  transition: color 150ms ease, background-color 150ms ease;
+  transition:
+    color 150ms ease,
+    background-color 150ms ease;
 }
 
 .nav-links a:hover {
@@ -298,7 +302,9 @@ header.site-header {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  transition: background-color 150ms ease, color 150ms ease;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
 }
 
 .control-btn:hover {
@@ -407,7 +413,9 @@ p.hero-sub {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  transition: background-color 150ms ease, transform 150ms var(--ease);
+  transition:
+    background-color 150ms ease,
+    transform 150ms var(--ease);
 }
 
 .cta-btn:hover {

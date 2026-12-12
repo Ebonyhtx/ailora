@@ -30,7 +30,9 @@ function verifyJsonAndSchemas() {
     JSON.parse(readFileSync(join(ROOT, rel), 'utf8'));
   }
 
-  const tokens = JSON.parse(readFileSync(join(ROOT, 'packages/design-tokens/theme.tokens.json'), 'utf8'));
+  const tokens = JSON.parse(
+    readFileSync(join(ROOT, 'packages/design-tokens/theme.tokens.json'), 'utf8'),
+  );
   for (const theme of ['cotton-paper', 'celadon-mist', 'midnight-study', 'ink-slate']) {
     if (!tokens.color?.themes?.[theme]) {
       throw new Error(`theme.tokens.json missing color.themes.${theme}`);
@@ -41,7 +43,9 @@ function verifyJsonAndSchemas() {
       throw new Error(`theme.tokens.json missing font.${family}`);
     }
   }
-  console.log(`[foundation] OK: parsed ${jsonFiles.length} JSON & Schema files + 4-theme DTCG tokens.`);
+  console.log(
+    `[foundation] OK: parsed ${jsonFiles.length} JSON & Schema files + 4-theme DTCG tokens.`,
+  );
 }
 
 function verifyDeployAndEvalConfigs() {
@@ -63,23 +67,52 @@ function verifyDeployAndEvalConfigs() {
     }
   }
   execFileSync(process.execPath, ['--check', join(ROOT, 'eslint.config.mjs')], { stdio: 'pipe' });
-  console.log('[foundation] OK: ESLint syntax, Promptfoo config & Docker/Caddy/Litestream files verified.');
+  console.log(
+    '[foundation] OK: ESLint syntax, Promptfoo config & Docker/Caddy/Litestream files verified.',
+  );
 }
 
 function verifySqliteDdl() {
+  const ddlPath = join(ROOT, 'docs/schemas/0001_initial.sql');
+  const ddl = readFileSync(ddlPath, 'utf8');
+  const serverMigrationPath = join(ROOT, 'apps/server/src/db/migrations/0001_initial.sql');
+  if (existsSync(serverMigrationPath)) {
+    const serverDdl = readFileSync(serverMigrationPath, 'utf8');
+    if (serverDdl !== ddl) {
+      throw new Error(
+        'Schema drift: apps/server/src/db/migrations/0001_initial.sql differs from docs/schemas/0001_initial.sql',
+      );
+    }
+  }
+
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON;');
-  db.exec(readFileSync(join(ROOT, 'docs/schemas/0001_initial.sql'), 'utf8'));
+  db.exec(ddl);
 
   const tables = db
     .prepare("SELECT name FROM sqlite_master WHERE type='table'")
     .all()
     .map((r) => r.name);
-  for (const req of ['threads', 'messages', 'runs', 'claims', 'boards', 'identity_docs', 'audit_logs']) {
+  for (const req of [
+    'threads',
+    'messages',
+    'runs',
+    'claims',
+    'boards',
+    'identity_docs',
+    'audit_logs',
+    'web_sessions',
+    'active_streams',
+    'skills',
+    'registry_pins',
+  ]) {
     if (!tables.includes(req)) throw new Error(`Missing SQLite table: ${req}`);
   }
 
-  const claimCols = db.prepare('PRAGMA table_info(claims)').all().map((r) => r.name);
+  const claimCols = db
+    .prepare('PRAGMA table_info(claims)')
+    .all()
+    .map((r) => r.name);
   if (!claimCols.includes('valid_at') || !claimCols.includes('invalid_at')) {
     throw new Error('claims table missing bi-temporal valid_at/invalid_at columns');
   }
@@ -92,9 +125,15 @@ function verifySqliteDdl() {
     throw new Error('Missing bi-temporal index idx_claims_validity');
   }
 
-  db.exec("INSERT INTO threads(id,kind,title,created_at,updated_at) VALUES ('t1','main','Main','2026-01-01','2026-01-01');");
-  db.exec("INSERT INTO runs(id,thread_id,idempotency_key,trace_id,title,mode,status,created_at,updated_at) VALUES ('r1','t1','ik1','tr1','Test','sop','running','2026-01-01','2026-01-01');");
-  db.exec("INSERT INTO audit_logs(id,timestamp,actor,plane,action) VALUES ('a1','2026-01-01','sys','db','init');");
+  db.exec(
+    "INSERT INTO threads(id,kind,title,created_at,updated_at) VALUES ('t1','main','Main','2026-01-01','2026-01-01');",
+  );
+  db.exec(
+    "INSERT INTO runs(id,thread_id,idempotency_key,trace_id,title,mode,status,created_at,updated_at) VALUES ('r1','t1','ik1','tr1','Test','sop','running','2026-01-01','2026-01-01');",
+  );
+  db.exec(
+    "INSERT INTO audit_logs(id,timestamp,actor,plane,action) VALUES ('a1','2026-01-01','sys','db','init');",
+  );
 
   const invariantQueries = [
     "UPDATE audit_logs SET action='tamper' WHERE id='a1'",
@@ -113,7 +152,9 @@ function verifySqliteDdl() {
   if (caught !== 4) {
     throw new Error(`Expected 4 DB invariant violations to fail, got ${caught}`);
   }
-  console.log(`[foundation] OK: SQLite DDL verified (${tables.length} tables, bi-temporal claims, 4/4 invariants enforced).`);
+  console.log(
+    `[foundation] OK: SQLite DDL verified (${tables.length} tables, bi-temporal claims, 4/4 invariants enforced).`,
+  );
 }
 
 function verifyHtmlPages() {
@@ -156,7 +197,9 @@ function verifyHtmlPages() {
       throw new Error(`UI prototype missing required v8.1 invariant/token: ${needle}`);
     }
   }
-  console.log(`[foundation] OK: HTML inline JS syntax & v8.1 UI invariants verified across ${pages.length} interactive HTML files.`);
+  console.log(
+    `[foundation] OK: HTML inline JS syntax & v8.1 UI invariants verified across ${pages.length} interactive HTML files.`,
+  );
 }
 
 function* walkMarkdown(dir) {
@@ -205,7 +248,11 @@ function verifyMarkdownLinks() {
     }
   }
 
-  for (const htmlRel of ['docs/prototype/ailora-ui-v4-preview.html', 'docs/ailora-architecture-overview.html', 'docs/ailora-landing.html']) {
+  for (const htmlRel of [
+    'docs/prototype/ailora-ui-v4-preview.html',
+    'docs/ailora-architecture-overview.html',
+    'docs/ailora-landing.html',
+  ]) {
     const htmlFile = join(ROOT, htmlRel);
     const html = readFileSync(htmlFile, 'utf8');
     const baseDir = dirname(htmlFile);
@@ -225,7 +272,9 @@ function verifyMarkdownLinks() {
   if (broken.length > 0) {
     throw new Error(`Broken relative links:\n- ${broken.join('\n- ')}`);
   }
-  console.log(`[foundation] OK: ${checked} relative Markdown & HTML links verified with 0 dead targets.`);
+  console.log(
+    `[foundation] OK: ${checked} relative Markdown & HTML links verified with 0 dead targets.`,
+  );
 }
 
 function verifyWebsiteBundle() {
@@ -249,7 +298,9 @@ function verifyWebsiteBundle() {
         throw new Error(`${rel} must not expose prototype reference: ${forbidden}`);
       }
     }
-    for (const m of content.matchAll(/(?:src|href|data-poster|data-src)=["']\/?(assets\/[^"']+)["']/g)) {
+    for (const m of content.matchAll(
+      /(?:src|href|data-poster|data-src)=["']\/?(assets\/[^"']+)["']/g,
+    )) {
       assetRefs += 1;
       const diskPath = join(ROOT, 'docs', m[1]);
       if (!existsSync(diskPath)) {
@@ -257,7 +308,9 @@ function verifyWebsiteBundle() {
       }
     }
   }
-  console.log(`[foundation] OK: official website bundle verified (${assetRefs} asset refs, zero prototype leaks).`);
+  console.log(
+    `[foundation] OK: official website bundle verified (${assetRefs} asset refs, zero prototype leaks).`,
+  );
 }
 
 function main() {

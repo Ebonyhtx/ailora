@@ -1,0 +1,60 @@
+import { describe, expect, it } from 'vitest';
+import {
+  DESIGN_TOKENS,
+  THEME_IDS,
+  auditThemeContrast,
+  contrastRatio,
+  getThemeColors,
+  getThemePolarity,
+  resolveThemeId,
+  toCssVariables,
+} from '../index.js';
+
+describe('@ailora/design-tokens palette & themes', () => {
+  it('resolves system theme preference and polarity accurately', () => {
+    expect(resolveThemeId('system', false)).toBe('cotton-paper');
+    expect(resolveThemeId('system', true)).toBe('midnight-study');
+    expect(resolveThemeId('celadon-mist', true)).toBe('celadon-mist');
+    expect(getThemePolarity('cotton-paper')).toBe('light');
+    expect(getThemePolarity('celadon-mist')).toBe('light');
+    expect(getThemePolarity('midnight-study')).toBe('dark');
+    expect(getThemePolarity('ink-slate')).toBe('dark');
+  });
+
+  it('produces complete CSS custom properties without DOM dependency', () => {
+    const lightVars = toCssVariables('cotton-paper');
+    expect(lightVars['--ailora-bg']).toBe('#f3eee3');
+    expect(lightVars['--ailora-coral']).toBe('#c45a3b');
+    expect(lightVars['--ailora-grain-opacity']).toBe(
+      String(DESIGN_TOKENS.texture.paperGrainOpacityLight),
+    );
+    expect(lightVars['--ailora-font-serif']).toContain('"Newsreader Variable"');
+
+    const darkVars = toCssVariables('ink-slate');
+    expect(darkVars['--ailora-bg']).toBe('#101417');
+    expect(darkVars['--ailora-grain-opacity']).toBe(
+      String(DESIGN_TOKENS.texture.paperGrainOpacityDark),
+    );
+  });
+
+  it('passes WCAG 2.1 AA contrast checks on all 4 built-in themes', () => {
+    for (const id of THEME_IDS) {
+      const palette = getThemeColors(id);
+      const audit = auditThemeContrast(palette);
+      expect(audit.failures, `Theme ${id} contrast failures`).toEqual([]);
+      expect(audit.ok).toBe(true);
+    }
+  });
+
+  it('flags inaccessible low-contrast custom palettes', () => {
+    expect(contrastRatio('#000000', '#ffffff')).toBeCloseTo(21, 1);
+    const badPalette = {
+      ...getThemeColors('cotton-paper'),
+      ink: '#dcd7cd',
+      muted: '#e4dfd6',
+    };
+    const audit = auditThemeContrast(badPalette);
+    expect(audit.ok).toBe(false);
+    expect(audit.failures.length).toBeGreaterThanOrEqual(4);
+  });
+});

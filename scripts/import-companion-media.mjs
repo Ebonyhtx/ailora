@@ -17,7 +17,9 @@ const srcDir = process.argv[2];
 
 if (!srcDir || !existsSync(srcDir)) {
   console.error('Usage: node scripts/import-companion-media.mjs <source-dir>');
-  console.error('Expected inside <source-dir>: ailora-mark.png (or standard exported image) + optional idle/listening/thinking/working/wait/quiet/done MP4 loops');
+  console.error(
+    'Expected inside <source-dir>: ailora-mark.png (or standard exported image) + optional idle/listening/thinking/working/wait/quiet/done MP4 loops',
+  );
   process.exit(1);
 }
 
@@ -89,7 +91,9 @@ for px in (1024, 512, 256, 64):
     out.save(brand / f"{icon_prefix}-{px}.png", "PNG", optimize=True, pnginfo=empty_info)
 print(f"IMPORTED_{master_prefix.upper()}_OK")
 `;
-  execFileSync('python', ['-c', pyMark, srcPath, brandDir, compDir, masterPrefix, iconPrefix], { stdio: 'inherit' });
+  execFileSync('python', ['-c', pyMark, srcPath, brandDir, compDir, masterPrefix, iconPrefix], {
+    stdio: 'inherit',
+  });
 }
 
 exportPortraitMark(markSrc, 'ailora-mark', 'ailora-icon');
@@ -107,21 +111,42 @@ for (const st of ['idle', 'listening', 'thinking', 'working', 'wait', 'quiet', '
   execFileSync(
     'ffmpeg',
     [
-      '-y', '-i', vid, '-an',
-      '-vf', 'scale=480:480:force_original_aspect_ratio=increase,crop=480:480',
-      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '24', '-movflags', '+faststart',
+      '-y',
+      '-i',
+      vid,
+      '-an',
+      '-vf',
+      'scale=480:480:force_original_aspect_ratio=increase,crop=480:480',
+      '-c:v',
+      'libx264',
+      '-pix_fmt',
+      'yuv420p',
+      '-crf',
+      '24',
+      '-movflags',
+      '+faststart',
       outMp4,
     ],
     { stdio: 'inherit' },
   );
-  execFileSync('ffmpeg', ['-y', '-i', outMp4, '-vframes', '1', '-q:v', '3', outPoster], { stdio: 'inherit' });
+  execFileSync('ffmpeg', ['-y', '-i', outMp4, '-vframes', '1', '-q:v', '3', outPoster], {
+    stdio: 'inherit',
+  });
   console.log(`IMPORTED_VIDEO: ${outMp4}`);
 }
 
 const darkMarkSrc = findAsset(
   srcDir,
-  ['dark-mark.png', 'dark-mark.jpg', 'dark-mark.webp', 'ailora-dark-mark.png', 'ailora-dark-mark.webp'],
-  [/^media-generation-.*(?:dark[-_]?mark|exact[-_]?same|161412|midnight[-_]?dark).*\.(png|jpe?g|webp)$/i],
+  [
+    'dark-mark.png',
+    'dark-mark.jpg',
+    'dark-mark.webp',
+    'ailora-dark-mark.png',
+    'ailora-dark-mark.webp',
+  ],
+  [
+    /^media-generation-.*(?:dark[-_]?mark|exact[-_]?same|161412|midnight[-_]?dark).*\.(png|jpe?g|webp)$/i,
+  ],
 );
 if (darkMarkSrc) {
   console.log(`USING_DARK_MARK: ${basename(darkMarkSrc)}`);
@@ -130,7 +155,13 @@ if (darkMarkSrc) {
 
 const deskReadingSrc = findAsset(
   srcDir,
-  ['desk-reading.png', 'desk-reading.jpg', 'desk-reading.webp', 'ailora-desk-reading.png', 'ailora-desk-reading.webp'],
+  [
+    'desk-reading.png',
+    'desk-reading.jpg',
+    'desk-reading.webp',
+    'ailora-desk-reading.png',
+    'ailora-desk-reading.webp',
+  ],
   [/^media-generation-.*(?:desk[-_]?reading|wider[-_]?m|reading).*\.(png|jpe?g|webp)$/i],
 );
 if (deskReadingSrc) {

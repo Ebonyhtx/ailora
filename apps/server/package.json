@@ -1,0 +1,21 @@
+{
+  "name": "@ailora/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b && node -e \"import('node:fs').then(fs=>{fs.mkdirSync('dist/db/migrations',{recursive:true});for(const f of fs.readdirSync('src/db/migrations'))if(f.endsWith('.sql'))fs.copyFileSync('src/db/migrations/'+f,'dist/db/migrations/'+f);})\"",
+    "typecheck": "tsc --noEmit -p tsconfig.typecheck.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@ailora/protocol": "workspace:*",
+    "zod": "^3.24.0"
+  }
+}

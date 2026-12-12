@@ -1,0 +1,214 @@
+import { z } from 'zod';
+
+/**
+ * Durable Run lifecycle states (`docs/03-protocols-and-contracts.md` Section 2).
+ */
+export const RunStatusSchema = z.enum([
+  'queued',
+  'running',
+  'awaiting_approval',
+  'completed',
+  'failed',
+  'escalated',
+  'cancelled',
+  'paused',
+]);
+
+export type RunStatus = z.infer<typeof RunStatusSchema>;
+
+export const TERMINAL_RUN_STATUSES: ReadonlySet<RunStatus> = new Set([
+  'completed',
+  'escalated',
+  'cancelled',
+]);
+
+export const ALLOWED_RUN_TRANSITIONS: Readonly<Record<RunStatus, readonly RunStatus[]>> = {
+  queued: ['running', 'cancelled'],
+  running: ['awaiting_approval', 'completed', 'failed', 'escalated', 'cancelled', 'paused'],
+  awaiting_approval: ['running', 'cancelled', 'escalated'],
+  failed: ['running', 'escalated', 'cancelled'],
+  paused: ['running', 'cancelled'],
+  completed: [],
+  escalated: [],
+  cancelled: [],
+};
+
+export function isValidRunTransition(from: RunStatus, to: RunStatus): boolean {
+  return ALLOWED_RUN_TRANSITIONS[from].includes(to);
+}
+
+/**
+ * Incident circuit breaker threshold (`AGENTS.md` Section 2.2: `max_reopens = 3`).
+ */
+export const MAX_INCIDENT_REOPENS = 3;
+
+export function shouldEscalateIncident(reopenCount: number): boolean {
+  return reopenCount >= MAX_INCIDENT_REOPENS;
+}
+
+export const RiskTierSchema = z.enum(['low', 'medium', 'high']);
+export type RiskTier = z.infer<typeof RiskTierSchema>;
+
+export const ApprovalScopeSchema = z.enum(['once', 'run', 'always']);
+export type ApprovalScope = z.infer<typeof ApprovalScopeSchema>;
+
+export const CredentialHandleSchema = z.string().regex(/^cred:\/\/[a-z0-9._-]+$/);
+
+export const SpawnRunCommandSchema = z
+  .object({
+    schema_version: z.literal('1.0'),
+    idempotency_key: z.string().min(1).max(160),
+    trace_id: z.string().min(1).max(128),
+    thread_id: z.string().min(1).max(128),
+    session_key: z.string().min(3).max(200),
+    title: z.string().min(1).max(120),
+    intent: z.string().min(1).max(4000),
+    acceptance_criteria: z.array(z.string().min(1).max(500)).max(24),
+    mode: z.enum(['sop', 'react']),
+    sop_id: z.string().min(1).optional(),
+    credential_scope: z.array(CredentialHandleSchema),
+    constraints: z
+      .object({
+        max_rounds: z.number().int().min(1).max(50).default(12),
+        max_cost_usd: z.number().min(0.01).max(25.0),
+        timeout_ms: z.number().int().min(1000).max(3_600_000).default(3_600_000),
+        durability: z.enum(['async', 'exit', 'sync']),
+      })
+      .strict(),
+    input_refs: z.array(z.string().min(1)),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.mode === 'sop' && !val.sop_id) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['sop_id'],
+        message: 'sop_id is required when mode is "sop"',
+      });
+    }
+  });
+
+export type SpawnRunCommand = z.infer<typeof SpawnRunCommandSchema>;
+
+export const InterruptApprovalRequestSchema = z
+  .object({
+    connector: z.string().min(1).max(80),
+    destination: z.string().min(1).max(256),
+    use_case: z.string().min(1).max(120),
+    impact_summary: z.string().min(1).max(500),
+    script_preview: z.string().max(16_000).optional(),
+    risk_tier: RiskTierSchema,
+    allowed_scopes: z.array(ApprovalScopeSchema).min(1),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.risk_tier === 'high') {
+      const hasDisallowedScope = val.allowed_scopes.some((scope) => scope !== 'once');
+      if (hasDisallowedScope || !val.allowed_scopes.includes('once')) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['allowed_scopes'],
+          message: 'High-risk approvals strictly permit ["once"] scope only',
+        });
+      }
+    }
+  });
+
+export const InterruptChoiceRequestSchema = z
+  .object({
+    multi: z.boolean(),
+    prompt: z.string().min(1).max(500),
+    options: z
+      .array(
+        z
+          .object({
+            id: z.string().min(1).max(80),
+            label: z.string().min(1).max(200),
+            meta: z.string().max(240).optional(),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(12),
+  })
+  .strict();
+
+export const InterruptSpecSchema = z
+  .object({
+    awaiting: z.enum(['approval', 'choice', 'browser_takeover', 'clarification']),
+    expires_at: z.string().datetime({ offset: true }).nullable(),
+    approval_request: InterruptApprovalRequestSchema.optional(),
+    choice_request: InterruptChoiceRequestSchema.optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.awaiting === 'approval' && !val.approval_request) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['approval_request'],
+        message: 'approval_request is required when awaiting is "approval"',
+      });
+    }
+    if (val.awaiting === 'choice' && !val.choice_request) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['choice_request'],
+        message: 'choice_request is required when awaiting is "choice"',
+      });
+    }
+  });
+
+export type InterruptSpec = z.infer<typeof InterruptSpecSchema>;
+
+export const StepArtifactSchema = z
+  .object({
+    relative_path: z
+      .string()
+      .min(1)
+      .refine((p) => !p.includes('..') && !p.startsWith('/') && !p.includes('\\'), {
+        message: 'Artifact relative_path must stay inside tasks/<run-id>/',
+      }),
+    kind: z.enum(['markdown', 'table', 'code_diff', 'mermaid', 'html_preview', 'media', 'file']),
+    mime_type: z.string().min(3).max(120),
+    bytes: z.number().int().nonnegative(),
+    title: z.string().min(1).max(160),
+  })
+  .strict();
+
+export const StepExecutionResultSchema = z
+  .object({
+    step_id: z.string().min(1).max(80),
+    attempt: z.number().int().min(1),
+    status: z.enum(['succeeded', 'failed', 'interrupted']),
+    summary: z.string().max(500),
+    outputs: z.record(z.unknown()),
+    artifacts: z.array(StepArtifactSchema),
+    error: z
+      .object({
+        code: z.string().min(1),
+        retryable: z.boolean(),
+        message: z.string().min(1),
+      })
+      .strict()
+      .optional(),
+    interrupt: InterruptSpecSchema.optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.status === 'failed' && !val.error) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['error'],
+        message: 'error details are required when step status is "failed"',
+      });
+    }
+    if (val.status === 'interrupted' && !val.interrupt) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['interrupt'],
+        message: 'interrupt spec is required when step status is "interrupted"',
+      });
+    }
+  });
+
+export type StepExecutionResult = z.infer<typeof StepExecutionResultSchema>;

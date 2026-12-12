@@ -1,4 +1,5 @@
 import js from '@eslint/js';
+import globals from 'globals';
 import tseslint from 'typescript-eslint';
 import boundaries from 'eslint-plugin-boundaries';
 
@@ -13,11 +14,32 @@ export default tseslint.config(
       '**/dist/**',
       '**/build/**',
       '**/coverage/**',
+      '**/*.tsbuildinfo',
       'private-docs/**',
+      '_site/**',
+      '.cloudflare/**',
+      '.wrangler/**',
+      '.turbo/**',
     ],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
+  {
+    files: ['scripts/**/*.mjs', 'eslint.config.mjs', 'cloudflare.config.ts'],
+    languageOptions: {
+      globals: {
+        ...globals.node,
+      },
+    },
+  },
+  {
+    files: ['website/**/*.js'],
+    languageOptions: {
+      globals: {
+        ...globals.browser,
+      },
+    },
+  },
   {
     plugins: {
       boundaries,
@@ -56,93 +78,66 @@ export default tseslint.config(
     },
     rules: {
       '@typescript-eslint/no-explicit-any': 'error',
-      'boundaries/dependencies': [
+      'boundaries/element-types': [
         'error',
         {
           default: 'disallow',
           rules: [
-            { from: { type: 'protocol' }, allow: [{ to: { type: 'protocol' } }] },
-            { from: { type: 'design-tokens' }, allow: [{ to: { type: 'design-tokens' } }] },
+            { from: ['protocol'], allow: ['protocol'] },
+            { from: ['design-tokens'], allow: ['design-tokens'] },
+            { from: ['core'], allow: ['core', 'protocol', 'design-tokens'] },
+            { from: ['server-config'], allow: ['server-config', 'protocol'] },
+            { from: ['server-db'], allow: ['server-db', 'server-config', 'protocol'] },
+            { from: ['server-vault'], allow: ['server-vault', 'server-config', 'protocol'] },
+            { from: ['server-approval'], allow: ['server-approval', 'server-db', 'protocol'] },
             {
-              from: { type: 'core' },
-              allow: [
-                { to: { type: 'core' } },
-                { to: { type: 'protocol' } },
-                { to: { type: 'design-tokens' } },
-              ],
+              from: ['server-llm'],
+              allow: ['server-llm', 'server-db', 'server-vault', 'server-config', 'protocol'],
             },
-            { from: { type: 'server-config' }, allow: [{ to: { type: 'server-config' } }, { to: { type: 'protocol' } }] },
-            { from: { type: 'server-db' }, allow: [{ to: { type: 'server-db' } }, { to: { type: 'server-config' } }, { to: { type: 'protocol' } }] },
-            { from: { type: 'server-vault' }, allow: [{ to: { type: 'server-vault' } }, { to: { type: 'server-config' } }, { to: { type: 'protocol' } }] },
-            { from: { type: 'server-approval' }, allow: [{ to: { type: 'server-approval' } }, { to: { type: 'server-db' } }, { to: { type: 'protocol' } }] },
             {
-              from: { type: 'server-llm' },
+              from: ['server-capabilities'],
               allow: [
-                { to: { type: 'server-llm' } },
-                { to: { type: 'server-db' } },
-                { to: { type: 'server-vault' } },
-                { to: { type: 'server-config' } },
-                { to: { type: 'protocol' } },
+                'server-capabilities',
+                'server-approval',
+                'server-vault',
+                'server-config',
+                'protocol',
               ],
             },
             {
-              from: { type: 'server-capabilities' },
+              from: ['server-orchestrator'],
               allow: [
-                { to: { type: 'server-capabilities' } },
-                { to: { type: 'server-approval' } },
-                { to: { type: 'server-vault' } },
-                { to: { type: 'server-config' } },
-                { to: { type: 'protocol' } },
+                'server-orchestrator',
+                'server-capabilities',
+                'server-approval',
+                'server-llm',
+                'server-db',
+                'server-config',
+                'protocol',
               ],
             },
             {
-              from: { type: 'server-orchestrator' },
+              from: ['server-steward'],
+              allow: ['server-steward', 'server-llm', 'server-db', 'server-config', 'protocol'],
+            },
+            {
+              from: ['server-interaction'],
               allow: [
-                { to: { type: 'server-orchestrator' } },
-                { to: { type: 'server-capabilities' } },
-                { to: { type: 'server-approval' } },
-                { to: { type: 'server-llm' } },
-                { to: { type: 'server-db' } },
-                { to: { type: 'server-config' } },
-                { to: { type: 'protocol' } },
+                'server-interaction',
+                'server-orchestrator',
+                'server-steward',
+                'server-approval',
+                'server-llm',
+                'server-db',
+                'server-config',
+                'protocol',
               ],
             },
             {
-              from: { type: 'server-steward' },
-              allow: [
-                { to: { type: 'server-steward' } },
-                { to: { type: 'server-llm' } },
-                { to: { type: 'server-db' } },
-                { to: { type: 'server-config' } },
-                { to: { type: 'protocol' } },
-              ],
+              from: ['web', 'mobile', 'desktop'],
+              allow: ['web', 'mobile', 'desktop', 'core', 'protocol', 'design-tokens'],
             },
-            {
-              from: { type: 'server-interaction' },
-              allow: [
-                { to: { type: 'server-interaction' } },
-                { to: { type: 'server-orchestrator' } },
-                { to: { type: 'server-steward' } },
-                { to: { type: 'server-approval' } },
-                { to: { type: 'server-llm' } },
-                { to: { type: 'server-db' } },
-                { to: { type: 'server-config' } },
-                { to: { type: 'protocol' } },
-              ],
-            },
-            {
-              from: { type: ['web', 'mobile', 'desktop'] },
-              allow: [
-                { to: { type: ['web', 'mobile', 'desktop'] } },
-                { to: { type: 'core' } },
-                { to: { type: 'protocol' } },
-                { to: { type: 'design-tokens' } },
-              ],
-            },
-            {
-              from: { type: 'sandbox-broker' },
-              allow: [{ to: { type: 'sandbox-broker' } }, { to: { type: 'protocol' } }],
-            },
+            { from: ['sandbox-broker'], allow: ['sandbox-broker', 'protocol'] },
           ],
         },
       ],
@@ -193,5 +188,5 @@ export default tseslint.config(
         },
       ],
     },
-  }
+  },
 );

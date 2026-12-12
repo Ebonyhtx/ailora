@@ -293,6 +293,7 @@ CREATE TABLE IF NOT EXISTS approvals (
   biometric_verified INTEGER NOT NULL DEFAULT 0 CHECK (biometric_verified IN (0, 1)),
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'denied', 'expired')),
   expires_at TEXT,
+  consumed_at TEXT,
   granted_by_device_id TEXT REFERENCES devices(id) ON DELETE SET NULL,
   decided_at TEXT,
   created_at TEXT NOT NULL,
@@ -451,3 +452,62 @@ CREATE TABLE IF NOT EXISTS event_log (
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS idx_event_log_created ON event_log(created_at);
+
+-- ============================================================================
+-- 8. WEB SESSIONS, RESUMABLE STREAMS, VETTED SKILLS & REGISTRY ANTI-ROLLBACK
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS web_sessions (
+  id TEXT PRIMARY KEY,
+  device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  session_hash TEXT NOT NULL UNIQUE,
+  csrf_token_hash TEXT NOT NULL,
+  user_agent TEXT,
+  last_ip TEXT,
+  expires_at TEXT NOT NULL,
+  revoked_at TEXT,
+  created_at TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_web_sessions_device ON web_sessions(device_id, expires_at);
+
+CREATE TABLE IF NOT EXISTS active_streams (
+  stream_id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  run_id TEXT REFERENCES runs(id) ON DELETE CASCADE,
+  status TEXT NOT NULL CHECK (status IN ('streaming', 'completed', 'stopped', 'failed')),
+  last_seq INTEGER NOT NULL DEFAULT 0 CHECK (last_seq >= 0),
+  abort_requested_at TEXT,
+  error_code TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_active_streams_thread ON active_streams(thread_id, status, updated_at);
+
+CREATE TABLE IF NOT EXISTS skills (
+  name TEXT PRIMARY KEY,
+  description TEXT NOT NULL,
+  version TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  source_url TEXT,
+  allowed_tools_json TEXT NOT NULL,
+  egress_domains_json TEXT NOT NULL DEFAULT '[]',
+  vetting_status TEXT NOT NULL CHECK (vetting_status IN ('verified', 'untrusted_quarantined')),
+  vetted_at TEXT,
+  enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_skills_status ON skills(vetting_status, enabled);
+
+CREATE TABLE IF NOT EXISTS registry_pins (
+  catalog_id TEXT PRIMARY KEY,
+  revision INTEGER NOT NULL CHECK (revision >= 0),
+  index_sha256 TEXT NOT NULL,
+  public_key_id TEXT NOT NULL,
+  signature TEXT NOT NULL,
+  verified_at TEXT NOT NULL
+) STRICT;
+
