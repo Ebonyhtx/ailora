@@ -1,0 +1,225 @@
+import type { FocusMode, PresenceState } from '@ailora/protocol';
+
+export type LocaleCode = 'zh-CN' | 'en-US';
+export type WingMode = 'none' | 'folio' | 'spread';
+export type FolioTab = 'tracks' | 'requests' | 'identity';
+export type SpreadTab = 'notes' | 'library' | 'board';
+
+export interface ThreadRecord {
+  readonly id: string;
+  readonly kind: 'main' | 'branch';
+  readonly title: string;
+  readonly parent_thread_id: string | null;
+  readonly parent_message_id: string | null;
+  readonly pinned: number;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+export interface SlipOption {
+  readonly id: string;
+  readonly label: string;
+  readonly note?: string | undefined;
+}
+
+export interface EphemeralSlipPayload {
+  readonly kind: 'choice' | 'multi' | 'theme' | 'approval';
+  readonly id: string;
+  readonly title?: string | undefined;
+  readonly prompt?: string | undefined;
+  readonly options?: readonly SlipOption[] | undefined;
+  readonly approval_id?: string | undefined;
+  readonly connector?: string | undefined;
+  readonly destination?: string | undefined;
+  readonly risk_tier?: 'low' | 'medium' | 'high' | undefined;
+  readonly scope?: 'once' | 'run' | 'always' | undefined;
+  readonly expires_at?: string | undefined;
+  readonly status?: 'pending' | 'approved' | 'denied' | 'expired' | 'resolved' | undefined;
+}
+
+export interface MessageRecord {
+  readonly id: string;
+  readonly thread_id: string;
+  readonly role: 'user' | 'ailora' | 'card';
+  readonly content_json: string;
+  readonly client_mutation_id: string | null;
+  readonly run_id: string | null;
+  readonly unread: number;
+  readonly created_at: string;
+  readonly pending_sync?: boolean | undefined;
+}
+
+export interface SparkRecord {
+  readonly id: string;
+  readonly content: string;
+  readonly source_thread_id: string | null;
+  readonly source_message_id: string | null;
+  readonly status: 'captured' | 'triaged' | 'promoted_goal' | 'archived';
+  readonly linked_goal_id: string | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+export interface GoalRecord {
+  readonly id: string;
+  readonly kind: 'tracker' | 'goal';
+  readonly parent_id: string | null;
+  readonly title: string;
+  readonly subtitle: string | null;
+  readonly status: 'active' | 'done' | 'archived';
+  readonly updated_at: string;
+}
+
+export interface ApprovalItem {
+  readonly id: string;
+  readonly run_id: string;
+  readonly card_message_id: string;
+  readonly connector: string;
+  readonly destination: string;
+  readonly use_case: string;
+  readonly impact_summary: string;
+  readonly script_preview: string | null;
+  readonly scope: 'once' | 'run' | 'always';
+  readonly risk_tier: 'low' | 'medium' | 'high';
+  readonly status: 'pending' | 'approved' | 'denied' | 'expired';
+  readonly expires_at: string | null;
+  readonly decided_at: string | null;
+  readonly created_at: string;
+}
+
+export interface RunRecord {
+  readonly id: string;
+  readonly thread_id: string;
+  readonly title: string;
+  readonly mode: 'sop' | 'react';
+  readonly status:
+    | 'queued'
+    | 'running'
+    | 'awaiting_approval'
+    | 'paused'
+    | 'completed'
+    | 'failed'
+    | 'cancelled'
+    | 'escalated';
+  readonly current_round: number;
+  readonly max_rounds: number;
+  readonly created_at: string;
+  readonly updated_at: string;
+  readonly completed_at: string | null;
+}
+
+export interface RunStepRecord {
+  readonly id: string;
+  readonly run_id: string;
+  readonly step_index: number;
+  readonly name: string;
+  readonly capability: string;
+  readonly status: 'pending' | 'running' | 'succeeded' | 'failed' | 'interrupted';
+  readonly error_code: string | null;
+  readonly started_at: string;
+  readonly finished_at: string | null;
+}
+
+export interface BoardConfig {
+  readonly html?: string | undefined;
+  readonly summary?: string | undefined;
+  readonly data_bindings?: readonly string[] | undefined;
+  readonly allowed_actions?: readonly string[] | undefined;
+}
+
+export interface BoardRecord {
+  readonly id: string;
+  readonly slug: string;
+  readonly title: string;
+  readonly icon: string;
+  readonly kind: 'html_app' | 'gallery' | 'collection' | 'dashboard' | 'note';
+  readonly pinned_to_rail: number;
+  readonly sort_order: number;
+  readonly config_json: string;
+  readonly archived_to_home_at: string | null;
+  readonly updated_at: string;
+}
+
+export interface LibraryItemRecord {
+  readonly id: string;
+  readonly source_run_id: string | null;
+  readonly title: string;
+  readonly artifact_kind:
+    'markdown' | 'table' | 'code_diff' | 'mermaid' | 'html_preview' | 'media' | 'file';
+  readonly mime_type: string;
+  readonly bytes: number;
+  readonly created_at: string;
+}
+
+export interface IdentityDocRecord {
+  readonly doc_key: 'IDENTITY.md' | 'SOUL.md' | 'MEMORY.md';
+  readonly content_md: string;
+  readonly version: number;
+  readonly last_edited_by: 'user' | 'steward';
+  readonly updated_at: string;
+}
+
+export interface DeviceRecord {
+  readonly id: string;
+  readonly name: string;
+  readonly platform: 'web' | 'pwa' | 'ios' | 'android' | 'desktop' | 'cli';
+  readonly last_seen_at: string;
+  readonly revoked_at: string | null;
+  readonly created_at: string;
+}
+
+export interface UserStateRecord {
+  readonly focus_mode: FocusMode;
+  readonly timezone: string;
+  readonly locale: LocaleCode;
+  readonly memory_paused: number;
+  readonly interruption_budget_daily: number;
+  readonly interrupts_today: number;
+}
+
+export interface CapsuleItemRecord {
+  readonly id: string;
+  readonly kind: 'approval' | 'digest' | 'spark_review' | 'run_alert';
+  readonly ref_id: string;
+  readonly title: string;
+  readonly surface_target: string;
+  readonly expires_at: string | null;
+}
+
+export interface AttentionCapsulePayload {
+  readonly user_state: UserStateRecord;
+  readonly capsule_items: readonly CapsuleItemRecord[];
+  readonly pending_approvals: readonly ApprovalItem[];
+  readonly unreviewed_sparks_count: number;
+}
+
+export interface SearchResultPayload {
+  readonly claims: ReadonlyArray<{
+    readonly claim: {
+      readonly id: string;
+      readonly topic: string;
+      readonly text: string;
+      readonly source_quote: string;
+    };
+  }>;
+  readonly messages: ReadonlyArray<{
+    readonly id: string;
+    readonly thread_id: string;
+    readonly role: string;
+    readonly content_json: string;
+    readonly created_at: string;
+  }>;
+}
+
+export interface PairingInvitePayload {
+  readonly invite_id: string;
+  readonly one_time_secret: string;
+  readonly server_x25519_pub: string;
+  readonly expires_at: string;
+}
+
+export interface CompanionVideoSetting {
+  readonly enabled: boolean;
+}
+
+export type ActivePresence = PresenceState;

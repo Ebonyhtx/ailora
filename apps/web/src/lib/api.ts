@@ -1,0 +1,355 @@
+import {
+  ApiErrorEnvelopeSchema,
+  type EventLogEntry,
+  type FocusMode,
+  type OutboxMutation,
+} from '@ailora/protocol';
+import type { OutboxDispatchResult } from '@ailora/core';
+import type {
+  ApprovalItem,
+  AttentionCapsulePayload,
+  BoardRecord,
+  DeviceRecord,
+  GoalRecord,
+  IdentityDocRecord,
+  LibraryItemRecord,
+  LocaleCode,
+  MessageRecord,
+  PairingInvitePayload,
+  RunRecord,
+  RunStepRecord,
+  SearchResultPayload,
+  SparkRecord,
+  ThreadRecord,
+  UserStateRecord,
+} from './types.js';
+
+export class ApiRequestError extends Error {
+  readonly code: string;
+  readonly status: number;
+  readonly retryable: boolean;
+
+  constructor(code: string, message: string, status: number, retryable = false) {
+    super(message);
+    this.name = 'ApiRequestError';
+    this.code = code;
+    this.status = status;
+    this.retryable = retryable;
+  }
+}
+
+async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body !== undefined && !headers.has('content-type')) {
+    headers.set('content-type', 'application/json');
+  }
+  headers.set('x-ailora-client', 'web-pwa');
+
+  const res = await fetch(path, {
+    ...init,
+    credentials: 'include',
+    headers,
+  });
+
+  const text = await res.text();
+  const parsed = text ? (JSON.parse(text) as unknown) : {};
+
+  if (!res.ok) {
+    const errEnv = ApiErrorEnvelopeSchema.safeParse(parsed);
+    if (errEnv.success) {
+      throw new ApiRequestError(
+        errEnv.data.error.code,
+        errEnv.data.error.message,
+        res.status,
+        errEnv.data.error.retryable,
+      );
+    }
+    throw new ApiRequestError('ERR_HTTP', `HTTP ${res.status}`, res.status, res.status >= 500);
+  }
+
+  return parsed as T;
+}
+
+export const ailoraApi = {
+  healthz(): Promise<{ ok: boolean; brain: string; active_runs: number }> {
+    return requestJson('/healthz');
+  },
+
+  createPairingInvite(ttlSeconds = 180): Promise<PairingInvitePayload> {
+    return requestJson('/api/pairing/invites', {
+      method: 'POST',
+      body: JSON.stringify({ ttl_seconds: ttlSeconds }),
+    });
+  },
+
+  redeemPairingInvite(input: {
+    invite_id: string;
+    one_time_secret: string;
+    device_name: string;
+  }): Promise<{ device_id: string; sas_code: string; auth_mode: 'cookie' | 'bearer' }> {
+    return requestJson('/api/pairing/redeem', {
+      method: 'POST',
+      body: JSON.stringify({
+        invite_id: input.invite_id,
+        one_time_secret: input.one_time_secret,
+        device_name: input.device_name,
+        platform: 'web',
+        web_cookie: true,
+      }),
+    });
+  },
+
+  listDevices(): Promise<{ items: DeviceRecord[] }> {
+    return requestJson('/api/devices');
+  },
+
+  revokeDevice(id: string): Promise<{ ok: boolean }> {
+    return requestJson(`/api/devices/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
+  getAttentionCapsule(): Promise<AttentionCapsulePayload> {
+    return requestJson('/api/attention/capsule');
+  },
+
+  setFocusMode(focus_mode: FocusMode): Promise<{ focus_mode: FocusMode; updated_at: string }> {
+    return requestJson('/api/focus-mode', {
+      method: 'PATCH',
+      body: JSON.stringify({ focus_mode }),
+    });
+  },
+
+  listThreads(): Promise<{ items: ThreadRecord[] }> {
+    return requestJson('/api/threads');
+  },
+
+  createBranchThread(input: {
+    title: string;
+    parent_thread_id?: string | undefined;
+    parent_message_id?: string | undefined;
+  }): Promise<ThreadRecord> {
+    return requestJson('/api/threads', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  deleteThread(id: string): Promise<{ ok: boolean; note?: string | undefined }> {
+    return requestJson(`/api/threads/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
+  listMessages(
+    threadId: string,
+    cursor?: string,
+    limit = 60,
+  ): Promise<{ items: MessageRecord[]; next_cursor: string | null }> {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (cursor) qs.set('cursor', cursor);
+    return requestJson(`/api/threads/${encodeURIComponent(threadId)}/messages?${qs.toString()}`);
+  },
+
+  postMessage(
+    threadId: string,
+    input: {
+      text: string;
+      client_mutation_id?: string | undefined;
+      force_durable_run?: boolean | undefined;
+    },
+  ): Promise<{
+    deduplicated: boolean;
+    kind: 'spark' | 'durable_run' | 'direct_reply';
+    userMessage: MessageRecord;
+    replyMessage?: MessageRecord | undefined;
+    run?: RunRecord | undefined;
+  }> {
+    return requestJson(`/api/threads/${encodeURIComponent(threadId)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  stopThread(threadId: string): Promise<{ stopped: boolean }> {
+    return requestJson(`/api/threads/${encodeURIComponent(threadId)}/stop`, {
+      method: 'POST',
+      body: '{}',
+    });
+  },
+
+  listSparks(): Promise<{ items: SparkRecord[] }> {
+    return requestJson('/api/sparks');
+  },
+
+  createSpark(input: {
+    content: string;
+    source_thread_id?: string | undefined;
+    source_message_id?: string | undefined;
+  }): Promise<SparkRecord> {
+    return requestJson('/api/sparks', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  patchSpark(
+    id: string,
+    input: { status: SparkRecord['status']; linked_goal_id?: string | null | undefined },
+  ): Promise<SparkRecord> {
+    return requestJson(`/api/sparks/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+  },
+
+  listGoals(): Promise<{ items: GoalRecord[] }> {
+    return requestJson('/api/goals');
+  },
+
+  listApprovals(): Promise<{ items: ApprovalItem[] }> {
+    return requestJson('/api/approvals');
+  },
+
+  decideApproval(
+    id: string,
+    input: {
+      decision: 'approved' | 'denied';
+      scope: 'once' | 'run' | 'always';
+      biometric_verified?: boolean;
+    },
+  ): Promise<ApprovalItem> {
+    return requestJson(`/api/approvals/${encodeURIComponent(id)}/decide`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  listRuns(): Promise<{ items: RunRecord[] }> {
+    return requestJson('/api/runs');
+  },
+
+  getRunDetails(id: string): Promise<{ run: RunRecord; steps: RunStepRecord[] }> {
+    return requestJson(`/api/runs/${encodeURIComponent(id)}`);
+  },
+
+  stopRun(id: string): Promise<RunRecord> {
+    return requestJson(`/api/runs/${encodeURIComponent(id)}/stop`, {
+      method: 'POST',
+      body: '{}',
+    });
+  },
+
+  listBoards(): Promise<{ items: BoardRecord[] }> {
+    return requestJson('/api/boards');
+  },
+
+  patchBoard(
+    id: string,
+    input: {
+      title?: string | undefined;
+      pinned_to_rail?: boolean | undefined;
+      archived_to_home_at?: string | null | undefined;
+    },
+  ): Promise<BoardRecord> {
+    return requestJson(`/api/boards/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+  },
+
+  listLibrary(): Promise<{ items: LibraryItemRecord[] }> {
+    return requestJson('/api/library');
+  },
+
+  listIdentityDocs(): Promise<{ items: IdentityDocRecord[] }> {
+    return requestJson('/api/identity/files');
+  },
+
+  updateIdentityDoc(
+    name: IdentityDocRecord['doc_key'],
+    content_md: string,
+  ): Promise<{ doc: IdentityDocRecord }> {
+    return requestJson(`/api/identity/files/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ content_md }),
+    });
+  },
+
+  search(q: string): Promise<SearchResultPayload> {
+    const qs = new URLSearchParams({ q });
+    return requestJson(`/api/search?${qs.toString()}`);
+  },
+
+  getSettings(): Promise<{ user_state: UserStateRecord; theme_id: string }> {
+    return requestJson('/api/settings');
+  },
+
+  patchSettings(input: {
+    focus_mode?: FocusMode | undefined;
+    locale?: LocaleCode | undefined;
+    timezone?: string | undefined;
+    memory_paused?: boolean | undefined;
+    theme_id?: string | undefined;
+  }): Promise<{ ok: boolean }> {
+    return requestJson('/api/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+  },
+
+  getSyncEvents(sinceSeq: number): Promise<{ items: EventLogEntry[]; next_seq: number }> {
+    return requestJson(`/api/sync/events?since_seq=${encodeURIComponent(String(sinceSeq))}`);
+  },
+
+  async dispatchOutboxMutation(mutation: OutboxMutation): Promise<OutboxDispatchResult> {
+    try {
+      if (mutation.entity_type === 'message' && mutation.op === 'create') {
+        const threadId = String(mutation.payload.thread_id ?? 'thread_main');
+        const text = String(mutation.payload.text ?? '');
+        await ailoraApi.postMessage(threadId, {
+          text,
+          client_mutation_id: mutation.client_mutation_id,
+        });
+        return { ok: true };
+      }
+      if (mutation.entity_type === 'spark' && mutation.op === 'create') {
+        await ailoraApi.createSpark({
+          content: String(mutation.payload.content ?? ''),
+          source_thread_id:
+            typeof mutation.payload.source_thread_id === 'string'
+              ? mutation.payload.source_thread_id
+              : undefined,
+          source_message_id:
+            typeof mutation.payload.source_message_id === 'string'
+              ? mutation.payload.source_message_id
+              : undefined,
+        });
+        return { ok: true };
+      }
+      if (mutation.entity_type === 'card' && mutation.op === 'interact' && mutation.target_id) {
+        await ailoraApi.decideApproval(mutation.target_id, {
+          decision: mutation.payload.decision === 'denied' ? 'denied' : 'approved',
+          scope:
+            mutation.payload.scope === 'run' || mutation.payload.scope === 'always'
+              ? mutation.payload.scope
+              : 'once',
+          biometric_verified: mutation.payload.biometric_verified === true,
+        });
+        return { ok: true };
+      }
+      return { ok: false, retryable: false, errorCode: 'ERR_UNSUPPORTED_MUTATION' };
+    } catch (err) {
+      if (
+        err instanceof ApiRequestError &&
+        err.status >= 400 &&
+        err.status < 500 &&
+        err.status !== 408 &&
+        err.status !== 429
+      ) {
+        return { ok: false, retryable: false, errorCode: err.code };
+      }
+      return {
+        ok: false,
+        retryable: true,
+        errorCode: err instanceof ApiRequestError ? err.code : 'ERR_NETWORK',
+      };
+    }
+  },
+};

@@ -1,0 +1,200 @@
+import { ResumableStreamAssembler, SyncCursorTracker, type StreamSnapshot } from '@ailora/core';
+import {
+  WsServerFrameSchema,
+  type EventLogEntry,
+  type PresenceState,
+  type WsServerFrame,
+} from '@ailora/protocol';
+
+export type WsConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
+
+export interface WsMuxCallbacks {
+  onStatus(status: WsConnectionStatus): void;
+  onEvent(event: EventLogEntry): void;
+  onPresence(state: PresenceState): void;
+  onStreamUpdate(stream: StreamSnapshot): void;
+  onCursorExpired(): void;
+  onAuthRequired(): void;
+}
+
+/**
+ * Multi-tab WebSocket multiplexer backed by `SharedWorker('/ws-worker.js')` when available,
+ * falling back cleanly to a single-tab direct ticketed WebSocket.
+ */
+export class AiloraWsMultiplexer {
+  readonly cursor = new SyncCursorTracker(0);
+  readonly streams = new ResumableStreamAssembler();
+
+  private readonly callbacks: WsMuxCallbacks;
+  private workerPort: MessagePort | null = null;
+  private directSocket: WebSocket | null = null;
+  private directReconnectTimer: number | null = null;
+  private directStopped = false;
+  private directAttempt = 0;
+
+  constructor(callbacks: WsMuxCallbacks) {
+    this.callbacks = callbacks;
+  }
+
+  connect(sinceSeq: number): void {
+    this.cursor.reset(sinceSeq);
+    this.directStopped = false;
+
+    if (typeof SharedWorker === 'function') {
+      try {
+        const worker = new SharedWorker('/ws-worker.js', { name: 'ailora-ws-mux' });
+        const port = worker.port;
+        this.workerPort = port;
+        port.onmessage = (evt: MessageEvent) => {
+          this.handleMuxEnvelope(evt.data);
+        };
+        port.start();
+        port.postMessage({ type: 'connect', sinceSeq: this.cursor.currentSeq });
+        return;
+      } catch {
+        this.workerPort = null;
+      }
+    }
+
+    void this.openDirectSocket();
+  }
+
+  updateSinceSeq(seq: number): void {
+    this.cursor.reset(seq);
+    if (this.workerPort) {
+      this.workerPort.postMessage({ type: 'set_since_seq', sinceSeq: seq });
+    }
+  }
+
+  disconnect(): void {
+    this.directStopped = true;
+    if (this.workerPort) {
+      this.workerPort.postMessage({ type: 'detach' });
+      this.workerPort.close();
+      this.workerPort = null;
+    }
+    if (this.directReconnectTimer !== null) {
+      window.clearTimeout(this.directReconnectTimer);
+      this.directReconnectTimer = null;
+    }
+    if (this.directSocket) {
+      this.directSocket.close();
+      this.directSocket = null;
+    }
+    this.callbacks.onStatus('disconnected');
+  }
+
+  private handleMuxEnvelope(raw: unknown): void {
+    if (!raw || typeof raw !== 'object') return;
+    const msg = raw as Record<string, unknown>;
+    if (msg.type === 'ws_status' && typeof msg.status === 'string') {
+      this.callbacks.onStatus(msg.status as WsConnectionStatus);
+      return;
+    }
+    if (msg.type === 'auth_required') {
+      this.callbacks.onAuthRequired();
+      return;
+    }
+    if (msg.type === 'cursor_expired') {
+      this.callbacks.onCursorExpired();
+      return;
+    }
+    if (msg.type === 'ws_frame') {
+      this.handleWsFrame(msg.frame);
+    }
+  }
+
+  private handleWsFrame(rawFrame: unknown): void {
+    const parsed = WsServerFrameSchema.safeParse(rawFrame);
+    if (!parsed.success) return;
+    const frame: WsServerFrame = parsed.data;
+
+    if (frame.kind === 'event') {
+      const applied = this.cursor.applyBatch([frame.event]);
+      for (const evt of applied.accepted) {
+        this.callbacks.onEvent(evt);
+      }
+      return;
+    }
+
+    if (frame.kind === 'presence.state') {
+      this.callbacks.onPresence(frame.state);
+      return;
+    }
+
+    if (frame.kind === 'chat.delta') {
+      const assembled = this.streams.push({
+        streamId: frame.stream_id,
+        threadId: frame.thread_id,
+        chunkSeq: frame.chunk_seq,
+        text: frame.text,
+        done: frame.done,
+      });
+      this.callbacks.onStreamUpdate(assembled);
+    }
+  }
+
+  private async openDirectSocket(): Promise<void> {
+    if (this.directStopped || typeof WebSocket !== 'function') return;
+    this.callbacks.onStatus('connecting');
+
+    try {
+      const res = await fetch('/api/ws-ticket', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      });
+      if (res.status === 401 || res.status === 403) {
+        this.callbacks.onAuthRequired();
+        this.callbacks.onStatus('disconnected');
+        return;
+      }
+      if (!res.ok) {
+        this.scheduleDirectReconnect();
+        return;
+      }
+      const data = (await res.json()) as { ticket?: string };
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const url = `${proto}//${window.location.host}/ws?since_seq=${this.cursor.currentSeq}&ticket=${encodeURIComponent(data.ticket ?? '')}`;
+      const ws = new WebSocket(url);
+      this.directSocket = ws;
+
+      ws.onopen = () => {
+        this.directAttempt = 0;
+        this.callbacks.onStatus('connected');
+      };
+
+      ws.onmessage = (evt) => {
+        try {
+          this.handleWsFrame(JSON.parse(String(evt.data)));
+        } catch {
+          // Ignore invalid JSON frames
+        }
+      };
+
+      ws.onclose = (evt) => {
+        this.directSocket = null;
+        if (evt.code === 4410) {
+          this.callbacks.onCursorExpired();
+        }
+        if (!this.directStopped) {
+          this.scheduleDirectReconnect();
+        }
+      };
+    } catch {
+      this.scheduleDirectReconnect();
+    }
+  }
+
+  private scheduleDirectReconnect(): void {
+    if (this.directStopped || this.directReconnectTimer !== null) return;
+    const delay = Math.min(30_000, 600 * Math.pow(2, this.directAttempt)) + Math.random() * 400;
+    this.directAttempt = Math.min(this.directAttempt + 1, 6);
+    this.callbacks.onStatus('reconnecting');
+    this.directReconnectTimer = window.setTimeout(() => {
+      this.directReconnectTimer = null;
+      void this.openDirectSocket();
+    }, delay);
+  }
+}

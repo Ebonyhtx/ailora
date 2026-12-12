@@ -15,6 +15,7 @@ const EnvSchema = z.object({
   AILORA_SANDBOX_BROKER_URL: z.string().url().optional(),
   AILORA_BROWSER_CDP_URL: z.string().url().optional(),
   AILORA_ALLOW_PRIVATE_EGRESS_HOSTS: z.string().optional(),
+  AILORA_PUBLIC_DIR: z.string().optional(),
 });
 
 export interface ServerConfig {
@@ -30,6 +31,7 @@ export interface ServerConfig {
   readonly sandboxBrokerUrl: string | undefined;
   readonly browserCdpUrl: string | undefined;
   readonly allowPrivateEgressHosts: readonly string[];
+  readonly publicDir: string | undefined;
 }
 
 function emptyToUndefined(value: string | undefined): string | undefined {
@@ -57,6 +59,7 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     AILORA_ALLOW_PRIVATE_EGRESS_HOSTS: emptyToUndefined(
       rawEnv['AILORA_ALLOW_PRIVATE_EGRESS_HOSTS'],
     ),
+    AILORA_PUBLIC_DIR: emptyToUndefined(rawEnv['AILORA_PUBLIC_DIR']),
   };
 
   const parsed = EnvSchema.safeParse(normalizedInput);
@@ -100,5 +103,6 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     sandboxBrokerUrl: data.AILORA_SANDBOX_BROKER_URL,
     browserCdpUrl: data.AILORA_BROWSER_CDP_URL,
     allowPrivateEgressHosts,
+    publicDir: data.AILORA_PUBLIC_DIR ? resolve(data.AILORA_PUBLIC_DIR) : undefined,
   };
 }

@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { extname, join, resolve, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
@@ -58,6 +60,7 @@ export interface CreateInteractionAppDeps {
   readonly logger?: Logger | undefined;
   readonly secureCookies?: boolean | undefined;
   readonly allowedOrigins?: readonly string[] | undefined;
+  readonly staticDir?: string | undefined;
 }
 
 const InviteCreateSchema = z
@@ -190,6 +193,12 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     c.set('traceId', traceId);
     const start = Date.now();
     await next();
+    const resHeaders = c.res.headers;
+    resHeaders.set('X-Content-Type-Options', 'nosniff');
+    resHeaders.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+    resHeaders.set('Permissions-Policy', 'camera=(), geolocation=(), microphone=()');
+    resHeaders.set('X-Frame-Options', 'DENY');
+    resHeaders.set('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     logger.info({
       trace_id: traceId,
       method: c.req.method,
@@ -899,6 +908,73 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       };
     }),
   );
+
+  if (deps.staticDir && existsSync(deps.staticDir)) {
+    const rootDir = resolve(deps.staticDir);
+    const mimeByExt: Record<string, string> = {
+      '.html': 'text/html; charset=utf-8',
+      '.js': 'text/javascript; charset=utf-8',
+      '.mjs': 'text/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.json': 'application/json; charset=utf-8',
+      '.webmanifest': 'application/manifest+json; charset=utf-8',
+      '.svg': 'image/svg+xml',
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.webp': 'image/webp',
+      '.woff2': 'font/woff2',
+      '.woff': 'font/woff',
+      '.mp4': 'video/mp4',
+    };
+
+    app.get('*', (c, next) => {
+      if (c.req.path.startsWith('/api/') || c.req.path === '/ws' || c.req.path === '/healthz') {
+        return next();
+      }
+      if (c.req.path.includes('\0')) {
+        return c.text('Bad Request', 400);
+      }
+
+      const rel = c.req.path.replace(/^\/+/, '');
+      const candidate = resolve(rootDir, rel || 'index.html');
+      if (candidate !== rootDir && !candidate.startsWith(rootDir + sep)) {
+        return c.text('Forbidden', 403);
+      }
+
+      let fileToServe = candidate;
+      if (!existsSync(fileToServe) || statSync(fileToServe).isDirectory()) {
+        if (extname(c.req.path)) {
+          return c.text('Not Found', 404);
+        }
+        const spaIndex = join(rootDir, 'index.html');
+        if (!existsSync(spaIndex)) {
+          return c.text('Not Found', 404);
+        }
+        fileToServe = spaIndex;
+      }
+
+      const ext = extname(fileToServe).toLowerCase();
+      const mime = mimeByExt[ext] ?? 'application/octet-stream';
+      const isIndexOrSw =
+        fileToServe.endsWith(`${sep}index.html`) ||
+        fileToServe.endsWith(`${sep}sw.js`) ||
+        fileToServe.endsWith(`${sep}manifest.webmanifest`) ||
+        fileToServe.endsWith(`${sep}theme-init.js`);
+      const bytes = readFileSync(fileToServe);
+
+      return new Response(bytes, {
+        status: 200,
+        headers: {
+          'content-type': mime,
+          'cache-control': isIndexOrSw
+            ? 'no-cache, no-store, must-revalidate'
+            : 'public, max-age=31536000, immutable',
+          'cross-origin-resource-policy': 'same-origin',
+        },
+      });
+    });
+  }
 
   return { app, injectWebSocket };
 }

@@ -1,5 +1,6 @@
-import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { loadServerConfig, type ServerConfig } from './config/env.js';
 import { openAiloraDatabase, runMigrations } from './db/index.js';
@@ -113,6 +114,14 @@ export function startAiloraServer(
   const router = new DualModeTurnRouter(db, runStore, steward, gateway, wsHub);
   const scheduler = new RoutineScheduler(db, runStore);
 
+  const moduleDir = dirname(fileURLToPath(import.meta.url));
+  const staticCandidates = [
+    config.publicDir,
+    resolve(moduleDir, '..', 'public'),
+    resolve(moduleDir, '..', '..', 'web', 'dist'),
+  ].filter((p): p is string => Boolean(p));
+  const resolvedStaticDir = staticCandidates.find((dir) => existsSync(join(dir, 'index.html')));
+
   const { app, injectWebSocket } = createInteractionApp({
     db,
     auth,
@@ -126,6 +135,7 @@ export function startAiloraServer(
     gateway,
     logger,
     secureCookies: config.nodeEnv === 'production',
+    staticDir: resolvedStaticDir,
   });
 
   const server = serve({
