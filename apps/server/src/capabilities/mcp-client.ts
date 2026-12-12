@@ -1,0 +1,215 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import {
+  AiloraError,
+  McpServerEntrySchema,
+  type InterruptSpec,
+  type RiskTier,
+} from '@ailora/protocol';
+import { z } from 'zod';
+import {
+  fetchWithSsrfGuard,
+  validateOutboundUrl,
+  type DnsLookupFn,
+  type SealedVault,
+  type TransportFetchFn,
+} from '../vault/index.js';
+
+export type McpServerEntry = z.infer<typeof McpServerEntrySchema>;
+
+const RISK_ORDER: Readonly<Record<RiskTier, number>> = {
+  low: 1,
+  medium: 2,
+  high: 3,
+};
+
+export interface McpToolAnnotations {
+  readonly readOnlyHint?: boolean | undefined;
+  readonly destructiveHint?: boolean | undefined;
+}
+
+export interface PkceChallengeBundle {
+  readonly codeVerifier: string;
+  readonly codeChallenge: string;
+  readonly codeChallengeMethod: 'S256';
+  readonly resourceIndicator: string;
+}
+
+/**
+ * Computes effective Ailora policy risk for an MCP tool.
+ * Remote server `readOnlyHint` is strictly advisory and NEVER lowers policy `risk_tier`
+ * (`docs/schemas/mcp.schema.json` & `docs/07` Section 2.4).
+ */
+export function computeEffectiveMcpToolRisk(
+  entry: McpServerEntry,
+  toolName: string,
+  annotations?: McpToolAnnotations,
+): { readonly disabled: boolean; readonly riskTier: RiskTier } {
+  const override = entry.tool_overrides?.[toolName];
+  if (override?.disabled) {
+    return { disabled: true, riskTier: override.risk_tier };
+  }
+
+  let effectiveTier: RiskTier = override?.risk_tier ?? entry.default_risk_tier;
+  if (annotations?.destructiveHint && RISK_ORDER.high > RISK_ORDER[effectiveTier]) {
+    effectiveTier = 'high';
+  }
+
+  return { disabled: false, riskTier: effectiveTier };
+}
+
+/**
+ * Verifies exact pinned SHA-256 manifest digest prior to initializing an MCP connection.
+ */
+export function verifyMcpManifestDigest(
+  entry: McpServerEntry,
+  manifestBytes: string | Buffer,
+): void {
+  const digest = createHash('sha256').update(manifestBytes).digest('hex');
+  if (digest !== entry.manifest_sha256) {
+    throw new AiloraError(
+      'ERR_SKILL_UNTRUSTED',
+      `MCP server "${entry.id}" manifest hash mismatch (expected ${entry.manifest_sha256}, got ${digest})`,
+    );
+  }
+}
+
+/**
+ * Generates RFC 7636 PKCE S256 verifier/challenge bound to an RFC 8707 Resource Indicator.
+ */
+export function buildOAuthPkceChallenge(resourceIndicator: string): PkceChallengeBundle {
+  const codeVerifier = randomBytes(32).toString('base64url');
+  const codeChallenge = createHash('sha256').update(codeVerifier, 'ascii').digest('base64url');
+  return {
+    codeVerifier,
+    codeChallenge,
+    codeChallengeMethod: 'S256',
+    resourceIndicator,
+  };
+}
+
+/**
+ * Evaluates server-initiated interactive MCP elicitation against `elicitation_policy`.
+ */
+export function evaluateMcpElicitation(
+  entry: McpServerEntry,
+  input: {
+    readonly message: string;
+    readonly expiresAt?: string | null | undefined;
+  },
+): InterruptSpec {
+  if (entry.elicitation_policy === 'deny') {
+    throw new AiloraError(
+      'ERR_APPROVAL_DENIED',
+      `MCP server "${entry.id}" elicitation blocked by policy ("deny")`,
+    );
+  }
+
+  return {
+    awaiting: 'approval',
+    expires_at: input.expiresAt ?? new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+    approval_request: {
+      connector: `mcp:${entry.id}`,
+      destination: entry.command_or_url,
+      use_case: 'mcp_elicitation',
+      impact_summary: input.message.slice(0, 500),
+      risk_tier: 'high',
+      allowed_scopes: ['once'],
+    },
+  };
+}
+
+function hostnameMatchesAllowlist(hostname: string, allowlist: readonly string[]): boolean {
+  const host = hostname.toLowerCase();
+  return allowlist.some((allowed) => {
+    const clean = allowed.toLowerCase().trim();
+    return host === clean || host.endsWith(`.${clean}`);
+  });
+}
+
+export interface CreateMcpTransportOptions {
+  readonly vault?: SealedVault | undefined;
+  readonly allowPrivateHosts?: readonly string[] | undefined;
+  readonly dnsLookup?: DnsLookupFn | undefined;
+  readonly transportFetch?: TransportFetchFn | undefined;
+}
+
+/**
+ * Builds an SSRF-validated, surrogate-injected stateless `StreamableHTTPClientTransport`
+ * paired with `@modelcontextprotocol/sdk/client` (`docs/02` Section 2 Plane 3).
+ */
+export async function createPinnedMcpHttpClient(
+  rawEntry: McpServerEntry,
+  options: CreateMcpTransportOptions = {},
+): Promise<{
+  readonly client: Client;
+  readonly transport: StreamableHTTPClientTransport;
+  readonly entry: McpServerEntry;
+}> {
+  const entry = McpServerEntrySchema.parse(rawEntry);
+  if (!entry.enabled) {
+    throw new AiloraError('ERR_APPROVAL_DENIED', `MCP server "${entry.id}" is disabled`);
+  }
+  if (entry.transport !== 'streamable_http') {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      `MCP server "${entry.id}" expects stdio_sandbox transport, not streamable_http`,
+    );
+  }
+
+  const endpointUrl = new URL(entry.command_or_url);
+  if (!hostnameMatchesAllowlist(endpointUrl.hostname, entry.egress_allowlist)) {
+    throw new AiloraError(
+      'ERR_SSRF_BLOCKED',
+      `MCP endpoint host "${endpointUrl.hostname}" is outside server egress_allowlist`,
+    );
+  }
+
+  await validateOutboundUrl(entry.command_or_url, {
+    allowPrivateHosts: options.allowPrivateHosts,
+    dnsLookup: options.dnsLookup,
+  });
+
+  const guardedFetch = async (urlInput: string | URL, init?: RequestInit): Promise<Response> => {
+    const targetUrl = typeof urlInput === 'string' ? urlInput : urlInput.toString();
+    const targetHost = new URL(targetUrl).hostname;
+    if (!hostnameMatchesAllowlist(targetHost, entry.egress_allowlist)) {
+      throw new AiloraError(
+        'ERR_SSRF_BLOCKED',
+        `MCP outbound host "${targetHost}" is outside egress_allowlist`,
+      );
+    }
+
+    const headers = new Headers(init?.headers);
+    if (entry.auth_mode === 'surrogate_header' && entry.credential_handles?.[0]) {
+      if (!options.vault) {
+        throw new AiloraError(
+          'ERR_VAULT_LOCKED',
+          'Vault required to inject MCP surrogate credential',
+        );
+      }
+      const token = options.vault.getSecret(entry.credential_handles[0]);
+      headers.set('authorization', `Bearer ${token}`);
+    }
+
+    const { response } = await fetchWithSsrfGuard(targetUrl, {
+      allowPrivateHosts: options.allowPrivateHosts,
+      dnsLookup: options.dnsLookup,
+      transport: options.transportFetch,
+      init: {
+        ...init,
+        headers,
+      },
+    });
+    return response;
+  };
+
+  const transport = new StreamableHTTPClientTransport(endpointUrl, {
+    fetch: guardedFetch,
+  });
+
+  const client = new Client({ name: 'ailora-core', version: '0.2.0' }, { capabilities: {} });
+
+  return { client, transport, entry };
+}

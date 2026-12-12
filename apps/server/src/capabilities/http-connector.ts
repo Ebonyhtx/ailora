@@ -1,0 +1,149 @@
+import { AiloraError, CredentialHandleSchema } from '@ailora/protocol';
+import type { ApprovalGate } from '../approval/index.js';
+import {
+  fetchWithSsrfGuard,
+  type DnsLookupFn,
+  type SealedVault,
+  type SecretRedactor,
+  type TransportFetchFn,
+} from '../vault/index.js';
+
+const SENSITIVE_RESPONSE_HEADERS = new Set([
+  'set-cookie',
+  'authorization',
+  'www-authenticate',
+  'proxy-authenticate',
+  'x-api-key',
+]);
+
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+function escapeAttribute(value: string): string {
+  return value.replace(/["<>\r\n]/g, '_');
+}
+
+/**
+ * Wraps untrusted external payloads cleanly inside explicit delimiters (`docs/07` Section 2.1).
+ */
+export function wrapUntrustedExternalContent(sourceUri: string, content: string): string {
+  const safeContent = content.replaceAll('</external_data>', '</external_data_escaped>');
+  return `<external_data source="${escapeAttribute(sourceUri)}" trust="untrusted">\n${safeContent}\n</external_data>`;
+}
+
+export interface HttpConnectorOptions {
+  readonly vault: SealedVault;
+  readonly redactor: SecretRedactor;
+  readonly approvalGate: ApprovalGate;
+  readonly allowPrivateHosts?: readonly string[] | undefined;
+  readonly dnsLookup?: DnsLookupFn | undefined;
+  readonly transport?: TransportFetchFn | undefined;
+}
+
+export interface HostHttpRequest {
+  readonly url: string;
+  readonly method?: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | undefined;
+  readonly runId: string;
+  readonly useCase: string;
+  readonly approvalId?: string | undefined;
+  readonly credentialHandle?: string | undefined;
+  readonly credentialHeader?: string | undefined;
+  readonly credentialPrefix?: string | undefined;
+  readonly headers?: Readonly<Record<string, string>> | undefined;
+  readonly body?: string | undefined;
+  readonly maxBytes?: number | undefined;
+  readonly abortSignal?: AbortSignal | undefined;
+}
+
+export interface HostHttpResponse {
+  readonly status: number;
+  readonly finalUrl: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly bodyText: string;
+  readonly untrustedWrappedBody: string;
+  readonly truncated: boolean;
+}
+
+/**
+ * Host-side HTTP Egress Connector enforcing Approval 4-tuple verification, Vault surrogate
+ * injection outside sandboxes, post-DNS SSRF pinning, and response secret stripping.
+ */
+export class HostHttpConnector {
+  constructor(private readonly options: HttpConnectorOptions) {}
+
+  async execute(req: HostHttpRequest): Promise<HostHttpResponse> {
+    const method = req.method ?? 'GET';
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(req.url);
+    } catch (error) {
+      throw new AiloraError('ERR_VALIDATION', `Invalid HTTP request URL "${req.url}"`, {
+        cause: error,
+      });
+    }
+
+    const requiresApproval = MUTATING_METHODS.has(method) || req.credentialHandle !== undefined;
+    if (requiresApproval) {
+      if (!req.approvalId) {
+        throw new AiloraError(
+          'ERR_APPROVAL_REQUIRED',
+          `Approval is required for ${method} to ${parsedUrl.hostname} (${req.useCase})`,
+        );
+      }
+      this.options.approvalGate.verifyAndConsumeGrant(req.approvalId, {
+        connector: 'http',
+        destination: parsedUrl.hostname.toLowerCase(),
+        use_case: req.useCase,
+        run_id: req.runId,
+        actor: 'capabilities:http-connector',
+      });
+    }
+
+    const outboundHeaders = new Headers(req.headers ?? {});
+    if (req.credentialHandle !== undefined) {
+      const handle = CredentialHandleSchema.parse(req.credentialHandle);
+      const rawSecret = this.options.vault.getSecret(handle);
+      this.options.redactor.registerSecret(rawSecret);
+
+      const headerName = req.credentialHeader ?? 'authorization';
+      const prefix =
+        req.credentialPrefix ?? (headerName.toLowerCase() === 'authorization' ? 'Bearer ' : '');
+      outboundHeaders.set(headerName, `${prefix}${rawSecret}`);
+    }
+
+    const { response, finalTarget } = await fetchWithSsrfGuard(req.url, {
+      allowPrivateHosts: this.options.allowPrivateHosts,
+      dnsLookup: this.options.dnsLookup,
+      transport: this.options.transport,
+      init: {
+        method,
+        headers: outboundHeaders,
+        ...(req.body !== undefined ? { body: req.body } : {}),
+        ...(req.abortSignal !== undefined ? { signal: req.abortSignal } : {}),
+      },
+    });
+
+    const maxBytes = req.maxBytes ?? 512 * 1024;
+    const rawText = await response.text();
+    const rawBuf = Buffer.from(rawText, 'utf8');
+    const truncated = rawBuf.length > maxBytes;
+    const boundedText = truncated ? rawBuf.subarray(0, maxBytes).toString('utf8') : rawText;
+    const redactedBody = this.options.redactor.redactString(boundedText);
+
+    const sanitizedHeaders: Record<string, string> = {};
+    response.headers.forEach((value, key) => {
+      if (!SENSITIVE_RESPONSE_HEADERS.has(key.toLowerCase())) {
+        sanitizedHeaders[key.toLowerCase()] = this.options.redactor.redactString(value);
+      }
+    });
+
+    const finalUrl = finalTarget.url.toString();
+    return {
+      status: response.status,
+      finalUrl,
+      headers: sanitizedHeaders,
+      bodyText: redactedBody,
+      untrustedWrappedBody: wrapUntrustedExternalContent(finalUrl, redactedBody),
+      truncated,
+    };
+  }
+}
