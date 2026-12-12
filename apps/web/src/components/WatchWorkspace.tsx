@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  BookOpen,
+  Briefcase,
+  CalendarClock,
   Check,
   CheckCircle2,
   Clock,
+  HeartPulse,
   ListPlus,
   Maximize2,
   MessageCircle,
@@ -10,7 +14,10 @@ import {
   Pencil,
   Plus,
   RotateCcw,
+  Sparkles,
   Trash2,
+  Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import { ailoraApi } from '../lib/api.js';
@@ -23,9 +30,11 @@ export interface WatchWorkspaceProps {
   readonly locale: LocaleCode;
   readonly timezone: string;
   readonly docked: boolean;
+  readonly allowDockSplit?: boolean | undefined;
   readonly goals: readonly GoalRecord[];
   readonly onToggleDock: () => void;
   readonly onDiscussInChat: (seedText: string) => void;
+  readonly onStartWatchConversation: (categoryLabel: string) => Promise<void>;
   readonly onCreateGoal: (input: {
     title: string;
     subtitle?: string | null | undefined;
@@ -43,21 +52,36 @@ export interface WatchWorkspaceProps {
   readonly onCreateRoutine: (input: { title: string; cron_expr: string }) => Promise<void>;
 }
 
+const WATCH_CATEGORY_ICONS: Readonly<Record<string, typeof Sparkles>> = {
+  health: HeartPulse,
+  reading: BookOpen,
+  work: Briefcase,
+  schedule: CalendarClock,
+  life: Users,
+  finance: Wallet,
+  other: Sparkles,
+};
+
 export function WatchWorkspace({
   copy,
   locale,
   timezone,
   docked,
+  allowDockSplit = true,
   goals,
   onToggleDock,
   onDiscussInChat,
+  onStartWatchConversation,
   onCreateGoal,
   onPatchGoal,
   onDeleteGoal,
   onCreateRoutine,
 }: WatchWorkspaceProps) {
-  const [newTitle, setNewTitle] = useState('');
-  const [newSubtitle, setNewSubtitle] = useState('');
+  const [starterCategory, setStarterCategory] = useState<{
+    readonly id: string;
+    readonly label: string;
+  } | null>(null);
+  const [startingChat, setStartingChat] = useState(false);
   const [showCompleted, setShowCompleted] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
@@ -70,6 +94,7 @@ export function WatchWorkspace({
   const [detailRoutineTitle, setDetailRoutineTitle] = useState('');
   const [detailRoutineTime, setDetailRoutineTime] = useState('09:00');
   const detailDialogRef = useRef<HTMLDialogElement | null>(null);
+  const starterDialogRef = useRef<HTMLDialogElement | null>(null);
 
   const topGoals = goals.filter((g) => !g.parent_id);
   const activeGoals = topGoals.filter((g) => g.status === 'active');
@@ -109,13 +134,26 @@ export function WatchWorkspace({
     }
   }, [detailGoalId]);
 
-  const handleAddTop = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const title = newTitle.trim();
-    if (!title) return;
-    setNewTitle('');
-    setNewSubtitle('');
-    await onCreateGoal({ title, subtitle: newSubtitle.trim() || null });
+  useEffect(() => {
+    const el = starterDialogRef.current;
+    if (!el) return;
+    if (starterCategory && !el.open && typeof el.showModal === 'function') {
+      el.showModal();
+    } else if (!starterCategory && el.open) {
+      el.close();
+    }
+  }, [starterCategory]);
+
+  const handleConfirmStarter = async () => {
+    if (!starterCategory || startingChat) return;
+    const cat = starterCategory;
+    setStartingChat(true);
+    try {
+      setStarterCategory(null);
+      await onStartWatchConversation(cat.label);
+    } finally {
+      setStartingChat(false);
+    }
   };
 
   const handleAddSubgoal = async (parentId: string, titleRaw: string) => {
@@ -175,80 +213,33 @@ export function WatchWorkspace({
             </button>
           </div>
 
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label={docked ? copy.navExpandFull : copy.navDockSplit}
-            data-tooltip={docked ? copy.navExpandFull : copy.navDockSplit}
-            onClick={onToggleDock}
-          >
-            {docked ? (
-              <Maximize2 size={17} aria-hidden="true" />
-            ) : (
-              <PanelRight size={17} aria-hidden="true" />
-            )}
-          </button>
-        </header>
-
-        {!showCompleted ? (
-          <form
-            onSubmit={(e) => void handleAddTop(e)}
-            className="rounded-2xl p-3 flex flex-col sm:flex-row gap-2"
-            style={{
-              background: 'var(--ailora-surface-paper)',
-              border: '1px solid var(--ailora-border-subtle)',
-            }}
-          >
-            <input
-              type="text"
-              value={newTitle}
-              onChange={(e) => setNewTitle(e.target.value)}
-              placeholder={copy.watchAddPlaceholder}
-              className="flex-1 min-w-0 rounded-xl px-3 py-2 text-sm outline-none"
-              style={{
-                background: 'var(--ailora-surface-elevated)',
-                border: '1px solid var(--ailora-border-subtle)',
-                color: 'var(--ailora-text-primary)',
-              }}
-            />
-            <input
-              type="text"
-              value={newSubtitle}
-              onChange={(e) => setNewSubtitle(e.target.value)}
-              placeholder={locale === 'en-US' ? 'Brief note (optional)' : '一句摘要（可选）'}
-              className="sm:w-52 rounded-xl px-3 py-2 text-xs outline-none"
-              style={{
-                background: 'var(--ailora-surface-elevated)',
-                border: '1px solid var(--ailora-border-subtle)',
-                color: 'var(--ailora-text-primary)',
-              }}
-            />
+          {allowDockSplit ? (
             <button
-              type="submit"
-              aria-label={copy.watchAddPlaceholder}
-              className="icon-btn rounded-xl px-3 shrink-0"
-              style={{
-                background: 'var(--ailora-accent-seal)',
-                color: 'var(--ailora-accent-seal-ink)',
-              }}
+              type="button"
+              className="icon-btn"
+              aria-label={docked ? copy.navExpandFull : copy.navDockSplit}
+              data-tooltip={docked ? copy.navExpandFull : copy.navDockSplit}
+              onClick={onToggleDock}
             >
-              <Plus size={16} aria-hidden="true" />
+              {docked ? (
+                <Maximize2 size={17} aria-hidden="true" />
+              ) : (
+                <PanelRight size={17} aria-hidden="true" />
+              )}
             </button>
-          </form>
-        ) : null}
+          ) : null}
+        </header>
 
         {visibleList.length === 0 ? (
           <div
-            className="py-12 text-center text-xs ailora-serif"
+            className="py-10 text-center text-xs ailora-serif"
             style={{ color: 'var(--ailora-text-muted)' }}
           >
             {showCompleted
               ? locale === 'en-US'
                 ? 'No completed items yet.'
                 : '还没有已完成的关注事项'
-              : locale === 'en-US'
-                ? 'Nothing watched yet — add something above.'
-                : '眼下清净，加一件需要长期留心的事吧'}
+              : copy.watchEmptyHint}
           </div>
         ) : (
           <ul className="space-y-2 list-none p-0 m-0">
@@ -439,6 +430,115 @@ export function WatchWorkspace({
           </ul>
         )}
       </div>
+
+      {/* Conversational Watch Starters */}
+      {!showCompleted ? (
+        <div className={docked ? 'pt-3 space-y-2.5' : 'mx-auto max-w-[780px] pt-3 space-y-2.5'}>
+          <h2
+            className="ailora-serif text-sm font-medium m-0 px-1"
+            style={{ color: 'var(--ailora-text-secondary)' }}
+          >
+            {copy.watchStarterHeading}
+          </h2>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {copy.watchCategories.map((cat) => {
+              const Icon = WATCH_CATEGORY_ICONS[cat.id] ?? Sparkles;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setStarterCategory(cat)}
+                  className="flex items-center gap-2.5 rounded-2xl px-3.5 py-3 text-left text-xs font-medium cursor-pointer transition-transform hover:-translate-y-0.5 active:scale-[0.98]"
+                  style={{
+                    background: 'var(--ailora-surface-paper)',
+                    border: '1px solid var(--ailora-border-subtle)',
+                    color: 'var(--ailora-text-primary)',
+                  }}
+                >
+                  <Icon
+                    size={15}
+                    aria-hidden="true"
+                    style={{ color: 'var(--ailora-accent-seal)', flexShrink: 0 }}
+                  />
+                  <span className="truncate">{cat.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      {/* Centered Calm Confirmation Modal before Starting Conversation */}
+      <dialog
+        ref={starterDialogRef}
+        className="ailora-dialog"
+        onClose={() => setStarterCategory(null)}
+        onClick={(e) =>
+          handleDialogBackdropDismiss(starterDialogRef.current, e, () => setStarterCategory(null))
+        }
+        {...dialogProps}
+      >
+        {starterCategory ? (
+          <div className="p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span
+                  className="rounded-full px-2.5 py-1 text-xs font-medium"
+                  style={{
+                    background: 'var(--ailora-surface-subtle)',
+                    color: 'var(--ailora-accent-seal)',
+                  }}
+                >
+                  {starterCategory.label}
+                </span>
+                <h2 className="ailora-serif text-base font-medium m-0">
+                  {copy.watchStarterModalTitle}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setStarterCategory(null)}
+                aria-label={copy.closeLabel}
+                className="icon-btn min-w-[34px] min-h-[34px]"
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+            <p
+              className="text-sm leading-relaxed m-0"
+              style={{ color: 'var(--ailora-text-secondary)' }}
+            >
+              {copy.watchStarterModalDesc}
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setStarterCategory(null)}
+                className="rounded-xl px-4 py-2 text-xs cursor-pointer"
+                style={{
+                  background: 'var(--ailora-surface-elevated)',
+                  border: '1px solid var(--ailora-border-subtle)',
+                  color: 'var(--ailora-text-secondary)',
+                }}
+              >
+                {copy.closeLabel}
+              </button>
+              <button
+                type="button"
+                disabled={startingChat}
+                onClick={() => void handleConfirmStarter()}
+                className="rounded-xl px-4 py-2 text-xs font-medium border-0 cursor-pointer disabled:opacity-50"
+                style={{
+                  background: 'var(--ailora-accent-seal)',
+                  color: 'var(--ailora-accent-seal-ink)',
+                }}
+              >
+                {copy.watchStarterBegin}
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </dialog>
 
       {/* Floating Watch Item Detail Modal */}
       <dialog

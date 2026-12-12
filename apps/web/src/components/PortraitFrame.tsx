@@ -1,52 +1,51 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bot, Cat, CircleDot, Moon, Sparkles } from 'lucide-react';
 import type { PresenceState } from '@ailora/protocol';
 import { prefersReducedMotion } from '../lib/theme.js';
-import type { PresetAvatarId } from '../lib/types.js';
-
-export function PresetGlyph({ presetId, size }: { presetId: PresetAvatarId; size: number }) {
-  switch (presetId) {
-    case 'cat':
-      return <Cat size={size} aria-hidden="true" />;
-    case 'fox':
-      return <Sparkles size={size} aria-hidden="true" />;
-    case 'moon':
-      return <Moon size={size} aria-hidden="true" />;
-    case 'bot':
-      return <Bot size={size} aria-hidden="true" />;
-    case 'orb':
-      return <CircleDot size={size} aria-hidden="true" />;
-    default:
-      return null;
-  }
-}
+import type { CharacterAvatarConfig, PresetAvatarId } from '../lib/types.js';
 
 const VALID_VIDEO_STATES = new Set<PresenceState>([
   'idle',
   'listening',
+  'thinking',
   'working',
   'wait',
   'quiet',
   'done',
 ]);
 
+function resolveCustomAvatarUrl(relPath: string | undefined): string | null {
+  if (!relPath) return null;
+  if (relPath.startsWith('library/avatars/')) {
+    const rest = relPath.slice('library/avatars/'.length);
+    const parts = rest.split('/');
+    if (parts.length === 2 && parts[0] && parts[1]) {
+      return `/api/character/avatar/${encodeURIComponent(parts[0])}/${encodeURIComponent(parts[1])}`;
+    }
+  }
+  if (relPath.startsWith('assets/')) {
+    return `/${relPath}`;
+  }
+  return null;
+}
+
 export interface CompanionVisualProps {
   readonly presence: PresenceState;
   readonly liveVideoEnabled: boolean;
   readonly presetId?: PresetAvatarId | undefined;
+  readonly avatarConfig?: CharacterAvatarConfig | undefined;
   readonly sizePx: number;
   readonly alt?: string | undefined;
   readonly className?: string | undefined;
 }
 
 /**
- * Shared living companion portrait media renderer (subtle video loop with graceful reduced-motion
- * poster fallback or custom preset glyph).
+ * Shared 7-state living companion portrait media renderer (bundled multi-state loop videos,
+ * generated/uploaded custom avatar packs via Avatar Skill, with graceful reduced-motion poster fallback).
  */
 export function CompanionVisual({
   presence,
   liveVideoEnabled,
-  presetId = 'companion',
+  avatarConfig,
   sizePx,
   alt = 'Companion visual',
   className = '',
@@ -58,9 +57,23 @@ export function CompanionVisual({
   );
 
   const safeState = VALID_VIDEO_STATES.has(presence) ? presence : 'idle';
-  const posterSrc = `/assets/companion/ailora-${safeState}-poster.jpg`;
-  const videoSrc = `/assets/companion/ailora-${safeState}.mp4`;
-  const playVideo = liveVideoEnabled && !reduced && !pageHidden && presetId === 'companion';
+  const customStateMedia =
+    avatarConfig?.kind === 'custom_file'
+      ? (avatarConfig.states?.[safeState] ?? avatarConfig.states?.idle)
+      : undefined;
+
+  const customPosterUrl = resolveCustomAvatarUrl(
+    customStateMedia?.poster_image ??
+      (avatarConfig?.kind === 'custom_file' ? avatarConfig.file_path : undefined),
+  );
+  const customVideoUrl = resolveCustomAvatarUrl(customStateMedia?.loop_video);
+
+  const posterSrc = customPosterUrl ?? `/assets/companion/ailora-${safeState}-poster.jpg`;
+  const videoSrc =
+    avatarConfig?.kind === 'custom_file'
+      ? customVideoUrl
+      : `/assets/companion/ailora-${safeState}.mp4`;
+  const playVideo = Boolean(videoSrc) && liveVideoEnabled && !reduced && !pageHidden;
 
   useEffect(() => {
     const onVisibility = () => setPageHidden(document.visibilityState === 'hidden');
@@ -94,21 +107,7 @@ export function CompanionVisual({
     }
   }, [playVideo, videoSrc]);
 
-  if (presetId !== 'companion') {
-    return (
-      <span
-        className={`companion-portrait-media flex h-full w-full items-center justify-center ${className}`}
-        style={{
-          background: 'var(--ailora-surface-paper)',
-          color: 'var(--ailora-accent-seal)',
-        }}
-      >
-        <PresetGlyph presetId={presetId} size={Math.round(sizePx * 0.48)} />
-      </span>
-    );
-  }
-
-  if (playVideo) {
+  if (playVideo && videoSrc) {
     return (
       <video
         ref={videoRef}
@@ -125,7 +124,7 @@ export function CompanionVisual({
             void e.currentTarget.play().catch(() => undefined);
           }
         }}
-        className={`companion-portrait-media h-full w-full object-cover ${className}`}
+        className={`companion-portrait-media h-full w-full ${className}`}
       />
     );
   }
@@ -136,7 +135,7 @@ export function CompanionVisual({
       alt={alt}
       width={sizePx}
       height={sizePx}
-      className={`companion-portrait-media h-full w-full object-cover ${className}`}
+      className={`companion-portrait-media h-full w-full ${className}`}
     />
   );
 }

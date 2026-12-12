@@ -9,12 +9,14 @@ import {
   FolderTree,
   Image as ImageIcon,
   LayoutGrid,
+  List,
   Maximize2,
   PanelRight,
   Pencil,
   Pin,
   PinOff,
   Quote,
+  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -33,12 +35,16 @@ export interface CollectionWorkspaceProps {
   readonly timezone: string;
   readonly resolvedTheme: ThemeId;
   readonly docked: boolean;
+  readonly allowDockSplit?: boolean | undefined;
   readonly boards: readonly BoardRecord[];
   readonly libraryItems: readonly LibraryItemRecord[];
   readonly selectedBoardId: string | null;
+  readonly selectedItemId?: string | null | undefined;
   readonly onSelectBoard: (boardId: string | null) => void;
+  readonly onSelectItem?: ((itemId: string | null) => void) | undefined;
   readonly onToggleDock: () => void;
   readonly onCiteToChat: (text: string) => void;
+  readonly onEditAppInChat?: ((boardTitle: string) => void) | undefined;
   readonly onUploadFile: (file: File) => Promise<void>;
   readonly onUpdateLibraryItem: (
     id: string,
@@ -58,7 +64,7 @@ export interface CollectionWorkspaceProps {
   readonly onDeleteBoard: (id: string) => Promise<void>;
 }
 
-type CategoryFilter = 'all' | 'docs' | 'images' | 'videos' | 'apps';
+type CategoryFilter = 'all' | 'docs' | 'images' | 'videos' | 'files' | 'apps';
 
 function parseBoardConfig(raw: string): BoardConfig {
   try {
@@ -81,12 +87,16 @@ export function CollectionWorkspace({
   timezone,
   resolvedTheme,
   docked,
+  allowDockSplit = true,
   boards,
   libraryItems,
   selectedBoardId,
+  selectedItemId: externalSelectedItemId,
   onSelectBoard,
+  onSelectItem,
   onToggleDock,
   onCiteToChat,
+  onEditAppInChat,
   onUploadFile,
   onUpdateLibraryItem,
   onDeleteLibraryItem,
@@ -95,8 +105,15 @@ export function CollectionWorkspace({
   onDeleteBoard,
 }: CollectionWorkspaceProps) {
   const [filter, setFilter] = useState<CategoryFilter>('all');
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [viewingFilesTree, setViewingFilesTree] = useState(false);
-  const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const [internalSelectedItemId, setInternalSelectedItemId] = useState<string | null>(null);
+  const selectedItemId =
+    externalSelectedItemId !== undefined ? externalSelectedItemId : internalSelectedItemId;
+  const setSelectedItemId = (nextId: string | null) => {
+    setInternalSelectedItemId(nextId);
+    onSelectItem?.(nextId);
+  };
   const [rawText, setRawText] = useState('');
   const [editingDoc, setEditingDoc] = useState(false);
 
@@ -186,12 +203,17 @@ export function CollectionWorkspace({
     if (item.artifact_kind === 'html_preview' && boardTitleSet.has(item.title)) {
       return false;
     }
+    const isImg = item.mime_type.startsWith('image/');
+    const isVid = item.mime_type.startsWith('video/');
+    const isDoc =
+      item.artifact_kind === 'markdown' ||
+      item.mime_type.includes('markdown') ||
+      item.mime_type.startsWith('text/');
     if (filter === 'apps') return false;
-    if (filter === 'images') return item.mime_type.startsWith('image/');
-    if (filter === 'videos') return item.mime_type.startsWith('video/');
-    if (filter === 'docs') {
-      return !item.mime_type.startsWith('image/') && !item.mime_type.startsWith('video/');
-    }
+    if (filter === 'images') return isImg;
+    if (filter === 'videos') return isVid;
+    if (filter === 'docs') return !isImg && !isVid && isDoc;
+    if (filter === 'files') return !isImg && !isVid && !isDoc;
     return true;
   });
   const filteredBoards = filter === 'all' || filter === 'apps' ? boards : [];
@@ -275,21 +297,23 @@ export function CollectionWorkspace({
                   <FolderTree size={13} aria-hidden="true" />
                   <span>{copy.collectionDeviceFiles}</span>
                 </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  aria-label={docked ? copy.navExpandFull : copy.navDockSplit}
-                  data-tooltip={docked ? copy.navExpandFull : copy.navDockSplit}
-                  onClick={onToggleDock}
-                >
-                  {docked ? (
-                    <Maximize2 size={17} aria-hidden="true" />
-                  ) : (
-                    <PanelRight size={17} aria-hidden="true" />
-                  )}
-                </button>
+                {allowDockSplit ? (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={docked ? copy.navExpandFull : copy.navDockSplit}
+                    data-tooltip={docked ? copy.navExpandFull : copy.navDockSplit}
+                    onClick={onToggleDock}
+                  >
+                    {docked ? (
+                      <Maximize2 size={17} aria-hidden="true" />
+                    ) : (
+                      <PanelRight size={17} aria-hidden="true" />
+                    )}
+                  </button>
+                ) : null}
               </>
-            ) : (
+            ) : allowDockSplit ? (
               <button
                 type="button"
                 className="icon-btn"
@@ -303,7 +327,7 @@ export function CollectionWorkspace({
                   <PanelRight size={17} aria-hidden="true" />
                 )}
               </button>
-            )}
+            ) : null}
           </div>
         </header>
 
@@ -341,7 +365,22 @@ export function CollectionWorkspace({
                   >
                     {appModeLabel}
                   </span>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {onEditAppInChat ? (
+                      <button
+                        type="button"
+                        onClick={() => onEditAppInChat(activeBoard.title)}
+                        className="rounded-full px-3 py-1.5 text-xs inline-flex items-center gap-1.5 border-0 cursor-pointer"
+                        style={{
+                          background: 'var(--ailora-surface-elevated)',
+                          border: '1px solid var(--ailora-border-subtle)',
+                          color: 'var(--ailora-text-primary)',
+                        }}
+                      >
+                        <Sparkles size={12} aria-hidden="true" />
+                        <span>{copy.editAppBtn}</span>
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       onClick={() => onCiteToChat(`> 关于应用「${activeBoard.title}」：\n`)}
@@ -629,39 +668,62 @@ export function CollectionWorkspace({
         ) : (
           /* Collection Grid + Apps Shelf */
           <div className="space-y-5">
-            <div className="flex flex-wrap gap-1.5">
-              {(
-                [
-                  ['all', locale === 'en-US' ? 'All' : '全部'],
-                  ['apps', locale === 'en-US' ? 'Apps' : '应用'],
-                  ['docs', locale === 'en-US' ? 'Docs' : '文档'],
-                  ['images', locale === 'en-US' ? 'Images' : '图片'],
-                  ['videos', locale === 'en-US' ? 'Videos' : '视频'],
-                ] as const
-              ).map(([key, label]) => (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    ['all', locale === 'en-US' ? 'All' : '全部'],
+                    ['apps', locale === 'en-US' ? 'Apps' : '应用'],
+                    ['docs', locale === 'en-US' ? 'Docs' : '文档'],
+                    ['images', locale === 'en-US' ? 'Images' : '图片'],
+                    ['videos', locale === 'en-US' ? 'Videos' : '视频'],
+                    ['files', locale === 'en-US' ? 'Files' : '文件'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setFilter(key)}
+                    className="rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer transition-colors"
+                    style={{
+                      background:
+                        filter === key
+                          ? 'var(--ailora-surface-subtle)'
+                          : 'var(--ailora-surface-paper)',
+                      color:
+                        filter === key
+                          ? 'var(--ailora-text-primary)'
+                          : 'var(--ailora-text-secondary)',
+                      border:
+                        filter === key
+                          ? '1.5px solid var(--ailora-accent-seal)'
+                          : '1px solid var(--ailora-border-subtle)',
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1">
                 <button
-                  key={key}
                   type="button"
-                  onClick={() => setFilter(key)}
-                  className="rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer transition-colors"
-                  style={{
-                    background:
-                      filter === key
-                        ? 'var(--ailora-surface-subtle)'
-                        : 'var(--ailora-surface-paper)',
-                    color:
-                      filter === key
-                        ? 'var(--ailora-text-primary)'
-                        : 'var(--ailora-text-secondary)',
-                    border:
-                      filter === key
-                        ? '1.5px solid var(--ailora-accent-seal)'
-                        : '1px solid var(--ailora-border-subtle)',
-                  }}
+                  onClick={() => setViewMode('grid')}
+                  aria-label={locale === 'en-US' ? 'Grid view' : '网格视图'}
+                  aria-pressed={viewMode === 'grid'}
+                  className="icon-btn min-w-[34px] min-h-[34px]"
                 >
-                  {label}
+                  <LayoutGrid size={15} aria-hidden="true" />
                 </button>
-              ))}
+                <button
+                  type="button"
+                  onClick={() => setViewMode('list')}
+                  aria-label={locale === 'en-US' ? 'List view' : '列表视图'}
+                  aria-pressed={viewMode === 'list'}
+                  className="icon-btn min-w-[34px] min-h-[34px]"
+                >
+                  <List size={15} aria-hidden="true" />
+                </button>
+              </div>
             </div>
 
             {/* Apps Section */}
@@ -821,14 +883,25 @@ export function CollectionWorkspace({
                   : '这里还空着，上传文件或新建应用后会安静收在这里'}
               </div>
             ) : filteredItems.length > 0 ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              <div
+                className={
+                  viewMode === 'grid'
+                    ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3'
+                    : 'space-y-2'
+                }
+              >
                 {filteredItems.map((item) => {
                   const isImg = item.mime_type.startsWith('image/');
                   const isVid = item.mime_type.startsWith('video/');
+                  const fromChat = Boolean(item.tags_json?.includes('chat_attachment'));
                   return (
                     <div
                       key={item.id}
-                      className="rounded-2xl p-3.5 flex flex-col justify-between gap-2.5"
+                      className={
+                        viewMode === 'grid'
+                          ? 'rounded-2xl p-3.5 flex flex-col justify-between gap-2.5'
+                          : 'rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3'
+                      }
                       style={{
                         background: 'var(--ailora-surface-paper)',
                         border: '1px solid var(--ailora-border-subtle)',
@@ -837,23 +910,31 @@ export function CollectionWorkspace({
                       <button
                         type="button"
                         onClick={() => setSelectedItemId(item.id)}
-                        className="text-left border-0 bg-transparent p-0 cursor-pointer space-y-2"
+                        className={
+                          viewMode === 'grid'
+                            ? 'text-left border-0 bg-transparent p-0 cursor-pointer space-y-2'
+                            : 'text-left border-0 bg-transparent p-0 cursor-pointer flex items-center gap-3 min-w-0 flex-1'
+                        }
                         style={{ color: 'var(--ailora-text-primary)' }}
                       >
                         {isImg ? (
                           <img
                             src={`/api/library/${encodeURIComponent(item.id)}/raw`}
                             alt={item.title}
-                            className="w-full h-32 object-cover rounded-xl"
+                            className={
+                              viewMode === 'grid'
+                                ? 'w-full h-32 object-cover rounded-xl'
+                                : 'w-11 h-11 object-cover rounded-lg shrink-0'
+                            }
                           />
                         ) : null}
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
                           {isImg ? (
-                            <ImageIcon size={14} aria-hidden="true" />
+                            <ImageIcon size={14} aria-hidden="true" className="shrink-0" />
                           ) : isVid ? (
-                            <Film size={14} aria-hidden="true" />
+                            <Film size={14} aria-hidden="true" className="shrink-0" />
                           ) : (
-                            <FileText size={14} aria-hidden="true" />
+                            <FileText size={14} aria-hidden="true" className="shrink-0" />
                           )}
                           <span className="ailora-serif text-sm font-medium truncate">
                             {item.title}
@@ -861,9 +942,23 @@ export function CollectionWorkspace({
                         </div>
                       </button>
 
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span style={{ color: 'var(--ailora-text-muted)' }}>
-                          {formatDeskDate(item.created_at, locale, timezone)}
+                      <div className="flex items-center justify-between gap-2 text-[11px] shrink-0">
+                        <span
+                          className="flex items-center gap-1.5"
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                        >
+                          {fromChat ? (
+                            <span
+                              className="rounded-full px-1.5 py-0.5 text-[10px]"
+                              style={{
+                                background: 'var(--ailora-surface-subtle)',
+                                color: 'var(--ailora-text-secondary)',
+                              }}
+                            >
+                              {locale === 'en-US' ? 'From chat' : '来自对话'}
+                            </span>
+                          ) : null}
+                          <span>{formatDeskDate(item.created_at, locale, timezone)}</span>
                         </span>
                         <button
                           type="button"

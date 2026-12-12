@@ -137,7 +137,10 @@ export function startAiloraServer(
   runWorker = new BuiltInRunWorker(db, runStore, gateway, () => {
     wsHub.flushPendingEvents();
   });
-  const router = new DualModeTurnRouter(db, runStore, steward, gateway, wsHub, triggerRunDrain);
+  const router = new DualModeTurnRouter(db, runStore, steward, gateway, wsHub, triggerRunDrain, {
+    dataDir: config.dataDir,
+    projector,
+  });
 
   const moduleDir = dirname(fileURLToPath(import.meta.url));
   const staticCandidates = [

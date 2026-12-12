@@ -123,7 +123,7 @@
       "properties": {
         "poster_image": {
           "type": "string",
-          "pattern": "^(?:library|assets)/[a-zA-Z0-9._/-]+\\.(?:png|jpg|jpeg|webp)$"
+          "pattern": "^(?:library|assets)/[a-zA-Z0-9._/-]+\\.(?:png|jpg|jpeg|webp|svg)$"
         },
         "loop_video": {
           "type": "string",

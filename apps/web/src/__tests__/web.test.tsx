@@ -25,6 +25,12 @@ function makeDefaultApiFixtures() {
         interrupts_today: 0,
       },
       theme_id: 'cotton-paper',
+      ui_prefs: {
+        font_scale: 'comfortable',
+        quiet_hours_start: '00:00',
+        quiet_hours_end: '00:00',
+        max_proactive_per_day: 3,
+      },
     },
     character: {
       character: {
@@ -256,6 +262,24 @@ function makeDefaultApiFixtures() {
           },
         ],
       },
+      studio: {
+        profiles: [
+          {
+            id: 'prof_1',
+            name: 'DeepSeek 主力',
+            provider: 'openai_compatible',
+            modelId: 'deepseek-chat',
+            credentialHandle: 'cred://custom',
+            baseUrl: 'https://api.deepseek.com/v1',
+            reasoningEffort: 'default',
+            inputCostPer1M: 0,
+            outputCostPer1M: 0,
+          },
+        ],
+        defaultProfileId: 'prof_1',
+        assignments: { dialogue: 'prof_1' },
+        mediaGeneration: null,
+      },
     },
   };
 }
@@ -264,6 +288,7 @@ describe('Ailora v9.0 Web App', () => {
   beforeEach(() => {
     window.localStorage.clear();
     window.history.replaceState({}, '', '/');
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
 
     Object.defineProperty(navigator, 'language', {
       configurable: true,
@@ -341,9 +366,15 @@ describe('Ailora v9.0 Web App', () => {
       }
       if (url.includes('/messages') && method === 'POST') {
         const body = JSON.parse(String(init?.body ?? '{}')) as { text: string };
+        const tid = url.split('/threads/')[1]?.split('/')[0] ?? 'thread_main';
+        if (tid === 'thread_main' && body.text === '按年份归类') {
+          fixtures.messagesByThread.thread_main = (
+            fixtures.messagesByThread.thread_main ?? []
+          ).filter((m) => m.id !== 'msg_slip_choice');
+        }
         const reply = {
           id: `msg_${Date.now()}`,
-          thread_id: 'thread_main',
+          thread_id: tid,
           role: 'user',
           content_json: JSON.stringify({ text: body.text }),
           client_mutation_id: null,
@@ -351,6 +382,7 @@ describe('Ailora v9.0 Web App', () => {
           unread: 0,
           created_at: '2026-12-12T08:10:00.000Z',
         };
+        fixtures.messagesByThread[tid] = [...(fixtures.messagesByThread[tid] ?? []), reply];
         return jsonResponse({ deduplicated: false, kind: 'direct_reply', userMessage: reply });
       }
       if (url === '/api/runs') return jsonResponse({ items: fixtures.runs });
@@ -452,9 +484,13 @@ describe('Ailora v9.0 Web App', () => {
       expect(document.body.textContent).not.toContain(forbidden);
     }
 
-    // Centered top caption uses user-configured display_name ('清和') and ribbon is initially collapsed
+    // Pending slip triggers 'wait' presence ('等你点个头'); answering it dismisses the slip and restores display_name ('清和')
     const topCaption = container.querySelector('.top-companion-caption') as HTMLElement;
-    expect(topCaption.textContent).toBe('清和');
+    expect(topCaption.textContent).toBe('等你点个头');
+    fireEvent.click(screen.getByRole('button', { name: '按年份归类' }));
+    await waitFor(() => {
+      expect(topCaption.textContent).toBe('清和');
+    });
     const ribbon = container.querySelector('.bookmark-ribbon') as HTMLElement;
     expect(ribbon.dataset.open).toBe('false');
 
@@ -465,6 +501,12 @@ describe('Ailora v9.0 Web App', () => {
     expect(screen.getByRole('button', { name: '关注' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '收藏' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '新建应用' })).toBeTruthy();
+
+    // Outside pointer click folds ribbon cleanly, then Click 1 reopens it
+    fireEvent.mouseDown(document.body);
+    expect(ribbon.dataset.open).toBe('false');
+    fireEvent.click(trigger);
+    expect(ribbon.dataset.open).toBe('true');
 
     // Ribbon + idempotently seeds '我要创建一个应用关于 ' (twice -> still once)
     const composer = document.getElementById('ailoraComposer') as HTMLTextAreaElement;
@@ -526,27 +568,59 @@ describe('Ailora v9.0 Web App', () => {
     fireEvent.click(within(docDialog).getByRole('button', { name: '取消' }));
     fireEvent.click(within(docDialog).getByRole('button', { name: '收合' }));
 
-    // Close Left Companion Panel so top companion returns
+    // Close Left Companion Panel so top companion & calm folded state return, then Click 1 reopens ribbon
     fireEvent.click(within(panel).getByRole('button', { name: '收合' }));
     expect(panel.dataset.open).toBe('false');
+    expect(ribbon.dataset.open).toBe('false');
+    fireEvent.click(trigger);
+    expect(ribbon.dataset.open).toBe('true');
 
-    // Dialogue button on ribbon opens Main + Branch popover
+    // Dialogue button on ribbon opens Main + Branch popover with 1-click Start New Branch
     fireEvent.click(screen.getByRole('button', { name: '对话' }));
     expect(screen.getByText('主线')).toBeTruthy();
     expect(screen.getByText('读书随笔')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '开启新支线' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '开启新支线' }));
+    await waitFor(() => {
+      expect(fixtures.threads.some((t) => t.id === 'thread_new')).toBe(true);
+    });
+    // Switch back to 主线 so both branch navigation and main messages are verified
+    fireEvent.click(screen.getByRole('button', { name: '对话' }));
+    fireEvent.click(screen.getByText('主线'));
+    await waitFor(() => {
+      expect(screen.getByText('昨夜案头归拢妥帖，只留一盏纸灯。')).toBeTruthy();
+    });
 
-    // Switch to Watch workspace & toggle Split-Dock mode
+    // Switch to Watch workspace -> starter category modal -> toggle desktop Split-Dock mode
     fireEvent.click(screen.getByRole('button', { name: '关注' }));
     await waitFor(() => {
       expect(screen.getByText('追踪新版发布时间')).toBeTruthy();
+      expect(screen.getByText('健康与作息')).toBeTruthy();
     });
+    fireEvent.click(screen.getByRole('button', { name: '健康与作息' }));
+    const starterDlg = await waitFor(() => {
+      expect(screen.getByRole('button', { name: '立即开始' })).toBeTruthy();
+      return document.querySelector('dialog[open]') as HTMLDialogElement;
+    });
+    fireEvent.click(within(starterDlg).getAllByRole('button', { name: '收合' })[0]!);
+
     const deskWorkspace = container.querySelector('.desk-workspace') as HTMLElement;
     expect(deskWorkspace.dataset.split).toBe('false');
     fireEvent.click(screen.getByRole('button', { name: '并排对照' }));
     expect(deskWorkspace.dataset.split).toBe('true');
-    // In split mode, main chat & watch workspace are side by side
+    // In split mode, draggable resizer is rendered and chat & watch are side by side
+    expect(container.querySelector('.split-resizer')).toBeTruthy();
     expect(screen.getByText('昨夜案头归拢妥帖，只留一盏纸灯。')).toBeTruthy();
     expect(screen.getByText('追踪新版发布时间')).toBeTruthy();
+
+    // Narrow mobile viewport disables split mode completely
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+    fireEvent(window, new Event('resize'));
+    await waitFor(() => {
+      expect(deskWorkspace.dataset.split).toBe('false');
+    });
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
+    fireEvent(window, new Event('resize'));
 
     // Verify bundled Noto Serif SC token & elevated surface separation in light theme
     expect(document.documentElement.style.getPropertyValue('--ailora-font-serif')).toContain(
@@ -576,24 +650,33 @@ describe('Ailora v9.0 Web App', () => {
     });
     expect(boardIframe.getAttribute('srcdoc')).toContain('Tea Journal Board');
 
-    // Open Settings -> Appearance (dark theme surface hierarchy & custom switches), Models & Devices
+    // Open Settings -> Appearance, Models (multi-profile + scenario assignment), Memory & Rhythm, Devices
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
     const settingsDlg = await waitFor(() => {
       const dlg = document.querySelector('dialog[open]');
       expect(dlg).toBeTruthy();
       return dlg as HTMLDialogElement;
     });
-    expect(within(settingsDlg).getAllByRole('switch').length).toBe(2);
+    expect(within(settingsDlg).getAllByRole('switch').length).toBe(1);
+    fireEvent.click(within(settingsDlg).getByRole('button', { name: /大字/ }));
+    expect(document.documentElement.dataset.fontScale).toBe('large');
+    fireEvent.click(within(settingsDlg).getByRole('button', { name: /舒展/ }));
     fireEvent.click(within(settingsDlg).getByRole('button', { name: /夜读/ }));
     expect(document.documentElement.style.getPropertyValue('--ailora-surface-elevated')).not.toBe(
       document.documentElement.style.getPropertyValue('--ailora-surface-canvas'),
     );
     fireEvent.click(within(settingsDlg).getByRole('button', { name: /棉纸/ }));
 
-    fireEvent.click(within(settingsDlg).getByRole('tab', { name: '模型' }));
+    fireEvent.click(within(settingsDlg).getByRole('tab', { name: '模型与能力' }));
     expect(within(settingsDlg).getByRole('button', { name: 'DeepSeek' })).toBeTruthy();
     expect(within(settingsDlg).getByText('模型名称')).toBeTruthy();
+    expect(within(settingsDlg).getByText('思索深度')).toBeTruthy();
+    fireEvent.click(within(settingsDlg).getByRole('button', { name: '按事项分派不同模型' }));
+    expect(within(settingsDlg).getByText('日常聊天与陪伴')).toBeTruthy();
     expect(settingsDlg.textContent).not.toMatch(/Vault|cred:\/\/|Balanced|Fast & Cheap/i);
+
+    fireEvent.click(within(settingsDlg).getByRole('tab', { name: '记忆与分寸' }));
+    expect(within(settingsDlg).getByText('夜间静谧时段')).toBeTruthy();
 
     fireEvent.click(within(settingsDlg).getByRole('tab', { name: '设备与数据' }));
     expect(within(settingsDlg).getByText('当前设备')).toBeTruthy();

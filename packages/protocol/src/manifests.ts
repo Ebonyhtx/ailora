@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { CredentialHandleSchema, RiskTierSchema } from './runs.js';
 
-const LibraryMediaImageRegex = /^(?:library|assets)\/[a-zA-Z0-9._/-]+\.(?:png|jpg|jpeg|webp)$/;
+const LibraryMediaImageRegex = /^(?:library|assets)\/[a-zA-Z0-9._/-]+\.(?:png|jpg|jpeg|webp|svg)$/;
 const LibraryMediaVideoRegex = /^(?:library|assets)\/[a-zA-Z0-9._/-]+\.(?:mp4|webm)$/;
 const LibraryAnimatedWebpRegex = /^(?:library|assets)\/[a-zA-Z0-9._/-]+\.webp$/;
 

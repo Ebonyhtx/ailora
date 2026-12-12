@@ -38,6 +38,14 @@ export interface EphemeralSlipPayload {
   readonly status?: 'pending' | 'approved' | 'denied' | 'expired' | 'resolved' | undefined;
 }
 
+export interface MessageAttachmentRef {
+  readonly library_item_id: string;
+  readonly title: string;
+  readonly mime_type: string;
+  readonly artifact_kind: string;
+  readonly bytes: number;
+}
+
 export interface MessageRecord {
   readonly id: string;
   readonly thread_id: string;
@@ -207,6 +215,7 @@ export interface LibraryItemRecord {
     'markdown' | 'table' | 'code_diff' | 'mermaid' | 'html_preview' | 'media' | 'file';
   readonly mime_type: string;
   readonly bytes: number;
+  readonly tags_json?: string | undefined;
   readonly created_at: string;
 }
 
@@ -283,19 +292,38 @@ export interface CompanionVideoSetting {
 
 export type PresetAvatarId = 'companion' | 'orb' | 'cat' | 'bot' | 'fox' | 'moon';
 
+export interface AvatarStateMedia {
+  readonly poster_image: string;
+  readonly loop_video?: string | undefined;
+  readonly animated_webp?: string | undefined;
+}
+
+export interface CharacterAvatarConfig {
+  readonly kind: 'preset' | 'custom_file';
+  readonly preset_id?: PresetAvatarId | undefined;
+  readonly file_path?: string | undefined;
+  readonly video_companion_enabled: boolean;
+  readonly states?: Readonly<Partial<Record<PresenceState, AvatarStateMedia>>> | undefined;
+}
+
 export interface CharacterViewState {
   readonly character: {
     readonly display_name: string;
-    readonly avatar: {
-      readonly kind: 'preset' | 'custom_file';
-      readonly preset_id?: PresetAvatarId | undefined;
-      readonly video_companion_enabled: boolean;
-    };
+    readonly avatar: CharacterAvatarConfig;
   };
   readonly style_note: string;
 }
 
 export type ProviderKind = 'openai' | 'anthropic' | 'google' | 'openai_compatible';
+export type ReasoningEffort = 'default' | 'off' | 'low' | 'medium' | 'high';
+export type FontScale = 'compact' | 'comfortable' | 'large';
+
+export interface UiPrefs {
+  readonly font_scale: FontScale;
+  readonly quiet_hours_start: string;
+  readonly quiet_hours_end: string;
+  readonly max_proactive_per_day: number;
+}
 
 export interface ModelRouteConfig {
   readonly provider: ProviderKind;
@@ -303,8 +331,47 @@ export interface ModelRouteConfig {
   readonly credentialHandle: string;
   readonly baseUrl?: string | undefined;
   readonly allowPrivateHost?: boolean | undefined;
+  readonly reasoningEffort?: ReasoningEffort | undefined;
   readonly inputCostPer1M: number;
   readonly outputCostPer1M: number;
+}
+
+export interface ModelProfile {
+  readonly id: string;
+  readonly name: string;
+  readonly provider: ProviderKind;
+  readonly modelId: string;
+  readonly credentialHandle: string;
+  readonly baseUrl?: string | undefined;
+  readonly allowPrivateHost?: boolean | undefined;
+  readonly reasoningEffort?: ReasoningEffort | undefined;
+  readonly inputCostPer1M: number;
+  readonly outputCostPer1M: number;
+  readonly cacheReadCostPer1M?: number | undefined;
+}
+
+export interface ScenarioAssignments {
+  readonly dialogue?: string | null | undefined;
+  readonly creation?: string | null | undefined;
+  readonly steward?: string | null | undefined;
+  readonly watch?: string | null | undefined;
+  readonly quick?: string | null | undefined;
+}
+
+export interface MediaGenerationConfig {
+  readonly enabled: boolean;
+  readonly provider: 'openai' | 'openai_compatible';
+  readonly modelId: string;
+  readonly credentialHandle: string;
+  readonly baseUrl?: string | undefined;
+  readonly allowPrivateHost?: boolean | undefined;
+}
+
+export interface ModelStudioConfig {
+  readonly profiles: readonly ModelProfile[];
+  readonly defaultProfileId: string | null;
+  readonly assignments: ScenarioAssignments;
+  readonly mediaGeneration?: MediaGenerationConfig | null | undefined;
 }
 
 export interface TierCatalogConfig {
@@ -318,6 +385,7 @@ export interface ModelConfigState {
   readonly vault_unlocked: boolean;
   readonly configured_handles: readonly string[];
   readonly catalog: TierCatalogConfig;
+  readonly studio?: ModelStudioConfig | undefined;
 }
 
 export interface UsageSummaryItem {

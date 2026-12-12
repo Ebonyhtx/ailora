@@ -143,8 +143,92 @@ export function sanitizeBoardHtml(rawHtml: string): string {
     .trim();
 }
 
+export function extractCleanBoardHtml(rawText: string): string | null {
+  let text = rawText.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '').trim();
+
+  // Strip unclosed leading <think> block if an HTML tag follows cleanly
+  if (/^<think\b/i.test(text)) {
+    const htmlStart = text.search(/<!doctype|<html|<style|<article|<section|<div|<main/i);
+    if (htmlStart > 0) {
+      text = text.slice(htmlStart).trim();
+    } else {
+      return null;
+    }
+  }
+
+  // Extract fenced code block if the model wrapped HTML in prose + ```html
+  const fenceMatch = text.match(/```(?:html|htm)?\s*\n?([\s\S]*?)```/i);
+  if (fenceMatch?.[1]) {
+    text = fenceMatch[1].trim();
+  } else {
+    text = text
+      .replace(/^```html?\s*/i, '')
+      .replace(/```$/i, '')
+      .trim();
+  }
+
+  if (text.length < 32 || !text.includes('<')) {
+    return null;
+  }
+
+  // If the model produced a complete <html> document, preserve <style> from <head> + <body> contents
+  const headStyles = [...text.matchAll(/<style\b[^>]*>[\s\S]*?<\/style>/gi)].map((m) => m[0]);
+  const bodyMatch = text.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
+  if (bodyMatch?.[1]) {
+    const bodyInner = bodyMatch[1].trim();
+    const bodyHasStyles = /<style\b/i.test(bodyInner);
+    const missingStyles = bodyHasStyles
+      ? ''
+      : headStyles.filter((s) => !bodyInner.includes(s)).join('\n');
+    return `${missingStyles ? `${missingStyles}\n` : ''}${bodyInner}`.trim();
+  }
+
+  return text;
+}
+
+export async function generateBoardHtmlWithGateway(params: {
+  readonly gateway: ModelGateway;
+  readonly title: string;
+  readonly purpose: string;
+  readonly existingHtml?: string | undefined;
+  readonly traceId: string;
+  readonly runId?: string | undefined;
+}): Promise<string> {
+  const { gateway, title, purpose, existingHtml, traceId, runId } = params;
+  let html = buildFallbackBoardTemplate(title, purpose);
+  if (gateway.isTierReady('deep') || gateway.isTierReady('balanced')) {
+    try {
+      const gen = await gateway.generateText({
+        tier: 'deep',
+        scenario: 'creation',
+        plane: 'orchestrator',
+        traceId,
+        ...(runId !== undefined ? { runId } : {}),
+        system: [
+          'Return ONLY self-contained HTML (<style> + markup + <script>) with zero markdown fences and zero prose outside the HTML.',
+          'Never include external CDN links, external scripts, or external URLs.',
+          'Design with calm warm paper aesthetics using CSS vars --surface-canvas, --surface-paper, --text-primary, --text-secondary, --accent-seal, --border-subtle.',
+          'You may persist state with window.ailoraBoard.updateState(obj) and initial window.__AILORA_BOARD_STATE__, and send excerpts back to chat via window.ailoraBoard.citeToChat(text).',
+          'Build complete, genuinely usable interactive UI (real buttons, keyboard/click logic, visible state, clear layout) — never placeholder lists.',
+        ].join(' '),
+        prompt: existingHtml
+          ? `Update and improve the existing interactive micro-app "${title}".\nRequested changes: ${purpose}\n\nExisting HTML:\n${existingHtml.slice(0, 12_000)}`
+          : `Create a clean, fully functional, warm tactile interactive HTML micro-app titled "${title}" for: ${purpose}`,
+        maxOutputTokens: 8192,
+      });
+      const extracted = extractCleanBoardHtml(gen.text);
+      if (extracted) {
+        html = sanitizeBoardHtml(extracted);
+      }
+    } catch {
+      // Fallback cleanly to deterministic domain template
+    }
+  }
+  return sanitizeBoardHtml(html);
+}
+
 function buildFallbackBoardTemplate(title: string, purpose: string): string {
-  const lower = purpose.toLowerCase();
+  const lower = `${title} ${purpose}`.toLowerCase();
   const esc = (s: string) =>
     s.replace(/[<>&"']/g, (ch) => {
       const m: Record<string, string> = {
@@ -156,6 +240,123 @@ function buildFallbackBoardTemplate(title: string, purpose: string): string {
       };
       return m[ch] ?? ch;
     });
+
+  if (/计算器|calc|算术|加减乘除/.test(lower)) {
+    return `<style>
+  .calc-shell{max-width:340px;margin:8px auto;padding:18px;border-radius:18px;background:var(--surface-paper);border:1px solid var(--border-subtle);font-family:inherit}
+  .calc-screen{padding:14px 16px;border-radius:14px;background:var(--surface-canvas);border:1px solid var(--border-subtle);text-align:right;margin-bottom:14px}
+  .calc-expr{min-height:18px;font-size:12px;color:var(--text-secondary)}
+  .calc-val{font-size:28px;font-weight:600;word-break:break-all;margin-top:4px;font-family:var(--ailora-font-mono,monospace)}
+  .calc-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+  .calc-btn{padding:12px 0;border-radius:12px;border:1px solid var(--border-subtle);background:var(--surface-canvas);color:var(--text-primary);font-size:15px;cursor:pointer}
+  .calc-btn.op{color:var(--accent-seal);font-weight:600}
+  .calc-btn.eq{background:var(--accent-seal);color:#fff;border-color:var(--accent-seal);grid-column:span 2;font-weight:600}
+</style>
+<div class="calc-shell">
+  <div class="calc-screen"><div class="calc-expr" id="expr"></div><div class="calc-val" id="val">0</div></div>
+  <div class="calc-grid">
+    <button class="calc-btn op" type="button" onclick="clr()">AC</button>
+    <button class="calc-btn op" type="button" onclick="del()">⌫</button>
+    <button class="calc-btn op" type="button" onclick="op('%')">%</button>
+    <button class="calc-btn op" type="button" onclick="op('/')">÷</button>
+    <button class="calc-btn" type="button" onclick="num('7')">7</button>
+    <button class="calc-btn" type="button" onclick="num('8')">8</button>
+    <button class="calc-btn" type="button" onclick="num('9')">9</button>
+    <button class="calc-btn op" type="button" onclick="op('*')">×</button>
+    <button class="calc-btn" type="button" onclick="num('4')">4</button>
+    <button class="calc-btn" type="button" onclick="num('5')">5</button>
+    <button class="calc-btn" type="button" onclick="num('6')">6</button>
+    <button class="calc-btn op" type="button" onclick="op('-')">−</button>
+    <button class="calc-btn" type="button" onclick="num('1')">1</button>
+    <button class="calc-btn" type="button" onclick="num('2')">2</button>
+    <button class="calc-btn" type="button" onclick="num('3')">3</button>
+    <button class="calc-btn op" type="button" onclick="op('+')">+</button>
+    <button class="calc-btn" type="button" onclick="num('0')">0</button>
+    <button class="calc-btn" type="button" onclick="num('.')">.</button>
+    <button class="calc-btn eq" type="button" onclick="eq()">=</button>
+  </div>
+  <div style="margin-top:12px;display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--text-secondary)">
+    <span id="hist"></span>
+    <button class="calc-btn" style="padding:6px 12px;font-size:12px" type="button" onclick="cite()">记入对话</button>
+  </div>
+</div>
+<script>
+  var s = window.__AILORA_BOARD_STATE__ || {};
+  var expr = typeof s.expr === 'string' ? s.expr : '';
+  var cur = typeof s.cur === 'string' ? s.cur : '0';
+  var lastHist = typeof s.lastHist === 'string' ? s.lastHist : '';
+  function draw(){ document.getElementById('expr').textContent = expr; document.getElementById('val').textContent = cur; document.getElementById('hist').textContent = lastHist; }
+  function save(){ if(window.ailoraBoard) window.ailoraBoard.updateState({expr:expr,cur:cur,lastHist:lastHist}); }
+  function num(ch){ if(cur==='0'&&ch!=='.') cur=ch; else if(!(ch==='.'&&cur.includes('.'))) cur+=ch; draw(); }
+  function op(o){ expr = (expr ? expr + ' ' : '') + cur + ' ' + o; cur = '0'; draw(); }
+  function clr(){ expr=''; cur='0'; draw(); save(); }
+  function del(){ cur = cur.length > 1 ? cur.slice(0,-1) : '0'; draw(); }
+  function eq(){
+    try {
+      var full = (expr ? expr + ' ' : '') + cur;
+      if (!/^[0-9.+\\-*/%()\\s]+$/.test(full)) return;
+      var ans = Function('"use strict";return (' + full + ')')();
+      if (typeof ans === 'number' && Number.isFinite(ans)) {
+        lastHist = full + ' = ' + ans; expr = ''; cur = String(Math.round(ans * 1e10) / 1e10);
+        draw(); save();
+      }
+    } catch {}
+  }
+  function cite(){ if(window.ailoraBoard) window.ailoraBoard.citeToChat('计算结果：' + (lastHist || cur)); }
+  draw();
+</script>`;
+  }
+
+  if (/随机|抽签|转盘|决定|骰子|random|dice|wheel|pick/.test(lower)) {
+    return `<style>
+  .rnd-shell{max-width:460px;margin:8px auto;padding:18px;border-radius:18px;background:var(--surface-paper);border:1px solid var(--border-subtle)}
+  .rnd-result{margin:14px 0;padding:20px;border-radius:14px;background:var(--surface-canvas);border:1px solid var(--border-subtle);text-align:center;font-size:24px;font-weight:600;color:var(--accent-seal);min-height:72px;display:flex;align-items:center;justify-content:center}
+  .rnd-row{display:flex;gap:8px;margin-bottom:10px}
+  .rnd-chip{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:999px;background:var(--surface-canvas);border:1px solid var(--border-subtle);font-size:13px;margin:4px}
+</style>
+<div class="rnd-shell">
+  <p style="margin:0 0 8px;color:var(--text-secondary);font-size:13px">${esc(purpose)}</p>
+  <div class="rnd-result" id="picked">点一下试试看</div>
+  <div class="rnd-row">
+    <button type="button" onclick="pickOne()" style="flex:1;padding:10px;border-radius:12px;border:0;background:var(--accent-seal);color:#fff;cursor:pointer;font-size:14px">随机抽一个</button>
+    <button type="button" onclick="citePicked()" style="padding:10px 14px;border-radius:12px;border:1px solid var(--border-subtle);background:var(--surface-canvas);color:var(--text-primary);cursor:pointer;font-size:13px">记入对话</button>
+  </div>
+  <div class="rnd-row" style="margin-top:14px">
+    <input id="optIn" type="text" placeholder="添加选项…" style="flex:1;padding:8px 12px;border-radius:10px;border:1px solid var(--border-subtle);background:var(--surface-canvas);color:var(--text-primary)" />
+    <button type="button" onclick="addOpt()" style="padding:8px 14px;border-radius:10px;border:1px solid var(--border-subtle);background:var(--surface-canvas);color:var(--text-primary);cursor:pointer">添上</button>
+  </div>
+  <div id="opts"></div>
+</div>
+<script>
+  var st = window.__AILORA_BOARD_STATE__ || {};
+  var opts = Array.isArray(st.opts) && st.opts.length ? st.opts.slice() : ['散步十五分钟', '泡一杯热茶', '读几页书', '早点休息'];
+  var lastPicked = typeof st.lastPicked === 'string' ? st.lastPicked : '';
+  function sync(){
+    var box = document.getElementById('opts'); box.innerHTML = '';
+    opts.forEach(function(item, idx){
+      var span = document.createElement('span'); span.className='rnd-chip';
+      span.textContent = item + ' ';
+      var x = document.createElement('button'); x.type='button'; x.textContent='×';
+      x.style.cssText='border:0;background:transparent;cursor:pointer;color:var(--text-secondary);padding:0 2px';
+      x.onclick=function(){ opts.splice(idx,1); sync(); save(); };
+      span.appendChild(x); box.appendChild(span);
+    });
+    if(lastPicked) document.getElementById('picked').textContent = lastPicked;
+  }
+  function save(){ if(window.ailoraBoard) window.ailoraBoard.updateState({opts:opts,lastPicked:lastPicked}); }
+  function addOpt(){ var el=document.getElementById('optIn'); var v=(el.value||'').trim(); if(!v)return; opts.push(v); el.value=''; sync(); save(); }
+  function pickOne(){
+    if(!opts.length) return;
+    var el=document.getElementById('picked'); var step=0;
+    var timer=setInterval(function(){
+      step++; el.textContent = opts[Math.floor(Math.random()*opts.length)];
+      if(step>=10){ clearInterval(timer); lastPicked = el.textContent; save(); }
+    }, 55);
+  }
+  function citePicked(){ if(window.ailoraBoard && lastPicked) window.ailoraBoard.citeToChat('在「${esc(title)}」里抽到了：' + lastPicked); }
+  sync();
+</script>`;
+  }
 
   if (/番茄|专注|计时|timer|pomodoro/.test(lower)) {
     return `<article>
@@ -533,30 +734,13 @@ export class BuiltInRunWorker {
       idempotencyKey: `${run.id}:design`,
     });
 
-    let html = buildFallbackBoardTemplate(shortTitle, purpose);
-    if (this.gateway.isTierReady('balanced')) {
-      try {
-        const gen = await this.gateway.generateText({
-          tier: 'balanced',
-          plane: 'orchestrator',
-          traceId: run.trace_id,
-          runId: run.id,
-          system:
-            'Generate ONLY clean self-contained HTML+CSS+<script> snippet (no markdown fences, no external URLs, use CSS vars --surface-paper, --text-primary, --accent-seal, and optionally call window.ailoraBoard.citeToChat(text)).',
-          prompt: `Create a warm, quiet, tactile interactive HTML micro-board for: ${purpose}`,
-          maxOutputTokens: 1600,
-        });
-        const stripped = gen.text
-          .replace(/^```html?\s*/i, '')
-          .replace(/```$/i, '')
-          .trim();
-        if (stripped.length > 20) {
-          html = sanitizeBoardHtml(stripped);
-        }
-      } catch {
-        // Use clean deterministic interactive template if model call fails
-      }
-    }
+    const html = await generateBoardHtmlWithGateway({
+      gateway: this.gateway,
+      title: shortTitle,
+      purpose,
+      traceId: run.trace_id,
+      runId: run.id,
+    });
 
     this.store.completeStep(step1.step.id, {
       step_id: 'design',

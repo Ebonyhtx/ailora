@@ -6,7 +6,34 @@ import {
   type ThemePreference,
 } from '@ailora/design-tokens';
 
+import type { FontScale } from './types.js';
+
 export const THEME_PREF_STORAGE_KEY = 'ailora_theme_pref';
+export const FONT_SCALE_STORAGE_KEY = 'ailora_font_scale';
+
+export function getSavedFontScale(): FontScale {
+  try {
+    const raw = window.localStorage.getItem(FONT_SCALE_STORAGE_KEY);
+    if (raw === 'compact' || raw === 'comfortable' || raw === 'large') {
+      return raw;
+    }
+  } catch {
+    // Storage access blocked
+  }
+  return 'comfortable';
+}
+
+export function applyFontScale(scale: FontScale): FontScale {
+  if (typeof document !== 'undefined') {
+    document.documentElement.dataset.fontScale = scale;
+  }
+  try {
+    window.localStorage.setItem(FONT_SCALE_STORAGE_KEY, scale);
+  } catch {
+    // Non-fatal in private browsing
+  }
+  return scale;
+}
 
 export interface ThemeOptionMeta {
   readonly id: ThemePreference;

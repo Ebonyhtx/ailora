@@ -26,10 +26,16 @@ import {
 } from '@ailora/protocol';
 import type { ApprovalGate } from '../approval/index.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
-import { TierCatalogSchema, type ModelGateway } from '../llm/index.js';
+import {
+  ModelStudioConfigSchema,
+  ReasoningEffortSchema,
+  TierCatalogSchema,
+  type ModelGateway,
+} from '../llm/index.js';
 import { BUILT_IN_SOPS, RoutineScheduler, type RunStore } from '../orchestrator/index.js';
 import {
   loadCharacterState,
+  restoreDefaultCompanionAvatar,
   updateCharacterState,
   type AttentionTriageEngine,
   type IdentityAndMarkdownProjector,
@@ -103,7 +109,7 @@ const FocusUpdateSchema = z
 
 const CreateThreadSchema = z
   .object({
-    title: z.string().min(1).max(120),
+    title: z.string().min(1).max(120).optional().default('新支线'),
     parent_thread_id: z.string().min(1).optional(),
     parent_message_id: z.string().min(1).optional(),
   })
@@ -111,7 +117,11 @@ const CreateThreadSchema = z
 
 const PostMessageSchema = z
   .object({
-    text: z.string().min(1).max(32_000),
+    text: z.string().max(32_000).default(''),
+    attachments: z
+      .array(z.object({ library_item_id: z.string().min(1).max(128) }).strict())
+      .max(8)
+      .optional(),
     client_mutation_id: z.string().min(8).max(128).optional(),
     force_durable_run: z.boolean().optional(),
   })
@@ -146,6 +156,16 @@ const SettingsPatchSchema = z
     memory_paused: z.boolean().optional(),
     theme_id: z.string().optional(),
     custom_palette: z.record(z.string()).optional(),
+    font_scale: z.enum(['compact', 'comfortable', 'large']).optional(),
+    quiet_hours_start: z
+      .string()
+      .regex(/^\d{2}:\d{2}$/)
+      .optional(),
+    quiet_hours_end: z
+      .string()
+      .regex(/^\d{2}:\d{2}$/)
+      .optional(),
+    max_proactive_per_day: z.number().int().min(1).max(12).optional(),
   })
   .strict();
 
@@ -190,6 +210,42 @@ const QuickModelSetupSchema = z
     model_id: z.string().min(1).max(160),
     base_url: z.string().max(512).optional(),
     allow_private_host: z.boolean().optional(),
+    reasoning_effort: ReasoningEffortSchema.optional(),
+  })
+  .strict();
+
+const StudioSaveSchema = z
+  .object({
+    studio: ModelStudioConfigSchema,
+    inline_secrets: z.record(z.string(), z.string().max(2048)).optional(),
+  })
+  .strict();
+
+const TestModelRequestSchema = z
+  .object({
+    profile_id: z.string().min(1).max(64).optional(),
+    provider: z.enum(['openai', 'anthropic', 'google', 'openai_compatible']).optional(),
+    model_id: z.string().min(1).max(160).optional(),
+    credential_handle: CredentialHandleSchema.optional(),
+    api_key: z.string().max(2048).optional(),
+    base_url: z.string().max(512).optional(),
+    allow_private_host: z.boolean().optional(),
+    reasoning_effort: ReasoningEffortSchema.optional(),
+  })
+  .strict();
+
+const UiPrefsSchema = z
+  .object({
+    font_scale: z.enum(['compact', 'comfortable', 'large']).default('comfortable'),
+    quiet_hours_start: z
+      .string()
+      .regex(/^\d{2}:\d{2}$/)
+      .default('23:00'),
+    quiet_hours_end: z
+      .string()
+      .regex(/^\d{2}:\d{2}$/)
+      .default('07:30'),
+    max_proactive_per_day: z.number().int().min(1).max(12).default(3),
   })
   .strict();
 
@@ -201,12 +257,19 @@ const RollbackBodySchema = z
   })
   .strict();
 
-async function parseJsonRequest<T>(
+async function parseJsonRequest<S extends z.ZodTypeAny>(
   c: { req: { text(): Promise<string> } },
-  schema: z.ZodType<T>,
-): Promise<T> {
+  schema: S,
+): Promise<z.output<S>> {
   const raw = await c.req.text();
-  return safeJsonParse(raw || '{}', schema);
+  const parsed = safeJsonParse<unknown>(raw || '{}');
+  const validated = schema.safeParse(parsed);
+  if (!validated.success) {
+    throw new AiloraError('ERR_VALIDATION', 'Invalid request payload', {
+      details: { issues: validated.error.issues },
+    });
+  }
+  return validated.data;
 }
 
 function getBearerToken(authHeader: string | undefined): string | undefined {
@@ -234,6 +297,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     ? resolve(deps.dataDir)
     : mkdtempSync(join(tmpdir(), 'ailora-app-data-'));
   mkdirSync(workspaceDataDir, { recursive: true });
+  deps.router.setRuntimeContext({ dataDir: workspaceDataDir, projector: deps.projector });
   const app = new Hono<HonoEnv>();
   const { upgradeWebSocket, injectWebSocket } = createNodeWebSocket({ app });
 
@@ -562,6 +626,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const outcome = await deps.router.handleUserTurn({
       threadId: c.req.param('id'),
       text: body.text,
+      attachments: body.attachments,
       clientMutationId: body.client_mutation_id,
       traceId: c.get('traceId'),
       forceDurableRun: body.force_durable_run,
@@ -1043,6 +1108,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const maxBytes = 25 * 1024 * 1024;
     let title = '未命名文件';
     let mimeType = 'application/octet-stream';
+    let uploadSource: 'chat' | 'library' = 'library';
     let bytes: Buffer;
 
     if (contentType.includes('multipart/form-data')) {
@@ -1057,6 +1123,8 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         fileEntry.name ||
         '未命名文件';
       mimeType = fileEntry.type || 'application/octet-stream';
+      const srcField = form.get('source');
+      if (srcField === 'chat') uploadSource = 'chat';
       const ab = await fileEntry.arrayBuffer();
       if (ab.byteLength > maxBytes) {
         throw new AiloraError('ERR_VALIDATION', 'File exceeds 25 MB limit');
@@ -1069,6 +1137,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           .object({
             title: z.string().min(1).max(200),
             mime_type: z.string().min(1).max(120).default('text/markdown'),
+            source: z.enum(['chat', 'library']).optional(),
             content_text: z.string().optional(),
             content_base64: z.string().optional(),
           })
@@ -1076,6 +1145,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       );
       title = body.title.trim();
       mimeType = body.mime_type ?? 'application/octet-stream';
+      if (body.source === 'chat') uploadSource = 'chat';
       if (body.content_base64 !== undefined) {
         bytes = Buffer.from(body.content_base64, 'base64');
       } else {
@@ -1105,15 +1175,30 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       artifactKind = 'html_preview';
     }
 
+    const tags =
+      uploadSource === 'chat'
+        ? JSON.stringify(['chat_attachment', artifactKind])
+        : JSON.stringify(['upload', artifactKind]);
+
     writeLibraryFile(workspaceDataDir, storagePath, bytes);
     withImmediateTx(deps.db, () => {
       deps.db
         .prepare(
           `INSERT INTO library_items (
              id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at
-           ) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, '["upload"]', ?)`,
+           ) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(id, title, artifactKind, mimeType, contentHash, storagePath, bytes.byteLength, nowIso);
+        .run(
+          id,
+          title,
+          artifactKind,
+          mimeType,
+          contentHash,
+          storagePath,
+          bytes.byteLength,
+          tags,
+          nowIso,
+        );
       appendEventLog(deps.db, {
         eventType: 'library.updated',
         entityType: 'library_item',
@@ -1415,7 +1500,23 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const themeMeta = deps.db
       .prepare("SELECT value FROM system_meta WHERE key = 'theme_id'")
       .get() as { value: string } | undefined;
-    return c.json({ user_state: state, theme_id: themeMeta?.value ?? 'cotton-paper' });
+    const prefsRow = deps.db
+      .prepare("SELECT value FROM system_meta WHERE key = 'ui_prefs_v1'")
+      .get() as { value: string } | undefined;
+    const uiPrefs = prefsRow
+      ? (() => {
+          try {
+            return UiPrefsSchema.parse(JSON.parse(prefsRow.value));
+          } catch {
+            return UiPrefsSchema.parse({});
+          }
+        })()
+      : UiPrefsSchema.parse({});
+    return c.json({
+      user_state: state,
+      theme_id: themeMeta?.value ?? 'cotton-paper',
+      ui_prefs: uiPrefs,
+    });
   });
 
   app.patch('/api/settings', async (c) => {
@@ -1443,6 +1544,31 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         );
       }
     }
+
+    const prefsRow = deps.db
+      .prepare("SELECT value FROM system_meta WHERE key = 'ui_prefs_v1'")
+      .get() as { value: string } | undefined;
+    const currentPrefs = prefsRow
+      ? (() => {
+          try {
+            return UiPrefsSchema.parse(JSON.parse(prefsRow.value));
+          } catch {
+            return UiPrefsSchema.parse({});
+          }
+        })()
+      : UiPrefsSchema.parse({});
+
+    const nextPrefs = UiPrefsSchema.parse({
+      ...currentPrefs,
+      ...(body.font_scale !== undefined ? { font_scale: body.font_scale } : {}),
+      ...(body.quiet_hours_start !== undefined
+        ? { quiet_hours_start: body.quiet_hours_start }
+        : {}),
+      ...(body.quiet_hours_end !== undefined ? { quiet_hours_end: body.quiet_hours_end } : {}),
+      ...(body.max_proactive_per_day !== undefined
+        ? { max_proactive_per_day: body.max_proactive_per_day }
+        : {}),
+    });
 
     withImmediateTx(deps.db, () => {
       if (body.focus_mode !== undefined) {
@@ -1473,6 +1599,19 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           )
           .run(body.theme_id, nowIso);
       }
+      if (
+        body.font_scale !== undefined ||
+        body.quiet_hours_start !== undefined ||
+        body.quiet_hours_end !== undefined ||
+        body.max_proactive_per_day !== undefined
+      ) {
+        deps.db
+          .prepare(
+            `INSERT INTO system_meta (key, value, updated_at) VALUES ('ui_prefs_v1', ?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+          )
+          .run(JSON.stringify(nextPrefs), nowIso);
+      }
       appendEventLog(deps.db, {
         eventType: 'settings.updated',
         entityType: 'user_state',
@@ -1482,10 +1621,52 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       });
     });
     deps.wsHub.flushPendingEvents();
-    return c.json({ ok: true, updated_at: nowIso });
+    return c.json({ ok: true, updated_at: nowIso, ui_prefs: nextPrefs });
   });
 
   app.get('/api/character', (c) => c.json(loadCharacterState(deps.db)));
+
+  app.get('/api/character/avatar/:packId/:filename', (c) => {
+    const packId = c.req.param('packId');
+    const filename = c.req.param('filename');
+    if (
+      !/^[a-z0-9_-]{1,36}$/i.test(packId) ||
+      !/^[a-z0-9_.-]+\.(?:png|jpg|jpeg|webp|mp4|webm|svg)$/i.test(filename)
+    ) {
+      throw new AiloraError('ERR_VALIDATION', 'Invalid avatar asset path');
+    }
+    const safe = resolveSafeDataPath(workspaceDataDir, `library/avatars/${packId}/${filename}`);
+    if (!existsSync(safe.absPath) || !statSync(safe.absPath).isFile()) {
+      throw new AiloraError('ERR_NOT_FOUND', 'Avatar asset not found');
+    }
+    const lower = filename.toLowerCase();
+    if (lower.endsWith('.svg')) {
+      const svgBytes = readFileSync(safe.absPath);
+      return new Response(svgBytes, {
+        status: 200,
+        headers: {
+          'content-type': 'image/svg+xml; charset=utf-8',
+          'cache-control': 'no-cache',
+          'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'",
+          'x-content-type-options': 'nosniff',
+        },
+      });
+    }
+    const mimeMap: Record<string, string> = {
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.webp': 'image/webp',
+      '.mp4': 'video/mp4',
+      '.webm': 'video/webm',
+    };
+    const ext = extname(lower);
+    return buildRangedFileResponse(
+      safe.absPath,
+      mimeMap[ext] ?? 'application/octet-stream',
+      c.req.header('range'),
+    );
+  });
 
   app.patch('/api/character', async (c) => {
     const body = await parseJsonRequest(
@@ -1494,13 +1675,26 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         .object({
           display_name: z.string().min(1).max(40).optional(),
           preset_id: z.enum(['companion', 'orb', 'cat', 'bot', 'fox', 'moon']).optional(),
+          restore_default_avatar: z.boolean().optional(),
           video_companion_enabled: z.boolean().optional(),
           style_note: z.string().max(400).optional(),
           locale: z.enum(['zh-CN', 'en-US']).optional(),
         })
         .strict(),
     );
-    const updated = updateCharacterState(deps.db, body);
+    let updated = loadCharacterState(deps.db);
+    if (body.restore_default_avatar) {
+      updated = restoreDefaultCompanionAvatar(deps.db);
+    }
+    if (
+      body.display_name !== undefined ||
+      body.preset_id !== undefined ||
+      body.video_companion_enabled !== undefined ||
+      body.style_note !== undefined ||
+      body.locale !== undefined
+    ) {
+      updated = updateCharacterState(deps.db, body);
+    }
     if (body.display_name !== undefined) {
       deps.projector.syncThreeIdentityDocs({ displayName: body.display_name });
     }
@@ -1508,10 +1702,25 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     return c.json(updated);
   });
 
+  const ensureVaultUnlocked = () => {
+    if (!deps.gateway.getVaultStatus().vault_unlocked) {
+      const localSealPath = join(workspaceDataDir, 'vault', '.local-seal.key');
+      mkdirSync(join(workspaceDataDir, 'vault'), { recursive: true });
+      const sealKey = existsSync(localSealPath)
+        ? readFileSync(localSealPath, 'utf8').trim()
+        : randomUUID() + randomUUID();
+      if (!existsSync(localSealPath)) {
+        writeFileSync(localSealPath, `${sealKey}\n`, { encoding: 'utf8', mode: 0o600 });
+      }
+      deps.gateway.unlockOrInitializeVault(sealKey);
+    }
+  };
+
   app.get('/api/models/config', (c) => {
     return c.json({
       ...deps.gateway.getVaultStatus(),
       catalog: deps.gateway.getCatalog(),
+      studio: deps.gateway.getStudioConfig(),
     });
   });
 
@@ -1551,7 +1760,27 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const saved = await deps.gateway.updateCatalog(
       body.catalog as Parameters<typeof deps.gateway.updateCatalog>[0],
     );
-    return c.json({ ok: true, catalog: saved });
+    return c.json({ ok: true, catalog: saved, studio: deps.gateway.getStudioConfig() });
+  });
+
+  app.put('/api/models/studio', async (c) => {
+    const body = await parseJsonRequest(c, StudioSaveSchema);
+    ensureVaultUnlocked();
+    if (body.inline_secrets) {
+      for (const [handle, secret] of Object.entries(body.inline_secrets)) {
+        const clean = secret.trim();
+        if (clean) {
+          deps.gateway.setCredential(handle, clean);
+        }
+      }
+    }
+    const saved = await deps.gateway.updateStudioConfig(body.studio);
+    return c.json({
+      ok: true,
+      ...deps.gateway.getVaultStatus(),
+      catalog: saved.catalog,
+      studio: saved.studio,
+    });
   });
 
   app.post('/api/models/quick-setup', async (c) => {
@@ -1565,22 +1794,11 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
             ? 'cred://google'
             : 'cred://custom';
 
-    if (!deps.gateway.getVaultStatus().vault_unlocked) {
-      const localSealPath = join(workspaceDataDir, 'vault', '.local-seal.key');
-      mkdirSync(join(workspaceDataDir, 'vault'), { recursive: true });
-      const sealKey = existsSync(localSealPath)
-        ? readFileSync(localSealPath, 'utf8').trim()
-        : randomUUID() + randomUUID();
-      if (!existsSync(localSealPath)) {
-        writeFileSync(localSealPath, `${sealKey}\n`, { encoding: 'utf8', mode: 0o600 });
-      }
-      deps.gateway.unlockOrInitializeVault(sealKey);
-    }
+    ensureVaultUnlocked();
 
     if (body.api_key && body.api_key.trim().length > 0) {
       deps.gateway.setCredential(credHandle, body.api_key.trim());
     } else if (body.base_url && body.allow_private_host) {
-      // Local models (e.g. Ollama) often require a placeholder token string for OpenAI SDK compat
       if (!deps.gateway.getVaultStatus().configured_handles.includes(credHandle)) {
         deps.gateway.setCredential(credHandle, 'local-ollama');
       }
@@ -1593,6 +1811,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       credentialHandle: credHandle,
       ...(baseUrl ? { baseUrl } : {}),
       ...(body.allow_private_host ? { allowPrivateHost: true } : {}),
+      ...(body.reasoning_effort !== undefined ? { reasoningEffort: body.reasoning_effort } : {}),
       inputCostPer1M: 1.0,
       outputCostPer1M: 4.0,
     };
@@ -1607,34 +1826,29 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       ok: true,
       ...deps.gateway.getVaultStatus(),
       catalog: saved,
+      studio: deps.gateway.getStudioConfig(),
     });
   });
 
   app.post('/api/models/test', async (c) => {
-    const started = Date.now();
-    if (!deps.gateway.isTierReady('balanced')) {
-      return c.json({ ok: false, message: '请先填写 API 密钥并保存配置。' });
-    }
-    try {
-      const res = await deps.gateway.generateText({
-        tier: 'balanced',
-        plane: 'interaction',
-        traceId: c.get('traceId'),
-        prompt: '请只回复“OK”。',
-        maxOutputTokens: 12,
-      });
-      return c.json({
-        ok: true,
-        model: res.model,
-        provider: res.provider,
-        latency_ms: Math.max(1, Date.now() - started),
-      });
-    } catch (err) {
-      return c.json({
-        ok: false,
-        message: err instanceof Error ? err.message : '连接模型失败，请检查密钥与地址。',
-      });
-    }
+    const raw = await c.req.text();
+    const parsedBody = raw.trim()
+      ? safeJsonParse(raw, TestModelRequestSchema)
+      : TestModelRequestSchema.parse({});
+    const result = await deps.gateway.testConnection(
+      {
+        profileId: parsedBody.profile_id,
+        provider: parsedBody.provider,
+        modelId: parsedBody.model_id,
+        credentialHandle: parsedBody.credential_handle,
+        apiKey: parsedBody.api_key,
+        baseUrl: parsedBody.base_url,
+        allowPrivateHost: parsedBody.allow_private_host,
+        reasoningEffort: parsedBody.reasoning_effort,
+      },
+      c.get('traceId'),
+    );
+    return c.json(result);
   });
 
   const routineScheduler = deps.scheduler ?? new RoutineScheduler(deps.db, deps.runStore);

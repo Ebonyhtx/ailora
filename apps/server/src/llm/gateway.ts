@@ -3,29 +3,43 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   embed,
   generateText,
+  stepCountIs,
   streamText,
   type EmbeddingModel,
   type LanguageModel,
   type LanguageModelUsage,
+  type ModelMessage,
+  type ToolSet,
 } from 'ai';
-import { AiloraError } from '@ailora/protocol';
-import { withImmediateTx } from '../db/index.js';
-import { appendAuditLog } from '../db/index.js';
-import { CredentialHandleSchema } from '@ailora/protocol';
-import type { SealedVault, SecretRedactor } from '../vault/index.js';
+import { AiloraError, CredentialHandleSchema } from '@ailora/protocol';
+import { appendAuditLog, withImmediateTx } from '../db/index.js';
+import { validateOutboundUrl, type SealedVault, type SecretRedactor } from '../vault/index.js';
 import {
+  buildProviderOptionsForRoute,
   classifyModelError,
   createEmbeddingModelForRoute,
   createLanguageModelForRoute,
+  createLanguageModelWithSecret,
   estimateCostUsd,
   type ModelRouteCandidate,
   type ModelTier,
+  type ProviderKind,
+  type ReasoningEffort,
   type TierCatalog,
 } from './catalog.js';
-import { loadPersistedTierCatalog, validateAndPersistTierCatalog } from './config-store.js';
+import {
+  loadModelStudioConfig,
+  loadPersistedTierCatalog,
+  profileToCandidate,
+  synthesizeStudioFromCatalog,
+  validateAndPersistModelStudio,
+  validateAndPersistTierCatalog,
+  type ModelStudioConfig,
+} from './config-store.js';
 import { OtelGenAiAdapter } from './otel-adapter.js';
 
 export type ServerPlane = 'interaction' | 'orchestrator' | 'capabilities' | 'steward';
+export type ModelScenario = 'dialogue' | 'creation' | 'steward' | 'watch' | 'quick';
 
 export interface ModelGatewayOptions {
   readonly db: DatabaseSync;
@@ -44,11 +58,16 @@ export interface ModelGatewayOptions {
 
 export interface GenerateChatRequest {
   readonly tier: Exclude<ModelTier, 'embedding'>;
+  readonly scenario?: ModelScenario | undefined;
   readonly plane: ServerPlane;
   readonly traceId: string;
   readonly runId?: string | undefined;
   readonly system?: string | undefined;
-  readonly prompt: string;
+  readonly prompt?: string | undefined;
+  readonly messages?: ModelMessage[] | undefined;
+  readonly tools?: ToolSet | undefined;
+  readonly maxSteps?: number | undefined;
+  readonly onStepFinish?: ((step: { readonly toolNames: readonly string[] }) => void) | undefined;
   readonly maxOutputTokens?: number | undefined;
   readonly temperature?: number | undefined;
   readonly abortSignal?: AbortSignal | undefined;
@@ -101,6 +120,17 @@ export interface UsageSummaryRow {
   readonly costUsd: number;
 }
 
+export interface TestProfileInput {
+  readonly profileId?: string | undefined;
+  readonly provider?: ProviderKind | undefined;
+  readonly modelId?: string | undefined;
+  readonly credentialHandle?: string | undefined;
+  readonly apiKey?: string | undefined;
+  readonly baseUrl?: string | undefined;
+  readonly allowPrivateHost?: boolean | undefined;
+  readonly reasoningEffort?: ReasoningEffort | undefined;
+}
+
 function normalizeUsage(usage: LanguageModelUsage | undefined): {
   readonly inputTokens: number;
   readonly outputTokens: number;
@@ -132,25 +162,37 @@ function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+function extractStepToolNames(step: {
+  readonly toolCalls?: readonly { toolName: string }[];
+}): string[] {
+  return (step.toolCalls ?? []).map((tc) => tc.toolName);
+}
+
 /**
  * Unified AI SDK Core gateway (`apps/server/src/llm/`) serving as the sole write authority
- * for SQLite `model_usage`, fallback routing, and privacy-safe `gen_ai.*` telemetry.
+ * for SQLite `model_usage`, fallback routing, multi-profile studio configs, and `gen_ai.*` telemetry.
  */
 export class ModelGateway {
   private readonly otel: OtelGenAiAdapter;
   private readonly maxAttemptsPerRoute: number;
   private readonly baseBackoffMs: number;
   private activeCatalog: TierCatalog;
+  private studioConfig: ModelStudioConfig;
 
   constructor(private readonly options: ModelGatewayOptions) {
     this.otel = options.otel ?? new OtelGenAiAdapter({ redactor: options.redactor });
     this.maxAttemptsPerRoute = options.maxAttemptsPerRoute ?? 2;
     this.baseBackoffMs = options.baseBackoffMs ?? 150;
     this.activeCatalog = loadPersistedTierCatalog(options.db) ?? options.catalog;
+    this.studioConfig = loadModelStudioConfig(options.db, this.activeCatalog);
   }
 
   getCatalog(): TierCatalog {
     return this.activeCatalog;
+  }
+
+  getStudioConfig(): ModelStudioConfig {
+    return this.studioConfig;
   }
 
   getVaultStatus(): {
@@ -173,6 +215,23 @@ export class ModelGateway {
     if (!this.options.vault.isUnlocked) return false;
     const configured = new Set(this.options.vault.listHandles());
     return candidates.some((c) => configured.has(c.credentialHandle));
+  }
+
+  isScenarioReady(scenario: ModelScenario): boolean {
+    const tier: Exclude<ModelTier, 'embedding'> =
+      scenario === 'creation'
+        ? 'deep'
+        : scenario === 'quick' || scenario === 'steward' || scenario === 'watch'
+          ? 'fast_cheap'
+          : 'balanced';
+    return this.isTierReady(tier);
+  }
+
+  hasMediaGenerationReady(): boolean {
+    const media = this.studioConfig.mediaGeneration;
+    if (!media || !media.enabled) return false;
+    if (!this.options.vault.isUnlocked) return false;
+    return this.options.vault.listHandles().includes(media.credentialHandle);
   }
 
   unlockOrInitializeVault(masterKey: string): {
@@ -229,11 +288,218 @@ export class ModelGateway {
       this.options.allowPrivateEgressHosts,
     );
     this.activeCatalog = saved;
+    const synthesized = synthesizeStudioFromCatalog(saved);
+    this.studioConfig = {
+      ...synthesized,
+      mediaGeneration: this.studioConfig.mediaGeneration ?? null,
+    };
     return saved;
   }
 
+  async updateStudioConfig(studio: ModelStudioConfig): Promise<{
+    readonly studio: ModelStudioConfig;
+    readonly catalog: TierCatalog;
+  }> {
+    const res = await validateAndPersistModelStudio(
+      this.options.db,
+      studio,
+      this.activeCatalog,
+      this.options.allowPrivateEgressHosts,
+    );
+    this.studioConfig = res.studio;
+    this.activeCatalog = res.catalog;
+    return res;
+  }
+
+  async testConnection(
+    input: TestProfileInput,
+    traceId: string,
+  ): Promise<{
+    readonly ok: boolean;
+    readonly model?: string | undefined;
+    readonly provider?: string | undefined;
+    readonly latency_ms: number;
+    readonly message?: string | undefined;
+  }> {
+    const started = Date.now();
+    let candidate: ModelRouteCandidate | undefined;
+    try {
+      if (input.profileId) {
+        const prof = this.studioConfig.profiles.find((p) => p.id === input.profileId);
+        if (prof) candidate = profileToCandidate(prof);
+      }
+
+      if (!candidate && input.provider && input.modelId) {
+        candidate = {
+          provider: input.provider,
+          modelId: input.modelId.trim(),
+          credentialHandle: input.credentialHandle ?? `cred://${input.provider}`,
+          inputCostPer1M: 0,
+          outputCostPer1M: 0,
+          ...(input.baseUrl?.trim() ? { baseUrl: input.baseUrl.trim() } : {}),
+          ...(input.allowPrivateHost !== undefined
+            ? { allowPrivateHost: input.allowPrivateHost }
+            : {}),
+          ...(input.reasoningEffort !== undefined
+            ? { reasoningEffort: input.reasoningEffort }
+            : {}),
+        };
+      }
+
+      if (!candidate) {
+        candidate = this.getCandidates('balanced')[0];
+      }
+      if (!candidate) {
+        return {
+          ok: false,
+          latency_ms: Math.max(1, Date.now() - started),
+          message: '请先填写 API 密钥与模型配置。',
+        };
+      }
+
+      const model =
+        input.apiKey && input.apiKey.trim().length > 0 && !this.options.resolveLanguageModel
+          ? await createLanguageModelWithSecret(
+              candidate,
+              input.apiKey.trim(),
+              this.options.allowPrivateEgressHosts,
+            )
+          : await this.getLanguageModel(candidate);
+
+      const providerOptions = buildProviderOptionsForRoute(candidate);
+      await generateText({
+        model,
+        prompt: 'Reply ONLY with "OK".',
+        maxRetries: 0,
+        maxOutputTokens: 16,
+        ...(providerOptions !== undefined ? { providerOptions } : {}),
+      });
+
+      const latencyMs = Math.max(1, Date.now() - started);
+      this.otel.recordSpan({
+        traceId,
+        plane: 'interaction',
+        operation: 'chat',
+        system: candidate.provider,
+        model: candidate.modelId,
+        durationMs: latencyMs,
+        status: 'ok',
+      });
+
+      return {
+        ok: true,
+        model: candidate.modelId,
+        provider: candidate.provider,
+        latency_ms: latencyMs,
+      };
+    } catch (err) {
+      const latencyMs = Math.max(1, Date.now() - started);
+      const classified = classifyModelError(err, traceId);
+      if (candidate) {
+        this.otel.recordSpan({
+          traceId,
+          plane: 'interaction',
+          operation: 'chat',
+          system: candidate.provider,
+          model: candidate.modelId,
+          durationMs: latencyMs,
+          status: 'error',
+          errorCode: classified.code,
+        });
+      }
+      return {
+        ok: false,
+        latency_ms: latencyMs,
+        message: err instanceof Error ? err.message : '连接模型失败，请检查密钥与地址。',
+      };
+    }
+  }
+
+  async generateAvatarImage(params: {
+    readonly prompt: string;
+    readonly size?: '512x512' | '1024x1024' | undefined;
+    readonly traceId: string;
+    readonly runId?: string | undefined;
+  }): Promise<{ readonly bytes: Buffer; readonly mimeType: string } | null> {
+    const media = this.studioConfig.mediaGeneration;
+    if (!media || !media.enabled) return null;
+    if (!this.options.vault.isUnlocked) return null;
+
+    const apiKey = this.options.vault.getSecret(media.credentialHandle);
+    const rawBase = media.baseUrl?.trim() || 'https://api.openai.com/v1';
+    const endpoint = `${rawBase.replace(/\/+$/, '')}/images/generations`;
+    const host = new URL(endpoint).hostname.toLowerCase();
+    const allowedHosts = media.allowPrivateHost
+      ? [...(this.options.allowPrivateEgressHosts ?? []), host]
+      : (this.options.allowPrivateEgressHosts ?? []);
+    await validateOutboundUrl(endpoint, { allowPrivateHosts: allowedHosts });
+
+    const startedAt = Date.now();
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: media.modelId,
+        prompt: params.prompt,
+        n: 1,
+        size: params.size ?? '512x512',
+        response_format: 'b64_json',
+      }),
+    });
+
+    if (!res.ok) {
+      throw new AiloraError('ERR_LLM_INVALID', `Image generation returned HTTP ${res.status}`, {
+        traceId: params.traceId,
+        httpStatus: res.status,
+      });
+    }
+
+    const payload = (await res.json()) as {
+      data?: Array<{ b64_json?: string; url?: string }>;
+    };
+    const first = payload.data?.[0];
+    let bytes: Buffer | null = null;
+    let mimeType = 'image/png';
+    if (first?.b64_json) {
+      bytes = Buffer.from(first.b64_json, 'base64');
+    } else if (first?.url) {
+      const imgHost = new URL(first.url).hostname.toLowerCase();
+      await validateOutboundUrl(first.url, {
+        allowPrivateHosts: media.allowPrivateHost ? [...allowedHosts, imgHost] : allowedHosts,
+      });
+      const imgRes = await fetch(first.url);
+      if (imgRes.ok) {
+        mimeType = imgRes.headers.get('content-type')?.split(';')[0] ?? 'image/png';
+        bytes = Buffer.from(await imgRes.arrayBuffer());
+      }
+    }
+
+    if (!bytes || bytes.length === 0) {
+      return null;
+    }
+
+    this.recordUsageRow({
+      runId: params.runId,
+      plane: 'interaction',
+      provider: media.provider,
+      model: media.modelId,
+      inputTokens: 0,
+      outputTokens: 1,
+      cacheReadTokens: 0,
+      latencyMs: Math.max(1, Date.now() - startedAt),
+      costUsd: 0,
+    });
+
+    return { bytes, mimeType };
+  }
+
   async generateText(req: GenerateChatRequest): Promise<GenerateChatResponse> {
-    const candidates = this.getCandidates(req.tier);
+    const candidates = req.scenario
+      ? this.getCandidatesForScenario(req.scenario, req.tier)
+      : this.getCandidates(req.tier);
     let lastError: AiloraError | null = null;
 
     for (const candidate of candidates) {
@@ -241,11 +507,25 @@ export class ModelGateway {
         const startedAt = Date.now();
         try {
           const model = await this.getLanguageModel(candidate);
+          const providerOptions = buildProviderOptionsForRoute(candidate);
           const result = await generateText({
             model,
-            prompt: req.prompt,
+            ...(req.messages && req.messages.length > 0
+              ? { messages: req.messages }
+              : { prompt: req.prompt ?? '' }),
             maxRetries: 0,
             ...(req.system !== undefined ? { system: req.system } : {}),
+            ...(req.tools !== undefined
+              ? { tools: req.tools, stopWhen: stepCountIs(req.maxSteps ?? 6) }
+              : {}),
+            ...(req.onStepFinish !== undefined
+              ? {
+                  onStepFinish: (step) => {
+                    req.onStepFinish?.({ toolNames: extractStepToolNames(step) });
+                  },
+                }
+              : {}),
+            ...(providerOptions !== undefined ? { providerOptions } : {}),
             ...(req.maxOutputTokens !== undefined ? { maxOutputTokens: req.maxOutputTokens } : {}),
             ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
             ...(req.abortSignal !== undefined ? { abortSignal: req.abortSignal } : {}),
@@ -322,7 +602,9 @@ export class ModelGateway {
   }
 
   async streamText(req: GenerateChatRequest): Promise<StreamChatHandle> {
-    const candidates = this.getCandidates(req.tier);
+    const candidates = req.scenario
+      ? this.getCandidatesForScenario(req.scenario, req.tier)
+      : this.getCandidates(req.tier);
     const primary = candidates[0];
     if (!primary) {
       throw new AiloraError('ERR_LLM_INVALID', `No model configured for tier "${req.tier}"`);
@@ -330,11 +612,26 @@ export class ModelGateway {
 
     const startedAt = Date.now();
     const model = await this.getLanguageModel(primary);
+    const providerOptions = buildProviderOptionsForRoute(primary);
+
     const streamResult = streamText({
       model,
-      prompt: req.prompt,
+      ...(req.messages && req.messages.length > 0
+        ? { messages: req.messages }
+        : { prompt: req.prompt ?? '' }),
       maxRetries: 0,
       ...(req.system !== undefined ? { system: req.system } : {}),
+      ...(req.tools !== undefined
+        ? { tools: req.tools, stopWhen: stepCountIs(req.maxSteps ?? 6) }
+        : {}),
+      ...(req.onStepFinish !== undefined
+        ? {
+            onStepFinish: (step) => {
+              req.onStepFinish?.({ toolNames: extractStepToolNames(step) });
+            },
+          }
+        : {}),
+      ...(providerOptions !== undefined ? { providerOptions } : {}),
       ...(req.maxOutputTokens !== undefined ? { maxOutputTokens: req.maxOutputTokens } : {}),
       ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
       ...(req.abortSignal !== undefined ? { abortSignal: req.abortSignal } : {}),
@@ -512,6 +809,31 @@ export class ModelGateway {
       cacheReadTokens: row.cache_read_tokens,
       costUsd: Math.round(row.cost_usd * 1_000_000) / 1_000_000,
     }));
+  }
+
+  private getCandidatesForScenario(
+    scenario: ModelScenario,
+    fallbackTier: Exclude<ModelTier, 'embedding'>,
+  ): readonly ModelRouteCandidate[] {
+    const assignedId =
+      this.studioConfig.assignments[scenario] ?? this.studioConfig.defaultProfileId;
+    if (assignedId && this.studioConfig.profiles.length > 0) {
+      const assigned = this.studioConfig.profiles.find((p) => p.id === assignedId);
+      if (assigned) {
+        const tierFallbacks = this.getCandidates(fallbackTier);
+        const primary = profileToCandidate(assigned);
+        return [
+          primary,
+          ...tierFallbacks.filter(
+            (c) =>
+              c.modelId !== primary.modelId ||
+              c.provider !== primary.provider ||
+              c.credentialHandle !== primary.credentialHandle,
+          ),
+        ];
+      }
+    }
+    return this.getCandidates(fallbackTier);
   }
 
   private getCandidates(tier: ModelTier): readonly ModelRouteCandidate[] {

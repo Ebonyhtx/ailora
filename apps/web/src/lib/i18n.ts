@@ -13,7 +13,7 @@ export interface CopyBundle {
   readonly navExpandFull: string;
   readonly branchMain: string;
   readonly branchHeading: string;
-  readonly branchNewPlaceholder: string;
+  readonly branchCreateBtn: string;
   readonly branchPin: string;
   readonly branchUnpin: string;
   readonly branchRename: string;
@@ -54,7 +54,9 @@ export interface CopyBundle {
   readonly composerSend: string;
   readonly composerStop: string;
   readonly composerAttach: string;
+  readonly composerAttachChat: string;
   readonly composerVoice: string;
+  readonly scrollToBottom: string;
   readonly voiceUnsupported: string;
   readonly memoryHonesty: string;
   readonly chapterSeal: string;
@@ -65,11 +67,20 @@ export interface CopyBundle {
   readonly approveRun: string;
   readonly denyBtn: string;
   readonly citeToChat: string;
+  readonly editAppInChatPrefix: string;
+  readonly editAppBtn: string;
   readonly pinToRibbon: string;
   readonly moveToCollection: string;
   readonly watchTitle: string;
   readonly watchCompletedTitle: string;
-  readonly watchAddPlaceholder: string;
+  readonly watchEmptyHint: string;
+  readonly watchStarterHeading: string;
+  readonly watchStarterModalTitle: string;
+  readonly watchStarterModalDesc: string;
+  readonly watchStarterBegin: string;
+  readonly watchStarterSeedPrefix: string;
+  readonly watchCategories: ReadonlyArray<{ readonly id: string; readonly label: string }>;
+  readonly restoreDefaultAvatar: string;
   readonly collectionTitle: string;
   readonly collectionUpload: string;
   readonly collectionDeviceFiles: string;
@@ -91,7 +102,7 @@ const ZH: CopyBundle = {
   navExpandFull: '展开全屏',
   branchMain: '主线',
   branchHeading: '对话切换',
-  branchNewPlaceholder: '开启一条支线…',
+  branchCreateBtn: '开启新支线',
   branchPin: '置顶',
   branchUnpin: '取消置顶',
   branchRename: '重命名',
@@ -134,8 +145,10 @@ const ZH: CopyBundle = {
   composerPlaceholder: '写点什么，或交代一件事…',
   composerSend: '寄出',
   composerStop: '停笔',
-  composerAttach: '放入收藏',
+  composerAttach: '添加附件',
+  composerAttachChat: '发送图片或文件',
   composerVoice: '语音输入',
+  scrollToBottom: '回到最新',
   voiceUnsupported: '当前浏览器暂不支持本地语音识别。',
   memoryHonesty: '删掉一段对话，不会抹掉我记住的事',
   chapterSeal: '笺',
@@ -146,11 +159,29 @@ const ZH: CopyBundle = {
   approveRun: '本轮内准行',
   denyBtn: '先不了',
   citeToChat: '带去对话',
+  editAppInChatPrefix: '帮我把应用「',
+  editAppBtn: '让 Ailora 修改',
   pinToRibbon: '放到书签栏',
   moveToCollection: '移回收藏',
   watchTitle: '关注',
   watchCompletedTitle: '已完成',
-  watchAddPlaceholder: '加一件希望我留心盯着的事…',
+  watchEmptyHint: '眼下还没有挂起的长期关注，挑一个方向聊聊吧。',
+  watchStarterHeading: '想让我替你关注什么',
+  watchStarterModalTitle: '开启一项新的关注',
+  watchStarterModalDesc:
+    '我们先在对话里聊聊这件事的重点与节奏，聊清楚后我会替你收进「关注」里，按约定的节拍陪你盯着它。',
+  watchStarterBegin: '立即开始',
+  watchStarterSeedPrefix: '我想让你帮我关注',
+  watchCategories: [
+    { id: 'health', label: '健康与作息' },
+    { id: 'reading', label: '阅读与成长' },
+    { id: 'work', label: '项目与创作' },
+    { id: 'schedule', label: '日程与追踪' },
+    { id: 'life', label: '人际与生活' },
+    { id: 'finance', label: '财务与清单' },
+    { id: 'other', label: '其它事项' },
+  ],
+  restoreDefaultAvatar: '恢复默认小像',
   collectionTitle: '收藏',
   collectionUpload: '上传文件',
   collectionDeviceFiles: '设备文件',
@@ -160,6 +191,7 @@ const ZH: CopyBundle = {
   presenceLabels: {
     idle: '在侧静候',
     listening: '正细听你说',
+    thinking: '静心思索中',
     working: '正在静心处理',
     wait: '等你点个头',
     quiet: '夜深轻声',
@@ -179,7 +211,7 @@ const EN: CopyBundle = {
   navExpandFull: 'Expand Fullscreen',
   branchMain: 'Main',
   branchHeading: 'Threads',
-  branchNewPlaceholder: 'Start a side branch…',
+  branchCreateBtn: 'Start New Branch',
   branchPin: 'Pin',
   branchUnpin: 'Unpin',
   branchRename: 'Rename',
@@ -222,8 +254,10 @@ const EN: CopyBundle = {
   composerPlaceholder: 'Write something, or leave a gentle note…',
   composerSend: 'Send',
   composerStop: 'Stop',
-  composerAttach: 'Add to Collection',
+  composerAttach: 'Attach file',
+  composerAttachChat: 'Attach image or file',
   composerVoice: 'Voice Input',
+  scrollToBottom: 'Back to latest',
   voiceUnsupported: 'Speech input is not enabled in this browser.',
   memoryHonesty: 'Deleting a conversation never erases what I remember.',
   chapterSeal: '笺',
@@ -234,11 +268,29 @@ const EN: CopyBundle = {
   approveRun: 'Allow This Task',
   denyBtn: 'Not Now',
   citeToChat: 'Discuss in Chat',
+  editAppInChatPrefix: 'Please help refine the app "',
+  editAppBtn: 'Refine with Ailora',
   pinToRibbon: 'Pin to Ribbon',
   moveToCollection: 'Move to Collection',
   watchTitle: 'Watch',
   watchCompletedTitle: 'Completed',
-  watchAddPlaceholder: 'Add something to keep an eye on…',
+  watchEmptyHint: 'Nothing active in Watch yet. Pick a focus area below to begin.',
+  watchStarterHeading: 'What shall I keep watch on',
+  watchStarterModalTitle: 'Start a new Watch item',
+  watchStarterModalDesc:
+    'Let us first shape what matters and the cadence together in chat—once clear, I will keep it active in Watch for you.',
+  watchStarterBegin: 'Start Now',
+  watchStarterSeedPrefix: 'I would like you to help keep watch on ',
+  watchCategories: [
+    { id: 'health', label: 'Health & Rest' },
+    { id: 'reading', label: 'Reading & Growth' },
+    { id: 'work', label: 'Projects & Craft' },
+    { id: 'schedule', label: 'Schedule & Tracking' },
+    { id: 'life', label: 'People & Life' },
+    { id: 'finance', label: 'Finance & Lists' },
+    { id: 'other', label: 'Something Else' },
+  ],
+  restoreDefaultAvatar: 'Restore Default Portrait',
   collectionTitle: 'Collection',
   collectionUpload: 'Upload',
   collectionDeviceFiles: 'Device Files',
@@ -248,6 +300,7 @@ const EN: CopyBundle = {
   presenceLabels: {
     idle: 'Quietly Present',
     listening: 'Listening Closely',
+    thinking: 'Thinking Quietly',
     working: 'Working Quietly',
     wait: 'Awaiting Your Nod',
     quiet: 'Quiet Hours',

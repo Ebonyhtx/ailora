@@ -31,6 +31,7 @@ export function shouldSurfaceAttention(
 export const PresenceStateSchema = z.enum([
   'idle',
   'listening',
+  'thinking',
   'working',
   'wait',
   'quiet',

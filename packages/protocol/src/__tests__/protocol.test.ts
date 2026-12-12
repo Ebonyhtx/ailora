@@ -6,6 +6,7 @@ import {
   CharacterConfigSchema,
   InterruptSpecSchema,
   McpServerRegistrySchema,
+  PresenceStateSchema,
   SkillManifestSchema,
   SpawnRunCommandSchema,
   isApprovalGrantActiveForRequest,
@@ -257,6 +258,28 @@ describe('@ailora/protocol manifests & focus mode', () => {
         updated_at: '2026-12-12T08:00:00Z',
       }).success,
     ).toBe(true);
+
+    expect(
+      CharacterConfigSchema.safeParse({
+        schema_version: '1.0',
+        display_name: 'Ailora',
+        avatar: {
+          kind: 'custom_file',
+          file_path: 'library/avatars/pack-1/idle.svg',
+          video_companion_enabled: true,
+          states: {
+            idle: { poster_image: 'library/avatars/pack-1/idle.svg' },
+            thinking: { poster_image: 'library/avatars/pack-1/thinking.svg' },
+          },
+        },
+        tone: { verbosity: 'balanced', warmth: 'companion', directness: 'direct' },
+        stream_visibility: { show_thinking: false, show_tools: false, show_details: false },
+        locale: 'zh-CN',
+        updated_at: '2026-12-12T08:00:00Z',
+      }).success,
+    ).toBe(true);
+
+    expect(PresenceStateSchema.safeParse('thinking').success).toBe(true);
 
     expect(
       BoardBridgeEnvelopeSchema.safeParse({

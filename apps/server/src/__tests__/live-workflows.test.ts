@@ -12,11 +12,18 @@ import {
   createInteractionApp,
 } from '../interaction/index.js';
 import { ModelGateway } from '../llm/index.js';
-import { BuiltInRunWorker, RunStore, sanitizeBoardHtml } from '../orchestrator/index.js';
+import {
+  BuiltInRunWorker,
+  RunStore,
+  extractCleanBoardHtml,
+  sanitizeBoardHtml,
+} from '../orchestrator/index.js';
 import {
   AttentionTriageEngine,
   IdentityAndMarkdownProjector,
   MemorySteward,
+  applyCustomAvatarPack,
+  sanitizeAvatarSvg,
 } from '../steward/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 
@@ -115,6 +122,7 @@ function setupLiveHarness(options: { unlockVaultInitially?: boolean } = {}) {
   return {
     app,
     db,
+    dir,
     vault,
     vaultPath,
     gateway,
@@ -209,36 +217,68 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
     }
   });
 
-  it('customizes companion look inline and creates sandboxed boards via conversation', async () => {
+  it('supports Avatar Skill custom SVG packs, app builder <think> stripping, causal ordering, studio profiles, and chat attachments', async () => {
     const ctx = setupLiveHarness();
     try {
-      // 1. Persona edit inline
-      const personaRes = await ctx.app.request('/api/threads/thread_main/messages', {
-        method: 'POST',
-        headers: ctx.headers,
-        body: JSON.stringify({ text: '把虚拟形象改成一只安静看书的小猫' }),
+      // 1. Companion Avatar Skill pack & XSS sanitization + restore default
+      const dirtySvg =
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 480" onload="alert(1)"><script>alert(2)</script><circle cx="240" cy="240" r="80"/></svg>';
+      const safeSvg = sanitizeAvatarSvg(dirtySvg);
+      expect(safeSvg).not.toContain('<script');
+      expect(safeSvg).not.toContain('onload=');
+
+      const applied = applyCustomAvatarPack(ctx.db, ctx.dir, {
+        packId: 'sk_test1',
+        styleNote: '青瓷月下小像',
+        svgStates: { idle: safeSvg, working: safeSvg },
       });
-      expect(personaRes.status).toBe(201);
-      const personaBody = (await personaRes.json()) as {
-        kind: string;
-        replyMessage?: { content_json: string };
+      expect(applied.character.avatar.kind).toBe('custom_file');
+      expect(applied.character.avatar.states?.idle?.poster_image).toBe(
+        'library/avatars/sk_test1/idle.svg',
+      );
+
+      const svgRes = await ctx.app.request('/api/character/avatar/sk_test1/idle.svg', {
+        headers: ctx.headers,
+      });
+      expect(svgRes.status).toBe(200);
+      expect(svgRes.headers.get('content-security-policy')).toContain("default-src 'none'");
+
+      const restoreRes = await ctx.app.request('/api/character', {
+        method: 'PATCH',
+        headers: ctx.headers,
+        body: JSON.stringify({ restore_default_avatar: true }),
+      });
+      expect(restoreRes.status).toBe(200);
+      const restoredData = (await restoreRes.json()) as {
+        character: { avatar: { kind: string; preset_id?: string } };
       };
-      expect(personaBody.kind).toBe('direct_reply');
-      expect(personaBody.replyMessage?.content_json).toContain('案头伏案小猫');
+      expect(restoredData.character.avatar.kind).toBe('preset');
+      expect(restoredData.character.avatar.preset_id).toBe('companion');
 
-      const charRes = await ctx.app.request('/api/character', { headers: ctx.headers });
-      const charData = (await charRes.json()) as { character: { avatar: { preset_id: string } } };
-      expect(charData.character.avatar.preset_id).toBe('cat');
+      // 2. Clean HTML extraction strips <think> blocks and preserves <style> + <body>
+      const extracted = extractCleanBoardHtml(
+        '<think>internal reasoning draft</think>\n```html\n<!doctype html><html><head><style>.k{color:red}</style></head><body><div class="k">Calculator Ready Check OK</div></body></html>\n```',
+      );
+      expect(extracted).toContain('.k{color:red}');
+      expect(extracted).toContain('Calculator Ready Check OK');
+      expect(extracted).not.toContain('internal reasoning draft');
 
-      // 2. Board creation turn -> background Run -> pinned board in ribbon
+      // 3. Board creation turn -> background Run -> pinned board & causal reply order
       const boardTurnRes = await ctx.app.request('/api/threads/thread_main/messages', {
         method: 'POST',
         headers: ctx.headers,
-        body: JSON.stringify({ text: '帮我加一个画板，用来 番茄钟专注计时' }),
+        body: JSON.stringify({ text: '我要创建一个应用关于 计算器' }),
       });
       expect(boardTurnRes.status).toBe(201);
-      const turnJson = (await boardTurnRes.json()) as { kind: string; run?: { id: string } };
+      const turnJson = (await boardTurnRes.json()) as {
+        kind: string;
+        userMessage: { created_at: string };
+        replyMessage?: { created_at: string };
+      };
       expect(turnJson.kind).toBe('durable_run');
+      expect(
+        Date.parse(turnJson.replyMessage!.created_at) > Date.parse(turnJson.userMessage.created_at),
+      ).toBe(true);
 
       const drained = await ctx.worker.drainQueuedRuns(5);
       expect(drained).toBeGreaterThanOrEqual(1);
@@ -248,13 +288,92 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         items: Array<{ title: string; config_json: string }>;
       };
       expect(boardsData.items.length).toBe(1);
-      expect(boardsData.items[0]?.title).toContain('番茄钟');
+      expect(boardsData.items[0]?.title).toContain('计算器');
 
       // Sanitizer strips external script src & nested iframes
       const cleaned = sanitizeBoardHtml(
         '<script src="https://evil.example/pwn.js"></script><iframe src="https://x.com"></iframe><div>Safe</div>',
       );
       expect(cleaned).toBe('<div>Safe</div>');
+
+      // 4. Multi-profile Studio save + Settings ui_prefs + Auto-titled branch + Chat attachment
+      const studioRes = await ctx.app.request('/api/models/studio', {
+        method: 'PUT',
+        headers: ctx.headers,
+        body: JSON.stringify({
+          studio: {
+            profiles: [
+              {
+                id: 'prof_main',
+                name: 'DeepSeek 主力',
+                provider: 'openai_compatible',
+                modelId: 'deepseek-chat',
+                credentialHandle: 'cred://prof_main',
+                baseUrl: 'https://api.deepseek.com/v1',
+                reasoningEffort: 'medium',
+                inputCostPer1M: 0.5,
+                outputCostPer1M: 1.5,
+              },
+            ],
+            defaultProfileId: 'prof_main',
+            assignments: { dialogue: 'prof_main', creation: 'prof_main' },
+            mediaGeneration: null,
+          },
+          inline_secrets: { 'cred://prof_main': 'sk-studio-secret-token-value' },
+        }),
+      });
+      expect(studioRes.status).toBe(200);
+      const studioBodyText = await studioRes.text();
+      expect(studioBodyText).not.toContain('sk-studio-secret-token-value');
+
+      const prefPatch = await ctx.app.request('/api/settings', {
+        method: 'PATCH',
+        headers: ctx.headers,
+        body: JSON.stringify({
+          timezone: 'Asia/Shanghai',
+          font_scale: 'large',
+          quiet_hours_start: '22:30',
+          max_proactive_per_day: 6,
+        }),
+      });
+      expect(prefPatch.status).toBe(200);
+
+      const brAutoRes = await ctx.app.request('/api/threads', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: '{}',
+      });
+      expect(brAutoRes.status).toBe(201);
+      const autoBranch = (await brAutoRes.json()) as { id: string; title: string };
+      expect(autoBranch.title).toBe('新支线');
+
+      const uploadChatRes = await ctx.app.request('/api/library/upload', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({
+          title: 'draft-notes.txt',
+          mime_type: 'text/plain',
+          source: 'chat',
+          content_text: 'Remember tea tasting tomorrow.',
+        }),
+      });
+      expect(uploadChatRes.status).toBe(201);
+      const uploadedAtt = (await uploadChatRes.json()) as { id: string; tags_json: string };
+      expect(uploadedAtt.tags_json).toContain('chat_attachment');
+
+      const msgWithAtt = await ctx.app.request(`/api/threads/${autoBranch.id}/messages`, {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({
+          text: '帮我看下这份茶记备忘',
+          attachments: [{ library_item_id: uploadedAtt.id }],
+        }),
+      });
+      expect(msgWithAtt.status).toBe(201);
+      const msgAttJson = (await msgWithAtt.json()) as {
+        userMessage: { content_json: string };
+      };
+      expect(msgAttJson.userMessage.content_json).toContain(uploadedAtt.id);
     } finally {
       ctx.cleanup();
     }

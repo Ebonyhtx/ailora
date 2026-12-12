@@ -2,12 +2,19 @@ import { createAnthropic } from '@ai-sdk/anthropic';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createOpenAI } from '@ai-sdk/openai';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
-import { APICallError, LoadAPIKeyError, type EmbeddingModel, type LanguageModel } from 'ai';
+import {
+  APICallError,
+  LoadAPIKeyError,
+  type EmbeddingModel,
+  type LanguageModel,
+  type JSONValue,
+} from 'ai';
 import { AiloraError, type AiloraErrorCode } from '@ailora/protocol';
 import { validateOutboundUrl, type SealedVault } from '../vault/index.js';
 
 export type ModelTier = 'fast_cheap' | 'balanced' | 'deep' | 'embedding';
 export type ProviderKind = 'openai' | 'anthropic' | 'google' | 'openai_compatible';
+export type ReasoningEffort = 'default' | 'off' | 'low' | 'medium' | 'high';
 
 export interface ModelRouteCandidate {
   readonly provider: ProviderKind;
@@ -15,9 +22,41 @@ export interface ModelRouteCandidate {
   readonly credentialHandle: string;
   readonly baseUrl?: string | undefined;
   readonly allowPrivateHost?: boolean | undefined;
+  readonly reasoningEffort?: ReasoningEffort | undefined;
   readonly inputCostPer1M: number;
   readonly outputCostPer1M: number;
   readonly cacheReadCostPer1M?: number | undefined;
+}
+
+export function buildProviderOptionsForRoute(
+  route: Pick<ModelRouteCandidate, 'provider' | 'reasoningEffort'>,
+): Record<string, Record<string, JSONValue>> | undefined {
+  const effort = route.reasoningEffort;
+  if (!effort || effort === 'default') return undefined;
+
+  const budgetTokens = effort === 'low' ? 1024 : effort === 'medium' ? 4096 : 10240;
+  switch (route.provider) {
+    case 'openai':
+      return {
+        openai: {
+          reasoningEffort: effort === 'off' ? 'minimal' : effort,
+        },
+      };
+    case 'anthropic':
+      return effort === 'off'
+        ? { anthropic: { thinking: { type: 'disabled' } } }
+        : { anthropic: { thinking: { type: 'enabled', budgetTokens } } };
+    case 'google':
+      return effort === 'off'
+        ? { google: { thinkingConfig: { thinkingBudget: 0 } } }
+        : { google: { thinkingConfig: { thinkingBudget: budgetTokens } } };
+    case 'openai_compatible':
+      return {
+        'ailora-compatible': {
+          reasoningEffort: effort === 'off' ? 'none' : effort,
+        },
+      };
+  }
 }
 
 export type TierCatalog = Partial<Record<ModelTier, readonly ModelRouteCandidate[] | undefined>>;
@@ -93,13 +132,12 @@ async function assertCandidateEndpointSafe(
   await validateOutboundUrl(route.baseUrl, { allowPrivateHosts: allowedHosts });
 }
 
-export async function createLanguageModelForRoute(
+export async function createLanguageModelWithSecret(
   route: ModelRouteCandidate,
-  vault: SealedVault,
+  apiKey: string,
   allowPrivateEgressHosts: readonly string[] = [],
 ): Promise<LanguageModel> {
   await assertCandidateEndpointSafe(route, allowPrivateEgressHosts);
-  const apiKey = vault.getSecret(route.credentialHandle);
 
   switch (route.provider) {
     case 'openai': {
@@ -138,6 +176,16 @@ export async function createLanguageModelForRoute(
       return provider(route.modelId);
     }
   }
+}
+
+export async function createLanguageModelForRoute(
+  route: ModelRouteCandidate,
+  vault: SealedVault,
+  allowPrivateEgressHosts: readonly string[] = [],
+): Promise<LanguageModel> {
+  await assertCandidateEndpointSafe(route, allowPrivateEgressHosts);
+  const apiKey = vault.getSecret(route.credentialHandle);
+  return createLanguageModelWithSecret(route, apiKey, allowPrivateEgressHosts);
 }
 
 export async function createEmbeddingModelForRoute(

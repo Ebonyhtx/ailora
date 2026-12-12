@@ -1,20 +1,28 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, Mic, MicOff, Plus, Square } from 'lucide-react';
+import { ArrowUp, FileText, Film, Mic, MicOff, Plus, Square, X } from 'lucide-react';
 import type { EventLogEntry, PresenceState } from '@ailora/protocol';
 import type { ThemeId, ThemePreference } from '@ailora/design-tokens';
 import { ailoraApi, ApiRequestError } from './lib/api.js';
 import { getCopy } from './lib/i18n.js';
 import { WebOutboxService } from './lib/idb-outbox.js';
 import { runCalmViewTransition } from './lib/motion.js';
-import { applyClientTheme, getSavedThemePreference, THEME_PREF_STORAGE_KEY } from './lib/theme.js';
+import {
+  applyClientTheme,
+  applyFontScale,
+  getSavedFontScale,
+  getSavedThemePreference,
+  THEME_PREF_STORAGE_KEY,
+} from './lib/theme.js';
 import type {
   BoardRecord,
+  CharacterAvatarConfig,
   CompanionTab,
   DeviceRecord,
   GoalRecord,
   IdentityDocRecord,
   LibraryItemRecord,
   LocaleCode,
+  MessageAttachmentRef,
   MessageRecord,
   ModelConfigState,
   PairingInvitePayload,
@@ -25,6 +33,7 @@ import type {
   RunDetailPayload,
   RunRecord,
   ThreadRecord,
+  UiPrefs,
   UserStateRecord,
   WorkspaceView,
 } from './lib/types.js';
@@ -92,6 +101,40 @@ function inferLocaleFromBrowser(): LocaleCode {
   return 'zh-CN';
 }
 
+function isWithinQuietHours(startHHMM: string, endHHMM: string, timeZone: string): boolean {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+      timeZone: timeZone || undefined,
+    }).formatToParts(new Date());
+    const hh = Number.parseInt(parts.find((p) => p.type === 'hour')?.value ?? '12', 10);
+    const mm = Number.parseInt(parts.find((p) => p.type === 'minute')?.value ?? '0', 10);
+    const cur = hh * 60 + mm;
+    const [sh = 23, sm = 0] = startHHMM.split(':').map((n) => Number.parseInt(n, 10));
+    const [eh = 7, em = 30] = endHHMM.split(':').map((n) => Number.parseInt(n, 10));
+    const start = sh * 60 + sm;
+    const end = eh * 60 + em;
+    if (start === end) return false;
+    return start < end ? cur >= start && cur < end : cur >= start || cur < end;
+  } catch {
+    return false;
+  }
+}
+
+const SPLIT_LEFT_STORAGE_KEY = 'ailora_split_left_pct';
+
+function getSavedSplitPct(): number {
+  try {
+    const raw = Number.parseFloat(window.localStorage.getItem(SPLIT_LEFT_STORAGE_KEY) ?? '');
+    if (Number.isFinite(raw)) return Math.min(68, Math.max(32, raw));
+  } catch {
+    // ignore
+  }
+  return 54;
+}
+
 export function App() {
   const [authStatus, setAuthStatus] = useState<
     'checking' | 'unpaired' | 'onboarding_model' | 'paired'
@@ -109,6 +152,12 @@ export function App() {
   const [resolvedTheme, setResolvedTheme] = useState<ThemeId>(() =>
     applyClientTheme(getSavedThemePreference()),
   );
+  const [uiPrefs, setUiPrefs] = useState<UiPrefs>(() => ({
+    font_scale: applyFontScale(getSavedFontScale()),
+    quiet_hours_start: '23:00',
+    quiet_hours_end: '07:30',
+    max_proactive_per_day: 3,
+  }));
   const [userState, setUserState] = useState<UserStateRecord>({
     focus_mode: 'life',
     timezone:
@@ -127,6 +176,7 @@ export function App() {
   // Companion look & presence
   const [displayName, setDisplayName] = useState('Ailora');
   const [presetId, setPresetId] = useState<PresetAvatarId>('companion');
+  const [avatarConfig, setAvatarConfig] = useState<CharacterAvatarConfig | undefined>(undefined);
   const [liveVideoEnabled, setLiveVideoEnabled] = useState(true);
   const [presence, setPresence] = useState<PresenceState>('idle');
 
@@ -136,7 +186,14 @@ export function App() {
   const [companionTab, setCompanionTab] = useState<CompanionTab>('tracks');
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>('dialogue');
   const [splitDocked, setSplitDocked] = useState(false);
+  const [splitLeftPct, setSplitLeftPct] = useState<number>(() => getSavedSplitPct());
+  const [isResizingSplit, setIsResizingSplit] = useState(false);
+  const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    return window.innerWidth >= 1024;
+  });
   const [activeBoardId, setActiveBoardId] = useState<string | null>(null);
+  const [selectedLibraryItemId, setSelectedLibraryItemId] = useState<string | null>(null);
 
   // Domain datasets
   const [threads, setThreads] = useState<ThreadRecord[]>([]);
@@ -168,6 +225,8 @@ export function App() {
 
   // Composer & transient notices
   const [composerText, setComposerText] = useState('');
+  const [stagedAttachments, setStagedAttachments] = useState<MessageAttachmentRef[]>([]);
+  const [composerTyping, setComposerTyping] = useState(false);
   const [sending, setSending] = useState(false);
   const [recording, setRecording] = useState(false);
   const [transientNote, setTransientNote] = useState<string | null>(null);
@@ -175,8 +234,10 @@ export function App() {
 
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const workspaceContainerRef = useRef<HTMLDivElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const noteTimerRef = useRef<number | null>(null);
+  const typingTimerRef = useRef<number | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const inspectRunIdRef = useRef<string | null>(null);
   const activeThreadIdRef = useRef(activeThreadId);
@@ -205,7 +266,24 @@ export function App() {
     }, 2800);
   }, []);
 
-  // Theme application & system color-scheme tracking
+  // Track desktop viewport width cleanly so narrow/portrait devices NEVER split vertically
+  useEffect(() => {
+    const updateViewport = () => {
+      const desktop = window.innerWidth >= 1024;
+      setIsDesktopViewport(desktop);
+      if (!desktop) {
+        setSplitDocked(false);
+      }
+    };
+    window.addEventListener('resize', updateViewport);
+    return () => window.removeEventListener('resize', updateViewport);
+  }, []);
+
+  // Theme & font scale application & system color-scheme tracking
+  useEffect(() => {
+    applyFontScale(uiPrefs.font_scale);
+  }, [uiPrefs.font_scale]);
+
   useEffect(() => {
     const resolved = applyClientTheme(themePref);
     setResolvedTheme(resolved);
@@ -283,7 +361,21 @@ export function App() {
       ]);
 
       if (settingsRes.status === 'fulfilled' && settingsRes.value.user_state) {
-        setUserState(settingsRes.value.user_state);
+        let nextUserState = settingsRes.value.user_state;
+        // Auto-sync browser timezone once if server defaulted to UTC
+        try {
+          const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+          if (nextUserState.timezone === 'UTC' && browserTz && browserTz !== 'UTC') {
+            nextUserState = { ...nextUserState, timezone: browserTz };
+            void ailoraApi.patchSettings({ timezone: browserTz }).catch(() => undefined);
+          }
+        } catch {
+          // ignore
+        }
+        setUserState(nextUserState);
+        if (settingsRes.value.ui_prefs) {
+          setUiPrefs(settingsRes.value.ui_prefs);
+        }
         try {
           if (!window.localStorage.getItem(THEME_PREF_STORAGE_KEY) && settingsRes.value.theme_id) {
             setThemePref(settingsRes.value.theme_id as ThemePreference);
@@ -295,6 +387,7 @@ export function App() {
 
       if (charRes.status === 'fulfilled' && charRes.value.character) {
         setDisplayName(charRes.value.character.display_name || 'Ailora');
+        setAvatarConfig(charRes.value.character.avatar);
         setLiveVideoEnabled(Boolean(charRes.value.character.avatar?.video_companion_enabled));
         if (charRes.value.character.avatar?.preset_id) {
           setPresetId(charRes.value.character.avatar.preset_id);
@@ -444,15 +537,23 @@ export function App() {
           .then((c) => {
             if (!c?.character) return;
             setDisplayName(c.character.display_name || 'Ailora');
+            setAvatarConfig(c.character.avatar);
             setLiveVideoEnabled(Boolean(c.character.avatar?.video_companion_enabled));
             if (c.character.avatar?.preset_id) setPresetId(c.character.avatar.preset_id);
           })
           .catch(() => undefined);
       } else if (t === 'settings.updated' || t === 'focus.updated') {
+        if (evt.entity_type === 'thread') {
+          void ailoraApi
+            .listThreads(true)
+            .then((r) => setThreads(r.items))
+            .catch(() => undefined);
+        }
         void ailoraApi
           .getSettings()
           .then((s) => {
             if (s?.user_state) setUserState(s.user_state);
+            if (s?.ui_prefs) setUiPrefs(s.ui_prefs);
           })
           .catch(() => undefined);
         void ailoraApi
@@ -460,6 +561,7 @@ export function App() {
           .then((c) => {
             if (!c?.character) return;
             setDisplayName(c.character.display_name || 'Ailora');
+            setAvatarConfig(c.character.avatar);
             setLiveVideoEnabled(Boolean(c.character.avatar?.video_companion_enabled));
             if (c.character.avatar?.preset_id) setPresetId(c.character.avatar.preset_id);
           })
@@ -666,25 +768,31 @@ export function App() {
     runCalmViewTransition(() => setCompanionPanelOpen(true));
   }, [ribbonOpen, workspaceView]);
 
-  // Send message to active thread
+  // Send message (with optional staged chat attachments) to active or explicit thread
   const sendMessageText = useCallback(
-    async (explicitText?: string) => {
+    async (explicitText?: string, threadIdOverride?: string) => {
       const raw = explicitText ?? composerText;
       const text = raw.trim();
-      if (!text || sending) return;
+      const attachmentsToSend = explicitText === undefined ? stagedAttachments : [];
+      if ((!text && attachmentsToSend.length === 0) || sending) return;
 
-      const targetThreadId = activeThreadId;
+      const targetThreadId = threadIdOverride ?? activeThreadId;
       const mutationId = createMutationId();
       if (explicitText === undefined) {
         setComposerText('');
+        setStagedAttachments([]);
       }
+      setComposerTyping(false);
       setSending(true);
 
       const optimistic: MessageRecord = {
         id: `local_${mutationId}`,
         thread_id: targetThreadId,
         role: 'user',
-        content_json: JSON.stringify({ text }),
+        content_json: JSON.stringify({
+          text,
+          ...(attachmentsToSend.length > 0 ? { attachments: attachmentsToSend } : {}),
+        }),
         client_mutation_id: mutationId,
         run_id: null,
         unread: 0,
@@ -710,13 +818,28 @@ export function App() {
         }
         await ailoraApi.postMessage(targetThreadId, {
           text,
+          ...(attachmentsToSend.length > 0
+            ? {
+                attachments: attachmentsToSend.map((a) => ({
+                  library_item_id: a.library_item_id,
+                })),
+              }
+            : {}),
           client_mutation_id: mutationId,
         });
         await Promise.all([
           loadMessagesForThread(targetThreadId),
           ailoraApi
+            .listThreads(true)
+            .then((r) => setThreads(r.items))
+            .catch(() => undefined),
+          ailoraApi
             .listRuns()
             .then((r) => setRuns(r.items))
+            .catch(() => undefined),
+          ailoraApi
+            .listGoals()
+            .then((r) => setGoals(r.items))
             .catch(() => undefined),
           ailoraApi
             .listBoards()
@@ -743,7 +866,14 @@ export function App() {
         setSending(false);
       }
     },
-    [activeThreadId, composerText, loadMessagesForThread, sending, showTransientNote],
+    [
+      activeThreadId,
+      composerText,
+      loadMessagesForThread,
+      sending,
+      showTransientNote,
+      stagedAttachments,
+    ],
   );
 
   useEffect(() => {
@@ -819,11 +949,11 @@ export function App() {
     }
   }, [copy.voiceUnsupported, locale, recording, showTransientNote]);
 
-  // Upload file into Collection
+  // Upload file directly into Collection (from Collection screen) or stage as chat attachment
   const handleUploadFile = useCallback(
     async (file: File) => {
       try {
-        const item = await ailoraApi.uploadLibraryFile(file);
+        const item = await ailoraApi.uploadLibraryFile(file, undefined, 'library');
         setLibraryItems((prev) => [item, ...prev.filter((x) => x.id !== item.id)]);
         showTransientNote(
           locale === 'en-US' ? `Added: ${item.title}` : `已收进收藏：${item.title}`,
@@ -835,29 +965,65 @@ export function App() {
     [locale, showTransientNote],
   );
 
+  const handleStageChatFiles = useCallback(
+    async (fileList: FileList | readonly File[]) => {
+      const files = Array.from(fileList).slice(0, 6);
+      for (const file of files) {
+        try {
+          const item = await ailoraApi.uploadLibraryFile(file, undefined, 'chat');
+          setLibraryItems((prev) => [item, ...prev.filter((x) => x.id !== item.id)]);
+          setStagedAttachments((prev) => [
+            ...prev.filter((a) => a.library_item_id !== item.id),
+            {
+              library_item_id: item.id,
+              title: item.title,
+              mime_type: item.mime_type,
+              artifact_kind: item.artifact_kind,
+              bytes: item.bytes,
+            },
+          ]);
+        } catch (err) {
+          showTransientNote(err instanceof Error ? err.message : 'Upload failed');
+        }
+      }
+    },
+    [showTransientNote],
+  );
+
   // Thread / branch management
   const handleSelectThread = useCallback(
     (threadId: string) => {
       setActiveThreadId(threadId);
       setSplitDocked(false);
       setActiveBoardId(null);
+      setSelectedLibraryItemId(null);
       runCalmViewTransition(() => setWorkspaceView('dialogue'));
       void loadMessagesForThread(threadId);
     },
     [loadMessagesForThread],
   );
 
-  const handleCreateBranch = useCallback(
-    async (title: string) => {
+  const handleCreateBranch = useCallback(async () => {
+    const created = await ailoraApi.createBranchThread({
+      parent_thread_id: activeThreadId,
+    });
+    const list = await ailoraApi.listThreads(true);
+    setThreads(list.items);
+    handleSelectThread(created.id);
+  }, [activeThreadId, handleSelectThread]);
+
+  const handleStartWatchConversation = useCallback(
+    async (categoryLabel: string) => {
       const created = await ailoraApi.createBranchThread({
-        title,
-        parent_thread_id: activeThreadId,
+        title: categoryLabel,
+        parent_thread_id: 'thread_main',
       });
       const list = await ailoraApi.listThreads(true);
       setThreads(list.items);
       handleSelectThread(created.id);
+      await sendMessageText(`${copy.watchStarterSeedPrefix}「${categoryLabel}」`, created.id);
     },
-    [activeThreadId, handleSelectThread],
+    [copy.watchStarterSeedPrefix, handleSelectThread, sendMessageText],
   );
 
   const handleRenameBranch = useCallback(async (threadId: string, title: string) => {
@@ -1003,9 +1169,77 @@ export function App() {
     [boards],
   );
 
+  // Compute live 7-state living presence smoothly
+  const hasVisibleWaitSlip = useMemo(
+    () =>
+      messages.some((m) => {
+        if (m.role !== 'card') return false;
+        try {
+          const p = JSON.parse(m.content_json) as { status?: string; expires_at?: string };
+          if (p.status && p.status !== 'pending') return false;
+          if (p.expires_at && Date.parse(p.expires_at) <= Date.now()) return false;
+          return true;
+        } catch {
+          return false;
+        }
+      }),
+    [messages],
+  );
+
+  const effectivePresence: PresenceState = useMemo(() => {
+    if (presence === 'wait' || hasVisibleWaitSlip) return 'wait';
+    if (streamingText !== null || hasActiveRun || presence === 'working') return 'working';
+    if (sending || presence === 'thinking') return 'thinking';
+    if (presence === 'done') return 'done';
+    if (recording || composerTyping || presence === 'listening') return 'listening';
+    if (
+      isWithinQuietHours(uiPrefs.quiet_hours_start, uiPrefs.quiet_hours_end, userState.timezone)
+    ) {
+      return 'quiet';
+    }
+    return 'idle';
+  }, [
+    composerTyping,
+    hasActiveRun,
+    hasVisibleWaitSlip,
+    presence,
+    recording,
+    sending,
+    streamingText,
+    uiPrefs.quiet_hours_end,
+    uiPrefs.quiet_hours_start,
+    userState.timezone,
+  ]);
+
+  const startSplitResize = useCallback((evt: React.PointerEvent<HTMLDivElement>) => {
+    evt.preventDefault();
+    setIsResizingSplit(true);
+    const onMove = (moveEvt: PointerEvent) => {
+      const container = workspaceContainerRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const pct = ((moveEvt.clientX - rect.left) / rect.width) * 100;
+      const clamped = Math.min(68, Math.max(32, Math.round(pct * 10) / 10));
+      setSplitLeftPct(clamped);
+      try {
+        window.localStorage.setItem(SPLIT_LEFT_STORAGE_KEY, String(clamped));
+      } catch {
+        // ignore
+      }
+    };
+    const onUp = () => {
+      setIsResizingSplit(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }, []);
+
   const chapterDate = messages[0]?.created_at ?? new Date().toISOString();
-  const isSplit = splitDocked && workspaceView !== 'dialogue';
-  const showDialoguePane = workspaceView === 'dialogue' || splitDocked;
+  const isSplit = splitDocked && isDesktopViewport && workspaceView !== 'dialogue';
+  const showDialoguePane = workspaceView === 'dialogue' || isSplit;
   const openDocRecord = useMemo(
     () => (openDocKey ? (identityDocs.find((d) => d.doc_key === openDocKey) ?? null) : null),
     [identityDocs, openDocKey],
@@ -1049,9 +1283,10 @@ export function App() {
       <TopCompanionBar
         copy={copy}
         displayName={displayName}
-        presence={presence}
+        presence={effectivePresence}
         liveVideoEnabled={liveVideoEnabled}
         presetId={presetId}
+        avatarConfig={avatarConfig}
         ribbonOpen={ribbonOpen}
         companionPanelOpen={companionPanelOpen}
         workspaceView={workspaceView}
@@ -1060,20 +1295,25 @@ export function App() {
         activeThreadId={activeThreadId}
         pinnedBoards={pinnedBoards}
         onClickCompanion={handleClickCompanion}
+        onFoldRibbon={() => setRibbonOpen(false)}
         onClickDialogueIcon={() => {
           setSplitDocked(false);
           setActiveBoardId(null);
+          setSelectedLibraryItemId(null);
           runCalmViewTransition(() => setWorkspaceView('dialogue'));
         }}
         onOpenWatch={() => {
           setActiveBoardId(null);
+          setSelectedLibraryItemId(null);
           runCalmViewTransition(() => setWorkspaceView('watch'));
         }}
         onOpenCollection={() => {
           setActiveBoardId(null);
+          setSelectedLibraryItemId(null);
           runCalmViewTransition(() => setWorkspaceView('collection'));
         }}
         onOpenBoard={(boardId) => {
+          setSelectedLibraryItemId(null);
           setActiveBoardId(boardId);
           runCalmViewTransition(() => setWorkspaceView('collection'));
         }}
@@ -1099,9 +1339,10 @@ export function App() {
         open={companionPanelOpen}
         activeTab={companionTab}
         displayName={displayName}
-        presence={presence}
+        presence={effectivePresence}
         liveVideoEnabled={liveVideoEnabled}
         presetId={presetId}
+        avatarConfig={avatarConfig}
         copy={copy}
         locale={locale}
         timezone={userState.timezone}
@@ -1110,8 +1351,17 @@ export function App() {
         requests={requests}
         identityDocs={identityDocs}
         onChangeTab={setCompanionTab}
-        onClose={() => runCalmViewTransition(() => setCompanionPanelOpen(false))}
+        onClose={() =>
+          runCalmViewTransition(() => {
+            setCompanionPanelOpen(false);
+            setRibbonOpen(false);
+          })
+        }
         onWhisperEditPortrait={() => seedComposerIdempotent(copy.whisperEditPortrait)}
+        onRestoreDefaultAvatar={async () => {
+          const updated = await ailoraApi.patchCharacter({ restore_default_avatar: true });
+          setAvatarConfig(updated.character.avatar);
+        }}
         onInspectRun={(runId) => {
           void ailoraApi
             .getRunDetails(runId)
@@ -1122,13 +1372,32 @@ export function App() {
         onOpenIdentityDoc={(docKey) => setOpenDocKey(docKey)}
       />
 
-      {/* Main Stage (Single-column by default; side-by-side split only when user pins Watch/Collection) */}
-      <div className="desk-workspace" data-split={isSplit ? 'true' : 'false'}>
+      {/* Main Stage (Single-column by default; draggable side-by-side split on wide desktops only) */}
+      <div
+        ref={workspaceContainerRef}
+        className="desk-workspace"
+        data-split={isSplit ? 'true' : 'false'}
+        data-resizing={isResizingSplit ? 'true' : undefined}
+        style={
+          isSplit
+            ? ({ '--ailora-split-left': `${splitLeftPct}%` } as React.CSSProperties)
+            : undefined
+        }
+      >
         {showDialoguePane ? (
           <main
             className="desk-dialogue-pane"
             data-ribbon-open={ribbonOpen ? 'true' : 'false'}
             data-compact-top={companionPanelOpen || workspaceView !== 'dialogue' ? 'true' : 'false'}
+            onDragOver={(e) => {
+              if (e.dataTransfer.types.includes('Files')) e.preventDefault();
+            }}
+            onDrop={(e) => {
+              if (e.dataTransfer.files?.length) {
+                e.preventDefault();
+                void handleStageChatFiles(e.dataTransfer.files);
+              }
+            }}
           >
             <div className="chat-top-fade" aria-hidden="true" />
             <div className="desk-dialogue-column">
@@ -1144,6 +1413,11 @@ export function App() {
                 onResolveChoice={(messageId, label) => handleResolveChoice(messageId, label)}
                 onApproveSlip={handleApproveSlip}
                 onSelectThemeFromSlip={handleSelectThemeFromSlip}
+                onOpenAttachment={(libraryItemId) => {
+                  setActiveBoardId(null);
+                  setSelectedLibraryItemId(libraryItemId);
+                  runCalmViewTransition(() => setWorkspaceView('collection'));
+                }}
               />
 
               <div className="composer-dock">
@@ -1161,22 +1435,69 @@ export function App() {
                   </div>
                 ) : null}
 
+                {stagedAttachments.length > 0 ? (
+                  <div className="mb-2 flex flex-wrap gap-2 px-1">
+                    {stagedAttachments.map((att) => {
+                      const isImg = att.mime_type.startsWith('image/');
+                      const isVid = att.mime_type.startsWith('video/');
+                      return (
+                        <div
+                          key={att.library_item_id}
+                          className="inline-flex items-center gap-2 rounded-xl px-2.5 py-1.5 text-xs"
+                          style={{
+                            background: 'var(--ailora-surface-elevated)',
+                            border: '1px solid var(--ailora-border-strong)',
+                            color: 'var(--ailora-text-primary)',
+                          }}
+                        >
+                          {isImg ? (
+                            <img
+                              src={`/api/library/${encodeURIComponent(att.library_item_id)}/raw`}
+                              alt={att.title}
+                              className="h-6 w-6 rounded-md object-cover shrink-0"
+                            />
+                          ) : isVid ? (
+                            <Film size={13} aria-hidden="true" />
+                          ) : (
+                            <FileText size={13} aria-hidden="true" />
+                          )}
+                          <span className="truncate max-w-[140px]">{att.title}</span>
+                          <button
+                            type="button"
+                            aria-label={copy.closeLabel}
+                            onClick={() =>
+                              setStagedAttachments((prev) =>
+                                prev.filter((x) => x.library_item_id !== att.library_item_id),
+                              )
+                            }
+                            className="border-0 bg-transparent p-0.5 cursor-pointer flex items-center"
+                            style={{ color: 'var(--ailora-text-muted)' }}
+                          >
+                            <X size={12} aria-hidden="true" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : null}
+
                 <div className="composer-pill">
                   <input
                     ref={uploadInputRef}
                     type="file"
+                    multiple
                     className="hidden"
                     onChange={(e) => {
-                      const f = e.target.files?.[0];
+                      const files = e.target.files;
+                      if (files && files.length > 0) void handleStageChatFiles(files);
                       e.target.value = '';
-                      if (f) void handleUploadFile(f);
                     }}
                   />
                   <button
                     type="button"
                     className="icon-btn shrink-0"
-                    data-tooltip={copy.composerAttach}
-                    aria-label={copy.composerAttach}
+                    data-tooltip={copy.composerAttachChat}
+                    aria-label={copy.composerAttachChat}
                     onClick={() => uploadInputRef.current?.click()}
                   >
                     <Plus size={18} aria-hidden="true" />
@@ -1187,7 +1508,24 @@ export function App() {
                     ref={composerRef}
                     rows={1}
                     value={composerText}
-                    onChange={(e) => setComposerText(e.target.value)}
+                    onChange={(e) => {
+                      setComposerText(e.target.value);
+                      setComposerTyping(e.target.value.trim().length > 0);
+                      if (typingTimerRef.current !== null) {
+                        window.clearTimeout(typingTimerRef.current);
+                      }
+                      typingTimerRef.current = window.setTimeout(() => {
+                        setComposerTyping(false);
+                        typingTimerRef.current = null;
+                      }, 2200);
+                    }}
+                    onPaste={(e) => {
+                      const files = e.clipboardData?.files;
+                      if (files && files.length > 0) {
+                        e.preventDefault();
+                        void handleStageChatFiles(files);
+                      }
+                    }}
                     onKeyDown={handleComposerKeyDown}
                     placeholder={copy.composerPlaceholder}
                     className="composer-textarea"
@@ -1232,15 +1570,17 @@ export function App() {
                       className="icon-btn shrink-0"
                       data-tooltip={copy.composerSend}
                       aria-label={copy.composerSend}
-                      disabled={!composerText.trim() || sending}
+                      disabled={(!composerText.trim() && stagedAttachments.length === 0) || sending}
                       onClick={() => void sendMessageText()}
                       style={{
-                        background: composerText.trim()
-                          ? 'var(--ailora-accent-seal)'
-                          : 'transparent',
-                        color: composerText.trim()
-                          ? 'var(--ailora-accent-seal-ink)'
-                          : 'var(--ailora-text-muted)',
+                        background:
+                          composerText.trim() || stagedAttachments.length > 0
+                            ? 'var(--ailora-accent-seal)'
+                            : 'transparent',
+                        color:
+                          composerText.trim() || stagedAttachments.length > 0
+                            ? 'var(--ailora-accent-seal-ink)'
+                            : 'var(--ailora-text-muted)',
                       }}
                     >
                       <ArrowUp size={17} aria-hidden="true" />
@@ -1252,15 +1592,27 @@ export function App() {
           </main>
         ) : null}
 
+        {isSplit ? (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={copy.navDockSplit}
+            onPointerDown={startSplitResize}
+            className="split-resizer"
+          />
+        ) : null}
+
         {workspaceView === 'watch' ? (
           <WatchWorkspace
             copy={copy}
             locale={locale}
             timezone={userState.timezone}
-            docked={splitDocked}
+            docked={isSplit}
+            allowDockSplit={isDesktopViewport}
             goals={goals}
             onToggleDock={() => runCalmViewTransition(() => setSplitDocked((v) => !v))}
             onDiscussInChat={handleCiteToChat}
+            onStartWatchConversation={handleStartWatchConversation}
             onCreateGoal={async (input) => {
               const created = await ailoraApi.createGoal(input);
               setGoals((prev) => [created, ...prev]);
@@ -1286,13 +1638,21 @@ export function App() {
             locale={locale}
             timezone={userState.timezone}
             resolvedTheme={resolvedTheme}
-            docked={splitDocked}
+            docked={isSplit}
+            allowDockSplit={isDesktopViewport}
             boards={boards}
             libraryItems={libraryItems}
             selectedBoardId={activeBoardId}
+            selectedItemId={selectedLibraryItemId}
             onSelectBoard={setActiveBoardId}
+            onSelectItem={setSelectedLibraryItemId}
             onToggleDock={() => runCalmViewTransition(() => setSplitDocked((v) => !v))}
             onCiteToChat={handleCiteToChat}
+            onEditAppInChat={(title) =>
+              seedComposerIdempotent(
+                `${copy.editAppInChatPrefix}${title}${locale === 'en-US' ? '": ' : '」修改一下：'}`,
+              )
+            }
             onUploadFile={handleUploadFile}
             onUpdateLibraryItem={async (id, input) => {
               const updated = await ailoraApi.updateLibraryItem(id, input);
@@ -1353,7 +1713,10 @@ export function App() {
         displayName={displayName}
         themePref={themePref}
         locale={locale}
+        timezone={userState.timezone}
+        uiPrefs={uiPrefs}
         liveVideoEnabled={liveVideoEnabled}
+        isCustomAvatar={avatarConfig?.kind === 'custom_file'}
         memoryPaused={Boolean(userState.memory_paused)}
         devices={devices}
         currentDeviceId={currentDeviceId}
@@ -1363,6 +1726,7 @@ export function App() {
         onSaveDisplayName={async (name) => {
           const updated = await ailoraApi.patchCharacter({ display_name: name });
           setDisplayName(updated.character.display_name || name);
+          setAvatarConfig(updated.character.avatar);
           const docs = await ailoraApi.listIdentityDocs().catch(() => null);
           if (docs) setIdentityDocs(docs.items);
         }}
@@ -1371,11 +1735,23 @@ export function App() {
           setUserState((prev) => ({ ...prev, locale: loc }));
           void ailoraApi.patchSettings({ locale: loc }).catch(() => undefined);
         }}
+        onChangeTimezone={(tz) => {
+          setUserState((prev) => ({ ...prev, timezone: tz }));
+          void ailoraApi.patchSettings({ timezone: tz }).catch(() => undefined);
+        }}
+        onPatchUiPrefs={(patch) => {
+          setUiPrefs((prev) => ({ ...prev, ...patch }));
+          void ailoraApi.patchSettings(patch).catch(() => undefined);
+        }}
         onToggleLiveVideo={(enabled) => {
           setLiveVideoEnabled(enabled);
           void ailoraApi
             .patchCharacter({ video_companion_enabled: enabled })
             .catch(() => undefined);
+        }}
+        onRestoreDefaultAvatar={async () => {
+          const updated = await ailoraApi.patchCharacter({ restore_default_avatar: true });
+          setAvatarConfig(updated.character.avatar);
         }}
         onToggleMemoryPaused={(paused) => {
           setUserState((prev) => ({ ...prev, memory_paused: paused ? 1 : 0 }));
@@ -1390,12 +1766,16 @@ export function App() {
           const res = await ailoraApi.listDevices();
           setDevices(res.items);
         }}
-        onQuickSaveModel={async (input) => {
-          await ailoraApi.quickSetupModel(input);
-          const cfg = await ailoraApi.getModelConfig();
-          setModelConfig(cfg);
+        onSaveModelStudio={async (payload) => {
+          const res = await ailoraApi.saveModelStudio(payload);
+          setModelConfig({
+            vault_unlocked: res.vault_unlocked,
+            configured_handles: res.configured_handles,
+            catalog: res.catalog,
+            studio: res.studio,
+          });
         }}
-        onTestModel={() => ailoraApi.testModelConnection()}
+        onTestModel={(draft) => ailoraApi.testModelConnection(draft)}
         onExportBackup={async () => {
           const bundle = await ailoraApi.exportBackup();
           const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });

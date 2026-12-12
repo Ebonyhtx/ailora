@@ -13,6 +13,7 @@ import {
 import type { PresenceState } from '@ailora/protocol';
 import { formatCronHuman, formatDeskDate, formatShortTime, type CopyBundle } from '../lib/i18n.js';
 import type {
+  CharacterAvatarConfig,
   CompanionTab,
   IdentityDocRecord,
   LocaleCode,
@@ -30,6 +31,7 @@ export interface CompanionPanelProps {
   readonly presence: PresenceState;
   readonly liveVideoEnabled: boolean;
   readonly presetId?: PresetAvatarId | undefined;
+  readonly avatarConfig?: CharacterAvatarConfig | undefined;
   readonly copy: CopyBundle;
   readonly locale: LocaleCode;
   readonly timezone: string;
@@ -40,6 +42,7 @@ export interface CompanionPanelProps {
   readonly onChangeTab: (tab: CompanionTab) => void;
   readonly onClose: () => void;
   readonly onWhisperEditPortrait: () => void;
+  readonly onRestoreDefaultAvatar?: (() => void) | undefined;
   readonly onInspectRun: (runId: string) => void;
   readonly onJumpToRequestMessage: (threadId: string, messageId: string) => void;
   readonly onOpenIdentityDoc: (docKey: IdentityDocRecord['doc_key']) => void;
@@ -90,6 +93,7 @@ export function CompanionPanel({
   presence,
   liveVideoEnabled,
   presetId = 'companion',
+  avatarConfig,
   copy,
   locale,
   timezone,
@@ -100,6 +104,7 @@ export function CompanionPanel({
   onChangeTab,
   onClose,
   onWhisperEditPortrait,
+  onRestoreDefaultAvatar,
   onInspectRun,
   onJumpToRequestMessage,
   onOpenIdentityDoc,
@@ -152,12 +157,13 @@ export function CompanionPanel({
         </button>
 
         <div className="companion-portrait-lg">
-          <div className="h-full w-full overflow-hidden rounded-[21px]">
+          <div className="h-full w-full overflow-hidden rounded-[29px] md:rounded-[29px]">
             <CompanionVisual
               presence={presence}
               liveVideoEnabled={liveVideoEnabled}
               presetId={presetId}
-              sizePx={132}
+              avatarConfig={avatarConfig}
+              sizePx={192}
               alt={displayName}
             />
           </div>
@@ -180,6 +186,16 @@ export function CompanionPanel({
             </span>
           ) : null}
         </div>
+        {avatarConfig?.kind === 'custom_file' && onRestoreDefaultAvatar ? (
+          <button
+            type="button"
+            onClick={onRestoreDefaultAvatar}
+            className="mt-1 rounded-full px-2.5 py-0.5 text-[11px] border-0 bg-transparent cursor-pointer transition-opacity opacity-70 hover:opacity-100"
+            style={{ color: 'var(--ailora-text-muted)' }}
+          >
+            {copy.restoreDefaultAvatar}
+          </button>
+        ) : null}
       </div>
 
       {/* 3 Equal Pure-Icon Tabs: Tracks (足迹) / Requests (请示) / Personality (性格) */}

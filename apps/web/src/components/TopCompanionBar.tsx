@@ -17,7 +17,13 @@ import {
 } from 'lucide-react';
 import type { PresenceState } from '@ailora/protocol';
 import type { CopyBundle } from '../lib/i18n.js';
-import type { BoardRecord, PresetAvatarId, ThreadRecord, WorkspaceView } from '../lib/types.js';
+import type {
+  BoardRecord,
+  CharacterAvatarConfig,
+  PresetAvatarId,
+  ThreadRecord,
+  WorkspaceView,
+} from '../lib/types.js';
 import { CompanionVisual } from './PortraitFrame.js';
 
 export interface TopCompanionBarProps {
@@ -26,6 +32,7 @@ export interface TopCompanionBarProps {
   readonly presence: PresenceState;
   readonly liveVideoEnabled: boolean;
   readonly presetId?: PresetAvatarId | undefined;
+  readonly avatarConfig?: CharacterAvatarConfig | undefined;
   readonly ribbonOpen: boolean;
   readonly companionPanelOpen: boolean;
   readonly workspaceView: WorkspaceView;
@@ -34,6 +41,7 @@ export interface TopCompanionBarProps {
   readonly activeThreadId: string;
   readonly pinnedBoards: readonly BoardRecord[];
   readonly onClickCompanion: () => void;
+  readonly onFoldRibbon: () => void;
   readonly onClickDialogueIcon: () => void;
   readonly onOpenWatch: () => void;
   readonly onOpenCollection: () => void;
@@ -42,7 +50,7 @@ export interface TopCompanionBarProps {
   readonly onOpenSearch: () => void;
   readonly onOpenSettings: () => void;
   readonly onSelectThread: (threadId: string) => void;
-  readonly onCreateBranch: (title: string) => Promise<void>;
+  readonly onCreateBranch: () => Promise<void>;
   readonly onRenameBranch: (threadId: string, title: string) => Promise<void>;
   readonly onTogglePinBranch: (threadId: string, pinned: boolean) => Promise<void>;
   readonly onToggleArchiveBranch: (threadId: string, archived: boolean) => Promise<void>;
@@ -55,6 +63,7 @@ export function TopCompanionBar({
   presence,
   liveVideoEnabled,
   presetId = 'companion',
+  avatarConfig,
   ribbonOpen,
   companionPanelOpen,
   workspaceView,
@@ -63,6 +72,7 @@ export function TopCompanionBar({
   activeThreadId,
   pinnedBoards,
   onClickCompanion,
+  onFoldRibbon,
   onClickDialogueIcon,
   onOpenWatch,
   onOpenCollection,
@@ -78,32 +88,44 @@ export function TopCompanionBar({
   onDeleteBranch,
 }: TopCompanionBarProps) {
   const [branchMenuOpen, setBranchMenuOpen] = useState(false);
-  const [newBranchTitle, setNewBranchTitle] = useState('');
+  const [creatingBranch, setCreatingBranch] = useState(false);
   const [editingBranchId, setEditingBranchId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
   const [showArchived, setShowArchived] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const branchContainerRef = useRef<HTMLDivElement | null>(null);
+  const anchorContainerRef = useRef<HTMLDivElement | null>(null);
 
   const captionText = presence === 'idle' ? displayName || 'Ailora' : copy.presenceLabels[presence];
-  const isLiveState = presence === 'listening' || presence === 'working' || presence === 'wait';
+  const isLiveState =
+    presence === 'listening' ||
+    presence === 'thinking' ||
+    presence === 'working' ||
+    presence === 'wait';
 
   const mainThread = threads.find((t) => t.kind === 'main');
   const activeBranches = threads.filter((t) => t.kind === 'branch' && !t.archived_at);
   const archivedBranches = threads.filter((t) => t.kind === 'branch' && Boolean(t.archived_at));
 
   useEffect(() => {
-    if (!branchMenuOpen) return;
+    const canFoldRibbon = ribbonOpen && workspaceView === 'dialogue' && !companionPanelOpen;
+    if (!branchMenuOpen && !canFoldRibbon) return;
     const onPointerDown = (evt: MouseEvent) => {
-      if (branchContainerRef.current && !branchContainerRef.current.contains(evt.target as Node)) {
+      if (anchorContainerRef.current && !anchorContainerRef.current.contains(evt.target as Node)) {
         setBranchMenuOpen(false);
         setConfirmDeleteId(null);
+        if (canFoldRibbon) {
+          onFoldRibbon();
+        }
       }
     };
     const onKeyDown = (evt: KeyboardEvent) => {
       if (evt.key === 'Escape') {
-        setBranchMenuOpen(false);
-        setConfirmDeleteId(null);
+        if (branchMenuOpen) {
+          setBranchMenuOpen(false);
+          setConfirmDeleteId(null);
+        } else if (canFoldRibbon) {
+          onFoldRibbon();
+        }
       }
     };
     window.addEventListener('mousedown', onPointerDown);
@@ -112,7 +134,7 @@ export function TopCompanionBar({
       window.removeEventListener('mousedown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [branchMenuOpen]);
+  }, [branchMenuOpen, companionPanelOpen, onFoldRibbon, ribbonOpen, workspaceView]);
 
   const handleDialogueButtonClick = () => {
     if (workspaceView !== 'dialogue') {
@@ -123,12 +145,15 @@ export function TopCompanionBar({
     setBranchMenuOpen((open) => !open);
   };
 
-  const handleCreateBranch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = newBranchTitle.trim();
-    if (!trimmed) return;
-    setNewBranchTitle('');
-    await onCreateBranch(trimmed);
+  const handleCreateBranch = async () => {
+    if (creatingBranch) return;
+    setCreatingBranch(true);
+    try {
+      await onCreateBranch();
+      setBranchMenuOpen(false);
+    } finally {
+      setCreatingBranch(false);
+    }
   };
 
   const commitRename = async (id: string) => {
@@ -145,7 +170,11 @@ export function TopCompanionBar({
 
   return (
     <>
-      <div className="top-companion-anchor" data-compact={compactMode ? 'true' : 'false'}>
+      <div
+        ref={anchorContainerRef}
+        className="top-companion-anchor"
+        data-compact={compactMode ? 'true' : 'false'}
+      >
         {/* Centered floating living companion (hides cleanly in workspaces or when Left Panel opens) */}
         <div className="top-portrait-cluster" data-hidden={compactMode ? 'true' : 'false'}>
           <button
@@ -162,7 +191,8 @@ export function TopCompanionBar({
                 presence={presence}
                 liveVideoEnabled={liveVideoEnabled}
                 presetId={presetId}
-                sizePx={84}
+                avatarConfig={avatarConfig}
+                sizePx={116}
                 alt={displayName}
               />
             </span>
@@ -172,7 +202,6 @@ export function TopCompanionBar({
 
         {/* Pure-Icon Bookmark Ribbon (zero visible text labels; hover/focus tooltips only) */}
         <nav
-          ref={branchContainerRef}
           aria-label="Workspace bookmark ribbon"
           className="bookmark-ribbon relative"
           data-open={effectiveRibbonOpen ? 'true' : 'false'}
@@ -199,6 +228,7 @@ export function TopCompanionBar({
                 presence={presence}
                 liveVideoEnabled={liveVideoEnabled}
                 presetId={presetId}
+                avatarConfig={avatarConfig}
                 sizePx={36}
                 alt={displayName}
               />
@@ -260,7 +290,7 @@ export function TopCompanionBar({
 
                 {/* Branches list (shown only once branches exist) */}
                 {activeBranches.length > 0 ? (
-                  <ul className="space-y-1 list-none p-0 m-0 max-h-56 overflow-y-auto ailora-scroll">
+                  <ul className="branch-list-quiet space-y-1 list-none p-0 m-0 max-h-60 overflow-y-auto">
                     {activeBranches.map((br) => {
                       const isEditing = editingBranchId === br.id;
                       const isConfirmingDel = confirmDeleteId === br.id;
@@ -406,32 +436,20 @@ export function TopCompanionBar({
                   </ul>
                 ) : null}
 
-                {/* Create New Branch input */}
-                <form onSubmit={(e) => void handleCreateBranch(e)} className="flex gap-1.5 pt-1">
-                  <input
-                    type="text"
-                    value={newBranchTitle}
-                    onChange={(e) => setNewBranchTitle(e.target.value)}
-                    placeholder={copy.branchNewPlaceholder}
-                    className="flex-1 min-w-0 rounded-xl px-2.5 py-2 text-xs"
-                    style={{
-                      background: 'var(--ailora-surface-elevated)',
-                      border: '1px solid var(--ailora-border-strong)',
-                      color: 'var(--ailora-text-primary)',
-                    }}
-                  />
-                  <button
-                    type="submit"
-                    aria-label={copy.branchNewPlaceholder}
-                    className="icon-btn min-w-[36px] min-h-[36px]"
-                    style={{
-                      background: 'var(--ailora-accent-seal)',
-                      color: 'var(--ailora-accent-seal-ink)',
-                    }}
-                  >
-                    <Plus size={14} aria-hidden="true" />
-                  </button>
-                </form>
+                {/* 1-Click Create New Branch (zero manual naming friction; auto-titles on first message) */}
+                <button
+                  type="button"
+                  disabled={creatingBranch}
+                  onClick={() => void handleCreateBranch()}
+                  className="w-full flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium border-0 cursor-pointer transition-opacity disabled:opacity-50"
+                  style={{
+                    background: 'var(--ailora-accent-seal)',
+                    color: 'var(--ailora-accent-seal-ink)',
+                  }}
+                >
+                  <Plus size={14} aria-hidden="true" />
+                  <span>{copy.branchCreateBtn}</span>
+                </button>
 
                 {/* Archived branches collapsible disclosure */}
                 {archivedBranches.length > 0 ? (

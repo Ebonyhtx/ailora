@@ -13,6 +13,7 @@ import type {
   BuiltInSopSummary,
   CharacterViewState,
   DeviceRecord,
+  FontScale,
   FsEntryRecord,
   FsFilePreview,
   GoalDetailPayload,
@@ -22,9 +23,11 @@ import type {
   LocaleCode,
   MessageRecord,
   ModelConfigState,
+  ModelStudioConfig,
   PairingInvitePayload,
   PresetAvatarId,
   ProviderKind,
+  ReasoningEffort,
   RequestEntry,
   RoutineRecord,
   RunDetailPayload,
@@ -33,6 +36,7 @@ import type {
   SparkRecord,
   ThreadRecord,
   TierCatalogConfig,
+  UiPrefs,
   UsageSummaryItem,
   UserStateRecord,
 } from './types.js';
@@ -145,7 +149,7 @@ export const ailoraApi = {
   },
 
   createBranchThread(input: {
-    title: string;
+    title?: string | undefined;
     parent_thread_id?: string | undefined;
     parent_message_id?: string | undefined;
   }): Promise<ThreadRecord> {
@@ -187,6 +191,7 @@ export const ailoraApi = {
     threadId: string,
     input: {
       text: string;
+      attachments?: ReadonlyArray<{ readonly library_item_id: string }> | undefined;
       client_mutation_id?: string | undefined;
       force_durable_run?: boolean | undefined;
     },
@@ -347,10 +352,15 @@ export const ailoraApi = {
     return requestJson('/api/library');
   },
 
-  async uploadLibraryFile(file: File, customTitle?: string): Promise<LibraryItemRecord> {
+  async uploadLibraryFile(
+    file: File,
+    customTitle?: string,
+    source: 'chat' | 'library' = 'library',
+  ): Promise<LibraryItemRecord> {
     const fd = new FormData();
     fd.append('file', file);
     if (customTitle) fd.append('title', customTitle);
+    fd.append('source', source);
     const res = await fetch('/api/library/upload', {
       method: 'POST',
       credentials: 'include',
@@ -427,7 +437,7 @@ export const ailoraApi = {
     return requestJson(`/api/search?${qs.toString()}`);
   },
 
-  getSettings(): Promise<{ user_state: UserStateRecord; theme_id: string }> {
+  getSettings(): Promise<{ user_state: UserStateRecord; theme_id: string; ui_prefs?: UiPrefs }> {
     return requestJson('/api/settings');
   },
 
@@ -437,7 +447,11 @@ export const ailoraApi = {
     timezone?: string | undefined;
     memory_paused?: boolean | undefined;
     theme_id?: string | undefined;
-  }): Promise<{ ok: boolean }> {
+    font_scale?: FontScale | undefined;
+    quiet_hours_start?: string | undefined;
+    quiet_hours_end?: string | undefined;
+    max_proactive_per_day?: number | undefined;
+  }): Promise<{ ok: boolean; ui_prefs?: UiPrefs }> {
     return requestJson('/api/settings', {
       method: 'PATCH',
       body: JSON.stringify(input),
@@ -451,6 +465,7 @@ export const ailoraApi = {
   patchCharacter(input: {
     display_name?: string | undefined;
     preset_id?: PresetAvatarId | undefined;
+    restore_default_avatar?: boolean | undefined;
     video_companion_enabled?: boolean | undefined;
     style_note?: string | undefined;
   }): Promise<CharacterViewState> {
@@ -498,17 +513,35 @@ export const ailoraApi = {
     });
   },
 
+  saveModelStudio(input: {
+    studio: ModelStudioConfig;
+    inline_secrets?: Record<string, string> | undefined;
+  }): Promise<{
+    ok: boolean;
+    vault_unlocked: boolean;
+    configured_handles: string[];
+    catalog: TierCatalogConfig;
+    studio: ModelStudioConfig;
+  }> {
+    return requestJson('/api/models/studio', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+
   quickSetupModel(input: {
     provider: ProviderKind;
     api_key?: string | undefined;
     model_id: string;
     base_url?: string | undefined;
     allow_private_host?: boolean | undefined;
+    reasoning_effort?: ReasoningEffort | undefined;
   }): Promise<{
     ok: boolean;
     vault_unlocked: boolean;
     configured_handles: string[];
     catalog: TierCatalogConfig;
+    studio?: ModelStudioConfig | undefined;
   }> {
     return requestJson('/api/models/quick-setup', {
       method: 'POST',
@@ -516,7 +549,16 @@ export const ailoraApi = {
     });
   },
 
-  testModelConnection(): Promise<{
+  testModelConnection(input?: {
+    profile_id?: string | undefined;
+    provider?: ProviderKind | undefined;
+    model_id?: string | undefined;
+    credential_handle?: string | undefined;
+    api_key?: string | undefined;
+    base_url?: string | undefined;
+    allow_private_host?: boolean | undefined;
+    reasoning_effort?: ReasoningEffort | undefined;
+  }): Promise<{
     ok: boolean;
     model?: string | undefined;
     provider?: string | undefined;
@@ -525,7 +567,7 @@ export const ailoraApi = {
   }> {
     return requestJson('/api/models/test', {
       method: 'POST',
-      body: '{}',
+      body: JSON.stringify(input ?? {}),
     });
   },
 

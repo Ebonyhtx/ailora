@@ -1,10 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDown, FileText, Film } from 'lucide-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ThemeId } from '@ailora/design-tokens';
 import type { CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { THEME_OPTIONS } from '../lib/theme.js';
-import type { EphemeralSlipPayload, LocaleCode, MessageRecord } from '../lib/types.js';
+import type {
+  EphemeralSlipPayload,
+  LocaleCode,
+  MessageAttachmentRef,
+  MessageRecord,
+} from '../lib/types.js';
 
 export interface ChatStreamProps {
   readonly messages: readonly MessageRecord[];
@@ -23,10 +29,12 @@ export interface ChatStreamProps {
     scope: 'once' | 'run',
   ) => void;
   readonly onSelectThemeFromSlip: (messageId: string, themeId: ThemeId) => void;
+  readonly onOpenAttachment?: ((libraryItemId: string) => void) | undefined;
 }
 
 interface ParsedDialogueOrSlip {
   readonly text?: string | undefined;
+  readonly attachments?: readonly MessageAttachmentRef[] | undefined;
   readonly slip?: EphemeralSlipPayload | undefined;
 }
 
@@ -36,8 +44,12 @@ function parseContentJson(raw: string): ParsedDialogueOrSlip {
     if (typeof obj.kind === 'string' && typeof obj.id === 'string') {
       return { slip: obj as unknown as EphemeralSlipPayload };
     }
+    const attachments = Array.isArray(obj.attachments)
+      ? (obj.attachments as MessageAttachmentRef[])
+      : undefined;
     return {
       text: typeof obj.text === 'string' ? obj.text : String(obj.content ?? ''),
+      ...(attachments && attachments.length > 0 ? { attachments } : {}),
     };
   } catch {
     return { text: raw };
@@ -56,8 +68,11 @@ export function ChatStream({
   onResolveChoice,
   onApproveSlip,
   onSelectThemeFromSlip,
+  onOpenAttachment,
 }: ChatStreamProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const nearBottomRef = useRef(true);
+  const [showScrollDown, setShowScrollDown] = useState(false);
   const [multiPicked, setMultiPicked] = useState<Record<string, string[]>>({});
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -88,11 +103,39 @@ export function ChatStream({
     overscan: 6,
   });
 
+  const handleScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    nearBottomRef.current = distance < 120;
+    setShowScrollDown(distance > 160);
+  }, []);
+
+  useEffect(() => {
+    nearBottomRef.current = true;
+    setShowScrollDown(false);
+  }, [chapterDate]);
+
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || scrollTarget) return;
-    el.scrollTop = el.scrollHeight;
+    if (nearBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+      setShowScrollDown(false);
+    }
   }, [visibleItems.length, streamingText, scrollTarget]);
+
+  const jumpToBottom = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    nearBottomRef.current = true;
+    setShowScrollDown(false);
+    if (typeof el.scrollTo === 'function') {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, []);
 
   useEffect(() => {
     if (!scrollTarget) return;
@@ -327,6 +370,8 @@ export function ChatStream({
       );
     }
 
+    const attachments = parsed.attachments ?? [];
+
     /* Pure serif dialogue bubble: zero per-message avatars, copy buttons, or timestamps */
     return (
       <div
@@ -341,7 +386,52 @@ export function ChatStream({
           data-message-id={msg.id}
           data-highlighted={highlightedMessageId === msg.id ? 'true' : undefined}
         >
-          <div className="bubble-paper">{renderLiteraryMarkdown(parsed.text ?? '')}</div>
+          <div className="bubble-paper">
+            {attachments.length > 0 ? (
+              <div className={parsed.text ? 'mb-2.5 flex flex-wrap gap-2' : 'flex flex-wrap gap-2'}>
+                {attachments.map((att) => {
+                  const isImg = att.mime_type.startsWith('image/');
+                  const isVid = att.mime_type.startsWith('video/');
+                  return isImg ? (
+                    <button
+                      key={att.library_item_id}
+                      type="button"
+                      onClick={() => onOpenAttachment?.(att.library_item_id)}
+                      className="border-0 bg-transparent p-0 cursor-pointer rounded-xl overflow-hidden block"
+                    >
+                      <img
+                        src={`/api/library/${encodeURIComponent(att.library_item_id)}/raw`}
+                        alt={att.title}
+                        className="max-h-48 max-w-[240px] object-cover rounded-xl block"
+                      />
+                    </button>
+                  ) : (
+                    <button
+                      key={att.library_item_id}
+                      type="button"
+                      onClick={() => onOpenAttachment?.(att.library_item_id)}
+                      className="inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs border-0 cursor-pointer"
+                      style={{
+                        background:
+                          msg.role === 'user'
+                            ? 'rgba(255, 255, 255, 0.14)'
+                            : 'var(--ailora-surface-elevated)',
+                        color: 'inherit',
+                      }}
+                    >
+                      {isVid ? (
+                        <Film size={13} aria-hidden="true" />
+                      ) : (
+                        <FileText size={13} aria-hidden="true" />
+                      )}
+                      <span className="truncate max-w-[180px]">{att.title}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+            {parsed.text ? renderLiteraryMarkdown(parsed.text) : null}
+          </div>
           {msg.pending_sync ? (
             <span className="mt-1 px-1 text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
               {copy.pendingSync}
@@ -353,43 +443,58 @@ export function ChatStream({
   };
 
   return (
-    <div
-      id="chatScroll"
-      ref={scrollRef}
-      className="chat-scroll ailora-scroll"
-      role="log"
-      aria-live="polite"
-      aria-label={copy.ribbonDialogue}
-    >
-      <div className="chapter-block">
-        <span className="seal-chop" aria-hidden="true">
-          {copy.chapterSeal}
-        </span>
-        <span className="ailora-serif">{formattedChapter}</span>
+    <>
+      <div
+        id="chatScroll"
+        ref={scrollRef}
+        onScroll={handleScroll}
+        className="chat-scroll"
+        role="log"
+        aria-live="polite"
+        aria-label={copy.ribbonDialogue}
+      >
+        <div className="chapter-block">
+          <span className="seal-chop" aria-hidden="true">
+            {copy.chapterSeal}
+          </span>
+          <span className="ailora-serif">{formattedChapter}</span>
+        </div>
+
+        {usePlainFallback ? (
+          <div>{visibleItems.map((msg, idx) => renderRow(msg, idx))}</div>
+        ) : (
+          <div
+            style={{
+              height: `${rowVirtualizer.getTotalSize()}px`,
+              width: '100%',
+              position: 'relative',
+            }}
+          >
+            {virtualItems.map((vRow) => {
+              const msg = visibleItems[vRow.index];
+              return msg ? renderRow(msg, vRow.index, vRow.start) : null;
+            })}
+          </div>
+        )}
+
+        {streamingText ? (
+          <div className="bubble-row" data-role="ailora">
+            <div className="bubble-paper">{renderLiteraryMarkdown(streamingText)}</div>
+          </div>
+        ) : null}
       </div>
 
-      {usePlainFallback ? (
-        <div>{visibleItems.map((msg, idx) => renderRow(msg, idx))}</div>
-      ) : (
-        <div
-          style={{
-            height: `${rowVirtualizer.getTotalSize()}px`,
-            width: '100%',
-            position: 'relative',
-          }}
+      {showScrollDown ? (
+        <button
+          type="button"
+          onClick={jumpToBottom}
+          aria-label={copy.scrollToBottom}
+          className="scroll-to-bottom-btn"
         >
-          {virtualItems.map((vRow) => {
-            const msg = visibleItems[vRow.index];
-            return msg ? renderRow(msg, vRow.index, vRow.start) : null;
-          })}
-        </div>
-      )}
-
-      {streamingText ? (
-        <div className="bubble-row" data-role="ailora">
-          <div className="bubble-paper">{renderLiteraryMarkdown(streamingText)}</div>
-        </div>
+          <ArrowDown size={14} aria-hidden="true" />
+          <span>{copy.scrollToBottom}</span>
+        </button>
       ) : null}
-    </div>
+    </>
   );
 }
