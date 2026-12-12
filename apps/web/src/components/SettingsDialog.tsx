@@ -470,7 +470,7 @@ export function SettingsDialog({
           <nav
             aria-label={copy.navSettings}
             role="tablist"
-            className="flex md:flex-col gap-1 p-2.5 md:p-3.5 md:w-48 shrink-0 overflow-x-auto md:overflow-visible"
+            className="grid grid-cols-2 sm:grid-cols-4 md:flex md:flex-col gap-1 p-2.5 md:p-3.5 md:w-48 shrink-0"
             style={{
               background: 'var(--ailora-surface-canvas)',
               borderBottom: '1px solid var(--ailora-border-subtle)',

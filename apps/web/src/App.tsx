@@ -1377,6 +1377,7 @@ export function App() {
         ref={workspaceContainerRef}
         className="desk-workspace"
         data-split={isSplit ? 'true' : 'false'}
+        data-companion-open={companionPanelOpen ? 'true' : 'false'}
         data-resizing={isResizingSplit ? 'true' : undefined}
         style={
           isSplit

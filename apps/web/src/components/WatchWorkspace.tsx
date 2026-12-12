@@ -440,7 +440,9 @@ export function WatchWorkspace({
           >
             {copy.watchStarterHeading}
           </h2>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div
+            className={docked ? 'grid grid-cols-2 gap-2' : 'grid grid-cols-2 sm:grid-cols-4 gap-2'}
+          >
             {copy.watchCategories.map((cat) => {
               const Icon = WATCH_CATEGORY_ICONS[cat.id] ?? Sparkles;
               return (
