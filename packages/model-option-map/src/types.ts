@@ -1,0 +1,154 @@
+export type ProviderKind = 'openai' | 'anthropic' | 'google' | 'openai_compatible';
+
+export type ApiProtocol =
+  'openai_responses' | 'openai_chat' | 'anthropic_messages' | 'google_genai';
+
+export type ModelKind = 'chat' | 'embedding' | 'image' | 'video';
+
+export type ReasoningEffort = 'default' | 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+
+export type ExplicitReasoningLevel = Exclude<ReasoningEffort, 'default'>;
+
+export interface ModelCapabilities {
+  readonly vision?: boolean | undefined;
+  readonly pdf?: boolean | undefined;
+  readonly audio?: boolean | undefined;
+  readonly video?: boolean | undefined;
+  readonly tools?: boolean | undefined;
+  readonly reasoning?: boolean | undefined;
+  readonly imageGen?: boolean | undefined;
+  readonly videoGen?: boolean | undefined;
+  readonly promptCaching?: boolean | undefined;
+}
+
+export type ProviderGroup = 'official' | 'cloud' | 'relay' | 'local';
+
+export interface ProviderTemplate {
+  readonly id: string;
+  readonly name: string;
+  readonly group: ProviderGroup;
+  readonly providerKind: ProviderKind;
+  readonly defaultBaseUrl: string;
+  readonly defaultProtocol: ApiProtocol;
+  readonly supportedProtocols: readonly ApiProtocol[];
+  readonly siteHosts: readonly string[];
+  readonly docsUrl?: string | undefined;
+  readonly description: string;
+  readonly suggestedModels: readonly string[];
+}
+
+export interface ModelCatalogEntry {
+  readonly id: string;
+  readonly pattern?: string | undefined;
+  readonly providerIds?: readonly string[] | undefined;
+  readonly label?: string | undefined;
+  readonly kind: ModelKind;
+  readonly contextWindow: number;
+  readonly maxOutputTokens: number;
+  readonly capabilities: Required<ModelCapabilities>;
+  readonly reasoningLevels: readonly ExplicitReasoningLevel[];
+  readonly defaultReasoningLevel?: ExplicitReasoningLevel | undefined;
+  readonly inputCostPer1M?: number | undefined;
+  readonly outputCostPer1M?: number | undefined;
+  readonly cacheReadCostPer1M?: number | undefined;
+}
+
+export type RuleTier =
+  | 'modelRules'
+  | 'modelApiRules'
+  | 'providerSiteRules'
+  | 'templateModelRules'
+  | 'builtinProviderModelRules';
+
+export interface ModelOptionRule {
+  readonly id: string;
+  readonly tier: RuleTier;
+  readonly priority?: number | undefined;
+  readonly when: string;
+  readonly mergePatch: Record<string, unknown>;
+}
+
+export interface CelEvaluationContext {
+  readonly provider: string;
+  readonly templateId?: string | undefined;
+  readonly apiProtocol: ApiProtocol;
+  readonly modelId: string;
+  readonly modelKind?: ModelKind | undefined;
+  readonly siteHost?: string | undefined;
+  readonly reasoningEffort: ReasoningEffort;
+  readonly reasoningBudgetTokens?: number | undefined;
+  readonly contextWindow?: number | undefined;
+  readonly maxOutputTokens?: number | undefined;
+  readonly capabilities?: ModelCapabilities | undefined;
+}
+
+export interface ResolveModelMetaInput {
+  readonly provider: ProviderKind;
+  readonly templateId?: string | undefined;
+  readonly baseUrl?: string | undefined;
+  readonly apiProtocol?: ApiProtocol | undefined;
+  readonly modelId: string;
+  readonly modelKind?: ModelKind | undefined;
+  readonly contextWindow?: number | undefined;
+  readonly maxOutputTokens?: number | undefined;
+  readonly capabilities?: ModelCapabilities | undefined;
+  readonly smartConfig?: boolean | undefined;
+  readonly catalog?: BundledCatalogData | undefined;
+}
+
+export interface ResolvedModelMeta {
+  readonly matchedEntryId: string | null;
+  readonly templateId: string | null;
+  readonly protocol: ApiProtocol;
+  readonly modelKind: ModelKind;
+  readonly contextWindow: number;
+  readonly maxOutputTokens: number;
+  readonly capabilities: Required<ModelCapabilities>;
+  readonly reasoningLevels: readonly ExplicitReasoningLevel[];
+  readonly defaultReasoningLevel: ExplicitReasoningLevel;
+  readonly inputCostPer1M: number;
+  readonly outputCostPer1M: number;
+  readonly cacheReadCostPer1M: number | undefined;
+}
+
+export interface CompileProviderOptionsInput {
+  readonly provider: ProviderKind;
+  readonly templateId?: string | undefined;
+  readonly baseUrl?: string | undefined;
+  readonly apiProtocol?: ApiProtocol | undefined;
+  readonly modelId: string;
+  readonly modelKind?: ModelKind | undefined;
+  readonly reasoningEffort?: ReasoningEffort | undefined;
+  readonly capabilities?: ModelCapabilities | undefined;
+  readonly contextWindow?: number | undefined;
+  readonly maxOutputTokens?: number | undefined;
+  readonly cacheKey?: string | undefined;
+  readonly catalog?: BundledCatalogData | undefined;
+}
+
+export interface BundledCatalogData {
+  readonly version: number;
+  readonly revision: number;
+  readonly templates: readonly ProviderTemplate[];
+  readonly models: readonly ModelCatalogEntry[];
+  readonly rules: readonly ModelOptionRule[];
+}
+
+export interface UserCatalogOverlay {
+  readonly version: number;
+  readonly updatedAt?: string | undefined;
+  readonly disabledTemplateIds?: readonly string[] | undefined;
+  readonly customTemplates?: readonly ProviderTemplate[] | undefined;
+  readonly modelOverrides?: readonly Partial<ModelCatalogEntry>[] | undefined;
+  readonly extraRules?: readonly ModelOptionRule[] | undefined;
+}
+
+export interface CatalogSyncEnvelope {
+  readonly schemaVersion: 1;
+  readonly catalogId: string;
+  readonly revision: number;
+  readonly etag: string;
+  readonly keyId: string;
+  readonly signature: string;
+  readonly payloadJson: string;
+}

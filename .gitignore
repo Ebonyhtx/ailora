@@ -32,6 +32,7 @@ coverage/
 /cache/
 /logs/
 *.log
+.ailora-worker-tmp/
 
 # OS & Editor Files
 .DS_Store

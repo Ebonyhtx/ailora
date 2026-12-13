@@ -5,16 +5,21 @@ import { APICallError } from 'ai';
 import { MockEmbeddingModelV4, MockLanguageModelV4, simulateReadableStream } from 'ai/test';
 import { describe, expect, it, vi } from 'vitest';
 import { AiloraError } from '@ailora/protocol';
-import { openAiloraDatabase, runMigrations } from '../db/index.js';
+import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import {
   ModelGateway,
   OtelGenAiAdapter,
   applyProviderCacheHints,
   buildPrefixStablePrompt,
   buildProviderOptionsForRoute,
+  compileProvidersV2ToStudio,
   createLanguageModelForRoute,
+  extractThinkBlocks,
   inferModelCapabilities,
+  normalizeAssistantReasoningParts,
   resolveApiProtocol,
+  sanitizeMessagesForCrossProtocolSwitch,
+  synthesizeProvidersV2FromStudio,
   type TierCatalog,
 } from '../llm/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
@@ -380,7 +385,7 @@ describe('apps/server Gateway protocols, capability matrix, caching & scenario r
       provider: 'google',
       modelId: 'gemini-2.5-pro',
     });
-    expect(geminiMeta.contextWindow).toBe(1_000_000);
+    expect(geminiMeta.contextWindow).toBe(1_048_576);
     expect(geminiMeta.capabilities.audio).toBe(true);
     expect(geminiMeta.capabilities.video).toBe(true);
 
@@ -602,6 +607,191 @@ describe('apps/server Gateway protocols, capability matrix, caching & scenario r
       expect(authHeader).toBe('Bearer sk-primary-test-key');
     } finally {
       fetchSpy.mockRestore();
+      tv.cleanup();
+      db.close();
+    }
+  });
+
+  it('handles thinking-bridge tags, lossless v1<->v2 config, Anthropic <=4 breakpoints, pre-call budget guard, HTTP 400 unfit-field retry & usage breakdown', async () => {
+    // 1. thinking-bridge extraction & protocol switch cleanup
+    const extracted = extractThinkBlocks('<think>step 1 check</think>\nFinal concise answer.');
+    expect(extracted.visibleText).toBe('Final concise answer.');
+    expect(extracted.thinkingText).toBe('step 1 check');
+    expect(extracted.estimatedThinkingTokens).toBeGreaterThan(0);
+
+    const normalized = normalizeAssistantReasoningParts([
+      { type: 'reasoning', text: 'chain', providerMetadata: { anthropic: { signature: 'sig_1' } } },
+      { type: 'text', text: '<think>hidden</think>Visible body' },
+    ]);
+    expect(normalized.reasoning.map((r) => r.channel)).toEqual([
+      'anthropic_thinking',
+      'compat_think_tag',
+    ]);
+    expect(normalized.visibleParts).toHaveLength(2);
+
+    const sanitizedMsgs = sanitizeMessagesForCrossProtocolSwitch(
+      [{ role: 'assistant', content: '<think>secret thought</think>Public answer' }],
+      'anthropic_messages',
+    );
+    expect(sanitizedMsgs[0]?.content).toBe('Public answer');
+
+    // 2. Lossless v1 <-> v2 config synthesis & compile round-trip
+    const v2 = synthesizeProvidersV2FromStudio({
+      profiles: [
+        {
+          id: 'prof_main',
+          name: 'OpenAI Main',
+          provider: 'openai',
+          apiProtocol: 'openai_responses',
+          modelId: 'gpt-4o',
+          credentialHandle: 'cred://openai',
+          reasoningEffort: 'medium',
+          inputCostPer1M: 0,
+          outputCostPer1M: 0,
+        },
+      ],
+      defaultProfileId: 'prof_main',
+      assignments: {
+        dialogue: 'prof_main',
+        creation: 'prof_main',
+        steward: 'prof_main',
+        watch: 'prof_main',
+        quick: 'prof_main',
+      },
+    });
+    expect(v2.version).toBe(2);
+    expect(v2.providers.length).toBeGreaterThanOrEqual(1);
+    const roundTripped = compileProvidersV2ToStudio(v2);
+    expect(roundTripped.profiles[0]?.modelId).toBe('gpt-4o');
+    expect(roundTripped.assignments.dialogue).toBeTruthy();
+
+    // 3. Anthropic cache breakpoint cap (<=4) without duplicate system message
+    const shortHinted = applyProviderCacheHints(
+      {
+        provider: 'anthropic',
+        modelId: 'claude-sonnet-4-5',
+        apiProtocol: 'anthropic_messages',
+      },
+      'Short system prompt',
+      [
+        { role: 'user', content: 'u1' },
+        { role: 'assistant', content: 'a1' },
+        { role: 'user', content: 'u2' },
+        { role: 'assistant', content: 'a2' },
+        { role: 'user', content: 'u3' },
+        { role: 'assistant', content: 'a3' },
+        { role: 'user', content: 'u4' },
+        { role: 'assistant', content: 'a4' },
+      ],
+    );
+    const bpMessages = shortHinted.messages ?? [];
+    const bpCount = bpMessages.filter((m) => Boolean(m.providerOptions?.['anthropic'])).length;
+    expect(bpCount).toBeLessThanOrEqual(4);
+    expect(bpMessages[0]?.role).toBe('user');
+
+    // 4. Pre-call budget guard (ERR_CONFLICT) + 400 unfitFields retry + usage breakdown
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const tv = createTempVault();
+    try {
+      runMigrations(db);
+      tv.vault.setSecret('cred://test', 'sk-test-v2');
+
+      let attemptCount = 0;
+      const gateway = new ModelGateway({
+        db,
+        vault: tv.vault,
+        catalog: {
+          balanced: [
+            {
+              provider: 'openai_compatible',
+              apiProtocol: 'openai_chat',
+              modelId: 'relay-model',
+              credentialHandle: 'cred://test',
+              baseUrl: 'https://relay.example.com/v1',
+              inputCostPer1M: 2,
+              outputCostPer1M: 4,
+            },
+          ],
+        },
+        resolveLanguageModel: () =>
+          new MockLanguageModelV4({
+            doGenerate: async () => {
+              attemptCount += 1;
+              if (attemptCount === 1) {
+                throw new APICallError({
+                  message: 'Unknown field: prompt_cache_key is unsupported',
+                  url: 'https://relay.example.com/v1/chat/completions',
+                  requestBodyValues: {},
+                  statusCode: 400,
+                  isRetryable: false,
+                });
+              }
+              return {
+                content: [{ type: 'text', text: '<think>internal note</think>Recovered reply' }],
+                finishReason: { unified: 'stop', raw: 'stop' },
+                usage: {
+                  inputTokens: { total: 200, noCache: 50, cacheRead: 150, cacheWrite: 0 },
+                  outputTokens: { total: 40, text: 40, reasoning: 0 },
+                },
+                warnings: [],
+              };
+            },
+          }),
+      });
+
+      const okRes = await gateway.generateText({
+        tier: 'balanced',
+        layer: 'worker',
+        plane: 'orchestrator',
+        traceId: 'tr-strip-retry',
+        cacheKey: 'ck_worker_1',
+        prompt: 'Write report',
+      });
+      expect(extractThinkBlocks(okRes.text).visibleText).toBe('Recovered reply');
+      expect(attemptCount).toBe(2);
+
+      // Seed a budget-capped run + insert unknown-cache row + cross-midnight rows for timezone daily[] test
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO runs (
+             id, thread_id, idempotency_key, trace_id, title,
+             mode, status, current_round, max_rounds, max_cost_usd, timeout_ms, durability,
+             created_at, updated_at
+           ) VALUES ('run_capped', 'thread_main', 'ik_capped', 'tr_c', 'Capped',
+                     'react', 'running', 1, 4, 0.05, 60000, 'async', '2026-12-12T00:00:00.000Z', '2026-12-12T00:00:00.000Z')`,
+        ).run();
+        db.prepare(
+          `INSERT INTO model_usage (
+             id, run_id, plane, layer, provider, model,
+             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+             thinking_tokens, cache_status, latency_ms, cost_usd, created_at
+           ) VALUES
+             ('mu_cap_1', 'run_capped', 'orchestrator', 'worker', 'openai', 'gpt-4o',
+              500, 100, 0, 0, 0, 'unknown', 90, 0.06, '2026-12-12T20:00:00.000Z'),
+             ('mu_chat_tz', NULL, 'interaction', 'chat', 'openai', 'gpt-4o',
+              100, 50, 80, 0, 0, 'hit', 60, 0.01, '2026-12-12T20:00:00.000Z')`,
+        ).run();
+      });
+
+      await expect(
+        gateway.generateText({
+          tier: 'balanced',
+          layer: 'worker',
+          plane: 'orchestrator',
+          runId: 'run_capped',
+          traceId: 'tr-budget-block',
+          prompt: 'Should abort before calling model',
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_CONFLICT' });
+
+      // Tokyo is UTC+9 -> 2026-12-12T20:00:00Z falls on 2026-12-13 local date
+      const tokyoUsage = gateway.getUsageBreakdown(undefined, 'Asia/Tokyo');
+      expect(tokyoUsage.by_layer.some((l) => l.layer === 'worker')).toBe(true);
+      expect(tokyoUsage.by_layer.some((l) => l.layer === 'chat')).toBe(true);
+      expect(tokyoUsage.daily.some((d) => d.date === '2026-12-13')).toBe(true);
+      // Unknown row (500 tokens) excluded from hit-rate denominator: 200+100=300 known input, 150+80=230 cached
+      expect(tokyoUsage.totals.cache_hit_rate).toBeGreaterThan(0.7);
+    } finally {
       tv.cleanup();
       db.close();
     }

@@ -1,0 +1,173 @@
+import type { DatabaseSync } from 'node:sqlite';
+import type { InteractionCardKind, InteractionQuestion, WorkerAdapterKind } from '@ailora/protocol';
+import type { ApprovalGate } from '../approval/index.js';
+import type { HostHttpConnector, SandboxBrokerClient } from '../capabilities/index.js';
+import type { ModelGateway } from '../llm/index.js';
+
+export interface WorkerDeliverable {
+  readonly path: string;
+  readonly title: string;
+  readonly artifactKind:
+    'markdown' | 'table' | 'code_diff' | 'mermaid' | 'html_preview' | 'media' | 'file';
+  readonly mimeType: string;
+  readonly bytes: number;
+  readonly isBoard?: boolean | undefined;
+  readonly boardId?: string | undefined;
+  readonly libraryItemId?: string | undefined;
+}
+
+export interface WorkerSteerMessage {
+  readonly id: string;
+  readonly runId: string;
+  readonly instruction: string;
+  readonly receivedAt: string;
+}
+
+export interface WorkerTaskSpec {
+  readonly runId: string;
+  readonly threadId: string;
+  readonly traceId: string;
+  readonly title: string;
+  readonly intent: string;
+  readonly mode: 'sop' | 'react';
+  readonly sopId?: string | null | undefined;
+  readonly adapter: WorkerAdapterKind;
+  readonly acceptanceCriteria: readonly string[];
+  readonly workspaceSubdir: string;
+  readonly maxRounds: number;
+  readonly maxCostUsd: number;
+  readonly timeoutMs: number;
+  readonly inputRefs: readonly string[];
+  readonly metadata?: Readonly<Record<string, unknown>> | undefined;
+}
+
+export interface WorkerDeskBridge {
+  readonly applyAvatarPack: (input: {
+    readonly styleNote: string;
+    readonly packId?: string | undefined;
+    readonly svgStates?: Record<string, string> | undefined;
+    readonly binaryStates?:
+      | Record<
+          string,
+          { readonly bytes: Buffer; readonly ext: 'png' | 'jpg' | 'jpeg' | 'webp' | 'mp4' | 'webm' }
+        >
+      | undefined;
+    readonly videoCompanionEnabled?: boolean | undefined;
+    readonly restoreDefault?: boolean | undefined;
+  }) => { readonly packId: string; readonly displayName: string };
+
+  readonly publishBoard: (input: {
+    readonly runId?: string | undefined;
+    readonly boardId?: string | undefined;
+    readonly title: string;
+    readonly summary: string;
+    readonly appMode?: 'static' | 'interactive' | undefined;
+    readonly html: string;
+  }) => { readonly boardId: string; readonly libraryItemId: string; readonly slug: string };
+
+  readonly publishLibraryItem: (input: {
+    readonly runId?: string | undefined;
+    readonly title: string;
+    readonly artifactKind: WorkerDeliverable['artifactKind'];
+    readonly mimeType: string;
+    readonly bytes: Buffer;
+    readonly tags?: readonly string[] | undefined;
+    readonly storageFilename?: string | undefined;
+  }) => { readonly libraryItemId: string; readonly storagePath: string };
+
+  readonly emitInteractionCard: (input: {
+    readonly threadId: string;
+    readonly runId?: string | undefined;
+    readonly cardKind: InteractionCardKind;
+    readonly title?: string | undefined;
+    readonly questions: readonly InteractionQuestion[];
+    readonly blocksPresence?: boolean | undefined;
+  }) => { readonly cardId: string; readonly messageId: string };
+
+  readonly flushEvents: () => void;
+}
+
+export interface WorkerMcpBridge {
+  callTool(input: {
+    readonly serverId: string;
+    readonly toolName: string;
+    readonly arguments: Record<string, unknown>;
+    readonly runId: string;
+    readonly approvalId?: string | undefined;
+  }): Promise<unknown>;
+}
+
+export interface WorkerExecutionContext {
+  readonly db: DatabaseSync;
+  readonly dataDir: string;
+  readonly gateway: ModelGateway;
+  readonly approvalGate: ApprovalGate;
+  readonly httpConnector?: HostHttpConnector | undefined;
+  readonly sandboxClient?: SandboxBrokerClient | undefined;
+  readonly mcpManager?: WorkerMcpBridge | undefined;
+  readonly deskBridge?: WorkerDeskBridge | undefined;
+  readonly abortSignal: AbortSignal;
+  readonly drainSteers: () => readonly WorkerSteerMessage[];
+  readonly onStepProgress?:
+    | ((step: {
+        readonly name: string;
+        readonly capability: string;
+        readonly ok: boolean;
+        readonly toolHash?: string | undefined;
+      }) => void)
+    | undefined;
+  readonly spawnChildTask?:
+    | ((input: {
+        readonly parentRunId: string;
+        readonly threadId: string;
+        readonly title: string;
+        readonly intent: string;
+        readonly adapter?: WorkerAdapterKind | undefined;
+        readonly acceptanceCriteria?: readonly string[] | undefined;
+      }) => Promise<{ readonly runId: string; readonly status: string }>)
+    | undefined;
+}
+
+export interface WorkerRunResult {
+  readonly status: 'completed' | 'failed' | 'interrupted' | 'cancelled';
+  readonly summary: string;
+  readonly artifacts: readonly WorkerDeliverable[];
+  readonly acceptancePassed: boolean;
+  readonly errorCode?: string | undefined;
+  readonly errorMessage?: string | undefined;
+}
+
+export interface WorkerAdapter {
+  readonly kind: WorkerAdapterKind;
+  readonly label: string;
+  isAvailable(): boolean;
+  execute(spec: WorkerTaskSpec, ctx: WorkerExecutionContext): Promise<WorkerRunResult>;
+}
+
+/**
+ * Peer-equal adapter registry where Ailora's built-in general agent sits alongside
+ * external agent runtimes behind an identical task, workspace, approval, and artifact contract.
+ */
+export class WorkerRegistry {
+  private readonly adapters = new Map<WorkerAdapterKind, WorkerAdapter>();
+
+  register(adapter: WorkerAdapter): void {
+    this.adapters.set(adapter.kind, adapter);
+  }
+
+  get(kind: WorkerAdapterKind = 'builtin'): WorkerAdapter | null {
+    return this.adapters.get(kind) ?? this.adapters.get('builtin') ?? null;
+  }
+
+  listAdapters(): readonly {
+    readonly kind: WorkerAdapterKind;
+    readonly label: string;
+    readonly available: boolean;
+  }[] {
+    return [...this.adapters.values()].map((a) => ({
+      kind: a.kind,
+      label: a.label,
+      available: a.isAvailable(),
+    }));
+  }
+}

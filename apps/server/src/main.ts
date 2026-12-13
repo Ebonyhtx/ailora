@@ -1,10 +1,10 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { loadServerConfig, type ServerConfig } from './config/env.js';
-import { openAiloraDatabase, runMigrations } from './db/index.js';
+import { appendEventLog, openAiloraDatabase, runMigrations, withImmediateTx } from './db/index.js';
 import { SealedVault, SecretRedactor } from './vault/index.js';
 import { ApprovalGate } from './approval/index.js';
 import {
@@ -17,6 +17,7 @@ import {
   BuiltInRunWorker,
   RoutineScheduler,
   RunStore,
+  createSqliteFallbackDeskBridge,
   enforceWatchdogFindings,
   inspectActiveRunsReadOnly,
 } from './orchestrator/index.js';
@@ -24,8 +25,12 @@ import {
   AttentionTriageEngine,
   IdentityAndMarkdownProjector,
   MemorySteward,
+  applyCustomAvatarPack,
+  restoreDefaultCompanionAvatar,
+  runMemoryDreaming,
   runNightlyHousekeeping,
 } from './steward/index.js';
+import { WatchObserver } from './watch/index.js';
 import {
   AuthAndPairingService,
   DualModeTurnRouter,
@@ -34,6 +39,12 @@ import {
   createInteractionApp,
   type CapabilityBridge,
 } from './interaction/index.js';
+import {
+  BuiltinGeneralWorkerAdapter,
+  WorkerRegistry,
+  createDefaultExternalAdapters,
+  type WorkerDeskBridge,
+} from './worker/index.js';
 
 export interface BrainRuntimeHandle {
   readonly port: number;
@@ -147,16 +158,6 @@ export function startAiloraServer(
     });
   };
 
-  runWorker = new BuiltInRunWorker(
-    db,
-    runStore,
-    gateway,
-    () => {
-      wsHub.flushPendingEvents();
-    },
-    { dataDir: config.dataDir },
-  );
-
   const httpConnector = new HostHttpConnector({
     vault,
     redactor,
@@ -171,6 +172,102 @@ export function startAiloraServer(
           approvalGate,
         })
       : null;
+
+  const workerRegistry = new WorkerRegistry();
+  workerRegistry.register(new BuiltinGeneralWorkerAdapter());
+  for (const extAdapter of createDefaultExternalAdapters()) {
+    workerRegistry.register(extAdapter);
+  }
+
+  const baseDeskBridge = createSqliteFallbackDeskBridge(db, config.dataDir, () => {
+    wsHub.flushPendingEvents();
+  });
+
+  const workerDeskBridge: WorkerDeskBridge = {
+    ...baseDeskBridge,
+    applyAvatarPack: (input) => {
+      if (input.restoreDefault) {
+        const res = restoreDefaultCompanionAvatar(db);
+        return { packId: 'companion', displayName: res.character.display_name };
+      }
+      const res = applyCustomAvatarPack(db, config.dataDir, {
+        styleNote: input.styleNote,
+        ...(input.packId ? { packId: input.packId } : {}),
+        ...(input.svgStates ? { svgStates: input.svgStates } : {}),
+        ...(input.binaryStates ? { binaryStates: input.binaryStates } : {}),
+        ...(input.videoCompanionEnabled !== undefined
+          ? { videoCompanionEnabled: input.videoCompanionEnabled }
+          : {}),
+      });
+      return { packId: input.packId ?? 'custom', displayName: res.character.display_name };
+    },
+    emitInteractionCard: (input) => {
+      const msgId = `msg_${randomUUID()}`;
+      const cardId = `crd_${randomUUID().slice(0, 12)}`;
+      const nowIso = new Date().toISOString();
+      const payload = {
+        id: msgId,
+        card_id: cardId,
+        kind: input.cardKind === 'question' ? 'choice' : input.cardKind,
+        card_kind: input.cardKind,
+        title: input.title ?? input.questions[0]?.prompt ?? '轻声确认',
+        questions: input.questions,
+        status: 'pending',
+      };
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO interaction_cards (
+             id, thread_id, message_id, run_id, card_kind, title, questions_json,
+             status, blocks_presence, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+        ).run(
+          cardId,
+          input.threadId,
+          msgId,
+          input.runId ?? null,
+          input.cardKind,
+          payload.title,
+          JSON.stringify(input.questions),
+          input.blocksPresence ? 1 : 0,
+          nowIso,
+          nowIso,
+        );
+        db.prepare(
+          `INSERT INTO messages (
+             id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at
+           ) VALUES (?, ?, 'card', ?, NULL, ?, 1, ?)`,
+        ).run(msgId, input.threadId, JSON.stringify(payload), input.runId ?? null, nowIso);
+        appendEventLog(db, {
+          eventType: 'card.updated',
+          entityType: 'card',
+          entityId: cardId,
+          payload: { card_id: cardId, message_id: msgId, thread_id: input.threadId },
+          createdAt: nowIso,
+        });
+      });
+      return { cardId, messageId: msgId };
+    },
+    flushEvents: () => {
+      wsHub.flushPendingEvents();
+    },
+  };
+
+  runWorker = new BuiltInRunWorker(
+    db,
+    runStore,
+    gateway,
+    () => {
+      wsHub.flushPendingEvents();
+    },
+    {
+      dataDir: config.dataDir,
+      approvalGate,
+      httpConnector,
+      sandboxClient,
+      deskBridge: workerDeskBridge,
+      workerRegistry,
+    },
+  );
 
   const capabilityBridge: CapabilityBridge = {
     fetchWebPage: async ({ url, traceId, maxChars = 12_000 }) => {
@@ -300,12 +397,15 @@ export function startAiloraServer(
   }, 25_000);
   pingInterval.unref?.();
 
+  const watchObserver = new WatchObserver(db, { gateway });
+
   const maintenanceInterval = setInterval(() => {
     const expiredCount = approvalGate.expireStaleApprovals();
     const findings = inspectActiveRunsReadOnly(db);
     const transitioned = enforceWatchdogFindings(runStore, findings);
+    const watchNew = watchObserver.inspectAll();
     const ticks = scheduler.tickDueRoutines({ threadId: 'thread_main' });
-    if (expiredCount > 0 || transitioned > 0 || ticks.length > 0) {
+    if (expiredCount > 0 || transitioned > 0 || ticks.length > 0 || watchNew.length > 0) {
       wsHub.flushPendingEvents();
     }
     triggerRunDrain();
@@ -313,19 +413,27 @@ export function startAiloraServer(
   maintenanceInterval.unref?.();
 
   const housekeepingInterval = setInterval(
-    () => {
+    async () => {
       try {
         const report = runNightlyHousekeeping({ db, dataDir: config.dataDir });
+        const dream = await runMemoryDreaming({
+          db,
+          dataDir: config.dataDir,
+          gateway,
+          mode: 'light',
+        });
         if (
           report.expiredClaims > 0 ||
           report.prunedNoiseClaims > 0 ||
           report.deduplicatedClaims > 0 ||
-          report.demotedCoreClaims > 0
+          report.demotedCoreClaims > 0 ||
+          dream.prunedCount > 0 ||
+          dream.promotedCount > 0
         ) {
           projector.syncThreeIdentityDocs();
           wsHub.flushPendingEvents();
         }
-        logger.info({ report }, 'steward.housekeeping.completed');
+        logger.info({ report, dream }, 'steward.housekeeping.completed');
       } catch (err) {
         logger.warn({ err }, 'steward.housekeeping.failed');
       }

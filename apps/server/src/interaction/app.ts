@@ -29,6 +29,7 @@ import {
   BoardManifestSchema,
   CredentialHandleSchema,
   CursorPageQuerySchema,
+  DeliveryIntentSchema,
   FocusModeSchema,
   safeJsonParse,
 } from '@ailora/protocol';
@@ -37,6 +38,7 @@ import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js'
 import {
   ApiProtocolSchema,
   ModelStudioConfigSchema,
+  ProvidersConfigV2Schema,
   ReasoningEffortSchema,
   TierCatalogSchema,
   type ModelGateway,
@@ -53,6 +55,14 @@ import {
   type MemorySteward,
 } from '../steward/index.js';
 import type { AuthAndPairingService, AuthenticatedSession } from './auth.js';
+import {
+  BACKUP_SCOPES,
+  BackupScopeSchema,
+  computeBackupPreview,
+  exportBackupZip,
+  parseBackupScopeList,
+  planAndRestoreBackup,
+} from './backup.js';
 import { createAiloraLogger } from './logger.js';
 import {
   buildRangedFileResponse,
@@ -134,6 +144,7 @@ const PostMessageSchema = z
       .optional(),
     client_mutation_id: z.string().min(8).max(128).optional(),
     force_durable_run: z.boolean().optional(),
+    delivery_intent: DeliveryIntentSchema.optional(),
   })
   .strict();
 
@@ -162,7 +173,8 @@ const CardResolveSchema = z
   .object({
     selected_value: z.string().max(500).optional(),
     selected_label: z.string().max(500).optional(),
-    status: z.enum(['approved', 'denied']).default('approved'),
+    answers: z.record(z.string(), z.unknown()).optional(),
+    status: z.enum(['approved', 'denied', 'answered']).default('answered'),
   })
   .strict();
 
@@ -185,7 +197,7 @@ const SettingsPatchSchema = z
       .regex(/^\d{2}:\d{2}$/)
       .optional(),
     proactive_reminders_enabled: z.boolean().optional(),
-    max_proactive_per_day: z.number().int().min(1).max(12).optional(),
+    max_proactive_per_day: z.number().int().min(0).max(999).optional(),
   })
   .strict();
 
@@ -254,6 +266,13 @@ const StudioSaveSchema = z
   })
   .strict();
 
+const ProvidersV2SaveSchema = z
+  .object({
+    providers_v2: ProvidersConfigV2Schema,
+    inline_secrets: z.record(z.string(), z.string().max(2048)).optional(),
+  })
+  .strict();
+
 const TestModelRequestSchema = z
   .object({
     profile_id: z.string().min(1).max(64).optional(),
@@ -281,7 +300,27 @@ const UiPrefsSchema = z
       .regex(/^\d{2}:\d{2}$/)
       .default('07:30'),
     proactive_reminders_enabled: z.boolean().default(true),
-    max_proactive_per_day: z.number().int().min(1).max(12).default(3),
+    max_proactive_per_day: z.number().int().min(0).max(999).default(3),
+  })
+  .strict();
+
+const PersonalVaultCreateSchema = z
+  .object({
+    name: z.string().min(1).max(80),
+    site_url: z.string().max(300).optional(),
+    username: z.string().max(160).optional(),
+    secret: z.string().min(1).max(2048),
+    notes: z.string().max(500).optional(),
+  })
+  .strict();
+
+const PersonalVaultUpdateSchema = z
+  .object({
+    name: z.string().min(1).max(80).optional(),
+    site_url: z.string().max(300).optional(),
+    username: z.string().max(160).optional(),
+    secret: z.string().min(1).max(2048).optional(),
+    notes: z.string().max(500).nullable().optional(),
   })
   .strict();
 
@@ -657,6 +696,59 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     }
     withImmediateTx(deps.db, () => {
       const nowIso = new Date().toISOString();
+      const orphanCards = deps.db
+        .prepare(
+          "SELECT id, message_id FROM interaction_cards WHERE thread_id = ? AND status = 'pending'",
+        )
+        .all(id) as Array<{ id: string; message_id: string }>;
+      const orphanApprovals = deps.db
+        .prepare(
+          `SELECT a.id, a.card_message_id
+           FROM approvals a
+           JOIN runs r ON r.id = a.run_id
+           WHERE r.thread_id = ? AND a.status = 'pending'`,
+        )
+        .all(id) as Array<{ id: string; card_message_id: string }>;
+
+      deps.db
+        .prepare(
+          "UPDATE interaction_cards SET status = 'dismissed', resolved_at = ?, updated_at = ? WHERE thread_id = ? AND status = 'pending'",
+        )
+        .run(nowIso, nowIso, id);
+      deps.db
+        .prepare(
+          `UPDATE approvals
+           SET status = 'expired', decided_at = COALESCE(decided_at, ?)
+           WHERE status = 'pending' AND run_id IN (SELECT id FROM runs WHERE thread_id = ?)`,
+        )
+        .run(nowIso, id);
+
+      for (const oc of orphanCards) {
+        appendEventLog(deps.db, {
+          eventType: 'card.updated',
+          entityType: 'card',
+          entityId: oc.id,
+          payload: {
+            card_id: oc.id,
+            message_id: oc.message_id,
+            thread_id: id,
+            status: 'dismissed',
+          },
+          isTombstone: true,
+          createdAt: nowIso,
+        });
+      }
+      for (const oa of orphanApprovals) {
+        appendEventLog(deps.db, {
+          eventType: 'capsule.updated',
+          entityType: 'approval',
+          entityId: oa.id,
+          payload: { approval_id: oa.id, status: 'expired' },
+          isTombstone: true,
+          createdAt: nowIso,
+        });
+      }
+
       deps.db.prepare('DELETE FROM messages_fts WHERE thread_id = ?').run(id);
       deps.db.prepare('DELETE FROM threads WHERE id = ?').run(id);
       appendEventLog(deps.db, {
@@ -720,6 +812,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       clientMutationId: body.client_mutation_id,
       traceId: c.get('traceId'),
       forceDurableRun: body.force_durable_run,
+      deliveryIntent: body.delivery_intent,
     });
     return c.json(outcome, outcome.deduplicated ? 200 : 201);
   });
@@ -797,6 +890,30 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       created_at: string;
     }>;
 
+    const structuredCards = deps.db
+      .prepare(
+        `SELECT c.*, t.id AS active_thread_id
+         FROM interaction_cards c
+         LEFT JOIN threads t ON t.id = c.thread_id
+         ORDER BY c.created_at DESC
+         LIMIT 100`,
+      )
+      .all() as Array<{
+      id: string;
+      thread_id: string;
+      message_id: string;
+      run_id: string | null;
+      approval_id: string | null;
+      card_kind: string;
+      title: string | null;
+      questions_json: string;
+      status: 'pending' | 'answered' | 'dismissed' | 'expired';
+      blocks_presence: number;
+      expires_at: string | null;
+      created_at: string;
+      active_thread_id: string | null;
+    }>;
+
     const cardRows = deps.db
       .prepare(
         `SELECT m.id, m.thread_id, m.content_json, m.created_at
@@ -814,25 +931,63 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     }>;
 
     const approvalMsgIds = new Set(approvalRows.map((a) => a.card_message_id));
-    const unified: Array<Record<string, unknown>> = approvalRows.map((a) => ({
-      id: a.id,
-      source_kind: 'approval',
-      title: a.impact_summary,
-      subtitle: `${a.connector} · ${a.destination}`,
-      status:
+    const structuredMsgIds = new Set(structuredCards.map((sc) => sc.message_id));
+
+    const unified: Array<Record<string, unknown>> = approvalRows.map((a) => {
+      const effectiveStatus =
         a.status === 'pending' && a.expires_at && Date.parse(a.expires_at) <= nowMs
           ? 'expired'
-          : a.status,
-      thread_id: a.thread_id ?? 'thread_main',
-      message_id: a.card_message_id,
-      approval_id: a.id,
-      risk_tier: a.risk_tier,
-      expires_at: a.expires_at,
-      created_at: a.created_at,
-    }));
+          : a.status;
+      return {
+        id: a.id,
+        source_kind: 'approval',
+        title: a.impact_summary,
+        subtitle: `${a.connector} · ${a.destination}`,
+        status: effectiveStatus,
+        thread_id: a.thread_id ?? 'thread_main',
+        message_id: a.card_message_id,
+        approval_id: a.id,
+        risk_tier: a.risk_tier,
+        expires_at: a.expires_at,
+        is_jumpable: effectiveStatus === 'pending' && Boolean(a.thread_id),
+        created_at: a.created_at,
+      };
+    });
+
+    for (const sc of structuredCards) {
+      if (sc.approval_id && approvalRows.some((a) => a.id === sc.approval_id)) continue;
+      const effectiveStatus =
+        sc.status === 'pending' && sc.expires_at && Date.parse(sc.expires_at) <= nowMs
+          ? 'expired'
+          : sc.status;
+      let subtitle = '';
+      try {
+        const qs = JSON.parse(sc.questions_json) as Array<{ prompt?: string }>;
+        subtitle = qs[0]?.prompt ?? '';
+      } catch {
+        // ignore
+      }
+      unified.push({
+        id: sc.message_id,
+        card_id: sc.id,
+        source_kind: 'card',
+        card_kind: sc.card_kind,
+        title: sc.title || subtitle || '轻声确认',
+        subtitle,
+        status: effectiveStatus,
+        thread_id: sc.thread_id,
+        message_id: sc.message_id,
+        expires_at: sc.expires_at,
+        is_jumpable:
+          effectiveStatus === 'pending' &&
+          Boolean(sc.active_thread_id) &&
+          (!sc.expires_at || Date.parse(sc.expires_at) > nowMs),
+        created_at: sc.created_at,
+      });
+    }
 
     for (const msg of cardRows) {
-      if (approvalMsgIds.has(msg.id)) continue;
+      if (approvalMsgIds.has(msg.id) || structuredMsgIds.has(msg.id)) continue;
       let parsed: Record<string, unknown> = {};
       try {
         parsed = JSON.parse(msg.content_json) as Record<string, unknown>;
@@ -845,7 +1000,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         rawStatus === 'pending' && expiresAt && Date.parse(expiresAt) <= nowMs
           ? 'expired'
           : rawStatus === 'resolved'
-            ? 'approved'
+            ? 'answered'
             : rawStatus;
 
       unified.push({
@@ -860,6 +1015,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         thread_id: msg.thread_id,
         message_id: msg.id,
         expires_at: expiresAt,
+        is_jumpable: effectiveStatus === 'pending',
         created_at: msg.created_at,
       });
     }
@@ -934,9 +1090,16 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   app.post('/api/cards/:id/resolve', async (c) => {
     const id = c.req.param('id');
     const body = await parseJsonRequest(c, CardResolveSchema);
+    const cardRow = deps.db
+      .prepare(
+        'SELECT id, message_id, thread_id FROM interaction_cards WHERE id = ? OR message_id = ?',
+      )
+      .get(id, id) as { id: string; message_id: string; thread_id: string } | undefined;
+
+    const targetMessageId = cardRow?.message_id ?? id;
     const row = deps.db
       .prepare('SELECT id, thread_id, role, content_json FROM messages WHERE id = ?')
-      .get(id) as
+      .get(targetMessageId) as
       | {
           id: string;
           thread_id: string;
@@ -949,7 +1112,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     }
     const linkedApproval = deps.db
       .prepare('SELECT id FROM approvals WHERE card_message_id = ?')
-      .get(id) as { id: string } | undefined;
+      .get(targetMessageId) as { id: string } | undefined;
     if (linkedApproval) {
       throw new AiloraError(
         'ERR_VALIDATION',
@@ -965,32 +1128,50 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     } catch {
       current = {};
     }
+    const cardTableStatus = body.status === 'denied' ? 'dismissed' : 'answered';
     const updatedContent = {
       ...current,
       status: body.status,
       ...(body.selected_value !== undefined ? { selected_value: body.selected_value } : {}),
       ...(body.selected_label !== undefined ? { selected_label: body.selected_label } : {}),
+      ...(body.answers !== undefined ? { answers: body.answers } : {}),
       resolved_at: nowIso,
     };
 
     withImmediateTx(deps.db, () => {
       deps.db
         .prepare('UPDATE messages SET content_json = ? WHERE id = ?')
-        .run(JSON.stringify(updatedContent), id);
+        .run(JSON.stringify(updatedContent), row.id);
+      if (cardRow) {
+        deps.db
+          .prepare(
+            `UPDATE interaction_cards
+             SET status = ?, answers_json = COALESCE(?, answers_json), resolved_at = ?, updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(
+            cardTableStatus,
+            body.answers ? JSON.stringify(body.answers) : null,
+            nowIso,
+            nowIso,
+            cardRow.id,
+          );
+      }
       appendEventLog(deps.db, {
         eventType: 'card.updated',
         entityType: 'card',
-        entityId: id,
+        entityId: cardRow?.id ?? row.id,
         payload: {
-          card_id: id,
+          card_id: cardRow?.id ?? row.id,
+          message_id: row.id,
           thread_id: row.thread_id,
-          status: body.status,
+          status: cardTableStatus,
         },
         createdAt: nowIso,
       });
     });
     deps.wsHub.flushPendingEvents();
-    return c.json({ ok: true, id, thread_id: row.thread_id, status: body.status });
+    return c.json({ ok: true, id: row.id, thread_id: row.thread_id, status: cardTableStatus });
   });
 
   app.get('/api/runs', (c) => {
@@ -1011,6 +1192,49 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const stopped = deps.runStore.requestExplicitStop(c.req.param('id'));
     deps.wsHub.flushPendingEvents();
     return c.json(stopped);
+  });
+
+  app.post('/api/runs/:id/steer', async (c) => {
+    const run = deps.runStore.requireRun(c.req.param('id'));
+    const body = await parseJsonRequest(
+      c,
+      z
+        .object({
+          instruction: z.string().min(1).max(2000),
+        })
+        .strict(),
+    );
+    const nowIso = new Date().toISOString();
+    const signalId = `sig_${randomUUID().slice(0, 12)}`;
+    withImmediateTx(deps.db, () => {
+      deps.db
+        .prepare(
+          `INSERT INTO router_signals (
+             id, lane, source_layer, signal_type, thread_id, run_id, dedup_key,
+             payload_json, status, attempts, available_at, created_at, updated_at
+           ) VALUES (?, 'urgent', 'chat', 'worker.steer', ?, ?, NULL, ?, 'pending', 0, ?, ?, ?)`,
+        )
+        .run(
+          signalId,
+          run.thread_id,
+          run.id,
+          JSON.stringify({ run_id: run.id, action: 'steer', instruction: body.instruction.trim() }),
+          nowIso,
+          nowIso,
+          nowIso,
+        );
+      appendAuditLog(deps.db, {
+        actor: c.get('session')?.deviceId ?? 'user',
+        plane: 'interaction',
+        action: 'worker.steer',
+        targetRef: run.id,
+        metadata: { signal_id: signalId },
+        timestamp: nowIso,
+      });
+    });
+    deps.wsHub.flushPendingEvents();
+    deps.onRunSpawned?.();
+    return c.json({ ok: true, run_id: run.id, signal_id: signalId });
   });
 
   app.get('/api/goals', (c) => {
@@ -2114,6 +2338,196 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     return c.json(result);
   });
 
+  app.get('/api/settings/catalog', (c) => {
+    return c.json(deps.gateway.getBundledCatalogInfo());
+  });
+
+  app.get('/api/settings/providers', (c) => {
+    const vaultStatus = deps.gateway.getVaultStatus();
+    return c.json({
+      providers_v2: deps.gateway.getProvidersV2Config(),
+      configured_handles: vaultStatus.configured_handles,
+      vault_unlocked: vaultStatus.vault_unlocked,
+    });
+  });
+
+  app.put('/api/settings/providers', async (c) => {
+    const body = await parseJsonRequest(c, ProvidersV2SaveSchema);
+    ensureVaultUnlocked();
+    if (body.inline_secrets) {
+      for (const [handle, secret] of Object.entries(body.inline_secrets)) {
+        const clean = secret.trim();
+        if (clean) {
+          deps.gateway.setCredential(handle, clean);
+        }
+      }
+    }
+    const saved = await deps.gateway.updateProvidersV2Config(body.providers_v2);
+    const nowIso = new Date().toISOString();
+    withImmediateTx(deps.db, () => {
+      appendAuditLog(deps.db, {
+        actor: c.get('session')?.deviceId ?? 'user',
+        plane: 'interaction',
+        action: 'settings.providers_v2.update',
+        targetRef: `providers:${saved.providersV2.providers.length}`,
+        metadata: {
+          primaryModelRef: saved.providersV2.assignments.primaryModelRef,
+          providerCount: saved.providersV2.providers.length,
+        },
+        timestamp: nowIso,
+      });
+    });
+    deps.wsHub.flushPendingEvents();
+    return c.json({
+      ok: true,
+      providers_v2: saved.providersV2,
+      studio: saved.studio,
+      configured_handles: deps.gateway.getVaultStatus().configured_handles,
+    });
+  });
+
+  app.get('/api/personal-vault', (c) => {
+    const items = deps.db
+      .prepare(
+        `SELECT id, name, site_url, username, credential_handle, notes, created_at, updated_at
+         FROM personal_vault_items
+         ORDER BY updated_at DESC`,
+      )
+      .all();
+    return c.json({
+      vault_unlocked: deps.gateway.getVaultStatus().vault_unlocked,
+      items,
+    });
+  });
+
+  app.post('/api/personal-vault', async (c) => {
+    const body = await parseJsonRequest(c, PersonalVaultCreateSchema);
+    ensureVaultUnlocked();
+    const id = `pvi_${randomUUID().slice(0, 12)}`;
+    const handle = `cred://pvault_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const nowIso = new Date().toISOString();
+
+    deps.gateway.setCredential(handle, body.secret);
+    withImmediateTx(deps.db, () => {
+      deps.db
+        .prepare(
+          `INSERT INTO personal_vault_items (
+             id, name, site_url, username, credential_handle, notes, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          body.name.trim(),
+          (body.site_url ?? '').trim(),
+          (body.username ?? '').trim(),
+          handle,
+          body.notes ? body.notes.trim() : null,
+          nowIso,
+          nowIso,
+        );
+      appendAuditLog(deps.db, {
+        actor: c.get('session')?.deviceId ?? 'user',
+        plane: 'vault',
+        action: 'personal_vault.created',
+        targetRef: id,
+        metadata: { name: body.name.trim(), site_url: (body.site_url ?? '').trim() },
+        timestamp: nowIso,
+      });
+    });
+
+    const created = deps.db
+      .prepare(
+        'SELECT id, name, site_url, username, credential_handle, notes, created_at, updated_at FROM personal_vault_items WHERE id = ?',
+      )
+      .get(id);
+    return c.json({ item: created }, 201);
+  });
+
+  app.patch('/api/personal-vault/:id', async (c) => {
+    const id = c.req.param('id');
+    const body = await parseJsonRequest(c, PersonalVaultUpdateSchema);
+    const existing = deps.db.prepare('SELECT * FROM personal_vault_items WHERE id = ?').get(id) as
+      | {
+          id: string;
+          name: string;
+          site_url: string;
+          username: string;
+          credential_handle: string;
+          notes: string | null;
+        }
+      | undefined;
+    if (!existing) {
+      throw new AiloraError('ERR_NOT_FOUND', `Personal vault entry "${id}" not found`);
+    }
+
+    ensureVaultUnlocked();
+    if (body.secret !== undefined) {
+      deps.gateway.setCredential(existing.credential_handle, body.secret);
+    }
+
+    const nowIso = new Date().toISOString();
+    withImmediateTx(deps.db, () => {
+      deps.db
+        .prepare(
+          `UPDATE personal_vault_items
+           SET name = ?, site_url = ?, username = ?, notes = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          body.name !== undefined ? body.name.trim() : existing.name,
+          body.site_url !== undefined ? body.site_url.trim() : existing.site_url,
+          body.username !== undefined ? body.username.trim() : existing.username,
+          body.notes !== undefined
+            ? body.notes === null
+              ? null
+              : body.notes.trim()
+            : existing.notes,
+          nowIso,
+          id,
+        );
+      appendAuditLog(deps.db, {
+        actor: c.get('session')?.deviceId ?? 'user',
+        plane: 'vault',
+        action: 'personal_vault.updated',
+        targetRef: id,
+        metadata: { rotated_secret: body.secret !== undefined },
+        timestamp: nowIso,
+      });
+    });
+
+    const updated = deps.db
+      .prepare(
+        'SELECT id, name, site_url, username, credential_handle, notes, created_at, updated_at FROM personal_vault_items WHERE id = ?',
+      )
+      .get(id);
+    return c.json({ item: updated });
+  });
+
+  app.delete('/api/personal-vault/:id', (c) => {
+    const id = c.req.param('id');
+    const existing = deps.db
+      .prepare('SELECT id, credential_handle FROM personal_vault_items WHERE id = ?')
+      .get(id) as { id: string; credential_handle: string } | undefined;
+    if (!existing) {
+      throw new AiloraError('ERR_NOT_FOUND', `Personal vault entry "${id}" not found`);
+    }
+
+    ensureVaultUnlocked();
+    deps.gateway.deleteCredential(existing.credential_handle);
+    const nowIso = new Date().toISOString();
+    withImmediateTx(deps.db, () => {
+      deps.db.prepare('DELETE FROM personal_vault_items WHERE id = ?').run(id);
+      appendAuditLog(deps.db, {
+        actor: c.get('session')?.deviceId ?? 'user',
+        plane: 'vault',
+        action: 'personal_vault.deleted',
+        targetRef: id,
+        timestamp: nowIso,
+      });
+    });
+    return c.json({ ok: true, id });
+  });
+
   const routineScheduler = deps.scheduler ?? new RoutineScheduler(deps.db, deps.runStore);
 
   app.get('/api/routines', (c) => {
@@ -2204,6 +2618,47 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     return c.json({ run: spawned.run }, 201);
   });
 
+  app.get('/api/backup/preview', (c) => {
+    return c.json(computeBackupPreview(deps.db, workspaceDataDir));
+  });
+
+  app.post('/api/backup/export', async (c) => {
+    let rawBody: Record<string, unknown> = {};
+    try {
+      rawBody = (await c.req.json()) as Record<string, unknown>;
+    } catch {
+      rawBody = {};
+    }
+    const parsedReq = z
+      .object({
+        scopes: z.array(BackupScopeSchema).min(1).max(BACKUP_SCOPES.length).optional(),
+        format: z.enum(['zip', 'json']).default('zip'),
+      })
+      .strict()
+      .parse(rawBody);
+
+    const scopes = parseBackupScopeList(parsedReq.scopes);
+    if (parsedReq.format === 'json') {
+      const zipResult = exportBackupZip(deps.db, workspaceDataDir, scopes);
+      return c.json({
+        schema_version: '2.0',
+        manifest: zipResult.manifest,
+        zip_b64: zipResult.buffer.toString('base64'),
+      });
+    }
+
+    const exported = exportBackupZip(deps.db, workspaceDataDir, scopes);
+    return new Response(new Uint8Array(exported.buffer), {
+      status: 200,
+      headers: {
+        'content-type': 'application/zip',
+        'content-disposition': `attachment; filename="${exported.filename}"`,
+        'x-ailora-backup-scopes': scopes.join(','),
+        'cache-control': 'no-store',
+      },
+    });
+  });
+
   app.get('/api/backup/export', (c) => {
     const rawLibRows = deps.db
       .prepare('SELECT * FROM library_items WHERE deleted_at IS NULL')
@@ -2260,257 +2715,77 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   });
 
   app.post('/api/backup/restore', async (c) => {
+    const dryRunQuery = c.req.query('dry_run') === 'true';
+    const contentType = (c.req.header('content-type') ?? '').toLowerCase();
+
+    if (
+      contentType.includes('application/zip') ||
+      contentType.includes('application/octet-stream')
+    ) {
+      const scopesParam = c.req.query('scopes');
+      const scopes = scopesParam ? parseBackupScopeList(scopesParam) : undefined;
+      const arrBuf = await c.req.arrayBuffer();
+      const result = planAndRestoreBackup(
+        deps.db,
+        workspaceDataDir,
+        {
+          format: 'zip',
+          zipBuffer: Buffer.from(arrBuf),
+          ...(scopes ? { scopes } : {}),
+        },
+        dryRunQuery,
+      );
+      if (!dryRunQuery) deps.wsHub.flushPendingEvents();
+      return c.json(result);
+    }
+
     const body = await parseJsonRequest(
       c,
       z
         .object({
-          schema_version: z.literal('1.0'),
-          data: z
-            .object({
-              threads: z.array(z.record(z.unknown())).default([]),
-              messages: z.array(z.record(z.unknown())).default([]),
-              sparks: z.array(z.record(z.unknown())).default([]),
-              goals: z.array(z.record(z.unknown())).default([]),
-              boards: z.array(z.record(z.unknown())).default([]),
-              library_items: z.array(z.record(z.unknown())).default([]),
-              claims: z.array(z.record(z.unknown())).default([]),
-              identity_docs: z.array(z.record(z.unknown())).default([]),
-              routines: z.array(z.record(z.unknown())).default([]),
-            })
-            .passthrough(),
+          format: z.enum(['zip', 'json']).optional(),
+          zip_b64: z.string().min(16).max(60_000_000).optional(),
+          scopes: z.array(BackupScopeSchema).optional(),
+          dry_run: z.boolean().optional(),
+          schema_version: z.literal('1.0').optional(),
+          data: z.record(z.unknown()).optional(),
         })
         .passthrough(),
     );
-
-    const nowIso = new Date().toISOString();
-    const threads = body.data.threads ?? [];
-    const messages = body.data.messages ?? [];
-    const boards = body.data.boards ?? [];
-    const libraryItems = body.data.library_items ?? [];
-    const sparks = body.data.sparks ?? [];
-    const goals = body.data.goals ?? [];
-    const identityDocs = body.data.identity_docs ?? [];
-    const routines = body.data.routines ?? [];
-
-    for (const item of libraryItems) {
-      const storagePath = typeof item['storage_path'] === 'string' ? item['storage_path'] : '';
-      const contentB64 = typeof item['content_b64'] === 'string' ? item['content_b64'] : '';
-      if (storagePath && contentB64) {
-        try {
-          writeLibraryFile(workspaceDataDir, storagePath, Buffer.from(contentB64, 'base64'));
-        } catch {
-          // Ignore unsafe path entries cleanly
-        }
+    const isDryRun = dryRunQuery || Boolean(body.dry_run);
+    if (body.format === 'zip' || typeof body.zip_b64 === 'string') {
+      if (!body.zip_b64) {
+        throw new AiloraError('ERR_VALIDATION', 'zip_b64 is required for ZIP restore');
       }
+      const result = planAndRestoreBackup(
+        deps.db,
+        workspaceDataDir,
+        {
+          format: 'zip',
+          zipBuffer: Buffer.from(body.zip_b64, 'base64'),
+          ...(body.scopes ? { scopes: body.scopes } : {}),
+        },
+        isDryRun,
+      );
+      if (!isDryRun) deps.wsHub.flushPendingEvents();
+      return c.json(result);
     }
 
-    withImmediateTx(deps.db, () => {
-      for (const t of threads) {
-        deps.db
-          .prepare(
-            `INSERT INTO threads (id, kind, title, parent_thread_id, parent_message_id, pinned, archived_at, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(id) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at`,
-          )
-          .run(
-            String(t['id']),
-            String(t['kind'] ?? 'branch'),
-            String(t['title'] ?? 'Restored Thread'),
-            (t['parent_thread_id'] as string | null) ?? null,
-            (t['parent_message_id'] as string | null) ?? null,
-            Number(t['pinned'] ?? 0),
-            (t['archived_at'] as string | null) ?? null,
-            String(t['created_at'] ?? nowIso),
-            String(t['updated_at'] ?? nowIso),
-          );
-      }
-      for (const m of messages) {
-        const msgId = String(m['id']);
-        const threadId = String(m['thread_id'] ?? 'thread_main');
-        const contentJson = String(m['content_json'] ?? '{}');
-        deps.db
-          .prepare(
-            `INSERT INTO messages (id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(id) DO NOTHING`,
-          )
-          .run(
-            msgId,
-            threadId,
-            String(m['role'] ?? 'ailora'),
-            contentJson,
-            (m['client_mutation_id'] as string | null) ?? null,
-            (m['run_id'] as string | null) ?? null,
-            Number(m['unread'] ?? 0),
-            String(m['created_at'] ?? nowIso),
-          );
-        try {
-          const parsed = JSON.parse(contentJson) as { text?: string };
-          if (typeof parsed.text === 'string' && parsed.text.length > 0) {
-            deps.db.prepare('DELETE FROM messages_fts WHERE message_id = ?').run(msgId);
-            deps.db
-              .prepare(
-                'INSERT INTO messages_fts (message_id, thread_id, body_text) VALUES (?, ?, ?)',
-              )
-              .run(msgId, threadId, parsed.text);
-          }
-        } catch {
-          // Ignore non-JSON body
-        }
-      }
-      for (const item of libraryItems) {
-        deps.db
-          .prepare(
-            `INSERT INTO library_items (id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(id) DO UPDATE SET title = excluded.title, bytes = excluded.bytes`,
-          )
-          .run(
-            String(item['id']),
-            (item['source_run_id'] as string | null) ?? null,
-            String(item['title'] ?? 'Restored Item'),
-            String(item['artifact_kind'] ?? 'file'),
-            String(item['mime_type'] ?? 'application/octet-stream'),
-            String(item['content_hash'] ?? ''),
-            String(item['storage_path'] ?? `library/${String(item['id'])}`),
-            Number(item['bytes'] ?? 0),
-            String(item['tags_json'] ?? '[]'),
-            String(item['created_at'] ?? nowIso),
-          );
-      }
-      for (const b of boards) {
-        deps.db
-          .prepare(
-            `INSERT INTO boards (id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id, config_json, archived_to_home_at, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(id) DO UPDATE SET title = excluded.title, pinned_to_rail = excluded.pinned_to_rail, config_json = excluded.config_json, updated_at = excluded.updated_at`,
-          )
-          .run(
-            String(b['id']),
-            String(b['slug']),
-            String(b['title']),
-            String(b['icon'] ?? 'layout-grid'),
-            String(b['kind'] ?? 'html_app'),
-            Number(b['pinned_to_rail'] ?? 1),
-            Number(b['sort_order'] ?? 0),
-            null,
-            String(b['config_json'] ?? '{}'),
-            (b['archived_to_home_at'] as string | null) ?? null,
-            String(b['created_at'] ?? nowIso),
-            String(b['updated_at'] ?? nowIso),
-          );
-      }
-      for (const s of sparks) {
-        deps.db
-          .prepare(
-            `INSERT INTO sparks (id, content, source_thread_id, source_message_id, status, linked_goal_id, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(id) DO NOTHING`,
-          )
-          .run(
-            String(s['id']),
-            String(s['content']),
-            (s['source_thread_id'] as string | null) ?? null,
-            (s['source_message_id'] as string | null) ?? null,
-            String(s['status'] ?? 'captured'),
-            (s['linked_goal_id'] as string | null) ?? null,
-            String(s['created_at'] ?? nowIso),
-            String(s['updated_at'] ?? nowIso),
-          );
-      }
-      for (const g of goals) {
-        deps.db
-          .prepare(
-            `INSERT INTO goals (id, kind, parent_id, title, subtitle, routine_id, status, created_at, updated_at)
-             VALUES (?, ?, NULL, ?, ?, NULL, ?, ?, ?)
-             ON CONFLICT(id) DO NOTHING`,
-          )
-          .run(
-            String(g['id']),
-            String(g['kind'] ?? 'goal'),
-            String(g['title']),
-            (g['subtitle'] as string | null) ?? null,
-            String(g['status'] ?? 'active'),
-            String(g['created_at'] ?? nowIso),
-            String(g['updated_at'] ?? nowIso),
-          );
-      }
-      for (const r of routines) {
-        deps.db
-          .prepare(
-            `INSERT INTO routines (id, title, cron_expr, sop_id, config_json, misfire_policy, enabled, next_run_at, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(id) DO NOTHING`,
-          )
-          .run(
-            String(r['id']),
-            String(r['title'] ?? 'Restored Routine'),
-            String(r['cron_expr'] ?? '0 8 * * *'),
-            String(r['sop_id'] ?? 'sop.digest.daily'),
-            String(r['config_json'] ?? '{}'),
-            String(r['misfire_policy'] ?? 'run_once'),
-            Number(r['enabled'] ?? 1),
-            String(r['next_run_at'] ?? nowIso),
-            String(r['created_at'] ?? nowIso),
-          );
-      }
-      for (const doc of identityDocs) {
-        deps.db
-          .prepare(
-            `INSERT INTO identity_docs (doc_key, content_md, sha256, version, last_edited_by, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?)
-             ON CONFLICT(doc_key) DO UPDATE SET content_md = excluded.content_md, sha256 = excluded.sha256, version = excluded.version, updated_at = excluded.updated_at`,
-          )
-          .run(
-            String(doc['doc_key']),
-            String(doc['content_md']),
-            String(doc['sha256']),
-            Number(doc['version'] ?? 1),
-            String(doc['last_edited_by'] ?? 'user'),
-            String(doc['updated_at'] ?? nowIso),
-          );
-      }
-      if (typeof body.data['theme_id'] === 'string' && isThemeId(body.data['theme_id'])) {
-        deps.db
-          .prepare(
-            `INSERT INTO system_meta (key, value, updated_at) VALUES ('theme_id', ?, ?)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-          )
-          .run(body.data['theme_id'], nowIso);
-      }
-      if (body.data['ui_prefs'] && typeof body.data['ui_prefs'] === 'object') {
-        const parsedPrefs = UiPrefsSchema.safeParse(body.data['ui_prefs']);
-        if (parsedPrefs.success) {
-          deps.db
-            .prepare(
-              `INSERT INTO system_meta (key, value, updated_at) VALUES ('ui_prefs_v1', ?, ?)
-               ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-            )
-            .run(JSON.stringify(parsedPrefs.data), nowIso);
-        }
-      }
-      appendAuditLog(deps.db, {
-        actor: 'user',
-        plane: 'interaction',
-        action: 'backup.restored',
-        targetRef: 'workspace',
-        metadata: {
-          threads: threads.length,
-          boards: boards.length,
-          library_items: libraryItems.length,
-        },
-        timestamp: nowIso,
-      });
-      appendEventLog(deps.db, {
-        eventType: 'settings.updated',
-        entityType: 'user_state',
-        entityId: '1',
-        payload: { restored_at: nowIso },
-        createdAt: nowIso,
-      });
-    });
-    deps.wsHub.flushPendingEvents();
-    return c.json({ ok: true, restored_at: nowIso });
+    if (!body.data) {
+      throw new AiloraError('ERR_VALIDATION', 'Restore payload requires zip_b64 or data');
+    }
+    const result = planAndRestoreBackup(
+      deps.db,
+      workspaceDataDir,
+      {
+        format: 'legacy_json',
+        data: body.data,
+        ...(body.scopes ? { scopes: body.scopes } : {}),
+      },
+      isDryRun,
+    );
+    if (!isDryRun) deps.wsHub.flushPendingEvents();
+    return c.json(result);
   });
 
   app.post('/api/system/reset', async (c) => {
@@ -2520,10 +2795,20 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         .object({
           confirm: z.literal('RESET'),
           keep_models: z.boolean().default(true),
+          keep_vault: z.boolean().default(true),
         })
         .strict(),
     );
     const nowIso = new Date().toISOString();
+
+    if (!body.keep_vault && deps.gateway.getVaultStatus().vault_unlocked) {
+      const vaultItems = deps.db
+        .prepare('SELECT credential_handle FROM personal_vault_items')
+        .all() as Array<{ credential_handle: string }>;
+      for (const item of vaultItems) {
+        deps.gateway.deleteCredential(item.credential_handle);
+      }
+    }
 
     withImmediateTx(deps.db, () => {
       deps.db.exec(`
@@ -2531,6 +2816,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         DELETE FROM messages_fts;
         DELETE FROM messages;
         DELETE FROM active_streams;
+        DELETE FROM interaction_cards;
+        DELETE FROM router_signals;
+        DELETE FROM watch_findings;
+        DELETE FROM memory_dream_runs;
         DELETE FROM run_checkpoints;
         DELETE FROM run_context;
         DELETE FROM run_incidents;
@@ -2548,6 +2837,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         DELETE FROM claims;
         DELETE FROM threads;
       `);
+
+      if (!body.keep_vault) {
+        deps.db.prepare('DELETE FROM personal_vault_items').run();
+      }
 
       deps.db
         .prepare(
@@ -2571,7 +2864,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         .run();
       if (!body.keep_models) {
         deps.db
-          .prepare("DELETE FROM system_meta WHERE key IN ('llm_profiles_v1', 'llm_catalog_v1')")
+          .prepare(
+            "DELETE FROM system_meta WHERE key IN ('llm_profiles_v1', 'llm_catalog_v1', 'llm_providers_v2')",
+          )
           .run();
       }
 
@@ -2581,7 +2876,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         plane: 'interaction',
         action: 'system.reset',
         targetRef: 'workspace',
-        metadata: { keep_models: body.keep_models },
+        metadata: { keep_models: body.keep_models, keep_vault: body.keep_vault },
         timestamp: nowIso,
       });
     });
@@ -2610,12 +2905,17 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         eventType: 'settings.updated',
         entityType: 'user_state',
         entityId: '1',
-        payload: { reset_at: nowIso, keep_models: body.keep_models },
+        payload: { reset_at: nowIso, keep_models: body.keep_models, keep_vault: body.keep_vault },
         createdAt: nowIso,
       });
     });
     deps.wsHub.flushPendingEvents();
-    return c.json({ ok: true, reset_at: nowIso, keep_models: body.keep_models });
+    return c.json({
+      ok: true,
+      reset_at: nowIso,
+      keep_models: body.keep_models,
+      keep_vault: body.keep_vault,
+    });
   });
 
   app.get('/api/usage/summary', (c) => {
@@ -2632,12 +2932,16 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         resolvedSince = new Date(now - 30 * 24 * 60 * 60 * 1000).toISOString();
       }
     }
-    const breakdown = deps.gateway.getUsageBreakdown(resolvedSince);
+    const tzRow = deps.db.prepare('SELECT timezone FROM user_state WHERE id = 1').get() as
+      { timezone: string } | undefined;
+    const breakdown = deps.gateway.getUsageBreakdown(resolvedSince, tzRow?.timezone);
     return c.json({
       range: range ?? (resolvedSince ? 'custom' : 'all'),
       items: breakdown.by_model,
       totals: breakdown.totals,
       by_plane: breakdown.by_plane,
+      by_layer: breakdown.by_layer,
+      daily: breakdown.daily,
       by_model: breakdown.by_model,
     });
   });

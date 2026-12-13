@@ -13,9 +13,12 @@ import {
   DualModeTurnRouter,
   RealtimeWsHub,
   createInteractionApp,
+  createZipArchive,
+  readZipArchive,
 } from '../interaction/index.js';
 import { ModelGateway } from '../llm/index.js';
 import { RunStore } from '../orchestrator/index.js';
+import { createInteractionAgentTools } from '../interaction/tools.js';
 import {
   AttentionTriageEngine,
   IdentityAndMarkdownProjector,
@@ -113,6 +116,8 @@ function createTestServer() {
   return {
     dir,
     db,
+    vault,
+    runStore,
     auth,
     wsHub,
     app,
@@ -377,6 +382,375 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(((await authSession.json()) as { paired: boolean }).paired).toBe(true);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      ctx.cleanup();
+    }
+  });
+
+  it('enforces 5 CHAT primitives, auto-dismisses ignored non-blocking slips, cascades branch delete, and queues mid-flight steer', async () => {
+    const ctx = createTestServer();
+    try {
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'M1 QA', platform: 'web' });
+      const headers = {
+        authorization: `Bearer ${creds.deviceToken}`,
+        'content-type': 'application/json',
+      };
+      ctx.vault.setSecret('cred://openai', 'sk-m1-test');
+
+      const emittedBlocks: unknown[] = [];
+      const tools = createInteractionAgentTools({
+        db: ctx.db,
+        runStore: ctx.runStore,
+        threadId: 'thread_main',
+        traceId: 'tr_m1_chat',
+        flushEvents: () => undefined,
+        onBlocksEmitted: (blks) => emittedBlocks.push(...blks),
+      });
+      expect(Object.keys(tools)).toEqual([
+        'present_question',
+        'present_media',
+        'dispatch_worker',
+        'steer_worker',
+        'inspect_worker',
+      ]);
+
+      type Exec = (input: unknown) => Promise<unknown>;
+      const exec = (t: { execute?: unknown }, input: unknown) => (t.execute as Exec)(input);
+
+      // Rejects <2 concrete options cleanly
+      const badQ = (await exec(tools.present_question!, {
+        card_kind: 'question',
+        title: '空卡片',
+        options: [{ id: 'only_one', label: '只有一个' }],
+      })) as { ok: boolean; error?: string };
+      expect(badQ.ok).toBe(false);
+
+      // Multi-question card persists to interaction_cards with blocks_presence=0 & deduplicates second card in same turn
+      const goodQ = (await exec(tools.present_question!, {
+        card_kind: 'form',
+        title: '一起确认两件事',
+        questions: [
+          {
+            id: 'q1',
+            prompt: '偏好节奏？',
+            kind: 'single_select',
+            required: true,
+            options: [
+              { id: 'slow', label: '慢慢推进' },
+              { id: 'fast', label: '抓紧出初稿' },
+            ],
+          },
+          {
+            id: 'q2',
+            prompt: '还有想补充的吗？',
+            kind: 'text',
+            required: false,
+          },
+        ],
+      })) as { ok: boolean; card_id: string; question_count: number };
+      expect(goodQ.ok).toBe(true);
+      expect(goodQ.question_count).toBe(2);
+
+      const secondQ = (await exec(tools.present_question!, {
+        card_kind: 'theme',
+        title: '冗余卡片',
+      })) as { ok: boolean; deduplicated?: boolean };
+      expect(secondQ.ok).toBe(false);
+      expect(secondQ.deduplicated).toBe(true);
+
+      // Sending next user message auto-dismisses ignored non-blocking card
+      const nextTurnRes = await ctx.app.request('/api/threads/thread_main/messages', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ text: '不用选了，直接开始吧', delivery_intent: 'auto' }),
+      });
+      expect(nextTurnRes.status).toBe(201);
+      const cardRowAfter = ctx.db
+        .prepare('SELECT status, blocks_presence FROM interaction_cards WHERE id = ?')
+        .get(goodQ.card_id) as { status: string; blocks_presence: number };
+      expect(cardRowAfter.status).toBe('dismissed');
+      expect(cardRowAfter.blocks_presence).toBe(0);
+
+      // Spawn a queued run on thread_main then send delivery_intent='steer'
+      const spawned = ctx.runStore.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'run_steer_target',
+        trace_id: 'tr_steer_target',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '运行中任务',
+        intent: 'Do background work',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 6, max_cost_usd: 1.0, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+      });
+
+      const steerPostRes = await ctx.app.request('/api/threads/thread_main/messages', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ text: '顺手把字号调大一些', delivery_intent: 'steer' }),
+      });
+      expect(steerPostRes.status).toBe(201);
+
+      const directSteerRes = await ctx.app.request(`/api/runs/${spawned.run.id}/steer`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ instruction: '再加个清除键' }),
+      });
+      expect(directSteerRes.status).toBe(200);
+
+      const steerSignals = ctx.db
+        .prepare(
+          "SELECT signal_type, payload_json FROM router_signals WHERE run_id = ? AND signal_type = 'worker.steer'",
+        )
+        .all(spawned.run.id) as Array<{ signal_type: string; payload_json: string }>;
+      expect(steerSignals.length).toBeGreaterThanOrEqual(2);
+
+      // Branch deletion dismisses branch interaction_cards so requests ledger stays clean
+      const bRes = await ctx.app.request('/api/threads', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ title: '临时支线' }),
+      });
+      const branch = (await bRes.json()) as { id: string };
+      const bTools = createInteractionAgentTools({
+        db: ctx.db,
+        runStore: ctx.runStore,
+        threadId: branch.id,
+        traceId: 'tr_b',
+        flushEvents: () => undefined,
+      });
+      await exec(bTools.present_question!, {
+        card_kind: 'question',
+        title: '支线问题',
+        options: [
+          { id: 'y', label: '继续' },
+          { id: 'n', label: '先放着' },
+        ],
+      });
+      await ctx.app.request(`/api/threads/${branch.id}`, { method: 'DELETE', headers });
+      const activeBranchCards = ctx.db
+        .prepare("SELECT id FROM interaction_cards WHERE thread_id = ? AND status = 'pending'")
+        .all(branch.id);
+      expect(activeBranchCards).toHaveLength(0);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('supports M3 selective .zip backup/restore, isolated personal-vault, settings/providers v2, max_proactive 0..999 & True Day-0 Reset', async () => {
+    // 1. Pure-Node zip.ts round-trip + zip-slip guard
+    const archive = createZipArchive([
+      { path: 'hello/world.txt', data: '你好 Ailora' },
+      { path: 'bin.dat', data: Buffer.from([1, 2, 3, 4]) },
+    ]);
+    const extracted = readZipArchive(archive);
+    expect(extracted).toHaveLength(2);
+    expect(extracted[0]?.data.toString('utf8')).toBe('你好 Ailora');
+    expect(() => createZipArchive([{ path: '../evil.txt', data: 'bad' }])).toThrowError();
+    expect(() => createZipArchive([{ path: '/etc/passwd', data: 'bad' }])).toThrowError();
+
+    const ctx = createTestServer();
+    try {
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'M3 Suite', platform: 'web' });
+      const headers = {
+        authorization: `Bearer ${creds.deviceToken}`,
+        'content-type': 'application/json',
+      };
+
+      // Add a model key to vault & verify it NEVER leaks into /api/personal-vault
+      ctx.vault.setSecret('cred://openai', 'sk-model-secret-only');
+
+      // 2. Settings max_proactive_per_day 0..999 + catalog/providers v2 endpoints
+      const catRes = await ctx.app.request('/api/settings/catalog', {
+        headers: { authorization: `Bearer ${creds.deviceToken}` },
+      });
+      expect(catRes.status).toBe(200);
+      const catJson = (await catRes.json()) as { templates: unknown[]; models: unknown[] };
+      expect(catJson.templates.length).toBeGreaterThan(5);
+
+      const prvGetRes = await ctx.app.request('/api/settings/providers', {
+        headers: { authorization: `Bearer ${creds.deviceToken}` },
+      });
+      expect(prvGetRes.status).toBe(200);
+
+      const prvPutRes = await ctx.app.request('/api/settings/providers', {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          providers_v2: {
+            version: 2,
+            providers: [
+              {
+                id: 'prv_openai',
+                name: 'OpenAI',
+                providerKind: 'openai',
+                apiProtocol: 'openai_responses',
+                credentialHandle: 'cred://openai',
+                enabled: true,
+                models: [
+                  {
+                    id: 'm1',
+                    modelId: 'gpt-4o',
+                    kind: 'chat',
+                    reasoningEffort: 'medium',
+                    inputCostPer1M: 2.5,
+                    outputCostPer1M: 10,
+                    enabled: true,
+                  },
+                ],
+              },
+            ],
+            assignments: { primaryModelRef: 'prv_openai:gpt-4o' },
+          },
+        }),
+      });
+      expect(prvPutRes.status).toBe(200);
+
+      const p25Res = await ctx.app.request('/api/settings', {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ max_proactive_per_day: 25 }),
+      });
+      expect(p25Res.status).toBe(200);
+      const p0Res = await ctx.app.request('/api/settings', {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ max_proactive_per_day: 0 }),
+      });
+      expect(p0Res.status).toBe(200);
+
+      // 3. Isolated /api/personal-vault CRUD (never returns secrets or model keys)
+      const pvCreateRes = await ctx.app.request('/api/personal-vault', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          name: 'GitHub Token',
+          site_url: 'https://github.com',
+          username: 'ebony',
+          secret: 'ailora-synthetic-demo-credential-9876',
+          notes: 'CI deploy token',
+        }),
+      });
+      expect(pvCreateRes.status).toBe(201);
+      const pvCreated = (await pvCreateRes.json()) as {
+        item: { id: string; credential_handle: string; name: string };
+      };
+      expect(pvCreated.item.credential_handle).toMatch(/^cred:\/\/pvault_/);
+
+      const pvListRes = await ctx.app.request('/api/personal-vault', {
+        headers: { authorization: `Bearer ${creds.deviceToken}` },
+      });
+      const pvListText = await pvListRes.text();
+      expect(pvListText).not.toContain('ailora-synthetic-demo-credential-9876');
+      expect(pvListText).not.toContain('cred://openai');
+      expect(pvListText).toContain('GitHub Token');
+
+      const pvPatchRes = await ctx.app.request(`/api/personal-vault/${pvCreated.item.id}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ notes: 'Rotated notes' }),
+      });
+      expect(pvPatchRes.status).toBe(200);
+
+      // 4. Upload a collection doc + spark, preview & export selective .zip, dry-run & restore
+      await ctx.app.request('/api/threads/thread_main/messages', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ text: '记一下买咖啡滤纸', client_mutation_id: 'm3_spk_1' }),
+      });
+
+      const prevRes = await ctx.app.request('/api/backup/preview', {
+        headers: { authorization: `Bearer ${creds.deviceToken}` },
+      });
+      expect(prevRes.status).toBe(200);
+      const prevJson = (await prevRes.json()) as {
+        scopes: Array<{ scope: string; count: number }>;
+      };
+      expect(prevJson.scopes).toHaveLength(6);
+
+      const zipExpRes = await ctx.app.request('/api/backup/export', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ scopes: ['memories', 'settings'], format: 'zip' }),
+      });
+      expect(zipExpRes.status).toBe(200);
+      expect(zipExpRes.headers.get('content-type')).toContain('application/zip');
+      const zipBuf = Buffer.from(await zipExpRes.arrayBuffer());
+      const zipFiles = readZipArchive(zipBuf);
+      expect(zipFiles.some((f) => f.path === 'manifest.json')).toBe(true);
+      expect(zipFiles.some((f) => f.path === 'snapshot.json')).toBe(true);
+
+      // Wipe workspace -> dry_run preview -> true restore
+      const resetRes = await ctx.app.request('/api/system/reset', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ confirm: 'RESET', keep_models: true, keep_vault: true }),
+      });
+      expect(resetRes.status).toBe(200);
+
+      // After Day-0 reset: MEMORY.md is clean, personal vault kept, audit_logs intact
+      const memDoc = ctx.db
+        .prepare("SELECT content_md FROM identity_docs WHERE doc_key = 'MEMORY.md'")
+        .get() as { content_md: string };
+      expect(memDoc.content_md).toContain('暂无固定偏好');
+      expect(memDoc.content_md).not.toContain('以中文为主');
+      const auditCount = (
+        ctx.db.prepare('SELECT COUNT(*) AS cnt FROM audit_logs').get() as { cnt: number }
+      ).cnt;
+      expect(auditCount).toBeGreaterThanOrEqual(2);
+
+      // Dry-run restore does NOT mutate sparks
+      const dryRunRes = await ctx.app.request('/api/backup/restore?dry_run=true', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${creds.deviceToken}`,
+          'content-type': 'application/zip',
+        },
+        body: new Uint8Array(zipBuf),
+      });
+      expect(dryRunRes.status).toBe(200);
+      const dryJson = (await dryRunRes.json()) as {
+        dry_run: boolean;
+        counts: { sparks: number };
+      };
+      expect(dryJson.dry_run).toBe(true);
+      expect(dryJson.counts.sparks).toBeGreaterThanOrEqual(1);
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM sparks').get() as { cnt: number }).cnt,
+      ).toBe(0);
+
+      // Actual ZIP restore brings back sparks cleanly
+      const restoreOkRes = await ctx.app.request('/api/backup/restore', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${creds.deviceToken}`,
+          'content-type': 'application/zip',
+        },
+        body: new Uint8Array(zipBuf),
+      });
+      expect(restoreOkRes.status).toBe(200);
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM sparks').get() as { cnt: number }).cnt,
+      ).toBeGreaterThanOrEqual(1);
+
+      // Usage breakdown includes by_layer and daily
+      const usageRes = await ctx.app.request('/api/usage/summary?range=all', {
+        headers: { authorization: `Bearer ${creds.deviceToken}` },
+      });
+      expect(usageRes.status).toBe(200);
+      const usageJson = (await usageRes.json()) as { by_layer: unknown[]; daily: unknown[] };
+      expect(Array.isArray(usageJson.by_layer)).toBe(true);
+      expect(Array.isArray(usageJson.daily)).toBe(true);
+
+      // Delete personal vault item cleanly
+      const pvDelRes = await ctx.app.request(`/api/personal-vault/${pvCreated.item.id}`, {
+        method: 'DELETE',
+        headers: { authorization: `Bearer ${creds.deviceToken}` },
+      });
+      expect(pvDelRes.status).toBe(200);
+    } finally {
       ctx.cleanup();
     }
   });

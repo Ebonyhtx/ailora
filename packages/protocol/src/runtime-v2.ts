@@ -1,0 +1,195 @@
+import { z } from 'zod';
+
+/**
+ * Rich multi-modal content blocks rendered natively inside the dialogue stream
+ * without cluttering message bubbles with chrome buttons or raw engineering logs.
+ */
+export const ContentBlockSchema = z.discriminatedUnion('type', [
+  z
+    .object({
+      type: z.literal('text'),
+      text: z.string(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('image'),
+      url: z.string().min(1),
+      alt: z.string().max(240).optional(),
+      caption: z.string().max(320).optional(),
+      library_item_id: z.string().min(1).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('gallery'),
+      title: z.string().max(160).optional(),
+      images: z
+        .array(
+          z
+            .object({
+              url: z.string().min(1),
+              label: z.string().max(80).optional(),
+              caption: z.string().max(240).optional(),
+            })
+            .strict(),
+        )
+        .min(1)
+        .max(12),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('video'),
+      url: z.string().min(1),
+      poster_url: z.string().min(1).optional(),
+      caption: z.string().max(320).optional(),
+      library_item_id: z.string().min(1).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('audio'),
+      url: z.string().min(1),
+      title: z.string().max(160).optional(),
+      duration_sec: z.number().nonnegative().optional(),
+      library_item_id: z.string().min(1).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('file'),
+      title: z.string().min(1).max(200),
+      mime_type: z.string().min(1).max(120),
+      bytes: z.number().int().nonnegative().optional(),
+      library_item_id: z.string().min(1).optional(),
+      url: z.string().min(1).optional(),
+      summary: z.string().max(320).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('table'),
+      title: z.string().max(160).optional(),
+      headers: z.array(z.string().max(120)).min(1).max(16),
+      rows: z.array(z.array(z.string().max(400))).max(100),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('chart'),
+      title: z.string().min(1).max(160),
+      chart_kind: z.enum(['bar', 'line', 'donut']).default('bar'),
+      series: z
+        .array(
+          z
+            .object({
+              label: z.string().min(1).max(80),
+              value: z.number(),
+            })
+            .strict(),
+        )
+        .min(1)
+        .max(24),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('board_preview'),
+      board_id: z.string().min(1),
+      slug: z.string().min(1),
+      title: z.string().min(1).max(120),
+      summary: z.string().max(320).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('citation'),
+      title: z.string().min(1).max(200),
+      source_uri: z.string().min(1).max(500),
+      snippet: z.string().max(400).optional(),
+    })
+    .strict(),
+]);
+
+export type ContentBlock = z.infer<typeof ContentBlockSchema>;
+
+export const InteractionQuestionOptionSchema = z
+  .object({
+    id: z.string().min(1).max(80),
+    label: z.string().min(1).max(200),
+    meta: z.string().max(240).optional(),
+    preview_color: z.string().max(32).optional(),
+  })
+  .strict();
+
+export const InteractionQuestionSchema = z
+  .object({
+    id: z.string().min(1).max(64),
+    prompt: z.string().min(1).max(400),
+    kind: z.enum(['single_select', 'multi_select', 'text', 'theme']),
+    required: z.boolean().default(true),
+    placeholder: z.string().max(200).optional(),
+    options: z.array(InteractionQuestionOptionSchema).max(12).optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (
+      (val.kind === 'single_select' || val.kind === 'multi_select' || val.kind === 'theme') &&
+      (!val.options || val.options.length < 2)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['options'],
+        message: `Question kind "${val.kind}" requires at least 2 concrete options`,
+      });
+    }
+  });
+
+export type InteractionQuestion = z.infer<typeof InteractionQuestionSchema>;
+
+export const InteractionCardKindSchema = z.enum(['question', 'form', 'approval', 'theme']);
+export type InteractionCardKind = z.infer<typeof InteractionCardKindSchema>;
+
+export const InteractionCardStatusSchema = z.enum(['pending', 'answered', 'dismissed', 'expired']);
+export type InteractionCardStatus = z.infer<typeof InteractionCardStatusSchema>;
+
+export const InteractionCardPayloadSchema = z
+  .object({
+    card_id: z.string().min(1).max(128),
+    card_kind: InteractionCardKindSchema,
+    title: z.string().max(160).optional(),
+    questions: z.array(InteractionQuestionSchema).min(1).max(4),
+    blocks_presence: z.boolean().default(false),
+    expires_at: z.string().datetime({ offset: true }).nullable().optional(),
+  })
+  .strict();
+
+export type InteractionCardPayload = z.infer<typeof InteractionCardPayloadSchema>;
+
+export const DeliveryIntentSchema = z.enum(['auto', 'steer', 'queue']);
+export type DeliveryIntent = z.infer<typeof DeliveryIntentSchema>;
+
+export const WorkerAdapterKindSchema = z.enum([
+  'builtin',
+  'codex',
+  'claude_code',
+  'acp',
+  'http_agent',
+]);
+export type WorkerAdapterKind = z.infer<typeof WorkerAdapterKindSchema>;
+
+export const PersonalVaultItemSchema = z
+  .object({
+    id: z.string().min(1).max(128),
+    name: z.string().min(1).max(120),
+    site_url: z.string().min(1).max(500),
+    username: z.string().min(1).max(200),
+    masked_username: z.string().min(1).max(200),
+    notes: z.string().max(500).nullable().optional(),
+    created_at: z.string().datetime({ offset: true }),
+    updated_at: z.string().datetime({ offset: true }),
+  })
+  .strict();
+
+export type PersonalVaultItem = z.infer<typeof PersonalVaultItemSchema>;

@@ -85,9 +85,25 @@ function verifySqliteDdl() {
     }
   }
 
+  const ddl2Path = join(ROOT, 'docs/schemas/0002_five_layer_runtime.sql');
+  const ddl2 = readFileSync(ddl2Path, 'utf8');
+  const serverMigration2Path = join(
+    ROOT,
+    'apps/server/src/db/migrations/0002_five_layer_runtime.sql',
+  );
+  if (existsSync(serverMigration2Path)) {
+    const serverDdl2 = readFileSync(serverMigration2Path, 'utf8');
+    if (serverDdl2 !== ddl2) {
+      throw new Error(
+        'Schema drift: apps/server/src/db/migrations/0002_five_layer_runtime.sql differs from docs/schemas/0002_five_layer_runtime.sql',
+      );
+    }
+  }
+
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec(ddl);
+  db.exec(ddl2);
 
   const tables = db
     .prepare("SELECT name FROM sqlite_master WHERE type='table'")
@@ -105,8 +121,21 @@ function verifySqliteDdl() {
     'active_streams',
     'skills',
     'registry_pins',
+    'router_signals',
+    'watch_findings',
+    'interaction_cards',
+    'personal_vault_items',
+    'memory_dream_runs',
   ]) {
     if (!tables.includes(req)) throw new Error(`Missing SQLite table: ${req}`);
+  }
+
+  const views = db
+    .prepare("SELECT name FROM sqlite_master WHERE type='view'")
+    .all()
+    .map((r) => r.name);
+  for (const reqView of ['v_active_runs', 'v_run_cost']) {
+    if (!views.includes(reqView)) throw new Error(`Missing SQLite view: ${reqView}`);
   }
 
   const claimCols = db

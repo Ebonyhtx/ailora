@@ -8,14 +8,19 @@ import { ApprovalGate } from '../approval/index.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import { ModelGateway } from '../llm/index.js';
 import {
+  BUILT_IN_SOPS,
   BoundedReactRunner,
+  ConcurrentRunPool,
+  HybridRouter,
   RoutineScheduler,
+  RouterSignalBus,
   RunStore,
   SopDagRunner,
   computeNextCronTimestamp,
   enforceWatchdogFindings,
   inspectActiveRunsReadOnly,
   orderSopSteps,
+  verifySopDagAcyclic,
 } from '../orchestrator/index.js';
 import { SealedVault } from '../vault/index.js';
 
@@ -352,6 +357,235 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
       expect(ticks.find((t) => t.routineId === 'rtn-run')?.spawnedRun?.sop_id).toBe(
         'sop.digest.daily',
       );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      db.close();
+    }
+  });
+
+  it('processes RouterSignalBus priority lanes/dedup/drop, HybridRouter L0/L1/L2, and ConcurrentRunPool bounds/steers', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-pool-'));
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const bus = new RouterSignalBus(db);
+
+      // 1. RouterSignalBus priority + dedup + 3x fail -> dropped
+      const bgId = bus.enqueue({
+        lane: 'background',
+        sourceLayer: 'attention',
+        signalType: 'att.note',
+        dedupKey: 'dedup:bg',
+        payload: { seq: 1 },
+        nowIso: '2026-12-12T08:00:00.000Z',
+      });
+      const bgDedupId = bus.enqueue({
+        lane: 'background',
+        sourceLayer: 'attention',
+        signalType: 'att.note',
+        dedupKey: 'dedup:bg',
+        payload: { seq: 2 },
+        nowIso: '2026-12-12T08:00:00.500Z',
+      });
+      expect(bgDedupId).toBe(bgId);
+
+      const normId = bus.enqueue({
+        lane: 'normal',
+        sourceLayer: 'watch',
+        signalType: 'watch.stalled',
+        payload: { note: 'slow' },
+        nowIso: '2026-12-12T08:00:01.000Z',
+      });
+      const urgentId = bus.enqueue({
+        lane: 'urgent',
+        sourceLayer: 'chat',
+        signalType: 'worker.steer',
+        threadId: 'thread_main',
+        payload: { instruction: 'change angle' },
+        nowIso: '2026-12-12T08:00:02.000Z',
+      });
+
+      const firstClaim = bus.claimNext('2026-12-12T08:00:03.000Z');
+      expect(firstClaim?.id).toBe(urgentId);
+      bus.ack(urgentId);
+
+      const secondClaim = bus.claimNext('2026-12-12T08:00:03.000Z');
+      expect(secondClaim?.id).toBe(normId);
+      expect(bus.fail(normId, 'err 1', 0)).toBe('pending');
+      bus.claimNext(new Date(Date.now() + 60_000).toISOString());
+      expect(bus.fail(normId, 'err 2', 0)).toBe('pending');
+      bus.claimNext(new Date(Date.now() + 120_000).toISOString());
+      expect(bus.fail(normId, 'err 3', 0)).toBe('dropped');
+
+      // 2. HybridRouter L0 / L1 / L2 + DAG cycle verification
+      for (const s of BUILT_IN_SOPS) {
+        expect(verifySopDagAcyclic(s.spec)).toBe(true);
+      }
+      const vault = new SealedVault(join(dir, 'vault.enc'));
+      vault.create('hybrid-router-test-key-1234');
+      vault.setSecret('cred://q', 'sk-q');
+
+      let routerLlmCalls = 0;
+      const gateway = new ModelGateway({
+        db,
+        vault,
+        catalog: {
+          fast_cheap: [
+            {
+              provider: 'openai',
+              modelId: 'gpt-4o-mini',
+              credentialHandle: 'cred://q',
+              inputCostPer1M: 0,
+              outputCostPer1M: 0,
+            },
+          ],
+          balanced: [
+            {
+              provider: 'openai',
+              modelId: 'gpt-4o',
+              credentialHandle: 'cred://q',
+              inputCostPer1M: 0,
+              outputCostPer1M: 0,
+            },
+          ],
+        },
+        resolveLanguageModel: () =>
+          new MockLanguageModelV4({
+            doGenerate: async () => {
+              routerLlmCalls += 1;
+              return {
+                content: [
+                  {
+                    type: 'text',
+                    text: JSON.stringify({
+                      action: 'parallel_split',
+                      adapter: 'builtin',
+                      title: 'Split Tasks',
+                      subtasks: [
+                        { title: 'Part A', intent: 'Draft section A' },
+                        { title: 'Part B', intent: 'Draft section B' },
+                      ],
+                    }),
+                  },
+                ],
+                finishReason: { unified: 'stop', raw: 'stop' },
+                usage: {
+                  inputTokens: { total: 40, noCache: 40, cacheRead: 0, cacheWrite: 0 },
+                  outputTokens: { total: 20, text: 20, reasoning: 0 },
+                },
+                warnings: [],
+              };
+            },
+          }),
+      });
+      await gateway.updateStudioConfig({
+        profiles: [
+          {
+            id: 'p_quick',
+            name: 'Quick',
+            provider: 'openai',
+            modelId: 'gpt-4o-mini',
+            credentialHandle: 'cred://q',
+            inputCostPer1M: 0,
+            outputCostPer1M: 0,
+          },
+        ],
+        defaultProfileId: 'p_quick',
+        assignments: {
+          dialogue: 'p_quick',
+          creation: 'p_quick',
+          steward: 'p_quick',
+          watch: 'p_quick',
+          quick: 'p_quick',
+        },
+      });
+
+      const router = new HybridRouter(gateway);
+      const sparkRoute = await router.routeTurn({
+        threadId: 'thread_main',
+        text: '记一下：周四开会带样本',
+        hasAttachments: false,
+        traceId: 'tr-rt-1',
+      });
+      expect(sparkRoute.stage).toBe('L0_deterministic');
+      expect(sparkRoute.action).toBe('spark');
+      expect(routerLlmCalls).toBe(0);
+
+      const sopRoute = await router.routeTurn({
+        threadId: 'thread_main',
+        text: '帮我跑一下每日晨报',
+        hasAttachments: false,
+        traceId: 'tr-rt-2',
+      });
+      expect(sopRoute.stage).toBe('L1_sop_dag');
+      expect(sopRoute.sopId).toBe('sop.digest.daily');
+      expect(routerLlmCalls).toBe(0);
+
+      const parallelRoute = await router.routeTurn({
+        threadId: 'thread_main',
+        text: '请同时分别帮我编写两个独立脚本：一个是日志分析工具，另一个是数据校对小工具，都需要完整源码与说明文档',
+        hasAttachments: false,
+        traceId: 'tr-rt-3',
+      });
+      expect(parallelRoute.stage).toBe('L2_llm_planner');
+      expect(parallelRoute.action).toBe('parallel_split');
+      expect(parallelRoute.subtasks).toHaveLength(2);
+      expect(routerLlmCalls).toBe(1);
+
+      // 3. ConcurrentRunPool maxConcurrency=2 + parked steer + interrupt/resume + completion signal
+      const pool = new ConcurrentRunPool(db, store, bus, 2);
+      const runIds: string[] = [];
+      for (let i = 1; i <= 3; i += 1) {
+        runIds.push(
+          store.spawnRun({
+            schema_version: '1.0',
+            idempotency_key: `pool-run-${i}`,
+            trace_id: `tr-pool-${i}`,
+            thread_id: 'thread_main',
+            session_key: 'ailora:web:thread_main',
+            title: `Pool Job ${i}`,
+            intent: `Task ${i}`,
+            acceptance_criteria: [],
+            mode: 'react',
+            credential_scope: [],
+            constraints: {
+              max_rounds: 3,
+              max_cost_usd: 1.0,
+              timeout_ms: 60_000,
+              durability: 'async',
+            },
+            input_refs: [],
+          }).run.id,
+        );
+      }
+
+      pool.parkSteer(runIds[0]!, 'prefer concise output');
+      const drained = await pool.drainOnce(async (run, helpers) => {
+        store.transitionRun(run.id, 'running');
+        const steers = helpers.drainSteers();
+        if (run.id === runIds[0]) {
+          expect(steers.map((s) => s.instruction)).toEqual(['prefer concise output']);
+        }
+        store.transitionRun(run.id, 'completed');
+        return { summaryMd: `Finished ${run.title}` };
+      });
+      expect(drained).toBe(2);
+      expect(store.requireRun(runIds[0]!).status).toBe('completed');
+      expect(store.requireRun(runIds[2]!).status).toBe('queued');
+
+      const attNotice = db
+        .prepare(
+          "SELECT signal_type FROM router_signals WHERE run_id = ? AND signal_type = 'attention.run_completed'",
+        )
+        .get(runIds[0]!) as { signal_type: string } | undefined;
+      expect(attNotice?.signal_type).toBe('attention.run_completed');
+
+      store.transitionRun(runIds[2]!, 'running');
+      const paused = pool.interruptRun(runIds[2]!, 'manual_hold');
+      expect(paused.status).toBe('paused');
+      const resumed = pool.resumeRun(runIds[2]!, 'manual_resume');
+      expect(resumed.status).toBe('running');
     } finally {
       rmSync(dir, { recursive: true, force: true });
       db.close();

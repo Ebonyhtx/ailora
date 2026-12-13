@@ -98,6 +98,7 @@ const SURFACE_OVERRIDES: Readonly<
       readonly borderStrong: string;
       readonly accentSeal: string;
       readonly accentSealInk: string;
+      readonly accentInk: string;
       readonly scrollbarThumb: string;
     }
   >
@@ -116,6 +117,7 @@ const SURFACE_OVERRIDES: Readonly<
     borderStrong: 'rgba(38, 34, 29, 0.18)',
     accentSeal: '#b84e30',
     accentSealInk: '#ffffff',
+    accentInk: '#282420',
     scrollbarThumb: 'rgba(98, 91, 82, 0.24)',
   },
   'celadon-mist': {
@@ -132,6 +134,7 @@ const SURFACE_OVERRIDES: Readonly<
     borderStrong: 'rgba(31, 40, 37, 0.19)',
     accentSeal: '#b2503a',
     accentSealInk: '#ffffff',
+    accentInk: '#26312d',
     scrollbarThumb: 'rgba(71, 84, 79, 0.24)',
   },
   'midnight-study': {
@@ -148,6 +151,7 @@ const SURFACE_OVERRIDES: Readonly<
     borderStrong: 'rgba(237, 230, 218, 0.22)',
     accentSeal: '#e07d5f',
     accentSealInk: '#191411',
+    accentInk: '#efe7da',
     scrollbarThumb: 'rgba(197, 187, 176, 0.26)',
   },
   'ink-slate': {
@@ -164,6 +168,7 @@ const SURFACE_OVERRIDES: Readonly<
     borderStrong: 'rgba(227, 233, 237, 0.22)',
     accentSeal: '#dc7d65',
     accentSealInk: '#121619',
+    accentInk: '#e6eef3',
     scrollbarThumb: 'rgba(188, 200, 208, 0.26)',
   },
 };
@@ -197,6 +202,7 @@ function writeThemeToDocument(preference: ThemePreference): ThemeId {
   root.style.setProperty('--ailora-text-muted', surface.textMuted);
   root.style.setProperty('--ailora-accent-seal', surface.accentSeal);
   root.style.setProperty('--ailora-accent-seal-ink', surface.accentSealInk);
+  root.style.setProperty('--ailora-accent-ink', surface.accentInk);
   root.style.setProperty('--ailora-accent-indigo', colors.accent);
   root.style.setProperty('--ailora-border-subtle', surface.borderSubtle);
   root.style.setProperty('--ailora-border-strong', surface.borderStrong);

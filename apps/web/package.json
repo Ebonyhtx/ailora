@@ -15,6 +15,7 @@
   "dependencies": {
     "@ailora/core": "workspace:*",
     "@ailora/design-tokens": "workspace:*",
+    "@ailora/model-option-map": "workspace:*",
     "@ailora/protocol": "workspace:*",
     "@tanstack/react-virtual": "^3.13.0",
     "lucide-react": "^0.511.0",

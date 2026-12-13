@@ -21,6 +21,7 @@
   --ailora-text-secondary: #625b52;
   --ailora-text-muted: #847a6e;
 
+  --ailora-accent-ink: #282420;
   --ailora-accent-seal: #c45a3b;
   --ailora-accent-seal-ink: #ffffff;
   --ailora-accent-indigo: #496b5b;
@@ -72,6 +73,29 @@
   display: none;
   width: 0;
   height: 0;
+}
+
+/* Subtle hover-only thin scrollbars for side panels & settings */
+.ailora-panel-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+.ailora-panel-scroll:hover {
+  scrollbar-color: var(--ailora-scrollbar-thumb) transparent;
+}
+.ailora-panel-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.ailora-panel-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.ailora-panel-scroll::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 999px;
+}
+.ailora-panel-scroll:hover::-webkit-scrollbar-thumb {
+  background: var(--ailora-scrollbar-thumb);
 }
 
 *,
@@ -633,39 +657,39 @@ select {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 200px 6px 36px;
+  padding: 184px 6px 36px;
   scrollbar-width: none;
   -webkit-mask-image: linear-gradient(
     to bottom,
     transparent 0px,
-    transparent 162px,
-    rgba(0, 0, 0, 0.52) 182px,
-    #000 202px
+    transparent 132px,
+    rgba(0, 0, 0, 0.45) 156px,
+    #000 176px
   );
   mask-image: linear-gradient(
     to bottom,
     transparent 0px,
-    transparent 162px,
-    rgba(0, 0, 0, 0.52) 182px,
-    #000 202px
+    transparent 132px,
+    rgba(0, 0, 0, 0.45) 156px,
+    #000 176px
   );
 }
 @media (max-width: 640px) {
   .chat-scroll {
-    padding-top: 158px;
+    padding-top: 184px;
     -webkit-mask-image: linear-gradient(
       to bottom,
       transparent 0px,
-      transparent 132px,
-      rgba(0, 0, 0, 0.52) 152px,
-      #000 172px
+      transparent 136px,
+      rgba(0, 0, 0, 0.35) 160px,
+      #000 184px
     );
     mask-image: linear-gradient(
       to bottom,
       transparent 0px,
-      transparent 132px,
-      rgba(0, 0, 0, 0.52) 152px,
-      #000 172px
+      transparent 136px,
+      rgba(0, 0, 0, 0.35) 160px,
+      #000 184px
     );
   }
 }
@@ -673,20 +697,20 @@ select {
   display: none;
 }
 .desk-dialogue-pane[data-compact-top='true'] .chat-scroll {
-  padding-top: 88px;
+  padding-top: 96px;
   -webkit-mask-image: linear-gradient(
     to bottom,
     transparent 0px,
-    transparent 56px,
-    rgba(0, 0, 0, 0.52) 74px,
-    #000 90px
+    transparent 62px,
+    rgba(0, 0, 0, 0.45) 78px,
+    #000 94px
   );
   mask-image: linear-gradient(
     to bottom,
     transparent 0px,
-    transparent 56px,
-    rgba(0, 0, 0, 0.52) 74px,
-    #000 90px
+    transparent 62px,
+    rgba(0, 0, 0, 0.45) 78px,
+    #000 94px
   );
 }
 
@@ -1113,4 +1137,163 @@ dialog.ailora-dialog::backdrop {
   ::view-transition-new(*) {
     animation: none !important;
   }
+}
+
+/* M1 Rich ContentBlocks, Lightbox & Quiet Worker Dock Pill */
+.content-block-gallery-wrap {
+  padding: 2px 0;
+}
+
+.content-block-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 10px;
+}
+
+.content-block-gallery-tile {
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  border-radius: 14px;
+  border: 1px solid var(--ailora-border-subtle);
+  background: var(--ailora-surface-elevated);
+  cursor: pointer;
+  transition: transform 160ms ease-out;
+}
+.content-block-gallery-tile:hover {
+  transform: translateY(-2px);
+}
+
+.content-block-figure {
+  margin: 0;
+}
+
+.content-block-card {
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--ailora-border-subtle);
+  background: var(--ailora-surface-elevated);
+}
+
+.content-block-file-pill {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 13px;
+  border-radius: 14px;
+  border: 1px solid var(--ailora-border-strong);
+  background: var(--ailora-surface-elevated);
+  cursor: pointer;
+  transition: transform 150ms ease-out;
+}
+.content-block-file-pill:hover {
+  transform: translateY(-1px);
+}
+
+.content-block-citation {
+  padding: 8px 12px;
+  border-left: 2px solid var(--ailora-accent-seal);
+  background: var(--ailora-surface-elevated);
+  border-radius: 0 10px 10px 0;
+}
+
+.content-block-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(16, 15, 13, 0.78);
+  backdrop-filter: blur(6px);
+}
+
+.content-block-lightbox-inner {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.content-block-lightbox-close {
+  position: absolute;
+  top: -14px;
+  right: -14px;
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(24, 22, 20, 0.85);
+  color: #faf7f0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.worker-dock-wrap {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  margin-bottom: 8px;
+}
+
+.worker-dock-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 5px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--ailora-border-strong);
+  background: var(--ailora-surface-ribbon);
+  backdrop-filter: blur(14px);
+  color: var(--ailora-text-primary);
+  font-family: var(--ailora-font-serif);
+  font-size: 12.5px;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.08);
+  cursor: pointer;
+  transition: transform 160ms ease-out;
+}
+.worker-dock-pill:hover {
+  transform: translateY(-1px);
+}
+
+.worker-dock-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--ailora-accent-seal);
+  flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .worker-dock-dot {
+    animation: worker-dock-pulse 1.9s ease-in-out infinite;
+  }
+  @keyframes worker-dock-pulse {
+    0%,
+    100% {
+      opacity: 0.45;
+      transform: scale(0.85);
+    }
+    50% {
+      opacity: 1;
+      transform: scale(1.1);
+    }
+  }
+}
+
+.worker-dock-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  width: min(440px, calc(100vw - 32px));
+  border-radius: 18px;
+  border: 1px solid var(--ailora-border-strong);
+  background: var(--ailora-surface-paper);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.14);
+  z-index: 32;
+  overflow: hidden;
 }

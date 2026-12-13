@@ -186,6 +186,33 @@ export function buildSandboxedBoardDocument(
           emit('quote_to_chat', { text: String(text || '').slice(0, 2000) });
         }
       });
+
+      document.addEventListener('click', function(e) {
+        var tgt = e.target;
+        if (!tgt || typeof tgt.closest !== 'function') return;
+        var btn = tgt.closest('button, input[type="submit"]');
+        if (!btn) return;
+        var form = btn.form || btn.closest('form');
+        if (!form) return;
+        var btnType = btn.hasAttribute('type') ? String(btn.getAttribute('type') || '').toLowerCase() : '';
+        var isSubmitBtn = btn.tagName === 'INPUT' ? btnType === 'submit' : (!btnType || btnType === 'submit');
+        if (isSubmitBtn) {
+          e.preventDefault();
+          form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        }
+      }, true);
+
+      document.addEventListener('keydown', function(e) {
+        if (e.key !== 'Enter') return;
+        var el = e.target;
+        if (!el || el.tagName !== 'INPUT') return;
+        var inputType = String(el.type || 'text').toLowerCase();
+        if (inputType === 'button' || inputType === 'submit' || inputType === 'reset' || inputType === 'checkbox' || inputType === 'radio') return;
+        var form = el.form || (typeof el.closest === 'function' ? el.closest('form') : null);
+        if (!form) return;
+        e.preventDefault();
+        form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      }, true);
     })();
   `;
 
@@ -226,14 +253,16 @@ export function buildSandboxedBoardDocument(
         font-weight: 500;
         margin-top: 0;
       }
-      button {
+      :where(button) {
         font: inherit;
         color: inherit;
+        cursor: pointer;
+      }
+      :where(button:not([class])) {
         background: var(--surface-elevated);
         border: 1px solid var(--border-subtle);
         border-radius: 10px;
         padding: 8px 14px;
-        cursor: pointer;
         min-height: 44px;
       }
     </style>

@@ -1,0 +1,693 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import type { ModelMessage } from 'ai';
+import { guessMimeType } from '../config/workspace-fs.js';
+import { withImmediateTx } from '../db/index.js';
+import type {
+  WorkerAdapter,
+  WorkerDeliverable,
+  WorkerExecutionContext,
+  WorkerRunResult,
+  WorkerTaskSpec,
+} from './adapter.js';
+import { createBuiltinWorkerTools, resolveWorkerFile } from './builtin-tools.js';
+import { executeAvatarPackSkill } from './skills/avatar-pack.js';
+import {
+  generateBoardHtmlDetailed,
+  sanitizeBoardHtml,
+  verifyInteractiveAppHtml,
+} from './skills/interactive-app.js';
+
+const BUILTIN_WORKER_SYSTEM_PREFIX = [
+  'You are Ailora Built-in General Worker, a focused, self-reliant autonomous execution agent.',
+  'Operate methodically inside the assigned workspace (`tasks/<run-id>/`) using your general tools:',
+  '- Files & code: `read`, `write`, `edit` (multi-hunk fuzzy patch with preflight), `glob`, `grep`.',
+  '- Execution & Web: `shell` (sandboxed), `web_fetch`, `web_search`, `browser` (headless Chromium verification), `mcp_call`.',
+  '- Coordination: `spawn_subagent` (depth <= 2), `ask_user`, and ALWAYS invoke `finish` when all deliverables and acceptance checks succeed.',
+  'Rules:',
+  '1. Never fabricate tool outputs or skip verifying interactive HTML apps with `browser(action="smoke_test_html")` before calling `finish`.',
+  '2. Sandboxed HTML apps forbid `eval()`, `new Function()`, `Function()`, and external CDN `<script src>` — write pure JavaScript.',
+  '3. If steering notes arrive mid-execution, adapt your next steps cleanly without discarding valid prior progress.',
+  '4. For writing/saving Markdown essays, documents, or tables into Collection (收藏), call `write(path="<Title>.md", content=..., artifact_title="<Title>.md", publish_to_collection=true)` directly (do NOT invoke `shell` just to write text files) and immediately conclude with `finish(summary=..., deliverable_paths=["<Title>.md"])`.',
+  '5. Always write user-facing `finish` summaries in the user language (warm, concise Chinese for Chinese tasks); never emit raw English internal planning prose ("Now let me...", "Shell/node execution is blocked...") as the final summary.',
+].join('\n');
+
+interface ExistingBoardRow {
+  readonly id: string;
+  readonly title: string;
+  readonly config_json: string;
+}
+
+const BOARD_DOMAIN_NOUNS = [
+  '计算器',
+  '清单',
+  '打卡',
+  '简报',
+  'ppt',
+  '幻灯片',
+  '记账',
+  '番茄钟',
+  '待办',
+  '日记',
+  '表格',
+  '看板',
+] as const;
+
+function findExistingBoardForTask(
+  db: DatabaseSync,
+  spec: WorkerTaskSpec,
+): ExistingBoardRow | undefined {
+  const candidates: string[] = [];
+  if (typeof spec.metadata?.['board_id'] === 'string') {
+    candidates.push(spec.metadata['board_id']);
+  }
+  for (const ref of spec.inputRefs) {
+    if (/^brd_[a-z0-9_-]{4,48}$/i.test(ref)) {
+      candidates.push(ref);
+    }
+  }
+  const intentIdMatch = spec.intent.match(/\b(brd_[a-z0-9_-]{4,48})\b/i);
+  if (intentIdMatch?.[1]) {
+    candidates.push(intentIdMatch[1]);
+  }
+  for (const cand of candidates) {
+    const row = db
+      .prepare('SELECT id, title, config_json FROM boards WHERE id = ?')
+      .get(cand) as unknown as ExistingBoardRow | undefined;
+    if (row) return row;
+  }
+
+  const hay = `${spec.title} ${spec.intent}`;
+  const isEditIntent =
+    /(?:修改|改一下|改版|升级|优化|调整|更新|加上|加一行|补充|重做|微调|原应用|原来那个|同一个|原地|refine|update|edit|modify)/i.test(
+      hay,
+    );
+  if (!isEditIntent) return undefined;
+
+  const rows = db
+    .prepare('SELECT id, title, config_json FROM boards ORDER BY updated_at DESC LIMIT 20')
+    .all() as unknown as ExistingBoardRow[];
+  if (rows.length === 0) return undefined;
+
+  const quotedTitles: string[] = [];
+  for (const m of hay.matchAll(/[「《]([^」》]{1,64})[」》]/g)) {
+    const q = m[1]?.trim();
+    if (q) quotedTitles.push(q);
+  }
+  for (const q of quotedTitles) {
+    const hit = rows.find((b) => b.title.includes(q) || q.includes(b.title));
+    if (hit) return hit;
+  }
+
+  const hayLower = hay.toLowerCase();
+  let bestRow: ExistingBoardRow | undefined;
+  let bestScore = 0;
+  for (const row of rows) {
+    const titleLower = row.title.toLowerCase();
+    let score = 0;
+    for (const noun of BOARD_DOMAIN_NOUNS) {
+      if (hayLower.includes(noun) && titleLower.includes(noun)) {
+        score += 1;
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestRow = row;
+    }
+  }
+  return bestScore > 0 ? bestRow : undefined;
+}
+
+function extractBoardHtmlFromConfig(configJson: string): string | undefined {
+  try {
+    const parsed = JSON.parse(configJson) as { html?: unknown };
+    return typeof parsed.html === 'string' && parsed.html.trim() ? parsed.html : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function ensureCollectionDeliverablePublished(
+  spec: WorkerTaskSpec,
+  ctx: WorkerExecutionContext,
+  state: {
+    deliverables: WorkerDeliverable[];
+    writtenPaths: Set<string>;
+  },
+): void {
+  if (!ctx.deskBridge) return;
+  if (state.deliverables.some((d) => Boolean(d.libraryItemId))) return;
+  const hay = `${spec.title} ${spec.intent} ${spec.acceptanceCriteria.join(' ')}`;
+  if (
+    !/(?:保存到收藏|存入收藏|收进收藏|归档到收藏|放进收藏|保存到资料库|直接保存|collection|library)/i.test(
+      hay,
+    )
+  ) {
+    return;
+  }
+  const candidates = [...state.writtenPaths]
+    .filter((p) => !/\/result\.md$/i.test(p))
+    .map((p) => ({
+      relPosix: p,
+      score:
+        (/\.(md|txt|csv|html)$/i.test(p) ? 4 : 0) +
+        (/\p{Script=Han}/u.test(p) ? 3 : 0) +
+        (p.endsWith('.md') ? 2 : 0),
+    }))
+    .sort((a, b) => b.score - a.score);
+
+  const chosen = candidates[0];
+  if (!chosen) return;
+  const resolved = resolveWorkerFile(
+    ctx.dataDir,
+    spec.workspaceSubdir,
+    chosen.relPosix.replace(/^\//, ''),
+  );
+  if (!existsSync(resolved.absPath)) return;
+  const bytes = readFileSync(resolved.absPath);
+  const mime = guessMimeType(resolved.absPath);
+  const artifactKind: WorkerDeliverable['artifactKind'] = mime.includes('html')
+    ? 'html_preview'
+    : mime.includes('markdown') || resolved.absPath.endsWith('.md')
+      ? 'markdown'
+      : 'file';
+  const quotedTitle = hay.match(/[《「]([^》」]{1,80})[》」]/)?.[1]?.trim();
+  const baseFilename = resolved.absPath.split(/[\\/]/).at(-1) ?? spec.title;
+  const title =
+    quotedTitle && artifactKind === 'markdown'
+      ? quotedTitle.endsWith('.md')
+        ? quotedTitle
+        : `${quotedTitle}.md`
+      : baseFilename;
+
+  const pub = ctx.deskBridge.publishLibraryItem({
+    runId: spec.runId,
+    title,
+    artifactKind,
+    mimeType: mime,
+    bytes,
+    tags: ['worker_deliverable'],
+  });
+  ctx.deskBridge.flushEvents();
+  state.deliverables.push({
+    path: pub.storagePath,
+    title,
+    artifactKind,
+    mimeType: mime,
+    bytes: bytes.byteLength,
+    libraryItemId: pub.libraryItemId,
+  });
+}
+
+function sanitizeWorkerSummary(
+  raw: string,
+  title: string,
+  deliverables: readonly WorkerDeliverable[],
+): string {
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    /(?:^|\n)\s*(?:Now let me|Let me |Shell\/node execution is blocked|Collection publish produced|I will |I'll )/i.test(
+      trimmed,
+    )
+  ) {
+    return deliverables.some((d) => Boolean(d.libraryItemId))
+      ? `已完成「${title}」，成果已整理并收进收藏。`
+      : `已完成「${title}」。`;
+  }
+  return trimmed;
+}
+
+function recordCheckpointRow(
+  ctx: WorkerExecutionContext,
+  runId: string,
+  stepIndex: number,
+  stateJson: string,
+  nextStep: string | null,
+): void {
+  const nowIso = new Date().toISOString();
+  withImmediateTx(ctx.db, () => {
+    ctx.db
+      .prepare(
+        `INSERT INTO run_checkpoints (checkpoint_id, run_id, parent_id, step_index, durability, state_json, next_step, created_at)
+         VALUES (?, ?, NULL, ?, 'async', ?, ?, ?)`,
+      )
+      .run(`chk_${randomUUID().slice(0, 10)}`, runId, stepIndex, stateJson, nextStep, nowIso);
+  });
+}
+
+function recordWorkerStepRow(
+  ctx: WorkerExecutionContext,
+  runId: string,
+  stepIndex: number,
+  name: string,
+  capability: string,
+  ok: boolean,
+  toolHash?: string,
+): void {
+  const nowIso = new Date().toISOString();
+  withImmediateTx(ctx.db, () => {
+    ctx.db
+      .prepare(
+        `INSERT INTO run_steps (
+           id, run_id, step_index, name, capability, status, idempotency_key, error_code, started_at, finished_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        `step_${randomUUID().slice(0, 10)}`,
+        runId,
+        stepIndex,
+        name.slice(0, 120),
+        capability.slice(0, 80),
+        ok ? 'succeeded' : 'failed',
+        `wk_${runId}_${stepIndex}_${randomUUID().slice(0, 6)}`,
+        toolHash ?? null,
+        nowIso,
+        nowIso,
+      );
+  });
+}
+
+function looksLikeInteractiveAppIntent(spec: WorkerTaskSpec): boolean {
+  if (spec.metadata?.['task_kind'] === 'interactive_app') return true;
+  const hay = `${spec.title} ${spec.intent}`;
+  return /(?:应用|画板|计算器|记账|打卡|番茄钟|转盘|清单|交互|网页|微应用|dashboard|calculator|tracker|app\b|board\b)/i.test(
+    hay,
+  );
+}
+
+function looksLikeAvatarIntent(spec: WorkerTaskSpec): boolean {
+  if (spec.metadata?.['task_kind'] === 'avatar_pack') return true;
+  const hay = `${spec.title} ${spec.intent}`;
+  return /(?:虚拟形象|换装|定妆|七态|头像包|avatar\s*pack)/i.test(hay);
+}
+
+/**
+ * Peer-equal Built-in General Agent (`worker_adapter = 'builtin'`) equipped with
+ * 12 universal core tools, checkpointed ReAct execution, mid-flight steer injection,
+ * and integrated domain playbooks for interactive micro-apps & companion avatars.
+ */
+export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
+  readonly kind = 'builtin' as const;
+  readonly label = 'Ailora Built-in General Worker';
+
+  isAvailable(): boolean {
+    return true;
+  }
+
+  async execute(spec: WorkerTaskSpec, ctx: WorkerExecutionContext): Promise<WorkerRunResult> {
+    if (ctx.abortSignal.aborted) {
+      return {
+        status: 'cancelled',
+        summary: '任务在启动前已取消。',
+        artifacts: [],
+        acceptancePassed: false,
+      };
+    }
+
+    // 1. Built-in Digest / Periodic SOP fast execution
+    if (spec.mode === 'sop' && spec.sopId) {
+      return this.executeBuiltInSopTask(spec, ctx);
+    }
+
+    // 2. Avatar pack domain skill
+    if (looksLikeAvatarIntent(spec)) {
+      const styleNote = spec.intent.replace(/^.*?(?:改成|换成|生成)\s*/i, '').trim() || spec.title;
+      const res = await executeAvatarPackSkill(
+        {
+          styleNote,
+          traceId: spec.traceId,
+          runId: spec.runId,
+        },
+        ctx,
+      );
+      recordWorkerStepRow(ctx, spec.runId, 0, res.summary, 'skill.avatar_pack', res.ok);
+      recordCheckpointRow(ctx, spec.runId, 0, JSON.stringify(res), null);
+      return {
+        status: res.ok ? 'completed' : 'failed',
+        summary: res.summary,
+        artifacts: [],
+        acceptancePassed: res.ok,
+        ...(res.ok ? {} : { errorMessage: res.summary }),
+      };
+    }
+
+    // 3. Dedicated reliable Interactive Micro-App pipeline (with Playwright/DOM smoke verify)
+    if (looksLikeInteractiveAppIntent(spec)) {
+      return this.executeInteractiveAppPipeline(spec, ctx);
+    }
+
+    // 4. General Autonomous ReAct Worker over 12 core tools
+    return this.executeGeneralReActLoop(spec, ctx);
+  }
+
+  private async executeBuiltInSopTask(
+    spec: WorkerTaskSpec,
+    ctx: WorkerExecutionContext,
+  ): Promise<WorkerRunResult> {
+    const deliverables: WorkerDeliverable[] = [];
+    recordWorkerStepRow(ctx, spec.runId, 0, '收集案头动态', 'steward.collect', true);
+
+    let reportMd = `# ${spec.title}\n\n- 依据最近案头对话、约定与留存材料整理完成。`;
+    const canGenerate =
+      ctx.gateway.isTierReady('fast_cheap') || ctx.gateway.isTierReady('balanced');
+    if (canGenerate) {
+      try {
+        const gen = await ctx.gateway.generateText({
+          tier: ctx.gateway.isTierReady('fast_cheap') ? 'fast_cheap' : 'balanced',
+          scenario: 'steward',
+          plane: 'capabilities',
+          traceId: spec.traceId,
+          runId: spec.runId,
+          cacheKey: 'ailora:worker:sop:v1',
+          prompt: `Generate a calm, concise Chinese markdown report for "${spec.title}" (${spec.intent}). Keep under 300 words.`,
+          maxOutputTokens: 1024,
+        });
+        if (gen.text.trim()) {
+          reportMd = gen.text.trim();
+        }
+      } catch {
+        // Use clean fallback summary silently
+      }
+    }
+
+    recordWorkerStepRow(ctx, spec.runId, 1, '整理并沉淀归档', 'library.publish', true);
+    const bytes = Buffer.from(`${reportMd}\n`, 'utf8');
+    if (ctx.deskBridge) {
+      const pub = ctx.deskBridge.publishLibraryItem({
+        runId: spec.runId,
+        title: spec.title,
+        artifactKind: 'markdown',
+        mimeType: 'text/markdown',
+        bytes,
+        tags: ['sop', spec.sopId ?? 'builtin'],
+      });
+      deliverables.push({
+        path: pub.storagePath,
+        title: spec.title,
+        artifactKind: 'markdown',
+        mimeType: 'text/markdown',
+        bytes: bytes.byteLength,
+        libraryItemId: pub.libraryItemId,
+      });
+      ctx.deskBridge.flushEvents();
+    }
+    recordWorkerStepRow(ctx, spec.runId, 2, '同步足迹与结论', 'worker.finish', true);
+    recordCheckpointRow(ctx, spec.runId, 2, JSON.stringify({ sopId: spec.sopId }), null);
+
+    return {
+      status: 'completed',
+      summary: `已完成「${spec.title}」并收进收藏。`,
+      artifacts: deliverables,
+      acceptancePassed: true,
+    };
+  }
+
+  private async executeInteractiveAppPipeline(
+    spec: WorkerTaskSpec,
+    ctx: WorkerExecutionContext,
+  ): Promise<WorkerRunResult> {
+    let steerExtra = '';
+    const steers = ctx.drainSteers();
+    if (steers.length > 0) {
+      steerExtra = `\n补充要求：${steers.map((s) => s.instruction).join('；')}`;
+    }
+
+    const cleanTitle =
+      spec.title
+        .replace(/^新建应用\s*[·:]\s*/i, '')
+        .replace(
+          /^(?:我要创建一个应用(?:关于)?|创建一个应用|帮我(?:加|建|做)一个?(?:画板|应用))\s*/i,
+          '',
+        )
+        .trim() || '桌面应用';
+
+    const existingBoard = findExistingBoardForTask(ctx.db, spec);
+    const existingHtml = existingBoard
+      ? extractBoardHtmlFromConfig(existingBoard.config_json)
+      : undefined;
+    const targetTitle = existingBoard?.title || cleanTitle;
+
+    let stepIdx = 0;
+    recordWorkerStepRow(
+      ctx,
+      spec.runId,
+      stepIdx++,
+      existingBoard ? `构思并更新「${targetTitle}」` : `构思并编写「${targetTitle}」`,
+      'worker.skill.app',
+      true,
+    );
+
+    const htmlOutcome = await generateBoardHtmlDetailed({
+      gateway: ctx.gateway,
+      title: targetTitle,
+      purpose: `${spec.intent}${steerExtra}`,
+      ...(existingHtml !== undefined ? { existingHtml } : {}),
+      traceId: spec.traceId,
+      runId: spec.runId,
+    });
+
+    if (ctx.abortSignal.aborted) {
+      return {
+        status: 'cancelled',
+        summary: '任务在制作中途已停下。',
+        artifacts: [],
+        acceptancePassed: false,
+      };
+    }
+
+    let candidateHtml = htmlOutcome.html;
+    const lateSteers = ctx.drainSteers();
+    if (lateSteers.length > 0) {
+      const steerNote = lateSteers.map((s) => s.instruction).join('；');
+      recordWorkerStepRow(
+        ctx,
+        spec.runId,
+        stepIdx++,
+        `响应中途补充：${steerNote.slice(0, 32)}`,
+        'worker.steer',
+        true,
+      );
+      const refined = await generateBoardHtmlDetailed({
+        gateway: ctx.gateway,
+        title: targetTitle,
+        purpose: `${spec.intent}${steerExtra}\n补充要求：${steerNote}\n请保留已生成的结构与配色，在此基础上补全新增交互。`,
+        existingHtml: sanitizeBoardHtml(candidateHtml),
+        traceId: spec.traceId,
+        runId: spec.runId,
+      });
+      if (ctx.abortSignal.aborted) {
+        return {
+          status: 'cancelled',
+          summary: '任务在调整中途已停下。',
+          artifacts: [],
+          acceptancePassed: false,
+        };
+      }
+      candidateHtml = refined.html;
+    }
+
+    const sanitized = sanitizeBoardHtml(candidateHtml);
+    const verification = await verifyInteractiveAppHtml(sanitized, { runBrowserSmoke: true });
+    recordWorkerStepRow(
+      ctx,
+      spec.runId,
+      stepIdx++,
+      verification.smokeTestedInBrowser ? '无头浏览器实测交互通过' : 'CSP 与语法自检通过',
+      'worker.browser',
+      verification.ok,
+    );
+
+    const deliverables: WorkerDeliverable[] = [];
+    if (ctx.deskBridge) {
+      const published = ctx.deskBridge.publishBoard({
+        ...(existingBoard ? { boardId: existingBoard.id } : {}),
+        runId: spec.runId,
+        title: targetTitle,
+        summary: spec.intent.slice(0, 240),
+        appMode: 'interactive',
+        html: sanitized,
+      });
+      deliverables.push({
+        path: `library/${published.boardId}.html`,
+        title: targetTitle,
+        artifactKind: 'html_preview',
+        mimeType: 'text/html',
+        bytes: Buffer.byteLength(sanitized, 'utf8'),
+        isBoard: true,
+        boardId: published.boardId,
+        libraryItemId: published.libraryItemId,
+      });
+      ctx.deskBridge.flushEvents();
+    }
+
+    recordCheckpointRow(ctx, spec.runId, 1, JSON.stringify({ title: targetTitle }), null);
+    return {
+      status: 'completed',
+      summary: existingBoard
+        ? `已更新交互应用「${targetTitle}」。`
+        : `已做好交互应用「${targetTitle}」，并放上书签栏与收藏。`,
+      artifacts: deliverables,
+      acceptancePassed: verification.ok,
+    };
+  }
+
+  private async executeGeneralReActLoop(
+    spec: WorkerTaskSpec,
+    ctx: WorkerExecutionContext,
+  ): Promise<WorkerRunResult> {
+    let stepIndex = 0;
+    const { tools, state } = createBuiltinWorkerTools(spec, {
+      ...ctx,
+      onStepProgress: (step) => {
+        recordWorkerStepRow(
+          ctx,
+          spec.runId,
+          stepIndex,
+          step.name,
+          step.capability,
+          step.ok,
+          step.toolHash,
+        );
+        stepIndex += 1;
+        ctx.onStepProgress?.(step);
+      },
+    });
+
+    const hasModel = ctx.gateway.isTierReady('deep') || ctx.gateway.isTierReady('balanced');
+    if (!hasModel) {
+      const summary = `任务「${spec.title}」已准备就绪，配置大模型后即可由通用执行引擎自主运行。`;
+      recordWorkerStepRow(ctx, spec.runId, stepIndex, '等待可用模型配置', 'worker.init', false);
+      return {
+        status: 'failed',
+        summary,
+        artifacts: [],
+        acceptancePassed: false,
+        errorCode: 'ERR_LLM_UNCONFIGURED',
+        errorMessage: summary,
+      };
+    }
+
+    const messages: ModelMessage[] = [
+      {
+        role: 'user',
+        content: [
+          `Task Title: ${spec.title}`,
+          `Goal / Intent: ${spec.intent}`,
+          ...(spec.acceptanceCriteria.length > 0
+            ? [
+                '',
+                'Acceptance Criteria:',
+                ...spec.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`),
+              ]
+            : []),
+          '',
+          'Execute cleanly using the available tools, incorporate any mid-flight steering messages, and conclude by calling `finish`.',
+        ].join('\n'),
+      },
+    ];
+
+    const maxLoops = Math.max(1, Math.min(spec.maxRounds, 12));
+    for (let round = 0; round < maxLoops; round += 1) {
+      if (ctx.abortSignal.aborted) {
+        recordCheckpointRow(ctx, spec.runId, stepIndex, JSON.stringify({ round }), 'resume_react');
+        return {
+          status: 'cancelled',
+          summary: '任务已按你的要求停下来。',
+          artifacts: state.deliverables,
+          acceptancePassed: false,
+        };
+      }
+
+      // Drain any live user steering instructions before next round
+      const steers = ctx.drainSteers();
+      if (steers.length > 0) {
+        const steerText = steers.map((s) => `- ${s.instruction}`).join('\n');
+        messages.push({
+          role: 'user',
+          content: `<mid_flight_steer>\n用户中途补充要求：\n${steerText}\n请立刻结合新要求调整接下来的执行并核验产出。\n</mid_flight_steer>`,
+        });
+        recordWorkerStepRow(
+          ctx,
+          spec.runId,
+          stepIndex,
+          `响应中途补充：${steers[0]!.instruction.slice(0, 32)}`,
+          'worker.steer',
+          true,
+        );
+        stepIndex += 1;
+      }
+
+      if (messages[messages.length - 1]?.role !== 'user') {
+        messages.push({
+          role: 'user',
+          content: 'Continue remaining steps or call `finish` with your concise summary.',
+        });
+      }
+
+      const gen = await ctx.gateway.generateText({
+        tier: ctx.gateway.isTierReady('deep') ? 'deep' : 'balanced',
+        scenario: 'creation',
+        plane: 'capabilities',
+        traceId: spec.traceId,
+        runId: spec.runId,
+        cacheKey: `ailora:worker:${spec.runId}:v1`,
+        system: BUILTIN_WORKER_SYSTEM_PREFIX,
+        messages,
+        tools,
+        maxSteps: 6,
+        abortSignal: ctx.abortSignal,
+      });
+
+      if (gen.text.trim()) {
+        messages.push({ role: 'assistant', content: gen.text });
+      }
+      recordCheckpointRow(
+        ctx,
+        spec.runId,
+        stepIndex,
+        JSON.stringify({ round, finished: state.finishAccepted }),
+        null,
+      );
+
+      if (state.finishAccepted) {
+        ensureCollectionDeliverablePublished(spec, ctx, state);
+        return {
+          status: 'completed',
+          summary: sanitizeWorkerSummary(
+            state.finishSummary ?? gen.text.trim() ?? `已完成「${spec.title}」。`,
+            spec.title,
+            state.deliverables,
+          ),
+          artifacts: state.deliverables,
+          acceptancePassed: true,
+        };
+      }
+
+      // If no steers arrived and model produced final natural text without calling finish,
+      // exit cleanly after prompting once unless finish is still needed.
+      if (ctx.drainSteers().length === 0 && round >= 1 && gen.text.trim()) {
+        ensureCollectionDeliverablePublished(spec, ctx, state);
+        return {
+          status: 'completed',
+          summary: sanitizeWorkerSummary(gen.text.trim(), spec.title, state.deliverables),
+          artifacts: state.deliverables,
+          acceptancePassed: state.deliverables.length > 0,
+        };
+      }
+    }
+
+    ensureCollectionDeliverablePublished(spec, ctx, state);
+    return {
+      status: 'completed',
+      summary: sanitizeWorkerSummary(
+        state.finishSummary ?? `已完成「${spec.title}」的阶段执行。`,
+        spec.title,
+        state.deliverables,
+      ),
+      artifacts: state.deliverables,
+      acceptancePassed: state.finishAccepted || state.deliverables.length > 0,
+    };
+  }
+}

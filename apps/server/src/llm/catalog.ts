@@ -9,6 +9,13 @@ import {
   type LanguageModel,
   type JSONValue,
 } from 'ai';
+import {
+  BUNDLED_CATALOG,
+  compileProviderRequestOptions,
+  findProviderTemplate,
+  resolveModelMeta,
+  type ExplicitReasoningLevel,
+} from '@ailora/model-option-map';
 import { AiloraError, type AiloraErrorCode } from '@ailora/protocol';
 import { validateOutboundUrl, type SealedVault } from '../vault/index.js';
 
@@ -16,9 +23,28 @@ export type ModelTier = 'fast_cheap' | 'balanced' | 'deep' | 'embedding';
 export type ProviderKind = 'openai' | 'anthropic' | 'google' | 'openai_compatible';
 export type ApiProtocol =
   'openai_responses' | 'openai_chat' | 'anthropic_messages' | 'google_genai';
-export type ModelKind = 'chat' | 'embedding' | 'image';
+export type ModelKind = 'chat' | 'embedding' | 'image' | 'video';
 export type ModelScenario = 'dialogue' | 'creation' | 'steward' | 'watch' | 'quick';
-export type ReasoningEffort = 'default' | 'off' | 'low' | 'medium' | 'high';
+export type ReasoningEffort = 'default' | 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+
+export type ModelErrorClass =
+  | 'auth'
+  | 'billing'
+  | 'quota'
+  | 'rate_limit'
+  | 'overloaded'
+  | 'timeout'
+  | 'context_overflow'
+  | 'invalid_request'
+  | 'network'
+  | 'unknown';
+
+export interface ClassifiedModelError {
+  readonly error: AiloraError;
+  readonly errorClass: ModelErrorClass;
+  readonly cooldownMs: number;
+  readonly rejectedFieldHint?: 'reasoning_effort' | 'prompt_cache_key' | undefined;
+}
 
 export interface ModelCapabilities {
   readonly vision?: boolean | undefined;
@@ -32,6 +58,7 @@ export interface ModelCapabilities {
 
 export interface ModelRouteCandidate {
   readonly provider: ProviderKind;
+  readonly templateId?: string | undefined;
   readonly modelId: string;
   readonly credentialHandle: string;
   readonly baseUrl?: string | undefined;
@@ -52,6 +79,7 @@ export interface InferredModelMeta {
   readonly modelKind: ModelKind;
   readonly contextWindow: number;
   readonly maxOutputTokens: number;
+  readonly reasoningLevels: readonly ExplicitReasoningLevel[];
   readonly capabilities: Required<ModelCapabilities>;
 }
 
@@ -76,6 +104,8 @@ export function inferModelCapabilities(
   route: Pick<
     ModelRouteCandidate,
     | 'provider'
+    | 'templateId'
+    | 'baseUrl'
     | 'modelId'
     | 'apiProtocol'
     | 'modelKind'
@@ -84,158 +114,101 @@ export function inferModelCapabilities(
     | 'capabilities'
   >,
 ): InferredModelMeta {
-  const id = route.modelId.toLowerCase();
-  const protocol = resolveApiProtocol(route.provider, route.apiProtocol);
+  const resolved = resolveModelMeta({
+    provider: route.provider,
+    templateId: route.templateId,
+    baseUrl: route.baseUrl,
+    apiProtocol: route.apiProtocol,
+    modelId: route.modelId,
+    modelKind: route.modelKind,
+    contextWindow: route.contextWindow,
+    maxOutputTokens: route.maxOutputTokens,
+    capabilities: route.capabilities,
+    catalog: BUNDLED_CATALOG,
+  });
 
-  const inferredKind: ModelKind =
-    route.modelKind ??
-    (/embedding|text-embedding|embed|bge-|nomic-embed/.test(id)
-      ? 'embedding'
-      : /dall-e|gpt-image|imagen|flux|recraft|seedream|wanx|cogview/.test(id)
-        ? 'image'
-        : 'chat');
-
-  let contextWindow = 128_000;
-  let maxOutputTokens = 8_192;
-  let vision = false;
-  let pdf = false;
-  let audio = false;
-  let video = false;
-  let reasoning = false;
-  let promptCaching =
-    protocol === 'anthropic_messages' ||
-    protocol === 'openai_responses' ||
-    protocol === 'openai_chat';
-
-  if (/claude/.test(id)) {
-    contextWindow = 200_000;
-    maxOutputTokens = /claude-(?:3-7|sonnet-4|opus-4|haiku-4|4)/.test(id) ? 16_384 : 8_192;
-    vision = true;
-    pdf = true;
-    reasoning = /3-7|4|opus|sonnet/.test(id);
-    promptCaching = true;
-  } else if (/gemini/.test(id)) {
-    contextWindow = 1_000_000;
-    maxOutputTokens = /2\.5|3/.test(id) ? 16_384 : 8_192;
-    vision = true;
-    pdf = true;
-    audio = true;
-    video = true;
-    reasoning = /2\.5|3|thinking/.test(id);
-  } else if (/(?:^|\/)(?:gpt-5|o1|o3|o4)/.test(id)) {
-    contextWindow = 200_000;
-    maxOutputTokens = 16_384;
-    vision = !/(?:^|\/)o1-mini/.test(id);
-    pdf = /gpt-5|o3|o4/.test(id);
-    reasoning = true;
-    promptCaching = true;
-  } else if (/gpt-4\.1|gpt-4o/.test(id)) {
-    contextWindow = /gpt-4\.1/.test(id) ? 1_000_000 : 128_000;
-    maxOutputTokens = 16_384;
-    vision = true;
-    pdf = protocol === 'openai_responses';
-    promptCaching = true;
-  } else if (/deepseek-(?:r1|reasoner)/.test(id)) {
-    contextWindow = 128_000;
-    maxOutputTokens = 8_192;
-    reasoning = true;
-  } else if (/deepseek/.test(id)) {
-    contextWindow = 128_000;
-    maxOutputTokens = 8_192;
-    reasoning = /v3\.1|v3\.2|chat/.test(id);
-    promptCaching = true;
-  } else if (/qwen/.test(id)) {
-    contextWindow = 128_000;
-    maxOutputTokens = 8_192;
-    vision = /vl/.test(id);
-    reasoning = /qwq|thinking|qwen3/.test(id);
-  } else if (/glm|kimi|moonshot/.test(id)) {
-    contextWindow = /moonshot|kimi/.test(id) ? 128_000 : 128_000;
-    maxOutputTokens = 8_192;
-    vision = /v|vision/.test(id);
-    reasoning = /thinking|k2|4\.5/.test(id);
-  }
-
-  const ov = route.capabilities;
   return {
-    protocol,
-    modelKind: inferredKind,
-    contextWindow: route.contextWindow ?? contextWindow,
-    maxOutputTokens: route.maxOutputTokens ?? maxOutputTokens,
+    protocol: resolved.protocol,
+    modelKind: resolved.modelKind,
+    contextWindow: resolved.contextWindow,
+    maxOutputTokens: resolved.maxOutputTokens,
+    reasoningLevels: resolved.reasoningLevels,
     capabilities: {
-      vision: ov?.vision ?? vision,
-      pdf: ov?.pdf ?? pdf,
-      audio: ov?.audio ?? audio,
-      video: ov?.video ?? video,
-      tools: ov?.tools ?? inferredKind === 'chat',
-      reasoning: ov?.reasoning ?? reasoning,
-      promptCaching: ov?.promptCaching ?? promptCaching,
+      vision: resolved.capabilities.vision,
+      pdf: resolved.capabilities.pdf,
+      audio: resolved.capabilities.audio,
+      video: resolved.capabilities.video,
+      tools: resolved.capabilities.tools,
+      reasoning: resolved.capabilities.reasoning,
+      promptCaching: resolved.capabilities.promptCaching,
     },
+  };
+}
+
+export function getBundledCatalogView() {
+  return {
+    version: BUNDLED_CATALOG.version,
+    revision: BUNDLED_CATALOG.revision,
+    templates: BUNDLED_CATALOG.templates,
+    models: BUNDLED_CATALOG.models,
+    findTemplate: findProviderTemplate,
   };
 }
 
 export function buildProviderOptionsForRoute(
   route: Pick<
     ModelRouteCandidate,
-    'provider' | 'modelId' | 'apiProtocol' | 'reasoningEffort' | 'capabilities'
+    | 'provider'
+    | 'templateId'
+    | 'baseUrl'
+    | 'modelId'
+    | 'apiProtocol'
+    | 'modelKind'
+    | 'reasoningEffort'
+    | 'capabilities'
   >,
-  options: { readonly cacheKey?: string | undefined } = {},
+  options: {
+    readonly cacheKey?: string | undefined;
+    readonly stripFields?: ReadonlySet<string> | undefined;
+  } = {},
 ): Record<string, Record<string, JSONValue>> | undefined {
-  const protocol = resolveApiProtocol(route.provider, route.apiProtocol);
-  const effort = route.reasoningEffort;
+  const stripReasoning =
+    options.stripFields?.has('reasoning_effort') || options.stripFields?.has('reasoningEffort');
+  const stripCacheKey =
+    options.stripFields?.has('prompt_cache_key') || options.stripFields?.has('promptCacheKey');
+
+  const compiled = compileProviderRequestOptions({
+    provider: route.provider,
+    templateId: route.templateId,
+    baseUrl: route.baseUrl,
+    apiProtocol: route.apiProtocol,
+    modelId: route.modelId,
+    modelKind: route.modelKind,
+    capabilities: route.capabilities,
+    reasoningEffort: stripReasoning ? 'default' : (route.reasoningEffort ?? 'default'),
+    cacheKey: stripCacheKey ? undefined : options.cacheKey,
+    catalog: BUNDLED_CATALOG,
+  });
+
+  if (!compiled) return undefined;
+
   const out: Record<string, Record<string, JSONValue>> = {};
-
-  const isOpenAiSdk = protocol === 'openai_responses' || route.provider === 'openai';
-
-  if (effort && effort !== 'default') {
-    const budgetTokens = effort === 'low' ? 2048 : effort === 'medium' ? 8192 : 16384;
-    const id = (route.modelId ?? '').toLowerCase();
-
-    switch (protocol) {
-      case 'openai_responses':
-      case 'openai_chat': {
-        if (isOpenAiSdk) {
-          if (/(?:^|\/)(?:o1|o3|o4)/.test(id)) {
-            if (effort !== 'off') {
-              out['openai'] = { reasoningEffort: effort };
-            }
-          } else if (/(?:^|\/)gpt-5/.test(id) || route.capabilities?.reasoning) {
-            out['openai'] = { reasoningEffort: effort === 'off' ? 'minimal' : effort };
-          }
-        } else {
-          out['ailora-compatible'] = {
-            reasoningEffort: effort === 'off' ? 'none' : effort,
-          };
-        }
-        break;
+  for (const [ns, section] of Object.entries(compiled)) {
+    const cleaned: Record<string, JSONValue> = {};
+    for (const [k, v] of Object.entries(section)) {
+      if (ns === 'ailoraCompatible' && k === 'promptCacheKey') {
+        // OpenAI-compatible wire prompt_cache_key is injected cleanly via transformRequestBody
+        continue;
       }
-      case 'anthropic_messages': {
-        out['anthropic'] =
-          effort === 'off'
-            ? { thinking: { type: 'disabled' } }
-            : { thinking: { type: 'enabled', budgetTokens } };
-        break;
+      if (ns === 'ailoraCompatible' && k === 'reasoningEffort' && v === 'off') {
+        cleaned[k] = 'none';
+        continue;
       }
-      case 'google_genai': {
-        const googleBudget = effort === 'low' ? 1024 : effort === 'medium' ? 4096 : 12288;
-        out['google'] =
-          effort === 'off'
-            ? { thinkingConfig: { thinkingBudget: 0 } }
-            : { thinkingConfig: { thinkingBudget: googleBudget } };
-        break;
-      }
+      cleaned[k] = v as JSONValue;
     }
-  }
-
-  if (
-    options.cacheKey &&
-    isOpenAiSdk &&
-    (protocol === 'openai_responses' || protocol === 'openai_chat')
-  ) {
-    out['openai'] = {
-      ...(out['openai'] ?? {}),
-      promptCacheKey: options.cacheKey,
-    };
+    if (Object.keys(cleaned).length > 0) {
+      out[ns] = cleaned;
+    }
   }
 
   return Object.keys(out).length > 0 ? out : undefined;
@@ -260,46 +233,159 @@ export function estimateCostUsd(route: ModelRouteCandidate, usage: TokenCostInpu
 }
 
 /**
- * Classifies SDK and transport failures into canonical `AiloraError` codes (`docs/05` Section 3).
- * Auth/invalid errors fail immediately; rate-limit/timeout/5xx trigger backoff & fallback.
+ * Classifies SDK and transport failures into a 10-class error taxonomy (`auth`, `billing`,
+ * `quota`, `rate_limit`, `overloaded`, `timeout`, `context_overflow`, `invalid_request`,
+ * `network`, `unknown`) with cooldown guidance and rejected-field hints.
  */
-export function classifyModelError(error: unknown, traceId?: string): AiloraError {
+export function classifyErrorDetails(error: unknown, traceId?: string): ClassifiedModelError {
   if (error instanceof AiloraError) {
-    return error;
+    const errorClass: ModelErrorClass =
+      error.code === 'ERR_LLM_AUTH'
+        ? 'auth'
+        : error.code === 'ERR_LLM_RATE_LIMIT'
+          ? 'rate_limit'
+          : error.code === 'ERR_LLM_TIMEOUT'
+            ? 'timeout'
+            : 'invalid_request';
+    return { error, errorClass, cooldownMs: errorClass === 'rate_limit' ? 30_000 : 0 };
   }
 
   if (LoadAPIKeyError.isInstance(error)) {
-    return new AiloraError('ERR_LLM_AUTH', error.message, { traceId, cause: error });
+    return {
+      error: new AiloraError('ERR_LLM_AUTH', error.message, { traceId, cause: error }),
+      errorClass: 'auth',
+      cooldownMs: 300_000,
+    };
   }
 
   if (APICallError.isInstance(error)) {
     const status = error.statusCode;
-    let code: AiloraErrorCode = 'ERR_LLM_INVALID';
+    const msg = error.message.toLowerCase();
+    const rejectedFieldHint =
+      status === 400
+        ? /prompt[_\s]?cache[_\s]?key/i.test(error.message)
+          ? 'prompt_cache_key'
+          : /reasoning[_\s]?effort|thinking/i.test(error.message)
+            ? 'reasoning_effort'
+            : undefined
+        : undefined;
+
     if (status === 401 || status === 403) {
-      code = 'ERR_LLM_AUTH';
-    } else if (status === 429) {
-      code = 'ERR_LLM_RATE_LIMIT';
-    } else if (status === 408 || status === 504 || (status !== undefined && status >= 500)) {
-      code = 'ERR_LLM_TIMEOUT';
-    } else if (error.isRetryable) {
-      code = 'ERR_LLM_RATE_LIMIT';
+      return {
+        error: new AiloraError('ERR_LLM_AUTH', error.message, {
+          traceId,
+          httpStatus: status,
+          cause: error,
+        }),
+        errorClass: 'auth',
+        cooldownMs: 300_000,
+      };
     }
-    return new AiloraError(code, error.message, {
-      traceId,
-      httpStatus: status,
-      cause: error,
-    });
+    if (status === 402 || /insufficient[_\s]?balance|billing|payment/i.test(msg)) {
+      return {
+        error: new AiloraError('ERR_LLM_AUTH', error.message, {
+          traceId,
+          httpStatus: status,
+          cause: error,
+        }),
+        errorClass: 'billing',
+        cooldownMs: 600_000,
+      };
+    }
+    if (/quota|credit|limit reached/i.test(msg)) {
+      return {
+        error: new AiloraError('ERR_LLM_RATE_LIMIT', error.message, {
+          traceId,
+          httpStatus: status,
+          cause: error,
+        }),
+        errorClass: 'quota',
+        cooldownMs: 120_000,
+      };
+    }
+    if (status === 429) {
+      return {
+        error: new AiloraError('ERR_LLM_RATE_LIMIT', error.message, {
+          traceId,
+          httpStatus: status,
+          cause: error,
+        }),
+        errorClass: 'rate_limit',
+        cooldownMs: 30_000,
+      };
+    }
+    if (status === 503 || status === 529 || /overloaded/i.test(msg)) {
+      return {
+        error: new AiloraError('ERR_LLM_RATE_LIMIT', error.message, {
+          traceId,
+          httpStatus: status,
+          cause: error,
+        }),
+        errorClass: 'overloaded',
+        cooldownMs: 45_000,
+      };
+    }
+    if (/context[_\s]?length|maximum context|too many tokens|prompt is too long/i.test(msg)) {
+      return {
+        error: new AiloraError('ERR_LLM_INVALID', error.message, {
+          traceId,
+          httpStatus: status,
+          cause: error,
+        }),
+        errorClass: 'context_overflow',
+        cooldownMs: 0,
+      };
+    }
+    if (status === 408 || status === 504 || (status !== undefined && status >= 500)) {
+      return {
+        error: new AiloraError('ERR_LLM_TIMEOUT', error.message, {
+          traceId,
+          httpStatus: status,
+          cause: error,
+        }),
+        errorClass: 'timeout',
+        cooldownMs: 15_000,
+      };
+    }
+    const code: AiloraErrorCode = error.isRetryable ? 'ERR_LLM_RATE_LIMIT' : 'ERR_LLM_INVALID';
+    return {
+      error: new AiloraError(code, error.message, { traceId, httpStatus: status, cause: error }),
+      errorClass: status === 400 ? 'invalid_request' : error.isRetryable ? 'rate_limit' : 'unknown',
+      cooldownMs: error.isRetryable ? 15_000 : 0,
+      ...(rejectedFieldHint ? { rejectedFieldHint } : {}),
+    };
   }
 
-  if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')) {
-    return new AiloraError('ERR_LLM_TIMEOUT', error.message, { traceId, cause: error });
+  if (error instanceof Error) {
+    if (error.name === 'AbortError' || error.name === 'TimeoutError') {
+      return {
+        error: new AiloraError('ERR_LLM_TIMEOUT', error.message, { traceId, cause: error }),
+        errorClass: 'timeout',
+        cooldownMs: 10_000,
+      };
+    }
+    if (/econnrefused|enotfound|etimedout|fetch failed|network/i.test(error.message)) {
+      return {
+        error: new AiloraError('ERR_LLM_TIMEOUT', error.message, { traceId, cause: error }),
+        errorClass: 'network',
+        cooldownMs: 20_000,
+      };
+    }
   }
 
-  return new AiloraError(
-    'ERR_LLM_TIMEOUT',
-    error instanceof Error ? error.message : 'Model gateway request failed',
-    { traceId, cause: error },
-  );
+  return {
+    error: new AiloraError(
+      'ERR_LLM_TIMEOUT',
+      error instanceof Error ? error.message : 'Model gateway request failed',
+      { traceId, cause: error },
+    ),
+    errorClass: 'unknown',
+    cooldownMs: 10_000,
+  };
+}
+
+export function classifyModelError(error: unknown, traceId?: string): AiloraError {
+  return classifyErrorDetails(error, traceId).error;
 }
 
 async function assertCandidateEndpointSafe(
@@ -314,10 +400,16 @@ async function assertCandidateEndpointSafe(
   await validateOutboundUrl(route.baseUrl, { allowPrivateHosts: allowedHosts });
 }
 
+export interface CreateLanguageModelRuntimeOptions {
+  readonly promptCacheKey?: string | undefined;
+  readonly stripBodyFields?: ReadonlySet<string> | undefined;
+}
+
 export async function createLanguageModelWithSecret(
   route: ModelRouteCandidate,
   apiKey: string,
   allowPrivateEgressHosts: readonly string[] = [],
+  runtimeOptions: CreateLanguageModelRuntimeOptions = {},
 ): Promise<LanguageModel> {
   await assertCandidateEndpointSafe(route, allowPrivateEgressHosts);
   const protocol = resolveApiProtocol(route.provider, route.apiProtocol);
@@ -344,10 +436,28 @@ export async function createLanguageModelWithSecret(
           `openai_compatible route "${route.modelId}" requires baseUrl`,
         );
       }
+      const strip = runtimeOptions.stripBodyFields;
+      const cacheKey = runtimeOptions.promptCacheKey;
       const provider = createOpenAICompatible({
-        name: 'ailora-compatible',
+        name: 'ailoraCompatible',
         baseURL: route.baseUrl,
         apiKey,
+        ...(cacheKey || (strip && strip.size > 0)
+          ? {
+              transformRequestBody: (args: Record<string, unknown>) => {
+                const next: Record<string, unknown> = { ...args };
+                if (cacheKey && !strip?.has('prompt_cache_key')) {
+                  next['prompt_cache_key'] = cacheKey;
+                }
+                if (strip) {
+                  for (const field of strip) {
+                    delete next[field];
+                  }
+                }
+                return next;
+              },
+            }
+          : {}),
       });
       return provider(route.modelId);
     }
@@ -372,10 +482,11 @@ export async function createLanguageModelForRoute(
   route: ModelRouteCandidate,
   vault: SealedVault,
   allowPrivateEgressHosts: readonly string[] = [],
+  runtimeOptions: CreateLanguageModelRuntimeOptions = {},
 ): Promise<LanguageModel> {
   await assertCandidateEndpointSafe(route, allowPrivateEgressHosts);
   const apiKey = vault.getSecret(route.credentialHandle);
-  return createLanguageModelWithSecret(route, apiKey, allowPrivateEgressHosts);
+  return createLanguageModelWithSecret(route, apiKey, allowPrivateEgressHosts, runtimeOptions);
 }
 
 export async function createEmbeddingModelForRoute(
@@ -409,7 +520,7 @@ export async function createEmbeddingModelForRoute(
         );
       }
       const provider = createOpenAICompatible({
-        name: 'ailora-compatible',
+        name: 'ailoraCompatible',
         baseURL: route.baseUrl,
         apiKey,
       });

@@ -4,3 +4,6 @@ export * from './react-runner.js';
 export * from './watchdog.js';
 export * from './scheduler.js';
 export * from './built-in-sops.js';
+export * from './signal-bus.js';
+export * from './hybrid-router.js';
+export * from './pool.js';

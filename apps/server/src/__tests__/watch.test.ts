@@ -1,0 +1,166 @@
+import { describe, expect, it } from 'vitest';
+import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
+import { RunStore } from '../orchestrator/index.js';
+import { WatchObserver } from '../watch/index.js';
+
+describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations)', () => {
+  it('detects liveness stall, loop streak, 80%/100% cost budget, reopen circuit breaker, and deduplicates findings without mutating runs or messages', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const observer = new WatchObserver(db, {
+        stallThresholdMs: 60_000,
+        maxConsecutiveDuplicateSteps: 3,
+        maxReopens: 3,
+      });
+
+      const run = store.spawnRun(
+        {
+          schema_version: '1.0',
+          idempotency_key: 'watch-test-1',
+          trace_id: 'tr-watch-1',
+          thread_id: 'thread_main',
+          session_key: 'ailora:web:thread_main',
+          title: 'Stalled Looping Expensive Run',
+          intent: 'Analyze workspace',
+          acceptance_criteria: ['Produce summary_md'],
+          mode: 'react',
+          credential_scope: [],
+          constraints: {
+            max_rounds: 6,
+            max_cost_usd: 1.0,
+            timeout_ms: 120_000,
+            durability: 'async',
+          },
+          input_refs: [],
+        },
+        '2026-12-12T10:00:00.000Z',
+      ).run;
+
+      store.transitionRun(run.id, 'running', {
+        nowIso: '2026-12-12T10:00:01.000Z',
+      });
+
+      // Seed 3 identical steps, 85% cost, and 3 reopen checkpoints
+      withImmediateTx(db, () => {
+        for (let i = 1; i <= 3; i += 1) {
+          db.prepare(
+            `INSERT INTO run_steps (
+               id, run_id, step_index, name, capability, idempotency_key,
+               status, started_at, finished_at
+             ) VALUES (?, ?, ?, 'fetch_url', 'http.get', ?, 'succeeded', ?, ?)`,
+          ).run(
+            `step_${i}`,
+            run.id,
+            i,
+            `k_${i}`,
+            '2026-12-12T10:00:10.000Z',
+            '2026-12-12T10:00:15.000Z',
+          );
+        }
+
+        db.prepare(
+          `INSERT INTO model_usage (
+             id, run_id, plane, layer, provider, model,
+             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+             thinking_tokens, cache_status, latency_ms, cost_usd, created_at
+           ) VALUES ('mu_w1', ?, 'orchestrator', 'worker', 'openai', 'gpt-4o',
+                     1000, 500, 0, 0, 0, 'miss', 120, 0.85, '2026-12-12T10:00:20.000Z')`,
+        ).run(run.id);
+
+        for (let r = 1; r <= 3; r += 1) {
+          db.prepare(
+            `INSERT INTO run_checkpoints (
+               checkpoint_id, run_id, step_index, state_json, next_step, durability, created_at
+             ) VALUES (?, ?, ?, '{}', 'reopen', 'async', '2026-12-12T10:00:25.000Z')`,
+          ).run(`cp_reopen_${r}`, run.id, r);
+        }
+      });
+
+      const msgCountBefore = (
+        db.prepare('SELECT COUNT(*) AS cnt FROM messages').get() as { cnt: number }
+      ).cnt;
+      const runBefore = store.requireRun(run.id);
+
+      // Run inspectAll 2 minutes later (triggers liveness + progress loop + cost 80% + circuit breaker)
+      const firstFindings = observer.inspectAll(Date.parse('2026-12-12T10:02:30.000Z'));
+      const concerns = new Set(firstFindings.map((f) => f.concern));
+      expect(concerns.has('liveness')).toBe(true);
+      expect(concerns.has('progress')).toBe(true);
+      expect(concerns.has('cost')).toBe(true);
+      expect(concerns.has('acceptance')).toBe(true);
+
+      // Second pass at same moment deduplicates cleanly
+      const secondFindings = observer.inspectAll(Date.parse('2026-12-12T10:02:30.000Z'));
+      expect(secondFindings).toHaveLength(0);
+
+      // Increase cost past 100% -> emits critical cost finding
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO model_usage (
+             id, run_id, plane, layer, provider, model,
+             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+             thinking_tokens, cache_status, latency_ms, cost_usd, created_at
+           ) VALUES ('mu_w2', ?, 'orchestrator', 'worker', 'openai', 'gpt-4o',
+                     1000, 500, 0, 0, 0, 'miss', 80, 0.20, '2026-12-12T10:02:31.000Z')`,
+        ).run(run.id);
+      });
+      const overBudgetFindings = observer.inspectAll(Date.parse('2026-12-12T10:02:32.000Z'));
+      expect(
+        overBudgetFindings.some((f) => f.concern === 'cost' && f.severity === 'critical'),
+      ).toBe(true);
+
+      // Strictly read-only over runs & messages
+      const msgCountAfter = (
+        db.prepare('SELECT COUNT(*) AS cnt FROM messages').get() as { cnt: number }
+      ).cnt;
+      const runAfter = store.requireRun(run.id);
+      expect(msgCountAfter).toBe(msgCountBefore);
+      expect(runAfter.status).toBe(runBefore.status);
+      expect(runAfter.updated_at).toBe(runBefore.updated_at);
+
+      // Advisory signals written to router_signals
+      const signals = db
+        .prepare('SELECT lane, signal_type FROM router_signals WHERE run_id = ?')
+        .all(run.id) as Array<{ lane: string; signal_type: string }>;
+      expect(
+        signals.some((s) => s.signal_type === 'watch.loop_detected' && s.lane === 'urgent'),
+      ).toBe(true);
+      expect(
+        signals.some((s) => s.signal_type === 'watch.cost_exceeded' && s.lane === 'urgent'),
+      ).toBe(true);
+
+      // inspectAcceptance rejects when circuit breaker is open, passes on clean completed run
+      const blockedAcc = await observer.inspectAcceptance(run.id, 'tr-acc-1');
+      expect(blockedAcc.passed).toBe(false);
+
+      const cleanRun = store.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'watch-clean-2',
+        trace_id: 'tr-watch-2',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: 'Clean Deliverable Run',
+        intent: 'Write summary',
+        acceptance_criteria: ['Summary present'],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 3, max_cost_usd: 1.0, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+      }).run;
+      store.transitionRun(cleanRun.id, 'running');
+      store.transitionRun(cleanRun.id, 'completed');
+      withImmediateTx(db, () => {
+        db.prepare('UPDATE runs SET summary_md = ? WHERE id = ?').run(
+          'Completed clean report.',
+          cleanRun.id,
+        );
+      });
+      const okAcc = await observer.inspectAcceptance(cleanRun.id, 'tr-acc-2');
+      expect(okAcc.passed).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+});

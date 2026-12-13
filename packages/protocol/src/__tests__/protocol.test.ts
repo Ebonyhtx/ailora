@@ -4,11 +4,16 @@ import {
   ApiErrorEnvelopeSchema,
   BoardBridgeEnvelopeSchema,
   CharacterConfigSchema,
+  ContentBlockSchema,
+  DeliveryIntentSchema,
+  InteractionCardPayloadSchema,
   InterruptSpecSchema,
   McpServerRegistrySchema,
+  PersonalVaultItemSchema,
   PresenceStateSchema,
   SkillManifestSchema,
   SpawnRunCommandSchema,
+  WorkerAdapterKindSchema,
   isApprovalGrantActiveForRequest,
   isValidRunTransition,
   safeJsonParse,
@@ -306,5 +311,69 @@ describe('@ailora/protocol manifests & focus mode', () => {
     expect(shouldSurfaceAttention('deep_focus', 0.7, false)).toBe(false);
     expect(shouldSurfaceAttention('deep_focus', 0.92, false)).toBe(true);
     expect(shouldSurfaceAttention('work', 0.3, true)).toBe(true);
+  });
+
+  it('validates runtime-v2 rich content blocks, multi-question cards, adapters, and safe vault items', () => {
+    expect(
+      ContentBlockSchema.safeParse({
+        type: 'gallery',
+        title: '七态形象',
+        images: [{ url: '/api/character/avatar/companion/idle.png', label: '静候' }],
+      }).success,
+    ).toBe(true);
+
+    // Reject choice question with fewer than 2 options
+    expect(
+      InteractionCardPayloadSchema.safeParse({
+        card_id: 'card_bad',
+        card_kind: 'question',
+        questions: [
+          {
+            id: 'q1',
+            prompt: '挑一个',
+            kind: 'single_select',
+            options: [{ id: 'only', label: '仅一项' }],
+          },
+        ],
+      }).success,
+    ).toBe(false);
+
+    expect(
+      InteractionCardPayloadSchema.safeParse({
+        card_id: 'card_ok',
+        card_kind: 'form',
+        questions: [
+          {
+            id: 'q1',
+            prompt: '偏好风格',
+            kind: 'single_select',
+            options: [
+              { id: 'a', label: '素笺' },
+              { id: 'b', label: '青瓷' },
+            ],
+          },
+          {
+            id: 'q2',
+            prompt: '补充说明',
+            kind: 'text',
+            required: false,
+          },
+        ],
+      }).success,
+    ).toBe(true);
+
+    expect(DeliveryIntentSchema.safeParse('steer').success).toBe(true);
+    expect(WorkerAdapterKindSchema.safeParse('builtin').success).toBe(true);
+    expect(
+      PersonalVaultItemSchema.safeParse({
+        id: 'pv_1',
+        name: 'GitHub',
+        site_url: 'https://github.com',
+        username: 'reader@example.com',
+        masked_username: 're***@example.com',
+        created_at: '2026-12-13T10:00:00Z',
+        updated_at: '2026-12-13T10:00:00Z',
+      }).success,
+    ).toBe(true);
   });
 });

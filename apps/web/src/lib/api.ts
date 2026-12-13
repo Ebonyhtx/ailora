@@ -1,5 +1,6 @@
 import {
   ApiErrorEnvelopeSchema,
+  type DeliveryIntent,
   type EventLogEntry,
   type FocusMode,
   type OutboxMutation,
@@ -10,9 +11,13 @@ import type {
   ApprovalItem,
   ApprovalPolicyState,
   AttentionCapsulePayload,
+  BackupPreviewPayload,
+  BackupRestoreResult,
+  BackupScope,
   BoardRecord,
   BuiltInSopId,
   BuiltInSopSummary,
+  BundledCatalogPayload,
   CharacterViewState,
   DeviceRecord,
   FontScale,
@@ -28,9 +33,13 @@ import type {
   ModelConfigState,
   ModelStudioConfig,
   PairingInvitePayload,
+  PersonalVaultItem,
+  PersonalVaultPayload,
   PresetAvatarId,
   ApiProtocol,
   ProviderKind,
+  ProvidersConfigV2,
+  ProvidersV2State,
   ReasoningEffort,
   RequestEntry,
   RoutineRecord,
@@ -205,6 +214,7 @@ export const ailoraApi = {
       attachments?: ReadonlyArray<{ readonly library_item_id: string }> | undefined;
       client_mutation_id?: string | undefined;
       force_durable_run?: boolean | undefined;
+      delivery_intent?: DeliveryIntent | undefined;
     },
   ): Promise<{
     deduplicated: boolean;
@@ -306,7 +316,8 @@ export const ailoraApi = {
     input: {
       selected_value?: string | undefined;
       selected_label?: string | undefined;
-      status?: 'approved' | 'denied' | undefined;
+      status?: 'approved' | 'denied' | 'answered' | undefined;
+      answers?: Record<string, string | string[]> | undefined;
     },
   ): Promise<{ ok: boolean; id: string; thread_id: string; status: string }> {
     return requestJson(`/api/cards/${encodeURIComponent(id)}/resolve`, {
@@ -362,6 +373,16 @@ export const ailoraApi = {
     return requestJson(`/api/runs/${encodeURIComponent(id)}/stop`, {
       method: 'POST',
       body: '{}',
+    });
+  },
+
+  steerRun(
+    id: string,
+    instruction: string,
+  ): Promise<{ ok: boolean; run_id: string; signal_id: string }> {
+    return requestJson(`/api/runs/${encodeURIComponent(id)}/steer`, {
+      method: 'POST',
+      body: JSON.stringify({ instruction }),
     });
   },
 
@@ -636,7 +657,73 @@ export const ailoraApi = {
     return requestJson(`/api/usage/summary?range=${encodeURIComponent(range)}`);
   },
 
-  systemReset(input: { confirm: 'RESET'; keep_models: boolean }): Promise<SystemResetResult> {
+  getSettingsCatalog(): Promise<BundledCatalogPayload> {
+    return requestJson('/api/settings/catalog');
+  },
+
+  getProvidersV2(): Promise<ProvidersV2State> {
+    return requestJson('/api/settings/providers');
+  },
+
+  saveProvidersV2(input: {
+    providers_v2: ProvidersConfigV2;
+    inline_secrets?: Record<string, string> | undefined;
+  }): Promise<{
+    ok: boolean;
+    providers_v2: ProvidersConfigV2;
+    studio: ModelStudioConfig;
+    configured_handles: readonly string[];
+  }> {
+    return requestJson('/api/settings/providers', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+
+  listPersonalVault(): Promise<PersonalVaultPayload> {
+    return requestJson('/api/personal-vault');
+  },
+
+  createPersonalVaultItem(input: {
+    name: string;
+    site_url?: string | undefined;
+    username?: string | undefined;
+    secret: string;
+    notes?: string | undefined;
+  }): Promise<{ item: PersonalVaultItem }> {
+    return requestJson('/api/personal-vault', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  updatePersonalVaultItem(
+    id: string,
+    input: {
+      name?: string | undefined;
+      site_url?: string | undefined;
+      username?: string | undefined;
+      secret?: string | undefined;
+      notes?: string | null | undefined;
+    },
+  ): Promise<{ item: PersonalVaultItem }> {
+    return requestJson(`/api/personal-vault/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+  },
+
+  deletePersonalVaultItem(id: string): Promise<{ ok: boolean; id: string }> {
+    return requestJson(`/api/personal-vault/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  systemReset(input: {
+    confirm: 'RESET';
+    keep_models: boolean;
+    keep_vault?: boolean | undefined;
+  }): Promise<SystemResetResult> {
     return requestJson('/api/system/reset', {
       method: 'POST',
       body: JSON.stringify(input),
@@ -673,10 +760,88 @@ export const ailoraApi = {
     return requestJson('/api/backup/export');
   },
 
-  restoreBackup(bundle: Record<string, unknown>): Promise<{ ok: boolean; restored_at: string }> {
+  previewBackup(): Promise<BackupPreviewPayload> {
+    return requestJson('/api/backup/preview');
+  },
+
+  async exportBackupZip(scopes: readonly BackupScope[]): Promise<{
+    readonly blob: Blob;
+    readonly filename: string;
+  }> {
+    const res = await fetch('/api/backup/export', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'content-type': 'application/json',
+        'x-ailora-client': 'web-pwa',
+      },
+      body: JSON.stringify({ scopes, format: 'zip' }),
+    });
+    if (!res.ok) {
+      throw new ApiRequestError('ERR_HTTP', `HTTP ${res.status}`, res.status, res.status >= 500);
+    }
+    const cd = res.headers.get('content-disposition') ?? '';
+    const match = /filename="([^"]+)"/.exec(cd);
+    const filename = match?.[1] ?? `ailora-backup-${new Date().toISOString().slice(0, 10)}.zip`;
+    const blob = await res.blob();
+    return { blob, filename };
+  },
+
+  restoreBackup(bundle: Record<string, unknown>): Promise<BackupRestoreResult> {
     return requestJson('/api/backup/restore', {
       method: 'POST',
       body: JSON.stringify(bundle),
+    });
+  },
+
+  async restoreBackupArchive(input: {
+    readonly fileBytes: ArrayBuffer;
+    readonly isZip: boolean;
+    readonly scopes?: readonly BackupScope[] | undefined;
+    readonly dryRun?: boolean | undefined;
+  }): Promise<BackupRestoreResult> {
+    if (input.isZip) {
+      const qs = new URLSearchParams();
+      if (input.dryRun) qs.set('dry_run', 'true');
+      if (input.scopes && input.scopes.length > 0) qs.set('scopes', input.scopes.join(','));
+      const queryStr = qs.toString() ? `?${qs.toString()}` : '';
+      const res = await fetch(`/api/backup/restore${queryStr}`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'content-type': 'application/zip',
+          'x-ailora-client': 'web-pwa',
+        },
+        body: input.fileBytes,
+      });
+      const text = await res.text();
+      const parsed = text ? (JSON.parse(text) as unknown) : {};
+      if (!res.ok) {
+        const errEnv = ApiErrorEnvelopeSchema.safeParse(parsed);
+        if (errEnv.success) {
+          throw new ApiRequestError(
+            errEnv.data.error.code,
+            errEnv.data.error.message,
+            res.status,
+            errEnv.data.error.retryable,
+          );
+        }
+        throw new ApiRequestError('ERR_HTTP', `HTTP ${res.status}`, res.status, res.status >= 500);
+      }
+      return parsed as BackupRestoreResult;
+    }
+
+    const decoded = JSON.parse(new TextDecoder().decode(input.fileBytes)) as Record<
+      string,
+      unknown
+    >;
+    return requestJson(`/api/backup/restore${input.dryRun ? '?dry_run=true' : ''}`, {
+      method: 'POST',
+      body: JSON.stringify({
+        ...decoded,
+        ...(input.scopes ? { scopes: input.scopes } : {}),
+        ...(input.dryRun ? { dry_run: true } : {}),
+      }),
     });
   },
 

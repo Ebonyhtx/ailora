@@ -16,9 +16,12 @@ import {
 import type {
   ApprovalItem,
   ApprovalPolicyState,
+  BackupPreviewPayload,
   BoardRecord,
+  BundledCatalogPayload,
   CharacterAvatarConfig,
   CompanionTab,
+  DeliveryIntent,
   DeviceRecord,
   GoalRecord,
   IdentityDocRecord,
@@ -28,8 +31,10 @@ import type {
   MessageRecord,
   ModelConfigState,
   PairingInvitePayload,
+  PersonalVaultPayload,
   PresetAvatarId,
   ProviderKind,
+  ProvidersV2State,
   RequestEntry,
   RoutineRecord,
   RunDetailPayload,
@@ -51,6 +56,7 @@ import { EditorialDocView } from './components/EditorialDocView.js';
 import { OnboardingHero } from './components/OnboardingHero.js';
 import { TopCompanionBar } from './components/TopCompanionBar.js';
 import { WatchWorkspace } from './components/WatchWorkspace.js';
+import { WorkerDockPill } from './components/WorkerDockPill.js';
 
 interface SpeechRecognitionAlternativeLike {
   readonly transcript: string;
@@ -282,6 +288,10 @@ export function App() {
   const [approvalsList, setApprovalsList] = useState<ApprovalItem[]>([]);
   const [usageBreakdown, setUsageBreakdown] = useState<UsageBreakdownPayload | null>(null);
   const [usageRange, setUsageRange] = useState<UsageRange>('30d');
+  const [providersState, setProvidersState] = useState<ProvidersV2State | null>(null);
+  const [bundledCatalog, setBundledCatalog] = useState<BundledCatalogPayload | null>(null);
+  const [personalVault, setPersonalVault] = useState<PersonalVaultPayload | null>(null);
+  const [backupPreview, setBackupPreview] = useState<BackupPreviewPayload | null>(null);
 
   // Modals & readers
   const [searchOpen, setSearchOpen] = useState(false);
@@ -293,7 +303,8 @@ export function App() {
   const [composerText, setComposerText] = useState('');
   const [stagedAttachments, setStagedAttachments] = useState<MessageAttachmentRef[]>([]);
   const [composerTyping, setComposerTyping] = useState(false);
-  const [sending, setSending] = useState(false);
+  const [activeSends, setActiveSends] = useState(0);
+  const [deliveryIntent, setDeliveryIntent] = useState<DeliveryIntent>('steer');
   const [recording, setRecording] = useState(false);
   const [transientNote, setTransientNote] = useState<string | null>(null);
   const [wsStatus, setWsStatus] = useState<WsConnectionStatus>('disconnected');
@@ -308,7 +319,7 @@ export function App() {
   const refreshTimersRef = useRef<Map<string, number>>(new Map());
   const inspectRunIdRef = useRef<string | null>(null);
   const activeThreadIdRef = useRef(activeThreadId);
-  const sendingRef = useRef(sending);
+  const activeSendsRef = useRef(activeSends);
   const messagesFetchSeqRef = useRef(0);
   const replayedMirrorIdsRef = useRef<Set<string>>(new Set());
   const sinceSeqRef = useRef(0);
@@ -322,8 +333,8 @@ export function App() {
   }, [activeThreadId]);
 
   useEffect(() => {
-    sendingRef.current = sending;
-  }, [sending]);
+    activeSendsRef.current = activeSends;
+  }, [activeSends]);
 
   useEffect(() => {
     inspectRunIdRef.current = inspectRunDetail?.run.id ?? null;
@@ -486,7 +497,10 @@ export function App() {
             created_at: mir.created_at,
             pending_sync: true,
           });
-          if (!sendingRef.current && !replayedMirrorIdsRef.current.has(mir.client_mutation_id)) {
+          if (
+            activeSendsRef.current === 0 &&
+            !replayedMirrorIdsRef.current.has(mir.client_mutation_id)
+          ) {
             replayedMirrorIdsRef.current.add(mir.client_mutation_id);
             void ailoraApi
               .postMessage(mir.thread_id, {
@@ -531,7 +545,7 @@ export function App() {
           };
         });
         setPresence((prev) => (prev === 'idle' ? (snap.text ? 'working' : 'thinking') : prev));
-      } else if (res.active_stream === null && !sendingRef.current) {
+      } else if (res.active_stream === null && activeSendsRef.current === 0) {
         setStreamingByThread((prev) => {
           if (!(threadId in prev)) return prev;
           const next = { ...prev };
@@ -1060,16 +1074,25 @@ export function App() {
       const raw = explicitText ?? composerText;
       const text = raw.trim();
       const attachmentsToSend = explicitText === undefined ? stagedAttachments : [];
-      if ((!text && attachmentsToSend.length === 0) || sending) return;
+      if (!text && attachmentsToSend.length === 0) return;
 
       const targetThreadId = threadIdOverride ?? activeThreadId;
+      const hasLiveWorkOnThread =
+        streamingByThread[targetThreadId] !== undefined ||
+        activeSendsRef.current > 0 ||
+        runs.some(
+          (r) =>
+            r.thread_id === targetThreadId &&
+            (r.status === 'running' || r.status === 'queued' || r.status === 'paused'),
+        );
+      const effectiveIntent: DeliveryIntent = hasLiveWorkOnThread ? deliveryIntent : 'auto';
       const mutationId = createMutationId();
       if (explicitText === undefined) {
         setComposerText('');
         setStagedAttachments([]);
       }
       setComposerTyping(false);
-      setSending(true);
+      setActiveSends((c) => c + 1);
 
       const optimistic: MessageRecord = {
         id: `local_${mutationId}`,
@@ -1120,6 +1143,7 @@ export function App() {
           text,
           ...(attachmentRefs ? { attachments: attachmentRefs } : {}),
           client_mutation_id: mutationId,
+          delivery_intent: effectiveIntent,
         });
         removePendingSendMirror(mutationId);
         setStreamingByThread((prev) => {
@@ -1175,16 +1199,18 @@ export function App() {
           delete next[targetThreadId];
           return next;
         });
-        setSending(false);
+        setActiveSends((c) => Math.max(0, c - 1));
       }
     },
     [
       activeThreadId,
       composerText,
+      deliveryIntent,
       loadMessagesForThread,
-      sending,
+      runs,
       showTransientNote,
       stagedAttachments,
+      streamingByThread,
     ],
   );
 
@@ -1409,16 +1435,22 @@ export function App() {
 
   // Ephemeral chat slips
   const handleResolveChoice = useCallback(
-    (messageId: string, label: string, selectedIds?: string[]) => {
+    (
+      messageId: string,
+      label: string,
+      selectedIds?: string[],
+      answers?: Record<string, string | string[]>,
+    ) => {
       setMessages((prev) => prev.filter((m) => m.id !== messageId));
       setPresence((prev) => (prev === 'wait' ? 'idle' : prev));
       void ailoraApi
         .resolveCard(messageId, {
-          status: 'approved',
+          status: 'answered',
           selected_label: label,
           ...(selectedIds && selectedIds.length > 0
             ? { selected_value: selectedIds.join(',') }
             : {}),
+          ...(answers ? { answers } : {}),
         })
         .then(() => ailoraApi.listRequests())
         .then((r) => setRequests(r.items))
@@ -1553,10 +1585,15 @@ export function App() {
       messages.some((m) => {
         if (m.role !== 'card') return false;
         try {
-          const p = JSON.parse(m.content_json) as { status?: string; expires_at?: string };
+          const p = JSON.parse(m.content_json) as {
+            kind?: string;
+            blocks_presence?: boolean;
+            status?: string;
+            expires_at?: string;
+          };
           if (p.status && p.status !== 'pending') return false;
           if (p.expires_at && Date.parse(p.expires_at) <= Date.now()) return false;
-          return true;
+          return p.kind === 'approval' || p.blocks_presence === true;
         } catch {
           return false;
         }
@@ -1567,7 +1604,7 @@ export function App() {
   const effectivePresence: PresenceState = useMemo(() => {
     if (presence === 'wait' || hasVisibleWaitSlip) return 'wait';
     if (streamingText !== null || hasActiveRun || presence === 'working') return 'working';
-    if (sending || presence === 'thinking') return 'thinking';
+    if (activeSends > 0 || presence === 'thinking') return 'thinking';
     if (presence === 'done') return 'done';
     if (recording || composerTyping || presence === 'listening') return 'listening';
     if (
@@ -1578,12 +1615,12 @@ export function App() {
     }
     return 'idle';
   }, [
+    activeSends,
     composerTyping,
     hasActiveRun,
     hasVisibleWaitSlip,
     presence,
     recording,
-    sending,
     streamingText,
     uiPrefs.quiet_hours_enabled,
     uiPrefs.quiet_hours_end,
@@ -1721,6 +1758,22 @@ export function App() {
             .getUsageBreakdown(usageRange)
             .then((u) => setUsageBreakdown(u))
             .catch(() => undefined);
+          void ailoraApi
+            .getSettingsCatalog()
+            .then((c) => setBundledCatalog(c))
+            .catch(() => undefined);
+          void ailoraApi
+            .getProvidersV2()
+            .then((p) => setProvidersState(p))
+            .catch(() => undefined);
+          void ailoraApi
+            .listPersonalVault()
+            .then((pv) => setPersonalVault(pv))
+            .catch(() => undefined);
+          void ailoraApi
+            .previewBackup()
+            .then((bp) => setBackupPreview(bp))
+            .catch(() => undefined);
         }}
         onSelectThread={handleSelectThread}
         onCreateBranch={handleCreateBranch}
@@ -1809,14 +1862,19 @@ export function App() {
                 highlightedMessageId={highlightedMessageId}
                 scrollTarget={scrollTarget}
                 onScrollTargetHandled={() => setScrollTarget(null)}
-                onResolveChoice={(messageId, label, selectedIds) =>
-                  handleResolveChoice(messageId, label, selectedIds)
+                onResolveChoice={(messageId, label, selectedIds, answers) =>
+                  handleResolveChoice(messageId, label, selectedIds, answers)
                 }
                 onApproveSlip={handleApproveSlip}
                 onSelectThemeFromSlip={handleSelectThemeFromSlip}
                 onOpenAttachment={(libraryItemId) => {
                   setActiveBoardId(null);
                   setSelectedLibraryItemId(libraryItemId);
+                  runCalmViewTransition(() => setWorkspaceView('collection'));
+                }}
+                onOpenBoard={(boardId) => {
+                  setSelectedLibraryItemId(null);
+                  setActiveBoardId(boardId);
                   runCalmViewTransition(() => setWorkspaceView('collection'));
                 }}
               />
@@ -1833,6 +1891,76 @@ export function App() {
                     }}
                   >
                     {transientNote}
+                  </div>
+                ) : null}
+
+                <WorkerDockPill
+                  runs={runs}
+                  locale={locale}
+                  onSteerRun={async (runId, instruction) => {
+                    await ailoraApi.steerRun(runId, instruction);
+                    showTransientNote(
+                      locale === 'en-US'
+                        ? 'Added your note to the background task.'
+                        : '已把补充要求递给台下',
+                    );
+                    await ailoraApi
+                      .listRuns()
+                      .then((r) => setRuns(r.items))
+                      .catch(() => undefined);
+                  }}
+                  onStopRun={async (runId) => {
+                    await ailoraApi.stopRun(runId);
+                    await ailoraApi
+                      .listRuns()
+                      .then((r) => setRuns(r.items))
+                      .catch(() => undefined);
+                  }}
+                  onInspectRun={(runId) => {
+                    void ailoraApi
+                      .getRunDetails(runId)
+                      .then((detail) => setInspectRunDetail(detail))
+                      .catch(() => undefined);
+                  }}
+                />
+
+                {hasActiveRun || streamingText !== null || activeSends > 0 ? (
+                  <div className="mb-1.5 flex items-center justify-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setDeliveryIntent('steer')}
+                      aria-pressed={deliveryIntent === 'steer'}
+                      className="rounded-full px-2.5 py-0.5 text-[11px] border cursor-pointer"
+                      style={{
+                        borderColor: 'var(--ailora-border-strong)',
+                        background:
+                          deliveryIntent === 'steer'
+                            ? 'var(--ailora-accent-seal)'
+                            : 'var(--ailora-surface-elevated)',
+                        color:
+                          deliveryIntent === 'steer'
+                            ? 'var(--ailora-accent-seal-ink)'
+                            : 'var(--ailora-text-secondary)',
+                      }}
+                    >
+                      {locale === 'en-US' ? 'Steer now' : '顺手插话'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeliveryIntent('queue')}
+                      aria-pressed={deliveryIntent === 'queue'}
+                      className="rounded-full px-2.5 py-0.5 text-[11px] border cursor-pointer"
+                      style={{
+                        borderColor: 'var(--ailora-border-strong)',
+                        background:
+                          deliveryIntent === 'queue'
+                            ? 'var(--ailora-accent-indigo)'
+                            : 'var(--ailora-surface-elevated)',
+                        color: deliveryIntent === 'queue' ? '#fff' : 'var(--ailora-text-secondary)',
+                      }}
+                    >
+                      {locale === 'en-US' ? 'Queue next' : '排在后面'}
+                    </button>
                   </div>
                 ) : null}
 
@@ -1965,28 +2093,27 @@ export function App() {
                     >
                       <Square size={15} aria-hidden="true" />
                     </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="icon-btn shrink-0"
-                      data-tooltip={copy.composerSend}
-                      aria-label={copy.composerSend}
-                      disabled={(!composerText.trim() && stagedAttachments.length === 0) || sending}
-                      onClick={() => void sendMessageText()}
-                      style={{
-                        background:
-                          composerText.trim() || stagedAttachments.length > 0
-                            ? 'var(--ailora-accent-seal)'
-                            : 'transparent',
-                        color:
-                          composerText.trim() || stagedAttachments.length > 0
-                            ? 'var(--ailora-accent-seal-ink)'
-                            : 'var(--ailora-text-muted)',
-                      }}
-                    >
-                      <ArrowUp size={17} aria-hidden="true" />
-                    </button>
-                  )}
+                  ) : null}
+                  <button
+                    type="button"
+                    className="icon-btn shrink-0"
+                    data-tooltip={copy.composerSend}
+                    aria-label={copy.composerSend}
+                    disabled={!composerText.trim() && stagedAttachments.length === 0}
+                    onClick={() => void sendMessageText()}
+                    style={{
+                      background:
+                        composerText.trim() || stagedAttachments.length > 0
+                          ? 'var(--ailora-accent-seal)'
+                          : 'transparent',
+                      color:
+                        composerText.trim() || stagedAttachments.length > 0
+                          ? 'var(--ailora-accent-seal-ink)'
+                          : 'var(--ailora-text-muted)',
+                    }}
+                  >
+                    <ArrowUp size={17} aria-hidden="true" />
+                  </button>
                 </div>
               </div>
             </div>
@@ -2122,7 +2249,11 @@ export function App() {
         currentDeviceId={currentDeviceId}
         latestInvite={latestInvite}
         modelConfig={modelConfig}
+        providersState={providersState}
+        catalog={bundledCatalog}
         vaultCredentials={vaultCredentials}
+        personalVault={personalVault}
+        backupPreview={backupPreview}
         approvalPolicy={approvalPolicy}
         approvals={approvalsList}
         usageBreakdown={usageBreakdown}
@@ -2167,6 +2298,24 @@ export function App() {
           const res = await ailoraApi.listDevices();
           setDevices(res.items);
         }}
+        onSaveProvidersV2={async (payload) => {
+          const res = await ailoraApi.saveProvidersV2(payload);
+          const refreshedPrv = await ailoraApi.getProvidersV2().catch(() => null);
+          if (refreshedPrv) setProvidersState(refreshedPrv);
+          const refreshedCfg = await ailoraApi.getModelConfig().catch(() => null);
+          if (refreshedCfg) setModelConfig(refreshedCfg);
+          else {
+            setModelConfig((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    configured_handles: [...res.configured_handles],
+                    studio: res.studio,
+                  }
+                : null,
+            );
+          }
+        }}
         onSaveModelStudio={async (payload) => {
           const res = await ailoraApi.saveModelStudio(payload);
           setModelConfig({
@@ -2190,6 +2339,17 @@ export function App() {
           await ailoraApi.deleteCredential(alias);
           const v = await ailoraApi.getVaultCredentials();
           setVaultCredentials(v);
+        }}
+        onCreatePersonalVaultItem={async (input) => {
+          const res = await ailoraApi.createPersonalVaultItem(input);
+          const nextPv = await ailoraApi.listPersonalVault().catch(() => null);
+          if (nextPv) setPersonalVault(nextPv);
+          return res.item;
+        }}
+        onDeletePersonalVaultItem={async (id) => {
+          await ailoraApi.deletePersonalVaultItem(id);
+          const nextPv = await ailoraApi.listPersonalVault().catch(() => null);
+          if (nextPv) setPersonalVault(nextPv);
         }}
         onPatchApprovalPolicy={async (patch) => {
           const next = await ailoraApi.patchApprovalPolicy(patch);
@@ -2225,9 +2385,27 @@ export function App() {
           anchor.click();
           URL.revokeObjectURL(url);
         }}
+        onExportBackupZip={async (scopes) => {
+          const { blob, filename } = await ailoraApi.exportBackupZip(scopes);
+          const url = URL.createObjectURL(blob);
+          const anchor = document.createElement('a');
+          anchor.href = url;
+          anchor.download = filename;
+          anchor.click();
+          URL.revokeObjectURL(url);
+        }}
         onRestoreBackup={async (bundle) => {
           await ailoraApi.restoreBackup(bundle);
           await hydrateDeskData();
+        }}
+        onRestoreBackupArchive={async (input) => {
+          const res = await ailoraApi.restoreBackupArchive(input);
+          if (!input.dryRun) {
+            await hydrateDeskData();
+            const bp = await ailoraApi.previewBackup().catch(() => null);
+            if (bp) setBackupPreview(bp);
+          }
+          return res;
         }}
         onSystemReset={async (input) => {
           await ailoraApi.systemReset(input);

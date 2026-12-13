@@ -235,7 +235,7 @@ export function CompanionPanel({
       </div>
 
       {/* Panel Body */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 pb-8 ailora-scroll space-y-5">
+      <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 pb-8 ailora-panel-scroll space-y-5">
         {activeTab === 'tracks' ? (
           <>
             {/* Top Block: 约定 (Routines) */}
@@ -371,9 +371,12 @@ export function CompanionPanel({
             ) : (
               <ul className="space-y-1.5 list-none p-0 m-0">
                 {requests.map((req) => {
-                  const isExpired = req.status === 'expired';
+                  const isExpired =
+                    req.status === 'expired' ||
+                    req.status === 'dismissed' ||
+                    req.is_jumpable === false;
                   const pillBg =
-                    req.status === 'approved'
+                    req.status === 'approved' || req.status === 'answered'
                       ? 'rgba(61, 116, 87, 0.14)'
                       : req.status === 'denied'
                         ? 'rgba(179, 69, 59, 0.14)'
@@ -381,7 +384,7 @@ export function CompanionPanel({
                           ? 'rgba(176, 116, 40, 0.15)'
                           : 'var(--ailora-surface-subtle)';
                   const pillInk =
-                    req.status === 'approved'
+                    req.status === 'approved' || req.status === 'answered'
                       ? 'var(--ailora-accent-sage)'
                       : req.status === 'denied'
                         ? 'var(--ailora-accent-danger)'

@@ -517,9 +517,9 @@ describe('Ailora v9.0 Web App', () => {
       expect(document.body.textContent).not.toContain(forbidden);
     }
 
-    // Pending slip triggers 'wait' presence ('等你点个头'); answering it dismisses the slip, persists resolveCard, and restores display_name ('清和')
+    // Non-blocking choice slip keeps companion calm ('清和', never frozen in 'wait'); answering it dismisses the slip and persists resolveCard
     const topCaption = container.querySelector('.top-companion-caption') as HTMLElement;
-    expect(topCaption.textContent).toBe('等你点个头');
+    expect(topCaption.textContent).toBe('清和');
     expect(wsConnectSeqs.length).toBeGreaterThanOrEqual(1);
     expect(wsConnectSeqs[0]).toBe(1);
     fireEvent.click(screen.getByRole('button', { name: '按年份归类' }));
@@ -699,7 +699,7 @@ describe('Ailora v9.0 Web App', () => {
       return dlg as HTMLDialogElement;
     });
     expect(within(settingsDlg).getAllByRole('switch').length).toBe(1);
-    fireEvent.click(within(settingsDlg).getByRole('button', { name: /大字/ }));
+    fireEvent.click(within(settingsDlg).getByRole('button', { name: /宽大/ }));
     expect(document.documentElement.dataset.fontScale).toBe('large');
     fireEvent.click(within(settingsDlg).getByRole('button', { name: /舒展/ }));
     fireEvent.click(within(settingsDlg).getByRole('button', { name: /夜读/ }));
@@ -708,23 +708,20 @@ describe('Ailora v9.0 Web App', () => {
     );
     fireEvent.click(within(settingsDlg).getByRole('button', { name: /棉纸/ }));
 
-    fireEvent.click(within(settingsDlg).getByRole('tab', { name: '模型与能力' }));
-    expect(within(settingsDlg).getByRole('button', { name: 'DeepSeek' })).toBeTruthy();
-    expect(within(settingsDlg).getByText('模型名称')).toBeTruthy();
-    expect(within(settingsDlg).getByText('思索深度')).toBeTruthy();
-    fireEvent.click(within(settingsDlg).getByRole('button', { name: '按事项分派不同模型' }));
-    expect(within(settingsDlg).getByText('日常聊天与陪伴')).toBeTruthy();
-    expect(settingsDlg.textContent).not.toMatch(/Vault|cred:\/\/|Balanced|Fast & Cheap/i);
+    fireEvent.click(within(settingsDlg).getByRole('tab', { name: '模型' }));
+    expect(within(settingsDlg).getByText('模型提供方与密钥')).toBeTruthy();
+    expect(within(settingsDlg).getByRole('button', { name: /添加提供方/ })).toBeTruthy();
+    expect(settingsDlg.textContent).not.toMatch(/Vault|cred:\/\/|前缀缓存|换装和定妆/i);
 
-    fireEvent.click(within(settingsDlg).getByRole('tab', { name: '记忆与分寸' }));
-    expect(within(settingsDlg).getByText('开启夜间静谧时段')).toBeTruthy();
+    fireEvent.click(within(settingsDlg).getByRole('tab', { name: '分寸' }));
+    expect(within(settingsDlg).getByText('夜间静谧时段')).toBeTruthy();
 
-    fireEvent.click(within(settingsDlg).getByRole('tab', { name: '设备与数据' }));
-    expect(within(settingsDlg).getByText('当前设备')).toBeTruthy();
-    fireEvent.click(within(settingsDlg).getByRole('button', { name: '扫码添加新设备' }));
+    fireEvent.click(within(settingsDlg).getByRole('tab', { name: '备份' }));
+    expect(within(settingsDlg).getByRole('button', { name: /扫码配对新设备/ })).toBeTruthy();
+    fireEvent.click(within(settingsDlg).getByRole('button', { name: /扫码配对新设备/ }));
     await waitFor(() => {
-      const qrImg = within(settingsDlg).getByAltText('Pairing QR Code') as HTMLImageElement;
-      expect(qrImg.src.startsWith('data:image/svg+xml')).toBe(true);
+      const qrImg = within(settingsDlg).getByAltText('设备配对二维码') as HTMLImageElement;
+      expect(qrImg.src.startsWith('data:image/')).toBe(true);
     });
   });
 
@@ -974,7 +971,106 @@ describe('Ailora v9.0 Web App', () => {
               cost_usd: 0.0123,
             },
           ],
+          by_layer: [
+            {
+              layer: 'chat',
+              calls: 4,
+              input_tokens: 1200,
+              output_tokens: 480,
+              cache_read_tokens: 600,
+              thinking_tokens: 0,
+              cost_usd: 0.0123,
+            },
+          ],
+          daily: [
+            {
+              date: '2026-12-13',
+              calls: 4,
+              input_tokens: 1200,
+              output_tokens: 480,
+              cache_read_tokens: 600,
+              cost_usd: 0.0123,
+            },
+          ],
           by_model: [],
+        });
+      }
+      if (url === '/api/settings/catalog') {
+        return jsonResponse({
+          version: 1,
+          revision: 1,
+          templates: [
+            {
+              id: 'openai',
+              displayName: 'OpenAI',
+              provider: 'openai',
+              defaultProtocol: 'openai_responses',
+              baseUrl: 'https://api.openai.com/v1',
+              defaultModels: ['gpt-4o'],
+            },
+          ],
+          models: [],
+        });
+      }
+      if (url === '/api/settings/providers') {
+        return jsonResponse({
+          providers_v2: {
+            version: 2,
+            providers: [
+              {
+                id: 'prv_openai',
+                name: 'OpenAI',
+                providerKind: 'openai',
+                apiProtocol: 'openai_responses',
+                credentialHandle: 'cred://openai',
+                enabled: true,
+                models: [
+                  {
+                    id: 'm1',
+                    modelId: 'gpt-4o',
+                    kind: 'chat',
+                    inputCostPer1M: 0,
+                    outputCostPer1M: 0,
+                    enabled: true,
+                  },
+                ],
+              },
+            ],
+            assignments: { primaryModelRef: 'prv_openai:gpt-4o' },
+          },
+          configured_handles: ['cred://openai'],
+          vault_unlocked: true,
+        });
+      }
+      if (url === '/api/personal-vault') {
+        return jsonResponse({
+          vault_unlocked: true,
+          items: [
+            {
+              id: 'pvi_1',
+              name: 'My GitHub Account',
+              site_url: 'https://github.com',
+              username: 'tester',
+              credential_handle: 'cred://pvault_123456',
+              notes: 'Work account',
+              created_at: '2026-12-13T00:00:00Z',
+              updated_at: '2026-12-13T00:00:00Z',
+            },
+          ],
+        });
+      }
+      if (url === '/api/backup/preview') {
+        return jsonResponse({
+          total_estimated_bytes: 12288,
+          note: 'Encrypted secrets excluded cleanly.',
+          scopes: [
+            { scope: 'conversations', count: 12, estimated_bytes: 4096 },
+            { scope: 'memories', count: 5, estimated_bytes: 2048 },
+            { scope: 'library_files', count: 2, estimated_bytes: 4096 },
+            { scope: 'boards_apps', count: 1, estimated_bytes: 1024 },
+            { scope: 'routines', count: 1, estimated_bytes: 512 },
+            { scope: 'settings', count: 4, estimated_bytes: 512 },
+          ],
         });
       }
       if (url.startsWith('/api/sync/events')) return jsonResponse({ items: [], next_seq: 1 });
@@ -994,33 +1090,253 @@ describe('Ailora v9.0 Web App', () => {
     expect(dlg).toBeTruthy();
     expect(within(dlg).queryByText('所在时区')).toBeNull();
 
-    // Models protocol & specs
-    fireEvent.click(within(dlg).getByRole('tab', { name: '模型与能力' }));
-    expect(within(dlg).getByText('请求协议标准')).toBeTruthy();
+    // Settings keyword search filters sidebar tabs
+    const searchInput = within(dlg).getByRole('searchbox', { name: '搜索设置项' });
+    fireEvent.change(searchInput, { target: { value: 'zip' } });
+    expect(within(dlg).getAllByRole('tab')).toHaveLength(1);
+    fireEvent.change(searchInput, { target: { value: '' } });
 
-    // Memory quiet/proactive switches & housekeeping button
-    fireEvent.click(within(dlg).getByRole('tab', { name: '记忆与分寸' }));
-    expect(within(dlg).getByText('开启夜间静谧时段')).toBeTruthy();
-    expect(within(dlg).getByText('立即整理记忆与缓存')).toBeTruthy();
-
-    // Security & Access tab
-    fireEvent.click(within(dlg).getByRole('tab', { name: '安全与权限' }));
+    // Models v2: provider-first, zero prompt-cache toggle, zero dress-up copy
+    fireEvent.click(within(dlg).getByRole('tab', { name: '模型' }));
     await waitFor(() => {
-      expect(within(dlg).getByText('安全凭据箱')).toBeTruthy();
-      expect(within(dlg).getByText('严格逐次当面确认')).toBeTruthy();
+      expect(within(dlg).getByText('模型提供方与密钥')).toBeTruthy();
     });
+    expect(within(dlg).queryByText(/前缀缓存/)).toBeNull();
+    expect(within(dlg).queryByText(/换装和定妆/)).toBeNull();
 
-    // Usage tab
-    fireEvent.click(within(dlg).getByRole('tab', { name: '用量统计' }));
+    // Memory & Rhythm: native time input + free 0..999 proactive limit + single pause copy
+    fireEvent.click(within(dlg).getByRole('tab', { name: '分寸' }));
+    expect(within(dlg).getByText('夜间静谧时段')).toBeTruthy();
+    expect(dlg.querySelectorAll('input[type="time"]')).toHaveLength(2);
+    const proactiveInput = within(dlg).getByRole('spinbutton', {
+      name: '每日最多主动提醒次数',
+    }) as HTMLInputElement;
+    fireEvent.change(proactiveInput, { target: { value: '25' } });
+    expect(proactiveInput.value).toBe('25');
+    expect(within(dlg).getByText('现在轻整理')).toBeTruthy();
+
+    // Security & isolated Personal Vault (never shows cred://custom model key)
+    fireEvent.click(within(dlg).getByRole('tab', { name: '凭据' }));
+    await waitFor(() => {
+      expect(within(dlg).getByText('私密凭据与账号密码')).toBeTruthy();
+      expect(within(dlg).getByText('My GitHub Account')).toBeTruthy();
+    });
+    expect(within(dlg).queryByText('cred://custom')).toBeNull();
+
+    // Usage SVG trend chart + 5-layer bars
+    fireEvent.click(within(dlg).getByRole('tab', { name: '用量' }));
     await waitFor(() => {
       expect(within(dlg).getByText('50%')).toBeTruthy();
-      expect(within(dlg).getByText('日常对话与陪伴')).toBeTruthy();
+      expect(within(dlg).getByText('陪伴对话')).toBeTruthy();
+      expect(dlg.querySelector('svg[role="img"]')).toBeTruthy();
     });
 
-    // Devices & Reset tab
-    fireEvent.click(within(dlg).getByRole('tab', { name: '设备与数据' }));
-    expect(within(dlg).getByText('重置为初始状态')).toBeTruthy();
-    fireEvent.click(within(dlg).getByRole('button', { name: '清空并重新开始' }));
-    expect(within(dlg).getByRole('button', { name: '确认彻底重置' })).toBeTruthy();
+    // Devices, selective .zip scopes & Day-0 reset
+    fireEvent.click(within(dlg).getByRole('tab', { name: '备份' }));
+    expect(within(dlg).getByText('选择性备份 (.zip) 与恢复')).toBeTruthy();
+    expect(within(dlg).getByText('重置为初见状态')).toBeTruthy();
+    fireEvent.click(within(dlg).getByRole('button', { name: '准备重置…' }));
+    expect(within(dlg).getByRole('button', { name: '先导出一份备份' })).toBeTruthy();
+    expect(within(dlg).getByRole('button', { name: '彻底重置' })).toBeTruthy();
+  });
+
+  it('renders ContentBlock galleries with lightbox, resolves multi-question cards, keeps composer non-blocking, and steers running tasks via WorkerDockPill', async () => {
+    const fixtures = makeDefaultApiFixtures();
+    fixtures.messagesByThread.thread_main = [
+      {
+        id: 'msg_gallery_1',
+        thread_id: 'thread_main',
+        role: 'ailora',
+        content_json: JSON.stringify({
+          text: '这是我桌前七态的样子：',
+          blocks: [
+            {
+              type: 'gallery',
+              title: '桌前七态原样',
+              images: [
+                { url: '/assets/companion/ailora-idle-poster.jpg', label: '静候' },
+                { url: '/assets/companion/ailora-thinking-poster.jpg', label: '思索' },
+              ],
+            },
+          ],
+        }),
+        client_mutation_id: null,
+        run_id: null,
+        unread: 0,
+        created_at: '2026-12-12T08:00:00.000Z',
+      },
+      {
+        id: 'msg_form_card',
+        thread_id: 'thread_main',
+        role: 'card',
+        content_json: JSON.stringify({
+          kind: 'form',
+          id: 'crd_form_1',
+          card_id: 'crd_form_1',
+          title: '定一下这周节奏',
+          blocks_presence: false,
+          status: 'pending',
+          questions: [
+            {
+              id: 'q1',
+              prompt: '想先看哪块？',
+              kind: 'single_select',
+              required: true,
+              options: [
+                { id: 'plan', label: '日程排期' },
+                { id: 'notes', label: '读书笔记' },
+              ],
+            },
+            {
+              id: 'q2',
+              prompt: '还有补充想法吗？',
+              kind: 'text',
+              required: false,
+            },
+          ],
+        }),
+        client_mutation_id: null,
+        run_id: null,
+        unread: 0,
+        created_at: '2026-12-12T08:00:02.000Z',
+      },
+    ];
+    fixtures.runs = [
+      {
+        id: 'run_live_1',
+        thread_id: 'thread_main',
+        title: '搭建桌前计算器',
+        mode: 'react',
+        status: 'running',
+        current_round: 1,
+        max_rounds: 6,
+        created_at: '2026-12-12T08:00:00.000Z',
+        updated_at: '2026-12-12T08:00:05.000Z',
+        completed_at: null,
+      },
+    ] as unknown as typeof fixtures.runs;
+
+    const resolvedCardBodies: Array<Record<string, unknown>> = [];
+    const steeredPayloads: Array<Record<string, unknown>> = [];
+    const postedPayloads: Array<Record<string, unknown>> = [];
+
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation(() => undefined);
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'disconnect').mockImplementation(() => undefined);
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/auth/session') return jsonResponse(fixtures.session);
+      if (url === '/api/settings') return jsonResponse(fixtures.settings);
+      if (url === '/api/character') return jsonResponse(fixtures.character);
+      if (url.startsWith('/api/threads?')) return jsonResponse({ items: fixtures.threads });
+      if (url.startsWith('/api/threads/thread_main/messages')) {
+        if (init?.method === 'POST') {
+          postedPayloads.push(JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>);
+          return jsonResponse({ deduplicated: false, kind: 'direct_reply' }, 201);
+        }
+        return jsonResponse({
+          items: fixtures.messagesByThread.thread_main,
+          next_cursor: null,
+          active_stream: null,
+        });
+      }
+      if (url === '/api/cards/msg_form_card/resolve') {
+        resolvedCardBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+        return jsonResponse({
+          ok: true,
+          id: 'msg_form_card',
+          thread_id: 'thread_main',
+          status: 'answered',
+        });
+      }
+      if (url === '/api/runs/run_live_1/steer') {
+        steeredPayloads.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+        return jsonResponse({ ok: true, run_id: 'run_live_1', signal_id: 'sig_1' }, 200);
+      }
+      if (url === '/api/runs') return jsonResponse({ items: fixtures.runs });
+      if (url === '/api/requests') return jsonResponse({ items: [] });
+      if (url === '/api/routines') return jsonResponse({ built_in_sops: [], routines: [] });
+      if (url === '/api/goals') return jsonResponse({ items: [] });
+      if (url === '/api/boards') return jsonResponse({ items: [] });
+      if (url === '/api/library') return jsonResponse({ items: [] });
+      if (url === '/api/identity/files') return jsonResponse({ items: fixtures.identityDocs });
+      if (url === '/api/devices') return jsonResponse({ items: fixtures.devices });
+      if (url === '/api/models/config') return jsonResponse(fixtures.modelConfig);
+      if (url === '/api/vault/credentials') {
+        return jsonResponse({ vault_unlocked: true, items: [] });
+      }
+      if (url === '/api/approval-policy') {
+        return jsonResponse({
+          web_fetch: 'auto',
+          workspace_write: 'auto',
+          sandbox_exec: 'ask',
+          external_message: 'always_ask',
+          payment_and_delete: 'always_once',
+        });
+      }
+      if (url === '/api/approvals') return jsonResponse({ items: [] });
+      if (url.startsWith('/api/usage/summary')) {
+        return jsonResponse({
+          range: '30d',
+          items: [],
+          totals: {
+            calls: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_hit_rate: 0,
+            cost_usd: 0,
+          },
+          by_plane: [],
+          by_model: [],
+        });
+      }
+      if (url.startsWith('/api/sync/events')) return jsonResponse({ items: [], next_seq: 1 });
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText('桌前七态原样')).toBeTruthy();
+    });
+
+    // 1. Non-blocking slip does NOT freeze portrait in 'wait'
+    const topBtn = document.querySelector('.top-companion-trigger') as HTMLElement;
+    expect(topBtn.getAttribute('aria-label')).toContain('正在静心处理');
+
+    // 2. Click gallery tile -> Lightbox opens
+    fireEvent.click(screen.getByText('静候').closest('button')!);
+    expect(document.querySelector('.content-block-lightbox')).toBeTruthy();
+    fireEvent.click(document.querySelector('.content-block-lightbox-close')!);
+
+    // 3. Multi-question card submits structured answers
+    fireEvent.click(screen.getByRole('button', { name: '日程排期' }));
+    const noteInput = screen.getByPlaceholderText('写在这里…');
+    fireEvent.change(noteInput, { target: { value: '加上茶会安排' } });
+    const formSlip = document.querySelector('[data-slip-kind="form"]') as HTMLElement;
+    fireEvent.click(within(formSlip).getByRole('button', { name: '寄出' }));
+    await waitFor(() => {
+      expect(resolvedCardBodies.length).toBeGreaterThanOrEqual(1);
+    });
+    expect(resolvedCardBodies[0]?.answers).toEqual({ q1: 'plan', q2: '加上茶会安排' });
+
+    // 4. WorkerDockPill steers live run cleanly while Composer stays enabled for parallel messages
+    fireEvent.click(document.querySelector('.worker-dock-pill')!);
+    const steerInput = screen.getByPlaceholderText('顺手补充一句要求…');
+    fireEvent.change(steerInput, { target: { value: '顺便支持百分比' } });
+    fireEvent.click(screen.getByRole('button', { name: '递给台下' }));
+    await waitFor(() => {
+      expect(steeredPayloads.some((p) => p.instruction === '顺便支持百分比')).toBe(true);
+    });
+
+    // 5. Composer allows sending message directly while run is active with delivery_intent='steer'
+    const composer = document.querySelector('#ailoraComposer') as HTMLTextAreaElement;
+    expect(composer.disabled).toBe(false);
+    fireEvent.change(composer, { target: { value: '把色调也换暖一点' } });
+    fireEvent.click(screen.getByRole('button', { name: '寄出' }));
+    await waitFor(() => {
+      expect(postedPayloads.some((p) => p.delivery_intent === 'steer')).toBe(true);
+    });
   });
 });

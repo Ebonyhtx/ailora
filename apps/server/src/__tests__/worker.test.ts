@@ -1,0 +1,533 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { MockLanguageModelV4 } from 'ai/test';
+import { describe, expect, it } from 'vitest';
+import { ApprovalGate } from '../approval/index.js';
+import type { HostHttpConnector } from '../capabilities/index.js';
+import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
+import { ModelGateway } from '../llm/index.js';
+import { RunStore, createSqliteFallbackDeskBridge } from '../orchestrator/index.js';
+import { SealedVault, SecretRedactor } from '../vault/index.js';
+import {
+  BuiltinGeneralWorkerAdapter,
+  HttpAgentWorkerAdapter,
+  WorkerRegistry,
+  applyFuzzyPatchHunk,
+  containsCspBlockedEval,
+  createBuiltinWorkerTools,
+  createDefaultExternalAdapters,
+  spillLargeToolOutput,
+} from '../worker/index.js';
+
+function setupWorkerHarness() {
+  const dir = mkdtempSync(join(tmpdir(), 'ailora-worker-test-'));
+  const db = openAiloraDatabase({ dbPath: ':memory:' });
+  runMigrations(db);
+  const vault = new SealedVault(join(dir, 'vault.enc'), new SecretRedactor());
+  vault.create('worker-test-master-key');
+  vault.setSecret('cred://openai', 'sk-worker-test');
+
+  const gateway = new ModelGateway({
+    db,
+    vault,
+    catalog: {
+      balanced: [
+        {
+          provider: 'openai',
+          modelId: 'gpt-4o',
+          credentialHandle: 'cred://openai',
+          inputCostPer1M: 2.5,
+          outputCostPer1M: 10,
+        },
+      ],
+    },
+    resolveLanguageModel: () =>
+      new MockLanguageModelV4({
+        doGenerate: async () => ({
+          content: [{ type: 'text', text: 'Completed worker turn.' }],
+          finishReason: { unified: 'stop', raw: 'stop' },
+          usage: {
+            inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+            outputTokens: { total: 5, text: 5, reasoning: 0 },
+          },
+          warnings: [],
+        }),
+      }),
+  });
+
+  const runStore = new RunStore(db);
+  const approvalGate = new ApprovalGate(db);
+  const spawned = runStore.spawnRun({
+    schema_version: '1.0',
+    idempotency_key: 'wk_test_seed',
+    trace_id: 'tr_worker',
+    thread_id: 'thread_main',
+    session_key: 'ailora:web:thread_main',
+    title: 'Test Worker Task',
+    intent: 'Execute general workspace operations safely',
+    acceptance_criteria: ['Write output cleanly'],
+    mode: 'react',
+    credential_scope: [],
+    constraints: { max_rounds: 6, max_cost_usd: 1.0, timeout_ms: 120_000, durability: 'async' },
+    input_refs: [],
+  });
+
+  return {
+    dir,
+    db,
+    vault,
+    gateway,
+    runStore,
+    approvalGate,
+    runId: spawned.run.id,
+    cleanup() {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+describe('M1 Peer Worker Runtime & 12 Universal Core Tools', () => {
+  it('supports 4-tier fuzzy patch matching and rejects ambiguous blocks cleanly', () => {
+    // Tier 1: Exact substring
+    const t1 = applyFuzzyPatchHunk('line A\nline B\nline C', {
+      target: 'line B',
+      replacement: 'LINE B2',
+    });
+    expect(t1.ok).toBe(true);
+    if (t1.ok) {
+      expect(t1.result.matchTier).toBe(1);
+      expect(t1.result.content).toBe('line A\nLINE B2\nline C');
+    }
+
+    // Tier 2: Line-trimmed match
+    const t2 = applyFuzzyPatchHunk('function alpha() {\n    const x = 1;   \n}', {
+      target: 'function alpha() {\nconst x = 1;\n}',
+      replacement: 'function alpha() {\n    const x = 42;\n}',
+    });
+    expect(t2.ok).toBe(true);
+    if (t2.ok) {
+      expect(t2.result.matchTier).toBe(2);
+      expect(t2.result.content).toContain('const x = 42');
+    }
+
+    // Tier 3: Relative indent normalized disambiguates nested blocks
+    const t3 = applyFuzzyPatchHunk(
+      '      if (ok) {\n        run();\n      }\n      if (ok) {\n          run();\n      }',
+      {
+        target: '  if (ok) {\n    run();\n  }',
+        replacement: 'if (ok) {\n  runFast();\n}',
+      },
+    );
+    expect(t3.ok).toBe(true);
+    if (t3.ok) {
+      expect(t3.result.matchTier).toBe(3);
+      expect(t3.result.content).toContain('      if (ok) {\n        runFast();\n      }');
+    }
+
+    // Tier 4: Anchored head/tail block match (>= 3 lines)
+    const t4 = applyFuzzyPatchHunk(
+      'startBlock();\n  oldMiddleOne();\n  oldMiddleTwo();\nendBlock();',
+      {
+        target: 'startBlock();\n  staleMiddle();\n  otherMiddle();\nendBlock();',
+        replacement: 'startBlock();\n  freshMiddle();\nendBlock();',
+      },
+    );
+    expect(t4.ok).toBe(true);
+    if (t4.ok) {
+      expect(t4.result.matchTier).toBe(4);
+      expect(t4.result.content).toBe('startBlock();\n  freshMiddle();\nendBlock();');
+    }
+
+    // Strict ambiguity rejection
+    const amb = applyFuzzyPatchHunk('item\nother\nitem', {
+      target: 'item',
+      replacement: 'changed',
+    });
+    expect(amb.ok).toBe(false);
+  });
+
+  it('spills outputs exceeding 2000 lines or 50 KiB onto task disk', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-spill-'));
+    try {
+      const small = spillLargeToolOutput({
+        dataDir: dir,
+        runId: 'run_s1',
+        toolName: 'read',
+        content: 'short text',
+      });
+      expect(small.spilled).toBe(false);
+      expect(small.text).toBe('short text');
+
+      const huge = Array.from({ length: 2500 }, (_, i) => `row-${i + 1}`).join('\n');
+      const spilled = spillLargeToolOutput({
+        dataDir: dir,
+        runId: 'run_s1',
+        toolName: 'grep',
+        content: huge,
+      });
+      expect(spilled.spilled).toBe(true);
+      expect(spilled.spillRelPath).toContain('tasks/run_s1/tool-outputs/');
+      expect(existsSync(join(dir, spilled.spillRelPath!))).toBe(true);
+      expect(readFileSync(join(dir, spilled.spillRelPath!), 'utf8')).toBe(huge);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('exposes the 12 universal tools + finish, performs atomic multi-hunk rollback, and caps subagent depth <= 2', async () => {
+    const h = setupWorkerHarness();
+    try {
+      const { tools, state } = createBuiltinWorkerTools(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_worker',
+          title: 'Tool Contract Test',
+          intent: 'Test tools',
+          mode: 'react',
+          adapter: 'builtin',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 6,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+          spawnChildTask: async ({ title }) => ({ runId: `child_${title}`, status: 'queued' }),
+        },
+      );
+
+      expect(Object.keys(tools)).toEqual([
+        'read',
+        'write',
+        'edit',
+        'glob',
+        'grep',
+        'shell',
+        'web_fetch',
+        'web_search',
+        'browser',
+        'mcp_call',
+        'spawn_subagent',
+        'ask_user',
+        'finish',
+      ]);
+
+      type Exec = (input: unknown) => Promise<unknown>;
+      const exec = (t: { execute?: unknown }, input: unknown) => (t.execute as Exec)(input);
+
+      // Write -> Read -> Preflight fail-all rollback on bad hunk #2
+      const wRes = (await exec(tools.write!, {
+        path: 'app.html',
+        content: '<!DOCTYPE html><html><body><h1>Hi</h1></body></html>',
+      })) as { ok: boolean; content_hash: string };
+      expect(wRes.ok).toBe(true);
+
+      const failedMultiEdit = (await exec(tools.edit!, {
+        path: 'app.html',
+        expected_hash: wRes.content_hash,
+        hunks: [
+          { target: '<h1>Hi</h1>', replacement: '<h1>Updated</h1>' },
+          { target: 'NON_EXISTENT_BLOCK', replacement: 'x' },
+        ],
+      })) as { ok: boolean };
+      expect(failedMultiEdit.ok).toBe(false);
+      // File untouched because hunk #2 failed preflight!
+      const readRes = (await exec(tools.read!, { path: 'app.html' })) as { content: string };
+      expect(readRes.content).toContain('<h1>Hi</h1>');
+
+      // Browser smoke check passes on clean HTML
+      const smoke = (await exec(tools.browser!, {
+        action: 'smoke_test_html',
+        html_path: 'app.html',
+      })) as { ok: boolean };
+      expect(smoke.ok).toBe(true);
+
+      // Finish writes RESULT.md
+      const fin = (await exec(tools.finish!, {
+        summary: 'All workspace files verified.',
+        deliverable_paths: ['app.html'],
+      })) as { ok: boolean; deliverables_count: number };
+      expect(fin.ok).toBe(true);
+      expect(state.finishAccepted).toBe(true);
+      expect(existsSync(join(h.dir, `tasks/${h.runId}/RESULT.md`))).toBe(true);
+
+      // Depth-2 subagent limit guard
+      withImmediateTx(h.db, () => {
+        h.db
+          .prepare(
+            `INSERT INTO runs (
+               id, thread_id, parent_run_id, idempotency_key, trace_id, title, mode,
+               status, current_round, max_rounds, created_at, updated_at
+             ) VALUES
+             ('run_d1', 'thread_main', ?, 'k_d1', 'tr1', 'd1', 'react', 'running', 0, 4, '2026-12-12T00:00:00Z', '2026-12-12T00:00:00Z'),
+             ('run_d2', 'thread_main', 'run_d1', 'k_d2', 'tr2', 'd2', 'react', 'running', 0, 4, '2026-12-12T00:00:00Z', '2026-12-12T00:00:00Z')`,
+          )
+          .run(h.runId);
+      });
+
+      const deepTools = createBuiltinWorkerTools(
+        {
+          runId: 'run_d2',
+          threadId: 'thread_main',
+          traceId: 'tr2',
+          title: 'Depth2',
+          intent: 'Try nesting beyond depth 2',
+          mode: 'react',
+          adapter: 'builtin',
+          acceptanceCriteria: [],
+          workspaceSubdir: 'tasks/run_d2',
+          maxRounds: 4,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+          spawnChildTask: async ({ title }) => ({ runId: `child_${title}`, status: 'queued' }),
+        },
+      );
+      const blockedSub = (await exec(deepTools.tools.spawn_subagent!, {
+        title: 'depth3',
+        intent: 'should block',
+      })) as { ok: boolean; error?: string };
+      expect(blockedSub.ok).toBe(false);
+      expect(blockedSub.error).toContain('depth');
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('executes interactive apps with mid-flight steers in BuiltinGeneralWorkerAdapter and registers peer external adapters', async () => {
+    const h = setupWorkerHarness();
+    let steerQueue = [
+      {
+        id: 's1',
+        runId: h.runId,
+        instruction: '加上清零按钮 AC',
+        receivedAt: '2026-12-12T00:00:00Z',
+      },
+    ];
+    let publishedHtml = '';
+
+    try {
+      const adapter = new BuiltinGeneralWorkerAdapter();
+      const result = await adapter.execute(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_calc',
+          title: '计算器',
+          intent: '做一个可交互四则计算器',
+          mode: 'react',
+          adapter: 'builtin',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 4,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+          metadata: { task_kind: 'interactive_app' },
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => {
+            const drained = steerQueue;
+            steerQueue = [];
+            return drained;
+          },
+          deskBridge: {
+            applyAvatarPack: () => ({ packId: 'default', displayName: 'Ailora' }),
+            publishBoard: (input) => {
+              publishedHtml = input.html;
+              return { boardId: 'brd_calc', libraryItemId: 'lib_calc', slug: 'calc' };
+            },
+            publishLibraryItem: () => ({ libraryItemId: 'lib_x', storagePath: 'library/x.md' }),
+            emitInteractionCard: () => ({ cardId: 'crd_x', messageId: 'msg_x' }),
+            flushEvents: () => undefined,
+          },
+        },
+      );
+
+      expect(result.status).toBe('completed');
+      expect(result.acceptancePassed).toBe(true);
+      expect(publishedHtml).toContain('evalExpr');
+      expect(containsCspBlockedEval(publishedHtml)).toBe(false);
+
+      // Verify peer external adapter registry & HttpAgentWorkerAdapter
+      const registry = new WorkerRegistry();
+      registry.register(adapter);
+      for (const ext of createDefaultExternalAdapters()) {
+        registry.register(ext);
+      }
+      expect(registry.listAdapters().map((a) => a.kind)).toEqual([
+        'builtin',
+        'codex',
+        'claude_code',
+        'acp',
+        'http_agent',
+      ]);
+
+      let capturedBody = '';
+      const httpAdapter = new HttpAgentWorkerAdapter('https://agent.example.com/hook');
+      const fakeHttp = {
+        execute: async (opts: { body?: string }) => {
+          capturedBody = opts.body ?? '';
+          return {
+            status: 200,
+            finalUrl: 'https://agent.example.com/hook',
+            headers: {},
+            bodyText: 'External done.',
+          };
+        },
+      } as unknown as HostHttpConnector;
+
+      const extRes = await httpAdapter.execute(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_ext',
+          title: 'External Run',
+          intent: 'Delegate to webhook agent',
+          mode: 'react',
+          adapter: 'http_agent',
+          acceptanceCriteria: ['Return summary'],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 2,
+          maxCostUsd: 0.5,
+          timeoutMs: 30_000,
+          inputRefs: [],
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          httpConnector: fakeHttp,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+        },
+      );
+      expect(extRes.status).toBe('completed');
+      expect(extRes.summary).toBe('External done.');
+      expect(JSON.parse(capturedBody).title).toBe('External Run');
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('updates existing interactive boards in place preserving state and publishes write deliverables immediately', async () => {
+    const h = setupWorkerHarness();
+    try {
+      const bridge = createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined);
+      const created = bridge.publishBoard({
+        runId: h.runId,
+        title: '极简计算器',
+        summary: 'v1',
+        appMode: 'interactive',
+        html: '<html><body><h1>v1</h1></body></html>',
+      });
+      // Seed persisted state on existing board
+      withImmediateTx(h.db, () => {
+        const row = h.db
+          .prepare('SELECT config_json FROM boards WHERE id = ?')
+          .get(created.boardId) as { config_json: string };
+        const cfg = JSON.parse(row.config_json) as Record<string, unknown>;
+        cfg['state'] = { lastResult: '42' };
+        h.db
+          .prepare('UPDATE boards SET config_json = ? WHERE id = ?')
+          .run(JSON.stringify(cfg), created.boardId);
+      });
+
+      const updated = bridge.publishBoard({
+        boardId: created.boardId,
+        runId: h.runId,
+        title: '极简计算器',
+        summary: 'v2 edit',
+        appMode: 'interactive',
+        html: '<html><body><h1>v2</h1></body></html>',
+      });
+      expect(updated.boardId).toBe(created.boardId);
+      expect(updated.libraryItemId).toBe(created.libraryItemId);
+
+      const boardRows = h.db.prepare('SELECT id, config_json FROM boards').all() as Array<{
+        id: string;
+        config_json: string;
+      }>;
+      expect(boardRows).toHaveLength(1);
+      const cfgAfter = JSON.parse(boardRows[0]!.config_json) as {
+        html: string;
+        state: Record<string, unknown>;
+      };
+      expect(cfgAfter.html).toContain('<h1>v2</h1>');
+      expect(cfgAfter.state).toEqual({ lastResult: '42' });
+
+      // Test immediate collection publishing from write tool without finish()
+      const publishedItems: string[] = [];
+      const { tools, state } = createBuiltinWorkerTools(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_pub',
+          title: 'Write Publish Test',
+          intent: 'Write markdown into collection',
+          mode: 'react',
+          adapter: 'builtin',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 4,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+          deskBridge: {
+            ...bridge,
+            publishLibraryItem: (input) => {
+              const res = bridge.publishLibraryItem(input);
+              publishedItems.push(res.libraryItemId);
+              return res;
+            },
+          },
+        },
+      );
+      type Exec = (input: unknown) => Promise<unknown>;
+      const wOut = (await (tools.write!.execute as Exec)({
+        path: '窗边茶烟.md',
+        content: '# 窗边茶烟\n\n一盏淡茶。',
+        artifact_title: '窗边茶烟.md',
+        publish_to_collection: true,
+      })) as { ok: boolean; published_library_item_id?: string };
+      expect(wOut.ok).toBe(true);
+      expect(wOut.published_library_item_id).toBeTruthy();
+      expect(publishedItems).toHaveLength(1);
+      expect(state.deliverables.some((d) => Boolean(d.libraryItemId))).toBe(true);
+    } finally {
+      h.cleanup();
+    }
+  });
+});

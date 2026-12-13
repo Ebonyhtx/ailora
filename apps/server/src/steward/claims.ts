@@ -569,7 +569,7 @@ export class MemorySteward {
 
     const isLowSignalTurn =
       trimmed.length < 8 ||
-      /^(?:\/[a-z]+|你好|哈喽|早上?好|午安|晚安|在吗|试试|测试|好|好的|行|可以|先不设提醒|先不用|不用了|嗯|了解|明白|知道了|收到|谢谢|多谢|按等号.*|你怎么没反应.*|ok|yes|no)[。.!！?？\s]*$/i.test(
+      /^(?:\/[a-z]+|你好|哈喽|早上?好|午安|晚安|在吗|试试|测试|好|好的|行|可以|先不设提醒|先不用|不用了|嗯|了解|明白|知道了|收到|谢谢|多谢|按等号.*|你怎么没反应.*|按钮没反应.*|ok|yes|no)[。.!！?？\s]*$/i.test(
         trimmed,
       );
     if (!this.gateway || isMemoryPaused(this.db) || isLowSignalTurn) {
@@ -584,6 +584,7 @@ export class MemorySteward {
       tier: 'fast_cheap',
       scenario: 'steward',
       plane: 'steward',
+      layer: 'attention',
       traceId: input.traceId,
       maxOutputTokens: 256,
       disableReasoning: true,
@@ -616,27 +617,60 @@ export class MemorySteward {
       return { capturedSpark, extractedClaims: [] };
     }
 
+    const SECRET_LEAK_RE =
+      /(?:sk-[a-zA-Z0-9_-]{10,}|ghp_[a-zA-Z0-9]{16,}|AIza[a-zA-Z0-9_-]{16,}|Bearer\s+[a-zA-Z0-9._-]{10,}|-----BEGIN\s+[A-Z ]*PRIVATE KEY-----|cred:\/\/[a-z0-9_-]+)/i;
+    const TRANSIENT_NOISE_RE =
+      /^(?:先不设提醒|先不用|不用了|好|好的|收到|谢谢|测试|按等号.*|你怎么没反应.*|按钮没反应.*)$/i;
+    const VALID_TOPICS = new Set<ClaimTopic>([
+      'preference',
+      'fact',
+      'person',
+      'group',
+      'rule',
+      'project',
+    ]);
+
     const extractedClaims: ClaimRow[] = [];
     for (const item of candidates) {
       if (!item || typeof item.text !== 'string' || typeof item.source_quote !== 'string') continue;
       const cleanText = item.text.trim();
-      if (cleanText.length < 8) continue;
-      if (!input.userText.includes(item.source_quote)) {
-        // Two-stage provenance verifier: reject claims whose quote does not appear in source turn.
-        continue;
-      }
-      const dup = this.db
-        .prepare(
-          "SELECT id FROM claims WHERE status = 'active' AND topic = ? AND LOWER(TRIM(text)) = LOWER(?) LIMIT 1",
-        )
-        .get(item.topic, cleanText) as { id: string } | undefined;
-      if (dup) {
-        continue;
-      }
+      const normalizedQuote = item.source_quote.trim();
+
+      // Gate 1: Semantic length threshold (>=8, or >=4 for named persons)
+      const minLen = item.topic === 'person' ? 4 : 8;
+      if (cleanText.replace(/[\s，。！？,.!?]/g, '').length < minLen) continue;
+
+      // Gate 2: Reject transient acknowledgements & ephemeral bug reports
+      if (TRANSIENT_NOISE_RE.test(cleanText) || TRANSIENT_NOISE_RE.test(normalizedQuote)) continue;
+
+      // Gate 3: Secret-redaction guard (never persist raw keys/tokens/handles into memory)
+      if (SECRET_LEAK_RE.test(cleanText) || SECRET_LEAK_RE.test(normalizedQuote)) continue;
+
+      // Gate 4: Two-stage verbatim provenance check
+      if (!normalizedQuote || !input.userText.includes(item.source_quote)) continue;
+
+      // Gate 5: Valid topic & tier normalization
+      if (!VALID_TOPICS.has(item.topic)) continue;
+      const normalizedTier: ClaimTier = item.tier === 'core' ? 'core' : 'archival';
+
+      // Gate 6: Active exact & near-duplicate guard
+      const existingActive = this.db
+        .prepare("SELECT text FROM claims WHERE status = 'active' AND topic = ?")
+        .all(item.topic) as Array<{ text: string }>;
+      const lowered = cleanText.toLowerCase();
+      const isDuplicate = existingActive.some((row) => {
+        const prev = row.text.trim().toLowerCase();
+        return (
+          prev === lowered ||
+          (prev.length >= 12 && (prev.includes(lowered) || lowered.includes(prev)))
+        );
+      });
+      if (isDuplicate) continue;
+
       const created = this.upsertClaim({
         topic: item.topic,
-        tier: item.tier ?? 'archival',
-        text: item.text.trim(),
+        tier: normalizedTier,
+        text: cleanText,
         sourceMessageId: input.messageId,
         sourceQuote: item.source_quote,
         actor: 'steward',

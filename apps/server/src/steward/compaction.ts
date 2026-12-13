@@ -141,8 +141,8 @@ export class ThreadCompactor {
     }
 
     const safeWindow = Math.max(8_192, contextWindow);
-    const softLimitTokens = Math.min(Math.floor(safeWindow * 0.55), 48_000);
-    const hardLimitTokens = Math.min(Math.floor(safeWindow * 0.75), 72_000);
+    const softLimitTokens = Math.min(Math.floor(safeWindow * 0.65), 64_000);
+    const hardLimitTokens = Math.min(Math.floor(safeWindow * 0.9), 96_000);
     const uncompactedCount = rows.length;
 
     return {
@@ -186,7 +186,7 @@ export class ThreadCompactor {
       .map((r) => ({ role: r.role, text: extractReadableText(r.content_json) }))
       .filter((r) => r.text.length > 0);
 
-    const transcript = normalizedSpan
+    const fullTranscript = normalizedSpan
       .map((item) => `${item.role === 'user' ? 'User' : 'Ailora'}: ${item.text.slice(0, 1200)}`)
       .join('\n')
       .slice(0, 28_000);
@@ -194,28 +194,43 @@ export class ThreadCompactor {
     const priorMd = priorSummary?.summary_md?.trim() ?? '';
     let mergedSummary = buildExtractiveFallbackSummary(priorMd, normalizedSpan);
 
-    if (this.gateway && this.gateway.isTierReady('fast_cheap') && transcript.length > 0) {
-      try {
-        const gen = await this.gateway.generateText({
-          tier: 'fast_cheap',
-          scenario: 'steward',
-          plane: 'steward',
-          traceId: input.traceId,
-          disableReasoning: true,
-          maxOutputTokens: 1200,
-          system: [
-            'You are consolidating earlier turns of a personal dialogue into a concise, accurate continuity note in Markdown.',
-            'Preserve decisions, user preferences, active watch items, named documents/apps, constraints, and unresolved questions.',
-            'Merge with any prior summary smoothly without inventing facts or repeating pleasantries.',
-          ].join(' '),
-          prompt: `${priorMd ? `Prior summary:\n${priorMd}\n\n` : ''}Newer turns to fold in:\n${transcript}`,
-        });
-        const cleaned = gen.text.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '').trim();
-        if (cleaned.length >= 24) {
-          mergedSummary = cleaned.slice(0, 4800);
+    if (this.gateway && this.gateway.isTierReady('fast_cheap') && fullTranscript.length > 0) {
+      const shrinkFactors = [1.0, 0.85, 0.7, 0.5, 0.35];
+      for (const factor of shrinkFactors) {
+        const slicedTranscript =
+          factor >= 1
+            ? fullTranscript
+            : fullTranscript.slice(-Math.max(400, Math.floor(fullTranscript.length * factor)));
+        try {
+          const gen = await this.gateway.generateText({
+            tier: 'fast_cheap',
+            scenario: 'steward',
+            plane: 'steward',
+            layer: 'attention',
+            cacheKey: 'ailora:attention:compact:v1',
+            traceId: input.traceId,
+            disableReasoning: true,
+            maxOutputTokens: 1200,
+            system: [
+              'You are consolidating earlier turns of a personal dialogue into a concise, accurate continuity note in Markdown.',
+              'Preserve decisions, user preferences, active watch items, named documents/apps, constraints, and unresolved questions.',
+              'Merge with any prior summary smoothly without inventing facts or repeating pleasantries.',
+            ].join(' '),
+            prompt: `${priorMd ? `Prior summary:\n${priorMd}\n\n` : ''}Newer turns to fold in:\n${slicedTranscript}`,
+          });
+          const cleaned = gen.text.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '').trim();
+          if (cleaned.length >= 24) {
+            mergedSummary = cleaned.slice(0, 4800);
+          }
+          break;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const isOverflow = /(?:context|token|length|too long|maximum|limit)/i.test(msg);
+          if (!isOverflow || factor === shrinkFactors.at(-1)) {
+            // Extractive fallback remains in place safely
+            break;
+          }
         }
-      } catch {
-        // Extractive fallback remains in place safely
       }
     }
 

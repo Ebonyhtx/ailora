@@ -32,6 +32,10 @@ export interface RunRow {
   readonly forked_from_checkpoint_id: string | null;
   readonly lease_owner: string | null;
   readonly lease_expires_at: string | null;
+  readonly worker_adapter?: string | undefined;
+  readonly acceptance_criteria_json?: string | undefined;
+  readonly dispatch_mode?: string | undefined;
+  readonly summary_md?: string | null | undefined;
   readonly created_at: string;
   readonly updated_at: string;
   readonly completed_at: string | null;

@@ -20,6 +20,7 @@ import {
   MemorySteward,
   ThreadCompactor,
   estimateTextTokens,
+  runMemoryDreaming,
   runNightlyHousekeeping,
 } from '../steward/index.js';
 import { SealedVault } from '../vault/index.js';
@@ -425,6 +426,220 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       expect(memRow.content_md).toContain('喜欢素笺纸墨与柔和动画');
       expect(memRow.content_md).toContain('每日读书笔记');
       expect(memRow.content_md).not.toContain('先不设提醒');
+    } finally {
+      db.close();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces 6-gate secret filter, progressive compaction shrink, dreaming stages, quiet-hours NO_REPLY & clean Day-0 MEMORY.md', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const dataDir = mkdtempSync(join(tmpdir(), 'ailora-m3-steward-'));
+    try {
+      runMigrations(db);
+      const vault = new SealedVault(join(dataDir, 'vault.enc'));
+      vault.create('m3-steward-master-key-1234');
+
+      // 1. Clean Day-0 MEMORY.md has no fabricated default preference
+      const blankSteward = new MemorySteward(db);
+      const projector = new IdentityAndMarkdownProjector(db, blankSteward);
+      projector.syncThreeIdentityDocs({ displayName: 'Ailora' }, '2026-12-12T08:00:00.000Z');
+      const day0Mem = db
+        .prepare("SELECT content_md FROM identity_docs WHERE doc_key = 'MEMORY.md'")
+        .get() as { content_md: string };
+      expect(day0Mem.content_md).toContain('暂无固定偏好');
+      expect(day0Mem.content_md).not.toContain('以中文为主');
+
+      // 2. 6-gate claim extractor rejects secret leaks and transient noise
+      let compactAttempt = 0;
+      const gateway = new ModelGateway({
+        db,
+        vault,
+        catalog: {
+          fast_cheap: [
+            {
+              provider: 'openai',
+              modelId: 'mini',
+              credentialHandle: 'cred://openai',
+              inputCostPer1M: 0,
+              outputCostPer1M: 0,
+            },
+          ],
+        },
+        resolveLanguageModel: () =>
+          new MockLanguageModelV4({
+            doGenerate: async (opts) => {
+              const promptStr = JSON.stringify(opts.prompt);
+              if (promptStr.includes('Newer turns to fold in')) {
+                compactAttempt += 1;
+                if (compactAttempt === 1) {
+                  throw new Error('Request exceeds context token limit');
+                }
+                return {
+                  content: [{ type: 'text', text: '### 渐进压缩摘要\n- 保留近期决定与习惯。' }],
+                  finishReason: { unified: 'stop', raw: 'stop' },
+                  usage: {
+                    inputTokens: { total: 40, noCache: 40, cacheRead: 0, cacheWrite: 0 },
+                    outputTokens: { total: 20, text: 20, reasoning: 0 },
+                  },
+                  warnings: [],
+                };
+              }
+              return {
+                content: [
+                  {
+                    type: 'text',
+                    text: JSON.stringify([
+                      {
+                        topic: 'fact',
+                        tier: 'core',
+                        text: '用户的备用密钥是 sk-liveSecretToken9988776655',
+                        source_quote: 'sk-liveSecretToken9988776655',
+                      },
+                      {
+                        topic: 'rule',
+                        tier: 'archival',
+                        text: '先不设提醒',
+                        source_quote: '先不设提醒',
+                      },
+                      {
+                        topic: 'preference',
+                        tier: 'archival',
+                        text: '用户喜欢在清晨喝一杯手冲美式咖啡并写晨记',
+                        source_quote: '清晨喝一杯手冲美式咖啡',
+                      },
+                    ]),
+                  },
+                ],
+                finishReason: { unified: 'stop', raw: 'stop' },
+                usage: {
+                  inputTokens: { total: 40, noCache: 40, cacheRead: 0, cacheWrite: 0 },
+                  outputTokens: { total: 20, text: 20, reasoning: 0 },
+                },
+                warnings: [],
+              };
+            },
+          }),
+      });
+
+      const steward = new MemorySteward(db, gateway);
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+           VALUES ('msg_sec_1', 'thread_main', 'user', '{"text":"turn"}', '2026-12-12T08:10:00.000Z')`,
+        ).run();
+      });
+
+      const ext = await steward.processTurnAsync({
+        traceId: 'tr_6gate',
+        threadId: 'thread_main',
+        messageId: 'msg_sec_1',
+        userText:
+          '我习惯清晨喝一杯手冲美式咖啡，顺便记下密钥 sk-liveSecretToken9988776655，今天先不设提醒',
+      });
+      expect(ext.extractedClaims).toHaveLength(1);
+      expect(ext.extractedClaims[0]?.text).toContain('手冲美式咖啡');
+
+      // 3. Progressive compaction shrink on simulated overflow
+      withImmediateTx(db, () => {
+        const ins = db.prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+           VALUES (?, 'thread_main', ?, ?, ?)`,
+        );
+        for (let i = 1; i <= 32; i += 1) {
+          ins.run(
+            `mc_prog_${i}`,
+            i % 2 === 1 ? 'user' : 'ailora',
+            JSON.stringify({ text: `Long technical discussion message item #${i} `.repeat(4) }),
+            `2026-12-12T09:${String(i).padStart(2, '0')}:00.000Z`,
+          );
+        }
+      });
+      const compactor = new ThreadCompactor(db, gateway);
+      const compactRes = await compactor.compactThread({
+        threadId: 'thread_main',
+        traceId: 'tr_shrink',
+        force: true,
+      });
+      expect(compactRes.compacted).toBe(true);
+      expect(compactAttempt).toBe(2);
+
+      // 4. Dreaming stages (deep promotion + rem reflection file)
+      steward.upsertClaim({
+        topic: 'fact',
+        tier: 'archival',
+        text: '用户在周末偏爱整理书桌与摄影胶片',
+        sourceQuote: '周末偏爱整理书桌',
+        salience: 0.92,
+      });
+      const remRes = await runMemoryDreaming({
+        db,
+        dataDir,
+        mode: 'rem',
+        nowIso: '2026-12-12T22:00:00.000Z',
+      });
+      expect(remRes.status).toBe('completed');
+      expect(remRes.promotedCount).toBeGreaterThanOrEqual(1);
+      expect(remRes.reflectionsWritten).toBe(1);
+      expect(remRes.reflectionPath && existsSync(remRes.reflectionPath)).toBe(true);
+      expect(readFileSync(remRes.reflectionPath!, 'utf8')).toContain(
+        '<!-- provenance: inferred -->',
+      );
+      const dreamRows = db.prepare('SELECT stage, status FROM memory_dream_runs').all() as Array<{
+        stage: string;
+        status: string;
+      }>;
+      expect(dreamRows.some((r) => r.stage === 'rem' && r.status === 'completed')).toBe(true);
+
+      // 5. Quiet-hours NO_REPLY suppression + reconcileRunCompletion
+      withImmediateTx(db, () => {
+        db.prepare("UPDATE user_state SET timezone = 'Asia/Shanghai' WHERE id = 1").run();
+        db.prepare(
+          `INSERT INTO system_meta (key, value, updated_at) VALUES ('ui_prefs_v1', ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        ).run(
+          JSON.stringify({
+            font_scale: 'comfortable',
+            quiet_hours_enabled: true,
+            quiet_hours_start: '23:00',
+            quiet_hours_end: '07:30',
+            proactive_reminders_enabled: true,
+            max_proactive_per_day: 25,
+          }),
+          '2026-12-12T22:00:00.000Z',
+        );
+        db.prepare(
+          `INSERT INTO runs (
+             id, thread_id, idempotency_key, trace_id, title, mode, status,
+             max_rounds, max_cost_usd, timeout_ms, durability, created_at, updated_at
+           ) VALUES ('run_att_1', 'thread_main', 'ik_att_1', 'tr_att_1', '晨报整理完成', 'react',
+                     'completed', 4, 1.0, 60000, 'async', '2026-12-12T10:00:00.000Z', '2026-12-12T10:00:00.000Z')`,
+        ).run();
+        db.prepare(
+          `INSERT INTO router_signals (
+             id, lane, source_layer, signal_type, thread_id, run_id, payload_json,
+             status, available_at, created_at, updated_at
+           ) VALUES ('sig_att_done', 'background', 'worker', 'attention.run_completed',
+                     'thread_main', 'run_att_1', '{"title":"晨报整理完成","status":"completed"}',
+                     'pending', '2026-12-12T15:30:00.000Z', '2026-12-12T15:30:00.000Z', '2026-12-12T15:30:00.000Z')`,
+        ).run();
+      });
+
+      const triage = new AttentionTriageEngine(db);
+      // 15:30 UTC == 23:30 Asia/Shanghai (inside 23:00-07:30 quiet hours) -> NO_REPLY archive
+      const quietSuppressed = triage.evaluateAndEnqueue({
+        kind: 'run_alert',
+        refId: 'run_quiet',
+        title: '夜间不紧急提醒',
+        urgency: 0.72,
+        actionability: 0.9,
+        nowIso: '2026-12-12T15:30:00.000Z',
+      });
+      expect(quietSuppressed.surface_target).toBe('archive');
+
+      // Daytime (10:00 Asia/Shanghai == 02:00 UTC) consumes pending run completion signal
+      const reconciled = triage.reconcileRunCompletion('run_att_1', '2026-12-12T02:00:00.000Z');
+      expect(reconciled).toHaveLength(1);
     } finally {
       db.close();
       rmSync(dataDir, { recursive: true, force: true });

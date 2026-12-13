@@ -16,15 +16,24 @@ import type {
 
 export const CATALOG_META_KEY = 'llm_catalog_v1';
 export const MODEL_PROFILES_META_KEY = 'llm_profiles_v1';
+export const PROVIDERS_V2_META_KEY = 'llm_providers_v2';
 
-export const ReasoningEffortSchema = z.enum(['default', 'off', 'low', 'medium', 'high']);
+export const ReasoningEffortSchema = z.enum([
+  'default',
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+]);
 export const ApiProtocolSchema = z.enum([
   'openai_responses',
   'openai_chat',
   'anthropic_messages',
   'google_genai',
 ]);
-export const ModelKindSchema = z.enum(['chat', 'embedding', 'image']);
+export const ModelKindSchema = z.enum(['chat', 'embedding', 'image', 'video']);
 export const ModelCapabilitiesSchema = z
   .object({
     vision: z.boolean().optional(),
@@ -40,6 +49,7 @@ export const ModelCapabilitiesSchema = z
 export const ModelRouteCandidateSchema = z
   .object({
     provider: z.enum(['openai', 'anthropic', 'google', 'openai_compatible']),
+    templateId: z.string().min(1).max(64).optional(),
     modelId: z.string().min(1).max(160),
     credentialHandle: CredentialHandleSchema,
     baseUrl: z.string().url().optional(),
@@ -47,7 +57,7 @@ export const ModelRouteCandidateSchema = z
     apiProtocol: ApiProtocolSchema.optional(),
     modelKind: ModelKindSchema.optional(),
     contextWindow: z.number().int().min(1024).max(4_000_000).optional(),
-    maxOutputTokens: z.number().int().min(128).max(256_000).optional(),
+    maxOutputTokens: z.number().int().min(128).max(4_000_000).optional(),
     capabilities: ModelCapabilitiesSchema.optional(),
     reasoningEffort: ReasoningEffortSchema.optional(),
     inputCostPer1M: z.number().nonnegative().default(0),
@@ -79,6 +89,7 @@ export const ModelProfileSchema = z
     id: z.string().min(1).max(64),
     name: z.string().min(1).max(80),
     provider: z.enum(['openai', 'anthropic', 'google', 'openai_compatible']),
+    templateId: z.string().min(1).max(64).optional(),
     modelId: z.string().min(1).max(160),
     credentialHandle: CredentialHandleSchema,
     baseUrl: z.string().url().optional(),
@@ -86,7 +97,7 @@ export const ModelProfileSchema = z
     apiProtocol: ApiProtocolSchema.optional(),
     modelKind: ModelKindSchema.optional(),
     contextWindow: z.number().int().min(1024).max(4_000_000).optional(),
-    maxOutputTokens: z.number().int().min(128).max(256_000).optional(),
+    maxOutputTokens: z.number().int().min(128).max(4_000_000).optional(),
     capabilities: ModelCapabilitiesSchema.optional(),
     reasoningEffort: ReasoningEffortSchema.optional(),
     inputCostPer1M: z.number().nonnegative().default(0),
@@ -152,6 +163,68 @@ export const ModelStudioConfigSchema = z
 
 export type ModelStudioConfig = z.infer<typeof ModelStudioConfigSchema>;
 
+// V2 Provider-first Configuration Model (llm_providers_v2)
+export const ModelEntryV2Schema = z
+  .object({
+    id: z.string().min(1).max(64),
+    modelId: z.string().min(1).max(160),
+    label: z.string().min(1).max(80).optional(),
+    kind: ModelKindSchema.default('chat'),
+    contextWindow: z.number().int().min(1024).max(4_000_000).optional(),
+    maxOutputTokens: z.number().int().min(128).max(4_000_000).optional(),
+    capabilities: ModelCapabilitiesSchema.optional(),
+    reasoningEffort: ReasoningEffortSchema.optional(),
+    inputCostPer1M: z.number().nonnegative().default(0),
+    outputCostPer1M: z.number().nonnegative().default(0),
+    cacheReadCostPer1M: z.number().nonnegative().optional(),
+    enabled: z.boolean().default(true),
+  })
+  .strict();
+
+export type ModelEntryV2 = z.infer<typeof ModelEntryV2Schema>;
+
+export const ProviderEntryV2Schema = z
+  .object({
+    id: z.string().min(1).max(64),
+    name: z.string().min(1).max(80),
+    templateId: z.string().min(1).max(64).optional(),
+    providerKind: z.enum(['openai', 'anthropic', 'google', 'openai_compatible']),
+    apiProtocol: ApiProtocolSchema,
+    baseUrl: z.string().url().optional(),
+    credentialHandle: CredentialHandleSchema,
+    allowPrivateHost: z.boolean().optional(),
+    enabled: z.boolean().default(true),
+    models: z.array(ModelEntryV2Schema).max(64),
+  })
+  .strict();
+
+export type ProviderEntryV2 = z.infer<typeof ProviderEntryV2Schema>;
+
+export const LayerAssignmentsV2Schema = z
+  .object({
+    primaryModelRef: z.string().min(1).max(128).nullable().default(null),
+    lightweightModelRef: z.string().min(1).max(128).nullable().optional(),
+    dialogue: z.string().min(1).max(128).nullable().optional(),
+    worker: z.string().min(1).max(128).nullable().optional(),
+    router: z.string().min(1).max(128).nullable().optional(),
+    watch: z.string().min(1).max(128).nullable().optional(),
+    attention: z.string().min(1).max(128).nullable().optional(),
+    quick: z.string().min(1).max(128).nullable().optional(),
+    media: z.string().min(1).max(128).nullable().optional(),
+  })
+  .strict();
+
+export const ProvidersConfigV2Schema = z
+  .object({
+    version: z.literal(2).default(2),
+    providers: z.array(ProviderEntryV2Schema).max(32),
+    assignments: LayerAssignmentsV2Schema,
+    scenarioReasoning: ScenarioReasoningSchema.optional(),
+  })
+  .strict();
+
+export type ProvidersConfigV2 = z.infer<typeof ProvidersConfigV2Schema>;
+
 function normalizeCapabilities(
   caps: z.input<typeof ModelCapabilitiesSchema> | undefined,
 ): ModelCapabilities | undefined {
@@ -175,6 +248,7 @@ function normalizeCandidate(r: z.input<typeof ModelRouteCandidateSchema>): Model
     credentialHandle: r.credentialHandle,
     inputCostPer1M: r.inputCostPer1M ?? 0,
     outputCostPer1M: r.outputCostPer1M ?? 0,
+    ...(r.templateId !== undefined ? { templateId: r.templateId } : {}),
     ...(r.baseUrl !== undefined ? { baseUrl: r.baseUrl } : {}),
     ...(r.allowPrivateHost !== undefined ? { allowPrivateHost: r.allowPrivateHost } : {}),
     ...(r.apiProtocol !== undefined ? { apiProtocol: r.apiProtocol as ApiProtocol } : {}),
@@ -223,6 +297,7 @@ export function synthesizeStudioFromCatalog(catalog: TierCatalog): ModelStudioCo
       inputCostPer1M: c.inputCostPer1M ?? 0,
       outputCostPer1M: c.outputCostPer1M ?? 0,
       reasoningEffort: c.reasoningEffort ?? 'default',
+      ...(c.templateId !== undefined ? { templateId: c.templateId } : {}),
       ...(c.baseUrl !== undefined ? { baseUrl: c.baseUrl } : {}),
       ...(c.allowPrivateHost !== undefined ? { allowPrivateHost: c.allowPrivateHost } : {}),
       ...(c.apiProtocol !== undefined ? { apiProtocol: c.apiProtocol } : {}),
@@ -304,6 +379,8 @@ export function compileStudioToCatalog(
     return ordered.map(profileToCandidate);
   };
 
+  const embeddingProfiles = studio.profiles.filter((p) => p.modelKind === 'embedding');
+
   const compiled: TierCatalog = {
     balanced: pickList(studio.assignments.dialogue, studio.defaultProfileId),
     deep: pickList(studio.assignments.creation, studio.assignments.dialogue),
@@ -311,9 +388,179 @@ export function compileStudioToCatalog(
       studio.assignments.quick ?? studio.assignments.steward,
       studio.assignments.watch,
     ),
-    ...(existingCatalog.embedding ? { embedding: existingCatalog.embedding } : {}),
+    ...(embeddingProfiles.length > 0
+      ? { embedding: embeddingProfiles.map(profileToCandidate) }
+      : existingCatalog.embedding
+        ? { embedding: existingCatalog.embedding }
+        : {}),
   };
   return compiled;
+}
+
+export function synthesizeProvidersV2FromStudio(studio: ModelStudioConfig): ProvidersConfigV2 {
+  const groups = new Map<string, ProviderEntryV2>();
+  const refByProfileId = new Map<string, string>();
+
+  const defaultProtoFor = (p: ModelProfile['provider']): ApiProtocol => {
+    switch (p) {
+      case 'openai':
+        return 'openai_responses';
+      case 'anthropic':
+        return 'anthropic_messages';
+      case 'google':
+        return 'google_genai';
+      case 'openai_compatible':
+        return 'openai_chat';
+    }
+  };
+
+  for (const prof of studio.profiles) {
+    const proto = prof.apiProtocol ?? defaultProtoFor(prof.provider);
+    const sig = `${prof.provider}|${proto}|${prof.baseUrl ?? ''}|${prof.credentialHandle}`;
+    let grp = groups.get(sig);
+    if (!grp) {
+      const provId = `prv_${groups.size + 1}`;
+      grp = {
+        id: provId,
+        name:
+          prof.templateId ??
+          (prof.baseUrl
+            ? (() => {
+                try {
+                  return new URL(prof.baseUrl).hostname;
+                } catch {
+                  return prof.name;
+                }
+              })()
+            : prof.provider),
+        ...(prof.templateId ? { templateId: prof.templateId } : {}),
+        providerKind: prof.provider,
+        apiProtocol: proto,
+        ...(prof.baseUrl ? { baseUrl: prof.baseUrl } : {}),
+        credentialHandle: prof.credentialHandle,
+        ...(prof.allowPrivateHost !== undefined ? { allowPrivateHost: prof.allowPrivateHost } : {}),
+        enabled: true,
+        models: [],
+      };
+      groups.set(sig, grp);
+    }
+
+    const modelEntry: ModelEntryV2 = {
+      id: prof.id,
+      modelId: prof.modelId,
+      label: prof.name,
+      kind: prof.modelKind ?? 'chat',
+      ...(prof.contextWindow !== undefined ? { contextWindow: prof.contextWindow } : {}),
+      ...(prof.maxOutputTokens !== undefined ? { maxOutputTokens: prof.maxOutputTokens } : {}),
+      ...(prof.capabilities !== undefined ? { capabilities: prof.capabilities } : {}),
+      ...(prof.reasoningEffort !== undefined ? { reasoningEffort: prof.reasoningEffort } : {}),
+      inputCostPer1M: prof.inputCostPer1M ?? 0,
+      outputCostPer1M: prof.outputCostPer1M ?? 0,
+      ...(prof.cacheReadCostPer1M !== undefined
+        ? { cacheReadCostPer1M: prof.cacheReadCostPer1M }
+        : {}),
+      enabled: true,
+    };
+    grp.models.push(modelEntry);
+    refByProfileId.set(prof.id, `${grp.id}:${modelEntry.id}`);
+  }
+
+  const mapRef = (pid: string | null | undefined): string | null =>
+    pid ? (refByProfileId.get(pid) ?? null) : null;
+
+  return {
+    version: 2,
+    providers: [...groups.values()],
+    assignments: {
+      primaryModelRef: mapRef(studio.defaultProfileId ?? studio.assignments.dialogue),
+      lightweightModelRef: mapRef(studio.assignments.quick ?? studio.assignments.steward),
+      dialogue: mapRef(studio.assignments.dialogue),
+      worker: mapRef(studio.assignments.creation),
+      router: mapRef(studio.assignments.quick),
+      watch: mapRef(studio.assignments.watch),
+      attention: mapRef(studio.assignments.steward),
+      quick: mapRef(studio.assignments.quick),
+      media:
+        studio.mediaGeneration?.enabled && studio.mediaGeneration.profileId
+          ? mapRef(studio.mediaGeneration.profileId)
+          : null,
+    },
+    ...(studio.scenarioReasoning ? { scenarioReasoning: studio.scenarioReasoning } : {}),
+  };
+}
+
+export function compileProvidersV2ToStudio(
+  v2: ProvidersConfigV2,
+  priorMedia?: MediaGenerationConfig | null | undefined,
+): ModelStudioConfig {
+  const profiles: ModelProfile[] = [];
+  const profileIdByRef = new Map<string, string>();
+
+  for (const prv of v2.providers) {
+    if (!prv.enabled) continue;
+    for (const mdl of prv.models) {
+      if (!mdl.enabled) continue;
+      const profId = mdl.id;
+      const ref = `${prv.id}:${mdl.id}`;
+      profileIdByRef.set(ref, profId);
+      profileIdByRef.set(mdl.id, profId);
+      profiles.push({
+        id: profId,
+        name: mdl.label ?? mdl.modelId,
+        provider: prv.providerKind,
+        modelId: mdl.modelId,
+        credentialHandle: prv.credentialHandle,
+        apiProtocol: prv.apiProtocol,
+        modelKind: mdl.kind,
+        inputCostPer1M: mdl.inputCostPer1M ?? 0,
+        outputCostPer1M: mdl.outputCostPer1M ?? 0,
+        ...(prv.templateId !== undefined ? { templateId: prv.templateId } : {}),
+        ...(prv.baseUrl !== undefined ? { baseUrl: prv.baseUrl } : {}),
+        ...(prv.allowPrivateHost !== undefined ? { allowPrivateHost: prv.allowPrivateHost } : {}),
+        ...(mdl.contextWindow !== undefined ? { contextWindow: mdl.contextWindow } : {}),
+        ...(mdl.maxOutputTokens !== undefined ? { maxOutputTokens: mdl.maxOutputTokens } : {}),
+        ...(mdl.capabilities !== undefined ? { capabilities: mdl.capabilities } : {}),
+        ...(mdl.reasoningEffort !== undefined ? { reasoningEffort: mdl.reasoningEffort } : {}),
+        ...(mdl.cacheReadCostPer1M !== undefined
+          ? { cacheReadCostPer1M: mdl.cacheReadCostPer1M }
+          : {}),
+      });
+    }
+  }
+
+  const resolveRef = (ref: string | null | undefined): string | null =>
+    ref ? (profileIdByRef.get(ref) ?? null) : null;
+
+  const primaryId = resolveRef(v2.assignments.primaryModelRef) ?? profiles[0]?.id ?? null;
+  const lightId = resolveRef(v2.assignments.lightweightModelRef) ?? primaryId;
+  const mediaProfileId = resolveRef(v2.assignments.media);
+  const mediaProf = mediaProfileId ? profiles.find((p) => p.id === mediaProfileId) : undefined;
+
+  return {
+    profiles,
+    defaultProfileId: primaryId,
+    assignments: {
+      dialogue: resolveRef(v2.assignments.dialogue) ?? primaryId,
+      creation: resolveRef(v2.assignments.worker) ?? primaryId,
+      steward: resolveRef(v2.assignments.attention) ?? lightId,
+      watch: resolveRef(v2.assignments.watch) ?? lightId,
+      quick: resolveRef(v2.assignments.router ?? v2.assignments.quick) ?? lightId,
+    },
+    ...(v2.scenarioReasoning ? { scenarioReasoning: v2.scenarioReasoning } : {}),
+    mediaGeneration: mediaProf
+      ? {
+          enabled: true,
+          profileId: mediaProf.id,
+          provider: mediaProf.provider === 'openai' ? 'openai' : 'openai_compatible',
+          modelId: mediaProf.modelId,
+          credentialHandle: mediaProf.credentialHandle,
+          ...(mediaProf.baseUrl ? { baseUrl: mediaProf.baseUrl } : {}),
+          ...(mediaProf.allowPrivateHost !== undefined
+            ? { allowPrivateHost: mediaProf.allowPrivateHost }
+            : {}),
+        }
+      : (priorMedia ?? null),
+  };
 }
 
 export function loadPersistedTierCatalog(db: DatabaseSync): TierCatalog | null {
@@ -343,6 +590,23 @@ export function loadModelStudioConfig(
   }
   const persistedCatalog = loadPersistedTierCatalog(db) ?? fallbackCatalog;
   return synthesizeStudioFromCatalog(persistedCatalog);
+}
+
+export function loadProvidersV2Config(
+  db: DatabaseSync,
+  fallbackCatalog: TierCatalog,
+): ProvidersConfigV2 {
+  const row = db
+    .prepare('SELECT value FROM system_meta WHERE key = ?')
+    .get(PROVIDERS_V2_META_KEY) as { value: string } | undefined;
+  if (row) {
+    try {
+      return ProvidersConfigV2Schema.parse(safeJsonParse(row.value, ProvidersConfigV2Schema));
+    } catch {
+      // Seamless automatic v1 -> v2 fallback
+    }
+  }
+  return synthesizeProvidersV2FromStudio(loadModelStudioConfig(db, fallbackCatalog));
 }
 
 async function assertRoutesOutboundSafe(
@@ -412,7 +676,11 @@ export async function validateAndPersistModelStudio(
   existingCatalog: TierCatalog,
   allowPrivateEgressHosts: readonly string[] = [],
   nowIso = new Date().toISOString(),
-): Promise<{ readonly studio: ModelStudioConfig; readonly catalog: TierCatalog }> {
+): Promise<{
+  readonly studio: ModelStudioConfig;
+  readonly catalog: TierCatalog;
+  readonly providersV2: ProvidersConfigV2;
+}> {
   const parsed = ModelStudioConfigSchema.safeParse(rawStudio);
   if (!parsed.success) {
     throw new AiloraError('ERR_VALIDATION', 'Invalid model studio configuration', {
@@ -427,8 +695,10 @@ export async function validateAndPersistModelStudio(
   }
 
   const compiledCatalog = compileStudioToCatalog(studio, existingCatalog);
+  const providersV2 = synthesizeProvidersV2FromStudio(studio);
   const serializedStudio = JSON.stringify(studio);
   const serializedCatalog = JSON.stringify(compiledCatalog);
+  const serializedV2 = JSON.stringify(providersV2);
   const sha256 = createHash('sha256').update(serializedStudio, 'utf8').digest('hex');
 
   withImmediateTx(db, () => {
@@ -445,6 +715,12 @@ export async function validateAndPersistModelStudio(
     ).run(CATALOG_META_KEY, serializedCatalog, nowIso);
 
     db.prepare(
+      `INSERT INTO system_meta (key, value, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    ).run(PROVIDERS_V2_META_KEY, serializedV2, nowIso);
+
+    db.prepare(
       `INSERT INTO config_snapshots (id, target_path, sha256, content_json, actor, reason, created_at)
        VALUES (?, ?, ?, ?, 'user', 'runtime_model_studio_update', ?)`,
     ).run(`cfg_${randomUUID()}`, MODEL_PROFILES_META_KEY, sha256, serializedStudio, nowIso);
@@ -459,5 +735,71 @@ export async function validateAndPersistModelStudio(
     });
   });
 
-  return { studio, catalog: compiledCatalog };
+  return { studio, catalog: compiledCatalog, providersV2 };
+}
+
+export async function validateAndPersistProvidersV2(
+  db: DatabaseSync,
+  rawV2: ProvidersConfigV2,
+  existingCatalog: TierCatalog,
+  priorMedia: MediaGenerationConfig | null | undefined,
+  allowPrivateEgressHosts: readonly string[] = [],
+  nowIso = new Date().toISOString(),
+): Promise<{
+  readonly providersV2: ProvidersConfigV2;
+  readonly studio: ModelStudioConfig;
+  readonly catalog: TierCatalog;
+}> {
+  const parsed = ProvidersConfigV2Schema.safeParse(rawV2);
+  if (!parsed.success) {
+    throw new AiloraError('ERR_VALIDATION', 'Invalid providers v2 configuration', {
+      details: { issues: parsed.error.issues },
+    });
+  }
+
+  const providersV2 = parsed.data;
+  await assertRoutesOutboundSafe(providersV2.providers, allowPrivateEgressHosts);
+
+  const studio = compileProvidersV2ToStudio(providersV2, priorMedia);
+  const compiledCatalog = compileStudioToCatalog(studio, existingCatalog);
+  const serializedV2 = JSON.stringify(providersV2);
+  const serializedStudio = JSON.stringify(studio);
+  const serializedCatalog = JSON.stringify(compiledCatalog);
+  const sha256 = createHash('sha256').update(serializedV2, 'utf8').digest('hex');
+
+  withImmediateTx(db, () => {
+    db.prepare(
+      `INSERT INTO system_meta (key, value, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    ).run(PROVIDERS_V2_META_KEY, serializedV2, nowIso);
+
+    db.prepare(
+      `INSERT INTO system_meta (key, value, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    ).run(MODEL_PROFILES_META_KEY, serializedStudio, nowIso);
+
+    db.prepare(
+      `INSERT INTO system_meta (key, value, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    ).run(CATALOG_META_KEY, serializedCatalog, nowIso);
+
+    db.prepare(
+      `INSERT INTO config_snapshots (id, target_path, sha256, content_json, actor, reason, created_at)
+       VALUES (?, ?, ?, ?, 'user', 'runtime_providers_v2_update', ?)`,
+    ).run(`cfg_${randomUUID()}`, PROVIDERS_V2_META_KEY, sha256, serializedV2, nowIso);
+
+    appendAuditLog(db, {
+      actor: 'user',
+      plane: 'capabilities',
+      action: 'llm.providers_v2.updated',
+      targetRef: PROVIDERS_V2_META_KEY,
+      metadata: { provider_count: providersV2.providers.length, sha256 },
+      timestamp: nowIso,
+    });
+  });
+
+  return { providersV2, studio, catalog: compiledCatalog };
 }

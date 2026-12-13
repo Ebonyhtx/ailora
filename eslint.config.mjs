@@ -84,6 +84,7 @@ export default tseslint.config(
       'boundaries/elements': [
         { type: 'protocol', pattern: 'packages/protocol/src/**' },
         { type: 'design-tokens', pattern: 'packages/design-tokens/src/**' },
+        { type: 'model-option-map', pattern: 'packages/model-option-map/src/**' },
         { type: 'core', pattern: 'packages/core/src/**' },
         { type: 'server-config', pattern: 'apps/server/src/config/**' },
         { type: 'server-db', pattern: 'apps/server/src/db/**' },
@@ -91,6 +92,8 @@ export default tseslint.config(
         { type: 'server-vault', pattern: 'apps/server/src/vault/**' },
         { type: 'server-approval', pattern: 'apps/server/src/approval/**' },
         { type: 'server-capabilities', pattern: 'apps/server/src/capabilities/**' },
+        { type: 'server-worker', pattern: 'apps/server/src/worker/**' },
+        { type: 'server-watch', pattern: 'apps/server/src/watch/**' },
         { type: 'server-orchestrator', pattern: 'apps/server/src/orchestrator/**' },
         { type: 'server-steward', pattern: 'apps/server/src/steward/**' },
         { type: 'server-interaction', pattern: 'apps/server/src/interaction/**' },
@@ -110,6 +113,7 @@ export default tseslint.config(
           rules: [
             { from: ['protocol'], allow: ['protocol'] },
             { from: ['design-tokens'], allow: ['design-tokens'] },
+            { from: ['model-option-map'], allow: ['model-option-map'] },
             { from: ['core'], allow: ['core', 'protocol', 'design-tokens'] },
             { from: ['server-config'], allow: ['server-config', 'protocol'] },
             { from: ['server-db'], allow: ['server-db', 'server-config', 'protocol'] },
@@ -117,7 +121,14 @@ export default tseslint.config(
             { from: ['server-approval'], allow: ['server-approval', 'server-db', 'protocol'] },
             {
               from: ['server-llm'],
-              allow: ['server-llm', 'server-db', 'server-vault', 'server-config', 'protocol'],
+              allow: [
+                'server-llm',
+                'server-db',
+                'server-vault',
+                'server-config',
+                'protocol',
+                'model-option-map',
+              ],
             },
             {
               from: ['server-capabilities'],
@@ -130,15 +141,35 @@ export default tseslint.config(
               ],
             },
             {
-              from: ['server-orchestrator'],
+              from: ['server-worker'],
               allow: [
-                'server-orchestrator',
+                'server-worker',
                 'server-capabilities',
                 'server-approval',
                 'server-llm',
                 'server-db',
                 'server-config',
                 'protocol',
+                'model-option-map',
+              ],
+            },
+            {
+              from: ['server-watch'],
+              allow: ['server-watch', 'server-db', 'server-llm', 'server-config', 'protocol'],
+            },
+            {
+              from: ['server-orchestrator'],
+              allow: [
+                'server-orchestrator',
+                'server-worker',
+                'server-watch',
+                'server-capabilities',
+                'server-approval',
+                'server-llm',
+                'server-db',
+                'server-config',
+                'protocol',
+                'model-option-map',
               ],
             },
             {
@@ -156,12 +187,21 @@ export default tseslint.config(
                 'server-db',
                 'server-config',
                 'design-tokens',
+                'model-option-map',
                 'protocol',
               ],
             },
             {
               from: ['web', 'mobile', 'desktop'],
-              allow: ['web', 'mobile', 'desktop', 'core', 'protocol', 'design-tokens'],
+              allow: [
+                'web',
+                'mobile',
+                'desktop',
+                'core',
+                'protocol',
+                'design-tokens',
+                'model-option-map',
+              ],
             },
             { from: ['sandbox-broker'], allow: ['sandbox-broker', 'protocol'] },
           ],
@@ -170,7 +210,12 @@ export default tseslint.config(
     },
   },
   {
-    files: ['packages/core/**', 'packages/protocol/**', 'packages/design-tokens/**'],
+    files: [
+      'packages/core/**',
+      'packages/protocol/**',
+      'packages/design-tokens/**',
+      'packages/model-option-map/**',
+    ],
     rules: {
       'no-restricted-imports': [
         'error',
@@ -194,7 +239,11 @@ export default tseslint.config(
     },
   },
   {
-    files: ['apps/server/src/interaction/**', 'apps/server/src/steward/**'],
+    files: [
+      'apps/server/src/interaction/**',
+      'apps/server/src/steward/**',
+      'apps/server/src/watch/**',
+    ],
     rules: {
       'no-restricted-imports': [
         'error',

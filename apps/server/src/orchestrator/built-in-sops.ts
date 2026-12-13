@@ -1,18 +1,39 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   BoardManifestSchema,
   SopSpecSchema,
   type SopSpec,
-  type StepExecutionResult,
+  type WorkerAdapterKind,
 } from '@ailora/protocol';
+import type { ApprovalGate } from '../approval/index.js';
+import type { HostHttpConnector, SandboxBrokerClient } from '../capabilities/index.js';
+import { resolveSafeDataPath } from '../config/workspace-fs.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import type { ModelGateway } from '../llm/index.js';
+import {
+  BuiltinGeneralWorkerAdapter,
+  WorkerRegistry,
+  containsCspBlockedEval,
+  extractCleanBoardHtml,
+  generateBoardHtmlDetailed,
+  sanitizeBoardHtml,
+  type WorkerDeskBridge,
+  type WorkerSteerMessage,
+} from '../worker/index.js';
 import type { RunRow, RunStore } from './checkpointer.js';
-import { BoundedReactRunner } from './react-runner.js';
+import { ConcurrentRunPool } from './pool.js';
+import { RouterSignalBus } from './signal-bus.js';
 import { SopDagRunner } from './sop-runner.js';
+
+export {
+  containsCspBlockedEval,
+  extractCleanBoardHtml,
+  generateBoardHtmlDetailed,
+  sanitizeBoardHtml,
+};
 
 export type BuiltInSopId = 'sop.digest.daily' | 'sop.review.weekly' | 'sop.library.triage';
 
@@ -132,201 +153,6 @@ function sha256Hex(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
-/**
- * Strips potentially unsafe external script references or nested frames before rendering
- * inside null-origin `<iframe sandbox="allow-scripts">`.
- */
-export function sanitizeBoardHtml(rawHtml: string): string {
-  return rawHtml
-    .replace(/<script\b[^>]*\bsrc\s*=[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, '')
-    .replace(/<object\b[^>]*>[\s\S]*?<\/object>/gi, '')
-    .replace(/<embed\b[^>]*>/gi, '')
-    .trim();
-}
-
-export function containsCspBlockedEval(html: string): boolean {
-  return (
-    /\beval\s*\(|\bnew\s+Function\s*\(|\bFunction\s*\(/.test(html) ||
-    /\bset(?:Timeout|Interval)\s*\(\s*['"`]/.test(html)
-  );
-}
-
-export function extractCleanBoardHtml(rawText: string): string | null {
-  let text = rawText.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '').trim();
-
-  // Strip unclosed leading <think> block if an HTML tag follows cleanly
-  if (/^<think\b/i.test(text)) {
-    const htmlStart = text.search(
-      /<!doctype\b|<html\b|<style\b|<article\b|<section\b|<div\b|<main\b/i,
-    );
-    if (htmlStart > 0) {
-      text = text.slice(htmlStart).trim();
-    } else {
-      return null;
-    }
-  }
-
-  // Handle fenced code blocks even when preceded by English/Chinese prose OR missing closing fence
-  // without breaking on backticks inside <script> template literals.
-  const openFenceMatch = text.match(/```(?:html|htm)?[ \t]*\r?\n?/i);
-  if (openFenceMatch && openFenceMatch.index !== undefined) {
-    const afterOpen = text.slice(openFenceMatch.index + openFenceMatch[0].length);
-    const hasTagAfterOpen = /<[a-z!]/i.test(afterOpen);
-    if (hasTagAfterOpen) {
-      text = afterOpen.trim();
-    }
-  }
-
-  // Truncate cleanly at closing </html> if the model appended prose after the document
-  const closingHtmlMatch = text.match(/<\/html>/i);
-  if (closingHtmlMatch && closingHtmlMatch.index !== undefined) {
-    text = text.slice(0, closingHtmlMatch.index + closingHtmlMatch[0].length).trim();
-  } else {
-    // Strip trailing markdown fence line (and any trailing explanation after the closing fence)
-    const trailingFenceMatch = text.match(/\r?\n```[ \t]*(?:\r?\n[\s\S]*)?$/);
-    if (trailingFenceMatch && trailingFenceMatch.index !== undefined) {
-      text = text.slice(0, trailingFenceMatch.index).trim();
-    }
-    text = text.replace(/```[ \t]*$/i, '').trim();
-  }
-
-  // Strip any remaining leading prose before the first HTML document/root element
-  const firstHtmlIdx = text.search(
-    /<!doctype\b|<html\b|<head\b|<style\b|<article\b|<section\b|<main\b|<div\b|<form\b|<table\b|<h1\b/i,
-  );
-  if (firstHtmlIdx > 0) {
-    text = text.slice(firstHtmlIdx).trim();
-  }
-
-  if (
-    text.length < 32 ||
-    !text.includes('<') ||
-    !/<(?:!doctype|html|style|article|section|main|div|form|table|h1|svg|script)\b/i.test(text)
-  ) {
-    return null;
-  }
-
-  // Reject truncated HTML with unclosed <style> or <script> tags
-  if (/<style\b[^>]*>(?![\s\S]*<\/style>)/i.test(text)) {
-    return null;
-  }
-  if (/<script\b[^>]*>(?![\s\S]*<\/script>)/i.test(text)) {
-    return null;
-  }
-  // Reject incomplete full-document HTML truncated before closing </body> or </html>
-  if (/^(?:<!doctype|<html\b|<head\b)/i.test(text) && !/(?:<\/body>|<\/html>)/i.test(text)) {
-    return null;
-  }
-  // Require at least one visible DOM body tag (reject style/head-only fragments)
-  if (
-    !/<(?:div|main|section|article|form|button|input|table|canvas|svg|h1|h2|h3|p|ul|ol|span|label)\b/i.test(
-      text,
-    )
-  ) {
-    return null;
-  }
-
-  // If the model produced a complete <html> document, preserve <style> from <head> + <body> contents
-  const headStyles = [...text.matchAll(/<style\b[^>]*>[\s\S]*?<\/style>/gi)].map((m) => m[0]);
-  const bodyMatch = text.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
-  if (bodyMatch?.[1]) {
-    const bodyInner = bodyMatch[1].trim();
-    const bodyHasStyles = /<style\b/i.test(bodyInner);
-    const missingStyles = bodyHasStyles
-      ? ''
-      : headStyles.filter((s) => !bodyInner.includes(s)).join('\n');
-    return `${missingStyles ? `${missingStyles}\n` : ''}${bodyInner}`.trim();
-  }
-
-  return text;
-}
-
-export interface GenerateBoardHtmlOutcome {
-  readonly html: string;
-  readonly usedFallback: boolean;
-  readonly ok: boolean;
-  readonly error?: string | undefined;
-}
-
-export async function generateBoardHtmlDetailed(params: {
-  readonly gateway: ModelGateway;
-  readonly title: string;
-  readonly purpose: string;
-  readonly existingHtml?: string | undefined;
-  readonly traceId: string;
-  readonly runId?: string | undefined;
-}): Promise<GenerateBoardHtmlOutcome> {
-  const { gateway, title, purpose, existingHtml, traceId, runId } = params;
-  const gatewayReady = gateway.isTierReady('deep') || gateway.isTierReady('balanced');
-  const fallbackHtml = sanitizeBoardHtml(buildFallbackBoardTemplate(title, purpose));
-
-  if (!gatewayReady) {
-    if (existingHtml) {
-      return {
-        html: sanitizeBoardHtml(existingHtml),
-        usedFallback: true,
-        ok: false,
-        error: 'No LLM model configured to update existing app.',
-      };
-    }
-    return { html: fallbackHtml, usedFallback: true, ok: true };
-  }
-
-  const systemPrompt = [
-    'Return ONLY self-contained HTML (<style> + markup + <script>) with zero markdown fences and zero prose outside the HTML.',
-    'Keep CSS clean and concise (under 40 compact CSS rules, total HTML under 180 lines) so full HTML markup and complete <script> always fit well inside output limits.',
-    'Never include external CDN links, external scripts, or external URLs, and NEVER call .focus() on initial page load (sandboxed iframes block unactivated autofocus).',
-    'CRITICAL CSP RULE: Sandboxed micro-apps forbid eval(), new Function(), Function(...), and string setTimeout/setInterval. ALWAYS write pure JavaScript parsers and functions directly — NEVER use eval or Function constructors.',
-    'Design with calm warm paper aesthetics using CSS vars --surface-canvas, --surface-paper, --surface-elevated, --text-primary, --text-secondary, --accent-seal, --border-subtle.',
-    'Persist interactive data automatically using window.ailoraBoard.storage.get(key, fallback) / .set(key, val) / .remove(key) (or window.ailoraBoard.updateState(obj) / standard localStorage, which is transparently bridged to persistent server storage), and allow citing results into dialogue via window.ailoraBoard.citeToChat(text).',
-    'Build complete, genuinely usable interactive UI (real buttons, add/toggle/delete actions, keyboard & mouse responsiveness, visible empty/loaded states, clear hierarchy) — never static placeholder mockups.',
-  ].join(' ');
-
-  const userPrompt = existingHtml
-    ? `Update and improve the existing interactive micro-app "${title}".\nRequested changes: ${purpose}\n\nExisting HTML:\n${existingHtml.slice(0, 16_000)}`
-    : `Create a clean, fully functional, warm tactile interactive HTML micro-app titled "${title}" for: ${purpose}`;
-
-  for (const disableReasoning of [false, true]) {
-    try {
-      const gen = await gateway.generateText({
-        tier: 'deep',
-        scenario: 'creation',
-        plane: 'orchestrator',
-        traceId,
-        ...(runId !== undefined ? { runId } : {}),
-        ...(disableReasoning ? { disableReasoning: true } : {}),
-        system: systemPrompt,
-        prompt: disableReasoning
-          ? `${userPrompt}\n\nRespond IMMEDIATELY with valid self-contained HTML only (no eval, no Function constructor).`
-          : userPrompt,
-        maxOutputTokens: 16_384,
-      });
-      const extracted = extractCleanBoardHtml(gen.text);
-      if (extracted && !containsCspBlockedEval(extracted)) {
-        return {
-          html: sanitizeBoardHtml(extracted),
-          usedFallback: false,
-          ok: true,
-        };
-      }
-    } catch {
-      // Retry once without reasoning before falling back
-    }
-  }
-
-  if (existingHtml) {
-    return {
-      html: sanitizeBoardHtml(existingHtml),
-      usedFallback: true,
-      ok: false,
-      error:
-        'Generated update did not produce valid CSP-safe HTML (contains dynamic eval or incomplete script). Supply complete html_code directly.',
-    };
-  }
-  return { html: fallbackHtml, usedFallback: true, ok: true };
-}
-
 export async function generateBoardHtmlWithGateway(params: {
   readonly gateway: ModelGateway;
   readonly title: string;
@@ -339,363 +165,291 @@ export async function generateBoardHtmlWithGateway(params: {
   return outcome.html;
 }
 
-function buildFallbackBoardTemplate(title: string, purpose: string): string {
-  const lower = `${title} ${purpose}`.toLowerCase();
-  const esc = (s: string) =>
-    s.replace(/[<>&"']/g, (ch) => {
-      const m: Record<string, string> = {
-        '<': '&lt;',
-        '>': '&gt;',
-        '&': '&amp;',
-        '"': '&quot;',
-        "'": '&#39;',
-      };
-      return m[ch] ?? ch;
-    });
+export interface BuiltInRunWorkerOptions {
+  readonly dataDir?: string | undefined;
+  readonly approvalGate?: ApprovalGate | undefined;
+  readonly httpConnector?: HostHttpConnector | undefined;
+  readonly sandboxClient?: SandboxBrokerClient | null | undefined;
+  readonly deskBridge?: WorkerDeskBridge | undefined;
+  readonly workerRegistry?: WorkerRegistry | undefined;
+  readonly maxConcurrency?: number | undefined;
+}
 
-  if (/计算器|calc|算术|加减乘除/.test(lower)) {
-    return `<style>
-  .calc-shell{max-width:340px;margin:8px auto;padding:18px;border-radius:18px;background:var(--surface-paper);border:1px solid var(--border-subtle);font-family:inherit}
-  .calc-screen{padding:14px 16px;border-radius:14px;background:var(--surface-canvas);border:1px solid var(--border-subtle);text-align:right;margin-bottom:14px}
-  .calc-expr{min-height:18px;font-size:12px;color:var(--text-secondary)}
-  .calc-val{font-size:28px;font-weight:600;word-break:break-all;margin-top:4px;font-family:var(--ailora-font-mono,monospace)}
-  .calc-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
-  .calc-btn{padding:12px 0;border-radius:12px;border:1px solid var(--border-subtle);background:var(--surface-canvas);color:var(--text-primary);font-size:15px;cursor:pointer}
-  .calc-btn.op{color:var(--accent-seal);font-weight:600}
-  .calc-btn.eq{background:var(--accent-seal);color:#fff;border-color:var(--accent-seal);grid-column:span 2;font-weight:600}
-</style>
-<div class="calc-shell">
-  <div class="calc-screen"><div class="calc-expr" id="expr"></div><div class="calc-val" id="val">0</div></div>
-  <div class="calc-grid">
-    <button class="calc-btn op" type="button" onclick="clr()">AC</button>
-    <button class="calc-btn op" type="button" onclick="del()">⌫</button>
-    <button class="calc-btn op" type="button" onclick="op('%')">%</button>
-    <button class="calc-btn op" type="button" onclick="op('/')">÷</button>
-    <button class="calc-btn" type="button" onclick="num('7')">7</button>
-    <button class="calc-btn" type="button" onclick="num('8')">8</button>
-    <button class="calc-btn" type="button" onclick="num('9')">9</button>
-    <button class="calc-btn op" type="button" onclick="op('*')">×</button>
-    <button class="calc-btn" type="button" onclick="num('4')">4</button>
-    <button class="calc-btn" type="button" onclick="num('5')">5</button>
-    <button class="calc-btn" type="button" onclick="num('6')">6</button>
-    <button class="calc-btn op" type="button" onclick="op('-')">−</button>
-    <button class="calc-btn" type="button" onclick="num('1')">1</button>
-    <button class="calc-btn" type="button" onclick="num('2')">2</button>
-    <button class="calc-btn" type="button" onclick="num('3')">3</button>
-    <button class="calc-btn op" type="button" onclick="op('+')">+</button>
-    <button class="calc-btn" type="button" onclick="num('0')">0</button>
-    <button class="calc-btn" type="button" onclick="num('.')">.</button>
-    <button class="calc-btn eq" type="button" onclick="eq()">=</button>
-  </div>
-  <div style="margin-top:12px;display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--text-secondary)">
-    <span id="hist"></span>
-    <button class="calc-btn" style="padding:6px 12px;font-size:12px" type="button" onclick="cite()">记入对话</button>
-  </div>
-</div>
-<script>
-  var s = window.__AILORA_BOARD_STATE__ || {};
-  var expr = typeof s.expr === 'string' ? s.expr : '';
-  var cur = typeof s.cur === 'string' ? s.cur : '0';
-  var lastHist = typeof s.lastHist === 'string' ? s.lastHist : '';
-  var errMsg = '';
-  function draw(){
-    document.getElementById('expr').textContent = expr;
-    document.getElementById('val').textContent = errMsg || cur;
-    document.getElementById('hist').textContent = lastHist;
-  }
-  function save(){
-    if(window.ailoraBoard && window.ailoraBoard.storage){
-      window.ailoraBoard.storage.set('expr', expr);
-      window.ailoraBoard.storage.set('cur', cur);
-      window.ailoraBoard.storage.set('lastHist', lastHist);
-    } else if(window.ailoraBoard){
-      window.ailoraBoard.updateState({expr:expr,cur:cur,lastHist:lastHist});
-    }
-  }
-  function evalExpr(raw){
-    var tokens = [];
-    var i = 0;
-    while (i < raw.length) {
-      var ch = raw.charAt(i);
-      if (ch === ' ' || ch === '\t') { i++; continue; }
-      if ('+-*/%()'.indexOf(ch) !== -1) { tokens.push(ch); i++; continue; }
-      if ((ch >= '0' && ch <= '9') || ch === '.') {
-        var numStr = '';
-        var dots = 0;
-        while (i < raw.length && ((raw.charAt(i) >= '0' && raw.charAt(i) <= '9') || raw.charAt(i) === '.')) {
-          if (raw.charAt(i) === '.') dots++;
-          if (dots > 1) return NaN;
-          numStr += raw.charAt(i);
-          i++;
-        }
-        var parsed = Number(numStr);
-        if (!Number.isFinite(parsed)) return NaN;
-        tokens.push(parsed);
-        continue;
-      }
-      return NaN;
-    }
-    if (!tokens.length) return 0;
-    var pos = 0;
-    function peek(){ return tokens[pos]; }
-    function next(){ return tokens[pos++]; }
-    function parsePrimary(){
-      var tok = peek();
-      if (tok === '+' || tok === '-') {
-        next();
-        var u = parsePrimary();
-        return tok === '-' ? -u : u;
-      }
-      if (tok === '(') {
-        next();
-        var inner = parseAddSub();
-        if (peek() !== ')') return NaN;
-        next();
-        return inner;
-      }
-      if (typeof tok === 'number') { next(); return tok; }
-      return NaN;
-    }
-    function parseFactor(){
-      var val = parsePrimary();
-      while (peek() === '%') { next(); val = val / 100; }
-      return val;
-    }
-    function parseMulDiv(){
-      var left = parseFactor();
-      while (peek() === '*' || peek() === '/') {
-        var opTok = next();
-        var right = parseFactor();
-        if (opTok === '/') {
-          if (right === 0) return Infinity;
-          left = left / right;
-        } else {
-          left = left * right;
+export function createSqliteFallbackDeskBridge(
+  db: DatabaseSync,
+  dataDir: string,
+  flushEvents: () => void,
+): WorkerDeskBridge {
+  return {
+    applyAvatarPack: () => ({ packId: 'fallback', displayName: 'Ailora' }),
+    publishBoard: (input) => {
+      const nowIso = new Date().toISOString();
+      const existing = input.boardId
+        ? (db
+            .prepare(
+              'SELECT id, slug, title, entry_library_item_id, config_json FROM boards WHERE id = ?',
+            )
+            .get(input.boardId) as
+            | {
+                id: string;
+                slug: string;
+                title: string;
+                entry_library_item_id: string | null;
+                config_json: string;
+              }
+            | undefined)
+        : undefined;
+
+      const boardId = existing?.id ?? input.boardId ?? `brd_${randomUUID().slice(0, 12)}`;
+      const slug = existing?.slug ?? `board-${boardId.replace(/^brd_/, '')}`;
+      const targetTitle = (input.title || existing?.title || '桌面应用').trim().slice(0, 60);
+      const storagePath = `library/${boardId}.html`;
+
+      let preservedState: Record<string, unknown> = {};
+      if (existing) {
+        try {
+          const parsedCfg = JSON.parse(existing.config_json) as { state?: unknown };
+          if (
+            parsedCfg.state &&
+            typeof parsedCfg.state === 'object' &&
+            !Array.isArray(parsedCfg.state)
+          ) {
+            preservedState = parsedCfg.state as Record<string, unknown>;
+          }
+        } catch {
+          preservedState = {};
         }
       }
-      return left;
-    }
-    function parseAddSub(){
-      var left = parseMulDiv();
-      while (peek() === '+' || peek() === '-') {
-        var opTok = next();
-        var right = parseMulDiv();
-        left = opTok === '+' ? left + right : left - right;
-      }
-      return left;
-    }
-    var out = parseAddSub();
-    if (pos !== tokens.length) return NaN;
-    return out;
-  }
-  function num(ch){
-    errMsg = '';
-    if(cur==='0'&&ch!=='.') cur=ch;
-    else if(!(ch==='.'&&cur.includes('.'))) cur+=ch;
-    draw();
-  }
-  function op(o){
-    errMsg = '';
-    if (o === '%') {
-      var pVal = Number(cur);
-      if (Number.isFinite(pVal)) {
-        cur = String(Math.round((pVal / 100) * 1e10) / 1e10);
-        draw(); save();
-      }
-      return;
-    }
-    expr = (expr ? expr + ' ' : '') + cur + ' ' + o;
-    cur = '0';
-    draw();
-  }
-  function clr(){ errMsg=''; expr=''; cur='0'; draw(); save(); }
-  function del(){ errMsg=''; cur = cur.length > 1 ? cur.slice(0,-1) : '0'; draw(); }
-  function eq(){
-    var full = (expr ? expr + ' ' : '') + cur;
-    var ans = evalExpr(full);
-    if (ans === Infinity || ans === -Infinity) {
-      errMsg = '除数不能为 0'; expr = ''; cur = '0'; draw(); save(); return;
-    }
-    if (typeof ans === 'number' && Number.isFinite(ans)) {
-      var cleanAns = Math.round(ans * 1e10) / 1e10;
-      lastHist = full + ' = ' + cleanAns; expr = ''; cur = String(cleanAns);
-      draw(); save();
-    } else {
-      errMsg = '算式有误'; draw();
-    }
-  }
-  function cite(){ if(window.ailoraBoard) window.ailoraBoard.citeToChat('计算结果：' + (lastHist || cur)); }
-  window.addEventListener('keydown', function(e){
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key >= '0' && e.key <= '9') { num(e.key); }
-    else if (e.key === '.') { num('.'); }
-    else if (e.key === '+' || e.key === '-' || e.key === '*' || e.key === '/') { e.preventDefault(); op(e.key); }
-    else if (e.key === '%') { op('%'); }
-    else if (e.key === 'Enter' || e.key === '=') { e.preventDefault(); eq(); }
-    else if (e.key === 'Backspace') { e.preventDefault(); del(); }
-    else if (e.key === 'Escape') { e.preventDefault(); clr(); }
-  });
-  draw();
-</script>`;
-  }
 
-  if (/随机|抽签|转盘|决定|骰子|random|dice|wheel|pick/.test(lower)) {
-    return `<style>
-  .rnd-shell{max-width:460px;margin:8px auto;padding:18px;border-radius:18px;background:var(--surface-paper);border:1px solid var(--border-subtle)}
-  .rnd-result{margin:14px 0;padding:20px;border-radius:14px;background:var(--surface-canvas);border:1px solid var(--border-subtle);text-align:center;font-size:24px;font-weight:600;color:var(--accent-seal);min-height:72px;display:flex;align-items:center;justify-content:center}
-  .rnd-row{display:flex;gap:8px;margin-bottom:10px}
-  .rnd-chip{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:999px;background:var(--surface-canvas);border:1px solid var(--border-subtle);font-size:13px;margin:4px}
-</style>
-<div class="rnd-shell">
-  <p style="margin:0 0 8px;color:var(--text-secondary);font-size:13px">${esc(purpose)}</p>
-  <div class="rnd-result" id="picked">点一下试试看</div>
-  <div class="rnd-row">
-    <button type="button" onclick="pickOne()" style="flex:1;padding:10px;border-radius:12px;border:0;background:var(--accent-seal);color:#fff;cursor:pointer;font-size:14px">随机抽一个</button>
-    <button type="button" onclick="citePicked()" style="padding:10px 14px;border-radius:12px;border:1px solid var(--border-subtle);background:var(--surface-canvas);color:var(--text-primary);cursor:pointer;font-size:13px">记入对话</button>
-  </div>
-  <div class="rnd-row" style="margin-top:14px">
-    <input id="optIn" type="text" placeholder="添加选项…" style="flex:1;padding:8px 12px;border-radius:10px;border:1px solid var(--border-subtle);background:var(--surface-canvas);color:var(--text-primary)" />
-    <button type="button" onclick="addOpt()" style="padding:8px 14px;border-radius:10px;border:1px solid var(--border-subtle);background:var(--surface-canvas);color:var(--text-primary);cursor:pointer">添上</button>
-  </div>
-  <div id="opts"></div>
-</div>
-<script>
-  var st = window.__AILORA_BOARD_STATE__ || {};
-  var opts = Array.isArray(st.opts) && st.opts.length ? st.opts.slice() : ['散步十五分钟', '泡一杯热茶', '读几页书', '早点休息'];
-  var lastPicked = typeof st.lastPicked === 'string' ? st.lastPicked : '';
-  function sync(){
-    var box = document.getElementById('opts'); box.innerHTML = '';
-    opts.forEach(function(item, idx){
-      var span = document.createElement('span'); span.className='rnd-chip';
-      span.textContent = item + ' ';
-      var x = document.createElement('button'); x.type='button'; x.textContent='×';
-      x.style.cssText='border:0;background:transparent;cursor:pointer;color:var(--text-secondary);padding:0 2px';
-      x.onclick=function(){ opts.splice(idx,1); sync(); save(); };
-      span.appendChild(x); box.appendChild(span);
-    });
-    if(lastPicked) document.getElementById('picked').textContent = lastPicked;
-  }
-  function save(){ if(window.ailoraBoard) window.ailoraBoard.updateState({opts:opts,lastPicked:lastPicked}); }
-  function addOpt(){ var el=document.getElementById('optIn'); var v=(el.value||'').trim(); if(!v)return; opts.push(v); el.value=''; sync(); save(); }
-  function pickOne(){
-    if(!opts.length) return;
-    var el=document.getElementById('picked'); var step=0;
-    var timer=setInterval(function(){
-      step++; el.textContent = opts[Math.floor(Math.random()*opts.length)];
-      if(step>=10){ clearInterval(timer); lastPicked = el.textContent; save(); }
-    }, 55);
-  }
-  function citePicked(){ if(window.ailoraBoard && lastPicked) window.ailoraBoard.citeToChat('在「${esc(title)}」里抽到了：' + lastPicked); }
-  sync();
-</script>`;
-  }
-
-  if (/番茄|专注|计时|timer|pomodoro/.test(lower)) {
-    return `<article>
-  <p style="margin-top:0;color:var(--text-secondary)">${esc(purpose)}</p>
-  <div style="margin:18px 0;font-size:36px;font-family:var(--ailora-font-mono, monospace)" id="clock">25:00</div>
-  <div style="display:flex;gap:8px;flex-wrap:wrap">
-    <button type="button" onclick="startTimer()">开始专注</button>
-    <button type="button" onclick="resetTimer()">重置</button>
-    <button type="button" onclick="window.ailoraBoard.citeToChat('我在「${esc(title)}」里开启了一轮专注')">记入对话</button>
-  </div>
-  <script>
-    var sec = 1500, handle = null;
-    function render() {
-      var m = String(Math.floor(sec / 60)).padStart(2, '0');
-      var s = String(sec % 60).padStart(2, '0');
-      document.getElementById('clock').textContent = m + ':' + s;
-    }
-    function startTimer() {
-      if (handle) return;
-      handle = setInterval(function(){ if (sec > 0) { sec--; render(); } else { clearInterval(handle); handle = null; } }, 1000);
-    }
-    function resetTimer() {
-      clearInterval(handle); handle = null; sec = 1500; render();
-    }
-  </script>
-</article>`;
-  }
-
-  return `<article>
-  <p style="margin-top:0;color:var(--text-secondary)">${esc(purpose)}</p>
-  <div style="display:flex;gap:8px;margin:12px 0">
-    <input id="noteInput" type="text" placeholder="写下一条记录…" style="flex:1;padding:10px;border-radius:10px;border:1px solid var(--border-subtle);background:var(--surface-paper);color:var(--text-primary)" />
-    <button type="button" onclick="addEntry()">添上</button>
-  </div>
-  <ul id="entries" style="padding-left:18px;line-height:1.8"></ul>
-  <script>
-    var list = Array.isArray((window.__AILORA_BOARD_STATE__ || {}).entries) ? window.__AILORA_BOARD_STATE__.entries.slice() : [];
-    function renderEntries() {
-      var ul = document.getElementById('entries');
-      ul.innerHTML = '';
-      list.forEach(function(item) {
-        var li = document.createElement('li');
-        li.textContent = item;
-        ul.appendChild(li);
+      BoardManifestSchema.parse({
+        schema_version: '1.0',
+        id: boardId,
+        slug,
+        title: targetTitle.slice(0, 48),
+        icon: 'layout-grid',
+        kind: 'html_app',
+        pinned_to_rail: true,
+        entry_path: storagePath,
+        data_bindings: [{ key: 'state', source: 'board_state', readonly: false }],
+        allowed_actions: ['quote_to_chat', 'update_board_state'],
       });
-    }
-    renderEntries();
-    function addEntry() {
-      var el = document.getElementById('noteInput');
-      var v = (el.value || '').trim();
-      if (!v) return;
-      list.push(v);
-      el.value = '';
-      renderEntries();
-      if (window.ailoraBoard && window.ailoraBoard.updateState) {
-        window.ailoraBoard.updateState({ entries: list });
-      }
-    }
-  </script>
-</article>`;
+      const safeFile = resolveSafeDataPath(dataDir, storagePath);
+      mkdirSync(dirname(safeFile.absPath), { recursive: true });
+      writeFileSync(safeFile.absPath, input.html, 'utf8');
+
+      let libId = existing?.entry_library_item_id ?? `lib_${randomUUID()}`;
+      const nextConfigJson = JSON.stringify({
+        html: input.html,
+        summary: input.summary,
+        app_mode: input.appMode ?? 'interactive',
+        state: preservedState,
+        data_bindings: [{ key: 'state', source: 'board_state', readonly: false }],
+        allowed_actions: ['quote_to_chat', 'update_board_state'],
+      });
+      const htmlBytes = Buffer.byteLength(input.html, 'utf8');
+      const htmlHash = sha256Hex(input.html);
+
+      withImmediateTx(db, () => {
+        const existingLib = existing?.entry_library_item_id
+          ? (db
+              .prepare('SELECT id FROM library_items WHERE id = ?')
+              .get(existing.entry_library_item_id) as { id: string } | undefined)
+          : undefined;
+        if (existingLib) {
+          libId = existingLib.id;
+          db.prepare(
+            `UPDATE library_items
+             SET title = ?, content_hash = ?, bytes = ?, deleted_at = NULL
+             WHERE id = ?`,
+          ).run(targetTitle, htmlHash, htmlBytes, libId);
+        } else {
+          db.prepare(
+            `INSERT INTO library_items (
+               id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at
+             ) VALUES (?, ?, ?, 'html_preview', 'text/html', ?, ?, ?, '["board"]', ?)`,
+          ).run(libId, input.runId ?? null, targetTitle, htmlHash, storagePath, htmlBytes, nowIso);
+        }
+
+        if (existing) {
+          db.prepare(
+            `UPDATE boards
+             SET title = ?, entry_library_item_id = ?, config_json = ?, updated_at = ?
+             WHERE id = ?`,
+          ).run(targetTitle, libId, nextConfigJson, nowIso, boardId);
+        } else {
+          db.prepare(
+            `INSERT INTO boards (
+               id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id, config_json, created_at, updated_at
+             ) VALUES (?, ?, ?, 'layout-grid', 'html_app', 1, 0, ?, ?, ?, ?)`,
+          ).run(boardId, slug, targetTitle, libId, nextConfigJson, nowIso, nowIso);
+        }
+
+        appendEventLog(db, {
+          eventType: 'board.updated',
+          entityType: 'board',
+          entityId: boardId,
+          payload: { board_id: boardId, slug, title: targetTitle },
+          createdAt: nowIso,
+        });
+        appendAuditLog(db, {
+          actor: 'worker:builtin',
+          plane: 'orchestrator',
+          action: existing ? 'board.updated' : 'board.created',
+          targetRef: boardId,
+          metadata: { title: targetTitle, run_id: input.runId ?? null },
+          timestamp: nowIso,
+        });
+      });
+      return { boardId, libraryItemId: libId, slug };
+    },
+    publishLibraryItem: (input) => {
+      const nowIso = new Date().toISOString();
+      const libId = `lib_${randomUUID()}`;
+      const ext = input.mimeType.includes('html')
+        ? '.html'
+        : input.mimeType.includes('markdown')
+          ? '.md'
+          : '.bin';
+      const storagePath = `library/${libId}${ext}`;
+      const safeFile = resolveSafeDataPath(dataDir, storagePath);
+      mkdirSync(dirname(safeFile.absPath), { recursive: true });
+      writeFileSync(safeFile.absPath, input.bytes);
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO library_items (
+             id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          libId,
+          input.runId ?? null,
+          input.title,
+          input.artifactKind,
+          input.mimeType,
+          createHash('sha256').update(input.bytes).digest('hex'),
+          storagePath,
+          input.bytes.byteLength,
+          JSON.stringify(input.tags ?? []),
+          nowIso,
+        );
+        appendEventLog(db, {
+          eventType: 'library.updated',
+          entityType: 'library_item',
+          entityId: libId,
+          payload: { id: libId, title: input.title },
+          createdAt: nowIso,
+        });
+      });
+      return { libraryItemId: libId, storagePath };
+    },
+    emitInteractionCard: (input) => {
+      const msgId = `msg_${randomUUID()}`;
+      const cardId = `crd_${randomUUID().slice(0, 12)}`;
+      const nowIso = new Date().toISOString();
+      const payload = {
+        id: msgId,
+        card_id: cardId,
+        kind: input.cardKind === 'question' ? 'choice' : input.cardKind,
+        card_kind: input.cardKind,
+        title: input.title ?? input.questions[0]?.prompt ?? '请确认',
+        questions: input.questions,
+        status: 'pending',
+      };
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO interaction_cards (
+             id, thread_id, message_id, run_id, card_kind, title, questions_json,
+             status, blocks_presence, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+        ).run(
+          cardId,
+          input.threadId,
+          msgId,
+          input.runId ?? null,
+          input.cardKind,
+          payload.title,
+          JSON.stringify(input.questions),
+          input.blocksPresence ? 1 : 0,
+          nowIso,
+          nowIso,
+        );
+        db.prepare(
+          `INSERT INTO messages (
+             id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at
+           ) VALUES (?, ?, 'card', ?, NULL, ?, 1, ?)`,
+        ).run(msgId, input.threadId, JSON.stringify(payload), input.runId ?? null, nowIso);
+        appendEventLog(db, {
+          eventType: 'card.updated',
+          entityType: 'card',
+          entityId: cardId,
+          payload: { card_id: cardId, message_id: msgId, thread_id: input.threadId },
+          createdAt: nowIso,
+        });
+      });
+      return { cardId, messageId: msgId };
+    },
+    flushEvents,
+  };
 }
 
 export class BuiltInRunWorker {
-  private readonly inFlightRunIds = new Set<string>();
   private readonly sopRunner: SopDagRunner;
-  private readonly reactRunner: BoundedReactRunner;
-
-  private readonly dataDir?: string | undefined;
+  private readonly dataDir: string;
+  private readonly workerRegistry: WorkerRegistry;
+  private readonly deskBridge: WorkerDeskBridge;
+  private readonly signalBus: RouterSignalBus;
+  private readonly pool: ConcurrentRunPool;
 
   constructor(
     private readonly db: DatabaseSync,
     private readonly store: RunStore,
     private readonly gateway: ModelGateway,
     private readonly onEventsFlushed?: (() => void) | undefined,
-    options?: { readonly dataDir?: string | undefined },
+    private readonly options?: BuiltInRunWorkerOptions | undefined,
   ) {
-    this.dataDir = options?.dataDir;
+    this.dataDir = options?.dataDir ?? resolve(process.cwd(), '.ailora-worker-tmp');
     this.sopRunner = new SopDagRunner(db, store);
-    this.reactRunner = new BoundedReactRunner(db, store, gateway);
+    this.workerRegistry = options?.workerRegistry ?? new WorkerRegistry();
+    if (!this.workerRegistry.get('builtin')) {
+      this.workerRegistry.register(new BuiltinGeneralWorkerAdapter());
+    }
+    this.deskBridge =
+      options?.deskBridge ??
+      createSqliteFallbackDeskBridge(db, this.dataDir, () => this.onEventsFlushed?.());
+    this.signalBus = new RouterSignalBus(db);
+    this.pool = new ConcurrentRunPool(db, store, this.signalBus, options?.maxConcurrency ?? 3);
+  }
+
+  getPool(): ConcurrentRunPool {
+    return this.pool;
+  }
+
+  getSignalBus(): RouterSignalBus {
+    return this.signalBus;
   }
 
   async drainQueuedRuns(limit = 3): Promise<number> {
-    const queued = this.db
-      .prepare("SELECT * FROM runs WHERE status = 'queued' ORDER BY created_at ASC LIMIT ?")
-      .all(limit) as unknown as RunRow[];
-
-    let executed = 0;
-    for (const run of queued) {
-      if (this.inFlightRunIds.has(run.id)) continue;
-      this.inFlightRunIds.add(run.id);
-      try {
-        await this.executeRun(run);
-        executed += 1;
-      } finally {
-        this.inFlightRunIds.delete(run.id);
-      }
-    }
-    return executed;
+    return this.pool.drainOnce(async (run, helpers) => {
+      await this.executeRun(run, helpers);
+      const latest = this.store.getRunById(run.id);
+      return {
+        summaryMd: latest?.summary_md ?? undefined,
+      };
+    }, limit);
   }
 
-  private async executeRun(run: RunRow): Promise<void> {
+  private async executeRun(
+    run: RunRow,
+    helpers?: {
+      readonly abortSignal?: AbortSignal | undefined;
+      readonly drainSteers?: (() => readonly WorkerSteerMessage[]) | undefined;
+    },
+  ): Promise<void> {
     const sopItem = run.sop_id ? SOP_LOOKUP.get(run.sop_id) : undefined;
     if (run.mode === 'sop' && sopItem) {
       await this.executeBuiltInSop(run, sopItem);
       return;
     }
-    await this.executeGeneralOrBoardRun(run);
+    await this.executeWithWorkerAdapter(run, helpers);
   }
 
   private async executeBuiltInSop(run: RunRow, sopItem: BuiltInSopCatalogItem): Promise<void> {
@@ -767,7 +521,7 @@ export class BuiltInRunWorker {
               `### 眼下记挂的「惦记」(${(collected.sparks ?? []).length} 条)`,
               sparkLines || '- 暂无未整理的惦记。',
               '',
-              `### 进行中的「要做的事」(${(collected.goals ?? []).length} 项)`,
+              `### 进行中的「关注」(${(collected.goals ?? []).length} 项)`,
               goalLines || '- 案头暂未挂起固定事项。',
               '',
               `### 重点记忆锚点 (${(collected.claims ?? []).length} 条)`,
@@ -785,18 +539,14 @@ export class BuiltInRunWorker {
           };
         }
 
-        // publish_digest / archive_review
         const synthKey = Object.keys(contextByStep).at(-1) ?? '';
         const synth = contextByStep[synthKey] as { markdown?: string } | undefined;
         const md = synth?.markdown ?? `${sopItem.titleZh} 已完成。`;
-
         const nowIso = new Date().toISOString();
         const libId = `lib_${randomUUID()}`;
-        if (this.dataDir) {
-          const libDir = resolve(this.dataDir, 'library');
-          mkdirSync(libDir, { recursive: true });
-          writeFileSync(join(libDir, `${libId}.md`), md, 'utf8');
-        }
+        const libDir = resolve(this.dataDir, 'library');
+        mkdirSync(libDir, { recursive: true });
+        writeFileSync(join(libDir, `${libId}.md`), md, 'utf8');
 
         withImmediateTx(this.db, () => {
           this.db
@@ -814,7 +564,6 @@ export class BuiltInRunWorker {
               Buffer.byteLength(md, 'utf8'),
               nowIso,
             );
-
           this.db
             .prepare(
               `INSERT INTO attention_queue (
@@ -822,7 +571,6 @@ export class BuiltInRunWorker {
                ) VALUES (?, 'digest', ?, ?, 0.55, 0.5, 'capsule', 'life', ?)`,
             )
             .run(`att_${randomUUID()}`, libId, sopItem.titleZh, nowIso);
-
           appendEventLog(this.db, {
             eventType: 'library.updated',
             entityType: 'library_item',
@@ -844,7 +592,6 @@ export class BuiltInRunWorker {
       },
     });
 
-    // If last step was apply_triage (which didn't hit publish step branch), persist summary clean too
     if (sopItem.id === 'sop.library.triage' && result.status === 'completed') {
       const hasMsg = this.db
         .prepare('SELECT id FROM messages WHERE run_id = ? AND role = ?')
@@ -853,7 +600,7 @@ export class BuiltInRunWorker {
         this.postRunReplyToThread(
           run.thread_id,
           run.id,
-          '「惦记与文档整理」已悄悄在台下收拢好了，随时可以从右上角打开「Ailora 的家」或「惦记」查看。',
+          '「惦记与文档整理」已悄悄在台下收拢好了。',
         );
       }
     }
@@ -861,242 +608,230 @@ export class BuiltInRunWorker {
     this.onEventsFlushed?.();
   }
 
-  private async executeGeneralOrBoardRun(run: RunRow): Promise<void> {
-    const checkpoint = this.store.getLatestCheckpoint(run.id);
-    const state = checkpoint ? checkpoint.state : {};
-    const intent = typeof state['intent'] === 'string' ? state['intent'] : run.title;
-    const isBoardRequest =
-      state['action'] === 'create_board' ||
-      /^(?:我要创建一个应用|创建一个应用|做个应用|帮我(?:加|建|做|新建|创建)一个?(?:画板|应用)|Help me create (?:a board|an app))/i.test(
-        intent,
-      ) ||
-      intent.includes('画板') ||
-      intent.includes('应用');
+  private drainPendingSteers(runId: string): WorkerSteerMessage[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, run_id, payload_json, created_at
+         FROM router_signals
+         WHERE run_id = ? AND signal_type IN ('worker.steer', 'worker.cancel') AND status = 'pending'
+         ORDER BY created_at ASC`,
+      )
+      .all(runId) as Array<{
+      id: string;
+      run_id: string;
+      payload_json: string;
+      created_at: string;
+    }>;
 
-    if (isBoardRequest) {
-      await this.executeBoardCreationRun(run, intent);
+    if (rows.length === 0) return [];
+    const nowIso = new Date().toISOString();
+    const out: WorkerSteerMessage[] = [];
+    withImmediateTx(this.db, () => {
+      for (const r of rows) {
+        this.db
+          .prepare(
+            "UPDATE router_signals SET status = 'done', processed_at = ?, updated_at = ? WHERE id = ?",
+          )
+          .run(nowIso, nowIso, r.id);
+        try {
+          const parsed = JSON.parse(r.payload_json) as { instruction?: string };
+          if (parsed.instruction) {
+            out.push({
+              id: r.id,
+              runId: r.run_id,
+              instruction: parsed.instruction,
+              receivedAt: r.created_at,
+            });
+          }
+        } catch {
+          // ignore
+        }
+      }
+    });
+    return out;
+  }
+
+  private async executeWithWorkerAdapter(
+    run: RunRow,
+    helpers?: {
+      readonly abortSignal?: AbortSignal | undefined;
+      readonly drainSteers?: (() => readonly WorkerSteerMessage[]) | undefined;
+    },
+  ): Promise<void> {
+    const leaseExpiresAt = new Date(Date.now() + 180_000).toISOString();
+    if (run.status !== 'running') {
+      this.store.transitionRun(run.id, 'running', {
+        leaseOwner: 'worker-pool',
+        leaseExpiresAt,
+      });
+    } else {
+      withImmediateTx(this.db, () => {
+        this.db
+          .prepare(
+            'UPDATE runs SET lease_owner = ?, lease_expires_at = ?, updated_at = ? WHERE id = ?',
+          )
+          .run('worker-pool', leaseExpiresAt, new Date().toISOString(), run.id);
+      });
+    }
+    this.onEventsFlushed?.();
+
+    const checkpoint = this.store.getLatestCheckpoint(run.id);
+    const metaRow = this.db
+      .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+      .get(run.id) as { value_json: string } | undefined;
+    let taskMeta: Record<string, unknown> = {};
+    if (metaRow) {
+      try {
+        taskMeta = JSON.parse(metaRow.value_json) as Record<string, unknown>;
+      } catch {
+        taskMeta = {};
+      }
+    }
+    const intent =
+      (typeof taskMeta['intent'] === 'string' && taskMeta['intent']) ||
+      (typeof checkpoint?.state['intent'] === 'string' && checkpoint.state['intent']) ||
+      run.title;
+
+    let criteria: string[] = [];
+    if (run.acceptance_criteria_json) {
+      try {
+        const parsed = JSON.parse(run.acceptance_criteria_json);
+        if (Array.isArray(parsed)) criteria = parsed.map((c) => String(c));
+      } catch {
+        criteria = [];
+      }
+    }
+
+    const adapterKind = (run.worker_adapter ?? 'builtin') as WorkerAdapterKind;
+    const adapter = this.workerRegistry.get(adapterKind);
+    if (!adapter) {
+      this.store.transitionRun(run.id, 'failed', { reason: `Missing adapter ${adapterKind}` });
       return;
     }
 
-    if (this.gateway.isTierReady('balanced')) {
+    const fallbackAc = new AbortController();
+    const abortSignal = helpers?.abortSignal ?? fallbackAc.signal;
+    const leaseHeartbeat = setInterval(() => {
+      if (abortSignal.aborted) return;
+      const now = new Date().toISOString();
+      const nextLease = new Date(Date.now() + 180_000).toISOString();
       try {
-        const res = await this.reactRunner.execute({
-          runId: run.id,
-          traceId: run.trace_id,
-          systemPrompt:
-            'You are Ailora executing a background task cleanly. Return strict JSON tool_call or finish actions.',
-          goalPrompt: intent,
-          dispatchTool: async ({ capability, args }): Promise<StepExecutionResult> => {
-            if (capability === 'memory.recall') {
-              const rows = this.db
-                .prepare("SELECT text FROM claims WHERE status = 'active' LIMIT 8")
-                .all();
-              return {
-                step_id: 'memory_recall',
-                attempt: 1,
-                status: 'succeeded',
-                summary: 'Recalled active memory claims',
-                outputs: { claims: rows },
-                artifacts: [],
-              };
-            }
-            return {
-              step_id: capability.replace(/[^a-z0-9_-]/gi, '_'),
-              attempt: 1,
-              status: 'succeeded',
-              summary: `Executed ${capability}`,
-              outputs: { noted: capability, args },
-              artifacts: [],
-            };
-          },
+        withImmediateTx(this.db, () => {
+          this.db
+            .prepare(
+              "UPDATE runs SET lease_expires_at = ?, updated_at = ? WHERE id = ? AND status = 'running'",
+            )
+            .run(nextLease, now, run.id);
         });
-        this.postRunReplyToThread(run.thread_id, run.id, res.summary);
-        this.onEventsFlushed?.();
-        return;
       } catch {
-        // Fall through cleanly to local graceful summary below
+        // Non-fatal if DB closed during shutdown
       }
+    }, 45_000);
+    leaseHeartbeat.unref();
+
+    let res;
+    try {
+      res = await adapter.execute(
+        {
+          runId: run.id,
+          threadId: run.thread_id,
+          traceId: run.trace_id,
+          title: run.title,
+          intent,
+          mode: run.mode,
+          sopId: run.sop_id,
+          adapter: adapterKind,
+          acceptanceCriteria: criteria,
+          workspaceSubdir: `tasks/${run.id}`,
+          maxRounds: run.max_rounds,
+          maxCostUsd: run.max_cost_usd,
+          timeoutMs: run.timeout_ms,
+          inputRefs: Array.isArray(taskMeta['input_refs'])
+            ? taskMeta['input_refs'].map((r) => String(r))
+            : [],
+          metadata: taskMeta,
+        },
+        {
+          db: this.db,
+          dataDir: this.dataDir,
+          gateway: this.gateway,
+          approvalGate:
+            this.options?.approvalGate ??
+            ({
+              verifyAndConsumeGrant: () => {
+                throw new Error('ApprovalGate unavailable');
+              },
+            } as unknown as ApprovalGate),
+          httpConnector: this.options?.httpConnector,
+          sandboxClient: this.options?.sandboxClient ?? undefined,
+          deskBridge: this.deskBridge,
+          abortSignal,
+          drainSteers: () => {
+            const fromCheckpoints = this.drainPendingSteers(run.id);
+            const fromPool = helpers?.drainSteers?.() ?? [];
+            if (fromPool.length === 0) return fromCheckpoints;
+            if (fromCheckpoints.length === 0) return [...fromPool];
+            const seen = new Set(fromCheckpoints.map((s) => s.id));
+            return [...fromCheckpoints, ...fromPool.filter((s) => !seen.has(s.id))];
+          },
+          spawnChildTask: async (child) => {
+            const spawned = this.store.spawnRun({
+              schema_version: '1.0',
+              idempotency_key: `child:${child.parentRunId}:${randomUUID().slice(0, 8)}`,
+              trace_id: run.trace_id,
+              thread_id: child.threadId,
+              session_key: `ailora:web:${child.threadId}`,
+              title: child.title,
+              intent: child.intent,
+              acceptance_criteria: [...(child.acceptanceCriteria ?? [])],
+              mode: 'react',
+              credential_scope: [],
+              constraints: {
+                max_rounds: 8,
+                max_cost_usd: 0.75,
+                timeout_ms: 300_000,
+                durability: 'async',
+              },
+              input_refs: [],
+            });
+            withImmediateTx(this.db, () => {
+              this.db
+                .prepare('UPDATE runs SET parent_run_id = ? WHERE id = ?')
+                .run(child.parentRunId, spawned.run.id);
+            });
+            return { runId: spawned.run.id, status: spawned.run.status };
+          },
+        },
+      );
+    } finally {
+      clearInterval(leaseHeartbeat);
     }
-
-    // Graceful deterministic fallback when no external LLM key is unlocked/configured yet
-    this.store.transitionRun(run.id, 'running', {
-      leaseOwner: 'local-orchestrator',
-      leaseExpiresAt: new Date(Date.now() + 30_000).toISOString(),
-    });
-    const res1 = this.store.reserveStep({
-      runId: run.id,
-      stepIndex: 0,
-      name: '记录任务与上下文',
-      capability: 'orchestrator.local',
-      idempotencyKey: `${run.id}:prepare`,
-    });
-    this.store.completeStep(res1.step.id, {
-      step_id: 'prepare',
-      attempt: 1,
-      status: 'succeeded',
-      summary: 'Prepared task context locally',
-      outputs: { intent, note: 'prepared' },
-      artifacts: [],
-    });
-    this.store.transitionRun(run.id, 'completed', { currentRound: 1, reason: 'local_completed' });
-    this.postRunReplyToThread(
-      run.thread_id,
-      run.id,
-      `「${run.title}」已记下并理出头绪；点开右上角设置填好大模型密钥后，就能继续替你深入推进。`,
-    );
-    this.onEventsFlushed?.();
-  }
-
-  private async executeBoardCreationRun(run: RunRow, intent: string): Promise<void> {
-    this.store.transitionRun(run.id, 'running', {
-      leaseOwner: 'local-orchestrator',
-      leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
-    });
-
-    const purpose =
-      intent
-        .replace(
-          /^(?:我要创建一个应用(?:关于)?|创建一个应用(?:关于)?|做个应用|帮我(?:加|建|做|新建|创建)一个?(?:画板|应用)[，,\s]*(?:用来)?|Help me create (?:a board|an app) for\s*)/i,
-          '',
-        )
-        .trim() || '日常随手记';
-    const appMode: 'static' | 'interactive' = /原型|报告|对比表|简报|展示|static|report/.test(
-      purpose.toLowerCase(),
-    )
-      ? 'static'
-      : 'interactive';
-    const shortTitle = purpose.slice(0, 14);
-    const boardId = `brd_${randomUUID().slice(0, 12)}`;
-    const slug = `board-${boardId.replace(/^brd_/, '')}`;
-
-    const step1 = this.store.reserveStep({
-      runId: run.id,
-      stepIndex: 0,
-      name: `构思画板：${shortTitle}`,
-      capability: 'board.design',
-      idempotencyKey: `${run.id}:design`,
-    });
-
-    const html = await generateBoardHtmlWithGateway({
-      gateway: this.gateway,
-      title: shortTitle,
-      purpose,
-      traceId: run.trace_id,
-      runId: run.id,
-    });
-
-    this.store.completeStep(step1.step.id, {
-      step_id: 'design',
-      attempt: 1,
-      status: 'succeeded',
-      summary: `Designed board ${shortTitle}`,
-      outputs: { boardId, shortTitle },
-      artifacts: [],
-    });
-
-    const step2 = this.store.reserveStep({
-      runId: run.id,
-      stepIndex: 1,
-      name: `钉选画板「${shortTitle}」至顶栏`,
-      capability: 'board.publish',
-      idempotencyKey: `${run.id}:publish`,
-    });
 
     const nowIso = new Date().toISOString();
-    BoardManifestSchema.parse({
-      schema_version: '1.0',
-      id: boardId,
-      slug,
-      title: shortTitle,
-      icon: 'layout-grid',
-      kind: 'html_app',
-      pinned_to_rail: true,
-      entry_path: `library/${boardId}.html`,
-      data_bindings: [{ key: 'state', source: 'board_state', readonly: false }],
-      allowed_actions: ['quote_to_chat', 'update_board_state'],
+    withImmediateTx(this.db, () => {
+      this.db
+        .prepare('UPDATE runs SET summary_md = ?, updated_at = ? WHERE id = ?')
+        .run(res.summary, nowIso, run.id);
     });
 
-    if (this.dataDir) {
-      const libDir = resolve(this.dataDir, 'library');
-      mkdirSync(libDir, { recursive: true });
-      writeFileSync(join(libDir, `${boardId}.html`), html, 'utf8');
+    const latestRun = this.store.getRunById(run.id);
+    if (!latestRun || latestRun.status !== 'running') {
+      this.onEventsFlushed?.();
+      return;
     }
 
-    withImmediateTx(this.db, () => {
-      const libId = `lib_${randomUUID()}`;
-      this.db
-        .prepare(
-          `INSERT INTO library_items (
-             id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at
-           ) VALUES (?, ?, ?, 'html_preview', 'text/html', ?, ?, ?, '["board"]', ?)`,
-        )
-        .run(
-          libId,
-          run.id,
-          shortTitle,
-          sha256Hex(html),
-          `library/${boardId}.html`,
-          Buffer.byteLength(html, 'utf8'),
-          nowIso,
-        );
-
-      this.db
-        .prepare(
-          `INSERT INTO boards (
-             id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id, config_json, created_at, updated_at
-           ) VALUES (?, ?, ?, 'layout-grid', 'html_app', 1, 0, ?, ?, ?, ?)`,
-        )
-        .run(
-          boardId,
-          slug,
-          shortTitle,
-          libId,
-          JSON.stringify({
-            html,
-            summary: purpose,
-            app_mode: appMode,
-            state: {},
-            data_bindings: [{ key: 'state', source: 'board_state', readonly: false }],
-            allowed_actions: ['quote_to_chat', 'update_board_state'],
-          }),
-          nowIso,
-          nowIso,
-        );
-
-      appendEventLog(this.db, {
-        eventType: 'board.updated',
-        entityType: 'board',
-        entityId: boardId,
-        payload: { board_id: boardId, slug, title: shortTitle },
-        createdAt: nowIso,
+    if (res.status === 'completed') {
+      this.store.transitionRun(run.id, 'completed', {
+        currentRound: 1,
+        reason: 'worker_completed',
       });
-
-      appendAuditLog(this.db, {
-        actor: 'system:orchestrator',
-        plane: 'orchestrator',
-        action: 'board.created',
-        targetRef: boardId,
-        metadata: { title: shortTitle, run_id: run.id },
-        timestamp: nowIso,
-      });
-    });
-
-    this.store.completeStep(step2.step.id, {
-      step_id: 'publish',
-      attempt: 1,
-      status: 'succeeded',
-      summary: `Pinned board ${shortTitle}`,
-      outputs: { boardId, published: true },
-      artifacts: [],
-    });
-    this.store.transitionRun(run.id, 'completed', { currentRound: 2, reason: 'board_created' });
-
-    this.postRunReplyToThread(
-      run.thread_id,
-      run.id,
-      `应用「${shortTitle}」已经做好了，我把它放进书签栏了，随时点开就能用。`,
-      nowIso,
-    );
+      this.postRunReplyToThread(run.thread_id, run.id, res.summary, nowIso);
+    } else if (res.status === 'cancelled') {
+      this.store.transitionRun(run.id, 'cancelled', { reason: 'worker_cancelled' });
+    } else {
+      this.store.transitionRun(run.id, 'failed', { reason: res.errorMessage ?? 'worker_failed' });
+      this.postRunReplyToThread(run.thread_id, run.id, res.summary, nowIso);
+    }
     this.onEventsFlushed?.();
   }
 
@@ -1107,7 +842,6 @@ export class BuiltInRunWorker {
     nowIso = new Date().toISOString(),
   ): void {
     const msgId = `msg_${randomUUID()}`;
-
     withImmediateTx(this.db, () => {
       this.db
         .prepare(
@@ -1116,13 +850,10 @@ export class BuiltInRunWorker {
            ) VALUES (?, ?, 'ailora', ?, NULL, ?, 1, ?)`,
         )
         .run(msgId, threadId, JSON.stringify({ text }), runId, nowIso);
-
       this.db
         .prepare('INSERT INTO messages_fts (message_id, thread_id, body_text) VALUES (?, ?, ?)')
         .run(msgId, threadId, text);
-
       this.db.prepare('UPDATE threads SET updated_at = ? WHERE id = ?').run(nowIso, threadId);
-
       appendEventLog(this.db, {
         eventType: 'message.created',
         entityType: 'message',

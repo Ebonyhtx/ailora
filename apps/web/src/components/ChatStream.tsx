@@ -1,12 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, FileText, Film } from 'lucide-react';
+import {
+  ArrowDown,
+  ChevronLeft,
+  ChevronRight,
+  ExternalLink,
+  FileText,
+  Film,
+  LayoutGrid,
+  Volume2,
+  X,
+} from 'lucide-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ThemeId } from '@ailora/design-tokens';
 import type { CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { THEME_OPTIONS } from '../lib/theme.js';
 import type {
+  ContentBlock,
   EphemeralSlipPayload,
+  InteractionQuestion,
   LocaleCode,
   MessageAttachmentRef,
   MessageRecord,
@@ -23,7 +35,12 @@ export interface ChatStreamProps {
   readonly highlightedMessageId?: string | null | undefined;
   readonly scrollTarget?: { readonly id: string; readonly seq: number } | null | undefined;
   readonly onScrollTargetHandled?: (() => void) | undefined;
-  readonly onResolveChoice: (messageId: string, label: string, selectedIds: string[]) => void;
+  readonly onResolveChoice: (
+    messageId: string,
+    label: string,
+    selectedIds: string[],
+    answers?: Record<string, string | string[]>,
+  ) => void;
   readonly onApproveSlip: (
     messageId: string,
     approvalId: string,
@@ -32,30 +49,205 @@ export interface ChatStreamProps {
   ) => void;
   readonly onSelectThemeFromSlip: (messageId: string, themeId: ThemeId) => void;
   readonly onOpenAttachment?: ((libraryItemId: string) => void) | undefined;
+  readonly onOpenBoard?: ((boardId: string) => void) | undefined;
 }
 
 interface ParsedDialogueOrSlip {
   readonly text?: string | undefined;
   readonly attachments?: readonly MessageAttachmentRef[] | undefined;
+  readonly blocks?: readonly ContentBlock[] | undefined;
   readonly slip?: EphemeralSlipPayload | undefined;
+}
+
+interface LightboxGalleryState {
+  readonly items: readonly {
+    readonly url: string;
+    readonly label?: string | undefined;
+    readonly caption?: string | undefined;
+  }[];
+  readonly index: number;
+}
+
+function isSafeHttpOrRelativeUrl(raw: string | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('/')) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function formatCompactBytes(bytes: number | undefined): string {
+  if (bytes === undefined || !Number.isFinite(bytes)) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function parseContentJson(raw: string): ParsedDialogueOrSlip {
   try {
     const obj = JSON.parse(raw) as Record<string, unknown>;
-    if (typeof obj.kind === 'string' && typeof obj.id === 'string') {
+    if (
+      Array.isArray(obj.questions) ||
+      (typeof obj.kind === 'string' && typeof obj.id === 'string')
+    ) {
       return { slip: obj as unknown as EphemeralSlipPayload };
     }
     const attachments = Array.isArray(obj.attachments)
       ? (obj.attachments as MessageAttachmentRef[])
       : undefined;
+    const blocks = Array.isArray(obj.blocks) ? (obj.blocks as ContentBlock[]) : undefined;
     return {
       text: typeof obj.text === 'string' ? obj.text : String(obj.content ?? ''),
       ...(attachments && attachments.length > 0 ? { attachments } : {}),
+      ...(blocks && blocks.length > 0 ? { blocks } : {}),
     };
   } catch {
     return { text: raw };
   }
+}
+
+function normalizeSlipQuestions(
+  slip: EphemeralSlipPayload,
+  locale: LocaleCode,
+): InteractionQuestion[] {
+  if (Array.isArray(slip.questions) && slip.questions.length > 0) {
+    return slip.questions.filter((q) => {
+      if (q.kind === 'single_select' || q.kind === 'multi_select' || q.kind === 'theme') {
+        return Array.isArray(q.options) && q.options.length >= 2;
+      }
+      return true;
+    });
+  }
+
+  if (slip.kind === 'theme') {
+    return [
+      {
+        id: 'q_theme',
+        prompt: slip.prompt ?? slip.title ?? (locale === 'en-US' ? 'Paper tone' : '挑一张素笺底色'),
+        kind: 'theme',
+        required: true,
+        options: THEME_OPTIONS.filter((t) => t.id !== 'system').map((t) => ({
+          id: t.id,
+          label: locale === 'en-US' ? t.labelEn : t.labelZh,
+          preview_color: t.dotColor,
+        })),
+      },
+    ];
+  }
+
+  if (
+    (slip.kind === 'choice' || slip.kind === 'multi') &&
+    slip.options &&
+    slip.options.length >= 2
+  ) {
+    return [
+      {
+        id: 'q1',
+        prompt: slip.prompt ?? slip.title ?? (locale === 'en-US' ? 'Choose one' : '选一个方向'),
+        kind: slip.kind === 'multi' ? 'multi_select' : 'single_select',
+        required: true,
+        options: slip.options.map((o) => ({
+          id: o.id,
+          label: o.label,
+          ...(o.note ? { meta: o.note } : {}),
+        })),
+      },
+    ];
+  }
+
+  return [];
+}
+
+function renderChartBlock(block: Extract<ContentBlock, { type: 'chart' }>) {
+  const maxVal = Math.max(1, ...block.series.map((s) => Math.abs(s.value)));
+  return (
+    <div className="content-block-card">
+      <div className="ailora-serif text-sm font-medium mb-2.5 text-[var(--ailora-text-primary)]">
+        {block.title}
+      </div>
+      {block.chart_kind === 'line' ? (
+        <svg
+          viewBox="0 0 320 112"
+          className="w-full h-28 overflow-visible"
+          role="img"
+          aria-label={block.title}
+        >
+          {(() => {
+            const pts = block.series.map((pt, idx) => {
+              const x =
+                block.series.length === 1
+                  ? 160
+                  : 18 + (idx * (320 - 36)) / Math.max(1, block.series.length - 1);
+              const y = 92 - (Math.max(0, pt.value) / maxVal) * 70;
+              return { x, y, pt };
+            });
+            const polyline = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+            return (
+              <>
+                <polyline
+                  fill="none"
+                  stroke="var(--ailora-accent-seal)"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  points={polyline}
+                />
+                {pts.map((p, idx) => (
+                  <g key={`${p.pt.label}-${idx}`}>
+                    <circle cx={p.x} cy={p.y} r="3.4" fill="var(--ailora-accent-seal)" />
+                    <text
+                      x={p.x}
+                      y="108"
+                      textAnchor="middle"
+                      fontSize="9.5"
+                      fill="var(--ailora-text-muted)"
+                    >
+                      {p.pt.label.slice(0, 8)}
+                    </text>
+                  </g>
+                ))}
+              </>
+            );
+          })()}
+        </svg>
+      ) : (
+        <div className="space-y-1.5">
+          {block.series.map((pt, idx) => {
+            const pct = Math.max(
+              4,
+              Math.min(100, Math.round((Math.max(0, pt.value) / maxVal) * 100)),
+            );
+            return (
+              <div key={`${pt.label}-${idx}`} className="flex items-center gap-2 text-xs">
+                <span className="w-20 shrink-0 truncate text-[var(--ailora-text-secondary)]">
+                  {pt.label}
+                </span>
+                <div className="flex-1 h-2.5 rounded-full overflow-hidden bg-[var(--ailora-surface-subtle)]">
+                  <div
+                    className="h-full rounded-full"
+                    style={{
+                      width: `${pct}%`,
+                      background: 'var(--ailora-accent-seal)',
+                    }}
+                  />
+                </div>
+                <span className="w-12 shrink-0 text-right tabular-nums text-[var(--ailora-text-muted)]">
+                  {pt.value}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function ChatStream({
@@ -73,18 +265,46 @@ export function ChatStream({
   onApproveSlip,
   onSelectThemeFromSlip,
   onOpenAttachment,
+  onOpenBoard,
 }: ChatStreamProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const nearBottomRef = useRef(true);
   const [showScrollDown, setShowScrollDown] = useState(false);
-  const [multiPicked, setMultiPicked] = useState<Record<string, string[]>>({});
+  const [formAnswers, setFormAnswers] = useState<Record<string, Record<string, string | string[]>>>(
+    {},
+  );
+  const [otherOpen, setOtherOpen] = useState<Record<string, Record<string, boolean>>>({});
+  const [otherDrafts, setOtherDrafts] = useState<Record<string, Record<string, string>>>({});
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [lightbox, setLightbox] = useState<LightboxGalleryState | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 5_000);
     return () => window.clearInterval(id);
   }, []);
+
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKey = (evt: KeyboardEvent) => {
+      if (evt.key === 'Escape') setLightbox(null);
+      if (evt.key === 'ArrowRight' && lightbox.items.length > 1) {
+        setLightbox((prev) =>
+          prev ? { ...prev, index: (prev.index + 1) % prev.items.length } : null,
+        );
+      }
+      if (evt.key === 'ArrowLeft' && lightbox.items.length > 1) {
+        setLightbox((prev) =>
+          prev
+            ? { ...prev, index: (prev.index - 1 + prev.items.length) % prev.items.length }
+            : null,
+        );
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightbox]);
 
   const visibleItems = useMemo(() => {
     return messages.filter((msg) => {
@@ -95,10 +315,13 @@ export function ChatStream({
         if (!slip) return false;
         if (slip.status && slip.status !== 'pending') return false;
         if (slip.expires_at && Date.parse(slip.expires_at) <= nowMs) return false;
+        if (slip.kind !== 'approval' && normalizeSlipQuestions(slip, locale).length === 0) {
+          return false;
+        }
       }
       return true;
     });
-  }, [messages, dismissedIds, nowMs]);
+  }, [messages, dismissedIds, nowMs, locale]);
 
   const shouldVirtualize = visibleItems.length > 200;
 
@@ -126,7 +349,22 @@ export function ChatStream({
   useEffect(() => {
     nearBottomRef.current = true;
     setShowScrollDown(false);
-  }, [threadId, chapterDate]);
+    const el = scrollRef.current;
+    if (!el || scrollTarget) return;
+    const snap = () => {
+      el.scrollTop = el.scrollHeight;
+      setShowScrollDown(false);
+    };
+    snap();
+    const rafId = window.requestAnimationFrame(snap);
+    const t1 = window.setTimeout(snap, 60);
+    const t2 = window.setTimeout(snap, 180);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
+  }, [threadId, chapterDate, scrollTarget]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -139,6 +377,7 @@ export function ChatStream({
 
   useEffect(() => {
     const el = scrollRef.current;
+    const inner = contentRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => {
       if (nearBottomRef.current) {
@@ -147,6 +386,7 @@ export function ChatStream({
       }
     });
     ro.observe(el);
+    if (inner) ro.observe(inner);
     return () => ro.disconnect();
   }, []);
 
@@ -165,7 +405,8 @@ export function ChatStream({
     snap();
     window.requestAnimationFrame(() => {
       snap();
-      window.setTimeout(snap, 80);
+      window.setTimeout(snap, 60);
+      window.setTimeout(snap, 180);
     });
   }, [rowVirtualizer, shouldVirtualize, virtualItems.length, visibleItems.length]);
 
@@ -216,6 +457,559 @@ export function ChatStream({
   const usePlainFallback =
     !shouldVirtualize || (virtualItems.length === 0 && visibleItems.length > 0);
 
+  const renderContentBlock = (block: ContentBlock, idx: number) => {
+    switch (block.type) {
+      case 'text':
+        return <div key={`blk-${idx}`}>{renderLiteraryMarkdown(block.text)}</div>;
+      case 'image':
+        return (
+          <figure key={`blk-${idx}`} className="content-block-figure">
+            <button
+              type="button"
+              onClick={() =>
+                setLightbox({
+                  items: [
+                    {
+                      url: block.url,
+                      ...(block.alt ? { label: block.alt } : {}),
+                      ...(block.caption ? { caption: block.caption } : {}),
+                    },
+                  ],
+                  index: 0,
+                })
+              }
+              className="border-0 bg-transparent p-0 cursor-pointer block rounded-2xl overflow-hidden"
+            >
+              <img
+                src={block.url}
+                alt={block.alt ?? block.caption ?? 'companion artwork'}
+                className="max-h-72 max-w-full rounded-2xl object-cover block"
+              />
+            </button>
+            {block.caption ? (
+              <figcaption className="mt-1.5 text-xs text-[var(--ailora-text-muted)]">
+                {block.caption}
+              </figcaption>
+            ) : null}
+          </figure>
+        );
+      case 'gallery':
+        return (
+          <div key={`blk-${idx}`} className="content-block-gallery-wrap">
+            {block.title ? (
+              <div className="ailora-serif text-sm font-medium mb-2 text-[var(--ailora-text-primary)]">
+                {block.title}
+              </div>
+            ) : null}
+            <div className="content-block-gallery">
+              {block.images.map((img, iIdx) => (
+                <button
+                  key={`${img.url}-${iIdx}`}
+                  type="button"
+                  onClick={() => setLightbox({ items: block.images, index: iIdx })}
+                  className="content-block-gallery-tile"
+                >
+                  <img
+                    src={img.url}
+                    alt={img.caption ?? img.label ?? `image ${iIdx + 1}`}
+                    className="w-full aspect-square object-cover rounded-xl block"
+                  />
+                  {img.label ? (
+                    <span className="mt-1.5 block text-[11px] font-medium text-[var(--ailora-text-secondary)] truncate">
+                      {img.label}
+                    </span>
+                  ) : null}
+                </button>
+              ))}
+            </div>
+          </div>
+        );
+      case 'video':
+        return (
+          <figure key={`blk-${idx}`} className="content-block-figure">
+            <video
+              controls
+              preload="metadata"
+              poster={block.poster_url}
+              src={block.url}
+              className="w-full max-h-72 rounded-2xl bg-black/5"
+            />
+            {block.caption ? (
+              <figcaption className="mt-1.5 text-xs text-[var(--ailora-text-muted)]">
+                {block.caption}
+              </figcaption>
+            ) : null}
+          </figure>
+        );
+      case 'audio':
+        return (
+          <div key={`blk-${idx}`} className="content-block-card">
+            <div className="flex items-center gap-2 text-xs font-medium mb-2 text-[var(--ailora-text-secondary)]">
+              <Volume2 size={14} aria-hidden="true" />
+              <span>{block.title ?? (locale === 'en-US' ? 'Audio note' : '语音片段')}</span>
+            </div>
+            <audio controls src={block.url} className="w-full" />
+          </div>
+        );
+      case 'file': {
+        const safeUrl = isSafeHttpOrRelativeUrl(block.url);
+        return (
+          <button
+            key={`blk-${idx}`}
+            type="button"
+            onClick={() => {
+              if (block.library_item_id && onOpenAttachment) {
+                onOpenAttachment(block.library_item_id);
+              } else if (safeUrl) {
+                window.open(safeUrl, '_blank', 'noopener,noreferrer');
+              }
+            }}
+            className="content-block-file-pill"
+          >
+            {block.mime_type.startsWith('video/') ? (
+              <Film size={15} aria-hidden="true" />
+            ) : (
+              <FileText size={15} aria-hidden="true" />
+            )}
+            <span className="min-w-0 flex-1 text-left">
+              <span className="block text-xs font-medium truncate text-[var(--ailora-text-primary)]">
+                {block.title}
+              </span>
+              {block.summary || block.bytes !== undefined ? (
+                <span className="block text-[11px] truncate text-[var(--ailora-text-muted)]">
+                  {[formatCompactBytes(block.bytes), block.summary].filter(Boolean).join(' · ')}
+                </span>
+              ) : null}
+            </span>
+          </button>
+        );
+      }
+      case 'board_preview':
+        return (
+          <button
+            key={`blk-${idx}`}
+            type="button"
+            onClick={() => onOpenBoard?.(block.board_id)}
+            className="content-block-file-pill"
+          >
+            <LayoutGrid
+              size={15}
+              aria-hidden="true"
+              style={{ color: 'var(--ailora-accent-seal)' }}
+            />
+            <span className="min-w-0 flex-1 text-left">
+              <span className="block ailora-serif text-sm font-medium truncate text-[var(--ailora-text-primary)]">
+                {block.title}
+              </span>
+              {block.summary ? (
+                <span className="block text-xs truncate text-[var(--ailora-text-secondary)]">
+                  {block.summary}
+                </span>
+              ) : null}
+            </span>
+          </button>
+        );
+      case 'table':
+        return (
+          <div key={`blk-${idx}`} className="content-block-card overflow-x-auto">
+            {block.title ? (
+              <div className="ailora-serif text-sm font-medium mb-2 text-[var(--ailora-text-primary)]">
+                {block.title}
+              </div>
+            ) : null}
+            <table className="w-full border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-[var(--ailora-border-strong)]">
+                  {block.headers.map((h, hIdx) => (
+                    <th
+                      key={`th-${hIdx}`}
+                      className="text-left py-1.5 px-2 font-medium text-[var(--ailora-text-secondary)]"
+                    >
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {block.rows.map((row, rIdx) => (
+                  <tr
+                    key={`tr-${rIdx}`}
+                    className="border-b border-[var(--ailora-border-subtle)] last:border-0"
+                  >
+                    {row.map((cell, cIdx) => (
+                      <td
+                        key={`td-${rIdx}-${cIdx}`}
+                        className="py-1.5 px-2 text-[var(--ailora-text-primary)]"
+                      >
+                        {cell}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+      case 'chart':
+        return <div key={`blk-${idx}`}>{renderChartBlock(block)}</div>;
+      case 'citation': {
+        const safeHref = isSafeHttpOrRelativeUrl(block.source_uri);
+        return (
+          <div key={`blk-${idx}`} className="content-block-citation">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[var(--ailora-text-primary)] truncate">
+                {block.title}
+              </span>
+              {safeHref ? (
+                <a
+                  href={safeHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-[11px] shrink-0 text-[var(--ailora-accent-seal)] no-underline"
+                >
+                  <ExternalLink size={11} aria-hidden="true" />
+                </a>
+              ) : null}
+            </div>
+            {block.snippet ? (
+              <p className="mt-1 text-xs text-[var(--ailora-text-secondary)] line-clamp-2">
+                {block.snippet}
+              </p>
+            ) : null}
+          </div>
+        );
+      }
+      default:
+        return null;
+    }
+  };
+
+  const renderQuestionCard = (msg: MessageRecord, slip: EphemeralSlipPayload) => {
+    const questions = normalizeSlipQuestions(slip, locale);
+    const msgAnswers = formAnswers[msg.id] ?? {};
+    const msgOtherOpen = otherOpen[msg.id] ?? {};
+    const msgOtherDrafts = otherDrafts[msg.id] ?? {};
+
+    // Fast path: 1 theme picker -> single click resolves cleanly
+    if (questions.length === 1 && questions[0]!.kind === 'theme') {
+      const q = questions[0]!;
+      return (
+        <div className="flex flex-wrap gap-2">
+          {(q.options ?? []).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              className="ailora-hit inline-flex items-center gap-2 rounded-xl px-3 py-2 text-sm cursor-pointer"
+              style={{
+                background: 'var(--ailora-surface-paper)',
+                border: '1px solid var(--ailora-border-strong)',
+                color: 'var(--ailora-text-primary)',
+              }}
+              onClick={() => {
+                dismissSoon(msg.id);
+                onSelectThemeFromSlip(msg.id, opt.id as ThemeId);
+              }}
+            >
+              {opt.preview_color ? (
+                <span
+                  className="inline-block h-3.5 w-3.5 rounded-full border border-black/15"
+                  style={{ background: opt.preview_color }}
+                />
+              ) : null}
+              <span>{opt.label}</span>
+            </button>
+          ))}
+        </div>
+      );
+    }
+
+    // Fast path: 1 single_select question without "其他" open -> single tap sends cleanly
+    if (questions.length === 1 && questions[0]!.kind === 'single_select') {
+      const q = questions[0]!;
+      const isOther = Boolean(msgOtherOpen[q.id]);
+      const otherVal = msgOtherDrafts[q.id] ?? '';
+      return (
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap gap-2">
+            {(q.options ?? []).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                className="ailora-hit rounded-xl px-4 py-2 text-sm cursor-pointer text-left"
+                style={{
+                  background: 'var(--ailora-surface-paper)',
+                  border: '1px solid var(--ailora-border-strong)',
+                  color: 'var(--ailora-text-primary)',
+                }}
+                onClick={() => {
+                  dismissSoon(msg.id);
+                  onResolveChoice(msg.id, opt.label, [opt.id], { [q.id]: opt.id });
+                }}
+              >
+                {opt.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              aria-expanded={isOther}
+              className="ailora-hit rounded-xl px-3.5 py-2 text-sm cursor-pointer"
+              style={{
+                background: isOther ? 'var(--ailora-accent-indigo)' : 'transparent',
+                color: isOther ? '#fff' : 'var(--ailora-text-secondary)',
+                border: '1px dashed var(--ailora-border-strong)',
+              }}
+              onClick={() =>
+                setOtherOpen((prev) => ({
+                  ...prev,
+                  [msg.id]: { ...prev[msg.id], [q.id]: !isOther },
+                }))
+              }
+            >
+              {locale === 'en-US' ? 'Other…' : '其他…'}
+            </button>
+          </div>
+          {isOther ? (
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={otherVal}
+                onChange={(e) =>
+                  setOtherDrafts((prev) => ({
+                    ...prev,
+                    [msg.id]: { ...prev[msg.id], [q.id]: e.target.value },
+                  }))
+                }
+                placeholder={locale === 'en-US' ? 'Write what you prefer…' : '按你的意思写一句…'}
+                className="flex-1 min-w-0 rounded-xl px-3 py-2 text-sm border border-[var(--ailora-border-strong)] bg-[var(--ailora-surface-paper)] text-[var(--ailora-text-primary)] outline-none"
+              />
+              <button
+                type="button"
+                disabled={!otherVal.trim()}
+                className="ailora-hit rounded-xl px-4 py-2 text-sm font-medium border-0 cursor-pointer disabled:opacity-40"
+                style={{
+                  background: 'var(--ailora-accent-seal)',
+                  color: 'var(--ailora-accent-seal-ink)',
+                }}
+                onClick={() => {
+                  const clean = otherVal.trim();
+                  if (!clean) return;
+                  dismissSoon(msg.id);
+                  onResolveChoice(msg.id, clean, ['__other__'], { [q.id]: clean });
+                }}
+              >
+                {copy.composerSend}
+              </button>
+            </div>
+          ) : null}
+        </div>
+      );
+    }
+
+    // Unified Multi-Question / Multi-Select / Form Slip
+    const allRequiredAnswered = questions.every((q) => {
+      if (!q.required) return true;
+      const ans = msgAnswers[q.id];
+      const otherTextVal = (msgOtherDrafts[q.id] ?? '').trim();
+      if (q.kind === 'multi_select') {
+        return (
+          (Array.isArray(ans) && ans.length > 0) ||
+          (Boolean(msgOtherOpen[q.id]) && Boolean(otherTextVal))
+        );
+      }
+      if (q.kind === 'text') {
+        return typeof ans === 'string' && ans.trim().length > 0;
+      }
+      return (
+        (typeof ans === 'string' && ans.trim().length > 0) ||
+        (Boolean(msgOtherOpen[q.id]) && Boolean(otherTextVal))
+      );
+    });
+
+    const handleSubmitForm = () => {
+      const finalAnswers: Record<string, string | string[]> = {};
+      const flatSelected: string[] = [];
+      const summaryParts: string[] = [];
+
+      for (const q of questions) {
+        const cur = msgAnswers[q.id];
+        const customText = msgOtherOpen[q.id] ? (msgOtherDrafts[q.id] ?? '').trim() : '';
+
+        if (q.kind === 'multi_select') {
+          const pickedIds = Array.isArray(cur) ? cur : [];
+          const pickedLabels = (q.options ?? [])
+            .filter((o) => pickedIds.includes(o.id))
+            .map((o) => o.label);
+          if (customText) pickedLabels.push(customText);
+          const vals = customText ? [...pickedIds, customText] : [...pickedIds];
+          finalAnswers[q.id] = vals;
+          flatSelected.push(...vals);
+          if (pickedLabels.length > 0) summaryParts.push(pickedLabels.join('、'));
+        } else if (q.kind === 'text') {
+          const txt = typeof cur === 'string' ? cur.trim() : '';
+          if (txt) {
+            finalAnswers[q.id] = txt;
+            summaryParts.push(txt);
+          }
+        } else {
+          const chosenId = customText ? '__other__' : typeof cur === 'string' ? cur : '';
+          const matchedOpt = (q.options ?? []).find((o) => o.id === chosenId);
+          const display = customText || matchedOpt?.label || chosenId;
+          if (display) {
+            finalAnswers[q.id] = customText || chosenId;
+            if (chosenId) flatSelected.push(chosenId);
+            summaryParts.push(display);
+          }
+        }
+      }
+
+      const finalSummary = summaryParts.join(' · ') || '已确认';
+      dismissSoon(msg.id);
+      onResolveChoice(msg.id, finalSummary, flatSelected, finalAnswers);
+    };
+
+    return (
+      <div className="interaction-form-card space-y-4">
+        {questions.map((q, qIdx) => {
+          const curVal = msgAnswers[q.id];
+          const isOther = Boolean(msgOtherOpen[q.id]);
+          const otherVal = msgOtherDrafts[q.id] ?? '';
+          const showPromptHeader = questions.length > 1 || q.prompt !== slip.prompt;
+          return (
+            <div key={q.id} className="space-y-2">
+              {showPromptHeader ? (
+                <div className="text-sm font-medium text-[var(--ailora-text-primary)]">
+                  {questions.length > 1 ? `${qIdx + 1}. ` : ''}
+                  {q.prompt}
+                </div>
+              ) : null}
+
+              {q.kind === 'text' ? (
+                <input
+                  type="text"
+                  value={typeof curVal === 'string' ? curVal : ''}
+                  onChange={(e) =>
+                    setFormAnswers((prev) => ({
+                      ...prev,
+                      [msg.id]: { ...prev[msg.id], [q.id]: e.target.value },
+                    }))
+                  }
+                  placeholder={
+                    q.placeholder ?? (locale === 'en-US' ? 'Write your answer…' : '写在这里…')
+                  }
+                  className="w-full rounded-xl px-3 py-2 text-sm border border-[var(--ailora-border-strong)] bg-[var(--ailora-surface-paper)] text-[var(--ailora-text-primary)] outline-none"
+                />
+              ) : (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap gap-2">
+                    {(q.options ?? []).map((opt) => {
+                      const active =
+                        q.kind === 'multi_select'
+                          ? Array.isArray(curVal) && curVal.includes(opt.id)
+                          : curVal === opt.id && !isOther;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={active}
+                          className="ailora-hit inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-sm cursor-pointer"
+                          style={{
+                            background: active
+                              ? 'var(--ailora-accent-indigo)'
+                              : 'var(--ailora-surface-paper)',
+                            color: active ? '#fff' : 'var(--ailora-text-primary)',
+                            border: '1px solid var(--ailora-border-strong)',
+                          }}
+                          onClick={() => {
+                            if (q.kind === 'multi_select') {
+                              const prevArr = Array.isArray(curVal) ? curVal : [];
+                              const nextArr = prevArr.includes(opt.id)
+                                ? prevArr.filter((x) => x !== opt.id)
+                                : [...prevArr, opt.id];
+                              setFormAnswers((prev) => ({
+                                ...prev,
+                                [msg.id]: { ...prev[msg.id], [q.id]: nextArr },
+                              }));
+                            } else {
+                              setOtherOpen((prev) => ({
+                                ...prev,
+                                [msg.id]: { ...prev[msg.id], [q.id]: false },
+                              }));
+                              setFormAnswers((prev) => ({
+                                ...prev,
+                                [msg.id]: { ...prev[msg.id], [q.id]: opt.id },
+                              }));
+                            }
+                          }}
+                        >
+                          {opt.preview_color ? (
+                            <span
+                              className="inline-block h-3 w-3 rounded-full border border-black/15"
+                              style={{ background: opt.preview_color }}
+                            />
+                          ) : null}
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                    {q.kind !== 'theme' ? (
+                      <button
+                        type="button"
+                        aria-pressed={isOther}
+                        className="ailora-hit rounded-xl px-3 py-2 text-sm cursor-pointer"
+                        style={{
+                          background: isOther ? 'var(--ailora-accent-indigo)' : 'transparent',
+                          color: isOther ? '#fff' : 'var(--ailora-text-secondary)',
+                          border: '1px dashed var(--ailora-border-strong)',
+                        }}
+                        onClick={() =>
+                          setOtherOpen((prev) => ({
+                            ...prev,
+                            [msg.id]: { ...prev[msg.id], [q.id]: !isOther },
+                          }))
+                        }
+                      >
+                        {locale === 'en-US' ? 'Other…' : '其他…'}
+                      </button>
+                    ) : null}
+                  </div>
+                  {isOther ? (
+                    <input
+                      type="text"
+                      value={otherVal}
+                      onChange={(e) =>
+                        setOtherDrafts((prev) => ({
+                          ...prev,
+                          [msg.id]: { ...prev[msg.id], [q.id]: e.target.value },
+                        }))
+                      }
+                      placeholder={
+                        locale === 'en-US' ? 'Specify custom option…' : '写一句你的想法…'
+                      }
+                      className="w-full rounded-xl px-3 py-2 text-sm border border-[var(--ailora-border-strong)] bg-[var(--ailora-surface-paper)] text-[var(--ailora-text-primary)] outline-none"
+                    />
+                  ) : null}
+                </div>
+              )}
+            </div>
+          );
+        })}
+
+        <button
+          type="button"
+          disabled={!allRequiredAnswered}
+          className="ailora-hit rounded-xl px-4 py-2 text-sm font-medium cursor-pointer border-0 disabled:opacity-40"
+          style={{
+            background: 'var(--ailora-accent-seal)',
+            color: 'var(--ailora-accent-seal-ink)',
+          }}
+          onClick={handleSubmitForm}
+        >
+          {copy.composerSend}
+        </button>
+      </div>
+    );
+  };
+
   const renderRow = (msg: MessageRecord, index: number, absoluteTop?: number) => {
     const parsed = parseContentJson(msg.content_json);
     const wrapperStyle: React.CSSProperties =
@@ -231,7 +1025,9 @@ export function ChatStream({
 
     if (msg.role === 'card' && parsed.slip) {
       const slip = parsed.slip;
-      const picked = multiPicked[msg.id] ?? [];
+      const questions = normalizeSlipQuestions(slip, locale);
+      const showSinglePromptBelowTitle =
+        Boolean(slip.prompt) && (questions.length <= 1 || slip.kind === 'approval');
 
       return (
         <div
@@ -253,113 +1049,10 @@ export function ChatStream({
             {slip.title ? (
               <div className="ailora-serif mb-2 text-base font-medium">{slip.title}</div>
             ) : null}
-            {slip.prompt ? (
+            {showSinglePromptBelowTitle && slip.prompt && slip.prompt !== slip.title ? (
               <p className="mb-3 text-sm" style={{ color: 'var(--ailora-text-secondary)' }}>
                 {slip.prompt}
               </p>
-            ) : null}
-
-            {slip.kind === 'choice' && slip.options ? (
-              <div className="flex flex-wrap gap-2">
-                {slip.options.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    className="ailora-hit rounded-xl px-4 py-2 text-sm cursor-pointer"
-                    style={{
-                      background: 'var(--ailora-surface-paper)',
-                      border: '1px solid var(--ailora-border-strong)',
-                      color: 'var(--ailora-text-primary)',
-                    }}
-                    onClick={() => {
-                      dismissSoon(msg.id);
-                      onResolveChoice(msg.id, opt.label, [opt.id]);
-                    }}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-
-            {slip.kind === 'multi' && slip.options ? (
-              <div className="space-y-3">
-                <div className="flex flex-wrap gap-2">
-                  {slip.options.map((opt) => {
-                    const active = picked.includes(opt.id);
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        aria-pressed={active}
-                        className="ailora-hit rounded-xl px-3.5 py-2 text-sm cursor-pointer"
-                        style={{
-                          background: active
-                            ? 'var(--ailora-accent-indigo)'
-                            : 'var(--ailora-surface-paper)',
-                          color: active ? '#fff' : 'var(--ailora-text-primary)',
-                          border: '1px solid var(--ailora-border-strong)',
-                        }}
-                        onClick={() =>
-                          setMultiPicked((prev) => ({
-                            ...prev,
-                            [msg.id]: active
-                              ? picked.filter((x) => x !== opt.id)
-                              : [...picked, opt.id],
-                          }))
-                        }
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-                <button
-                  type="button"
-                  disabled={picked.length === 0}
-                  className="ailora-hit rounded-xl px-4 py-2 text-sm font-medium cursor-pointer border-0 disabled:opacity-40"
-                  style={{
-                    background: 'var(--ailora-accent-seal)',
-                    color: 'var(--ailora-accent-seal-ink)',
-                  }}
-                  onClick={() => {
-                    const labels = slip.options
-                      ?.filter((o) => picked.includes(o.id))
-                      .map((o) => o.label);
-                    dismissSoon(msg.id);
-                    onResolveChoice(msg.id, labels?.join('、') ?? '', picked);
-                  }}
-                >
-                  {copy.composerSend}
-                </button>
-              </div>
-            ) : null}
-
-            {slip.kind === 'theme' ? (
-              <div className="flex flex-wrap gap-2">
-                {THEME_OPTIONS.filter((t) => t.id !== 'system').map((themeOpt) => (
-                  <button
-                    key={themeOpt.id}
-                    type="button"
-                    className="ailora-hit inline-flex items-center gap-2 rounded-xl px-3 py-2 text-sm cursor-pointer"
-                    style={{
-                      background: 'var(--ailora-surface-paper)',
-                      border: '1px solid var(--ailora-border-strong)',
-                      color: 'var(--ailora-text-primary)',
-                    }}
-                    onClick={() => {
-                      dismissSoon(msg.id);
-                      onSelectThemeFromSlip(msg.id, themeOpt.id as ThemeId);
-                    }}
-                  >
-                    <span
-                      className="inline-block h-3.5 w-3.5 rounded-full border border-black/15"
-                      style={{ background: themeOpt.dotColor }}
-                    />
-                    {locale === 'en-US' ? themeOpt.labelEn : themeOpt.labelZh}
-                  </button>
-                ))}
-              </div>
             ) : null}
 
             {slip.kind === 'approval' && slip.approval_id ? (
@@ -411,13 +1104,16 @@ export function ChatStream({
                   {copy.denyBtn}
                 </button>
               </div>
-            ) : null}
+            ) : (
+              renderQuestionCard(msg, slip)
+            )}
           </div>
         </div>
       );
     }
 
     const attachments = parsed.attachments ?? [];
+    const blocks = parsed.blocks ?? [];
 
     /* Pure serif dialogue bubble: zero per-message avatars, copy buttons, or timestamps */
     return (
@@ -435,7 +1131,13 @@ export function ChatStream({
         >
           <div className="bubble-paper">
             {attachments.length > 0 ? (
-              <div className={parsed.text ? 'mb-2.5 flex flex-wrap gap-2' : 'flex flex-wrap gap-2'}>
+              <div
+                className={
+                  parsed.text || blocks.length > 0
+                    ? 'mb-2.5 flex flex-wrap gap-2'
+                    : 'flex flex-wrap gap-2'
+                }
+              >
                 {attachments.map((att) => {
                   const isImg = att.mime_type.startsWith('image/');
                   const isVid = att.mime_type.startsWith('video/');
@@ -478,6 +1180,11 @@ export function ChatStream({
               </div>
             ) : null}
             {parsed.text ? renderLiteraryMarkdown(parsed.text) : null}
+            {blocks.length > 0 ? (
+              <div className={parsed.text ? 'mt-3 space-y-3' : 'space-y-3'}>
+                {blocks.map((blk, bIdx) => renderContentBlock(blk, bIdx))}
+              </div>
+            ) : null}
           </div>
           {msg.pending_sync ? (
             <span className="mt-1 px-1 text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
@@ -488,6 +1195,8 @@ export function ChatStream({
       </div>
     );
   };
+
+  const activeLightboxItem = lightbox ? (lightbox.items[lightbox.index] ?? null) : null;
 
   return (
     <>
@@ -500,47 +1209,49 @@ export function ChatStream({
         aria-live="polite"
         aria-label={copy.ribbonDialogue}
       >
-        <div className="chapter-block">
-          <span className="seal-chop" aria-hidden="true">
-            {copy.chapterSeal}
-          </span>
-          <span className="ailora-serif">{formattedChapter}</span>
-        </div>
-
-        {usePlainFallback ? (
-          <div className="chat-flow-list">
-            {visibleItems.map((msg, idx) => renderRow(msg, idx))}
+        <div ref={contentRef} className="w-full flex flex-col">
+          <div className="chapter-block">
+            <span className="seal-chop" aria-hidden="true">
+              {copy.chapterSeal}
+            </span>
+            <span className="ailora-serif">{formattedChapter}</span>
           </div>
-        ) : (
-          <div
-            className="chat-flow-virtual"
-            style={{
-              height: `${totalVirtualSize}px`,
-              width: '100%',
-              position: 'relative',
-            }}
-          >
-            {virtualItems.map((vRow) => {
-              const msg = visibleItems[vRow.index];
-              return msg ? renderRow(msg, vRow.index, vRow.start) : null;
-            })}
-          </div>
-        )}
 
-        {streamingText !== null ? (
-          <div
-            className={visibleItems.length > 0 ? 'bubble-row chat-flow-streaming' : 'bubble-row'}
-            data-role="ailora"
-          >
-            <div className="bubble-paper">
-              {streamingText ? (
-                renderLiteraryMarkdown(streamingText)
-              ) : (
-                <span className="text-sm opacity-65">…</span>
-              )}
+          {usePlainFallback ? (
+            <div className="chat-flow-list">
+              {visibleItems.map((msg, idx) => renderRow(msg, idx))}
             </div>
-          </div>
-        ) : null}
+          ) : (
+            <div
+              className="chat-flow-virtual"
+              style={{
+                height: `${totalVirtualSize}px`,
+                width: '100%',
+                position: 'relative',
+              }}
+            >
+              {virtualItems.map((vRow) => {
+                const msg = visibleItems[vRow.index];
+                return msg ? renderRow(msg, vRow.index, vRow.start) : null;
+              })}
+            </div>
+          )}
+
+          {streamingText !== null ? (
+            <div
+              className={visibleItems.length > 0 ? 'bubble-row chat-flow-streaming' : 'bubble-row'}
+              data-role="ailora"
+            >
+              <div className="bubble-paper">
+                {streamingText ? (
+                  renderLiteraryMarkdown(streamingText)
+                ) : (
+                  <span className="text-sm opacity-65">…</span>
+                )}
+              </div>
+            </div>
+          ) : null}
+        </div>
       </div>
 
       {showScrollDown ? (
@@ -553,6 +1264,72 @@ export function ChatStream({
           <ArrowDown size={14} aria-hidden="true" />
           <span>{copy.scrollToBottom}</span>
         </button>
+      ) : null}
+
+      {lightbox && activeLightboxItem ? (
+        <div
+          className="content-block-lightbox"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setLightbox(null)}
+        >
+          <div className="content-block-lightbox-inner" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              aria-label={copy.closeLabel}
+              onClick={() => setLightbox(null)}
+              className="ailora-hit content-block-lightbox-close"
+            >
+              <X size={18} aria-hidden="true" />
+            </button>
+            <img
+              src={activeLightboxItem.url}
+              alt={activeLightboxItem.caption ?? activeLightboxItem.label ?? 'preview'}
+              className="max-h-[76dvh] max-w-[86vw] rounded-2xl object-contain block"
+            />
+            {activeLightboxItem.caption || activeLightboxItem.label ? (
+              <div className="mt-3 ailora-serif text-sm text-center text-[#faf7f0]">
+                {activeLightboxItem.caption ?? activeLightboxItem.label}
+              </div>
+            ) : null}
+            {lightbox.items.length > 1 ? (
+              <div className="mt-3 flex items-center justify-center gap-4">
+                <button
+                  type="button"
+                  aria-label="Previous"
+                  onClick={() =>
+                    setLightbox((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            index: (prev.index - 1 + prev.items.length) % prev.items.length,
+                          }
+                        : null,
+                    )
+                  }
+                  className="ailora-hit rounded-full p-2 border border-white/25 bg-black/40 text-white cursor-pointer"
+                >
+                  <ChevronLeft size={16} aria-hidden="true" />
+                </button>
+                <span className="text-xs text-white/80 tabular-nums">
+                  {lightbox.index + 1} / {lightbox.items.length}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Next"
+                  onClick={() =>
+                    setLightbox((prev) =>
+                      prev ? { ...prev, index: (prev.index + 1) % prev.items.length } : null,
+                    )
+                  }
+                  className="ailora-hit rounded-full p-2 border border-white/25 bg-black/40 text-white cursor-pointer"
+                >
+                  <ChevronRight size={16} aria-hidden="true" />
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </div>
       ) : null}
     </>
   );

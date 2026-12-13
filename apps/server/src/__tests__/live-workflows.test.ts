@@ -29,8 +29,10 @@ import {
   RunStore,
   containsCspBlockedEval,
   extractCleanBoardHtml,
+  generateBoardHtmlDetailed,
   sanitizeBoardHtml,
 } from '../orchestrator/index.js';
+import { verifyInteractiveAppHtml } from '../worker/index.js';
 import {
   AttentionTriageEngine,
   IdentityAndMarkdownProjector,
@@ -818,10 +820,11 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
                     {
                       type: 'tool-call',
                       toolCallId: 'tc_doc_1',
-                      toolName: 'save_collection_document',
+                      toolName: 'dispatch_worker',
                       input: JSON.stringify({
                         title: '深夜随笔',
-                        content_markdown: '# 深夜随笔\n\n留一盏小灯。',
+                        intent: '写一篇深夜随笔并收进收藏。',
+                        task_kind: 'document',
                       }),
                     },
                     {
@@ -872,24 +875,16 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       });
       expect(outcome.kind).toBe('direct_reply');
 
-      const docs = db
-        .prepare('SELECT title, artifact_kind FROM library_items WHERE deleted_at IS NULL')
-        .all() as Array<{ title: string; artifact_kind: string }>;
-      expect(docs).toHaveLength(1);
-      expect(docs[0]?.title).toBe('深夜随笔');
-      expect(docs[0]?.artifact_kind).toBe('markdown');
-
-      const boards = db.prepare('SELECT id FROM boards').all();
-      expect(boards).toHaveLength(0);
-
-      const runs = db.prepare('SELECT id, title, status FROM runs').all() as Array<{
+      const runs = db.prepare('SELECT id, title, status, worker_adapter FROM runs').all() as Array<{
         id: string;
         title: string;
         status: string;
+        worker_adapter: string;
       }>;
       expect(runs.length).toBeGreaterThanOrEqual(1);
-      expect(runs[0]?.status).toBe('completed');
-      expect(runs[0]?.title).toContain('写就文档');
+      expect(runs[0]?.title).toBe('深夜随笔');
+      expect(runs[0]?.status).toBe('queued');
+      expect(runs[0]?.worker_adapter).toBe('builtin');
 
       // 3. Steward pre-filter skips trivial confirmation without hitting gateway
       let llmCalledForTrivial = false;
@@ -923,18 +918,71 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(trivialRes.extractedClaims).toHaveLength(0);
       expect(llmCalledForTrivial).toBe(false);
 
-      // 4. 400 retry fallback without providerOptions succeeds cleanly
+      // 4. 400 retry fallback + self-healing unfitFields cache across subsequent calls
       await new Promise((r) => setTimeout(r, 25));
-      providerOptsAttempted = 0;
-      const fallbackRes = await gateway.generateText({
+      expect(providerOptsAttempted).toBeGreaterThanOrEqual(1);
+      let freshOptsAttempted = 0;
+      const freshGateway = new ModelGateway({
+        db,
+        vault,
+        catalog: {
+          fast_cheap: [
+            {
+              provider: 'openai_compatible',
+              modelId: 'reasoning-proxy-fresh',
+              credentialHandle: 'cred://openai',
+              baseUrl: 'https://api.example.com/v1',
+              reasoningEffort: 'low',
+              inputCostPer1M: 0,
+              outputCostPer1M: 0,
+            },
+          ],
+        },
+        resolveLanguageModel: () =>
+          new MockLanguageModelV4({
+            doGenerate: async (opts) => {
+              if (opts.providerOptions !== undefined) {
+                freshOptsAttempted += 1;
+                throw new APICallError({
+                  message: 'Unsupported reasoning_effort parameter',
+                  url: 'https://api.example.com/v1/chat/completions',
+                  requestBodyValues: {},
+                  statusCode: 400,
+                  responseHeaders: {},
+                  isRetryable: false,
+                });
+              }
+              return {
+                content: [{ type: 'text', text: '[]' }],
+                finishReason: { unified: 'stop', raw: 'stop' },
+                usage: {
+                  inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+                  outputTokens: { total: 4, text: 4, reasoning: 0 },
+                },
+                warnings: [],
+              };
+            },
+          }),
+      });
+      const fallbackRes1 = await freshGateway.generateText({
         tier: 'fast_cheap',
         scenario: 'steward',
         plane: 'steward',
-        traceId: 'tr_400',
-        prompt: 'Test 400 fallback',
+        traceId: 'tr_400_1',
+        prompt: 'Test 400 fallback first call',
       });
-      expect(providerOptsAttempted).toBe(1);
-      expect(fallbackRes.text).toBe('[]');
+      expect(freshOptsAttempted).toBe(1);
+      expect(fallbackRes1.text).toBe('[]');
+
+      const fallbackRes2 = await freshGateway.generateText({
+        tier: 'fast_cheap',
+        scenario: 'steward',
+        plane: 'steward',
+        traceId: 'tr_400_2',
+        prompt: 'Test cached self-healing second call',
+      });
+      expect(freshOptsAttempted).toBe(1);
+      expect(fallbackRes2.text).toBe('[]');
 
       // 5. MEMORY.md projects core claims in chronological ascending order for KV prefix stability
       steward.upsertClaim({
@@ -1161,7 +1209,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
     }
   });
 
-  it('supports create_or_update_app html_code, blocks CSP-unsafe eval/Function, and verifies Milestone 3 APIs (vault/policy/revoke/usage/reset)', async () => {
+  it('exposes strictly 5 pure CHAT primitives, validates CSP/eval-free interactive apps, and verifies Milestone 3 APIs (vault/policy/revoke/usage/reset)', async () => {
     const ctx = setupLiveHarness();
     try {
       expect(containsCspBlockedEval('<script>eval("1+1")</script>')).toBe(true);
@@ -1172,49 +1220,39 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       ).toBeNull();
       expect(extractCleanBoardHtml('<style>.k{color:#111;}</style>')).toBeNull();
 
+      const emittedGalleryBlocks: unknown[] = [];
       const tools = createInteractionAgentTools({
         db: ctx.db,
-        dataDir: ctx.dir,
-        gateway: ctx.gateway,
+        runStore: new RunStore(ctx.db),
         threadId: 'thread_main',
         traceId: 'tr_m3_tools',
         flushEvents: () => undefined,
+        onBlocksEmitted: (blocks) => {
+          emittedGalleryBlocks.push(...blocks);
+        },
       });
+      expect(Object.keys(tools)).toEqual([
+        'present_question',
+        'present_media',
+        'dispatch_worker',
+        'steer_worker',
+        'inspect_worker',
+      ]);
+
       type ExecFn = (input: unknown) => Promise<unknown>;
       const runTool = async (t: { execute?: unknown }, input: unknown) =>
         await (t.execute as ExecFn)(input);
 
-      // 1. Rejects unsafe eval/Function html_code cleanly
-      const unsafeBoard = (await runTool(tools.create_or_update_app!, {
-        title: '不安全计算器',
-        purpose: '测试拦截',
-        html_code: '<div id="app">x</div><script>const v = eval("1+2");</script>',
-      })) as { ok: boolean; error?: string };
-      expect(unsafeBoard.ok).toBe(false);
-      expect(unsafeBoard.error).toContain('CSP');
+      // 1. present_media avatar_gallery renders real 7-state poster images
+      const galleryRes = (await runTool(tools.present_media!, {
+        kind: 'avatar_gallery',
+      })) as { ok: boolean; states: Array<{ url: string }> };
+      expect(galleryRes.ok).toBe(true);
+      expect(galleryRes.states).toHaveLength(7);
+      expect(galleryRes.states.every((s) => s.url.startsWith('/assets/companion/'))).toBe(true);
+      expect(emittedGalleryBlocks).toHaveLength(1);
 
-      // 2. Saves clean html_code verbatim AND persists library/${boardId}.html for read_collection_item
-      const validHtml =
-        '<main><h1>Calc</h1><div id="res">0</div></main><script>function evalExpr(s){return 1+2;}</script>';
-      const createdBoard = (await runTool(tools.create_or_update_app!, {
-        title: '极简计算器',
-        purpose: '纯算法四则运算',
-        html_code: validHtml,
-      })) as { ok: boolean; board_id: string; library_item_id: string };
-      expect(createdBoard.ok).toBe(true);
-      expect(
-        readFileSync(join(ctx.dir, 'library', `${createdBoard.board_id}.html`), 'utf8'),
-      ).toContain('evalExpr');
-      const readBack = (await runTool(tools.read_collection_item!, {
-        item_id: createdBoard.board_id,
-      })) as { content?: string };
-      expect(readBack.content).toContain('evalExpr');
-      const readBackLib = (await runTool(tools.read_collection_item!, {
-        item_id: createdBoard.library_item_id,
-      })) as { content?: string };
-      expect(readBackLib.content).toContain('evalExpr');
-
-      // 3. Fallback calculator app contains zero Function()/eval() and keeps evalExpr parser
+      // 2. Fallback calculator app contains zero Function()/eval(), passes syntax check, and keeps evalExpr parser
       const offlineCtx = setupLiveHarness();
       try {
         const fallbackGw = new ModelGateway({
@@ -1234,25 +1272,17 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
               }),
             }),
         });
-        const offlineTools = createInteractionAgentTools({
-          db: offlineCtx.db,
-          dataDir: offlineCtx.dir,
+        const generated = await generateBoardHtmlDetailed({
           gateway: fallbackGw,
-          threadId: 'thread_main',
-          traceId: 'tr_calc_fb',
-          flushEvents: () => undefined,
-        });
-        const fallbackCalc = (await runTool(offlineTools.create_or_update_app!, {
           title: '桌面计算器',
           purpose: '可交互四则计算器',
-        })) as { ok: boolean; board_id: string };
-        expect(fallbackCalc.ok).toBe(true);
-        const calcDiskHtml = readFileSync(
-          join(offlineCtx.dir, 'library', `${fallbackCalc.board_id}.html`),
-          'utf8',
-        );
+          traceId: 'tr_calc_fb',
+        });
+        const calcDiskHtml = sanitizeBoardHtml(generated.html);
         expect(containsCspBlockedEval(calcDiskHtml)).toBe(false);
         expect(calcDiskHtml).toContain('evalExpr');
+        const verified = await verifyInteractiveAppHtml(calcDiskHtml, { runBrowserSmoke: false });
+        expect(verified.ok).toBe(true);
       } finally {
         offlineCtx.cleanup();
       }

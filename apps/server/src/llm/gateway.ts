@@ -16,14 +16,17 @@ import { appendAuditLog, withImmediateTx } from '../db/index.js';
 import { validateOutboundUrl, type SealedVault, type SecretRedactor } from '../vault/index.js';
 import {
   buildProviderOptionsForRoute,
+  classifyErrorDetails,
   classifyModelError,
   createEmbeddingModelForRoute,
   createLanguageModelForRoute,
   createLanguageModelWithSecret,
   estimateCostUsd,
+  getBundledCatalogView,
   inferModelCapabilities,
   resolveApiProtocol,
   type ApiProtocol,
+  type CreateLanguageModelRuntimeOptions,
   type InferredModelMeta,
   type ModelRouteCandidate,
   type ModelScenario,
@@ -35,15 +38,21 @@ import {
 import {
   loadModelStudioConfig,
   loadPersistedTierCatalog,
+  loadProvidersV2Config,
   profileToCandidate,
   synthesizeStudioFromCatalog,
   validateAndPersistModelStudio,
+  validateAndPersistProvidersV2,
   validateAndPersistTierCatalog,
   type ModelStudioConfig,
+  type ProvidersConfigV2,
 } from './config-store.js';
 import { OtelGenAiAdapter } from './otel-adapter.js';
+import { extractThinkBlocks } from './thinking-bridge.js';
 
 export type ServerPlane = 'interaction' | 'orchestrator' | 'capabilities' | 'steward';
+export type ModelLayer = 'chat' | 'router' | 'worker' | 'watch' | 'attention';
+export type CacheStatus = 'hit' | 'miss' | 'unknown';
 export type { ModelScenario };
 
 export interface ModelGatewayOptions {
@@ -56,7 +65,11 @@ export interface ModelGatewayOptions {
   readonly maxAttemptsPerRoute?: number | undefined;
   readonly baseBackoffMs?: number | undefined;
   readonly resolveLanguageModel?:
-    ((route: ModelRouteCandidate) => Promise<LanguageModel> | LanguageModel) | undefined;
+    | ((
+        route: ModelRouteCandidate,
+        runtimeOptions?: CreateLanguageModelRuntimeOptions,
+      ) => Promise<LanguageModel> | LanguageModel)
+    | undefined;
   readonly resolveEmbeddingModel?:
     ((route: ModelRouteCandidate) => Promise<EmbeddingModel> | EmbeddingModel) | undefined;
 }
@@ -65,6 +78,8 @@ export interface GenerateChatRequest {
   readonly tier: Exclude<ModelTier, 'embedding'>;
   readonly scenario?: ModelScenario | undefined;
   readonly plane: ServerPlane;
+  readonly layer?: ModelLayer | undefined;
+  readonly prefixSha256?: string | undefined;
   readonly traceId: string;
   readonly runId?: string | undefined;
   readonly system?: string | undefined;
@@ -102,6 +117,7 @@ export interface StreamChatHandle {
 
 export interface EmbedRequest {
   readonly plane: ServerPlane;
+  readonly layer?: ModelLayer | undefined;
   readonly traceId: string;
   readonly runId?: string | undefined;
   readonly value: string;
@@ -135,11 +151,30 @@ export interface UsageBreakdownReport {
     readonly input_tokens: number;
     readonly output_tokens: number;
     readonly cache_read_tokens: number;
+    readonly cache_write_tokens: number;
+    readonly thinking_tokens: number;
     readonly cache_hit_rate: number;
     readonly cost_usd: number;
   };
   readonly by_plane: readonly {
     readonly plane: ServerPlane;
+    readonly calls: number;
+    readonly input_tokens: number;
+    readonly output_tokens: number;
+    readonly cache_read_tokens: number;
+    readonly cost_usd: number;
+  }[];
+  readonly by_layer: readonly {
+    readonly layer: ModelLayer;
+    readonly calls: number;
+    readonly input_tokens: number;
+    readonly output_tokens: number;
+    readonly cache_read_tokens: number;
+    readonly thinking_tokens: number;
+    readonly cost_usd: number;
+  }[];
+  readonly daily: readonly {
+    readonly date: string;
     readonly calls: number;
     readonly input_tokens: number;
     readonly output_tokens: number;
@@ -161,22 +196,57 @@ export interface TestProfileInput {
   readonly reasoningEffort?: ReasoningEffort | undefined;
 }
 
+function resolveLayerFromRequest(layer: ModelLayer | undefined, plane: ServerPlane): ModelLayer {
+  if (layer) return layer;
+  switch (plane) {
+    case 'interaction':
+      return 'chat';
+    case 'orchestrator':
+      return 'router';
+    case 'capabilities':
+      return 'worker';
+    case 'steward':
+      return 'attention';
+  }
+}
+
 function normalizeUsage(usage: LanguageModelUsage | undefined): {
   readonly inputTokens: number;
   readonly outputTokens: number;
   readonly cacheReadTokens: number;
   readonly cacheWriteTokens: number;
   readonly reasoningTokens: number;
+  readonly hasCacheMetrics: boolean;
 } {
+  const rawRead = usage?.inputTokenDetails?.cacheReadTokens;
+  const rawWrite = usage?.inputTokenDetails?.cacheWriteTokens;
   return {
     inputTokens: usage?.inputTokens ?? 0,
     outputTokens: usage?.outputTokens ?? 0,
-    cacheReadTokens: usage?.inputTokenDetails?.cacheReadTokens ?? 0,
-    cacheWriteTokens: usage?.inputTokenDetails?.cacheWriteTokens ?? 0,
+    cacheReadTokens: rawRead ?? 0,
+    cacheWriteTokens: rawWrite ?? 0,
     reasoningTokens: usage?.outputTokenDetails?.reasoningTokens ?? 0,
+    hasCacheMetrics: rawRead !== undefined || rawWrite !== undefined,
   };
 }
 
+function formatLocalDay(iso: string, timeZone: string): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(iso));
+  } catch {
+    return iso.slice(0, 10);
+  }
+}
+
+/**
+ * Applies Anthropic ephemeral prompt cache breakpoints (`<= 4` total) cleanly without
+ * duplicating `system` messages when history already begins with a system entry.
+ */
 export function applyProviderCacheHints(
   route: Pick<ModelRouteCandidate, 'provider' | 'modelId' | 'apiProtocol' | 'capabilities'>,
   system: string | undefined,
@@ -196,8 +266,9 @@ export function applyProviderCacheHints(
 
   const annotated: ModelMessage[] = messages.map((m) => ({ ...m }));
   let nextSystem = system;
+  let breakpointsUsed = 0;
 
-  if (nextSystem && nextSystem.length >= 1024) {
+  if (nextSystem && nextSystem.length >= 1024 && annotated[0]?.role !== 'system') {
     annotated.unshift({
       role: 'system',
       content: nextSystem,
@@ -208,9 +279,10 @@ export function applyProviderCacheHints(
       },
     });
     nextSystem = undefined;
+    breakpointsUsed += 1;
   }
 
-  if (messages.length >= 4) {
+  if (messages.length >= 4 && breakpointsUsed < 4) {
     const bpIdx = annotated.length - 2;
     const bpMsg = annotated[bpIdx];
     if (bpMsg) {
@@ -225,6 +297,28 @@ export function applyProviderCacheHints(
           },
         },
       } as ModelMessage;
+      breakpointsUsed += 1;
+    }
+  }
+
+  // Enforce hard <= 4 cache breakpoints cap across any pre-annotated message arrays
+  let seenBp = 0;
+  for (let i = 0; i < annotated.length; i += 1) {
+    const msg = annotated[i] as unknown as Record<string, unknown>;
+    const po = msg['providerOptions'] as Record<string, Record<string, unknown>> | undefined;
+    if (po?.['anthropic']?.['cacheControl']) {
+      seenBp += 1;
+      if (seenBp > 4) {
+        const nextAnthropic = { ...po['anthropic'] };
+        delete nextAnthropic['cacheControl'];
+        annotated[i] = {
+          ...annotated[i]!,
+          providerOptions: {
+            ...po,
+            anthropic: nextAnthropic,
+          },
+        } as ModelMessage;
+      }
     }
   }
 
@@ -257,8 +351,10 @@ function extractStepToolNames(step: {
 }
 
 /**
- * Unified AI SDK Core gateway (`apps/server/src/llm/`) serving as the sole write authority
- * for SQLite `model_usage`, fallback routing, multi-profile studio configs, and `gen_ai.*` telemetry.
+ * Unified Magpie-grade AI SDK Core gateway (`apps/server/src/llm/`):
+ * - Single write authority for SQLite `model_usage` with layer & cache-status attribution
+ * - `unfitFields` HTTP-400 self-healing + provider cooldowns + 10-class error taxonomy
+ * - Pre-call run cost gate + wire `prompt_cache_key` & Anthropic <=4 breakpoints
  */
 export class ModelGateway {
   private readonly otel: OtelGenAiAdapter;
@@ -266,6 +362,10 @@ export class ModelGateway {
   private readonly baseBackoffMs: number;
   private activeCatalog: TierCatalog;
   private studioConfig: ModelStudioConfig;
+  private providersV2Config: ProvidersConfigV2;
+  private readonly unfitFieldsByRoute = new Map<string, Set<string>>();
+  private readonly providerCooldownUntil = new Map<string, number>();
+  private readonly lastPrefixShaByKey = new Map<string, string>();
 
   constructor(private readonly options: ModelGatewayOptions) {
     this.otel = options.otel ?? new OtelGenAiAdapter({ redactor: options.redactor });
@@ -273,6 +373,7 @@ export class ModelGateway {
     this.baseBackoffMs = options.baseBackoffMs ?? 150;
     this.activeCatalog = loadPersistedTierCatalog(options.db) ?? options.catalog;
     this.studioConfig = loadModelStudioConfig(options.db, this.activeCatalog);
+    this.providersV2Config = loadProvidersV2Config(options.db, this.activeCatalog);
   }
 
   getCatalog(): TierCatalog {
@@ -281,6 +382,14 @@ export class ModelGateway {
 
   getStudioConfig(): ModelStudioConfig {
     return this.studioConfig;
+  }
+
+  getProvidersV2Config(): ProvidersConfigV2 {
+    return this.providersV2Config;
+  }
+
+  getBundledCatalogInfo() {
+    return getBundledCatalogView();
   }
 
   getVaultStatus(): {
@@ -399,39 +508,59 @@ export class ModelGateway {
     return deleted;
   }
 
-  async updateCatalog(catalog: TierCatalog): Promise<TierCatalog> {
+  async updateCatalog(newCatalog: TierCatalog): Promise<TierCatalog> {
     const saved = await validateAndPersistTierCatalog(
       this.options.db,
-      catalog,
+      newCatalog,
       this.options.allowPrivateEgressHosts,
     );
     this.activeCatalog = saved;
-    const synthesized = synthesizeStudioFromCatalog(saved);
-    this.studioConfig = {
-      ...synthesized,
-      mediaGeneration: this.studioConfig.mediaGeneration ?? null,
-    };
+    if (this.studioConfig.profiles.length === 0) {
+      this.studioConfig = synthesizeStudioFromCatalog(saved);
+    }
+    this.providersV2Config = loadProvidersV2Config(this.options.db, saved);
     return saved;
   }
 
-  async updateStudioConfig(studio: ModelStudioConfig): Promise<{
+  async updateStudioConfig(newStudio: ModelStudioConfig): Promise<{
     readonly studio: ModelStudioConfig;
     readonly catalog: TierCatalog;
   }> {
-    const res = await validateAndPersistModelStudio(
+    const saved = await validateAndPersistModelStudio(
       this.options.db,
-      studio,
+      newStudio,
       this.activeCatalog,
       this.options.allowPrivateEgressHosts,
     );
-    this.studioConfig = res.studio;
-    this.activeCatalog = res.catalog;
-    return res;
+    this.studioConfig = saved.studio;
+    this.activeCatalog = saved.catalog;
+    this.providersV2Config = saved.providersV2;
+    this.unfitFieldsByRoute.clear();
+    return { studio: saved.studio, catalog: saved.catalog };
+  }
+
+  async updateProvidersV2Config(newV2: ProvidersConfigV2): Promise<{
+    readonly providersV2: ProvidersConfigV2;
+    readonly studio: ModelStudioConfig;
+    readonly catalog: TierCatalog;
+  }> {
+    const saved = await validateAndPersistProvidersV2(
+      this.options.db,
+      newV2,
+      this.activeCatalog,
+      this.studioConfig.mediaGeneration,
+      this.options.allowPrivateEgressHosts,
+    );
+    this.providersV2Config = saved.providersV2;
+    this.studioConfig = saved.studio;
+    this.activeCatalog = saved.catalog;
+    this.unfitFieldsByRoute.clear();
+    return saved;
   }
 
   async testConnection(
-    input: TestProfileInput,
-    traceId: string,
+    input: TestProfileInput = {},
+    traceId = `tr_test_${randomUUID()}`,
   ): Promise<{
     readonly ok: boolean;
     readonly model?: string | undefined;
@@ -443,47 +572,49 @@ export class ModelGateway {
     let candidate: ModelRouteCandidate | undefined;
     try {
       if (input.profileId) {
-        const prof = this.studioConfig.profiles.find((p) => p.id === input.profileId);
-        if (prof) candidate = profileToCandidate(prof);
+        const found = this.studioConfig.profiles.find((p) => p.id === input.profileId);
+        if (found) candidate = profileToCandidate(found);
       }
 
       if (!candidate && input.provider && input.modelId) {
         candidate = {
           provider: input.provider,
-          modelId: input.modelId.trim(),
-          credentialHandle: input.credentialHandle ?? `cred://${input.provider}`,
+          apiProtocol: input.apiProtocol,
+          modelId: input.modelId,
+          credentialHandle: input.credentialHandle ?? 'cred://custom',
+          baseUrl: input.baseUrl,
+          allowPrivateHost: input.allowPrivateHost,
+          reasoningEffort: input.reasoningEffort,
           inputCostPer1M: 0,
           outputCostPer1M: 0,
-          ...(input.apiProtocol !== undefined ? { apiProtocol: input.apiProtocol } : {}),
-          ...(input.baseUrl?.trim() ? { baseUrl: input.baseUrl.trim() } : {}),
-          ...(input.allowPrivateHost !== undefined
-            ? { allowPrivateHost: input.allowPrivateHost }
-            : {}),
-          ...(input.reasoningEffort !== undefined
-            ? { reasoningEffort: input.reasoningEffort }
-            : {}),
         };
       }
 
       if (!candidate) {
-        candidate = this.getCandidates('balanced')[0];
+        candidate = this.getCandidatesForScenario('dialogue', 'balanced')[0];
       }
       if (!candidate) {
         return {
           ok: false,
-          latency_ms: Math.max(1, Math.round(performance.now() - started)),
-          message: '请先填写 API 密钥与模型配置。',
+          latency_ms: 0,
+          message: '尚未配置可用模型，请先填入接口地址与密钥。',
         };
       }
 
-      const model =
-        input.apiKey && input.apiKey.trim().length > 0 && !this.options.resolveLanguageModel
+      const inlineSecret = input.apiKey?.trim();
+      const model = this.options.resolveLanguageModel
+        ? await this.options.resolveLanguageModel(candidate)
+        : inlineSecret
           ? await createLanguageModelWithSecret(
               candidate,
-              input.apiKey.trim(),
+              inlineSecret,
               this.options.allowPrivateEgressHosts,
             )
-          : await this.getLanguageModel(candidate);
+          : await createLanguageModelForRoute(
+              candidate,
+              this.options.vault,
+              this.options.allowPrivateEgressHosts,
+            );
 
       const providerOptions = buildProviderOptionsForRoute(candidate);
       await generateText({
@@ -612,11 +743,13 @@ export class ModelGateway {
     this.recordUsageRow({
       runId: params.runId,
       plane: 'interaction',
+      layer: 'worker',
       provider: resolvedProvider,
       model: resolvedModelId,
       inputTokens: 0,
       outputTokens: 1,
       cacheReadTokens: 0,
+      cacheStatus: 'unknown',
       latencyMs: Math.max(1, Math.round(performance.now() - startedAt)),
       costUsd: 0,
     });
@@ -624,26 +757,125 @@ export class ModelGateway {
     return { bytes, mimeType };
   }
 
+  private assertRunBudgetAvailable(runId: string | undefined, traceId: string): void {
+    if (!runId) return;
+    const run = this.options.db.prepare('SELECT max_cost_usd FROM runs WHERE id = ?').get(runId) as
+      { max_cost_usd: number } | undefined;
+    if (!run || run.max_cost_usd <= 0) return;
+
+    const spentRow = this.options.db
+      .prepare('SELECT total_cost_usd FROM v_run_cost WHERE run_id = ?')
+      .get(runId) as { total_cost_usd: number } | undefined;
+    if (spentRow && spentRow.total_cost_usd >= run.max_cost_usd) {
+      throw new AiloraError(
+        'ERR_CONFLICT',
+        `Run "${runId}" cost budget exceeded ($${spentRow.total_cost_usd.toFixed(4)} / $${run.max_cost_usd.toFixed(4)})`,
+        {
+          traceId,
+          details: {
+            reason: 'run_budget_exceeded',
+            spent_usd: spentRow.total_cost_usd,
+            max_cost_usd: run.max_cost_usd,
+          },
+        },
+      );
+    }
+  }
+
+  private routeSignature(candidate: ModelRouteCandidate): string {
+    return `${candidate.provider}:${candidate.baseUrl ?? ''}:${candidate.modelId}`;
+  }
+
+  private getStripFieldsForRoute(candidate: ModelRouteCandidate): Set<string> {
+    const key = this.routeSignature(candidate);
+    let set = this.unfitFieldsByRoute.get(key);
+    if (!set) {
+      set = new Set<string>();
+      this.unfitFieldsByRoute.set(key, set);
+    }
+    return set;
+  }
+
+  private filterByCooldown(
+    candidates: readonly ModelRouteCandidate[],
+  ): readonly ModelRouteCandidate[] {
+    const now = Date.now();
+    const healthy = candidates.filter((c) => {
+      const until = this.providerCooldownUntil.get(this.routeSignature(c)) ?? 0;
+      return until <= now;
+    });
+    return healthy.length > 0 ? healthy : candidates;
+  }
+
+  private computePrefixBreakAndStatus(params: {
+    readonly req: GenerateChatRequest;
+    readonly candidate: ModelRouteCandidate;
+    readonly tokens: ReturnType<typeof normalizeUsage>;
+  }): {
+    readonly cacheStatus: CacheStatus;
+    readonly cacheBreakReason: string | null;
+  } {
+    let cacheBreakReason: string | null = null;
+    if (params.req.cacheKey && params.req.prefixSha256) {
+      const prevHash = this.lastPrefixShaByKey.get(params.req.cacheKey);
+      if (prevHash && prevHash !== params.req.prefixSha256) {
+        cacheBreakReason = 'prefix_changed';
+      }
+      this.lastPrefixShaByKey.set(params.req.cacheKey, params.req.prefixSha256);
+    }
+
+    if (params.tokens.cacheReadTokens > 0) {
+      return { cacheStatus: 'hit', cacheBreakReason };
+    }
+
+    const protocol = resolveApiProtocol(params.candidate.provider, params.candidate.apiProtocol);
+    const cachingCapable =
+      (params.candidate.capabilities?.promptCaching ?? true) &&
+      (protocol === 'anthropic_messages' ||
+        protocol === 'openai_responses' ||
+        params.tokens.hasCacheMetrics);
+
+    if (params.tokens.inputTokens > 0 && (params.tokens.cacheWriteTokens > 0 || cachingCapable)) {
+      return { cacheStatus: 'miss', cacheBreakReason };
+    }
+
+    return { cacheStatus: 'unknown', cacheBreakReason };
+  }
+
   async generateText(req: GenerateChatRequest): Promise<GenerateChatResponse> {
-    const candidates = req.scenario
+    this.assertRunBudgetAvailable(req.runId, req.traceId);
+
+    const rawCandidates = req.scenario
       ? this.getCandidatesForScenario(req.scenario, req.tier)
       : this.getCandidates(req.tier);
+    const candidates = this.filterByCooldown(rawCandidates);
+    const layer = resolveLayerFromRequest(req.layer, req.plane);
     let lastError: AiloraError | null = null;
 
     for (const candidate of candidates) {
       for (let attempt = 1; attempt <= this.maxAttemptsPerRoute; attempt++) {
         const startedAt = performance.now();
         try {
-          const model = await this.getLanguageModel(candidate);
           const effectiveCandidate = req.disableReasoning
             ? { ...candidate, reasoningEffort: 'off' as const }
             : candidate;
-          const providerOptions = buildProviderOptionsForRoute(effectiveCandidate, {
-            cacheKey: req.cacheKey,
-          });
+          const stripFields = this.getStripFieldsForRoute(candidate);
           const hinted = applyProviderCacheHints(effectiveCandidate, req.system, req.messages);
-          const executeOnce = (opts: typeof providerOptions) =>
-            generateText({
+
+          const executeWithOptions = async (overrideStrip?: ReadonlySet<string>) => {
+            const activeStrip = overrideStrip ?? stripFields;
+            const runtimeOpts: CreateLanguageModelRuntimeOptions = {
+              ...(req.cacheKey && !activeStrip.has('prompt_cache_key')
+                ? { promptCacheKey: req.cacheKey }
+                : {}),
+              ...(activeStrip.size > 0 ? { stripBodyFields: activeStrip } : {}),
+            };
+            const model = await this.getLanguageModel(candidate, runtimeOpts);
+            const providerOptions = buildProviderOptionsForRoute(effectiveCandidate, {
+              cacheKey: req.cacheKey,
+              stripFields: activeStrip,
+            });
+            return generateText({
               model,
               ...(hinted.messages && hinted.messages.length > 0
                 ? { messages: hinted.messages }
@@ -660,21 +892,28 @@ export class ModelGateway {
                     },
                   }
                 : {}),
-              ...(opts !== undefined ? { providerOptions: opts } : {}),
+              ...(providerOptions !== undefined ? { providerOptions } : {}),
               ...(req.maxOutputTokens !== undefined
                 ? { maxOutputTokens: req.maxOutputTokens }
                 : {}),
               ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
               ...(req.abortSignal !== undefined ? { abortSignal: req.abortSignal } : {}),
             });
+          };
 
           let result;
           try {
-            result = await executeOnce(providerOptions);
+            result = await executeWithOptions();
           } catch (innerErr) {
-            const innerClassified = classifyModelError(innerErr, req.traceId);
-            if (providerOptions !== undefined && innerClassified.httpStatus === 400) {
-              result = await executeOnce(undefined);
+            const details = classifyErrorDetails(innerErr, req.traceId);
+            if (details.error.httpStatus === 400) {
+              if (details.rejectedFieldHint) {
+                stripFields.add(details.rejectedFieldHint);
+              } else {
+                stripFields.add('reasoning_effort');
+                stripFields.add('prompt_cache_key');
+              }
+              result = await executeWithOptions(stripFields);
             } else {
               throw innerErr;
             }
@@ -683,15 +922,30 @@ export class ModelGateway {
           const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
           const tokens = normalizeUsage(result.totalUsage);
           const costUsd = estimateCostUsd(candidate, tokens);
+          const { cacheStatus, cacheBreakReason } = this.computePrefixBreakAndStatus({
+            req,
+            candidate,
+            tokens,
+          });
+          const thinkStats =
+            tokens.reasoningTokens > 0
+              ? tokens.reasoningTokens
+              : extractThinkBlocks(result.text).estimatedThinkingTokens;
 
           this.recordUsageRow({
             runId: req.runId,
             plane: req.plane,
+            layer,
             provider: candidate.provider,
             model: candidate.modelId,
             inputTokens: tokens.inputTokens,
             outputTokens: tokens.outputTokens,
             cacheReadTokens: tokens.cacheReadTokens,
+            cacheWriteTokens: tokens.cacheWriteTokens,
+            thinkingTokens: thinkStats,
+            cacheStatus,
+            cacheBreakReason,
+            reasoningEffort: effectiveCandidate.reasoningEffort ?? 'default',
             latencyMs,
             costUsd,
           });
@@ -719,13 +973,19 @@ export class ModelGateway {
             outputTokens: tokens.outputTokens,
             cacheReadTokens: tokens.cacheReadTokens,
             cacheWriteTokens: tokens.cacheWriteTokens,
-            reasoningTokens: tokens.reasoningTokens,
+            reasoningTokens: thinkStats,
             costUsd,
             latencyMs,
           };
         } catch (rawErr) {
-          const classified = classifyModelError(rawErr, req.traceId);
-          lastError = classified;
+          const details = classifyErrorDetails(rawErr, req.traceId);
+          lastError = details.error;
+          if (details.cooldownMs > 0) {
+            this.providerCooldownUntil.set(
+              this.routeSignature(candidate),
+              Date.now() + details.cooldownMs,
+            );
+          }
 
           this.otel.recordSpan({
             traceId: req.traceId,
@@ -736,11 +996,11 @@ export class ModelGateway {
             model: candidate.modelId,
             durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
             status: 'error',
-            errorCode: classified.code,
+            errorCode: details.error.code,
           });
 
-          if (!classified.retryable) {
-            throw classified;
+          if (!details.error.retryable) {
+            throw details.error;
           }
           if (attempt < this.maxAttemptsPerRoute) {
             await sleepWithAbort(this.baseBackoffMs * attempt, req.abortSignal);
@@ -753,66 +1013,142 @@ export class ModelGateway {
   }
 
   async streamText(req: GenerateChatRequest): Promise<StreamChatHandle> {
-    const candidates = req.scenario
+    this.assertRunBudgetAvailable(req.runId, req.traceId);
+
+    const rawCandidates = req.scenario
       ? this.getCandidatesForScenario(req.scenario, req.tier)
       : this.getCandidates(req.tier);
-    const primary = candidates[0];
+    const primary = this.filterByCooldown(rawCandidates)[0];
     if (!primary) {
       throw new AiloraError('ERR_LLM_INVALID', `No model configured for tier "${req.tier}"`);
     }
 
+    const layer = resolveLayerFromRequest(req.layer, req.plane);
     const startedAt = performance.now();
-    const model = await this.getLanguageModel(primary);
     const effectivePrimary = req.disableReasoning
       ? { ...primary, reasoningEffort: 'off' as const }
       : primary;
-    const providerOptions = buildProviderOptionsForRoute(effectivePrimary, {
-      cacheKey: req.cacheKey,
-    });
+    const stripFields = this.getStripFieldsForRoute(primary);
     const hinted = applyProviderCacheHints(effectivePrimary, req.system, req.messages);
 
-    const streamResult = streamText({
-      model,
-      ...(hinted.messages && hinted.messages.length > 0
-        ? { messages: hinted.messages }
-        : { prompt: req.prompt ?? '' }),
-      maxRetries: 0,
-      ...(hinted.system !== undefined ? { system: hinted.system } : {}),
-      ...(req.tools !== undefined
-        ? { tools: req.tools, stopWhen: stepCountIs(req.maxSteps ?? 6) }
-        : {}),
-      ...(req.onStepFinish !== undefined
-        ? {
-            onStepFinish: (step) => {
-              req.onStepFinish?.({ toolNames: extractStepToolNames(step) });
-            },
-          }
-        : {}),
-      ...(providerOptions !== undefined ? { providerOptions } : {}),
-      ...(req.maxOutputTokens !== undefined ? { maxOutputTokens: req.maxOutputTokens } : {}),
-      ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
-      ...(req.abortSignal !== undefined ? { abortSignal: req.abortSignal } : {}),
-    });
+    const openStream = async (activeStrip: ReadonlySet<string>) => {
+      const runtimeOpts: CreateLanguageModelRuntimeOptions = {
+        ...(req.cacheKey && !activeStrip.has('prompt_cache_key')
+          ? { promptCacheKey: req.cacheKey }
+          : {}),
+        ...(activeStrip.size > 0 ? { stripBodyFields: activeStrip } : {}),
+      };
+      const model = await this.getLanguageModel(primary, runtimeOpts);
+      const providerOptions = buildProviderOptionsForRoute(effectivePrimary, {
+        cacheKey: req.cacheKey,
+        stripFields: activeStrip,
+      });
+
+      return streamText({
+        model,
+        ...(hinted.messages && hinted.messages.length > 0
+          ? { messages: hinted.messages }
+          : { prompt: req.prompt ?? '' }),
+        maxRetries: 0,
+        ...(hinted.system !== undefined ? { system: hinted.system } : {}),
+        ...(req.tools !== undefined
+          ? { tools: req.tools, stopWhen: stepCountIs(req.maxSteps ?? 6) }
+          : {}),
+        ...(req.onStepFinish !== undefined
+          ? {
+              onStepFinish: (step) => {
+                req.onStepFinish?.({ toolNames: extractStepToolNames(step) });
+              },
+            }
+          : {}),
+        ...(providerOptions !== undefined ? { providerOptions } : {}),
+        ...(req.maxOutputTokens !== undefined ? { maxOutputTokens: req.maxOutputTokens } : {}),
+        ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
+        ...(req.abortSignal !== undefined ? { abortSignal: req.abortSignal } : {}),
+      });
+    };
+
+    let activeResult = await openStream(stripFields);
+
+    // Self-healing async iterable wrapper: catches immediate HTTP 400 body-field rejections
+    // on the very first stream chunk, strips the unfit field, and retries once transparently.
+    const selfHealingTextStream: AsyncIterable<string> = {
+      [Symbol.asyncIterator]: () => {
+        let emittedAny = false;
+        let retriedOn400 = false;
+        let innerIter = activeResult.textStream[Symbol.asyncIterator]();
+
+        return {
+          next: async () => {
+            for (;;) {
+              try {
+                const step = await innerIter.next();
+                if (!step.done && step.value) {
+                  emittedAny = true;
+                }
+                return step;
+              } catch (err) {
+                const details = classifyErrorDetails(err, req.traceId);
+                if (!emittedAny && !retriedOn400 && details.error.httpStatus === 400) {
+                  retriedOn400 = true;
+                  if (details.rejectedFieldHint) {
+                    stripFields.add(details.rejectedFieldHint);
+                  } else {
+                    stripFields.add('reasoning_effort');
+                    stripFields.add('prompt_cache_key');
+                  }
+                  activeResult = await openStream(stripFields);
+                  innerIter = activeResult.textStream[Symbol.asyncIterator]();
+                  continue;
+                }
+                throw err;
+              }
+            }
+          },
+          return: async () => {
+            if (innerIter.return) {
+              return innerIter.return();
+            }
+            return { value: undefined, done: true };
+          },
+        };
+      },
+    };
 
     return {
       provider: primary.provider,
       model: primary.modelId,
-      textStream: streamResult.textStream,
+      textStream: selfHealingTextStream,
       finalize: async () => {
         try {
-          const [text, usage] = await Promise.all([streamResult.text, streamResult.totalUsage]);
+          const [text, usage] = await Promise.all([activeResult.text, activeResult.totalUsage]);
           const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
           const tokens = normalizeUsage(usage);
           const costUsd = estimateCostUsd(primary, tokens);
+          const { cacheStatus, cacheBreakReason } = this.computePrefixBreakAndStatus({
+            req,
+            candidate: primary,
+            tokens,
+          });
+          const thinkStats =
+            tokens.reasoningTokens > 0
+              ? tokens.reasoningTokens
+              : extractThinkBlocks(text).estimatedThinkingTokens;
 
           this.recordUsageRow({
             runId: req.runId,
             plane: req.plane,
+            layer,
             provider: primary.provider,
             model: primary.modelId,
             inputTokens: tokens.inputTokens,
             outputTokens: tokens.outputTokens,
             cacheReadTokens: tokens.cacheReadTokens,
+            cacheWriteTokens: tokens.cacheWriteTokens,
+            thinkingTokens: thinkStats,
+            cacheStatus,
+            cacheBreakReason,
+            reasoningEffort: effectivePrimary.reasoningEffort ?? 'default',
             latencyMs,
             costUsd,
           });
@@ -840,12 +1176,18 @@ export class ModelGateway {
             outputTokens: tokens.outputTokens,
             cacheReadTokens: tokens.cacheReadTokens,
             cacheWriteTokens: tokens.cacheWriteTokens,
-            reasoningTokens: tokens.reasoningTokens,
+            reasoningTokens: thinkStats,
             costUsd,
             latencyMs,
           };
         } catch (err) {
-          const classified = classifyModelError(err, req.traceId);
+          const details = classifyErrorDetails(err, req.traceId);
+          if (details.cooldownMs > 0) {
+            this.providerCooldownUntil.set(
+              this.routeSignature(primary),
+              Date.now() + details.cooldownMs,
+            );
+          }
           this.otel.recordSpan({
             traceId: req.traceId,
             runId: req.runId,
@@ -855,9 +1197,9 @@ export class ModelGateway {
             model: primary.modelId,
             durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
             status: 'error',
-            errorCode: classified.code,
+            errorCode: details.error.code,
           });
-          throw classified;
+          throw details.error;
         }
       },
     };
@@ -870,6 +1212,7 @@ export class ModelGateway {
       throw new AiloraError('ERR_LLM_INVALID', 'No embedding model configured');
     }
 
+    const layer = resolveLayerFromRequest(req.layer, req.plane);
     const startedAt = performance.now();
     try {
       const model = await this.getEmbeddingModel(primary);
@@ -892,11 +1235,13 @@ export class ModelGateway {
       this.recordUsageRow({
         runId: req.runId,
         plane: req.plane,
+        layer,
         provider: primary.provider,
         model: primary.modelId,
         inputTokens,
         outputTokens: 0,
         cacheReadTokens: 0,
+        cacheStatus: 'unknown',
         latencyMs,
         costUsd,
       });
@@ -970,10 +1315,69 @@ export class ModelGateway {
     }));
   }
 
-  getUsageBreakdown(sinceIso?: string): UsageBreakdownReport {
+  getUsageBreakdown(
+    sinceIso?: string,
+    timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
+  ): UsageBreakdownReport {
+    const rawSql = sinceIso
+      ? `SELECT plane, COALESCE(layer, 'chat') AS layer, provider, model,
+                input_tokens, output_tokens, cache_read_tokens,
+                COALESCE(cache_write_tokens, 0) AS cache_write_tokens,
+                COALESCE(thinking_tokens, 0) AS thinking_tokens,
+                COALESCE(cache_status, 'unknown') AS cache_status,
+                cost_usd, created_at
+         FROM model_usage
+         WHERE created_at >= ?
+         ORDER BY created_at ASC`
+      : `SELECT plane, COALESCE(layer, 'chat') AS layer, provider, model,
+                input_tokens, output_tokens, cache_read_tokens,
+                COALESCE(cache_write_tokens, 0) AS cache_write_tokens,
+                COALESCE(thinking_tokens, 0) AS thinking_tokens,
+                COALESCE(cache_status, 'unknown') AS cache_status,
+                cost_usd, created_at
+         FROM model_usage
+         ORDER BY created_at ASC`;
+
+    const stmt = this.options.db.prepare(rawSql);
+    const rawRows = (sinceIso ? stmt.all(sinceIso) : stmt.all()) as Array<{
+      plane: ServerPlane;
+      layer: ModelLayer;
+      provider: string;
+      model: string;
+      input_tokens: number;
+      output_tokens: number;
+      cache_read_tokens: number;
+      cache_write_tokens: number;
+      thinking_tokens: number;
+      cache_status: CacheStatus;
+      cost_usd: number;
+      created_at: string;
+    }>;
+
     const byModel = this.getUsageSummary(sinceIso);
     const planeMap = new Map<
       ServerPlane,
+      {
+        calls: number;
+        input_tokens: number;
+        output_tokens: number;
+        cache_read_tokens: number;
+        cost_usd: number;
+      }
+    >();
+    const layerMap = new Map<
+      ModelLayer,
+      {
+        calls: number;
+        input_tokens: number;
+        output_tokens: number;
+        cache_read_tokens: number;
+        thinking_tokens: number;
+        cost_usd: number;
+      }
+    >();
+    const dailyMap = new Map<
+      string,
       {
         calls: number;
         input_tokens: number;
@@ -987,28 +1391,71 @@ export class ModelGateway {
     let inputTokens = 0;
     let outputTokens = 0;
     let cacheReadTokens = 0;
+    let cacheWriteTokens = 0;
+    let thinkingTokens = 0;
+    let cacheKnownInputTokens = 0;
+    let cacheKnownReadTokens = 0;
     let costUsd = 0;
 
-    for (const row of byModel) {
-      calls += row.calls;
-      inputTokens += row.inputTokens;
-      outputTokens += row.outputTokens;
-      cacheReadTokens += row.cacheReadTokens;
-      costUsd += row.costUsd;
+    for (const row of rawRows) {
+      calls += 1;
+      inputTokens += row.input_tokens;
+      outputTokens += row.output_tokens;
+      cacheReadTokens += row.cache_read_tokens;
+      cacheWriteTokens += row.cache_write_tokens;
+      thinkingTokens += row.thinking_tokens;
+      costUsd += row.cost_usd;
 
-      const cur = planeMap.get(row.plane) ?? {
+      // Strictly exclude cache_status='unknown' from cache_hit_rate denominator
+      if (row.cache_status === 'hit' || row.cache_status === 'miss') {
+        cacheKnownInputTokens += row.input_tokens;
+        cacheKnownReadTokens += row.cache_read_tokens;
+      }
+
+      const pCur = planeMap.get(row.plane) ?? {
         calls: 0,
         input_tokens: 0,
         output_tokens: 0,
         cache_read_tokens: 0,
         cost_usd: 0,
       };
-      cur.calls += row.calls;
-      cur.input_tokens += row.inputTokens;
-      cur.output_tokens += row.outputTokens;
-      cur.cache_read_tokens += row.cacheReadTokens;
-      cur.cost_usd += row.costUsd;
-      planeMap.set(row.plane, cur);
+      pCur.calls += 1;
+      pCur.input_tokens += row.input_tokens;
+      pCur.output_tokens += row.output_tokens;
+      pCur.cache_read_tokens += row.cache_read_tokens;
+      pCur.cost_usd += row.cost_usd;
+      planeMap.set(row.plane, pCur);
+
+      const lCur = layerMap.get(row.layer) ?? {
+        calls: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_read_tokens: 0,
+        thinking_tokens: 0,
+        cost_usd: 0,
+      };
+      lCur.calls += 1;
+      lCur.input_tokens += row.input_tokens;
+      lCur.output_tokens += row.output_tokens;
+      lCur.cache_read_tokens += row.cache_read_tokens;
+      lCur.thinking_tokens += row.thinking_tokens;
+      lCur.cost_usd += row.cost_usd;
+      layerMap.set(row.layer, lCur);
+
+      const dayKey = formatLocalDay(row.created_at, timeZone);
+      const dCur = dailyMap.get(dayKey) ?? {
+        calls: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_read_tokens: 0,
+        cost_usd: 0,
+      };
+      dCur.calls += 1;
+      dCur.input_tokens += row.input_tokens;
+      dCur.output_tokens += row.output_tokens;
+      dCur.cache_read_tokens += row.cache_read_tokens;
+      dCur.cost_usd += row.cost_usd;
+      dailyMap.set(dayKey, dCur);
     }
 
     const byPlane = [...planeMap.entries()]
@@ -1022,17 +1469,46 @@ export class ModelGateway {
       }))
       .sort((a, b) => b.cost_usd - a.cost_usd);
 
+    const byLayer = [...layerMap.entries()]
+      .map(([layer, v]) => ({
+        layer,
+        calls: v.calls,
+        input_tokens: v.input_tokens,
+        output_tokens: v.output_tokens,
+        cache_read_tokens: v.cache_read_tokens,
+        thinking_tokens: v.thinking_tokens,
+        cost_usd: Math.round(v.cost_usd * 1_000_000) / 1_000_000,
+      }))
+      .sort((a, b) => b.cost_usd - a.cost_usd);
+
+    const daily = [...dailyMap.entries()]
+      .map(([date, v]) => ({
+        date,
+        calls: v.calls,
+        input_tokens: v.input_tokens,
+        output_tokens: v.output_tokens,
+        cache_read_tokens: v.cache_read_tokens,
+        cost_usd: Math.round(v.cost_usd * 1_000_000) / 1_000_000,
+      }))
+      .sort((a, b) => a.date.localeCompare(b.date));
+
     return {
       totals: {
         calls,
         input_tokens: inputTokens,
         output_tokens: outputTokens,
         cache_read_tokens: cacheReadTokens,
+        cache_write_tokens: cacheWriteTokens,
+        thinking_tokens: thinkingTokens,
         cache_hit_rate:
-          inputTokens > 0 ? Math.round((cacheReadTokens / inputTokens) * 1000) / 1000 : 0,
+          cacheKnownInputTokens > 0
+            ? Math.round((cacheKnownReadTokens / cacheKnownInputTokens) * 1000) / 1000
+            : 0,
         cost_usd: Math.round(costUsd * 1_000_000) / 1_000_000,
       },
       by_plane: byPlane,
+      by_layer: byLayer,
+      daily,
       by_model: byModel,
     };
   }
@@ -1095,14 +1571,18 @@ export class ModelGateway {
     return ready.length > 0 ? ready : list;
   }
 
-  private async getLanguageModel(route: ModelRouteCandidate): Promise<LanguageModel> {
+  private async getLanguageModel(
+    route: ModelRouteCandidate,
+    runtimeOptions?: CreateLanguageModelRuntimeOptions,
+  ): Promise<LanguageModel> {
     if (this.options.resolveLanguageModel) {
-      return this.options.resolveLanguageModel(route);
+      return this.options.resolveLanguageModel(route, runtimeOptions);
     }
     return createLanguageModelForRoute(
       route,
       this.options.vault,
       this.options.allowPrivateEgressHosts,
+      runtimeOptions,
     );
   }
 
@@ -1120,11 +1600,17 @@ export class ModelGateway {
   private recordUsageRow(entry: {
     readonly runId?: string | undefined;
     readonly plane: ServerPlane;
+    readonly layer: ModelLayer;
     readonly provider: string;
     readonly model: string;
     readonly inputTokens: number;
     readonly outputTokens: number;
     readonly cacheReadTokens: number;
+    readonly cacheWriteTokens?: number | undefined;
+    readonly thinkingTokens?: number | undefined;
+    readonly cacheStatus: CacheStatus;
+    readonly cacheBreakReason?: string | null | undefined;
+    readonly reasoningEffort?: string | null | undefined;
     readonly latencyMs: number;
     readonly costUsd: number;
   }): void {
@@ -1134,20 +1620,28 @@ export class ModelGateway {
       this.options.db
         .prepare(
           `INSERT INTO model_usage (
-             id, run_id, plane, provider, model,
+             id, run_id, plane, layer, provider, model,
              input_tokens, output_tokens, cache_read_tokens,
+             cache_write_tokens, thinking_tokens, cache_status,
+             cache_break_reason, reasoning_effort,
              latency_ms, cost_usd, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
           entry.runId ?? null,
           entry.plane,
+          entry.layer,
           entry.provider,
           entry.model,
           entry.inputTokens,
           entry.outputTokens,
           entry.cacheReadTokens,
+          entry.cacheWriteTokens ?? 0,
+          entry.thinkingTokens ?? 0,
+          entry.cacheStatus,
+          entry.cacheBreakReason ?? null,
+          entry.reasoningEffort ?? null,
           entry.latencyMs,
           entry.costUsd,
           createdAt,

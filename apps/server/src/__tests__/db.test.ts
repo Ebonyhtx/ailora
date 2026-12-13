@@ -16,7 +16,7 @@ describe('apps/server SQLite DB & migrations', () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
       const first = runMigrations(db);
-      expect(first.map((m) => m.version)).toEqual(['0001']);
+      expect(first.map((m) => m.version)).toEqual(['0001', '0002']);
 
       const second = runMigrations(db);
       expect(second).toEqual([]);
@@ -25,7 +25,7 @@ describe('apps/server SQLite DB & migrations', () => {
         key: string;
         value: string;
       }>;
-      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0001');
+      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0002');
 
       const mainThread = db.prepare("SELECT id, kind FROM threads WHERE kind = 'main'").get() as
         { id: string; kind: string } | undefined;

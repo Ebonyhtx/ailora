@@ -1,4 +1,13 @@
-import type { FocusMode, PresenceState } from '@ailora/protocol';
+import type {
+  ContentBlock,
+  DeliveryIntent,
+  FocusMode,
+  InteractionQuestion,
+  PresenceState,
+  WorkerAdapterKind,
+} from '@ailora/protocol';
+
+export type { ContentBlock, DeliveryIntent, InteractionQuestion, WorkerAdapterKind };
 
 export type LocaleCode = 'zh-CN' | 'en-US';
 export type WorkspaceView = 'dialogue' | 'watch' | 'collection';
@@ -24,18 +33,29 @@ export interface SlipOption {
 }
 
 export interface EphemeralSlipPayload {
-  readonly kind: 'choice' | 'multi' | 'theme' | 'approval';
+  readonly kind: 'choice' | 'multi' | 'theme' | 'approval' | 'question' | 'form';
   readonly id: string;
+  readonly card_id?: string | undefined;
   readonly title?: string | undefined;
   readonly prompt?: string | undefined;
   readonly options?: readonly SlipOption[] | undefined;
+  readonly questions?: readonly InteractionQuestion[] | undefined;
+  readonly blocks_presence?: boolean | undefined;
   readonly approval_id?: string | undefined;
   readonly connector?: string | undefined;
   readonly destination?: string | undefined;
   readonly risk_tier?: 'low' | 'medium' | 'high' | undefined;
   readonly scope?: 'once' | 'run' | 'always' | undefined;
   readonly expires_at?: string | undefined;
-  readonly status?: 'pending' | 'approved' | 'denied' | 'expired' | 'resolved' | undefined;
+  readonly status?:
+    | 'pending'
+    | 'approved'
+    | 'denied'
+    | 'expired'
+    | 'resolved'
+    | 'answered'
+    | 'dismissed'
+    | undefined;
 }
 
 export interface MessageAttachmentRef {
@@ -107,6 +127,9 @@ export interface RunRecord {
   readonly thread_id: string;
   readonly title: string;
   readonly mode: 'sop' | 'react';
+  readonly worker_adapter?: WorkerAdapterKind | undefined;
+  readonly dispatch_mode?: string | undefined;
+  readonly summary_md?: string | null | undefined;
   readonly status:
     | 'queued'
     | 'running'
@@ -162,11 +185,12 @@ export interface RequestEntry {
   readonly source_kind: 'approval' | 'card';
   readonly title: string;
   readonly subtitle: string;
-  readonly status: 'pending' | 'approved' | 'denied' | 'expired';
+  readonly status: 'pending' | 'approved' | 'denied' | 'expired' | 'answered' | 'dismissed';
   readonly thread_id: string;
   readonly message_id: string;
   readonly approval_id?: string | undefined;
   readonly risk_tier?: 'low' | 'medium' | 'high' | undefined;
+  readonly is_jumpable?: boolean | undefined;
   readonly expires_at: string | null;
   readonly created_at: string;
 }
@@ -323,9 +347,9 @@ export interface CharacterViewState {
 export type ProviderKind = 'openai' | 'anthropic' | 'google' | 'openai_compatible';
 export type ApiProtocol =
   'openai_responses' | 'openai_chat' | 'anthropic_messages' | 'google_genai';
-export type ModelKind = 'chat' | 'embedding' | 'image';
+export type ModelKind = 'chat' | 'embedding' | 'image' | 'video';
 export type ModelScenario = 'dialogue' | 'creation' | 'steward' | 'watch' | 'quick';
-export type ReasoningEffort = 'default' | 'off' | 'low' | 'medium' | 'high';
+export type ReasoningEffort = 'default' | 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
 export type FontScale = 'compact' | 'comfortable' | 'large';
 
 export interface ModelCapabilities {
@@ -335,6 +359,8 @@ export interface ModelCapabilities {
   readonly video?: boolean | undefined;
   readonly tools?: boolean | undefined;
   readonly reasoning?: boolean | undefined;
+  readonly imageGen?: boolean | undefined;
+  readonly videoGen?: boolean | undefined;
   readonly promptCaching?: boolean | undefined;
 }
 
@@ -464,6 +490,25 @@ export interface UsagePlaneBreakdownItem {
   readonly cost_usd: number;
 }
 
+export interface UsageLayerBreakdownItem {
+  readonly layer: 'chat' | 'router' | 'worker' | 'watch' | 'attention';
+  readonly calls: number;
+  readonly input_tokens: number;
+  readonly output_tokens: number;
+  readonly cache_read_tokens: number;
+  readonly thinking_tokens: number;
+  readonly cost_usd: number;
+}
+
+export interface UsageDailyItem {
+  readonly date: string;
+  readonly calls: number;
+  readonly input_tokens: number;
+  readonly output_tokens: number;
+  readonly cache_read_tokens: number;
+  readonly cost_usd: number;
+}
+
 export interface UsageBreakdownPayload {
   readonly range: string;
   readonly items: readonly UsageSummaryItem[];
@@ -472,11 +517,135 @@ export interface UsageBreakdownPayload {
     readonly input_tokens: number;
     readonly output_tokens: number;
     readonly cache_read_tokens: number;
+    readonly cache_write_tokens?: number | undefined;
+    readonly thinking_tokens?: number | undefined;
     readonly cache_hit_rate: number;
     readonly cost_usd: number;
   };
   readonly by_plane: readonly UsagePlaneBreakdownItem[];
+  readonly by_layer?: readonly UsageLayerBreakdownItem[] | undefined;
+  readonly daily?: readonly UsageDailyItem[] | undefined;
   readonly by_model: readonly UsageSummaryItem[];
+}
+
+export interface ModelEntryV2 {
+  readonly id: string;
+  readonly modelId: string;
+  readonly label?: string | undefined;
+  readonly kind: ModelKind;
+  readonly contextWindow?: number | undefined;
+  readonly maxOutputTokens?: number | undefined;
+  readonly capabilities?: ModelCapabilities | undefined;
+  readonly reasoningEffort?: ReasoningEffort | undefined;
+  readonly inputCostPer1M: number;
+  readonly outputCostPer1M: number;
+  readonly cacheReadCostPer1M?: number | undefined;
+  readonly enabled: boolean;
+}
+
+export interface ProviderEntryV2 {
+  readonly id: string;
+  readonly name: string;
+  readonly templateId?: string | undefined;
+  readonly providerKind: ProviderKind;
+  readonly apiProtocol: ApiProtocol;
+  readonly baseUrl?: string | undefined;
+  readonly credentialHandle: string;
+  readonly allowPrivateHost?: boolean | undefined;
+  readonly enabled: boolean;
+  readonly models: readonly ModelEntryV2[];
+}
+
+export interface LayerAssignmentsV2 {
+  readonly primaryModelRef: string | null;
+  readonly lightweightModelRef?: string | null | undefined;
+  readonly dialogue?: string | null | undefined;
+  readonly worker?: string | null | undefined;
+  readonly router?: string | null | undefined;
+  readonly watch?: string | null | undefined;
+  readonly attention?: string | null | undefined;
+  readonly quick?: string | null | undefined;
+  readonly media?: string | null | undefined;
+}
+
+export interface ProvidersConfigV2 {
+  readonly version: 2;
+  readonly providers: readonly ProviderEntryV2[];
+  readonly assignments: LayerAssignmentsV2;
+  readonly scenarioReasoning?:
+    Readonly<Partial<Record<ModelScenario, ReasoningEffort>>> | undefined;
+}
+
+export interface ProvidersV2State {
+  readonly providers_v2: ProvidersConfigV2;
+  readonly configured_handles: readonly string[];
+  readonly vault_unlocked: boolean;
+}
+
+export interface CatalogTemplateItem {
+  readonly id: string;
+  readonly displayName: string;
+  readonly provider: ProviderKind;
+  readonly defaultProtocol: ApiProtocol;
+  readonly baseUrl: string;
+  readonly defaultModels: readonly string[];
+}
+
+export interface CatalogModelSpec {
+  readonly id: string;
+  readonly pattern: string;
+  readonly kind: ModelKind;
+  readonly contextWindow: number;
+  readonly maxOutputTokens: number;
+  readonly capabilities: ModelCapabilities;
+  readonly reasoningLevels: readonly ReasoningEffort[];
+  readonly defaultReasoningLevel?: ReasoningEffort | undefined;
+}
+
+export interface BundledCatalogPayload {
+  readonly version: number;
+  readonly revision: number;
+  readonly templates: readonly CatalogTemplateItem[];
+  readonly models: readonly CatalogModelSpec[];
+}
+
+export interface PersonalVaultItem {
+  readonly id: string;
+  readonly name: string;
+  readonly site_url: string;
+  readonly username: string;
+  readonly credential_handle: string;
+  readonly notes: string | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+export interface PersonalVaultPayload {
+  readonly vault_unlocked: boolean;
+  readonly items: readonly PersonalVaultItem[];
+}
+
+export type BackupScope =
+  'conversations' | 'memories' | 'settings' | 'library_files' | 'boards_apps' | 'routines';
+
+export interface BackupPreviewScope {
+  readonly scope: BackupScope;
+  readonly count: number;
+  readonly estimated_bytes: number;
+}
+
+export interface BackupPreviewPayload {
+  readonly total_estimated_bytes: number;
+  readonly note: string;
+  readonly scopes: readonly BackupPreviewScope[];
+}
+
+export interface BackupRestoreResult {
+  readonly ok: boolean;
+  readonly dry_run: boolean;
+  readonly scopes: readonly BackupScope[];
+  readonly counts: Readonly<Record<string, number>>;
+  readonly restored_at?: string | undefined;
 }
 
 export interface HousekeepingReport {
@@ -498,6 +667,7 @@ export interface SystemResetResult {
   readonly ok: boolean;
   readonly reset_at: string;
   readonly keep_models: boolean;
+  readonly keep_vault?: boolean | undefined;
 }
 
 export type BuiltInSopId = 'sop.digest.daily' | 'sop.review.weekly' | 'sop.library.triage';

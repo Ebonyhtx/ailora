@@ -62,6 +62,9 @@ importers:
       '@ailora/design-tokens':
         specifier: workspace:*
         version: link:../../packages/design-tokens
+      '@ailora/model-option-map':
+        specifier: workspace:*
+        version: link:../../packages/model-option-map
       '@ailora/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
@@ -102,6 +105,9 @@ importers:
       '@ailora/design-tokens':
         specifier: workspace:*
         version: link:../../packages/design-tokens
+      '@ailora/model-option-map':
+        specifier: workspace:*
+        version: link:../../packages/model-option-map
       '@ailora/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
@@ -174,6 +180,8 @@ importers:
         version: link:../protocol
 
   packages/design-tokens: {}
+
+  packages/model-option-map: {}
 
   packages/protocol:
     dependencies:

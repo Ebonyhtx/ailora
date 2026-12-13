@@ -9,6 +9,14 @@ export interface CopyBundle {
   readonly ribbonAddApp: string;
   readonly navSearch: string;
   readonly navSettings: string;
+  readonly settingsTitle: string;
+  readonly companionNameLabel: string;
+  readonly saveAction: string;
+  readonly themeTitle: string;
+  readonly languageTitle: string;
+  readonly liveAvatarTitle: string;
+  readonly memoryPauseTitle: string;
+  readonly devicesTitle: string;
   readonly navDockSplit: string;
   readonly navExpandFull: string;
   readonly branchMain: string;
@@ -47,6 +55,8 @@ export interface CopyBundle {
     readonly approved: string;
     readonly denied: string;
     readonly expired: string;
+    readonly answered: string;
+    readonly dismissed: string;
   };
   readonly whisperEditPortrait: string;
   readonly whisperCreateApp: string;
@@ -98,6 +108,14 @@ const ZH: CopyBundle = {
   ribbonAddApp: '新建应用',
   navSearch: '翻找',
   navSettings: '设置',
+  settingsTitle: '设置',
+  companionNameLabel: '给她的称呼',
+  saveAction: '保存',
+  themeTitle: '纸张与色调',
+  languageTitle: '语言',
+  liveAvatarTitle: '动态桌面陪伴像',
+  memoryPauseTitle: '暂缓记下新的日常细节',
+  devicesTitle: '已配对设备与扫码配对',
   navDockSplit: '并排对照',
   navExpandFull: '展开全屏',
   branchMain: '主线',
@@ -139,6 +157,8 @@ const ZH: CopyBundle = {
     approved: '已同意',
     denied: '已拒绝',
     expired: '已过期',
+    answered: '已答复',
+    dismissed: '已收起',
   },
   whisperEditPortrait: '请把虚拟形象改成 ',
   whisperCreateApp: '我要创建一个应用关于 ',
@@ -207,6 +227,14 @@ const EN: CopyBundle = {
   ribbonAddApp: 'Create App',
   navSearch: 'Search',
   navSettings: 'Settings',
+  settingsTitle: 'Settings',
+  companionNameLabel: 'Companion name',
+  saveAction: 'Save',
+  themeTitle: 'Paper & palette',
+  languageTitle: 'Language',
+  liveAvatarTitle: 'Living desk portrait',
+  memoryPauseTitle: 'Pause recording new details',
+  devicesTitle: 'Paired devices & QR pairing',
   navDockSplit: 'Dock Side-by-Side',
   navExpandFull: 'Expand Fullscreen',
   branchMain: 'Main',
@@ -248,6 +276,8 @@ const EN: CopyBundle = {
     approved: 'Approved',
     denied: 'Declined',
     expired: 'Expired',
+    answered: 'Answered',
+    dismissed: 'Dismissed',
   },
   whisperEditPortrait: 'Change look to ',
   whisperCreateApp: 'Create an app about ',

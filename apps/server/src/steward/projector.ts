@@ -254,9 +254,7 @@ export class IdentityAndMarkdownProjector {
       '',
       '## 偏好与习惯',
       '',
-      ...(prefLines.length > 0
-        ? prefLines
-        : ['- 以中文为主，喜欢安静、直截了当又有人情味的回应。']),
+      ...(prefLines.length > 0 ? prefLines : ['- （暂无固定偏好，相处中会慢慢记下）']),
       '',
       '## 长期约定',
       '',

@@ -92,6 +92,12 @@ export function runMigrations(
           `INSERT OR IGNORE INTO threads (id, kind, title, pinned, created_at, updated_at)
            VALUES ('thread_main', 'main', 'Ailora', 1, ?, ?)`,
         ).run(appliedAt, appliedAt);
+      } else if (version === '0002') {
+        db.prepare(
+          `INSERT INTO system_meta (key, value, updated_at)
+           VALUES ('schema_version', '0002', ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+        ).run(appliedAt);
       }
     });
 

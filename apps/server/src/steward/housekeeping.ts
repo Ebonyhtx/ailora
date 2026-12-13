@@ -40,6 +40,50 @@ const NOISE_FRAGMENT_RE = /^(?:先不设提醒|好|好的|收到|谢谢|按等�
  * cleans stuck streams / expired pairing invites, prunes logs & task sandboxes (>7d), truncates WAL,
  * and guards disk headroom at 80%/90%.
  */
+export interface WorkspaceStorageStats {
+  readonly databaseBytes: number;
+  readonly libraryBytes: number;
+  readonly tasksBytes: number;
+  readonly memoryBytes: number;
+  readonly totalBytes: number;
+}
+
+function sumDirectoryBytes(dirPath: string): number {
+  if (!existsSync(dirPath)) return 0;
+  let total = 0;
+  try {
+    for (const ent of readdirSync(dirPath, { withFileTypes: true })) {
+      const child = join(dirPath, ent.name);
+      if (ent.isDirectory()) {
+        total += sumDirectoryBytes(child);
+      } else if (ent.isFile()) {
+        total += statSync(child).size;
+      }
+    }
+  } catch {
+    // Ignore transient unreadable entries cleanly
+  }
+  return total;
+}
+
+export function getWorkspaceStorageStats(dataDir: string): WorkspaceStorageStats {
+  const dbPath = join(dataDir, 'ailora.db');
+  const walPath = join(dataDir, 'ailora.db-wal');
+  const databaseBytes =
+    (existsSync(dbPath) ? statSync(dbPath).size : 0) +
+    (existsSync(walPath) ? statSync(walPath).size : 0);
+  const libraryBytes = sumDirectoryBytes(join(dataDir, 'library'));
+  const tasksBytes = sumDirectoryBytes(join(dataDir, 'tasks'));
+  const memoryBytes = sumDirectoryBytes(join(dataDir, 'memory'));
+  return {
+    databaseBytes,
+    libraryBytes,
+    tasksBytes,
+    memoryBytes,
+    totalBytes: databaseBytes + libraryBytes + tasksBytes + memoryBytes,
+  };
+}
+
 export function runNightlyHousekeeping(input: {
   readonly db: DatabaseSync;
   readonly dataDir: string;

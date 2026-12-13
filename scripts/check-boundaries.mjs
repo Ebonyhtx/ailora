@@ -28,12 +28,40 @@ const PURE_PACKAGE_RULES = {
     '@ailora/mobile',
   ],
   'packages/core': ['react', 'react-dom', 'react-native', 'expo', '@ailora/web', '@ailora/mobile'],
+  'packages/model-option-map': [
+    'react',
+    'react-dom',
+    'react-native',
+    'expo',
+    '@ailora/web',
+    '@ailora/mobile',
+  ],
 };
 
 const SERVER_PLANE_RULES = {
-  'apps/server/src/interaction': ['/capabilities', '../capabilities', '/vault', '../vault'],
-  'apps/server/src/steward': ['/capabilities', '../capabilities'],
+  'apps/server/src/interaction': [
+    '/capabilities',
+    '../capabilities',
+    '/worker',
+    '../worker',
+    '/vault',
+    '../vault',
+  ],
+  'apps/server/src/steward': ['/capabilities', '../capabilities', '/worker', '../worker'],
   'apps/server/src/orchestrator': ['/interaction', '../interaction'],
+  'apps/server/src/worker': ['/interaction', '../interaction', '/vault', '../vault'],
+  'apps/server/src/watch': [
+    '/interaction',
+    '../interaction',
+    '/capabilities',
+    '../capabilities',
+    '/worker',
+    '../worker',
+    '/orchestrator',
+    '../orchestrator',
+    '/vault',
+    '../vault',
+  ],
 };
 
 function* walkTs(dir) {
