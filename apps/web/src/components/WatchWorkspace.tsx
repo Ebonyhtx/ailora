@@ -251,7 +251,7 @@ export function WatchWorkspace({
               return (
                 <li
                   key={goal.id}
-                  className="group rounded-2xl px-4 py-3 space-y-2"
+                  className="group rounded-2xl px-4 py-3.5 space-y-2 transition-all duration-150 hover:-translate-y-0.5 hover:shadow-[0_6px_18px_rgba(38,34,29,0.06)]"
                   style={{
                     background: 'var(--ailora-surface-paper)',
                     border: '1px solid var(--ailora-border-subtle)',
@@ -317,7 +317,7 @@ export function WatchWorkspace({
                         ) : null}
                       </button>
 
-                      <div className="flex items-center justify-end gap-0.5 shrink-0 sm:opacity-60 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                      <div className="collection-card-actions flex items-center justify-end gap-0.5 shrink-0">
                         {!showCompleted ? (
                           <>
                             <button

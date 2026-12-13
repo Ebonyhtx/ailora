@@ -16,8 +16,24 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     id: 'deepseek',
     label: 'DeepSeek',
     provider: 'openai_compatible',
-    baseUrl: 'https://api.deepseek.com/v1',
-    defaultModel: 'deepseek-chat',
+    baseUrl: 'https://api.deepseek.com/anthropic',
+    defaultModel: 'deepseek-flash',
+    needsKey: true,
+  },
+  {
+    id: 'bigmodel',
+    label: '智谱 GLM',
+    provider: 'openai_compatible',
+    baseUrl: 'https://open.bigmodel.cn/api/anthropic',
+    defaultModel: 'GLM-5.4',
+    needsKey: true,
+  },
+  {
+    id: 'kimi',
+    label: 'Kimi',
+    provider: 'openai_compatible',
+    baseUrl: 'https://api.moonshot.cn/anthropic',
+    defaultModel: 'kimi-k3',
     needsKey: true,
   },
   {
@@ -25,7 +41,7 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     label: 'OpenAI',
     provider: 'openai',
     baseUrl: '',
-    defaultModel: 'gpt-4o-mini',
+    defaultModel: 'gpt-5.6',
     needsKey: true,
   },
   {
@@ -33,7 +49,7 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     label: 'Claude',
     provider: 'anthropic',
     baseUrl: '',
-    defaultModel: 'claude-sonnet-4-5',
+    defaultModel: 'claude-sonnet-5-5',
     needsKey: true,
   },
   {
@@ -41,7 +57,7 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     label: 'Gemini',
     provider: 'google',
     baseUrl: '',
-    defaultModel: 'gemini-2.5-flash',
+    defaultModel: 'gemini-4-neon',
     needsKey: true,
   },
   {
@@ -49,7 +65,7 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     label: 'OpenRouter',
     provider: 'openai_compatible',
     baseUrl: 'https://openrouter.ai/api/v1',
-    defaultModel: 'anthropic/claude-sonnet-4',
+    defaultModel: 'anthropic/claude-sonnet-5.5',
     needsKey: true,
   },
   {
@@ -57,7 +73,7 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     label: 'Ollama 本地',
     provider: 'openai_compatible',
     baseUrl: 'http://127.0.0.1:11434/v1',
-    defaultModel: 'qwen2.5:14b',
+    defaultModel: 'qwen3.8-flash',
     allowPrivateHost: true,
     needsKey: false,
   },
@@ -122,8 +138,8 @@ export function OnboardingHero({
 
   // Optional step-2 model quick preset
   const [selectedPreset, setSelectedPreset] = useState<string>('deepseek');
-  const [modelId, setModelId] = useState('deepseek-chat');
-  const [baseUrl, setBaseUrl] = useState('https://api.deepseek.com/v1');
+  const [modelId, setModelId] = useState('deepseek-flash');
+  const [baseUrl, setBaseUrl] = useState('https://api.deepseek.com/anthropic');
   const [apiKey, setApiKey] = useState('');
   const [modelNotice, setModelNotice] = useState<string | null>(null);
 

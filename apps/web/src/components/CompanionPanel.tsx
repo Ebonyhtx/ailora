@@ -145,6 +145,7 @@ export function CompanionPanel({
       className="companion-panel"
       data-open={open ? 'true' : 'false'}
     >
+      <div className="companion-sheet-grabber" aria-hidden="true" />
       {/* Enlarged Left Companion Portrait + bottom-right Edit Pen */}
       <div className="relative flex flex-col items-center pt-5 pb-4 px-4">
         <button
@@ -467,16 +468,33 @@ export function CompanionPanel({
                   key={docKey}
                   type="button"
                   onClick={() => onOpenIdentityDoc(docKey)}
-                  className="w-full text-left rounded-2xl px-4 py-3.5 border-0 cursor-pointer transition-transform active:scale-[0.99]"
+                  className="w-full text-left rounded-2xl px-4 py-3.5 cursor-pointer transition-all hover:-translate-y-0.5 active:scale-[0.99]"
                   style={{
                     background: 'var(--ailora-surface-elevated)',
+                    border: '1px solid var(--ailora-border-subtle)',
+                    boxShadow: '0 2px 10px rgba(0, 0, 0, 0.03)',
                     color: 'var(--ailora-text-primary)',
                   }}
                 >
-                  <div className="ailora-serif text-base font-medium">{copy.docTitles[docKey]}</div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="ailora-serif text-base font-medium">
+                      {copy.docTitles[docKey]}
+                    </span>
+                    <span
+                      className="h-1.5 w-1.5 rounded-full shrink-0"
+                      style={{
+                        background:
+                          docKey === 'IDENTITY.md'
+                            ? 'var(--ailora-accent-seal)'
+                            : docKey === 'SOUL.md'
+                              ? 'var(--ailora-accent-indigo)'
+                              : 'var(--ailora-accent-sage)',
+                      }}
+                    />
+                  </div>
                   {excerpt ? (
                     <div
-                      className="mt-1 text-xs truncate"
+                      className="mt-1.5 text-xs truncate"
                       style={{ color: 'var(--ailora-text-muted)' }}
                     >
                       {excerpt}

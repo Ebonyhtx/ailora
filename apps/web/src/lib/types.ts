@@ -255,6 +255,7 @@ export interface BoardRecord {
   readonly kind: 'html_app' | 'gallery' | 'collection' | 'dashboard' | 'note';
   readonly pinned_to_rail: number;
   readonly sort_order: number;
+  readonly entry_library_item_id?: string | null | undefined;
   readonly config_json: string;
   readonly archived_to_home_at: string | null;
   readonly updated_at: string;

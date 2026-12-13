@@ -1,7 +1,18 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, ChevronRight, FileText, Folder, Image, Quote } from 'lucide-react';
+import {
+  ArrowLeft,
+  Check,
+  ChevronRight,
+  Copy,
+  FileCode2,
+  FileText,
+  Folder,
+  Image,
+  Quote,
+} from 'lucide-react';
 import { ailoraApi } from '../lib/api.js';
 import type { CopyBundle } from '../lib/i18n.js';
+import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import type { FsEntryRecord, FsFilePreview } from '../lib/types.js';
 
 function formatBytesHuman(bytes: number): string {
@@ -16,10 +27,13 @@ export interface DeviceFileTreeProps {
 }
 
 export function DeviceFileTree({ copy, onCiteFile }: DeviceFileTreeProps) {
+  const isEn = copy.backLabel === 'Back';
   const [cwd, setCwd] = useState('/');
-  const [rootLabel, setRootLabel] = useState('ailora-device');
+  const [rootLabel, setRootLabel] = useState('workspace');
   const [entries, setEntries] = useState<FsEntryRecord[]>([]);
   const [preview, setPreview] = useState<FsFilePreview | null>(null);
+  const [rawCodeMode, setRawCodeMode] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [loading, setLoading] = useState(false);
 
   const loadDir = async (dirPath: string) => {
@@ -46,30 +60,50 @@ export function DeviceFileTree({ copy, onCiteFile }: DeviceFileTreeProps) {
     }
     const fileRes = await ailoraApi.readFsPreview(entry.path);
     setPreview(fileRes);
+    setRawCodeMode(false);
+    setCopied(false);
+  };
+
+  const handleCopyText = async () => {
+    if (!preview?.content) return;
+    try {
+      await navigator.clipboard.writeText(preview.content);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      // Ignore clipboard denials in sandboxed origins
+    }
   };
 
   const parts = cwd === '/' ? [] : cwd.replace(/^\/+/, '').split('/');
+  const isMarkdownPreview = preview?.kind === 'text' && /\.(?:md|markdown)$/i.test(preview.name);
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 text-xs ailora-mono min-w-0 flex-wrap">
+        <div
+          className="flex items-center gap-1 text-xs ailora-mono min-w-0 flex-wrap rounded-full px-3 py-1.5"
+          style={{
+            background: 'var(--ailora-surface-paper)',
+            border: '1px solid var(--ailora-border-subtle)',
+          }}
+        >
           {parts.length > 0 ? (
             <button
               type="button"
               onClick={() =>
                 void loadDir(parts.length <= 1 ? '/' : `/${parts.slice(0, -1).join('/')}`)
               }
-              className="icon-btn min-w-[34px] min-h-[34px]"
-              aria-label={copy.backLabel === 'Back' ? 'Parent folder' : '上一级'}
+              className="icon-btn min-w-[28px] min-h-[28px]"
+              aria-label={isEn ? 'Parent folder' : '上一级'}
             >
-              <ArrowLeft size={15} aria-hidden="true" />
+              <ArrowLeft size={14} aria-hidden="true" />
             </button>
           ) : null}
           <button
             type="button"
             onClick={() => void loadDir('/')}
-            className="rounded-lg px-2 py-1 border-0 bg-transparent cursor-pointer ailora-mono text-xs"
+            className="rounded-lg px-2 py-0.5 border-0 bg-transparent cursor-pointer ailora-mono text-xs"
             style={{ color: 'var(--ailora-text-primary)' }}
           >
             /{rootLabel}
@@ -78,7 +112,11 @@ export function DeviceFileTree({ copy, onCiteFile }: DeviceFileTreeProps) {
             const target = `/${parts.slice(0, idx + 1).join('/')}`;
             return (
               <span key={target} className="inline-flex items-center gap-1">
-                <ChevronRight size={12} aria-hidden="true" />
+                <ChevronRight
+                  size={12}
+                  aria-hidden="true"
+                  style={{ color: 'var(--ailora-text-muted)' }}
+                />
                 <button
                   type="button"
                   onClick={() => void loadDir(target)}
@@ -95,7 +133,7 @@ export function DeviceFileTree({ copy, onCiteFile }: DeviceFileTreeProps) {
 
       <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
         <div
-          className="md:col-span-5 rounded-2xl p-2 space-y-1 min-h-[58dvh] max-h-[68dvh] overflow-y-auto ailora-scroll"
+          className="md:col-span-5 rounded-[20px] p-2.5 space-y-1 min-h-[42dvh] md:min-h-[58dvh] max-h-[68dvh] overflow-y-auto ailora-scroll"
           style={{
             background: 'var(--ailora-surface-paper)',
             border: '1px solid var(--ailora-border-subtle)',
@@ -115,24 +153,38 @@ export function DeviceFileTree({ copy, onCiteFile }: DeviceFileTreeProps) {
                 key={ent.path}
                 type="button"
                 onClick={() => void openEntry(ent)}
-                className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs border-0 cursor-pointer"
+                className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-xs border-0 cursor-pointer transition-colors"
                 style={{
                   background:
                     preview?.path === ent.path ? 'var(--ailora-surface-subtle)' : 'transparent',
                   color: 'var(--ailora-text-primary)',
                 }}
               >
-                <span className="flex items-center gap-2 min-w-0">
+                <span className="flex items-center gap-2.5 min-w-0">
                   {ent.kind === 'dir' ? (
                     <Folder
-                      size={14}
+                      size={15}
                       aria-hidden="true"
                       style={{ color: 'var(--ailora-accent-seal)' }}
                     />
                   ) : ent.mime_type.startsWith('image/') ? (
-                    <Image size={14} aria-hidden="true" />
+                    <Image
+                      size={15}
+                      aria-hidden="true"
+                      style={{ color: 'var(--ailora-accent-indigo)' }}
+                    />
+                  ) : /\.(?:ts|tsx|js|jsx|json|css|html|py)$/i.test(ent.name) ? (
+                    <FileCode2
+                      size={15}
+                      aria-hidden="true"
+                      style={{ color: 'var(--ailora-accent-sage)' }}
+                    />
                   ) : (
-                    <FileText size={14} aria-hidden="true" />
+                    <FileText
+                      size={15}
+                      aria-hidden="true"
+                      style={{ color: 'var(--ailora-text-secondary)' }}
+                    />
                   )}
                   <span className="truncate ailora-mono">{ent.name}</span>
                 </span>
@@ -150,38 +202,86 @@ export function DeviceFileTree({ copy, onCiteFile }: DeviceFileTreeProps) {
         </div>
 
         <div
-          className="md:col-span-7 rounded-2xl p-4 min-h-[58dvh] max-h-[68dvh] overflow-y-auto ailora-scroll"
+          className="md:col-span-7 rounded-[20px] p-5 min-h-[42dvh] md:min-h-[58dvh] max-h-[68dvh] overflow-y-auto ailora-scroll"
           style={{
             background: 'var(--ailora-surface-paper)',
             border: '1px solid var(--ailora-border-subtle)',
           }}
         >
           {preview ? (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between gap-2">
+            <div className="space-y-4">
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 pb-3"
+                style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
+              >
                 <span className="ailora-mono text-xs truncate">{preview.path}</span>
-                <button
-                  type="button"
-                  onClick={() => onCiteFile(`> 设备文件 \`${preview.path}\`：\n`)}
-                  className="inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs border-0 cursor-pointer"
-                  style={{
-                    background: 'var(--ailora-surface-subtle)',
-                    color: 'var(--ailora-text-primary)',
-                  }}
-                >
-                  <Quote size={12} aria-hidden="true" />
-                  <span>{copy.citeToChat}</span>
-                </button>
+                <div className="flex items-center gap-1.5">
+                  {isMarkdownPreview ? (
+                    <button
+                      type="button"
+                      onClick={() => setRawCodeMode((r) => !r)}
+                      className="rounded-full px-3 py-1 text-xs border-0 cursor-pointer"
+                      style={{
+                        background: 'var(--ailora-surface-elevated)',
+                        color: 'var(--ailora-text-secondary)',
+                      }}
+                    >
+                      {rawCodeMode ? (isEn ? 'Reader' : '阅读') : isEn ? 'Source' : '源码'}
+                    </button>
+                  ) : null}
+                  {preview.kind === 'text' && preview.content ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyText()}
+                      className="inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs border-0 cursor-pointer"
+                      style={{
+                        background: 'var(--ailora-surface-elevated)',
+                        color: 'var(--ailora-text-primary)',
+                      }}
+                    >
+                      {copied ? (
+                        <Check
+                          size={12}
+                          aria-hidden="true"
+                          style={{ color: 'var(--ailora-accent-sage)' }}
+                        />
+                      ) : (
+                        <Copy size={12} aria-hidden="true" />
+                      )}
+                      <span>{copied ? (isEn ? 'Copied' : '已复制') : isEn ? 'Copy' : '复制'}</span>
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => onCiteFile(`> 设备文件 \`${preview.path}\`：\n`)}
+                    className="inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs border-0 cursor-pointer"
+                    style={{
+                      background: 'var(--ailora-surface-subtle)',
+                      color: 'var(--ailora-text-primary)',
+                    }}
+                  >
+                    <Quote size={12} aria-hidden="true" />
+                    <span>{copy.citeToChat}</span>
+                  </button>
+                </div>
               </div>
 
               {preview.kind === 'media' &&
               preview.mime_type.startsWith('image/') &&
               preview.raw_url ? (
-                <img src={preview.raw_url} alt={preview.name} className="max-w-full rounded-xl" />
+                <div className="collection-stage p-3">
+                  <img src={preview.raw_url} alt={preview.name} className="max-w-full rounded-xl" />
+                </div>
               ) : preview.kind === 'media' &&
                 preview.mime_type.startsWith('video/') &&
                 preview.raw_url ? (
-                <video src={preview.raw_url} controls className="w-full rounded-xl" />
+                <div className="collection-stage p-2">
+                  <video src={preview.raw_url} controls className="w-full rounded-xl" />
+                </div>
+              ) : isMarkdownPreview && !rawCodeMode ? (
+                <div className="ailora-serif text-[15.5px] leading-[1.8]">
+                  {renderLiteraryMarkdown(preview.content ?? '')}
+                </div>
               ) : preview.kind === 'text' ? (
                 <pre className="ailora-md-pre whitespace-pre-wrap">{preview.content ?? ''}</pre>
               ) : (
@@ -195,7 +295,7 @@ export function DeviceFileTree({ copy, onCiteFile }: DeviceFileTreeProps) {
               className="h-full flex items-center justify-center text-xs ailora-serif"
               style={{ color: 'var(--ailora-text-muted)' }}
             >
-              {copy.backLabel === 'Back' ? 'Select a file to preview' : '点选左侧文件以预览'}
+              {isEn ? 'Select a file to preview' : '点选左侧文件以预览'}
             </div>
           )}
         </div>

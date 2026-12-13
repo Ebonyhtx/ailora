@@ -43,6 +43,7 @@ function mergeModelOverrides(
           ...(ov.capabilities ?? {}),
         },
         reasoningLevels: ov.reasoningLevels ?? prev.reasoningLevels,
+        overridden: true,
       });
     } else if (ov.kind && ov.contextWindow && ov.maxOutputTokens && ov.capabilities) {
       byId.set(ov.id, {
@@ -65,6 +66,7 @@ function mergeModelOverrides(
           midConversationSystem: ov.capabilities.midConversationSystem ?? false,
         },
         reasoningLevels: ov.reasoningLevels ?? [],
+        overridden: true,
         ...(ov.pattern !== undefined ? { pattern: ov.pattern } : {}),
         ...(ov.providerIds !== undefined ? { providerIds: ov.providerIds } : {}),
         ...(ov.label !== undefined ? { label: ov.label } : {}),
@@ -99,6 +101,7 @@ export function applyCatalogOverlay(
     templates: mergeTemplateList(base.templates, overlay),
     models: mergeModelOverrides(base.models, overlay.modelOverrides),
     rules: [...base.rules, ...(overlay.extraRules ?? [])],
+    ...(base.cascadingRules ? { cascadingRules: base.cascadingRules } : {}),
   };
 }
 

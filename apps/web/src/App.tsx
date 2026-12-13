@@ -2086,20 +2086,54 @@ export function App() {
             }}
             onDeleteLibraryItem={async (id) => {
               await ailoraApi.deleteLibraryItem(id);
+              const removedBoardIds = new Set(
+                boards.filter((b) => b.entry_library_item_id === id).map((b) => b.id),
+              );
               setLibraryItems((prev) => prev.filter((x) => x.id !== id));
+              if (removedBoardIds.size > 0) {
+                setBoards((prev) => prev.filter((b) => !removedBoardIds.has(b.id)));
+                if (activeBoardId && removedBoardIds.has(activeBoardId)) setActiveBoardId(null);
+              }
+              if (selectedLibraryItemId === id) setSelectedLibraryItemId(null);
             }}
             onPatchBoard={async (id, input) => {
               const updated = await ailoraApi.patchBoard(id, input);
               setBoards((prev) => prev.map((b) => (b.id === id ? updated : b)));
+              if (input.title && updated.entry_library_item_id) {
+                setLibraryItems((prev) =>
+                  prev.map((x) =>
+                    x.id === updated.entry_library_item_id ? { ...x, title: updated.title } : x,
+                  ),
+                );
+              }
             }}
             onReorderBoards={async (orderedIds) => {
               const res = await ailoraApi.reorderBoards(orderedIds);
               setBoards(res.items);
             }}
             onDeleteBoard={async (id) => {
-              await ailoraApi.deleteBoard(id);
+              const target = boards.find((b) => b.id === id);
+              const res = await ailoraApi.deleteBoard(id);
+              const removedLibIds = new Set<string>(res.deleted_library_item_ids ?? []);
+              if (res.deleted_library_item_id) removedLibIds.add(res.deleted_library_item_id);
+              if (target?.entry_library_item_id) removedLibIds.add(target.entry_library_item_id);
               setBoards((prev) => prev.filter((b) => b.id !== id));
+              if (removedLibIds.size > 0) {
+                setLibraryItems((prev) => prev.filter((x) => !removedLibIds.has(x.id)));
+                if (selectedLibraryItemId && removedLibIds.has(selectedLibraryItemId)) {
+                  setSelectedLibraryItemId(null);
+                }
+              }
               if (activeBoardId === id) setActiveBoardId(null);
+            }}
+            onPromoteLibraryToBoard={async (itemId) => {
+              const board = await ailoraApi.promoteLibraryItemToBoard(itemId);
+              setBoards((prev) => {
+                const exists = prev.some((b) => b.id === board.id);
+                return exists ? prev.map((b) => (b.id === board.id ? board : b)) : [board, ...prev];
+              });
+              setSelectedLibraryItemId(null);
+              setActiveBoardId(board.id);
             }}
           />
         ) : null}

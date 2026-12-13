@@ -3,22 +3,43 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  Bold,
+  BookOpen,
+  Calculator,
+  CalendarDays,
   Check,
+  CheckSquare,
+  Code2,
+  Columns2,
+  Download,
+  Eye,
+  FileCode2,
+  FileSpreadsheet,
   FileText,
   Film,
   FolderTree,
+  Heading1,
+  Heading2,
   Image as ImageIcon,
+  Italic,
   LayoutGrid,
   List,
   Maximize2,
+  Music,
   PanelRight,
+  Pause,
   Pencil,
   Pin,
   PinOff,
+  Play,
+  Presentation,
   Quote,
+  Smartphone,
   Sparkles,
   Trash2,
   Upload,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import type { ThemeId } from '@ailora/design-tokens';
 import type { BoardBridgeEnvelope } from '@ailora/protocol';
@@ -64,9 +85,12 @@ export interface CollectionWorkspaceProps {
   ) => Promise<void>;
   readonly onReorderBoards: (orderedIds: readonly string[]) => Promise<void>;
   readonly onDeleteBoard: (id: string) => Promise<void>;
+  readonly onPromoteLibraryToBoard?: ((itemId: string) => Promise<void>) | undefined;
 }
 
-type CategoryFilter = 'all' | 'docs' | 'images' | 'videos' | 'files' | 'apps';
+type CategoryFilter = 'all' | 'apps' | 'docs' | 'images' | 'videos' | 'files';
+type LibraryItemKind =
+  'image' | 'video' | 'audio' | 'pdf' | 'html' | 'code' | 'markdown' | 'binary';
 
 function parseBoardConfig(raw: string): BoardConfig {
   try {
@@ -81,6 +105,80 @@ function formatSeconds(sec: number): string {
   const m = String(Math.floor(safe / 60)).padStart(2, '0');
   const s = String(safe % 60).padStart(2, '0');
   return `${m}:${s}`;
+}
+
+function formatBytesHuman(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${bytes} B`;
+}
+
+function classifyLibraryItem(item: LibraryItemRecord): LibraryItemKind {
+  const mime = item.mime_type.toLowerCase();
+  const name = item.title.toLowerCase();
+  if (mime.startsWith('image/')) return 'image';
+  if (mime.startsWith('video/')) return 'video';
+  if (mime.startsWith('audio/')) return 'audio';
+  if (mime === 'application/pdf' || name.endsWith('.pdf')) return 'pdf';
+  if (item.artifact_kind === 'html_preview' || mime.includes('html') || /\.html?$/i.test(name)) {
+    return 'html';
+  }
+  if (
+    mime.includes('json') ||
+    mime.includes('javascript') ||
+    mime.includes('typescript') ||
+    mime.includes('xml') ||
+    mime.includes('yaml') ||
+    mime.includes('css') ||
+    /\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|css|scss|json|yaml|yml|toml|sh|bash|sql|xml)$/i.test(
+      name,
+    )
+  ) {
+    return 'code';
+  }
+  if (
+    item.artifact_kind === 'markdown' ||
+    mime.includes('markdown') ||
+    mime.startsWith('text/') ||
+    /\.(?:md|markdown|txt|csv|log)$/i.test(name)
+  ) {
+    return 'markdown';
+  }
+  return 'binary';
+}
+
+function resolveCodeBadge(title: string, mimeType: string): string {
+  const ext = /\.([a-z0-9]+)$/i.exec(title.trim())?.[1]?.toUpperCase();
+  if (ext) return ext;
+  if (mimeType.includes('json')) return 'JSON';
+  if (mimeType.includes('html')) return 'HTML';
+  return 'CODE';
+}
+
+function resolveCollectionBoardIcon(title: string) {
+  const t = title.toLowerCase();
+  if (/计算|math|calc|算/.test(t)) return Calculator;
+  if (/清单|待办|打卡|todo|check|任务/.test(t)) return CheckSquare;
+  if (/ppt|幻灯片|简报|slide|演示/.test(t)) return Presentation;
+  if (/手机|phone|mobile|屏幕|机型/.test(t)) return Smartphone;
+  if (/日记|手记|笔记|书|阅读|散文|doc|note/.test(t)) return BookOpen;
+  if (/日程|日历|排期|calendar|schedule|计划/.test(t)) return CalendarDays;
+  if (/灵感|想法|画板|spark|idea/.test(t)) return Sparkles;
+  return LayoutGrid;
+}
+
+function formatDisplayTitle(rawTitle: string, isEn: boolean, mimeType?: string): string {
+  const clean = rawTitle.trim();
+  if (/^(?:media-generation|generated|upload|tmp)[-_]/i.test(clean) || clean.length > 42) {
+    if (mimeType?.startsWith('video/')) {
+      return isEn ? 'Generated Video Clip' : '收藏的视频片段';
+    }
+    if (mimeType?.startsWith('image/')) {
+      return isEn ? 'Saved Artwork' : '收藏的画作图片';
+    }
+  }
+  return clean;
 }
 
 export function CollectionWorkspace({
@@ -105,7 +203,9 @@ export function CollectionWorkspace({
   onPatchBoard,
   onReorderBoards,
   onDeleteBoard,
+  onPromoteLibraryToBoard,
 }: CollectionWorkspaceProps) {
+  const isEn = locale === 'en-US';
   const [filter, setFilter] = useState<CategoryFilter>('all');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [viewingFilesTree, setViewingFilesTree] = useState(false);
@@ -116,15 +216,29 @@ export function CollectionWorkspace({
     setInternalSelectedItemId(nextId);
     onSelectItem?.(nextId);
   };
-  const [rawText, setRawText] = useState('');
-  const [editingDoc, setEditingDoc] = useState(false);
 
+  // Document & Code editor state
+  const [rawText, setRawText] = useState('');
+  const [savedRawText, setSavedRawText] = useState('');
+  const [editingDoc, setEditingDoc] = useState(false);
+  const [splitPreview, setSplitPreview] = useState(false);
+  const [htmlViewMode, setHtmlViewMode] = useState<'preview' | 'source'>('preview');
+  const [savingDoc, setSavingDoc] = useState(false);
+  const [savedDocNotice, setSavedDocNotice] = useState(false);
+  const [copiedDoc, setCopiedDoc] = useState(false);
+  const [promotingBoard, setPromotingBoard] = useState(false);
+  const docTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Inline renaming state (cards + detail header)
   const [renamingBoardId, setRenamingBoardId] = useState<string | null>(null);
   const [renameBoardTitle, setRenameBoardTitle] = useState('');
+  const [renamingDetail, setRenamingDetail] = useState(false);
+  const [detailTitleDraft, setDetailTitleDraft] = useState('');
 
-  // Image region selection (%) state
+  // Image annotation & zoom state
   const imgContainerRef = useRef<HTMLDivElement | null>(null);
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
+  const [imageZoom, setImageZoom] = useState<number>(1);
   const [regionBox, setRegionBox] = useState<{
     x: number;
     y: number;
@@ -132,10 +246,15 @@ export function CollectionWorkspace({
     h: number;
   } | null>(null);
 
-  // Video segment mark state
+  // Video segment mark & playback loop state
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [videoStartSec, setVideoStartSec] = useState<number>(0);
   const [videoEndSec, setVideoEndSec] = useState<number>(15);
+  const [playingClipRange, setPlayingClipRange] = useState(false);
+
+  // Drag & drop upload veil state
+  const [dragOverUpload, setDragOverUpload] = useState(false);
+  const dragDepthRef = useRef(0);
 
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -180,13 +299,32 @@ export function CollectionWorkspace({
   const activeItem = selectedItemId
     ? (libraryItems.find((i) => i.id === selectedItemId) ?? null)
     : null;
+  const activeItemKind: LibraryItemKind | null = activeItem
+    ? classifyLibraryItem(activeItem)
+    : null;
+
+  const htmlItemSrcDoc = useMemo(() => {
+    if (!activeItem || activeItemKind !== 'html') return '';
+    return buildSandboxedBoardDocument(
+      activeItem.id,
+      activeItem.title,
+      rawText || '<p style="opacity:0.6">…</p>',
+      resolvedTheme,
+      {},
+    );
+  }, [activeItem?.id, activeItem?.title, activeItemKind, rawText, resolvedTheme]);
 
   useEffect(() => {
     if (selectedBoardId) {
       setViewingFilesTree(false);
       setSelectedItemId(null);
+      setRenamingDetail(false);
     }
   }, [selectedBoardId]);
+
+  useEffect(() => {
+    setRenamingDetail(false);
+  }, [activeItem?.id]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -250,17 +388,28 @@ export function CollectionWorkspace({
   useEffect(() => {
     if (!activeItem) return;
     setRegionBox(null);
+    setImageZoom(1);
     setEditingDoc(false);
+    setSplitPreview(false);
+    setHtmlViewMode('preview');
+    setSavedDocNotice(false);
+    setCopiedDoc(false);
     setVideoStartSec(0);
     setVideoEndSec(15);
+    setPlayingClipRange(false);
 
-    const isMedia =
-      activeItem.mime_type.startsWith('image/') || activeItem.mime_type.startsWith('video/');
-    if (!isMedia) {
+    const kind = classifyLibraryItem(activeItem);
+    if (kind === 'markdown' || kind === 'code' || kind === 'html') {
       void ailoraApi
         .getLibraryRawText(activeItem.id)
-        .then((txt) => setRawText(txt))
-        .catch(() => setRawText(''));
+        .then((txt) => {
+          setRawText(txt);
+          setSavedRawText(txt);
+        })
+        .catch(() => {
+          setRawText('');
+          setSavedRawText('');
+        });
     }
   }, [activeItem?.id]);
 
@@ -275,38 +424,214 @@ export function CollectionWorkspace({
     await onReorderBoards(copyIds);
   };
 
-  const boardTitleSet = new Set(boards.map((b) => b.title));
-  const filteredItems = libraryItems.filter((item) => {
-    if (item.artifact_kind === 'html_preview' && boardTitleSet.has(item.title)) {
-      return false;
+  const applyDocFormat = (before: string, after = '', linePrefix = false) => {
+    setEditingDoc(true);
+    window.setTimeout(() => {
+      const ta = docTextareaRef.current;
+      if (!ta) return;
+      const start = ta.selectionStart;
+      const end = ta.selectionEnd;
+      const val = ta.value;
+      if (linePrefix) {
+        const lineStart = val.lastIndexOf('\n', start - 1) + 1;
+        const nextVal = `${val.slice(0, lineStart)}${before}${val.slice(lineStart)}`;
+        setRawText(nextVal);
+        ta.focus();
+        ta.setSelectionRange(start + before.length, end + before.length);
+      } else {
+        const selected = val.slice(start, end) || (isEn ? 'text' : '文字');
+        const nextVal = `${val.slice(0, start)}${before}${selected}${after}${val.slice(end)}`;
+        setRawText(nextVal);
+        ta.focus();
+        ta.setSelectionRange(start + before.length, start + before.length + selected.length);
+      }
+    }, 10);
+  };
+
+  const handleSaveDoc = async () => {
+    if (!activeItem || savingDoc) return;
+    setSavingDoc(true);
+    try {
+      await onUpdateLibraryItem(activeItem.id, { content_text: rawText });
+      setSavedRawText(rawText);
+      setEditingDoc(false);
+      setSavedDocNotice(true);
+      window.setTimeout(() => setSavedDocNotice(false), 1800);
+    } finally {
+      setSavingDoc(false);
     }
-    const isImg = item.mime_type.startsWith('image/');
-    const isVid = item.mime_type.startsWith('video/');
-    const isDoc =
-      item.artifact_kind === 'markdown' ||
-      item.mime_type.includes('markdown') ||
-      item.mime_type.startsWith('text/');
-    if (filter === 'apps') return false;
-    if (filter === 'images') return isImg;
-    if (filter === 'videos') return isVid;
-    if (filter === 'docs') return !isImg && !isVid && isDoc;
-    if (filter === 'files') return !isImg && !isVid && !isDoc;
+  };
+
+  const handleCopyDocText = async () => {
+    if (!rawText) return;
+    try {
+      await navigator.clipboard.writeText(rawText);
+      setCopiedDoc(true);
+      window.setTimeout(() => setCopiedDoc(false), 1600);
+    } catch {
+      // Ignore clipboard failures
+    }
+  };
+
+  const handleSaveDetailTitle = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const next = detailTitleDraft.trim();
+    setRenamingDetail(false);
+    if (!next) return;
+    if (activeBoard && next !== activeBoard.title) {
+      await onPatchBoard(activeBoard.id, { title: next });
+    } else if (activeItem && next !== activeItem.title) {
+      await onUpdateLibraryItem(activeItem.id, { title: next });
+    }
+  };
+
+  // Deduplicate HTML items already bound to a Board (by entry_library_item_id OR matching title)
+  const boardEntryLibIdSet = useMemo(
+    () =>
+      new Set(boards.map((b) => b.entry_library_item_id).filter((id): id is string => Boolean(id))),
+    [boards],
+  );
+  const boardTitleSet = useMemo(() => new Set(boards.map((b) => b.title)), [boards]);
+
+  const unlinkedLibraryItems = useMemo(
+    () =>
+      libraryItems.filter((item) => {
+        if (boardEntryLibIdSet.has(item.id)) return false;
+        if (item.artifact_kind === 'html_preview' && boardTitleSet.has(item.title)) return false;
+        return true;
+      }),
+    [boardEntryLibIdSet, boardTitleSet, libraryItems],
+  );
+
+  const counts = useMemo(() => {
+    let docs = 0;
+    let images = 0;
+    let videos = 0;
+    let files = 0;
+    let htmlItems = 0;
+    for (const item of unlinkedLibraryItems) {
+      const k = classifyLibraryItem(item);
+      if (k === 'image') images++;
+      else if (k === 'video') videos++;
+      else if (k === 'html') htmlItems++;
+      else if (k === 'markdown') docs++;
+      else files++;
+    }
+    const apps = boards.length + htmlItems;
+    return {
+      all: unlinkedLibraryItems.length + boards.length,
+      apps,
+      docs,
+      images,
+      videos,
+      files,
+    };
+  }, [boards.length, unlinkedLibraryItems]);
+
+  const filteredItems = unlinkedLibraryItems.filter((item) => {
+    const kind = classifyLibraryItem(item);
+    if (filter === 'apps') return kind === 'html';
+    if (filter === 'images') return kind === 'image';
+    if (filter === 'videos') return kind === 'video';
+    if (filter === 'docs') return kind === 'markdown';
+    if (filter === 'files')
+      return kind === 'code' || kind === 'audio' || kind === 'pdf' || kind === 'binary';
     return true;
   });
   const filteredBoards = filter === 'all' || filter === 'apps' ? boards : [];
 
   const isViewingDetail = Boolean(activeBoard || activeItem || viewingFilesTree);
+  const docDirty = rawText !== savedRawText;
+  const docCharCount = useMemo(() => rawText.replace(/\s/g, '').length, [rawText]);
+  const docLineCount = useMemo(() => (rawText ? rawText.split(/\r\n|\r|\n/).length : 1), [rawText]);
+
+  const activeHeaderTitle = activeBoard
+    ? activeBoard.title
+    : activeItem
+      ? formatDisplayTitle(activeItem.title, isEn, activeItem.mime_type)
+      : viewingFilesTree
+        ? copy.collectionDeviceFiles
+        : copy.collectionTitle;
+
+  const activeHeaderSubtitle = activeBoard
+    ? (() => {
+        const modeLabel =
+          activeBoardCfg?.app_mode === 'static'
+            ? isEn
+              ? 'Static Page'
+              : '静态页面'
+            : isEn
+              ? 'Interactive App'
+              : '交互应用';
+        const isPinned = activeBoard.pinned_to_rail === 1 && !activeBoard.archived_to_home_at;
+        return `${modeLabel} · ${isPinned ? (isEn ? 'Pinned' : '已置顶') : isEn ? 'Archived' : '收在收藏'}`;
+      })()
+    : activeItem
+      ? `${formatDeskDate(activeItem.created_at, locale, timezone)} · ${formatBytesHuman(activeItem.bytes)}${
+          activeItem.tags_json?.includes('chat_attachment')
+            ? isEn
+              ? ' · From chat'
+              : ' · 来自对话'
+            : ''
+        }`
+      : null;
 
   return (
     <section
       aria-label={copy.collectionTitle}
-      className="workspace-surface ailora-scroll"
+      className="workspace-surface ailora-scroll relative"
       data-docked={docked ? 'true' : 'false'}
+      onDragEnter={(e) => {
+        if (!e.dataTransfer?.types?.includes('Files')) return;
+        e.preventDefault();
+        dragDepthRef.current += 1;
+        setDragOverUpload(true);
+      }}
+      onDragOver={(e) => {
+        if (!e.dataTransfer?.types?.includes('Files')) return;
+        e.preventDefault();
+      }}
+      onDragLeave={() => {
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) setDragOverUpload(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        dragDepthRef.current = 0;
+        setDragOverUpload(false);
+        const dropped = Array.from(e.dataTransfer?.files ?? []);
+        for (const f of dropped) {
+          void onUploadFile(f);
+        }
+      }}
     >
-      <div className={docked ? 'space-y-4' : 'mx-auto max-w-[920px] space-y-5'}>
-        {/* Header */}
-        <header className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
+      {dragOverUpload ? (
+        <div
+          className="fixed inset-4 z-50 rounded-3xl flex items-center justify-center pointer-events-none backdrop-blur-sm"
+          style={{
+            background: 'color-mix(in srgb, var(--ailora-surface-paper) 84%, transparent)',
+            border: '2px dashed var(--ailora-accent-seal)',
+          }}
+        >
+          <div
+            className="ailora-serif text-base font-medium"
+            style={{ color: 'var(--ailora-accent-seal)' }}
+          >
+            {isEn ? 'Drop files to add to Library' : '松手即可收入收藏'}
+          </div>
+        </div>
+      ) : null}
+
+      <div className={docked ? 'space-y-4' : 'mx-auto max-w-[960px] space-y-5'}>
+        {/* Single Unified Studio Header */}
+        <header
+          className={
+            isViewingDetail
+              ? 'flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5'
+              : 'flex flex-wrap items-center justify-between gap-3'
+          }
+        >
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
             {isViewingDetail ? (
               <button
                 type="button"
@@ -317,41 +642,97 @@ export function CollectionWorkspace({
                   if (docked) onToggleDock();
                 }}
                 aria-label={copy.backLabel}
-                className="icon-btn min-w-[36px] min-h-[36px]"
+                className="icon-btn min-w-[36px] min-h-[36px] shrink-0"
               >
                 <ArrowLeft size={17} aria-hidden="true" />
               </button>
             ) : null}
-            <h1 className="ailora-serif text-xl font-medium m-0 truncate">
-              {activeBoard
-                ? activeBoard.title
-                : activeItem
-                  ? activeItem.title
-                  : viewingFilesTree
-                    ? copy.collectionDeviceFiles
-                    : copy.collectionTitle}
-            </h1>
+
+            <div className="min-w-0 flex-1">
+              {renamingDetail && (activeBoard || activeItem) ? (
+                <form
+                  onSubmit={(e) => void handleSaveDetailTitle(e)}
+                  className="flex items-center gap-1.5"
+                >
+                  <input
+                    type="text"
+                    value={detailTitleDraft}
+                    onChange={(e) => setDetailTitleDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') setRenamingDetail(false);
+                    }}
+                    autoFocus
+                    className="ailora-field ailora-serif text-lg font-medium px-3 py-1 w-full max-w-[360px]"
+                  />
+                  <button
+                    type="submit"
+                    aria-label={copy.docSaveBtn}
+                    className="icon-btn min-w-[34px] min-h-[34px]"
+                  >
+                    <Check size={15} aria-hidden="true" />
+                  </button>
+                </form>
+              ) : activeBoard || activeItem ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDetailTitleDraft(activeBoard?.title ?? activeItem?.title ?? '');
+                    setRenamingDetail(true);
+                  }}
+                  title={activeBoard?.title ?? activeItem?.title}
+                  className="group/title inline-flex items-center gap-1.5 border-0 bg-transparent p-0 text-left cursor-pointer max-w-full"
+                  style={{ color: 'var(--ailora-text-primary)' }}
+                >
+                  <h1 className="ailora-serif text-xl font-medium m-0 truncate">
+                    {activeHeaderTitle}
+                  </h1>
+                  <Pencil
+                    size={13}
+                    aria-hidden="true"
+                    className="shrink-0 opacity-0 group-hover/title:opacity-65 transition-opacity"
+                    style={{ color: 'var(--ailora-text-muted)' }}
+                  />
+                </button>
+              ) : (
+                <h1 className="ailora-serif text-xl font-medium m-0 truncate">
+                  {activeHeaderTitle}
+                </h1>
+              )}
+
+              {activeHeaderSubtitle ? (
+                <div
+                  className="text-[11px] truncate mt-0.5"
+                  style={{ color: 'var(--ailora-text-muted)' }}
+                >
+                  {activeHeaderSubtitle}
+                </div>
+              ) : null}
+            </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5 sm:justify-end sm:shrink-0">
             {!isViewingDetail ? (
               <>
                 <input
                   ref={uploadInputRef}
                   type="file"
+                  multiple
                   className="hidden"
                   onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) void onUploadFile(f);
+                    const files = Array.from(e.target.files ?? []);
+                    for (const f of files) {
+                      void onUploadFile(f);
+                    }
                     e.currentTarget.value = '';
                   }}
                 />
                 <button
                   type="button"
                   onClick={() => uploadInputRef.current?.click()}
-                  className="rounded-full px-3.5 py-1.5 text-xs inline-flex items-center gap-1.5 border-0 cursor-pointer"
+                  className="rounded-full px-3.5 py-1.5 text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                   style={{
                     background: 'var(--ailora-surface-elevated)',
+                    border: '1px solid var(--ailora-border-subtle)',
                     color: 'var(--ailora-text-primary)',
                   }}
                 >
@@ -365,32 +746,375 @@ export function CollectionWorkspace({
                     setSelectedItemId(null);
                     setViewingFilesTree(true);
                   }}
-                  className="rounded-full px-3.5 py-1.5 text-xs inline-flex items-center gap-1.5 border-0 cursor-pointer"
+                  className="rounded-full px-3.5 py-1.5 text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                   style={{
                     background: 'var(--ailora-surface-elevated)',
+                    border: '1px solid var(--ailora-border-subtle)',
                     color: 'var(--ailora-text-primary)',
                   }}
                 >
                   <FolderTree size={13} aria-hidden="true" />
                   <span>{copy.collectionDeviceFiles}</span>
                 </button>
-                {allowDockSplit ? (
+              </>
+            ) : activeBoard && activeBoardCfg ? (
+              <>
+                {onEditAppInChat ? (
                   <button
                     type="button"
-                    className="icon-btn"
-                    aria-label={docked ? copy.navExpandFull : copy.navDockSplit}
-                    data-tooltip={docked ? copy.navExpandFull : copy.navDockSplit}
-                    onClick={onToggleDock}
+                    onClick={() => onEditAppInChat(activeBoard.title)}
+                    className="rounded-full px-3 py-1.5 text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                    style={{
+                      background: 'var(--ailora-surface-elevated)',
+                      border: '1px solid var(--ailora-border-subtle)',
+                      color: 'var(--ailora-text-primary)',
+                    }}
                   >
-                    {docked ? (
-                      <Maximize2 size={17} aria-hidden="true" />
-                    ) : (
-                      <PanelRight size={17} aria-hidden="true" />
-                    )}
+                    <Sparkles size={12} aria-hidden="true" />
+                    <span>{copy.editAppBtn}</span>
                   </button>
                 ) : null}
+                <button
+                  type="button"
+                  onClick={() => onCiteToChat(`> 关于应用「${activeBoard.title}」：\n`)}
+                  className="rounded-full px-3 py-1.5 text-xs inline-flex items-center gap-1.5 border-0 cursor-pointer"
+                  style={{
+                    background: 'var(--ailora-surface-subtle)',
+                    color: 'var(--ailora-text-primary)',
+                  }}
+                >
+                  <Quote size={12} aria-hidden="true" />
+                  <span>{copy.citeToChat}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void onPatchBoard(activeBoard.id, {
+                      pinned_to_rail: activeBoard.pinned_to_rail !== 1,
+                      archived_to_home_at:
+                        activeBoard.pinned_to_rail === 1 ? new Date().toISOString() : null,
+                    })
+                  }
+                  className="rounded-full px-3 py-1.5 text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                  style={{
+                    background: 'var(--ailora-surface-elevated)',
+                    border: '1px solid var(--ailora-border-subtle)',
+                    color: 'var(--ailora-text-primary)',
+                  }}
+                >
+                  {activeBoard.pinned_to_rail === 1 ? (
+                    <PinOff size={12} aria-hidden="true" />
+                  ) : (
+                    <Pin size={12} aria-hidden="true" />
+                  )}
+                  <span>
+                    {activeBoard.pinned_to_rail === 1 ? copy.moveToCollection : copy.pinToRibbon}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={copy.branchDelete}
+                  data-tooltip={copy.branchDelete}
+                  onClick={() => void onDeleteBoard(activeBoard.id)}
+                  className="icon-btn min-w-[34px] min-h-[34px]"
+                >
+                  <Trash2 size={15} aria-hidden="true" />
+                </button>
               </>
-            ) : allowDockSplit ? (
+            ) : activeItem ? (
+              <>
+                {activeItemKind === 'html' ? (
+                  <>
+                    <div
+                      className="inline-flex rounded-full p-0.5"
+                      style={{
+                        background: 'var(--ailora-surface-subtle)',
+                        border: '1px solid var(--ailora-border-subtle)',
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHtmlViewMode('preview');
+                          setEditingDoc(false);
+                        }}
+                        className="rounded-full px-2.5 py-1 text-xs inline-flex items-center gap-1 border-0 cursor-pointer transition-colors"
+                        style={{
+                          background:
+                            htmlViewMode === 'preview'
+                              ? 'var(--ailora-surface-elevated)'
+                              : 'transparent',
+                          color:
+                            htmlViewMode === 'preview'
+                              ? 'var(--ailora-text-primary)'
+                              : 'var(--ailora-text-secondary)',
+                        }}
+                      >
+                        <Eye size={12} aria-hidden="true" />
+                        <span>{isEn ? 'Preview' : '预览'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setHtmlViewMode('source')}
+                        className="rounded-full px-2.5 py-1 text-xs inline-flex items-center gap-1 border-0 cursor-pointer transition-colors"
+                        style={{
+                          background:
+                            htmlViewMode === 'source'
+                              ? 'var(--ailora-surface-elevated)'
+                              : 'transparent',
+                          color:
+                            htmlViewMode === 'source'
+                              ? 'var(--ailora-text-primary)'
+                              : 'var(--ailora-text-secondary)',
+                        }}
+                      >
+                        <Code2 size={12} aria-hidden="true" />
+                        <span>{isEn ? 'Source' : '源码'}</span>
+                      </button>
+                    </div>
+
+                    {onPromoteLibraryToBoard ? (
+                      <button
+                        type="button"
+                        disabled={promotingBoard}
+                        onClick={() => {
+                          setPromotingBoard(true);
+                          void onPromoteLibraryToBoard(activeItem.id).finally(() =>
+                            setPromotingBoard(false),
+                          );
+                        }}
+                        className="rounded-full px-3 py-1.5 text-xs font-medium inline-flex items-center gap-1.5 border-0 cursor-pointer disabled:opacity-60"
+                        style={{
+                          background: 'var(--ailora-accent-seal)',
+                          color: 'var(--ailora-accent-seal-ink)',
+                        }}
+                      >
+                        <Pin size={12} aria-hidden="true" />
+                        <span>{copy.pinToRibbon}</span>
+                      </button>
+                    ) : null}
+
+                    {htmlViewMode === 'source' ? (
+                      editingDoc ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRawText(savedRawText);
+                              setEditingDoc(false);
+                            }}
+                            className="rounded-full px-3 py-1.5 text-xs border-0 cursor-pointer"
+                            style={{
+                              background: 'var(--ailora-surface-subtle)',
+                              color: 'var(--ailora-text-secondary)',
+                            }}
+                          >
+                            {isEn ? 'Cancel' : '取消'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingDoc}
+                            onClick={() => void handleSaveDoc()}
+                            className="rounded-full px-3.5 py-1.5 text-xs font-medium border-0 cursor-pointer disabled:opacity-50"
+                            style={{
+                              background: 'var(--ailora-accent-seal)',
+                              color: 'var(--ailora-accent-seal-ink)',
+                            }}
+                          >
+                            {savingDoc ? copy.docSaving : copy.docSaveBtn}
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setEditingDoc(true)}
+                          className="rounded-full px-3 py-1.5 text-xs cursor-pointer"
+                          style={{
+                            background: 'var(--ailora-surface-elevated)',
+                            border: '1px solid var(--ailora-border-subtle)',
+                            color: 'var(--ailora-text-primary)',
+                          }}
+                        >
+                          {isEn ? 'Edit' : '编辑源码'}
+                        </button>
+                      )
+                    ) : null}
+                  </>
+                ) : activeItemKind === 'markdown' || activeItemKind === 'code' ? (
+                  <>
+                    {activeItemKind === 'markdown' ? (
+                      <div
+                        className="inline-flex rounded-full p-0.5"
+                        style={{
+                          background: 'var(--ailora-surface-subtle)',
+                          border: '1px solid var(--ailora-border-subtle)',
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (editingDoc && docDirty) return;
+                            setEditingDoc(false);
+                          }}
+                          className="rounded-full px-2.5 py-1 text-xs border-0 cursor-pointer transition-colors"
+                          style={{
+                            background: !editingDoc
+                              ? 'var(--ailora-surface-elevated)'
+                              : 'transparent',
+                            color: !editingDoc
+                              ? 'var(--ailora-text-primary)'
+                              : 'var(--ailora-text-secondary)',
+                          }}
+                        >
+                          {isEn ? 'Read' : '阅读'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingDoc(true)}
+                          className="rounded-full px-2.5 py-1 text-xs border-0 cursor-pointer transition-colors"
+                          style={{
+                            background: editingDoc
+                              ? 'var(--ailora-surface-elevated)'
+                              : 'transparent',
+                            color: editingDoc
+                              ? 'var(--ailora-text-primary)'
+                              : 'var(--ailora-text-secondary)',
+                          }}
+                        >
+                          {isEn ? 'Edit' : '编辑'}
+                        </button>
+                      </div>
+                    ) : !editingDoc ? (
+                      <button
+                        type="button"
+                        onClick={() => setEditingDoc(true)}
+                        className="rounded-full px-3 py-1.5 text-xs cursor-pointer"
+                        style={{
+                          background: 'var(--ailora-surface-elevated)',
+                          border: '1px solid var(--ailora-border-subtle)',
+                          color: 'var(--ailora-text-primary)',
+                        }}
+                      >
+                        {isEn ? 'Edit' : '编辑内容'}
+                      </button>
+                    ) : null}
+
+                    {editingDoc && activeItemKind === 'markdown' ? (
+                      <button
+                        type="button"
+                        aria-label={isEn ? 'Split preview' : '分栏对照'}
+                        data-tooltip={isEn ? 'Split preview' : '分栏对照'}
+                        aria-pressed={splitPreview}
+                        onClick={() => setSplitPreview((s) => !s)}
+                        className="hidden lg:inline-flex icon-btn min-w-[34px] min-h-[34px]"
+                      >
+                        <Columns2 size={15} aria-hidden="true" />
+                      </button>
+                    ) : null}
+
+                    {editingDoc || docDirty ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRawText(savedRawText);
+                            setEditingDoc(false);
+                          }}
+                          className="rounded-full px-3 py-1.5 text-xs border-0 cursor-pointer"
+                          style={{
+                            background: 'var(--ailora-surface-subtle)',
+                            color: 'var(--ailora-text-secondary)',
+                          }}
+                        >
+                          {isEn ? 'Cancel' : '取消'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingDoc}
+                          onClick={() => void handleSaveDoc()}
+                          className="rounded-full px-3.5 py-1.5 text-xs font-medium border-0 cursor-pointer disabled:opacity-50"
+                          style={{
+                            background: 'var(--ailora-accent-seal)',
+                            color: 'var(--ailora-accent-seal-ink)',
+                          }}
+                        >
+                          {savingDoc ? copy.docSaving : copy.docSaveBtn}
+                        </button>
+                      </>
+                    ) : savedDocNotice ? (
+                      <span
+                        className="inline-flex items-center gap-1 text-xs px-2"
+                        style={{ color: 'var(--ailora-accent-sage)' }}
+                      >
+                        <Check size={13} aria-hidden="true" />
+                        {copy.docSaved}
+                      </span>
+                    ) : null}
+
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyDocText()}
+                      className="rounded-full px-3 py-1.5 text-xs inline-flex items-center gap-1 cursor-pointer"
+                      style={{
+                        background: 'var(--ailora-surface-elevated)',
+                        border: '1px solid var(--ailora-border-subtle)',
+                        color: 'var(--ailora-text-primary)',
+                      }}
+                    >
+                      {copiedDoc ? (
+                        <Check
+                          size={12}
+                          aria-hidden="true"
+                          style={{ color: 'var(--ailora-accent-sage)' }}
+                        />
+                      ) : null}
+                      <span>
+                        {copiedDoc ? (isEn ? 'Copied' : '已复制') : isEn ? 'Copy' : '复制'}
+                      </span>
+                    </button>
+                  </>
+                ) : null}
+
+                <button
+                  type="button"
+                  onClick={() => onCiteToChat(`> 参照「${activeItem.title}」：\n`)}
+                  className="rounded-full px-3 py-1.5 text-xs inline-flex items-center gap-1.5 border-0 cursor-pointer"
+                  style={{
+                    background: 'var(--ailora-surface-subtle)',
+                    color: 'var(--ailora-text-primary)',
+                  }}
+                >
+                  <Quote size={12} aria-hidden="true" />
+                  <span>{copy.citeToChat}</span>
+                </button>
+
+                <a
+                  href={`/api/library/${encodeURIComponent(activeItem.id)}/raw`}
+                  download={activeItem.title}
+                  aria-label={isEn ? 'Download' : '下载'}
+                  data-tooltip={isEn ? 'Download' : '下载'}
+                  className="icon-btn min-w-[34px] min-h-[34px]"
+                >
+                  <Download size={15} aria-hidden="true" />
+                </a>
+
+                <button
+                  type="button"
+                  aria-label={copy.branchDelete}
+                  data-tooltip={copy.branchDelete}
+                  onClick={() => {
+                    const id = activeItem.id;
+                    setSelectedItemId(null);
+                    void onDeleteLibraryItem(id);
+                  }}
+                  className="icon-btn min-w-[34px] min-h-[34px]"
+                >
+                  <Trash2 size={15} aria-hidden="true" />
+                </button>
+              </>
+            ) : null}
+
+            {allowDockSplit ? (
               <button
                 type="button"
                 className="icon-btn"
@@ -413,150 +1137,73 @@ export function CollectionWorkspace({
           <DeviceFileTree copy={copy} onCiteFile={onCiteToChat} />
         ) : activeBoard && activeBoardCfg ? (
           /* Sandboxed App Fullscreen / Split-Docked Viewer */
-          (() => {
-            const appModeLabel =
-              activeBoardCfg.app_mode === 'static'
-                ? locale === 'en-US'
-                  ? 'Static Page'
-                  : '静态页面'
-                : locale === 'en-US'
-                  ? 'Interactive App'
-                  : '交互应用';
-            return (
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span
-                    className="rounded-full px-2.5 py-0.5 text-xs"
-                    style={{
-                      background: 'var(--ailora-surface-subtle)',
-                      color: 'var(--ailora-text-secondary)',
-                    }}
-                  >
-                    {appModeLabel}
-                  </span>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {onEditAppInChat ? (
-                      <button
-                        type="button"
-                        onClick={() => onEditAppInChat(activeBoard.title)}
-                        className="rounded-full px-3 py-1.5 text-xs inline-flex items-center gap-1.5 border-0 cursor-pointer"
-                        style={{
-                          background: 'var(--ailora-surface-elevated)',
-                          border: '1px solid var(--ailora-border-subtle)',
-                          color: 'var(--ailora-text-primary)',
-                        }}
-                      >
-                        <Sparkles size={12} aria-hidden="true" />
-                        <span>{copy.editAppBtn}</span>
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      onClick={() => onCiteToChat(`> 关于应用「${activeBoard.title}」：\n`)}
-                      className="rounded-full px-3 py-1.5 text-xs inline-flex items-center gap-1.5 border-0 cursor-pointer"
-                      style={{
-                        background: 'var(--ailora-surface-subtle)',
-                        color: 'var(--ailora-text-primary)',
-                      }}
-                    >
-                      <Quote size={12} aria-hidden="true" />
-                      <span>{copy.citeToChat}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void onPatchBoard(activeBoard.id, {
-                          pinned_to_rail: activeBoard.pinned_to_rail !== 1,
-                          archived_to_home_at:
-                            activeBoard.pinned_to_rail === 1 ? new Date().toISOString() : null,
-                        })
-                      }
-                      className="rounded-full px-3 py-1.5 text-xs border-0 cursor-pointer"
-                      style={{
-                        background: 'var(--ailora-surface-elevated)',
-                        color: 'var(--ailora-text-primary)',
-                      }}
-                    >
-                      {activeBoard.pinned_to_rail === 1 ? copy.moveToCollection : copy.pinToRibbon}
-                    </button>
-                  </div>
-                </div>
-
-                <iframe
-                  ref={iframeRef}
-                  title={activeBoard.title}
-                  sandbox="allow-scripts"
-                  srcDoc={stableBoardSrcDoc}
-                  className="w-full rounded-2xl border-0"
+          <iframe
+            ref={iframeRef}
+            title={activeBoard.title}
+            sandbox="allow-scripts"
+            srcDoc={stableBoardSrcDoc}
+            className="w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
+            style={{
+              height: docked ? 'calc(100dvh - 156px)' : 'max(580px, calc(100dvh - 160px))',
+              minHeight: docked ? '440px' : '580px',
+              background: 'var(--ailora-surface-paper)',
+            }}
+          />
+        ) : activeItem ? (
+          activeItemKind === 'html' ? (
+            /* Standalone or Archived HTML Item: Live Sandboxed Preview + Source Editor + Promote to Ribbon */
+            htmlViewMode === 'preview' ? (
+              <iframe
+                ref={iframeRef}
+                title={activeItem.title}
+                sandbox="allow-scripts"
+                srcDoc={htmlItemSrcDoc}
+                className="w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
+                style={{
+                  height: docked ? 'calc(100dvh - 156px)' : 'max(580px, calc(100dvh - 160px))',
+                  minHeight: docked ? '440px' : '580px',
+                  background: 'var(--ailora-surface-paper)',
+                }}
+              />
+            ) : editingDoc ? (
+              <div className="collection-doc-sheet rounded-[22px] overflow-hidden">
+                <textarea
+                  ref={docTextareaRef}
+                  value={rawText}
+                  spellCheck={false}
+                  onChange={(e) => setRawText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+                      e.preventDefault();
+                      void handleSaveDoc();
+                    }
+                  }}
+                  rows={14}
+                  className="w-full p-5 border-0 bg-transparent ailora-mono text-[13px] leading-[1.65] resize-y outline-none"
                   style={{
-                    height: docked ? 'calc(100dvh - 176px)' : 'max(580px, calc(100dvh - 180px))',
-                    minHeight: docked ? '440px' : '580px',
-                    background: 'var(--ailora-surface-paper)',
+                    color: 'var(--ailora-text-primary)',
+                    height: 'clamp(280px, calc(100dvh - 285px), 560px)',
                   }}
                 />
               </div>
-            );
-          })()
-        ) : activeItem ? (
-          /* Media / Document Viewer with Annotation & Inline Editing */
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-                {formatDeskDate(activeItem.created_at, locale, timezone)}
-              </span>
-              <div className="flex items-center gap-2">
-                {!activeItem.mime_type.startsWith('image/') &&
-                !activeItem.mime_type.startsWith('video/') ? (
-                  editingDoc ? (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await onUpdateLibraryItem(activeItem.id, { content_text: rawText });
-                        setEditingDoc(false);
-                      }}
-                      className="rounded-full px-3.5 py-1.5 text-xs font-medium border-0 cursor-pointer"
-                      style={{
-                        background: 'var(--ailora-accent-seal)',
-                        color: 'var(--ailora-accent-seal-ink)',
-                      }}
-                    >
-                      {copy.docSaveBtn}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setEditingDoc(true)}
-                      className="rounded-full px-3 py-1.5 text-xs border-0 cursor-pointer"
-                      style={{
-                        background: 'var(--ailora-surface-elevated)',
-                        color: 'var(--ailora-text-primary)',
-                      }}
-                    >
-                      {copy.branchRename === 'Rename' ? 'Edit' : '编辑内容'}
-                    </button>
-                  )
-                ) : null}
-
-                <button
-                  type="button"
-                  onClick={() => onCiteToChat(`> 参照「${activeItem.title}」：\n`)}
-                  className="rounded-full px-3 py-1.5 text-xs inline-flex items-center gap-1.5 border-0 cursor-pointer"
-                  style={{
-                    background: 'var(--ailora-surface-subtle)',
-                    color: 'var(--ailora-text-primary)',
-                  }}
-                >
-                  <Quote size={12} aria-hidden="true" />
-                  <span>{copy.citeToChat}</span>
-                </button>
+            ) : (
+              <div className="collection-doc-sheet rounded-[22px] p-5 overflow-x-auto">
+                <pre className="ailora-md-pre m-0 border-0 bg-transparent p-0">
+                  <code>{rawText || ' '}</code>
+                </pre>
               </div>
-            </div>
-
-            {activeItem.mime_type.startsWith('image/') ? (
-              <div className="space-y-3">
+            )
+          ) : activeItemKind === 'image' ? (
+            /* Museum Gallery Image Stage + Zoom + Region Box Selection */
+            <div className="space-y-3">
+              <div className="collection-stage relative overflow-auto p-4 sm:p-6 min-h-[340px] max-h-[68dvh] flex items-center justify-center">
                 <div
                   ref={imgContainerRef}
-                  className="relative inline-block max-w-full select-none overflow-hidden rounded-2xl cursor-crosshair"
+                  className="relative inline-block select-none overflow-hidden rounded-2xl cursor-crosshair transition-transform duration-150"
+                  style={{
+                    transform: `scale(${imageZoom})`,
+                    transformOrigin: 'center center',
+                  }}
                   onPointerDown={(e) => {
                     const rect = imgContainerRef.current?.getBoundingClientRect();
                     if (!rect || rect.width === 0 || rect.height === 0) return;
@@ -600,7 +1247,7 @@ export function CollectionWorkspace({
                     src={`/api/library/${encodeURIComponent(activeItem.id)}/raw`}
                     alt={activeItem.title}
                     draggable={false}
-                    className="block max-w-full max-h-[64dvh] rounded-2xl"
+                    className="block max-w-full max-h-[58dvh] rounded-2xl"
                   />
                   {regionBox && regionBox.w > 1 && regionBox.h > 1 ? (
                     <div
@@ -616,8 +1263,57 @@ export function CollectionWorkspace({
                     />
                   ) : null}
                 </div>
+              </div>
+
+              <div
+                className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl px-3.5 py-2.5 text-xs"
+                style={{
+                  background: 'var(--ailora-surface-paper)',
+                  border: '1px solid var(--ailora-border-subtle)',
+                }}
+              >
+                <div className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label={isEn ? 'Zoom out' : '缩小'}
+                    onClick={() =>
+                      setImageZoom((z) => Math.max(0.75, Number((z - 0.25).toFixed(2))))
+                    }
+                    className="icon-btn min-w-[30px] min-h-[30px]"
+                  >
+                    <ZoomOut size={14} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setImageZoom(1)}
+                    className="rounded-full px-2.5 py-1 border-0 bg-transparent cursor-pointer tabular-nums text-xs"
+                    style={{ color: 'var(--ailora-text-secondary)' }}
+                  >
+                    {imageZoom === 1 ? (isEn ? 'Fit' : '适应') : `${Math.round(imageZoom * 100)}%`}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={isEn ? 'Zoom in' : '放大'}
+                    onClick={() => setImageZoom((z) => Math.min(2, Number((z + 0.25).toFixed(2))))}
+                    className="icon-btn min-w-[30px] min-h-[30px]"
+                  >
+                    <ZoomIn size={14} aria-hidden="true" />
+                  </button>
+                </div>
+
                 {regionBox && regionBox.w > 1 ? (
                   <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setRegionBox(null)}
+                      className="rounded-full px-3 py-1.5 text-xs border-0 cursor-pointer"
+                      style={{
+                        background: 'var(--ailora-surface-elevated)',
+                        color: 'var(--ailora-text-secondary)',
+                      }}
+                    >
+                      {isEn ? 'Clear Box' : '清除框选'}
+                    </button>
                     <button
                       type="button"
                       onClick={() =>
@@ -631,30 +1327,22 @@ export function CollectionWorkspace({
                         color: 'var(--ailora-accent-seal-ink)',
                       }}
                     >
-                      {locale === 'en-US' ? 'Discuss Selected Area' : '把框选区域带去对话'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setRegionBox(null)}
-                      className="rounded-full px-3 py-1.5 text-xs border-0 cursor-pointer"
-                      style={{
-                        background: 'var(--ailora-surface-elevated)',
-                        color: 'var(--ailora-text-secondary)',
-                      }}
-                    >
-                      {locale === 'en-US' ? 'Clear Box' : '清除框选'}
+                      {isEn ? 'Discuss Selected Area' : '把框选区域带去对话'}
                     </button>
                   </div>
                 ) : (
-                  <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-                    {locale === 'en-US'
-                      ? 'Drag across the image to highlight an area to discuss.'
-                      : '在图片上拖曳框选区域，可直接带去对话。'}
-                  </div>
+                  <span style={{ color: 'var(--ailora-text-muted)' }}>
+                    {isEn
+                      ? 'Drag across the image to mark a detail for chat'
+                      : '在画面上拖曳框选一处细节，可直接带去对话'}
+                  </span>
                 )}
               </div>
-            ) : activeItem.mime_type.startsWith('video/') ? (
-              <div className="space-y-3">
+            </div>
+          ) : activeItemKind === 'video' ? (
+            /* Editorial Gallery Video Stage + Unified Clip Segment Dock */
+            <div className="space-y-3">
+              <div className="collection-stage p-2 sm:p-3 overflow-hidden">
                 <video
                   ref={videoRef}
                   src={`/api/library/${encodeURIComponent(activeItem.id)}/raw`}
@@ -666,25 +1354,41 @@ export function CollectionWorkspace({
                       setVideoEndSec(Math.max(1, dur));
                     }
                   }}
-                  className="w-full max-h-[60dvh] rounded-2xl"
-                  style={{ background: 'var(--ailora-surface-subtle)' }}
+                  onTimeUpdate={(e) => {
+                    if (playingClipRange && e.currentTarget.currentTime >= videoEndSec) {
+                      e.currentTarget.pause();
+                      setPlayingClipRange(false);
+                    }
+                  }}
+                  onPause={() => setPlayingClipRange(false)}
+                  className="block w-full max-h-[58dvh] rounded-2xl"
+                  style={{ background: 'var(--ailora-surface-paper)' }}
                 />
-                <div className="flex flex-wrap items-center gap-2 text-xs">
+              </div>
+
+              <div
+                className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl px-3.5 py-2.5 text-xs"
+                style={{
+                  background: 'var(--ailora-surface-paper)',
+                  border: '1px solid var(--ailora-border-subtle)',
+                }}
+              >
+                <div className="inline-flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => {
                       const t = videoRef.current?.currentTime ?? 0;
                       setVideoStartSec(Math.floor(t));
-                      if (videoEndSec < t) setVideoEndSec(Math.ceil(t + 5));
+                      if (videoEndSec <= t) setVideoEndSec(Math.ceil(t + 4));
                     }}
-                    className="rounded-full px-3 py-1.5 border-0 cursor-pointer"
+                    className="rounded-full px-3 py-1.5 cursor-pointer tabular-nums transition-colors"
                     style={{
                       background: 'var(--ailora-surface-elevated)',
+                      border: '1px solid var(--ailora-border-subtle)',
                       color: 'var(--ailora-text-primary)',
                     }}
                   >
-                    {locale === 'en-US' ? 'Mark Start' : '设当前为起点'} (
-                    {formatSeconds(videoStartSec)})
+                    {isEn ? 'Start' : '起点'} · {formatSeconds(videoStartSec)}
                   </button>
                   <button
                     type="button"
@@ -692,113 +1396,377 @@ export function CollectionWorkspace({
                       const t = videoRef.current?.currentTime ?? 0;
                       setVideoEndSec(Math.max(videoStartSec + 1, Math.ceil(t)));
                     }}
-                    className="rounded-full px-3 py-1.5 border-0 cursor-pointer"
+                    className="rounded-full px-3 py-1.5 cursor-pointer tabular-nums transition-colors"
                     style={{
                       background: 'var(--ailora-surface-elevated)',
+                      border: '1px solid var(--ailora-border-subtle)',
                       color: 'var(--ailora-text-primary)',
                     }}
                   >
-                    {locale === 'en-US' ? 'Mark End' : '设当前为终点'} ({formatSeconds(videoEndSec)}
-                    )
+                    {isEn ? 'End' : '终点'} · {formatSeconds(videoEndSec)}
                   </button>
                   <button
                     type="button"
-                    onClick={() =>
-                      onCiteToChat(
-                        `> 视频片段「${activeItem.title}」(${formatSeconds(videoStartSec)} – ${formatSeconds(videoEndSec)})：\n`,
-                      )
-                    }
-                    className="rounded-full px-3.5 py-1.5 font-medium border-0 cursor-pointer"
+                    onClick={() => {
+                      const v = videoRef.current;
+                      if (!v) return;
+                      if (playingClipRange) {
+                        v.pause();
+                        setPlayingClipRange(false);
+                        return;
+                      }
+                      try {
+                        v.currentTime = videoStartSec;
+                      } catch {
+                        // ignore seek error before metadata
+                      }
+                      setPlayingClipRange(true);
+                      void v.play().catch(() => setPlayingClipRange(false));
+                    }}
+                    className="rounded-full px-3 py-1.5 inline-flex items-center gap-1 cursor-pointer transition-colors"
                     style={{
-                      background: 'var(--ailora-accent-seal)',
-                      color: 'var(--ailora-accent-seal-ink)',
+                      background: 'var(--ailora-surface-elevated)',
+                      border: '1px solid var(--ailora-border-subtle)',
+                      color: 'var(--ailora-text-primary)',
                     }}
                   >
-                    {locale === 'en-US' ? 'Cite Clip' : '带这段画面去对话'}
+                    {playingClipRange ? (
+                      <Pause size={12} aria-hidden="true" />
+                    ) : (
+                      <Play size={12} aria-hidden="true" />
+                    )}
+                    <span>
+                      {playingClipRange
+                        ? isEn
+                          ? 'Pause'
+                          : '暂停'
+                        : isEn
+                          ? 'Play range'
+                          : '播放此段'}
+                    </span>
                   </button>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    onCiteToChat(
+                      `> 视频片段「${activeItem.title}」(${formatSeconds(videoStartSec)} – ${formatSeconds(videoEndSec)})：\n`,
+                    )
+                  }
+                  className="rounded-full px-4 py-1.5 font-medium border-0 cursor-pointer shrink-0 transition-transform active:scale-[0.98]"
+                  style={{
+                    background: 'var(--ailora-accent-seal)',
+                    color: 'var(--ailora-accent-seal-ink)',
+                  }}
+                >
+                  {isEn ? 'Cite Clip' : '带这段画面去对话'}
+                </button>
               </div>
-            ) : editingDoc ? (
-              <textarea
-                value={rawText}
-                onChange={(e) => setRawText(e.target.value)}
-                rows={16}
-                className="w-full rounded-2xl p-4 ailora-serif text-sm leading-relaxed resize-y"
-                style={{
-                  background: 'var(--ailora-surface-paper)',
-                  border: '1px solid var(--ailora-border-strong)',
-                  color: 'var(--ailora-text-primary)',
-                }}
-              />
-            ) : (
+            </div>
+          ) : activeItemKind === 'audio' ? (
+            /* Audio Paper Card */
+            <div className="collection-doc-sheet rounded-[22px] p-8 flex flex-col items-center justify-center gap-5 min-h-[240px]">
               <div
-                className="rounded-2xl p-5 ailora-serif text-[15.5px] leading-relaxed"
+                className="w-14 h-14 rounded-2xl flex items-center justify-center"
+                style={{
+                  background: 'var(--ailora-surface-subtle)',
+                  color: 'var(--ailora-accent-seal)',
+                }}
+              >
+                <Music size={24} aria-hidden="true" />
+              </div>
+              <audio
+                src={`/api/library/${encodeURIComponent(activeItem.id)}/raw`}
+                controls
+                className="w-full max-w-[460px]"
+              />
+            </div>
+          ) : activeItemKind === 'pdf' ? (
+            /* PDF Document Embed Frame */
+            <iframe
+              title={activeItem.title}
+              src={`/api/library/${encodeURIComponent(activeItem.id)}/raw`}
+              className="w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
+              style={{
+                height: docked ? 'calc(100dvh - 156px)' : 'max(580px, calc(100dvh - 160px))',
+                background: 'var(--ailora-surface-paper)',
+              }}
+            />
+          ) : activeItemKind === 'code' ? (
+            /* Structured Code / JSON Viewer & Inline Editor */
+            <div className="collection-doc-sheet rounded-[22px] overflow-hidden">
+              <div
+                className="flex items-center justify-between px-4 py-2 text-[11px] ailora-mono"
+                style={{
+                  background: 'var(--ailora-surface-subtle)',
+                  borderBottom: '1px solid var(--ailora-border-subtle)',
+                  color: 'var(--ailora-text-secondary)',
+                }}
+              >
+                <span>{resolveCodeBadge(activeItem.title, activeItem.mime_type)}</span>
+                <span className="tabular-nums">
+                  {docLineCount} {isEn ? 'lines' : '行'} · {formatBytesHuman(activeItem.bytes)}
+                </span>
+              </div>
+              {editingDoc ? (
+                <textarea
+                  ref={docTextareaRef}
+                  value={rawText}
+                  spellCheck={false}
+                  onChange={(e) => setRawText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+                      e.preventDefault();
+                      void handleSaveDoc();
+                    }
+                  }}
+                  rows={14}
+                  className="w-full p-5 border-0 bg-transparent ailora-mono text-[13px] leading-[1.65] resize-y outline-none"
+                  style={{
+                    color: 'var(--ailora-text-primary)',
+                    height: 'clamp(280px, calc(100dvh - 295px), 560px)',
+                  }}
+                />
+              ) : (
+                <div className="p-5 overflow-x-auto max-h-[66dvh] ailora-scroll">
+                  <pre className="ailora-md-pre m-0 border-0 bg-transparent p-0">
+                    <code>{rawText || ' '}</code>
+                  </pre>
+                </div>
+              )}
+            </div>
+          ) : activeItemKind === 'markdown' ? (
+            /* Editorial Markdown Manuscript Reader + Quiet Formatting Editor */
+            editingDoc ? (
+              <div className="collection-doc-sheet rounded-[22px] overflow-hidden">
+                <div
+                  className="flex flex-wrap items-center gap-1 px-4 py-2"
+                  style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
+                >
+                  <button
+                    type="button"
+                    aria-label="Heading 1"
+                    onClick={() => applyDocFormat('# ', '', true)}
+                    className="icon-btn min-w-[32px] min-h-[32px]"
+                  >
+                    <Heading1 size={14} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Heading 2"
+                    onClick={() => applyDocFormat('## ', '', true)}
+                    className="icon-btn min-w-[32px] min-h-[32px]"
+                  >
+                    <Heading2 size={14} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Bold"
+                    onClick={() => applyDocFormat('**', '**')}
+                    className="icon-btn min-w-[32px] min-h-[32px]"
+                  >
+                    <Bold size={14} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Italic"
+                    onClick={() => applyDocFormat('_', '_')}
+                    className="icon-btn min-w-[32px] min-h-[32px]"
+                  >
+                    <Italic size={14} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Quote"
+                    onClick={() => applyDocFormat('> ', '', true)}
+                    className="icon-btn min-w-[32px] min-h-[32px]"
+                  >
+                    <Quote size={14} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Bullet list"
+                    onClick={() => applyDocFormat('- ', '', true)}
+                    className="icon-btn min-w-[32px] min-h-[32px]"
+                  >
+                    <List size={14} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Code"
+                    onClick={() => applyDocFormat('`', '`')}
+                    className="icon-btn min-w-[32px] min-h-[32px]"
+                  >
+                    <Code2 size={14} aria-hidden="true" />
+                  </button>
+                </div>
+
+                <div
+                  className={
+                    splitPreview
+                      ? 'grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-[var(--ailora-border-subtle)]'
+                      : ''
+                  }
+                >
+                  <textarea
+                    ref={docTextareaRef}
+                    value={rawText}
+                    onChange={(e) => setRawText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+                        e.preventDefault();
+                        void handleSaveDoc();
+                      }
+                    }}
+                    rows={12}
+                    className="w-full p-5 sm:p-6 border-0 bg-transparent ailora-serif text-[15.5px] leading-[1.82] resize-y outline-none"
+                    style={{
+                      color: 'var(--ailora-text-primary)',
+                      height: 'clamp(260px, calc(100dvh - 300px), 520px)',
+                    }}
+                  />
+                  {splitPreview ? (
+                    <div
+                      className="p-5 sm:p-6 ailora-serif text-[15.5px] leading-[1.82] overflow-y-auto ailora-scroll"
+                      style={{ height: 'clamp(260px, calc(100dvh - 300px), 520px)' }}
+                    >
+                      {renderLiteraryMarkdown(rawText || ' ')}
+                    </div>
+                  ) : null}
+                </div>
+
+                <div
+                  className="flex items-center justify-between px-5 py-2 text-[11px]"
+                  style={{
+                    borderTop: '1px solid var(--ailora-border-subtle)',
+                    color: 'var(--ailora-text-muted)',
+                  }}
+                >
+                  <span className="tabular-nums">
+                    {docCharCount} {isEn ? 'chars' : '字'} · {docLineCount} {isEn ? 'lines' : '行'}
+                  </span>
+                  <span>{isEn ? 'Ctrl/Cmd+S to save' : '按 Ctrl/Cmd + S 快速保存'}</span>
+                </div>
+              </div>
+            ) : (
+              <article
+                onDoubleClick={() => setEditingDoc(true)}
+                className="collection-doc-sheet mx-auto max-w-[760px] rounded-[22px] px-6 py-7 sm:px-10 sm:py-9 ailora-serif text-[15.5px] leading-[1.84]"
+              >
+                {renderLiteraryMarkdown(rawText || ' ')}
+              </article>
+            )
+          ) : (
+            /* Binary / Downloadable Attachment Card */
+            <div className="collection-doc-sheet rounded-[22px] p-10 flex flex-col items-center justify-center gap-4 text-center">
+              <div
+                className="w-14 h-14 rounded-2xl flex items-center justify-center"
+                style={{
+                  background: 'var(--ailora-surface-subtle)',
+                  color: 'var(--ailora-accent-indigo)',
+                }}
+              >
+                <FileText size={24} aria-hidden="true" />
+              </div>
+              <div className="space-y-1">
+                <div className="ailora-serif text-base font-medium">{activeItem.title}</div>
+                <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
+                  {activeItem.mime_type} · {formatBytesHuman(activeItem.bytes)}
+                </div>
+              </div>
+              <a
+                href={`/api/library/${encodeURIComponent(activeItem.id)}/raw`}
+                download={activeItem.title}
+                className="rounded-full px-4 py-2 text-xs font-medium inline-flex items-center gap-1.5 no-underline"
+                style={{
+                  background: 'var(--ailora-accent-seal)',
+                  color: 'var(--ailora-accent-seal-ink)',
+                }}
+              >
+                <Download size={13} aria-hidden="true" />
+                <span>{isEn ? 'Download File' : '下载文件'}</span>
+              </a>
+            </div>
+          )
+        ) : (
+          /* Collection Gallery Landing: Filter Bar with Counts + Apps + Deliverables */
+          <div className="space-y-5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="collection-filter-bar flex items-center gap-1.5 overflow-x-auto pb-0.5 flex-1 min-w-0">
+                {(
+                  [
+                    ['all', isEn ? 'All' : '全部', counts.all],
+                    ['apps', isEn ? 'Apps' : '应用', counts.apps],
+                    ['docs', isEn ? 'Docs' : '文档', counts.docs],
+                    ['images', isEn ? 'Images' : '图片', counts.images],
+                    ['videos', isEn ? 'Videos' : '视频', counts.videos],
+                    ['files', isEn ? 'Files' : '文件', counts.files],
+                  ] as const
+                ).map(([key, label, cnt]) => {
+                  const active = filter === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      aria-label={label}
+                      onClick={() => setFilter(key)}
+                      className="shrink-0 rounded-full px-3 py-1 sm:px-3.5 sm:py-1.5 text-xs font-medium cursor-pointer transition-colors inline-flex items-center gap-1.5"
+                      style={{
+                        background: active
+                          ? 'var(--ailora-surface-subtle)'
+                          : 'var(--ailora-surface-paper)',
+                        color: active
+                          ? 'var(--ailora-text-primary)'
+                          : 'var(--ailora-text-secondary)',
+                        border: active
+                          ? '1.5px solid var(--ailora-accent-seal)'
+                          : '1px solid var(--ailora-border-subtle)',
+                      }}
+                    >
+                      <span>{label}</span>
+                      {cnt > 0 && key !== 'all' ? (
+                        <span aria-hidden="true" className="text-[10px] opacity-65 tabular-nums">
+                          {cnt}
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div
+                className="flex items-center gap-0.5 shrink-0 rounded-full p-0.5"
                 style={{
                   background: 'var(--ailora-surface-paper)',
                   border: '1px solid var(--ailora-border-subtle)',
                 }}
               >
-                {renderLiteraryMarkdown(rawText || ' ')}
-              </div>
-            )}
-          </div>
-        ) : (
-          /* Collection Grid + Apps Shelf */
-          <div className="space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap gap-1.5">
-                {(
-                  [
-                    ['all', locale === 'en-US' ? 'All' : '全部'],
-                    ['apps', locale === 'en-US' ? 'Apps' : '应用'],
-                    ['docs', locale === 'en-US' ? 'Docs' : '文档'],
-                    ['images', locale === 'en-US' ? 'Images' : '图片'],
-                    ['videos', locale === 'en-US' ? 'Videos' : '视频'],
-                    ['files', locale === 'en-US' ? 'Files' : '文件'],
-                  ] as const
-                ).map(([key, label]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setFilter(key)}
-                    className="rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer transition-colors"
-                    style={{
-                      background:
-                        filter === key
-                          ? 'var(--ailora-surface-subtle)'
-                          : 'var(--ailora-surface-paper)',
-                      color:
-                        filter === key
-                          ? 'var(--ailora-text-primary)'
-                          : 'var(--ailora-text-secondary)',
-                      border:
-                        filter === key
-                          ? '1.5px solid var(--ailora-accent-seal)'
-                          : '1px solid var(--ailora-border-subtle)',
-                    }}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <div className="flex items-center gap-1">
                 <button
                   type="button"
                   onClick={() => setViewMode('grid')}
-                  aria-label={locale === 'en-US' ? 'Grid view' : '网格视图'}
+                  aria-label={isEn ? 'Grid view' : '网格视图'}
                   aria-pressed={viewMode === 'grid'}
-                  className="icon-btn min-w-[34px] min-h-[34px]"
+                  className="icon-btn min-w-[30px] min-h-[30px]"
+                  style={{
+                    background:
+                      viewMode === 'grid' ? 'var(--ailora-surface-subtle)' : 'transparent',
+                  }}
                 >
-                  <LayoutGrid size={15} aria-hidden="true" />
+                  <LayoutGrid size={14} aria-hidden="true" />
                 </button>
                 <button
                   type="button"
                   onClick={() => setViewMode('list')}
-                  aria-label={locale === 'en-US' ? 'List view' : '列表视图'}
+                  aria-label={isEn ? 'List view' : '列表视图'}
                   aria-pressed={viewMode === 'list'}
-                  className="icon-btn min-w-[34px] min-h-[34px]"
+                  className="icon-btn min-w-[30px] min-h-[30px]"
+                  style={{
+                    background:
+                      viewMode === 'list' ? 'var(--ailora-surface-subtle)' : 'transparent',
+                  }}
                 >
-                  <List size={15} aria-hidden="true" />
+                  <List size={14} aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -806,16 +1774,27 @@ export function CollectionWorkspace({
             {/* Apps Section */}
             {filteredBoards.length > 0 ? (
               <section className="space-y-2.5">
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                <div
+                  className={
+                    viewMode === 'grid'
+                      ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-start'
+                      : 'space-y-2'
+                  }
+                >
                   {filteredBoards.map((board, bIdx) => {
                     const cfg = parseBoardConfig(board.config_json);
                     const isPinned = board.pinned_to_rail === 1 && !board.archived_to_home_at;
                     const isRenaming = renamingBoardId === board.id;
+                    const CardBoardIcon = resolveCollectionBoardIcon(board.title);
 
                     return (
                       <div
                         key={board.id}
-                        className="rounded-2xl p-3.5 flex flex-col justify-between gap-3"
+                        className={
+                          viewMode === 'grid'
+                            ? 'group rounded-2xl p-4 flex flex-col justify-between gap-3 transition-all duration-150 hover:-translate-y-0.5 hover:shadow-[0_8px_24px_rgba(38,34,29,0.06)]'
+                            : 'group rounded-2xl px-4 py-3 flex items-center justify-between gap-3 transition-colors'
+                        }
                         style={{
                           background: 'var(--ailora-surface-paper)',
                           border: '1px solid var(--ailora-border-subtle)',
@@ -829,19 +1808,14 @@ export function CollectionWorkspace({
                               setRenamingBoardId(null);
                               if (next) void onPatchBoard(board.id, { title: next });
                             }}
-                            className="flex gap-1.5"
+                            className="flex gap-1.5 flex-1 min-w-0"
                           >
                             <input
                               type="text"
                               value={renameBoardTitle}
                               onChange={(e) => setRenameBoardTitle(e.target.value)}
                               autoFocus
-                              className="flex-1 min-w-0 rounded-xl px-2.5 py-1 text-xs"
-                              style={{
-                                background: 'var(--ailora-surface-elevated)',
-                                border: '1px solid var(--ailora-border-strong)',
-                                color: 'var(--ailora-text-primary)',
-                              }}
+                              className="ailora-field flex-1 min-w-0 px-2.5 py-1 text-xs"
                             />
                             <button type="submit" className="icon-btn min-w-[30px] min-h-[30px]">
                               <Check size={13} aria-hidden="true" />
@@ -851,35 +1825,52 @@ export function CollectionWorkspace({
                           <button
                             type="button"
                             onClick={() => onSelectBoard(board.id)}
-                            className="text-left border-0 bg-transparent p-0 cursor-pointer space-y-1"
+                            className={
+                              viewMode === 'grid'
+                                ? 'text-left border-0 bg-transparent p-0 cursor-pointer flex items-start gap-3 min-w-0'
+                                : 'text-left border-0 bg-transparent p-0 cursor-pointer flex items-center gap-3 min-w-0 flex-1'
+                            }
                             style={{ color: 'var(--ailora-text-primary)' }}
                           >
-                            <div className="flex items-center gap-2">
-                              <LayoutGrid
-                                size={15}
-                                aria-hidden="true"
-                                style={{ color: 'var(--ailora-accent-seal)' }}
-                              />
-                              <span className="ailora-serif text-base font-medium truncate">
+                            <span
+                              className="w-9 h-9 rounded-xl shrink-0 flex items-center justify-center"
+                              style={{
+                                background: 'var(--ailora-surface-subtle)',
+                                color: 'var(--ailora-accent-seal)',
+                              }}
+                            >
+                              <CardBoardIcon size={17} aria-hidden="true" />
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span className="ailora-serif text-[15px] font-medium block truncate">
                                 {board.title}
                               </span>
-                            </div>
-                            <div
-                              className="text-[11px]"
-                              style={{ color: 'var(--ailora-text-muted)' }}
-                            >
-                              {cfg.app_mode === 'static'
-                                ? locale === 'en-US'
-                                  ? 'Static Page'
-                                  : '静态页面'
-                                : locale === 'en-US'
-                                  ? 'Interactive App'
-                                  : '交互应用'}
-                            </div>
+                              <span
+                                className="text-[11px] flex items-center gap-1.5 mt-0.5"
+                                style={{ color: 'var(--ailora-text-muted)' }}
+                              >
+                                <span>
+                                  {cfg.app_mode === 'static'
+                                    ? isEn
+                                      ? 'Static Page'
+                                      : '静态页面'
+                                    : isEn
+                                      ? 'Interactive App'
+                                      : '交互应用'}
+                                </span>
+                                {isPinned ? (
+                                  <span
+                                    className="inline-block w-1.5 h-1.5 rounded-full"
+                                    style={{ background: 'var(--ailora-accent-seal)' }}
+                                    title={isEn ? 'Pinned to ribbon' : '已置顶在书签栏'}
+                                  />
+                                ) : null}
+                              </span>
+                            </span>
                           </button>
                         )}
 
-                        <div className="flex items-center justify-between pt-1">
+                        <div className="collection-card-actions flex items-center justify-between pt-0.5 shrink-0 gap-1">
                           <div className="flex items-center gap-0.5">
                             <button
                               type="button"
@@ -891,7 +1882,7 @@ export function CollectionWorkspace({
                                   archived_to_home_at: isPinned ? new Date().toISOString() : null,
                                 })
                               }
-                              className="icon-btn min-w-[30px] min-h-[30px]"
+                              className="icon-btn min-w-[28px] min-h-[28px]"
                             >
                               {isPinned ? (
                                 <PinOff size={13} aria-hidden="true" />
@@ -907,27 +1898,27 @@ export function CollectionWorkspace({
                                 setRenamingBoardId(board.id);
                                 setRenameBoardTitle(board.title);
                               }}
-                              className="icon-btn min-w-[30px] min-h-[30px]"
+                              className="icon-btn min-w-[28px] min-h-[28px]"
                             >
                               <Pencil size={13} aria-hidden="true" />
                             </button>
                             <button
                               type="button"
                               disabled={bIdx === 0}
-                              aria-label={locale === 'en-US' ? 'Move earlier' : '前移'}
-                              data-tooltip={locale === 'en-US' ? 'Move earlier' : '前移'}
+                              aria-label={isEn ? 'Move earlier' : '前移'}
+                              data-tooltip={isEn ? 'Move earlier' : '前移'}
                               onClick={() => void handleMoveBoard(board.id, -1)}
-                              className="icon-btn min-w-[30px] min-h-[30px] disabled:opacity-35"
+                              className="icon-btn min-w-[28px] min-h-[28px] disabled:opacity-35"
                             >
                               <ArrowUp size={13} aria-hidden="true" />
                             </button>
                             <button
                               type="button"
                               disabled={bIdx === filteredBoards.length - 1}
-                              aria-label={locale === 'en-US' ? 'Move later' : '后移'}
-                              data-tooltip={locale === 'en-US' ? 'Move later' : '后移'}
+                              aria-label={isEn ? 'Move later' : '后移'}
+                              data-tooltip={isEn ? 'Move later' : '后移'}
                               onClick={() => void handleMoveBoard(board.id, 1)}
-                              className="icon-btn min-w-[30px] min-h-[30px] disabled:opacity-35"
+                              className="icon-btn min-w-[28px] min-h-[28px] disabled:opacity-35"
                             >
                               <ArrowDown size={13} aria-hidden="true" />
                             </button>
@@ -937,7 +1928,7 @@ export function CollectionWorkspace({
                             aria-label={copy.branchDelete}
                             data-tooltip={copy.branchDelete}
                             onClick={() => void onDeleteBoard(board.id)}
-                            className="icon-btn min-w-[30px] min-h-[30px]"
+                            className="icon-btn min-w-[28px] min-h-[28px]"
                           >
                             <Trash2 size={13} aria-hidden="true" />
                           </button>
@@ -952,12 +1943,16 @@ export function CollectionWorkspace({
             {/* Deliverables & Media Files */}
             {filteredItems.length === 0 && filteredBoards.length === 0 ? (
               <div
-                className="py-12 text-center text-xs ailora-serif"
-                style={{ color: 'var(--ailora-text-muted)' }}
+                className="py-14 text-center text-xs ailora-serif rounded-3xl"
+                style={{
+                  color: 'var(--ailora-text-muted)',
+                  background: 'var(--ailora-surface-paper)',
+                  border: '1px dashed var(--ailora-border-subtle)',
+                }}
               >
-                {locale === 'en-US'
-                  ? 'Nothing collected yet — upload files or ask to build an app.'
-                  : '这里还空着，上传文件或新建应用后会安静收在这里'}
+                {isEn
+                  ? 'Nothing collected yet — drop files here, upload, or ask to build an app.'
+                  : '这里还静悄悄的，拖入或上传文件，或让人帮你搭个小应用就会收在这里'}
               </div>
             ) : filteredItems.length > 0 ? (
               <div
@@ -968,16 +1963,31 @@ export function CollectionWorkspace({
                 }
               >
                 {filteredItems.map((item) => {
-                  const isImg = item.mime_type.startsWith('image/');
-                  const isVid = item.mime_type.startsWith('video/');
+                  const kind = classifyLibraryItem(item);
                   const fromChat = Boolean(item.tags_json?.includes('chat_attachment'));
+                  const cardDisplayTitle = formatDisplayTitle(item.title, isEn, item.mime_type);
+                  const ItemIcon =
+                    kind === 'image'
+                      ? ImageIcon
+                      : kind === 'video'
+                        ? Film
+                        : kind === 'audio'
+                          ? Music
+                          : kind === 'html'
+                            ? LayoutGrid
+                            : kind === 'code'
+                              ? FileCode2
+                              : item.title.endsWith('.csv')
+                                ? FileSpreadsheet
+                                : FileText;
+
                   return (
                     <div
                       key={item.id}
                       className={
                         viewMode === 'grid'
-                          ? 'rounded-2xl p-3.5 flex flex-col justify-between gap-2.5'
-                          : 'rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3'
+                          ? 'group rounded-2xl p-3.5 flex flex-col justify-between gap-2.5 transition-all duration-150 hover:-translate-y-0.5 hover:shadow-[0_8px_24px_rgba(38,34,29,0.06)]'
+                          : 'group rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3 transition-colors'
                       }
                       style={{
                         background: 'var(--ailora-surface-paper)',
@@ -987,64 +1997,139 @@ export function CollectionWorkspace({
                       <button
                         type="button"
                         onClick={() => setSelectedItemId(item.id)}
+                        title={item.title}
                         className={
                           viewMode === 'grid'
-                            ? 'text-left border-0 bg-transparent p-0 cursor-pointer space-y-2'
+                            ? 'text-left border-0 bg-transparent p-0 cursor-pointer space-y-2.5 min-w-0'
                             : 'text-left border-0 bg-transparent p-0 cursor-pointer flex items-center gap-3 min-w-0 flex-1'
                         }
                         style={{ color: 'var(--ailora-text-primary)' }}
                       >
-                        {isImg ? (
-                          <img
-                            src={`/api/library/${encodeURIComponent(item.id)}/raw`}
-                            alt={item.title}
-                            className={
-                              viewMode === 'grid'
-                                ? 'w-full h-32 object-cover rounded-xl'
-                                : 'w-11 h-11 object-cover rounded-lg shrink-0'
-                            }
-                          />
+                        {kind === 'image' ? (
+                          <div className="overflow-hidden rounded-xl">
+                            <img
+                              src={`/api/library/${encodeURIComponent(item.id)}/raw`}
+                              alt={item.title}
+                              className={
+                                viewMode === 'grid'
+                                  ? 'w-full h-36 object-cover transition-transform duration-200 group-hover:scale-[1.03]'
+                                  : 'w-11 h-11 object-cover rounded-lg shrink-0'
+                              }
+                            />
+                          </div>
+                        ) : kind === 'video' && viewMode === 'grid' ? (
+                          <div
+                            className="relative overflow-hidden rounded-xl h-36 flex items-center justify-center"
+                            style={{ background: 'var(--ailora-surface-subtle)' }}
+                          >
+                            <video
+                              src={`/api/library/${encodeURIComponent(item.id)}/raw`}
+                              preload="metadata"
+                              muted
+                              playsInline
+                              className="w-full h-full object-cover"
+                            />
+                            <span
+                              className="absolute inline-flex items-center justify-center w-9 h-9 rounded-full backdrop-blur-md shadow-[0_3px_12px_rgba(0,0,0,0.22)]"
+                              style={{
+                                background: 'rgba(38, 34, 29, 0.56)',
+                                color: '#faf7f0',
+                              }}
+                            >
+                              <Play size={14} aria-hidden="true" />
+                            </span>
+                          </div>
                         ) : null}
-                        <div className="flex items-center gap-2 min-w-0">
-                          {isImg ? (
-                            <ImageIcon size={14} aria-hidden="true" className="shrink-0" />
-                          ) : isVid ? (
-                            <Film size={14} aria-hidden="true" className="shrink-0" />
-                          ) : (
-                            <FileText size={14} aria-hidden="true" className="shrink-0" />
-                          )}
-                          <span className="ailora-serif text-sm font-medium truncate">
-                            {item.title}
-                          </span>
+
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {kind !== 'image' || viewMode === 'grid' ? (
+                            <span
+                              className="w-8 h-8 rounded-lg shrink-0 flex items-center justify-center"
+                              style={{
+                                background: 'var(--ailora-surface-subtle)',
+                                color:
+                                  kind === 'html'
+                                    ? 'var(--ailora-accent-seal)'
+                                    : kind === 'code'
+                                      ? 'var(--ailora-accent-indigo)'
+                                      : 'var(--ailora-text-secondary)',
+                              }}
+                            >
+                              <ItemIcon size={14} aria-hidden="true" />
+                            </span>
+                          ) : null}
+                          <div className="min-w-0 flex-1">
+                            <div className="ailora-serif text-sm font-medium truncate">
+                              {cardDisplayTitle}
+                            </div>
+                            {viewMode === 'list' ? (
+                              <div
+                                className="text-[11px] truncate"
+                                style={{ color: 'var(--ailora-text-muted)' }}
+                              >
+                                {formatBytesHuman(item.bytes)} ·{' '}
+                                {formatDeskDate(item.created_at, locale, timezone)}
+                              </div>
+                            ) : null}
+                          </div>
                         </div>
                       </button>
 
                       <div className="flex items-center justify-between gap-2 text-[11px] shrink-0">
-                        <span
-                          className="flex items-center gap-1.5"
-                          style={{ color: 'var(--ailora-text-muted)' }}
-                        >
-                          {fromChat ? (
-                            <span
-                              className="rounded-full px-1.5 py-0.5 text-[10px]"
-                              style={{
-                                background: 'var(--ailora-surface-subtle)',
-                                color: 'var(--ailora-text-secondary)',
-                              }}
+                        {viewMode === 'grid' ? (
+                          <span
+                            className="flex items-center gap-1.5 truncate"
+                            style={{ color: 'var(--ailora-text-muted)' }}
+                          >
+                            {fromChat ? (
+                              <span
+                                className="rounded-full px-1.5 py-0.5 text-[10px]"
+                                style={{
+                                  background: 'var(--ailora-surface-subtle)',
+                                  color: 'var(--ailora-text-secondary)',
+                                }}
+                              >
+                                {isEn ? 'From chat' : '来自对话'}
+                              </span>
+                            ) : kind === 'html' ? (
+                              <span
+                                className="rounded-full px-1.5 py-0.5 text-[10px]"
+                                style={{
+                                  background: 'var(--ailora-surface-subtle)',
+                                  color: 'var(--ailora-accent-seal)',
+                                }}
+                              >
+                                {isEn ? 'Web App' : '网页应用'}
+                              </span>
+                            ) : null}
+                            <span>{formatBytesHuman(item.bytes)}</span>
+                            <span>·</span>
+                            <span>{formatDeskDate(item.created_at, locale, timezone)}</span>
+                          </span>
+                        ) : null}
+
+                        <div className="collection-card-actions flex items-center gap-0.5">
+                          {kind === 'html' && onPromoteLibraryToBoard ? (
+                            <button
+                              type="button"
+                              aria-label={copy.pinToRibbon}
+                              data-tooltip={copy.pinToRibbon}
+                              onClick={() => void onPromoteLibraryToBoard(item.id)}
+                              className="icon-btn min-w-[28px] min-h-[28px]"
                             >
-                              {locale === 'en-US' ? 'From chat' : '来自对话'}
-                            </span>
+                              <Pin size={13} aria-hidden="true" />
+                            </button>
                           ) : null}
-                          <span>{formatDeskDate(item.created_at, locale, timezone)}</span>
-                        </span>
-                        <button
-                          type="button"
-                          aria-label={copy.branchDelete}
-                          onClick={() => void onDeleteLibraryItem(item.id)}
-                          className="icon-btn min-w-[28px] min-h-[28px]"
-                        >
-                          <Trash2 size={13} aria-hidden="true" />
-                        </button>
+                          <button
+                            type="button"
+                            aria-label={copy.branchDelete}
+                            data-tooltip={copy.branchDelete}
+                            onClick={() => void onDeleteLibraryItem(item.id)}
+                            className="icon-btn min-w-[28px] min-h-[28px]"
+                          >
+                            <Trash2 size={13} aria-hidden="true" />
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );

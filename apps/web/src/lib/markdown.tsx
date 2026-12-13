@@ -48,8 +48,15 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
   return nodes.length > 0 ? nodes : [text];
 }
 
+function splitTableCells(line: string): string[] {
+  const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+  return trimmed.split('|').map((cell) => cell.trim());
+}
+
+const TABLE_SEP_RE = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
+
 /**
- * Pure React literary Markdown renderer (XSS-free: zero innerHTML) for serif dialogue bubbles.
+ * Pure React literary Markdown renderer (XSS-free: zero innerHTML) for serif dialogue bubbles & reading sheets.
  */
 export function renderLiteraryMarkdown(markdown: string): ReactNode {
   const normalized = markdown.replace(/\r\n?/g, '\n');
@@ -67,6 +74,7 @@ export function renderLiteraryMarkdown(markdown: string): ReactNode {
     }
 
     if (line.trimStart().startsWith('```')) {
+      const langTag = line.trimStart().slice(3).trim();
       const codeLines: string[] = [];
       i++;
       while (i < lines.length && !(lines[i] ?? '').trimStart().startsWith('```')) {
@@ -75,10 +83,19 @@ export function renderLiteraryMarkdown(markdown: string): ReactNode {
       }
       if (i < lines.length) i++;
       blocks.push(
-        <pre key={`b-${blockIdx++}`} className="ailora-md-pre">
-          <code>{codeLines.join('\n')}</code>
-        </pre>,
+        <div key={`b-${blockIdx++}`} className="ailora-md-code-block">
+          {langTag ? <div className="ailora-md-code-lang">{langTag}</div> : null}
+          <pre className="ailora-md-pre">
+            <code>{codeLines.join('\n')}</code>
+          </pre>
+        </div>,
       );
+      continue;
+    }
+
+    if (/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+      blocks.push(<hr key={`b-${blockIdx++}`} className="ailora-md-hr" />);
+      i++;
       continue;
     }
 
@@ -109,6 +126,43 @@ export function renderLiteraryMarkdown(markdown: string): ReactNode {
       continue;
     }
 
+    // GFM pipe tables: header line + separator line
+    if (line.includes('|') && i + 1 < lines.length && TABLE_SEP_RE.test(lines[i + 1] ?? '')) {
+      const headers = splitTableCells(line);
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length && (lines[i] ?? '').includes('|') && (lines[i] ?? '').trim() !== '') {
+        rows.push(splitTableCells(lines[i] ?? ''));
+        i++;
+      }
+      const curBlock = blockIdx++;
+      blocks.push(
+        <div key={`b-${curBlock}`} className="ailora-md-table-wrap">
+          <table className="ailora-md-table">
+            <thead>
+              <tr>
+                {headers.map((h, hi) => (
+                  <th key={`th-${hi}`}>{renderInline(h, `th-${curBlock}-${hi}`)}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r, ri) => (
+                <tr key={`tr-${ri}`}>
+                  {headers.map((_, ci) => (
+                    <td key={`td-${ci}`}>
+                      {renderInline(r[ci] ?? '', `td-${curBlock}-${ri}-${ci}`)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>,
+      );
+      continue;
+    }
+
     if (/^\s*>\s?/.test(line)) {
       const quoteLines: string[] = [];
       while (i < lines.length && /^\s*>\s?/.test(lines[i] ?? '')) {
@@ -127,7 +181,32 @@ export function renderLiteraryMarkdown(markdown: string): ReactNode {
       const items: ReactNode[] = [];
       while (i < lines.length && /^\s*[-*]\s+/.test(lines[i] ?? '')) {
         const content = (lines[i] ?? '').replace(/^\s*[-*]\s+/, '');
-        items.push(<li key={`li-${i}`}>{renderInline(content, `ul-${blockIdx}-${i}`)}</li>);
+        const taskMatch = /^\[(x|X| )\]\s+([\s\S]+)$/.exec(content);
+        if (taskMatch) {
+          const checked = taskMatch[1]?.toLowerCase() === 'x';
+          items.push(
+            <li key={`li-${i}`} className="list-none -ml-4 flex items-start gap-2">
+              <span
+                aria-hidden="true"
+                className="mt-1.5 inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border text-[9px]"
+                style={{
+                  borderColor: checked
+                    ? 'var(--ailora-accent-seal)'
+                    : 'var(--ailora-border-strong)',
+                  background: checked ? 'var(--ailora-accent-seal)' : 'transparent',
+                  color: 'var(--ailora-accent-seal-ink)',
+                }}
+              >
+                {checked ? '✓' : ''}
+              </span>
+              <span className={checked ? 'line-through opacity-65' : ''}>
+                {renderInline(taskMatch[2] ?? '', `ul-${blockIdx}-${i}`)}
+              </span>
+            </li>,
+          );
+        } else {
+          items.push(<li key={`li-${i}`}>{renderInline(content, `ul-${blockIdx}-${i}`)}</li>);
+        }
         i++;
       }
       blocks.push(
@@ -157,7 +236,12 @@ export function renderLiteraryMarkdown(markdown: string): ReactNode {
     while (
       i < lines.length &&
       (lines[i] ?? '').trim() !== '' &&
-      !/^\s*(#{1,4}\s|[-*]\s|\d+\.\s|>\s?|```)/.test(lines[i] ?? '')
+      !/^\s*(#{1,4}\s|[-*]\s|\d+\.\s|>\s?|```|(?:-{3,}|\*{3,}|_{3,})\s*$)/.test(lines[i] ?? '') &&
+      !(
+        (lines[i] ?? '').includes('|') &&
+        i + 1 < lines.length &&
+        TABLE_SEP_RE.test(lines[i + 1] ?? '')
+      )
     ) {
       paraLines.push(lines[i] ?? '');
       i++;

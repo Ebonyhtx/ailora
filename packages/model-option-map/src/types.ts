@@ -66,6 +66,38 @@ export interface ModelCatalogEntry {
   readonly inputCostPer1M?: number | undefined;
   readonly outputCostPer1M?: number | undefined;
   readonly cacheReadCostPer1M?: number | undefined;
+  readonly overridden?: boolean | undefined;
+}
+
+export interface CascadingRuleConfig {
+  readonly enabled?: boolean | undefined;
+  readonly contextWindow?: number | undefined;
+  readonly inputFormat?:
+    | {
+        readonly supportsText?: boolean | undefined;
+        readonly supportsImage?: boolean | undefined;
+        readonly supportsVideo?: boolean | undefined;
+        readonly supportsAudio?: boolean | undefined;
+        readonly supportsPdf?: boolean | undefined;
+      }
+    | undefined;
+  readonly supportsToolCall?: boolean | undefined;
+  readonly supportsJsonSchemaOutput?: boolean | undefined;
+  readonly supportsNativeWebSearch?: boolean | undefined;
+  readonly supportsMidConversationSystem?: boolean | undefined;
+  readonly maxOutputTokens?: number | undefined;
+  readonly reasoningLevels?: readonly ExplicitReasoningLevel[] | undefined;
+  readonly reasoningParamMap?: string | undefined;
+}
+
+export interface CascadingModelRule {
+  readonly tier: 'modelRules' | 'modelApiRules' | 'providerSiteRules' | 'templateModelRules';
+  readonly modelMatch?: string | undefined;
+  readonly apiProtocol?: ApiProtocol | undefined;
+  readonly baseUrlMatch?: string | undefined;
+  readonly templateId?: string | undefined;
+  readonly modelId?: string | undefined;
+  readonly config: CascadingRuleConfig;
 }
 
 export type RuleTier =
@@ -148,6 +180,7 @@ export interface BundledCatalogData {
   readonly templates: readonly ProviderTemplate[];
   readonly models: readonly ModelCatalogEntry[];
   readonly rules: readonly ModelOptionRule[];
+  readonly cascadingRules?: readonly CascadingModelRule[] | undefined;
 }
 
 export interface UserCatalogOverlay {

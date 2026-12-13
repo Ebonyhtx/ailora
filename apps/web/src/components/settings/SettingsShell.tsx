@@ -117,7 +117,7 @@ export function SettingsShell({
           <nav
             role="tablist"
             aria-label={copy.settingsTitle}
-            className="flex sm:flex-col gap-1 overflow-x-auto pb-1 sm:pb-0"
+            className="settings-mobile-tablist flex sm:flex-col gap-1 overflow-x-auto pb-1 sm:pb-0"
           >
             {visibleTabs.length === 0 ? (
               <p className="text-xs px-2 py-2" style={{ color: 'var(--ailora-text-muted)' }}>

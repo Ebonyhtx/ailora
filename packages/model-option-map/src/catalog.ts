@@ -4,6 +4,7 @@ import { composeMatchedRulePatches } from './merge-patch.js';
 import type {
   ApiProtocol,
   BundledCatalogData,
+  CascadingModelRule,
   CompileProviderOptionsInput,
   ExplicitReasoningLevel,
   ModelCatalogEntry,
@@ -264,9 +265,149 @@ function inferFallbackMeta(
   };
 }
 
+const CASCADING_TIER_ORDER: Record<CascadingModelRule['tier'], number> = {
+  modelRules: 1,
+  modelApiRules: 2,
+  providerSiteRules: 3,
+  templateModelRules: 4,
+};
+
+function evaluateCascadingRules(input: {
+  readonly rules: readonly CascadingModelRule[] | undefined;
+  readonly modelId: string;
+  readonly protocol: ApiProtocol;
+  readonly templateId: string | null;
+  readonly baseUrl: string | undefined;
+}): {
+  readonly matchedSpecific: boolean;
+  readonly contextWindow: number;
+  readonly maxOutputTokens: number;
+  readonly capabilities: Required<ModelCapabilities>;
+  readonly reasoningLevels: readonly ExplicitReasoningLevel[];
+  readonly defaultReasoningLevel: ExplicitReasoningLevel;
+  readonly reasoningParamMap: string | undefined;
+} {
+  const rules = input.rules ?? [];
+  const lowerId = input.modelId.trim().toLowerCase();
+  const cleanUrl = input.baseUrl?.trim();
+
+  let matchedSpecific = false;
+  let contextWindow = 1_000_000;
+  let maxOutputTokens = 128_000;
+  let vision = false;
+  let pdf = false;
+  let audio = false;
+  let video = false;
+  let tools = true;
+  let jsonSchema = false;
+  let nativeWebSearch = false;
+  let midConversationSystem = false;
+  let reasoningLevels: readonly ExplicitReasoningLevel[] = [];
+  let reasoningParamMap: string | undefined;
+
+  const sorted = [...rules].sort(
+    (a, b) => CASCADING_TIER_ORDER[a.tier] - CASCADING_TIER_ORDER[b.tier],
+  );
+
+  for (const rule of sorted) {
+    if (rule.apiProtocol && rule.apiProtocol !== input.protocol) {
+      continue;
+    }
+    if (rule.baseUrlMatch) {
+      if (!cleanUrl) continue;
+      try {
+        if (!new RegExp(rule.baseUrlMatch, 'i').test(cleanUrl)) continue;
+      } catch {
+        continue;
+      }
+    }
+    if (rule.templateId && rule.templateId !== input.templateId) {
+      continue;
+    }
+    if (rule.modelId && rule.modelId.toLowerCase() !== lowerId) {
+      continue;
+    }
+    if (rule.modelMatch) {
+      try {
+        const anchored = `^(?:${rule.modelMatch})$`;
+        if (!new RegExp(anchored, 'i').test(lowerId)) continue;
+      } catch {
+        continue;
+      }
+    }
+
+    const c = rule.config;
+    const isWildcardCatchAll =
+      rule.modelMatch === '.*' && !rule.baseUrlMatch && !rule.templateId && !rule.modelId;
+    const hasSpecChange = Boolean(
+      c.contextWindow !== undefined ||
+      c.inputFormat ||
+      c.maxOutputTokens !== undefined ||
+      c.reasoningLevels !== undefined ||
+      c.reasoningParamMap !== undefined ||
+      c.supportsToolCall !== undefined ||
+      c.supportsJsonSchemaOutput !== undefined ||
+      c.supportsNativeWebSearch !== undefined ||
+      c.supportsMidConversationSystem !== undefined,
+    );
+    if (!isWildcardCatchAll && hasSpecChange) {
+      matchedSpecific = true;
+    }
+    if (c.contextWindow !== undefined) contextWindow = c.contextWindow;
+    if (c.inputFormat) {
+      if (c.inputFormat.supportsImage !== undefined) vision = c.inputFormat.supportsImage;
+      if (c.inputFormat.supportsVideo !== undefined) video = c.inputFormat.supportsVideo;
+      if (c.inputFormat.supportsAudio !== undefined) audio = c.inputFormat.supportsAudio;
+      if (c.inputFormat.supportsPdf !== undefined) pdf = c.inputFormat.supportsPdf;
+    }
+    if (c.supportsToolCall !== undefined) tools = c.supportsToolCall;
+    if (c.supportsJsonSchemaOutput !== undefined) jsonSchema = c.supportsJsonSchemaOutput;
+    if (c.supportsNativeWebSearch !== undefined) nativeWebSearch = c.supportsNativeWebSearch;
+    if (c.supportsMidConversationSystem !== undefined) {
+      midConversationSystem = c.supportsMidConversationSystem;
+    }
+    if (c.maxOutputTokens !== undefined) maxOutputTokens = c.maxOutputTokens;
+    if (c.reasoningLevels !== undefined) reasoningLevels = c.reasoningLevels;
+    if (c.reasoningParamMap !== undefined) reasoningParamMap = c.reasoningParamMap;
+  }
+
+  const reasoning = reasoningLevels.some((l) => !['off', 'disabled', 'none'].includes(l));
+  const defaultReasoningLevel: ExplicitReasoningLevel = reasoningLevels.includes('medium')
+    ? 'medium'
+    : reasoningLevels.includes('high')
+      ? 'high'
+      : (reasoningLevels[0] ?? 'off');
+
+  return {
+    matchedSpecific,
+    contextWindow,
+    maxOutputTokens,
+    capabilities: {
+      vision,
+      pdf,
+      audio,
+      video,
+      tools,
+      reasoning,
+      imageGen: false,
+      videoGen: false,
+      promptCaching:
+        input.protocol === 'anthropic_messages' ||
+        input.protocol === 'openai_responses' ||
+        input.protocol === 'openai_chat',
+      structuredOutput: jsonSchema,
+      nativeWebSearch,
+      midConversationSystem,
+    },
+    reasoningLevels,
+    defaultReasoningLevel,
+    reasoningParamMap,
+  };
+}
+
 /**
  * Resolves full model capabilities, real context/output bounds (unconstrained beyond 256K),
- * and valid per-model reasoning levels from the 5-tier catalog.
+ * and valid per-model reasoning levels from the 5-tier cascading catalog.
  */
 export function resolveModelMeta(input: ResolveModelMetaInput): ResolvedModelMeta {
   const catalog = input.catalog ?? BUNDLED_CATALOG;
@@ -279,10 +420,31 @@ export function resolveModelMeta(input: ResolveModelMetaInput): ResolvedModelMet
     },
     catalog,
   );
+  const cascade = evaluateCascadingRules({
+    rules: catalog.cascadingRules,
+    modelId: input.modelId,
+    protocol,
+    templateId: template?.id ?? null,
+    baseUrl: input.baseUrl,
+  });
   const entry = findMatchingModelEntry(input.modelId, template?.id ?? null, catalog);
-  const fallbackMeta = entry ? null : inferFallbackMeta(input.modelId, protocol, input.modelKind);
-  const base = entry ?? fallbackMeta!;
-  const baseKind = entry ? entry.kind : fallbackMeta!.modelKind;
+  const fallbackMeta =
+    cascade.matchedSpecific || entry
+      ? null
+      : inferFallbackMeta(input.modelId, protocol, input.modelKind);
+
+  // Explicit user overlays (`entry.overridden`) or specialty non-chat entries always win;
+  // otherwise cascading tier rules take authority over static flattened catalog rows.
+  const useEntry =
+    entry !== null &&
+    (entry.overridden === true || entry.kind !== 'chat' || !cascade.matchedSpecific);
+  const base = useEntry ? entry : cascade.matchedSpecific ? cascade : (entry ?? fallbackMeta!);
+  const baseKind =
+    entry?.kind && entry.kind !== 'chat'
+      ? entry.kind
+      : fallbackMeta
+        ? fallbackMeta.modelKind
+        : inferFallbackMeta(input.modelId, protocol, input.modelKind).modelKind;
   const allowManualOverride = input.smartConfig !== true;
 
   const modelKind = (allowManualOverride ? input.modelKind : undefined) ?? baseKind;
@@ -314,11 +476,17 @@ export function resolveModelMeta(input: ResolveModelMetaInput): ResolvedModelMet
     reasoningLevels = ['off', 'low', 'medium', 'high'];
   }
 
+  const baseParamMap = useEntry ? entry.reasoningParamMap : cascade.reasoningParamMap;
   const reasoningParamMap =
-    entry?.reasoningParamMap ?? defaultReasoningParamMapForProtocol(input.modelId, protocol);
+    baseParamMap ?? defaultReasoningParamMapForProtocol(input.modelId, protocol);
 
   return {
-    matchedEntryId: entry?.id ?? null,
+    matchedEntryId:
+      useEntry && entry
+        ? entry.id
+        : cascade.matchedSpecific
+          ? input.modelId.trim()
+          : (entry?.id ?? null),
     templateId: template?.id ?? null,
     protocol,
     modelKind,
@@ -328,9 +496,9 @@ export function resolveModelMeta(input: ResolveModelMetaInput): ResolvedModelMet
     reasoningLevels,
     defaultReasoningLevel: base.defaultReasoningLevel ?? reasoningLevels[0] ?? 'off',
     ...(reasoningParamMap !== undefined ? { reasoningParamMap } : {}),
-    inputCostPer1M: base.inputCostPer1M ?? 0,
-    outputCostPer1M: base.outputCostPer1M ?? 0,
-    cacheReadCostPer1M: base.cacheReadCostPer1M,
+    inputCostPer1M: useEntry && entry ? (entry.inputCostPer1M ?? 0) : 0,
+    outputCostPer1M: useEntry && entry ? (entry.outputCostPer1M ?? 0) : 0,
+    cacheReadCostPer1M: useEntry && entry ? entry.cacheReadCostPer1M : undefined,
   };
 }
 

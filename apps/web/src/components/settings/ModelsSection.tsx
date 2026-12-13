@@ -553,9 +553,9 @@ export function ModelsSection({
       ) : null}
 
       {/* Master-Detail Provider List */}
-      <div className="grid grid-cols-1 md:grid-cols-[200px_1fr] gap-3.5">
+      <div className="grid grid-cols-1 md:grid-cols-[200px_1fr] gap-3">
         <div
-          className="rounded-2xl p-2 space-y-1 min-h-[260px] max-h-[360px] overflow-y-auto ailora-panel-scroll"
+          className="rounded-2xl p-2 space-y-1 min-h-[210px] max-h-[290px] overflow-y-auto ailora-panel-scroll"
           style={{ background: 'var(--ailora-surface-subtle)' }}
         >
           {draft.providers.length === 0 ? (
@@ -603,7 +603,7 @@ export function ModelsSection({
         {/* Selected Provider Detail Card */}
         {selectedProvider ? (
           <div
-            className="rounded-2xl p-4 space-y-3.5"
+            className="rounded-2xl p-3.5 space-y-2.5"
             style={{ background: 'var(--ailora-surface-elevated)' }}
           >
             <div className="flex items-center justify-between gap-2">
@@ -691,7 +691,17 @@ export function ModelsSection({
                       ...(val.trim() ? { baseUrl: val } : {}),
                     }));
                   }}
-                  placeholder="https://api.openai.com/v1"
+                  placeholder={
+                    (selectedProvider.templateId &&
+                      templates.find((t) => t.id === selectedProvider.templateId)?.baseUrl) ||
+                    (selectedProvider.providerKind === 'anthropic' ||
+                    selectedProvider.apiProtocol === 'anthropic_messages'
+                      ? 'https://api.anthropic.com/v1'
+                      : selectedProvider.providerKind === 'google' ||
+                          selectedProvider.apiProtocol === 'google_genai'
+                        ? 'https://generativelanguage.googleapis.com/v1beta'
+                        : 'https://api.openai.com/v1')
+                  }
                   className="ailora-field w-full px-3 py-2 text-xs"
                 />
               </label>
@@ -921,7 +931,7 @@ export function ModelsSection({
       {/* Primary / Lightweight + Collapsible Advanced Assignments */}
       {allModelRefs.length > 0 ? (
         <section
-          className="rounded-2xl p-4 space-y-3"
+          className="rounded-2xl p-3.5 space-y-2.5"
           style={{ background: 'var(--ailora-surface-elevated)' }}
         >
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -1031,8 +1041,9 @@ export function ModelsSection({
         </section>
       ) : null}
 
+      <div className="h-5" aria-hidden="true" />
       <div
-        className="sticky -bottom-6 z-10 -mx-5 sm:-mx-6 px-5 sm:px-6 pt-2.5 pb-4 flex justify-end border-t"
+        className="sticky -bottom-6 z-10 -mx-5 sm:-mx-6 px-5 sm:px-6 pt-3 pb-4 flex justify-end border-t shadow-[0_-8px_20px_rgba(38,34,29,0.05)]"
         style={{
           background: 'var(--ailora-surface-paper)',
           borderColor: 'var(--ailora-border-subtle)',

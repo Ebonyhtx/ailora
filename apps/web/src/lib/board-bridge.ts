@@ -240,13 +240,27 @@ export function buildSandboxedBoardDocument(
         --border-subtle: ${colors.line};
       }
       * { box-sizing: border-box; }
+      html {
+        scrollbar-width: thin;
+        scrollbar-color: rgba(98, 91, 82, 0.28) transparent;
+      }
+      @supports not (scrollbar-color: auto) {
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: rgba(98, 91, 82, 0.28); border-radius: 999px; }
+      }
       body {
         margin: 0;
         padding: 18px;
         background: var(--surface-paper);
         color: var(--text-primary);
-        font-family: 'Inter Variable', 'PingFang SC', system-ui, sans-serif;
+        font-family: 'Inter Variable', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+        -webkit-font-smoothing: antialiased;
         line-height: 1.6;
+      }
+      :where(a, button, input, select, textarea):focus-visible {
+        outline: 2px solid var(--accent-seal);
+        outline-offset: 2px;
       }
       h1, h2, h3 {
         font-family: 'Newsreader Variable', 'Noto Serif SC', Georgia, serif;

@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App } from '../App.js';
+import { CollectionWorkspace } from '../components/CollectionWorkspace.js';
+import { CompanionVisual } from '../components/PortraitFrame.js';
 import { buildSandboxedBoardDocument } from '../lib/board-bridge.js';
+import { getCopy } from '../lib/i18n.js';
 import { AiloraWsMultiplexer } from '../lib/ws-multiplexer.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -1401,6 +1404,155 @@ describe('Ailora v9.0 Web App', () => {
     fireEvent.click(screen.getByRole('button', { name: '寄出' }));
     await waitFor(() => {
       expect(postedPayloads.some((p) => p.text === '把色调也换暖一点')).toBe(true);
+    });
+  });
+
+  it('choreographs dual-buffer CompanionVisual transitions (working -> working-loop -> working-exit -> idle)', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve());
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
+
+    const { container, rerender } = render(
+      <CompanionVisual presence="idle" liveVideoEnabled sizePx={116} />,
+    );
+
+    const stack = container.querySelector('.portrait-layer-stack') as HTMLElement;
+    expect(stack).toBeTruthy();
+    expect(stack.dataset.phase).toBe('normal');
+    const active0 = container.querySelector('video[data-active="true"]') as HTMLVideoElement;
+    expect(active0.getAttribute('src')).toBe('/assets/companion/ailora-idle.mp4');
+    expect(active0.loop).toBe(true);
+
+    // idle -> working_enter
+    rerender(<CompanionVisual presence="working" liveVideoEnabled sizePx={116} />);
+    await waitFor(() => {
+      expect(stack.dataset.phase).toBe('working_enter');
+      const v = container.querySelector('video[data-active="true"]') as HTMLVideoElement;
+      expect(v.getAttribute('src')).toBe('/assets/companion/ailora-working.mp4');
+      expect(v.loop).toBe(false);
+    });
+
+    // working_enter ends -> working_loop
+    fireEvent(container.querySelector('video[data-active="true"]')!, new Event('ended'));
+    await waitFor(() => {
+      expect(stack.dataset.phase).toBe('working_loop');
+      const v = container.querySelector('video[data-active="true"]') as HTMLVideoElement;
+      expect(v.getAttribute('src')).toBe('/assets/companion/ailora-working-loop.mp4');
+      expect(v.loop).toBe(true);
+    });
+
+    // working_loop -> idle triggers working_exit head-lift transition
+    rerender(<CompanionVisual presence="idle" liveVideoEnabled sizePx={116} />);
+    await waitFor(() => {
+      expect(stack.dataset.phase).toBe('working_exit');
+      const v = container.querySelector('video[data-active="true"]') as HTMLVideoElement;
+      expect(v.getAttribute('src')).toBe('/assets/companion/ailora-working-exit.mp4');
+      expect(v.loop).toBe(false);
+    });
+
+    // working_exit ends -> idle normal loop
+    fireEvent(container.querySelector('video[data-active="true"]')!, new Event('ended'));
+    await waitFor(() => {
+      expect(stack.dataset.phase).toBe('normal');
+      const v = container.querySelector('video[data-active="true"]') as HTMLVideoElement;
+      expect(v.getAttribute('src')).toBe('/assets/companion/ailora-idle.mp4');
+      expect(v.loop).toBe(true);
+    });
+  });
+
+  it('renders standalone HTML library items inside a sandboxed preview (never raw CSS/HTML markdown), promotes to ribbon, and edits Markdown tables', async () => {
+    const sampleHtml = '<style>* { margin: 0; }</style><main><h2>Phone Preview</h2></main>';
+    const sampleMd = '# 阅读手记\n\n| 栏目 | 进度 |\n| --- | --- |\n| 诗选 | 已读 |';
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/library/lib_html_1/raw') {
+        return new Response(sampleHtml, { status: 200 });
+      }
+      if (url === '/api/library/lib_md_1/raw') {
+        return new Response(sampleMd, { status: 200 });
+      }
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const onPromote = vi.fn(async () => undefined);
+    const onUpdateItem = vi.fn(async () => undefined);
+
+    render(
+      <CollectionWorkspace
+        copy={getCopy('zh-CN')}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        resolvedTheme="cotton-paper"
+        docked={false}
+        boards={[]}
+        libraryItems={[
+          {
+            id: 'lib_html_1',
+            source_run_id: null,
+            title: '手机规格对比页',
+            artifact_kind: 'html_preview',
+            mime_type: 'text/html',
+            bytes: sampleHtml.length,
+            created_at: '2026-12-14T00:00:00.000Z',
+          },
+          {
+            id: 'lib_md_1',
+            source_run_id: null,
+            title: '阅读手记.md',
+            artifact_kind: 'markdown',
+            mime_type: 'text/markdown',
+            bytes: sampleMd.length,
+            created_at: '2026-12-14T00:00:00.000Z',
+          },
+        ]}
+        selectedBoardId={null}
+        onSelectBoard={vi.fn()}
+        onToggleDock={vi.fn()}
+        onCiteToChat={vi.fn()}
+        onUploadFile={vi.fn(async () => undefined)}
+        onUpdateLibraryItem={onUpdateItem}
+        onDeleteLibraryItem={vi.fn(async () => undefined)}
+        onPatchBoard={vi.fn(async () => undefined)}
+        onReorderBoards={vi.fn(async () => undefined)}
+        onDeleteBoard={vi.fn(async () => undefined)}
+        onPromoteLibraryToBoard={onPromote}
+      />,
+    );
+
+    // 1. Click standalone HTML item -> live sandboxed iframe (never markdown bullets of <style>)
+    fireEvent.click(screen.getByText('手机规格对比页'));
+    const htmlIframe = await waitFor(() => {
+      const el = document.querySelector('iframe[sandbox="allow-scripts"]');
+      expect(el).toBeTruthy();
+      expect(el?.getAttribute('srcdoc')).toContain('Phone Preview');
+      return el as HTMLIFrameElement;
+    });
+    expect(htmlIframe).toBeTruthy();
+    expect(document.body.textContent).not.toContain('<style>');
+
+    // Toggle Source view & Promote to Ribbon
+    fireEvent.click(screen.getByRole('button', { name: '源码' }));
+    expect(document.body.textContent).toContain('margin: 0');
+    fireEvent.click(screen.getByRole('button', { name: '放到书签栏' }));
+    await waitFor(() => {
+      expect(onPromote).toHaveBeenCalledWith('lib_html_1');
+    });
+
+    // 2. Back -> click Markdown item -> renders table -> Edit -> Save
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    fireEvent.click(screen.getByText('阅读手记.md'));
+    await waitFor(() => {
+      expect(document.querySelector('table.ailora-md-table')).toBeTruthy();
+      expect(screen.getByText('诗选')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }));
+    const ta = document.querySelector('textarea') as HTMLTextAreaElement;
+    fireEvent.change(ta, { target: { value: '# 阅读手记\n\n新补记一句' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      expect(onUpdateItem).toHaveBeenCalledWith('lib_md_1', {
+        content_text: '# 阅读手记\n\n新补记一句',
+      });
     });
   });
 });

@@ -1460,13 +1460,29 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const body = await parseJsonRequest(c, BoardPatchSchema);
     const nowIso = new Date().toISOString();
     withImmediateTx(deps.db, () => {
-      const row = deps.db.prepare('SELECT id, config_json FROM boards WHERE id = ?').get(id) as
-        { id: string; config_json: string } | undefined;
+      const row = deps.db
+        .prepare('SELECT id, entry_library_item_id, config_json FROM boards WHERE id = ?')
+        .get(id) as
+        { id: string; entry_library_item_id: string | null; config_json: string } | undefined;
       if (!row) throw new AiloraError('ERR_NOT_FOUND', `Board "${id}" not found`);
       if (body.title !== undefined) {
         deps.db
           .prepare('UPDATE boards SET title = ?, updated_at = ? WHERE id = ?')
           .run(body.title, nowIso, id);
+        if (row.entry_library_item_id) {
+          const libRes = deps.db
+            .prepare('UPDATE library_items SET title = ? WHERE id = ? AND deleted_at IS NULL')
+            .run(body.title, row.entry_library_item_id);
+          if (libRes.changes > 0) {
+            appendEventLog(deps.db, {
+              eventType: 'library.updated',
+              entityType: 'library_item',
+              entityId: row.entry_library_item_id,
+              payload: { id: row.entry_library_item_id, title: body.title },
+              createdAt: nowIso,
+            });
+          }
+        }
       }
       if (body.icon !== undefined) {
         deps.db
@@ -1565,19 +1581,59 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
   app.delete('/api/boards/:id', (c) => {
     const id = c.req.param('id');
+    const nowIso = new Date().toISOString();
+    let entryLibId: string | null = null;
+    const deletedLibIds: string[] = [];
+
     withImmediateTx(deps.db, () => {
-      const res = deps.db.prepare('DELETE FROM boards WHERE id = ?').run(id);
-      if (res.changes === 0) throw new AiloraError('ERR_NOT_FOUND', `Board "${id}" not found`);
+      const row = deps.db
+        .prepare('SELECT id, entry_library_item_id FROM boards WHERE id = ?')
+        .get(id) as { id: string; entry_library_item_id: string | null } | undefined;
+      if (!row) throw new AiloraError('ERR_NOT_FOUND', `Board "${id}" not found`);
+      entryLibId = row.entry_library_item_id;
+
+      const boardHtmlPath = `library/${id}.html`;
+      const linkedRows = deps.db
+        .prepare(
+          `SELECT id FROM library_items
+           WHERE deleted_at IS NULL AND (id = ? OR storage_path = ?)`,
+        )
+        .all(row.entry_library_item_id ?? '', boardHtmlPath) as Array<{ id: string }>;
+
+      deps.db.prepare('DELETE FROM boards WHERE id = ?').run(id);
+
+      for (const libRow of linkedRows) {
+        const libDel = deps.db
+          .prepare('UPDATE library_items SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL')
+          .run(nowIso, libRow.id);
+        if (libDel.changes > 0) {
+          deletedLibIds.push(libRow.id);
+          appendEventLog(deps.db, {
+            eventType: 'library.updated',
+            entityType: 'library_item',
+            entityId: libRow.id,
+            payload: { id: libRow.id },
+            isTombstone: true,
+            createdAt: nowIso,
+          });
+        }
+      }
+
       appendEventLog(deps.db, {
         eventType: 'board.updated',
         entityType: 'board',
         entityId: id,
         payload: { board_id: id },
         isTombstone: true,
+        createdAt: nowIso,
       });
     });
     deps.wsHub.flushPendingEvents();
-    return c.json({ ok: true });
+    return c.json({
+      ok: true,
+      deleted_library_item_id: entryLibId,
+      deleted_library_item_ids: deletedLibIds,
+    });
   });
 
   app.get('/api/library', (c) => {
@@ -1810,6 +1866,22 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       if (res.changes === 0) {
         throw new AiloraError('ERR_NOT_FOUND', `Collection item "${id}" not found`);
       }
+      const linkedBoards = deps.db
+        .prepare('SELECT id FROM boards WHERE entry_library_item_id = ?')
+        .all(id) as Array<{ id: string }>;
+      if (linkedBoards.length > 0) {
+        deps.db.prepare('DELETE FROM boards WHERE entry_library_item_id = ?').run(id);
+        for (const brd of linkedBoards) {
+          appendEventLog(deps.db, {
+            eventType: 'board.updated',
+            entityType: 'board',
+            entityId: brd.id,
+            payload: { board_id: brd.id },
+            isTombstone: true,
+            createdAt: nowIso,
+          });
+        }
+      }
       appendEventLog(deps.db, {
         eventType: 'library.updated',
         entityType: 'library_item',
@@ -1823,10 +1895,100 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     return c.json({ ok: true });
   });
 
+  app.post('/api/library/:id/promote-board', (c) => {
+    const id = c.req.param('id');
+    const item = deps.db
+      .prepare('SELECT * FROM library_items WHERE id = ? AND deleted_at IS NULL')
+      .get(id) as
+      | {
+          id: string;
+          title: string;
+          artifact_kind: string;
+          mime_type: string;
+          storage_path: string;
+        }
+      | undefined;
+    if (!item) throw new AiloraError('ERR_NOT_FOUND', `Collection item "${id}" not found`);
+
+    const isHtml =
+      item.artifact_kind === 'html_preview' ||
+      item.mime_type.includes('html') ||
+      item.storage_path.toLowerCase().endsWith('.html');
+    if (!isHtml) {
+      throw new AiloraError('ERR_VALIDATION', 'Only HTML items can be pinned to the ribbon');
+    }
+
+    const nowIso = new Date().toISOString();
+    const existingBoard = deps.db
+      .prepare('SELECT id FROM boards WHERE entry_library_item_id = ?')
+      .get(id) as { id: string } | undefined;
+
+    if (existingBoard) {
+      withImmediateTx(deps.db, () => {
+        deps.db
+          .prepare(
+            'UPDATE boards SET pinned_to_rail = 1, archived_to_home_at = NULL, updated_at = ? WHERE id = ?',
+          )
+          .run(nowIso, existingBoard.id);
+        appendEventLog(deps.db, {
+          eventType: 'board.updated',
+          entityType: 'board',
+          entityId: existingBoard.id,
+          payload: { board_id: existingBoard.id, pinned_to_rail: true },
+          createdAt: nowIso,
+        });
+      });
+      deps.wsHub.flushPendingEvents();
+      return c.json(deps.db.prepare('SELECT * FROM boards WHERE id = ?').get(existingBoard.id));
+    }
+
+    const safe = resolveSafeDataPath(workspaceDataDir, item.storage_path);
+    const rawHtml =
+      existsSync(safe.absPath) && statSync(safe.absPath).isFile()
+        ? readFileSync(safe.absPath, 'utf8')
+        : '';
+    const cleanedHtml = rawHtml
+      .replace(/<script\b[^>]*\bsrc\s*=[^>]*>[\s\S]*?<\/script>/gi, '')
+      .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, '')
+      .replace(/<object\b[^>]*>[\s\S]*?<\/object>/gi, '')
+      .replace(/<embed\b[^>]*>/gi, '')
+      .trim();
+
+    const boardId = `brd_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const slug = `board-${boardId.slice(4)}`;
+    const targetTitle = item.title.trim().slice(0, 60) || '桌面应用';
+    const nextConfigJson = JSON.stringify({
+      html: cleanedHtml,
+      app_mode: 'interactive',
+      state: {},
+      data_bindings: [{ key: 'state', source: 'board_state', readonly: false }],
+      allowed_actions: ['quote_to_chat', 'update_board_state'],
+    });
+
+    withImmediateTx(deps.db, () => {
+      deps.db
+        .prepare(
+          `INSERT INTO boards (
+             id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id, config_json, created_at, updated_at
+           ) VALUES (?, ?, ?, 'layout-grid', 'html_app', 1, 0, ?, ?, ?, ?)`,
+        )
+        .run(boardId, slug, targetTitle, item.id, nextConfigJson, nowIso, nowIso);
+      appendEventLog(deps.db, {
+        eventType: 'board.updated',
+        entityType: 'board',
+        entityId: boardId,
+        payload: { board_id: boardId, slug, title: targetTitle },
+        createdAt: nowIso,
+      });
+    });
+    deps.wsHub.flushPendingEvents();
+    return c.json(deps.db.prepare('SELECT * FROM boards WHERE id = ?').get(boardId), 201);
+  });
+
   app.get('/api/fs/tree', (c) => {
     const reqPath = c.req.query('path') ?? '/';
     const listing = listSafeDirectory(workspaceDataDir, reqPath);
-    return c.json({ root_label: 'ailora-device', ...listing });
+    return c.json({ root_label: 'workspace', ...listing });
   });
 
   app.get('/api/fs/read', (c) => {

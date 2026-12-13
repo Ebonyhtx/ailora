@@ -131,11 +131,22 @@ describe('@ailora/model-option-map 5-tier catalog & option compiler', () => {
     expect(customHuge.maxOutputTokens).toBe(1_000_000);
 
     expect(findProviderTemplate({ baseUrl: 'https://open.bigmodel.cn/api/paas/v4' })?.id).toBe(
-      'bigmodel',
+      'bigmodel-standard-api',
     );
     expect(findProviderTemplate({ baseUrl: 'https://open.bigmodel.cn/api/anthropic' })?.id).toBe(
-      'bigmodel-coding-plan',
+      'bigmodel-api',
     );
+
+    // Full revision 53 template & cascading rule suite
+    expect(BUNDLED_CATALOG.templates.length).toBeGreaterThanOrEqual(37);
+    const minimaxM4 = resolveModelMeta({
+      provider: 'openai_compatible',
+      templateId: 'minimax',
+      apiProtocol: 'anthropic_messages',
+      modelId: 'MiniMax-M4',
+    });
+    expect(minimaxM4.contextWindow).toBeGreaterThanOrEqual(200_000);
+    expect(minimaxM4.reasoningLevels.length).toBeGreaterThanOrEqual(2);
 
     // 2026 flagship catalog specs
     const dsFlash = resolveModelMeta({
@@ -147,13 +158,25 @@ describe('@ailora/model-option-map 5-tier catalog & option compiler', () => {
     expect(dsFlash.contextWindow).toBe(1_000_000);
     expect(dsFlash.maxOutputTokens).toBe(384_000);
     expect(dsFlash.capabilities.vision).toBe(true);
-    expect(dsFlash.capabilities.nativeWebSearch).toBe(true);
+    expect(dsFlash.capabilities.structuredOutput).toBe(false);
     expect(dsFlash.reasoningLevels).toEqual(['disabled', 'low', 'high', 'max']);
     expect(dsFlash.reasoningParamMap).toContain('reasoningLevel == "disabled"');
 
+    // Site-specific cascading override check (providerSiteRules)
+    const opencodeGlmFlash = resolveModelMeta({
+      provider: 'openai_compatible',
+      templateId: 'opencode-go-chat',
+      baseUrl: 'https://opencode.ai/zen/go/v1',
+      apiProtocol: 'openai_chat',
+      modelId: 'glm-5.3-flash',
+    });
+    expect(opencodeGlmFlash.contextWindow).toBe(1_000_000);
+    expect(opencodeGlmFlash.capabilities.video).toBe(true);
+    expect(opencodeGlmFlash.maxOutputTokens).toBe(131_072);
+
     const glm54 = resolveModelMeta({
       provider: 'openai_compatible',
-      templateId: 'bigmodel',
+      templateId: 'bigmodel-api',
       modelId: 'GLM-5.4',
     });
     expect(glm54.contextWindow).toBe(500_000);

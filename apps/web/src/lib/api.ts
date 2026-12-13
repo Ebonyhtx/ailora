@@ -415,8 +415,19 @@ export const ailoraApi = {
     });
   },
 
-  deleteBoard(id: string): Promise<{ ok: boolean }> {
+  deleteBoard(id: string): Promise<{
+    ok: boolean;
+    deleted_library_item_id?: string | null | undefined;
+    deleted_library_item_ids?: readonly string[] | undefined;
+  }> {
     return requestJson(`/api/boards/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
+  promoteLibraryItemToBoard(id: string): Promise<BoardRecord> {
+    return requestJson(`/api/library/${encodeURIComponent(id)}/promote-board`, {
+      method: 'POST',
+      body: '{}',
+    });
   },
 
   listLibrary(): Promise<{ items: LibraryItemRecord[] }> {

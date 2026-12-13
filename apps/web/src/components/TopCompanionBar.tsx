@@ -1,8 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Archive,
   ArchiveRestore,
   Bookmark,
+  BookOpen,
+  Calculator,
+  CalendarDays,
   Check,
+  CheckSquare,
   Compass,
   LayoutGrid,
   MessageCircle,
@@ -10,10 +15,12 @@ import {
   Pin,
   PinOff,
   Plus,
+  Presentation,
   Search,
   Settings,
+  Smartphone,
+  Sparkles,
   Trash2,
-  Archive,
 } from 'lucide-react';
 import type { PresenceState } from '@ailora/protocol';
 import type { CopyBundle } from '../lib/i18n.js';
@@ -25,6 +32,18 @@ import type {
   WorkspaceView,
 } from '../lib/types.js';
 import { CompanionVisual } from './PortraitFrame.js';
+
+function resolveBoardIcon(title: string) {
+  const t = title.toLowerCase();
+  if (/计算|math|calc|算/.test(t)) return Calculator;
+  if (/清单|待办|打卡|todo|check|任务/.test(t)) return CheckSquare;
+  if (/ppt|幻灯片|简报|slide|演示/.test(t)) return Presentation;
+  if (/手机|phone|mobile|屏幕|机型/.test(t)) return Smartphone;
+  if (/日记|手记|笔记|书|阅读|散文|doc|note/.test(t)) return BookOpen;
+  if (/日程|日历|排期|calendar|schedule|计划/.test(t)) return CalendarDays;
+  if (/灵感|想法|画板|spark|idea/.test(t)) return Sparkles;
+  return LayoutGrid;
+}
 
 export interface TopCompanionBarProps {
   readonly copy: CopyBundle;
@@ -214,7 +233,7 @@ export function TopCompanionBar({
               onClick={onClickCompanion}
               aria-label={companionAriaLabel}
               data-tooltip={displayName || 'Ailora'}
-              className="icon-btn p-0 overflow-hidden shrink-0"
+              className="icon-btn ribbon-mini-portrait p-0 overflow-hidden shrink-0"
               style={{
                 width: 36,
                 height: 36,
@@ -536,22 +555,29 @@ export function TopCompanionBar({
             <Bookmark size={17} aria-hidden="true" />
           </button>
 
-          {pinnedBoards.map((board) => (
-            <button
-              key={board.id}
-              type="button"
-              className="icon-btn"
-              aria-label={board.title}
-              data-tooltip={board.title}
-              aria-pressed={workspaceView === 'collection' && activeBoardId === board.id}
-              onClick={() => {
-                setBranchMenuOpen(false);
-                onOpenBoard(board.id);
-              }}
-            >
-              <LayoutGrid size={17} aria-hidden="true" />
-            </button>
-          ))}
+          {pinnedBoards.length > 0 ? <span className="ribbon-divider" aria-hidden="true" /> : null}
+
+          {pinnedBoards.map((board) => {
+            const BoardIcon = resolveBoardIcon(board.title);
+            return (
+              <button
+                key={board.id}
+                type="button"
+                className="icon-btn"
+                aria-label={board.title}
+                data-tooltip={board.title}
+                aria-pressed={workspaceView === 'collection' && activeBoardId === board.id}
+                onClick={() => {
+                  setBranchMenuOpen(false);
+                  onOpenBoard(board.id);
+                }}
+              >
+                <BoardIcon size={17} aria-hidden="true" />
+              </button>
+            );
+          })}
+
+          <span className="ribbon-divider" aria-hidden="true" />
 
           <button
             type="button"

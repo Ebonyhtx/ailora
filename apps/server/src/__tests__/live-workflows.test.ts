@@ -1353,4 +1353,94 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       ctx.cleanup();
     }
   });
+
+  it('promotes HTML library items to pinned boards and cascade-deletes linked records in both directions', async () => {
+    const ctx = setupLiveHarness();
+    try {
+      // 1. Upload standalone HTML item -> promote to pinned board
+      const htmlRes = await ctx.app.request('/api/library/upload', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({
+          title: '手机对比页面',
+          mime_type: 'text/html',
+          content_text: '<style>body{color:#26221d}</style><main><h1>Phone Spec</h1></main>',
+        }),
+      });
+      expect(htmlRes.status).toBe(201);
+      const htmlLib = (await htmlRes.json()) as { id: string };
+
+      const promoteRes = await ctx.app.request(`/api/library/${htmlLib.id}/promote-board`, {
+        method: 'POST',
+        headers: ctx.headers,
+        body: '{}',
+      });
+      expect(promoteRes.status).toBe(201);
+      const promotedBoard = (await promoteRes.json()) as {
+        id: string;
+        entry_library_item_id: string | null;
+        pinned_to_rail: number;
+      };
+      expect(promotedBoard.entry_library_item_id).toBe(htmlLib.id);
+      expect(promotedBoard.pinned_to_rail).toBe(1);
+
+      // Unpin board then delete it -> linked library_item MUST also be soft-deleted
+      const unpinRes = await ctx.app.request(`/api/boards/${promotedBoard.id}`, {
+        method: 'PATCH',
+        headers: ctx.headers,
+        body: JSON.stringify({
+          pinned_to_rail: false,
+          archived_to_home_at: new Date().toISOString(),
+        }),
+      });
+      expect(unpinRes.status).toBe(200);
+
+      const delBoardRes = await ctx.app.request(`/api/boards/${promotedBoard.id}`, {
+        method: 'DELETE',
+        headers: ctx.headers,
+      });
+      expect(delBoardRes.status).toBe(200);
+      const delBoardJson = (await delBoardRes.json()) as {
+        ok: boolean;
+        deleted_library_item_id: string | null;
+      };
+      expect(delBoardJson.ok).toBe(true);
+      expect(delBoardJson.deleted_library_item_id).toBe(htmlLib.id);
+
+      const libAfterBoardDel = (await (
+        await ctx.app.request('/api/library', { headers: ctx.headers })
+      ).json()) as { items: Array<{ id: string }> };
+      expect(libAfterBoardDel.items.some((x) => x.id === htmlLib.id)).toBe(false);
+
+      // 2. Upload second HTML item -> promote -> delete from library -> board also removed
+      const htmlRes2 = await ctx.app.request('/api/library/upload', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({
+          title: '茶记面板',
+          mime_type: 'text/html',
+          content_text: '<div>Tea Board</div>',
+        }),
+      });
+      const htmlLib2 = (await htmlRes2.json()) as { id: string };
+      const promoteRes2 = await ctx.app.request(`/api/library/${htmlLib2.id}/promote-board`, {
+        method: 'POST',
+        headers: ctx.headers,
+        body: '{}',
+      });
+      const board2 = (await promoteRes2.json()) as { id: string };
+
+      const delLibRes = await ctx.app.request(`/api/library/${htmlLib2.id}`, {
+        method: 'DELETE',
+        headers: ctx.headers,
+      });
+      expect(delLibRes.status).toBe(200);
+      const boardsAfterLibDel = (await (
+        await ctx.app.request('/api/boards', { headers: ctx.headers })
+      ).json()) as { items: Array<{ id: string }> };
+      expect(boardsAfterLibDel.items.some((b) => b.id === board2.id)).toBe(false);
+    } finally {
+      ctx.cleanup();
+    }
+  });
 });
