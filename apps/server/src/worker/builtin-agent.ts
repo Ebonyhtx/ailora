@@ -392,8 +392,15 @@ function recordWorkerStepRow(
 
 function looksLikeInteractiveAppIntent(spec: WorkerTaskSpec): boolean {
   if (spec.metadata?.['task_kind'] === 'interactive_app') return true;
+  if (spec.metadata?.['task_kind'] && spec.metadata['task_kind'] !== 'general') return false;
   const hay = `${spec.title} ${spec.intent}`;
-  return /(?:应用|画板|计算器|记账|打卡|番茄钟|转盘|清单|交互|网页|微应用|dashboard|calculator|tracker|app\b|board\b)/i.test(
+  // Never misclassify reminder/schedule/watch tracking intents into HTML app builds.
+  if (/(?:提醒我|一次性提醒|定时提醒|闹钟|cron|reminder\b)/i.test(hay)) {
+    if (!/(?:计算器|画板|网页应用|微应用|交互应用|dashboard|calculator|app\b|board\b)/i.test(hay)) {
+      return false;
+    }
+  }
+  return /(?:应用|画板|计算器|记账|打卡|番茄钟|转盘|交互网页|网页应用|微应用|dashboard|calculator|app\b|board\b)/i.test(
     hay,
   );
 }

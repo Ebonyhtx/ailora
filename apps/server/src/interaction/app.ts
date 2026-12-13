@@ -2779,27 +2779,56 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           cron_expr: z.string().min(3).max(64),
           sop_id: z.string().regex(/^sop\.[a-z0-9_]+(\.[a-z0-9_]+)+$/),
           misfire_policy: z.enum(['skip', 'run_once']).optional(),
+          delay_minutes: z.number().min(0.5).max(10080).optional(),
         })
         .strict(),
     );
+    const userTzRow = deps.db.prepare('SELECT timezone FROM user_state WHERE id = 1').get() as
+      { timezone: string } | undefined;
+    const tz = userTzRow?.timezone && userTzRow.timezone !== 'local' ? userTzRow.timezone : 'UTC';
+    const isOneShot = body.cron_expr.trim() === '@once' || body.delay_minutes !== undefined;
+    const nextRunAtIso =
+      body.delay_minutes !== undefined
+        ? new Date(Date.now() + body.delay_minutes * 60_000).toISOString()
+        : undefined;
     const created = routineScheduler.registerRoutine({
       title: body.title,
-      cronExpr: body.cron_expr,
+      cronExpr: isOneShot ? '@once' : body.cron_expr,
       sopId: body.sop_id,
       misfirePolicy: body.misfire_policy,
+      nextRunAtIso,
+      config: {
+        kind: body.sop_id.startsWith('sop.reminder') ? 'reminder' : 'sop',
+        one_shot: isOneShot,
+        time_zone: tz,
+        ...(nextRunAtIso ? { remind_at: nextRunAtIso } : {}),
+      },
     });
+    deps.wsHub.flushPendingEvents();
     return c.json(created, 201);
   });
 
   app.patch('/api/routines/:id', async (c) => {
+    const id = c.req.param('id');
     const body = await parseJsonRequest(c, z.object({ enabled: z.boolean() }).strict());
-    const res = deps.db
-      .prepare('UPDATE routines SET enabled = ? WHERE id = ?')
-      .run(body.enabled ? 1 : 0, c.req.param('id'));
-    if (res.changes === 0) {
-      throw new AiloraError('ERR_NOT_FOUND', `Routine "${c.req.param('id')}" not found`);
-    }
-    return c.json(deps.db.prepare('SELECT * FROM routines WHERE id = ?').get(c.req.param('id')));
+    const nowIso = new Date().toISOString();
+    withImmediateTx(deps.db, () => {
+      const res = deps.db
+        .prepare('UPDATE routines SET enabled = ? WHERE id = ?')
+        .run(body.enabled ? 1 : 0, id);
+      if (res.changes === 0) {
+        throw new AiloraError('ERR_NOT_FOUND', `Routine "${id}" not found`);
+      }
+      appendEventLog(deps.db, {
+        eventType: 'routine.updated',
+        entityType: 'routine',
+        entityId: id,
+        payload: { routine_id: id, enabled: body.enabled },
+        createdAt: nowIso,
+      });
+    });
+    deps.wsHub.flushPendingEvents();
+    return c.json(deps.db.prepare('SELECT * FROM routines WHERE id = ?').get(id));
   });
 
   app.post('/api/routines/trigger', async (c) => {

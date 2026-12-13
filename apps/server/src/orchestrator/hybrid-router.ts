@@ -112,7 +112,7 @@ export class HybridRouter {
     }
 
     if (
-      /^(?:\/run\s+|我要创建一个应用|创建一个应用|帮我(?:定时|每天|每周|在后台|自动|调研并整理|加一个?画板|建一个?画板|新建画板|创建画板|加一个?应用|建一个?应用)|Help me create (?:a board|an app))/i.test(
+      /^(?:\/run\s+|我要创建一个应用|创建一个应用|帮我(?:在后台|自动|调研并整理|加一个?画板|建一个?画板|新建画板|创建画板|加一个?应用|建一个?应用)|Help me create (?:a board|an app))/i.test(
         trimmed,
       )
     ) {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ChevronLeft,
@@ -270,6 +270,8 @@ export function ChatStream({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const nearBottomRef = useRef(true);
+  const prevScrollTopRef = useRef(0);
+  const prevScrollHeightRef = useRef(0);
   const [showScrollDown, setShowScrollDown] = useState(false);
   const [formAnswers, setFormAnswers] = useState<Record<string, Record<string, string | string[]>>>(
     {},
@@ -328,7 +330,10 @@ export function ChatStream({
   const rowVirtualizer = useVirtualizer({
     count: shouldVirtualize ? visibleItems.length : 0,
     getScrollElement: () => scrollRef.current,
-    getItemKey: (index) => visibleItems[index]?.id ?? index,
+    getItemKey: (index) => {
+      const m = visibleItems[index];
+      return m ? m.client_mutation_id || m.id : index;
+    },
     estimateSize: () => 118,
     gap: 18,
     overscan: 8,
@@ -342,17 +347,33 @@ export function ChatStream({
     const el = scrollRef.current;
     if (!el) return;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const heightGrew = el.scrollHeight > prevScrollHeightRef.current + 2;
+    const scrolledUp = el.scrollTop < prevScrollTopRef.current - 2;
+    prevScrollTopRef.current = el.scrollTop;
+    prevScrollHeightRef.current = el.scrollHeight;
+
+    // If DOM height grew at the bottom (e.g. a reply or card landed) while pinned to bottom,
+    // keep anchoring nearBottomRef=true so it never prematurely pops "Back to latest".
+    if (nearBottomRef.current && heightGrew && !scrolledUp) {
+      el.scrollTop = el.scrollHeight;
+      prevScrollTopRef.current = el.scrollTop;
+      setShowScrollDown(false);
+      return;
+    }
+
     nearBottomRef.current = distance < 120;
     setShowScrollDown(distance > 160);
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     nearBottomRef.current = true;
     setShowScrollDown(false);
     const el = scrollRef.current;
     if (!el || scrollTarget) return;
     const snap = () => {
       el.scrollTop = el.scrollHeight;
+      prevScrollTopRef.current = el.scrollTop;
+      prevScrollHeightRef.current = el.scrollHeight;
       setShowScrollDown(false);
     };
     snap();
@@ -366,11 +387,13 @@ export function ChatStream({
     };
   }, [threadId, chapterDate, scrollTarget]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el || scrollTarget) return;
     if (nearBottomRef.current) {
       el.scrollTop = el.scrollHeight;
+      prevScrollTopRef.current = el.scrollTop;
+      prevScrollHeightRef.current = el.scrollHeight;
       setShowScrollDown(false);
     }
   }, [threadId, visibleItems.length, lastVisibleId, totalVirtualSize, streamingText, scrollTarget]);
@@ -382,6 +405,8 @@ export function ChatStream({
     const ro = new ResizeObserver(() => {
       if (nearBottomRef.current) {
         el.scrollTop = el.scrollHeight;
+        prevScrollTopRef.current = el.scrollTop;
+        prevScrollHeightRef.current = el.scrollHeight;
         setShowScrollDown(false);
       }
     });
@@ -1116,9 +1141,10 @@ export function ChatStream({
     const blocks = parsed.blocks ?? [];
 
     /* Pure serif dialogue bubble: zero per-message avatars, copy buttons, or timestamps */
+    const rowKey = msg.client_mutation_id || msg.id;
     return (
       <div
-        key={msg.id}
+        key={rowKey}
         data-index={index}
         ref={absoluteTop === undefined ? undefined : rowVirtualizer.measureElement}
         style={wrapperStyle}
@@ -1242,13 +1268,25 @@ export function ChatStream({
               className={visibleItems.length > 0 ? 'bubble-row chat-flow-streaming' : 'bubble-row'}
               data-role="ailora"
             >
-              <div className="bubble-paper">
-                {streamingText ? (
-                  renderLiteraryMarkdown(streamingText)
-                ) : (
-                  <span className="text-sm opacity-65">…</span>
-                )}
-              </div>
+              {streamingText ? (
+                <div className="bubble-paper">{renderLiteraryMarkdown(streamingText)}</div>
+              ) : (
+                <div
+                  className="ailora-composing-indicator"
+                  role="status"
+                  aria-live="polite"
+                  aria-label={copy.composingStatus}
+                >
+                  <span className="ailora-composing-dots" aria-hidden="true">
+                    <span className="ailora-composing-dot" />
+                    <span className="ailora-composing-dot" />
+                    <span className="ailora-composing-dot" />
+                  </span>
+                  <span className="ailora-serif ailora-composing-label">
+                    {copy.composingStatus}
+                  </span>
+                </div>
+              )}
             </div>
           ) : null}
         </div>

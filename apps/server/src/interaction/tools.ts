@@ -2,16 +2,25 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
+import type { ContentBlock, InteractionCardKind, InteractionQuestion } from '@ailora/protocol';
 import {
   ContentBlockSchema,
   InteractionQuestionSchema,
   WorkerAdapterKindSchema,
-  type ContentBlock,
-  type InteractionQuestion,
 } from '@ailora/protocol';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
-import type { RunRow, RunStore } from '../orchestrator/index.js';
+import { RoutineScheduler, type RunRow, type RunStore } from '../orchestrator/index.js';
 import { AVATAR_STATES, loadCharacterState, type AvatarStateKey } from '../steward/index.js';
+
+export interface DeferredTurnCard {
+  readonly cardId: string;
+  readonly msgId: string;
+  readonly cardKind: InteractionCardKind;
+  readonly displayTitle: string;
+  readonly normalizedQuestions: readonly InteractionQuestion[];
+  readonly contentPayload: Record<string, unknown>;
+  readonly expiresAt: string;
+}
 
 export interface InteractionToolsContext {
   readonly db: DatabaseSync;
@@ -24,6 +33,9 @@ export interface InteractionToolsContext {
   readonly onToolExecuted?:
     | ((info: { readonly name: string; readonly summary: string; readonly ok: boolean }) => void)
     | undefined;
+  readonly deferCardPersistence?: boolean | undefined;
+  readonly onDeferredCard?: ((card: DeferredTurnCard) => void) | undefined;
+  readonly onDeskStateChanged?: (() => void) | undefined;
 }
 
 const AVATAR_STATE_LABELS: Readonly<Record<AvatarStateKey, string>> = {
@@ -129,14 +141,24 @@ function enqueueRouterSignal(
 }
 
 /**
- * Constructs strictly the 5 pure conversational & orchestration primitives for CHAT
- * (`present_question`, `present_media`, `dispatch_worker`, `steer_worker`, `inspect_worker`).
- * All file editing, HTML/document production, web browsing, and autonomous tasks execute
- * cleanly through ROUTER -> WORKER instead of cluttering CHAT with specialized CRUD tools.
+ * Constructs the pure conversational, desk-state, & orchestration primitives for CHAT
+ * (`present_question`, `present_media`, `manage_watch`, `manage_commitment`,
+ *  `dispatch_worker`, `steer_worker`, `inspect_worker`).
+ * File editing, HTML/document production, web browsing, and autonomous multi-step tasks
+ * execute cleanly through ROUTER -> WORKER instead of cluttering CHAT with specialized CRUD tools.
  */
 export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolSet {
   let emittedQuestionCardInTurn = false;
   let lastQuestionTitle = '';
+  const scheduler = new RoutineScheduler(ctx.db, ctx.runStore);
+
+  const resolveUserTimezone = (): string => {
+    const row = ctx.db.prepare('SELECT timezone FROM user_state WHERE id = 1').get() as
+      { timezone: string } | undefined;
+    const tz = row?.timezone?.trim();
+    if (tz && tz !== 'local') return tz;
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
+  };
 
   return {
     present_question: tool({
@@ -254,6 +276,33 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           status: 'pending',
           expires_at: expiresAt,
         };
+
+        const deferredCard: DeferredTurnCard = {
+          cardId,
+          msgId,
+          cardKind: card_kind,
+          displayTitle,
+          normalizedQuestions,
+          contentPayload,
+          expiresAt,
+        };
+
+        if (ctx.deferCardPersistence && ctx.onDeferredCard) {
+          ctx.onDeferredCard(deferredCard);
+          emittedQuestionCardInTurn = true;
+          lastQuestionTitle = displayTitle;
+          ctx.onToolExecuted?.({
+            name: 'present_question',
+            summary: `轻声确认：${displayTitle}`,
+            ok: true,
+          });
+          return {
+            ok: true,
+            card_id: cardId,
+            message_id: msgId,
+            question_count: normalizedQuestions.length,
+          };
+        }
 
         withImmediateTx(ctx.db, () => {
           ctx.db
@@ -574,7 +623,12 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         if (scope === 'desk' || scope === 'all') {
           result['goals'] = ctx.db
             .prepare(
-              "SELECT id, title, subtitle, status FROM goals WHERE status = 'active' ORDER BY updated_at DESC LIMIT 20",
+              "SELECT id, title, subtitle, routine_id, status FROM goals WHERE status = 'active' ORDER BY updated_at DESC LIMIT 20",
+            )
+            .all();
+          result['routines'] = ctx.db
+            .prepare(
+              'SELECT id, title, cron_expr, sop_id, enabled, next_run_at FROM routines WHERE enabled = 1 ORDER BY created_at DESC LIMIT 15',
             )
             .all();
           result['boards'] = ctx.db
@@ -589,6 +643,293 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             .all();
         }
         return { ok: true, ...result };
+      },
+    }),
+
+    manage_watch: tool({
+      description:
+        'Create, update, add sub-goals, complete, or reopen ongoing Watch (关注) goals cleanly so they appear in Watch immediately without creating HTML files.',
+      inputSchema: z.object({
+        action: z.enum(['create', 'add_subgoal', 'update', 'complete', 'reopen']).default('create'),
+        goal_id: z.string().min(1).optional(),
+        parent_id: z.string().min(1).optional(),
+        title: z.string().min(1).max(160).optional(),
+        subtitle: z.string().max(300).nullable().optional(),
+      }),
+      execute: async ({ action, goal_id, parent_id, title, subtitle }) => {
+        const nowIso = new Date().toISOString();
+        if (action === 'create' || action === 'add_subgoal') {
+          const cleanTitle = title?.trim();
+          if (!cleanTitle) {
+            return { ok: false, error: 'title is required to create a Watch item.' };
+          }
+          const resolvedParent = action === 'add_subgoal' ? (parent_id ?? goal_id ?? null) : null;
+          if (!resolvedParent) {
+            const existing = ctx.db
+              .prepare(
+                "SELECT id, title, subtitle, status FROM goals WHERE status = 'active' AND parent_id IS NULL AND title = ?",
+              )
+              .get(cleanTitle) as
+              { id: string; title: string; subtitle: string | null; status: string } | undefined;
+            if (existing) {
+              if (subtitle !== undefined) {
+                withImmediateTx(ctx.db, () => {
+                  ctx.db
+                    .prepare('UPDATE goals SET subtitle = ?, updated_at = ? WHERE id = ?')
+                    .run(subtitle?.trim() || null, nowIso, existing.id);
+                  appendEventLog(ctx.db, {
+                    eventType: 'goal.updated',
+                    entityType: 'goal',
+                    entityId: existing.id,
+                    payload: { goal_id: existing.id, title: cleanTitle },
+                    createdAt: nowIso,
+                  });
+                });
+                ctx.onDeskStateChanged?.();
+                ctx.flushEvents();
+              }
+              return {
+                ok: true,
+                goal_id: existing.id,
+                title: cleanTitle,
+                updated_existing: true,
+              };
+            }
+          }
+
+          const newId = `gol_${randomUUID()}`;
+          withImmediateTx(ctx.db, () => {
+            ctx.db
+              .prepare(
+                `INSERT INTO goals (id, kind, parent_id, title, subtitle, routine_id, status, created_at, updated_at)
+                 VALUES (?, 'goal', ?, ?, ?, NULL, 'active', ?, ?)`,
+              )
+              .run(newId, resolvedParent, cleanTitle, subtitle?.trim() || null, nowIso, nowIso);
+            appendEventLog(ctx.db, {
+              eventType: 'goal.updated',
+              entityType: 'goal',
+              entityId: newId,
+              payload: { goal_id: newId, title: cleanTitle, parent_id: resolvedParent },
+              createdAt: nowIso,
+            });
+          });
+          ctx.onToolExecuted?.({
+            name: 'manage_watch',
+            summary: `${resolvedParent ? '添入子关注' : '收入关注'}：${cleanTitle}`,
+            ok: true,
+          });
+          ctx.onDeskStateChanged?.();
+          ctx.flushEvents();
+          return { ok: true, goal_id: newId, title: cleanTitle, status: 'active' };
+        }
+
+        const target = goal_id
+          ? (ctx.db.prepare('SELECT id, title FROM goals WHERE id = ?').get(goal_id) as
+              { id: string; title: string } | undefined)
+          : title?.trim()
+            ? (ctx.db
+                .prepare(
+                  'SELECT id, title FROM goals WHERE title = ? ORDER BY updated_at DESC LIMIT 1',
+                )
+                .get(title.trim()) as { id: string; title: string } | undefined)
+            : undefined;
+        if (!target) {
+          return { ok: false, error: 'Target Watch item was not found.' };
+        }
+
+        const nextStatus =
+          action === 'complete' ? 'done' : action === 'reopen' ? 'active' : undefined;
+        withImmediateTx(ctx.db, () => {
+          if (title?.trim() && action === 'update') {
+            ctx.db
+              .prepare('UPDATE goals SET title = ?, updated_at = ? WHERE id = ?')
+              .run(title.trim(), nowIso, target.id);
+          }
+          if (subtitle !== undefined) {
+            ctx.db
+              .prepare('UPDATE goals SET subtitle = ?, updated_at = ? WHERE id = ?')
+              .run(subtitle?.trim() || null, nowIso, target.id);
+          }
+          if (nextStatus) {
+            ctx.db
+              .prepare('UPDATE goals SET status = ?, updated_at = ? WHERE id = ?')
+              .run(nextStatus, nowIso, target.id);
+          }
+          appendEventLog(ctx.db, {
+            eventType: 'goal.updated',
+            entityType: 'goal',
+            entityId: target.id,
+            payload: { goal_id: target.id, status: nextStatus },
+            createdAt: nowIso,
+          });
+        });
+        ctx.onToolExecuted?.({
+          name: 'manage_watch',
+          summary: `${action === 'complete' ? '完成关注' : '更新关注'}：${title?.trim() || target.title}`,
+          ok: true,
+        });
+        ctx.onDeskStateChanged?.();
+        ctx.flushEvents();
+        return { ok: true, goal_id: target.id, status: nextStatus ?? 'active' };
+      },
+    }),
+
+    manage_commitment: tool({
+      description:
+        'Create a one-shot timed reminder (e.g. delay_minutes=5) or recurring scheduled commitment (cron_expr in local time) visible immediately under Footprints -> Commitments (约定). NEVER create HTML files for reminders.',
+      inputSchema: z.object({
+        action: z
+          .enum(['create_once', 'create_recurring', 'pause', 'resume'])
+          .default('create_once'),
+        title: z.string().min(1).max(100).optional(),
+        reminder_text: z.string().max(400).optional(),
+        delay_minutes: z.number().min(0.25).max(10_080).optional(),
+        run_at_iso: z.string().datetime({ offset: true }).optional(),
+        cron_expr: z.string().min(3).max(64).optional(),
+        goal_id: z.string().min(1).optional(),
+        routine_id: z.string().min(1).optional(),
+      }),
+      execute: async ({
+        action,
+        title,
+        reminder_text,
+        delay_minutes,
+        run_at_iso,
+        cron_expr,
+        goal_id,
+        routine_id,
+      }) => {
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        const tz = resolveUserTimezone();
+
+        if (action === 'pause' || action === 'resume') {
+          if (!routine_id) return { ok: false, error: 'routine_id is required to pause/resume.' };
+          const enabled = action === 'resume' ? 1 : 0;
+          withImmediateTx(ctx.db, () => {
+            ctx.db.prepare('UPDATE routines SET enabled = ? WHERE id = ?').run(enabled, routine_id);
+            appendEventLog(ctx.db, {
+              eventType: 'routine.updated',
+              entityType: 'routine',
+              entityId: routine_id,
+              payload: { routine_id, enabled: enabled === 1 },
+              createdAt: nowIso,
+            });
+          });
+          ctx.onDeskStateChanged?.();
+          ctx.flushEvents();
+          return { ok: true, routine_id, enabled: enabled === 1 };
+        }
+
+        const cleanTitle = title?.trim() || reminder_text?.trim()?.slice(0, 48) || '轻声提醒';
+        const intentText = reminder_text?.trim() || cleanTitle;
+
+        if (action === 'create_once') {
+          const targetIso =
+            run_at_iso ?? new Date(nowMs + Math.round((delay_minutes ?? 5) * 60_000)).toISOString();
+          const created = scheduler.registerRoutine({
+            title: cleanTitle,
+            cronExpr: '@once',
+            sopId: 'sop.reminder.deliver',
+            misfirePolicy: 'run_once',
+            nextRunAtIso: targetIso,
+            nowMs,
+            config: {
+              kind: 'reminder',
+              one_shot: true,
+              intent: intentText,
+              target_thread_id: ctx.threadId,
+              remind_at: targetIso,
+              time_zone: tz,
+            },
+          });
+
+          if (goal_id) {
+            withImmediateTx(ctx.db, () => {
+              ctx.db
+                .prepare('UPDATE goals SET routine_id = ?, updated_at = ? WHERE id = ?')
+                .run(created.id, nowIso, goal_id);
+              appendEventLog(ctx.db, {
+                eventType: 'goal.updated',
+                entityType: 'goal',
+                entityId: goal_id,
+                payload: { goal_id, routine_id: created.id },
+                createdAt: nowIso,
+              });
+            });
+          }
+
+          ctx.onToolExecuted?.({
+            name: 'manage_commitment',
+            summary: `立下提醒约定：${cleanTitle}`,
+            ok: true,
+          });
+          ctx.onDeskStateChanged?.();
+          ctx.flushEvents();
+          return {
+            ok: true,
+            routine_id: created.id,
+            title: created.title,
+            cron_expr: created.cron_expr,
+            next_run_at: created.next_run_at,
+            time_zone: tz,
+          };
+        }
+
+        const expr = cron_expr?.trim();
+        if (!expr) {
+          return {
+            ok: false,
+            error:
+              'cron_expr (5-field local cron like "30 23 * * *") is required for create_recurring.',
+          };
+        }
+
+        const created = scheduler.registerRoutine({
+          title: cleanTitle,
+          cronExpr: expr,
+          sopId: 'sop.reminder.deliver',
+          misfirePolicy: 'run_once',
+          nowMs,
+          config: {
+            kind: 'reminder',
+            one_shot: false,
+            intent: intentText,
+            target_thread_id: ctx.threadId,
+            time_zone: tz,
+          },
+        });
+
+        if (goal_id) {
+          withImmediateTx(ctx.db, () => {
+            ctx.db
+              .prepare('UPDATE goals SET routine_id = ?, updated_at = ? WHERE id = ?')
+              .run(created.id, nowIso, goal_id);
+            appendEventLog(ctx.db, {
+              eventType: 'goal.updated',
+              entityType: 'goal',
+              entityId: goal_id,
+              payload: { goal_id, routine_id: created.id },
+              createdAt: nowIso,
+            });
+          });
+        }
+
+        ctx.onToolExecuted?.({
+          name: 'manage_commitment',
+          summary: `立下每日约定：${cleanTitle}`,
+          ok: true,
+        });
+        ctx.onDeskStateChanged?.();
+        ctx.flushEvents();
+        return {
+          ok: true,
+          routine_id: created.id,
+          title: created.title,
+          cron_expr: created.cron_expr,
+          next_run_at: created.next_run_at,
+          time_zone: tz,
+        };
       },
     }),
   };

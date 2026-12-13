@@ -635,18 +635,27 @@ describe('Ailora v9.0 Web App', () => {
     });
     expect(deletedThreadMessageRequests).toHaveLength(0);
 
-    // Switch to Watch workspace -> starter category modal -> toggle desktop Split-Dock mode
+    // Switch to Watch workspace -> clicking category seeds editable composer directly (no blocking modal/auto-send) -> toggle desktop Split-Dock mode
     fireEvent.click(screen.getByRole('button', { name: '关注' }));
     await waitFor(() => {
       expect(screen.getByText('追踪新版发布时间')).toBeTruthy();
       expect(screen.getByText('健康与作息')).toBeTruthy();
     });
     fireEvent.click(screen.getByRole('button', { name: '健康与作息' }));
-    const starterDlg = await waitFor(() => {
-      expect(screen.getByRole('button', { name: '立即开始' })).toBeTruthy();
-      return document.querySelector('dialog[open]') as HTMLDialogElement;
+    await waitFor(() => {
+      const activeComposer = document.getElementById('ailoraComposer') as HTMLTextAreaElement;
+      expect(activeComposer).toBeTruthy();
+      expect(activeComposer.value).toBe('我想让你帮我关注「健康与作息」：');
+      expect(document.querySelector('dialog[open]')).toBeNull();
     });
-    fireEvent.click(within(starterDlg).getAllByRole('button', { name: '收合' })[0]!);
+    const activeComposer = document.getElementById('ailoraComposer') as HTMLTextAreaElement;
+    fireEvent.change(activeComposer, { target: { value: '' } });
+
+    // Return to Watch via ribbon and test Split-Dock + narrow mobile auto-unsplit
+    fireEvent.click(screen.getByRole('button', { name: '关注' }));
+    await waitFor(() => {
+      expect(screen.getByText('追踪新版发布时间')).toBeTruthy();
+    });
 
     const deskWorkspace = container.querySelector('.desk-workspace') as HTMLElement;
     expect(deskWorkspace.dataset.split).toBe('false');
@@ -1724,5 +1733,121 @@ describe('Ailora v9.0 Web App', () => {
     expect(newKeyInput.value).toBe('');
     expect(newKeyInput.type).toBe('password');
     expect(newKeyInput.getAttribute('autocomplete')).toBe('new-password');
+  });
+
+  it('shows refined composing indicator immediately on online send with zero stuck Syncing badge and displays one-shot Commitments', async () => {
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation(() => undefined);
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'disconnect').mockImplementation(() => undefined);
+    const fixtures = makeDefaultApiFixtures();
+    fixtures.routines = [
+      {
+        id: 'rtn_once_1',
+        title: '五分钟后喝水提醒',
+        cron_expr: '@once',
+        sop_id: 'sop.reminder.deliver',
+        enabled: 1,
+        next_run_at: '2026-12-14T04:26:00.000Z',
+      },
+      {
+        id: 'rtn_done_hidden',
+        title: '已完成的一次性提醒',
+        cron_expr: '@once',
+        sop_id: 'sop.reminder.deliver',
+        enabled: 0,
+        next_run_at: '2026-12-14T04:00:00.000Z',
+      },
+    ];
+
+    let releasePost = (): void => {};
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/auth/session') return jsonResponse(fixtures.session);
+      if (url === '/api/settings') return jsonResponse(fixtures.settings);
+      if (url === '/api/character') return jsonResponse(fixtures.character);
+      if (url.startsWith('/api/threads?')) return jsonResponse({ items: fixtures.threads });
+      if (url === '/api/threads/thread_main/messages' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as {
+          text: string;
+          client_mutation_id: string;
+        };
+        await new Promise<void>((resolve) => {
+          releasePost = resolve;
+        });
+        const userMsg = {
+          id: 'msg_live_u1',
+          thread_id: 'thread_main',
+          role: 'user' as const,
+          content_json: JSON.stringify({ text: body.text }),
+          client_mutation_id: body.client_mutation_id,
+          run_id: null,
+          unread: 0,
+          created_at: '2026-12-14T04:21:00.000Z',
+        };
+        const replyMsg = {
+          id: 'msg_live_a1',
+          thread_id: 'thread_main',
+          role: 'ailora' as const,
+          content_json: JSON.stringify({ text: '记下了，五分钟后轻声叫你。' }),
+          client_mutation_id: null,
+          run_id: null,
+          unread: 0,
+          created_at: '2026-12-14T04:21:02.000Z',
+        };
+        fixtures.messagesByThread.thread_main?.push(userMsg, replyMsg);
+        return jsonResponse({ kind: 'direct_reply', userMessage: userMsg, replyMessage: replyMsg });
+      }
+      if (url.startsWith('/api/threads/thread_main/messages')) {
+        return jsonResponse({
+          items: fixtures.messagesByThread.thread_main,
+          next_cursor: null,
+          active_stream: null,
+        });
+      }
+      if (url === '/api/runs') return jsonResponse({ items: fixtures.runs });
+      if (url === '/api/routines') return jsonResponse({ routines: fixtures.routines });
+      if (url === '/api/requests') return jsonResponse({ items: fixtures.requests });
+      if (url === '/api/goals') return jsonResponse({ items: fixtures.goals });
+      if (url === '/api/boards') return jsonResponse({ items: fixtures.boards });
+      if (url === '/api/library') return jsonResponse({ items: fixtures.library });
+      if (url === '/api/identity/files') return jsonResponse({ items: fixtures.identityDocs });
+      if (url === '/api/devices') return jsonResponse({ items: fixtures.devices });
+      if (url === '/api/models/config') return jsonResponse(fixtures.modelConfig);
+      if (url.startsWith('/api/sync/events')) return jsonResponse({ items: [], next_seq: 1 });
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { container } = render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText('昨夜案头归拢妥帖，只留一盏纸灯。')).toBeTruthy();
+    });
+
+    // Check Footprints -> Commitments filters disabled @once routines & renders human "一次" label
+    fireEvent.click(document.querySelector('#topCompanionTrigger')!);
+    fireEvent.click(document.querySelector('#topCompanionTrigger')!);
+    const panel = container.querySelector('.companion-panel') as HTMLElement;
+    expect(within(panel).getByText('五分钟后喝水提醒')).toBeTruthy();
+    expect(within(panel).getByText(/一次/)).toBeTruthy();
+    expect(within(panel).queryByText('已完成的一次性提醒')).toBeNull();
+    fireEvent.click(within(panel).getByRole('button', { name: '收合' }));
+
+    // Send a live online message: composing indicator renders immediately and NO "同步中" appears
+    const composer = document.getElementById('ailoraComposer') as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: '五分钟后提醒我喝水' } });
+    fireEvent.click(screen.getByRole('button', { name: '寄出' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('五分钟后提醒我喝水')).toBeTruthy();
+      expect(screen.queryByText('同步中')).toBeNull();
+      expect(document.querySelector('.ailora-composing-indicator')).toBeTruthy();
+      expect(screen.getByText('凝思落笔中…')).toBeTruthy();
+    });
+
+    releasePost();
+    await waitFor(() => {
+      expect(screen.getByText('记下了，五分钟后轻声叫你。')).toBeTruthy();
+      expect(document.querySelector('.ailora-composing-indicator')).toBeNull();
+      expect(screen.queryByText('同步中')).toBeNull();
+    });
   });
 });

@@ -319,6 +319,7 @@ export function App() {
   const inspectRunIdRef = useRef<string | null>(null);
   const activeThreadIdRef = useRef(activeThreadId);
   const activeSendsRef = useRef(activeSends);
+  const activeSendMutationsByThreadRef = useRef<Map<string, Set<string>>>(new Map());
   const messagesFetchSeqRef = useRef(0);
   const replayedMirrorIdsRef = useRef<Set<string>>(new Set());
   const sinceSeqRef = useRef(0);
@@ -433,129 +434,142 @@ export function App() {
     };
   }, [companionPanelOpen, inspectRunDetail, openDocKey, searchOpen, settingsOpen]);
 
-  const loadMessagesForThread = useCallback(async (threadId: string) => {
-    const fetchSeq = ++messagesFetchSeqRef.current;
-    try {
-      const [res, queuedOutbox] = await Promise.all([
-        ailoraApi.listMessages(threadId),
-        outboxRef.current?.list().catch(() => []) ?? Promise.resolve([]),
-      ]);
-      if (fetchSeq !== messagesFetchSeqRef.current || activeThreadIdRef.current !== threadId) {
-        return;
-      }
-
-      const confirmedMuts = new Set<string>();
-      for (const m of res.items) {
-        if (m.client_mutation_id) confirmedMuts.add(m.client_mutation_id);
-      }
-
-      // Clean confirmed items from sessionStorage recovery mirror
-      const mirrors = readPendingSends();
-      const unconfirmedMirrors = mirrors.filter((m) => !confirmedMuts.has(m.client_mutation_id));
-      if (unconfirmedMirrors.length !== mirrors.length) {
-        writePendingSends(unconfirmedMirrors);
-      }
-
-      const queuedMuts = new Set(queuedOutbox.map((q) => q.mutation.client_mutation_id));
-      const extras: MessageRecord[] = [];
-      for (const q of queuedOutbox) {
-        if (
-          q.mutation.entity_type === 'message' &&
-          q.mutation.op === 'create' &&
-          String(q.mutation.payload.thread_id ?? 'thread_main') === threadId &&
-          !confirmedMuts.has(q.mutation.client_mutation_id)
-        ) {
-          extras.push({
-            id: `local_${q.mutation.client_mutation_id}`,
-            thread_id: threadId,
-            role: 'user',
-            content_json: JSON.stringify({ text: String(q.mutation.payload.text ?? '') }),
-            client_mutation_id: q.mutation.client_mutation_id,
-            run_id: null,
-            unread: 0,
-            created_at: q.mutation.created_at,
-            pending_sync: true,
-          });
+  const loadMessagesForThread = useCallback(
+    async (threadId: string, options?: { readonly clearStreamOnSettled?: boolean | undefined }) => {
+      const fetchSeq = ++messagesFetchSeqRef.current;
+      try {
+        const [res, queuedOutbox] = await Promise.all([
+          ailoraApi.listMessages(threadId),
+          outboxRef.current?.list().catch(() => []) ?? Promise.resolve([]),
+        ]);
+        if (fetchSeq !== messagesFetchSeqRef.current || activeThreadIdRef.current !== threadId) {
+          return;
         }
-      }
 
-      for (const mir of unconfirmedMirrors) {
-        if (
-          mir.thread_id === threadId &&
-          !confirmedMuts.has(mir.client_mutation_id) &&
-          !queuedMuts.has(mir.client_mutation_id)
-        ) {
-          extras.push({
-            id: `local_${mir.client_mutation_id}`,
-            thread_id: threadId,
-            role: 'user',
-            content_json: mir.content_json,
-            client_mutation_id: mir.client_mutation_id,
-            run_id: null,
-            unread: 0,
-            created_at: mir.created_at,
-            pending_sync: true,
-          });
+        const confirmedMuts = new Set<string>();
+        for (const m of res.items) {
+          if (m.client_mutation_id) confirmedMuts.add(m.client_mutation_id);
+        }
+
+        // Clean confirmed items from sessionStorage recovery mirror
+        const mirrors = readPendingSends();
+        const unconfirmedMirrors = mirrors.filter((m) => !confirmedMuts.has(m.client_mutation_id));
+        if (unconfirmedMirrors.length !== mirrors.length) {
+          writePendingSends(unconfirmedMirrors);
+        }
+
+        const isOfflineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
+        const queuedMuts = new Set(queuedOutbox.map((q) => q.mutation.client_mutation_id));
+        const extras: MessageRecord[] = [];
+        for (const q of queuedOutbox) {
           if (
-            activeSendsRef.current === 0 &&
-            !replayedMirrorIdsRef.current.has(mir.client_mutation_id)
+            q.mutation.entity_type === 'message' &&
+            q.mutation.op === 'create' &&
+            String(q.mutation.payload.thread_id ?? 'thread_main') === threadId &&
+            !confirmedMuts.has(q.mutation.client_mutation_id)
           ) {
-            replayedMirrorIdsRef.current.add(mir.client_mutation_id);
-            void ailoraApi
-              .postMessage(mir.thread_id, {
-                text: mir.text,
-                ...(mir.attachments && mir.attachments.length > 0
-                  ? { attachments: mir.attachments }
-                  : {}),
-                client_mutation_id: mir.client_mutation_id,
-              })
-              .then(() => {
-                removePendingSendMirror(mir.client_mutation_id);
-                void loadMessagesForThread(mir.thread_id);
-              })
-              .catch(() => {
-                replayedMirrorIdsRef.current.delete(mir.client_mutation_id);
-              });
+            extras.push({
+              id: `local_${q.mutation.client_mutation_id}`,
+              thread_id: threadId,
+              role: 'user',
+              content_json: JSON.stringify({ text: String(q.mutation.payload.text ?? '') }),
+              client_mutation_id: q.mutation.client_mutation_id,
+              run_id: null,
+              unread: 0,
+              created_at: q.mutation.created_at,
+              pending_sync: true,
+            });
           }
         }
-      }
 
-      setMessages((prev) => {
-        const seenMuts = new Set(confirmedMuts);
-        for (const e of extras) {
-          if (e.client_mutation_id) seenMuts.add(e.client_mutation_id);
+        for (const mir of unconfirmedMirrors) {
+          if (
+            mir.thread_id === threadId &&
+            !confirmedMuts.has(mir.client_mutation_id) &&
+            !queuedMuts.has(mir.client_mutation_id)
+          ) {
+            const isActiveSend = Boolean(
+              activeSendMutationsByThreadRef.current.get(threadId)?.has(mir.client_mutation_id),
+            );
+            extras.push({
+              id: `local_${mir.client_mutation_id}`,
+              thread_id: threadId,
+              role: 'user',
+              content_json: mir.content_json,
+              client_mutation_id: mir.client_mutation_id,
+              run_id: null,
+              unread: 0,
+              created_at: mir.created_at,
+              pending_sync: isOfflineNow && !isActiveSend,
+            });
+            if (
+              activeSendsRef.current === 0 &&
+              !isOfflineNow &&
+              !replayedMirrorIdsRef.current.has(mir.client_mutation_id)
+            ) {
+              replayedMirrorIdsRef.current.add(mir.client_mutation_id);
+              void ailoraApi
+                .postMessage(mir.thread_id, {
+                  text: mir.text,
+                  ...(mir.attachments && mir.attachments.length > 0
+                    ? { attachments: mir.attachments }
+                    : {}),
+                  client_mutation_id: mir.client_mutation_id,
+                })
+                .then(() => {
+                  removePendingSendMirror(mir.client_mutation_id);
+                  void loadMessagesForThread(mir.thread_id);
+                })
+                .catch(() => {
+                  replayedMirrorIdsRef.current.delete(mir.client_mutation_id);
+                });
+            }
+          }
         }
-        const survivingLocals = prev.filter(
-          (m) =>
-            m.id.startsWith('local_') &&
-            m.thread_id === threadId &&
-            (!m.client_mutation_id || !seenMuts.has(m.client_mutation_id)),
-        );
-        return [...res.items, ...extras, ...survivingLocals];
-      });
 
-      if (res.active_stream) {
-        const snap = res.active_stream;
-        setStreamingByThread((prev) => {
-          const cur = prev[threadId] ?? '';
-          return {
-            ...prev,
-            [threadId]: cur.length > snap.text.length ? cur : snap.text,
-          };
+        setMessages((prev) => {
+          const seenMuts = new Set(confirmedMuts);
+          for (const e of extras) {
+            if (e.client_mutation_id) seenMuts.add(e.client_mutation_id);
+          }
+          const survivingLocals = prev.filter(
+            (m) =>
+              m.id.startsWith('local_') &&
+              m.thread_id === threadId &&
+              (!m.client_mutation_id || !seenMuts.has(m.client_mutation_id)),
+          );
+          return [...res.items, ...extras, ...survivingLocals];
         });
-        setPresence((prev) => (prev === 'idle' ? (snap.text ? 'working' : 'thinking') : prev));
-      } else if (res.active_stream === null && activeSendsRef.current === 0) {
-        setStreamingByThread((prev) => {
-          if (!(threadId in prev)) return prev;
-          const next = { ...prev };
-          delete next[threadId];
-          return next;
-        });
+
+        const hasInFlightSend =
+          (activeSendMutationsByThreadRef.current.get(threadId)?.size ?? 0) > 0;
+        if (res.active_stream) {
+          const snap = res.active_stream;
+          setStreamingByThread((prev) => {
+            const cur = prev[threadId] ?? '';
+            return {
+              ...prev,
+              [threadId]: cur.length > snap.text.length ? cur : snap.text,
+            };
+          });
+          setPresence((prev) => (prev === 'idle' ? (snap.text ? 'working' : 'thinking') : prev));
+        } else if (
+          res.active_stream === null &&
+          (options?.clearStreamOnSettled || !hasInFlightSend)
+        ) {
+          setStreamingByThread((prev) => {
+            if (!(threadId in prev)) return prev;
+            const next = { ...prev };
+            delete next[threadId];
+            return next;
+          });
+        }
+      } catch {
+        // Handled silently; sync loop retries if online
       }
-    } catch {
-      // Handled silently; sync loop retries if online
-    }
-  }, []);
+    },
+    [],
+  );
 
   const hydrateDeskData = useCallback(
     async (explicitThreadId?: string) => {
@@ -786,6 +800,13 @@ export function App() {
             .then((r) => setGoals(r.items))
             .catch(() => undefined);
         });
+      } else if (t === 'routine.updated') {
+        scheduleCoalescedRefresh('routines', () => {
+          void ailoraApi
+            .listRoutines()
+            .then((r) => setRoutines(r.routines))
+            .catch(() => undefined);
+        });
       } else if (t === 'board.updated') {
         scheduleCoalescedRefresh('boards', () => {
           void ailoraApi
@@ -882,15 +903,20 @@ export function App() {
       onPresence: (st) => setPresence(st),
       onStreamUpdate: (stream) => {
         if (stream.status !== 'streaming') {
-          setStreamingByThread((prev) => {
-            if (!(stream.threadId in prev)) return prev;
-            const next = { ...prev };
-            delete next[stream.threadId];
-            return next;
-          });
           if (stream.threadId === activeThreadIdRef.current) {
-            scheduleCoalescedRefresh(`messages:${stream.threadId}`, () => {
-              void loadMessagesForThread(stream.threadId);
+            scheduleCoalescedRefresh(
+              `messages:${stream.threadId}`,
+              () => {
+                void loadMessagesForThread(stream.threadId, { clearStreamOnSettled: true });
+              },
+              16,
+            );
+          } else {
+            setStreamingByThread((prev) => {
+              if (!(stream.threadId in prev)) return prev;
+              const next = { ...prev };
+              delete next[stream.threadId];
+              return next;
             });
           }
           return;
@@ -1048,19 +1074,36 @@ export function App() {
     runCalmViewTransition(() => setAuthStatus('paired'));
   }, []);
 
-  // Idempotent Whisper seeding (never duplicates prefix across repeated clicks)
+  // Idempotent Whisper seeding (never duplicates prefix across repeated clicks,
+  // and cleanly swaps an unedited prior whisper prefix instead of stitching two prompts)
   const seedComposerIdempotent = useCallback(
     (prefix: string) => {
       if (workspaceView !== 'dialogue' && !splitDocked) {
         runCalmViewTransition(() => setWorkspaceView('dialogue'));
       }
       const trimmed = prefix.trim();
-      const targetValuePrefix = `${trimmed} `;
+      const targetValuePrefix =
+        trimmed.endsWith(':') || trimmed.endsWith('：') ? trimmed : `${trimmed} `;
+      const bareSeeds = [
+        copy.whisperEditPortrait.trim(),
+        copy.whisperCreateApp.trim(),
+        copy.watchStarterSeedGeneral.trim(),
+      ];
       setComposerText((prev) => {
+        const prevTrim = prev.trim();
         if (prev.trimStart().startsWith(trimmed)) {
           return prev;
         }
-        return prev.trim() ? `${targetValuePrefix}${prev}` : targetValuePrefix;
+        if (
+          !prevTrim ||
+          bareSeeds.includes(prevTrim) ||
+          (prevTrim.startsWith(copy.watchStarterSeedPrefix.trim()) &&
+            prevTrim.length <= 28 &&
+            /[:：]$/.test(prevTrim))
+        ) {
+          return targetValuePrefix;
+        }
+        return `${targetValuePrefix}${prev}`;
       });
       window.requestAnimationFrame(() => {
         const el = composerRef.current;
@@ -1070,7 +1113,14 @@ export function App() {
         el.setSelectionRange(len, len);
       });
     },
-    [splitDocked, workspaceView],
+    [
+      copy.watchStarterSeedGeneral,
+      copy.watchStarterSeedPrefix,
+      copy.whisperCreateApp,
+      copy.whisperEditPortrait,
+      splitDocked,
+      workspaceView,
+    ],
   );
 
   // Two-click companion progression: Click 1 -> unfold ribbon; Click 2 -> open Left Companion Panel
@@ -1093,11 +1143,18 @@ export function App() {
 
       const targetThreadId = threadIdOverride ?? activeThreadId;
       const mutationId = createMutationId();
+      const isOfflineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
       if (explicitText === undefined) {
         setComposerText('');
         setStagedAttachments([]);
       }
       setComposerTyping(false);
+      let threadSendSet = activeSendMutationsByThreadRef.current.get(targetThreadId);
+      if (!threadSendSet) {
+        threadSendSet = new Set();
+        activeSendMutationsByThreadRef.current.set(targetThreadId, threadSendSet);
+      }
+      threadSendSet.add(mutationId);
       setActiveSends((c) => c + 1);
 
       const optimistic: MessageRecord = {
@@ -1112,12 +1169,24 @@ export function App() {
         run_id: null,
         unread: 0,
         created_at: new Date().toISOString(),
-        pending_sync: true,
+        pending_sync: isOfflineNow,
       };
       setMessages((prev) => [...prev, optimistic]);
+      if (!isOfflineNow) {
+        setStreamingByThread((prev) => ({ ...prev, [targetThreadId]: prev[targetThreadId] ?? '' }));
+      }
 
       const enqueueOffline = async () => {
         removePendingSendMirror(mutationId);
+        setMessages((prev) =>
+          prev.map((m) => (m.id === optimistic.id ? { ...m, pending_sync: true } : m)),
+        );
+        setStreamingByThread((prev) => {
+          if (!(targetThreadId in prev)) return prev;
+          const next = { ...prev };
+          delete next[targetThreadId];
+          return next;
+        });
         await outboxRef.current?.enqueue({
           client_mutation_id: mutationId,
           entity_type: 'message',
@@ -1141,7 +1210,7 @@ export function App() {
       });
 
       try {
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        if (isOfflineNow) {
           await enqueueOffline();
           return;
         }
@@ -1151,14 +1220,9 @@ export function App() {
           client_mutation_id: mutationId,
         });
         removePendingSendMirror(mutationId);
-        setStreamingByThread((prev) => {
-          if (!(targetThreadId in prev)) return prev;
-          const next = { ...prev };
-          delete next[targetThreadId];
-          return next;
-        });
+        activeSendMutationsByThreadRef.current.get(targetThreadId)?.delete(mutationId);
         await Promise.all([
-          loadMessagesForThread(targetThreadId),
+          loadMessagesForThread(targetThreadId, { clearStreamOnSettled: true }),
           ailoraApi
             .listThreads(true)
             .then((r) => setThreads(r.items))
@@ -1166,6 +1230,10 @@ export function App() {
           ailoraApi
             .listRuns()
             .then((r) => setRuns(r.items))
+            .catch(() => undefined),
+          ailoraApi
+            .listRoutines()
+            .then((r) => setRoutines(r.routines))
             .catch(() => undefined),
           ailoraApi
             .listRequests()
@@ -1198,12 +1266,16 @@ export function App() {
           setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
         }
       } finally {
-        setStreamingByThread((prev) => {
-          if (!(targetThreadId in prev)) return prev;
-          const next = { ...prev };
-          delete next[targetThreadId];
-          return next;
-        });
+        const setForThread = activeSendMutationsByThreadRef.current.get(targetThreadId);
+        setForThread?.delete(mutationId);
+        if (!setForThread || setForThread.size === 0) {
+          setStreamingByThread((prev) => {
+            if (!(targetThreadId in prev)) return prev;
+            const next = { ...prev };
+            delete next[targetThreadId];
+            return next;
+          });
+        }
         setActiveSends((c) => Math.max(0, c - 1));
       }
     },
@@ -1339,18 +1411,17 @@ export function App() {
     handleSelectThread(created.id);
   }, [activeThreadId, handleSelectThread]);
 
-  const handleStartWatchConversation = useCallback(
-    async (categoryLabel: string) => {
-      const created = await ailoraApi.createBranchThread({
-        title: categoryLabel,
-        parent_thread_id: 'thread_main',
-      });
-      const list = await ailoraApi.listThreads(true);
-      setThreads(list.items);
-      handleSelectThread(created.id);
-      await sendMessageText(`${copy.watchStarterSeedPrefix}「${categoryLabel}」`, created.id);
+  const handleSelectWatchStarter = useCallback(
+    (categoryId: string, categoryLabel: string) => {
+      const prefix =
+        categoryId === 'other'
+          ? copy.watchStarterSeedGeneral
+          : locale === 'en-US'
+            ? `${copy.watchStarterSeedPrefix}"${categoryLabel}": `
+            : `${copy.watchStarterSeedPrefix}「${categoryLabel}」：`;
+      seedComposerIdempotent(prefix);
     },
-    [copy.watchStarterSeedPrefix, handleSelectThread, sendMessageText],
+    [copy.watchStarterSeedGeneral, copy.watchStarterSeedPrefix, locale, seedComposerIdempotent],
   );
 
   const handleRenameBranch = useCallback(async (threadId: string, title: string) => {
@@ -2038,7 +2109,7 @@ export function App() {
             goals={goals}
             onToggleDock={() => runCalmViewTransition(() => setSplitDocked((v) => !v))}
             onDiscussInChat={handleCiteToChat}
-            onStartWatchConversation={handleStartWatchConversation}
+            onSelectStarterCategory={handleSelectWatchStarter}
             onCreateGoal={async (input) => {
               const created = await ailoraApi.createGoal(input);
               setGoals((prev) => [created, ...prev]);
@@ -2357,6 +2428,7 @@ export function App() {
           setMessages([]);
           setStreamingByThread({});
           setRuns([]);
+          setRoutines([]);
           setRequests([]);
           setGoals([]);
           setBoards([]);

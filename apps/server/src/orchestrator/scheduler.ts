@@ -2,12 +2,17 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { AiloraError, safeJsonParse } from '@ailora/protocol';
 import { z } from 'zod';
-import { withImmediateTx } from '../db/index.js';
+import { appendEventLog, withImmediateTx } from '../db/index.js';
 import type { RunRow, RunStore } from './checkpointer.js';
 
 const RoutineConfigSchema = z
   .object({
     intent: z.string().min(1).default('Scheduled routine execution'),
+    kind: z.enum(['sop', 'reminder']).default('sop'),
+    one_shot: z.boolean().default(false),
+    target_thread_id: z.string().min(1).optional(),
+    remind_at: z.string().datetime({ offset: true }).optional(),
+    time_zone: z.string().min(1).optional(),
     max_rounds: z.number().int().min(1).max(24).default(8),
     max_cost_usd: z.number().min(0.01).max(10).default(0.5),
     timeout_ms: z.number().int().min(1000).max(3_600_000).default(300_000),
@@ -69,11 +74,79 @@ function matchesCronField(field: string, value: number, min: number, max: number
   return false;
 }
 
+function extractZonedCalendarFields(
+  date: Date,
+  timeZone: string,
+): {
+  readonly minute: number;
+  readonly hour: number;
+  readonly dom: number;
+  readonly month: number;
+  readonly dow: number;
+} {
+  if (!timeZone || timeZone === 'UTC' || timeZone === 'Etc/UTC') {
+    return {
+      minute: date.getUTCMinutes(),
+      hour: date.getUTCHours(),
+      dom: date.getUTCDate(),
+      month: date.getUTCMonth() + 1,
+      dow: date.getUTCDay(),
+    };
+  }
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(date);
+    const get = (t: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === t)?.value ?? '';
+    const dowMap: Readonly<Record<string, number>> = {
+      Sun: 0,
+      Mon: 1,
+      Tue: 2,
+      Wed: 3,
+      Thu: 4,
+      Fri: 5,
+      Sat: 6,
+    };
+    const hourRaw = Number.parseInt(get('hour'), 10);
+    return {
+      minute: Number.parseInt(get('minute'), 10),
+      hour: hourRaw === 24 ? 0 : hourRaw,
+      dom: Number.parseInt(get('day'), 10),
+      month: Number.parseInt(get('month'), 10),
+      dow: dowMap[get('weekday')] ?? date.getUTCDay(),
+    };
+  } catch {
+    return {
+      minute: date.getUTCMinutes(),
+      hour: date.getUTCHours(),
+      dom: date.getUTCDate(),
+      month: date.getUTCMonth() + 1,
+      dow: date.getUTCDay(),
+    };
+  }
+}
+
 /**
- * Computes the next UTC execution timestamp strictly after `afterMs` for standard 5-field cron expressions.
+ * Computes the next execution timestamp strictly after `afterMs` for standard 5-field cron expressions
+ * (evaluated in `timeZone`, defaulting to UTC for deterministic tests) or `@once`.
  */
-export function computeNextCronTimestamp(rawExpr: string, afterMs: number): string {
-  const expr = CRON_ALIASES[rawExpr.trim()] ?? rawExpr.trim();
+export function computeNextCronTimestamp(
+  rawExpr: string,
+  afterMs: number,
+  timeZone = 'UTC',
+): string {
+  const trimmed = rawExpr.trim();
+  if (trimmed === '@once' || trimmed === 'once') {
+    return new Date(afterMs + 60_000).toISOString();
+  }
+  const expr = CRON_ALIASES[trimmed] ?? trimmed;
   const fields = expr.split(/\s+/);
   if (fields.length !== 5) {
     throw new AiloraError('ERR_VALIDATION', `Expected 5-field cron expression, got "${rawExpr}"`);
@@ -84,11 +157,7 @@ export function computeNextCronTimestamp(rawExpr: string, afterMs: number): stri
   // Scan up to 32 days (46,080 minutes) deterministically cleanly covering @weekly/@daily/hourly.
   for (let i = 0; i < 46_080; i++) {
     const candidate = new Date(startMinuteMs + i * 60_000);
-    const minute = candidate.getUTCMinutes();
-    const hour = candidate.getUTCHours();
-    const dom = candidate.getUTCDate();
-    const month = candidate.getUTCMonth() + 1;
-    const dow = candidate.getUTCDay();
+    const { minute, hour, dom, month, dow } = extractZonedCalendarFields(candidate, timeZone);
 
     if (
       matchesCronField(minF, minute, 0, 59) &&
@@ -130,12 +199,18 @@ export class RoutineScheduler {
     readonly sopId: string;
     readonly misfirePolicy?: 'skip' | 'run_once' | undefined;
     readonly config?: z.input<typeof RoutineConfigSchema> | undefined;
+    readonly nextRunAtIso?: string | undefined;
     readonly nowMs?: number | undefined;
   }): RoutineRow {
     const nowMs = input.nowMs ?? Date.now();
     const nowIso = new Date(nowMs).toISOString();
-    const nextRunAt = computeNextCronTimestamp(input.cronExpr, nowMs);
     const config = RoutineConfigSchema.parse(input.config ?? {});
+    const isOneShot = config.one_shot || input.cronExpr.trim() === '@once';
+    const resolvedCronExpr = isOneShot ? '@once' : input.cronExpr.trim();
+    const resolvedNextRunAt =
+      input.nextRunAtIso ??
+      config.remind_at ??
+      computeNextCronTimestamp(resolvedCronExpr, nowMs, config.time_zone ?? 'UTC');
     const id = input.id ?? `rtn_${randomUUID()}`;
 
     withImmediateTx(this.db, () => {
@@ -148,13 +223,20 @@ export class RoutineScheduler {
         .run(
           id,
           input.title,
-          input.cronExpr,
+          resolvedCronExpr,
           input.sopId,
-          JSON.stringify(config),
+          JSON.stringify({ ...config, one_shot: isOneShot }),
           input.misfirePolicy ?? 'run_once',
-          nextRunAt,
+          resolvedNextRunAt,
           nowIso,
         );
+      appendEventLog(this.db, {
+        eventType: 'routine.updated',
+        entityType: 'routine',
+        entityId: id,
+        payload: { routine_id: id, title: input.title, one_shot: isOneShot },
+        createdAt: nowIso,
+      });
     });
 
     const row = this.db.prepare('SELECT * FROM routines WHERE id = ?').get(id) as
@@ -179,7 +261,18 @@ export class RoutineScheduler {
     const outcomes: RoutineTickOutcome[] = [];
 
     for (const routine of due) {
-      const nextRunAt = computeNextCronTimestamp(routine.cron_expr, nowMs);
+      const rawCfg = safeJsonParse<Record<string, unknown>>(routine.config_json);
+      const parsedCfg = RoutineConfigSchema.safeParse(rawCfg);
+      if (!parsedCfg.success) {
+        throw new AiloraError('ERR_VALIDATION', `Invalid routine config for "${routine.id}"`, {
+          details: { issues: parsedCfg.error.issues },
+        });
+      }
+      const cfg = parsedCfg.data;
+      const isOneShot = cfg.one_shot || routine.cron_expr.trim() === '@once';
+      const nextRunAt = isOneShot
+        ? nowIso
+        : computeNextCronTimestamp(routine.cron_expr, nowMs, cfg.time_zone ?? 'UTC');
       const dueMs = Date.parse(routine.next_run_at);
       // Treat >15 minutes behind schedule as misfire subject to misfire_policy.
       const isMisfire = Number.isFinite(dueMs) && nowMs - dueMs > 15 * 60_000;
@@ -189,10 +282,17 @@ export class RoutineScheduler {
           this.db
             .prepare(
               `UPDATE routines
-               SET next_run_at = ?, last_run_at = ?, last_status = 'skipped_misfire'
+               SET enabled = ?, next_run_at = ?, last_run_at = ?, last_status = 'skipped_misfire'
                WHERE id = ? AND next_run_at = ?`,
             )
-            .run(nextRunAt, nowIso, routine.id, routine.next_run_at);
+            .run(isOneShot ? 0 : 1, nextRunAt, nowIso, routine.id, routine.next_run_at);
+          appendEventLog(this.db, {
+            eventType: 'routine.updated',
+            entityType: 'routine',
+            entityId: routine.id,
+            payload: { routine_id: routine.id, status: 'skipped_misfire' },
+            createdAt: nowIso,
+          });
         });
         outcomes.push({
           routineId: routine.id,
@@ -203,22 +303,33 @@ export class RoutineScheduler {
         continue;
       }
 
-      const rawCfg = safeJsonParse<Record<string, unknown>>(routine.config_json);
-      const parsedCfg = RoutineConfigSchema.safeParse(rawCfg);
-      if (!parsedCfg.success) {
-        throw new AiloraError('ERR_VALIDATION', `Invalid routine config for "${routine.id}"`, {
-          details: { issues: parsedCfg.error.issues },
-        });
-      }
-      const cfg = parsedCfg.data;
       const claimChanged = withImmediateTx(this.db, () => {
         const res = this.db
           .prepare(
             `UPDATE routines
-             SET next_run_at = ?, last_run_at = ?, last_status = 'dispatched'
+             SET enabled = ?, next_run_at = ?, last_run_at = ?, last_status = ?
              WHERE id = ? AND next_run_at = ?`,
           )
-          .run(nextRunAt, nowIso, routine.id, routine.next_run_at);
+          .run(
+            isOneShot ? 0 : 1,
+            nextRunAt,
+            nowIso,
+            isOneShot ? 'completed' : 'dispatched',
+            routine.id,
+            routine.next_run_at,
+          );
+        if (res.changes === 1) {
+          appendEventLog(this.db, {
+            eventType: 'routine.updated',
+            entityType: 'routine',
+            entityId: routine.id,
+            payload: {
+              routine_id: routine.id,
+              status: isOneShot ? 'completed' : 'dispatched',
+            },
+            createdAt: nowIso,
+          });
+        }
         return res.changes === 1;
       });
 
@@ -231,7 +342,7 @@ export class RoutineScheduler {
           schema_version: '1.0',
           idempotency_key: `routine:${routine.id}:${routine.next_run_at}`,
           trace_id: `tr_rtn_${randomUUID()}`,
-          thread_id: options.threadId,
+          thread_id: cfg.target_thread_id ?? options.threadId,
           session_key: `ailora:scheduler:${routine.id}`,
           title: routine.title,
           intent: cfg.intent ?? 'Scheduled routine execution',

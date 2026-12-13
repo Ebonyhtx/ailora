@@ -530,6 +530,7 @@ async function main() {
       }
 
       await page.locator('#ailoraComposer').waitFor({ state: 'visible', timeout: 15_000 });
+      await page.waitForTimeout(380);
 
       if (opts.mode === 'live' && seedMeta?.studio && !opts.apiKey) {
         const applied = await page.evaluate(async (studioPayload) => {
@@ -555,6 +556,7 @@ async function main() {
         }
         await page.reload({ waitUntil: 'domcontentloaded' });
         await page.locator('#ailoraComposer').waitFor({ state: 'visible', timeout: 15_000 });
+        await page.waitForTimeout(380);
       }
 
       await page.screenshot({ path: join(screenshotsDir, 'S01-02-desk-ready.png') });
@@ -582,6 +584,7 @@ async function main() {
       await page.waitForTimeout(1200);
       await page.reload({ waitUntil: 'domcontentloaded' });
       await page.locator('#ailoraComposer').waitFor({ state: 'visible', timeout: 15_000 });
+      await page.waitForTimeout(380);
       await page
         .locator('.bubble-row[data-role="user"]')
         .nth(1)
@@ -598,6 +601,7 @@ async function main() {
 
       await page.reload({ waitUntil: 'domcontentloaded' });
       await page.locator('#ailoraComposer').waitFor({ state: 'visible', timeout: 15_000 });
+      await page.waitForTimeout(380);
       await page
         .locator('.bubble-row[data-role="user"]')
         .first()
@@ -696,6 +700,7 @@ async function main() {
 
         await page.reload({ waitUntil: 'domcontentloaded' });
         await page.locator('#ailoraComposer').waitFor({ state: 'visible', timeout: 15_000 });
+        await page.waitForTimeout(380);
         await ensureRibbonOpen(page);
         await page.locator('nav.bookmark-ribbon button[aria-label="收藏"]').click();
         await col.waitFor({ state: 'visible', timeout: 8_000 });
@@ -842,6 +847,7 @@ async function main() {
         if (added) {
           await page.reload({ waitUntil: 'domcontentloaded' });
           await page.locator('#ailoraComposer').waitFor({ state: 'visible', timeout: 15_000 });
+          await page.waitForTimeout(380);
           await ensureRibbonOpen(page);
           await page.locator('nav.bookmark-ribbon button[aria-label="收藏"]').click();
           await col.waitFor({ state: 'visible', timeout: 8_000 });
@@ -1064,6 +1070,7 @@ async function main() {
               `Model capability flags failed persistence across reload: vision=${visionPersisted}, midSys=${midSysPersisted}`,
             );
           }
+          await page.waitForTimeout(260);
           await page.screenshot({ path: join(screenshotsDir, 'S10-02b-model-edit-modal.png') });
           await reopenedModelDlg.getByRole('button', { name: '取消' }).click();
         } else {
@@ -1080,7 +1087,7 @@ async function main() {
             if ((await modelEditModal.getByText('深度思索').count()) > 0) {
               throw new Error('Legacy 深度思索 copy leaked into ModelEditModal');
             }
-            await page.waitForTimeout(180);
+            await page.waitForTimeout(260);
             await page.screenshot({ path: join(screenshotsDir, 'S10-02b-model-edit-modal.png') });
             await modelEditModal.getByRole('button', { name: /取消|Cancel/ }).click();
           }
@@ -1241,6 +1248,33 @@ async function main() {
           );
         }
         await page.screenshot({ path: join(screenshotsDir, 'S10-09-branch-popover.png') });
+        // Click Watch -> screenshot S10-10-watch-view -> click 健康与作息 -> verify composer seeds without blocking modal/auto-send
+        await navRibbon.locator('button[aria-label="关注"], button[aria-label="Watch"]').click();
+        await page.waitForTimeout(260);
+        await page.screenshot({ path: join(screenshotsDir, 'S10-10-watch-view.png') });
+        await page
+          .locator('.workspace-surface')
+          .getByRole('button', { name: /健康与作息|Health/ })
+          .click();
+        await page.waitForTimeout(200);
+        const seededVal = await page.locator('#ailoraComposer').inputValue();
+        if (!seededVal.includes('健康与作息') && !seededVal.includes('Health')) {
+          throw new Error(`Watch category click did not seed #ailoraComposer: "${seededVal}"`);
+        }
+        const openModalsCount = await page.locator('dialog[open]').count();
+        if (openModalsCount > 0) {
+          throw new Error(`Watch category click unexpectedly opened modal (${openModalsCount})`);
+        }
+        // Clear draft, send one message -> verify NO "同步中" renders while/after sending
+        const smokeMsg = opts.mode === 'live' ? '五分钟后提醒我喝水' : '记一下 每日睡眠与饮水节奏';
+        await page.locator('#ailoraComposer').fill(smokeMsg);
+        await page.keyboard.press('Enter');
+        await page.waitForTimeout(120);
+        const chatBodyText = await page.locator('#chatScroll').innerText();
+        if (chatBodyText.includes('同步中')) {
+          throw new Error('Found unexpected "同步中" label inside #chatScroll on online send');
+        }
+        await page.waitForTimeout(450);
         if ((await navRibbon.getAttribute('data-open')) === 'true') {
           await page.keyboard.press('Escape');
           await page.waitForTimeout(180);

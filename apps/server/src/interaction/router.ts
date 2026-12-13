@@ -26,7 +26,7 @@ import {
   type MemorySteward,
 } from '../steward/index.js';
 import { resolveSafeDataPath } from './library-fs.js';
-import { createInteractionAgentTools } from './tools.js';
+import { createInteractionAgentTools, type DeferredTurnCard } from './tools.js';
 import type { CapabilityBridge } from './workspace-tools.js';
 import type { RealtimeWsHub } from './ws-hub.js';
 
@@ -73,16 +73,18 @@ const AILORA_SELF_KNOWLEDGE_CONTRACT = [
   '',
   '## How your desk works:',
   '- Dialogue (对话): Main thread (主线) and focused side branches (支线).',
-  '- Watch (关注) & Commitments (约定): Live tracked goals, interests, and scheduled routines maintained in the background.',
+  '- Watch (关注) & Commitments (约定): Live tracked goals, interests, and scheduled routines/one-shot reminders maintained cleanly in Watch & Footprints -> Commitments.',
   '- Collection (收藏) & Apps (应用): Uploaded media, saved deliverables, and interactive HTML apps pinned to the top bookmark ribbon.',
-  '- Companion Folio (桌前小像面板): Footprints (足迹 + 约定), Requests (请示 ledger), and three identity notes (自述 IDENTITY.md, 心性 SOUL.md, 记忆 MEMORY.md).',
+  '- Companion Folio (桌前小像面板): Footprints (约定 on top + dated tracks below), Requests (请示 ledger), and three identity notes (自述 IDENTITY.md, 心性 SOUL.md, 记忆 MEMORY.md).',
   '',
-  '## Conversational & Orchestration Primitives (Strictly 5 Tools):',
+  '## Conversational, Desk & Orchestration Primitives:',
   '1. Simple chat & memory questions: Reply warmly and concisely in plain literary prose without inventing tools or empty choices.',
-  '2. `present_media`: Render rich content blocks inside dialogue (`image`, `gallery`, `video`, `audio`, `file`, `table`, `chart`, `board_preview`). ALWAYS call `present_media({ kind: "avatar_gallery" })` when the user asks to see your look, original portraits, or all 7 states.',
-  '3. `present_question`: Show ONE calm structured slip (1-4 mixed `single_select`, `multi_select`, `text`, or `theme` questions). Always provide >=2 concrete options for choice questions and avoid redundant slips.',
-  '4. `dispatch_worker`: Hand off multi-step execution, articles/reports in Collection, interactive HTML apps (calculators, trackers, widgets), web research, file edits, external code agents, or 7-state avatar redesigns to background Workers cleanly without blocking chat.',
-  '5. `steer_worker` & `inspect_worker`: Pass live mid-flight updates/cancellations to running tasks, or inspect active/recent runs and Watch/Collection items read-only.',
+  '2. `manage_watch`: Whenever the user wants you to track, watch, or follow an ongoing goal/habit/topic (`关注`, e.g. 健康与作息, 项目进度), call `manage_watch` directly so it appears live in Watch (`关注`).',
+  '3. `manage_commitment`: Whenever the user asks for a timed reminder (one-shot like `"五分钟后提醒我..."` -> `action="create_once"` with `delay_minutes`) or a recurring schedule (`"每天23:30提醒..."` -> `action="create_recurring"` with local `cron_expr`), ALWAYS call `manage_commitment` (linking `goal_id` when tied to a Watch item) so it appears under Footprints -> Commitments (`约定`) and fires automatically in chat. NEVER delegate reminders or Watch goals to `dispatch_worker` and NEVER create HTML files for them!',
+  '4. `present_media`: Render rich content blocks inside dialogue (`image`, `gallery`, `video`, `audio`, `file`, `table`, `chart`, `board_preview`). ALWAYS call `present_media({ kind: "avatar_gallery" })` when the user asks to see your look, original portraits, or all 7 states.',
+  '5. `present_question`: Show ONE calm structured slip (1-4 mixed `single_select`, `multi_select`, `text`, or `theme` questions) appearing cleanly right below your reply. Always provide >=2 concrete options for choice questions and avoid redundant slips.',
+  '6. `dispatch_worker`: Hand off real multi-step deliverables ONLY — Collection articles/reports, real interactive HTML apps (calculators, trackers, widgets, custom boards), web research, file/code tasks, external agents, or 7-state avatar redesigns.',
+  '7. `steer_worker` & `inspect_worker`: Pass live mid-flight updates/cancellations to running tasks, or inspect active/recent runs, Watch goals, Commitments, and Collection items read-only.',
   '',
   '## Conduct:',
   '- Never expose raw internal jargon (SQLite, Vault, cred://, Router, Steward, Outbox, Prompt Cache, WorkerAdapter) in user replies.',
@@ -207,7 +209,7 @@ function classifyTurnMode(
     return 'spark';
   }
   if (
-    /^(?:\/run\s+|我要创建一个应用(?:关于)?|创建一个应用|帮我(?:定时|每天|每周|在后台|自动|调研并整理|加一个?画板|建一个?画板|新建画板|创建画板|加一个?应用|建一个?应用)|Help me create (?:a board|an app))/i.test(
+    /^(?:\/run\s+|我要创建一个应用(?:关于)?|创建一个应用|帮我(?:在后台|自动|调研并整理|加一个?画板|建一个?画板|新建画板|创建画板|加一个?应用|建一个?应用)|Help me create (?:a board|an app))/i.test(
       trimmed,
     )
   ) {
@@ -974,6 +976,8 @@ export class DualModeTurnRouter {
 
     const emittedBlocks: ContentBlock[] = [];
     const executedTools: string[] = [];
+    const pendingTurnCards: DeferredTurnCard[] = [];
+    let deskStateChanged = false;
     const executedToolDetails: Array<{
       readonly name: string;
       readonly summary: string;
@@ -987,6 +991,13 @@ export class DualModeTurnRouter {
       traceId,
       flushEvents: () => this.wsHub?.flushPendingEvents(),
       onRunSpawned: this.onRunSpawned,
+      deferCardPersistence: true,
+      onDeferredCard: (card) => {
+        pendingTurnCards.push(card);
+      },
+      onDeskStateChanged: () => {
+        deskStateChanged = true;
+      },
       onBlocksEmitted: (blocks) => {
         for (const b of blocks) emittedBlocks.push(b);
       },
@@ -1105,6 +1116,8 @@ export class DualModeTurnRouter {
       const PURE_CHAT_PRIMITIVES = new Set([
         'present_question',
         'present_media',
+        'manage_watch',
+        'manage_commitment',
         'dispatch_worker',
         'steer_worker',
         'inspect_worker',
@@ -1196,6 +1209,74 @@ export class DualModeTurnRouter {
         },
         { nowIso: doneIso, runId: resolvedDirectRunId },
       );
+
+      // Persist turn-emitted interactive cards strictly AFTER Ailora's prose reply
+      // so question/approval slips appear chronologically below her reply instead of jumping above it.
+      if (!wasAborted && pendingTurnCards.length > 0) {
+        let lastCardIso = doneIso;
+        withImmediateTx(this.db, () => {
+          for (const card of pendingTurnCards) {
+            const cardIso = nextCausalIso(lastCardIso);
+            lastCardIso = cardIso;
+            this.db
+              .prepare(
+                `INSERT INTO interaction_cards (
+                   id, thread_id, message_id, run_id, approval_id, card_kind, title,
+                   questions_json, status, blocks_presence, expires_at, created_at, updated_at
+                 ) VALUES (?, ?, ?, NULL, NULL, ?, ?, ?, 'pending', 0, ?, ?, ?)`,
+              )
+              .run(
+                card.cardId,
+                input.threadId,
+                card.msgId,
+                card.cardKind,
+                card.displayTitle,
+                JSON.stringify(card.normalizedQuestions),
+                card.expiresAt,
+                cardIso,
+                cardIso,
+              );
+            this.db
+              .prepare(
+                `INSERT INTO messages (
+                   id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at
+                 ) VALUES (?, ?, 'card', ?, NULL, NULL, 1, ?)`,
+              )
+              .run(card.msgId, input.threadId, JSON.stringify(card.contentPayload), cardIso);
+            appendEventLog(this.db, {
+              eventType: 'card.updated',
+              entityType: 'card',
+              entityId: card.cardId,
+              payload: {
+                card_id: card.cardId,
+                message_id: card.msgId,
+                thread_id: input.threadId,
+                status: 'pending',
+              },
+              createdAt: cardIso,
+            });
+            appendEventLog(this.db, {
+              eventType: 'message.created',
+              entityType: 'message',
+              entityId: card.msgId,
+              payload: {
+                message_id: card.msgId,
+                thread_id: input.threadId,
+                role: 'card',
+                content: card.contentPayload,
+              },
+              createdAt: cardIso,
+            });
+          }
+        });
+      }
+
+      if (deskStateChanged && this.runtimeProjector) {
+        this.runtimeProjector.syncThreeIdentityDocs(
+          { displayName: loadCharacterState(this.db).character.display_name },
+          doneIso,
+        );
+      }
 
       this.activeStreamBuffers.delete(input.threadId);
       const hasBlockingApproval =

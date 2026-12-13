@@ -1237,6 +1237,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         'dispatch_worker',
         'steer_worker',
         'inspect_worker',
+        'manage_watch',
+        'manage_commitment',
       ]);
 
       type ExecFn = (input: unknown) => Promise<unknown>;

@@ -35,7 +35,8 @@ export {
   sanitizeBoardHtml,
 };
 
-export type BuiltInSopId = 'sop.digest.daily' | 'sop.review.weekly' | 'sop.library.triage';
+export type BuiltInSopId =
+  'sop.digest.daily' | 'sop.review.weekly' | 'sop.library.triage' | 'sop.reminder.deliver';
 
 export interface BuiltInSopCatalogItem {
   readonly id: BuiltInSopId;
@@ -138,6 +139,28 @@ export const BUILT_IN_SOPS: readonly BuiltInSopCatalogItem[] = [
           name: '归纳主题并生成整理目录',
           capability: 'library.triage.apply',
           depends_on: ['scan_items'],
+          idempotency_key_template: '{run_id}:{step_id}',
+        },
+      ],
+    }),
+  },
+  {
+    id: 'sop.reminder.deliver',
+    titleZh: '轻声提醒',
+    titleEn: 'Gentle Reminder',
+    spec: SopSpecSchema.parse({
+      schema_version: '1.0',
+      sop_id: 'sop.reminder.deliver',
+      title: '轻声提醒',
+      description:
+        'Deliver a timely, warm reminder directly in dialogue without creating extraneous files.',
+      constraints: { max_cost_usd: 0.1, timeout_ms: 60_000, durability: 'async' },
+      steps: [
+        {
+          step_id: 'deliver_reminder',
+          name: '到点递出轻声提醒',
+          capability: 'interaction.reminder.deliver',
+          depends_on: [],
           idempotency_key_template: '{run_id}:{step_id}',
         },
       ],
@@ -453,6 +476,59 @@ export class BuiltInRunWorker {
   }
 
   private async executeBuiltInSop(run: RunRow, sopItem: BuiltInSopCatalogItem): Promise<void> {
+    if (sopItem.id === 'sop.reminder.deliver') {
+      const cp = this.store.getLatestCheckpoint(run.id);
+      const rawIntent = cp?.state?.['intent'];
+      const runIntent =
+        typeof rawIntent === 'string' && rawIntent.trim() ? rawIntent.trim() : run.title;
+      await this.sopRunner.execute({
+        runId: run.id,
+        spec: sopItem.spec,
+        stepExecutor: async ({ step, attempt }) => {
+          const nowIso = new Date().toISOString();
+          const detail = runIntent && runIntent !== run.title ? `\n\n${runIntent}` : '';
+          let reminderText = `到点了，${run.title}${detail}`;
+          if (this.gateway.isTierReady('fast_cheap')) {
+            try {
+              const gen = await this.gateway.generateText({
+                tier: 'fast_cheap',
+                scenario: 'quick',
+                plane: 'orchestrator',
+                traceId: run.trace_id,
+                runId: run.id,
+                disableReasoning: true,
+                maxOutputTokens: 160,
+                system:
+                  'You are Ailora gently reminding the user about a scheduled commitment right on time. Output 1-2 warm, natural sentences in the user language matching the reminder details; never use markdown headers or robotic templates.',
+                prompt: `Title: ${run.title}\nNote: ${runIntent}`,
+              });
+              if (gen.text.trim()) {
+                reminderText = gen.text.trim();
+              }
+            } catch {
+              // Deterministic calm fallback text
+            }
+          }
+          this.postRunReplyToThread(run.thread_id, run.id, reminderText, nowIso);
+          withImmediateTx(this.db, () => {
+            this.db
+              .prepare('UPDATE runs SET summary_md = ?, updated_at = ? WHERE id = ?')
+              .run(`已到点提醒：${run.title}`, nowIso, run.id);
+          });
+          return {
+            step_id: step.step_id,
+            attempt,
+            status: 'succeeded',
+            summary: `Delivered reminder: ${run.title}`,
+            outputs: { delivered: true },
+            artifacts: [],
+          };
+        },
+      });
+      this.onEventsFlushed?.();
+      return;
+    }
+
     const result = await this.sopRunner.execute({
       runId: run.id,
       spec: sopItem.spec,

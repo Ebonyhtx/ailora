@@ -45,6 +45,7 @@ export const EventTypeSchema = z.enum([
   'card.updated',
   'capsule.updated',
   'spark.updated',
+  'routine.updated',
   'run.updated',
   'run.step.updated',
   'goal.updated',

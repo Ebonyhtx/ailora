@@ -409,7 +409,7 @@ export function startAiloraServer(
       wsHub.flushPendingEvents();
     }
     triggerRunDrain();
-  }, 15_000);
+  }, 10_000);
   maintenanceInterval.unref?.();
 
   const housekeepingInterval = setInterval(

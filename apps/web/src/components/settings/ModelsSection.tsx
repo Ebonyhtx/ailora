@@ -1444,7 +1444,7 @@ export function ModelsSection({
                       aria-label={row.title}
                       value={row.value}
                       onChange={(e) => updateTierAssignment(row.tier, e.target.value)}
-                      className="ailora-select px-2.5 py-1.5 text-xs min-w-0 sm:max-w-[205px] flex-1"
+                      className="ailora-select px-2.5 py-1.5 text-xs min-w-0 sm:min-w-[185px] sm:max-w-[260px] flex-1"
                     >
                       <option value="">{row.emptyLabel}</option>
                       {chatModelRefs.map((m) => (

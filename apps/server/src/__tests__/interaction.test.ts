@@ -411,6 +411,8 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         'dispatch_worker',
         'steer_worker',
         'inspect_worker',
+        'manage_watch',
+        'manage_commitment',
       ]);
 
       type Exec = (input: unknown) => Promise<unknown>;
@@ -843,6 +845,160 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(pvDelRes.status).toBe(200);
     } finally {
       ctx.cleanup();
+    }
+  });
+
+  it('persists turn-deferred cards strictly AFTER Ailora reply text, and executes manage_watch + manage_commitment directly without HTML artifacts', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-order-watch-'));
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    runMigrations(db);
+    const vault = new SealedVault(join(dir, 'vault.enc'), new SecretRedactor());
+    vault.create('order-watch-master-key');
+    vault.setSecret('cred://openai', 'sk-test-key');
+
+    try {
+      let stepCall = 0;
+      const gateway = new ModelGateway({
+        db,
+        vault,
+        catalog: {
+          balanced: [
+            {
+              provider: 'openai',
+              modelId: 'gpt-4o',
+              credentialHandle: 'cred://openai',
+              inputCostPer1M: 1,
+              outputCostPer1M: 2,
+            },
+          ],
+        },
+        resolveLanguageModel: () =>
+          new MockLanguageModelV4({
+            doStream: async () => {
+              stepCall += 1;
+              if (stepCall === 1) {
+                return {
+                  stream: simulateReadableStream({
+                    chunks: [
+                      {
+                        type: 'tool-call',
+                        toolCallId: 'tc_q1',
+                        toolName: 'present_question',
+                        input: JSON.stringify({
+                          card_kind: 'question',
+                          title: '桌上确认',
+                          options: [
+                            { id: 'a', label: '今晚 23:00' },
+                            { id: 'b', label: '先观察几天' },
+                          ],
+                        }),
+                      },
+                      {
+                        type: 'finish',
+                        finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
+                        usage: {
+                          inputTokens: { total: 40, noCache: 40, cacheRead: 0, cacheWrite: 0 },
+                          outputTokens: { total: 10, text: 10, reasoning: 0 },
+                        },
+                      },
+                    ],
+                  }),
+                };
+              }
+              return {
+                stream: simulateReadableStream({
+                  chunks: [
+                    { type: 'text-start', id: 'm_order' },
+                    {
+                      type: 'text-delta',
+                      id: 'm_order',
+                      delta: '好的，卡片放在下面，你随时点一下。',
+                    },
+                    { type: 'text-end', id: 'm_order' },
+                    {
+                      type: 'finish',
+                      finishReason: { unified: 'stop', raw: 'stop' },
+                      usage: {
+                        inputTokens: { total: 40, noCache: 40, cacheRead: 0, cacheWrite: 0 },
+                        outputTokens: { total: 12, text: 12, reasoning: 0 },
+                      },
+                    },
+                  ],
+                }),
+              };
+            },
+          }),
+      });
+
+      const runStore = new RunStore(db);
+      const steward = new MemorySteward(db, gateway);
+      const router = new DualModeTurnRouter(db, runStore, steward, gateway, new RealtimeWsHub(db));
+
+      // 1. Reminder phrase goes to 'direct' (NEVER bypassed to HTML builder) and deferred card lands AFTER reply
+      const turn = await router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '五分钟后提醒我喝水，顺便问我今晚几点睡',
+      });
+      expect(turn.kind).toBe('direct_reply');
+
+      const threadMsgs = db
+        .prepare(
+          'SELECT rowid, role, content_json FROM messages WHERE thread_id = ? ORDER BY rowid ASC',
+        )
+        .all('thread_main') as Array<{ rowid: number; role: string; content_json: string }>;
+      const replyIdx = threadMsgs.findIndex((m) => m.role === 'ailora');
+      const cardIdx = threadMsgs.findIndex((m) => m.role === 'card');
+      expect(replyIdx).toBeGreaterThan(0);
+      expect(cardIdx).toBeGreaterThan(replyIdx);
+
+      // 2. manage_watch & manage_commitment populate real goals & @once sop.reminder routines cleanly
+      const tools = createInteractionAgentTools({
+        db,
+        runStore,
+        threadId: 'thread_main',
+        traceId: 'tr_desk_tools',
+        flushEvents: () => undefined,
+      });
+      type ExecTool = {
+        execute?: (args: Record<string, unknown>, opts: unknown) => Promise<unknown>;
+      };
+      const watchOut = (await (tools.manage_watch as ExecTool).execute!(
+        { action: 'create', title: '健康与作息', subtitle: '23:30 睡 · 7:00 起' },
+        {},
+      )) as { ok: boolean; goal_id: string };
+      expect(watchOut.ok).toBe(true);
+
+      const commitOut = (await (tools.manage_commitment as ExecTool).execute!(
+        {
+          action: 'create_once',
+          title: '五分钟后喝水',
+          delay_minutes: 5,
+          goal_id: watchOut.goal_id,
+        },
+        {},
+      )) as { ok: boolean; routine_id: string; cron_expr: string };
+      expect(commitOut.ok).toBe(true);
+      expect(commitOut.cron_expr).toBe('@once');
+
+      const goalRow = db
+        .prepare('SELECT title, routine_id, status FROM goals WHERE id = ?')
+        .get(watchOut.goal_id) as {
+        title: string;
+        routine_id: string | null;
+        status: string;
+      };
+      expect(goalRow.title).toBe('健康与作息');
+      expect(goalRow.routine_id).toBe(commitOut.routine_id);
+      expect(goalRow.status).toBe('active');
+      expect((db.prepare('SELECT COUNT(*) AS cnt FROM boards').get() as { cnt: number }).cnt).toBe(
+        0,
+      );
+      expect(
+        (db.prepare('SELECT COUNT(*) AS cnt FROM library_items').get() as { cnt: number }).cnt,
+      ).toBe(0);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

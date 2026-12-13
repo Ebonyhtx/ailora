@@ -34,7 +34,7 @@ export interface WatchWorkspaceProps {
   readonly goals: readonly GoalRecord[];
   readonly onToggleDock: () => void;
   readonly onDiscussInChat: (seedText: string) => void;
-  readonly onStartWatchConversation: (categoryLabel: string) => Promise<void>;
+  readonly onSelectStarterCategory: (categoryId: string, categoryLabel: string) => void;
   readonly onCreateGoal: (input: {
     title: string;
     subtitle?: string | null | undefined;
@@ -71,17 +71,12 @@ export function WatchWorkspace({
   goals,
   onToggleDock,
   onDiscussInChat,
-  onStartWatchConversation,
+  onSelectStarterCategory,
   onCreateGoal,
   onPatchGoal,
   onDeleteGoal,
   onCreateRoutine,
 }: WatchWorkspaceProps) {
-  const [starterCategory, setStarterCategory] = useState<{
-    readonly id: string;
-    readonly label: string;
-  } | null>(null);
-  const [startingChat, setStartingChat] = useState(false);
   const [showCompleted, setShowCompleted] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
@@ -94,7 +89,6 @@ export function WatchWorkspace({
   const [detailRoutineTitle, setDetailRoutineTitle] = useState('');
   const [detailRoutineTime, setDetailRoutineTime] = useState('09:00');
   const detailDialogRef = useRef<HTMLDialogElement | null>(null);
-  const starterDialogRef = useRef<HTMLDialogElement | null>(null);
 
   const topGoals = goals.filter((g) => !g.parent_id);
   const activeGoals = topGoals.filter((g) => g.status === 'active');
@@ -133,28 +127,6 @@ export function WatchWorkspace({
       el.close();
     }
   }, [detailGoalId]);
-
-  useEffect(() => {
-    const el = starterDialogRef.current;
-    if (!el) return;
-    if (starterCategory && !el.open && typeof el.showModal === 'function') {
-      el.showModal();
-    } else if (!starterCategory && el.open) {
-      el.close();
-    }
-  }, [starterCategory]);
-
-  const handleConfirmStarter = async () => {
-    if (!starterCategory || startingChat) return;
-    const cat = starterCategory;
-    setStartingChat(true);
-    try {
-      setStarterCategory(null);
-      await onStartWatchConversation(cat.label);
-    } finally {
-      setStartingChat(false);
-    }
-  };
 
   const handleAddSubgoal = async (parentId: string, titleRaw: string) => {
     const title = titleRaw.trim();
@@ -449,7 +421,7 @@ export function WatchWorkspace({
                 <button
                   key={cat.id}
                   type="button"
-                  onClick={() => setStarterCategory(cat)}
+                  onClick={() => onSelectStarterCategory(cat.id, cat.label)}
                   className="flex items-center gap-2.5 rounded-2xl px-3.5 py-3 text-left text-xs font-medium cursor-pointer transition-transform hover:-translate-y-0.5 active:scale-[0.98]"
                   style={{
                     background: 'var(--ailora-surface-paper)',
@@ -469,78 +441,6 @@ export function WatchWorkspace({
           </div>
         </div>
       ) : null}
-
-      {/* Centered Calm Confirmation Modal before Starting Conversation */}
-      <dialog
-        ref={starterDialogRef}
-        className="ailora-dialog"
-        onClose={() => setStarterCategory(null)}
-        onClick={(e) =>
-          handleDialogBackdropDismiss(starterDialogRef.current, e, () => setStarterCategory(null))
-        }
-        {...dialogProps}
-      >
-        {starterCategory ? (
-          <div className="p-6 space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span
-                  className="rounded-full px-2.5 py-1 text-xs font-medium"
-                  style={{
-                    background: 'var(--ailora-surface-subtle)',
-                    color: 'var(--ailora-accent-seal)',
-                  }}
-                >
-                  {starterCategory.label}
-                </span>
-                <h2 className="ailora-serif text-base font-medium m-0">
-                  {copy.watchStarterModalTitle}
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setStarterCategory(null)}
-                aria-label={copy.closeLabel}
-                className="icon-btn min-w-[34px] min-h-[34px]"
-              >
-                <X size={16} aria-hidden="true" />
-              </button>
-            </div>
-            <p
-              className="text-sm leading-relaxed m-0"
-              style={{ color: 'var(--ailora-text-secondary)' }}
-            >
-              {copy.watchStarterModalDesc}
-            </p>
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setStarterCategory(null)}
-                className="rounded-xl px-4 py-2 text-xs cursor-pointer"
-                style={{
-                  background: 'var(--ailora-surface-elevated)',
-                  border: '1px solid var(--ailora-border-subtle)',
-                  color: 'var(--ailora-text-secondary)',
-                }}
-              >
-                {copy.closeLabel}
-              </button>
-              <button
-                type="button"
-                disabled={startingChat}
-                onClick={() => void handleConfirmStarter()}
-                className="rounded-xl px-4 py-2 text-xs font-medium border-0 cursor-pointer disabled:opacity-50"
-                style={{
-                  background: 'var(--ailora-accent-seal)',
-                  color: 'var(--ailora-accent-seal-ink)',
-                }}
-              >
-                {copy.watchStarterBegin}
-              </button>
-            </div>
-          </div>
-        ) : null}
-      </dialog>
 
       {/* Floating Watch Item Detail Modal */}
       <dialog

@@ -112,7 +112,8 @@ export function CompanionPanel({
   const [showAllCommitments, setShowAllCommitments] = useState(false);
   const [collapsedDays, setCollapsedDays] = useState<Record<string, boolean>>({});
 
-  const visibleRoutines = showAllCommitments ? routines : routines.slice(0, 3);
+  const activeRoutines = useMemo(() => routines.filter((r) => r.enabled === 1), [routines]);
+  const visibleRoutines = showAllCommitments ? activeRoutines : activeRoutines.slice(0, 3);
 
   const groupedRuns = useMemo(() => {
     const buckets: Array<{ label: string; items: RunRecord[] }> = [];
@@ -240,7 +241,7 @@ export function CompanionPanel({
         {activeTab === 'tracks' ? (
           <>
             {/* Top Block: 约定 (Routines) */}
-            {routines.length > 0 ? (
+            {activeRoutines.length > 0 ? (
               <section className="space-y-2">
                 <div
                   className="text-xs font-medium px-1"
@@ -271,7 +272,7 @@ export function CompanionPanel({
                     </li>
                   ))}
                 </ul>
-                {routines.length > 3 ? (
+                {activeRoutines.length > 3 ? (
                   <button
                     type="button"
                     onClick={() => setShowAllCommitments((v) => !v)}
@@ -287,7 +288,7 @@ export function CompanionPanel({
             ) : null}
 
             {/* Chronological Date-Grouped Footprints (zero extra header noise) */}
-            {groupedRuns.length === 0 && routines.length === 0 ? (
+            {groupedRuns.length === 0 && activeRoutines.length === 0 ? (
               <div
                 className="py-10 text-center text-xs"
                 style={{ color: 'var(--ailora-text-muted)' }}

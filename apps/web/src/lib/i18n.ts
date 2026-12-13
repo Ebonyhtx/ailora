@@ -71,6 +71,7 @@ export interface CopyBundle {
   readonly memoryHonesty: string;
   readonly chapterSeal: string;
   readonly pendingSync: string;
+  readonly composingStatus: string;
   readonly closeLabel: string;
   readonly backLabel: string;
   readonly approveOnce: string;
@@ -85,10 +86,8 @@ export interface CopyBundle {
   readonly watchCompletedTitle: string;
   readonly watchEmptyHint: string;
   readonly watchStarterHeading: string;
-  readonly watchStarterModalTitle: string;
-  readonly watchStarterModalDesc: string;
-  readonly watchStarterBegin: string;
   readonly watchStarterSeedPrefix: string;
+  readonly watchStarterSeedGeneral: string;
   readonly watchCategories: ReadonlyArray<{ readonly id: string; readonly label: string }>;
   readonly restoreDefaultAvatar: string;
   readonly collectionTitle: string;
@@ -173,6 +172,7 @@ const ZH: CopyBundle = {
   memoryHonesty: '删掉一段对话，不会抹掉我记住的事',
   chapterSeal: '笺',
   pendingSync: '同步中',
+  composingStatus: '凝思落笔中…',
   closeLabel: '收合',
   backLabel: '返回',
   approveOnce: '这一次准行',
@@ -187,11 +187,8 @@ const ZH: CopyBundle = {
   watchCompletedTitle: '已完成',
   watchEmptyHint: '眼下还没有挂起的长期关注，挑一个方向聊聊吧。',
   watchStarterHeading: '想让我替你关注什么',
-  watchStarterModalTitle: '开启一项新的关注',
-  watchStarterModalDesc:
-    '我们先在对话里聊聊这件事的重点与节奏，聊清楚后我会替你收进「关注」里，按约定的节拍陪你盯着它。',
-  watchStarterBegin: '立即开始',
   watchStarterSeedPrefix: '我想让你帮我关注',
+  watchStarterSeedGeneral: '我想让你帮我关注：',
   watchCategories: [
     { id: 'health', label: '健康与作息' },
     { id: 'reading', label: '阅读与成长' },
@@ -292,6 +289,7 @@ const EN: CopyBundle = {
   memoryHonesty: 'Deleting a conversation never erases what I remember.',
   chapterSeal: '笺',
   pendingSync: 'Syncing',
+  composingStatus: 'Composing…',
   closeLabel: 'Close',
   backLabel: 'Back',
   approveOnce: 'Allow Once',
@@ -306,11 +304,8 @@ const EN: CopyBundle = {
   watchCompletedTitle: 'Completed',
   watchEmptyHint: 'Nothing active in Watch yet. Pick a focus area below to begin.',
   watchStarterHeading: 'What shall I keep watch on',
-  watchStarterModalTitle: 'Start a new Watch item',
-  watchStarterModalDesc:
-    'Let us first shape what matters and the cadence together in chat—once clear, I will keep it active in Watch for you.',
-  watchStarterBegin: 'Start Now',
   watchStarterSeedPrefix: 'I would like you to help keep watch on ',
+  watchStarterSeedGeneral: 'I would like you to help keep watch on: ',
   watchCategories: [
     { id: 'health', label: 'Health & Rest' },
     { id: 'reading', label: 'Reading & Growth' },
@@ -382,7 +377,11 @@ export function formatChapterDate(iso: string, locale: LocaleCode, timeZone: str
 }
 
 export function formatCronHuman(cronExpr: string, locale: LocaleCode): string {
-  const parts = cronExpr.trim().split(/\s+/);
+  const trimmed = cronExpr.trim();
+  if (trimmed === '@once' || trimmed === 'once') {
+    return locale === 'en-US' ? 'Once' : '一次';
+  }
+  const parts = trimmed.split(/\s+/);
   if (parts.length < 5) return cronExpr;
   const [min = '*', hour = '*', dom = '*', , dow = '*'] = parts;
   const hh = hour.padStart(2, '0');

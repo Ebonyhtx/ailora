@@ -10,6 +10,7 @@ import { ModelGateway } from '../llm/index.js';
 import {
   BUILT_IN_SOPS,
   BoundedReactRunner,
+  BuiltInRunWorker,
   ConcurrentRunPool,
   HybridRouter,
   RoutineScheduler,
@@ -586,6 +587,89 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
       expect(paused.status).toBe('paused');
       const resumed = pool.resumeRun(runIds[2]!, 'manual_resume');
       expect(resumed.status).toBe('running');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      db.close();
+    }
+  });
+
+  it('triggers one-shot @once sop.reminder once in dialogue, supports timezone-aware cron, and keeps reminder phrases out of HTML builder', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-reminder-'));
+    try {
+      runMigrations(db);
+      const vault = new SealedVault(join(dir, 'vault.enc'));
+      vault.create('reminder-test-key');
+      const gateway = new ModelGateway({ db, vault, catalog: {} });
+      const store = new RunStore(db);
+      const scheduler = new RoutineScheduler(db, store);
+
+      // Timezone-aware cron: 23:30 Asia/Shanghai (UTC+8) = 15:30 UTC
+      const nextShanghai = computeNextCronTimestamp(
+        '30 23 * * *',
+        Date.parse('2026-12-12T10:00:00.000Z'),
+        'Asia/Shanghai',
+      );
+      expect(nextShanghai).toBe('2026-12-12T15:30:00.000Z');
+
+      // Register one-shot reminder due in 5 minutes
+      const tStart = Date.parse('2026-12-14T04:21:00.000Z');
+      const tDue = Date.parse('2026-12-14T04:26:00.000Z');
+      const rtn = scheduler.registerRoutine({
+        title: '五分钟喝水提醒',
+        cronExpr: '@once',
+        sopId: 'sop.reminder.deliver',
+        nextRunAtIso: new Date(tDue).toISOString(),
+        nowMs: tStart,
+        config: {
+          kind: 'reminder',
+          one_shot: true,
+          target_thread_id: 'thread_main',
+          intent: '起来活动两分钟，喝口温水。',
+          remind_at: new Date(tDue).toISOString(),
+        },
+      });
+
+      const ticks = scheduler.tickDueRoutines({
+        threadId: 'thread_main',
+        nowMs: tDue + 2000,
+      });
+      expect(ticks).toHaveLength(1);
+      expect(ticks[0]?.spawnedRun?.sop_id).toBe('sop.reminder.deliver');
+
+      const disabledAfter = db
+        .prepare('SELECT enabled, last_status FROM routines WHERE id = ?')
+        .get(rtn.id) as {
+        enabled: number;
+        last_status: string;
+      };
+      expect(disabledAfter.enabled).toBe(0);
+      expect(disabledAfter.last_status).toBe('completed');
+
+      // Draining worker runs sop.reminder directly into thread_main with ZERO extra library files
+      const worker = new BuiltInRunWorker(db, store, gateway, undefined, { dataDir: dir });
+      const drained = await worker.drainQueuedRuns(2);
+      expect(drained).toBe(1);
+
+      const reminderMsgs = db
+        .prepare(
+          "SELECT content_json FROM messages WHERE thread_id = 'thread_main' AND role = 'ailora'",
+        )
+        .all() as Array<{ content_json: string }>;
+      expect(reminderMsgs.some((m) => m.content_json.includes('五分钟喝水提醒'))).toBe(true);
+      expect(
+        (db.prepare('SELECT COUNT(*) AS cnt FROM library_items').get() as { cnt: number }).cnt,
+      ).toBe(0);
+
+      // HybridRouter keeps reminder phrasing on direct turn so CHAT invokes manage_commitment directly
+      const hRouter = new HybridRouter(gateway);
+      const decision = await hRouter.routeTurn({
+        threadId: 'thread_main',
+        text: '帮我定时五分钟后提醒我喝水',
+        hasAttachments: false,
+        traceId: 'tr_h_rem',
+      });
+      expect(decision.action).toBe('direct');
     } finally {
       rmSync(dir, { recursive: true, force: true });
       db.close();
