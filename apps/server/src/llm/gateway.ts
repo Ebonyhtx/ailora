@@ -129,6 +129,26 @@ export interface UsageSummaryRow {
   readonly costUsd: number;
 }
 
+export interface UsageBreakdownReport {
+  readonly totals: {
+    readonly calls: number;
+    readonly input_tokens: number;
+    readonly output_tokens: number;
+    readonly cache_read_tokens: number;
+    readonly cache_hit_rate: number;
+    readonly cost_usd: number;
+  };
+  readonly by_plane: readonly {
+    readonly plane: ServerPlane;
+    readonly calls: number;
+    readonly input_tokens: number;
+    readonly output_tokens: number;
+    readonly cache_read_tokens: number;
+    readonly cost_usd: number;
+  }[];
+  readonly by_model: readonly UsageSummaryRow[];
+}
+
 export interface TestProfileInput {
   readonly profileId?: string | undefined;
   readonly provider?: ProviderKind | undefined;
@@ -419,7 +439,7 @@ export class ModelGateway {
     readonly latency_ms: number;
     readonly message?: string | undefined;
   }> {
-    const started = Date.now();
+    const started = performance.now();
     let candidate: ModelRouteCandidate | undefined;
     try {
       if (input.profileId) {
@@ -451,7 +471,7 @@ export class ModelGateway {
       if (!candidate) {
         return {
           ok: false,
-          latency_ms: Math.max(1, Date.now() - started),
+          latency_ms: Math.max(1, Math.round(performance.now() - started)),
           message: '请先填写 API 密钥与模型配置。',
         };
       }
@@ -474,7 +494,7 @@ export class ModelGateway {
         ...(providerOptions !== undefined ? { providerOptions } : {}),
       });
 
-      const latencyMs = Math.max(1, Date.now() - started);
+      const latencyMs = Math.max(1, Math.round(performance.now() - started));
       this.otel.recordSpan({
         traceId,
         plane: 'interaction',
@@ -492,7 +512,7 @@ export class ModelGateway {
         latency_ms: latencyMs,
       };
     } catch (err) {
-      const latencyMs = Math.max(1, Date.now() - started);
+      const latencyMs = Math.max(1, Math.round(performance.now() - started));
       const classified = classifyModelError(err, traceId);
       if (candidate) {
         this.otel.recordSpan({
@@ -542,7 +562,7 @@ export class ModelGateway {
       : (this.options.allowPrivateEgressHosts ?? []);
     await validateOutboundUrl(endpoint, { allowPrivateHosts: allowedHosts });
 
-    const startedAt = Date.now();
+    const startedAt = performance.now();
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: {
@@ -597,7 +617,7 @@ export class ModelGateway {
       inputTokens: 0,
       outputTokens: 1,
       cacheReadTokens: 0,
-      latencyMs: Math.max(1, Date.now() - startedAt),
+      latencyMs: Math.max(1, Math.round(performance.now() - startedAt)),
       costUsd: 0,
     });
 
@@ -612,7 +632,7 @@ export class ModelGateway {
 
     for (const candidate of candidates) {
       for (let attempt = 1; attempt <= this.maxAttemptsPerRoute; attempt++) {
-        const startedAt = Date.now();
+        const startedAt = performance.now();
         try {
           const model = await this.getLanguageModel(candidate);
           const effectiveCandidate = req.disableReasoning
@@ -660,7 +680,7 @@ export class ModelGateway {
             }
           }
 
-          const latencyMs = Math.max(0, Date.now() - startedAt);
+          const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
           const tokens = normalizeUsage(result.totalUsage);
           const costUsd = estimateCostUsd(candidate, tokens);
 
@@ -714,7 +734,7 @@ export class ModelGateway {
             operation: 'chat',
             system: candidate.provider,
             model: candidate.modelId,
-            durationMs: Date.now() - startedAt,
+            durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
             status: 'error',
             errorCode: classified.code,
           });
@@ -741,7 +761,7 @@ export class ModelGateway {
       throw new AiloraError('ERR_LLM_INVALID', `No model configured for tier "${req.tier}"`);
     }
 
-    const startedAt = Date.now();
+    const startedAt = performance.now();
     const model = await this.getLanguageModel(primary);
     const effectivePrimary = req.disableReasoning
       ? { ...primary, reasoningEffort: 'off' as const }
@@ -781,7 +801,7 @@ export class ModelGateway {
       finalize: async () => {
         try {
           const [text, usage] = await Promise.all([streamResult.text, streamResult.totalUsage]);
-          const latencyMs = Math.max(0, Date.now() - startedAt);
+          const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
           const tokens = normalizeUsage(usage);
           const costUsd = estimateCostUsd(primary, tokens);
 
@@ -833,7 +853,7 @@ export class ModelGateway {
             operation: 'chat',
             system: primary.provider,
             model: primary.modelId,
-            durationMs: Date.now() - startedAt,
+            durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
             status: 'error',
             errorCode: classified.code,
           });
@@ -850,7 +870,7 @@ export class ModelGateway {
       throw new AiloraError('ERR_LLM_INVALID', 'No embedding model configured');
     }
 
-    const startedAt = Date.now();
+    const startedAt = performance.now();
     try {
       const model = await this.getEmbeddingModel(primary);
       const res = await embed({
@@ -861,7 +881,7 @@ export class ModelGateway {
         ...(req.abortSignal !== undefined ? { abortSignal: req.abortSignal } : {}),
       });
 
-      const latencyMs = Math.max(0, Date.now() - startedAt);
+      const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
       const inputTokens = res.usage.tokens;
       const costUsd = estimateCostUsd(primary, {
         inputTokens,
@@ -948,6 +968,73 @@ export class ModelGateway {
       cacheReadTokens: row.cache_read_tokens,
       costUsd: Math.round(row.cost_usd * 1_000_000) / 1_000_000,
     }));
+  }
+
+  getUsageBreakdown(sinceIso?: string): UsageBreakdownReport {
+    const byModel = this.getUsageSummary(sinceIso);
+    const planeMap = new Map<
+      ServerPlane,
+      {
+        calls: number;
+        input_tokens: number;
+        output_tokens: number;
+        cache_read_tokens: number;
+        cost_usd: number;
+      }
+    >();
+
+    let calls = 0;
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let cacheReadTokens = 0;
+    let costUsd = 0;
+
+    for (const row of byModel) {
+      calls += row.calls;
+      inputTokens += row.inputTokens;
+      outputTokens += row.outputTokens;
+      cacheReadTokens += row.cacheReadTokens;
+      costUsd += row.costUsd;
+
+      const cur = planeMap.get(row.plane) ?? {
+        calls: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_read_tokens: 0,
+        cost_usd: 0,
+      };
+      cur.calls += row.calls;
+      cur.input_tokens += row.inputTokens;
+      cur.output_tokens += row.outputTokens;
+      cur.cache_read_tokens += row.cacheReadTokens;
+      cur.cost_usd += row.costUsd;
+      planeMap.set(row.plane, cur);
+    }
+
+    const byPlane = [...planeMap.entries()]
+      .map(([plane, v]) => ({
+        plane,
+        calls: v.calls,
+        input_tokens: v.input_tokens,
+        output_tokens: v.output_tokens,
+        cache_read_tokens: v.cache_read_tokens,
+        cost_usd: Math.round(v.cost_usd * 1_000_000) / 1_000_000,
+      }))
+      .sort((a, b) => b.cost_usd - a.cost_usd);
+
+    return {
+      totals: {
+        calls,
+        input_tokens: inputTokens,
+        output_tokens: outputTokens,
+        cache_read_tokens: cacheReadTokens,
+        cache_hit_rate:
+          inputTokens > 0 ? Math.round((cacheReadTokens / inputTokens) * 1000) / 1000 : 0,
+        cost_usd: Math.round(costUsd * 1_000_000) / 1_000_000,
+      },
+      by_plane: byPlane,
+      by_model: byModel,
+    };
   }
 
   private getCandidatesForScenario(

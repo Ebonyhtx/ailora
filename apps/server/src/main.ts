@@ -147,9 +147,15 @@ export function startAiloraServer(
     });
   };
 
-  runWorker = new BuiltInRunWorker(db, runStore, gateway, () => {
-    wsHub.flushPendingEvents();
-  });
+  runWorker = new BuiltInRunWorker(
+    db,
+    runStore,
+    gateway,
+    () => {
+      wsHub.flushPendingEvents();
+    },
+    { dataDir: config.dataDir },
+  );
 
   const httpConnector = new HostHttpConnector({
     vault,
@@ -312,6 +318,7 @@ export function startAiloraServer(
         const report = runNightlyHousekeeping({ db, dataDir: config.dataDir });
         if (
           report.expiredClaims > 0 ||
+          report.prunedNoiseClaims > 0 ||
           report.deduplicatedClaims > 0 ||
           report.demotedCoreClaims > 0
         ) {

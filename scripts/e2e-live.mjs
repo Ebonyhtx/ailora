@@ -1,0 +1,1057 @@
+#!/usr/bin/env node
+/* global document */
+/**
+ * Ailora Automated End-to-End Scenario & Visual Verification Harness.
+ *
+ * Boots an isolated `apps/server/dist/main.js` instance serving `apps/web/dist`,
+ * drives Chromium via `playwright-core` through real-user scenarios (S01-S10),
+ * checks DOM integrity (bubble non-overlap, mobile overflow, sandboxed iframe),
+ * captures screenshots, and writes structured JSON + Markdown reports.
+ */
+
+import { spawn } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
+import { basename, extname, join, resolve } from 'node:path';
+import { deflateSync } from 'node:zlib';
+import { chromium } from 'playwright-core';
+
+const ROOT = process.cwd();
+
+function timestampSlug() {
+  return new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+}
+
+function parseCliArgs(argv) {
+  let mode = 'smoke';
+  let outDir = '';
+  let port = 18088;
+  let seedDataDir = '';
+  let vaultMasterKey = process.env['AILORA_E2E_VAULT_MASTER_KEY'] ?? '';
+  let provider = process.env['AILORA_E2E_PROVIDER'] ?? '';
+  let apiProtocol = process.env['AILORA_E2E_PROTOCOL'] ?? '';
+  let baseUrl = process.env['AILORA_E2E_BASE_URL'] ?? '';
+  let model = process.env['AILORA_E2E_MODEL'] ?? '';
+  let apiKey = process.env['AILORA_E2E_API_KEY'] ?? '';
+  let scenariosFilter = null;
+  let timeoutMs = 180_000;
+  let headed = false;
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const nextVal = () => (i + 1 < argv.length ? argv[++i] : '');
+    if (arg === '--mode' && argv[i + 1]) mode = nextVal();
+    else if (arg.startsWith('--mode=')) mode = arg.slice(7);
+    else if (arg === '--out' && argv[i + 1]) outDir = nextVal();
+    else if (arg.startsWith('--out=')) outDir = arg.slice(6);
+    else if (arg === '--port' && argv[i + 1]) port = Number.parseInt(nextVal(), 10) || 18088;
+    else if (arg.startsWith('--port=')) port = Number.parseInt(arg.slice(7), 10) || 18088;
+    else if (arg === '--seed-data-dir' && argv[i + 1]) seedDataDir = nextVal();
+    else if (arg.startsWith('--seed-data-dir=')) seedDataDir = arg.slice(16);
+    else if (arg === '--vault-master-key' && argv[i + 1]) vaultMasterKey = nextVal();
+    else if (arg.startsWith('--vault-master-key=')) vaultMasterKey = arg.slice(19);
+    else if (arg === '--provider' && argv[i + 1]) provider = nextVal();
+    else if (arg.startsWith('--provider=')) provider = arg.slice(11);
+    else if (arg === '--protocol' && argv[i + 1]) apiProtocol = nextVal();
+    else if (arg.startsWith('--protocol=')) apiProtocol = arg.slice(11);
+    else if (arg === '--base-url' && argv[i + 1]) baseUrl = nextVal();
+    else if (arg.startsWith('--base-url=')) baseUrl = arg.slice(11);
+    else if (arg === '--model' && argv[i + 1]) model = nextVal();
+    else if (arg.startsWith('--model=')) model = arg.slice(8);
+    else if (arg === '--api-key' && argv[i + 1]) apiKey = nextVal();
+    else if (arg.startsWith('--api-key=')) apiKey = arg.slice(10);
+    else if (arg === '--scenarios' && argv[i + 1]) {
+      scenariosFilter = new Set(
+        nextVal()
+          .split(',')
+          .map((s) => s.trim().toUpperCase())
+          .filter(Boolean),
+      );
+    } else if (arg.startsWith('--scenarios=')) {
+      scenariosFilter = new Set(
+        arg
+          .slice(12)
+          .split(',')
+          .map((s) => s.trim().toUpperCase())
+          .filter(Boolean),
+      );
+    } else if (arg === '--timeout-ms' && argv[i + 1]) {
+      timeoutMs = Number.parseInt(nextVal(), 10) || 180_000;
+    } else if (arg.startsWith('--timeout-ms=')) {
+      timeoutMs = Number.parseInt(arg.slice(13), 10) || 180_000;
+    } else if (arg === '--headed') {
+      headed = true;
+    }
+  }
+
+  return {
+    mode: mode === 'live' ? 'live' : 'smoke',
+    outDir: outDir
+      ? resolve(ROOT, outDir)
+      : resolve(ROOT, '.ailora-e2e-runs', `${mode}-${timestampSlug()}`),
+    port,
+    seedDataDir: seedDataDir ? resolve(ROOT, seedDataDir) : '',
+    vaultMasterKey,
+    provider,
+    apiProtocol,
+    baseUrl,
+    model,
+    apiKey,
+    scenariosFilter,
+    timeoutMs,
+    headed,
+  };
+}
+
+function sha256Short(text) {
+  return createHash('sha256').update(text).digest('hex').slice(0, 16);
+}
+
+function makeCrcTable() {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[n] = c >>> 0;
+  }
+  return table;
+}
+
+const CRC_TABLE = makeCrcTable();
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const typeBuf = Buffer.from(type, 'ascii');
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32BE(data.length, 0);
+  const crcInput = Buffer.concat([typeBuf, data]);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32(crcInput), 0);
+  return Buffer.concat([lenBuf, crcInput, crcBuf]);
+}
+
+/** Generates a crisp RGB PNG (cream paper, crimson seal square, ink stripe) for vision tests. */
+function buildTestPngBuffer(width = 160, height = 120) {
+  const rowSize = 1 + width * 3;
+  const raw = Buffer.alloc(rowSize * height);
+  for (let y = 0; y < height; y++) {
+    const rowOff = y * rowSize;
+    raw[rowOff] = 0;
+    for (let x = 0; x < width; x++) {
+      const px = rowOff + 1 + x * 3;
+      let r = 247;
+      let g = 242;
+      let b = 232;
+      if (x >= 45 && x <= 115 && y >= 25 && y <= 95) {
+        r = 186;
+        g = 62;
+        b = 46;
+      }
+      if (y >= 56 && y <= 64 && x >= 18 && x <= 142) {
+        r = 34;
+        g = 52;
+        b = 88;
+      }
+      raw[px] = r;
+      raw[px + 1] = g;
+      raw[px + 2] = b;
+    }
+  }
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', deflateSync(raw)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+async function buildTestVideoFixture(browser, fixturesDir) {
+  const recDir = join(fixturesDir, 'rec-tmp');
+  mkdirSync(recDir, { recursive: true });
+  const recCtx = await browser.newContext({
+    viewport: { width: 320, height: 240 },
+    recordVideo: { dir: recDir, size: { width: 320, height: 240 } },
+  });
+  const recPage = await recCtx.newPage();
+  await recPage.setContent(
+    '<body style="margin:0;background:#f5efe4;display:grid;place-items:center"><div style="width:120px;height:120px;background:#a64234;border-radius:18px"></div></body>',
+  );
+  await recPage.waitForTimeout(450);
+  const rawVideoPath = await recPage.video()?.path();
+  await recCtx.close();
+  if (!rawVideoPath || !existsSync(rawVideoPath)) return null;
+  const targetPath = join(fixturesDir, 'test-video.webm');
+  renameSync(rawVideoPath, targetPath);
+  return targetPath;
+}
+
+async function launchBrowser(headed) {
+  try {
+    return await chromium.launch({ headless: !headed });
+  } catch {
+    for (const channel of ['msedge', 'chrome']) {
+      try {
+        return await chromium.launch({ channel, headless: !headed });
+      } catch {
+        // try next channel
+      }
+    }
+    throw new Error('Could not launch Chromium, Microsoft Edge, or Chrome via playwright-core');
+  }
+}
+
+async function waitForHealthz(url, timeoutMs = 20_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) return true;
+    } catch {
+      // booting
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return false;
+}
+
+async function waitForTurnAndRuns(page, { timeoutMs = 180_000, minAiloraCount } = {}) {
+  const startCount = await page.locator('.bubble-row[data-role="ailora"]').count();
+  const targetMin = minAiloraCount ?? startCount + 1;
+  const deadline = Date.now() + timeoutMs;
+  let lastText = '';
+  let stableLoops = 0;
+
+  while (Date.now() < deadline) {
+    const status = await page.evaluate(async () => {
+      const stopVisible = Boolean(
+        document.querySelector('[aria-label="停笔"], [aria-label="Stop"]'),
+      );
+      const ailoraNodes = Array.from(document.querySelectorAll('.bubble-row[data-role="ailora"]'));
+      const lastNodeText = ailoraNodes.at(-1)?.textContent?.trim() ?? '';
+      const [runsRes, msgRes] = await Promise.all([
+        fetch('/api/runs', { credentials: 'include' }),
+        fetch('/api/threads/thread_main/messages?limit=30', { credentials: 'include' }),
+      ]);
+      const runsJson = await runsRes.json();
+      const msgJson = await msgRes.json();
+      const runs = Array.isArray(runsJson.items) ? runsJson.items : [];
+      const activeRuns = runs.filter(
+        (r) => r.status === 'queued' || r.status === 'running' || r.status === 'awaiting_approval',
+      ).length;
+      const dbAiloraCount = Array.isArray(msgJson.items)
+        ? msgJson.items.filter((m) => m.role === 'ailora').length
+        : 0;
+      const hasActiveStream = Boolean(msgJson.active_stream);
+      return {
+        stopVisible,
+        hasActiveStream,
+        ailoraCount: ailoraNodes.length,
+        dbAiloraCount,
+        lastNodeText,
+        activeRuns,
+      };
+    });
+
+    const settledReply =
+      !status.stopVisible &&
+      !status.hasActiveStream &&
+      status.lastNodeText !== '…' &&
+      status.lastNodeText.length > 0 &&
+      Math.max(status.ailoraCount, status.dbAiloraCount) >= targetMin;
+    const runsDone = status.activeRuns === 0;
+
+    if (settledReply && runsDone && status.lastNodeText === lastText) {
+      stableLoops += 1;
+      if (stableLoops >= 2) {
+        return status;
+      }
+    } else {
+      lastText = status.lastNodeText;
+      stableLoops = 0;
+    }
+    await page.waitForTimeout(550);
+  }
+
+  throw new Error(`Timed out after ${timeoutMs}ms waiting for Ailora turn/run completion`);
+}
+
+async function waitForBoardMatch(page, pattern, timeoutMs = 60_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const boards = await page.evaluate(async () => {
+      const res = await fetch('/api/boards', { credentials: 'include' });
+      return (await res.json()).items ?? [];
+    });
+    const matched = boards.find((b) => pattern.test(b.title)) ?? null;
+    if (matched) return matched;
+    await page.waitForTimeout(700);
+  }
+  const fallbackBoards = await page.evaluate(async () => {
+    const res = await fetch('/api/boards', { credentials: 'include' });
+    return (await res.json()).items ?? [];
+  });
+  return fallbackBoards[0] ?? null;
+}
+
+async function sendChatMessage(page, text, attachmentPaths = []) {
+  if (attachmentPaths.length > 0) {
+    const fileInput = page.locator('.composer-pill input[type="file"]');
+    await fileInput.setInputFiles(attachmentPaths);
+    await page.waitForTimeout(450);
+  }
+  const textarea = page.locator('#ailoraComposer');
+  await textarea.waitFor({ state: 'visible', timeout: 10_000 });
+  await textarea.fill(text);
+  const sendBtn = page.locator(
+    '.composer-pill button[aria-label="寄出"], .composer-pill button[aria-label="Send"]',
+  );
+  await sendBtn.click();
+}
+
+async function assertChatDomIntegrity(page) {
+  return page.evaluate(() => {
+    const scroller = document.querySelector('#chatScroll');
+    const rows = Array.from(document.querySelectorAll('.bubble-row'));
+    const overlaps = [];
+    for (let i = 1; i < rows.length; i++) {
+      const prev = rows[i - 1].getBoundingClientRect();
+      const curr = rows[i].getBoundingClientRect();
+      if (prev.height > 0 && curr.height > 0 && prev.bottom > curr.top + 2) {
+        overlaps.push({
+          index: i,
+          prevBottom: Math.round(prev.bottom),
+          currTop: Math.round(curr.top),
+        });
+      }
+    }
+    const horizOverflow = scroller
+      ? scroller.scrollWidth - scroller.clientWidth
+      : document.documentElement.scrollWidth - document.documentElement.clientWidth;
+    return {
+      rowCount: rows.length,
+      overlaps,
+      horizOverflow,
+    };
+  });
+}
+
+async function ensureRibbonOpen(page) {
+  const nav = page.locator('nav.bookmark-ribbon');
+  const isOpen = await nav.getAttribute('data-open');
+  if (isOpen !== 'true') {
+    const compactTrigger = page.locator('.top-companion-anchor button[id="topCompanionTrigger"]');
+    if ((await compactTrigger.count()) > 0 && (await compactTrigger.isVisible())) {
+      await compactTrigger.click();
+      await page.waitForTimeout(250);
+    }
+  }
+}
+
+async function ensureDialogueView(page) {
+  const closeDialogBtn = page.locator('dialog[open] button[aria-label="收合"]');
+  if ((await closeDialogBtn.count()) > 0 && (await closeDialogBtn.first().isVisible())) {
+    await closeDialogBtn.first().click();
+    await page.waitForTimeout(150);
+  }
+  const composer = page.locator('#ailoraComposer');
+  if (await composer.isVisible().catch(() => false)) return;
+  await ensureRibbonOpen(page);
+  await page.locator('nav.bookmark-ribbon button[aria-label="对话"]').click();
+  await composer.waitFor({ state: 'visible', timeout: 10_000 });
+}
+
+async function main() {
+  const opts = parseCliArgs(process.argv.slice(2));
+  mkdirSync(opts.outDir, { recursive: true });
+  const fixturesDir = join(opts.outDir, 'fixtures');
+  const screenshotsDir = join(opts.outDir, 'screenshots');
+  const dataDir = join(opts.outDir, 'ailora-data');
+  mkdirSync(fixturesDir, { recursive: true });
+  mkdirSync(screenshotsDir, { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+
+  const serverMain = resolve(ROOT, 'apps', 'server', 'dist', 'main.js');
+  const webDist = resolve(ROOT, 'apps', 'web', 'dist');
+  if (!existsSync(serverMain) || !existsSync(join(webDist, 'index.html'))) {
+    throw new Error('Built artifacts missing. Run `pnpm build` before running e2e.');
+  }
+
+  let seedMeta = null;
+  let resolvedMasterKey = opts.vaultMasterKey;
+  if (opts.seedDataDir) {
+    const seedVaultSrc = join(opts.seedDataDir, 'vault', 'vault.enc');
+    if (existsSync(seedVaultSrc)) {
+      mkdirSync(join(dataDir, 'vault'), { recursive: true });
+      copyFileSync(seedVaultSrc, join(dataDir, 'vault', 'vault.enc'));
+    }
+    const seedSealSrc = join(opts.seedDataDir, 'vault', '.local-seal.key');
+    if (existsSync(seedSealSrc) && !resolvedMasterKey) {
+      resolvedMasterKey = readFileSync(seedSealSrc, 'utf8').trim();
+    }
+    const seedModelsPath = join(opts.seedDataDir, 'seed-models.json');
+    if (existsSync(seedModelsPath)) {
+      seedMeta = JSON.parse(readFileSync(seedModelsPath, 'utf8'));
+    }
+  }
+
+  if (!resolvedMasterKey) {
+    resolvedMasterKey = randomBytes(32).toString('hex');
+  }
+
+  const serverJsonlPath = join(opts.outDir, 'server.jsonl');
+  const serverErrPath = join(opts.outDir, 'server.err.log');
+  const serverLogChunks = [];
+  const serverErrChunks = [];
+
+  const child = spawn(process.execPath, [serverMain], {
+    cwd: ROOT,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      NODE_ENV: 'development',
+      AILORA_PORT: String(opts.port),
+      AILORA_HOST: '127.0.0.1',
+      AILORA_DOMAIN: 'localhost',
+      AILORA_DATA_DIR: dataDir,
+      AILORA_PUBLIC_DIR: webDist,
+      AILORA_MASTER_KEY: resolvedMasterKey,
+      AILORA_LOG_LEVEL: 'info',
+    },
+  });
+
+  child.stdout.on('data', (chunk) => serverLogChunks.push(chunk.toString('utf8')));
+  child.stderr.on('data', (chunk) => serverErrChunks.push(chunk.toString('utf8')));
+
+  const baseHttpUrl = `http://127.0.0.1:${opts.port}`;
+  const results = [];
+  const consoleErrors = [];
+  const pageErrors = [];
+  let browser = null;
+
+  const shouldRun = (id) => !opts.scenariosFilter || opts.scenariosFilter.has(id);
+  const recordScenario = async (id, title, fn) => {
+    if (!shouldRun(id)) return;
+    const started = performance.now();
+    try {
+      const details = await fn();
+      results.push({
+        id,
+        title,
+        status: 'passed',
+        duration_ms: Math.round(performance.now() - started),
+        details: details ?? {},
+      });
+    } catch (err) {
+      results.push({
+        id,
+        title,
+        status: 'failed',
+        duration_ms: Math.round(performance.now() - started),
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  try {
+    const healthy = await waitForHealthz(`${baseHttpUrl}/healthz`, 25_000);
+    if (!healthy) {
+      throw new Error(`Ailora server failed healthz on ${baseHttpUrl}`);
+    }
+
+    const pngPath = join(fixturesDir, 'test-image.png');
+    writeFileSync(pngPath, buildTestPngBuffer());
+
+    browser = await launchBrowser(opts.headed);
+    const videoFixturePath = await buildTestVideoFixture(browser, fixturesDir).catch(() => null);
+    const context = await browser.newContext({ viewport: { width: 1360, height: 860 } });
+    const page = await context.newPage();
+
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') {
+        consoleErrors.push(msg.text());
+      }
+    });
+    page.on('pageerror', (err) => {
+      pageErrors.push(err.message);
+    });
+
+    // S01: Day-0 Bootstrap & Model Setup
+    await recordScenario('S01', 'Day-0 Bootstrap & Desk Onboarding', async () => {
+      await page.goto(baseHttpUrl, { waitUntil: 'domcontentloaded' });
+      const startBtn = page.getByRole('button', { name: /开始同桌|Sit down together/ });
+      await startBtn.waitFor({ state: 'visible', timeout: 10_000 });
+      await startBtn.click();
+
+      const step2Heading = page.getByRole('heading', {
+        name: /挑一个趁手的大模型|Choose a model to talk with/,
+      });
+      await step2Heading.waitFor({ state: 'visible', timeout: 10_000 });
+      await page.screenshot({ path: join(screenshotsDir, 'S01-01-onboarding-step2.png') });
+
+      if (opts.mode === 'live' && opts.apiKey) {
+        if (opts.provider === 'anthropic') {
+          await page.getByRole('button', { name: 'Anthropic' }).click();
+        } else if (opts.provider === 'google') {
+          await page.getByRole('button', { name: 'Gemini' }).click();
+        } else if (opts.baseUrl) {
+          await page.getByRole('button', { name: '自定义接口' }).click();
+        }
+        await page.locator('input[type="password"]').fill(opts.apiKey);
+        if (opts.model) {
+          await page.locator('form input[type="text"]').last().fill(opts.model);
+        }
+        if (opts.baseUrl) {
+          await page.locator('input[type="url"]').fill(opts.baseUrl);
+        }
+        await page.getByRole('button', { name: /填好了，走进桌前|Save & Enter Desk/ }).click();
+      } else {
+        await page.getByRole('button', { name: /稍后再配，先看看|Skip for now/ }).click();
+      }
+
+      await page.locator('#ailoraComposer').waitFor({ state: 'visible', timeout: 15_000 });
+
+      if (opts.mode === 'live' && seedMeta?.studio && !opts.apiKey) {
+        const applied = await page.evaluate(async (studioPayload) => {
+          const putRes = await fetch('/api/models/studio', {
+            method: 'PUT',
+            credentials: 'include',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ studio: studioPayload }),
+          });
+          if (!putRes.ok) {
+            return { ok: false, status: putRes.status, body: await putRes.text() };
+          }
+          const testRes = await fetch('/api/models/test', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({}),
+          });
+          return await testRes.json();
+        }, seedMeta.studio);
+        if (!applied.ok) {
+          throw new Error(`Seeded studio test failed: ${JSON.stringify(applied)}`);
+        }
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.locator('#ailoraComposer').waitFor({ state: 'visible', timeout: 15_000 });
+      }
+
+      await page.screenshot({ path: join(screenshotsDir, 'S01-02-desk-ready.png') });
+      return { composerVisible: true };
+    });
+
+    // S02: Multi-turn Chat + Rapid Send + Page Reload Persistence + DOM Overlap Check
+    await recordScenario('S02', 'Chat Flow, Reload Persistence & Zero Bubble Overlap', async () => {
+      if (opts.mode !== 'live') {
+        const integrity = await assertChatDomIntegrity(page);
+        if (integrity.overlaps.length > 0 || integrity.horizOverflow > 2) {
+          throw new Error(`DOM layout violation: ${JSON.stringify(integrity)}`);
+        }
+        return { smokeOnly: true, integrity };
+      }
+
+      await sendChatMessage(
+        page,
+        '你好 Ailora！请用简短两句话向我问好，确认你已准备好开始今天的工作与陪伴。',
+      );
+      await waitForTurnAndRuns(page, { timeoutMs: opts.timeoutMs, minAiloraCount: 1 });
+
+      // Send Turn 2 and reload mid-turn to verify user message persistence & active stream recovery
+      await sendChatMessage(page, '请用三句话聊聊为什么安静陪伴比反复打扰更有帮助。');
+      await page.waitForTimeout(1200);
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.locator('#ailoraComposer').waitFor({ state: 'visible', timeout: 15_000 });
+      await page
+        .locator('.bubble-row[data-role="user"]')
+        .nth(1)
+        .waitFor({ state: 'visible', timeout: 10_000 });
+      await waitForTurnAndRuns(page, { timeoutMs: opts.timeoutMs, minAiloraCount: 2 });
+
+      await sendChatMessage(page, '第三句确认：只回复我「收到3」三个字即可。');
+      await waitForTurnAndRuns(page, { timeoutMs: opts.timeoutMs, minAiloraCount: 3 });
+
+      const beforeReload = await assertChatDomIntegrity(page);
+      if (beforeReload.overlaps.length > 0) {
+        throw new Error(`Bubble overlap before reload: ${JSON.stringify(beforeReload.overlaps)}`);
+      }
+
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.locator('#ailoraComposer').waitFor({ state: 'visible', timeout: 15_000 });
+      await page
+        .locator('.bubble-row[data-role="user"]')
+        .first()
+        .waitFor({ state: 'visible', timeout: 10_000 });
+      const afterReload = await assertChatDomIntegrity(page);
+      if (afterReload.overlaps.length > 0) {
+        throw new Error(`Bubble overlap after reload: ${JSON.stringify(afterReload.overlaps)}`);
+      }
+      const userCount = await page.locator('.bubble-row[data-role="user"]').count();
+      const ailoraCount = await page.locator('.bubble-row[data-role="ailora"]').count();
+      if (userCount < 3 || ailoraCount < 3) {
+        throw new Error(
+          `Expected >=3 turns preserved after reload, got user=${userCount} ailora=${ailoraCount}`,
+        );
+      }
+      await page.screenshot({ path: join(screenshotsDir, 'S02-chat-reload-no-overlap.png') });
+      return { userCount, ailoraCount, beforeReload, afterReload };
+    });
+
+    // S03: Longform Markdown Essay -> Saved in Collection
+    await recordScenario('S03', 'Longform Markdown Essay in Collection', async () => {
+      if (opts.mode !== 'live') return { skipped: 'smoke mode' };
+      await ensureDialogueView(page);
+      await sendChatMessage(
+        page,
+        '请帮我写一篇约 250 字的散文，标题叫《窗边茶烟》，并直接保存到收藏里。',
+      );
+      await waitForTurnAndRuns(page, { timeoutMs: opts.timeoutMs });
+
+      const libState = await page.evaluate(async () => {
+        const res = await fetch('/api/library', { credentials: 'include' });
+        return await res.json();
+      });
+      const essay = (libState.items ?? []).find(
+        (it) => it.title.includes('窗边茶烟') || it.artifact_kind === 'markdown',
+      );
+      if (!essay) {
+        throw new Error('Markdown essay was not saved into library_items');
+      }
+
+      try {
+        await ensureRibbonOpen(page);
+        await page.locator('nav.bookmark-ribbon button[aria-label="收藏"]').click();
+        const col = page.locator('.workspace-surface');
+        await col.waitFor({ state: 'visible', timeout: 8_000 });
+        await col.getByText(essay.title).first().click();
+        await page.waitForTimeout(350);
+        await page.screenshot({ path: join(screenshotsDir, 'S03-collection-essay.png') });
+      } finally {
+        await ensureDialogueView(page).catch(() => undefined);
+      }
+      return { libraryItemId: essay.id, title: essay.title };
+    });
+
+    // S04: Interactive Calculator (1+2=3, reload persistence, iterative edit)
+    await recordScenario('S04', 'Interactive Calculator App & Iterative Edit', async () => {
+      if (opts.mode !== 'live') return { skipped: 'smoke mode' };
+      await ensureDialogueView(page);
+      await sendChatMessage(
+        page,
+        '我要创建一个应用关于 极简美观可交互计算器，支持 0-9 数字、+ - * /、等号(=)、清零(C) 和退格(⌫)。请立刻创建，绝不要用 eval 或 new Function。',
+      );
+      await waitForTurnAndRuns(page, { timeoutMs: opts.timeoutMs });
+
+      const calcBoard = await waitForBoardMatch(page, /计算/, 45_000);
+      if (!calcBoard) {
+        throw new Error('Calculator board was not created in /api/boards');
+      }
+      const cfgBefore = JSON.parse(calcBoard.config_json);
+      const htmlBeforeHash = sha256Short(String(cfgBefore.html ?? ''));
+
+      try {
+        const col = page.locator('.workspace-surface');
+        await ensureRibbonOpen(page);
+        await page.locator('nav.bookmark-ribbon button[aria-label="收藏"]').click();
+        await col.waitFor({ state: 'visible', timeout: 8_000 });
+        await col.getByText(calcBoard.title).first().click();
+        await page.waitForTimeout(500);
+
+        const frame = page.frameLocator('iframe[sandbox="allow-scripts"]');
+        const clickCalcBtn = async (pattern) => {
+          await frame.locator('button', { hasText: pattern }).first().click();
+        };
+        await clickCalcBtn(/^1$/);
+        await clickCalcBtn(/^\+$/);
+        await clickCalcBtn(/^2$/);
+        await clickCalcBtn(/^=$/);
+        await page.waitForTimeout(250);
+        const display1 = await frame.locator('body').innerText();
+        if (!display1.includes('3')) {
+          throw new Error(
+            `Calculator 1+2= did not show 3. Rendered text: ${display1.slice(0, 120)}`,
+          );
+        }
+        await page.screenshot({ path: join(screenshotsDir, 'S04-01-calculator-1plus2.png') });
+
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.locator('#ailoraComposer').waitFor({ state: 'visible', timeout: 15_000 });
+        await ensureRibbonOpen(page);
+        await page.locator('nav.bookmark-ribbon button[aria-label="收藏"]').click();
+        await col.waitFor({ state: 'visible', timeout: 8_000 });
+        await col.getByText(calcBoard.title).first().click();
+        await page.waitForTimeout(450);
+
+        const frameReload = page.frameLocator('iframe[sandbox="allow-scripts"]');
+        await frameReload.locator('button', { hasText: /^4$/ }).first().click();
+        await frameReload
+          .locator('button', { hasText: /^[×*x]$/i })
+          .first()
+          .click();
+        await frameReload.locator('button', { hasText: /^5$/ }).first().click();
+        await frameReload.locator('button', { hasText: /^=$/ }).first().click();
+        await page.waitForTimeout(250);
+        const display2 = await frameReload.locator('body').innerText();
+        if (!display2.includes('20')) {
+          throw new Error(
+            `Calculator 4*5= did not show 20 after reload: ${display2.slice(0, 120)}`,
+          );
+        }
+
+        await ensureDialogueView(page);
+        await sendChatMessage(
+          page,
+          `帮我把应用「${calcBoard.title}」修改一下：加一行最近算式历史显示区，并调成暖赤陶配色，保持数字和加减乘除按钮可点击、绝不使用 eval 或 new Function。`,
+        );
+        await waitForTurnAndRuns(page, { timeoutMs: opts.timeoutMs });
+
+        const boardsAfter = await page.evaluate(async (id) => {
+          const res = await fetch('/api/boards', { credentials: 'include' });
+          const list = (await res.json()).items ?? [];
+          return list.find((b) => b.id === id) ?? null;
+        }, calcBoard.id);
+        const cfgAfter = JSON.parse(boardsAfter.config_json);
+        const htmlAfterHash = sha256Short(String(cfgAfter.html ?? ''));
+        if (htmlAfterHash === htmlBeforeHash) {
+          throw new Error('Calculator HTML remained identical after iterative edit turn');
+        }
+
+        await ensureRibbonOpen(page);
+        await page.locator('nav.bookmark-ribbon button[aria-label="收藏"]').click();
+        await col.waitFor({ state: 'visible', timeout: 8_000 });
+        await col.getByText(boardsAfter.title).first().click();
+        await page.waitForTimeout(450);
+        const frameEdited = page.frameLocator('iframe[sandbox="allow-scripts"]');
+        await frameEdited.locator('button', { hasText: /^1$/ }).first().click();
+        await frameEdited.locator('button', { hasText: /^\+$/ }).first().click();
+        await frameEdited.locator('button', { hasText: /^2$/ }).first().click();
+        await frameEdited.locator('button', { hasText: /^=$/ }).first().click();
+        await page.waitForTimeout(250);
+        await page.screenshot({ path: join(screenshotsDir, 'S04-02-calculator-edited.png') });
+        return { boardId: calcBoard.id, htmlBeforeHash, htmlAfterHash };
+      } finally {
+        await ensureDialogueView(page).catch(() => undefined);
+      }
+    });
+
+    // S05: Image Upload + Chat Multimodal + Collection Images Tab
+    await recordScenario('S05', 'Image Upload & Collection Media Preview', async () => {
+      if (opts.mode !== 'live') return { skipped: 'smoke mode' };
+      await ensureDialogueView(page);
+      await sendChatMessage(page, '看看我刚附上的这张图片，描述它的颜色与图案。', [pngPath]);
+      const turnStatus = await waitForTurnAndRuns(page, { timeoutMs: opts.timeoutMs });
+
+      try {
+        await ensureRibbonOpen(page);
+        await page.locator('nav.bookmark-ribbon button[aria-label="收藏"]').click();
+        const col = page.locator('.workspace-surface');
+        await col.waitFor({ state: 'visible', timeout: 8_000 });
+        await col.getByRole('button', { name: '图片', exact: true }).click();
+        await page.waitForTimeout(300);
+        await page.screenshot({ path: join(screenshotsDir, 'S05-image-vision-collection.png') });
+      } finally {
+        await ensureDialogueView(page).catch(() => undefined);
+      }
+      return { replySample: turnStatus.lastNodeText.slice(0, 80) };
+    });
+
+    // S06: Video Attachment Upload + Collection Videos Filter
+    await recordScenario('S06', 'Video Upload & Collection Video Preview', async () => {
+      if (!videoFixturePath) return { skipped: 'ffmpeg not found for video synthesis' };
+      try {
+        await ensureRibbonOpen(page);
+        await page.locator('nav.bookmark-ribbon button[aria-label="收藏"]').click();
+        const col = page.locator('.workspace-surface');
+        await col.waitFor({ state: 'visible', timeout: 8_000 });
+        const uploadRes = await page.evaluate(async () => {
+          const res = await fetch('/api/library', { credentials: 'include' });
+          return (await res.json()).items.length;
+        });
+        const libUploadInput = col.locator('input[type="file"]');
+        await libUploadInput.setInputFiles(videoFixturePath);
+        await page.waitForTimeout(800);
+        await col.getByRole('button', { name: '视频', exact: true }).click();
+        await page.waitForTimeout(300);
+        const vidStem = basename(videoFixturePath, extname(videoFixturePath));
+        const vidCard = col.getByText(vidStem).first();
+        await vidCard.waitFor({ state: 'visible', timeout: 8_000 });
+        await vidCard.click();
+        await col.locator('video').first().waitFor({ state: 'visible', timeout: 8_000 });
+        await page.screenshot({ path: join(screenshotsDir, 'S06-video-preview.png') });
+        return { initialItems: uploadRes, videoRendered: true };
+      } finally {
+        await ensureDialogueView(page).catch(() => undefined);
+      }
+    });
+
+    // S07: Stateful Interactive Micro-App (Checklist with ailoraBoard.storage)
+    await recordScenario('S07', 'Stateful Interactive Micro-App Persistence', async () => {
+      if (opts.mode !== 'live') return { skipped: 'smoke mode' };
+      await ensureDialogueView(page);
+      await sendChatMessage(
+        page,
+        '请新建一个交互应用「每日清单打卡」，页面里提供一个输入框、添加按钮和待办复选框，并用 window.ailoraBoard.storage 把清单内容持久存下来，不要用 eval。',
+      );
+      await waitForTurnAndRuns(page, { timeoutMs: opts.timeoutMs });
+      const checkBoard = await waitForBoardMatch(page, /清单|打卡/, 45_000);
+      if (!checkBoard) {
+        throw new Error('Checklist board was not created in /api/boards');
+      }
+      try {
+        const col = page.locator('.workspace-surface');
+        await ensureRibbonOpen(page);
+        await page.locator('nav.bookmark-ribbon button[aria-label="收藏"]').click();
+        await col.waitFor({ state: 'visible', timeout: 8_000 });
+        await col.getByText(checkBoard.title).first().click();
+        await page.waitForTimeout(500);
+        const frame = page.frameLocator('iframe[sandbox="allow-scripts"]');
+        const textInputs = frame.locator('input[type="text"], input:not([type])');
+        let added = false;
+        if ((await textInputs.count()) > 0) {
+          await textInputs.first().fill('喝两杯温水');
+          const addBtn = frame.locator('button[type="submit"], button').first();
+          await addBtn.click();
+          await page.waitForTimeout(450);
+          added = true;
+        }
+        if (added) {
+          await page.reload({ waitUntil: 'domcontentloaded' });
+          await page.locator('#ailoraComposer').waitFor({ state: 'visible', timeout: 15_000 });
+          await ensureRibbonOpen(page);
+          await page.locator('nav.bookmark-ribbon button[aria-label="收藏"]').click();
+          await col.waitFor({ state: 'visible', timeout: 8_000 });
+          await col.getByText(checkBoard.title).first().click();
+          await page.waitForTimeout(500);
+          const persistedText = await page
+            .frameLocator('iframe[sandbox="allow-scripts"]')
+            .locator('body')
+            .innerText();
+          if (!persistedText.includes('喝两杯温水')) {
+            throw new Error(
+              `Checklist item did not persist across reload: ${persistedText.slice(0, 120)}`,
+            );
+          }
+        }
+        await page.screenshot({ path: join(screenshotsDir, 'S07-stateful-microapp.png') });
+        return { boardId: checkBoard.id, title: checkBoard.title, persisted: added };
+      } finally {
+        await ensureDialogueView(page).catch(() => undefined);
+      }
+    });
+
+    // S08: Office Document (Markdown Table) + Interactive HTML Slides Deck
+    await recordScenario('S08', 'Office Markdown Table & HTML Slides Deck', async () => {
+      if (opts.mode !== 'live') return { skipped: 'smoke mode' };
+      await ensureDialogueView(page);
+      await sendChatMessage(
+        page,
+        '请一次性做两件事：1) 存一份名为《本周重点复盘表》的 Markdown 表格文档到收藏里；2) 创建一个标题为《工作简报PPT》的 HTML 幻灯片应用，包含至少3页并有“下一页”切换按钮。',
+      );
+      await waitForTurnAndRuns(page, { timeoutMs: opts.timeoutMs });
+
+      const boards = await page.evaluate(async () => {
+        const res = await fetch('/api/boards', { credentials: 'include' });
+        return (await res.json()).items ?? [];
+      });
+      const pptBoard = boards.find((b) => /PPT|简报|幻灯片/i.test(b.title)) ?? boards[0];
+      try {
+        const col = page.locator('.workspace-surface');
+        await ensureRibbonOpen(page);
+        await page.locator('nav.bookmark-ribbon button[aria-label="收藏"]').click();
+        await col.waitFor({ state: 'visible', timeout: 8_000 });
+        if (pptBoard) {
+          await col.getByText(pptBoard.title).first().click();
+          await page.waitForTimeout(450);
+          const frame = page.frameLocator('iframe[sandbox="allow-scripts"]');
+          const nextBtn = frame.locator('button', { hasText: /下一页|Next/i }).first();
+          if ((await nextBtn.count()) > 0) {
+            await nextBtn.click();
+            await page.waitForTimeout(500);
+          }
+        }
+        await page.screenshot({ path: join(screenshotsDir, 'S08-doc-and-ppt.png') });
+        return { pptBoardId: pptBoard?.id ?? null };
+      } finally {
+        await ensureDialogueView(page).catch(() => undefined);
+      }
+    });
+
+    // S09: Workspace Code Tools + Collection Device File Tree Inspection
+    await recordScenario('S09', 'Workspace Code Tools & Device File Tree', async () => {
+      await ensureDialogueView(page);
+      if (opts.mode === 'live') {
+        await sendChatMessage(
+          page,
+          '请在工作区里创建一个 sum.mjs 文件（导出 add(a, b) 函数），再读出来确认里面的函数内容。',
+        );
+        await waitForTurnAndRuns(page, { timeoutMs: opts.timeoutMs });
+      }
+      try {
+        const col = page.locator('.workspace-surface');
+        await ensureRibbonOpen(page);
+        await page.locator('nav.bookmark-ribbon button[aria-label="收藏"]').click();
+        await col.waitFor({ state: 'visible', timeout: 8_000 });
+        await col.getByRole('button', { name: /设备文件|Device Files/ }).click();
+        await page.waitForTimeout(450);
+        await page.screenshot({ path: join(screenshotsDir, 'S09-code-and-filetree.png') });
+        return { fileTreeOpened: true };
+      } finally {
+        await ensureDialogueView(page).catch(() => undefined);
+      }
+    });
+
+    // S10: 6-Tab Settings Audit + Safe Vault CRUD + Mobile Viewport Check
+    await recordScenario('S10', '6-Tab Settings Audit & Mobile 390px Layout', async () => {
+      await page.locator('button[aria-label="设置"]').click();
+      await page.locator('dialog.ailora-dialog-settings[open]').waitFor({ state: 'visible' });
+
+      // 1. Appearance (no timezone selector)
+      const tzCount = await page
+        .locator('dialog.ailora-dialog-settings')
+        .getByText('所在时区')
+        .count();
+      if (tzCount > 0) {
+        throw new Error('Timezone selector unexpectedly rendered inside Appearance tab');
+      }
+      await page.waitForTimeout(260);
+      await page.screenshot({ path: join(screenshotsDir, 'S10-01-appearance.png') });
+
+      // 2. Models
+      await page.getByRole('tab', { name: /模型与能力|Models/ }).click();
+      await page.getByText('请求协议标准').waitFor({ state: 'visible' });
+      await page.getByText('模型规格与多模态能力').click();
+      await page.getByText('按事项分派不同模型').click();
+      await page.waitForTimeout(220);
+      await page.screenshot({ path: join(screenshotsDir, 'S10-02-models.png') });
+
+      // 3. Memory & Housekeeping
+      await page.getByRole('tab', { name: /记忆与分寸|Memory/ }).click();
+      await page.getByText('开启夜间静谧时段').waitFor({ state: 'visible' });
+      await page.getByText('开启每日主动提醒').waitFor({ state: 'visible' });
+      await page.getByRole('button', { name: /立即整理记忆与缓存|Tidy Now/ }).click();
+      await page.waitForTimeout(350);
+      await page.screenshot({ path: join(screenshotsDir, 'S10-03-memory.png') });
+
+      // 4. Security, Safe Vault & Policy
+      await page.getByRole('tab', { name: /安全与权限|Security/ }).click();
+      await page.getByText('安全凭据箱').waitFor({ state: 'visible' });
+      await page.locator('input[placeholder*="github_token"]').fill('e2e_demo_secret');
+      await page.locator('input[placeholder*="密钥明文"]').fill('super-secret-value-123');
+      await page.getByRole('button', { name: /加密存入|Save Secret/ }).click();
+      await page
+        .getByText('cred://e2e_demo_secret', { exact: true })
+        .waitFor({ state: 'visible', timeout: 5_000 });
+      await page.waitForTimeout(220);
+      await page.screenshot({ path: join(screenshotsDir, 'S10-04-security.png') });
+      await page.locator('button[aria-label*="e2e_demo_secret"]').click();
+      await page.waitForTimeout(250);
+
+      // 5. Usage
+      await page.getByRole('tab', { name: /用量统计|Usage/ }).click();
+      await page.getByText('调用次数').waitFor({ state: 'visible' });
+      await page.waitForTimeout(220);
+      await page.screenshot({ path: join(screenshotsDir, 'S10-05-usage.png') });
+
+      // 6. Devices & Reset Guard
+      await page.getByRole('tab', { name: /设备与数据|Devices/ }).click();
+      await page.getByText('重置为初始状态').waitFor({ state: 'visible' });
+      await page.getByRole('button', { name: /清空并重新开始|Reset/ }).click();
+      await page
+        .getByRole('button', { name: /先导出一份备份|Export Backup First/ })
+        .waitFor({ state: 'visible' });
+      await page.waitForTimeout(220);
+      await page.screenshot({ path: join(screenshotsDir, 'S10-06-devices.png') });
+      await page.getByRole('button', { name: /取消|Cancel/ }).click();
+
+      // Close settings & check mobile viewport 390x844
+      await page.locator('dialog.ailora-dialog-settings button[aria-label="收合"]').click();
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.waitForTimeout(350);
+      const mobileIntegrity = await assertChatDomIntegrity(page);
+      if (mobileIntegrity.horizOverflow > 4) {
+        throw new Error(`Mobile horizontal overflow detected: ${mobileIntegrity.horizOverflow}px`);
+      }
+      await page.screenshot({ path: join(screenshotsDir, 'S10-07-mobile-390.png') });
+      return { mobileIntegrity };
+    });
+  } finally {
+    if (browser) {
+      await browser.close().catch(() => undefined);
+    }
+    child.kill('SIGTERM');
+    await new Promise((r) => setTimeout(r, 400));
+    writeFileSync(serverJsonlPath, serverLogChunks.join(''), 'utf8');
+    writeFileSync(serverErrPath, serverErrChunks.join(''), 'utf8');
+  }
+
+  const passedCount = results.filter((r) => r.status === 'passed').length;
+  const failedCount = results.filter((r) => r.status === 'failed').length;
+  const report = {
+    mode: opts.mode,
+    ran_at: new Date().toISOString(),
+    port: opts.port,
+    passed: passedCount,
+    failed: failedCount,
+    console_errors: consoleErrors,
+    page_errors: pageErrors,
+    scenarios: results,
+    artifacts_dir: opts.outDir,
+  };
+
+  writeFileSync(join(opts.outDir, 'report.json'), `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+  const mdLines = [
+    `# Ailora E2E Verification Report (${opts.mode})`,
+    '',
+    `- Ran at: ${report.ran_at}`,
+    `- Passed: ${passedCount} / ${results.length}`,
+    `- Failed: ${failedCount}`,
+    `- Console Errors: ${consoleErrors.length}`,
+    `- Page Errors: ${pageErrors.length}`,
+    '',
+    '| Scenario | Title | Status | Duration | Notes |',
+    '| :--- | :--- | :--- | :--- | :--- |',
+    ...results.map(
+      (r) =>
+        `| ${r.id} | ${r.title} | ${r.status} | ${r.duration_ms}ms | ${
+          r.error ? r.error.replace(/\|/g, '/') : 'OK'
+        } |`,
+    ),
+    '',
+  ];
+  writeFileSync(join(opts.outDir, 'REPORT.md'), mdLines.join('\n'), 'utf8');
+
+  process.stdout.write(`${mdLines.join('\n')}\nArtifacts: ${opts.outDir}\n`);
+  if (failedCount > 0 || pageErrors.length > 0) {
+    process.exitCode = 1;
+  }
+}
+
+void main().catch((err) => {
+  process.stderr.write(`${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`);
+  process.exit(1);
+});

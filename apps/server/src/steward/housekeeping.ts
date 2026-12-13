@@ -20,6 +20,7 @@ function defaultDiskUsedRatio(targetPath: string): number {
 export interface HousekeepingReport {
   readonly decayedClaims: number;
   readonly expiredClaims: number;
+  readonly prunedNoiseClaims: number;
   readonly deduplicatedClaims: number;
   readonly demotedCoreClaims: number;
   readonly cleanedStreams: number;
@@ -30,6 +31,8 @@ export interface HousekeepingReport {
   readonly diskUsedRatio: number;
   readonly writeProtected: boolean;
 }
+
+const NOISE_FRAGMENT_RE = /^(?:先不设提醒|好|好的|收到|谢谢|按等号.*)$/i;
 
 /**
  * Sleep-time consolidation & nightly housekeeping (`docs/02` Plane 4 & `docs/13` Section 2):
@@ -50,7 +53,7 @@ export function runNightlyHousekeeping(input: {
   const taskTtlMs = input.taskTtlMs ?? 7 * 24 * 60 * 60 * 1000;
   const maxCoreClaims = Math.max(10, input.maxCoreClaims ?? 35);
   const staleCutoffIso = new Date(nowMs - taskTtlMs).toISOString();
-  const stuckStreamCutoffIso = new Date(nowMs - 30 * 60 * 1000).toISOString();
+  const stuckStreamCutoffIso = new Date(nowMs - 10 * 60 * 1000).toISOString();
   const staleInviteCutoffIso = new Date(nowMs - 24 * 60 * 60 * 1000).toISOString();
 
   const dbStats = withImmediateTx(input.db, () => {
@@ -78,7 +81,7 @@ export function runNightlyHousekeeping(input: {
       )
       .run(nowIso, staleCutoffIso);
 
-    // Deduplicate identical active claims preserving highest salience / latest revision
+    // Deduplicate identical active claims & supersede stale noise fragments
     const active = input.db
       .prepare(
         `SELECT * FROM claims
@@ -89,8 +92,26 @@ export function runNightlyHousekeeping(input: {
 
     const seenByText = new Map<string, string>();
     let deduplicatedClaims = 0;
+    let prunedNoiseClaims = 0;
     for (const c of active) {
-      const normalized = `${c.topic}:${c.text.trim().toLowerCase()}`;
+      const clean = c.text.trim();
+      const isNoise =
+        (clean.length < 7 && c.topic !== 'person' && !/^用户/.test(clean)) ||
+        NOISE_FRAGMENT_RE.test(clean);
+      if (isNoise) {
+        input.db
+          .prepare(
+            `UPDATE claims
+             SET status = 'superseded', invalid_at = ?, updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(nowIso, nowIso, c.id);
+        input.db.prepare('DELETE FROM claims_fts WHERE claim_id = ?').run(c.id);
+        prunedNoiseClaims += 1;
+        continue;
+      }
+
+      const normalized = `${c.topic}:${clean.toLowerCase()}`;
       const canonicalId = seenByText.get(normalized);
       if (canonicalId && canonicalId !== c.id) {
         input.db
@@ -105,6 +126,14 @@ export function runNightlyHousekeeping(input: {
       } else if (!canonicalId) {
         seenByText.set(normalized, c.id);
       }
+    }
+
+    // Prune oldest event_log entries only past 10,000 rows to bound growth cleanly
+    const maxSeqRow = input.db
+      .prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM event_log')
+      .get() as { max_seq: number };
+    if (maxSeqRow.max_seq > 10_000) {
+      input.db.prepare('DELETE FROM event_log WHERE seq < ?').run(maxSeqRow.max_seq - 10_000);
     }
 
     // Demote excess core claims beyond maxCoreClaims to archival so MEMORY.md stays concise & cache-friendly
@@ -157,6 +186,7 @@ export function runNightlyHousekeeping(input: {
       metadata: {
         expired: Number(expiredRes.changes),
         decayed: Number(decayedRes.changes),
+        pruned_noise: prunedNoiseClaims,
         deduplicated: deduplicatedClaims,
         demoted_core: demotedCoreClaims,
         cleaned_streams: Number(streamRes.changes),
@@ -168,6 +198,7 @@ export function runNightlyHousekeeping(input: {
     return {
       expiredClaims: Number(expiredRes.changes),
       decayedClaims: Number(decayedRes.changes),
+      prunedNoiseClaims,
       deduplicatedClaims,
       demotedCoreClaims,
       cleanedStreams: Number(streamRes.changes),
@@ -233,6 +264,7 @@ export function runNightlyHousekeeping(input: {
   return {
     decayedClaims: dbStats.decayedClaims,
     expiredClaims: dbStats.expiredClaims,
+    prunedNoiseClaims: dbStats.prunedNoiseClaims,
     deduplicatedClaims: dbStats.deduplicatedClaims,
     demotedCoreClaims: dbStats.demotedCoreClaims,
     cleanedStreams: dbStats.cleanedStreams,

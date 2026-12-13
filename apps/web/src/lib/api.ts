@@ -6,7 +6,9 @@ import {
 } from '@ailora/protocol';
 import type { OutboxDispatchResult } from '@ailora/core';
 import type {
+  ActiveStreamSnapshot,
   ApprovalItem,
+  ApprovalPolicyState,
   AttentionCapsulePayload,
   BoardRecord,
   BuiltInSopId,
@@ -18,6 +20,7 @@ import type {
   FsFilePreview,
   GoalDetailPayload,
   GoalRecord,
+  HousekeepingReport,
   IdentityDocRecord,
   LibraryItemRecord,
   LocaleCode,
@@ -26,6 +29,7 @@ import type {
   ModelStudioConfig,
   PairingInvitePayload,
   PresetAvatarId,
+  ApiProtocol,
   ProviderKind,
   ReasoningEffort,
   RequestEntry,
@@ -34,11 +38,14 @@ import type {
   RunRecord,
   SearchResultPayload,
   SparkRecord,
+  SystemResetResult,
   ThreadRecord,
   TierCatalogConfig,
   UiPrefs,
-  UsageSummaryItem,
+  UsageBreakdownPayload,
+  UsageRange,
   UserStateRecord,
+  VaultCredentialsPayload,
 } from './types.js';
 
 export class ApiRequestError extends Error {
@@ -181,7 +188,11 @@ export const ailoraApi = {
     threadId: string,
     cursor?: string,
     limit = 60,
-  ): Promise<{ items: MessageRecord[]; next_cursor: string | null }> {
+  ): Promise<{
+    items: MessageRecord[];
+    next_cursor: string | null;
+    active_stream?: ActiveStreamSnapshot | null | undefined;
+  }> {
     const qs = new URLSearchParams({ limit: String(limit) });
     if (cursor) qs.set('cursor', cursor);
     return requestJson(`/api/threads/${encodeURIComponent(threadId)}/messages?${qs.toString()}`);
@@ -202,9 +213,11 @@ export const ailoraApi = {
     replyMessage?: MessageRecord | undefined;
     run?: RunRecord | undefined;
   }> {
+    const body = JSON.stringify(input);
     return requestJson(`/api/threads/${encodeURIComponent(threadId)}/messages`, {
       method: 'POST',
-      body: JSON.stringify(input),
+      body,
+      ...(body.length < 32_768 ? { keepalive: true } : {}),
     });
   },
 
@@ -313,6 +326,27 @@ export const ailoraApi = {
     return requestJson(`/api/approvals/${encodeURIComponent(id)}/decide`, {
       method: 'POST',
       body: JSON.stringify(input),
+    });
+  },
+
+  revokeApproval(id: string): Promise<ApprovalItem> {
+    return requestJson(`/api/approvals/${encodeURIComponent(id)}/revoke`, {
+      method: 'POST',
+    });
+  },
+
+  getApprovalPolicy(): Promise<ApprovalPolicyState> {
+    return requestJson('/api/approval-policy');
+  },
+
+  patchApprovalPolicy(patch: {
+    web_fetch?: 'auto' | 'ask' | undefined;
+    workspace_write?: 'auto' | 'ask' | undefined;
+    sandbox_exec?: 'ask' | 'allow' | undefined;
+  }): Promise<ApprovalPolicyState> {
+    return requestJson('/api/approval-policy', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
     });
   },
 
@@ -464,14 +498,24 @@ export const ailoraApi = {
     memory_paused?: boolean | undefined;
     theme_id?: string | undefined;
     font_scale?: FontScale | undefined;
+    quiet_hours_enabled?: boolean | undefined;
     quiet_hours_start?: string | undefined;
     quiet_hours_end?: string | undefined;
+    proactive_reminders_enabled?: boolean | undefined;
     max_proactive_per_day?: number | undefined;
   }): Promise<{ ok: boolean; ui_prefs?: UiPrefs }> {
     return requestJson('/api/settings', {
       method: 'PATCH',
       body: JSON.stringify(input),
     });
+  },
+
+  getVaultCredentials(): Promise<VaultCredentialsPayload> {
+    return requestJson('/api/vault/credentials');
+  },
+
+  runHousekeeping(): Promise<{ ok: boolean; report: HousekeepingReport }> {
+    return requestJson('/api/steward/housekeeping', { method: 'POST' });
   },
 
   getCharacter(): Promise<CharacterViewState> {
@@ -568,6 +612,7 @@ export const ailoraApi = {
   testModelConnection(input?: {
     profile_id?: string | undefined;
     provider?: ProviderKind | undefined;
+    api_protocol?: ApiProtocol | undefined;
     model_id?: string | undefined;
     credential_handle?: string | undefined;
     api_key?: string | undefined;
@@ -587,8 +632,15 @@ export const ailoraApi = {
     });
   },
 
-  getUsageSummary(): Promise<{ items: UsageSummaryItem[] }> {
-    return requestJson('/api/usage/summary');
+  getUsageBreakdown(range: UsageRange = '30d'): Promise<UsageBreakdownPayload> {
+    return requestJson(`/api/usage/summary?range=${encodeURIComponent(range)}`);
+  },
+
+  systemReset(input: { confirm: 'RESET'; keep_models: boolean }): Promise<SystemResetResult> {
+    return requestJson('/api/system/reset', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
   },
 
   listRoutines(): Promise<{ built_in_sops: BuiltInSopSummary[]; routines: RoutineRecord[] }> {

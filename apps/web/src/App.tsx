@@ -14,6 +14,8 @@ import {
   THEME_PREF_STORAGE_KEY,
 } from './lib/theme.js';
 import type {
+  ApprovalItem,
+  ApprovalPolicyState,
   BoardRecord,
   CharacterAvatarConfig,
   CompanionTab,
@@ -34,7 +36,10 @@ import type {
   RunRecord,
   ThreadRecord,
   UiPrefs,
+  UsageBreakdownPayload,
+  UsageRange,
   UserStateRecord,
+  VaultCredentialsPayload,
   WorkspaceView,
 } from './lib/types.js';
 import { AiloraWsMultiplexer, type WsConnectionStatus } from './lib/ws-multiplexer.js';
@@ -124,6 +129,58 @@ function isWithinQuietHours(startHHMM: string, endHHMM: string, timeZone: string
 }
 
 const SPLIT_LEFT_STORAGE_KEY = 'ailora_split_left_pct';
+const PENDING_SENDS_STORAGE_KEY = 'ailora_pending_sends_v1';
+
+interface PendingSendMirror {
+  readonly client_mutation_id: string;
+  readonly thread_id: string;
+  readonly text: string;
+  readonly attachments?: readonly { readonly library_item_id: string }[] | undefined;
+  readonly content_json: string;
+  readonly created_at: string;
+}
+
+function readPendingSends(): PendingSendMirror[] {
+  try {
+    const raw = window.sessionStorage.getItem(PENDING_SENDS_STORAGE_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw) as unknown;
+    if (!Array.isArray(arr)) return [];
+    const cutoff = Date.now() - 120_000;
+    return arr.filter(
+      (x): x is PendingSendMirror =>
+        Boolean(x) &&
+        typeof x === 'object' &&
+        typeof (x as PendingSendMirror).client_mutation_id === 'string' &&
+        typeof (x as PendingSendMirror).thread_id === 'string' &&
+        Date.parse((x as PendingSendMirror).created_at) >= cutoff,
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writePendingSends(items: readonly PendingSendMirror[]): void {
+  try {
+    if (items.length === 0) {
+      window.sessionStorage.removeItem(PENDING_SENDS_STORAGE_KEY);
+    } else {
+      window.sessionStorage.setItem(PENDING_SENDS_STORAGE_KEY, JSON.stringify(items.slice(-12)));
+    }
+  } catch {
+    // ignore sessionStorage blocks
+  }
+}
+
+function addPendingSendMirror(entry: PendingSendMirror): void {
+  const cur = readPendingSends().filter((x) => x.client_mutation_id !== entry.client_mutation_id);
+  writePendingSends([...cur, entry]);
+}
+
+function removePendingSendMirror(mutationId: string): void {
+  const cur = readPendingSends().filter((x) => x.client_mutation_id !== mutationId);
+  writePendingSends(cur);
+}
 
 function getSavedSplitPct(): number {
   try {
@@ -154,8 +211,10 @@ export function App() {
   );
   const [uiPrefs, setUiPrefs] = useState<UiPrefs>(() => ({
     font_scale: applyFontScale(getSavedFontScale()),
+    quiet_hours_enabled: true,
     quiet_hours_start: '23:00',
     quiet_hours_end: '07:30',
+    proactive_reminders_enabled: true,
     max_proactive_per_day: 3,
   }));
   const [userState, setUserState] = useState<UserStateRecord>({
@@ -218,6 +277,11 @@ export function App() {
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
   const [latestInvite, setLatestInvite] = useState<PairingInvitePayload | null>(null);
   const [modelConfig, setModelConfig] = useState<ModelConfigState | null>(null);
+  const [vaultCredentials, setVaultCredentials] = useState<VaultCredentialsPayload | null>(null);
+  const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicyState | null>(null);
+  const [approvalsList, setApprovalsList] = useState<ApprovalItem[]>([]);
+  const [usageBreakdown, setUsageBreakdown] = useState<UsageBreakdownPayload | null>(null);
+  const [usageRange, setUsageRange] = useState<UsageRange>('30d');
 
   // Modals & readers
   const [searchOpen, setSearchOpen] = useState(false);
@@ -244,6 +308,9 @@ export function App() {
   const refreshTimersRef = useRef<Map<string, number>>(new Map());
   const inspectRunIdRef = useRef<string | null>(null);
   const activeThreadIdRef = useRef(activeThreadId);
+  const sendingRef = useRef(sending);
+  const messagesFetchSeqRef = useRef(0);
+  const replayedMirrorIdsRef = useRef<Set<string>>(new Set());
   const sinceSeqRef = useRef(0);
   const outboxRef = useRef<WebOutboxService | null>(null);
   if (!outboxRef.current) {
@@ -253,6 +320,10 @@ export function App() {
   useEffect(() => {
     activeThreadIdRef.current = activeThreadId;
   }, [activeThreadId]);
+
+  useEffect(() => {
+    sendingRef.current = sending;
+  }, [sending]);
 
   useEffect(() => {
     inspectRunIdRef.current = inspectRunDetail?.run.id ?? null;
@@ -353,9 +424,121 @@ export function App() {
   }, [companionPanelOpen, inspectRunDetail, openDocKey, searchOpen, settingsOpen]);
 
   const loadMessagesForThread = useCallback(async (threadId: string) => {
+    const fetchSeq = ++messagesFetchSeqRef.current;
     try {
-      const res = await ailoraApi.listMessages(threadId);
-      setMessages(res.items);
+      const [res, queuedOutbox] = await Promise.all([
+        ailoraApi.listMessages(threadId),
+        outboxRef.current?.list().catch(() => []) ?? Promise.resolve([]),
+      ]);
+      if (fetchSeq !== messagesFetchSeqRef.current || activeThreadIdRef.current !== threadId) {
+        return;
+      }
+
+      const confirmedMuts = new Set<string>();
+      for (const m of res.items) {
+        if (m.client_mutation_id) confirmedMuts.add(m.client_mutation_id);
+      }
+
+      // Clean confirmed items from sessionStorage recovery mirror
+      const mirrors = readPendingSends();
+      const unconfirmedMirrors = mirrors.filter((m) => !confirmedMuts.has(m.client_mutation_id));
+      if (unconfirmedMirrors.length !== mirrors.length) {
+        writePendingSends(unconfirmedMirrors);
+      }
+
+      const queuedMuts = new Set(queuedOutbox.map((q) => q.mutation.client_mutation_id));
+      const extras: MessageRecord[] = [];
+      for (const q of queuedOutbox) {
+        if (
+          q.mutation.entity_type === 'message' &&
+          q.mutation.op === 'create' &&
+          String(q.mutation.payload.thread_id ?? 'thread_main') === threadId &&
+          !confirmedMuts.has(q.mutation.client_mutation_id)
+        ) {
+          extras.push({
+            id: `local_${q.mutation.client_mutation_id}`,
+            thread_id: threadId,
+            role: 'user',
+            content_json: JSON.stringify({ text: String(q.mutation.payload.text ?? '') }),
+            client_mutation_id: q.mutation.client_mutation_id,
+            run_id: null,
+            unread: 0,
+            created_at: q.mutation.created_at,
+            pending_sync: true,
+          });
+        }
+      }
+
+      for (const mir of unconfirmedMirrors) {
+        if (
+          mir.thread_id === threadId &&
+          !confirmedMuts.has(mir.client_mutation_id) &&
+          !queuedMuts.has(mir.client_mutation_id)
+        ) {
+          extras.push({
+            id: `local_${mir.client_mutation_id}`,
+            thread_id: threadId,
+            role: 'user',
+            content_json: mir.content_json,
+            client_mutation_id: mir.client_mutation_id,
+            run_id: null,
+            unread: 0,
+            created_at: mir.created_at,
+            pending_sync: true,
+          });
+          if (!sendingRef.current && !replayedMirrorIdsRef.current.has(mir.client_mutation_id)) {
+            replayedMirrorIdsRef.current.add(mir.client_mutation_id);
+            void ailoraApi
+              .postMessage(mir.thread_id, {
+                text: mir.text,
+                ...(mir.attachments && mir.attachments.length > 0
+                  ? { attachments: mir.attachments }
+                  : {}),
+                client_mutation_id: mir.client_mutation_id,
+              })
+              .then(() => {
+                removePendingSendMirror(mir.client_mutation_id);
+                void loadMessagesForThread(mir.thread_id);
+              })
+              .catch(() => {
+                replayedMirrorIdsRef.current.delete(mir.client_mutation_id);
+              });
+          }
+        }
+      }
+
+      setMessages((prev) => {
+        const seenMuts = new Set(confirmedMuts);
+        for (const e of extras) {
+          if (e.client_mutation_id) seenMuts.add(e.client_mutation_id);
+        }
+        const survivingLocals = prev.filter(
+          (m) =>
+            m.id.startsWith('local_') &&
+            m.thread_id === threadId &&
+            (!m.client_mutation_id || !seenMuts.has(m.client_mutation_id)),
+        );
+        return [...res.items, ...extras, ...survivingLocals];
+      });
+
+      if (res.active_stream) {
+        const snap = res.active_stream;
+        setStreamingByThread((prev) => {
+          const cur = prev[threadId] ?? '';
+          return {
+            ...prev,
+            [threadId]: cur.length > snap.text.length ? cur : snap.text,
+          };
+        });
+        setPresence((prev) => (prev === 'idle' ? (snap.text ? 'working' : 'thinking') : prev));
+      } else if (res.active_stream === null && !sendingRef.current) {
+        setStreamingByThread((prev) => {
+          if (!(threadId in prev)) return prev;
+          const next = { ...prev };
+          delete next[threadId];
+          return next;
+        });
+      }
     } catch {
       // Handled silently; sync loop retries if online
     }
@@ -740,7 +923,7 @@ export function App() {
 
   useEffect(() => {
     if (authStatus !== 'paired') return;
-    if (wsStatus === 'connected' && !hasActiveRun) return;
+    if (wsStatus === 'connected' && !hasActiveRun && !streamingText) return;
 
     const timer = window.setInterval(() => {
       void ailoraApi
@@ -905,6 +1088,7 @@ export function App() {
       setMessages((prev) => [...prev, optimistic]);
 
       const enqueueOffline = async () => {
+        removePendingSendMirror(mutationId);
         await outboxRef.current?.enqueue({
           client_mutation_id: mutationId,
           entity_type: 'message',
@@ -914,6 +1098,19 @@ export function App() {
         });
       };
 
+      const attachmentRefs =
+        attachmentsToSend.length > 0
+          ? attachmentsToSend.map((a) => ({ library_item_id: a.library_item_id }))
+          : undefined;
+      addPendingSendMirror({
+        client_mutation_id: mutationId,
+        thread_id: targetThreadId,
+        text,
+        ...(attachmentRefs ? { attachments: attachmentRefs } : {}),
+        content_json: optimistic.content_json,
+        created_at: optimistic.created_at,
+      });
+
       try {
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
           await enqueueOffline();
@@ -921,15 +1118,10 @@ export function App() {
         }
         await ailoraApi.postMessage(targetThreadId, {
           text,
-          ...(attachmentsToSend.length > 0
-            ? {
-                attachments: attachmentsToSend.map((a) => ({
-                  library_item_id: a.library_item_id,
-                })),
-              }
-            : {}),
+          ...(attachmentRefs ? { attachments: attachmentRefs } : {}),
           client_mutation_id: mutationId,
         });
+        removePendingSendMirror(mutationId);
         setStreamingByThread((prev) => {
           if (!(targetThreadId in prev)) return prev;
           const next = { ...prev };
@@ -972,6 +1164,7 @@ export function App() {
         ) {
           await enqueueOffline();
         } else {
+          removePendingSendMirror(mutationId);
           showTransientNote(err.message);
           setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
         }
@@ -1378,6 +1571,7 @@ export function App() {
     if (presence === 'done') return 'done';
     if (recording || composerTyping || presence === 'listening') return 'listening';
     if (
+      uiPrefs.quiet_hours_enabled &&
       isWithinQuietHours(uiPrefs.quiet_hours_start, uiPrefs.quiet_hours_end, userState.timezone)
     ) {
       return 'quiet';
@@ -1391,6 +1585,7 @@ export function App() {
     recording,
     sending,
     streamingText,
+    uiPrefs.quiet_hours_enabled,
     uiPrefs.quiet_hours_end,
     uiPrefs.quiet_hours_start,
     userState.timezone,
@@ -1509,6 +1704,22 @@ export function App() {
           void ailoraApi
             .listDevices()
             .then((r) => setDevices(r.items))
+            .catch(() => undefined);
+          void ailoraApi
+            .getVaultCredentials()
+            .then((v) => setVaultCredentials(v))
+            .catch(() => undefined);
+          void ailoraApi
+            .getApprovalPolicy()
+            .then((p) => setApprovalPolicy(p))
+            .catch(() => undefined);
+          void ailoraApi
+            .listApprovals()
+            .then((a) => setApprovalsList(a.items))
+            .catch(() => undefined);
+          void ailoraApi
+            .getUsageBreakdown(usageRange)
+            .then((u) => setUsageBreakdown(u))
             .catch(() => undefined);
         }}
         onSelectThread={handleSelectThread}
@@ -1903,7 +2114,6 @@ export function App() {
         displayName={displayName}
         themePref={themePref}
         locale={locale}
-        timezone={userState.timezone}
         uiPrefs={uiPrefs}
         liveVideoEnabled={liveVideoEnabled}
         isCustomAvatar={avatarConfig?.kind === 'custom_file'}
@@ -1912,6 +2122,11 @@ export function App() {
         currentDeviceId={currentDeviceId}
         latestInvite={latestInvite}
         modelConfig={modelConfig}
+        vaultCredentials={vaultCredentials}
+        approvalPolicy={approvalPolicy}
+        approvals={approvalsList}
+        usageBreakdown={usageBreakdown}
+        usageRange={usageRange}
         onClose={() => setSettingsOpen(false)}
         onSaveDisplayName={async (name) => {
           const updated = await ailoraApi.patchCharacter({ display_name: name });
@@ -1924,10 +2139,6 @@ export function App() {
         onSelectLocale={(loc) => {
           setUserState((prev) => ({ ...prev, locale: loc }));
           void ailoraApi.patchSettings({ locale: loc }).catch(() => undefined);
-        }}
-        onChangeTimezone={(tz) => {
-          setUserState((prev) => ({ ...prev, timezone: tz }));
-          void ailoraApi.patchSettings({ timezone: tz }).catch(() => undefined);
         }}
         onPatchUiPrefs={(patch) => {
           setUiPrefs((prev) => ({ ...prev, ...patch }));
@@ -1964,8 +2175,46 @@ export function App() {
             catalog: res.catalog,
             studio: res.studio,
           });
+          void ailoraApi
+            .getVaultCredentials()
+            .then((v) => setVaultCredentials(v))
+            .catch(() => undefined);
         }}
         onTestModel={(draft) => ailoraApi.testModelConnection(draft)}
+        onSaveCredential={async (handle, secret) => {
+          await ailoraApi.saveCredential(handle, secret);
+          const v = await ailoraApi.getVaultCredentials();
+          setVaultCredentials(v);
+        }}
+        onDeleteCredential={async (alias) => {
+          await ailoraApi.deleteCredential(alias);
+          const v = await ailoraApi.getVaultCredentials();
+          setVaultCredentials(v);
+        }}
+        onPatchApprovalPolicy={async (patch) => {
+          const next = await ailoraApi.patchApprovalPolicy(patch);
+          setApprovalPolicy(next);
+        }}
+        onRevokeApproval={async (id) => {
+          await ailoraApi.revokeApproval(id);
+          const [aRes, rRes] = await Promise.all([
+            ailoraApi.listApprovals(),
+            ailoraApi.listRequests(),
+          ]);
+          setApprovalsList(aRes.items);
+          setRequests(rRes.items);
+        }}
+        onRunHousekeeping={async () => {
+          const res = await ailoraApi.runHousekeeping();
+          const docs = await ailoraApi.listIdentityDocs().catch(() => null);
+          if (docs) setIdentityDocs(docs.items);
+          return res.report;
+        }}
+        onChangeUsageRange={async (nextRange) => {
+          setUsageRange(nextRange);
+          const u = await ailoraApi.getUsageBreakdown(nextRange);
+          setUsageBreakdown(u);
+        }}
         onExportBackup={async () => {
           const bundle = await ailoraApi.exportBackup();
           const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
@@ -1979,6 +2228,23 @@ export function App() {
         onRestoreBackup={async (bundle) => {
           await ailoraApi.restoreBackup(bundle);
           await hydrateDeskData();
+        }}
+        onSystemReset={async (input) => {
+          await ailoraApi.systemReset(input);
+          try {
+            window.sessionStorage.removeItem(PENDING_SENDS_STORAGE_KEY);
+          } catch {
+            // ignore
+          }
+          setMessages([]);
+          setStreamingByThread({});
+          setActiveBoardId(null);
+          setSelectedLibraryItemId(null);
+          setWorkspaceView('dialogue');
+          setSplitDocked(false);
+          setActiveThreadId('thread_main');
+          setSettingsOpen(false);
+          await hydrateDeskData('thread_main');
         }}
       />
 

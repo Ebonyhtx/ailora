@@ -200,14 +200,47 @@ export class IdentityAndMarkdownProjector {
     ].join('\n');
 
     const factLines: string[] = [];
+    const prefLines: string[] = [];
     let factCharBudget = 0;
+    let prefCharBudget = 0;
     for (const c of coreClaims) {
       const hasDate = /\b20\d{2}-\d{2}-\d{2}\b/.test(c.text);
       const datePrefix = !hasDate && c.created_at ? `[${c.created_at.slice(0, 10)}] ` : '';
       const line = `- ${datePrefix}${c.text}`;
-      if (factCharBudget + line.length > 5200 && factLines.length > 0) break;
-      factLines.push(line);
-      factCharBudget += line.length + 1;
+      if (c.topic === 'preference' || c.topic === 'rule') {
+        if (prefCharBudget + line.length <= 2400 || prefLines.length === 0) {
+          prefLines.push(line);
+          prefCharBudget += line.length + 1;
+        }
+      } else if (factCharBudget + line.length <= 4200 || factLines.length === 0) {
+        factLines.push(line);
+        factCharBudget += line.length + 1;
+      }
+    }
+
+    const activeGoals = this.db
+      .prepare(
+        `SELECT title, subtitle FROM goals
+         WHERE status = 'active'
+         ORDER BY created_at ASC, rowid ASC
+         LIMIT 12`,
+      )
+      .all() as Array<{ title: string; subtitle: string | null }>;
+    const activeRoutines = this.db
+      .prepare(
+        `SELECT title, cron_expr FROM routines
+         WHERE enabled = 1
+         ORDER BY created_at ASC, rowid ASC
+         LIMIT 8`,
+      )
+      .all() as Array<{ title: string; cron_expr: string }>;
+
+    const commitmentLines: string[] = [];
+    for (const g of activeGoals) {
+      commitmentLines.push(g.subtitle ? `- ${g.title}（${g.subtitle}）` : `- ${g.title}`);
+    }
+    for (const r of activeRoutines) {
+      commitmentLines.push(`- 约定：${r.title}（${r.cron_expr}）`);
     }
 
     const memoryMd = [
@@ -221,11 +254,15 @@ export class IdentityAndMarkdownProjector {
       '',
       '## 偏好与习惯',
       '',
-      '- 以中文为主，喜欢安静、直截了当又有人情味的回应。',
+      ...(prefLines.length > 0
+        ? prefLines
+        : ['- 以中文为主，喜欢安静、直截了当又有人情味的回应。']),
       '',
       '## 长期约定',
       '',
-      '- （写下的长期关注与习惯，会陆续汇总到这里）',
+      ...(commitmentLines.length > 0
+        ? commitmentLines
+        : ['- （写下的长期关注与习惯，会陆续汇总到这里）']),
       '',
     ].join('\n');
 

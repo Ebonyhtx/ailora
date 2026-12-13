@@ -374,4 +374,60 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('prunes low-signal noise claims during housekeeping and structures MEMORY.md into 3 sections', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const dataDir = mkdtempSync(join(tmpdir(), 'ailora-steward-proj-'));
+    try {
+      runMigrations(db);
+      const steward = new MemorySteward(db);
+      steward.upsertClaim({
+        topic: 'fact',
+        tier: 'core',
+        text: '先不设提醒',
+        sourceQuote: '先不设提醒',
+        salience: 0.9,
+      });
+      steward.upsertClaim({
+        topic: 'fact',
+        tier: 'core',
+        text: '用户在杭州开发个人工具',
+        sourceQuote: '我在杭州写工具',
+        salience: 0.9,
+      });
+      steward.upsertClaim({
+        topic: 'preference',
+        tier: 'core',
+        text: '喜欢素笺纸墨与柔和动画',
+        sourceQuote: '喜欢素笺纸墨',
+        salience: 0.9,
+      });
+
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO goals (id, kind, title, status, created_at, updated_at)
+           VALUES ('goal_1', 'goal', '每日读书笔记', 'active', '2026-12-12T08:00:00Z', '2026-12-12T08:00:00Z')`,
+        ).run();
+      });
+
+      const hk = runNightlyHousekeeping({ db, dataDir });
+      expect(hk.prunedNoiseClaims).toBeGreaterThanOrEqual(1);
+
+      const projector = new IdentityAndMarkdownProjector(db, steward);
+      projector.syncThreeIdentityDocs({ displayName: '清和' });
+      const memRow = db
+        .prepare("SELECT content_md FROM identity_docs WHERE doc_key = 'MEMORY.md'")
+        .get() as { content_md: string };
+      expect(memRow.content_md).toContain('## 已知事实');
+      expect(memRow.content_md).toContain('## 偏好与习惯');
+      expect(memRow.content_md).toContain('## 长期约定');
+      expect(memRow.content_md).toContain('用户在杭州开发个人工具');
+      expect(memRow.content_md).toContain('喜欢素笺纸墨与柔和动画');
+      expect(memRow.content_md).toContain('每日读书笔记');
+      expect(memRow.content_md).not.toContain('先不设提醒');
+    } finally {
+      db.close();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
 });

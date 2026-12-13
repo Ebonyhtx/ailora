@@ -22,10 +22,12 @@ import {
   createInteractionApp,
   createWorkspaceTools,
 } from '../interaction/index.js';
+import { createInteractionAgentTools } from '../interaction/tools.js';
 import { ModelGateway } from '../llm/index.js';
 import {
   BuiltInRunWorker,
   RunStore,
+  containsCspBlockedEval,
   extractCleanBoardHtml,
   sanitizeBoardHtml,
 } from '../orchestrator/index.js';
@@ -1156,6 +1158,169 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(oversizedPatch.status).toBe(400);
     } finally {
       h.cleanup();
+    }
+  });
+
+  it('supports create_or_update_app html_code, blocks CSP-unsafe eval/Function, and verifies Milestone 3 APIs (vault/policy/revoke/usage/reset)', async () => {
+    const ctx = setupLiveHarness();
+    try {
+      expect(containsCspBlockedEval('<script>eval("1+1")</script>')).toBe(true);
+      expect(containsCspBlockedEval('<script>new Function("return 2")()</script>')).toBe(true);
+      expect(containsCspBlockedEval('<script>function evalExpr(s){return 3}</script>')).toBe(false);
+      expect(
+        extractCleanBoardHtml('<!DOCTYPE html><html><head><style>.k{display:grid;'),
+      ).toBeNull();
+      expect(extractCleanBoardHtml('<style>.k{color:#111;}</style>')).toBeNull();
+
+      const tools = createInteractionAgentTools({
+        db: ctx.db,
+        dataDir: ctx.dir,
+        gateway: ctx.gateway,
+        threadId: 'thread_main',
+        traceId: 'tr_m3_tools',
+        flushEvents: () => undefined,
+      });
+      type ExecFn = (input: unknown) => Promise<unknown>;
+      const runTool = async (t: { execute?: unknown }, input: unknown) =>
+        await (t.execute as ExecFn)(input);
+
+      // 1. Rejects unsafe eval/Function html_code cleanly
+      const unsafeBoard = (await runTool(tools.create_or_update_app!, {
+        title: '不安全计算器',
+        purpose: '测试拦截',
+        html_code: '<div id="app">x</div><script>const v = eval("1+2");</script>',
+      })) as { ok: boolean; error?: string };
+      expect(unsafeBoard.ok).toBe(false);
+      expect(unsafeBoard.error).toContain('CSP');
+
+      // 2. Saves clean html_code verbatim AND persists library/${boardId}.html for read_collection_item
+      const validHtml =
+        '<main><h1>Calc</h1><div id="res">0</div></main><script>function evalExpr(s){return 1+2;}</script>';
+      const createdBoard = (await runTool(tools.create_or_update_app!, {
+        title: '极简计算器',
+        purpose: '纯算法四则运算',
+        html_code: validHtml,
+      })) as { ok: boolean; board_id: string; library_item_id: string };
+      expect(createdBoard.ok).toBe(true);
+      expect(
+        readFileSync(join(ctx.dir, 'library', `${createdBoard.board_id}.html`), 'utf8'),
+      ).toContain('evalExpr');
+      const readBack = (await runTool(tools.read_collection_item!, {
+        item_id: createdBoard.board_id,
+      })) as { content?: string };
+      expect(readBack.content).toContain('evalExpr');
+      const readBackLib = (await runTool(tools.read_collection_item!, {
+        item_id: createdBoard.library_item_id,
+      })) as { content?: string };
+      expect(readBackLib.content).toContain('evalExpr');
+
+      // 3. Fallback calculator app contains zero Function()/eval() and keeps evalExpr parser
+      const offlineCtx = setupLiveHarness();
+      try {
+        const fallbackGw = new ModelGateway({
+          db: offlineCtx.db,
+          vault: offlineCtx.vault,
+          catalog: {},
+          resolveLanguageModel: () =>
+            new MockLanguageModelV4({
+              doGenerate: async () => ({
+                content: [{ type: 'text', text: 'plain text without html' }],
+                finishReason: { unified: 'stop', raw: 'stop' },
+                usage: {
+                  inputTokens: { total: 5, noCache: 5, cacheRead: 0, cacheWrite: 0 },
+                  outputTokens: { total: 5, text: 5, reasoning: 0 },
+                },
+                warnings: [],
+              }),
+            }),
+        });
+        const offlineTools = createInteractionAgentTools({
+          db: offlineCtx.db,
+          dataDir: offlineCtx.dir,
+          gateway: fallbackGw,
+          threadId: 'thread_main',
+          traceId: 'tr_calc_fb',
+          flushEvents: () => undefined,
+        });
+        const fallbackCalc = (await runTool(offlineTools.create_or_update_app!, {
+          title: '桌面计算器',
+          purpose: '可交互四则计算器',
+        })) as { ok: boolean; board_id: string };
+        expect(fallbackCalc.ok).toBe(true);
+        const calcDiskHtml = readFileSync(
+          join(offlineCtx.dir, 'library', `${fallbackCalc.board_id}.html`),
+          'utf8',
+        );
+        expect(containsCspBlockedEval(calcDiskHtml)).toBe(false);
+        expect(calcDiskHtml).toContain('evalExpr');
+      } finally {
+        offlineCtx.cleanup();
+      }
+
+      // 4. Safe Vault credentials listing + custom secret save/delete
+      await ctx.app.request('/api/models/credentials', {
+        method: 'PUT',
+        headers: ctx.headers,
+        body: JSON.stringify({ handle: 'cred://my_token', secret: 'secret-value-xyz' }),
+      });
+      const vaultListRes = await ctx.app.request('/api/vault/credentials', {
+        headers: ctx.headers,
+      });
+      expect(vaultListRes.status).toBe(200);
+      const vaultBody = (await vaultListRes.json()) as {
+        vault_unlocked: boolean;
+        items: Array<{ handle: string; kind: string }>;
+      };
+      expect(vaultBody.vault_unlocked).toBe(true);
+      expect(
+        vaultBody.items.some((x) => x.handle === 'cred://my_token' && x.kind === 'custom'),
+      ).toBe(true);
+
+      // 5. Approval policy boundaries & red-line locks
+      const policyPatchRes = await ctx.app.request('/api/approval-policy', {
+        method: 'PATCH',
+        headers: ctx.headers,
+        body: JSON.stringify({ web_fetch: 'ask', sandbox_exec: 'allow' }),
+      });
+      expect(policyPatchRes.status).toBe(200);
+      const patchedPolicy = (await policyPatchRes.json()) as Record<string, string>;
+      expect(patchedPolicy.web_fetch).toBe('ask');
+      expect(patchedPolicy.sandbox_exec).toBe('allow');
+      expect(patchedPolicy.external_message).toBe('always_ask');
+      expect(patchedPolicy.payment_and_delete).toBe('always_once');
+
+      // 6. Usage breakdown with range + Housekeeping endpoint
+      const usageRes = await ctx.app.request('/api/usage/summary?range=30d', {
+        headers: ctx.headers,
+      });
+      expect(usageRes.status).toBe(200);
+      const usageJson = (await usageRes.json()) as {
+        range: string;
+        totals: { calls: number; cache_hit_rate: number };
+        by_plane: unknown[];
+      };
+      expect(usageJson.range).toBe('30d');
+      expect(Array.isArray(usageJson.by_plane)).toBe(true);
+
+      const hkRes = await ctx.app.request('/api/steward/housekeeping', {
+        method: 'POST',
+        headers: ctx.headers,
+      });
+      expect(hkRes.status).toBe(200);
+
+      // 7. System reset (keep_models=true then false)
+      const resetKeepRes = await ctx.app.request('/api/system/reset', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({ confirm: 'RESET', keep_models: true }),
+      });
+      expect(resetKeepRes.status).toBe(200);
+      const threadsAfterReset = (await (
+        await ctx.app.request('/api/threads', { headers: ctx.headers })
+      ).json()) as { items: Array<{ id: string }> };
+      expect(threadsAfterReset.items.map((t) => t.id)).toEqual(['thread_main']);
+    } finally {
+      ctx.cleanup();
     }
   });
 });

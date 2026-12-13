@@ -28,6 +28,8 @@
     "stage:website": "node scripts/stage-website.mjs",
     "deploy:website": "node scripts/stage-website.mjs && npx -y cf@1.1.0 deploy _site",
     "verify": "node scripts/check-public-repo.mjs && node scripts/check-boundaries.mjs && node scripts/check-foundation.mjs",
+    "e2e:live": "node scripts/e2e-live.mjs --mode=live",
+    "e2e:smoke": "node scripts/e2e-live.mjs --mode=smoke",
     "eval": "echo \"Promptfoo deterministic golden eval suite will run here once apps/server is scaffolded.\""
   },
   "devDependencies": {
@@ -37,6 +39,7 @@
     "eslint-import-resolver-typescript": "^4.0.0",
     "eslint-plugin-boundaries": "^5.0.0",
     "globals": "^16.0.0",
+    "playwright-core": "^1.66.0",
     "prettier": "^3.0.0",
     "turbo": "^2.0.0",
     "typescript": "^5.8.0",

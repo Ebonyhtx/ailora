@@ -1,5 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -37,6 +45,7 @@ import { BUILT_IN_SOPS, RoutineScheduler, type RunStore } from '../orchestrator/
 import {
   loadCharacterState,
   restoreDefaultCompanionAvatar,
+  runNightlyHousekeeping,
   updateCharacterState,
   type AttentionTriageEngine,
   type IdentityAndMarkdownProjector,
@@ -166,6 +175,7 @@ const SettingsPatchSchema = z
     theme_id: z.string().optional(),
     custom_palette: z.record(z.string()).optional(),
     font_scale: z.enum(['compact', 'comfortable', 'large']).optional(),
+    quiet_hours_enabled: z.boolean().optional(),
     quiet_hours_start: z
       .string()
       .regex(/^\d{2}:\d{2}$/)
@@ -174,7 +184,18 @@ const SettingsPatchSchema = z
       .string()
       .regex(/^\d{2}:\d{2}$/)
       .optional(),
+    proactive_reminders_enabled: z.boolean().optional(),
     max_proactive_per_day: z.number().int().min(1).max(12).optional(),
+  })
+  .strict();
+
+const ApprovalPolicyPatchSchema = z
+  .object({
+    web_fetch: z.enum(['auto', 'ask']).optional(),
+    workspace_write: z.enum(['auto', 'ask']).optional(),
+    sandbox_exec: z.enum(['ask', 'allow']).optional(),
+    external_message: z.literal('always_ask').optional(),
+    payment_and_delete: z.literal('always_once').optional(),
   })
   .strict();
 
@@ -250,6 +271,7 @@ const TestModelRequestSchema = z
 const UiPrefsSchema = z
   .object({
     font_scale: z.enum(['compact', 'comfortable', 'large']).default('comfortable'),
+    quiet_hours_enabled: z.boolean().default(true),
     quiet_hours_start: z
       .string()
       .regex(/^\d{2}:\d{2}$/)
@@ -258,9 +280,40 @@ const UiPrefsSchema = z
       .string()
       .regex(/^\d{2}:\d{2}$/)
       .default('07:30'),
+    proactive_reminders_enabled: z.boolean().default(true),
     max_proactive_per_day: z.number().int().min(1).max(12).default(3),
   })
   .strict();
+
+interface ApprovalPolicyState {
+  readonly web_fetch: 'auto' | 'ask';
+  readonly workspace_write: 'auto' | 'ask';
+  readonly sandbox_exec: 'ask' | 'allow';
+  readonly external_message: 'always_ask';
+  readonly payment_and_delete: 'always_once';
+}
+
+const DEFAULT_APPROVAL_POLICY: ApprovalPolicyState = {
+  web_fetch: 'auto',
+  workspace_write: 'auto',
+  sandbox_exec: 'ask',
+  external_message: 'always_ask',
+  payment_and_delete: 'always_once',
+};
+
+function loadApprovalPolicy(db: DatabaseSync): ApprovalPolicyState {
+  const row = db.prepare("SELECT value FROM system_meta WHERE key = 'approval_policy_v1'").get() as
+    { value: string } | undefined;
+  if (!row) return DEFAULT_APPROVAL_POLICY;
+  const parsed = safeJsonParse<Partial<ApprovalPolicyState>>(row.value);
+  return {
+    web_fetch: parsed.web_fetch === 'ask' ? 'ask' : 'auto',
+    workspace_write: parsed.workspace_write === 'ask' ? 'ask' : 'auto',
+    sandbox_exec: parsed.sandbox_exec === 'allow' ? 'allow' : 'ask',
+    external_message: 'always_ask',
+    payment_and_delete: 'always_once',
+  };
+}
 
 const RollbackBodySchema = z
   .object({
@@ -317,7 +370,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   app.use('*', async (c, next) => {
     const traceId = c.req.header('x-trace-id') ?? `tr_${randomUUID()}`;
     c.set('traceId', traceId);
-    const start = Date.now();
+    const start = performance.now();
     await next();
     const resHeaders = c.res.headers;
     resHeaders.set('X-Content-Type-Options', 'nosniff');
@@ -330,7 +383,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       method: c.req.method,
       path: c.req.path,
       status: c.res.status,
-      duration_ms: Date.now() - start,
+      duration_ms: Math.max(0, Math.round(performance.now() - start)),
     });
   });
 
@@ -654,6 +707,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     return c.json({
       items: [...rows].reverse(),
       next_cursor: rows.length === parsedQuery.limit && last ? String(last._cursor) : null,
+      active_stream: deps.router.getActiveStreamSnapshot(id),
     });
   });
 
@@ -821,6 +875,48 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const updated = deps.approvalGate.decideApproval(c.req.param('id'), body);
     deps.wsHub.flushPendingEvents();
     return c.json(updated);
+  });
+
+  app.post('/api/approvals/:id/revoke', (c) => {
+    const session = c.get('session');
+    const updated = deps.approvalGate.revokeApproval(
+      c.req.param('id'),
+      session?.deviceId ?? 'user',
+    );
+    deps.wsHub.flushPendingEvents();
+    return c.json(updated);
+  });
+
+  app.get('/api/approval-policy', (c) => c.json(loadApprovalPolicy(deps.db)));
+
+  app.patch('/api/approval-policy', async (c) => {
+    const body = await parseJsonRequest(c, ApprovalPolicyPatchSchema);
+    const cur = loadApprovalPolicy(deps.db);
+    const next: ApprovalPolicyState = {
+      web_fetch: body.web_fetch ?? cur.web_fetch,
+      workspace_write: body.workspace_write ?? cur.workspace_write,
+      sandbox_exec: body.sandbox_exec ?? cur.sandbox_exec,
+      external_message: 'always_ask',
+      payment_and_delete: 'always_once',
+    };
+    const nowIso = new Date().toISOString();
+    withImmediateTx(deps.db, () => {
+      deps.db
+        .prepare(
+          `INSERT INTO system_meta (key, value, updated_at) VALUES ('approval_policy_v1', ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+        )
+        .run(JSON.stringify(next), nowIso);
+      appendAuditLog(deps.db, {
+        actor: c.get('session')?.deviceId ?? 'user',
+        plane: 'approval',
+        action: 'approval.policy.updated',
+        targetRef: 'approval_policy_v1',
+        metadata: { ...next },
+        timestamp: nowIso,
+      });
+    });
+    return c.json(next);
   });
 
   app.post('/api/cards/:id/interact', (c) => {
@@ -1684,10 +1780,16 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const nextPrefs = UiPrefsSchema.parse({
       ...currentPrefs,
       ...(body.font_scale !== undefined ? { font_scale: body.font_scale } : {}),
+      ...(body.quiet_hours_enabled !== undefined
+        ? { quiet_hours_enabled: body.quiet_hours_enabled }
+        : {}),
       ...(body.quiet_hours_start !== undefined
         ? { quiet_hours_start: body.quiet_hours_start }
         : {}),
       ...(body.quiet_hours_end !== undefined ? { quiet_hours_end: body.quiet_hours_end } : {}),
+      ...(body.proactive_reminders_enabled !== undefined
+        ? { proactive_reminders_enabled: body.proactive_reminders_enabled }
+        : {}),
       ...(body.max_proactive_per_day !== undefined
         ? { max_proactive_per_day: body.max_proactive_per_day }
         : {}),
@@ -1724,8 +1826,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       }
       if (
         body.font_scale !== undefined ||
+        body.quiet_hours_enabled !== undefined ||
         body.quiet_hours_start !== undefined ||
         body.quiet_hours_end !== undefined ||
+        body.proactive_reminders_enabled !== undefined ||
         body.max_proactive_per_day !== undefined
       ) {
         deps.db
@@ -1845,6 +1949,40 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       catalog: deps.gateway.getCatalog(),
       studio: deps.gateway.getStudioConfig(),
     });
+  });
+
+  app.get('/api/vault/credentials', (c) => {
+    const status = deps.gateway.getVaultStatus();
+    const studio = deps.gateway.getStudioConfig();
+    const studioHandles = new Set(studio.profiles.map((p) => p.credentialHandle));
+    if (studio.mediaGeneration?.credentialHandle) {
+      studioHandles.add(studio.mediaGeneration.credentialHandle);
+    }
+    const KNOWN_MODEL_ALIASES = new Set(['openai', 'anthropic', 'google', 'custom', 'media_gen']);
+    return c.json({
+      vault_unlocked: status.vault_unlocked,
+      items: status.configured_handles.map((handle) => {
+        const alias = handle.replace(/^cred:\/\//, '');
+        const isModel =
+          handle.startsWith('cred://prof_') ||
+          KNOWN_MODEL_ALIASES.has(alias) ||
+          studioHandles.has(handle);
+        return {
+          handle,
+          alias,
+          kind: isModel ? ('model' as const) : ('custom' as const),
+        };
+      }),
+    });
+  });
+
+  app.post('/api/steward/housekeeping', (c) => {
+    const report = runNightlyHousekeeping({ db: deps.db, dataDir: workspaceDataDir });
+    deps.projector.syncThreeIdentityDocs({
+      displayName: loadCharacterState(deps.db).character.display_name,
+    });
+    deps.wsHub.flushPendingEvents();
+    return c.json({ ok: true, report });
   });
 
   app.post('/api/models/vault/unlock', async (c) => {
@@ -2067,16 +2205,48 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   });
 
   app.get('/api/backup/export', (c) => {
+    const rawLibRows = deps.db
+      .prepare('SELECT * FROM library_items WHERE deleted_at IS NULL')
+      .all() as Array<Record<string, unknown>>;
+    const libraryWithContent = rawLibRows.map((row) => {
+      const storagePath = typeof row['storage_path'] === 'string' ? row['storage_path'] : '';
+      let contentB64: string | undefined;
+      if (storagePath) {
+        try {
+          const safe = resolveSafeDataPath(workspaceDataDir, storagePath);
+          if (existsSync(safe.absPath)) {
+            const st = statSync(safe.absPath);
+            if (st.isFile() && st.size <= 256 * 1024) {
+              contentB64 = readFileSync(safe.absPath).toString('base64');
+            }
+          }
+        } catch {
+          // Skip missing or non-regular files cleanly
+        }
+      }
+      return contentB64 !== undefined ? { ...row, content_b64: contentB64 } : row;
+    });
+
+    const themeMeta = deps.db
+      .prepare("SELECT value FROM system_meta WHERE key = 'theme_id'")
+      .get() as { value: string } | undefined;
+    const prefsRow = deps.db
+      .prepare("SELECT value FROM system_meta WHERE key = 'ui_prefs_v1'")
+      .get() as { value: string } | undefined;
+
     const snapshotData = {
       threads: deps.db.prepare('SELECT * FROM threads').all(),
       messages: deps.db.prepare('SELECT * FROM messages').all(),
       sparks: deps.db.prepare('SELECT * FROM sparks').all(),
       goals: deps.db.prepare('SELECT * FROM goals').all(),
       boards: deps.db.prepare('SELECT * FROM boards').all(),
+      library_items: libraryWithContent,
       claims: deps.db.prepare('SELECT * FROM claims').all(),
       identity_docs: deps.db.prepare('SELECT * FROM identity_docs').all(),
       routines: deps.db.prepare('SELECT * FROM routines').all(),
       character: loadCharacterState(deps.db),
+      theme_id: themeMeta?.value ?? 'cotton-paper',
+      ui_prefs: prefsRow ? safeJsonParse<Record<string, unknown>>(prefsRow.value) : null,
     };
     const serialized = JSON.stringify(snapshotData);
     const sha256 = createHash('sha256').update(serialized, 'utf8').digest('hex');
@@ -2102,8 +2272,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
               sparks: z.array(z.record(z.unknown())).default([]),
               goals: z.array(z.record(z.unknown())).default([]),
               boards: z.array(z.record(z.unknown())).default([]),
+              library_items: z.array(z.record(z.unknown())).default([]),
               claims: z.array(z.record(z.unknown())).default([]),
               identity_docs: z.array(z.record(z.unknown())).default([]),
+              routines: z.array(z.record(z.unknown())).default([]),
             })
             .passthrough(),
         })
@@ -2114,9 +2286,23 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const threads = body.data.threads ?? [];
     const messages = body.data.messages ?? [];
     const boards = body.data.boards ?? [];
+    const libraryItems = body.data.library_items ?? [];
     const sparks = body.data.sparks ?? [];
     const goals = body.data.goals ?? [];
     const identityDocs = body.data.identity_docs ?? [];
+    const routines = body.data.routines ?? [];
+
+    for (const item of libraryItems) {
+      const storagePath = typeof item['storage_path'] === 'string' ? item['storage_path'] : '';
+      const contentB64 = typeof item['content_b64'] === 'string' ? item['content_b64'] : '';
+      if (storagePath && contentB64) {
+        try {
+          writeLibraryFile(workspaceDataDir, storagePath, Buffer.from(contentB64, 'base64'));
+        } catch {
+          // Ignore unsafe path entries cleanly
+        }
+      }
+    }
 
     withImmediateTx(deps.db, () => {
       for (const t of threads) {
@@ -2171,6 +2357,26 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         } catch {
           // Ignore non-JSON body
         }
+      }
+      for (const item of libraryItems) {
+        deps.db
+          .prepare(
+            `INSERT INTO library_items (id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET title = excluded.title, bytes = excluded.bytes`,
+          )
+          .run(
+            String(item['id']),
+            (item['source_run_id'] as string | null) ?? null,
+            String(item['title'] ?? 'Restored Item'),
+            String(item['artifact_kind'] ?? 'file'),
+            String(item['mime_type'] ?? 'application/octet-stream'),
+            String(item['content_hash'] ?? ''),
+            String(item['storage_path'] ?? `library/${String(item['id'])}`),
+            Number(item['bytes'] ?? 0),
+            String(item['tags_json'] ?? '[]'),
+            String(item['created_at'] ?? nowIso),
+          );
       }
       for (const b of boards) {
         deps.db
@@ -2229,6 +2435,25 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
             String(g['updated_at'] ?? nowIso),
           );
       }
+      for (const r of routines) {
+        deps.db
+          .prepare(
+            `INSERT INTO routines (id, title, cron_expr, sop_id, config_json, misfire_policy, enabled, next_run_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO NOTHING`,
+          )
+          .run(
+            String(r['id']),
+            String(r['title'] ?? 'Restored Routine'),
+            String(r['cron_expr'] ?? '0 8 * * *'),
+            String(r['sop_id'] ?? 'sop.digest.daily'),
+            String(r['config_json'] ?? '{}'),
+            String(r['misfire_policy'] ?? 'run_once'),
+            Number(r['enabled'] ?? 1),
+            String(r['next_run_at'] ?? nowIso),
+            String(r['created_at'] ?? nowIso),
+          );
+      }
       for (const doc of identityDocs) {
         deps.db
           .prepare(
@@ -2245,12 +2470,35 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
             String(doc['updated_at'] ?? nowIso),
           );
       }
+      if (typeof body.data['theme_id'] === 'string' && isThemeId(body.data['theme_id'])) {
+        deps.db
+          .prepare(
+            `INSERT INTO system_meta (key, value, updated_at) VALUES ('theme_id', ?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+          )
+          .run(body.data['theme_id'], nowIso);
+      }
+      if (body.data['ui_prefs'] && typeof body.data['ui_prefs'] === 'object') {
+        const parsedPrefs = UiPrefsSchema.safeParse(body.data['ui_prefs']);
+        if (parsedPrefs.success) {
+          deps.db
+            .prepare(
+              `INSERT INTO system_meta (key, value, updated_at) VALUES ('ui_prefs_v1', ?, ?)
+               ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+            )
+            .run(JSON.stringify(parsedPrefs.data), nowIso);
+        }
+      }
       appendAuditLog(deps.db, {
         actor: 'user',
         plane: 'interaction',
         action: 'backup.restored',
         targetRef: 'workspace',
-        metadata: { threads: threads.length, boards: boards.length },
+        metadata: {
+          threads: threads.length,
+          boards: boards.length,
+          library_items: libraryItems.length,
+        },
         timestamp: nowIso,
       });
       appendEventLog(deps.db, {
@@ -2265,9 +2513,133 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     return c.json({ ok: true, restored_at: nowIso });
   });
 
+  app.post('/api/system/reset', async (c) => {
+    const body = await parseJsonRequest(
+      c,
+      z
+        .object({
+          confirm: z.literal('RESET'),
+          keep_models: z.boolean().default(true),
+        })
+        .strict(),
+    );
+    const nowIso = new Date().toISOString();
+
+    withImmediateTx(deps.db, () => {
+      deps.db.exec(`
+        DELETE FROM thread_summaries;
+        DELETE FROM messages_fts;
+        DELETE FROM messages;
+        DELETE FROM active_streams;
+        DELETE FROM run_checkpoints;
+        DELETE FROM run_context;
+        DELETE FROM run_incidents;
+        DELETE FROM run_steps;
+        DELETE FROM runs;
+        DELETE FROM approvals;
+        DELETE FROM attention_queue;
+        DELETE FROM sparks;
+        DELETE FROM goals;
+        DELETE FROM boards;
+        DELETE FROM library_items;
+        DELETE FROM routines;
+        DELETE FROM claims_fts;
+        DELETE FROM claim_versions;
+        DELETE FROM claims;
+        DELETE FROM threads;
+      `);
+
+      deps.db
+        .prepare(
+          `INSERT INTO threads (id, kind, title, pinned, created_at, updated_at)
+           VALUES ('thread_main', 'main', '主线', 1, ?, ?)`,
+        )
+        .run(nowIso, nowIso);
+
+      deps.db
+        .prepare(
+          `UPDATE user_state
+           SET focus_mode = 'life', memory_paused = 0, interrupts_today = 0, updated_at = ?
+           WHERE id = 1`,
+        )
+        .run(nowIso);
+
+      deps.db
+        .prepare(
+          "DELETE FROM system_meta WHERE key IN ('character_config_v1', 'character_style_note_v1')",
+        )
+        .run();
+      if (!body.keep_models) {
+        deps.db
+          .prepare("DELETE FROM system_meta WHERE key IN ('llm_profiles_v1', 'llm_catalog_v1')")
+          .run();
+      }
+
+      deps.db.prepare('DELETE FROM identity_docs').run();
+      appendAuditLog(deps.db, {
+        actor: c.get('session')?.deviceId ?? 'user',
+        plane: 'interaction',
+        action: 'system.reset',
+        targetRef: 'workspace',
+        metadata: { keep_models: body.keep_models },
+        timestamp: nowIso,
+      });
+    });
+
+    for (const subdir of ['library', 'tasks', 'memory']) {
+      const target = join(workspaceDataDir, subdir);
+      if (existsSync(target)) {
+        rmSync(target, { recursive: true, force: true });
+      }
+    }
+
+    restoreDefaultCompanionAvatar(deps.db, nowIso);
+
+    if (!body.keep_models) {
+      await deps.gateway.updateStudioConfig({
+        profiles: [],
+        defaultProfileId: null,
+        assignments: {},
+        mediaGeneration: null,
+      });
+    }
+
+    deps.projector.syncThreeIdentityDocs({ displayName: 'Ailora' }, nowIso);
+    withImmediateTx(deps.db, () => {
+      appendEventLog(deps.db, {
+        eventType: 'settings.updated',
+        entityType: 'user_state',
+        entityId: '1',
+        payload: { reset_at: nowIso, keep_models: body.keep_models },
+        createdAt: nowIso,
+      });
+    });
+    deps.wsHub.flushPendingEvents();
+    return c.json({ ok: true, reset_at: nowIso, keep_models: body.keep_models });
+  });
+
   app.get('/api/usage/summary', (c) => {
     const since = c.req.query('since');
-    return c.json({ items: deps.gateway.getUsageSummary(since) });
+    const range = c.req.query('range');
+    let resolvedSince = since;
+    if (!resolvedSince && range && range !== 'all') {
+      const now = Date.now();
+      if (range === 'today') {
+        resolvedSince = `${new Date(now).toISOString().slice(0, 10)}T00:00:00.000Z`;
+      } else if (range === '7d') {
+        resolvedSince = new Date(now - 7 * 24 * 60 * 60 * 1000).toISOString();
+      } else if (range === '30d') {
+        resolvedSince = new Date(now - 30 * 24 * 60 * 60 * 1000).toISOString();
+      }
+    }
+    const breakdown = deps.gateway.getUsageBreakdown(resolvedSince);
+    return c.json({
+      range: range ?? (resolvedSince ? 'custom' : 'all'),
+      items: breakdown.by_model,
+      totals: breakdown.totals,
+      by_plane: breakdown.by_plane,
+      by_model: breakdown.by_model,
+    });
   });
 
   app.get('/api/sync/events', (c) => {

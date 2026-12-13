@@ -29,8 +29,10 @@ function makeDefaultApiFixtures() {
       theme_id: 'cotton-paper',
       ui_prefs: {
         font_scale: 'comfortable',
+        quiet_hours_enabled: true,
         quiet_hours_start: '00:00',
         quiet_hours_end: '00:00',
+        proactive_reminders_enabled: true,
         max_proactive_per_day: 3,
       },
     },
@@ -715,7 +717,7 @@ describe('Ailora v9.0 Web App', () => {
     expect(settingsDlg.textContent).not.toMatch(/Vault|cred:\/\/|Balanced|Fast & Cheap/i);
 
     fireEvent.click(within(settingsDlg).getByRole('tab', { name: '记忆与分寸' }));
-    expect(within(settingsDlg).getByText('夜间静谧时段')).toBeTruthy();
+    expect(within(settingsDlg).getByText('开启夜间静谧时段')).toBeTruthy();
 
     fireEvent.click(within(settingsDlg).getByRole('tab', { name: '设备与数据' }));
     expect(within(settingsDlg).getByText('当前设备')).toBeTruthy();
@@ -904,5 +906,121 @@ describe('Ailora v9.0 Web App', () => {
       return el as HTMLIFrameElement;
     });
     expect(reopenedIframe.getAttribute('srcdoc')).toContain('daily_check');
+  });
+
+  it('renders 6-tab SettingsDialog without Timezone UI and shows Security, Usage, and Reset flows', async () => {
+    const fixtures = makeDefaultApiFixtures();
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation(() => undefined);
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'disconnect').mockImplementation(() => undefined);
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/auth/session') return jsonResponse(fixtures.session);
+      if (url === '/api/settings') return jsonResponse(fixtures.settings);
+      if (url === '/api/character') return jsonResponse(fixtures.character);
+      if (url.startsWith('/api/threads?')) return jsonResponse({ items: fixtures.threads });
+      if (url.includes('/messages')) {
+        return jsonResponse({
+          items: fixtures.messagesByThread.thread_main ?? [],
+          next_cursor: null,
+          active_stream: null,
+        });
+      }
+      if (url === '/api/runs') return jsonResponse({ items: fixtures.runs });
+      if (url === '/api/requests') return jsonResponse({ items: fixtures.requests });
+      if (url === '/api/routines')
+        return jsonResponse({ built_in_sops: [], routines: fixtures.routines });
+      if (url === '/api/goals') return jsonResponse({ items: fixtures.goals });
+      if (url === '/api/boards') return jsonResponse({ items: fixtures.boards });
+      if (url === '/api/library') return jsonResponse({ items: fixtures.library });
+      if (url === '/api/identity/files') return jsonResponse({ items: fixtures.identityDocs });
+      if (url === '/api/devices') return jsonResponse({ items: fixtures.devices });
+      if (url === '/api/models/config') return jsonResponse(fixtures.modelConfig);
+      if (url === '/api/vault/credentials') {
+        return jsonResponse({
+          vault_unlocked: true,
+          items: [{ handle: 'cred://custom', alias: 'custom', kind: 'model' }],
+        });
+      }
+      if (url === '/api/approval-policy') {
+        return jsonResponse({
+          web_fetch: 'auto',
+          workspace_write: 'auto',
+          sandbox_exec: 'ask',
+          external_message: 'always_ask',
+          payment_and_delete: 'always_once',
+        });
+      }
+      if (url === '/api/approvals') return jsonResponse({ items: [] });
+      if (url.startsWith('/api/usage/summary')) {
+        return jsonResponse({
+          range: '30d',
+          items: [],
+          totals: {
+            calls: 4,
+            input_tokens: 1200,
+            output_tokens: 480,
+            cache_read_tokens: 600,
+            cache_hit_rate: 0.5,
+            cost_usd: 0.0123,
+          },
+          by_plane: [
+            {
+              plane: 'interaction',
+              calls: 4,
+              input_tokens: 1200,
+              output_tokens: 480,
+              cache_read_tokens: 600,
+              cost_usd: 0.0123,
+            },
+          ],
+          by_model: [],
+        });
+      }
+      if (url.startsWith('/api/sync/events')) return jsonResponse({ items: [], next_seq: 1 });
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText('昨夜案头归拢妥帖，只留一盏纸灯。')).toBeTruthy();
+    });
+    // Flex flow list ensures zero overlap for <=200 bubbles
+    expect(document.querySelector('.chat-flow-list')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    const dlg = document.querySelector('dialog.ailora-dialog-settings') as HTMLElement;
+    expect(dlg).toBeTruthy();
+    expect(within(dlg).queryByText('所在时区')).toBeNull();
+
+    // Models protocol & specs
+    fireEvent.click(within(dlg).getByRole('tab', { name: '模型与能力' }));
+    expect(within(dlg).getByText('请求协议标准')).toBeTruthy();
+
+    // Memory quiet/proactive switches & housekeeping button
+    fireEvent.click(within(dlg).getByRole('tab', { name: '记忆与分寸' }));
+    expect(within(dlg).getByText('开启夜间静谧时段')).toBeTruthy();
+    expect(within(dlg).getByText('立即整理记忆与缓存')).toBeTruthy();
+
+    // Security & Access tab
+    fireEvent.click(within(dlg).getByRole('tab', { name: '安全与权限' }));
+    await waitFor(() => {
+      expect(within(dlg).getByText('安全凭据箱')).toBeTruthy();
+      expect(within(dlg).getByText('严格逐次当面确认')).toBeTruthy();
+    });
+
+    // Usage tab
+    fireEvent.click(within(dlg).getByRole('tab', { name: '用量统计' }));
+    await waitFor(() => {
+      expect(within(dlg).getByText('50%')).toBeTruthy();
+      expect(within(dlg).getByText('日常对话与陪伴')).toBeTruthy();
+    });
+
+    // Devices & Reset tab
+    fireEvent.click(within(dlg).getByRole('tab', { name: '设备与数据' }));
+    expect(within(dlg).getByText('重置为初始状态')).toBeTruthy();
+    fireEvent.click(within(dlg).getByRole('button', { name: '清空并重新开始' }));
+    expect(within(dlg).getByRole('button', { name: '确认彻底重置' })).toBeTruthy();
   });
 });

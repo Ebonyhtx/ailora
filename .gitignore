@@ -46,6 +46,7 @@ Desktop.ini
 # Private Internal Documentation, Ideation Archives & Asset Prompts (LOCAL ONLY — NEVER PUBLISH)
 private-docs/
 .private/
+.ailora-e2e-runs/
 _site/
 .cloudflare/
 .wrangler/

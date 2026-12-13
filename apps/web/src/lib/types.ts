@@ -58,6 +58,12 @@ export interface MessageRecord {
   readonly pending_sync?: boolean | undefined;
 }
 
+export interface ActiveStreamSnapshot {
+  readonly stream_id: string;
+  readonly text: string;
+  readonly started_at: string;
+}
+
 export interface SparkRecord {
   readonly id: string;
   readonly content: string;
@@ -334,8 +340,10 @@ export interface ModelCapabilities {
 
 export interface UiPrefs {
   readonly font_scale: FontScale;
+  readonly quiet_hours_enabled: boolean;
   readonly quiet_hours_start: string;
   readonly quiet_hours_end: string;
+  readonly proactive_reminders_enabled: boolean;
   readonly max_proactive_per_day: number;
 }
 
@@ -415,6 +423,8 @@ export interface ModelConfigState {
   readonly studio?: ModelStudioConfig | undefined;
 }
 
+export type UsageRange = 'today' | '7d' | '30d' | 'all';
+
 export interface UsageSummaryItem {
   readonly plane: string;
   readonly provider: string;
@@ -422,7 +432,72 @@ export interface UsageSummaryItem {
   readonly calls: number;
   readonly inputTokens: number;
   readonly outputTokens: number;
+  readonly cacheReadTokens?: number | undefined;
   readonly costUsd: number;
+}
+
+export interface VaultCredentialItem {
+  readonly handle: string;
+  readonly alias: string;
+  readonly kind: 'model' | 'custom';
+}
+
+export interface VaultCredentialsPayload {
+  readonly vault_unlocked: boolean;
+  readonly items: readonly VaultCredentialItem[];
+}
+
+export interface ApprovalPolicyState {
+  readonly web_fetch: 'auto' | 'ask';
+  readonly workspace_write: 'auto' | 'ask';
+  readonly sandbox_exec: 'ask' | 'allow';
+  readonly external_message: 'always_ask';
+  readonly payment_and_delete: 'always_once';
+}
+
+export interface UsagePlaneBreakdownItem {
+  readonly plane: string;
+  readonly calls: number;
+  readonly input_tokens: number;
+  readonly output_tokens: number;
+  readonly cache_read_tokens: number;
+  readonly cost_usd: number;
+}
+
+export interface UsageBreakdownPayload {
+  readonly range: string;
+  readonly items: readonly UsageSummaryItem[];
+  readonly totals: {
+    readonly calls: number;
+    readonly input_tokens: number;
+    readonly output_tokens: number;
+    readonly cache_read_tokens: number;
+    readonly cache_hit_rate: number;
+    readonly cost_usd: number;
+  };
+  readonly by_plane: readonly UsagePlaneBreakdownItem[];
+  readonly by_model: readonly UsageSummaryItem[];
+}
+
+export interface HousekeepingReport {
+  readonly decayedClaims: number;
+  readonly expiredClaims: number;
+  readonly prunedNoiseClaims: number;
+  readonly deduplicatedClaims: number;
+  readonly demotedCoreClaims: number;
+  readonly cleanedStreams: number;
+  readonly cleanedInvites: number;
+  readonly deletedTaskDirs: number;
+  readonly deletedLogFiles: number;
+  readonly clearedCacheEntries: number;
+  readonly diskUsedRatio: number;
+  readonly writeProtected: boolean;
+}
+
+export interface SystemResetResult {
+  readonly ok: boolean;
+  readonly reset_at: string;
+  readonly keep_models: boolean;
 }
 
 export type BuiltInSopId = 'sop.digest.daily' | 'sop.review.weekly' | 'sop.library.triage';

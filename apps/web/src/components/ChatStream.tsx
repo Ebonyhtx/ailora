@@ -100,15 +100,20 @@ export function ChatStream({
     });
   }, [messages, dismissedIds, nowMs]);
 
+  const shouldVirtualize = visibleItems.length > 200;
+
   const rowVirtualizer = useVirtualizer({
-    count: visibleItems.length,
+    count: shouldVirtualize ? visibleItems.length : 0,
     getScrollElement: () => scrollRef.current,
+    getItemKey: (index) => visibleItems[index]?.id ?? index,
     estimateSize: () => 118,
-    overscan: 6,
+    gap: 18,
+    overscan: 8,
   });
 
-  const virtualItems = rowVirtualizer.getVirtualItems();
-  const totalVirtualSize = rowVirtualizer.getTotalSize();
+  const virtualItems = shouldVirtualize ? rowVirtualizer.getVirtualItems() : [];
+  const totalVirtualSize = shouldVirtualize ? rowVirtualizer.getTotalSize() : 0;
+  const lastVisibleId = visibleItems.at(-1)?.id ?? '';
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
@@ -130,14 +135,27 @@ export function ChatStream({
       el.scrollTop = el.scrollHeight;
       setShowScrollDown(false);
     }
-  }, [threadId, visibleItems.length, totalVirtualSize, streamingText, scrollTarget]);
+  }, [threadId, visibleItems.length, lastVisibleId, totalVirtualSize, streamingText, scrollTarget]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (nearBottomRef.current) {
+        el.scrollTop = el.scrollHeight;
+        setShowScrollDown(false);
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const jumpToBottom = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
     nearBottomRef.current = true;
     setShowScrollDown(false);
-    if (visibleItems.length > 0 && virtualItems.length > 0) {
+    if (shouldVirtualize && visibleItems.length > 0 && virtualItems.length > 0) {
       rowVirtualizer.scrollToIndex(visibleItems.length - 1, { align: 'end' });
     }
     const snap = () => {
@@ -147,15 +165,17 @@ export function ChatStream({
     snap();
     window.requestAnimationFrame(() => {
       snap();
-      window.setTimeout(snap, 60);
+      window.setTimeout(snap, 80);
     });
-  }, [rowVirtualizer, virtualItems.length, visibleItems.length]);
+  }, [rowVirtualizer, shouldVirtualize, virtualItems.length, visibleItems.length]);
 
   useEffect(() => {
     if (!scrollTarget) return;
     const idx = visibleItems.findIndex((m) => m.id === scrollTarget.id);
     if (idx >= 0) {
-      rowVirtualizer.scrollToIndex(idx, { align: 'center', behavior: 'smooth' });
+      if (shouldVirtualize) {
+        rowVirtualizer.scrollToIndex(idx, { align: 'center', behavior: 'smooth' });
+      }
       const t1 = window.setTimeout(() => {
         const node = scrollRef.current?.querySelector(`[data-message-id="${scrollTarget.id}"]`);
         node?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
@@ -174,7 +194,7 @@ export function ChatStream({
     return () => {
       window.clearTimeout(tClear);
     };
-  }, [onScrollTargetHandled, rowVirtualizer, scrollTarget, visibleItems]);
+  }, [onScrollTargetHandled, rowVirtualizer, scrollTarget, shouldVirtualize, visibleItems]);
 
   const dismissSoon = (msgId: string) => {
     setDismissedIds((prev) => new Set([...prev, msgId]));
@@ -193,7 +213,8 @@ export function ChatStream({
     }
   }, [chapterDate, locale, timezone]);
 
-  const usePlainFallback = virtualItems.length === 0 && visibleItems.length > 0;
+  const usePlainFallback =
+    !shouldVirtualize || (virtualItems.length === 0 && visibleItems.length > 0);
 
   const renderRow = (msg: MessageRecord, index: number, absoluteTop?: number) => {
     const parsed = parseContentJson(msg.content_json);
@@ -487,9 +508,12 @@ export function ChatStream({
         </div>
 
         {usePlainFallback ? (
-          <div>{visibleItems.map((msg, idx) => renderRow(msg, idx))}</div>
+          <div className="chat-flow-list">
+            {visibleItems.map((msg, idx) => renderRow(msg, idx))}
+          </div>
         ) : (
           <div
+            className="chat-flow-virtual"
             style={{
               height: `${totalVirtualSize}px`,
               width: '100%',
@@ -503,9 +527,18 @@ export function ChatStream({
           </div>
         )}
 
-        {streamingText ? (
-          <div className="bubble-row" data-role="ailora">
-            <div className="bubble-paper">{renderLiteraryMarkdown(streamingText)}</div>
+        {streamingText !== null ? (
+          <div
+            className={visibleItems.length > 0 ? 'bubble-row chat-flow-streaming' : 'bubble-row'}
+            data-role="ailora"
+          >
+            <div className="bubble-paper">
+              {streamingText ? (
+                renderLiteraryMarkdown(streamingText)
+              ) : (
+                <span className="text-sm opacity-65">…</span>
+              )}
+            </div>
           </div>
         ) : null}
       </div>

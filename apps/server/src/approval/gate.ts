@@ -515,4 +515,57 @@ export class ApprovalGate {
       return count;
     });
   }
+
+  /**
+   * Revokes an existing pending or active approved grant cleanly inside `BEGIN IMMEDIATE`.
+   */
+  revokeApproval(approvalId: string, actorDeviceId = 'user', nowMs = Date.now()): ApprovalRecord {
+    const nowIso = new Date(nowMs).toISOString();
+    return withImmediateTx(this.db, () => {
+      const existing = this.db.prepare('SELECT * FROM approvals WHERE id = ?').get(approvalId) as
+        ApprovalRow | undefined;
+      if (!existing) {
+        throw new AiloraError('ERR_NOT_FOUND', `Approval "${approvalId}" not found`);
+      }
+
+      if (existing.status === 'pending' || existing.status === 'approved') {
+        this.db
+          .prepare(
+            `UPDATE approvals
+             SET status = 'denied',
+                 consumed_at = COALESCE(consumed_at, ?),
+                 decided_at = COALESCE(decided_at, ?)
+             WHERE id = ?`,
+          )
+          .run(nowIso, nowIso, approvalId);
+
+        appendAuditLog(this.db, {
+          actor: actorDeviceId,
+          plane: 'approval',
+          action: 'approval.revoked',
+          targetRef: approvalId,
+          metadata: { previous_status: existing.status, scope: existing.scope },
+          timestamp: nowIso,
+        });
+
+        appendEventLog(this.db, {
+          eventType: 'card.updated',
+          entityType: 'message',
+          entityId: existing.card_message_id,
+          payload: { state: 'resolved', approval_status: 'denied', approval_id: approvalId },
+          createdAt: nowIso,
+        });
+
+        appendEventLog(this.db, {
+          eventType: 'capsule.updated',
+          entityType: 'approval',
+          entityId: approvalId,
+          payload: { approval_id: approvalId, status: 'denied' },
+          createdAt: nowIso,
+        });
+      }
+
+      return rowToRecord(this.requireRowById(approvalId));
+    });
+  }
 }

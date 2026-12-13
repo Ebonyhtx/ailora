@@ -73,7 +73,8 @@ const AILORA_SELF_KNOWLEDGE_CONTRACT = [
   '',
   '## Operational Truths:',
   '- ALWAYS use your real tools to inspect or update Watch, Collection, Apps, Identity notes, Workspace files, Interactive Choice Slips, or your Avatar. Never guess or claim you cannot see Watch or Collection.',
-  '- Use `save_collection_document` whenever writing articles, essays, notes, reports, or Markdown documents into Collection — NEVER wrap prose essays as interactive HTML Apps unless an interactive micro-app or widget is explicitly needed. Reserve `create_or_update_app` strictly for interactive tools, calculators, trackers, boards, and HTML apps pinned to the bookmark ribbon.',
+  '- Use `save_collection_document` whenever writing articles, essays, notes, reports, or Markdown documents into Collection — NEVER wrap prose essays as interactive HTML Apps unless an interactive micro-app or widget is explicitly needed. Reserve `create_or_update_app` strictly for interactive tools, calculators, trackers, slides, tables, and HTML apps pinned to the bookmark ribbon.',
+  '- When creating or fixing an interactive HTML app via `create_or_update_app`, you may supply clean self-contained HTML directly in `html_code` (remember: apps run inside CSP-strict `<iframe sandbox="allow-scripts">` where `eval(...)`, `new Function(...)`, `Function(...)`, and external CDN links are blocked — always write pure JS parsers/logic instead of dynamic eval, and persist data with `window.ailoraBoard.storage` or `localStorage`).',
   '- For reading, searching, or surgically editing workspace files, use `workspace_list_files`, `workspace_search_text`, `workspace_read_file`, `workspace_edit_file`, and `workspace_write_file`. Always read a file with `workspace_read_file` before editing with `workspace_edit_file`. Use `fetch_web_page` to read public web pages when requested.',
   '- When chatting inside a Watch starter branch ("我想让你帮我关注……"), listen thoughtfully, clarify key details or rhythm in 1-2 short natural turns (you may use present_choice_card for quick picks), and as soon as clear, call upsert_watch_item (and create_commitment if recurring) so it appears live in Watch.',
   '- Keep replies natural, literary yet concise, calm, and helpful. Never leak system jargon (like SQLite, Vault, cred://, Router, Steward, Outbox, Fast Path) or empty robotic pleasantries.',
@@ -348,6 +349,7 @@ function loadPrefixContextFromDb(
   currentPromptContent: string | UserContent,
   toolSchemasJson: string,
   capabilities?: Required<ModelCapabilities> | undefined,
+  excludeMessageId?: string | undefined,
 ) {
   const userState = db
     .prepare('SELECT focus_mode, locale, timezone FROM user_state WHERE id = 1')
@@ -384,24 +386,30 @@ function loadPrefixContextFromDb(
   const chronologicalMsgs = cutoffRow
     ? (db
         .prepare(
-          `SELECT role, content_json FROM messages
+          `SELECT id, role, content_json FROM messages
            WHERE thread_id = ? AND role IN ('user', 'ailora') AND rowid > ?
            ORDER BY rowid ASC`,
         )
-        .all(threadId, cutoffRow.rowid) as Array<{ role: 'user' | 'ailora'; content_json: string }>)
+        .all(threadId, cutoffRow.rowid) as Array<{
+        id: string;
+        role: 'user' | 'ailora';
+        content_json: string;
+      }>)
     : (db
         .prepare(
-          `SELECT role, content_json FROM (
-             SELECT rowid AS _rid, role, content_json
+          `SELECT id, role, content_json FROM (
+             SELECT rowid AS _rid, id, role, content_json
              FROM messages
              WHERE thread_id = ? AND role IN ('user', 'ailora')
              ORDER BY rowid DESC LIMIT 60
            ) ORDER BY _rid ASC`,
         )
-        .all(threadId) as Array<{ role: 'user' | 'ailora'; content_json: string }>);
+        .all(threadId) as Array<{ id: string; role: 'user' | 'ailora'; content_json: string }>);
 
-  // Exclude the latest user turn (last index) because we pass it as the explicit final user ModelMessage
-  const historyRows = chronologicalMsgs.slice(0, -1);
+  // Exclude only the active user turn because we pass it as the explicit final user ModelMessage
+  const historyRows = excludeMessageId
+    ? chronologicalMsgs.filter((row) => row.id !== excludeMessageId)
+    : chronologicalMsgs.slice(0, -1);
   const modelMessages: ModelMessage[] = [];
   const historyTextLines: string[] = [];
 
@@ -470,6 +478,11 @@ export class DualModeTurnRouter {
     string,
     { readonly streamId: string; readonly abortController: AbortController }
   >();
+  private readonly activeStreamBuffers = new Map<
+    string,
+    { readonly streamId: string; text: string; readonly startedAt: string }
+  >();
+  private readonly threadTurnLocks = new Map<string, Promise<void>>();
   private runtimeDataDir: string;
   private runtimeProjector?: IdentityAndMarkdownProjector | undefined;
   private runtimeCapabilityBridge?: CapabilityBridge | undefined;
@@ -504,6 +517,20 @@ export class DualModeTurnRouter {
     if (ctx.dataDir) this.runtimeDataDir = ctx.dataDir;
     if (ctx.projector) this.runtimeProjector = ctx.projector;
     if (ctx.capabilityBridge) this.runtimeCapabilityBridge = ctx.capabilityBridge;
+  }
+
+  getActiveStreamSnapshot(threadId: string): {
+    readonly stream_id: string;
+    readonly text: string;
+    readonly started_at: string;
+  } | null {
+    const active = this.activeStreamBuffers.get(threadId);
+    if (!active) return null;
+    return {
+      stream_id: active.streamId,
+      text: active.text,
+      started_at: active.startedAt,
+    };
   }
 
   stopThreadGeneration(
@@ -701,12 +728,29 @@ export class DualModeTurnRouter {
       };
     }
 
-    // Direct Turn: stream via ModelGateway with real tool calling + multimodal messages
+    // Direct Turn: flush user message immediately, serialize per-thread LLM generation,
+    // and keep live stream snapshot recoverable across browser reloads.
+    this.wsHub?.flushPendingEvents();
+
+    const priorLock = this.threadTurnLocks.get(input.threadId) ?? Promise.resolve();
+    let releaseTurnLock!: () => void;
+    const currentTurnGate = new Promise<void>((resolve) => {
+      releaseTurnLock = resolve;
+    });
+    const chainedTail = priorLock.then(() => currentTurnGate);
+    this.threadTurnLocks.set(input.threadId, chainedTail);
+    await priorLock;
+
     const streamId = `str_${randomUUID()}`;
     const abortController = new AbortController();
-    this.activeThreadAbort.set(input.threadId, { streamId, abortController });
-
     const streamStartIso = nextCausalIso(userCreatedAt);
+    this.activeThreadAbort.set(input.threadId, { streamId, abortController });
+    this.activeStreamBuffers.set(input.threadId, {
+      streamId,
+      text: '',
+      startedAt: streamStartIso,
+    });
+
     withImmediateTx(this.db, () => {
       this.db
         .prepare(
@@ -779,6 +823,7 @@ export class DualModeTurnRouter {
       currentUserContent,
       toolSchemasJson,
       routeMeta.inferred.capabilities,
+      userMsg.id,
     );
     const systemPrompt = [context.promptParts.immutablePrefix, context.promptParts.semiStaticAnchor]
       .filter(Boolean)
@@ -813,6 +858,10 @@ export class DualModeTurnRouter {
           this.wsHub?.emitPresence('working', new Date().toISOString());
         }
         replyText += delta;
+        const buf = this.activeStreamBuffers.get(input.threadId);
+        if (buf && buf.streamId === streamId) {
+          buf.text = replyText;
+        }
         this.wsHub?.broadcastFrame({
           kind: 'chat.delta',
           stream_id: streamId,
@@ -831,6 +880,10 @@ export class DualModeTurnRouter {
         const finalized = await handle.finalize();
         if (!replyText && finalized.text) {
           replyText = finalized.text;
+          const buf = this.activeStreamBuffers.get(input.threadId);
+          if (buf && buf.streamId === streamId) {
+            buf.text = replyText;
+          }
         }
       }
 
@@ -926,6 +979,7 @@ export class DualModeTurnRouter {
         { nowIso: doneIso, runId: directRunId },
       );
 
+      this.activeStreamBuffers.delete(input.threadId);
       if (emittedWaitSlip) {
         this.wsHub?.emitPresence('wait', doneIso);
       } else if (!wasAborted && executedTools.length > 0) {
@@ -990,6 +1044,11 @@ export class DualModeTurnRouter {
       throw error;
     } finally {
       this.activeThreadAbort.delete(input.threadId);
+      this.activeStreamBuffers.delete(input.threadId);
+      releaseTurnLock();
+      if (this.threadTurnLocks.get(input.threadId) === chainedTail) {
+        this.threadTurnLocks.delete(input.threadId);
+      }
     }
   }
 

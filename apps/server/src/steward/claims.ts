@@ -568,8 +568,8 @@ export class MemorySteward {
     }
 
     const isLowSignalTurn =
-      trimmed.length < 4 ||
-      /^(?:\/[a-z]+|好|好的|行|可以|先不设提醒|先不用|不用了|嗯|了解|明白|知道了|收到|谢谢|多谢|ok|yes|no)[。.!！?？\s]*$/i.test(
+      trimmed.length < 8 ||
+      /^(?:\/[a-z]+|你好|哈喽|早上?好|午安|晚安|在吗|试试|测试|好|好的|行|可以|先不设提醒|先不用|不用了|嗯|了解|明白|知道了|收到|谢谢|多谢|按等号.*|你怎么没反应.*|ok|yes|no)[。.!！?？\s]*$/i.test(
         trimmed,
       );
     if (!this.gateway || isMemoryPaused(this.db) || isLowSignalTurn) {
@@ -589,7 +589,8 @@ export class MemorySteward {
       disableReasoning: true,
       system: [
         'Extract ONLY durable, self-contained long-term facts, preferences, explicit rules, or ongoing projects worth remembering weeks later.',
-        'Ignore transient UI confirmations, short replies (like "先不设提醒" or "好"), one-off complaints, or ambiguous fragments lacking clear subject and meaning.',
+        'Write each claim in the SAME language as Current utterance as a complete, clear sentence with explicit subject.',
+        'Ignore transient UI confirmations, greetings, temporary bug reports ("button does not work"), or ambiguous short fragments like "先不设提醒".',
         'Return STRICT JSON array: [{"topic":"preference|fact|person|group|rule|project","tier":"core|archival","text":"complete self-contained sentence","source_quote":"exact verbatim substring from Current utterance"}]. Return [] if none.',
       ].join(' '),
       prompt: promptText,
@@ -618,9 +619,18 @@ export class MemorySteward {
     const extractedClaims: ClaimRow[] = [];
     for (const item of candidates) {
       if (!item || typeof item.text !== 'string' || typeof item.source_quote !== 'string') continue;
-      if (item.text.trim().length < 6) continue;
+      const cleanText = item.text.trim();
+      if (cleanText.length < 8) continue;
       if (!input.userText.includes(item.source_quote)) {
         // Two-stage provenance verifier: reject claims whose quote does not appear in source turn.
+        continue;
+      }
+      const dup = this.db
+        .prepare(
+          "SELECT id FROM claims WHERE status = 'active' AND topic = ? AND LOWER(TRIM(text)) = LOWER(?) LIMIT 1",
+        )
+        .get(item.topic, cleanText) as { id: string } | undefined;
+      if (dup) {
         continue;
       }
       const created = this.upsertClaim({

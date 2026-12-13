@@ -16,6 +16,7 @@ export default tseslint.config(
       '**/coverage/**',
       '**/*.tsbuildinfo',
       'private-docs/**',
+      '.ailora-e2e-runs/**',
       '_site/**',
       '.cloudflare/**',
       '.wrangler/**',

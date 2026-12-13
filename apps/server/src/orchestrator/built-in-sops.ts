@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   BoardManifestSchema,
@@ -143,6 +145,13 @@ export function sanitizeBoardHtml(rawHtml: string): string {
     .trim();
 }
 
+export function containsCspBlockedEval(html: string): boolean {
+  return (
+    /\beval\s*\(|\bnew\s+Function\s*\(|\bFunction\s*\(/.test(html) ||
+    /\bset(?:Timeout|Interval)\s*\(\s*['"`]/.test(html)
+  );
+}
+
 export function extractCleanBoardHtml(rawText: string): string | null {
   let text = rawText.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '').trim();
 
@@ -198,6 +207,26 @@ export function extractCleanBoardHtml(rawText: string): string | null {
     return null;
   }
 
+  // Reject truncated HTML with unclosed <style> or <script> tags
+  if (/<style\b[^>]*>(?![\s\S]*<\/style>)/i.test(text)) {
+    return null;
+  }
+  if (/<script\b[^>]*>(?![\s\S]*<\/script>)/i.test(text)) {
+    return null;
+  }
+  // Reject incomplete full-document HTML truncated before closing </body> or </html>
+  if (/^(?:<!doctype|<html\b|<head\b)/i.test(text) && !/(?:<\/body>|<\/html>)/i.test(text)) {
+    return null;
+  }
+  // Require at least one visible DOM body tag (reject style/head-only fragments)
+  if (
+    !/<(?:div|main|section|article|form|button|input|table|canvas|svg|h1|h2|h3|p|ul|ol|span|label)\b/i.test(
+      text,
+    )
+  ) {
+    return null;
+  }
+
   // If the model produced a complete <html> document, preserve <style> from <head> + <body> contents
   const headStyles = [...text.matchAll(/<style\b[^>]*>[\s\S]*?<\/style>/gi)].map((m) => m[0]);
   const bodyMatch = text.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
@@ -213,6 +242,91 @@ export function extractCleanBoardHtml(rawText: string): string | null {
   return text;
 }
 
+export interface GenerateBoardHtmlOutcome {
+  readonly html: string;
+  readonly usedFallback: boolean;
+  readonly ok: boolean;
+  readonly error?: string | undefined;
+}
+
+export async function generateBoardHtmlDetailed(params: {
+  readonly gateway: ModelGateway;
+  readonly title: string;
+  readonly purpose: string;
+  readonly existingHtml?: string | undefined;
+  readonly traceId: string;
+  readonly runId?: string | undefined;
+}): Promise<GenerateBoardHtmlOutcome> {
+  const { gateway, title, purpose, existingHtml, traceId, runId } = params;
+  const gatewayReady = gateway.isTierReady('deep') || gateway.isTierReady('balanced');
+  const fallbackHtml = sanitizeBoardHtml(buildFallbackBoardTemplate(title, purpose));
+
+  if (!gatewayReady) {
+    if (existingHtml) {
+      return {
+        html: sanitizeBoardHtml(existingHtml),
+        usedFallback: true,
+        ok: false,
+        error: 'No LLM model configured to update existing app.',
+      };
+    }
+    return { html: fallbackHtml, usedFallback: true, ok: true };
+  }
+
+  const systemPrompt = [
+    'Return ONLY self-contained HTML (<style> + markup + <script>) with zero markdown fences and zero prose outside the HTML.',
+    'Keep CSS clean and concise (under 40 compact CSS rules, total HTML under 180 lines) so full HTML markup and complete <script> always fit well inside output limits.',
+    'Never include external CDN links, external scripts, or external URLs, and NEVER call .focus() on initial page load (sandboxed iframes block unactivated autofocus).',
+    'CRITICAL CSP RULE: Sandboxed micro-apps forbid eval(), new Function(), Function(...), and string setTimeout/setInterval. ALWAYS write pure JavaScript parsers and functions directly — NEVER use eval or Function constructors.',
+    'Design with calm warm paper aesthetics using CSS vars --surface-canvas, --surface-paper, --surface-elevated, --text-primary, --text-secondary, --accent-seal, --border-subtle.',
+    'Persist interactive data automatically using window.ailoraBoard.storage.get(key, fallback) / .set(key, val) / .remove(key) (or window.ailoraBoard.updateState(obj) / standard localStorage, which is transparently bridged to persistent server storage), and allow citing results into dialogue via window.ailoraBoard.citeToChat(text).',
+    'Build complete, genuinely usable interactive UI (real buttons, add/toggle/delete actions, keyboard & mouse responsiveness, visible empty/loaded states, clear hierarchy) — never static placeholder mockups.',
+  ].join(' ');
+
+  const userPrompt = existingHtml
+    ? `Update and improve the existing interactive micro-app "${title}".\nRequested changes: ${purpose}\n\nExisting HTML:\n${existingHtml.slice(0, 16_000)}`
+    : `Create a clean, fully functional, warm tactile interactive HTML micro-app titled "${title}" for: ${purpose}`;
+
+  for (const disableReasoning of [false, true]) {
+    try {
+      const gen = await gateway.generateText({
+        tier: 'deep',
+        scenario: 'creation',
+        plane: 'orchestrator',
+        traceId,
+        ...(runId !== undefined ? { runId } : {}),
+        ...(disableReasoning ? { disableReasoning: true } : {}),
+        system: systemPrompt,
+        prompt: disableReasoning
+          ? `${userPrompt}\n\nRespond IMMEDIATELY with valid self-contained HTML only (no eval, no Function constructor).`
+          : userPrompt,
+        maxOutputTokens: 16_384,
+      });
+      const extracted = extractCleanBoardHtml(gen.text);
+      if (extracted && !containsCspBlockedEval(extracted)) {
+        return {
+          html: sanitizeBoardHtml(extracted),
+          usedFallback: false,
+          ok: true,
+        };
+      }
+    } catch {
+      // Retry once without reasoning before falling back
+    }
+  }
+
+  if (existingHtml) {
+    return {
+      html: sanitizeBoardHtml(existingHtml),
+      usedFallback: true,
+      ok: false,
+      error:
+        'Generated update did not produce valid CSP-safe HTML (contains dynamic eval or incomplete script). Supply complete html_code directly.',
+    };
+  }
+  return { html: fallbackHtml, usedFallback: true, ok: true };
+}
+
 export async function generateBoardHtmlWithGateway(params: {
   readonly gateway: ModelGateway;
   readonly title: string;
@@ -221,37 +335,8 @@ export async function generateBoardHtmlWithGateway(params: {
   readonly traceId: string;
   readonly runId?: string | undefined;
 }): Promise<string> {
-  const { gateway, title, purpose, existingHtml, traceId, runId } = params;
-  let html = buildFallbackBoardTemplate(title, purpose);
-  if (gateway.isTierReady('deep') || gateway.isTierReady('balanced')) {
-    try {
-      const gen = await gateway.generateText({
-        tier: 'deep',
-        scenario: 'creation',
-        plane: 'orchestrator',
-        traceId,
-        ...(runId !== undefined ? { runId } : {}),
-        system: [
-          'Return ONLY self-contained HTML (<style> + markup + <script>) with zero markdown fences and zero prose outside the HTML.',
-          'Never include external CDN links, external scripts, or external URLs.',
-          'Design with calm warm paper aesthetics using CSS vars --surface-canvas, --surface-paper, --surface-elevated, --text-primary, --text-secondary, --accent-seal, --border-subtle.',
-          'Persist interactive data automatically using window.ailoraBoard.storage.get(key, fallback) / .set(key, val) / .remove(key) (or window.ailoraBoard.updateState(obj) / standard localStorage, which is transparently bridged to persistent server storage), and allow citing results into dialogue via window.ailoraBoard.citeToChat(text).',
-          'Build complete, genuinely usable interactive UI (real buttons, add/toggle/delete actions, keyboard & mouse responsiveness, visible empty/loaded states, clear hierarchy) — never static placeholder mockups.',
-        ].join(' '),
-        prompt: existingHtml
-          ? `Update and improve the existing interactive micro-app "${title}".\nRequested changes: ${purpose}\n\nExisting HTML:\n${existingHtml.slice(0, 12_000)}`
-          : `Create a clean, fully functional, warm tactile interactive HTML micro-app titled "${title}" for: ${purpose}`,
-        maxOutputTokens: 8192,
-      });
-      const extracted = extractCleanBoardHtml(gen.text);
-      if (extracted) {
-        html = sanitizeBoardHtml(extracted);
-      }
-    } catch {
-      // Fallback cleanly to deterministic domain template
-    }
-  }
-  return sanitizeBoardHtml(html);
+  const outcome = await generateBoardHtmlDetailed(params);
+  return outcome.html;
 }
 
 function buildFallbackBoardTemplate(title: string, purpose: string): string {
@@ -312,24 +397,144 @@ function buildFallbackBoardTemplate(title: string, purpose: string): string {
   var expr = typeof s.expr === 'string' ? s.expr : '';
   var cur = typeof s.cur === 'string' ? s.cur : '0';
   var lastHist = typeof s.lastHist === 'string' ? s.lastHist : '';
-  function draw(){ document.getElementById('expr').textContent = expr; document.getElementById('val').textContent = cur; document.getElementById('hist').textContent = lastHist; }
-  function save(){ if(window.ailoraBoard) window.ailoraBoard.updateState({expr:expr,cur:cur,lastHist:lastHist}); }
-  function num(ch){ if(cur==='0'&&ch!=='.') cur=ch; else if(!(ch==='.'&&cur.includes('.'))) cur+=ch; draw(); }
-  function op(o){ expr = (expr ? expr + ' ' : '') + cur + ' ' + o; cur = '0'; draw(); }
-  function clr(){ expr=''; cur='0'; draw(); save(); }
-  function del(){ cur = cur.length > 1 ? cur.slice(0,-1) : '0'; draw(); }
-  function eq(){
-    try {
-      var full = (expr ? expr + ' ' : '') + cur;
-      if (!/^[0-9.+\\-*/%()\\s]+$/.test(full)) return;
-      var ans = Function('"use strict";return (' + full + ')')();
-      if (typeof ans === 'number' && Number.isFinite(ans)) {
-        lastHist = full + ' = ' + ans; expr = ''; cur = String(Math.round(ans * 1e10) / 1e10);
+  var errMsg = '';
+  function draw(){
+    document.getElementById('expr').textContent = expr;
+    document.getElementById('val').textContent = errMsg || cur;
+    document.getElementById('hist').textContent = lastHist;
+  }
+  function save(){
+    if(window.ailoraBoard && window.ailoraBoard.storage){
+      window.ailoraBoard.storage.set('expr', expr);
+      window.ailoraBoard.storage.set('cur', cur);
+      window.ailoraBoard.storage.set('lastHist', lastHist);
+    } else if(window.ailoraBoard){
+      window.ailoraBoard.updateState({expr:expr,cur:cur,lastHist:lastHist});
+    }
+  }
+  function evalExpr(raw){
+    var tokens = [];
+    var i = 0;
+    while (i < raw.length) {
+      var ch = raw.charAt(i);
+      if (ch === ' ' || ch === '\t') { i++; continue; }
+      if ('+-*/%()'.indexOf(ch) !== -1) { tokens.push(ch); i++; continue; }
+      if ((ch >= '0' && ch <= '9') || ch === '.') {
+        var numStr = '';
+        var dots = 0;
+        while (i < raw.length && ((raw.charAt(i) >= '0' && raw.charAt(i) <= '9') || raw.charAt(i) === '.')) {
+          if (raw.charAt(i) === '.') dots++;
+          if (dots > 1) return NaN;
+          numStr += raw.charAt(i);
+          i++;
+        }
+        var parsed = Number(numStr);
+        if (!Number.isFinite(parsed)) return NaN;
+        tokens.push(parsed);
+        continue;
+      }
+      return NaN;
+    }
+    if (!tokens.length) return 0;
+    var pos = 0;
+    function peek(){ return tokens[pos]; }
+    function next(){ return tokens[pos++]; }
+    function parsePrimary(){
+      var tok = peek();
+      if (tok === '+' || tok === '-') {
+        next();
+        var u = parsePrimary();
+        return tok === '-' ? -u : u;
+      }
+      if (tok === '(') {
+        next();
+        var inner = parseAddSub();
+        if (peek() !== ')') return NaN;
+        next();
+        return inner;
+      }
+      if (typeof tok === 'number') { next(); return tok; }
+      return NaN;
+    }
+    function parseFactor(){
+      var val = parsePrimary();
+      while (peek() === '%') { next(); val = val / 100; }
+      return val;
+    }
+    function parseMulDiv(){
+      var left = parseFactor();
+      while (peek() === '*' || peek() === '/') {
+        var opTok = next();
+        var right = parseFactor();
+        if (opTok === '/') {
+          if (right === 0) return Infinity;
+          left = left / right;
+        } else {
+          left = left * right;
+        }
+      }
+      return left;
+    }
+    function parseAddSub(){
+      var left = parseMulDiv();
+      while (peek() === '+' || peek() === '-') {
+        var opTok = next();
+        var right = parseMulDiv();
+        left = opTok === '+' ? left + right : left - right;
+      }
+      return left;
+    }
+    var out = parseAddSub();
+    if (pos !== tokens.length) return NaN;
+    return out;
+  }
+  function num(ch){
+    errMsg = '';
+    if(cur==='0'&&ch!=='.') cur=ch;
+    else if(!(ch==='.'&&cur.includes('.'))) cur+=ch;
+    draw();
+  }
+  function op(o){
+    errMsg = '';
+    if (o === '%') {
+      var pVal = Number(cur);
+      if (Number.isFinite(pVal)) {
+        cur = String(Math.round((pVal / 100) * 1e10) / 1e10);
         draw(); save();
       }
-    } catch {}
+      return;
+    }
+    expr = (expr ? expr + ' ' : '') + cur + ' ' + o;
+    cur = '0';
+    draw();
+  }
+  function clr(){ errMsg=''; expr=''; cur='0'; draw(); save(); }
+  function del(){ errMsg=''; cur = cur.length > 1 ? cur.slice(0,-1) : '0'; draw(); }
+  function eq(){
+    var full = (expr ? expr + ' ' : '') + cur;
+    var ans = evalExpr(full);
+    if (ans === Infinity || ans === -Infinity) {
+      errMsg = '除数不能为 0'; expr = ''; cur = '0'; draw(); save(); return;
+    }
+    if (typeof ans === 'number' && Number.isFinite(ans)) {
+      var cleanAns = Math.round(ans * 1e10) / 1e10;
+      lastHist = full + ' = ' + cleanAns; expr = ''; cur = String(cleanAns);
+      draw(); save();
+    } else {
+      errMsg = '算式有误'; draw();
+    }
   }
   function cite(){ if(window.ailoraBoard) window.ailoraBoard.citeToChat('计算结果：' + (lastHist || cur)); }
+  window.addEventListener('keydown', function(e){
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key >= '0' && e.key <= '9') { num(e.key); }
+    else if (e.key === '.') { num('.'); }
+    else if (e.key === '+' || e.key === '-' || e.key === '*' || e.key === '/') { e.preventDefault(); op(e.key); }
+    else if (e.key === '%') { op('%'); }
+    else if (e.key === 'Enter' || e.key === '=') { e.preventDefault(); eq(); }
+    else if (e.key === 'Backspace') { e.preventDefault(); del(); }
+    else if (e.key === 'Escape') { e.preventDefault(); clr(); }
+  });
   draw();
 </script>`;
   }
@@ -451,12 +656,16 @@ export class BuiltInRunWorker {
   private readonly sopRunner: SopDagRunner;
   private readonly reactRunner: BoundedReactRunner;
 
+  private readonly dataDir?: string | undefined;
+
   constructor(
     private readonly db: DatabaseSync,
     private readonly store: RunStore,
     private readonly gateway: ModelGateway,
     private readonly onEventsFlushed?: (() => void) | undefined,
+    options?: { readonly dataDir?: string | undefined },
   ) {
+    this.dataDir = options?.dataDir;
     this.sopRunner = new SopDagRunner(db, store);
     this.reactRunner = new BoundedReactRunner(db, store, gateway);
   }
@@ -583,6 +792,12 @@ export class BuiltInRunWorker {
 
         const nowIso = new Date().toISOString();
         const libId = `lib_${randomUUID()}`;
+        if (this.dataDir) {
+          const libDir = resolve(this.dataDir, 'library');
+          mkdirSync(libDir, { recursive: true });
+          writeFileSync(join(libDir, `${libId}.md`), md, 'utf8');
+        }
+
         withImmediateTx(this.db, () => {
           this.db
             .prepare(
@@ -801,6 +1016,12 @@ export class BuiltInRunWorker {
       allowed_actions: ['quote_to_chat', 'update_board_state'],
     });
 
+    if (this.dataDir) {
+      const libDir = resolve(this.dataDir, 'library');
+      mkdirSync(libDir, { recursive: true });
+      writeFileSync(join(libDir, `${boardId}.html`), html, 'utf8');
+    }
+
     withImmediateTx(this.db, () => {
       const libId = `lib_${randomUUID()}`;
       this.db
@@ -886,6 +1107,7 @@ export class BuiltInRunWorker {
     nowIso = new Date().toISOString(),
   ): void {
     const msgId = `msg_${randomUUID()}`;
+
     withImmediateTx(this.db, () => {
       this.db
         .prepare(

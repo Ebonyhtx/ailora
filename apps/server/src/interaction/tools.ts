@@ -5,7 +5,12 @@ import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import type { ModelGateway } from '../llm/index.js';
-import { generateBoardHtmlWithGateway, sanitizeBoardHtml } from '../orchestrator/index.js';
+import {
+  containsCspBlockedEval,
+  extractCleanBoardHtml,
+  generateBoardHtmlDetailed,
+  sanitizeBoardHtml,
+} from '../orchestrator/index.js';
 import {
   AVATAR_STATES,
   applyCustomAvatarPack,
@@ -375,6 +380,9 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         item_id: z.string().min(1).describe('Board id (brd_...) or library item id (lib_...).'),
       }),
       execute: async ({ item_id }) => {
+        if (typeof item_id !== 'string' || !item_id.trim()) {
+          return { ok: false, error: 'item_id must be a non-empty string.' };
+        }
         const board = ctx.db
           .prepare('SELECT id, title, config_json FROM boards WHERE id = ?')
           .get(item_id) as { id: string; title: string; config_json: string } | undefined;
@@ -403,6 +411,24 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         }
         const safe = resolveSafeDataPath(ctx.dataDir, lib.storage_path);
         if (!existsSync(safe.absPath) || !statSync(safe.absPath).isFile()) {
+          const linkedBoard = ctx.db
+            .prepare('SELECT config_json FROM boards WHERE entry_library_item_id = ?')
+            .get(lib.id) as { config_json: string } | undefined;
+          if (linkedBoard) {
+            try {
+              const cfg = JSON.parse(linkedBoard.config_json) as { html?: string };
+              if (cfg.html) {
+                return {
+                  id: lib.id,
+                  title: lib.title,
+                  mime_type: lib.mime_type,
+                  content: `<untrusted_collection_item title="${lib.title}">\n${cfg.html.slice(0, 16_000)}\n</untrusted_collection_item>`,
+                };
+              }
+            } catch {
+              // ignore
+            }
+          }
           return { ok: false, error: 'File contents unavailable on disk.' };
         }
         if (
@@ -540,7 +566,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     create_or_update_app: tool({
       description:
-        'Create a new interactive HTML App (应用) pinned to the bookmark ribbon and Collection, OR update an existing App by board_id or matching title.',
+        'Create a new interactive HTML App (应用) pinned to the bookmark ribbon and Collection, OR update an existing App by board_id or matching title. Pass self-contained CSP-safe HTML directly via html_code whenever writing or fixing the code yourself (never use eval or Function constructors).',
       inputSchema: z.object({
         title: z
           .string()
@@ -553,8 +579,15 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           .max(1200)
           .describe('Clear specification of what the app does or exact requested changes.'),
         existing_board_id: z.string().optional().describe('Pass when updating an existing app.'),
+        html_code: z
+          .string()
+          .max(180_000)
+          .optional()
+          .describe(
+            'Optional direct self-contained HTML (<style> + markup + <script>) to save verbatim after sanitization. Must NOT use eval(), new Function(), Function(...), or external CDN URLs.',
+          ),
       }),
-      execute: async ({ title, purpose, existing_board_id }) => {
+      execute: async ({ title, purpose, existing_board_id, html_code }) => {
         const cleanTitle = title.trim().slice(0, 24);
         const nowIso = new Date().toISOString();
         const appMode: 'static' | 'interactive' = /原型|报告|对比表|简报|展示|static|report/.test(
@@ -597,15 +630,42 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           }
         }
 
-        const html = sanitizeBoardHtml(
-          await generateBoardHtmlWithGateway({
+        let html = '';
+        if (html_code && html_code.trim()) {
+          if (containsCspBlockedEval(html_code)) {
+            return {
+              ok: false,
+              error:
+                'Rejected: html_code contains eval(), new Function(), Function(...), or string setTimeout/setInterval, which are blocked by the null-origin sandbox CSP. Rewrite the logic using pure JavaScript without dynamic code evaluation.',
+            };
+          }
+          const extracted = extractCleanBoardHtml(html_code);
+          if (!extracted) {
+            return {
+              ok: false,
+              error:
+                'Rejected: html_code appears truncated or incomplete (missing closing </style>, </script>, or visible markup). Keep CSS concise and supply complete self-contained HTML.',
+            };
+          }
+          html = sanitizeBoardHtml(extracted);
+        } else {
+          const outcome = await generateBoardHtmlDetailed({
             gateway: ctx.gateway,
             title: cleanTitle,
             purpose,
             existingHtml,
             traceId: ctx.traceId,
-          }),
-        );
+          });
+          if (targetBoard && !outcome.ok) {
+            return {
+              ok: false,
+              error:
+                outcome.error ??
+                'Unable to automatically synthesize updated HTML. Pass complete updated HTML directly via html_code.',
+            };
+          }
+          html = sanitizeBoardHtml(outcome.html);
+        }
 
         if (targetBoard) {
           const prevCfg = (() => {
@@ -621,16 +681,19 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             summary: purpose,
             app_mode: appMode,
           };
+          const storagePath = `library/${targetBoard.id}.html`;
+          writeLibraryFile(ctx.dataDir, storagePath, Buffer.from(html, 'utf8'));
 
           withImmediateTx(ctx.db, () => {
             if (targetBoard.entry_library_item_id) {
               ctx.db
                 .prepare(
-                  'UPDATE library_items SET title = ?, content_hash = ?, bytes = ? WHERE id = ?',
+                  'UPDATE library_items SET title = ?, content_hash = ?, storage_path = ?, bytes = ? WHERE id = ?',
                 )
                 .run(
                   cleanTitle,
                   sha256Hex(html),
+                  storagePath,
                   Buffer.byteLength(html, 'utf8'),
                   targetBoard.entry_library_item_id,
                 );
@@ -661,7 +724,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               plane: 'interaction',
               action: 'board.updated_via_tool',
               targetRef: targetBoard.id,
-              metadata: { title: cleanTitle },
+              metadata: { title: cleanTitle, direct_html: Boolean(html_code?.trim()) },
               timestamp: nowIso,
             });
           });
@@ -671,12 +734,21 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             ok: true,
           });
           ctx.flushEvents();
-          return { ok: true, action: 'updated', board_id: targetBoard.id, title: cleanTitle };
+          return {
+            ok: true,
+            action: 'updated',
+            board_id: targetBoard.id,
+            title: cleanTitle,
+            storage_path: storagePath,
+          };
         }
 
         const boardId = `brd_${randomUUID().slice(0, 12)}`;
         const slug = `board-${boardId.replace(/^brd_/, '')}`;
         const libId = `lib_${randomUUID()}`;
+        const storagePath = `library/${boardId}.html`;
+        writeLibraryFile(ctx.dataDir, storagePath, Buffer.from(html, 'utf8'));
+
         withImmediateTx(ctx.db, () => {
           ctx.db
             .prepare(
@@ -688,7 +760,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               libId,
               cleanTitle,
               sha256Hex(html),
-              `library/${boardId}.html`,
+              storagePath,
               Buffer.byteLength(html, 'utf8'),
               nowIso,
             );
@@ -735,7 +807,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             plane: 'interaction',
             action: 'board.created_via_tool',
             targetRef: boardId,
-            metadata: { title: cleanTitle },
+            metadata: { title: cleanTitle, direct_html: Boolean(html_code?.trim()) },
             timestamp: nowIso,
           });
         });
@@ -745,7 +817,14 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           ok: true,
         });
         ctx.flushEvents();
-        return { ok: true, action: 'created', board_id: boardId, title: cleanTitle };
+        return {
+          ok: true,
+          action: 'created',
+          board_id: boardId,
+          library_item_id: libId,
+          title: cleanTitle,
+          storage_path: storagePath,
+        };
       },
     }),
 

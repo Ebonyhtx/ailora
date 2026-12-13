@@ -659,7 +659,14 @@ export function CollectionWorkspace({
                   ref={videoRef}
                   src={`/api/library/${encodeURIComponent(activeItem.id)}/raw`}
                   controls
-                  className="w-full max-h-[60dvh] rounded-2xl bg-black/80"
+                  onLoadedMetadata={(e) => {
+                    const dur = Math.ceil(e.currentTarget.duration || 0);
+                    if (dur > 0 && videoEndSec > dur) {
+                      setVideoEndSec(Math.max(1, dur));
+                    }
+                  }}
+                  className="w-full max-h-[60dvh] rounded-2xl"
+                  style={{ background: '#1e1b18' }}
                 />
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <button

@@ -319,17 +319,7 @@ select {
 }
 
 .chat-top-fade {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 84px;
-  pointer-events: none;
-  z-index: 18;
-  background: linear-gradient(to bottom, var(--ailora-surface-canvas) 0%, transparent 100%);
-}
-.desk-dialogue-pane[data-compact-top='true'] .chat-top-fade {
-  height: 52px;
+  display: none;
 }
 
 /* Floating Top-Center Living Companion & Unfolding Bookmark Ribbon */
@@ -643,33 +633,92 @@ select {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 176px 6px 24px;
+  padding: 200px 6px 36px;
   scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 162px,
+    rgba(0, 0, 0, 0.52) 182px,
+    #000 202px
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 162px,
+    rgba(0, 0, 0, 0.52) 182px,
+    #000 202px
+  );
+}
+@media (max-width: 640px) {
+  .chat-scroll {
+    padding-top: 158px;
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent 0px,
+      transparent 132px,
+      rgba(0, 0, 0, 0.52) 152px,
+      #000 172px
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0px,
+      transparent 132px,
+      rgba(0, 0, 0, 0.52) 152px,
+      #000 172px
+    );
+  }
 }
 .chat-scroll::-webkit-scrollbar {
   display: none;
 }
 .desk-dialogue-pane[data-compact-top='true'] .chat-scroll {
-  padding-top: 86px;
+  padding-top: 88px;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 56px,
+    rgba(0, 0, 0, 0.52) 74px,
+    #000 90px
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 56px,
+    rgba(0, 0, 0, 0.52) 74px,
+    #000 90px
+  );
+}
+
+.chat-flow-list {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.chat-flow-list .bubble-row,
+.chat-flow-virtual .bubble-row {
+  margin-bottom: 0;
+}
+.chat-flow-streaming {
+  margin-top: 18px;
 }
 
 .scroll-to-bottom-btn {
   position: absolute;
-  left: 50%;
-  bottom: 84px;
-  transform: translateX(-50%);
+  right: 16px;
+  bottom: 78px;
   z-index: 24;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 36px;
-  padding: 0 14px;
+  height: 34px;
+  padding: 0 12px;
   border-radius: 999px;
   border: 1px solid var(--ailora-border-strong);
   background: var(--ailora-surface-ribbon);
   backdrop-filter: blur(14px);
   color: var(--ailora-text-primary);
-  font-size: 12.5px;
+  font-size: 12px;
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.1);
   cursor: pointer;
   transition:
@@ -677,10 +726,10 @@ select {
     transform 180ms ease-out;
 }
 .scroll-to-bottom-btn:hover {
-  transform: translateX(-50%) translateY(-2px);
+  transform: translateY(-2px);
 }
 .scroll-to-bottom-btn:active {
-  transform: translateX(-50%) scale(0.95);
+  transform: scale(0.95);
 }
 
 .chapter-block {
