@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, FileText, Film, Mic, MicOff, Plus, Square, X } from 'lucide-react';
+import { ArrowUp, FileText, Film, Mic, MicOff, Plus, X } from 'lucide-react';
 import type { EventLogEntry, PresenceState } from '@ailora/protocol';
 import type { ThemeId, ThemePreference } from '@ailora/design-tokens';
 import { ailoraApi, ApiRequestError } from './lib/api.js';
+import { formatLocalizedError } from './lib/errors.js';
 import { getCopy } from './lib/i18n.js';
 import { WebOutboxService } from './lib/idb-outbox.js';
 import { runCalmViewTransition } from './lib/motion.js';
 import {
   applyClientTheme,
   applyFontScale,
+  FONT_SCALE_STORAGE_KEY,
   getSavedFontScale,
   getSavedThemePreference,
   THEME_PREF_STORAGE_KEY,
@@ -21,7 +23,6 @@ import type {
   BundledCatalogPayload,
   CharacterAvatarConfig,
   CompanionTab,
-  DeliveryIntent,
   DeviceRecord,
   GoalRecord,
   IdentityDocRecord,
@@ -56,7 +57,6 @@ import { EditorialDocView } from './components/EditorialDocView.js';
 import { OnboardingHero } from './components/OnboardingHero.js';
 import { TopCompanionBar } from './components/TopCompanionBar.js';
 import { WatchWorkspace } from './components/WatchWorkspace.js';
-import { WorkerDockPill } from './components/WorkerDockPill.js';
 
 interface SpeechRecognitionAlternativeLike {
   readonly transcript: string;
@@ -304,7 +304,6 @@ export function App() {
   const [stagedAttachments, setStagedAttachments] = useState<MessageAttachmentRef[]>([]);
   const [composerTyping, setComposerTyping] = useState(false);
   const [activeSends, setActiveSends] = useState(0);
-  const [deliveryIntent, setDeliveryIntent] = useState<DeliveryIntent>('steer');
   const [recording, setRecording] = useState(false);
   const [transientNote, setTransientNote] = useState<string | null>(null);
   const [wsStatus, setWsStatus] = useState<WsConnectionStatus>('disconnected');
@@ -934,10 +933,19 @@ export function App() {
     () => runs.some((r) => r.status === 'running' || r.status === 'queued'),
     [runs],
   );
+  const inspectingActiveRun =
+    inspectRunDetail !== null &&
+    (inspectRunDetail.run.status === 'running' ||
+      inspectRunDetail.run.status === 'queued' ||
+      (inspectRunDetail.child_runs ?? []).some(
+        (cr) => cr.run.status === 'running' || cr.run.status === 'queued',
+      ));
 
   useEffect(() => {
     if (authStatus !== 'paired') return;
-    if (wsStatus === 'connected' && !hasActiveRun && !streamingText) return;
+    if (wsStatus === 'connected' && !hasActiveRun && !streamingText && !inspectingActiveRun) {
+      return;
+    }
 
     const timer = window.setInterval(() => {
       void ailoraApi
@@ -950,10 +958,17 @@ export function App() {
         })
         .catch(() => undefined);
 
-      if (hasActiveRun) {
+      if (hasActiveRun || inspectingActiveRun) {
         void ailoraApi
           .listRuns()
           .then((r) => setRuns(r.items))
+          .catch(() => undefined);
+      }
+
+      if (inspectRunIdRef.current && (inspectingActiveRun || hasActiveRun)) {
+        void ailoraApi
+          .getRunDetails(inspectRunIdRef.current)
+          .then((detail) => setInspectRunDetail(detail))
           .catch(() => undefined);
       }
     }, 2000);
@@ -961,7 +976,7 @@ export function App() {
     return () => {
       window.clearInterval(timer);
     };
-  }, [authStatus, handleSyncEvent, hasActiveRun, wsStatus]);
+  }, [authStatus, handleSyncEvent, hasActiveRun, inspectingActiveRun, streamingText, wsStatus]);
 
   // Onboarding handlers
   const handleBootstrapComplete = useCallback(
@@ -1077,15 +1092,6 @@ export function App() {
       if (!text && attachmentsToSend.length === 0) return;
 
       const targetThreadId = threadIdOverride ?? activeThreadId;
-      const hasLiveWorkOnThread =
-        streamingByThread[targetThreadId] !== undefined ||
-        activeSendsRef.current > 0 ||
-        runs.some(
-          (r) =>
-            r.thread_id === targetThreadId &&
-            (r.status === 'running' || r.status === 'queued' || r.status === 'paused'),
-        );
-      const effectiveIntent: DeliveryIntent = hasLiveWorkOnThread ? deliveryIntent : 'auto';
       const mutationId = createMutationId();
       if (explicitText === undefined) {
         setComposerText('');
@@ -1143,7 +1149,6 @@ export function App() {
           text,
           ...(attachmentRefs ? { attachments: attachmentRefs } : {}),
           client_mutation_id: mutationId,
-          delivery_intent: effectiveIntent,
         });
         removePendingSendMirror(mutationId);
         setStreamingByThread((prev) => {
@@ -1189,7 +1194,7 @@ export function App() {
           await enqueueOffline();
         } else {
           removePendingSendMirror(mutationId);
-          showTransientNote(err.message);
+          showTransientNote(formatLocalizedError(err, locale));
           setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
         }
       } finally {
@@ -1205,12 +1210,10 @@ export function App() {
     [
       activeThreadId,
       composerText,
-      deliveryIntent,
       loadMessagesForThread,
-      runs,
+      locale,
       showTransientNote,
       stagedAttachments,
-      streamingByThread,
     ],
   );
 
@@ -1227,26 +1230,6 @@ export function App() {
       void sendMessageText();
     }
   };
-
-  // Stop running conversation turn
-  const handleStopGenerating = useCallback(async () => {
-    try {
-      await ailoraApi.stopThread(activeThreadId);
-      setStreamingByThread((prev) => {
-        if (!(activeThreadId in prev)) return prev;
-        const next = { ...prev };
-        delete next[activeThreadId];
-        return next;
-      });
-      setPresence((prev) => (prev === 'working' || prev === 'thinking' ? 'idle' : prev));
-      await ailoraApi
-        .listRuns()
-        .then((r) => setRuns(r.items))
-        .catch(() => undefined);
-    } catch {
-      // Ignore stop error if run already completed
-    }
-  }, [activeThreadId]);
 
   // Local browser voice dictation
   const handleToggleVoice = useCallback(() => {
@@ -1303,7 +1286,7 @@ export function App() {
           locale === 'en-US' ? `Added: ${item.title}` : `已收进收藏：${item.title}`,
         );
       } catch (err) {
-        showTransientNote(err instanceof Error ? err.message : 'Upload failed');
+        showTransientNote(formatLocalizedError(err, locale));
       }
     },
     [locale, showTransientNote],
@@ -1327,11 +1310,11 @@ export function App() {
             },
           ]);
         } catch (err) {
-          showTransientNote(err instanceof Error ? err.message : 'Upload failed');
+          showTransientNote(formatLocalizedError(err, locale));
         }
       }
     },
-    [showTransientNote],
+    [locale, showTransientNote],
   );
 
   // Thread / branch management
@@ -1894,76 +1877,6 @@ export function App() {
                   </div>
                 ) : null}
 
-                <WorkerDockPill
-                  runs={runs}
-                  locale={locale}
-                  onSteerRun={async (runId, instruction) => {
-                    await ailoraApi.steerRun(runId, instruction);
-                    showTransientNote(
-                      locale === 'en-US'
-                        ? 'Added your note to the background task.'
-                        : '已把补充要求递给台下',
-                    );
-                    await ailoraApi
-                      .listRuns()
-                      .then((r) => setRuns(r.items))
-                      .catch(() => undefined);
-                  }}
-                  onStopRun={async (runId) => {
-                    await ailoraApi.stopRun(runId);
-                    await ailoraApi
-                      .listRuns()
-                      .then((r) => setRuns(r.items))
-                      .catch(() => undefined);
-                  }}
-                  onInspectRun={(runId) => {
-                    void ailoraApi
-                      .getRunDetails(runId)
-                      .then((detail) => setInspectRunDetail(detail))
-                      .catch(() => undefined);
-                  }}
-                />
-
-                {hasActiveRun || streamingText !== null || activeSends > 0 ? (
-                  <div className="mb-1.5 flex items-center justify-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setDeliveryIntent('steer')}
-                      aria-pressed={deliveryIntent === 'steer'}
-                      className="rounded-full px-2.5 py-0.5 text-[11px] border cursor-pointer"
-                      style={{
-                        borderColor: 'var(--ailora-border-strong)',
-                        background:
-                          deliveryIntent === 'steer'
-                            ? 'var(--ailora-accent-seal)'
-                            : 'var(--ailora-surface-elevated)',
-                        color:
-                          deliveryIntent === 'steer'
-                            ? 'var(--ailora-accent-seal-ink)'
-                            : 'var(--ailora-text-secondary)',
-                      }}
-                    >
-                      {locale === 'en-US' ? 'Steer now' : '顺手插话'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDeliveryIntent('queue')}
-                      aria-pressed={deliveryIntent === 'queue'}
-                      className="rounded-full px-2.5 py-0.5 text-[11px] border cursor-pointer"
-                      style={{
-                        borderColor: 'var(--ailora-border-strong)',
-                        background:
-                          deliveryIntent === 'queue'
-                            ? 'var(--ailora-accent-indigo)'
-                            : 'var(--ailora-surface-elevated)',
-                        color: deliveryIntent === 'queue' ? '#fff' : 'var(--ailora-text-secondary)',
-                      }}
-                    >
-                      {locale === 'en-US' ? 'Queue next' : '排在后面'}
-                    </button>
-                  </div>
-                ) : null}
-
                 {stagedAttachments.length > 0 ? (
                   <div className="mb-2 flex flex-wrap gap-2 px-1">
                     {stagedAttachments.map((att) => {
@@ -2079,21 +1992,6 @@ export function App() {
                     )}
                   </button>
 
-                  {hasActiveRun || streamingText !== null ? (
-                    <button
-                      type="button"
-                      className="icon-btn shrink-0"
-                      data-tooltip={copy.composerStop}
-                      aria-label={copy.composerStop}
-                      onClick={() => void handleStopGenerating()}
-                      style={{
-                        background: 'var(--ailora-surface-subtle)',
-                        color: 'var(--ailora-text-primary)',
-                      }}
-                    >
-                      <Square size={15} aria-hidden="true" />
-                    </button>
-                  ) : null}
                   <button
                     type="button"
                     className="icon-btn shrink-0"
@@ -2346,6 +2244,12 @@ export function App() {
           if (nextPv) setPersonalVault(nextPv);
           return res.item;
         }}
+        onUpdatePersonalVaultItem={async (id, input) => {
+          const res = await ailoraApi.updatePersonalVaultItem(id, input);
+          const nextPv = await ailoraApi.listPersonalVault().catch(() => null);
+          if (nextPv) setPersonalVault(nextPv);
+          return res.item;
+        }}
         onDeletePersonalVaultItem={async (id) => {
           await ailoraApi.deletePersonalVaultItem(id);
           const nextPv = await ailoraApi.listPersonalVault().catch(() => null);
@@ -2411,15 +2315,29 @@ export function App() {
           await ailoraApi.systemReset(input);
           try {
             window.sessionStorage.removeItem(PENDING_SENDS_STORAGE_KEY);
+            window.localStorage.removeItem(SPLIT_LEFT_STORAGE_KEY);
+            window.localStorage.removeItem(THEME_PREF_STORAGE_KEY);
+            window.localStorage.removeItem(FONT_SCALE_STORAGE_KEY);
           } catch {
             // ignore
           }
+          setThemePref('cotton-paper');
+          applyClientTheme('cotton-paper');
+          applyFontScale('comfortable');
           setMessages([]);
           setStreamingByThread({});
+          setRuns([]);
+          setRequests([]);
+          setGoals([]);
+          setBoards([]);
+          setLibraryItems([]);
+          setUsageBreakdown(null);
+          setInspectRunDetail(null);
           setActiveBoardId(null);
           setSelectedLibraryItemId(null);
           setWorkspaceView('dialogue');
           setSplitDocked(false);
+          setCompanionPanelOpen(false);
           setActiveThreadId('thread_main');
           setSettingsOpen(false);
           await hydrateDeskData('thread_main');
@@ -2440,6 +2358,18 @@ export function App() {
             void ailoraApi.getRunDetails(runId).then((d) => setInspectRunDetail(d));
             void ailoraApi.listRuns().then((r) => setRuns(r.items));
           });
+        }}
+        onOpenLibraryItem={(libraryItemId) => {
+          setInspectRunDetail(null);
+          setActiveBoardId(null);
+          setSelectedLibraryItemId(libraryItemId);
+          runCalmViewTransition(() => setWorkspaceView('collection'));
+        }}
+        onOpenBoard={(boardId) => {
+          setInspectRunDetail(null);
+          setSelectedLibraryItemId(null);
+          setActiveBoardId(boardId);
+          runCalmViewTransition(() => setWorkspaceView('collection'));
         }}
       />
     </div>

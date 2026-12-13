@@ -60,6 +60,9 @@ function mergeModelOverrides(
           imageGen: ov.capabilities.imageGen ?? false,
           videoGen: ov.capabilities.videoGen ?? false,
           promptCaching: ov.capabilities.promptCaching ?? true,
+          structuredOutput: ov.capabilities.structuredOutput ?? false,
+          nativeWebSearch: ov.capabilities.nativeWebSearch ?? false,
+          midConversationSystem: ov.capabilities.midConversationSystem ?? false,
         },
         reasoningLevels: ov.reasoningLevels ?? [],
         ...(ov.pattern !== undefined ? { pattern: ov.pattern } : {}),
@@ -68,6 +71,7 @@ function mergeModelOverrides(
         ...(ov.defaultReasoningLevel !== undefined
           ? { defaultReasoningLevel: ov.defaultReasoningLevel }
           : {}),
+        ...(ov.reasoningParamMap !== undefined ? { reasoningParamMap: ov.reasoningParamMap } : {}),
         ...(ov.inputCostPer1M !== undefined ? { inputCostPer1M: ov.inputCostPer1M } : {}),
         ...(ov.outputCostPer1M !== undefined ? { outputCostPer1M: ov.outputCostPer1M } : {}),
         ...(ov.cacheReadCostPer1M !== undefined

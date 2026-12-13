@@ -113,6 +113,27 @@ export interface WorkerExecutionContext {
         readonly name: string;
         readonly capability: string;
         readonly ok: boolean;
+        readonly detailMd?: string | undefined;
+        readonly meta?: Record<string, unknown> | undefined;
+        readonly toolHash?: string | undefined;
+      }) => void)
+    | undefined;
+  readonly onStepStart?:
+    | ((step: {
+        readonly name: string;
+        readonly capability: string;
+        readonly detailMd?: string | undefined;
+        readonly meta?: Record<string, unknown> | undefined;
+      }) => string | undefined)
+    | undefined;
+  readonly onStepFinish?:
+    | ((step: {
+        readonly stepId?: string | undefined;
+        readonly name: string;
+        readonly capability: string;
+        readonly ok: boolean;
+        readonly detailMd?: string | undefined;
+        readonly meta?: Record<string, unknown> | undefined;
         readonly toolHash?: string | undefined;
       }) => void)
     | undefined;

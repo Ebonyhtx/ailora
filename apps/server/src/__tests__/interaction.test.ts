@@ -682,6 +682,23 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(zipFiles.some((f) => f.path === 'manifest.json')).toBe(true);
       expect(zipFiles.some((f) => f.path === 'snapshot.json')).toBe(true);
 
+      // Usage + UI prefs written before reset should be completely cleared cleanly
+      withImmediateTx(ctx.db, () => {
+        ctx.db
+          .prepare(
+            `INSERT INTO model_usage (id, run_id, plane, provider, model, input_tokens, output_tokens, cache_read_tokens, latency_ms, cost_usd, created_at)
+             VALUES ('mu_reset_1', NULL, 'interaction', 'openai', 'gpt-5.4', 120, 40, 20, 250, 0.001, '2026-12-13T00:00:00Z')`,
+          )
+          .run();
+        ctx.db
+          .prepare(
+            `INSERT OR REPLACE INTO system_meta (key, value, updated_at)
+             VALUES ('ui_prefs_v1', '{"font_scale":"large"}', '2026-12-13T00:00:00Z'),
+                    ('theme_id', '"midnight-study"', '2026-12-13T00:00:00Z')`,
+          )
+          .run();
+      });
+
       // Wipe workspace -> dry_run preview -> true restore
       const resetRes = await ctx.app.request('/api/system/reset', {
         method: 'POST',
@@ -690,7 +707,15 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       });
       expect(resetRes.status).toBe(200);
 
-      // After Day-0 reset: MEMORY.md is clean, personal vault kept, audit_logs intact
+      // After Day-0 reset: MEMORY.md is clean, model_usage & ui_prefs_v1 wiped, personal vault kept, audit_logs intact
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM model_usage').get() as { cnt: number }).cnt,
+      ).toBe(0);
+      expect(
+        ctx.db
+          .prepare("SELECT key FROM system_meta WHERE key IN ('ui_prefs_v1', 'theme_id')")
+          .all(),
+      ).toHaveLength(0);
       const memDoc = ctx.db
         .prepare("SELECT content_md FROM identity_docs WHERE doc_key = 'MEMORY.md'")
         .get() as { content_md: string };
@@ -700,6 +725,72 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         ctx.db.prepare('SELECT COUNT(*) AS cnt FROM audit_logs').get() as { cnt: number }
       ).cnt;
       expect(auditCount).toBeGreaterThanOrEqual(2);
+
+      // Conversational stop phrase interrupts active run + parent/child tree returns cleanly on GET /api/runs/:id
+      const parentRun = ctx.runStore.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'k_stop_parent',
+        trace_id: 'tr_stop_1',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '长任务验证',
+        intent: '后台检索并汇总资料',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 6, max_cost_usd: 0.5, timeout_ms: 120_000, durability: 'async' },
+        input_refs: [],
+      });
+      const childRun = ctx.runStore.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'k_stop_child',
+        trace_id: 'tr_stop_1',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '子检索任务',
+        intent: '读取网页',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 4, max_cost_usd: 0.3, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+      });
+      withImmediateTx(ctx.db, () => {
+        ctx.db
+          .prepare('UPDATE runs SET parent_run_id = ? WHERE id = ?')
+          .run(parentRun.run.id, childRun.run.id);
+      });
+
+      const runsListRes = await ctx.app.request('/api/runs', {
+        headers: { authorization: `Bearer ${creds.deviceToken}` },
+      });
+      const runsListJson = (await runsListRes.json()) as {
+        items: Array<{ id: string; child_run_count?: number }>;
+      };
+      expect(runsListJson.items.some((r) => r.id === childRun.run.id)).toBe(false);
+      expect(runsListJson.items.find((r) => r.id === parentRun.run.id)?.child_run_count).toBe(1);
+
+      const detailRes = await ctx.app.request(`/api/runs/${parentRun.run.id}`, {
+        headers: { authorization: `Bearer ${creds.deviceToken}` },
+      });
+      const detailJson = (await detailRes.json()) as {
+        child_runs: Array<{ label: string; run: { id: string } }>;
+      };
+      expect(detailJson.child_runs).toHaveLength(1);
+      expect(detailJson.child_runs[0]?.label).toBe('子智能体 01');
+
+      const stopTurnRes = await ctx.app.request('/api/threads/thread_main/messages', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ text: '停下', client_mutation_id: 'm_conv_stop_1' }),
+      });
+      expect(stopTurnRes.status).toBe(201);
+      const stopTurnJson = (await stopTurnRes.json()) as {
+        replyMessage?: { content_json: string };
+      };
+      expect(stopTurnJson.replyMessage?.content_json).toContain('停下来了');
+      expect(ctx.runStore.getRunById(parentRun.run.id)?.status).toBe('cancelled');
+      expect(ctx.runStore.getRunById(childRun.run.id)?.status).toBe('cancelled');
 
       // Dry-run restore does NOT mutate sparks
       const dryRunRes = await ctx.app.request('/api/backup/restore?dry_run=true', {

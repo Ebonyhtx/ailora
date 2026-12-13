@@ -336,12 +336,53 @@ export function createBuiltinWorkerTools(
     finishAccepted: false,
   };
 
-  const trackStep = (name: string, capability: string, ok: boolean, keyInput?: unknown) => {
+  const startStep = (
+    name: string,
+    capability: string,
+    detailMd?: string,
+    meta?: Record<string, unknown>,
+  ): string | undefined => {
+    return ctx.onStepStart?.({
+      name,
+      capability,
+      ...(detailMd ? { detailMd } : {}),
+      ...(meta ? { meta } : {}),
+    });
+  };
+
+  const endStep = (
+    stepId: string | undefined,
+    name: string,
+    capability: string,
+    ok: boolean,
+    detailMd?: string,
+    meta?: Record<string, unknown>,
+    keyInput?: unknown,
+  ) => {
     const toolHash =
       keyInput !== undefined
         ? sha256Hex(`${capability}:${JSON.stringify(keyInput)}`).slice(0, 16)
         : undefined;
-    ctx.onStepProgress?.({ name, capability, ok, ...(toolHash ? { toolHash } : {}) });
+    if (ctx.onStepFinish) {
+      ctx.onStepFinish({
+        ...(stepId ? { stepId } : {}),
+        name,
+        capability,
+        ok,
+        ...(detailMd ? { detailMd } : {}),
+        ...(meta ? { meta } : {}),
+        ...(toolHash ? { toolHash } : {}),
+      });
+      return;
+    }
+    ctx.onStepProgress?.({
+      name,
+      capability,
+      ok,
+      ...(detailMd ? { detailMd } : {}),
+      ...(meta ? { meta } : {}),
+      ...(toolHash ? { toolHash } : {}),
+    });
   };
 
   const tools: ToolSet = {
@@ -353,15 +394,32 @@ export function createBuiltinWorkerTools(
         end_line: z.number().int().min(1).optional(),
       }),
       execute: async ({ path, start_line, end_line }) => {
+        const sid = startStep(`正在读取 ${path}`, 'worker.read', `目标路径：\`${path}\``, { path });
         const resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, path);
         if (!existsSync(resolved.absPath) || !statSync(resolved.absPath).isFile()) {
-          trackStep(`读取 ${path}`, 'worker.read', false, { path });
+          endStep(
+            sid,
+            `读取 ${path} 未找到`,
+            'worker.read',
+            false,
+            `未能找到文件 \`${resolved.relPosix}\`。`,
+            { path },
+            { path },
+          );
           return { ok: false, error: `File "${resolved.relPosix}" not found.` };
         }
         const mime = guessMimeType(resolved.absPath);
         const buf = readFileSync(resolved.absPath);
         if (mime.startsWith('image/') || mime.startsWith('video/') || mime.startsWith('audio/')) {
-          trackStep(`查看媒体 ${path}`, 'worker.read', true, { path });
+          endStep(
+            sid,
+            `查看媒体 ${path}`,
+            'worker.read',
+            true,
+            `已查看媒体文件 \`${resolved.relPosix}\`（${mime}，${buf.byteLength} 字节）。`,
+            { path, mime },
+            { path },
+          );
           return {
             ok: true,
             path: resolved.relPosix,
@@ -387,7 +445,15 @@ export function createBuiltinWorkerTools(
           toolName: 'read',
           content: sliced,
         });
-        trackStep(`读取 ${path}`, 'worker.read', true, { path, s, e });
+        endStep(
+          sid,
+          `读取 ${path}`,
+          'worker.read',
+          true,
+          `已读取 \`${resolved.relPosix}\` 第 ${s}–${e} 行（共 ${allLines.length} 行）。`,
+          { path, s, e },
+          { path, s, e },
+        );
         return {
           ok: true,
           path: resolved.relPosix,
@@ -410,6 +476,9 @@ export function createBuiltinWorkerTools(
         publish_to_collection: z.boolean().optional(),
       }),
       execute: async ({ path, content, artifact_title, publish_to_collection }) => {
+        const sid = startStep(`正在写入 ${path}`, 'worker.write', `正在写入 \`${path}\`…`, {
+          path,
+        });
         const resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, path);
         atomicWriteUtf8(resolved.absPath, content);
         const newHash = sha256Hex(content);
@@ -447,7 +516,15 @@ export function createBuiltinWorkerTools(
             ...(publishedLibItemId ? { libraryItemId: publishedLibItemId } : {}),
           });
         }
-        trackStep(`写入 ${path}`, 'worker.write', true, { path });
+        endStep(
+          sid,
+          `写入 ${path}`,
+          'worker.write',
+          true,
+          `已写入 \`${resolved.relPosix}\`（${bytes} 字节）${publishedLibItemId ? '，并同步收进收藏。' : '。'}`,
+          { path, bytes, libraryItemId: publishedLibItemId },
+          { path },
+        );
         return {
           ok: true,
           path: resolved.relPosix,
@@ -475,15 +552,37 @@ export function createBuiltinWorkerTools(
           .max(24),
       }),
       execute: async ({ path, expected_hash, hunks }) => {
+        const sid = startStep(
+          `正在编辑 ${path}`,
+          'worker.edit',
+          `计划修订 \`${path}\`（${hunks.length} 处）。`,
+          { path },
+        );
         const resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, path);
         if (!existsSync(resolved.absPath)) {
-          trackStep(`编辑 ${path}`, 'worker.edit', false, { path });
+          endStep(
+            sid,
+            `编辑 ${path}`,
+            'worker.edit',
+            false,
+            `文件 \`${resolved.relPosix}\` 不存在。`,
+            { path },
+            { path },
+          );
           return { ok: false, error: `File "${resolved.relPosix}" does not exist.` };
         }
         const originalText = readFileSync(resolved.absPath, 'utf8');
         const actualHash = sha256Hex(originalText);
         if (expected_hash && expected_hash !== actualHash) {
-          trackStep(`编辑 ${path}`, 'worker.edit', false, { path, stale: true });
+          endStep(
+            sid,
+            `编辑 ${path}`,
+            'worker.edit',
+            false,
+            `文件内容已发生变化，已中止覆写以确保安全。`,
+            { path, stale: true },
+            { path, stale: true },
+          );
           return {
             ok: false,
             error: `Content hash mismatch on ${resolved.relPosix}. Read latest file before editing.`,
@@ -496,7 +595,15 @@ export function createBuiltinWorkerTools(
         for (let idx = 0; idx < hunks.length; idx += 1) {
           const applied = applyFuzzyPatchHunk(working, hunks[idx]!);
           if (!applied.ok) {
-            trackStep(`编辑 ${path}`, 'worker.edit', false, { path, failedHunk: idx });
+            endStep(
+              sid,
+              `编辑 ${path}`,
+              'worker.edit',
+              false,
+              `第 ${idx + 1} 处修订未能匹配上下文：${applied.error}`,
+              { path, failedHunk: idx },
+              { path, failedHunk: idx },
+            );
             return { ok: false, error: `Hunk #${idx + 1} failed: ${applied.error}` };
           }
           working = applied.result.content;
@@ -507,7 +614,15 @@ export function createBuiltinWorkerTools(
           atomicWriteUtf8(resolved.absPath, working);
         } catch (err) {
           atomicWriteUtf8(resolved.absPath, originalText);
-          trackStep(`编辑 ${path}`, 'worker.edit', false, { path });
+          endStep(
+            sid,
+            `编辑 ${path}`,
+            'worker.edit',
+            false,
+            `写入 \`${resolved.relPosix}\` 失败，已回滚原始内容。`,
+            { path },
+            { path },
+          );
           return {
             ok: false,
             error: err instanceof Error ? err.message : 'Atomic write failed; rolled back.',
@@ -517,7 +632,15 @@ export function createBuiltinWorkerTools(
         const newHash = sha256Hex(working);
         state.readHashes.set(resolved.relPosix, newHash);
         state.writtenPaths.add(resolved.relPosix);
-        trackStep(`编辑 ${path}`, 'worker.edit', true, { path, hunks: hunks.length });
+        endStep(
+          sid,
+          `编辑 ${path}`,
+          'worker.edit',
+          true,
+          `已精准完成 \`${resolved.relPosix}\` 的 ${hunks.length} 处修订。`,
+          { path, hunks: hunks.length },
+          { path, hunks: hunks.length },
+        );
         return {
           ok: true,
           path: resolved.relPosix,
@@ -535,6 +658,11 @@ export function createBuiltinWorkerTools(
         scope: z.enum(['task', 'library', 'all']).default('task'),
       }),
       execute: async ({ pattern, scope }) => {
+        const sid = startStep(
+          `正在检索 ${pattern}`,
+          'worker.glob',
+          `按模式 \`${pattern}\` 遍历文件…`,
+        );
         const roots =
           scope === 'all'
             ? [spec.workspaceSubdir, 'library', 'notes']
@@ -556,7 +684,18 @@ export function createBuiltinWorkerTools(
           toolName: 'glob',
           content: matches.join('\n'),
         });
-        trackStep(`检索文件 ${pattern}`, 'worker.glob', true, { pattern, scope });
+        endStep(
+          sid,
+          `检索文件 ${pattern}`,
+          'worker.glob',
+          true,
+          `共命中 ${matches.length} 个文件。\n\n${matches
+            .slice(0, 12)
+            .map((m) => `- \`${m}\``)
+            .join('\n')}`,
+          { pattern, scope, count: matches.length },
+          { pattern, scope },
+        );
         return {
           ok: true,
           count: matches.length,
@@ -574,6 +713,7 @@ export function createBuiltinWorkerTools(
         scope: z.enum(['task', 'library', 'all']).default('task'),
       }),
       execute: async ({ query, is_regex, scope }) => {
+        const sid = startStep(`正在搜索 ${query}`, 'worker.grep', `检索关键词：\`${query}\``);
         const roots =
           scope === 'all'
             ? [spec.workspaceSubdir, 'library', 'notes']
@@ -586,7 +726,17 @@ export function createBuiltinWorkerTools(
             ? new RegExp(query, 'i')
             : new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
         } catch (err) {
-          return { ok: false, error: err instanceof Error ? err.message : 'Invalid regex' };
+          const msg = err instanceof Error ? err.message : 'Invalid regex';
+          endStep(
+            sid,
+            `搜索 ${query}`,
+            'worker.grep',
+            false,
+            `表达式无效：${msg}`,
+            { query },
+            { query },
+          );
+          return { ok: false, error: msg };
         }
 
         const hits: string[] = [];
@@ -609,7 +759,15 @@ export function createBuiltinWorkerTools(
           toolName: 'grep',
           content: hits.join('\n'),
         });
-        trackStep(`搜索 ${query}`, 'worker.grep', true, { query });
+        endStep(
+          sid,
+          `搜索 ${query}`,
+          'worker.grep',
+          true,
+          `关键词 \`${query}\` 命中 ${hits.length} 处结果。`,
+          { query, count: hits.length },
+          { query },
+        );
         return {
           ok: true,
           count: hits.length,
@@ -628,6 +786,12 @@ export function createBuiltinWorkerTools(
         approval_id: z.string().optional(),
       }),
       execute: async ({ command, timeout_sec, approval_id }) => {
+        const sid = startStep(
+          '正在运行命令',
+          'worker.shell',
+          `\`\`\`sh\n${command.slice(0, 300)}\n\`\`\``,
+          { command },
+        );
         if (ctx.sandboxClient) {
           try {
             const job = await ctx.sandboxClient.execJob(
@@ -655,7 +819,15 @@ export function createBuiltinWorkerTools(
               content: combined,
             });
             const ok = job.exit_code === 0 && !job.timed_out && !job.oom_killed;
-            trackStep(`运行命令`, 'worker.shell', ok, { command });
+            endStep(
+              sid,
+              `运行命令`,
+              'worker.shell',
+              ok,
+              `退出码：${job.exit_code}\n\n\`\`\`\n${budgeted.text.slice(0, 1600)}\n\`\`\``,
+              { command, exitCode: job.exit_code },
+              { command },
+            );
             return {
               ok,
               exit_code: job.exit_code,
@@ -663,15 +835,32 @@ export function createBuiltinWorkerTools(
               ...(budgeted.spillRelPath ? { spill_path: budgeted.spillRelPath } : {}),
             };
           } catch (err) {
-            trackStep(`运行命令`, 'worker.shell', false, { command });
-            return { ok: false, error: err instanceof Error ? err.message : 'Sandbox exec failed' };
+            const msg = err instanceof Error ? err.message : 'Sandbox exec failed';
+            endStep(
+              sid,
+              `运行命令`,
+              'worker.shell',
+              false,
+              `执行异常：${msg}`,
+              { command },
+              { command },
+            );
+            return { ok: false, error: msg };
           }
         }
 
         const policyAllowed = isSandboxShellAllowed(ctx.db);
         if (!policyAllowed) {
           if (!approval_id) {
-            trackStep(`运行命令(需请示)`, 'worker.shell', false, { command });
+            endStep(
+              sid,
+              `运行命令(需请示)`,
+              'worker.shell',
+              false,
+              `需要确认授权后才可运行本条本地命令。`,
+              { command },
+              { command },
+            );
             return {
               ok: false,
               error:
@@ -704,7 +893,15 @@ export function createBuiltinWorkerTools(
             toolName: 'shell',
             content: combined,
           });
-          trackStep(`运行命令`, 'worker.shell', true, { command });
+          endStep(
+            sid,
+            `运行命令`,
+            'worker.shell',
+            true,
+            `命令已完成（exit 0）。\n\n\`\`\`\n${budgeted.text.slice(0, 1600)}\n\`\`\``,
+            { command, exitCode: 0 },
+            { command },
+          );
           return {
             ok: true,
             exit_code: 0,
@@ -713,7 +910,15 @@ export function createBuiltinWorkerTools(
           };
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Command execution failed';
-          trackStep(`运行命令`, 'worker.shell', false, { command });
+          endStep(
+            sid,
+            `运行命令`,
+            'worker.shell',
+            false,
+            `命令执行出错：${msg}`,
+            { command },
+            { command },
+          );
           return { ok: false, error: msg };
         }
       },
@@ -729,6 +934,7 @@ export function createBuiltinWorkerTools(
         if (!ctx.httpConnector) {
           return { ok: false, error: 'HTTP egress connector unavailable.' };
         }
+        const sid = startStep(`正在读取网页 ${url}`, 'worker.web_fetch', `正在读取：${url}`);
         try {
           const res = await ctx.httpConnector.execute({
             url,
@@ -737,7 +943,15 @@ export function createBuiltinWorkerTools(
             useCase: 'worker_web_fetch',
           });
           const plain = res.untrustedWrappedBody.slice(0, max_chars);
-          trackStep(`读取网页 ${url}`, 'worker.web_fetch', res.status < 400, { url });
+          endStep(
+            sid,
+            `读取网页 ${url}`,
+            'worker.web_fetch',
+            res.status < 400,
+            `地址：${res.finalUrl}（HTTP ${res.status}）`,
+            { url, status: res.status },
+            { url },
+          );
           return {
             ok: res.status < 400,
             status: res.status,
@@ -745,8 +959,17 @@ export function createBuiltinWorkerTools(
             content: plain,
           };
         } catch (err) {
-          trackStep(`读取网页 ${url}`, 'worker.web_fetch', false, { url });
-          return { ok: false, error: err instanceof Error ? err.message : 'Web fetch failed' };
+          const msg = err instanceof Error ? err.message : 'Web fetch failed';
+          endStep(
+            sid,
+            `读取网页 ${url}`,
+            'worker.web_fetch',
+            false,
+            `读取失败：${msg}`,
+            { url },
+            { url },
+          );
+          return { ok: false, error: msg };
         }
       },
     }),
@@ -761,6 +984,7 @@ export function createBuiltinWorkerTools(
         if (!ctx.httpConnector) {
           return { ok: false, error: 'Web search connector unavailable.' };
         }
+        const sid = startStep(`正在搜索：${query}`, 'worker.web_search', `检索主题：${query}`);
         try {
           const searchUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
           const res = await ctx.httpConnector.execute({
@@ -779,11 +1003,28 @@ export function createBuiltinWorkerTools(
               url: m[1] ?? '',
               title: (m[2] ?? '').replace(/<[^>]+>/g, '').trim(),
             }));
-          trackStep(`搜索网络 ${query}`, 'worker.web_search', true, { query });
+          endStep(
+            sid,
+            `找到 ${matches.length} 条网页结果：${query}`,
+            'worker.web_search',
+            true,
+            `搜索了「${query}」，获得 ${matches.length} 条网页结果。\n\n${matches.map((m) => `- [${m.title || m.url}](${m.url})`).join('\n')}`,
+            { query, count: matches.length },
+            { query },
+          );
           return { ok: true, results: matches };
         } catch (err) {
-          trackStep(`搜索网络 ${query}`, 'worker.web_search', false, { query });
-          return { ok: false, error: err instanceof Error ? err.message : 'Web search failed' };
+          const msg = err instanceof Error ? err.message : 'Web search failed';
+          endStep(
+            sid,
+            `搜索网络 ${query}`,
+            'worker.web_search',
+            false,
+            `检索失败：${msg}`,
+            { query },
+            { query },
+          );
+          return { ok: false, error: msg };
         }
       },
     }),
@@ -798,19 +1039,42 @@ export function createBuiltinWorkerTools(
       }),
       execute: async ({ action, url, html_path }) => {
         if (action === 'smoke_test_html' && html_path) {
+          const sid = startStep(
+            `正在测试网页 ${html_path}`,
+            'worker.browser',
+            `校验 \`${html_path}\`…`,
+          );
           const resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, html_path);
           if (!existsSync(resolved.absPath)) {
+            endStep(
+              sid,
+              `浏览器烟测 ${html_path}`,
+              'worker.browser',
+              false,
+              `未找到 \`${resolved.relPosix}\`。`,
+              { html_path },
+              { html_path },
+            );
             return { ok: false, error: `HTML file "${resolved.relPosix}" not found.` };
           }
           const html = readFileSync(resolved.absPath, 'utf8');
           const verified = await verifyInteractiveAppHtml(html, { runBrowserSmoke: true });
-          trackStep(`浏览器烟测 ${html_path}`, 'worker.browser', verified.ok, { html_path });
+          endStep(
+            sid,
+            `浏览器烟测 ${html_path}`,
+            'worker.browser',
+            verified.ok,
+            verified.ok ? '无头浏览器自检通过。' : `异常：${verified.errors.join('; ')}`,
+            { html_path },
+            { html_path },
+          );
           return verified;
         }
         if (action === 'inspect_url' && url) {
           if (isPrivateOrLocalHostname(url)) {
             return { ok: false, error: 'Browser inspection of private/local URLs is blocked.' };
           }
+          const sid = startStep(`正在浏览网页 ${url}`, 'worker.browser', `打开：${url}`);
           try {
             const pw = await import('playwright-core');
             const browser = await pw.chromium.launch({ headless: true });
@@ -819,16 +1083,33 @@ export function createBuiltinWorkerTools(
               await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15_000 });
               const title = await page.title();
               const text = (await page.locator('body').innerText()).slice(0, 8_000);
-              trackStep(`浏览网页 ${url}`, 'worker.browser', true, { url });
+              endStep(
+                sid,
+                `浏览网页：${title || url}`,
+                'worker.browser',
+                true,
+                `已查看页面 **${title || url}**（${url}）。\n\n${text.slice(0, 1000)}`,
+                { url, title },
+                { url },
+              );
               return { ok: true, title, text };
             } finally {
               await browser.close();
             }
           } catch (err) {
-            trackStep(`浏览网页 ${url}`, 'worker.browser', false, { url });
+            const msg = err instanceof Error ? err.message : 'Headless browser unavailable.';
+            endStep(
+              sid,
+              `浏览网页 ${url}`,
+              'worker.browser',
+              false,
+              `浏览器检查失败：${msg}`,
+              { url },
+              { url },
+            );
             return {
               ok: false,
-              error: err instanceof Error ? err.message : 'Headless browser unavailable.',
+              error: msg,
             };
           }
         }
@@ -854,6 +1135,11 @@ export function createBuiltinWorkerTools(
         if (!ctx.mcpManager) {
           return { ok: false, error: 'MCP manager runtime is not attached in this worker.' };
         }
+        const sid = startStep(
+          `正在调用 ${server_name}.${tool_name}`,
+          'worker.mcp_call',
+          `调用工具：${server_name}.${tool_name}`,
+        );
         try {
           const out = await ctx.mcpManager.callTool({
             serverId: srv.id,
@@ -862,17 +1148,28 @@ export function createBuiltinWorkerTools(
             runId: spec.runId,
             ...(approval_id ? { approvalId: approval_id } : {}),
           });
-          trackStep(`调用 ${server_name}.${tool_name}`, 'worker.mcp_call', true, {
-            server_name,
-            tool_name,
-          });
+          endStep(
+            sid,
+            `调用 ${server_name}.${tool_name}`,
+            'worker.mcp_call',
+            true,
+            `已完成 \`${server_name}.${tool_name}\` 调用。`,
+            { server_name, tool_name },
+            { server_name, tool_name },
+          );
           return { ok: true, result: out };
         } catch (err) {
-          trackStep(`调用 ${server_name}.${tool_name}`, 'worker.mcp_call', false, {
-            server_name,
-            tool_name,
-          });
-          return { ok: false, error: err instanceof Error ? err.message : 'MCP call failed' };
+          const msg = err instanceof Error ? err.message : 'MCP call failed';
+          endStep(
+            sid,
+            `调用 ${server_name}.${tool_name}`,
+            'worker.mcp_call',
+            false,
+            `调用异常：${msg}`,
+            { server_name, tool_name },
+            { server_name, tool_name },
+          );
+          return { ok: false, error: msg };
         }
       },
     }),
@@ -905,6 +1202,11 @@ export function createBuiltinWorkerTools(
         if (depth >= 2) {
           return { ok: false, error: 'Subagent maximum nesting depth (2) exceeded.' };
         }
+        const sid = startStep(
+          `正在派发子任务：${title}`,
+          'worker.spawn_subagent',
+          `任务：${title}\n\n${intent}`,
+        );
         const child = await ctx.spawnChildTask({
           parentRunId: spec.runId,
           threadId: spec.threadId,
@@ -912,7 +1214,15 @@ export function createBuiltinWorkerTools(
           intent,
           acceptanceCriteria: acceptance_criteria,
         });
-        trackStep(`委派子任务 ${title}`, 'worker.spawn_subagent', true, { title });
+        endStep(
+          sid,
+          `已启动子智能体处理：${title}`,
+          'worker.spawn_subagent',
+          true,
+          `已将「${title}」交由子智能体在独立上下文中执行。`,
+          { title, childRunId: child.runId },
+          { title },
+        );
         return {
           ok: true,
           background_result: `<background-result status="${child.status}" run_id="${child.runId}" />`,
@@ -940,7 +1250,15 @@ export function createBuiltinWorkerTools(
           blocksPresence: false,
         });
         ctx.deskBridge.flushEvents();
-        trackStep(`向用户确认`, 'worker.ask_user', true, { title });
+        endStep(
+          undefined,
+          `向用户确认`,
+          'worker.ask_user',
+          true,
+          `已递出一张确认单：${title ?? questions[0]?.prompt ?? '请确认'}`,
+          { title },
+          { title },
+        );
         return { ok: true, card_id: emitted.cardId, message_id: emitted.messageId };
       },
     }),
@@ -1062,7 +1380,15 @@ export function createBuiltinWorkerTools(
             metadata: { deliverables: state.deliverables.length },
           });
         });
-        trackStep(`完成并核验`, 'worker.finish', true, { summary: summary.slice(0, 60) });
+        endStep(
+          undefined,
+          `整理并核验成果`,
+          'worker.finish',
+          true,
+          summary.trim(),
+          { deliverables: state.deliverables.length },
+          { summary: summary.slice(0, 60) },
+        );
         return {
           ok: true,
           accepted: true,

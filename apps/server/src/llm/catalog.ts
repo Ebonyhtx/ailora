@@ -25,7 +25,18 @@ export type ApiProtocol =
   'openai_responses' | 'openai_chat' | 'anthropic_messages' | 'google_genai';
 export type ModelKind = 'chat' | 'embedding' | 'image' | 'video';
 export type ModelScenario = 'dialogue' | 'creation' | 'steward' | 'watch' | 'quick';
-export type ReasoningEffort = 'default' | 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+export type ReasoningEffort =
+  | 'default'
+  | 'off'
+  | 'disabled'
+  | 'enabled'
+  | 'none'
+  | 'minimal'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max';
 
 export type ModelErrorClass =
   | 'auth'
@@ -53,7 +64,12 @@ export interface ModelCapabilities {
   readonly video?: boolean | undefined;
   readonly tools?: boolean | undefined;
   readonly reasoning?: boolean | undefined;
+  readonly imageGen?: boolean | undefined;
+  readonly videoGen?: boolean | undefined;
   readonly promptCaching?: boolean | undefined;
+  readonly structuredOutput?: boolean | undefined;
+  readonly nativeWebSearch?: boolean | undefined;
+  readonly midConversationSystem?: boolean | undefined;
 }
 
 export interface ModelRouteCandidate {
@@ -80,6 +96,7 @@ export interface InferredModelMeta {
   readonly contextWindow: number;
   readonly maxOutputTokens: number;
   readonly reasoningLevels: readonly ExplicitReasoningLevel[];
+  readonly reasoningParamMap?: string | undefined;
   readonly capabilities: Required<ModelCapabilities>;
 }
 
@@ -133,6 +150,9 @@ export function inferModelCapabilities(
     contextWindow: resolved.contextWindow,
     maxOutputTokens: resolved.maxOutputTokens,
     reasoningLevels: resolved.reasoningLevels,
+    ...(resolved.reasoningParamMap !== undefined
+      ? { reasoningParamMap: resolved.reasoningParamMap }
+      : {}),
     capabilities: {
       vision: resolved.capabilities.vision,
       pdf: resolved.capabilities.pdf,
@@ -140,7 +160,12 @@ export function inferModelCapabilities(
       video: resolved.capabilities.video,
       tools: resolved.capabilities.tools,
       reasoning: resolved.capabilities.reasoning,
+      imageGen: resolved.capabilities.imageGen,
+      videoGen: resolved.capabilities.videoGen,
       promptCaching: resolved.capabilities.promptCaching,
+      structuredOutput: resolved.capabilities.structuredOutput,
+      nativeWebSearch: resolved.capabilities.nativeWebSearch,
+      midConversationSystem: resolved.capabilities.midConversationSystem,
     },
   };
 }
@@ -149,7 +174,13 @@ export function getBundledCatalogView() {
   return {
     version: BUNDLED_CATALOG.version,
     revision: BUNDLED_CATALOG.revision,
-    templates: BUNDLED_CATALOG.templates,
+    templates: BUNDLED_CATALOG.templates.map((t) => ({
+      ...t,
+      displayName: t.name,
+      provider: t.providerKind,
+      baseUrl: t.defaultBaseUrl,
+      defaultModels: t.suggestedModels,
+    })),
     models: BUNDLED_CATALOG.models,
     findTemplate: findProviderTemplate,
   };
@@ -200,7 +231,11 @@ export function buildProviderOptionsForRoute(
         // OpenAI-compatible wire prompt_cache_key is injected cleanly via transformRequestBody
         continue;
       }
-      if (ns === 'ailoraCompatible' && k === 'reasoningEffort' && v === 'off') {
+      if (
+        ns === 'ailoraCompatible' &&
+        k === 'reasoningEffort' &&
+        (v === 'off' || v === 'disabled' || v === 'none')
+      ) {
         cleaned[k] = 'none';
         continue;
       }

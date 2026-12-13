@@ -108,6 +108,18 @@ export interface SettingsDialogProps {
         notes?: string | undefined;
       }) => Promise<PersonalVaultItem>)
     | undefined;
+  readonly onUpdatePersonalVaultItem?:
+    | ((
+        id: string,
+        input: {
+          name?: string | undefined;
+          site_url?: string | undefined;
+          username?: string | undefined;
+          secret?: string | undefined;
+          notes?: string | null | undefined;
+        },
+      ) => Promise<PersonalVaultItem>)
+    | undefined;
   readonly onDeletePersonalVaultItem?: ((id: string) => Promise<void>) | undefined;
   readonly onPatchApprovalPolicy?:
     | ((patch: {
@@ -175,6 +187,7 @@ export function SettingsDialog({
   onSaveModelStudio,
   onTestModel,
   onCreatePersonalVaultItem,
+  onUpdatePersonalVaultItem,
   onDeletePersonalVaultItem,
   onPatchApprovalPolicy,
   onRevokeApproval,
@@ -189,9 +202,19 @@ export function SettingsDialog({
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const backdropMouseDownTargetRef = useRef<EventTarget | null>(null);
   const [activeTab, setActiveTab] = useState<SettingsTabId>('appearance');
+  const [visitedTabs, setVisitedTabs] = useState<ReadonlySet<SettingsTabId>>(
+    () => new Set(['appearance']),
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [nameDraft, setNameDraft] = useState(displayName);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{
+    readonly text: string;
+    readonly tone: 'info' | 'error';
+  } | null>(null);
+
+  const handleNotify = (text: string, tone: 'info' | 'error' = 'info') => {
+    setNotice({ text, tone });
+  };
 
   useEffect(() => {
     const el = dialogRef.current;
@@ -209,22 +232,51 @@ export function SettingsDialog({
 
   useEffect(() => {
     if (!notice) return;
-    const t = window.setTimeout(() => setNotice(null), 2800);
+    const t = window.setTimeout(() => setNotice(null), 3200);
     return () => window.clearTimeout(t);
   }, [notice]);
+
+  const selectTab = (tab: SettingsTabId) => {
+    setNotice(null);
+    setActiveTab(tab);
+    setVisitedTabs((prev) => {
+      if (prev.has(tab)) return prev;
+      const next = new Set(prev);
+      next.add(tab);
+      return next;
+    });
+  };
+
+  const renderPanel = (tab: SettingsTabId, node: React.ReactNode) => {
+    if (!visitedTabs.has(tab)) return null;
+    const isHidden = activeTab !== tab;
+    return (
+      <div
+        key={tab}
+        role="tabpanel"
+        hidden={isHidden}
+        ref={(el) => {
+          if (!el) return;
+          if (isHidden) el.setAttribute('inert', '');
+          else el.removeAttribute('inert');
+        }}
+        className="space-y-5"
+      >
+        {node}
+      </div>
+    );
+  };
 
   return (
     <SettingsShell
       open={open}
       dialogRef={dialogRef}
       activeTab={activeTab}
-      onSelectTab={(tab) => {
-        setNotice(null);
-        setActiveTab(tab);
-      }}
+      onSelectTab={selectTab}
       searchQuery={searchQuery}
       onChangeSearchQuery={setSearchQuery}
-      notice={notice}
+      notice={notice?.text ?? null}
+      noticeTone={notice?.tone ?? 'info'}
       locale={locale}
       copy={copy}
       onClose={onClose}
@@ -238,7 +290,8 @@ export function SettingsDialog({
         backdropMouseDownTargetRef.current = null;
       }}
     >
-      {activeTab === 'appearance' ? (
+      {renderPanel(
+        'appearance',
         <AppearanceSection
           copy={copy}
           locale={locale}
@@ -254,11 +307,12 @@ export function SettingsDialog({
           onToggleLiveVideo={onToggleLiveVideo}
           isCustomAvatar={isCustomAvatar}
           onRestoreDefaultAvatar={onRestoreDefaultAvatar}
-          onNotify={setNotice}
-        />
-      ) : null}
+          onNotify={handleNotify}
+        />,
+      )}
 
-      {activeTab === 'models' ? (
+      {renderPanel(
+        'models',
         <ModelsSection
           locale={locale}
           modelConfig={modelConfig}
@@ -267,11 +321,12 @@ export function SettingsDialog({
           onSaveProvidersV2={onSaveProvidersV2}
           onSaveModelStudio={onSaveModelStudio}
           onTestModel={onTestModel}
-          onNotify={setNotice}
-        />
-      ) : null}
+          onNotify={handleNotify}
+        />,
+      )}
 
-      {activeTab === 'memory' ? (
+      {renderPanel(
+        'memory',
         <MemoryRhythmSection
           copy={copy}
           locale={locale}
@@ -280,11 +335,12 @@ export function SettingsDialog({
           uiPrefs={uiPrefs}
           onPatchUiPrefs={onPatchUiPrefs}
           onRunHousekeeping={onRunHousekeeping}
-          onNotify={setNotice}
-        />
-      ) : null}
+          onNotify={handleNotify}
+        />,
+      )}
 
-      {activeTab === 'security' ? (
+      {renderPanel(
+        'security',
         <SecuritySection
           locale={locale}
           approvalPolicy={approvalPolicy}
@@ -293,21 +349,24 @@ export function SettingsDialog({
           onPatchApprovalPolicy={onPatchApprovalPolicy}
           onRevokeApproval={onRevokeApproval}
           onCreatePersonalVaultItem={onCreatePersonalVaultItem}
+          onUpdatePersonalVaultItem={onUpdatePersonalVaultItem}
           onDeletePersonalVaultItem={onDeletePersonalVaultItem}
-          onNotify={setNotice}
-        />
-      ) : null}
+          onNotify={handleNotify}
+        />,
+      )}
 
-      {activeTab === 'usage' ? (
+      {renderPanel(
+        'usage',
         <UsageSection
           locale={locale}
           usageBreakdown={usageBreakdown}
           usageRange={usageRange}
           onChangeUsageRange={onChangeUsageRange}
-        />
-      ) : null}
+        />,
+      )}
 
-      {activeTab === 'devices' ? (
+      {renderPanel(
+        'devices',
         <DeviceDataSection
           copy={copy}
           locale={locale}
@@ -322,9 +381,9 @@ export function SettingsDialog({
           onRestoreBackup={onRestoreBackup}
           onRestoreBackupArchive={onRestoreBackupArchive}
           onSystemReset={onSystemReset}
-          onNotify={setNotice}
-        />
-      ) : null}
+          onNotify={handleNotify}
+        />,
+      )}
     </SettingsShell>
   );
 }

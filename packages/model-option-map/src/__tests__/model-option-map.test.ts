@@ -133,6 +133,49 @@ describe('@ailora/model-option-map 5-tier catalog & option compiler', () => {
     expect(findProviderTemplate({ baseUrl: 'https://open.bigmodel.cn/api/paas/v4' })?.id).toBe(
       'bigmodel',
     );
+    expect(findProviderTemplate({ baseUrl: 'https://open.bigmodel.cn/api/anthropic' })?.id).toBe(
+      'bigmodel-coding-plan',
+    );
+
+    // 2026 flagship catalog specs
+    const dsFlash = resolveModelMeta({
+      provider: 'openai_compatible',
+      templateId: 'deepseek',
+      apiProtocol: 'openai_chat',
+      modelId: 'deepseek-v4.1-flash-1017',
+    });
+    expect(dsFlash.contextWindow).toBe(1_000_000);
+    expect(dsFlash.maxOutputTokens).toBe(384_000);
+    expect(dsFlash.capabilities.vision).toBe(true);
+    expect(dsFlash.capabilities.nativeWebSearch).toBe(true);
+    expect(dsFlash.reasoningLevels).toEqual(['disabled', 'low', 'high', 'max']);
+    expect(dsFlash.reasoningParamMap).toContain('reasoningLevel == "disabled"');
+
+    const glm54 = resolveModelMeta({
+      provider: 'openai_compatible',
+      templateId: 'bigmodel',
+      modelId: 'GLM-5.4',
+    });
+    expect(glm54.contextWindow).toBe(500_000);
+    expect(glm54.maxOutputTokens).toBe(128_000);
+    expect(glm54.reasoningLevels).toEqual(['low', 'high', 'max']);
+
+    const gemini4 = resolveModelMeta({
+      provider: 'google',
+      modelId: 'gemini-4-neon',
+    });
+    expect(gemini4.contextWindow).toBe(1_048_576);
+    expect(gemini4.capabilities.video).toBe(true);
+    expect(gemini4.capabilities.audio).toBe(true);
+    expect(gemini4.reasoningLevels).toEqual(['low', 'medium', 'high', 'xhigh']);
+
+    const qwen38 = resolveModelMeta({
+      provider: 'openai_compatible',
+      modelId: 'qwen3.8-max',
+    });
+    expect(qwen38.contextWindow).toBe(1_000_000);
+    expect(qwen38.maxOutputTokens).toBe(131_072);
+    expect(qwen38.reasoningLevels).toEqual(['low', 'medium', 'xhigh']);
   });
 
   it('compiles protocol-specific reasoning and promptCacheKey across official and compatible routes', () => {
@@ -173,6 +216,16 @@ describe('@ailora/model-option-map 5-tier catalog & option compiler', () => {
         promptCacheKey: 'ailora:chat:branch_1',
       },
     });
+
+    expect(
+      compileProviderRequestOptions({
+        provider: 'openai_compatible',
+        templateId: 'deepseek',
+        apiProtocol: 'openai_chat',
+        modelId: 'deepseek-flash',
+        reasoningEffort: 'disabled',
+      }),
+    ).toBeUndefined();
 
     expect(
       compileProviderRequestOptions({

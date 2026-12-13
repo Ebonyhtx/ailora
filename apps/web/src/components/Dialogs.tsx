@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Loader2, Square, X } from 'lucide-react';
-import { formatDeskDate, type CopyBundle } from '../lib/i18n.js';
+import { X } from 'lucide-react';
+import { type CopyBundle } from '../lib/i18n.js';
 import { handleDialogBackdropDismiss } from '../lib/motion.js';
-import type { LocaleCode, RunDetailPayload, SearchResultPayload } from '../lib/types.js';
+import type { SearchResultPayload } from '../lib/types.js';
 
 export { SettingsDialog } from './SettingsDialog.js';
+export { FootprintDetailDialog } from './FootprintDetailDialog.js';
 
 function useModalDialog(open: boolean, onClose: () => void) {
   const ref = useRef<HTMLDialogElement | null>(null);
@@ -227,134 +228,6 @@ export function SearchDialog({
               </ul>
             )}
           </section>
-        </div>
-      ) : null}
-    </ModalShell>
-  );
-}
-
-export function FootprintDetailDialog({
-  open,
-  detail,
-  displayName,
-  copy,
-  locale,
-  timezone,
-  onClose,
-  onStopRun,
-}: {
-  open: boolean;
-  detail: RunDetailPayload | null;
-  displayName: string;
-  copy: CopyBundle;
-  locale: LocaleCode;
-  timezone: string;
-  onClose: () => void;
-  onStopRun: (runId: string) => void;
-}) {
-  const run = detail?.run ?? null;
-  const steps = detail?.steps ?? [];
-  const isActive = run ? run.status === 'running' || run.status === 'queued' : false;
-
-  const statusTextMap: Record<string, string> = {
-    completed: locale === 'en-US' ? 'Completed' : '已办妥',
-    running: locale === 'en-US' ? 'Working' : '进行中',
-    queued: locale === 'en-US' ? 'Starting' : '准备中',
-    awaiting_approval: locale === 'en-US' ? 'Waiting for you' : '等你点个头',
-    failed: locale === 'en-US' ? 'Stopped early' : '中途受阻',
-    cancelled: locale === 'en-US' ? 'Stopped' : '已停笔',
-  };
-
-  let summaryLine = '';
-  if (detail?.latest_checkpoint?.state_json) {
-    try {
-      const parsed = JSON.parse(detail.latest_checkpoint.state_json) as { intent?: string };
-      if (parsed.intent) summaryLine = parsed.intent;
-    } catch {
-      // Ignore unparseable checkpoint JSON
-    }
-  }
-
-  return (
-    <ModalShell
-      open={open}
-      title={run?.title ?? copy.companionTabTracks}
-      onClose={onClose}
-      closeLabel={copy.closeLabel}
-    >
-      {run ? (
-        <div className="space-y-4 text-sm">
-          <div
-            className="rounded-2xl p-4 space-y-2"
-            style={{ background: 'var(--ailora-surface-elevated)' }}
-          >
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span
-                className="rounded-full px-2.5 py-0.5 font-medium"
-                style={{
-                  background: 'var(--ailora-surface-subtle)',
-                  color: 'var(--ailora-text-primary)',
-                }}
-              >
-                {statusTextMap[run.status] ?? run.status}
-              </span>
-              <span style={{ color: 'var(--ailora-text-muted)' }}>
-                {formatDeskDate(run.updated_at, locale, timezone)}
-              </span>
-            </div>
-            {summaryLine ? (
-              <p
-                className="ailora-serif text-sm m-0"
-                style={{ color: 'var(--ailora-text-secondary)' }}
-              >
-                {summaryLine}
-              </p>
-            ) : null}
-            <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-              {locale === 'en-US' ? `Handled by ${displayName}` : `执行同伴：${displayName}`}
-            </div>
-          </div>
-
-          {steps.length > 0 ? (
-            <ol className="space-y-2 list-none p-0 m-0">
-              {steps.map((st) => (
-                <li
-                  key={st.id}
-                  className="flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-xs"
-                  style={{ background: 'var(--ailora-surface-elevated)' }}
-                >
-                  <span className="flex items-center gap-2 min-w-0">
-                    {st.status === 'running' ? (
-                      <Loader2 size={13} className="animate-spin shrink-0" aria-hidden="true" />
-                    ) : st.status === 'succeeded' ? (
-                      <Check
-                        size={13}
-                        className="shrink-0"
-                        aria-hidden="true"
-                        style={{ color: 'var(--ailora-accent-sage)' }}
-                      />
-                    ) : null}
-                    <span className="truncate">{st.name}</span>
-                  </span>
-                </li>
-              ))}
-            </ol>
-          ) : null}
-
-          {isActive ? (
-            <button
-              type="button"
-              onClick={() => onStopRun(run.id)}
-              className="ailora-hit inline-flex items-center gap-2 rounded-xl px-4 text-xs font-medium border-0 cursor-pointer"
-              style={{
-                background: 'var(--ailora-accent-seal)',
-                color: 'var(--ailora-accent-seal-ink)',
-              }}
-            >
-              <Square size={12} aria-hidden="true" />
-              {copy.composerStop}
-            </button>
-          ) : null}
         </div>
       ) : null}
     </ModalShell>

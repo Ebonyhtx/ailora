@@ -100,10 +100,26 @@ function verifySqliteDdl() {
     }
   }
 
+  const ddl3Path = join(ROOT, 'docs/schemas/0003_footprint_step_details.sql');
+  const ddl3 = readFileSync(ddl3Path, 'utf8');
+  const serverMigration3Path = join(
+    ROOT,
+    'apps/server/src/db/migrations/0003_footprint_step_details.sql',
+  );
+  if (existsSync(serverMigration3Path)) {
+    const serverDdl3 = readFileSync(serverMigration3Path, 'utf8');
+    if (serverDdl3 !== ddl3) {
+      throw new Error(
+        'Schema drift: apps/server/src/db/migrations/0003_footprint_step_details.sql differs from docs/schemas/0003_footprint_step_details.sql',
+      );
+    }
+  }
+
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec(ddl);
   db.exec(ddl2);
+  db.exec(ddl3);
 
   const tables = db
     .prepare("SELECT name FROM sqlite_master WHERE type='table'")

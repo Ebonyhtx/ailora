@@ -1,5 +1,15 @@
 import { useEffect, useState } from 'react';
-import { ChevronDown, ChevronRight, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  Loader2,
+  Pencil,
+  Plus,
+  Trash2,
+} from 'lucide-react';
+import { formatLocalizedError } from '../../lib/errors.js';
 import type {
   ApiProtocol,
   BundledCatalogPayload,
@@ -10,12 +20,40 @@ import type {
   ModelProfile,
   ModelStudioConfig,
   ProviderEntryV2,
+  ProviderGroup,
   ProviderKind,
   ProvidersConfigV2,
   ProvidersV2State,
   ReasoningEffort,
 } from '../../lib/types.js';
 import { ModelEditModal, matchCatalogSpec } from './ModelEditModal.js';
+
+function getTemplateName(tpl: CatalogTemplateItem): string {
+  return tpl.displayName || tpl.name || tpl.id;
+}
+
+function getTemplateProvider(tpl: CatalogTemplateItem): ProviderKind {
+  return tpl.provider ?? tpl.providerKind ?? 'openai_compatible';
+}
+
+function getTemplateBaseUrl(tpl: CatalogTemplateItem): string {
+  return tpl.baseUrl ?? tpl.defaultBaseUrl ?? '';
+}
+
+function getTemplateModels(tpl: CatalogTemplateItem): readonly string[] {
+  return tpl.defaultModels ?? tpl.suggestedModels ?? [];
+}
+
+const TEMPLATE_GROUPS: ReadonlyArray<{
+  readonly group: ProviderGroup;
+  readonly zh: string;
+  readonly en: string;
+}> = [
+  { group: 'official', zh: '官方直连', en: 'Official Labs' },
+  { group: 'cloud', zh: '主流云平台', en: 'Cloud Platforms' },
+  { group: 'relay', zh: '聚合与中转', en: 'Gateways & Relays' },
+  { group: 'local', zh: '本地运行', en: 'Local Runtimes' },
+];
 
 export interface ModelsSectionProps {
   readonly locale: LocaleCode;
@@ -48,7 +86,7 @@ export interface ModelsSectionProps {
     latency_ms?: number | undefined;
     message?: string | undefined;
   }>;
-  readonly onNotify: (msg: string) => void;
+  readonly onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
 
 const PROTOCOL_CHOICES: ReadonlyArray<{
@@ -221,6 +259,7 @@ export function ModelsSection({
     () => draft.providers[0]?.id ?? null,
   );
   const [apiKeyDrafts, setApiKeyDrafts] = useState<Record<string, string>>({});
+  const [showApiKey, setShowApiKey] = useState(false);
   const [showAddTemplate, setShowAddTemplate] = useState(false);
   const [showLayerOverrides, setShowLayerOverrides] = useState(false);
   const [editingModel, setEditingModel] = useState<ModelEntryV2 | null | 'new'>(null);
@@ -242,57 +281,55 @@ export function ModelsSection({
       id: 'openai',
       displayName: 'OpenAI',
       provider: 'openai',
+      group: 'official',
       defaultProtocol: 'openai_responses',
       baseUrl: 'https://api.openai.com/v1',
-      defaultModels: ['gpt-4o', 'gpt-4o-mini'],
+      defaultModels: ['gpt-6-astra', 'gpt-5.6'],
     },
     {
       id: 'anthropic',
       displayName: 'Claude',
       provider: 'anthropic',
+      group: 'official',
       defaultProtocol: 'anthropic_messages',
       baseUrl: 'https://api.anthropic.com/v1',
-      defaultModels: ['claude-sonnet-4-5', 'claude-haiku-4-5'],
+      defaultModels: ['claude-fable-5-1', 'claude-sonnet-5-5'],
     },
     {
       id: 'google',
       displayName: 'Gemini',
       provider: 'google',
+      group: 'official',
       defaultProtocol: 'google_genai',
       baseUrl: '',
-      defaultModels: ['gemini-2.5-pro', 'gemini-2.5-flash'],
+      defaultModels: ['gemini-4-neon', 'gemini-3.5-flash'],
     },
     {
       id: 'deepseek',
       displayName: 'DeepSeek',
       provider: 'openai_compatible',
-      defaultProtocol: 'openai_chat',
-      baseUrl: 'https://api.deepseek.com/v1',
-      defaultModels: ['deepseek-chat', 'deepseek-reasoner'],
+      group: 'cloud',
+      defaultProtocol: 'anthropic_messages',
+      baseUrl: 'https://api.deepseek.com/anthropic',
+      defaultModels: ['deepseek-flash', 'deepseek-v4.1-flash'],
     },
     {
       id: 'openrouter',
       displayName: 'OpenRouter',
       provider: 'openai_compatible',
+      group: 'relay',
       defaultProtocol: 'openai_chat',
       baseUrl: 'https://openrouter.ai/api/v1',
-      defaultModels: ['anthropic/claude-sonnet-4-5'],
+      defaultModels: ['anthropic/claude-sonnet-5-5'],
     },
     {
       id: 'ollama',
       displayName: isEn ? 'Ollama (Local)' : 'Ollama 本地模型',
       provider: 'openai_compatible',
+      group: 'local',
       defaultProtocol: 'openai_chat',
       baseUrl: 'http://127.0.0.1:11434/v1',
-      defaultModels: ['qwen3:14b'],
-    },
-    {
-      id: 'custom',
-      displayName: isEn ? 'Custom Relay' : '自定义服务站',
-      provider: 'openai_compatible',
-      defaultProtocol: 'openai_chat',
-      baseUrl: '',
-      defaultModels: [],
+      defaultModels: ['qwen3.8-flash'],
     },
   ];
 
@@ -312,28 +349,41 @@ export function ModelsSection({
   const addProviderFromTemplate = (tpl: CatalogTemplateItem) => {
     const slug = `${tpl.id}_${Date.now().toString(36).slice(-4)}`;
     const handle = `cred://prv_${slug}`;
-    const models: ModelEntryV2[] = tpl.defaultModels.slice(0, 3).map((mId, idx) => {
+    const suggested = getTemplateModels(tpl);
+    const models: ModelEntryV2[] = suggested.slice(0, 3).map((mId, idx) => {
       const spec = matchCatalogSpec(mId, catalog?.models ?? []);
       return {
         id: `m_${idx}_${Date.now().toString(36).slice(-3)}`,
         modelId: mId,
         kind: spec?.kind ?? 'chat',
-        ...(spec ? { capabilities: spec.capabilities, contextWindow: spec.contextWindow } : {}),
-        reasoningEffort: 'default',
+        smartConfig: true,
+        ...(spec
+          ? {
+              capabilities: spec.capabilities,
+              contextWindow: spec.contextWindow,
+              maxOutputTokens: spec.maxOutputTokens,
+              reasoningLevels: [...spec.reasoningLevels],
+              ...(spec.reasoningParamMap ? { reasoningParamMap: spec.reasoningParamMap } : {}),
+            }
+          : {}),
+        reasoningEffort: spec?.defaultReasoningLevel ?? 'default',
         inputCostPer1M: 0,
         outputCostPer1M: 0,
         enabled: true,
       };
     });
+    const baseUrl = getTemplateBaseUrl(tpl);
     const nextPrv: ProviderEntryV2 = {
       id: `prv_${slug}`,
-      name: tpl.displayName,
+      name: getTemplateName(tpl),
       templateId: tpl.id,
-      providerKind: tpl.provider,
+      providerKind: getTemplateProvider(tpl),
       apiProtocol: tpl.defaultProtocol,
-      ...(tpl.baseUrl ? { baseUrl: tpl.baseUrl } : {}),
+      ...(baseUrl ? { baseUrl } : {}),
       credentialHandle: handle,
-      ...(tpl.id === 'ollama' ? { allowPrivateHost: true } : {}),
+      ...(tpl.group === 'local' || tpl.id === 'ollama' || tpl.id === 'lmstudio'
+        ? { allowPrivateHost: true }
+        : {}),
       enabled: true,
       models,
     };
@@ -384,16 +434,16 @@ export function ModelsSection({
         });
       }
       setApiKeyDrafts({});
-      onNotify(isEn ? 'Models saved cleanly.' : '模型与密钥配置已生效。');
+      onNotify(isEn ? 'Models saved cleanly.' : '模型与密钥配置已生效。', 'info');
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Save failed');
+      onNotify(formatLocalizedError(err, locale), 'error');
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       {/* Header action */}
       <div className="flex items-center justify-between gap-3">
         <div>
@@ -418,42 +468,94 @@ export function ModelsSection({
         </button>
       </div>
 
-      {/* Template Grid Picker */}
+      {/* Grouped 2026 Template Picker */}
       {showAddTemplate ? (
         <div
-          className="rounded-2xl p-3.5 grid grid-cols-2 sm:grid-cols-3 gap-2"
+          className="rounded-2xl p-3.5 space-y-3 max-h-[260px] overflow-y-auto ailora-panel-scroll"
           style={{
             background: 'var(--ailora-surface-elevated)',
             border: '1px solid var(--ailora-border-subtle)',
           }}
         >
-          {templates.map((tpl) => (
+          {TEMPLATE_GROUPS.map((grp) => {
+            const items = templates.filter((t) => {
+              const inferredGroup =
+                t.group ??
+                (t.id === 'openai' || t.id === 'anthropic' || t.id === 'google'
+                  ? 'official'
+                  : t.id === 'ollama' || t.id === 'lmstudio'
+                    ? 'local'
+                    : 'cloud');
+              return inferredGroup === grp.group;
+            });
+            if (items.length === 0) return null;
+            return (
+              <div key={grp.group} className="space-y-1.5">
+                <div
+                  className="text-[11px] font-medium px-1"
+                  style={{ color: 'var(--ailora-text-muted)' }}
+                >
+                  {isEn ? grp.en : grp.zh}
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {items.map((tpl) => {
+                    const modelsList = getTemplateModels(tpl);
+                    return (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => addProviderFromTemplate(tpl)}
+                        className="rounded-xl px-3 py-2 text-left text-xs border cursor-pointer transition-transform active:scale-[0.98]"
+                        style={{
+                          borderColor: 'var(--ailora-border-subtle)',
+                          background: 'var(--ailora-surface-paper)',
+                          color: 'var(--ailora-text-primary)',
+                        }}
+                      >
+                        <div className="font-medium truncate">{getTemplateName(tpl)}</div>
+                        <div
+                          className="text-[11px] truncate mt-0.5"
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                        >
+                          {modelsList[0] ?? (isEn ? 'Custom URL & Key' : '自由配置接口')}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+          <div className="pt-1 flex justify-end">
             <button
-              key={tpl.id}
               type="button"
-              onClick={() => addProviderFromTemplate(tpl)}
-              className="rounded-xl px-3 py-2.5 text-left text-xs border-0 cursor-pointer transition-transform active:scale-[0.98]"
+              onClick={() =>
+                addProviderFromTemplate({
+                  id: 'custom',
+                  displayName: isEn ? 'Custom Relay' : '自定义服务站',
+                  provider: 'openai_compatible',
+                  defaultProtocol: 'openai_chat',
+                  baseUrl: '',
+                  defaultModels: [],
+                })
+              }
+              className="rounded-xl px-3 py-1.5 text-xs border cursor-pointer"
               style={{
+                borderColor: 'var(--ailora-border-strong)',
                 background: 'var(--ailora-surface-paper)',
-                color: 'var(--ailora-text-primary)',
+                color: 'var(--ailora-text-secondary)',
               }}
             >
-              <div className="font-medium truncate">{tpl.displayName}</div>
-              <div
-                className="text-[11px] truncate mt-0.5"
-                style={{ color: 'var(--ailora-text-muted)' }}
-              >
-                {tpl.defaultModels[0] ?? (isEn ? 'Custom URL & Key' : '自由配置接口')}
-              </div>
+              + {isEn ? 'Custom OpenAI/Anthropic Endpoint' : '添加自定义中转 / 私有接口'}
             </button>
-          ))}
+          </div>
         </div>
       ) : null}
 
       {/* Master-Detail Provider List */}
       <div className="grid grid-cols-1 md:grid-cols-[200px_1fr] gap-3.5">
         <div
-          className="rounded-2xl p-2 space-y-1 max-h-72 overflow-y-auto ailora-panel-scroll"
+          className="rounded-2xl p-2 space-y-1 min-h-[260px] max-h-[360px] overflow-y-auto ailora-panel-scroll"
           style={{ background: 'var(--ailora-surface-subtle)' }}
         >
           {draft.providers.length === 0 ? (
@@ -520,20 +622,13 @@ export function ModelsSection({
                   type="button"
                   role="switch"
                   aria-checked={selectedProvider.enabled}
+                  aria-label={isEn ? 'Enable provider' : '启用提供方'}
                   onClick={() =>
                     updateProvider(selectedProvider.id, (p) => ({ ...p, enabled: !p.enabled }))
                   }
-                  className="rounded-full px-3 py-1 text-[11px] border-0 cursor-pointer"
-                  style={{
-                    background: selectedProvider.enabled
-                      ? 'var(--ailora-accent-sage)'
-                      : 'var(--ailora-surface-paper)',
-                    color: selectedProvider.enabled
-                      ? 'var(--ailora-accent-seal-ink)'
-                      : 'var(--ailora-text-muted)',
-                  }}
+                  className="ailora-switch"
                 >
-                  {selectedProvider.enabled ? (isEn ? 'Active' : '启用') : isEn ? 'Muted' : '停用'}
+                  <span className="ailora-switch-thumb" />
                 </button>
                 <button
                   type="button"
@@ -572,8 +667,7 @@ export function ModelsSection({
                       providerKind: mappedKind,
                     }));
                   }}
-                  className="w-full rounded-xl px-3 py-2 text-xs border-0 outline-none"
-                  style={{ background: 'var(--ailora-surface-paper)' }}
+                  className="ailora-select w-full px-3 py-2 text-xs"
                 >
                   {PROTOCOL_CHOICES.map((c) => (
                     <option key={c.value} value={c.value}>
@@ -598,35 +692,52 @@ export function ModelsSection({
                     }));
                   }}
                   placeholder="https://api.openai.com/v1"
-                  className="w-full rounded-xl px-3 py-2 text-xs border-0 outline-none"
-                  style={{ background: 'var(--ailora-surface-paper)' }}
+                  className="ailora-field w-full px-3 py-2 text-xs"
                 />
               </label>
 
               <label className="block space-y-1">
                 <span style={{ color: 'var(--ailora-text-secondary)' }}>API Key</span>
-                <input
-                  type="password"
-                  value={apiKeyDrafts[selectedProvider.credentialHandle] ?? ''}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    setApiKeyDrafts((prev) => ({
-                      ...prev,
-                      [selectedProvider.credentialHandle]: v,
-                    }));
-                  }}
-                  placeholder={
-                    configuredHandles.has(selectedProvider.credentialHandle)
-                      ? isEn
-                        ? 'Saved securely (leave blank to keep)'
-                        : '已加密保存在安全箱中（留空保持不变）'
-                      : isEn
-                        ? 'Paste API key'
-                        : '粘贴 API Key'
-                  }
-                  className="w-full rounded-xl px-3 py-2 text-xs border-0 outline-none"
-                  style={{ background: 'var(--ailora-surface-paper)' }}
-                />
+                <div className="relative">
+                  <input
+                    type={showApiKey ? 'text' : 'password'}
+                    value={apiKeyDrafts[selectedProvider.credentialHandle] ?? ''}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setApiKeyDrafts((prev) => ({
+                        ...prev,
+                        [selectedProvider.credentialHandle]: v,
+                      }));
+                    }}
+                    placeholder={
+                      configuredHandles.has(selectedProvider.credentialHandle)
+                        ? isEn
+                          ? 'Saved securely (leave blank to keep)'
+                          : '已加密保存在安全箱中（留空保持不变）'
+                        : isEn
+                          ? 'Paste API key'
+                          : '粘贴 API Key'
+                    }
+                    className="ailora-field w-full pl-3 pr-9 py-2 text-xs"
+                  />
+                  <button
+                    type="button"
+                    aria-label={
+                      showApiKey
+                        ? isEn
+                          ? 'Hide API key'
+                          : '隐藏密钥'
+                        : isEn
+                          ? 'Show API key'
+                          : '显示密钥'
+                    }
+                    onClick={() => setShowApiKey((v) => !v)}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 border-0 bg-transparent p-1 cursor-pointer"
+                    style={{ color: 'var(--ailora-text-muted)' }}
+                  >
+                    {showApiKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                  </button>
+                </div>
               </label>
             </div>
 
@@ -673,7 +784,7 @@ export function ModelsSection({
                               color: 'var(--ailora-text-muted)',
                             }}
                           >
-                            {ctxK >= 1000 ? '1M' : `${ctxK}K`}
+                            {ctxK >= 1000 ? `${Number((ctxK / 1000).toFixed(1))}M` : `${ctxK}K`}
                           </span>
                           {caps?.vision ? (
                             <span
@@ -702,7 +813,24 @@ export function ModelsSection({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={m.enabled}
+                          aria-label={isEn ? `Toggle ${m.modelId}` : `开关 ${m.modelId}`}
+                          onClick={() =>
+                            updateProvider(selectedProvider.id, (p) => ({
+                              ...p,
+                              models: p.models.map((item) =>
+                                item.id === m.id ? { ...item, enabled: !item.enabled } : item,
+                              ),
+                            }))
+                          }
+                          className="ailora-switch scale-[0.82]"
+                        >
+                          <span className="ailora-switch-thumb" />
+                        </button>
                         <button
                           type="button"
                           aria-label={isEn ? 'Edit model' : '编辑模型'}
@@ -756,10 +884,11 @@ export function ModelsSection({
                         onNotify(
                           r.ok
                             ? `${targetModel.modelId} ${isEn ? 'OK' : '连通正常'} (${r.latency_ms ?? 0}ms)`
-                            : (r.message ?? 'Test failed'),
+                            : formatLocalizedError(r.message, locale),
+                          r.ok ? 'info' : 'error',
                         ),
                       )
-                      .catch((err) => onNotify(err instanceof Error ? err.message : 'Test failed'))
+                      .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'))
                       .finally(() => setTestingProvider(false));
                   }}
                   className="rounded-xl px-3 py-1.5 text-xs border-0 cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50"
@@ -811,8 +940,7 @@ export function ModelsSection({
                     },
                   }))
                 }
-                className="w-full rounded-xl px-3 py-2 text-xs border-0 outline-none"
-                style={{ background: 'var(--ailora-surface-paper)' }}
+                className="ailora-select w-full px-3 py-2 text-xs"
               >
                 <option value="">{isEn ? 'Auto select' : '自动挑选'}</option>
                 {allModelRefs.map((m) => (
@@ -838,8 +966,7 @@ export function ModelsSection({
                     },
                   }))
                 }
-                className="w-full rounded-xl px-3 py-2 text-xs border-0 outline-none"
-                style={{ background: 'var(--ailora-surface-paper)' }}
+                className="ailora-select w-full px-3 py-2 text-xs"
               >
                 <option value="">{isEn ? 'Follow Primary' : '跟随主力模型'}</option>
                 {allModelRefs.map((m) => (
@@ -888,8 +1015,7 @@ export function ModelsSection({
                         },
                       }))
                     }
-                    className="w-full rounded-xl px-2.5 py-1.5 text-xs border-0 outline-none"
-                    style={{ background: 'var(--ailora-surface-paper)' }}
+                    className="ailora-select w-full px-2.5 py-1.5 text-xs"
                   >
                     <option value="">{isEn ? 'Follow default' : '跟随上面默认'}</option>
                     {allModelRefs.map((m) => (
@@ -905,7 +1031,13 @@ export function ModelsSection({
         </section>
       ) : null}
 
-      <div className="flex justify-end">
+      <div
+        className="sticky -bottom-6 z-10 -mx-5 sm:-mx-6 px-5 sm:px-6 pt-2.5 pb-4 flex justify-end border-t"
+        style={{
+          background: 'var(--ailora-surface-paper)',
+          borderColor: 'var(--ailora-border-subtle)',
+        }}
+      >
         <button
           type="button"
           disabled={saving}

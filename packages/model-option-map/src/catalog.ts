@@ -60,6 +60,13 @@ export function findProviderTemplate(
   }
   const host = extractHost(input.baseUrl);
   if (host) {
+    const normalizedUrl = input.baseUrl?.trim().replace(/\/+$/, '').toLowerCase();
+    if (normalizedUrl) {
+      const byExactUrl = catalog.templates.find(
+        (t) => t.defaultBaseUrl.replace(/\/+$/, '').toLowerCase() === normalizedUrl,
+      );
+      if (byExactUrl) return byExactUrl;
+    }
     const byHost = catalog.templates.find((t) =>
       t.siteHosts.some((site) => host === site || host.endsWith(`.${site}`)),
     );
@@ -125,34 +132,100 @@ function inferFallbackMeta(
   let reasoning = false;
   let reasoningLevels: readonly ExplicitReasoningLevel[] = [];
 
+  let structuredOutput = false;
+  let nativeWebSearch = false;
+  let midConversationSystem = false;
+
   if (/claude/.test(id)) {
-    contextWindow = /4\.6|4-6/.test(id) ? 1_000_000 : 200_000;
-    maxOutputTokens = /4\.6|4-6/.test(id) ? 128_000 : 64_000;
+    const isGen5 = /(?:fable|mythos|opus|sonnet|haiku)-5/.test(id);
+    const is46Plus = /4\.6|4-6|4\.7|4-7|4\.8|4-8/.test(id);
+    contextWindow = isGen5 || is46Plus ? 1_000_000 : 200_000;
+    maxOutputTokens = isGen5 || is46Plus ? 128_000 : 64_000;
     vision = true;
     pdf = true;
     reasoning = true;
-    reasoningLevels = ['off', 'low', 'medium', 'high'];
+    structuredOutput = true;
+    midConversationSystem = /(?:opus-(?:4[.-]8|5)|(?:fable|mythos)-5)/.test(id);
+    reasoningLevels =
+      isGen5 || is46Plus
+        ? ['low', 'medium', 'high', 'xhigh', 'max']
+        : ['off', 'low', 'medium', 'high'];
   } else if (/gemini/.test(id)) {
-    contextWindow = 1_048_576;
+    const isGen4 = /gemini-4/.test(id);
+    contextWindow = isGen4 ? 1_048_576 : /3/.test(id) ? 2_000_000 : 1_048_576;
     maxOutputTokens = 65_536;
     vision = true;
     pdf = true;
     audio = true;
     video = true;
-    reasoning = /2\.5|3|thinking/.test(id);
-    if (reasoning) reasoningLevels = ['off', 'low', 'medium', 'high'];
-  } else if (/gpt-5|o1|o3|o4/.test(id)) {
-    contextWindow = /gpt-5/.test(id) ? 400_000 : 200_000;
+    structuredOutput = true;
+    nativeWebSearch = true;
+    reasoning = isGen4 || /2\.5|3|thinking/.test(id);
+    if (isGen4) {
+      reasoningLevels = /neon|hydrogen/.test(id)
+        ? ['low', 'medium', 'high', 'xhigh']
+        : ['low', 'medium', 'high'];
+    } else if (reasoning) {
+      reasoningLevels = ['off', 'low', 'medium', 'high'];
+    }
+  } else if (/gpt-6|gpt-5|o1|o3|o4/.test(id)) {
+    contextWindow = /gpt-6|gpt-5\.[46]/.test(id) ? 1_050_000 : /gpt-5/.test(id) ? 400_000 : 200_000;
     maxOutputTokens = 128_000;
     vision = !/o1-mini/.test(id);
     pdf = true;
+    structuredOutput = true;
     reasoning = true;
-    reasoningLevels = /gpt-5/.test(id)
-      ? ['minimal', 'low', 'medium', 'high', 'xhigh']
-      : ['low', 'medium', 'high'];
-  } else if (/thinking|reasoner|r1|qwq/.test(id)) {
+    reasoningLevels = /gpt-6/.test(id)
+      ? ['low', 'medium', 'high', 'xhigh', 'max']
+      : /gpt-5\.6/.test(id)
+        ? ['none', 'low', 'medium', 'high', 'xhigh', 'max']
+        : /gpt-5/.test(id)
+          ? ['minimal', 'low', 'medium', 'high', 'xhigh']
+          : ['low', 'medium', 'high'];
+  } else if (/deepseek-(?:v4|flash)/.test(id)) {
+    contextWindow = 1_000_000;
+    maxOutputTokens = 384_000;
+    vision = /4\.1|4-1|deepseek-flash/.test(id);
+    nativeWebSearch = true;
+    midConversationSystem = true;
     reasoning = true;
-    reasoningLevels = ['low', 'medium', 'high'];
+    reasoningLevels = ['disabled', 'low', 'high', 'max'];
+  } else if (/glm-5|glm5/.test(id)) {
+    contextWindow = /glm-5\.[34]/.test(id) ? 500_000 : 1_000_000;
+    maxOutputTokens = 128_000;
+    vision = /flash|v/.test(id);
+    video = /flash|v/.test(id);
+    pdf = /flash/.test(id);
+    reasoning = true;
+    reasoningLevels = /5\.[34]/.test(id) ? ['low', 'high', 'max'] : ['disabled', 'high', 'max'];
+  } else if (/kimi-k3|\bk3\b/.test(id)) {
+    contextWindow = 1_048_576;
+    maxOutputTokens = 131_072;
+    vision = true;
+    video = true;
+    reasoning = true;
+    reasoningLevels = ['low', 'high', 'max'];
+  } else if (/qwen3\.8/.test(id)) {
+    contextWindow = /omni/.test(id) ? 65_536 : 1_000_000;
+    maxOutputTokens = /omni/.test(id) ? 16_384 : 131_072;
+    vision = true;
+    video = true;
+    audio = /omni/.test(id);
+    structuredOutput = !/omni/.test(id);
+    reasoning = true;
+    reasoningLevels = /omni/.test(id)
+      ? ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+      : ['low', 'medium', 'xhigh'];
+  } else if (/grok-4\.[67]/.test(id)) {
+    contextWindow = 500_000;
+    maxOutputTokens = 128_000;
+    vision = true;
+    structuredOutput = true;
+    reasoning = true;
+    reasoningLevels = ['low', 'medium', 'high', 'xhigh'];
+  } else if (/thinking|reasoner|r1|qwq|mimo-v2|minimax-m[34]|doubao-seed|step-5/.test(id)) {
+    reasoning = true;
+    reasoningLevels = ['disabled', 'enabled'];
   } else if (/vl|vision/.test(id)) {
     vision = true;
   }
@@ -175,11 +248,16 @@ function inferFallbackMeta(
         (protocol === 'anthropic_messages' ||
           protocol === 'openai_responses' ||
           protocol === 'openai_chat'),
+      structuredOutput,
+      nativeWebSearch,
+      midConversationSystem,
     },
     reasoningLevels,
     defaultReasoningLevel: reasoningLevels.includes('medium')
       ? 'medium'
-      : (reasoningLevels[0] ?? 'off'),
+      : reasoningLevels.includes('high')
+        ? 'high'
+        : (reasoningLevels[0] ?? 'off'),
     inputCostPer1M: 0,
     outputCostPer1M: 0,
     cacheReadCostPer1M: undefined,
@@ -224,6 +302,9 @@ export function resolveModelMeta(input: ResolveModelMetaInput): ResolvedModelMet
     imageGen: ov?.imageGen ?? (modelKind === 'image' || base.capabilities.imageGen),
     videoGen: ov?.videoGen ?? (modelKind === 'video' || base.capabilities.videoGen),
     promptCaching: ov?.promptCaching ?? base.capabilities.promptCaching,
+    structuredOutput: ov?.structuredOutput ?? base.capabilities.structuredOutput,
+    nativeWebSearch: ov?.nativeWebSearch ?? base.capabilities.nativeWebSearch,
+    midConversationSystem: ov?.midConversationSystem ?? base.capabilities.midConversationSystem,
   };
 
   let reasoningLevels = base.reasoningLevels;
@@ -232,6 +313,9 @@ export function resolveModelMeta(input: ResolveModelMetaInput): ResolvedModelMet
   } else if (ov?.reasoning === true && reasoningLevels.length === 0 && modelKind === 'chat') {
     reasoningLevels = ['off', 'low', 'medium', 'high'];
   }
+
+  const reasoningParamMap =
+    entry?.reasoningParamMap ?? defaultReasoningParamMapForProtocol(input.modelId, protocol);
 
   return {
     matchedEntryId: entry?.id ?? null,
@@ -243,10 +327,37 @@ export function resolveModelMeta(input: ResolveModelMetaInput): ResolvedModelMet
     capabilities,
     reasoningLevels,
     defaultReasoningLevel: base.defaultReasoningLevel ?? reasoningLevels[0] ?? 'off',
+    ...(reasoningParamMap !== undefined ? { reasoningParamMap } : {}),
     inputCostPer1M: base.inputCostPer1M ?? 0,
     outputCostPer1M: base.outputCostPer1M ?? 0,
     cacheReadCostPer1M: base.cacheReadCostPer1M,
   };
+}
+
+function defaultReasoningParamMapForProtocol(
+  modelId: string,
+  protocol: ApiProtocol,
+): string | undefined {
+  const id = modelId.toLowerCase();
+  if (/embedding|text-embedding|dall-e|gpt-image|imagen|sora|veo/.test(id)) {
+    return undefined;
+  }
+  switch (protocol) {
+    case 'anthropic_messages':
+      return /deepseek|glm-5\.[234]|glm-4/.test(id)
+        ? 'reasoningLevel == "disabled"\n  ? {\n      "thinking": {\n        "type": "disabled"\n      }\n    }\n  : {\n      "thinking": {\n        "type": "enabled"\n      },\n      "output_config": {\n        "effort": reasoningLevel\n      }\n    }'
+        : 'reasoningLevel == "disabled"\n  ? {\n      "thinking": {\n        "type": "disabled"\n      }\n    }\n  : {\n      "thinking": {\n        "type": "adaptive"\n      },\n      "output_config": {\n        "effort": reasoningLevel == "enabled" ? "high" : reasoningLevel\n      }\n    }';
+    case 'openai_responses':
+      return '{\n  "reasoning": {\n    "effort": reasoningLevel == "disabled" ? "none" : reasoningLevel == "enabled" ? "high" : reasoningLevel\n  }\n}';
+    case 'google_genai':
+      return /gemini-4/.test(id)
+        ? '{\n  "generationConfig": {\n    "thinkingConfig": {\n      "thinkingLevel": reasoningLevel\n    }\n  }\n}'
+        : '{\n  "generationConfig": {\n    "thinkingConfig": {\n      "thinkingBudget": reasoningLevel == "disabled" || reasoningLevel == "off" ? 0 : 8192\n    }\n  }\n}';
+    case 'openai_chat':
+      return /deepseek-flash|deepseek-v4/.test(id)
+        ? 'reasoningLevel == "disabled"\n  ? {\n      "thinking": {\n        "type": "disabled"\n      }\n    }\n  : {\n      "thinking": {\n        "type": "enabled"\n      },\n      "reasoning_effort": reasoningLevel\n    }'
+        : '{\n  "reasoning_effort": reasoningLevel == "disabled" ? "none" : reasoningLevel == "enabled" ? "high" : reasoningLevel\n}';
+  }
 }
 
 function interpolatePlaceholders(
@@ -276,12 +387,17 @@ function resolveBudgetTokens(effort: ReasoningEffort): {
     case 'low':
       return { anthropicBudget: 2_048, googleBudget: 1_024 };
     case 'high':
+    case 'enabled':
       return { anthropicBudget: 16_384, googleBudget: 12_288 };
     case 'xhigh':
+    case 'max':
       return { anthropicBudget: 32_768, googleBudget: 24_576 };
+    case 'off':
+    case 'disabled':
+    case 'none':
+      return { anthropicBudget: 0, googleBudget: 0 };
     case 'medium':
     case 'default':
-    case 'off':
     default:
       return { anthropicBudget: 8_192, googleBudget: 4_096 };
   }

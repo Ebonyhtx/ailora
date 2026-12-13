@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Archive, Check, Copy, Loader2, QrCode } from 'lucide-react';
 import QRCode from 'qrcode';
+import { formatLocalizedError } from '../../lib/errors.js';
 import type { CopyBundle } from '../../lib/i18n.js';
 import type {
   BackupPreviewPayload,
@@ -38,7 +39,7 @@ export interface DeviceDataSectionProps {
         keep_vault?: boolean | undefined;
       }) => Promise<void>)
     | undefined;
-  readonly onNotify: (msg: string) => void;
+  readonly onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
 
 const SCOPE_META: ReadonlyArray<{
@@ -99,6 +100,13 @@ export function DeviceDataSection({
   const [resetKeepVault, setResetKeepVault] = useState(true);
   const [resetConfirm, setResetConfirm] = useState('');
   const [resetting, setResetting] = useState(false);
+  const resetCancelRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (resetOpen) {
+      resetCancelRef.current?.focus();
+    }
+  }, [resetOpen]);
 
   const pairUrl = latestInvite
     ? `${window.location.origin}/?pair=${encodeURIComponent(latestInvite.invite_id)}&secret=${encodeURIComponent(latestInvite.one_time_secret)}`
@@ -143,9 +151,9 @@ export function DeviceDataSection({
       } else {
         await onExportBackup();
       }
-      onNotify(isEn ? 'Backup archive downloaded.' : '备份压缩包已生成并下载。');
+      onNotify(isEn ? 'Backup archive downloaded.' : '备份压缩包已生成并下载。', 'info');
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Export failed');
+      onNotify(formatLocalizedError(err, locale), 'error');
     } finally {
       setExporting(false);
     }
@@ -236,7 +244,11 @@ export function DeviceDataSection({
                 {!isSelf && !d.revoked_at ? (
                   <button
                     type="button"
-                    onClick={() => void onRevokeDevice(d.id)}
+                    onClick={() =>
+                      void onRevokeDevice(d.id).catch((err) =>
+                        onNotify(formatLocalizedError(err, locale), 'error'),
+                      )
+                    }
                     className="rounded-lg px-2.5 py-1 text-[11px] border-0 cursor-pointer"
                     style={{
                       background: 'var(--ailora-surface-paper)',
@@ -292,7 +304,7 @@ export function DeviceDataSection({
                     className="text-[11px] shrink-0 tabular-nums"
                     style={{ color: 'var(--ailora-text-muted)' }}
                   >
-                    {stat.count} · {formatBytes(stat.estimated_bytes)}
+                    {stat.count} {isEn ? 'items' : '项'} · {formatBytes(stat.estimated_bytes)}
                   </span>
                 ) : null}
               </label>
@@ -336,10 +348,10 @@ export function DeviceDataSection({
                 } else {
                   const raw = new TextDecoder().decode(buf);
                   await onRestoreBackup(JSON.parse(raw) as Record<string, unknown>);
-                  onNotify(isEn ? 'Restored cleanly.' : '备份已恢复完成。');
+                  onNotify(isEn ? 'Restored cleanly.' : '备份已恢复完成。', 'info');
                 }
               } catch (err) {
-                onNotify(err instanceof Error ? err.message : 'Restore failed');
+                onNotify(formatLocalizedError(err, locale), 'error');
               } finally {
                 if (e.target) e.target.value = '';
               }
@@ -390,9 +402,9 @@ export function DeviceDataSection({
                       dryRun: false,
                     });
                     setPendingRestoreFile(null);
-                    onNotify(isEn ? 'Workspace restored cleanly.' : '备份已恢复生效。');
+                    onNotify(isEn ? 'Workspace restored cleanly.' : '备份已恢复生效。', 'info');
                   } catch (err) {
-                    onNotify(err instanceof Error ? err.message : 'Restore failed');
+                    onNotify(formatLocalizedError(err, locale), 'error');
                   } finally {
                     setRestoring(false);
                   }
@@ -443,14 +455,16 @@ export function DeviceDataSection({
             </div>
             <button
               type="button"
+              ref={resetOpen ? resetCancelRef : undefined}
               onClick={() => setResetOpen((v) => !v)}
-              className="rounded-xl px-3 py-1.5 text-xs border-0 cursor-pointer shrink-0"
+              className="rounded-xl px-3 py-1.5 text-xs border cursor-pointer shrink-0"
               style={{
+                borderColor: 'var(--ailora-border-subtle)',
                 background: 'var(--ailora-surface-paper)',
-                color: 'var(--ailora-accent-danger)',
+                color: resetOpen ? 'var(--ailora-text-secondary)' : 'var(--ailora-accent-danger)',
               }}
             >
-              {resetOpen ? (isEn ? 'Cancel' : '收起') : isEn ? 'Reset...' : '准备重置…'}
+              {resetOpen ? (isEn ? 'Cancel' : '取消') : isEn ? 'Reset...' : '准备重置…'}
             </button>
           </div>
 
@@ -476,8 +490,9 @@ export function DeviceDataSection({
                 <button
                   type="button"
                   onClick={() => void triggerExport()}
-                  className="rounded-xl px-3 py-1 text-xs border-0 cursor-pointer"
+                  className="rounded-xl px-3 py-1 text-xs border cursor-pointer"
                   style={{
+                    borderColor: 'var(--ailora-border-subtle)',
                     background: 'var(--ailora-surface-paper)',
                     color: 'var(--ailora-text-primary)',
                   }}
@@ -492,8 +507,7 @@ export function DeviceDataSection({
                   value={resetConfirm}
                   onChange={(e) => setResetConfirm(e.target.value)}
                   placeholder={isEn ? 'Type RESET to confirm' : '输入 RESET 确认清空'}
-                  className="flex-1 rounded-xl px-3 py-2 text-xs border-0 outline-none"
-                  style={{ background: 'var(--ailora-surface-paper)' }}
+                  className="ailora-field flex-1 px-3 py-2 text-xs"
                 />
                 <button
                   type="button"
@@ -508,6 +522,8 @@ export function DeviceDataSection({
                       });
                       setResetOpen(false);
                       setResetConfirm('');
+                    } catch (err) {
+                      onNotify(formatLocalizedError(err, locale), 'error');
                     } finally {
                       setResetting(false);
                     }
@@ -518,7 +534,13 @@ export function DeviceDataSection({
                     color: '#ffffff',
                   }}
                 >
-                  {isEn ? 'Confirm Reset' : '彻底重置'}
+                  {resetting
+                    ? isEn
+                      ? 'Resetting...'
+                      : '正在重置…'
+                    : isEn
+                      ? 'Confirm Reset'
+                      : '彻底重置'}
                 </button>
               </div>
             </div>

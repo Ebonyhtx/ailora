@@ -21,11 +21,15 @@ export const PROVIDERS_V2_META_KEY = 'llm_providers_v2';
 export const ReasoningEffortSchema = z.enum([
   'default',
   'off',
+  'disabled',
+  'enabled',
+  'none',
   'minimal',
   'low',
   'medium',
   'high',
   'xhigh',
+  'max',
 ]);
 export const ApiProtocolSchema = z.enum([
   'openai_responses',
@@ -42,7 +46,12 @@ export const ModelCapabilitiesSchema = z
     video: z.boolean().optional(),
     tools: z.boolean().optional(),
     reasoning: z.boolean().optional(),
+    imageGen: z.boolean().optional(),
+    videoGen: z.boolean().optional(),
     promptCaching: z.boolean().optional(),
+    structuredOutput: z.boolean().optional(),
+    nativeWebSearch: z.boolean().optional(),
+    midConversationSystem: z.boolean().optional(),
   })
   .strict();
 
@@ -170,10 +179,13 @@ export const ModelEntryV2Schema = z
     modelId: z.string().min(1).max(160),
     label: z.string().min(1).max(80).optional(),
     kind: ModelKindSchema.default('chat'),
+    smartConfig: z.boolean().optional(),
     contextWindow: z.number().int().min(1024).max(4_000_000).optional(),
     maxOutputTokens: z.number().int().min(128).max(4_000_000).optional(),
     capabilities: ModelCapabilitiesSchema.optional(),
     reasoningEffort: ReasoningEffortSchema.optional(),
+    reasoningLevels: z.array(ReasoningEffortSchema).max(12).optional(),
+    reasoningParamMap: z.string().max(4000).optional(),
     inputCostPer1M: z.number().nonnegative().default(0),
     outputCostPer1M: z.number().nonnegative().default(0),
     cacheReadCostPer1M: z.number().nonnegative().optional(),
@@ -236,7 +248,14 @@ function normalizeCapabilities(
     ...(caps.video !== undefined ? { video: caps.video } : {}),
     ...(caps.tools !== undefined ? { tools: caps.tools } : {}),
     ...(caps.reasoning !== undefined ? { reasoning: caps.reasoning } : {}),
+    ...(caps.imageGen !== undefined ? { imageGen: caps.imageGen } : {}),
+    ...(caps.videoGen !== undefined ? { videoGen: caps.videoGen } : {}),
     ...(caps.promptCaching !== undefined ? { promptCaching: caps.promptCaching } : {}),
+    ...(caps.structuredOutput !== undefined ? { structuredOutput: caps.structuredOutput } : {}),
+    ...(caps.nativeWebSearch !== undefined ? { nativeWebSearch: caps.nativeWebSearch } : {}),
+    ...(caps.midConversationSystem !== undefined
+      ? { midConversationSystem: caps.midConversationSystem }
+      : {}),
   };
 }
 

@@ -997,16 +997,17 @@ describe('Ailora v9.0 Web App', () => {
       }
       if (url === '/api/settings/catalog') {
         return jsonResponse({
-          version: 1,
+          version: 2,
           revision: 1,
           templates: [
             {
               id: 'openai',
               displayName: 'OpenAI',
               provider: 'openai',
+              group: 'official',
               defaultProtocol: 'openai_responses',
               baseUrl: 'https://api.openai.com/v1',
-              defaultModels: ['gpt-4o'],
+              defaultModels: ['gpt-6-astra', 'gpt-4o'],
             },
           ],
           models: [],
@@ -1096,13 +1097,16 @@ describe('Ailora v9.0 Web App', () => {
     expect(within(dlg).getAllByRole('tab')).toHaveLength(1);
     fireEvent.change(searchInput, { target: { value: '' } });
 
-    // Models v2: provider-first, zero prompt-cache toggle, zero dress-up copy
+    // Models v2: provider-first, zero prompt-cache toggle, zero dress-up / deep-think copy
     fireEvent.click(within(dlg).getByRole('tab', { name: '模型' }));
     await waitFor(() => {
       expect(within(dlg).getByText('模型提供方与密钥')).toBeTruthy();
     });
     expect(within(dlg).queryByText(/前缀缓存/)).toBeNull();
     expect(within(dlg).queryByText(/换装和定妆/)).toBeNull();
+    expect(within(dlg).queryByText(/深度思索/)).toBeNull();
+    fireEvent.click(within(dlg).getByRole('button', { name: '添加提供方' }));
+    expect(within(dlg).getByText('官方直连')).toBeTruthy();
 
     // Memory & Rhythm: native time input + free 0..999 proactive limit + single pause copy
     fireEvent.click(within(dlg).getByRole('tab', { name: '分寸' }));
@@ -1115,13 +1119,16 @@ describe('Ailora v9.0 Web App', () => {
     expect(proactiveInput.value).toBe('25');
     expect(within(dlg).getByText('现在轻整理')).toBeTruthy();
 
-    // Security & isolated Personal Vault (never shows cred://custom model key)
+    // Security & isolated Safe Storage list + sub-view (never shows cred://custom model key)
     fireEvent.click(within(dlg).getByRole('tab', { name: '凭据' }));
     await waitFor(() => {
-      expect(within(dlg).getByText('私密凭据与账号密码')).toBeTruthy();
+      expect(within(dlg).getByText('安全存储')).toBeTruthy();
       expect(within(dlg).getByText('My GitHub Account')).toBeTruthy();
     });
     expect(within(dlg).queryByText('cred://custom')).toBeNull();
+    fireEvent.click(within(dlg).getByRole('button', { name: '添加' }));
+    expect(within(dlg).getByText('返回安全存储')).toBeTruthy();
+    fireEvent.click(within(dlg).getByRole('button', { name: '返回安全存储' }));
 
     // Usage SVG trend chart + 5-layer bars
     fireEvent.click(within(dlg).getByRole('tab', { name: '用量' }));
@@ -1140,7 +1147,7 @@ describe('Ailora v9.0 Web App', () => {
     expect(within(dlg).getByRole('button', { name: '彻底重置' })).toBeTruthy();
   });
 
-  it('renders ContentBlock galleries with lightbox, resolves multi-question cards, keeps composer non-blocking, and steers running tasks via WorkerDockPill', async () => {
+  it('renders ContentBlock galleries with lightbox, resolves multi-question cards, keeps composer clean & non-blocking, and omits dock/stop clutter', async () => {
     const fixtures = makeDefaultApiFixtures();
     fixtures.messagesByThread.thread_main = [
       {
@@ -1217,7 +1224,6 @@ describe('Ailora v9.0 Web App', () => {
     ] as unknown as typeof fixtures.runs;
 
     const resolvedCardBodies: Array<Record<string, unknown>> = [];
-    const steeredPayloads: Array<Record<string, unknown>> = [];
     const postedPayloads: Array<Record<string, unknown>> = [];
 
     vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation(() => undefined);
@@ -1249,9 +1255,56 @@ describe('Ailora v9.0 Web App', () => {
           status: 'answered',
         });
       }
-      if (url === '/api/runs/run_live_1/steer') {
-        steeredPayloads.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
-        return jsonResponse({ ok: true, run_id: 'run_live_1', signal_id: 'sig_1' }, 200);
+      if (url === '/api/runs/run_live_1') {
+        return jsonResponse({
+          run: fixtures.runs[0],
+          steps: [
+            {
+              id: 'st_1',
+              run_id: 'run_live_1',
+              step_index: 0,
+              name: '已开始',
+              capability: 'worker.start',
+              status: 'succeeded',
+              error_code: null,
+              detail_md: '开始搭建计算器。',
+              started_at: '2026-12-12T08:00:00.000Z',
+              finished_at: '2026-12-12T08:00:01.000Z',
+            },
+          ],
+          child_runs: [
+            {
+              label: '子智能体 01',
+              run: {
+                id: 'run_child_1',
+                thread_id: 'thread_main',
+                title: '核验算式逻辑',
+                mode: 'react',
+                status: 'running',
+                current_round: 1,
+                max_rounds: 4,
+                created_at: '2026-12-12T08:00:02.000Z',
+                updated_at: '2026-12-12T08:00:04.000Z',
+                completed_at: null,
+              },
+              steps: [
+                {
+                  id: 'st_c1',
+                  run_id: 'run_child_1',
+                  step_index: 0,
+                  name: '正在核验键盘按键',
+                  capability: 'worker.browser',
+                  status: 'running',
+                  error_code: null,
+                  detail_md: '正在检查数字与四则按键响应。',
+                  started_at: '2026-12-12T08:00:02.000Z',
+                  finished_at: null,
+                },
+              ],
+            },
+          ],
+          deliverables: [],
+        });
       }
       if (url === '/api/runs') return jsonResponse({ items: fixtures.runs });
       if (url === '/api/requests') return jsonResponse({ items: [] });
@@ -1321,22 +1374,33 @@ describe('Ailora v9.0 Web App', () => {
     });
     expect(resolvedCardBodies[0]?.answers).toEqual({ q1: 'plan', q2: '加上茶会安排' });
 
-    // 4. WorkerDockPill steers live run cleanly while Composer stays enabled for parallel messages
-    fireEvent.click(document.querySelector('.worker-dock-pill')!);
-    const steerInput = screen.getByPlaceholderText('顺手补充一句要求…');
-    fireEvent.change(steerInput, { target: { value: '顺便支持百分比' } });
-    fireEvent.click(screen.getByRole('button', { name: '递给台下' }));
-    await waitFor(() => {
-      expect(steeredPayloads.some((p) => p.instruction === '顺便支持百分比')).toBe(true);
-    });
+    // 4. Composer stays completely free of dock pills, steer/queue pills, and Stop button
+    expect(document.querySelector('.worker-dock-pill')).toBeNull();
+    expect(screen.queryByText('顺手插话')).toBeNull();
+    expect(screen.queryByText('排在后面')).toBeNull();
+    expect(screen.queryByRole('button', { name: '停笔' })).toBeNull();
 
-    // 5. Composer allows sending message directly while run is active with delivery_intent='steer'
+    // 5. Two-column Footprint detail dialog displays running child sub-agent & step Markdown cleanly
+    fireEvent.click(topBtn);
+    fireEvent.click(topBtn);
+    await waitFor(() => {
+      expect(screen.getByText('搭建桌前计算器')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText('搭建桌前计算器').closest('button')!);
+    await waitFor(() => {
+      expect(screen.getByText('子智能体 01')).toBeTruthy();
+      expect(screen.getByText('正在核验键盘按键')).toBeTruthy();
+    });
+    const fpDialog = document.querySelector('dialog.ailora-dialog-footprint') as HTMLElement;
+    fireEvent.click(within(fpDialog).getByRole('button', { name: '收合' }));
+
+    // 6. Composer allows sending conversational stop or adjustment freely while run is active
     const composer = document.querySelector('#ailoraComposer') as HTMLTextAreaElement;
     expect(composer.disabled).toBe(false);
     fireEvent.change(composer, { target: { value: '把色调也换暖一点' } });
     fireEvent.click(screen.getByRole('button', { name: '寄出' }));
     await waitFor(() => {
-      expect(postedPayloads.some((p) => p.delivery_intent === 'steer')).toBe(true);
+      expect(postedPayloads.some((p) => p.text === '把色调也换暖一点')).toBe(true);
     });
   });
 });

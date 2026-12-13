@@ -5,7 +5,18 @@ export type ApiProtocol =
 
 export type ModelKind = 'chat' | 'embedding' | 'image' | 'video';
 
-export type ReasoningEffort = 'default' | 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+export type ReasoningEffort =
+  | 'default'
+  | 'off'
+  | 'disabled'
+  | 'enabled'
+  | 'none'
+  | 'minimal'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max';
 
 export type ExplicitReasoningLevel = Exclude<ReasoningEffort, 'default'>;
 
@@ -19,6 +30,9 @@ export interface ModelCapabilities {
   readonly imageGen?: boolean | undefined;
   readonly videoGen?: boolean | undefined;
   readonly promptCaching?: boolean | undefined;
+  readonly structuredOutput?: boolean | undefined;
+  readonly nativeWebSearch?: boolean | undefined;
+  readonly midConversationSystem?: boolean | undefined;
 }
 
 export type ProviderGroup = 'official' | 'cloud' | 'relay' | 'local';
@@ -48,6 +62,7 @@ export interface ModelCatalogEntry {
   readonly capabilities: Required<ModelCapabilities>;
   readonly reasoningLevels: readonly ExplicitReasoningLevel[];
   readonly defaultReasoningLevel?: ExplicitReasoningLevel | undefined;
+  readonly reasoningParamMap?: string | undefined;
   readonly inputCostPer1M?: number | undefined;
   readonly outputCostPer1M?: number | undefined;
   readonly cacheReadCostPer1M?: number | undefined;
@@ -106,6 +121,7 @@ export interface ResolvedModelMeta {
   readonly capabilities: Required<ModelCapabilities>;
   readonly reasoningLevels: readonly ExplicitReasoningLevel[];
   readonly defaultReasoningLevel: ExplicitReasoningLevel;
+  readonly reasoningParamMap?: string | undefined;
   readonly inputCostPer1M: number;
   readonly outputCostPer1M: number;
   readonly cacheReadCostPer1M: number | undefined;

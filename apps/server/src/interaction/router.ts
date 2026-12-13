@@ -189,6 +189,14 @@ function nextCausalIso(afterIso: string): string {
   return new Date(safeMs).toISOString();
 }
 
+function isConversationalStopIntent(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  return /^(?:停|停下|停一下|先停(?:下|一下)?|停止|别做了|先别做了|不用做了|先这样|取消(?:这个|当前)?任务|暂停(?:任务)?|stop|cancel)(?:吧|啦|啊|了)?[。！!.?？]*$/i.test(
+    t,
+  );
+}
+
 function classifyTurnMode(
   text: string,
   forceDurable?: boolean,
@@ -721,18 +729,66 @@ export class DualModeTurnRouter {
     // Auto-dismiss any lingering non-approval interactive slips once the user keeps chatting
     dismissPendingNonBlockingCards(this.db, input.threadId, userCreatedAt);
 
-    // Non-blocking steering: abort active stream cleanly and steer any active thread Worker
-    if (input.deliveryIntent === 'steer') {
+    // Check active runs or active stream for natural conversational interruption/stop
+    const activeRuns = this.db
+      .prepare(
+        `SELECT id FROM runs
+         WHERE thread_id = ? AND status IN ('queued', 'running', 'paused')
+         ORDER BY updated_at DESC LIMIT 6`,
+      )
+      .all(input.threadId) as Array<{ id: string }>;
+
+    if (
+      isConversationalStopIntent(cleanText) &&
+      (activeRuns.length > 0 || this.activeThreadAbort.has(input.threadId))
+    ) {
       if (this.activeThreadAbort.has(input.threadId)) {
         this.stopThreadGeneration(input.threadId, userCreatedAt);
       }
-      const activeRun = this.db
-        .prepare(
-          `SELECT id FROM runs
-           WHERE thread_id = ? AND status IN ('queued', 'running', 'paused')
-           ORDER BY updated_at DESC LIMIT 1`,
-        )
-        .get(input.threadId) as { id: string } | undefined;
+      for (const ar of activeRuns) {
+        try {
+          this.runStore.requestExplicitStop(ar.id);
+        } catch {
+          // Run may have finished concurrently
+        }
+        const childRuns = this.db
+          .prepare(
+            "SELECT id FROM runs WHERE parent_run_id = ? AND status IN ('queued', 'running', 'paused')",
+          )
+          .all(ar.id) as Array<{ id: string }>;
+        for (const cr of childRuns) {
+          try {
+            this.runStore.requestExplicitStop(cr.id);
+          } catch {
+            // ignore
+          }
+        }
+      }
+      const stopIso = nextCausalIso(userCreatedAt);
+      const replyMsg = this.insertMessage(
+        input.threadId,
+        'ailora',
+        { text: '好，已经帮你停下来了。' },
+        { nowIso: stopIso },
+      );
+      this.wsHub?.emitPresence('idle', stopIso);
+      this.wsHub?.flushPendingEvents();
+      return {
+        deduplicated: false,
+        kind: 'direct_reply',
+        userMessage: userMsg,
+        replyMessage: replyMsg,
+      };
+    }
+
+    // Interrupt active in-flight stream immediately when the user sends a new message freely
+    if (this.activeThreadAbort.has(input.threadId)) {
+      this.stopThreadGeneration(input.threadId, userCreatedAt);
+    }
+
+    // Explicit steer delivery intent (if supplied) steers the latest active thread Worker
+    if (input.deliveryIntent === 'steer') {
+      const activeRun = activeRuns[0];
       if (activeRun && cleanText) {
         const steerIso = nextCausalIso(userCreatedAt);
         withImmediateTx(this.db, () => {

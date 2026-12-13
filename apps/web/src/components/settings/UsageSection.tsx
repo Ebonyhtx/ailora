@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { LocaleCode, UsageBreakdownPayload, UsageRange } from '../../lib/types.js';
 
 export interface UsageSectionProps {
@@ -28,6 +29,9 @@ export function UsageSection({
   onChangeUsageRange,
 }: UsageSectionProps) {
   const isEn = locale === 'en-US';
+  const [showInputSeries, setShowInputSeries] = useState(true);
+  const [showOutputSeries, setShowOutputSeries] = useState(true);
+  const [showCacheSeries, setShowCacheSeries] = useState(true);
   const totals = usageBreakdown?.totals;
   const daily = usageBreakdown?.daily ?? [];
   const layers = usageBreakdown?.by_layer ?? [];
@@ -154,15 +158,64 @@ export function UsageSection({
         </div>
       </div>
 
-      {/* Pure Cotton-Paper SVG Daily Trend Chart */}
+      {/* Pure Cotton-Paper SVG Daily Trend Chart with Interactive Legend */}
       <section
-        className="rounded-2xl p-4 space-y-2"
+        className="rounded-2xl p-4 space-y-2.5"
         style={{ background: 'var(--ailora-surface-elevated)' }}
       >
-        <div className="flex items-center justify-between text-xs">
-          <span style={{ color: 'var(--ailora-text-secondary)' }}>
-            {isEn ? 'Daily Trend' : '每日用量走势'}
-          </span>
+        <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span style={{ color: 'var(--ailora-text-secondary)' }}>
+              {isEn ? 'Daily Trend' : '每日用量走势'}
+            </span>
+            <div className="inline-flex items-center gap-1.5">
+              {(
+                [
+                  {
+                    key: 'input',
+                    zh: '输入',
+                    en: 'Input',
+                    active: showInputSeries,
+                    toggle: () => setShowInputSeries((v) => !v),
+                    color: 'var(--ailora-accent-seal)',
+                  },
+                  {
+                    key: 'output',
+                    zh: '输出',
+                    en: 'Output',
+                    active: showOutputSeries,
+                    toggle: () => setShowOutputSeries((v) => !v),
+                    color: 'var(--ailora-accent-indigo)',
+                  },
+                  {
+                    key: 'cache',
+                    zh: '缓存命中',
+                    en: 'Cache Hit',
+                    active: showCacheSeries,
+                    toggle: () => setShowCacheSeries((v) => !v),
+                    color: '#b87638',
+                  },
+                ] as const
+              ).map((leg) => (
+                <button
+                  key={leg.key}
+                  type="button"
+                  aria-pressed={leg.active}
+                  onClick={leg.toggle}
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] border cursor-pointer"
+                  style={{
+                    borderColor: 'var(--ailora-border-subtle)',
+                    background: 'var(--ailora-surface-paper)',
+                    color: leg.active ? 'var(--ailora-text-primary)' : 'var(--ailora-text-muted)',
+                    opacity: leg.active ? 1 : 0.48,
+                  }}
+                >
+                  <span className="w-2 h-2 rounded-full" style={{ background: leg.color }} />
+                  <span>{isEn ? leg.en : leg.zh}</span>
+                </button>
+              ))}
+            </div>
+          </div>
           {daily.length > 0 ? (
             <span className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
               {daily[0]?.date} ~ {daily.at(-1)?.date}
@@ -179,41 +232,85 @@ export function UsageSection({
           <svg
             role="img"
             aria-label={isEn ? 'Daily usage bar chart' : '每日用量柱状图'}
-            viewBox={`0 0 ${Math.max(240, daily.length * 28)} 96`}
+            viewBox={`0 0 ${Math.max(272, daily.length * 28 + 34)} 96`}
             className="w-full h-24 overflow-visible"
           >
+            {(
+              [
+                { gy: 18, label: formatCompactNum(maxDailyTokens) },
+                { gy: 46, label: formatCompactNum(Math.round(maxDailyTokens / 2)) },
+                { gy: 74, label: '0' },
+              ] as const
+            ).map(({ gy, label }) => (
+              <g key={gy}>
+                <text
+                  x={28}
+                  y={gy + 3}
+                  textAnchor="end"
+                  fontSize="7.5"
+                  fill="var(--ailora-text-muted)"
+                >
+                  {label}
+                </text>
+                <line
+                  x1={34}
+                  y1={gy}
+                  x2={Math.max(272, daily.length * 28 + 34)}
+                  y2={gy}
+                  stroke="var(--ailora-border-subtle)"
+                  strokeDasharray="2 3"
+                  strokeWidth={0.75}
+                />
+              </g>
+            ))}
             {daily.map((d, idx) => {
-              const totalTok = d.input_tokens + d.output_tokens;
-              const barH = Math.max(4, Math.round((totalTok / maxDailyTokens) * 68));
+              const inTok = showInputSeries ? d.input_tokens : 0;
+              const outTok = showOutputSeries ? d.output_tokens : 0;
+              const totalTok = inTok + outTok;
+              const inH = inTok > 0 ? Math.max(2, Math.round((inTok / maxDailyTokens) * 68)) : 0;
+              const outH = outTok > 0 ? Math.max(2, Math.round((outTok / maxDailyTokens) * 68)) : 0;
               const cacheH =
-                totalTok > 0
-                  ? Math.min(barH, Math.round((d.cache_read_tokens / maxDailyTokens) * 68))
+                showCacheSeries && d.cache_read_tokens > 0
+                  ? Math.max(2, Math.round((d.cache_read_tokens / maxDailyTokens) * 68))
                   : 0;
-              const x = idx * 28 + 6;
-              const y = 74 - barH;
+              const x = idx * 28 + 40;
               return (
                 <g key={d.date}>
-                  <rect
-                    x={x}
-                    y={y}
-                    width={16}
-                    height={barH}
-                    rx={4}
-                    fill="var(--ailora-accent-seal)"
-                    opacity={0.78}
-                  >
-                    <title>
-                      {`${d.date}: ${formatCompactNum(totalTok)} tok ($${d.cost_usd.toFixed(4)})`}
-                    </title>
-                  </rect>
-                  {cacheH > 2 ? (
+                  {inH > 0 ? (
                     <rect
                       x={x}
-                      y={74 - cacheH}
+                      y={74 - inH}
                       width={16}
-                      height={cacheH}
-                      rx={4}
-                      fill="var(--ailora-accent-sage)"
+                      height={inH}
+                      rx={3}
+                      fill="var(--ailora-accent-seal)"
+                      opacity={0.76}
+                    >
+                      <title>
+                        {`${d.date}: ${formatCompactNum(totalTok)} tok ($${d.cost_usd.toFixed(4)})`}
+                      </title>
+                    </rect>
+                  ) : null}
+                  {outH > 0 ? (
+                    <rect
+                      x={x}
+                      y={74 - inH - outH}
+                      width={16}
+                      height={outH}
+                      rx={3}
+                      fill="var(--ailora-accent-indigo)"
+                      opacity={0.82}
+                    />
+                  ) : null}
+                  {cacheH > 0 ? (
+                    <rect
+                      x={x}
+                      y={74 - Math.min(68, cacheH)}
+                      width={16}
+                      height={Math.min(68, cacheH)}
+                      rx={3}
+                      fill="#b87638"
+                      opacity={0.88}
                     />
                   ) : null}
                   {idx % Math.max(1, Math.ceil(daily.length / 6)) === 0 ? (

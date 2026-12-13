@@ -1,5 +1,16 @@
 import { useState } from 'react';
-import { Globe, Lock, Plus, ShieldCheck, Trash2 } from 'lucide-react';
+import {
+  ArrowLeft,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  Globe,
+  Lock,
+  Plus,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
+import { formatLocalizedError } from '../../lib/errors.js';
 import type {
   ApprovalItem,
   ApprovalPolicyState,
@@ -30,9 +41,23 @@ export interface SecuritySectionProps {
         notes?: string | undefined;
       }) => Promise<PersonalVaultItem>)
     | undefined;
+  readonly onUpdatePersonalVaultItem?:
+    | ((
+        id: string,
+        input: {
+          name?: string | undefined;
+          site_url?: string | undefined;
+          username?: string | undefined;
+          secret?: string | undefined;
+          notes?: string | null | undefined;
+        },
+      ) => Promise<PersonalVaultItem>)
+    | undefined;
   readonly onDeletePersonalVaultItem?: ((id: string) => Promise<void>) | undefined;
-  readonly onNotify: (msg: string) => void;
+  readonly onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
+
+type VaultViewMode = 'list' | 'create' | { readonly editId: string };
 
 export function SecuritySection({
   locale,
@@ -42,22 +67,94 @@ export function SecuritySection({
   onPatchApprovalPolicy,
   onRevokeApproval,
   onCreatePersonalVaultItem,
+  onUpdatePersonalVaultItem,
   onDeletePersonalVaultItem,
   onNotify,
 }: SecuritySectionProps) {
   const isEn = locale === 'en-US';
-  const [nameInput, setNameInput] = useState('');
+  const [vaultView, setVaultView] = useState<VaultViewMode>('list');
   const [siteUrlInput, setSiteUrlInput] = useState('');
+  const [nameInput, setNameInput] = useState('');
   const [usernameInput, setUsernameInput] = useState('');
   const [secretInput, setSecretInput] = useState('');
   const [notesInput, setNotesInput] = useState('');
+  const [showSecret, setShowSecret] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const activeGrants = approvals.filter((a) => a.status === 'approved');
   const vaultItems = personalVault?.items ?? [];
 
+  const openCreateView = () => {
+    setSiteUrlInput('');
+    setNameInput('');
+    setUsernameInput('');
+    setSecretInput('');
+    setNotesInput('');
+    setShowSecret(false);
+    setVaultView('create');
+  };
+
+  const openEditView = (item: PersonalVaultItem) => {
+    setSiteUrlInput(item.site_url ?? '');
+    setNameInput(item.name);
+    setUsernameInput(item.username ?? '');
+    setSecretInput('');
+    setNotesInput(item.notes ?? '');
+    setShowSecret(false);
+    setVaultView({ editId: item.id });
+  };
+
+  const returnToList = () => {
+    setVaultView('list');
+    setShowSecret(false);
+  };
+
+  const handleSaveVault = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = nameInput.trim();
+    const cleanSecret = secretInput.trim();
+    if (!cleanName) {
+      onNotify(isEn ? 'Please enter a name.' : '请填写凭据名称。', 'error');
+      return;
+    }
+    if (vaultView === 'create' && !cleanSecret) {
+      onNotify(isEn ? 'Please enter the password or token.' : '请填写密码或令牌。', 'error');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      if (vaultView === 'create') {
+        if (!onCreatePersonalVaultItem) return;
+        await onCreatePersonalVaultItem({
+          name: cleanName,
+          ...(siteUrlInput.trim() ? { site_url: siteUrlInput.trim() } : {}),
+          ...(usernameInput.trim() ? { username: usernameInput.trim() } : {}),
+          secret: cleanSecret,
+          ...(notesInput.trim() ? { notes: notesInput.trim() } : {}),
+        });
+        onNotify(isEn ? 'Credential encrypted and saved.' : '凭据已安全存入。', 'info');
+      } else if (typeof vaultView === 'object' && onUpdatePersonalVaultItem) {
+        await onUpdatePersonalVaultItem(vaultView.editId, {
+          name: cleanName,
+          site_url: siteUrlInput.trim(),
+          username: usernameInput.trim(),
+          ...(cleanSecret ? { secret: cleanSecret } : {}),
+          notes: notesInput.trim() ? notesInput.trim() : null,
+        });
+        onNotify(isEn ? 'Credential updated.' : '凭据已更新。', 'info');
+      }
+      returnToList();
+    } catch (err) {
+      onNotify(formatLocalizedError(err, locale), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
+      {/* Action Boundaries */}
       <section
         className="rounded-2xl p-4 space-y-3"
         style={{ background: 'var(--ailora-surface-elevated)' }}
@@ -66,15 +163,15 @@ export function SecuritySection({
           <ShieldCheck size={16} />
           <span>{isEn ? 'Action Boundaries' : '动作边界与放行准则'}</span>
         </div>
-        <div className="space-y-2.5 text-xs">
+        <div className="space-y-2 text-xs">
           {(
             [
               {
                 key: 'web_fetch',
                 zh: '阅读公开网页',
                 en: 'Read public web pages',
-                autoLabel: isEn ? 'Allow' : '直接读取',
-                askLabel: isEn ? 'Ask first' : '先请示',
+                descZh: '开启后可直接检索并阅读公开网页，无需逐次询问',
+                descEn: 'Allow reading public web pages without asking each time',
                 value: approvalPolicy?.web_fetch ?? 'auto',
                 onToggle: () =>
                   onPatchApprovalPolicy?.({
@@ -85,8 +182,8 @@ export function SecuritySection({
                 key: 'workspace_write',
                 zh: '写入与整理本地文档',
                 en: 'Write & organize notes',
-                autoLabel: isEn ? 'Allow' : '直接整理',
-                askLabel: isEn ? 'Ask first' : '先请示',
+                descZh: '开启后可在工作区与收藏中保存与修订文稿',
+                descEn: 'Allow saving and revising workspace notes and files',
                 value: approvalPolicy?.workspace_write ?? 'auto',
                 onToggle: () =>
                   onPatchApprovalPolicy?.({
@@ -98,8 +195,8 @@ export function SecuritySection({
                 key: 'sandbox_exec',
                 zh: '运行代码与工具脚本',
                 en: 'Run code scripts safely',
-                autoLabel: isEn ? 'Allow' : '允许运行',
-                askLabel: isEn ? 'Ask first' : '每次请示',
+                descZh: '关闭时每次执行脚本均需先递交请示',
+                descEn: 'Require confirmation before running scripts when off',
                 value: approvalPolicy?.sandbox_exec === 'allow' ? 'allow' : 'ask',
                 onToggle: () =>
                   onPatchApprovalPolicy?.({
@@ -112,24 +209,28 @@ export function SecuritySection({
             return (
               <div
                 key={rule.key}
-                className="flex items-center justify-between gap-3 rounded-xl px-3 py-2"
+                className="flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5"
                 style={{ background: 'var(--ailora-surface-paper)' }}
               >
-                <span>{isEn ? rule.en : rule.zh}</span>
+                <div className="min-w-0">
+                  <div className="font-medium">{isEn ? rule.en : rule.zh}</div>
+                  <div className="text-[11px] mt-0.5" style={{ color: 'var(--ailora-text-muted)' }}>
+                    {isEn ? rule.descEn : rule.descZh}
+                  </div>
+                </div>
                 <button
                   type="button"
+                  role="switch"
+                  aria-checked={isAuto}
+                  aria-label={isEn ? rule.en : rule.zh}
                   onClick={() => {
-                    void rule.onToggle();
+                    void rule.onToggle()?.catch((err) => {
+                      onNotify(formatLocalizedError(err, locale), 'error');
+                    });
                   }}
-                  className="rounded-full px-3 py-1 text-[11px] border-0 cursor-pointer"
-                  style={{
-                    background: isAuto
-                      ? 'var(--ailora-accent-sage)'
-                      : 'var(--ailora-surface-elevated)',
-                    color: isAuto ? 'var(--ailora-accent-seal-ink)' : 'var(--ailora-text-primary)',
-                  }}
+                  className="ailora-switch"
                 >
-                  {isAuto ? rule.autoLabel : rule.askLabel}
+                  <span className="ailora-switch-thumb" />
                 </button>
               </div>
             );
@@ -163,9 +264,9 @@ export function SecuritySection({
                 <button
                   type="button"
                   onClick={() => {
-                    void onRevokeApproval(g.id).then(() =>
-                      onNotify(isEn ? 'Permission revoked.' : '已收回该放行。'),
-                    );
+                    void onRevokeApproval(g.id)
+                      .then(() => onNotify(isEn ? 'Permission revoked.' : '已收回该放行。', 'info'))
+                      .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'));
                   }}
                   className="rounded-lg px-2.5 py-1 text-[11px] border-0 cursor-pointer"
                   style={{
@@ -181,166 +282,295 @@ export function SecuritySection({
         </section>
       ) : null}
 
-      {/* Isolated Personal Secrets (distinct from Model API Keys) */}
+      {/* Isolated Personal Secrets (Safe Storage list + sub-view) */}
       <section
         className="rounded-2xl p-4 space-y-3"
         style={{ background: 'var(--ailora-surface-elevated)' }}
       >
-        <div className="flex items-center gap-2 text-sm font-medium">
-          <Lock size={15} />
-          <span>{isEn ? 'Personal Credentials' : '私密凭据与账号密码'}</span>
-        </div>
-        <p className="text-xs leading-relaxed" style={{ color: 'var(--ailora-text-muted)' }}>
-          {isEn
-            ? 'Stored encrypted locally for sites or tools. Models never read the plaintext value.'
-            : '存放在这里供日常网站或外部工具使用，密钥明文全程加密隔离，对话模型无法读取明文内容。'}
-        </p>
-
-        {vaultItems.length > 0 ? (
-          <ul className="space-y-1.5 list-none p-0 m-0">
-            {vaultItems.map((item) => (
-              <li
-                key={item.id}
-                className="flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-xs"
-                style={{ background: 'var(--ailora-surface-paper)' }}
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="font-medium truncate flex items-center gap-1.5">
-                    <span>{item.name}</span>
-                    {item.username ? (
-                      <span style={{ color: 'var(--ailora-text-muted)' }}>({item.username})</span>
-                    ) : null}
-                  </div>
-                  {item.site_url || item.notes ? (
-                    <div
-                      className="text-[11px] truncate flex items-center gap-1.5 mt-0.5"
-                      style={{ color: 'var(--ailora-text-muted)' }}
-                    >
-                      {item.site_url ? (
-                        <span className="inline-flex items-center gap-1">
-                          <Globe size={11} />
-                          {item.site_url}
-                        </span>
-                      ) : null}
-                      {item.notes ? <span>· {item.notes}</span> : null}
-                    </div>
-                  ) : null}
+        {vaultView === 'list' ? (
+          <>
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2 text-sm font-medium">
+                  <Lock size={15} />
+                  <span>{isEn ? 'Safe Storage' : '安全存储'}</span>
                 </div>
-                {onDeletePersonalVaultItem ? (
-                  <button
-                    type="button"
-                    aria-label={isEn ? 'Delete credential' : '删除凭据'}
-                    onClick={() => {
-                      void onDeletePersonalVaultItem(item.id).then(() =>
-                        onNotify(isEn ? 'Removed.' : '已移除该凭据。'),
-                      );
-                    }}
-                    className="rounded-lg p-1.5 border-0 bg-transparent cursor-pointer shrink-0"
-                    style={{ color: 'var(--ailora-text-muted)' }}
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <div className="text-xs py-2" style={{ color: 'var(--ailora-text-muted)' }}>
-            {isEn ? 'No saved site or service credentials.' : '还没有存入任何个人网站或工具凭据。'}
-          </div>
-        )}
+                <p
+                  className="text-xs mt-1 leading-relaxed"
+                  style={{ color: 'var(--ailora-text-muted)' }}
+                >
+                  {isEn
+                    ? 'Store site accounts or passwords encrypted locally. Models never read the plaintext.'
+                    : '存放日常网站账号与个人凭据，明文全程加密隔离，对话模型无法读取明文。'}
+                </p>
+              </div>
+              {onCreatePersonalVaultItem ? (
+                <button
+                  type="button"
+                  onClick={openCreateView}
+                  className="ailora-hit inline-flex items-center gap-1 rounded-xl px-3.5 text-xs font-medium border-0 cursor-pointer shrink-0"
+                  style={{
+                    background: 'var(--ailora-accent-ink)',
+                    color: 'var(--ailora-accent-seal-ink)',
+                  }}
+                >
+                  <Plus size={13} />
+                  <span>{isEn ? 'Add' : '添加'}</span>
+                </button>
+              ) : null}
+            </div>
 
-        {onCreatePersonalVaultItem ? (
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (!nameInput.trim() || !secretInput.trim()) return;
-              setSaving(true);
-              try {
-                await onCreatePersonalVaultItem({
-                  name: nameInput.trim(),
-                  ...(siteUrlInput.trim() ? { site_url: siteUrlInput.trim() } : {}),
-                  ...(usernameInput.trim() ? { username: usernameInput.trim() } : {}),
-                  secret: secretInput.trim(),
-                  ...(notesInput.trim() ? { notes: notesInput.trim() } : {}),
-                });
-                setNameInput('');
-                setSiteUrlInput('');
-                setUsernameInput('');
-                setSecretInput('');
-                setNotesInput('');
-                onNotify(isEn ? 'Credential encrypted and saved.' : '凭据已安全存入。');
-              } catch (err) {
-                onNotify(err instanceof Error ? err.message : 'Save failed');
-              } finally {
-                setSaving(false);
-              }
-            }}
-            className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 text-xs"
-          >
-            <input
-              type="text"
-              required
-              value={nameInput}
-              onChange={(e) => setNameInput(e.target.value)}
-              placeholder={isEn ? 'Label (e.g. GitHub, Notion)' : '名称（如 GitHub、邮箱授权）'}
-              aria-label={isEn ? 'Credential name' : '凭据名称'}
-              className="rounded-xl px-3 py-2 text-xs border-0 outline-none"
-              style={{ background: 'var(--ailora-surface-paper)' }}
-            />
-            <input
-              type="text"
-              value={siteUrlInput}
-              onChange={(e) => setSiteUrlInput(e.target.value)}
-              placeholder={isEn ? 'Website / URL (optional)' : '网站地址（可选，如 https://…）'}
-              aria-label={isEn ? 'Website URL' : '网站地址'}
-              className="rounded-xl px-3 py-2 text-xs border-0 outline-none"
-              style={{ background: 'var(--ailora-surface-paper)' }}
-            />
-            <input
-              type="text"
-              value={usernameInput}
-              onChange={(e) => setUsernameInput(e.target.value)}
-              placeholder={isEn ? 'Username / Account (optional)' : '账号或用户名（可选）'}
-              aria-label={isEn ? 'Username' : '账号或用户名'}
-              className="rounded-xl px-3 py-2 text-xs border-0 outline-none"
-              style={{ background: 'var(--ailora-surface-paper)' }}
-            />
-            <input
-              type="password"
-              required
-              value={secretInput}
-              onChange={(e) => setSecretInput(e.target.value)}
-              placeholder={isEn ? 'Password or token *' : '密码或访问令牌 *'}
-              aria-label={isEn ? 'Password or token' : '密码或令牌'}
-              className="rounded-xl px-3 py-2 text-xs border-0 outline-none"
-              style={{ background: 'var(--ailora-surface-paper)' }}
-            />
-            <input
-              type="text"
-              value={notesInput}
-              onChange={(e) => setNotesInput(e.target.value)}
-              placeholder={isEn ? 'Notes (optional)' : '备注说明（可选）'}
-              aria-label={isEn ? 'Notes' : '备注'}
-              className="sm:col-span-2 rounded-xl px-3 py-2 text-xs border-0 outline-none"
-              style={{ background: 'var(--ailora-surface-paper)' }}
-            />
-            <div className="sm:col-span-2 flex justify-end">
-              <button
-                type="submit"
-                disabled={saving || !nameInput.trim() || !secretInput.trim()}
-                className="ailora-hit inline-flex items-center gap-1.5 rounded-xl px-4 text-xs font-medium border-0 cursor-pointer disabled:opacity-50"
+            {vaultItems.length === 0 ? (
+              <div
+                className="rounded-xl px-4 py-6 text-center text-xs"
                 style={{
-                  background: 'var(--ailora-accent-ink)',
-                  color: 'var(--ailora-accent-seal-ink)',
+                  background: 'var(--ailora-surface-paper)',
+                  color: 'var(--ailora-text-muted)',
                 }}
               >
-                <Plus size={13} />
-                <span>{isEn ? 'Save Credential' : '添加一条凭据'}</span>
+                {isEn
+                  ? 'No saved personal credentials yet. Click Add to store one securely.'
+                  : '安全箱里还是空的。点击右上方“添加”，即可安全存入网站账号与密码。'}
+              </div>
+            ) : (
+              <ul className="space-y-1.5 list-none p-0 m-0">
+                {vaultItems.map((item) => (
+                  <li key={item.id}>
+                    <div
+                      className="flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-xs"
+                      style={{ background: 'var(--ailora-surface-paper)' }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => openEditView(item)}
+                        className="flex-1 min-w-0 flex items-center gap-3 text-left border-0 bg-transparent p-0 cursor-pointer"
+                        style={{ color: 'var(--ailora-text-primary)' }}
+                      >
+                        <span
+                          className="w-8 h-8 rounded-xl inline-flex items-center justify-center shrink-0"
+                          style={{
+                            background: 'var(--ailora-surface-subtle)',
+                            color: 'var(--ailora-text-secondary)',
+                          }}
+                        >
+                          <Globe size={15} />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="font-medium block truncate">{item.name}</span>
+                          <span
+                            className="text-[11px] block truncate mt-0.5"
+                            style={{ color: 'var(--ailora-text-muted)' }}
+                          >
+                            {[item.site_url, item.username ? `${item.username}` : '••••••']
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </span>
+                        </span>
+                        <ChevronRight size={14} style={{ color: 'var(--ailora-text-muted)' }} />
+                      </button>
+                      {onDeletePersonalVaultItem ? (
+                        <button
+                          type="button"
+                          aria-label={isEn ? 'Delete credential' : '删除凭据'}
+                          onClick={() => {
+                            void onDeletePersonalVaultItem(item.id)
+                              .then(() => onNotify(isEn ? 'Removed.' : '已移除该凭据。', 'info'))
+                              .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'));
+                          }}
+                          className="rounded-lg p-1.5 border-0 bg-transparent cursor-pointer shrink-0"
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      ) : null}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        ) : (
+          <form onSubmit={(e) => void handleSaveVault(e)} className="space-y-3 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={returnToList}
+                className="inline-flex items-center gap-1.5 text-xs border-0 bg-transparent p-0 cursor-pointer font-medium"
+                style={{ color: 'var(--ailora-text-secondary)' }}
+              >
+                <ArrowLeft size={14} />
+                <span>{isEn ? 'Back to Safe Storage' : '返回安全存储'}</span>
               </button>
+              <span className="text-xs font-medium" style={{ color: 'var(--ailora-text-muted)' }}>
+                {vaultView === 'create'
+                  ? isEn
+                    ? 'New Credential'
+                    : '添加凭据'
+                  : isEn
+                    ? 'Edit Credential'
+                    : '编辑凭据'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <label className="block space-y-1 sm:col-span-2">
+                <span style={{ color: 'var(--ailora-text-secondary)' }}>
+                  {isEn ? 'Website / URL' : '网址（可选）'}
+                </span>
+                <input
+                  type="text"
+                  value={siteUrlInput}
+                  onChange={(e) => setSiteUrlInput(e.target.value)}
+                  placeholder="https://example.com"
+                  aria-label={isEn ? 'Website URL' : '网站地址'}
+                  className="ailora-field w-full px-3 py-2 text-xs"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span style={{ color: 'var(--ailora-text-secondary)' }}>
+                  {isEn ? 'Name *' : '名称 *'}
+                </span>
+                <input
+                  type="text"
+                  required
+                  value={nameInput}
+                  onChange={(e) => setNameInput(e.target.value)}
+                  placeholder={isEn ? 'e.g. GitHub, Cloud Console' : '如 GitHub、个人邮箱'}
+                  aria-label={isEn ? 'Credential name' : '凭据名称'}
+                  className="ailora-field w-full px-3 py-2 text-xs"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span style={{ color: 'var(--ailora-text-secondary)' }}>
+                  {isEn ? 'Account / Username' : '账号（可选）'}
+                </span>
+                <input
+                  type="text"
+                  value={usernameInput}
+                  onChange={(e) => setUsernameInput(e.target.value)}
+                  placeholder={isEn ? 'Username or email' : '用户名或邮箱'}
+                  aria-label={isEn ? 'Username' : '账号或用户名'}
+                  className="ailora-field w-full px-3 py-2 text-xs"
+                />
+              </label>
+
+              <label className="block space-y-1 sm:col-span-2">
+                <span style={{ color: 'var(--ailora-text-secondary)' }}>
+                  {vaultView === 'create'
+                    ? isEn
+                      ? 'Password or Token *'
+                      : '密码或令牌 *'
+                    : isEn
+                      ? 'New Password or Token (leave blank to keep)'
+                      : '新密码或令牌（留空则保持不变）'}
+                </span>
+                <div className="relative">
+                  <input
+                    type={showSecret ? 'text' : 'password'}
+                    required={vaultView === 'create'}
+                    value={secretInput}
+                    onChange={(e) => setSecretInput(e.target.value)}
+                    placeholder={
+                      vaultView === 'create'
+                        ? isEn
+                          ? 'Enter secret securely'
+                          : '填写密码或访问令牌'
+                        : isEn
+                          ? 'Leave blank to keep existing secret'
+                          : '留空保持原密码不变'
+                    }
+                    aria-label={isEn ? 'Password or token' : '密码或令牌'}
+                    className="ailora-field w-full pl-3 pr-9 py-2 text-xs"
+                  />
+                  <button
+                    type="button"
+                    aria-label={
+                      showSecret
+                        ? isEn
+                          ? 'Hide secret'
+                          : '隐藏密码'
+                        : isEn
+                          ? 'Show secret'
+                          : '显示密码'
+                    }
+                    onClick={() => setShowSecret((v) => !v)}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 border-0 bg-transparent p-1 cursor-pointer"
+                    style={{ color: 'var(--ailora-text-muted)' }}
+                  >
+                    {showSecret ? <EyeOff size={14} /> : <Eye size={14} />}
+                  </button>
+                </div>
+              </label>
+
+              <label className="block space-y-1 sm:col-span-2">
+                <span style={{ color: 'var(--ailora-text-secondary)' }}>
+                  {isEn ? 'Notes' : '备注（可选）'}
+                </span>
+                <input
+                  type="text"
+                  value={notesInput}
+                  onChange={(e) => setNotesInput(e.target.value)}
+                  placeholder={isEn ? 'Usage reminder or backup hint' : '用途说明或补充提示'}
+                  aria-label={isEn ? 'Notes' : '备注'}
+                  className="ailora-field w-full px-3 py-2 text-xs"
+                />
+              </label>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-2">
+              {typeof vaultView === 'object' && onDeletePersonalVaultItem ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void onDeletePersonalVaultItem(vaultView.editId)
+                      .then(() => {
+                        returnToList();
+                        onNotify(isEn ? 'Removed.' : '已移除该凭据。', 'info');
+                      })
+                      .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'));
+                  }}
+                  className="rounded-xl px-3 py-1.5 text-xs border-0 cursor-pointer inline-flex items-center gap-1"
+                  style={{
+                    background: 'var(--ailora-surface-paper)',
+                    color: 'var(--ailora-accent-danger)',
+                  }}
+                >
+                  <Trash2 size={13} />
+                  <span>{isEn ? 'Delete' : '删除'}</span>
+                </button>
+              ) : (
+                <span />
+              )}
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={returnToList}
+                  className="ailora-hit rounded-xl px-3.5 text-xs border-0 cursor-pointer"
+                  style={{
+                    background: 'var(--ailora-surface-paper)',
+                    color: 'var(--ailora-text-secondary)',
+                  }}
+                >
+                  {isEn ? 'Cancel' : '取消'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="ailora-hit rounded-xl px-4 text-xs font-medium border-0 cursor-pointer disabled:opacity-50"
+                  style={{
+                    background: 'var(--ailora-accent-ink)',
+                    color: 'var(--ailora-accent-seal-ink)',
+                  }}
+                >
+                  {saving ? (isEn ? 'Saving...' : '保存中…') : isEn ? 'Save' : '保存'}
+                </button>
+              </div>
             </div>
           </form>
-        ) : null}
+        )}
       </section>
     </div>
   );

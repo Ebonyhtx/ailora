@@ -798,6 +798,17 @@ export class BuiltInRunWorker {
               this.db
                 .prepare('UPDATE runs SET parent_run_id = ? WHERE id = ?')
                 .run(child.parentRunId, spawned.run.id);
+              appendEventLog(this.db, {
+                eventType: 'run.updated',
+                entityType: 'run',
+                entityId: child.parentRunId,
+                payload: { run_id: child.parentRunId, child_run_id: spawned.run.id },
+                createdAt: new Date().toISOString(),
+              });
+            });
+            this.onEventsFlushed?.();
+            queueMicrotask(() => {
+              void this.drainQueuedRuns(this.pool.maxConcurrency).catch(() => undefined);
             });
             return { runId: spawned.run.id, status: spawned.run.status };
           },
@@ -820,17 +831,33 @@ export class BuiltInRunWorker {
       return;
     }
 
+    const isChildRun = Boolean(latestRun.parent_run_id);
     if (res.status === 'completed') {
       this.store.transitionRun(run.id, 'completed', {
         currentRound: 1,
         reason: 'worker_completed',
       });
-      this.postRunReplyToThread(run.thread_id, run.id, res.summary, nowIso);
+      if (!isChildRun) {
+        this.postRunReplyToThread(run.thread_id, run.id, res.summary, nowIso);
+      }
     } else if (res.status === 'cancelled') {
       this.store.transitionRun(run.id, 'cancelled', { reason: 'worker_cancelled' });
     } else {
       this.store.transitionRun(run.id, 'failed', { reason: res.errorMessage ?? 'worker_failed' });
-      this.postRunReplyToThread(run.thread_id, run.id, res.summary, nowIso);
+      if (!isChildRun) {
+        this.postRunReplyToThread(run.thread_id, run.id, res.summary, nowIso);
+      }
+    }
+    if (isChildRun && latestRun.parent_run_id) {
+      withImmediateTx(this.db, () => {
+        appendEventLog(this.db, {
+          eventType: 'run.updated',
+          entityType: 'run',
+          entityId: latestRun.parent_run_id!,
+          payload: { run_id: latestRun.parent_run_id, child_run_id: run.id, status: res.status },
+          createdAt: nowIso,
+        });
+      });
     }
     this.onEventsFlushed?.();
   }

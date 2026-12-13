@@ -1,5 +1,6 @@
 import type { ThemePreference } from '@ailora/design-tokens';
 import { RotateCcw } from 'lucide-react';
+import { formatLocalizedError } from '../../lib/errors.js';
 import type { CopyBundle } from '../../lib/i18n.js';
 import { THEME_OPTIONS } from '../../lib/theme.js';
 import type { FontScale, LocaleCode, UiPrefs } from '../../lib/types.js';
@@ -19,7 +20,7 @@ export interface AppearanceSectionProps {
   readonly onToggleLiveVideo: (enabled: boolean) => void;
   readonly isCustomAvatar: boolean;
   readonly onRestoreDefaultAvatar?: (() => Promise<void>) | undefined;
-  readonly onNotify: (msg: string) => void;
+  readonly onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
 
 export function AppearanceSection({
@@ -53,11 +54,8 @@ export function AppearanceSection({
             value={nameDraft}
             maxLength={32}
             onChange={(e) => onChangeNameDraft(e.target.value)}
-            className="flex-1 rounded-xl px-3.5 py-2 text-sm border-0 outline-none"
-            style={{
-              background: 'var(--ailora-surface-elevated)',
-              color: 'var(--ailora-text-primary)',
-            }}
+            className="ailora-field flex-1 px-3.5 py-2 text-sm"
+            style={{ background: 'var(--ailora-surface-elevated)' }}
           />
           <button
             type="button"
@@ -65,8 +63,8 @@ export function AppearanceSection({
               const trimmed = nameDraft.trim();
               if (!trimmed) return;
               void onSaveDisplayName(trimmed)
-                .then(() => onNotify(isEn ? 'Name updated.' : '称呼已记下。'))
-                .catch(() => undefined);
+                .then(() => onNotify(isEn ? 'Name updated.' : '称呼已记下。', 'info'))
+                .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'));
             }}
             className="ailora-hit rounded-xl px-4 text-xs font-medium border-0 cursor-pointer"
             style={{
@@ -187,26 +185,21 @@ export function AppearanceSection({
             type="button"
             role="switch"
             aria-checked={liveVideoEnabled}
+            aria-label={copy.liveAvatarTitle}
             onClick={() => onToggleLiveVideo(!liveVideoEnabled)}
-            className="ailora-hit rounded-full px-4 text-xs font-medium border-0 cursor-pointer"
-            style={{
-              background: liveVideoEnabled
-                ? 'var(--ailora-accent-sage)'
-                : 'var(--ailora-surface-elevated)',
-              color: liveVideoEnabled
-                ? 'var(--ailora-accent-seal-ink)'
-                : 'var(--ailora-text-secondary)',
-            }}
+            className="ailora-switch"
           >
-            {liveVideoEnabled ? (isEn ? 'On' : '开启') : isEn ? 'Off' : '已关'}
+            <span className="ailora-switch-thumb" />
           </button>
           {isCustomAvatar && onRestoreDefaultAvatar ? (
             <button
               type="button"
               onClick={() => {
-                void onRestoreDefaultAvatar().then(() =>
-                  onNotify(isEn ? 'Default portrait restored.' : '已恢复默认形象。'),
-                );
+                void onRestoreDefaultAvatar()
+                  .then(() =>
+                    onNotify(isEn ? 'Default portrait restored.' : '已恢复默认形象。', 'info'),
+                  )
+                  .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'));
               }}
               className="ailora-hit inline-flex items-center gap-1 rounded-xl px-3 text-xs border-0 cursor-pointer"
               style={{

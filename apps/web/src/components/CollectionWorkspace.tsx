@@ -489,8 +489,8 @@ export function CollectionWorkspace({
                   srcDoc={stableBoardSrcDoc}
                   className="w-full rounded-2xl border-0"
                   style={{
-                    height: docked ? 'calc(100dvh - 186px)' : 'calc(100dvh - 208px)',
-                    minHeight: '380px',
+                    height: docked ? 'calc(100dvh - 176px)' : 'max(580px, calc(100dvh - 180px))',
+                    minHeight: docked ? '440px' : '580px',
                     background: 'var(--ailora-surface-paper)',
                   }}
                 />
@@ -658,6 +658,7 @@ export function CollectionWorkspace({
                 <video
                   ref={videoRef}
                   src={`/api/library/${encodeURIComponent(activeItem.id)}/raw`}
+                  preload="auto"
                   controls
                   onLoadedMetadata={(e) => {
                     const dur = Math.ceil(e.currentTarget.duration || 0);
@@ -666,7 +667,7 @@ export function CollectionWorkspace({
                     }
                   }}
                   className="w-full max-h-[60dvh] rounded-2xl"
-                  style={{ background: '#1e1b18' }}
+                  style={{ background: 'var(--ailora-surface-subtle)' }}
                 />
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <button

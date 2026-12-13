@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ModelMessage } from 'ai';
 import { guessMimeType } from '../config/workspace-fs.js';
-import { withImmediateTx } from '../db/index.js';
+import { appendEventLog, withImmediateTx } from '../db/index.js';
 import type {
   WorkerAdapter,
   WorkerDeliverable,
@@ -237,6 +237,134 @@ function recordCheckpointRow(
   });
 }
 
+function clipDetailMd(raw?: string): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  return trimmed.length > 4000 ? `${trimmed.slice(0, 3980)}\n\n…(已截断)` : trimmed;
+}
+
+function serializeMeta(meta?: Record<string, unknown>): string | null {
+  if (!meta) return null;
+  try {
+    const raw = JSON.stringify(meta);
+    return raw.length > 4000 ? raw.slice(0, 4000) : raw;
+  } catch {
+    return null;
+  }
+}
+
+function emitRunStepEvent(ctx: WorkerExecutionContext, runId: string, nowIso: string): void {
+  appendEventLog(ctx.db, {
+    eventType: 'run.updated',
+    entityType: 'run',
+    entityId: runId,
+    payload: { run_id: runId },
+    createdAt: nowIso,
+  });
+}
+
+function beginWorkerStepRow(
+  ctx: WorkerExecutionContext,
+  runId: string,
+  stepIndex: number,
+  name: string,
+  capability: string,
+  detailMd?: string,
+  meta?: Record<string, unknown>,
+): string {
+  const stepId = `step_${randomUUID().slice(0, 10)}`;
+  const nowIso = new Date().toISOString();
+  withImmediateTx(ctx.db, () => {
+    ctx.db
+      .prepare(
+        `INSERT INTO run_steps (
+           id, run_id, step_index, name, capability, status, idempotency_key,
+           error_code, detail_md, meta_json, started_at, finished_at
+         ) VALUES (?, ?, ?, ?, ?, 'running', ?, NULL, ?, ?, ?, NULL)`,
+      )
+      .run(
+        stepId,
+        runId,
+        stepIndex,
+        name.slice(0, 120),
+        capability.slice(0, 80),
+        `wk_${runId}_${stepIndex}_${randomUUID().slice(0, 6)}`,
+        clipDetailMd(detailMd),
+        serializeMeta(meta),
+        nowIso,
+      );
+    emitRunStepEvent(ctx, runId, nowIso);
+  });
+  ctx.deskBridge?.flushEvents();
+  return stepId;
+}
+
+function finishWorkerStepRow(
+  ctx: WorkerExecutionContext,
+  runId: string,
+  stepId: string | undefined,
+  stepIndex: number,
+  name: string,
+  capability: string,
+  ok: boolean,
+  detailMd?: string,
+  meta?: Record<string, unknown>,
+  toolHash?: string,
+): void {
+  const nowIso = new Date().toISOString();
+  const detailVal = clipDetailMd(detailMd);
+  const metaVal = serializeMeta(meta);
+  withImmediateTx(ctx.db, () => {
+    if (stepId) {
+      const res = ctx.db
+        .prepare(
+          `UPDATE run_steps
+           SET name = ?, status = ?, error_code = COALESCE(?, error_code),
+               detail_md = COALESCE(?, detail_md), meta_json = COALESCE(?, meta_json),
+               finished_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          name.slice(0, 120),
+          ok ? 'succeeded' : 'failed',
+          toolHash ?? null,
+          detailVal,
+          metaVal,
+          nowIso,
+          stepId,
+        );
+      if (Number(res.changes) > 0) {
+        emitRunStepEvent(ctx, runId, nowIso);
+        return;
+      }
+    }
+    ctx.db
+      .prepare(
+        `INSERT INTO run_steps (
+           id, run_id, step_index, name, capability, status, idempotency_key,
+           error_code, detail_md, meta_json, started_at, finished_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        stepId ?? `step_${randomUUID().slice(0, 10)}`,
+        runId,
+        stepIndex,
+        name.slice(0, 120),
+        capability.slice(0, 80),
+        ok ? 'succeeded' : 'failed',
+        `wk_${runId}_${stepIndex}_${randomUUID().slice(0, 6)}`,
+        toolHash ?? null,
+        detailVal,
+        metaVal,
+        nowIso,
+        nowIso,
+      );
+    emitRunStepEvent(ctx, runId, nowIso);
+  });
+  ctx.deskBridge?.flushEvents();
+}
+
 function recordWorkerStepRow(
   ctx: WorkerExecutionContext,
   runId: string,
@@ -245,28 +373,21 @@ function recordWorkerStepRow(
   capability: string,
   ok: boolean,
   toolHash?: string,
+  detailMd?: string,
+  meta?: Record<string, unknown>,
 ): void {
-  const nowIso = new Date().toISOString();
-  withImmediateTx(ctx.db, () => {
-    ctx.db
-      .prepare(
-        `INSERT INTO run_steps (
-           id, run_id, step_index, name, capability, status, idempotency_key, error_code, started_at, finished_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        `step_${randomUUID().slice(0, 10)}`,
-        runId,
-        stepIndex,
-        name.slice(0, 120),
-        capability.slice(0, 80),
-        ok ? 'succeeded' : 'failed',
-        `wk_${runId}_${stepIndex}_${randomUUID().slice(0, 6)}`,
-        toolHash ?? null,
-        nowIso,
-        nowIso,
-      );
-  });
+  finishWorkerStepRow(
+    ctx,
+    runId,
+    undefined,
+    stepIndex,
+    name,
+    capability,
+    ok,
+    detailMd,
+    meta,
+    toolHash,
+  );
 }
 
 function looksLikeInteractiveAppIntent(spec: WorkerTaskSpec): boolean {
@@ -434,11 +555,21 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       ctx,
       spec.runId,
       stepIdx++,
-      existingBoard ? `构思并更新「${targetTitle}」` : `构思并编写「${targetTitle}」`,
-      'worker.skill.app',
+      '已开始',
+      'worker.start',
       true,
+      undefined,
+      `开始办理「${targetTitle}」\n\n${spec.intent}`,
     );
 
+    const buildStepId = beginWorkerStepRow(
+      ctx,
+      spec.runId,
+      stepIdx,
+      existingBoard ? `正在构思并更新「${targetTitle}」` : `正在构思并编写「${targetTitle}」`,
+      'worker.skill.app',
+      `正在整理结构、配色与交互细节…`,
+    );
     const htmlOutcome = await generateBoardHtmlDetailed({
       gateway: ctx.gateway,
       title: targetTitle,
@@ -447,6 +578,16 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       traceId: spec.traceId,
       runId: spec.runId,
     });
+    finishWorkerStepRow(
+      ctx,
+      spec.runId,
+      buildStepId,
+      stepIdx++,
+      existingBoard ? `已更新「${targetTitle}」代码` : `已编写「${targetTitle}」代码`,
+      'worker.skill.app',
+      true,
+      `已完成「${targetTitle}」交互界面与逻辑编写。`,
+    );
 
     if (ctx.abortSignal.aborted) {
       return {
@@ -461,13 +602,13 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
     const lateSteers = ctx.drainSteers();
     if (lateSteers.length > 0) {
       const steerNote = lateSteers.map((s) => s.instruction).join('；');
-      recordWorkerStepRow(
+      const steerStepId = beginWorkerStepRow(
         ctx,
         spec.runId,
-        stepIdx++,
-        `响应中途补充：${steerNote.slice(0, 32)}`,
+        stepIdx,
+        `正在调整：${steerNote.slice(0, 28)}`,
         'worker.steer',
-        true,
+        `补充要求：${steerNote}`,
       );
       const refined = await generateBoardHtmlDetailed({
         gateway: ctx.gateway,
@@ -477,6 +618,16 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
         traceId: spec.traceId,
         runId: spec.runId,
       });
+      finishWorkerStepRow(
+        ctx,
+        spec.runId,
+        steerStepId,
+        stepIdx++,
+        `已响应中途补充：${steerNote.slice(0, 28)}`,
+        'worker.steer',
+        true,
+        `已根据补充要求更新实现：\n\n> ${steerNote}`,
+      );
       if (ctx.abortSignal.aborted) {
         return {
           status: 'cancelled',
@@ -489,14 +640,26 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
     }
 
     const sanitized = sanitizeBoardHtml(candidateHtml);
-    const verification = await verifyInteractiveAppHtml(sanitized, { runBrowserSmoke: true });
-    recordWorkerStepRow(
+    const verifyStepId = beginWorkerStepRow(
       ctx,
       spec.runId,
+      stepIdx,
+      `正在核验「${targetTitle}」安全与交互`,
+      'worker.browser',
+      '正在执行沙箱安全策略与交互自检…',
+    );
+    const verification = await verifyInteractiveAppHtml(sanitized, { runBrowserSmoke: true });
+    finishWorkerStepRow(
+      ctx,
+      spec.runId,
+      verifyStepId,
       stepIdx++,
       verification.smokeTestedInBrowser ? '无头浏览器实测交互通过' : 'CSP 与语法自检通过',
       'worker.browser',
       verification.ok,
+      verification.ok
+        ? '已完成页面语法、事件绑定与沙箱隔离自检。'
+        : `自检发现异常：${verification.errors.join('; ')}`,
     );
 
     const deliverables: WorkerDeliverable[] = [];
@@ -522,12 +685,23 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       ctx.deskBridge.flushEvents();
     }
 
+    const finalSummary = existingBoard
+      ? `已更新交互应用「${targetTitle}」。`
+      : `已做好交互应用「${targetTitle}」，并放上书签栏与收藏。`;
+    recordWorkerStepRow(
+      ctx,
+      spec.runId,
+      stepIdx++,
+      '已完成',
+      'worker.complete',
+      true,
+      undefined,
+      finalSummary,
+    );
     recordCheckpointRow(ctx, spec.runId, 1, JSON.stringify({ title: targetTitle }), null);
     return {
       status: 'completed',
-      summary: existingBoard
-        ? `已更新交互应用「${targetTitle}」。`
-        : `已做好交互应用「${targetTitle}」，并放上书签栏与收藏。`,
+      summary: finalSummary,
       artifacts: deliverables,
       acceptancePassed: verification.ok,
     };
@@ -538,8 +712,50 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
     ctx: WorkerExecutionContext,
   ): Promise<WorkerRunResult> {
     let stepIndex = 0;
+    recordWorkerStepRow(
+      ctx,
+      spec.runId,
+      stepIndex++,
+      '已开始',
+      'worker.start',
+      true,
+      undefined,
+      `开始办理「${spec.title}」\n\n${spec.intent}`,
+    );
+
+    const stepIndices = new Map<string, number>();
     const { tools, state } = createBuiltinWorkerTools(spec, {
       ...ctx,
+      onStepStart: (step) => {
+        const idx = stepIndex++;
+        const id = beginWorkerStepRow(
+          ctx,
+          spec.runId,
+          idx,
+          step.name,
+          step.capability,
+          step.detailMd,
+          step.meta,
+        );
+        stepIndices.set(id, idx);
+        return id;
+      },
+      onStepFinish: (step) => {
+        const idx = step.stepId ? (stepIndices.get(step.stepId) ?? stepIndex++) : stepIndex++;
+        finishWorkerStepRow(
+          ctx,
+          spec.runId,
+          step.stepId,
+          idx,
+          step.name,
+          step.capability,
+          step.ok,
+          step.detailMd,
+          step.meta,
+          step.toolHash,
+        );
+        ctx.onStepProgress?.(step);
+      },
       onStepProgress: (step) => {
         recordWorkerStepRow(
           ctx,
@@ -549,6 +765,8 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
           step.capability,
           step.ok,
           step.toolHash,
+          step.detailMd,
+          step.meta,
         );
         stepIndex += 1;
         ctx.onStepProgress?.(step);
@@ -653,13 +871,24 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
 
       if (state.finishAccepted) {
         ensureCollectionDeliverablePublished(spec, ctx, state);
+        const summary = sanitizeWorkerSummary(
+          state.finishSummary ?? gen.text.trim() ?? `已完成「${spec.title}」。`,
+          spec.title,
+          state.deliverables,
+        );
+        recordWorkerStepRow(
+          ctx,
+          spec.runId,
+          stepIndex++,
+          '已完成',
+          'worker.complete',
+          true,
+          undefined,
+          summary,
+        );
         return {
           status: 'completed',
-          summary: sanitizeWorkerSummary(
-            state.finishSummary ?? gen.text.trim() ?? `已完成「${spec.title}」。`,
-            spec.title,
-            state.deliverables,
-          ),
+          summary,
           artifacts: state.deliverables,
           acceptancePassed: true,
         };
@@ -669,9 +898,20 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       // exit cleanly after prompting once unless finish is still needed.
       if (ctx.drainSteers().length === 0 && round >= 1 && gen.text.trim()) {
         ensureCollectionDeliverablePublished(spec, ctx, state);
+        const summary = sanitizeWorkerSummary(gen.text.trim(), spec.title, state.deliverables);
+        recordWorkerStepRow(
+          ctx,
+          spec.runId,
+          stepIndex++,
+          '已完成',
+          'worker.complete',
+          true,
+          undefined,
+          summary,
+        );
         return {
           status: 'completed',
-          summary: sanitizeWorkerSummary(gen.text.trim(), spec.title, state.deliverables),
+          summary,
           artifacts: state.deliverables,
           acceptancePassed: state.deliverables.length > 0,
         };
@@ -679,13 +919,24 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
     }
 
     ensureCollectionDeliverablePublished(spec, ctx, state);
+    const fallbackSummary = sanitizeWorkerSummary(
+      state.finishSummary ?? `已完成「${spec.title}」的阶段执行。`,
+      spec.title,
+      state.deliverables,
+    );
+    recordWorkerStepRow(
+      ctx,
+      spec.runId,
+      stepIndex++,
+      '已完成',
+      'worker.complete',
+      true,
+      undefined,
+      fallbackSummary,
+    );
     return {
       status: 'completed',
-      summary: sanitizeWorkerSummary(
-        state.finishSummary ?? `已完成「${spec.title}」的阶段执行。`,
-        spec.title,
-        state.deliverables,
-      ),
+      summary: fallbackSummary,
       artifacts: state.deliverables,
       acceptancePassed: state.finishAccepted || state.deliverables.length > 0,
     };

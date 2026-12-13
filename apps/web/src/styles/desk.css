@@ -381,12 +381,7 @@ select {
     transform 240ms ease-out;
 }
 .top-portrait-cluster[data-hidden='true'] {
-  opacity: 0;
-  transform: scale(0.86) translateY(-10px);
-  pointer-events: none;
-  height: 0;
-  overflow: hidden;
-  margin: 0;
+  display: none;
 }
 
 .top-companion-trigger {
@@ -482,9 +477,12 @@ select {
 .bookmark-ribbon {
   display: inline-flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: 4px;
   padding: 4px 8px;
   max-width: calc(100vw - 24px);
+  overflow-x: auto;
+  scrollbar-width: none;
   border-radius: 999px;
   background: var(--ailora-surface-ribbon);
   backdrop-filter: blur(18px);
@@ -657,21 +655,21 @@ select {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 184px 6px 36px;
+  padding: 184px 6px 44px;
   scrollbar-width: none;
   -webkit-mask-image: linear-gradient(
     to bottom,
     transparent 0px,
-    transparent 132px,
-    rgba(0, 0, 0, 0.45) 156px,
-    #000 176px
+    transparent 144px,
+    rgba(0, 0, 0, 0.25) 164px,
+    #000 188px
   );
   mask-image: linear-gradient(
     to bottom,
     transparent 0px,
-    transparent 132px,
-    rgba(0, 0, 0, 0.45) 156px,
-    #000 176px
+    transparent 144px,
+    rgba(0, 0, 0, 0.25) 164px,
+    #000 188px
   );
 }
 @media (max-width: 640px) {
@@ -919,8 +917,13 @@ select {
   position: relative;
   z-index: 20;
   width: 100%;
-  padding: 6px 0 max(16px, env(safe-area-inset-bottom));
-  background: linear-gradient(to top, var(--ailora-surface-canvas) 66%, transparent 100%);
+  padding: 8px 0 max(16px, env(safe-area-inset-bottom));
+  background: linear-gradient(
+    to top,
+    var(--ailora-surface-canvas) 0%,
+    var(--ailora-surface-canvas) 70%,
+    transparent 100%
+  );
 }
 
 .composer-pill {
@@ -1065,17 +1068,117 @@ select {
   height: 100%;
   width: 100%;
   overflow-y: auto;
-  padding: 88px 24px 48px;
+  padding: 96px 24px 48px;
   background: var(--ailora-surface-canvas);
 }
 .workspace-surface[data-docked='true'] {
-  padding: 88px 20px 36px;
+  padding: 96px 20px 36px;
   background: var(--ailora-surface-paper);
 }
 
 .ailora-dialog.ailora-dialog-settings {
-  width: min(800px, calc(100vw - 24px));
-  max-height: 90dvh;
+  width: min(920px, calc(100vw - 24px));
+  height: min(680px, 86dvh);
+  max-height: 86dvh;
+}
+
+.ailora-dialog.ailora-dialog-footprint {
+  width: min(860px, calc(100vw - 24px));
+  height: min(640px, 84dvh);
+  max-height: 84dvh;
+}
+
+@media (max-width: 767px) {
+  .ailora-dialog.ailora-dialog-settings {
+    width: min(96vw, 560px);
+    height: 88dvh;
+    max-height: 88dvh;
+  }
+
+  .ailora-dialog.ailora-dialog-footprint {
+    width: min(96vw, 560px);
+    height: 84dvh;
+    max-height: 84dvh;
+  }
+}
+
+/* Unified Cotton-Paper Form Controls */
+.ailora-field,
+.ailora-select {
+  border: 1px solid var(--ailora-border-subtle);
+  background: var(--ailora-surface-paper);
+  color: var(--ailora-text-primary);
+  border-radius: 12px;
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease,
+    background-color 140ms ease;
+}
+.ailora-field:focus,
+.ailora-select:focus {
+  outline: none;
+  border-color: var(--ailora-accent-indigo);
+  box-shadow: 0 0 0 3px rgba(62, 92, 118, 0.12);
+}
+
+.ailora-check-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--ailora-border-strong);
+  background: var(--ailora-surface-paper);
+  color: var(--ailora-text-primary);
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+.ailora-check-chip[data-checked='true'] {
+  background: var(--ailora-surface-subtle);
+  border-color: var(--ailora-text-primary);
+  font-weight: 500;
+}
+.ailora-check-chip:disabled {
+  opacity: 0.72;
+  cursor: default;
+}
+
+.ailora-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 38px;
+  height: 22px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--ailora-border-strong);
+  background: var(--ailora-surface-subtle);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease;
+}
+.ailora-switch[aria-checked='true'] {
+  background: var(--ailora-accent-ink);
+  border-color: var(--ailora-accent-ink);
+}
+.ailora-switch-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--ailora-surface-paper);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+  transform: translateX(2px);
+  transition: transform 160ms ease-out;
+}
+.ailora-switch[aria-checked='true'] .ailora-switch-thumb {
+  transform: translateX(18px);
 }
 
 /* Native <dialog> styling with @starting-style animation */
@@ -1231,69 +1334,4 @@ dialog.ailora-dialog::backdrop {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-}
-
-.worker-dock-wrap {
-  position: relative;
-  display: flex;
-  justify-content: center;
-  margin-bottom: 8px;
-}
-
-.worker-dock-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 36px;
-  padding: 5px 13px;
-  border-radius: 999px;
-  border: 1px solid var(--ailora-border-strong);
-  background: var(--ailora-surface-ribbon);
-  backdrop-filter: blur(14px);
-  color: var(--ailora-text-primary);
-  font-family: var(--ailora-font-serif);
-  font-size: 12.5px;
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.08);
-  cursor: pointer;
-  transition: transform 160ms ease-out;
-}
-.worker-dock-pill:hover {
-  transform: translateY(-1px);
-}
-
-.worker-dock-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  background: var(--ailora-accent-seal);
-  flex-shrink: 0;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .worker-dock-dot {
-    animation: worker-dock-pulse 1.9s ease-in-out infinite;
-  }
-  @keyframes worker-dock-pulse {
-    0%,
-    100% {
-      opacity: 0.45;
-      transform: scale(0.85);
-    }
-    50% {
-      opacity: 1;
-      transform: scale(1.1);
-    }
-  }
-}
-
-.worker-dock-popover {
-  position: absolute;
-  bottom: calc(100% + 8px);
-  width: min(440px, calc(100vw - 32px));
-  border-radius: 18px;
-  border: 1px solid var(--ailora-border-strong);
-  background: var(--ailora-surface-paper);
-  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.14);
-  z-index: 32;
-  overflow: hidden;
 }

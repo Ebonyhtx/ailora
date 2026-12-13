@@ -249,9 +249,6 @@ async function waitForTurnAndRuns(page, { timeoutMs = 180_000, minAiloraCount } 
 
   while (Date.now() < deadline) {
     const status = await page.evaluate(async () => {
-      const stopVisible = Boolean(
-        document.querySelector('[aria-label="停笔"], [aria-label="Stop"]'),
-      );
       const ailoraNodes = Array.from(document.querySelectorAll('.bubble-row[data-role="ailora"]'));
       const lastNodeText = ailoraNodes.at(-1)?.textContent?.trim() ?? '';
       const [runsRes, msgRes] = await Promise.all([
@@ -269,7 +266,6 @@ async function waitForTurnAndRuns(page, { timeoutMs = 180_000, minAiloraCount } 
         : 0;
       const hasActiveStream = Boolean(msgJson.active_stream);
       return {
-        stopVisible,
         hasActiveStream,
         ailoraCount: ailoraNodes.length,
         dbAiloraCount,
@@ -279,7 +275,6 @@ async function waitForTurnAndRuns(page, { timeoutMs = 180_000, minAiloraCount } 
     });
 
     const settledReply =
-      !status.stopVisible &&
       !status.hasActiveStream &&
       status.lastNodeText !== '…' &&
       status.lastNodeText.length > 0 &&
@@ -930,124 +925,234 @@ async function main() {
       }
     });
 
-    // S10: 6-Tab Settings Audit + Safe Personal Vault CRUD + Ribbon Bounce + Mobile 390px Check
-    await recordScenario('S10', '6-Tab Settings Audit & Mobile 390px Layout', async () => {
-      await page.locator('button[aria-label="设置"]').click();
-      const settingsDialog = page.locator('dialog.ailora-dialog-settings[open]');
-      await settingsDialog.waitFor({ state: 'visible' });
-
-      // 1. Appearance (no timezone selector)
-      const tzCount = await settingsDialog.getByText('所在时区').count();
-      if (tzCount > 0) {
-        throw new Error('Timezone selector unexpectedly rendered inside Appearance tab');
-      }
-      await page.waitForTimeout(260);
-      await page.screenshot({ path: join(screenshotsDir, 'S10-01-appearance.png') });
-
-      // 2. Models (Providers v2 UI, zero banned jargon)
-      await settingsDialog.getByRole('tab', { name: /模型|Models/ }).click();
-      await settingsDialog.getByText('模型提供方与密钥').waitFor({ state: 'visible' });
-      const bannedModelTextCount =
-        (await settingsDialog.getByText('前缀缓存').count()) +
-        (await settingsDialog.getByText('换装和定妆').count());
-      if (bannedModelTextCount > 0) {
-        throw new Error('Legacy model jargon rendered inside Models tab');
-      }
-      await page.waitForTimeout(220);
-      await page.screenshot({ path: join(screenshotsDir, 'S10-02-models.png') });
-
-      // 3. Memory & Rhythm
-      await settingsDialog.getByRole('tab', { name: /分寸|Memory/ }).click();
-      await settingsDialog.getByText('夜间静谧时段').waitFor({ state: 'visible' });
-      const proactiveInput = settingsDialog.locator('input[aria-label="每日最多主动提醒次数"]');
-      await proactiveInput.fill('25');
-      await proactiveInput.blur();
-      await settingsDialog.getByRole('button', { name: /现在轻整理|Tidy now/ }).click();
-      await page.waitForTimeout(350);
-      await page.screenshot({ path: join(screenshotsDir, 'S10-03-memory.png') });
-
-      // 4. Security & Isolated Personal Vault
-      await settingsDialog.getByRole('tab', { name: /凭据|Security/ }).click();
-      await settingsDialog.getByText('私密凭据与账号密码').waitFor({ state: 'visible' });
-      await settingsDialog.locator('input[aria-label="凭据名称"]').fill('Demo Service');
-      await settingsDialog.locator('input[aria-label="网站地址"]').fill('https://example.com');
-      await settingsDialog.locator('input[aria-label="账号或用户名"]').fill('demo');
-      await settingsDialog.locator('input[aria-label="密码或令牌"]').fill('synthetic-e2e-token-42');
-      await settingsDialog.getByRole('button', { name: /添加一条凭据|Save Credential/ }).click();
-      await settingsDialog.getByText('Demo Service', { exact: true }).waitFor({
-        state: 'visible',
-        timeout: 5_000,
-      });
-      const securityBodyText = await settingsDialog.innerText();
-      if (
-        securityBodyText.includes('synthetic-e2e-token-42') ||
-        securityBodyText.includes('cred://')
-      ) {
-        throw new Error('Plaintext secret or internal handle leaked in Security tab DOM');
-      }
-      await page.waitForTimeout(220);
-      await page.screenshot({ path: join(screenshotsDir, 'S10-04-security.png') });
-      await settingsDialog.locator('button[aria-label="删除凭据"]').first().click();
-      await page.waitForTimeout(250);
-
-      // 5. Usage
-      await settingsDialog.getByRole('tab', { name: /用量|Usage/ }).click();
-      await settingsDialog.getByText('每日用量走势').waitFor({ state: 'visible' });
-      await page.waitForTimeout(220);
-      await page.screenshot({ path: join(screenshotsDir, 'S10-05-usage.png') });
-
-      // 6. Devices & Selective .zip Backup / Reset Guard
-      await settingsDialog.getByRole('tab', { name: /备份|Devices/ }).click();
-      await settingsDialog.getByText('选择性备份 (.zip) 与恢复').waitFor({ state: 'visible' });
-      await settingsDialog.getByRole('button', { name: /准备重置…|Reset\.\.\./ }).click();
-      await settingsDialog
-        .getByRole('button', { name: /先导出一份备份|Backup first/ })
-        .waitFor({ state: 'visible' });
-      await page.waitForTimeout(220);
-      await page.screenshot({ path: join(screenshotsDir, 'S10-06-devices.png') });
-      await settingsDialog.getByRole('button', { name: /收起|Cancel/ }).click();
-
-      // Close settings & verify Desktop ribbon toggle does not bounce #chatScroll
-      await settingsDialog.locator('button[aria-label="收合"]').click();
-      await page.locator('#chatScroll').waitFor({ state: 'visible' });
-      const scrollTopBefore = await page.evaluate(
-        () => document.querySelector('#chatScroll')?.scrollTop ?? 0,
-      );
-      const navRibbon = page.locator('nav.bookmark-ribbon');
-      const wasOpen = (await navRibbon.getAttribute('data-open')) === 'true';
-      if (wasOpen) {
-        await page.keyboard.press('Escape');
-      } else {
-        const compactTrigger = page.locator(
-          '.top-companion-anchor button[id="topCompanionTrigger"]',
-        );
-        if ((await compactTrigger.count()) > 0 && (await compactTrigger.isVisible())) {
-          await compactTrigger.click();
+    // S10: Fixed-Size 6-Tab Settings + Safe Vault Sub-View + Two-Column Footprint + Mobile 390px Check
+    await recordScenario(
+      'S10',
+      'Fixed Settings, Safe Vault, Footprints & Mobile Layout',
+      async () => {
+        // Assert composer clutter & dock pill are completely removed
+        const clutterCount =
+          (await page.locator('.worker-dock-pill').count()) +
+          (await page.getByText('顺手插话').count()) +
+          (await page.getByText('排在后面').count()) +
+          (await page.locator('[aria-label="停笔"], [aria-label="Stop"]').count());
+        if (clutterCount > 0) {
+          throw new Error(
+            `Removed composer pills or Stop button still rendered (count=${clutterCount})`,
+          );
         }
-      }
-      await page.waitForTimeout(260);
-      const scrollTopAfter = await page.evaluate(
-        () => document.querySelector('#chatScroll')?.scrollTop ?? 0,
-      );
-      const ribbonScrollBouncePx = Math.abs(scrollTopAfter - scrollTopBefore);
-      if (ribbonScrollBouncePx > 4) {
-        throw new Error(`Ribbon toggle caused #chatScroll bounce: ${ribbonScrollBouncePx}px`);
-      }
-      if ((await navRibbon.getAttribute('data-open')) === 'true') {
-        await page.keyboard.press('Escape');
-        await page.waitForTimeout(220);
-      }
 
-      // Mobile viewport 390x844 check
-      await page.setViewportSize({ width: 390, height: 844 });
-      await page.waitForTimeout(350);
-      const mobileIntegrity = await assertChatDomIntegrity(page);
-      if (mobileIntegrity.horizOverflow > 4) {
-        throw new Error(`Mobile horizontal overflow detected: ${mobileIntegrity.horizOverflow}px`);
-      }
-      await page.screenshot({ path: join(screenshotsDir, 'S10-07-mobile-390.png') });
-      return { mobileIntegrity, ribbonScrollBouncePx };
-    });
+        await page.locator('button[aria-label="设置"]').click();
+        const settingsDialog = page.locator('dialog.ailora-dialog-settings[open]');
+        await settingsDialog.waitFor({ state: 'visible' });
+        await page.waitForTimeout(360);
+
+        // Record reference Settings dialog dimensions to verify ZERO resize across tabs
+        const box1 = await settingsDialog.boundingBox();
+        if (!box1 || box1.width < 600 || box1.height < 480) {
+          throw new Error(`Settings dialog initial geometry unexpected: ${JSON.stringify(box1)}`);
+        }
+        const assertSameSettingsSize = async (tabLabel) => {
+          const b = await settingsDialog.boundingBox();
+          if (!b || Math.abs(b.width - box1.width) > 2 || Math.abs(b.height - box1.height) > 2) {
+            throw new Error(
+              `Settings dialog jumped size on tab "${tabLabel}": base=${box1.width}x${box1.height}, cur=${b?.width}x${b?.height}`,
+            );
+          }
+        };
+
+        // 1. Appearance (no timezone selector)
+        const tzCount = await settingsDialog.getByText('所在时区').count();
+        if (tzCount > 0) {
+          throw new Error('Timezone selector unexpectedly rendered inside Appearance tab');
+        }
+        await page.waitForTimeout(260);
+        await page.screenshot({ path: join(screenshotsDir, 'S10-01-appearance.png') });
+
+        // 2. Models (Grouped 2026 templates + Smart Config edit modal, zero banned jargon)
+        await settingsDialog.getByRole('tab', { name: /模型|Models/ }).click();
+        await settingsDialog.getByText('模型提供方与密钥').waitFor({ state: 'visible' });
+        await assertSameSettingsSize('models');
+        const bannedModelTextCount =
+          (await settingsDialog.getByText('前缀缓存').count()) +
+          (await settingsDialog.getByText('换装和定妆').count()) +
+          (await settingsDialog.getByText('深度思索').count());
+        if (bannedModelTextCount > 0) {
+          throw new Error('Legacy model jargon rendered inside Models tab');
+        }
+        await page.waitForTimeout(220);
+        await page.screenshot({ path: join(screenshotsDir, 'S10-02-models.png') });
+        const editModelBtn = settingsDialog
+          .locator('button[aria-label="编辑模型"], button[aria-label="Edit model"]')
+          .first();
+        if (await editModelBtn.isVisible().catch(() => false)) {
+          await editModelBtn.click();
+          const modelEditModal = page
+            .locator('[aria-label="编辑模型配置"], [aria-label="Edit Model Configuration"]')
+            .first();
+          await modelEditModal.waitFor({ state: 'visible', timeout: 5_000 });
+          await modelEditModal.getByText('智能配置').waitFor({ state: 'visible' });
+          if ((await modelEditModal.getByText('深度思索').count()) > 0) {
+            throw new Error('Legacy 深度思索 copy leaked into ModelEditModal');
+          }
+          await page.waitForTimeout(180);
+          await page.screenshot({ path: join(screenshotsDir, 'S10-02b-model-edit-modal.png') });
+          await modelEditModal.getByRole('button', { name: /取消|Cancel/ }).click();
+        }
+
+        // 3. Memory & Rhythm
+        await settingsDialog.getByRole('tab', { name: /分寸|Memory/ }).click();
+        await settingsDialog.getByText('夜间静谧时段').waitFor({ state: 'visible' });
+        await assertSameSettingsSize('memory');
+        const proactiveInput = settingsDialog.locator('input[aria-label="每日最多主动提醒次数"]');
+        await proactiveInput.fill('25');
+        await proactiveInput.blur();
+        await settingsDialog.getByRole('button', { name: /现在轻整理|Tidy now/ }).click();
+        await page.waitForTimeout(350);
+        await page.screenshot({ path: join(screenshotsDir, 'S10-03-memory.png') });
+
+        // 4. Security & Safe Storage List/Add Sub-View
+        await settingsDialog.getByRole('tab', { name: /凭据|Security/ }).click();
+        await settingsDialog.getByText('安全存储').waitFor({ state: 'visible' });
+        await assertSameSettingsSize('security');
+        await settingsDialog.getByRole('button', { name: /^添加$|^Add$/ }).click();
+        await settingsDialog.locator('input[aria-label="网站地址"]').fill('https://example.com');
+        await settingsDialog.locator('input[aria-label="凭据名称"]').fill('Demo Service');
+        await settingsDialog.locator('input[aria-label="账号或用户名"]').fill('demo');
+        await settingsDialog
+          .locator('input[aria-label="密码或令牌"]')
+          .fill('synthetic-e2e-token-42');
+        await settingsDialog.getByRole('button', { name: /^保存$|^Save$/ }).click();
+        await settingsDialog.getByText('Demo Service', { exact: true }).waitFor({
+          state: 'visible',
+          timeout: 5_000,
+        });
+        const securityBodyText = await settingsDialog.innerText();
+        if (
+          securityBodyText.includes('synthetic-e2e-token-42') ||
+          securityBodyText.includes('cred://')
+        ) {
+          throw new Error('Plaintext secret or internal handle leaked in Security tab DOM');
+        }
+        await page.waitForTimeout(220);
+        await page.screenshot({ path: join(screenshotsDir, 'S10-04-security.png') });
+        await settingsDialog.locator('button[aria-label="删除凭据"]').first().click();
+        await page.waitForTimeout(250);
+
+        // 5. Usage
+        await settingsDialog.getByRole('tab', { name: /用量|Usage/ }).click();
+        await settingsDialog.getByText('每日用量走势').waitFor({ state: 'visible' });
+        await assertSameSettingsSize('usage');
+        await page.waitForTimeout(220);
+        await page.screenshot({ path: join(screenshotsDir, 'S10-05-usage.png') });
+
+        // 6. Devices & Selective .zip Backup / Reset Guard
+        await settingsDialog.getByRole('tab', { name: /备份|Devices/ }).click();
+        await settingsDialog.getByText('选择性备份 (.zip) 与恢复').waitFor({ state: 'visible' });
+        await assertSameSettingsSize('devices');
+        await settingsDialog.getByRole('button', { name: /准备重置…|Reset\.\.\./ }).click();
+        await settingsDialog
+          .getByRole('button', { name: /先导出一份备份|Backup first/ })
+          .waitFor({ state: 'visible' });
+        await page.waitForTimeout(220);
+        await page.screenshot({ path: join(screenshotsDir, 'S10-06-devices.png') });
+        await settingsDialog.getByRole('button', { name: /^取消$|^Cancel$/ }).click();
+
+        // Close settings & verify two-column Footprint detail modal when runs exist
+        await settingsDialog.locator('button[aria-label="收合"]').click();
+        const runsCheck = await page.evaluate(async () => {
+          const res = await fetch('/api/runs', { credentials: 'include' });
+          const json = await res.json();
+          return Array.isArray(json.items) ? json.items : [];
+        });
+        if (runsCheck.length > 0) {
+          const companionAside = page.locator('aside[aria-label="Companion Panel"]');
+          const deskTrigger = page.locator('#topCompanionTrigger').first();
+          if (await deskTrigger.isVisible().catch(() => false)) {
+            if ((await companionAside.getAttribute('data-open')) !== 'true') {
+              await deskTrigger.click();
+              await page.waitForTimeout(260);
+            }
+            if ((await companionAside.getAttribute('data-open')) !== 'true') {
+              await deskTrigger.click();
+              await page
+                .locator('aside[aria-label="Companion Panel"][data-open="true"]')
+                .waitFor({ state: 'visible', timeout: 3_000 });
+              await page.waitForTimeout(280);
+            }
+            const openCompanionAside = page.locator(
+              'aside[aria-label="Companion Panel"][data-open="true"]',
+            );
+            const fpTab = openCompanionAside.getByRole('tab', { name: /足迹|Footprints/ }).first();
+            if (await fpTab.isVisible().catch(() => false)) {
+              await fpTab.click();
+              await page.waitForTimeout(180);
+            }
+            const matchingRunItem = openCompanionAside
+              .locator('button')
+              .filter({ hasText: runsCheck[0].title })
+              .first();
+            const runItem =
+              (await matchingRunItem.count()) > 0
+                ? matchingRunItem
+                : openCompanionAside.locator('ul button').first();
+            if (await runItem.isVisible().catch(() => false)) {
+              await runItem.click();
+              const fpDialog = page.locator('dialog.ailora-dialog-footprint[open]');
+              await fpDialog.waitFor({ state: 'visible', timeout: 5_000 });
+              await page.waitForTimeout(360);
+              await page.screenshot({ path: join(screenshotsDir, 'S10-08-footprint-modal.png') });
+              await fpDialog.locator('button[aria-label="收合"]').click();
+              await page.waitForTimeout(200);
+            }
+            if ((await companionAside.getAttribute('data-open')) === 'true') {
+              await openCompanionAside.locator('button[aria-label="收合"]').click();
+              await page.waitForTimeout(260);
+            }
+          }
+        }
+        await page.locator('#chatScroll').waitFor({ state: 'visible' });
+        const scrollTopBefore = await page.evaluate(
+          () => document.querySelector('#chatScroll')?.scrollTop ?? 0,
+        );
+        const navRibbon = page.locator('nav.bookmark-ribbon');
+        const wasOpen = (await navRibbon.getAttribute('data-open')) === 'true';
+        if (wasOpen) {
+          await page.keyboard.press('Escape');
+        } else {
+          const compactTrigger = page.locator(
+            '.top-companion-anchor button[id="topCompanionTrigger"]',
+          );
+          if ((await compactTrigger.count()) > 0 && (await compactTrigger.isVisible())) {
+            await compactTrigger.click();
+          }
+        }
+        await page.waitForTimeout(260);
+        const scrollTopAfter = await page.evaluate(
+          () => document.querySelector('#chatScroll')?.scrollTop ?? 0,
+        );
+        const ribbonScrollBouncePx = Math.abs(scrollTopAfter - scrollTopBefore);
+        if (ribbonScrollBouncePx > 4) {
+          throw new Error(`Ribbon toggle caused #chatScroll bounce: ${ribbonScrollBouncePx}px`);
+        }
+        if ((await navRibbon.getAttribute('data-open')) === 'true') {
+          await page.keyboard.press('Escape');
+          await page.waitForTimeout(220);
+        }
+
+        // Mobile viewport 390x844 check
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.waitForTimeout(350);
+        const mobileIntegrity = await assertChatDomIntegrity(page);
+        if (mobileIntegrity.horizOverflow > 4) {
+          throw new Error(
+            `Mobile horizontal overflow detected: ${mobileIntegrity.horizOverflow}px`,
+          );
+        }
+        await page.screenshot({ path: join(screenshotsDir, 'S10-07-mobile-390.png') });
+        return { mobileIntegrity, ribbonScrollBouncePx };
+      },
+    );
   } finally {
     if (browser) {
       await browser.close().catch(() => undefined);

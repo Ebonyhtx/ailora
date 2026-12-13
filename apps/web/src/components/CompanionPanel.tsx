@@ -320,28 +320,56 @@ export function CompanionPanel({
                         <ul className="space-y-1 list-none p-0 m-0">
                           {bucket.items.map((run) => {
                             const isRunning = run.status === 'running' || run.status === 'queued';
+                            const rawSubtitle = isRunning
+                              ? run.active_step_name || run.summary_md || ''
+                              : run.summary_md || run.active_step_name || '';
+                            const subtitle = rawSubtitle
+                              .replace(/[#*`>_~[\]]/g, ' ')
+                              .replace(/\s+/g, ' ')
+                              .trim();
                             return (
                               <li key={run.id}>
                                 <button
                                   type="button"
                                   onClick={() => onInspectRun(run.id)}
-                                  className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-xs cursor-pointer border-0 transition-colors"
+                                  className="w-full flex items-start justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-xs cursor-pointer border-0 transition-colors"
                                   style={{
                                     background: 'var(--ailora-surface-elevated)',
                                     color: 'var(--ailora-text-primary)',
                                   }}
                                 >
-                                  <span className="truncate font-medium">{run.title}</span>
+                                  <div className="min-w-0 flex-1 space-y-0.5">
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      {isRunning ? (
+                                        <Loader2
+                                          size={11}
+                                          className="animate-spin shrink-0"
+                                          style={{ color: 'var(--ailora-accent-indigo)' }}
+                                          aria-hidden="true"
+                                        />
+                                      ) : null}
+                                      <span className="truncate font-medium">{run.title}</span>
+                                    </div>
+                                    {subtitle ? (
+                                      <div
+                                        className="truncate text-[11px]"
+                                        style={{ color: 'var(--ailora-text-muted)' }}
+                                      >
+                                        {subtitle}
+                                      </div>
+                                    ) : null}
+                                  </div>
                                   <span
-                                    className="inline-flex items-center gap-1 shrink-0"
+                                    className="inline-flex items-center gap-1.5 shrink-0 pt-0.5"
                                     style={{ color: 'var(--ailora-text-muted)' }}
                                   >
-                                    {isRunning ? (
-                                      <Loader2
-                                        size={12}
-                                        className="animate-spin"
-                                        aria-hidden="true"
-                                      />
+                                    {(run.child_run_count ?? 0) > 0 ? (
+                                      <span
+                                        className="rounded-full px-1.5 py-0.5 text-[10px]"
+                                        style={{ background: 'var(--ailora-surface-subtle)' }}
+                                      >
+                                        +{run.child_run_count}
+                                      </span>
                                     ) : null}
                                     <span>{formatShortTime(run.updated_at, locale, timezone)}</span>
                                   </span>

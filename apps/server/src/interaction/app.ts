@@ -1175,7 +1175,21 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   });
 
   app.get('/api/runs', (c) => {
-    const rows = deps.db.prepare('SELECT * FROM runs ORDER BY created_at DESC LIMIT 100').all();
+    const rows = deps.db
+      .prepare(
+        `SELECT r.*,
+                COALESCE(
+                  (SELECT rs.name FROM run_steps rs WHERE rs.run_id = r.id AND rs.status = 'running' ORDER BY rs.step_index DESC LIMIT 1),
+                  (SELECT rs.name FROM run_steps rs WHERE rs.run_id = r.id ORDER BY rs.step_index DESC LIMIT 1)
+                ) AS active_step_name,
+                (SELECT COUNT(*) FROM run_steps rs WHERE rs.run_id = r.id) AS step_count,
+                (SELECT COUNT(*) FROM runs cr WHERE cr.parent_run_id = r.id) AS child_run_count
+         FROM runs r
+         WHERE r.parent_run_id IS NULL
+         ORDER BY r.created_at DESC
+         LIMIT 100`,
+      )
+      .all();
     return c.json({ items: rows });
   });
 
@@ -1184,8 +1198,37 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const steps = deps.db
       .prepare('SELECT * FROM run_steps WHERE run_id = ? ORDER BY step_index ASC')
       .all(run.id);
+    const childRunRows = deps.db
+      .prepare('SELECT * FROM runs WHERE parent_run_id = ? ORDER BY created_at ASC')
+      .all(run.id) as Array<{ id: string } & Record<string, unknown>>;
+    const childStepsStmt = deps.db.prepare(
+      'SELECT * FROM run_steps WHERE run_id = ? ORDER BY step_index ASC',
+    );
+    const childRuns = childRunRows.map((cr, idx) => ({
+      label: `子智能体 ${String(idx + 1).padStart(2, '0')}`,
+      run: cr,
+      steps: childStepsStmt.all(cr.id),
+    }));
+    const relatedIds = [run.id, ...childRunRows.map((cr) => cr.id)];
+    const placeholders = relatedIds.map(() => '?').join(', ');
+    const deliverables = deps.db
+      .prepare(
+        `SELECT li.id, li.title, li.artifact_kind, li.mime_type, li.bytes,
+                b.id AS board_id
+         FROM library_items li
+         LEFT JOIN boards b ON b.entry_library_item_id = li.id
+         WHERE li.deleted_at IS NULL AND li.source_run_id IN (${placeholders})
+         ORDER BY li.created_at ASC`,
+      )
+      .all(...relatedIds);
     const checkpoint = deps.runStore.getLatestCheckpoint(run.id);
-    return c.json({ run, steps, latest_checkpoint: checkpoint });
+    return c.json({
+      run,
+      steps,
+      child_runs: childRuns,
+      deliverables,
+      latest_checkpoint: checkpoint,
+    });
   });
 
   app.post('/api/runs/:id/stop', (c) => {
@@ -2831,6 +2874,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         DELETE FROM goals;
         DELETE FROM boards;
         DELETE FROM library_items;
+        DELETE FROM model_usage;
         DELETE FROM routines;
         DELETE FROM claims_fts;
         DELETE FROM claim_versions;
@@ -2859,7 +2903,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
       deps.db
         .prepare(
-          "DELETE FROM system_meta WHERE key IN ('character_config_v1', 'character_style_note_v1')",
+          "DELETE FROM system_meta WHERE key IN ('character_config_v1', 'character_style_note_v1', 'ui_prefs_v1', 'theme_id')",
         )
         .run();
       if (!body.keep_models) {

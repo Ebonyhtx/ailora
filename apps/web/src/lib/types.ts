@@ -130,6 +130,10 @@ export interface RunRecord {
   readonly worker_adapter?: WorkerAdapterKind | undefined;
   readonly dispatch_mode?: string | undefined;
   readonly summary_md?: string | null | undefined;
+  readonly active_step_name?: string | null | undefined;
+  readonly step_count?: number | undefined;
+  readonly child_run_count?: number | undefined;
+  readonly parent_run_id?: string | null | undefined;
   readonly status:
     | 'queued'
     | 'running'
@@ -154,13 +158,32 @@ export interface RunStepRecord {
   readonly capability: string;
   readonly status: 'pending' | 'running' | 'succeeded' | 'failed' | 'interrupted';
   readonly error_code: string | null;
+  readonly detail_md?: string | null | undefined;
+  readonly meta_json?: string | null | undefined;
   readonly started_at: string;
   readonly finished_at: string | null;
+}
+
+export interface RunChildGroup {
+  readonly label: string;
+  readonly run: RunRecord;
+  readonly steps: readonly RunStepRecord[];
+}
+
+export interface RunDeliverableLink {
+  readonly id: string;
+  readonly title: string;
+  readonly artifact_kind: string;
+  readonly mime_type: string;
+  readonly bytes?: number | undefined;
+  readonly board_id?: string | null | undefined;
 }
 
 export interface RunDetailPayload {
   readonly run: RunRecord;
   readonly steps: readonly RunStepRecord[];
+  readonly child_runs?: readonly RunChildGroup[] | undefined;
+  readonly deliverables?: readonly RunDeliverableLink[] | undefined;
   readonly latest_checkpoint?: {
     readonly state_json: string;
     readonly next_step: string | null;
@@ -349,7 +372,18 @@ export type ApiProtocol =
   'openai_responses' | 'openai_chat' | 'anthropic_messages' | 'google_genai';
 export type ModelKind = 'chat' | 'embedding' | 'image' | 'video';
 export type ModelScenario = 'dialogue' | 'creation' | 'steward' | 'watch' | 'quick';
-export type ReasoningEffort = 'default' | 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+export type ReasoningEffort =
+  | 'default'
+  | 'off'
+  | 'disabled'
+  | 'enabled'
+  | 'none'
+  | 'minimal'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max';
 export type FontScale = 'compact' | 'comfortable' | 'large';
 
 export interface ModelCapabilities {
@@ -362,6 +396,9 @@ export interface ModelCapabilities {
   readonly imageGen?: boolean | undefined;
   readonly videoGen?: boolean | undefined;
   readonly promptCaching?: boolean | undefined;
+  readonly structuredOutput?: boolean | undefined;
+  readonly nativeWebSearch?: boolean | undefined;
+  readonly midConversationSystem?: boolean | undefined;
 }
 
 export interface UiPrefs {
@@ -533,10 +570,13 @@ export interface ModelEntryV2 {
   readonly modelId: string;
   readonly label?: string | undefined;
   readonly kind: ModelKind;
+  readonly smartConfig?: boolean | undefined;
   readonly contextWindow?: number | undefined;
   readonly maxOutputTokens?: number | undefined;
   readonly capabilities?: ModelCapabilities | undefined;
   readonly reasoningEffort?: ReasoningEffort | undefined;
+  readonly reasoningLevels?: readonly ReasoningEffort[] | undefined;
+  readonly reasoningParamMap?: string | undefined;
   readonly inputCostPer1M: number;
   readonly outputCostPer1M: number;
   readonly cacheReadCostPer1M?: number | undefined;
@@ -582,24 +622,35 @@ export interface ProvidersV2State {
   readonly vault_unlocked: boolean;
 }
 
+export type ProviderGroup = 'official' | 'cloud' | 'relay' | 'local';
+
 export interface CatalogTemplateItem {
   readonly id: string;
-  readonly displayName: string;
-  readonly provider: ProviderKind;
+  readonly displayName?: string | undefined;
+  readonly name?: string | undefined;
+  readonly group?: ProviderGroup | undefined;
+  readonly provider?: ProviderKind | undefined;
+  readonly providerKind?: ProviderKind | undefined;
   readonly defaultProtocol: ApiProtocol;
-  readonly baseUrl: string;
-  readonly defaultModels: readonly string[];
+  readonly supportedProtocols?: readonly ApiProtocol[] | undefined;
+  readonly baseUrl?: string | undefined;
+  readonly defaultBaseUrl?: string | undefined;
+  readonly description?: string | undefined;
+  readonly defaultModels?: readonly string[] | undefined;
+  readonly suggestedModels?: readonly string[] | undefined;
 }
 
 export interface CatalogModelSpec {
   readonly id: string;
-  readonly pattern: string;
+  readonly pattern?: string | undefined;
+  readonly label?: string | undefined;
   readonly kind: ModelKind;
   readonly contextWindow: number;
   readonly maxOutputTokens: number;
   readonly capabilities: ModelCapabilities;
   readonly reasoningLevels: readonly ReasoningEffort[];
   readonly defaultReasoningLevel?: ReasoningEffort | undefined;
+  readonly reasoningParamMap?: string | undefined;
 }
 
 export interface BundledCatalogPayload {

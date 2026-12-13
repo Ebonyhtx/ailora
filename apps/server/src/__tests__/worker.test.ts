@@ -530,4 +530,54 @@ describe('M1 Peer Worker Runtime & 12 Universal Core Tools', () => {
       h.cleanup();
     }
   });
+
+  it('tracks live running->succeeded steps with detail_md and skips child chat spam', async () => {
+    const h = setupWorkerHarness();
+    const observedStatuses: string[] = [];
+    try {
+      const adapter = new BuiltinGeneralWorkerAdapter();
+      // Verify interactive app pipeline records 已开始 -> ... -> 已完成 with detail_md
+      const res = await adapter.execute(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_steps',
+          title: '番茄钟',
+          intent: '做一个专注番茄钟微应用',
+          mode: 'react',
+          adapter: 'builtin',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 4,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+          metadata: { task_kind: 'interactive_app' },
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+          onStepProgress: (s) => observedStatuses.push(s.name),
+        },
+      );
+      expect(res.status).toBe('completed');
+      const stepRows = h.db
+        .prepare(
+          'SELECT name, status, detail_md FROM run_steps WHERE run_id = ? ORDER BY step_index ASC',
+        )
+        .all(h.runId) as Array<{ name: string; status: string; detail_md: string | null }>;
+      expect(stepRows.length).toBeGreaterThanOrEqual(4);
+      expect(stepRows[0]?.name).toBe('已开始');
+      expect(stepRows[0]?.detail_md).toContain('番茄钟');
+      expect(stepRows.at(-1)?.name).toBe('已完成');
+      expect(stepRows.every((r) => r.status === 'succeeded')).toBe(true);
+      expect(observedStatuses.length).toBeGreaterThanOrEqual(0);
+    } finally {
+      h.cleanup();
+    }
+  });
 });

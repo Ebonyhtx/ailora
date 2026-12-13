@@ -12,6 +12,7 @@ export interface SettingsShellProps {
   readonly searchQuery: string;
   readonly onChangeSearchQuery: (q: string) => void;
   readonly notice: string | null;
+  readonly noticeTone?: 'info' | 'error' | undefined;
   readonly locale: LocaleCode;
   readonly copy: CopyBundle;
   readonly onClose: () => void;
@@ -27,6 +28,7 @@ export function SettingsShell({
   searchQuery,
   onChangeSearchQuery,
   notice,
+  noticeTone = 'info',
   locale,
   copy,
   onClose,
@@ -55,7 +57,7 @@ export function SettingsShell({
     <dialog
       ref={dialogRef}
       aria-labelledby="ailora-settings-heading"
-      className="desk-modal ailora-modal ailora-dialog-settings m-auto w-[min(96vw,880px)] rounded-3xl border-0 p-0 shadow-2xl overflow-hidden"
+      className="desk-modal ailora-modal ailora-dialog ailora-dialog-settings m-auto rounded-3xl border-0 p-0 shadow-2xl overflow-hidden"
       style={{
         background: 'var(--ailora-surface-paper)',
         color: 'var(--ailora-text-primary)',
@@ -67,7 +69,7 @@ export function SettingsShell({
       onMouseDown={onBackdropMouseDown}
       onClick={onBackdropClick}
     >
-      <div className="flex flex-col sm:flex-row max-h-[88dvh]">
+      <div className="flex flex-col sm:flex-row h-full min-h-0">
         {/* Left Navigation Sidebar + Search */}
         <aside
           className="w-full sm:w-52 shrink-0 p-3 flex flex-col gap-2 border-b sm:border-b-0 sm:border-r"
@@ -167,17 +169,27 @@ export function SettingsShell({
           {notice ? (
             <div
               role="status"
-              className="mx-6 mb-2 rounded-xl px-3.5 py-2 text-xs shrink-0"
+              className="mx-5 sm:mx-6 mb-2 rounded-xl px-3.5 py-2 text-xs shrink-0"
               style={{
-                background: 'var(--ailora-surface-elevated)',
-                color: 'var(--ailora-accent-seal)',
+                background:
+                  noticeTone === 'error'
+                    ? 'rgba(179, 69, 59, 0.1)'
+                    : 'var(--ailora-surface-elevated)',
+                border:
+                  noticeTone === 'error'
+                    ? '1px solid rgba(179, 69, 59, 0.25)'
+                    : '1px solid var(--ailora-border-subtle)',
+                color:
+                  noticeTone === 'error'
+                    ? 'var(--ailora-accent-danger)'
+                    : 'var(--ailora-accent-sage)',
               }}
             >
               {notice}
             </div>
           ) : null}
 
-          <div className="flex-1 overflow-y-auto ailora-panel-scroll px-5 sm:px-6 pb-6 pt-2 space-y-5">
+          <div className="flex-1 min-h-0 overflow-y-auto ailora-panel-scroll px-5 sm:px-6 pb-6 pt-2">
             {children}
           </div>
         </div>
