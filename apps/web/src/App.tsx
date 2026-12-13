@@ -196,10 +196,12 @@ export function App() {
   const [selectedLibraryItemId, setSelectedLibraryItemId] = useState<string | null>(null);
 
   // Domain datasets
+  const [deskHydrated, setDeskHydrated] = useState(false);
   const [threads, setThreads] = useState<ThreadRecord[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string>('thread_main');
   const [messages, setMessages] = useState<MessageRecord[]>([]);
-  const [streamingText, setStreamingText] = useState<string | null>(null);
+  const [streamingByThread, setStreamingByThread] = useState<Record<string, string>>({});
+  const streamingText = streamingByThread[activeThreadId] ?? null;
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [scrollTarget, setScrollTarget] = useState<{
     readonly id: string;
@@ -239,6 +241,7 @@ export function App() {
   const noteTimerRef = useRef<number | null>(null);
   const typingTimerRef = useRef<number | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
+  const refreshTimersRef = useRef<Map<string, number>>(new Map());
   const inspectRunIdRef = useRef<string | null>(null);
   const activeThreadIdRef = useRef(activeThreadId);
   const sinceSeqRef = useRef(0);
@@ -264,6 +267,28 @@ export function App() {
       setTransientNote(null);
       noteTimerRef.current = null;
     }, 2800);
+  }, []);
+
+  const scheduleCoalescedRefresh = useCallback((key: string, fn: () => void, delayMs = 80) => {
+    const existing = refreshTimersRef.current.get(key);
+    if (existing !== undefined) {
+      window.clearTimeout(existing);
+    }
+    const timer = window.setTimeout(() => {
+      refreshTimersRef.current.delete(key);
+      fn();
+    }, delayMs);
+    refreshTimersRef.current.set(key, timer);
+  }, []);
+
+  useEffect(() => {
+    const timers = refreshTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        window.clearTimeout(timer);
+      }
+      timers.clear();
+    };
   }, []);
 
   // Track desktop viewport width cleanly so narrow/portrait devices NEVER split vertically
@@ -330,96 +355,103 @@ export function App() {
 
   const hydrateDeskData = useCallback(
     async (explicitThreadId?: string) => {
-      const [
-        settingsRes,
-        charRes,
-        threadsRes,
-        runsRes,
-        requestsRes,
-        routinesRes,
-        goalsRes,
-        boardsRes,
-        libraryRes,
-        docsRes,
-        devicesRes,
-        modelRes,
-        eventsRes,
-      ] = await Promise.allSettled([
-        ailoraApi.getSettings(),
-        ailoraApi.getCharacter(),
-        ailoraApi.listThreads(true),
-        ailoraApi.listRuns(),
-        ailoraApi.listRequests(),
-        ailoraApi.listRoutines(),
-        ailoraApi.listGoals(),
-        ailoraApi.listBoards(),
-        ailoraApi.listLibrary(),
-        ailoraApi.listIdentityDocs(),
-        ailoraApi.listDevices(),
-        ailoraApi.getModelConfig(),
-        ailoraApi.getSyncEvents(0),
-      ]);
+      try {
+        const [
+          settingsRes,
+          charRes,
+          threadsRes,
+          runsRes,
+          requestsRes,
+          routinesRes,
+          goalsRes,
+          boardsRes,
+          libraryRes,
+          docsRes,
+          devicesRes,
+          modelRes,
+          eventsRes,
+        ] = await Promise.allSettled([
+          ailoraApi.getSettings(),
+          ailoraApi.getCharacter(),
+          ailoraApi.listThreads(true),
+          ailoraApi.listRuns(),
+          ailoraApi.listRequests(),
+          ailoraApi.listRoutines(),
+          ailoraApi.listGoals(),
+          ailoraApi.listBoards(),
+          ailoraApi.listLibrary(),
+          ailoraApi.listIdentityDocs(),
+          ailoraApi.listDevices(),
+          ailoraApi.getModelConfig(),
+          ailoraApi.getSyncEvents(0),
+        ]);
 
-      if (settingsRes.status === 'fulfilled' && settingsRes.value.user_state) {
-        let nextUserState = settingsRes.value.user_state;
-        // Auto-sync browser timezone once if server defaulted to UTC
-        try {
-          const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-          if (nextUserState.timezone === 'UTC' && browserTz && browserTz !== 'UTC') {
-            nextUserState = { ...nextUserState, timezone: browserTz };
-            void ailoraApi.patchSettings({ timezone: browserTz }).catch(() => undefined);
+        if (settingsRes.status === 'fulfilled' && settingsRes.value.user_state) {
+          let nextUserState = settingsRes.value.user_state;
+          // Auto-sync browser timezone once if server defaulted to UTC
+          try {
+            const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+            if (nextUserState.timezone === 'UTC' && browserTz && browserTz !== 'UTC') {
+              nextUserState = { ...nextUserState, timezone: browserTz };
+              void ailoraApi.patchSettings({ timezone: browserTz }).catch(() => undefined);
+            }
+          } catch {
+            // ignore
           }
-        } catch {
-          // ignore
-        }
-        setUserState(nextUserState);
-        if (settingsRes.value.ui_prefs) {
-          setUiPrefs(settingsRes.value.ui_prefs);
-        }
-        try {
-          if (!window.localStorage.getItem(THEME_PREF_STORAGE_KEY) && settingsRes.value.theme_id) {
-            setThemePref(settingsRes.value.theme_id as ThemePreference);
+          setUserState(nextUserState);
+          if (settingsRes.value.ui_prefs) {
+            setUiPrefs(settingsRes.value.ui_prefs);
           }
-        } catch {
-          // Storage blocked
+          try {
+            if (
+              !window.localStorage.getItem(THEME_PREF_STORAGE_KEY) &&
+              settingsRes.value.theme_id
+            ) {
+              setThemePref(settingsRes.value.theme_id as ThemePreference);
+            }
+          } catch {
+            // Storage blocked
+          }
         }
-      }
 
-      if (charRes.status === 'fulfilled' && charRes.value.character) {
-        setDisplayName(charRes.value.character.display_name || 'Ailora');
-        setAvatarConfig(charRes.value.character.avatar);
-        setLiveVideoEnabled(Boolean(charRes.value.character.avatar?.video_companion_enabled));
-        if (charRes.value.character.avatar?.preset_id) {
-          setPresetId(charRes.value.character.avatar.preset_id);
+        if (charRes.status === 'fulfilled' && charRes.value.character) {
+          setDisplayName(charRes.value.character.display_name || 'Ailora');
+          setAvatarConfig(charRes.value.character.avatar);
+          setLiveVideoEnabled(Boolean(charRes.value.character.avatar?.video_companion_enabled));
+          if (charRes.value.character.avatar?.preset_id) {
+            setPresetId(charRes.value.character.avatar.preset_id);
+          }
         }
-      }
 
-      let resolvedThreadId = explicitThreadId ?? activeThreadIdRef.current;
-      if (threadsRes.status === 'fulfilled') {
-        const list = threadsRes.value.items;
-        setThreads(list);
-        const exists = list.some((t) => t.id === resolvedThreadId);
-        if (!exists) {
-          resolvedThreadId =
-            list.find((t) => t.kind === 'main')?.id ?? list[0]?.id ?? 'thread_main';
-          setActiveThreadId(resolvedThreadId);
+        let resolvedThreadId = explicitThreadId ?? activeThreadIdRef.current;
+        if (threadsRes.status === 'fulfilled') {
+          const list = threadsRes.value.items;
+          setThreads(list);
+          const exists = list.some((t) => t.id === resolvedThreadId);
+          if (!exists) {
+            resolvedThreadId =
+              list.find((t) => t.kind === 'main')?.id ?? list[0]?.id ?? 'thread_main';
+            setActiveThreadId(resolvedThreadId);
+          }
         }
-      }
 
-      if (runsRes.status === 'fulfilled') setRuns(runsRes.value.items);
-      if (requestsRes.status === 'fulfilled') setRequests(requestsRes.value.items);
-      if (routinesRes.status === 'fulfilled') setRoutines(routinesRes.value.routines);
-      if (goalsRes.status === 'fulfilled') setGoals(goalsRes.value.items);
-      if (boardsRes.status === 'fulfilled') setBoards(boardsRes.value.items);
-      if (libraryRes.status === 'fulfilled') setLibraryItems(libraryRes.value.items);
-      if (docsRes.status === 'fulfilled') setIdentityDocs(docsRes.value.items);
-      if (devicesRes.status === 'fulfilled') setDevices(devicesRes.value.items);
-      if (modelRes.status === 'fulfilled') setModelConfig(modelRes.value);
-      if (eventsRes.status === 'fulfilled') {
-        sinceSeqRef.current = eventsRes.value.next_seq;
-      }
+        if (runsRes.status === 'fulfilled') setRuns(runsRes.value.items);
+        if (requestsRes.status === 'fulfilled') setRequests(requestsRes.value.items);
+        if (routinesRes.status === 'fulfilled') setRoutines(routinesRes.value.routines);
+        if (goalsRes.status === 'fulfilled') setGoals(goalsRes.value.items);
+        if (boardsRes.status === 'fulfilled') setBoards(boardsRes.value.items);
+        if (libraryRes.status === 'fulfilled') setLibraryItems(libraryRes.value.items);
+        if (docsRes.status === 'fulfilled') setIdentityDocs(docsRes.value.items);
+        if (devicesRes.status === 'fulfilled') setDevices(devicesRes.value.items);
+        if (modelRes.status === 'fulfilled') setModelConfig(modelRes.value);
+        if (eventsRes.status === 'fulfilled') {
+          sinceSeqRef.current = eventsRes.value.next_seq;
+        }
 
-      await loadMessagesForThread(resolvedThreadId);
+        await loadMessagesForThread(resolvedThreadId);
+      } finally {
+        setDeskHydrated(true);
+      }
     },
     [loadMessagesForThread],
   );
@@ -444,12 +476,14 @@ export function App() {
           setAuthStatus('paired');
           await hydrateDeskData();
         } else {
+          setDeskHydrated(false);
           setAuthStatus('unpaired');
         }
       })
       .catch(() => {
         if (!active) return;
         setCanBootstrap(true);
+        setDeskHydrated(false);
         setAuthStatus('unpaired');
       });
 
@@ -489,83 +523,109 @@ export function App() {
       const t = evt.event_type;
 
       if (t === 'message.created') {
-        void loadMessagesForThread(activeThreadIdRef.current);
-        void ailoraApi
-          .listRequests()
-          .then((r) => setRequests(r.items))
-          .catch(() => undefined);
+        const targetTid = activeThreadIdRef.current;
+        scheduleCoalescedRefresh(`messages:${targetTid}`, () => {
+          void loadMessagesForThread(targetTid);
+        });
+        scheduleCoalescedRefresh('requests', () => {
+          void ailoraApi
+            .listRequests()
+            .then((r) => setRequests(r.items))
+            .catch(() => undefined);
+        });
       } else if (t === 'run.updated' || t === 'run.step.updated') {
-        void ailoraApi
-          .listRuns()
-          .then((r) => setRuns(r.items))
-          .catch(() => undefined);
+        scheduleCoalescedRefresh('runs', () => {
+          void ailoraApi
+            .listRuns()
+            .then((r) => setRuns(r.items))
+            .catch(() => undefined);
+        });
         const inspectingId = inspectRunIdRef.current;
         if (inspectingId && (evt.entity_id === inspectingId || t === 'run.step.updated')) {
-          void ailoraApi
-            .getRunDetails(inspectingId)
-            .then((d) => setInspectRunDetail(d))
-            .catch(() => undefined);
+          scheduleCoalescedRefresh(`runDetail:${inspectingId}`, () => {
+            void ailoraApi
+              .getRunDetails(inspectingId)
+              .then((d) => setInspectRunDetail(d))
+              .catch(() => undefined);
+          });
         }
       } else if (t === 'card.updated' || t === 'capsule.updated') {
-        void ailoraApi
-          .listRequests()
-          .then((r) => setRequests(r.items))
-          .catch(() => undefined);
-        void loadMessagesForThread(activeThreadIdRef.current);
+        scheduleCoalescedRefresh('requests', () => {
+          void ailoraApi
+            .listRequests()
+            .then((r) => setRequests(r.items))
+            .catch(() => undefined);
+        });
+        const targetTid = activeThreadIdRef.current;
+        scheduleCoalescedRefresh(`messages:${targetTid}`, () => {
+          void loadMessagesForThread(targetTid);
+        });
       } else if (t === 'goal.updated') {
-        void ailoraApi
-          .listGoals()
-          .then((r) => setGoals(r.items))
-          .catch(() => undefined);
+        scheduleCoalescedRefresh('goals', () => {
+          void ailoraApi
+            .listGoals()
+            .then((r) => setGoals(r.items))
+            .catch(() => undefined);
+        });
       } else if (t === 'board.updated') {
-        void ailoraApi
-          .listBoards()
-          .then((r) => setBoards(r.items))
-          .catch(() => undefined);
+        scheduleCoalescedRefresh('boards', () => {
+          void ailoraApi
+            .listBoards()
+            .then((r) => setBoards(r.items))
+            .catch(() => undefined);
+        });
       } else if (t === 'library.updated') {
-        void ailoraApi
-          .listLibrary()
-          .then((r) => setLibraryItems(r.items))
-          .catch(() => undefined);
+        scheduleCoalescedRefresh('library', () => {
+          void ailoraApi
+            .listLibrary()
+            .then((r) => setLibraryItems(r.items))
+            .catch(() => undefined);
+        });
       } else if (t === 'identity.updated') {
-        void ailoraApi
-          .listIdentityDocs()
-          .then((r) => setIdentityDocs(r.items))
-          .catch(() => undefined);
-        void ailoraApi
-          .getCharacter()
-          .then((c) => {
-            if (!c?.character) return;
-            setDisplayName(c.character.display_name || 'Ailora');
-            setAvatarConfig(c.character.avatar);
-            setLiveVideoEnabled(Boolean(c.character.avatar?.video_companion_enabled));
-            if (c.character.avatar?.preset_id) setPresetId(c.character.avatar.preset_id);
-          })
-          .catch(() => undefined);
+        scheduleCoalescedRefresh('identity', () => {
+          void ailoraApi
+            .listIdentityDocs()
+            .then((r) => setIdentityDocs(r.items))
+            .catch(() => undefined);
+          void ailoraApi
+            .getCharacter()
+            .then((c) => {
+              if (!c?.character) return;
+              setDisplayName(c.character.display_name || 'Ailora');
+              setAvatarConfig(c.character.avatar);
+              setLiveVideoEnabled(Boolean(c.character.avatar?.video_companion_enabled));
+              if (c.character.avatar?.preset_id) setPresetId(c.character.avatar.preset_id);
+            })
+            .catch(() => undefined);
+        });
       } else if (t === 'settings.updated' || t === 'focus.updated') {
         if (evt.entity_type === 'thread') {
-          void ailoraApi
-            .listThreads(true)
-            .then((r) => setThreads(r.items))
-            .catch(() => undefined);
+          scheduleCoalescedRefresh('threads', () => {
+            void ailoraApi
+              .listThreads(true)
+              .then((r) => setThreads(r.items))
+              .catch(() => undefined);
+          });
         }
-        void ailoraApi
-          .getSettings()
-          .then((s) => {
-            if (s?.user_state) setUserState(s.user_state);
-            if (s?.ui_prefs) setUiPrefs(s.ui_prefs);
-          })
-          .catch(() => undefined);
-        void ailoraApi
-          .getCharacter()
-          .then((c) => {
-            if (!c?.character) return;
-            setDisplayName(c.character.display_name || 'Ailora');
-            setAvatarConfig(c.character.avatar);
-            setLiveVideoEnabled(Boolean(c.character.avatar?.video_companion_enabled));
-            if (c.character.avatar?.preset_id) setPresetId(c.character.avatar.preset_id);
-          })
-          .catch(() => undefined);
+        scheduleCoalescedRefresh('settings', () => {
+          void ailoraApi
+            .getSettings()
+            .then((s) => {
+              if (s?.user_state) setUserState(s.user_state);
+              if (s?.ui_prefs) setUiPrefs(s.ui_prefs);
+            })
+            .catch(() => undefined);
+          void ailoraApi
+            .getCharacter()
+            .then((c) => {
+              if (!c?.character) return;
+              setDisplayName(c.character.display_name || 'Ailora');
+              setAvatarConfig(c.character.avatar);
+              setLiveVideoEnabled(Boolean(c.character.avatar?.video_companion_enabled));
+              if (c.character.avatar?.preset_id) setPresetId(c.character.avatar.preset_id);
+            })
+            .catch(() => undefined);
+        });
       } else if (t === 'device.revoked') {
         void ailoraApi
           .listDevices()
@@ -576,17 +636,19 @@ export function App() {
           .then((s) => {
             if (!s.paired) {
               setCanBootstrap(s.can_bootstrap);
+              setDeskHydrated(false);
               setAuthStatus('unpaired');
             }
           })
           .catch(() => undefined);
       }
     },
-    [loadMessagesForThread],
+    [loadMessagesForThread, scheduleCoalescedRefresh],
   );
 
-  // Realtime WS multiplexer when paired
+  // Realtime WS multiplexer when paired & initial desk cursor hydrated
   useEffect(() => {
+    if (!deskHydrated) return;
     if (authStatus !== 'paired' && authStatus !== 'onboarding_model') return;
 
     const mux = new AiloraWsMultiplexer({
@@ -599,13 +661,21 @@ export function App() {
       onEvent: handleSyncEvent,
       onPresence: (st) => setPresence(st),
       onStreamUpdate: (stream) => {
-        if (stream.threadId !== activeThreadIdRef.current) return;
         if (stream.status !== 'streaming') {
-          setStreamingText(null);
-          void loadMessagesForThread(stream.threadId);
-        } else {
-          setStreamingText(stream.text);
+          setStreamingByThread((prev) => {
+            if (!(stream.threadId in prev)) return prev;
+            const next = { ...prev };
+            delete next[stream.threadId];
+            return next;
+          });
+          if (stream.threadId === activeThreadIdRef.current) {
+            scheduleCoalescedRefresh(`messages:${stream.threadId}`, () => {
+              void loadMessagesForThread(stream.threadId);
+            });
+          }
+          return;
         }
+        setStreamingByThread((prev) => ({ ...prev, [stream.threadId]: stream.text }));
       },
       onCursorExpired: () => {
         void hydrateDeskData();
@@ -616,6 +686,7 @@ export function App() {
           .then((s) => {
             if (!s.paired) {
               setCanBootstrap(s.can_bootstrap);
+              setDeskHydrated(false);
               setAuthStatus('unpaired');
             }
           })
@@ -627,7 +698,15 @@ export function App() {
     return () => {
       mux.disconnect();
     };
-  }, [authStatus, flushOutbox, handleSyncEvent, hydrateDeskData, loadMessagesForThread]);
+  }, [
+    authStatus,
+    deskHydrated,
+    flushOutbox,
+    handleSyncEvent,
+    hydrateDeskData,
+    loadMessagesForThread,
+    scheduleCoalescedRefresh,
+  ]);
 
   // 2s fallback poller whenever WS is not connected OR runs are currently active
   const hasActiveRun = useMemo(
@@ -827,6 +906,12 @@ export function App() {
             : {}),
           client_mutation_id: mutationId,
         });
+        setStreamingByThread((prev) => {
+          if (!(targetThreadId in prev)) return prev;
+          const next = { ...prev };
+          delete next[targetThreadId];
+          return next;
+        });
         await Promise.all([
           loadMessagesForThread(targetThreadId),
           ailoraApi
@@ -836,6 +921,10 @@ export function App() {
           ailoraApi
             .listRuns()
             .then((r) => setRuns(r.items))
+            .catch(() => undefined),
+          ailoraApi
+            .listRequests()
+            .then((r) => setRequests(r.items))
             .catch(() => undefined),
           ailoraApi
             .listGoals()
@@ -863,6 +952,12 @@ export function App() {
           setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
         }
       } finally {
+        setStreamingByThread((prev) => {
+          if (!(targetThreadId in prev)) return prev;
+          const next = { ...prev };
+          delete next[targetThreadId];
+          return next;
+        });
         setSending(false);
       }
     },
@@ -894,7 +989,13 @@ export function App() {
   const handleStopGenerating = useCallback(async () => {
     try {
       await ailoraApi.stopThread(activeThreadId);
-      setStreamingText(null);
+      setStreamingByThread((prev) => {
+        if (!(activeThreadId in prev)) return prev;
+        const next = { ...prev };
+        delete next[activeThreadId];
+        return next;
+      });
+      setPresence((prev) => (prev === 'working' || prev === 'thinking' ? 'idle' : prev));
       await ailoraApi
         .listRuns()
         .then((r) => setRuns(r.items))
@@ -1055,8 +1156,23 @@ export function App() {
   const handleDeleteBranch = useCallback(
     async (threadId: string) => {
       await ailoraApi.deleteThread(threadId);
-      const list = await ailoraApi.listThreads(true);
+      setStreamingByThread((prev) => {
+        if (!(threadId in prev)) return prev;
+        const next = { ...prev };
+        delete next[threadId];
+        return next;
+      });
+      const [list, reqRes] = await Promise.all([
+        ailoraApi.listThreads(true),
+        ailoraApi.listRequests().catch(() => null),
+      ]);
       setThreads(list.items);
+      if (reqRes) {
+        setRequests(reqRes.items);
+        if (!reqRes.items.some((r) => r.status === 'pending')) {
+          setPresence((prev) => (prev === 'wait' ? 'idle' : prev));
+        }
+      }
       if (activeThreadIdRef.current === threadId) {
         const mainId = list.items.find((t) => t.kind === 'main')?.id ?? 'thread_main';
         setActiveThreadId(mainId);
@@ -1068,8 +1184,20 @@ export function App() {
 
   // Ephemeral chat slips
   const handleResolveChoice = useCallback(
-    (messageId: string, label: string) => {
+    (messageId: string, label: string, selectedIds?: string[]) => {
       setMessages((prev) => prev.filter((m) => m.id !== messageId));
+      setPresence((prev) => (prev === 'wait' ? 'idle' : prev));
+      void ailoraApi
+        .resolveCard(messageId, {
+          status: 'approved',
+          selected_label: label,
+          ...(selectedIds && selectedIds.length > 0
+            ? { selected_value: selectedIds.join(',') }
+            : {}),
+        })
+        .then(() => ailoraApi.listRequests())
+        .then((r) => setRequests(r.items))
+        .catch(() => undefined);
       void sendMessageText(label);
     },
     [sendMessageText],
@@ -1083,6 +1211,7 @@ export function App() {
       scope: 'once' | 'run',
     ) => {
       setMessages((prev) => prev.filter((m) => m.id !== messageId));
+      setPresence((prev) => (prev === 'wait' ? 'idle' : prev));
       try {
         await ailoraApi.decideApproval(approvalId, { decision, scope });
         const [reqRes, runRes] = await Promise.all([
@@ -1108,6 +1237,16 @@ export function App() {
   const handleSelectThemeFromSlip = useCallback(
     (messageId: string, chosenThemeId: ThemeId) => {
       setMessages((prev) => prev.filter((m) => m.id !== messageId));
+      setPresence((prev) => (prev === 'wait' ? 'idle' : prev));
+      void ailoraApi
+        .resolveCard(messageId, {
+          status: 'approved',
+          selected_value: chosenThemeId,
+          selected_label: chosenThemeId,
+        })
+        .then(() => ailoraApi.listRequests())
+        .then((r) => setRequests(r.items))
+        .catch(() => undefined);
       handleSelectTheme(chosenThemeId);
     },
     [handleSelectTheme],
@@ -1116,6 +1255,20 @@ export function App() {
   // Jump from CompanionPanel Requests tab -> dialogue message
   const handleJumpToRequestMessage = useCallback(
     (threadId: string, messageId: string) => {
+      if (!threads.some((t) => t.id === threadId)) {
+        void Promise.all([ailoraApi.listThreads(true), ailoraApi.listRequests()])
+          .then(([tRes, rRes]) => {
+            setThreads(tRes.items);
+            setRequests(rRes.items);
+          })
+          .catch(() => undefined);
+        showTransientNote(
+          locale === 'en-US'
+            ? 'That side thread has already been closed.'
+            : '这条支线已收起，原消息已不在桌面上',
+        );
+        return;
+      }
       runCalmViewTransition(() => {
         setWorkspaceView('dialogue');
         setSplitDocked(false);
@@ -1139,7 +1292,7 @@ export function App() {
         highlightTimerRef.current = null;
       }, 2600);
     },
-    [loadMessagesForThread],
+    [loadMessagesForThread, locale, showTransientNote, threads],
   );
 
   // Cite item from Watch or Collection directly into Composer (never auto-sends)
@@ -1403,6 +1556,7 @@ export function App() {
             <div className="chat-top-fade" aria-hidden="true" />
             <div className="desk-dialogue-column">
               <ChatStream
+                threadId={activeThreadId}
                 messages={messages}
                 streamingText={streamingText}
                 copy={copy}
@@ -1411,7 +1565,10 @@ export function App() {
                 chapterDate={chapterDate}
                 highlightedMessageId={highlightedMessageId}
                 scrollTarget={scrollTarget}
-                onResolveChoice={(messageId, label) => handleResolveChoice(messageId, label)}
+                onScrollTargetHandled={() => setScrollTarget(null)}
+                onResolveChoice={(messageId, label, selectedIds) =>
+                  handleResolveChoice(messageId, label, selectedIds)
+                }
                 onApproveSlip={handleApproveSlip}
                 onSelectThemeFromSlip={handleSelectThemeFromSlip}
                 onOpenAttachment={(libraryItemId) => {

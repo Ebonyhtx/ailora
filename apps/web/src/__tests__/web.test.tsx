@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App } from '../App.js';
+import { AiloraWsMultiplexer } from '../lib/ws-multiplexer.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -334,12 +335,28 @@ describe('Ailora v9.0 Web App', () => {
 
   it('enforces pure dialogue defaults, unfolds ribbon on click 1, opens overlay companion panel on click 2, and avoids jargon', async () => {
     const fixtures = makeDefaultApiFixtures();
+    const resolvedCardCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const wsConnectSeqs: number[] = [];
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation((sinceSeq: number) => {
+      wsConnectSeqs.push(sinceSeq);
+    });
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'disconnect').mockImplementation(() => undefined);
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
       const method = (init?.method ?? 'GET').toUpperCase();
 
       if (url === '/api/auth/session') return jsonResponse(fixtures.session);
+      if (url.startsWith('/api/cards/') && url.endsWith('/resolve') && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        resolvedCardCalls.push({ url, body });
+        return jsonResponse({
+          ok: true,
+          id: 'msg_slip_choice',
+          thread_id: 'thread_main',
+          status: 'approved',
+        });
+      }
       if (url === '/api/settings') return jsonResponse(fixtures.settings);
       if (url === '/api/character') return jsonResponse(fixtures.character);
       if (url.startsWith('/api/threads?')) return jsonResponse({ items: fixtures.threads });
@@ -484,12 +501,15 @@ describe('Ailora v9.0 Web App', () => {
       expect(document.body.textContent).not.toContain(forbidden);
     }
 
-    // Pending slip triggers 'wait' presence ('等你点个头'); answering it dismisses the slip and restores display_name ('清和')
+    // Pending slip triggers 'wait' presence ('等你点个头'); answering it dismisses the slip, persists resolveCard, and restores display_name ('清和')
     const topCaption = container.querySelector('.top-companion-caption') as HTMLElement;
     expect(topCaption.textContent).toBe('等你点个头');
+    expect(wsConnectSeqs.length).toBeGreaterThanOrEqual(1);
+    expect(wsConnectSeqs[0]).toBe(1);
     fireEvent.click(screen.getByRole('button', { name: '按年份归类' }));
     await waitFor(() => {
       expect(topCaption.textContent).toBe('清和');
+      expect(resolvedCardCalls.some((c) => c.url.includes('msg_slip_choice/resolve'))).toBe(true);
     });
     const ribbon = container.querySelector('.bookmark-ribbon') as HTMLElement;
     expect(ribbon.dataset.open).toBe('false');

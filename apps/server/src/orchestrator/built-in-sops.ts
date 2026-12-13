@@ -148,7 +148,9 @@ export function extractCleanBoardHtml(rawText: string): string | null {
 
   // Strip unclosed leading <think> block if an HTML tag follows cleanly
   if (/^<think\b/i.test(text)) {
-    const htmlStart = text.search(/<!doctype|<html|<style|<article|<section|<div|<main/i);
+    const htmlStart = text.search(
+      /<!doctype\b|<html\b|<style\b|<article\b|<section\b|<div\b|<main\b/i,
+    );
     if (htmlStart > 0) {
       text = text.slice(htmlStart).trim();
     } else {
@@ -156,18 +158,43 @@ export function extractCleanBoardHtml(rawText: string): string | null {
     }
   }
 
-  // Extract fenced code block if the model wrapped HTML in prose + ```html
-  const fenceMatch = text.match(/```(?:html|htm)?\s*\n?([\s\S]*?)```/i);
-  if (fenceMatch?.[1]) {
-    text = fenceMatch[1].trim();
-  } else {
-    text = text
-      .replace(/^```html?\s*/i, '')
-      .replace(/```$/i, '')
-      .trim();
+  // Handle fenced code blocks even when preceded by English/Chinese prose OR missing closing fence
+  // without breaking on backticks inside <script> template literals.
+  const openFenceMatch = text.match(/```(?:html|htm)?[ \t]*\r?\n?/i);
+  if (openFenceMatch && openFenceMatch.index !== undefined) {
+    const afterOpen = text.slice(openFenceMatch.index + openFenceMatch[0].length);
+    const hasTagAfterOpen = /<[a-z!]/i.test(afterOpen);
+    if (hasTagAfterOpen) {
+      text = afterOpen.trim();
+    }
   }
 
-  if (text.length < 32 || !text.includes('<')) {
+  // Truncate cleanly at closing </html> if the model appended prose after the document
+  const closingHtmlMatch = text.match(/<\/html>/i);
+  if (closingHtmlMatch && closingHtmlMatch.index !== undefined) {
+    text = text.slice(0, closingHtmlMatch.index + closingHtmlMatch[0].length).trim();
+  } else {
+    // Strip trailing markdown fence line (and any trailing explanation after the closing fence)
+    const trailingFenceMatch = text.match(/\r?\n```[ \t]*(?:\r?\n[\s\S]*)?$/);
+    if (trailingFenceMatch && trailingFenceMatch.index !== undefined) {
+      text = text.slice(0, trailingFenceMatch.index).trim();
+    }
+    text = text.replace(/```[ \t]*$/i, '').trim();
+  }
+
+  // Strip any remaining leading prose before the first HTML document/root element
+  const firstHtmlIdx = text.search(
+    /<!doctype\b|<html\b|<head\b|<style\b|<article\b|<section\b|<main\b|<div\b|<form\b|<table\b|<h1\b/i,
+  );
+  if (firstHtmlIdx > 0) {
+    text = text.slice(firstHtmlIdx).trim();
+  }
+
+  if (
+    text.length < 32 ||
+    !text.includes('<') ||
+    !/<(?:!doctype|html|style|article|section|main|div|form|table|h1|svg|script)\b/i.test(text)
+  ) {
     return null;
   }
 
@@ -515,6 +542,7 @@ export class BuiltInRunWorker {
           if (this.gateway.isTierReady('fast_cheap')) {
             const gen = await this.gateway.generateText({
               tier: sopItem.id === 'sop.review.weekly' ? 'balanced' : 'fast_cheap',
+              scenario: 'watch',
               plane: 'orchestrator',
               traceId: run.trace_id,
               runId: run.id,

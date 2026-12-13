@@ -323,27 +323,13 @@ select {
   top: 0;
   left: 0;
   right: 0;
-  height: 188px;
+  height: 84px;
   pointer-events: none;
   z-index: 18;
-  background: linear-gradient(
-    to bottom,
-    var(--ailora-surface-canvas) 0%,
-    var(--ailora-surface-canvas) 72%,
-    transparent 100%
-  );
-}
-.desk-dialogue-pane[data-ribbon-open='true'] .chat-top-fade {
-  height: 244px;
-  background: linear-gradient(
-    to bottom,
-    var(--ailora-surface-canvas) 0%,
-    var(--ailora-surface-canvas) 78%,
-    transparent 100%
-  );
+  background: linear-gradient(to bottom, var(--ailora-surface-canvas) 0%, transparent 100%);
 }
 .desk-dialogue-pane[data-compact-top='true'] .chat-top-fade {
-  height: 86px;
+  height: 52px;
 }
 
 /* Floating Top-Center Living Companion & Unfolding Bookmark Ribbon */
@@ -657,17 +643,14 @@ select {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 204px 6px 24px;
+  padding: 176px 6px 24px;
   scrollbar-width: none;
 }
 .chat-scroll::-webkit-scrollbar {
   display: none;
 }
-.desk-dialogue-pane[data-ribbon-open='true'] .chat-scroll {
-  padding-top: 256px;
-}
 .desk-dialogue-pane[data-compact-top='true'] .chat-scroll {
-  padding-top: 98px;
+  padding-top: 86px;
 }
 
 .scroll-to-bottom-btn {

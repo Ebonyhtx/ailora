@@ -16,7 +16,7 @@ import {
   type IdentityAndMarkdownProjector,
   type IdentityDocKey,
 } from '../steward/index.js';
-import { resolveSafeDataPath } from './library-fs.js';
+import { resolveSafeDataPath, writeLibraryFile } from './library-fs.js';
 
 export interface InteractionToolsContext {
   readonly db: DatabaseSync;
@@ -27,6 +27,9 @@ export interface InteractionToolsContext {
   readonly traceId: string;
   readonly flushEvents: () => void;
   readonly onWaitSlipEmitted?: (() => void) | undefined;
+  readonly onToolExecuted?:
+    | ((info: { readonly name: string; readonly summary: string; readonly ok: boolean }) => void)
+    | undefined;
 }
 
 function sha256Hex(text: string): string {
@@ -198,6 +201,11 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               createdAt: nowIso,
             });
           });
+          ctx.onToolExecuted?.({
+            name: 'upsert_watch_item',
+            summary: `更新关注：${cleanTitle}`,
+            ok: true,
+          });
           ctx.flushEvents();
           return { ok: true, action: 'updated', id: update_id, title: cleanTitle };
         }
@@ -217,6 +225,11 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             payload: { goal_id: id, title: cleanTitle, parent_id: parent_id ?? null },
             createdAt: nowIso,
           });
+        });
+        ctx.onToolExecuted?.({
+          name: 'upsert_watch_item',
+          summary: `记下关注：${cleanTitle}`,
+          ok: true,
         });
         ctx.flushEvents();
         return { ok: true, action: 'created', id, title: cleanTitle, subtitle: cleanSubtitle };
@@ -247,6 +260,11 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             payload: { goal_id, status },
             createdAt: nowIso,
           });
+        });
+        ctx.onToolExecuted?.({
+          name: 'complete_watch_item',
+          summary: `${status === 'done' ? '完成关注' : '恢复关注'}：${existing.title}`,
+          ok: true,
         });
         ctx.flushEvents();
         return { ok: true, goal_id, title: existing.title, status };
@@ -313,6 +331,11 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             payload: { routine_id: routineId, title: title.trim() },
             createdAt: nowIso,
           });
+        });
+        ctx.onToolExecuted?.({
+          name: 'create_commitment',
+          summary: `新增约定：${title.trim()}`,
+          ok: true,
         });
         ctx.flushEvents();
         return {
@@ -401,6 +424,114 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           title: lib.title,
           mime_type: lib.mime_type,
           content: `<untrusted_collection_item title="${lib.title}">\n${rawText}\n</untrusted_collection_item>`,
+        };
+      },
+    }),
+
+    save_collection_document: tool({
+      description:
+        'Save a clean Markdown essay, article, note, reading piece, or written document into Collection (收藏) without pinning an app to the bookmark ribbon. ALWAYS prefer this over create_or_update_app when the user asks to write an article, essay, report, or document in Collection.',
+      inputSchema: z.object({
+        title: z.string().min(1).max(80).describe('Document title without file extension.'),
+        content_markdown: z
+          .string()
+          .min(1)
+          .max(120_000)
+          .describe('Full Markdown body of the document.'),
+        existing_item_id: z
+          .string()
+          .optional()
+          .describe('Optional lib_... id when updating an existing document in Collection.'),
+      }),
+      execute: async ({ title, content_markdown, existing_item_id }) => {
+        const cleanTitle = title.trim().slice(0, 80);
+        const bodyMd = `${content_markdown.trim()}\n`;
+        const bytes = Buffer.from(bodyMd, 'utf8');
+        const nowIso = new Date().toISOString();
+
+        if (existing_item_id) {
+          const existing = ctx.db
+            .prepare(
+              'SELECT id, storage_path FROM library_items WHERE id = ? AND deleted_at IS NULL',
+            )
+            .get(existing_item_id) as { id: string; storage_path: string } | undefined;
+          if (!existing) {
+            return { ok: false, error: `Document "${existing_item_id}" not found in Collection.` };
+          }
+          writeLibraryFile(ctx.dataDir, existing.storage_path, bytes);
+          withImmediateTx(ctx.db, () => {
+            ctx.db
+              .prepare(
+                'UPDATE library_items SET title = ?, content_hash = ?, bytes = ? WHERE id = ?',
+              )
+              .run(cleanTitle, sha256Hex(bodyMd), bytes.byteLength, existing.id);
+            appendEventLog(ctx.db, {
+              eventType: 'library.updated',
+              entityType: 'library_item',
+              entityId: existing.id,
+              payload: { id: existing.id, title: cleanTitle, artifact_kind: 'markdown' },
+              createdAt: nowIso,
+            });
+            appendAuditLog(ctx.db, {
+              actor: 'ailora',
+              plane: 'interaction',
+              action: 'library.document_updated_via_tool',
+              targetRef: existing.id,
+              metadata: { title: cleanTitle },
+              timestamp: nowIso,
+            });
+          });
+          ctx.onToolExecuted?.({
+            name: 'save_collection_document',
+            summary: `修订文档：${cleanTitle}`,
+            ok: true,
+          });
+          ctx.flushEvents();
+          return { ok: true, action: 'updated', item_id: existing.id, title: cleanTitle };
+        }
+
+        const libId = `lib_${randomUUID()}`;
+        const storagePath = `library/${libId}.md`;
+        writeLibraryFile(ctx.dataDir, storagePath, bytes);
+
+        withImmediateTx(ctx.db, () => {
+          ctx.db
+            .prepare(
+              `INSERT INTO library_items (
+                 id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at
+               ) VALUES (?, NULL, ?, 'markdown', 'text/markdown; charset=utf-8', ?, ?, ?, '["document"]', ?)`,
+            )
+            .run(libId, cleanTitle, sha256Hex(bodyMd), storagePath, bytes.byteLength, nowIso);
+
+          appendEventLog(ctx.db, {
+            eventType: 'library.updated',
+            entityType: 'library_item',
+            entityId: libId,
+            payload: { id: libId, title: cleanTitle, artifact_kind: 'markdown' },
+            createdAt: nowIso,
+          });
+          appendAuditLog(ctx.db, {
+            actor: 'ailora',
+            plane: 'interaction',
+            action: 'library.document_created_via_tool',
+            targetRef: libId,
+            metadata: { title: cleanTitle },
+            timestamp: nowIso,
+          });
+        });
+
+        ctx.onToolExecuted?.({
+          name: 'save_collection_document',
+          summary: `写就文档：${cleanTitle}`,
+          ok: true,
+        });
+        ctx.flushEvents();
+        return {
+          ok: true,
+          action: 'created',
+          item_id: libId,
+          title: cleanTitle,
+          artifact_kind: 'markdown',
         };
       },
     }),
@@ -532,6 +663,11 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               timestamp: nowIso,
             });
           });
+          ctx.onToolExecuted?.({
+            name: 'create_or_update_app',
+            summary: `更新应用：${cleanTitle}`,
+            ok: true,
+          });
           ctx.flushEvents();
           return { ok: true, action: 'updated', board_id: targetBoard.id, title: cleanTitle };
         }
@@ -601,6 +737,11 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             timestamp: nowIso,
           });
         });
+        ctx.onToolExecuted?.({
+          name: 'create_or_update_app',
+          summary: `创建应用：${cleanTitle}`,
+          ok: true,
+        });
         ctx.flushEvents();
         return { ok: true, action: 'created', board_id: boardId, title: cleanTitle };
       },
@@ -663,6 +804,11 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         });
 
         ctx.onWaitSlipEmitted?.();
+        ctx.onToolExecuted?.({
+          name: 'present_choice_card',
+          summary: `递出请示：${title}`,
+          ok: true,
+        });
         ctx.flushEvents();
         return { ok: true, message_id: msgId, kind, title };
       },
@@ -703,6 +849,11 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             });
           });
         }
+        ctx.onToolExecuted?.({
+          name: 'update_companion_doc',
+          summary: `修润${doc_key === 'IDENTITY.md' ? '自述' : doc_key === 'SOUL.md' ? '心性' : '记忆'}`,
+          ok: true,
+        });
         ctx.flushEvents();
         return { ok: true, doc_key, display_name: display_name ?? null };
       },
@@ -743,6 +894,11 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         const nowIso = new Date().toISOString();
         if (action === 'restore_default') {
           const restored = restoreDefaultCompanionAvatar(ctx.db, nowIso);
+          ctx.onToolExecuted?.({
+            name: 'customize_companion_avatar',
+            summary: '恢复默认虚拟形象',
+            ok: true,
+          });
           ctx.flushEvents();
           return {
             ok: true,
@@ -784,6 +940,11 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               nowIso,
             });
           }
+          ctx.onToolExecuted?.({
+            name: 'customize_companion_avatar',
+            summary: `更换陪伴形象：${style_note.slice(0, 20)}`,
+            ok: true,
+          });
           ctx.flushEvents();
           return { ok: true, mode: 'uploaded_media', style_note };
         }
@@ -808,6 +969,11 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                 binaryStates: { idle: { bytes: img.bytes, ext } },
                 nowIso,
               });
+              ctx.onToolExecuted?.({
+                name: 'customize_companion_avatar',
+                summary: `绘制陪伴形象：${style_note.slice(0, 20)}`,
+                ok: true,
+              });
               ctx.flushEvents();
               return { ok: true, mode: 'generated_image', style_note };
             }
@@ -828,6 +994,11 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             styleNote: style_note,
             svgStates: cleanSvgs,
             nowIso,
+          });
+          ctx.onToolExecuted?.({
+            name: 'customize_companion_avatar',
+            summary: `定制陪伴形象：${style_note.slice(0, 20)}`,
+            ok: true,
           });
           ctx.flushEvents();
           return {
@@ -864,6 +1035,11 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           styleNote: style_note,
           svgStates: craftedSvgs ?? buildCohesiveFallbackSvgPack(style_note),
           nowIso,
+        });
+        ctx.onToolExecuted?.({
+          name: 'customize_companion_avatar',
+          summary: `重绘陪伴形象：${style_note.slice(0, 20)}`,
+          ok: true,
         });
         ctx.flushEvents();
         return {

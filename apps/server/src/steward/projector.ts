@@ -168,7 +168,7 @@ export class IdentityAndMarkdownProjector {
       .prepare(
         `SELECT * FROM claims
          WHERE status = 'active' AND tier = 'core'
-         ORDER BY salience DESC, updated_at DESC
+         ORDER BY created_at ASC, rowid ASC
          LIMIT 40`,
       )
       .all() as unknown as ClaimRow[];
@@ -199,6 +199,17 @@ export class IdentityAndMarkdownProjector {
       '',
     ].join('\n');
 
+    const factLines: string[] = [];
+    let factCharBudget = 0;
+    for (const c of coreClaims) {
+      const hasDate = /\b20\d{2}-\d{2}-\d{2}\b/.test(c.text);
+      const datePrefix = !hasDate && c.created_at ? `[${c.created_at.slice(0, 10)}] ` : '';
+      const line = `- ${datePrefix}${c.text}`;
+      if (factCharBudget + line.length > 5200 && factLines.length > 0) break;
+      factLines.push(line);
+      factCharBudget += line.length + 1;
+    }
+
     const memoryMd = [
       '# 记忆',
       '',
@@ -206,9 +217,7 @@ export class IdentityAndMarkdownProjector {
       '',
       '## 已知事实',
       '',
-      ...(coreClaims.length > 0
-        ? coreClaims.map((c) => `- ${c.text}`)
-        : ['- （暂未沉淀固定记忆，随日常对话慢慢长出）']),
+      ...(factLines.length > 0 ? factLines : ['- （暂未沉淀固定记忆，随日常对话慢慢长出）']),
       '',
       '## 偏好与习惯',
       '',

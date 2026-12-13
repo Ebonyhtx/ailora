@@ -21,7 +21,11 @@ export interface HousekeepingReport {
   readonly decayedClaims: number;
   readonly expiredClaims: number;
   readonly deduplicatedClaims: number;
+  readonly demotedCoreClaims: number;
+  readonly cleanedStreams: number;
+  readonly cleanedInvites: number;
   readonly deletedTaskDirs: number;
+  readonly deletedLogFiles: number;
   readonly clearedCacheEntries: number;
   readonly diskUsedRatio: number;
   readonly writeProtected: boolean;
@@ -29,20 +33,25 @@ export interface HousekeepingReport {
 
 /**
  * Sleep-time consolidation & nightly housekeeping (`docs/02` Plane 4 & `docs/13` Section 2):
- * decays unused claim salience, supersedes duplicate active texts, truncates WAL,
- * prunes expired `tasks/<run-id>/` sandboxes (>7d), and guards disk headroom at 80%/90%.
+ * decays unused claim salience, supersedes duplicate active texts, demotes excess core claims,
+ * cleans stuck streams / expired pairing invites, prunes logs & task sandboxes (>7d), truncates WAL,
+ * and guards disk headroom at 80%/90%.
  */
 export function runNightlyHousekeeping(input: {
   readonly db: DatabaseSync;
   readonly dataDir: string;
   readonly nowMs?: number | undefined;
   readonly taskTtlMs?: number | undefined;
+  readonly maxCoreClaims?: number | undefined;
   readonly diskUsedRatioFn?: StatFsRatioFn | undefined;
 }): HousekeepingReport {
   const nowMs = input.nowMs ?? Date.now();
   const nowIso = new Date(nowMs).toISOString();
   const taskTtlMs = input.taskTtlMs ?? 7 * 24 * 60 * 60 * 1000;
+  const maxCoreClaims = Math.max(10, input.maxCoreClaims ?? 35);
   const staleCutoffIso = new Date(nowMs - taskTtlMs).toISOString();
+  const stuckStreamCutoffIso = new Date(nowMs - 30 * 60 * 1000).toISOString();
+  const staleInviteCutoffIso = new Date(nowMs - 24 * 60 * 60 * 1000).toISOString();
 
   const dbStats = withImmediateTx(input.db, () => {
     const expiredRes = input.db
@@ -98,6 +107,49 @@ export function runNightlyHousekeeping(input: {
       }
     }
 
+    // Demote excess core claims beyond maxCoreClaims to archival so MEMORY.md stays concise & cache-friendly
+    let demotedCoreClaims = 0;
+    const coreRows = input.db
+      .prepare(
+        `SELECT id FROM claims
+         WHERE status = 'active' AND tier = 'core'
+         ORDER BY salience DESC, updated_at DESC, rowid DESC`,
+      )
+      .all() as Array<{ id: string }>;
+    if (coreRows.length > maxCoreClaims) {
+      const toDemote = coreRows.slice(maxCoreClaims);
+      for (const row of toDemote) {
+        input.db
+          .prepare("UPDATE claims SET tier = 'archival', updated_at = ? WHERE id = ?")
+          .run(nowIso, row.id);
+        demotedCoreClaims += 1;
+      }
+    }
+
+    // Recover orphaned streaming locks left behind by interrupted connections or crashes (>30m)
+    const streamRes = input.db
+      .prepare(
+        `UPDATE active_streams
+         SET status = 'failed', error_code = COALESCE(error_code, 'ERR_TIMEOUT'), updated_at = ?
+         WHERE status = 'streaming' AND updated_at < ?`,
+      )
+      .run(nowIso, stuckStreamCutoffIso);
+
+    // Expire overdue pending invites and prune old expired/revoked pairing records (>24h)
+    const inviteExpireRes = input.db
+      .prepare(
+        `UPDATE pairing_invites
+         SET status = 'expired'
+         WHERE status = 'pending' AND expires_at <= ?`,
+      )
+      .run(nowIso);
+    const inviteDeleteRes = input.db
+      .prepare(
+        `DELETE FROM pairing_invites
+         WHERE status IN ('expired', 'revoked') AND created_at < ?`,
+      )
+      .run(staleInviteCutoffIso);
+
     appendAuditLog(input.db, {
       actor: 'system:housekeeper',
       plane: 'steward',
@@ -106,6 +158,9 @@ export function runNightlyHousekeeping(input: {
         expired: Number(expiredRes.changes),
         decayed: Number(decayedRes.changes),
         deduplicated: deduplicatedClaims,
+        demoted_core: demotedCoreClaims,
+        cleaned_streams: Number(streamRes.changes),
+        cleaned_invites: Number(inviteExpireRes.changes) + Number(inviteDeleteRes.changes),
       },
       timestamp: nowIso,
     });
@@ -114,6 +169,9 @@ export function runNightlyHousekeeping(input: {
       expiredClaims: Number(expiredRes.changes),
       decayedClaims: Number(decayedRes.changes),
       deduplicatedClaims,
+      demotedCoreClaims,
+      cleanedStreams: Number(streamRes.changes),
+      cleanedInvites: Number(inviteExpireRes.changes) + Number(inviteDeleteRes.changes),
     };
   });
 
@@ -145,6 +203,20 @@ export function runNightlyHousekeeping(input: {
     }
   }
 
+  let deletedLogFiles = 0;
+  const logsRoot = join(input.dataDir, 'logs');
+  if (existsSync(logsRoot)) {
+    for (const entry of readdirSync(logsRoot, { withFileTypes: true })) {
+      if (!entry.isFile() || !/^ailora-\d{4}-\d{2}-\d{2}\.jsonl$/i.test(entry.name)) continue;
+      const fullPath = join(logsRoot, entry.name);
+      const st = statSync(fullPath);
+      if (nowMs - st.mtimeMs > taskTtlMs) {
+        rmSync(fullPath, { force: true });
+        deletedLogFiles += 1;
+      }
+    }
+  }
+
   const ratioFn = input.diskUsedRatioFn ?? defaultDiskUsedRatio;
   const diskUsedRatio = ratioFn(input.dataDir);
   let clearedCacheEntries = 0;
@@ -162,7 +234,11 @@ export function runNightlyHousekeeping(input: {
     decayedClaims: dbStats.decayedClaims,
     expiredClaims: dbStats.expiredClaims,
     deduplicatedClaims: dbStats.deduplicatedClaims,
+    demotedCoreClaims: dbStats.demotedCoreClaims,
+    cleanedStreams: dbStats.cleanedStreams,
+    cleanedInvites: dbStats.cleanedInvites,
     deletedTaskDirs,
+    deletedLogFiles,
     clearedCacheEntries,
     diskUsedRatio,
     writeProtected: diskUsedRatio >= 0.9,

@@ -148,6 +148,14 @@ const IdentityPutSchema = z
   })
   .strict();
 
+const CardResolveSchema = z
+  .object({
+    selected_value: z.string().max(500).optional(),
+    selected_label: z.string().max(500).optional(),
+    status: z.enum(['approved', 'denied']).default('approved'),
+  })
+  .strict();
+
 const SettingsPatchSchema = z
   .object({
     focus_mode: FocusModeSchema.optional(),
@@ -590,14 +598,37 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       throw new AiloraError('ERR_CONFLICT', 'Main companion thread cannot be deleted');
     }
     withImmediateTx(deps.db, () => {
+      const nowIso = new Date().toISOString();
       deps.db.prepare('DELETE FROM messages_fts WHERE thread_id = ?').run(id);
       deps.db.prepare('DELETE FROM threads WHERE id = ?').run(id);
+      appendEventLog(deps.db, {
+        eventType: 'card.updated',
+        entityType: 'thread',
+        entityId: id,
+        payload: { thread_id: id, deleted: true },
+        isTombstone: true,
+        createdAt: nowIso,
+      });
+      appendEventLog(deps.db, {
+        eventType: 'settings.updated',
+        entityType: 'thread',
+        entityId: id,
+        payload: { thread_id: id, deleted: true },
+        isTombstone: true,
+        createdAt: nowIso,
+      });
     });
+    deps.wsHub.flushPendingEvents();
     return c.json({ ok: true, note: '删掉一段对话，不会抹掉我记住的事' });
   });
 
   app.get('/api/threads/:id/messages', (c) => {
     const id = c.req.param('id');
+    const threadRow = deps.db.prepare('SELECT id FROM threads WHERE id = ?').get(id) as
+      { id: string } | undefined;
+    if (!threadRow) {
+      throw new AiloraError('ERR_NOT_FOUND', `Thread "${id}" not found`);
+    }
     const parsedQuery = CursorPageQuerySchema.parse({
       cursor: c.req.query('cursor'),
       limit: c.req.query('limit'),
@@ -709,7 +740,12 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
     const cardRows = deps.db
       .prepare(
-        "SELECT id, thread_id, content_json, created_at FROM messages WHERE role = 'card' ORDER BY created_at DESC LIMIT 100",
+        `SELECT m.id, m.thread_id, m.content_json, m.created_at
+         FROM messages m
+         JOIN threads t ON t.id = m.thread_id
+         WHERE m.role = 'card'
+         ORDER BY m.created_at DESC
+         LIMIT 100`,
       )
       .all() as Array<{
       id: string;
@@ -792,6 +828,68 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       approval,
       reissue_required: approval.status === 'expired',
     });
+  });
+
+  app.post('/api/cards/:id/resolve', async (c) => {
+    const id = c.req.param('id');
+    const body = await parseJsonRequest(c, CardResolveSchema);
+    const row = deps.db
+      .prepare('SELECT id, thread_id, role, content_json FROM messages WHERE id = ?')
+      .get(id) as
+      | {
+          id: string;
+          thread_id: string;
+          role: string;
+          content_json: string;
+        }
+      | undefined;
+    if (!row || row.role !== 'card') {
+      throw new AiloraError('ERR_NOT_FOUND', `Card "${id}" not found`);
+    }
+    const linkedApproval = deps.db
+      .prepare('SELECT id FROM approvals WHERE card_message_id = ?')
+      .get(id) as { id: string } | undefined;
+    if (linkedApproval) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'Approval requests must be resolved through /api/approvals/:id/decide',
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    let current: Record<string, unknown> = {};
+    try {
+      const parsed = safeJsonParse(row.content_json, z.record(z.unknown()));
+      current = parsed;
+    } catch {
+      current = {};
+    }
+    const updatedContent = {
+      ...current,
+      status: body.status,
+      ...(body.selected_value !== undefined ? { selected_value: body.selected_value } : {}),
+      ...(body.selected_label !== undefined ? { selected_label: body.selected_label } : {}),
+      resolved_at: nowIso,
+    };
+
+    withImmediateTx(deps.db, () => {
+      deps.db
+        .prepare('UPDATE messages SET content_json = ? WHERE id = ?')
+        .run(JSON.stringify(updatedContent), id);
+      appendEventLog(deps.db, {
+        eventType: 'card.updated',
+        entityType: 'card',
+        entityId: id,
+        payload: {
+          card_id: id,
+          thread_id: row.thread_id,
+          status: body.status,
+        },
+        createdAt: nowIso,
+      });
+    });
+    deps.wsHub.flushPendingEvents();
+    return c.json({ ok: true, id, thread_id: row.thread_id, status: body.status });
   });
 
   app.get('/api/runs', (c) => {

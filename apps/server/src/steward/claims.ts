@@ -541,20 +541,22 @@ export class MemorySteward {
   }
 
   /**
-   * Post-turn async Spark detector + verified factual claim extraction using `fast_cheap` tier.
+   * Post-turn async Spark detector + verified factual claim extraction using `steward` scenario.
    */
   async processTurnAsync(input: {
     readonly traceId: string;
     readonly threadId: string;
     readonly messageId: string;
     readonly userText: string;
+    readonly recentContextText?: string | undefined;
     readonly nowIso?: string | undefined;
   }): Promise<{
     readonly capturedSpark: SparkRow | null;
     readonly extractedClaims: readonly ClaimRow[];
   }> {
     const nowIso = input.nowIso ?? new Date().toISOString();
-    const sparkMatch = /^(?:\/spark\s+|记一下[:：\s]*)(.+)$/i.exec(input.userText.trim());
+    const trimmed = input.userText.trim();
+    const sparkMatch = /^(?:\/spark\s+|记一下[:：\s]*)(.+)$/i.exec(trimmed);
     let capturedSpark: SparkRow | null = null;
     if (sparkMatch?.[1]) {
       capturedSpark = this.captureSpark({
@@ -565,18 +567,39 @@ export class MemorySteward {
       });
     }
 
-    if (!this.gateway || isMemoryPaused(this.db)) {
+    const isLowSignalTurn =
+      trimmed.length < 4 ||
+      /^(?:\/[a-z]+|好|好的|行|可以|先不设提醒|先不用|不用了|嗯|了解|明白|知道了|收到|谢谢|多谢|ok|yes|no)[。.!！?？\s]*$/i.test(
+        trimmed,
+      );
+    if (!this.gateway || isMemoryPaused(this.db) || isLowSignalTurn) {
       return { capturedSpark, extractedClaims: [] };
     }
 
+    const promptText = input.recentContextText?.trim()
+      ? `Recent context (read-only disambiguation):\n${input.recentContextText.trim()}\n\nCurrent utterance:\n${input.userText}`
+      : input.userText;
+
     const gen = await this.gateway.generateText({
       tier: 'fast_cheap',
+      scenario: 'steward',
       plane: 'steward',
       traceId: input.traceId,
-      system:
-        'Extract strictly verifiable user facts or preferences from the utterance as JSON array: [{"topic":"preference|fact|person|group|rule|project","tier":"core|archival","text":"...","source_quote":"exact quote"}]. Return [] if none.',
-      prompt: input.userText,
+      maxOutputTokens: 256,
+      disableReasoning: true,
+      system: [
+        'Extract ONLY durable, self-contained long-term facts, preferences, explicit rules, or ongoing projects worth remembering weeks later.',
+        'Ignore transient UI confirmations, short replies (like "先不设提醒" or "好"), one-off complaints, or ambiguous fragments lacking clear subject and meaning.',
+        'Return STRICT JSON array: [{"topic":"preference|fact|person|group|rule|project","tier":"core|archival","text":"complete self-contained sentence","source_quote":"exact verbatim substring from Current utterance"}]. Return [] if none.',
+      ].join(' '),
+      prompt: promptText,
     });
+
+    const cleanedJson = gen.text
+      .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '')
+      .replace(/^```(?:json)?[ \t]*\r?\n?/i, '')
+      .replace(/\r?\n?```[ \t]*$/i, '')
+      .trim();
 
     let candidates: Array<{
       topic: ClaimTopic;
@@ -585,7 +608,7 @@ export class MemorySteward {
       source_quote: string;
     }>;
     try {
-      const parsed = safeJsonParse<unknown>(gen.text);
+      const parsed = safeJsonParse<unknown>(cleanedJson);
       if (!Array.isArray(parsed)) return { capturedSpark, extractedClaims: [] };
       candidates = parsed as typeof candidates;
     } catch {
@@ -595,6 +618,7 @@ export class MemorySteward {
     const extractedClaims: ClaimRow[] = [];
     for (const item of candidates) {
       if (!item || typeof item.text !== 'string' || typeof item.source_quote !== 'string') continue;
+      if (item.text.trim().length < 6) continue;
       if (!input.userText.includes(item.source_quote)) {
         // Two-stage provenance verifier: reject claims whose quote does not appear in source turn.
         continue;
@@ -602,7 +626,7 @@ export class MemorySteward {
       const created = this.upsertClaim({
         topic: item.topic,
         tier: item.tier ?? 'archival',
-        text: item.text,
+        text: item.text.trim(),
         sourceMessageId: input.messageId,
         sourceQuote: item.source_quote,
         actor: 'steward',

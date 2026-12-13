@@ -1,6 +1,15 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { APICallError } from 'ai';
 import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
 import { describe, expect, it } from 'vitest';
 import { ApprovalGate } from '../approval/index.js';
@@ -9,6 +18,7 @@ import {
   AuthAndPairingService,
   DualModeTurnRouter,
   RealtimeWsHub,
+  createAiloraLogger,
   createInteractionApp,
 } from '../interaction/index.js';
 import { ModelGateway } from '../llm/index.js';
@@ -23,6 +33,7 @@ import {
   IdentityAndMarkdownProjector,
   MemorySteward,
   applyCustomAvatarPack,
+  runNightlyHousekeeping,
   sanitizeAvatarSvg,
 } from '../steward/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
@@ -595,6 +606,356 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(reqsRes.status).toBe(200);
     } finally {
       ctx.cleanup();
+    }
+  });
+
+  it('persists rotating logs, cleans stale housekeeping artifacts, resolves cards, and blocks deleted thread orphans', async () => {
+    const ctx = setupLiveHarness();
+    try {
+      // 1. Daily rotating file logger + redaction + housekeeping pruning
+      const logDir = join(ctx.dir, 'logs');
+      const logger = createAiloraLogger({ level: 'info', logDir });
+      logger.info({ apiKey: 'sk-secret-value-123', event: 'boot' }, 'test.log.entry');
+      const todayLog = join(logDir, `ailora-${new Date().toISOString().slice(0, 10)}.jsonl`);
+      expect(existsSync(todayLog)).toBe(true);
+      const logText = readFileSync(todayLog, 'utf8');
+      expect(logText).toContain('test.log.entry');
+      expect(logText).toContain('[REDACTED]');
+      expect(logText).not.toContain('sk-secret-value-123');
+
+      const oldLog = join(logDir, 'ailora-2020-01-01.jsonl');
+      mkdirSync(logDir, { recursive: true });
+      writeFileSync(oldLog, '{"msg":"old"}\n', 'utf8');
+      const oldDate = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+      utimesSync(oldLog, oldDate, oldDate);
+
+      // Seed stuck active_stream (>30m), expired pairing_invite (>24h), and excess core claims
+      const staleIso = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+      ctx.db
+        .prepare(
+          `INSERT INTO active_streams (stream_id, thread_id, run_id, status, last_seq, created_at, updated_at)
+           VALUES ('str_stuck', 'thread_main', NULL, 'streaming', 2, ?, ?)`,
+        )
+        .run(staleIso, staleIso);
+      const oldInviteIso = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
+      ctx.db
+        .prepare(
+          `INSERT INTO pairing_invites (id, secret_hash, server_x25519_pub, status, expires_at, created_at)
+           VALUES ('inv_old', 'hash', 'pub', 'expired', ?, ?)`,
+        )
+        .run(oldInviteIso, oldInviteIso);
+
+      const hkSteward = new MemorySteward(ctx.db, ctx.gateway);
+      for (let i = 0; i < 14; i++) {
+        hkSteward.upsertClaim({
+          topic: 'fact',
+          tier: 'core',
+          text: `Persistent fact #${i}`,
+          sourceQuote: `Persistent fact #${i}`,
+          actor: 'steward',
+        });
+      }
+
+      const report = runNightlyHousekeeping({
+        db: ctx.db,
+        dataDir: ctx.dir,
+        maxCoreClaims: 10,
+      });
+      expect(report.deletedLogFiles).toBe(1);
+      expect(report.cleanedStreams).toBe(1);
+      expect(report.cleanedInvites).toBeGreaterThanOrEqual(1);
+      expect(report.demotedCoreClaims).toBe(4);
+      expect(existsSync(oldLog)).toBe(false);
+
+      // 2. Card resolve persistence + deleted thread 404 + orphan filtering in /api/requests
+      const branchRes = await ctx.app.request('/api/threads', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({ title: '临时支线' }),
+      });
+      expect(branchRes.status).toBe(201);
+      const branch = (await branchRes.json()) as { id: string };
+
+      const cardId = 'msg_card_branch_1';
+      ctx.db
+        .prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at)
+           VALUES (?, ?, 'card', ?, NULL, NULL, 1, ?)`,
+        )
+        .run(
+          cardId,
+          branch.id,
+          JSON.stringify({
+            id: 'slip_b1',
+            kind: 'choice',
+            title: '分支选择',
+            status: 'pending',
+            options: [{ id: 'a', label: '好的' }],
+          }),
+          new Date().toISOString(),
+        );
+
+      const resolveRes = await ctx.app.request(`/api/cards/${cardId}/resolve`, {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({ selected_value: 'a', selected_label: '好的', status: 'approved' }),
+      });
+      expect(resolveRes.status).toBe(200);
+
+      const reqsBeforeDelete = (await (
+        await ctx.app.request('/api/requests', { headers: ctx.headers })
+      ).json()) as { items: Array<{ id: string; status: string }> };
+      expect(reqsBeforeDelete.items.find((r) => r.id === cardId)?.status).toBe('approved');
+
+      const delRes = await ctx.app.request(`/api/threads/${branch.id}`, {
+        method: 'DELETE',
+        headers: ctx.headers,
+      });
+      expect(delRes.status).toBe(200);
+
+      const deletedMsgsRes = await ctx.app.request(`/api/threads/${branch.id}/messages`, {
+        headers: ctx.headers,
+      });
+      expect(deletedMsgsRes.status).toBe(404);
+
+      const reqsAfterDelete = (await (
+        await ctx.app.request('/api/requests', { headers: ctx.headers })
+      ).json()) as { items: Array<{ id: string }> };
+      expect(reqsAfterDelete.items.some((r) => r.id === cardId)).toBe(false);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('hardens HTML extraction, saves Markdown documents without ribbon pollution, records tool footprints, filters steward noise, and retries 400 providerOptions', async () => {
+    // 1. HTML extractor edge cases (leading prose + unclosed fence + JS template literals + trailing prose)
+    const messyHtml =
+      'Here is a calm board micro-app:\n```html\n<!DOCTYPE html><html><head><style>.box{color:red}</style></head><body><div class="box">Hi</div><script>const s = `a ${1}`;</script></body></html>\nLet me know if you want changes!';
+    const cleaned = extractCleanBoardHtml(messyHtml);
+    expect(cleaned).toBeTruthy();
+    expect(cleaned).toContain('<style>.box{color:red}</style>');
+    expect(cleaned).toContain('<div class="box">Hi</div>');
+    expect(cleaned).not.toContain('Here is a calm board');
+    expect(cleaned).not.toContain('```html');
+    expect(cleaned).not.toContain('Let me know');
+
+    const unclosedPartial =
+      'Preamble text\n```html\n<article><h1>Notes</h1><p>Content here stays cleanly intact.</p></article>';
+    const cleanedPartial = extractCleanBoardHtml(unclosedPartial);
+    expect(cleanedPartial).toBe(
+      '<article><h1>Notes</h1><p>Content here stays cleanly intact.</p></article>',
+    );
+
+    // 2. Direct Turn save_collection_document -> library_items markdown (no boards row) + footprint run
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-doc-tool-'));
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    runMigrations(db);
+    const vault = new SealedVault(join(dir, 'vault.enc'), new SecretRedactor());
+    vault.create('doc-tool-master-key');
+    vault.setSecret('cred://openai', 'sk-test-doc-tool');
+
+    let providerOptsAttempted = 0;
+    let streamStep = 0;
+    const gateway = new ModelGateway({
+      db,
+      vault,
+      catalog: {
+        balanced: [
+          {
+            provider: 'openai',
+            modelId: 'gpt-4o',
+            credentialHandle: 'cred://openai',
+            inputCostPer1M: 2.5,
+            outputCostPer1M: 10,
+          },
+        ],
+        fast_cheap: [
+          {
+            provider: 'openai_compatible',
+            modelId: 'reasoning-proxy',
+            credentialHandle: 'cred://openai',
+            baseUrl: 'https://api.example.com/v1',
+            reasoningEffort: 'low',
+            inputCostPer1M: 0,
+            outputCostPer1M: 0,
+          },
+        ],
+      },
+      resolveLanguageModel: (route) =>
+        new MockLanguageModelV4({
+          doGenerate: async (opts) => {
+            if (route.modelId === 'reasoning-proxy' && opts.providerOptions !== undefined) {
+              providerOptsAttempted += 1;
+              throw new APICallError({
+                message: 'Unsupported reasoning_effort parameter',
+                url: 'https://api.example.com/v1/chat/completions',
+                requestBodyValues: {},
+                statusCode: 400,
+                responseHeaders: {},
+                isRetryable: false,
+              });
+            }
+            return {
+              content: [{ type: 'text', text: '[]' }],
+              finishReason: { unified: 'stop', raw: 'stop' },
+              usage: {
+                inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+                outputTokens: { total: 4, text: 4, reasoning: 0 },
+              },
+              warnings: [],
+            };
+          },
+          doStream: async () => {
+            const step = streamStep;
+            streamStep += 1;
+            if (step === 0) {
+              return {
+                stream: simulateReadableStream({
+                  chunks: [
+                    {
+                      type: 'tool-call',
+                      toolCallId: 'tc_doc_1',
+                      toolName: 'save_collection_document',
+                      input: JSON.stringify({
+                        title: '深夜随笔',
+                        content_markdown: '# 深夜随笔\n\n留一盏小灯。',
+                      }),
+                    },
+                    {
+                      type: 'finish',
+                      finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
+                      usage: {
+                        inputTokens: { total: 20, noCache: 20, cacheRead: 0, cacheWrite: 0 },
+                        outputTokens: { total: 10, text: 10, reasoning: 0 },
+                      },
+                    },
+                  ],
+                }),
+              };
+            }
+            return {
+              stream: simulateReadableStream({
+                chunks: [
+                  { type: 'text-start', id: 't1' },
+                  { type: 'text-delta', id: 't1', delta: '写好了，已经存入收藏里的《深夜随笔》。' },
+                  { type: 'text-end', id: 't1' },
+                  {
+                    type: 'finish',
+                    finishReason: { unified: 'stop', raw: 'stop' },
+                    usage: {
+                      inputTokens: { total: 30, noCache: 20, cacheRead: 10, cacheWrite: 0 },
+                      outputTokens: { total: 12, text: 12, reasoning: 0 },
+                    },
+                  },
+                ],
+              }),
+            };
+          },
+        }),
+    });
+
+    try {
+      const runStore = new RunStore(db);
+      const steward = new MemorySteward(db, gateway);
+      const projector = new IdentityAndMarkdownProjector(db, steward);
+      const router = new DualModeTurnRouter(db, runStore, steward, gateway, undefined, undefined, {
+        dataDir: dir,
+        projector,
+      });
+
+      const outcome = await router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '写一篇文章放进收藏',
+      });
+      expect(outcome.kind).toBe('direct_reply');
+
+      const docs = db
+        .prepare('SELECT title, artifact_kind FROM library_items WHERE deleted_at IS NULL')
+        .all() as Array<{ title: string; artifact_kind: string }>;
+      expect(docs).toHaveLength(1);
+      expect(docs[0]?.title).toBe('深夜随笔');
+      expect(docs[0]?.artifact_kind).toBe('markdown');
+
+      const boards = db.prepare('SELECT id FROM boards').all();
+      expect(boards).toHaveLength(0);
+
+      const runs = db.prepare('SELECT id, title, status FROM runs').all() as Array<{
+        id: string;
+        title: string;
+        status: string;
+      }>;
+      expect(runs.length).toBeGreaterThanOrEqual(1);
+      expect(runs[0]?.status).toBe('completed');
+      expect(runs[0]?.title).toContain('写就文档');
+
+      // 3. Steward pre-filter skips trivial confirmation without hitting gateway
+      let llmCalledForTrivial = false;
+      const countingGateway = new ModelGateway({
+        db,
+        vault,
+        catalog: gateway.getCatalog(),
+        resolveLanguageModel: () =>
+          new MockLanguageModelV4({
+            doGenerate: async () => {
+              llmCalledForTrivial = true;
+              return {
+                content: [{ type: 'text', text: '[]' }],
+                finishReason: { unified: 'stop', raw: 'stop' },
+                usage: {
+                  inputTokens: { total: 5, noCache: 5, cacheRead: 0, cacheWrite: 0 },
+                  outputTokens: { total: 2, text: 2, reasoning: 0 },
+                },
+                warnings: [],
+              };
+            },
+          }),
+      });
+      const trivialSteward = new MemorySteward(db, countingGateway);
+      const trivialRes = await trivialSteward.processTurnAsync({
+        traceId: 'tr_trivial',
+        threadId: 'thread_main',
+        messageId: 'm_triv',
+        userText: '先不设提醒',
+      });
+      expect(trivialRes.extractedClaims).toHaveLength(0);
+      expect(llmCalledForTrivial).toBe(false);
+
+      // 4. 400 retry fallback without providerOptions succeeds cleanly
+      await new Promise((r) => setTimeout(r, 25));
+      providerOptsAttempted = 0;
+      const fallbackRes = await gateway.generateText({
+        tier: 'fast_cheap',
+        scenario: 'steward',
+        plane: 'steward',
+        traceId: 'tr_400',
+        prompt: 'Test 400 fallback',
+      });
+      expect(providerOptsAttempted).toBe(1);
+      expect(fallbackRes.text).toBe('[]');
+
+      // 5. MEMORY.md projects core claims in chronological ascending order for KV prefix stability
+      steward.upsertClaim({
+        topic: 'fact',
+        tier: 'core',
+        text: '较早沉淀的事实',
+        sourceQuote: '较早沉淀的事实',
+        actor: 'steward',
+        nowIso: '2026-12-01T08:00:00.000Z',
+      });
+      steward.upsertClaim({
+        topic: 'fact',
+        tier: 'core',
+        text: '后来新增的事实',
+        sourceQuote: '后来新增的事实',
+        actor: 'steward',
+        nowIso: '2026-12-10T08:00:00.000Z',
+      });
+      const synced = projector.syncThreeIdentityDocs();
+      const memoryDoc = synced.find((d) => d.doc_key === 'MEMORY.md')?.content_md ?? '';
+      expect(memoryDoc.indexOf('较早沉淀的事实')).toBeLessThan(memoryDoc.indexOf('后来新增的事实'));
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

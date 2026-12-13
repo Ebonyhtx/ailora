@@ -13,6 +13,7 @@ import type {
 } from '../lib/types.js';
 
 export interface ChatStreamProps {
+  readonly threadId: string;
   readonly messages: readonly MessageRecord[];
   readonly streamingText: string | null;
   readonly copy: CopyBundle;
@@ -21,6 +22,7 @@ export interface ChatStreamProps {
   readonly chapterDate: string;
   readonly highlightedMessageId?: string | null | undefined;
   readonly scrollTarget?: { readonly id: string; readonly seq: number } | null | undefined;
+  readonly onScrollTargetHandled?: (() => void) | undefined;
   readonly onResolveChoice: (messageId: string, label: string, selectedIds: string[]) => void;
   readonly onApproveSlip: (
     messageId: string,
@@ -57,6 +59,7 @@ function parseContentJson(raw: string): ParsedDialogueOrSlip {
 }
 
 export function ChatStream({
+  threadId,
   messages,
   streamingText,
   copy,
@@ -65,6 +68,7 @@ export function ChatStream({
   chapterDate,
   highlightedMessageId,
   scrollTarget,
+  onScrollTargetHandled,
   onResolveChoice,
   onApproveSlip,
   onSelectThemeFromSlip,
@@ -103,6 +107,9 @@ export function ChatStream({
     overscan: 6,
   });
 
+  const virtualItems = rowVirtualizer.getVirtualItems();
+  const totalVirtualSize = rowVirtualizer.getTotalSize();
+
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -114,7 +121,7 @@ export function ChatStream({
   useEffect(() => {
     nearBottomRef.current = true;
     setShowScrollDown(false);
-  }, [chapterDate]);
+  }, [threadId, chapterDate]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -123,31 +130,51 @@ export function ChatStream({
       el.scrollTop = el.scrollHeight;
       setShowScrollDown(false);
     }
-  }, [visibleItems.length, streamingText, scrollTarget]);
+  }, [threadId, visibleItems.length, totalVirtualSize, streamingText, scrollTarget]);
 
   const jumpToBottom = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
     nearBottomRef.current = true;
     setShowScrollDown(false);
-    if (typeof el.scrollTo === 'function') {
-      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-    } else {
-      el.scrollTop = el.scrollHeight;
+    if (visibleItems.length > 0 && virtualItems.length > 0) {
+      rowVirtualizer.scrollToIndex(visibleItems.length - 1, { align: 'end' });
     }
-  }, []);
+    const snap = () => {
+      el.scrollTop = el.scrollHeight;
+      setShowScrollDown(false);
+    };
+    snap();
+    window.requestAnimationFrame(() => {
+      snap();
+      window.setTimeout(snap, 60);
+    });
+  }, [rowVirtualizer, virtualItems.length, visibleItems.length]);
 
   useEffect(() => {
     if (!scrollTarget) return;
     const idx = visibleItems.findIndex((m) => m.id === scrollTarget.id);
     if (idx >= 0) {
       rowVirtualizer.scrollToIndex(idx, { align: 'center', behavior: 'smooth' });
-      window.setTimeout(() => {
+      const t1 = window.setTimeout(() => {
         const node = scrollRef.current?.querySelector(`[data-message-id="${scrollTarget.id}"]`);
         node?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
       }, 60);
+      const t2 = window.setTimeout(() => {
+        onScrollTargetHandled?.();
+      }, 350);
+      return () => {
+        window.clearTimeout(t1);
+        window.clearTimeout(t2);
+      };
     }
-  }, [scrollTarget, visibleItems, rowVirtualizer]);
+    const tClear = window.setTimeout(() => {
+      onScrollTargetHandled?.();
+    }, 350);
+    return () => {
+      window.clearTimeout(tClear);
+    };
+  }, [onScrollTargetHandled, rowVirtualizer, scrollTarget, visibleItems]);
 
   const dismissSoon = (msgId: string) => {
     setDismissedIds((prev) => new Set([...prev, msgId]));
@@ -166,7 +193,6 @@ export function ChatStream({
     }
   }, [chapterDate, locale, timezone]);
 
-  const virtualItems = rowVirtualizer.getVirtualItems();
   const usePlainFallback = virtualItems.length === 0 && visibleItems.length > 0;
 
   const renderRow = (msg: MessageRecord, index: number, absoluteTop?: number) => {
@@ -465,7 +491,7 @@ export function ChatStream({
         ) : (
           <div
             style={{
-              height: `${rowVirtualizer.getTotalSize()}px`,
+              height: `${totalVirtualSize}px`,
               width: '100%',
               position: 'relative',
             }}

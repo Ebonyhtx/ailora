@@ -288,6 +288,20 @@ export const ailoraApi = {
     return requestJson('/api/requests');
   },
 
+  resolveCard(
+    id: string,
+    input: {
+      selected_value?: string | undefined;
+      selected_label?: string | undefined;
+      status?: 'approved' | 'denied' | undefined;
+    },
+  ): Promise<{ ok: boolean; id: string; thread_id: string; status: string }> {
+    return requestJson(`/api/cards/${encodeURIComponent(id)}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
   decideApproval(
     id: string,
     input: {

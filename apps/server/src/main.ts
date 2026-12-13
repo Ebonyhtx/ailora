@@ -19,6 +19,7 @@ import {
   AttentionTriageEngine,
   IdentityAndMarkdownProjector,
   MemorySteward,
+  runNightlyHousekeeping,
 } from './steward/index.js';
 import {
   AuthAndPairingService,
@@ -50,6 +51,7 @@ export function startAiloraServer(
   const redactor = new SecretRedactor();
   const logger = createAiloraLogger({
     level: config.logLevel,
+    logDir: join(config.dataDir, 'logs'),
     redactValue: (val) => redactor.redactValue(val),
   });
 
@@ -119,6 +121,11 @@ export function startAiloraServer(
   const steward = new MemorySteward(db, gateway);
   const projector = new IdentityAndMarkdownProjector(db, steward);
   const triage = new AttentionTriageEngine(db);
+  try {
+    runNightlyHousekeeping({ db, dataDir: config.dataDir });
+  } catch (err) {
+    logger.warn({ err }, 'housekeeping.startup_failed');
+  }
   projector.syncThreeIdentityDocs();
 
   const auth = new AuthAndPairingService(db);
@@ -193,6 +200,27 @@ export function startAiloraServer(
   }, 15_000);
   maintenanceInterval.unref?.();
 
+  const housekeepingInterval = setInterval(
+    () => {
+      try {
+        const report = runNightlyHousekeeping({ db, dataDir: config.dataDir });
+        if (
+          report.expiredClaims > 0 ||
+          report.deduplicatedClaims > 0 ||
+          report.demotedCoreClaims > 0
+        ) {
+          projector.syncThreeIdentityDocs();
+          wsHub.flushPendingEvents();
+        }
+        logger.info({ report }, 'steward.housekeeping.completed');
+      } catch (err) {
+        logger.warn({ err }, 'steward.housekeeping.failed');
+      }
+    },
+    60 * 60 * 1000,
+  );
+  housekeepingInterval.unref?.();
+
   logger.info(
     { host: config.host, port: config.port, env: config.nodeEnv },
     'ailora.core.listening',
@@ -204,6 +232,7 @@ export function startAiloraServer(
     async stop() {
       clearInterval(pingInterval);
       clearInterval(maintenanceInterval);
+      clearInterval(housekeepingInterval);
       await new Promise<void>((resolve) => server.close(() => resolve()));
       vault.lock();
       redactor.clearSecrets();

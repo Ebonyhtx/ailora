@@ -70,6 +70,7 @@ export interface GenerateChatRequest {
   readonly onStepFinish?: ((step: { readonly toolNames: readonly string[] }) => void) | undefined;
   readonly maxOutputTokens?: number | undefined;
   readonly temperature?: number | undefined;
+  readonly disableReasoning?: boolean | undefined;
   readonly abortSignal?: AbortSignal | undefined;
 }
 
@@ -507,29 +508,47 @@ export class ModelGateway {
         const startedAt = Date.now();
         try {
           const model = await this.getLanguageModel(candidate);
-          const providerOptions = buildProviderOptionsForRoute(candidate);
-          const result = await generateText({
-            model,
-            ...(req.messages && req.messages.length > 0
-              ? { messages: req.messages }
-              : { prompt: req.prompt ?? '' }),
-            maxRetries: 0,
-            ...(req.system !== undefined ? { system: req.system } : {}),
-            ...(req.tools !== undefined
-              ? { tools: req.tools, stopWhen: stepCountIs(req.maxSteps ?? 6) }
-              : {}),
-            ...(req.onStepFinish !== undefined
-              ? {
-                  onStepFinish: (step) => {
-                    req.onStepFinish?.({ toolNames: extractStepToolNames(step) });
-                  },
-                }
-              : {}),
-            ...(providerOptions !== undefined ? { providerOptions } : {}),
-            ...(req.maxOutputTokens !== undefined ? { maxOutputTokens: req.maxOutputTokens } : {}),
-            ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
-            ...(req.abortSignal !== undefined ? { abortSignal: req.abortSignal } : {}),
-          });
+          const effectiveCandidate = req.disableReasoning
+            ? { ...candidate, reasoningEffort: 'off' as const }
+            : candidate;
+          const providerOptions = buildProviderOptionsForRoute(effectiveCandidate);
+          const executeOnce = (opts: typeof providerOptions) =>
+            generateText({
+              model,
+              ...(req.messages && req.messages.length > 0
+                ? { messages: req.messages }
+                : { prompt: req.prompt ?? '' }),
+              maxRetries: 0,
+              ...(req.system !== undefined ? { system: req.system } : {}),
+              ...(req.tools !== undefined
+                ? { tools: req.tools, stopWhen: stepCountIs(req.maxSteps ?? 6) }
+                : {}),
+              ...(req.onStepFinish !== undefined
+                ? {
+                    onStepFinish: (step) => {
+                      req.onStepFinish?.({ toolNames: extractStepToolNames(step) });
+                    },
+                  }
+                : {}),
+              ...(opts !== undefined ? { providerOptions: opts } : {}),
+              ...(req.maxOutputTokens !== undefined
+                ? { maxOutputTokens: req.maxOutputTokens }
+                : {}),
+              ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
+              ...(req.abortSignal !== undefined ? { abortSignal: req.abortSignal } : {}),
+            });
+
+          let result;
+          try {
+            result = await executeOnce(providerOptions);
+          } catch (innerErr) {
+            const innerClassified = classifyModelError(innerErr, req.traceId);
+            if (providerOptions !== undefined && innerClassified.httpStatus === 400) {
+              result = await executeOnce(undefined);
+            } else {
+              throw innerErr;
+            }
+          }
 
           const latencyMs = Math.max(0, Date.now() - startedAt);
           const tokens = normalizeUsage(result.totalUsage);
@@ -612,7 +631,10 @@ export class ModelGateway {
 
     const startedAt = Date.now();
     const model = await this.getLanguageModel(primary);
-    const providerOptions = buildProviderOptionsForRoute(primary);
+    const effectivePrimary = req.disableReasoning
+      ? { ...primary, reasoningEffort: 'off' as const }
+      : primary;
+    const providerOptions = buildProviderOptionsForRoute(effectivePrimary);
 
     const streamResult = streamText({
       model,
