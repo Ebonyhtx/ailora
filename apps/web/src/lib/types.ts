@@ -315,8 +315,22 @@ export interface CharacterViewState {
 }
 
 export type ProviderKind = 'openai' | 'anthropic' | 'google' | 'openai_compatible';
+export type ApiProtocol =
+  'openai_responses' | 'openai_chat' | 'anthropic_messages' | 'google_genai';
+export type ModelKind = 'chat' | 'embedding' | 'image';
+export type ModelScenario = 'dialogue' | 'creation' | 'steward' | 'watch' | 'quick';
 export type ReasoningEffort = 'default' | 'off' | 'low' | 'medium' | 'high';
 export type FontScale = 'compact' | 'comfortable' | 'large';
+
+export interface ModelCapabilities {
+  readonly vision?: boolean | undefined;
+  readonly pdf?: boolean | undefined;
+  readonly audio?: boolean | undefined;
+  readonly video?: boolean | undefined;
+  readonly tools?: boolean | undefined;
+  readonly reasoning?: boolean | undefined;
+  readonly promptCaching?: boolean | undefined;
+}
 
 export interface UiPrefs {
   readonly font_scale: FontScale;
@@ -331,6 +345,11 @@ export interface ModelRouteConfig {
   readonly credentialHandle: string;
   readonly baseUrl?: string | undefined;
   readonly allowPrivateHost?: boolean | undefined;
+  readonly apiProtocol?: ApiProtocol | undefined;
+  readonly modelKind?: ModelKind | undefined;
+  readonly contextWindow?: number | undefined;
+  readonly maxOutputTokens?: number | undefined;
+  readonly capabilities?: ModelCapabilities | undefined;
   readonly reasoningEffort?: ReasoningEffort | undefined;
   readonly inputCostPer1M: number;
   readonly outputCostPer1M: number;
@@ -344,6 +363,11 @@ export interface ModelProfile {
   readonly credentialHandle: string;
   readonly baseUrl?: string | undefined;
   readonly allowPrivateHost?: boolean | undefined;
+  readonly apiProtocol?: ApiProtocol | undefined;
+  readonly modelKind?: ModelKind | undefined;
+  readonly contextWindow?: number | undefined;
+  readonly maxOutputTokens?: number | undefined;
+  readonly capabilities?: ModelCapabilities | undefined;
   readonly reasoningEffort?: ReasoningEffort | undefined;
   readonly inputCostPer1M: number;
   readonly outputCostPer1M: number;
@@ -360,6 +384,7 @@ export interface ScenarioAssignments {
 
 export interface MediaGenerationConfig {
   readonly enabled: boolean;
+  readonly profileId?: string | undefined;
   readonly provider: 'openai' | 'openai_compatible';
   readonly modelId: string;
   readonly credentialHandle: string;
@@ -371,6 +396,8 @@ export interface ModelStudioConfig {
   readonly profiles: readonly ModelProfile[];
   readonly defaultProfileId: string | null;
   readonly assignments: ScenarioAssignments;
+  readonly scenarioReasoning?:
+    Readonly<Partial<Record<ModelScenario, ReasoningEffort>>> | undefined;
   readonly mediaGeneration?: MediaGenerationConfig | null | undefined;
 }
 

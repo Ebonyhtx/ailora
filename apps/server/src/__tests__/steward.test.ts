@@ -18,6 +18,8 @@ import {
   AttentionTriageEngine,
   IdentityAndMarkdownProjector,
   MemorySteward,
+  ThreadCompactor,
+  estimateTextTokens,
   runNightlyHousekeeping,
 } from '../steward/index.js';
 import { SealedVault } from '../vault/index.js';
@@ -249,6 +251,127 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       expect(triage.getCapsuleItems().length).toBe(1);
     } finally {
       db.close();
+    }
+  });
+
+  it('assesses thread budget and appends incremental summaries in ThreadCompactor without deleting messages', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-compact-'));
+    try {
+      runMigrations(db);
+      const vault = new SealedVault(join(dir, 'vault.enc'));
+      vault.create('compact-test-master-key-123');
+
+      const insertMsg = db.prepare(
+        `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+         VALUES (?, 'thread_main', ?, ?, ?)`,
+      );
+      withImmediateTx(db, () => {
+        for (let i = 1; i <= 16; i += 1) {
+          const role = i % 2 === 1 ? 'user' : 'ailora';
+          const text = `第 ${i} 轮：${'长期记录与茶席安排细节 '.repeat(36)}`;
+          insertMsg.run(
+            `m_c_${String(i).padStart(2, '0')}`,
+            role,
+            JSON.stringify({ text }),
+            `2026-12-12T10:${String(i).padStart(2, '0')}:00.000Z`,
+          );
+        }
+      });
+
+      expect(estimateTextTokens('你好 world')).toBeGreaterThan(2);
+
+      const gateway = new ModelGateway({
+        db,
+        vault,
+        catalog: {
+          fast_cheap: [
+            {
+              provider: 'openai',
+              modelId: 'gpt-4o-mini',
+              credentialHandle: 'cred://openai',
+              inputCostPer1M: 0.15,
+              outputCostPer1M: 0.6,
+            },
+          ],
+        },
+        resolveLanguageModel: () =>
+          new MockLanguageModelV4({
+            doGenerate: async () => ({
+              content: [
+                {
+                  type: 'text',
+                  text: '### 对话摘要\n- 确认保留全部历史消息\n- 茶席日程已对齐',
+                },
+              ],
+              finishReason: { unified: 'stop', raw: 'stop' },
+              usage: {
+                inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 },
+                outputTokens: { total: 30, text: 30, reasoning: 0 },
+              },
+              warnings: [],
+            }),
+          }),
+      });
+
+      const compactor = new ThreadCompactor(db, gateway);
+      const budgetBefore = compactor.assessThreadBudget('thread_main', 8_192);
+      expect(budgetBefore.uncompactedCount).toBe(16);
+      expect(budgetBefore.shouldCompactSoft).toBe(true);
+      expect(budgetBefore.shouldCompactHard).toBe(true);
+
+      const res1 = await compactor.compactThread({
+        threadId: 'thread_main',
+        traceId: 'tr_compact_1',
+        contextWindow: 8_192,
+        keepRecentCount: 6,
+        nowIso: '2026-12-12T11:00:00.000Z',
+      });
+      expect(res1.compacted).toBe(true);
+      expect(res1.compactedMessageCount).toBe(10);
+      expect(res1.upToMessageId).toBe('m_c_10');
+
+      const totalMessages = (
+        db.prepare(`SELECT COUNT(*) AS c FROM messages WHERE thread_id = 'thread_main'`).get() as {
+          c: number;
+        }
+      ).c;
+      expect(totalMessages).toBe(16);
+
+      const budgetAfter = compactor.assessThreadBudget('thread_main', 8_192);
+      expect(budgetAfter.uncompactedCount).toBe(6);
+
+      // Offline extractive fallback without gateway appends a second folded summary
+      withImmediateTx(db, () => {
+        for (let i = 17; i <= 40; i += 1) {
+          insertMsg.run(
+            `m_c_${String(i).padStart(2, '0')}`,
+            i % 2 === 1 ? 'user' : 'ailora',
+            JSON.stringify({ text: `后续补充内容 #${i}` }),
+            `2026-12-12T12:${String(i).padStart(2, '0')}:00.000Z`,
+          );
+        }
+      });
+
+      const offlineCompactor = new ThreadCompactor(db);
+      const res2 = await offlineCompactor.maybeCompactThreadAsync({
+        threadId: 'thread_main',
+        traceId: 'tr_compact_2',
+        contextWindow: 128_000,
+      });
+      expect(res2.compacted).toBe(true);
+
+      const summaries = db
+        .prepare(
+          `SELECT id, up_to_message_id, summary_md FROM thread_summaries WHERE thread_id = 'thread_main' ORDER BY rowid ASC`,
+        )
+        .all() as Array<{ id: string; up_to_message_id: string; summary_md: string }>;
+      expect(summaries).toHaveLength(2);
+      expect(summaries[1]?.summary_md).toContain('确认保留全部历史消息');
+      expect(summaries[1]?.summary_md).toContain('后续补充内容');
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

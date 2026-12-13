@@ -4,12 +4,38 @@ import { z } from 'zod';
 import { AiloraError, CredentialHandleSchema, safeJsonParse } from '@ailora/protocol';
 import { appendAuditLog, withImmediateTx } from '../db/index.js';
 import { validateOutboundUrl } from '../vault/index.js';
-import type { ModelRouteCandidate, ModelTier, ReasoningEffort, TierCatalog } from './catalog.js';
+import type {
+  ApiProtocol,
+  ModelCapabilities,
+  ModelKind,
+  ModelRouteCandidate,
+  ModelTier,
+  ReasoningEffort,
+  TierCatalog,
+} from './catalog.js';
 
 export const CATALOG_META_KEY = 'llm_catalog_v1';
 export const MODEL_PROFILES_META_KEY = 'llm_profiles_v1';
 
 export const ReasoningEffortSchema = z.enum(['default', 'off', 'low', 'medium', 'high']);
+export const ApiProtocolSchema = z.enum([
+  'openai_responses',
+  'openai_chat',
+  'anthropic_messages',
+  'google_genai',
+]);
+export const ModelKindSchema = z.enum(['chat', 'embedding', 'image']);
+export const ModelCapabilitiesSchema = z
+  .object({
+    vision: z.boolean().optional(),
+    pdf: z.boolean().optional(),
+    audio: z.boolean().optional(),
+    video: z.boolean().optional(),
+    tools: z.boolean().optional(),
+    reasoning: z.boolean().optional(),
+    promptCaching: z.boolean().optional(),
+  })
+  .strict();
 
 export const ModelRouteCandidateSchema = z
   .object({
@@ -18,6 +44,11 @@ export const ModelRouteCandidateSchema = z
     credentialHandle: CredentialHandleSchema,
     baseUrl: z.string().url().optional(),
     allowPrivateHost: z.boolean().optional(),
+    apiProtocol: ApiProtocolSchema.optional(),
+    modelKind: ModelKindSchema.optional(),
+    contextWindow: z.number().int().min(1024).max(4_000_000).optional(),
+    maxOutputTokens: z.number().int().min(128).max(256_000).optional(),
+    capabilities: ModelCapabilitiesSchema.optional(),
     reasoningEffort: ReasoningEffortSchema.optional(),
     inputCostPer1M: z.number().nonnegative().default(0),
     outputCostPer1M: z.number().nonnegative().default(0),
@@ -52,6 +83,11 @@ export const ModelProfileSchema = z
     credentialHandle: CredentialHandleSchema,
     baseUrl: z.string().url().optional(),
     allowPrivateHost: z.boolean().optional(),
+    apiProtocol: ApiProtocolSchema.optional(),
+    modelKind: ModelKindSchema.optional(),
+    contextWindow: z.number().int().min(1024).max(4_000_000).optional(),
+    maxOutputTokens: z.number().int().min(128).max(256_000).optional(),
+    capabilities: ModelCapabilitiesSchema.optional(),
     reasoningEffort: ReasoningEffortSchema.optional(),
     inputCostPer1M: z.number().nonnegative().default(0),
     outputCostPer1M: z.number().nonnegative().default(0),
@@ -80,9 +116,20 @@ export const ScenarioAssignmentsSchema = z
   })
   .strict();
 
+export const ScenarioReasoningSchema = z
+  .object({
+    dialogue: ReasoningEffortSchema.optional(),
+    creation: ReasoningEffortSchema.optional(),
+    steward: ReasoningEffortSchema.optional(),
+    watch: ReasoningEffortSchema.optional(),
+    quick: ReasoningEffortSchema.optional(),
+  })
+  .strict();
+
 export const MediaGenerationConfigSchema = z
   .object({
     enabled: z.boolean().default(false),
+    profileId: z.string().min(1).max(64).optional(),
     provider: z.enum(['openai', 'openai_compatible']).default('openai_compatible'),
     modelId: z.string().min(1).max(160),
     credentialHandle: CredentialHandleSchema,
@@ -98,13 +145,30 @@ export const ModelStudioConfigSchema = z
     profiles: z.array(ModelProfileSchema).max(32),
     defaultProfileId: z.string().min(1).max(64).nullable(),
     assignments: ScenarioAssignmentsSchema,
+    scenarioReasoning: ScenarioReasoningSchema.optional(),
     mediaGeneration: MediaGenerationConfigSchema.nullable().optional(),
   })
   .strict();
 
 export type ModelStudioConfig = z.infer<typeof ModelStudioConfigSchema>;
 
+function normalizeCapabilities(
+  caps: z.input<typeof ModelCapabilitiesSchema> | undefined,
+): ModelCapabilities | undefined {
+  if (!caps) return undefined;
+  return {
+    ...(caps.vision !== undefined ? { vision: caps.vision } : {}),
+    ...(caps.pdf !== undefined ? { pdf: caps.pdf } : {}),
+    ...(caps.audio !== undefined ? { audio: caps.audio } : {}),
+    ...(caps.video !== undefined ? { video: caps.video } : {}),
+    ...(caps.tools !== undefined ? { tools: caps.tools } : {}),
+    ...(caps.reasoning !== undefined ? { reasoning: caps.reasoning } : {}),
+    ...(caps.promptCaching !== undefined ? { promptCaching: caps.promptCaching } : {}),
+  };
+}
+
 function normalizeCandidate(r: z.input<typeof ModelRouteCandidateSchema>): ModelRouteCandidate {
+  const normalizedCaps = normalizeCapabilities(r.capabilities);
   return {
     provider: r.provider,
     modelId: r.modelId,
@@ -113,6 +177,11 @@ function normalizeCandidate(r: z.input<typeof ModelRouteCandidateSchema>): Model
     outputCostPer1M: r.outputCostPer1M ?? 0,
     ...(r.baseUrl !== undefined ? { baseUrl: r.baseUrl } : {}),
     ...(r.allowPrivateHost !== undefined ? { allowPrivateHost: r.allowPrivateHost } : {}),
+    ...(r.apiProtocol !== undefined ? { apiProtocol: r.apiProtocol as ApiProtocol } : {}),
+    ...(r.modelKind !== undefined ? { modelKind: r.modelKind as ModelKind } : {}),
+    ...(r.contextWindow !== undefined ? { contextWindow: r.contextWindow } : {}),
+    ...(r.maxOutputTokens !== undefined ? { maxOutputTokens: r.maxOutputTokens } : {}),
+    ...(normalizedCaps !== undefined ? { capabilities: normalizedCaps } : {}),
     ...(r.reasoningEffort !== undefined
       ? { reasoningEffort: r.reasoningEffort as ReasoningEffort }
       : {}),
@@ -156,6 +225,11 @@ export function synthesizeStudioFromCatalog(catalog: TierCatalog): ModelStudioCo
       reasoningEffort: c.reasoningEffort ?? 'default',
       ...(c.baseUrl !== undefined ? { baseUrl: c.baseUrl } : {}),
       ...(c.allowPrivateHost !== undefined ? { allowPrivateHost: c.allowPrivateHost } : {}),
+      ...(c.apiProtocol !== undefined ? { apiProtocol: c.apiProtocol } : {}),
+      ...(c.modelKind !== undefined ? { modelKind: c.modelKind } : {}),
+      ...(c.contextWindow !== undefined ? { contextWindow: c.contextWindow } : {}),
+      ...(c.maxOutputTokens !== undefined ? { maxOutputTokens: c.maxOutputTokens } : {}),
+      ...(c.capabilities !== undefined ? { capabilities: c.capabilities } : {}),
       ...(c.cacheReadCostPer1M !== undefined ? { cacheReadCostPer1M: c.cacheReadCostPer1M } : {}),
     });
     return id;

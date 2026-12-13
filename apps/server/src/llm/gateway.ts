@@ -21,7 +21,12 @@ import {
   createLanguageModelForRoute,
   createLanguageModelWithSecret,
   estimateCostUsd,
+  inferModelCapabilities,
+  resolveApiProtocol,
+  type ApiProtocol,
+  type InferredModelMeta,
   type ModelRouteCandidate,
+  type ModelScenario,
   type ModelTier,
   type ProviderKind,
   type ReasoningEffort,
@@ -39,7 +44,7 @@ import {
 import { OtelGenAiAdapter } from './otel-adapter.js';
 
 export type ServerPlane = 'interaction' | 'orchestrator' | 'capabilities' | 'steward';
-export type ModelScenario = 'dialogue' | 'creation' | 'steward' | 'watch' | 'quick';
+export type { ModelScenario };
 
 export interface ModelGatewayOptions {
   readonly db: DatabaseSync;
@@ -71,6 +76,7 @@ export interface GenerateChatRequest {
   readonly maxOutputTokens?: number | undefined;
   readonly temperature?: number | undefined;
   readonly disableReasoning?: boolean | undefined;
+  readonly cacheKey?: string | undefined;
   readonly abortSignal?: AbortSignal | undefined;
 }
 
@@ -81,6 +87,8 @@ export interface GenerateChatResponse {
   readonly inputTokens: number;
   readonly outputTokens: number;
   readonly cacheReadTokens: number;
+  readonly cacheWriteTokens?: number | undefined;
+  readonly reasoningTokens?: number | undefined;
   readonly costUsd: number;
   readonly latencyMs: number;
 }
@@ -124,6 +132,7 @@ export interface UsageSummaryRow {
 export interface TestProfileInput {
   readonly profileId?: string | undefined;
   readonly provider?: ProviderKind | undefined;
+  readonly apiProtocol?: ApiProtocol | undefined;
   readonly modelId?: string | undefined;
   readonly credentialHandle?: string | undefined;
   readonly apiKey?: string | undefined;
@@ -136,12 +145,70 @@ function normalizeUsage(usage: LanguageModelUsage | undefined): {
   readonly inputTokens: number;
   readonly outputTokens: number;
   readonly cacheReadTokens: number;
+  readonly cacheWriteTokens: number;
+  readonly reasoningTokens: number;
 } {
   return {
     inputTokens: usage?.inputTokens ?? 0,
     outputTokens: usage?.outputTokens ?? 0,
     cacheReadTokens: usage?.inputTokenDetails?.cacheReadTokens ?? 0,
+    cacheWriteTokens: usage?.inputTokenDetails?.cacheWriteTokens ?? 0,
+    reasoningTokens: usage?.outputTokenDetails?.reasoningTokens ?? 0,
   };
+}
+
+export function applyProviderCacheHints(
+  route: Pick<ModelRouteCandidate, 'provider' | 'modelId' | 'apiProtocol' | 'capabilities'>,
+  system: string | undefined,
+  messages: ModelMessage[] | undefined,
+): {
+  readonly system: string | undefined;
+  readonly messages: ModelMessage[] | undefined;
+} {
+  if (!messages || messages.length === 0) {
+    return { system, messages };
+  }
+  const protocol = resolveApiProtocol(route.provider, route.apiProtocol);
+  const cachingEnabled = route.capabilities?.promptCaching ?? true;
+  if (protocol !== 'anthropic_messages' || !cachingEnabled) {
+    return { system, messages };
+  }
+
+  const annotated: ModelMessage[] = messages.map((m) => ({ ...m }));
+  let nextSystem = system;
+
+  if (nextSystem && nextSystem.length >= 1024) {
+    annotated.unshift({
+      role: 'system',
+      content: nextSystem,
+      providerOptions: {
+        anthropic: {
+          cacheControl: { type: 'ephemeral' },
+        },
+      },
+    });
+    nextSystem = undefined;
+  }
+
+  if (messages.length >= 4) {
+    const bpIdx = annotated.length - 2;
+    const bpMsg = annotated[bpIdx];
+    if (bpMsg) {
+      annotated[bpIdx] = {
+        ...bpMsg,
+        providerOptions: {
+          ...(bpMsg.providerOptions ?? {}),
+          anthropic: {
+            ...((bpMsg.providerOptions?.['anthropic'] as Record<string, unknown> | undefined) ??
+              {}),
+            cacheControl: { type: 'ephemeral' },
+          },
+        },
+      } as ModelMessage;
+    }
+  }
+
+  return { system: nextSystem, messages: annotated };
 }
 
 function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
@@ -231,8 +298,38 @@ export class ModelGateway {
   hasMediaGenerationReady(): boolean {
     const media = this.studioConfig.mediaGeneration;
     if (!media || !media.enabled) return false;
+    if (this.options.resolveLanguageModel) return true;
     if (!this.options.vault.isUnlocked) return false;
-    return this.options.vault.listHandles().includes(media.credentialHandle);
+    const linked = media.profileId
+      ? this.studioConfig.profiles.find((p) => p.id === media.profileId)
+      : undefined;
+    const handle = linked?.credentialHandle ?? media.credentialHandle;
+    return this.options.vault.listHandles().includes(handle);
+  }
+
+  getPrimaryRouteMeta(
+    scenario: ModelScenario,
+    fallbackTier: Exclude<ModelTier, 'embedding'> = 'balanced',
+  ): {
+    readonly route: ModelRouteCandidate | null;
+    readonly inferred: InferredModelMeta;
+  } {
+    let route: ModelRouteCandidate | undefined;
+    try {
+      route = this.getCandidatesForScenario(scenario, fallbackTier)[0];
+    } catch {
+      route = undefined;
+    }
+    if (!route) {
+      return {
+        route: null,
+        inferred: inferModelCapabilities({
+          provider: 'openai_compatible',
+          modelId: 'default-chat',
+        }),
+      };
+    }
+    return { route, inferred: inferModelCapabilities(route) };
   }
 
   unlockOrInitializeVault(masterKey: string): {
@@ -337,6 +434,7 @@ export class ModelGateway {
           credentialHandle: input.credentialHandle ?? `cred://${input.provider}`,
           inputCostPer1M: 0,
           outputCostPer1M: 0,
+          ...(input.apiProtocol !== undefined ? { apiProtocol: input.apiProtocol } : {}),
           ...(input.baseUrl?.trim() ? { baseUrl: input.baseUrl.trim() } : {}),
           ...(input.allowPrivateHost !== undefined
             ? { allowPrivateHost: input.allowPrivateHost }
@@ -426,11 +524,20 @@ export class ModelGateway {
     if (!media || !media.enabled) return null;
     if (!this.options.vault.isUnlocked) return null;
 
-    const apiKey = this.options.vault.getSecret(media.credentialHandle);
-    const rawBase = media.baseUrl?.trim() || 'https://api.openai.com/v1';
+    const linkedProfile = media.profileId
+      ? this.studioConfig.profiles.find((p) => p.id === media.profileId)
+      : undefined;
+    const resolvedHandle = linkedProfile?.credentialHandle ?? media.credentialHandle;
+    const resolvedModelId = media.modelId.trim() || linkedProfile?.modelId || 'dall-e-3';
+    const resolvedProvider = linkedProfile?.provider ?? media.provider;
+    const resolvedAllowPrivate = linkedProfile?.allowPrivateHost ?? media.allowPrivateHost ?? false;
+
+    const apiKey = this.options.vault.getSecret(resolvedHandle);
+    const rawBase =
+      media.baseUrl?.trim() || linkedProfile?.baseUrl?.trim() || 'https://api.openai.com/v1';
     const endpoint = `${rawBase.replace(/\/+$/, '')}/images/generations`;
     const host = new URL(endpoint).hostname.toLowerCase();
-    const allowedHosts = media.allowPrivateHost
+    const allowedHosts = resolvedAllowPrivate
       ? [...(this.options.allowPrivateEgressHosts ?? []), host]
       : (this.options.allowPrivateEgressHosts ?? []);
     await validateOutboundUrl(endpoint, { allowPrivateHosts: allowedHosts });
@@ -443,7 +550,7 @@ export class ModelGateway {
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
-        model: media.modelId,
+        model: resolvedModelId,
         prompt: params.prompt,
         n: 1,
         size: params.size ?? '512x512',
@@ -485,8 +592,8 @@ export class ModelGateway {
     this.recordUsageRow({
       runId: params.runId,
       plane: 'interaction',
-      provider: media.provider,
-      model: media.modelId,
+      provider: resolvedProvider,
+      model: resolvedModelId,
       inputTokens: 0,
       outputTokens: 1,
       cacheReadTokens: 0,
@@ -511,15 +618,18 @@ export class ModelGateway {
           const effectiveCandidate = req.disableReasoning
             ? { ...candidate, reasoningEffort: 'off' as const }
             : candidate;
-          const providerOptions = buildProviderOptionsForRoute(effectiveCandidate);
+          const providerOptions = buildProviderOptionsForRoute(effectiveCandidate, {
+            cacheKey: req.cacheKey,
+          });
+          const hinted = applyProviderCacheHints(effectiveCandidate, req.system, req.messages);
           const executeOnce = (opts: typeof providerOptions) =>
             generateText({
               model,
-              ...(req.messages && req.messages.length > 0
-                ? { messages: req.messages }
+              ...(hinted.messages && hinted.messages.length > 0
+                ? { messages: hinted.messages }
                 : { prompt: req.prompt ?? '' }),
               maxRetries: 0,
-              ...(req.system !== undefined ? { system: req.system } : {}),
+              ...(hinted.system !== undefined ? { system: hinted.system } : {}),
               ...(req.tools !== undefined
                 ? { tools: req.tools, stopWhen: stepCountIs(req.maxSteps ?? 6) }
                 : {}),
@@ -588,6 +698,8 @@ export class ModelGateway {
             inputTokens: tokens.inputTokens,
             outputTokens: tokens.outputTokens,
             cacheReadTokens: tokens.cacheReadTokens,
+            cacheWriteTokens: tokens.cacheWriteTokens,
+            reasoningTokens: tokens.reasoningTokens,
             costUsd,
             latencyMs,
           };
@@ -634,15 +746,18 @@ export class ModelGateway {
     const effectivePrimary = req.disableReasoning
       ? { ...primary, reasoningEffort: 'off' as const }
       : primary;
-    const providerOptions = buildProviderOptionsForRoute(effectivePrimary);
+    const providerOptions = buildProviderOptionsForRoute(effectivePrimary, {
+      cacheKey: req.cacheKey,
+    });
+    const hinted = applyProviderCacheHints(effectivePrimary, req.system, req.messages);
 
     const streamResult = streamText({
       model,
-      ...(req.messages && req.messages.length > 0
-        ? { messages: req.messages }
+      ...(hinted.messages && hinted.messages.length > 0
+        ? { messages: hinted.messages }
         : { prompt: req.prompt ?? '' }),
       maxRetries: 0,
-      ...(req.system !== undefined ? { system: req.system } : {}),
+      ...(hinted.system !== undefined ? { system: hinted.system } : {}),
       ...(req.tools !== undefined
         ? { tools: req.tools, stopWhen: stepCountIs(req.maxSteps ?? 6) }
         : {}),
@@ -704,6 +819,8 @@ export class ModelGateway {
             inputTokens: tokens.inputTokens,
             outputTokens: tokens.outputTokens,
             cacheReadTokens: tokens.cacheReadTokens,
+            cacheWriteTokens: tokens.cacheWriteTokens,
+            reasoningTokens: tokens.reasoningTokens,
             costUsd,
             latencyMs,
           };
@@ -837,25 +954,41 @@ export class ModelGateway {
     scenario: ModelScenario,
     fallbackTier: Exclude<ModelTier, 'embedding'>,
   ): readonly ModelRouteCandidate[] {
+    const scenarioReasoning =
+      this.studioConfig.scenarioReasoning?.[scenario] ??
+      (scenario === 'steward' || scenario === 'quick' ? 'off' : undefined);
+
+    const applyScenarioReasoning = (c: ModelRouteCandidate): ModelRouteCandidate => {
+      if (!scenarioReasoning) return c;
+      if (scenario === 'steward' || scenario === 'quick') {
+        return { ...c, reasoningEffort: scenarioReasoning };
+      }
+      return c.reasoningEffort && c.reasoningEffort !== 'default'
+        ? c
+        : { ...c, reasoningEffort: scenarioReasoning };
+    };
+
     const assignedId =
       this.studioConfig.assignments[scenario] ?? this.studioConfig.defaultProfileId;
     if (assignedId && this.studioConfig.profiles.length > 0) {
       const assigned = this.studioConfig.profiles.find((p) => p.id === assignedId);
       if (assigned) {
         const tierFallbacks = this.getCandidates(fallbackTier);
-        const primary = profileToCandidate(assigned);
+        const primary = applyScenarioReasoning(profileToCandidate(assigned));
         return [
           primary,
-          ...tierFallbacks.filter(
-            (c) =>
-              c.modelId !== primary.modelId ||
-              c.provider !== primary.provider ||
-              c.credentialHandle !== primary.credentialHandle,
-          ),
+          ...tierFallbacks
+            .filter(
+              (c) =>
+                c.modelId !== primary.modelId ||
+                c.provider !== primary.provider ||
+                c.credentialHandle !== primary.credentialHandle,
+            )
+            .map(applyScenarioReasoning),
         ];
       }
     }
-    return this.getCandidates(fallbackTier);
+    return this.getCandidates(fallbackTier).map(applyScenarioReasoning);
   }
 
   private getCandidates(tier: ModelTier): readonly ModelRouteCandidate[] {

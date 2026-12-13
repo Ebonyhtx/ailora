@@ -68,6 +68,13 @@ export function buildSandboxedBoardDocument(
   const bridgeBootstrap = `
     (function() {
       var seq = 0;
+      var stateStore = ${JSON.stringify(initialState)
+        .replace(/</g, '\\u003c')
+        .replace(/\u2028/g, '\\u2028')
+        .replace(/\u2029/g, '\\u2029')} || {};
+      if (typeof stateStore !== 'object' || Array.isArray(stateStore) || !stateStore) {
+        stateStore = {};
+      }
       function emit(action, payload) {
         seq += 1;
         window.parent.postMessage({
@@ -78,12 +85,101 @@ export function buildSandboxedBoardDocument(
           payload: payload && typeof payload === 'object' ? payload : {}
         }, '*');
       }
-      window.__AILORA_BOARD_STATE__ = ${JSON.stringify(initialState)};
+      function cloneObj(o) {
+        try { return JSON.parse(JSON.stringify(o)); } catch { return {}; }
+      }
+      var storageApi = Object.freeze({
+        get: function(key, fallback) {
+          var k = String(key || '');
+          if (!k) return fallback === undefined ? null : fallback;
+          return Object.prototype.hasOwnProperty.call(stateStore, k) ? stateStore[k] : (fallback === undefined ? null : fallback);
+        },
+        set: function(key, value) {
+          var k = String(key || '').slice(0, 180);
+          if (!k) return;
+          stateStore[k] = value;
+          emit('kv_set', { key: k, value: value });
+        },
+        remove: function(key) {
+          var k = String(key || '');
+          if (!k) return;
+          delete stateStore[k];
+          emit('kv_delete', { key: k });
+        },
+        clear: function() {
+          for (var prop in stateStore) {
+            if (Object.prototype.hasOwnProperty.call(stateStore, prop)) {
+              delete stateStore[prop];
+            }
+          }
+          emit('kv_clear', {});
+        },
+        keys: function() {
+          return Object.keys(stateStore);
+        },
+        all: function() {
+          return cloneObj(stateStore);
+        }
+      });
+
+      var LS_PREFIX = '__ls:';
+      var lsShim = {
+        get length() {
+          return Object.keys(stateStore).filter(function(k){ return k.indexOf(LS_PREFIX) === 0; }).length;
+        },
+        key: function(index) {
+          var lsKeys = Object.keys(stateStore).filter(function(k){ return k.indexOf(LS_PREFIX) === 0; });
+          var rawKey = lsKeys[index];
+          return typeof rawKey === 'string' ? rawKey.slice(LS_PREFIX.length) : null;
+        },
+        getItem: function(key) {
+          var k = LS_PREFIX + String(key);
+          if (!Object.prototype.hasOwnProperty.call(stateStore, k)) return null;
+          var val = stateStore[k];
+          return val === undefined || val === null ? null : String(val);
+        },
+        setItem: function(key, value) {
+          storageApi.set(LS_PREFIX + String(key), String(value));
+        },
+        removeItem: function(key) {
+          storageApi.remove(LS_PREFIX + String(key));
+        },
+        clear: function() {
+          var toDelete = Object.keys(stateStore).filter(function(k){ return k.indexOf(LS_PREFIX) === 0; });
+          toDelete.forEach(function(k){ storageApi.remove(k); });
+        }
+      };
+
+      try {
+        var nativeLs = window.localStorage;
+        nativeLs.setItem('__ailora_probe__', '1');
+        nativeLs.removeItem('__ailora_probe__');
+      } catch (_lsBlocked) {
+        try {
+          Object.defineProperty(window, 'localStorage', {
+            configurable: true,
+            enumerable: true,
+            get: function() { return lsShim; }
+          });
+        } catch (_defineErr) {}
+      }
+
+      window.__AILORA_BOARD_STATE__ = stateStore;
+      window.ailoraStorage = lsShim;
       window.ailoraBoard = Object.freeze({
         theme: ${JSON.stringify(themeId)},
-        state: ${JSON.stringify(initialState)},
+        get state() { return cloneObj(stateStore); },
+        getState: function() { return cloneObj(stateStore); },
+        storage: storageApi,
         emitAction: emit,
         updateState: function(patch) {
+          if (patch && typeof patch === 'object' && !Array.isArray(patch)) {
+            for (var pk in patch) {
+              if (Object.prototype.hasOwnProperty.call(patch, pk)) {
+                stateStore[pk] = patch[pk];
+              }
+            }
+          }
           emit('update_board_state', patch && typeof patch === 'object' ? patch : {});
         },
         citeToChat: function(text) {

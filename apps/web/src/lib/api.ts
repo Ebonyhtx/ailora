@@ -343,6 +343,8 @@ export const ailoraApi = {
       sort_order?: number | undefined;
       archived_to_home_at?: string | null | undefined;
       state?: Record<string, unknown> | undefined;
+      state_replace?: boolean | undefined;
+      delete_keys?: readonly string[] | undefined;
     },
   ): Promise<BoardRecord> {
     return requestJson(`/api/boards/${encodeURIComponent(id)}`, {

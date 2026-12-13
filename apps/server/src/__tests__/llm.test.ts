@@ -3,14 +3,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { APICallError } from 'ai';
 import { MockEmbeddingModelV4, MockLanguageModelV4, simulateReadableStream } from 'ai/test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AiloraError } from '@ailora/protocol';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
 import {
   ModelGateway,
   OtelGenAiAdapter,
+  applyProviderCacheHints,
   buildPrefixStablePrompt,
+  buildProviderOptionsForRoute,
   createLanguageModelForRoute,
+  inferModelCapabilities,
+  resolveApiProtocol,
   type TierCatalog,
 } from '../llm/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
@@ -348,6 +352,258 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
       ).rejects.toThrowError(AiloraError);
     } finally {
       tv.cleanup();
+    }
+  });
+});
+
+describe('apps/server Gateway protocols, capability matrix, caching & scenario routing', () => {
+  it('resolves explicit/default protocols, infers model capabilities, and shapes provider reasoning/cache options', () => {
+    expect(resolveApiProtocol('openai')).toBe('openai_responses');
+    expect(resolveApiProtocol('openai_compatible')).toBe('openai_chat');
+    expect(resolveApiProtocol('openai_compatible', 'openai_responses')).toBe('openai_responses');
+    expect(resolveApiProtocol('anthropic')).toBe('anthropic_messages');
+    expect(resolveApiProtocol('google')).toBe('google_genai');
+
+    const claudeMeta = inferModelCapabilities({
+      provider: 'anthropic',
+      modelId: 'claude-sonnet-4-5',
+    });
+    expect(claudeMeta.protocol).toBe('anthropic_messages');
+    expect(claudeMeta.modelKind).toBe('chat');
+    expect(claudeMeta.contextWindow).toBe(200_000);
+    expect(claudeMeta.capabilities.vision).toBe(true);
+    expect(claudeMeta.capabilities.pdf).toBe(true);
+    expect(claudeMeta.capabilities.reasoning).toBe(true);
+    expect(claudeMeta.capabilities.promptCaching).toBe(true);
+
+    const geminiMeta = inferModelCapabilities({
+      provider: 'google',
+      modelId: 'gemini-2.5-pro',
+    });
+    expect(geminiMeta.contextWindow).toBe(1_000_000);
+    expect(geminiMeta.capabilities.audio).toBe(true);
+    expect(geminiMeta.capabilities.video).toBe(true);
+
+    const embedMeta = inferModelCapabilities({
+      provider: 'openai',
+      modelId: 'text-embedding-3-small',
+    });
+    expect(embedMeta.modelKind).toBe('embedding');
+
+    const imageMeta = inferModelCapabilities({
+      provider: 'openai_compatible',
+      modelId: 'flux-pro',
+    });
+    expect(imageMeta.modelKind).toBe('image');
+
+    const overridden = inferModelCapabilities({
+      provider: 'openai_compatible',
+      modelId: 'custom-vision-model',
+      contextWindow: 65_536,
+      capabilities: { vision: true, pdf: true, promptCaching: false },
+    });
+    expect(overridden.contextWindow).toBe(65_536);
+    expect(overridden.capabilities.vision).toBe(true);
+    expect(overridden.capabilities.pdf).toBe(true);
+    expect(overridden.capabilities.promptCaching).toBe(false);
+
+    // o3 skips reasoningEffort when 'off', passes 'medium' otherwise
+    expect(
+      buildProviderOptionsForRoute({
+        provider: 'openai',
+        modelId: 'o3',
+        reasoningEffort: 'off',
+      }),
+    ).toBeUndefined();
+    expect(
+      buildProviderOptionsForRoute(
+        {
+          provider: 'openai',
+          modelId: 'o3',
+          reasoningEffort: 'medium',
+        },
+        { cacheKey: 'thread_main:dialogue' },
+      ),
+    ).toEqual({
+      openai: {
+        reasoningEffort: 'medium',
+        promptCacheKey: 'thread_main:dialogue',
+      },
+    });
+
+    // gpt-5 maps 'off' -> 'minimal'; openai_compatible + openai_responses routes via OpenAI SDK options
+    expect(
+      buildProviderOptionsForRoute(
+        {
+          provider: 'openai_compatible',
+          apiProtocol: 'openai_responses',
+          modelId: 'gpt-5',
+          reasoningEffort: 'off',
+        },
+        { cacheKey: 'thread_2:dialogue' },
+      ),
+    ).toEqual({
+      openai: {
+        reasoningEffort: 'minimal',
+        promptCacheKey: 'thread_2:dialogue',
+      },
+    });
+
+    expect(
+      buildProviderOptionsForRoute({
+        provider: 'anthropic',
+        modelId: 'claude-sonnet-4-5',
+        reasoningEffort: 'high',
+      }),
+    ).toEqual({
+      anthropic: { thinking: { type: 'enabled', budgetTokens: 16384 } },
+    });
+    expect(
+      buildProviderOptionsForRoute({
+        provider: 'google',
+        modelId: 'gemini-2.5-flash',
+        reasoningEffort: 'off',
+      }),
+    ).toEqual({
+      google: { thinkingConfig: { thinkingBudget: 0 } },
+    });
+  });
+
+  it('adds Anthropic ephemeral cache breakpoints without mutating non-Anthropic or opted-out routes', () => {
+    const longSystem = 'S'.repeat(1200);
+    const msgs = [
+      { role: 'user' as const, content: 'turn 1' },
+      { role: 'assistant' as const, content: 'reply 1' },
+      { role: 'user' as const, content: 'turn 2' },
+      { role: 'assistant' as const, content: 'reply 2' },
+      { role: 'user' as const, content: 'turn 3' },
+    ];
+
+    const hinted = applyProviderCacheHints(
+      {
+        provider: 'anthropic',
+        modelId: 'claude-sonnet-4-5',
+      },
+      longSystem,
+      msgs,
+    );
+    expect(hinted.system).toBeUndefined();
+    expect(hinted.messages?.[0]).toMatchObject({
+      role: 'system',
+      providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+    });
+    expect(hinted.messages?.[4]).toMatchObject({
+      role: 'assistant',
+      providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+    });
+
+    const openaiPassthrough = applyProviderCacheHints(
+      {
+        provider: 'openai',
+        modelId: 'gpt-4o',
+      },
+      longSystem,
+      msgs,
+    );
+    expect(openaiPassthrough.system).toBe(longSystem);
+    expect(openaiPassthrough.messages).toBe(msgs);
+  });
+
+  it('enforces steward/quick off-reasoning defaults and resolves mediaGeneration.profileId credentials', async () => {
+    const tv = createTempVault();
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      runMigrations(db);
+      tv.vault.setSecret('cred://primary', 'sk-primary-test-key');
+
+      const gateway = new ModelGateway({
+        db,
+        vault: tv.vault,
+        catalog: {
+          fast_cheap: [
+            {
+              provider: 'openai',
+              modelId: 'gpt-4o-mini',
+              credentialHandle: 'cred://primary',
+              inputCostPer1M: 0.15,
+              outputCostPer1M: 0.6,
+            },
+          ],
+          balanced: [
+            {
+              provider: 'anthropic',
+              modelId: 'claude-sonnet-4-5',
+              credentialHandle: 'cred://primary',
+              reasoningEffort: 'high',
+              inputCostPer1M: 3,
+              outputCostPer1M: 15,
+            },
+          ],
+        },
+      });
+
+      await gateway.updateStudioConfig({
+        profiles: [
+          {
+            id: 'prof_reason',
+            name: 'Claude Reasoning',
+            provider: 'anthropic',
+            modelId: 'claude-sonnet-4-5',
+            credentialHandle: 'cred://primary',
+            baseUrl: 'https://127.0.0.1:19999/v1',
+            allowPrivateHost: true,
+            reasoningEffort: 'high',
+            inputCostPer1M: 3,
+            outputCostPer1M: 15,
+          },
+        ],
+        defaultProfileId: 'prof_reason',
+        assignments: {
+          dialogue: 'prof_reason',
+          steward: 'prof_reason',
+          quick: 'prof_reason',
+        },
+        mediaGeneration: {
+          enabled: true,
+          profileId: 'prof_reason',
+          provider: 'openai_compatible',
+          modelId: 'dall-e-3',
+          credentialHandle: 'cred://unused',
+          allowPrivateHost: false,
+        },
+      });
+
+      expect(gateway.getPrimaryRouteMeta('dialogue').route?.reasoningEffort).toBe('high');
+      expect(gateway.getPrimaryRouteMeta('steward', 'fast_cheap').route?.reasoningEffort).toBe(
+        'off',
+      );
+      expect(gateway.getPrimaryRouteMeta('quick', 'fast_cheap').route?.reasoningEffort).toBe('off');
+      expect(gateway.hasMediaGenerationReady()).toBe(true);
+
+      fetchSpy.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            data: [{ b64_json: Buffer.from('fake-png-bytes').toString('base64') }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      );
+
+      const generated = await gateway.generateAvatarImage({
+        prompt: 'warm ink sketch portrait',
+        traceId: 'tr_media_profile',
+      });
+      expect(generated?.bytes.toString('utf8')).toBe('fake-png-bytes');
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [calledUrl, calledInit] = fetchSpy.mock.calls[0]!;
+      expect(String(calledUrl)).toBe('https://127.0.0.1:19999/v1/images/generations');
+      const authHeader = (calledInit?.headers as Record<string, string>)['Authorization'];
+      expect(authHeader).toBe('Bearer sk-primary-test-key');
+    } finally {
+      fetchSpy.mockRestore();
+      tv.cleanup();
+      db.close();
     }
   });
 });

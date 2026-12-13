@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App } from '../App.js';
+import { buildSandboxedBoardDocument } from '../lib/board-bridge.js';
 import { AiloraWsMultiplexer } from '../lib/ws-multiplexer.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -770,5 +771,138 @@ describe('Ailora v9.0 Web App', () => {
       expect(screen.getByRole('button', { name: 'DeepSeek' })).toBeTruthy();
       expect(screen.getByRole('button', { name: '稍后再配，先看看' })).toBeTruthy();
     });
+  });
+
+  it('exposes sandboxed BoardBridge storage + localStorage shim and persists KV actions without reloading iframe', async () => {
+    const htmlDoc = buildSandboxedBoardDocument(
+      'board_1',
+      '茶单小看板',
+      '<div>Interactive Checklist</div>',
+      'cotton-paper',
+      { streak: 2, unsafe: '</script><script>alert(1)</script>' },
+    );
+    expect(htmlDoc).toContain('window.ailoraStorage');
+    expect(htmlDoc).toContain('window.ailoraBoard');
+    expect(htmlDoc).toContain('ailora-board-v1');
+    expect(htmlDoc).toContain('\\u003c/script>');
+    expect(htmlDoc).not.toContain('</script><script>alert(1)');
+
+    const fixtures = makeDefaultApiFixtures();
+    const patchBodies: Array<Record<string, unknown>> = [];
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation(() => undefined);
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'disconnect').mockImplementation(() => undefined);
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (url === '/api/auth/session') return jsonResponse(fixtures.session);
+      if (url === '/api/settings') return jsonResponse(fixtures.settings);
+      if (url === '/api/character') return jsonResponse(fixtures.character);
+      if (url.startsWith('/api/threads?')) return jsonResponse({ items: fixtures.threads });
+      if (url.includes('/messages') && method === 'GET') {
+        const tid = url.split('/threads/')[1]?.split('/')[0] ?? 'thread_main';
+        return jsonResponse({ items: fixtures.messagesByThread[tid] ?? [], next_cursor: null });
+      }
+      if (url === '/api/runs') return jsonResponse({ items: fixtures.runs });
+      if (url === '/api/requests') return jsonResponse({ items: fixtures.requests });
+      if (url === '/api/routines')
+        return jsonResponse({ built_in_sops: [], routines: fixtures.routines });
+      if (url === '/api/goals') return jsonResponse({ items: fixtures.goals });
+      if (url === '/api/boards') return jsonResponse({ items: fixtures.boards });
+      if (url === '/api/boards/board_1' && method === 'PATCH') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        patchBodies.push(body);
+        const curBoard = fixtures.boards[0]!;
+        const cfg = JSON.parse(curBoard.config_json) as Record<string, unknown>;
+        const prevState = (cfg.state as Record<string, unknown> | undefined) ?? {};
+        const nextState: Record<string, unknown> = body.state_replace ? {} : { ...prevState };
+        if (body.state && typeof body.state === 'object') {
+          Object.assign(nextState, body.state as Record<string, unknown>);
+        }
+        if (Array.isArray(body.delete_keys)) {
+          for (const k of body.delete_keys) {
+            delete nextState[String(k)];
+          }
+        }
+        curBoard.config_json = JSON.stringify({ ...cfg, state: nextState });
+        curBoard.updated_at = `2026-12-12T08:00:${String(patchBodies.length).padStart(2, '0')}.000Z`;
+        return jsonResponse(curBoard);
+      }
+      if (url === '/api/library') return jsonResponse({ items: fixtures.library });
+      if (url === '/api/identity/files') return jsonResponse({ items: fixtures.identityDocs });
+      if (url === '/api/devices') return jsonResponse({ items: fixtures.devices });
+      if (url === '/api/models/config') return jsonResponse(fixtures.modelConfig);
+      if (url.startsWith('/api/sync/events')) return jsonResponse({ items: [], next_seq: 1 });
+      return jsonResponse({});
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+    const { container } = render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText('昨夜案头归拢妥帖，只留一盏纸灯。')).toBeTruthy();
+    });
+
+    // Unfold ribbon and open pinned board_1
+    fireEvent.click(document.getElementById('topCompanionTrigger') as HTMLButtonElement);
+    const ribbon = container.querySelector('.bookmark-ribbon') as HTMLElement;
+    fireEvent.click(within(ribbon).getByRole('button', { name: '茶单小看板' }));
+
+    const boardIframe = await waitFor(() => {
+      const el = document.querySelector('iframe[sandbox="allow-scripts"]');
+      expect(el).toBeTruthy();
+      return el as HTMLIFrameElement;
+    });
+    const initialSrcDoc = boardIframe.getAttribute('srcdoc');
+    expect(initialSrcDoc).toContain('Tea Journal Board');
+
+    const dispatchBoardEnvelope = (
+      action: string,
+      payload: Record<string, unknown>,
+      reqId: string,
+    ) => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'null',
+          source: boardIframe.contentWindow,
+          data: {
+            channel: 'ailora-board-v1',
+            board_id: 'board_1',
+            action,
+            request_id: reqId,
+            payload,
+          },
+        }),
+      );
+    };
+
+    dispatchBoardEnvelope('kv_set', { key: 'daily_check', value: 'done' }, 'req_kv_1');
+    await waitFor(() => {
+      expect(patchBodies.length).toBe(1);
+    });
+    expect(patchBodies[0]).toEqual({ state: { daily_check: 'done' } });
+    // Crucial: iframe srcdoc MUST NOT change on live KV writes (zero iframe flash/reload)
+    expect(boardIframe.getAttribute('srcdoc')).toBe(initialSrcDoc);
+
+    dispatchBoardEnvelope('kv_delete', { key: 'count' }, 'req_kv_2');
+    await waitFor(() => {
+      expect(patchBodies.length).toBe(2);
+    });
+    expect(patchBodies[1]).toEqual({ delete_keys: ['count'] });
+    expect(boardIframe.getAttribute('srcdoc')).toBe(initialSrcDoc);
+
+    // Close board -> reopen -> new srcDoc rehydrates latest persisted KV state
+    fireEvent.click(screen.getByRole('button', { name: '收藏' }));
+    await waitFor(() => {
+      expect(document.querySelector('iframe[sandbox="allow-scripts"]')).toBeNull();
+    });
+    fireEvent.click(within(ribbon).getByRole('button', { name: '茶单小看板' }));
+    const reopenedIframe = await waitFor(() => {
+      const el = document.querySelector('iframe[sandbox="allow-scripts"]');
+      expect(el).toBeTruthy();
+      return el as HTMLIFrameElement;
+    });
+    expect(reopenedIframe.getAttribute('srcdoc')).toContain('daily_check');
   });
 });

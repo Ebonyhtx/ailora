@@ -234,9 +234,9 @@ export async function generateBoardHtmlWithGateway(params: {
         system: [
           'Return ONLY self-contained HTML (<style> + markup + <script>) with zero markdown fences and zero prose outside the HTML.',
           'Never include external CDN links, external scripts, or external URLs.',
-          'Design with calm warm paper aesthetics using CSS vars --surface-canvas, --surface-paper, --text-primary, --text-secondary, --accent-seal, --border-subtle.',
-          'You may persist state with window.ailoraBoard.updateState(obj) and initial window.__AILORA_BOARD_STATE__, and send excerpts back to chat via window.ailoraBoard.citeToChat(text).',
-          'Build complete, genuinely usable interactive UI (real buttons, keyboard/click logic, visible state, clear layout) — never placeholder lists.',
+          'Design with calm warm paper aesthetics using CSS vars --surface-canvas, --surface-paper, --surface-elevated, --text-primary, --text-secondary, --accent-seal, --border-subtle.',
+          'Persist interactive data automatically using window.ailoraBoard.storage.get(key, fallback) / .set(key, val) / .remove(key) (or window.ailoraBoard.updateState(obj) / standard localStorage, which is transparently bridged to persistent server storage), and allow citing results into dialogue via window.ailoraBoard.citeToChat(text).',
+          'Build complete, genuinely usable interactive UI (real buttons, add/toggle/delete actions, keyboard & mouse responsiveness, visible empty/loaded states, clear hierarchy) — never static placeholder mockups.',
         ].join(' '),
         prompt: existingHtml
           ? `Update and improve the existing interactive micro-app "${title}".\nRequested changes: ${purpose}\n\nExisting HTML:\n${existingHtml.slice(0, 12_000)}`

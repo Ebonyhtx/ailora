@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
@@ -58,6 +58,8 @@ export interface CollectionWorkspaceProps {
       pinned_to_rail?: boolean | undefined;
       archived_to_home_at?: string | null | undefined;
       state?: Record<string, unknown> | undefined;
+      state_replace?: boolean | undefined;
+      delete_keys?: readonly string[] | undefined;
     },
   ) => Promise<void>;
   readonly onReorderBoards: (orderedIds: readonly string[]) => Promise<void>;
@@ -141,6 +143,40 @@ export function CollectionWorkspace({
   const activeBoard = selectedBoardId
     ? (boards.find((b) => b.id === selectedBoardId) ?? null)
     : null;
+  const activeBoardCfg = useMemo(
+    () => (activeBoard ? parseBoardConfig(activeBoard.config_json) : null),
+    [activeBoard],
+  );
+  const activeBoardHtml =
+    activeBoardCfg?.html ?? (activeBoard ? `<p>${activeBoard.title}</p>` : '');
+  const initialBoardStateRef = useRef<{
+    readonly key: string;
+    readonly state: Record<string, unknown>;
+  }>({ key: '', state: {} });
+  const boardRenderKey = activeBoard
+    ? `${activeBoard.id}:${activeBoard.title}:${resolvedTheme}:${activeBoardHtml}`
+    : '';
+  if (!activeBoard) {
+    if (initialBoardStateRef.current.key !== '') {
+      initialBoardStateRef.current = { key: '', state: {} };
+    }
+  } else if (initialBoardStateRef.current.key !== boardRenderKey) {
+    initialBoardStateRef.current = {
+      key: boardRenderKey,
+      state: activeBoardCfg?.state ?? {},
+    };
+  }
+  const stableBoardSrcDoc = useMemo(() => {
+    if (!activeBoard) return '';
+    return buildSandboxedBoardDocument(
+      activeBoard.id,
+      activeBoard.title,
+      activeBoardHtml,
+      resolvedTheme,
+      initialBoardStateRef.current.state,
+    );
+  }, [activeBoard?.id, activeBoard?.title, activeBoardHtml, resolvedTheme]);
+
   const activeItem = selectedItemId
     ? (libraryItems.find((i) => i.id === selectedItemId) ?? null)
     : null;
@@ -157,13 +193,54 @@ export function CollectionWorkspace({
       const iframeWindow = iframeRef.current?.contentWindow ?? null;
       const envelope: BoardBridgeEnvelope | null = verifyBoardBridgeMessage(event, iframeWindow);
       if (!envelope) return;
+      const ack = (ok: boolean) => {
+        try {
+          iframeWindow?.postMessage(
+            { channel: 'ailora-board-v1-ack', request_id: envelope.request_id, ok },
+            '*',
+          );
+        } catch {
+          // Ignore postMessage ack errors if iframe navigated
+        }
+      };
+
       if (envelope.action === 'quote_to_chat') {
         const text = typeof envelope.payload?.text === 'string' ? envelope.payload.text : '';
         if (text) onCiteToChat(text);
+        ack(true);
         return;
       }
-      if (envelope.action === 'update_board_state' && activeBoard) {
-        void onPatchBoard(activeBoard.id, { state: envelope.payload ?? {} });
+      if (!activeBoard) return;
+      if (envelope.action === 'update_board_state') {
+        void onPatchBoard(activeBoard.id, { state: envelope.payload ?? {} })
+          .then(() => ack(true))
+          .catch(() => ack(false));
+        return;
+      }
+      if (envelope.action === 'kv_set') {
+        const key = typeof envelope.payload?.key === 'string' ? envelope.payload.key.trim() : '';
+        if (key) {
+          void onPatchBoard(activeBoard.id, {
+            state: { [key]: envelope.payload?.value ?? null },
+          })
+            .then(() => ack(true))
+            .catch(() => ack(false));
+        }
+        return;
+      }
+      if (envelope.action === 'kv_delete') {
+        const key = typeof envelope.payload?.key === 'string' ? envelope.payload.key.trim() : '';
+        if (key) {
+          void onPatchBoard(activeBoard.id, { delete_keys: [key] })
+            .then(() => ack(true))
+            .catch(() => ack(false));
+        }
+        return;
+      }
+      if (envelope.action === 'kv_clear') {
+        void onPatchBoard(activeBoard.id, { state_replace: true, state: {} })
+          .then(() => ack(true))
+          .catch(() => ack(false));
       }
     };
     window.addEventListener('message', onMessage);
@@ -334,25 +411,17 @@ export function CollectionWorkspace({
         {/* Device Linux-style File Tree View */}
         {viewingFilesTree ? (
           <DeviceFileTree copy={copy} onCiteFile={onCiteToChat} />
-        ) : activeBoard ? (
+        ) : activeBoard && activeBoardCfg ? (
           /* Sandboxed App Fullscreen / Split-Docked Viewer */
           (() => {
-            const cfg = parseBoardConfig(activeBoard.config_json);
             const appModeLabel =
-              cfg.app_mode === 'static'
+              activeBoardCfg.app_mode === 'static'
                 ? locale === 'en-US'
                   ? 'Static Page'
                   : '静态页面'
                 : locale === 'en-US'
                   ? 'Interactive App'
                   : '交互应用';
-            const srcDoc = buildSandboxedBoardDocument(
-              activeBoard.id,
-              activeBoard.title,
-              cfg.html ?? `<p>${activeBoard.title}</p>`,
-              resolvedTheme,
-              cfg.state ?? {},
-            );
             return (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -417,7 +486,7 @@ export function CollectionWorkspace({
                   ref={iframeRef}
                   title={activeBoard.title}
                   sandbox="allow-scripts"
-                  srcDoc={srcDoc}
+                  srcDoc={stableBoardSrcDoc}
                   className="w-full rounded-2xl border-0"
                   style={{
                     height: docked ? 'calc(100dvh - 186px)' : 'calc(100dvh - 208px)',

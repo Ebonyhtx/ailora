@@ -9,7 +9,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { APICallError } from 'ai';
+import { APICallError, type ToolSet } from 'ai';
 import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
 import { describe, expect, it } from 'vitest';
 import { ApprovalGate } from '../approval/index.js';
@@ -20,6 +20,7 @@ import {
   RealtimeWsHub,
   createAiloraLogger,
   createInteractionApp,
+  createWorkspaceTools,
 } from '../interaction/index.js';
 import { ModelGateway } from '../llm/index.js';
 import {
@@ -956,6 +957,205 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces hash/safety guards on workspace tools and atomic KV ops + 512KB cap on PATCH /api/boards/:id', async () => {
+    const h = setupLiveHarness();
+    const runTool = async (
+      toolObj: ToolSet[string] | undefined,
+      input: Record<string, unknown>,
+    ): Promise<unknown> => {
+      if (!toolObj?.execute) throw new Error('Tool execute handler missing');
+      return await toolObj.execute(input as never, {
+        toolCallId: 'tc_1',
+        messages: [],
+        context: {},
+      });
+    };
+
+    try {
+      const executedNames: string[] = [];
+      const tools = createWorkspaceTools({
+        db: h.db,
+        dataDir: h.dir,
+        traceId: 'tr_ws_tools',
+        capabilityBridge: {
+          fetchWebPage: async ({ url }) => ({
+            ok: true,
+            status: 200,
+            finalUrl: url,
+            title: 'Desk Reference',
+            content: '<untrusted_external_content>clean page</untrusted_external_content>',
+          }),
+          runSandboxCommand: async ({ command }) => ({
+            ok: true,
+            exitCode: 0,
+            stdout: `sandbox:${command}`,
+            stderr: '',
+          }),
+        },
+        onToolExecuted: (info) => executedNames.push(info.name),
+      });
+
+      // Blocks vault / database paths
+      const deniedVaultWrite = (await runTool(tools.workspace_write_file!, {
+        path: 'vault/vault.enc',
+        content: 'corrupt',
+      })) as { ok: boolean };
+      expect(deniedVaultWrite.ok).toBe(false);
+
+      const deniedDbWrite = (await runTool(tools.workspace_write_file!, {
+        path: 'ailora.db',
+        content: 'corrupt',
+      })) as { ok: boolean };
+      expect(deniedDbWrite.ok).toBe(false);
+
+      // Write, read, list, search
+      const created = (await runTool(tools.workspace_write_file!, {
+        path: 'notes/plan.md',
+        content: 'alpha\nrepeated\nbeta\nrepeated\n',
+      })) as { ok: boolean; new_hash: string };
+      expect(created.ok).toBe(true);
+
+      const overwriteWithoutFlag = (await runTool(tools.workspace_write_file!, {
+        path: 'notes/plan.md',
+        content: 'different',
+      })) as { ok: boolean };
+      expect(overwriteWithoutFlag.ok).toBe(false);
+
+      const listed = (await runTool(tools.workspace_list_files!, { path: '/' })) as {
+        ok: boolean;
+        entries: Array<{ path: string }>;
+      };
+      expect(listed.ok).toBe(true);
+      expect(listed.entries.some((e) => e.path === '/notes/plan.md')).toBe(true);
+      expect(listed.entries.some((e) => e.path.includes('vault'))).toBe(false);
+
+      const searched = (await runTool(tools.workspace_search_text!, {
+        query: 'repeated',
+        ext: '.md',
+      })) as { ok: boolean; count: number; matches: Array<{ line: number }> };
+      expect(searched.ok).toBe(true);
+      expect(searched.count).toBe(2);
+
+      // Fresh toolset refuses edit without reading first or mismatched hash
+      const freshTools = createWorkspaceTools({
+        db: h.db,
+        dataDir: h.dir,
+        traceId: 'tr_ws_tools_2',
+      });
+      const unreadEdit = (await runTool(freshTools.workspace_edit_file!, {
+        path: 'notes/plan.md',
+        hunks: [{ target: 'alpha', replacement: 'ALPHA' }],
+      })) as { ok: boolean; error: string };
+      expect(unreadEdit.ok).toBe(false);
+      expect(unreadEdit.error).toContain('workspace_read_file');
+
+      const readRes = (await runTool(freshTools.workspace_read_file!, {
+        path: 'notes/plan.md',
+      })) as { ok: boolean; content_hash: string; content: string };
+      expect(readRes.ok).toBe(true);
+      expect(readRes.content).toContain('<untrusted_workspace_file');
+
+      const staleEdit = (await runTool(freshTools.workspace_edit_file!, {
+        path: 'notes/plan.md',
+        expected_hash: '0000deadbeef',
+        hunks: [{ target: 'alpha', replacement: 'ALPHA' }],
+      })) as { ok: boolean };
+      expect(staleEdit.ok).toBe(false);
+
+      const ambiguousEdit = (await runTool(freshTools.workspace_edit_file!, {
+        path: 'notes/plan.md',
+        hunks: [{ target: 'repeated', replacement: 'once' }],
+      })) as { ok: boolean; error: string };
+      expect(ambiguousEdit.ok).toBe(false);
+      expect(ambiguousEdit.error).toContain('lines 2, 4');
+
+      const validEdit = (await runTool(freshTools.workspace_edit_file!, {
+        path: 'notes/plan.md',
+        expected_hash: readRes.content_hash,
+        hunks: [
+          { target: 'alpha', replacement: 'ALPHA' },
+          { target: 'beta', replacement: 'BETA' },
+        ],
+      })) as { ok: boolean; hunks_applied: number };
+      expect(validEdit.ok).toBe(true);
+      expect(validEdit.hunks_applied).toBe(2);
+      expect(readFileSync(join(h.dir, 'notes/plan.md'), 'utf8')).toContain('ALPHA');
+
+      // Capability bridge & unconfigured fallback
+      const webRes = (await runTool(tools.fetch_web_page!, {
+        url: 'https://example.com',
+      })) as { ok: boolean; content: string };
+      expect(webRes.ok).toBe(true);
+      expect(webRes.content).toContain('clean page');
+
+      const cmdRes = (await runTool(tools.run_workspace_command!, {
+        command: 'echo hi',
+      })) as { ok: boolean; stdout: string };
+      expect(cmdRes.ok).toBe(true);
+      expect(cmdRes.stdout).toBe('sandbox:echo hi');
+      expect(executedNames).toContain('run_workspace_command');
+
+      const unconfiguredCmd = (await runTool(freshTools.run_workspace_command!, {
+        command: 'echo hi',
+      })) as { ok: boolean; error: string };
+      expect(unconfiguredCmd.ok).toBe(false);
+      expect(unconfiguredCmd.error).toContain('AILORA_SANDBOX_BROKER_URL');
+
+      // Board KV persistence API: merge, delete_keys, state_replace, 512KB cap
+      const createBoard = await h.app.request('/api/boards', {
+        method: 'POST',
+        headers: h.headers,
+        body: JSON.stringify({
+          schema_version: '1.0',
+          id: 'board_kv_test',
+          slug: 'board-kv-test',
+          title: 'KV Checklist',
+          icon: 'check',
+          kind: 'html_app',
+          pinned_to_rail: true,
+          entry_path: 'library/kv-checklist.html',
+          data_bindings: [],
+          allowed_actions: ['kv_set', 'kv_delete', 'kv_clear'],
+        }),
+      });
+      expect(createBoard.status).toBe(201);
+
+      const patchSeed = await h.app.request('/api/boards/board_kv_test', {
+        method: 'PATCH',
+        headers: h.headers,
+        body: JSON.stringify({ state: { a: 1, b: 2 } }),
+      });
+      expect(patchSeed.status).toBe(200);
+
+      const patchMerge = await h.app.request('/api/boards/board_kv_test', {
+        method: 'PATCH',
+        headers: h.headers,
+        body: JSON.stringify({ state: { c: 3 }, delete_keys: ['b'] }),
+      });
+      expect(patchMerge.status).toBe(200);
+      const mergedBoard = (await patchMerge.json()) as { config_json: string };
+      expect(JSON.parse(mergedBoard.config_json).state).toEqual({ a: 1, c: 3 });
+
+      const patchReplace = await h.app.request('/api/boards/board_kv_test', {
+        method: 'PATCH',
+        headers: h.headers,
+        body: JSON.stringify({ state_replace: true, state: { fresh: true } }),
+      });
+      expect(patchReplace.status).toBe(200);
+      const replacedBoard = (await patchReplace.json()) as { config_json: string };
+      expect(JSON.parse(replacedBoard.config_json).state).toEqual({ fresh: true });
+
+      const oversizedPatch = await h.app.request('/api/boards/board_kv_test', {
+        method: 'PATCH',
+        headers: h.headers,
+        body: JSON.stringify({ state: { huge: 'x'.repeat(530 * 1024) } }),
+      });
+      expect(oversizedPatch.status).toBe(400);
+    } finally {
+      h.cleanup();
     }
   });
 });

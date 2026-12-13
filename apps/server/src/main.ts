@@ -1,12 +1,17 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { loadServerConfig, type ServerConfig } from './config/env.js';
 import { openAiloraDatabase, runMigrations } from './db/index.js';
 import { SealedVault, SecretRedactor } from './vault/index.js';
 import { ApprovalGate } from './approval/index.js';
+import {
+  HostHttpConnector,
+  SandboxBrokerClient,
+  wrapUntrustedExternalContent,
+} from './capabilities/index.js';
 import { ModelGateway, type TierCatalog } from './llm/index.js';
 import {
   BuiltInRunWorker,
@@ -27,6 +32,7 @@ import {
   RealtimeWsHub,
   createAiloraLogger,
   createInteractionApp,
+  type CapabilityBridge,
 } from './interaction/index.js';
 
 export interface BrainRuntimeHandle {
@@ -144,9 +150,109 @@ export function startAiloraServer(
   runWorker = new BuiltInRunWorker(db, runStore, gateway, () => {
     wsHub.flushPendingEvents();
   });
+
+  const httpConnector = new HostHttpConnector({
+    vault,
+    redactor,
+    approvalGate,
+    allowPrivateHosts: config.allowPrivateEgressHosts,
+  });
+  const sandboxClient =
+    config.sandboxBrokerUrl && config.brokerSecret
+      ? new SandboxBrokerClient({
+          baseUrl: config.sandboxBrokerUrl,
+          brokerSecret: config.brokerSecret,
+          approvalGate,
+        })
+      : null;
+
+  const capabilityBridge: CapabilityBridge = {
+    fetchWebPage: async ({ url, traceId, maxChars = 12_000 }) => {
+      try {
+        const res = await httpConnector.execute({
+          url,
+          method: 'GET',
+          runId: traceId,
+          useCase: 'interaction_web_read',
+        });
+        const ct = res.headers['content-type'] ?? '';
+        let text = res.bodyText;
+        let title: string | undefined;
+        if (ct.includes('html')) {
+          const titleMatch = res.bodyText.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+          if (titleMatch?.[1]) {
+            title = titleMatch[1].replace(/\s+/g, ' ').trim();
+          }
+          text = res.bodyText
+            .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+            .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+            .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, ' ')
+            .replace(/<(?:br|\/p|\/div|\/li|\/h[1-6]|\/tr)\b[^>]*>/gi, '\n')
+            .replace(/<[^>]+>/g, ' ')
+            .replace(/&nbsp;/gi, ' ')
+            .replace(/&amp;/gi, '&')
+            .replace(/&lt;/gi, '<')
+            .replace(/&gt;/gi, '>')
+            .replace(/&quot;/gi, '"')
+            .replace(/&#39;/gi, "'")
+            .replace(/[ \t]+/g, ' ')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
+        }
+        const bounded = text.slice(0, maxChars);
+        return {
+          ok: res.status >= 200 && res.status < 400,
+          status: res.status,
+          finalUrl: res.finalUrl,
+          ...(title ? { title } : {}),
+          truncated: text.length > maxChars || res.truncated,
+          content: wrapUntrustedExternalContent(res.finalUrl, bounded),
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Unable to fetch web page',
+        };
+      }
+    },
+    ...(sandboxClient
+      ? {
+          runSandboxCommand: async ({ command, timeoutSec = 20 }) => {
+            try {
+              mkdirSync(join(config.dataDir, 'tasks', 'workspace'), { recursive: true });
+              const jobRes = await sandboxClient.execJob({
+                job_id: `job_${randomUUID().slice(0, 12)}`,
+                run_id: `cmd_${randomUUID().slice(0, 12)}`,
+                image: 'alpine:3.20',
+                command: ['/bin/sh', '-lc', command],
+                env_safe: {},
+                timeout_ms: timeoutSec * 1000,
+                memory_mb: 256,
+                cpus: 1.0,
+                pids_limit: 64,
+                workspace_subdir: 'tasks/workspace',
+              });
+              return {
+                ok: jobRes.exit_code === 0 && !jobRes.timed_out && !jobRes.oom_killed,
+                ...(jobRes.exit_code !== null ? { exitCode: jobRes.exit_code } : {}),
+                stdout: jobRes.stdout,
+                stderr: jobRes.stderr,
+              };
+            } catch (err) {
+              return {
+                ok: false,
+                error: err instanceof Error ? err.message : 'Sandbox command execution failed',
+              };
+            }
+          },
+        }
+      : {}),
+  };
+
   const router = new DualModeTurnRouter(db, runStore, steward, gateway, wsHub, triggerRunDrain, {
     dataDir: config.dataDir,
     projector,
+    capabilityBridge,
   });
 
   const moduleDir = dirname(fileURLToPath(import.meta.url));

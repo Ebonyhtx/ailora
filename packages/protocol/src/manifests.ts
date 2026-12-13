@@ -221,6 +221,9 @@ export type SopSpec = z.infer<typeof SopSpecSchema>;
 export const BoardActionSchema = z.enum([
   'quote_to_chat',
   'update_board_state',
+  'kv_set',
+  'kv_delete',
+  'kv_clear',
   'propose_goal',
   'request_approval',
 ]);

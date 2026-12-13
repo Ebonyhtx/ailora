@@ -291,6 +291,18 @@ describe('@ailora/protocol manifests & focus mode', () => {
       }).success,
     ).toBe(true);
 
+    for (const action of ['kv_set', 'kv_delete', 'kv_clear'] as const) {
+      expect(
+        BoardBridgeEnvelopeSchema.safeParse({
+          channel: 'ailora-board-v1',
+          board_id: 'daily-habit',
+          action,
+          request_id: `req-${action}`,
+          payload: action === 'kv_set' ? { key: 'streak', value: 7 } : { key: 'streak' },
+        }).success,
+      ).toBe(true);
+    }
+
     expect(shouldSurfaceAttention('deep_focus', 0.7, false)).toBe(false);
     expect(shouldSurfaceAttention('deep_focus', 0.92, false)).toBe(true);
     expect(shouldSurfaceAttention('work', 0.3, true)).toBe(true);

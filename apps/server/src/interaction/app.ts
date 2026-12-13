@@ -27,6 +27,7 @@ import {
 import type { ApprovalGate } from '../approval/index.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import {
+  ApiProtocolSchema,
   ModelStudioConfigSchema,
   ReasoningEffortSchema,
   TierCatalogSchema,
@@ -189,6 +190,8 @@ const BoardPatchSchema = z
     sort_order: z.number().int().optional(),
     archived_to_home_at: z.string().datetime({ offset: true }).nullable().optional(),
     state: z.record(z.unknown()).optional(),
+    state_replace: z.boolean().optional(),
+    delete_keys: z.array(z.string().min(1).max(200)).max(100).optional(),
   })
   .strict();
 
@@ -218,6 +221,7 @@ const QuickModelSetupSchema = z
     model_id: z.string().min(1).max(160),
     base_url: z.string().max(512).optional(),
     allow_private_host: z.boolean().optional(),
+    api_protocol: ApiProtocolSchema.optional(),
     reasoning_effort: ReasoningEffortSchema.optional(),
   })
   .strict();
@@ -233,6 +237,7 @@ const TestModelRequestSchema = z
   .object({
     profile_id: z.string().min(1).max(64).optional(),
     provider: z.enum(['openai', 'anthropic', 'google', 'openai_compatible']).optional(),
+    api_protocol: ApiProtocolSchema.optional(),
     model_id: z.string().min(1).max(160).optional(),
     credential_handle: CredentialHandleSchema.optional(),
     api_key: z.string().max(2048).optional(),
@@ -1120,7 +1125,11 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           .prepare('UPDATE boards SET archived_to_home_at = ?, updated_at = ? WHERE id = ?')
           .run(body.archived_to_home_at, nowIso, id);
       }
-      if (body.state !== undefined) {
+      if (
+        body.state !== undefined ||
+        body.state_replace !== undefined ||
+        (body.delete_keys !== undefined && body.delete_keys.length > 0)
+      ) {
         let prevCfg: Record<string, unknown> = {};
         try {
           prevCfg = JSON.parse(row.config_json) as Record<string, unknown>;
@@ -1131,7 +1140,23 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           prevCfg['state'] && typeof prevCfg['state'] === 'object'
             ? (prevCfg['state'] as Record<string, unknown>)
             : {};
-        const nextCfg = { ...prevCfg, state: { ...prevState, ...body.state } };
+        const mergedState: Record<string, unknown> = body.state_replace ? {} : { ...prevState };
+        if (body.state) {
+          for (const [k, v] of Object.entries(body.state)) {
+            if (v !== undefined) {
+              mergedState[k] = v;
+            }
+          }
+        }
+        if (body.delete_keys) {
+          for (const k of body.delete_keys) {
+            delete mergedState[k];
+          }
+        }
+        if (Buffer.byteLength(JSON.stringify(mergedState), 'utf8') > 512 * 1024) {
+          throw new AiloraError('ERR_VALIDATION', 'Board state exceeds 512 KB storage budget');
+        }
+        const nextCfg = { ...prevCfg, state: mergedState };
         deps.db
           .prepare('UPDATE boards SET config_json = ?, updated_at = ? WHERE id = ?')
           .run(JSON.stringify(nextCfg), nowIso, id);
@@ -1909,6 +1934,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       credentialHandle: credHandle,
       ...(baseUrl ? { baseUrl } : {}),
       ...(body.allow_private_host ? { allowPrivateHost: true } : {}),
+      ...(body.api_protocol !== undefined ? { apiProtocol: body.api_protocol } : {}),
       ...(body.reasoning_effort !== undefined ? { reasoningEffort: body.reasoning_effort } : {}),
       inputCostPer1M: 1.0,
       outputCostPer1M: 4.0,
@@ -1937,6 +1963,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       {
         profileId: parsedBody.profile_id,
         provider: parsedBody.provider,
+        apiProtocol: parsedBody.api_protocol,
         modelId: parsedBody.model_id,
         credentialHandle: parsedBody.credential_handle,
         apiKey: parsedBody.api_key,

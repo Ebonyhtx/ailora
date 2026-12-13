@@ -17,6 +17,7 @@ import {
   type IdentityDocKey,
 } from '../steward/index.js';
 import { resolveSafeDataPath, writeLibraryFile } from './library-fs.js';
+import { createWorkspaceTools, type CapabilityBridge } from './workspace-tools.js';
 
 export interface InteractionToolsContext {
   readonly db: DatabaseSync;
@@ -25,6 +26,7 @@ export interface InteractionToolsContext {
   readonly dataDir: string;
   readonly threadId: string;
   readonly traceId: string;
+  readonly capabilityBridge?: CapabilityBridge | undefined;
   readonly flushEvents: () => void;
   readonly onWaitSlipEmitted?: (() => void) | undefined;
   readonly onToolExecuted?:
@@ -128,7 +130,7 @@ function tryParseSvgStatesJson(text: string): Partial<Record<AvatarStateKey, str
 }
 
 export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolSet {
-  return {
+  const deskTools: ToolSet = {
     list_watch_items: tool({
       description:
         'List all items in Ailora Watch (关注), including active goals/trackers, subgoals, completed items, and scheduled commitments (约定). Call this whenever the user asks what you are watching or before modifying Watch.',
@@ -1050,4 +1052,17 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
       },
     }),
   };
+
+  const merged: ToolSet = {
+    ...deskTools,
+    ...createWorkspaceTools({
+      db: ctx.db,
+      dataDir: ctx.dataDir,
+      traceId: ctx.traceId,
+      capabilityBridge: ctx.capabilityBridge,
+      onToolExecuted: ctx.onToolExecuted,
+    }),
+  };
+
+  return Object.fromEntries(Object.entries(merged).sort(([a], [b]) => a.localeCompare(b)));
 }

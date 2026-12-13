@@ -14,7 +14,21 @@ import { validateOutboundUrl, type SealedVault } from '../vault/index.js';
 
 export type ModelTier = 'fast_cheap' | 'balanced' | 'deep' | 'embedding';
 export type ProviderKind = 'openai' | 'anthropic' | 'google' | 'openai_compatible';
+export type ApiProtocol =
+  'openai_responses' | 'openai_chat' | 'anthropic_messages' | 'google_genai';
+export type ModelKind = 'chat' | 'embedding' | 'image';
+export type ModelScenario = 'dialogue' | 'creation' | 'steward' | 'watch' | 'quick';
 export type ReasoningEffort = 'default' | 'off' | 'low' | 'medium' | 'high';
+
+export interface ModelCapabilities {
+  readonly vision?: boolean | undefined;
+  readonly pdf?: boolean | undefined;
+  readonly audio?: boolean | undefined;
+  readonly video?: boolean | undefined;
+  readonly tools?: boolean | undefined;
+  readonly reasoning?: boolean | undefined;
+  readonly promptCaching?: boolean | undefined;
+}
 
 export interface ModelRouteCandidate {
   readonly provider: ProviderKind;
@@ -22,41 +36,209 @@ export interface ModelRouteCandidate {
   readonly credentialHandle: string;
   readonly baseUrl?: string | undefined;
   readonly allowPrivateHost?: boolean | undefined;
+  readonly apiProtocol?: ApiProtocol | undefined;
+  readonly modelKind?: ModelKind | undefined;
+  readonly contextWindow?: number | undefined;
+  readonly maxOutputTokens?: number | undefined;
+  readonly capabilities?: ModelCapabilities | undefined;
   readonly reasoningEffort?: ReasoningEffort | undefined;
   readonly inputCostPer1M: number;
   readonly outputCostPer1M: number;
   readonly cacheReadCostPer1M?: number | undefined;
 }
 
-export function buildProviderOptionsForRoute(
-  route: Pick<ModelRouteCandidate, 'provider' | 'reasoningEffort'>,
-): Record<string, Record<string, JSONValue>> | undefined {
-  const effort = route.reasoningEffort;
-  if (!effort || effort === 'default') return undefined;
+export interface InferredModelMeta {
+  readonly protocol: ApiProtocol;
+  readonly modelKind: ModelKind;
+  readonly contextWindow: number;
+  readonly maxOutputTokens: number;
+  readonly capabilities: Required<ModelCapabilities>;
+}
 
-  const budgetTokens = effort === 'low' ? 1024 : effort === 'medium' ? 4096 : 10240;
-  switch (route.provider) {
+export function resolveApiProtocol(
+  provider: ProviderKind,
+  explicit?: ApiProtocol | undefined,
+): ApiProtocol {
+  if (explicit) return explicit;
+  switch (provider) {
     case 'openai':
-      return {
-        openai: {
-          reasoningEffort: effort === 'off' ? 'minimal' : effort,
-        },
-      };
+      return 'openai_responses';
     case 'anthropic':
-      return effort === 'off'
-        ? { anthropic: { thinking: { type: 'disabled' } } }
-        : { anthropic: { thinking: { type: 'enabled', budgetTokens } } };
+      return 'anthropic_messages';
     case 'google':
-      return effort === 'off'
-        ? { google: { thinkingConfig: { thinkingBudget: 0 } } }
-        : { google: { thinkingConfig: { thinkingBudget: budgetTokens } } };
+      return 'google_genai';
     case 'openai_compatible':
-      return {
-        'ailora-compatible': {
-          reasoningEffort: effort === 'off' ? 'none' : effort,
-        },
-      };
+      return 'openai_chat';
   }
+}
+
+export function inferModelCapabilities(
+  route: Pick<
+    ModelRouteCandidate,
+    | 'provider'
+    | 'modelId'
+    | 'apiProtocol'
+    | 'modelKind'
+    | 'contextWindow'
+    | 'maxOutputTokens'
+    | 'capabilities'
+  >,
+): InferredModelMeta {
+  const id = route.modelId.toLowerCase();
+  const protocol = resolveApiProtocol(route.provider, route.apiProtocol);
+
+  const inferredKind: ModelKind =
+    route.modelKind ??
+    (/embedding|text-embedding|embed|bge-|nomic-embed/.test(id)
+      ? 'embedding'
+      : /dall-e|gpt-image|imagen|flux|recraft|seedream|wanx|cogview/.test(id)
+        ? 'image'
+        : 'chat');
+
+  let contextWindow = 128_000;
+  let maxOutputTokens = 8_192;
+  let vision = false;
+  let pdf = false;
+  let audio = false;
+  let video = false;
+  let reasoning = false;
+  let promptCaching =
+    protocol === 'anthropic_messages' ||
+    protocol === 'openai_responses' ||
+    protocol === 'openai_chat';
+
+  if (/claude/.test(id)) {
+    contextWindow = 200_000;
+    maxOutputTokens = /claude-(?:3-7|sonnet-4|opus-4|haiku-4|4)/.test(id) ? 16_384 : 8_192;
+    vision = true;
+    pdf = true;
+    reasoning = /3-7|4|opus|sonnet/.test(id);
+    promptCaching = true;
+  } else if (/gemini/.test(id)) {
+    contextWindow = 1_000_000;
+    maxOutputTokens = /2\.5|3/.test(id) ? 16_384 : 8_192;
+    vision = true;
+    pdf = true;
+    audio = true;
+    video = true;
+    reasoning = /2\.5|3|thinking/.test(id);
+  } else if (/(?:^|\/)(?:gpt-5|o1|o3|o4)/.test(id)) {
+    contextWindow = 200_000;
+    maxOutputTokens = 16_384;
+    vision = !/(?:^|\/)o1-mini/.test(id);
+    pdf = /gpt-5|o3|o4/.test(id);
+    reasoning = true;
+    promptCaching = true;
+  } else if (/gpt-4\.1|gpt-4o/.test(id)) {
+    contextWindow = /gpt-4\.1/.test(id) ? 1_000_000 : 128_000;
+    maxOutputTokens = 16_384;
+    vision = true;
+    pdf = protocol === 'openai_responses';
+    promptCaching = true;
+  } else if (/deepseek-(?:r1|reasoner)/.test(id)) {
+    contextWindow = 128_000;
+    maxOutputTokens = 8_192;
+    reasoning = true;
+  } else if (/deepseek/.test(id)) {
+    contextWindow = 128_000;
+    maxOutputTokens = 8_192;
+    reasoning = /v3\.1|v3\.2|chat/.test(id);
+    promptCaching = true;
+  } else if (/qwen/.test(id)) {
+    contextWindow = 128_000;
+    maxOutputTokens = 8_192;
+    vision = /vl/.test(id);
+    reasoning = /qwq|thinking|qwen3/.test(id);
+  } else if (/glm|kimi|moonshot/.test(id)) {
+    contextWindow = /moonshot|kimi/.test(id) ? 128_000 : 128_000;
+    maxOutputTokens = 8_192;
+    vision = /v|vision/.test(id);
+    reasoning = /thinking|k2|4\.5/.test(id);
+  }
+
+  const ov = route.capabilities;
+  return {
+    protocol,
+    modelKind: inferredKind,
+    contextWindow: route.contextWindow ?? contextWindow,
+    maxOutputTokens: route.maxOutputTokens ?? maxOutputTokens,
+    capabilities: {
+      vision: ov?.vision ?? vision,
+      pdf: ov?.pdf ?? pdf,
+      audio: ov?.audio ?? audio,
+      video: ov?.video ?? video,
+      tools: ov?.tools ?? inferredKind === 'chat',
+      reasoning: ov?.reasoning ?? reasoning,
+      promptCaching: ov?.promptCaching ?? promptCaching,
+    },
+  };
+}
+
+export function buildProviderOptionsForRoute(
+  route: Pick<
+    ModelRouteCandidate,
+    'provider' | 'modelId' | 'apiProtocol' | 'reasoningEffort' | 'capabilities'
+  >,
+  options: { readonly cacheKey?: string | undefined } = {},
+): Record<string, Record<string, JSONValue>> | undefined {
+  const protocol = resolveApiProtocol(route.provider, route.apiProtocol);
+  const effort = route.reasoningEffort;
+  const out: Record<string, Record<string, JSONValue>> = {};
+
+  const isOpenAiSdk = protocol === 'openai_responses' || route.provider === 'openai';
+
+  if (effort && effort !== 'default') {
+    const budgetTokens = effort === 'low' ? 2048 : effort === 'medium' ? 8192 : 16384;
+    const id = (route.modelId ?? '').toLowerCase();
+
+    switch (protocol) {
+      case 'openai_responses':
+      case 'openai_chat': {
+        if (isOpenAiSdk) {
+          if (/(?:^|\/)(?:o1|o3|o4)/.test(id)) {
+            if (effort !== 'off') {
+              out['openai'] = { reasoningEffort: effort };
+            }
+          } else if (/(?:^|\/)gpt-5/.test(id) || route.capabilities?.reasoning) {
+            out['openai'] = { reasoningEffort: effort === 'off' ? 'minimal' : effort };
+          }
+        } else {
+          out['ailora-compatible'] = {
+            reasoningEffort: effort === 'off' ? 'none' : effort,
+          };
+        }
+        break;
+      }
+      case 'anthropic_messages': {
+        out['anthropic'] =
+          effort === 'off'
+            ? { thinking: { type: 'disabled' } }
+            : { thinking: { type: 'enabled', budgetTokens } };
+        break;
+      }
+      case 'google_genai': {
+        const googleBudget = effort === 'low' ? 1024 : effort === 'medium' ? 4096 : 12288;
+        out['google'] =
+          effort === 'off'
+            ? { thinkingConfig: { thinkingBudget: 0 } }
+            : { thinkingConfig: { thinkingBudget: googleBudget } };
+        break;
+      }
+    }
+  }
+
+  if (
+    options.cacheKey &&
+    isOpenAiSdk &&
+    (protocol === 'openai_responses' || protocol === 'openai_chat')
+  ) {
+    out['openai'] = {
+      ...(out['openai'] ?? {}),
+      promptCacheKey: options.cacheKey,
+    };
+  }
+
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 export type TierCatalog = Partial<Record<ModelTier, readonly ModelRouteCandidate[] | undefined>>;
@@ -138,30 +320,24 @@ export async function createLanguageModelWithSecret(
   allowPrivateEgressHosts: readonly string[] = [],
 ): Promise<LanguageModel> {
   await assertCandidateEndpointSafe(route, allowPrivateEgressHosts);
+  const protocol = resolveApiProtocol(route.provider, route.apiProtocol);
 
-  switch (route.provider) {
-    case 'openai': {
+  switch (protocol) {
+    case 'openai_responses': {
       const provider = createOpenAI({
         apiKey,
         ...(route.baseUrl !== undefined ? { baseURL: route.baseUrl } : {}),
       });
-      return provider(route.modelId);
+      return provider.responses(route.modelId);
     }
-    case 'anthropic': {
-      const provider = createAnthropic({
-        apiKey,
-        ...(route.baseUrl !== undefined ? { baseURL: route.baseUrl } : {}),
-      });
-      return provider(route.modelId);
-    }
-    case 'google': {
-      const provider = createGoogleGenerativeAI({
-        apiKey,
-        ...(route.baseUrl !== undefined ? { baseURL: route.baseUrl } : {}),
-      });
-      return provider(route.modelId);
-    }
-    case 'openai_compatible': {
+    case 'openai_chat': {
+      if (route.provider === 'openai') {
+        const provider = createOpenAI({
+          apiKey,
+          ...(route.baseUrl !== undefined ? { baseURL: route.baseUrl } : {}),
+        });
+        return provider.chat(route.modelId);
+      }
       if (!route.baseUrl) {
         throw new AiloraError(
           'ERR_LLM_INVALID',
@@ -172,6 +348,20 @@ export async function createLanguageModelWithSecret(
         name: 'ailora-compatible',
         baseURL: route.baseUrl,
         apiKey,
+      });
+      return provider(route.modelId);
+    }
+    case 'anthropic_messages': {
+      const provider = createAnthropic({
+        apiKey,
+        ...(route.baseUrl !== undefined ? { baseURL: route.baseUrl } : {}),
+      });
+      return provider(route.modelId);
+    }
+    case 'google_genai': {
+      const provider = createGoogleGenerativeAI({
+        apiKey,
+        ...(route.baseUrl !== undefined ? { baseURL: route.baseUrl } : {}),
       });
       return provider(route.modelId);
     }
