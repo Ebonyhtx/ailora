@@ -1030,8 +1030,22 @@ async function main() {
               `Expected smart-match 1000000/384000 for deepseek-v4.1-flash-1017, got ${matchedCtx}/${matchedOut}`,
             );
           }
-          await addModelDlg.getByRole('switch', { name: '智能配置' }).click();
-          await addModelDlg.getByRole('button', { name: '对话中系统消息' }).click();
+          const initialMidSys = await addModelDlg
+            .getByRole('button', { name: '对话中系统消息' })
+            .getAttribute('data-checked');
+          const initialWebSearch = await addModelDlg
+            .getByRole('button', { name: '原生联网搜索' })
+            .getAttribute('data-checked');
+          if (initialMidSys !== 'true' || initialWebSearch !== 'true') {
+            throw new Error(
+              `Expected Smart Match midSys=true & nativeWebSearch=true for deepseek-v4.1-flash-1017, got midSys=${initialMidSys}, nativeWebSearch=${initialWebSearch}`,
+            );
+          }
+          // Smart Config ON must remain editable without toggling Smart Config OFF
+          if (await addModelDlg.getByLabel('上下文窗口').isDisabled()) {
+            throw new Error('Smart Config ON unexpectedly disabled Context Window input');
+          }
+          await addModelDlg.getByRole('button', { name: '结构化输出' }).click();
           await addModelDlg.getByRole('button', { name: '保存' }).click();
           await settingsDialog
             .getByText('日常与主谈', { exact: true })
@@ -1065,9 +1079,16 @@ async function main() {
           const midSysPersisted = await reopenedModelDlg
             .getByRole('button', { name: '对话中系统消息' })
             .getAttribute('data-checked');
-          if (visionPersisted !== 'true' || midSysPersisted !== 'true') {
+          const structOutPersisted = await reopenedModelDlg
+            .getByRole('button', { name: '结构化输出' })
+            .getAttribute('data-checked');
+          if (
+            visionPersisted !== 'true' ||
+            midSysPersisted !== 'true' ||
+            structOutPersisted !== 'true'
+          ) {
             throw new Error(
-              `Model capability flags failed persistence across reload: vision=${visionPersisted}, midSys=${midSysPersisted}`,
+              `Model capability flags failed persistence across reload: vision=${visionPersisted}, midSys=${midSysPersisted}, structOut=${structOutPersisted}`,
             );
           }
           await page.waitForTimeout(260);
