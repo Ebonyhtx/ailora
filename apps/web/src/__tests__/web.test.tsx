@@ -336,6 +336,8 @@ describe('Ailora v9.0 Web App', () => {
   it('enforces pure dialogue defaults, unfolds ribbon on click 1, opens overlay companion panel on click 2, and avoids jargon', async () => {
     const fixtures = makeDefaultApiFixtures();
     const resolvedCardCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const deletedThreadMessageRequests: string[] = [];
+    const deletedThreadIds = new Set<string>();
     const wsConnectSeqs: number[] = [];
     vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation((sinceSeq: number) => {
       wsConnectSeqs.push(sinceSeq);
@@ -347,6 +349,13 @@ describe('Ailora v9.0 Web App', () => {
       const method = (init?.method ?? 'GET').toUpperCase();
 
       if (url === '/api/auth/session') return jsonResponse(fixtures.session);
+      if (url.startsWith('/api/threads/') && method === 'DELETE') {
+        const tid = url.split('/api/threads/')[1] ?? '';
+        deletedThreadIds.add(tid);
+        fixtures.threads = fixtures.threads.filter((t) => t.id !== tid);
+        delete fixtures.messagesByThread[tid];
+        return jsonResponse({ ok: true });
+      }
       if (url.startsWith('/api/cards/') && url.endsWith('/resolve') && method === 'POST') {
         const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
         resolvedCardCalls.push({ url, body });
@@ -379,6 +388,10 @@ describe('Ailora v9.0 Web App', () => {
       }
       if (url.includes('/messages') && method === 'GET') {
         const tid = url.split('/threads/')[1]?.split('/')[0] ?? 'thread_main';
+        if (deletedThreadIds.has(tid)) {
+          deletedThreadMessageRequests.push(tid);
+          return jsonResponse({ error: { code: 'ERR_NOT_FOUND', message: 'gone' } }, 404);
+        }
         return jsonResponse({ items: fixtures.messagesByThread[tid] ?? [], next_cursor: null });
       }
       if (url.includes('/messages') && method === 'POST') {
@@ -604,12 +617,17 @@ describe('Ailora v9.0 Web App', () => {
     await waitFor(() => {
       expect(fixtures.threads.some((t) => t.id === 'thread_new')).toBe(true);
     });
-    // Switch back to 主线 so both branch navigation and main messages are verified
+    // Deleting the active branch falls back directly to main without querying the deleted branch's messages
     fireEvent.click(screen.getByRole('button', { name: '对话' }));
-    fireEvent.click(screen.getByText('主线'));
+    const delButtons = screen.getAllByRole('button', { name: '删除' });
+    fireEvent.click(delButtons.at(-1)!);
+    const confirmDelBtns = screen.getAllByRole('button', { name: '删除' });
+    fireEvent.click(confirmDelBtns.at(-1)!);
     await waitFor(() => {
+      expect(fixtures.threads.some((t) => t.id === 'thread_new')).toBe(false);
       expect(screen.getByText('昨夜案头归拢妥帖，只留一盏纸灯。')).toBeTruthy();
     });
+    expect(deletedThreadMessageRequests).toHaveLength(0);
 
     // Switch to Watch workspace -> starter category modal -> toggle desktop Split-Dock mode
     fireEvent.click(screen.getByRole('button', { name: '关注' }));

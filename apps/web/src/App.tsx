@@ -281,6 +281,14 @@ export function App() {
     refreshTimersRef.current.set(key, timer);
   }, []);
 
+  const cancelCoalescedRefresh = useCallback((key: string) => {
+    const existing = refreshTimersRef.current.get(key);
+    if (existing !== undefined) {
+      window.clearTimeout(existing);
+      refreshTimersRef.current.delete(key);
+    }
+  }, []);
+
   useEffect(() => {
     const timers = refreshTimersRef.current;
     return () => {
@@ -523,9 +531,8 @@ export function App() {
       const t = evt.event_type;
 
       if (t === 'message.created') {
-        const targetTid = activeThreadIdRef.current;
-        scheduleCoalescedRefresh(`messages:${targetTid}`, () => {
-          void loadMessagesForThread(targetTid);
+        scheduleCoalescedRefresh('messages:active', () => {
+          void loadMessagesForThread(activeThreadIdRef.current);
         });
         scheduleCoalescedRefresh('requests', () => {
           void ailoraApi
@@ -556,10 +563,26 @@ export function App() {
             .then((r) => setRequests(r.items))
             .catch(() => undefined);
         });
-        const targetTid = activeThreadIdRef.current;
-        scheduleCoalescedRefresh(`messages:${targetTid}`, () => {
-          void loadMessagesForThread(targetTid);
-        });
+        if (evt.entity_type === 'thread') {
+          cancelCoalescedRefresh('messages:active');
+          scheduleCoalescedRefresh('threads', () => {
+            void ailoraApi
+              .listThreads(true)
+              .then((r) => setThreads(r.items))
+              .catch(() => undefined);
+          });
+          if (evt.entity_id === activeThreadIdRef.current) {
+            activeThreadIdRef.current = 'thread_main';
+            setActiveThreadId('thread_main');
+            scheduleCoalescedRefresh('messages:active', () => {
+              void loadMessagesForThread(activeThreadIdRef.current);
+            });
+          }
+        } else {
+          scheduleCoalescedRefresh('messages:active', () => {
+            void loadMessagesForThread(activeThreadIdRef.current);
+          });
+        }
       } else if (t === 'goal.updated') {
         scheduleCoalescedRefresh('goals', () => {
           void ailoraApi
@@ -606,6 +629,7 @@ export function App() {
               .then((r) => setThreads(r.items))
               .catch(() => undefined);
           });
+          return;
         }
         scheduleCoalescedRefresh('settings', () => {
           void ailoraApi
@@ -643,7 +667,7 @@ export function App() {
           .catch(() => undefined);
       }
     },
-    [loadMessagesForThread, scheduleCoalescedRefresh],
+    [cancelCoalescedRefresh, loadMessagesForThread, scheduleCoalescedRefresh],
   );
 
   // Realtime WS multiplexer when paired & initial desk cursor hydrated
@@ -1155,6 +1179,13 @@ export function App() {
 
   const handleDeleteBranch = useCallback(
     async (threadId: string) => {
+      const wasActive = activeThreadIdRef.current === threadId;
+      cancelCoalescedRefresh('messages:active');
+      if (wasActive) {
+        const fallbackMain = threads.find((t) => t.kind === 'main')?.id ?? 'thread_main';
+        activeThreadIdRef.current = fallbackMain;
+        setActiveThreadId(fallbackMain);
+      }
       await ailoraApi.deleteThread(threadId);
       setStreamingByThread((prev) => {
         if (!(threadId in prev)) return prev;
@@ -1173,13 +1204,14 @@ export function App() {
           setPresence((prev) => (prev === 'wait' ? 'idle' : prev));
         }
       }
-      if (activeThreadIdRef.current === threadId) {
+      if (wasActive) {
         const mainId = list.items.find((t) => t.kind === 'main')?.id ?? 'thread_main';
+        activeThreadIdRef.current = mainId;
         setActiveThreadId(mainId);
         void loadMessagesForThread(mainId);
       }
     },
-    [loadMessagesForThread],
+    [cancelCoalescedRefresh, loadMessagesForThread, threads],
   );
 
   // Ephemeral chat slips
