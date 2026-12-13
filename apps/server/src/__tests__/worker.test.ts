@@ -580,4 +580,84 @@ describe('M1 Peer Worker Runtime & 12 Universal Core Tools', () => {
       h.cleanup();
     }
   });
+
+  it('blocks finish.publish_board for essay/document tasks so articles never pin as HTML apps', async () => {
+    const h = setupWorkerHarness();
+    try {
+      let publishedBoards = 0;
+      const { tools } = createBuiltinWorkerTools(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_doc_guard',
+          title: '写一篇散文：删掉的东西去了哪里',
+          intent: '帮我写一篇散文，聊聊删掉的对话与记忆各自去了哪里',
+          mode: 'react',
+          adapter: 'builtin',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 4,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+          metadata: { task_kind: 'document' },
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+          onStepProgress: () => undefined,
+          deskBridge: {
+            applyAvatarPack: () => ({ packId: 'default', displayName: 'Ailora' }),
+            publishBoard: () => {
+              publishedBoards += 1;
+              return { boardId: 'brd_should_not_exist', libraryItemId: 'lib_x', slug: 'bad' };
+            },
+            publishLibraryItem: () => ({
+              libraryItemId: 'lib_md_doc',
+              storagePath: 'library/doc.md',
+            }),
+            emitInteractionCard: () => ({ cardId: 'crd_x', messageId: 'msg_x' }),
+            flushEvents: () => undefined,
+          },
+        },
+      );
+      type Exec = (input: unknown) => Promise<unknown>;
+      await (tools.write!.execute as Exec)({
+        path: 'essay.html',
+        content: '<!doctype html><html><body>hello</body></html>',
+      });
+      await (tools.write!.execute as Exec)({
+        path: '删掉的东西去了哪里.md',
+        content: '# 删掉的东西去了哪里\n\n留着记忆，放过对话。',
+        artifact_title: '删掉的东西去了哪里.md',
+        publish_to_collection: true,
+      });
+      const blockedRes = (await (tools.finish!.execute as Exec)({
+        summary: '已写好文章。',
+        deliverable_paths: ['删掉的东西去了哪里.md'],
+        publish_board: {
+          html_path: 'essay.html',
+          title: '删掉的东西去了哪里',
+          summary: '文章',
+          app_mode: 'static',
+        },
+      })) as { ok: boolean; error?: string };
+      expect(blockedRes.ok).toBe(false);
+      expect(blockedRes.error).toContain('Markdown/document');
+      expect(publishedBoards).toBe(0);
+
+      const cleanRes = (await (tools.finish!.execute as Exec)({
+        summary: '文章已存入收藏。',
+        deliverable_paths: ['删掉的东西去了哪里.md'],
+      })) as { ok: boolean };
+      expect(cleanRes.ok).toBe(true);
+      expect(publishedBoards).toBe(0);
+    } finally {
+      h.cleanup();
+    }
+  });
 });

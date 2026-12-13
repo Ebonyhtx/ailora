@@ -400,6 +400,20 @@ function looksLikeInteractiveAppIntent(spec: WorkerTaskSpec): boolean {
       return false;
     }
   }
+  // Explicit negative guard or pure writing/essay request must remain document-only.
+  if (/(?:不要.*?(?:应用|网页|画板)|不用.*?(?:应用|网页|画板)|只写.*?(?:文章|文档))/i.test(hay)) {
+    return false;
+  }
+  if (
+    /(?:文章|散文|随笔|日记|小说|报告|文档|笔记|essay|article|report|document|markdown)/i.test(
+      hay,
+    ) &&
+    !/(?:交互应用|微应用|计算器|画板|网页应用|仪表盘|dashboard|calculator|widget|interactive\s+app)/i.test(
+      hay,
+    )
+  ) {
+    return false;
+  }
   return /(?:应用|画板|计算器|记账|打卡|番茄钟|转盘|交互网页|网页应用|微应用|dashboard|calculator|app\b|board\b)/i.test(
     hay,
   );

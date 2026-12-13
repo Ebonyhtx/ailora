@@ -399,13 +399,21 @@ export function startAiloraServer(
 
   const watchObserver = new WatchObserver(db, { gateway });
 
+  const routineInterval = setInterval(() => {
+    const ticks = scheduler.tickDueRoutines({ threadId: 'thread_main' });
+    if (ticks.length > 0) {
+      wsHub.flushPendingEvents();
+      triggerRunDrain();
+    }
+  }, 2_000);
+  routineInterval.unref?.();
+
   const maintenanceInterval = setInterval(() => {
     const expiredCount = approvalGate.expireStaleApprovals();
     const findings = inspectActiveRunsReadOnly(db);
     const transitioned = enforceWatchdogFindings(runStore, findings);
     const watchNew = watchObserver.inspectAll();
-    const ticks = scheduler.tickDueRoutines({ threadId: 'thread_main' });
-    if (expiredCount > 0 || transitioned > 0 || ticks.length > 0 || watchNew.length > 0) {
+    if (expiredCount > 0 || transitioned > 0 || watchNew.length > 0) {
       wsHub.flushPendingEvents();
     }
     triggerRunDrain();
@@ -452,6 +460,7 @@ export function startAiloraServer(
     port: config.port,
     async stop() {
       clearInterval(pingInterval);
+      clearInterval(routineInterval);
       clearInterval(maintenanceInterval);
       clearInterval(housekeepingInterval);
       await new Promise<void>((resolve) => server.close(() => resolve()));

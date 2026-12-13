@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   Bell,
+  CalendarClock,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -11,7 +12,13 @@ import {
   X,
 } from 'lucide-react';
 import type { PresenceState } from '@ailora/protocol';
-import { formatCronHuman, formatDeskDate, formatShortTime, type CopyBundle } from '../lib/i18n.js';
+import {
+  formatCommitmentCadence,
+  formatCommitmentNextRun,
+  formatDeskDate,
+  formatShortTime,
+  type CopyBundle,
+} from '../lib/i18n.js';
 import type {
   CharacterAvatarConfig,
   CompanionTab,
@@ -44,6 +51,7 @@ export interface CompanionPanelProps {
   readonly onWhisperEditPortrait: () => void;
   readonly onRestoreDefaultAvatar?: (() => void) | undefined;
   readonly onInspectRun: (runId: string) => void;
+  readonly onInspectRoutine?: ((routineId: string) => void) | undefined;
   readonly onJumpToRequestMessage: (threadId: string, messageId: string) => void;
   readonly onOpenIdentityDoc: (docKey: IdentityDocRecord['doc_key']) => void;
 }
@@ -106,14 +114,21 @@ export function CompanionPanel({
   onWhisperEditPortrait,
   onRestoreDefaultAvatar,
   onInspectRun,
+  onInspectRoutine,
   onJumpToRequestMessage,
   onOpenIdentityDoc,
 }: CompanionPanelProps) {
   const [showAllCommitments, setShowAllCommitments] = useState(false);
   const [collapsedDays, setCollapsedDays] = useState<Record<string, boolean>>({});
 
-  const activeRoutines = useMemo(() => routines.filter((r) => r.enabled === 1), [routines]);
-  const visibleRoutines = showAllCommitments ? activeRoutines : activeRoutines.slice(0, 3);
+  const orderedRoutines = useMemo(
+    () =>
+      routines
+        .filter((r) => r.enabled === 1 || r.cron_expr.trim() !== '@once')
+        .sort((a, b) => Number(b.enabled === 1) - Number(a.enabled === 1)),
+    [routines],
+  );
+  const visibleRoutines = showAllCommitments ? orderedRoutines : orderedRoutines.slice(0, 3);
 
   const groupedRuns = useMemo(() => {
     const buckets: Array<{ label: string; items: RunRecord[] }> = [];
@@ -241,7 +256,7 @@ export function CompanionPanel({
         {activeTab === 'tracks' ? (
           <>
             {/* Top Block: 约定 (Routines) */}
-            {activeRoutines.length > 0 ? (
+            {orderedRoutines.length > 0 ? (
               <section className="space-y-2">
                 <div
                   className="text-xs font-medium px-1"
@@ -250,29 +265,58 @@ export function CompanionPanel({
                   {copy.companionCommitments}
                 </div>
                 <ul className="space-y-1.5 list-none p-0 m-0">
-                  {visibleRoutines.map((rt) => (
-                    <li
-                      key={rt.id}
-                      className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
-                      style={{ background: 'var(--ailora-surface-elevated)' }}
-                    >
-                      <span className="inline-flex items-center gap-1.5 min-w-0">
-                        <Clock
-                          size={12}
-                          aria-hidden="true"
-                          className="shrink-0"
-                          style={{ color: 'var(--ailora-accent-indigo)' }}
-                        />
-                        <span className="truncate font-medium">{rt.title}</span>
-                      </span>
-                      <span className="shrink-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                        {formatCronHuman(rt.cron_expr, locale)} ·{' '}
-                        {formatShortTime(rt.next_run_at, locale, timezone)}
-                      </span>
-                    </li>
-                  ))}
+                  {visibleRoutines.map((rt) => {
+                    const isEnabled = rt.enabled === 1;
+                    const isOneShot = rt.cron_expr.trim() === '@once';
+                    return (
+                      <li key={rt.id}>
+                        <button
+                          type="button"
+                          onClick={() => onInspectRoutine?.(rt.id)}
+                          className="w-full text-left flex items-start gap-2.5 rounded-xl px-3 py-2.5 text-xs border-0 cursor-pointer transition-colors"
+                          style={{
+                            background: 'var(--ailora-surface-elevated)',
+                            opacity: isEnabled ? 1 : 0.62,
+                          }}
+                        >
+                          {isOneShot ? (
+                            <Clock
+                              size={14}
+                              aria-hidden="true"
+                              className="shrink-0 mt-0.5"
+                              style={{ color: 'var(--ailora-accent-indigo)' }}
+                            />
+                          ) : (
+                            <CalendarClock
+                              size={14}
+                              aria-hidden="true"
+                              className="shrink-0 mt-0.5"
+                              style={{ color: 'var(--ailora-accent-amber)' }}
+                            />
+                          )}
+                          <span className="min-w-0 flex-1 space-y-0.5">
+                            <span className="block truncate font-medium text-[12.5px]">
+                              {rt.title}
+                            </span>
+                            <span
+                              className="block text-[11px] leading-snug"
+                              style={{ color: 'var(--ailora-text-secondary)' }}
+                            >
+                              {formatCommitmentNextRun(rt.next_run_at, isEnabled, locale, timezone)}
+                            </span>
+                            <span
+                              className="block text-[11px] leading-snug"
+                              style={{ color: 'var(--ailora-text-muted)' }}
+                            >
+                              {formatCommitmentCadence(rt.cron_expr, locale)}
+                            </span>
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
                 </ul>
-                {activeRoutines.length > 3 ? (
+                {orderedRoutines.length > 3 ? (
                   <button
                     type="button"
                     onClick={() => setShowAllCommitments((v) => !v)}
@@ -288,7 +332,7 @@ export function CompanionPanel({
             ) : null}
 
             {/* Chronological Date-Grouped Footprints (zero extra header noise) */}
-            {groupedRuns.length === 0 && activeRoutines.length === 0 ? (
+            {groupedRuns.length === 0 && orderedRoutines.length === 0 ? (
               <div
                 className="py-10 text-center text-xs"
                 style={{ color: 'var(--ailora-text-muted)' }}

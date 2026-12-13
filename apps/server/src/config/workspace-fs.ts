@@ -27,11 +27,18 @@ const MIME_BY_EXT: Readonly<Record<string, string>> = {
   '.mp3': 'audio/mpeg',
   '.wav': 'audio/wav',
   '.pdf': 'application/pdf',
+  '.csv': 'text/csv; charset=utf-8',
+  '.tsv': 'text/tab-separated-values; charset=utf-8',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 };
 
 const EXT_BY_MIME: Readonly<Record<string, string>> = {
   'text/markdown': '.md',
   'text/plain': '.txt',
+  'text/csv': '.csv',
+  'text/tab-separated-values': '.tsv',
   'application/json': '.json',
   'text/html': '.html',
   'image/png': '.png',
@@ -44,6 +51,9 @@ const EXT_BY_MIME: Readonly<Record<string, string>> = {
   'audio/mpeg': '.mp3',
   'audio/wav': '.wav',
   'application/pdf': '.pdf',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
 };
 
 export function guessMimeType(filePathOrName: string): string {

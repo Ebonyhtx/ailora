@@ -996,9 +996,117 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(
         (db.prepare('SELECT COUNT(*) AS cnt FROM library_items').get() as { cnt: number }).cnt,
       ).toBe(0);
+
+      // 3. Recurring commitment auto-links/creates a Watch tracker goal automatically
+      const recurringOut = (await (tools.manage_commitment as ExecTool).execute!(
+        {
+          action: 'create_recurring',
+          kind: 'agent',
+          permission_mode: 'ask',
+          title: '每日巡检主线进展',
+          cron_expr: '0 8 * * *',
+          reminder_text: '每天早上八点巡检项目仓库动态并汇总',
+        },
+        {},
+      )) as { ok: boolean; routine_id: string; goal_id: string | null; kind: string };
+      expect(recurringOut.ok).toBe(true);
+      expect(recurringOut.kind).toBe('agent');
+      expect(recurringOut.goal_id).toBeTruthy();
+
+      const autoGoal = db
+        .prepare('SELECT id, kind, title, routine_id, status FROM goals WHERE id = ?')
+        .get(recurringOut.goal_id) as {
+        id: string;
+        kind: string;
+        title: string;
+        routine_id: string | null;
+        status: string;
+      };
+      expect(autoGoal.kind).toBe('tracker');
+      expect(autoGoal.title).toBe('每日巡检主线进展');
+      expect(autoGoal.routine_id).toBe(recurringOut.routine_id);
+      expect(autoGoal.status).toBe('active');
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('supports GET /api/routines/:id/detail, PATCH permissions/enabled, POST trigger, and DELETE cascade', async () => {
+    const ctx = createTestServer();
+    try {
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'Routine QA', platform: 'web' });
+      const authHeaders = {
+        authorization: `Bearer ${creds.deviceToken}`,
+        'content-type': 'application/json',
+      };
+
+      const createRes = await ctx.app.request('/api/routines', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          title: 'X 动态追踪',
+          cron_expr: '0 */2 * * *',
+          kind: 'agent',
+          permission_mode: 'ask',
+          intent: '定时检查指定账号动态并摘要',
+        }),
+      });
+      expect(createRes.status).toBe(201);
+      const created = (await createRes.json()) as { id: string };
+
+      const detailRes = await ctx.app.request(`/api/routines/${created.id}/detail`, {
+        headers: { authorization: `Bearer ${creds.deviceToken}` },
+      });
+      expect(detailRes.status).toBe(200);
+      const detailJson = (await detailRes.json()) as {
+        routine: { id: string; permission_mode: string; kind: string };
+        config: { permission_mode: string; kind: string };
+        history: unknown[];
+      };
+      expect(detailJson.routine.kind).toBe('agent');
+      expect(detailJson.config.permission_mode).toBe('ask');
+      expect(detailJson.history).toHaveLength(0);
+
+      const patchRes = await ctx.app.request(`/api/routines/${created.id}`, {
+        method: 'PATCH',
+        headers: authHeaders,
+        body: JSON.stringify({ enabled: false, permission_mode: 'auto' }),
+      });
+      expect(patchRes.status).toBe(200);
+      const patched = (await patchRes.json()) as { enabled: number; permission_mode: string };
+      expect(patched.enabled).toBe(0);
+      expect(patched.permission_mode).toBe('auto');
+
+      const trigRes = await ctx.app.request(`/api/routines/${created.id}/trigger`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${creds.deviceToken}` },
+      });
+      expect(trigRes.status).toBe(201);
+      const trigJson = (await trigRes.json()) as { run: { id: string; mode: string } };
+      expect(trigJson.run.mode).toBe('react');
+
+      const detailAfterTrig = await ctx.app.request(`/api/routines/${created.id}/detail`, {
+        headers: { authorization: `Bearer ${creds.deviceToken}` },
+      });
+      const detailAfterJson = (await detailAfterTrig.json()) as {
+        history: Array<{ id: string; trigger_source: string }>;
+      };
+      expect(detailAfterJson.history).toHaveLength(1);
+      expect(detailAfterJson.history[0]?.trigger_source).toBe('manual');
+
+      const delRes = await ctx.app.request(`/api/routines/${created.id}`, {
+        method: 'DELETE',
+        headers: { authorization: `Bearer ${creds.deviceToken}` },
+      });
+      expect(delRes.status).toBe(200);
+
+      const missingRes = await ctx.app.request(`/api/routines/${created.id}/detail`, {
+        headers: { authorization: `Bearer ${creds.deviceToken}` },
+      });
+      expect(missingRes.status).toBe(404);
+    } finally {
+      ctx.cleanup();
     }
   });
 });

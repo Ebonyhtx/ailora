@@ -37,6 +37,7 @@ import type {
   ProviderKind,
   ProvidersV2State,
   RequestEntry,
+  RoutineDetailPayload,
   RoutineRecord,
   RunDetailPayload,
   RunRecord,
@@ -52,7 +53,12 @@ import { AiloraWsMultiplexer, type WsConnectionStatus } from './lib/ws-multiplex
 import { ChatStream } from './components/ChatStream.js';
 import { CollectionWorkspace } from './components/CollectionWorkspace.js';
 import { CompanionPanel } from './components/CompanionPanel.js';
-import { FootprintDetailDialog, SearchDialog, SettingsDialog } from './components/Dialogs.js';
+import {
+  CommitmentDetailDialog,
+  FootprintDetailDialog,
+  SearchDialog,
+  SettingsDialog,
+} from './components/Dialogs.js';
 import { EditorialDocView } from './components/EditorialDocView.js';
 import { OnboardingHero } from './components/OnboardingHero.js';
 import { TopCompanionBar } from './components/TopCompanionBar.js';
@@ -298,6 +304,9 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [openDocKey, setOpenDocKey] = useState<IdentityDocRecord['doc_key'] | null>(null);
   const [inspectRunDetail, setInspectRunDetail] = useState<RunDetailPayload | null>(null);
+  const [inspectRoutineDetail, setInspectRoutineDetail] = useState<RoutineDetailPayload | null>(
+    null,
+  );
 
   // Composer & transient notices
   const [composerText, setComposerText] = useState('');
@@ -424,7 +433,14 @@ export function App() {
         delete document.documentElement.dataset.dismissTips;
       };
       window.addEventListener('pointermove', clearDismiss, { once: true });
-      if (companionPanelOpen && !searchOpen && !settingsOpen && !openDocKey && !inspectRunDetail) {
+      if (
+        companionPanelOpen &&
+        !searchOpen &&
+        !settingsOpen &&
+        !openDocKey &&
+        !inspectRunDetail &&
+        !inspectRoutineDetail
+      ) {
         runCalmViewTransition(() => setCompanionPanelOpen(false));
       }
     };
@@ -432,7 +448,14 @@ export function App() {
     return () => {
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [companionPanelOpen, inspectRunDetail, openDocKey, searchOpen, settingsOpen]);
+  }, [
+    companionPanelOpen,
+    inspectRoutineDetail,
+    inspectRunDetail,
+    openDocKey,
+    searchOpen,
+    settingsOpen,
+  ]);
 
   const loadMessagesForThread = useCallback(
     async (threadId: string, options?: { readonly clearStreamOnSettled?: boolean | undefined }) => {
@@ -1871,6 +1894,12 @@ export function App() {
             .then((detail) => setInspectRunDetail(detail))
             .catch(() => undefined);
         }}
+        onInspectRoutine={(routineId) => {
+          void ailoraApi
+            .getRoutineDetail(routineId)
+            .then((detail) => setInspectRoutineDetail(detail))
+            .catch(() => undefined);
+        }}
         onJumpToRequestMessage={handleJumpToRequestMessage}
         onOpenIdentityDoc={(docKey) => setOpenDocKey(docKey)}
       />
@@ -2435,6 +2464,7 @@ export function App() {
           setLibraryItems([]);
           setUsageBreakdown(null);
           setInspectRunDetail(null);
+          setInspectRoutineDetail(null);
           setActiveBoardId(null);
           setSelectedLibraryItemId(null);
           setWorkspaceView('dialogue');
@@ -2472,6 +2502,66 @@ export function App() {
           setSelectedLibraryItemId(null);
           setActiveBoardId(boardId);
           runCalmViewTransition(() => setWorkspaceView('collection'));
+        }}
+      />
+
+      {/* Commitment Detail Floating Modal */}
+      <CommitmentDetailDialog
+        open={inspectRoutineDetail !== null}
+        detail={inspectRoutineDetail}
+        copy={copy}
+        locale={locale}
+        timezone={userState.timezone}
+        onClose={() => setInspectRoutineDetail(null)}
+        onToggleEnabled={async (routineId, enabled) => {
+          await ailoraApi.updateRoutine(routineId, { enabled });
+          const [detail, list] = await Promise.all([
+            ailoraApi.getRoutineDetail(routineId),
+            ailoraApi.listRoutines(),
+          ]);
+          setInspectRoutineDetail(detail);
+          setRoutines(list.routines);
+        }}
+        onChangePermission={async (routineId, permissionMode) => {
+          await ailoraApi.updateRoutine(routineId, { permission_mode: permissionMode });
+          const [detail, list] = await Promise.all([
+            ailoraApi.getRoutineDetail(routineId),
+            ailoraApi.listRoutines(),
+          ]);
+          setInspectRoutineDetail(detail);
+          setRoutines(list.routines);
+        }}
+        onEditInChat={(title) => {
+          const seed =
+            locale === 'en-US' ? `Update my commitment "${title}": ` : `帮我调整约定「${title}」：`;
+          seedComposerIdempotent(seed);
+        }}
+        onTriggerNow={async (routineId) => {
+          await ailoraApi.triggerRoutine(routineId);
+          const [detail, routineRes, runsRes] = await Promise.all([
+            ailoraApi.getRoutineDetail(routineId),
+            ailoraApi.listRoutines(),
+            ailoraApi.listRuns(),
+          ]);
+          setInspectRoutineDetail(detail);
+          setRoutines(routineRes.routines);
+          setRuns(runsRes.items);
+        }}
+        onDelete={async (routineId) => {
+          await ailoraApi.deleteRoutine(routineId);
+          setInspectRoutineDetail(null);
+          const [routineRes, goalsRes] = await Promise.all([
+            ailoraApi.listRoutines(),
+            ailoraApi.listGoals(),
+          ]);
+          setRoutines(routineRes.routines);
+          setGoals(goalsRes.items);
+        }}
+        onInspectRun={(runId) => {
+          void ailoraApi
+            .getRunDetails(runId)
+            .then((detail) => setInspectRunDetail(detail))
+            .catch(() => undefined);
         }}
       />
     </div>

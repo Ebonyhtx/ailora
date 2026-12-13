@@ -96,6 +96,12 @@ export class MemorySteward {
         'Every memory claim must carry non-empty sourceQuote provenance',
       );
     }
+    if (input.text.includes('\uFFFD') || input.sourceQuote.includes('\uFFFD')) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'Memory claims must contain valid UTF-8 characters without replacement runes',
+      );
+    }
 
     const nowIso = input.nowIso ?? new Date().toISOString();
     const actor = input.actor ?? 'steward';
@@ -635,6 +641,9 @@ export class MemorySteward {
       if (!item || typeof item.text !== 'string' || typeof item.source_quote !== 'string') continue;
       const cleanText = item.text.trim();
       const normalizedQuote = item.source_quote.trim();
+
+      // Reject invalid replacement runes (\uFFFD) from corrupt upstream encodings
+      if (cleanText.includes('\uFFFD') || normalizedQuote.includes('\uFFFD')) continue;
 
       // Gate 1: Semantic length threshold (>=8, or >=4 for named persons)
       const minLen = item.topic === 'person' ? 4 : 8;

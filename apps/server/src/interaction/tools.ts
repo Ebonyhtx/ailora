@@ -57,6 +57,7 @@ const BUNDLED_THEME_OPTIONS = [
 
 function resolveAvatarGalleryImages(db: DatabaseSync): Array<{
   readonly url: string;
+  readonly video_url?: string | undefined;
   readonly label: string;
   readonly caption: string;
 }> {
@@ -65,22 +66,30 @@ function resolveAvatarGalleryImages(db: DatabaseSync): Array<{
 
   return AVATAR_STATES.map((stateKey) => {
     let url = `/assets/companion/ailora-${stateKey}-poster.jpg`;
+    let videoUrl: string | undefined =
+      avatar.kind === 'custom_file' ? undefined : `/assets/companion/ailora-${stateKey}.mp4`;
     if (avatar.kind === 'custom_file') {
       const customState = avatar.states?.[stateKey] ?? avatar.states?.idle;
-      const rel = customState?.poster_image ?? avatar.file_path ?? '';
-      if (rel.startsWith('library/avatars/')) {
-        const rest = rel.slice('library/avatars/'.length);
-        const [packId, filename] = rest.split('/');
-        if (packId && filename) {
-          url = `/api/character/avatar/${encodeURIComponent(packId)}/${encodeURIComponent(filename)}`;
+      const resolveRel = (rel: string | undefined): string | undefined => {
+        if (!rel) return undefined;
+        if (rel.startsWith('library/avatars/')) {
+          const rest = rel.slice('library/avatars/'.length);
+          const [packId, filename] = rest.split('/');
+          if (packId && filename) {
+            return `/api/character/avatar/${encodeURIComponent(packId)}/${encodeURIComponent(filename)}`;
+          }
+        } else if (rel.startsWith('assets/')) {
+          return `/${rel}`;
         }
-      } else if (rel.startsWith('assets/')) {
-        url = `/${rel}`;
-      }
+        return undefined;
+      };
+      url = resolveRel(customState?.poster_image ?? avatar.file_path) ?? url;
+      videoUrl = resolveRel(customState?.loop_video);
     }
     const label = AVATAR_STATE_LABELS[stateKey];
     return {
       url,
+      ...(videoUrl ? { video_url: videoUrl } : {}),
       label,
       caption: `${charState.character.display_name} · ${label}`,
     };
@@ -400,7 +409,8 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           return {
             ok: true,
             rendered_count: 1,
-            states: images.map((i) => ({ label: i.label, url: i.url })),
+            media_kind: 'animated_video_gallery',
+            states: images.map((i) => ({ label: i.label, url: i.url, video_url: i.video_url })),
           };
         }
 
@@ -776,11 +786,13 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     manage_commitment: tool({
       description:
-        'Create a one-shot timed reminder (e.g. delay_minutes=5) or recurring scheduled commitment (cron_expr in local time) visible immediately under Footprints -> Commitments (约定). NEVER create HTML files for reminders.',
+        'Create a one-shot timed reminder (e.g. delay_minutes=5), a recurring reminder, or a scheduled general agent task (`kind="agent"`, e.g. periodic web checks, monitoring, report generation) visible immediately under Footprints -> Commitments (约定). Recurring schedules automatically sync into Watch (关注). NEVER create HTML files for reminders.',
       inputSchema: z.object({
         action: z
           .enum(['create_once', 'create_recurring', 'pause', 'resume'])
           .default('create_once'),
+        kind: z.enum(['reminder', 'agent']).default('reminder'),
+        permission_mode: z.enum(['auto', 'ask']).default('auto'),
         title: z.string().min(1).max(100).optional(),
         reminder_text: z.string().max(400).optional(),
         delay_minutes: z.number().min(0.25).max(10_080).optional(),
@@ -791,6 +803,8 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
       }),
       execute: async ({
         action,
+        kind,
+        permission_mode,
         title,
         reminder_text,
         delay_minutes,
@@ -823,6 +837,67 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
         const cleanTitle = title?.trim() || reminder_text?.trim()?.slice(0, 48) || '轻声提醒';
         const intentText = reminder_text?.trim() || cleanTitle;
+        const resolvedKind = kind === 'agent' ? 'agent' : 'reminder';
+        const resolvedSopId = resolvedKind === 'agent' ? 'sop.agent.task' : 'sop.reminder.deliver';
+        const ensureTrackerGoal = (
+          routineId: string,
+          createIfMissing: boolean,
+        ): string | undefined => {
+          if (goal_id) {
+            withImmediateTx(ctx.db, () => {
+              ctx.db
+                .prepare('UPDATE goals SET routine_id = ?, updated_at = ? WHERE id = ?')
+                .run(routineId, nowIso, goal_id);
+              appendEventLog(ctx.db, {
+                eventType: 'goal.updated',
+                entityType: 'goal',
+                entityId: goal_id,
+                payload: { goal_id, routine_id: routineId },
+                createdAt: nowIso,
+              });
+            });
+            return goal_id;
+          }
+          if (!createIfMissing) return undefined;
+          const activeGoals = ctx.db
+            .prepare("SELECT id, title FROM goals WHERE status = 'active' AND parent_id IS NULL")
+            .all() as Array<{ id: string; title: string }>;
+          const normalizeTitleKey = (raw: string) => raw.trim().toLowerCase().replace(/\s+/g, '');
+          const normalizedNew = normalizeTitleKey(cleanTitle);
+          const matched = activeGoals.find((g) => normalizeTitleKey(g.title) === normalizedNew);
+          if (matched) {
+            withImmediateTx(ctx.db, () => {
+              ctx.db
+                .prepare('UPDATE goals SET routine_id = ?, updated_at = ? WHERE id = ?')
+                .run(routineId, nowIso, matched.id);
+              appendEventLog(ctx.db, {
+                eventType: 'goal.updated',
+                entityType: 'goal',
+                entityId: matched.id,
+                payload: { goal_id: matched.id, routine_id: routineId },
+                createdAt: nowIso,
+              });
+            });
+            return matched.id;
+          }
+          const newGoalId = `gol_${randomUUID()}`;
+          withImmediateTx(ctx.db, () => {
+            ctx.db
+              .prepare(
+                `INSERT INTO goals (id, kind, parent_id, title, subtitle, routine_id, status, created_at, updated_at)
+                 VALUES (?, 'tracker', NULL, ?, ?, ?, 'active', ?, ?)`,
+              )
+              .run(newGoalId, cleanTitle, intentText, routineId, nowIso, nowIso);
+            appendEventLog(ctx.db, {
+              eventType: 'goal.updated',
+              entityType: 'goal',
+              entityId: newGoalId,
+              payload: { goal_id: newGoalId, title: cleanTitle, routine_id: routineId },
+              createdAt: nowIso,
+            });
+          });
+          return newGoalId;
+        };
 
         if (action === 'create_once') {
           const targetIso =
@@ -830,38 +905,36 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           const created = scheduler.registerRoutine({
             title: cleanTitle,
             cronExpr: '@once',
-            sopId: 'sop.reminder.deliver',
+            sopId: resolvedSopId,
             misfirePolicy: 'run_once',
             nextRunAtIso: targetIso,
             nowMs,
             config: {
-              kind: 'reminder',
+              kind: resolvedKind,
+              permission_mode,
               one_shot: true,
               intent: intentText,
               target_thread_id: ctx.threadId,
               remind_at: targetIso,
               time_zone: tz,
+              ...(goal_id ? { goal_id } : {}),
             },
           });
 
-          if (goal_id) {
+          const linkedGoalId = ensureTrackerGoal(created.id, resolvedKind === 'agent');
+          if (linkedGoalId && linkedGoalId !== goal_id) {
             withImmediateTx(ctx.db, () => {
+              const cfg = JSON.parse(created.config_json) as Record<string, unknown>;
+              cfg['goal_id'] = linkedGoalId;
               ctx.db
-                .prepare('UPDATE goals SET routine_id = ?, updated_at = ? WHERE id = ?')
-                .run(created.id, nowIso, goal_id);
-              appendEventLog(ctx.db, {
-                eventType: 'goal.updated',
-                entityType: 'goal',
-                entityId: goal_id,
-                payload: { goal_id, routine_id: created.id },
-                createdAt: nowIso,
-              });
+                .prepare('UPDATE routines SET config_json = ? WHERE id = ?')
+                .run(JSON.stringify(cfg), created.id);
             });
           }
 
           ctx.onToolExecuted?.({
             name: 'manage_commitment',
-            summary: `立下提醒约定：${cleanTitle}`,
+            summary: `立下定时约定：${cleanTitle}`,
             ok: true,
           });
           ctx.onDeskStateChanged?.();
@@ -869,6 +942,8 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           return {
             ok: true,
             routine_id: created.id,
+            goal_id: linkedGoalId ?? null,
+            kind: resolvedKind,
             title: created.title,
             cron_expr: created.cron_expr,
             next_run_at: created.next_run_at,
@@ -888,36 +963,34 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         const created = scheduler.registerRoutine({
           title: cleanTitle,
           cronExpr: expr,
-          sopId: 'sop.reminder.deliver',
+          sopId: resolvedSopId,
           misfirePolicy: 'run_once',
           nowMs,
           config: {
-            kind: 'reminder',
+            kind: resolvedKind,
+            permission_mode,
             one_shot: false,
             intent: intentText,
             target_thread_id: ctx.threadId,
             time_zone: tz,
+            ...(goal_id ? { goal_id } : {}),
           },
         });
 
-        if (goal_id) {
+        const linkedGoalId = ensureTrackerGoal(created.id, true);
+        if (linkedGoalId && linkedGoalId !== goal_id) {
           withImmediateTx(ctx.db, () => {
+            const cfg = JSON.parse(created.config_json) as Record<string, unknown>;
+            cfg['goal_id'] = linkedGoalId;
             ctx.db
-              .prepare('UPDATE goals SET routine_id = ?, updated_at = ? WHERE id = ?')
-              .run(created.id, nowIso, goal_id);
-            appendEventLog(ctx.db, {
-              eventType: 'goal.updated',
-              entityType: 'goal',
-              entityId: goal_id,
-              payload: { goal_id, routine_id: created.id },
-              createdAt: nowIso,
-            });
+              .prepare('UPDATE routines SET config_json = ? WHERE id = ?')
+              .run(JSON.stringify(cfg), created.id);
           });
         }
 
         ctx.onToolExecuted?.({
           name: 'manage_commitment',
-          summary: `立下每日约定：${cleanTitle}`,
+          summary: `立下周期约定：${cleanTitle}`,
           ok: true,
         });
         ctx.onDeskStateChanged?.();
@@ -925,6 +998,8 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         return {
           ok: true,
           routine_id: created.id,
+          goal_id: linkedGoalId ?? null,
+          kind: resolvedKind,
           title: created.title,
           cron_expr: created.cron_expr,
           next_run_at: created.next_run_at,

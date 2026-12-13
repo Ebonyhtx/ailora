@@ -105,6 +105,19 @@ function findMatchingModelEntry(
       }
     }
   }
+
+  // Fallback: match snapshot/date-suffixed IDs (e.g. `deepseek-v4.1-flash-1017` -> `deepseek-v4.1-flash`)
+  const stripped = normalized.replace(/(?:-\d{4,8}|@\d+)$/, '');
+  if (stripped && stripped !== normalized) {
+    for (const entry of catalog.models) {
+      if (entry.providerIds && templateId && !entry.providerIds.includes(templateId)) {
+        continue;
+      }
+      if (entry.id.toLowerCase() === stripped) {
+        return entry;
+      }
+    }
+  }
   return null;
 }
 

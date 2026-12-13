@@ -1555,9 +1555,19 @@ dialog.ailora-dialog[open] {
     transform: scale(0.96) translateY(8px);
   }
 }
+dialog.ailora-dialog:modal,
+dialog.ailora-dialog::backdrop {
+  overscroll-behavior: contain;
+}
+
 dialog.ailora-dialog::backdrop {
   background: rgba(18, 17, 15, 0.36);
   backdrop-filter: blur(4px);
+}
+
+.ailora-dialog.ailora-dialog-commitment {
+  width: min(440px, calc(100vw - 24px));
+  max-height: min(640px, 86dvh);
 }
 
 /* Quiet editorial callout inside Self / Soul / Memory document view */
@@ -1678,4 +1688,47 @@ dialog.ailora-dialog::backdrop {
   align-items: center;
   justify-content: center;
   cursor: pointer;
+}
+
+/* Responsive Semantic Data Table (XLSX / CSV inline & Collection viewer) */
+.ailora-table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: min(460px, 64dvh);
+  border-radius: 14px;
+  border: 1px solid var(--ailora-border-subtle);
+  background: var(--ailora-surface-elevated);
+}
+.ailora-data-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.ailora-data-table thead th {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background: var(--ailora-surface-paper);
+  color: var(--ailora-text-secondary);
+  font-weight: 600;
+  text-align: left;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--ailora-border-strong);
+  white-space: nowrap;
+}
+.ailora-data-table tbody td {
+  padding: 8px 12px;
+  color: var(--ailora-text-primary);
+  border-bottom: 1px solid var(--ailora-border-subtle);
+  vertical-align: top;
+  max-width: 280px;
+  overflow-wrap: anywhere;
+}
+.ailora-data-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.ailora-data-table tbody tr:hover td {
+  background: color-mix(in srgb, var(--ailora-surface-subtle) 55%, transparent);
 }

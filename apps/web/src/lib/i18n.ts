@@ -405,3 +405,101 @@ export function formatCronHuman(cronExpr: string, locale: LocaleCode): string {
   }
   return locale === 'en-US' ? `Scheduled ${hh}:${mm}` : `定时 ${hh}:${mm}`;
 }
+
+export function formatCommitmentCadence(cronExpr: string, locale: LocaleCode): string {
+  const trimmed = cronExpr.trim();
+  if (trimmed === '@once' || trimmed === 'once') {
+    return locale === 'en-US' ? 'Once' : '仅一次';
+  }
+  if (trimmed === '@hourly') {
+    return locale === 'en-US' ? 'Every hour' : '每小时';
+  }
+  if (trimmed === '@daily') {
+    return locale === 'en-US' ? 'Daily' : '每日';
+  }
+  if (trimmed === '@weekly') {
+    return locale === 'en-US' ? 'Every Mon' : '每周一';
+  }
+  const parts = trimmed.split(/\s+/);
+  if (parts.length < 5) return trimmed;
+  const [min = '*', hour = '*', dom = '*', , dow = '*'] = parts;
+  if (min.startsWith('*/')) {
+    const step = min.slice(2);
+    return locale === 'en-US' ? `Every ${step}m` : `每 ${step} 分钟`;
+  }
+  if (hour.startsWith('*/')) {
+    const step = hour.slice(2);
+    return locale === 'en-US' ? `Every ${step}h` : `每 ${step} 小时`;
+  }
+  if (dom === '*' && dow === '*') {
+    return locale === 'en-US' ? 'Daily' : '每日';
+  }
+  if (dow !== '*' && dom === '*') {
+    const namesZh: Record<string, string> = {
+      '0': '周日',
+      '1': '周一',
+      '2': '周二',
+      '3': '周三',
+      '4': '周四',
+      '5': '周五',
+      '6': '周六',
+      '7': '周日',
+    };
+    const namesEn: Record<string, string> = {
+      '0': 'Sun',
+      '1': 'Mon',
+      '2': 'Tue',
+      '3': 'Wed',
+      '4': 'Thu',
+      '5': 'Fri',
+      '6': 'Sat',
+      '7': 'Sun',
+    };
+    return locale === 'en-US' ? `Every ${namesEn[dow] ?? dow}` : `每${namesZh[dow] ?? `周${dow}`}`;
+  }
+  return locale === 'en-US' ? 'Scheduled' : '按期';
+}
+
+export function formatCommitmentNextRun(
+  nextRunAtIso: string,
+  enabled: boolean,
+  locale: LocaleCode,
+  timeZone: string,
+): string {
+  if (!enabled) {
+    return locale === 'en-US' ? 'Paused' : '已暂停';
+  }
+  try {
+    const tz = timeZone || undefined;
+    const target = new Date(nextRunAtIso);
+    if (Number.isNaN(target.getTime())) {
+      return formatShortTime(nextRunAtIso, locale, timeZone);
+    }
+    const now = new Date();
+    const tomorrow = new Date(now.getTime() + 24 * 60 * 60_000);
+    const keyFmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    const timeStr = formatShortTime(nextRunAtIso, locale, timeZone);
+    const targetKey = keyFmt.format(target);
+    const todayKey = keyFmt.format(now);
+    const tomorrowKey = keyFmt.format(tomorrow);
+    if (targetKey === todayKey) {
+      return locale === 'en-US' ? `Today ${timeStr}` : `今天 ${timeStr}`;
+    }
+    if (targetKey === tomorrowKey) {
+      return locale === 'en-US' ? `Tomorrow ${timeStr}` : `明天 ${timeStr}`;
+    }
+    const mdFmt = new Intl.DateTimeFormat(locale, {
+      timeZone: tz,
+      month: 'short',
+      day: 'numeric',
+    });
+    return `${mdFmt.format(target)} ${timeStr}`;
+  } catch {
+    return formatShortTime(nextRunAtIso, locale, timeZone);
+  }
+}

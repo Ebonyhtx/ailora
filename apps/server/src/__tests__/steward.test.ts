@@ -645,4 +645,63 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       rmSync(dataDir, { recursive: true, force: true });
     }
   });
+
+  it('rejects U+FFFD mojibake, repairs damaged claims from source quotes, and keeps cron routines out of MEMORY.md', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const dataDir = mkdtempSync(join(tmpdir(), 'ailora-hygiene-'));
+    try {
+      runMigrations(db);
+      const steward = new MemorySteward(db);
+
+      // 1. Direct upsertClaim rejects replacement rune \uFFFD
+      expect(() =>
+        steward.upsertClaim({
+          topic: 'preference',
+          tier: 'core',
+          text: '用户希望每天早\uFFFD\uFFFD七点收到早安问候。',
+          sourceQuote: '你能每天早上七点给我发早安吗',
+          actor: 'steward',
+        }),
+      ).toThrow();
+
+      // 2. Housekeeping repairs legacy \uFFFD claim using clean source_quote
+      db.prepare(
+        `INSERT INTO claims (id, topic, tier, text, salience, source_quote, version, status, last_accessed_at, created_at, updated_at)
+         VALUES ('clm_corrupt_1', 'preference', 'core', ?, 0.9, ?, 1, 'active', '2026-12-13T00:00:00.000Z', '2026-12-13T00:00:00.000Z', '2026-12-13T00:00:00.000Z')`,
+      ).run('用户希望每天早\uFFFD\uFFFD七点收到早安问候。', '你能每天早上七点给我发早安吗');
+
+      // Also seed an enabled @once routine + a standing rule claim
+      db.prepare(
+        `INSERT INTO routines (id, title, cron_expr, sop_id, config_json, misfire_policy, enabled, next_run_at, created_at)
+         VALUES ('rtn_once_drink', '喝水提醒', '@once', 'sop.reminder.deliver', '{"intent":"喝水"}', 'run_once', 1, '2026-12-14T06:00:00.000Z', '2026-12-14T05:00:00.000Z')`,
+      ).run();
+      steward.upsertClaim({
+        topic: 'rule',
+        tier: 'core',
+        text: '生成的完整文档产物直接挂到收藏，不再每次额外询问。',
+        sourceQuote: '以后我要的产物直接挂到收藏里不用问我',
+        actor: 'steward',
+      });
+
+      runNightlyHousekeeping({ db, dataDir });
+      const repairedRow = db
+        .prepare('SELECT text, status FROM claims WHERE id = ?')
+        .get('clm_corrupt_1') as { text: string; status: string };
+      expect(repairedRow.status).toBe('active');
+      expect(repairedRow.text).toBe('用户希望每天早上七点收到早安问候。');
+
+      const projector = new IdentityAndMarkdownProjector(db, steward);
+      projector.syncThreeIdentityDocs({ displayName: 'Ailora' });
+      const memDoc = db
+        .prepare("SELECT content_md FROM identity_docs WHERE doc_key = 'MEMORY.md'")
+        .get() as { content_md: string };
+      expect(memDoc.content_md).not.toContain('\uFFFD');
+      expect(memDoc.content_md).not.toContain('@once');
+      expect(memDoc.content_md).not.toContain('喝水提醒');
+      expect(memDoc.content_md).toContain('生成的完整文档产物直接挂到收藏');
+    } finally {
+      db.close();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -29,6 +29,7 @@ export const ContentBlockSchema = z.discriminatedUnion('type', [
           z
             .object({
               url: z.string().min(1),
+              video_url: z.string().min(1).optional(),
               label: z.string().max(80).optional(),
               caption: z.string().max(240).optional(),
             })

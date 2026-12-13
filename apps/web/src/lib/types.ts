@@ -273,6 +273,38 @@ export interface LibraryItemRecord {
   readonly created_at: string;
 }
 
+export type OfficePreviewPayload =
+  | {
+      readonly kind: 'table';
+      readonly sheets: readonly {
+        readonly name: string;
+        readonly headers: readonly string[];
+        readonly rows: readonly (readonly string[])[];
+        readonly totalRows: number;
+      }[];
+    }
+  | {
+      readonly kind: 'slides';
+      readonly slides: readonly {
+        readonly index: number;
+        readonly title: string;
+        readonly bullets: readonly string[];
+      }[];
+    }
+  | {
+      readonly kind: 'document';
+      readonly paragraphs: readonly string[];
+    }
+  | {
+      readonly kind: 'text';
+      readonly text: string;
+      readonly truncated: boolean;
+    }
+  | {
+      readonly kind: 'binary';
+      readonly mime_type: string;
+    };
+
 export interface IdentityDocRecord {
   readonly doc_key: 'IDENTITY.md' | 'SOUL.md' | 'MEMORY.md';
   readonly content_md: string;
@@ -723,7 +755,12 @@ export interface SystemResetResult {
   readonly keep_vault?: boolean | undefined;
 }
 
-export type BuiltInSopId = 'sop.digest.daily' | 'sop.review.weekly' | 'sop.library.triage';
+export type BuiltInSopId =
+  | 'sop.digest.daily'
+  | 'sop.review.weekly'
+  | 'sop.library.triage'
+  | 'sop.reminder.deliver'
+  | 'sop.agent.task';
 
 export interface BuiltInSopSummary {
   readonly sop_id: BuiltInSopId;
@@ -732,6 +769,8 @@ export interface BuiltInSopSummary {
   readonly description: string;
 }
 
+export type RoutineKind = 'sop' | 'reminder' | 'agent';
+
 export interface RoutineRecord {
   readonly id: string;
   readonly title: string;
@@ -739,6 +778,35 @@ export interface RoutineRecord {
   readonly sop_id: string;
   readonly enabled: number;
   readonly next_run_at: string;
+  readonly last_run_at?: string | null | undefined;
+  readonly last_status?: string | null | undefined;
+  readonly kind?: RoutineKind | undefined;
+  readonly permission_mode?: 'auto' | 'ask' | undefined;
+  readonly intent?: string | undefined;
+  readonly goal_id?: string | null | undefined;
+}
+
+export interface RoutineHistoryEntry {
+  readonly id: string;
+  readonly title: string;
+  readonly status: string;
+  readonly summary_md: string | null;
+  readonly trigger_source: 'manual' | 'scheduled';
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+export interface RoutineDetailPayload {
+  readonly routine: RoutineRecord;
+  readonly config: {
+    readonly intent: string;
+    readonly kind: RoutineKind;
+    readonly permission_mode: 'auto' | 'ask';
+    readonly one_shot: boolean;
+    readonly time_zone?: string | undefined;
+    readonly goal_id?: string | undefined;
+  };
+  readonly history: readonly RoutineHistoryEntry[];
 }
 
 export type ActivePresence = PresenceState;

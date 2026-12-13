@@ -47,7 +47,13 @@ import { ailoraApi } from '../lib/api.js';
 import { buildSandboxedBoardDocument, verifyBoardBridgeMessage } from '../lib/board-bridge.js';
 import { formatDeskDate, type CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
-import type { BoardConfig, BoardRecord, LibraryItemRecord, LocaleCode } from '../lib/types.js';
+import type {
+  BoardConfig,
+  BoardRecord,
+  LibraryItemRecord,
+  LocaleCode,
+  OfficePreviewPayload,
+} from '../lib/types.js';
 import { DeviceFileTree } from './DeviceFileTree.js';
 
 export interface CollectionWorkspaceProps {
@@ -90,7 +96,17 @@ export interface CollectionWorkspaceProps {
 
 type CategoryFilter = 'all' | 'apps' | 'docs' | 'images' | 'videos' | 'files';
 type LibraryItemKind =
-  'image' | 'video' | 'audio' | 'pdf' | 'html' | 'code' | 'markdown' | 'binary';
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'pdf'
+  | 'spreadsheet'
+  | 'slides'
+  | 'document'
+  | 'html'
+  | 'code'
+  | 'markdown'
+  | 'binary';
 
 function parseBoardConfig(raw: string): BoardConfig {
   try {
@@ -121,6 +137,25 @@ function classifyLibraryItem(item: LibraryItemRecord): LibraryItemKind {
   if (mime.startsWith('video/')) return 'video';
   if (mime.startsWith('audio/')) return 'audio';
   if (mime === 'application/pdf' || name.endsWith('.pdf')) return 'pdf';
+  if (
+    mime.includes('spreadsheet') ||
+    mime.includes('excel') ||
+    mime.includes('csv') ||
+    mime.includes('tab-separated') ||
+    /\.(?:xlsx|xls|csv|tsv)$/i.test(name)
+  ) {
+    return 'spreadsheet';
+  }
+  if (
+    mime.includes('presentation') ||
+    mime.includes('powerpoint') ||
+    /\.(?:pptx|ppt)$/i.test(name)
+  ) {
+    return 'slides';
+  }
+  if (mime.includes('wordprocessing') || mime.includes('msword') || /\.(?:docx|doc)$/i.test(name)) {
+    return 'document';
+  }
   if (item.artifact_kind === 'html_preview' || mime.includes('html') || /\.html?$/i.test(name)) {
     return 'html';
   }
@@ -141,7 +176,7 @@ function classifyLibraryItem(item: LibraryItemRecord): LibraryItemKind {
     item.artifact_kind === 'markdown' ||
     mime.includes('markdown') ||
     mime.startsWith('text/') ||
-    /\.(?:md|markdown|txt|csv|log)$/i.test(name)
+    /\.(?:md|markdown|txt|log)$/i.test(name)
   ) {
     return 'markdown';
   }
@@ -227,6 +262,9 @@ export function CollectionWorkspace({
   const [savedDocNotice, setSavedDocNotice] = useState(false);
   const [copiedDoc, setCopiedDoc] = useState(false);
   const [promotingBoard, setPromotingBoard] = useState(false);
+  const [officePreview, setOfficePreview] = useState<OfficePreviewPayload | null>(null);
+  const [officePreviewLoading, setOfficePreviewLoading] = useState(false);
+  const [activeSheetIdx, setActiveSheetIdx] = useState(0);
   const docTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Inline renaming state (cards + detail header)
@@ -398,6 +436,8 @@ export function CollectionWorkspace({
     setVideoEndSec(15);
     setPlayingClipRange(false);
 
+    setOfficePreview(null);
+    setActiveSheetIdx(0);
     const kind = classifyLibraryItem(activeItem);
     if (kind === 'markdown' || kind === 'code' || kind === 'html') {
       void ailoraApi
@@ -410,6 +450,13 @@ export function CollectionWorkspace({
           setRawText('');
           setSavedRawText('');
         });
+    } else if (kind === 'spreadsheet' || kind === 'slides' || kind === 'document') {
+      setOfficePreviewLoading(true);
+      void ailoraApi
+        .getLibraryPreview(activeItem.id)
+        .then((data) => setOfficePreview(data))
+        .catch(() => setOfficePreview(null))
+        .finally(() => setOfficePreviewLoading(false));
     }
   }, [activeItem?.id]);
 
@@ -514,7 +561,7 @@ export function CollectionWorkspace({
       if (k === 'image') images++;
       else if (k === 'video') videos++;
       else if (k === 'html') htmlItems++;
-      else if (k === 'markdown') docs++;
+      else if (k === 'markdown' || k === 'document') docs++;
       else files++;
     }
     const apps = boards.length + htmlItems;
@@ -533,9 +580,16 @@ export function CollectionWorkspace({
     if (filter === 'apps') return kind === 'html';
     if (filter === 'images') return kind === 'image';
     if (filter === 'videos') return kind === 'video';
-    if (filter === 'docs') return kind === 'markdown';
+    if (filter === 'docs') return kind === 'markdown' || kind === 'document';
     if (filter === 'files')
-      return kind === 'code' || kind === 'audio' || kind === 'pdf' || kind === 'binary';
+      return (
+        kind === 'spreadsheet' ||
+        kind === 'slides' ||
+        kind === 'code' ||
+        kind === 'audio' ||
+        kind === 'pdf' ||
+        kind === 'binary'
+      );
     return true;
   });
   const filteredBoards = filter === 'all' || filter === 'apps' ? boards : [];
@@ -1652,11 +1706,187 @@ export function CollectionWorkspace({
             ) : (
               <article
                 onDoubleClick={() => setEditingDoc(true)}
-                className="collection-doc-sheet mx-auto max-w-[760px] rounded-[22px] px-6 py-7 sm:px-10 sm:py-9 ailora-serif text-[15.5px] leading-[1.84]"
+                className="collection-doc-sheet mx-auto max-w-[760px] rounded-[22px] px-6 py-7 sm:px-10 sm:py-9 mb-6 ailora-serif text-[15.5px] leading-[1.84]"
               >
                 {renderLiteraryMarkdown(rawText || ' ')}
               </article>
             )
+          ) : activeItemKind === 'spreadsheet' ? (
+            /* Rich Spreadsheet / CSV Semantic Data Table Viewer */
+            <div className="collection-doc-sheet rounded-[22px] p-5 sm:p-6 space-y-4">
+              {officePreviewLoading ? (
+                <div
+                  className="py-12 text-center text-xs"
+                  style={{ color: 'var(--ailora-text-muted)' }}
+                >
+                  {isEn ? 'Reading spreadsheet…' : '正在解析表格内容…'}
+                </div>
+              ) : officePreview?.kind === 'table' && officePreview.sheets.length > 0 ? (
+                <>
+                  {officePreview.sheets.length > 1 ? (
+                    <div className="flex flex-wrap gap-1.5" role="tablist">
+                      {officePreview.sheets.map((s, sIdx) => (
+                        <button
+                          key={`${s.name}-${sIdx}`}
+                          type="button"
+                          role="tab"
+                          aria-selected={activeSheetIdx === sIdx}
+                          onClick={() => setActiveSheetIdx(sIdx)}
+                          className="rounded-full px-3 py-1 text-xs cursor-pointer"
+                          style={{
+                            background:
+                              activeSheetIdx === sIdx
+                                ? 'var(--ailora-accent-seal)'
+                                : 'var(--ailora-surface-subtle)',
+                            color:
+                              activeSheetIdx === sIdx
+                                ? 'var(--ailora-accent-seal-ink)'
+                                : 'var(--ailora-text-secondary)',
+                            border: '0',
+                          }}
+                        >
+                          {s.name}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                  {(() => {
+                    const sheet = officePreview.sheets[activeSheetIdx] ?? officePreview.sheets[0]!;
+                    return (
+                      <>
+                        <div
+                          className="ailora-table-wrapper"
+                          role="region"
+                          tabIndex={0}
+                          aria-label={`${activeItem.title} - ${sheet.name}`}
+                        >
+                          <table className="ailora-data-table">
+                            <thead>
+                              <tr>
+                                {sheet.headers.map((h, i) => (
+                                  <th key={i} scope="col">
+                                    {h}
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {sheet.rows.map((row, rIdx) => (
+                                <tr key={rIdx}>
+                                  {row.map((cell, cIdx) => (
+                                    <td key={cIdx}>{cell}</td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                        <div
+                          className="text-[11px] flex items-center justify-between"
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                        >
+                          <span className="tabular-nums">
+                            {isEn
+                              ? `${sheet.rows.length} shown of ${sheet.totalRows} rows`
+                              : `显示 ${sheet.rows.length} / 共 ${sheet.totalRows} 行`}
+                          </span>
+                          <span>{sheet.name}</span>
+                        </div>
+                      </>
+                    );
+                  })()}
+                </>
+              ) : (
+                <div
+                  className="py-10 text-center text-xs"
+                  style={{ color: 'var(--ailora-text-muted)' }}
+                >
+                  {isEn
+                    ? 'Unable to parse spreadsheet preview. Use Download above.'
+                    : '暂无法预览此表格，请通过右上角下载查看原文件。'}
+                </div>
+              )}
+            </div>
+          ) : activeItemKind === 'slides' ? (
+            /* Rich Presentation Slide Deck Outline Stage */
+            <div className="space-y-3">
+              {officePreviewLoading ? (
+                <div
+                  className="collection-doc-sheet rounded-[22px] p-10 text-center text-xs"
+                  style={{ color: 'var(--ailora-text-muted)' }}
+                >
+                  {isEn ? 'Reading slides…' : '正在整理幻灯片页面…'}
+                </div>
+              ) : officePreview?.kind === 'slides' && officePreview.slides.length > 0 ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {officePreview.slides.map((slide) => (
+                    <div
+                      key={slide.index}
+                      className="collection-doc-sheet rounded-[20px] p-5 space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className="rounded-full px-2 py-0.5 text-[10px] tabular-nums"
+                          style={{
+                            background: 'var(--ailora-surface-subtle)',
+                            color: 'var(--ailora-accent-seal)',
+                          }}
+                        >
+                          {isEn ? `Slide ${slide.index}` : `第 ${slide.index} 页`}
+                        </span>
+                      </div>
+                      <h3 className="ailora-serif text-base font-medium m-0">{slide.title}</h3>
+                      {slide.bullets.length > 0 ? (
+                        <ul
+                          className="m-0 pl-4 space-y-1 text-xs leading-relaxed"
+                          style={{ color: 'var(--ailora-text-secondary)' }}
+                        >
+                          {slide.bullets.map((b, i) => (
+                            <li key={i}>{b}</li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div
+                  className="collection-doc-sheet rounded-[22px] p-10 text-center text-xs"
+                  style={{ color: 'var(--ailora-text-muted)' }}
+                >
+                  {isEn
+                    ? 'Unable to preview slides. Use Download above.'
+                    : '暂无法预览此演示文稿，请下载原文件查看。'}
+                </div>
+              )}
+            </div>
+          ) : activeItemKind === 'document' ? (
+            /* Word Document Editorial Reader */
+            <article className="collection-doc-sheet mx-auto max-w-[760px] rounded-[22px] px-6 py-7 sm:px-10 sm:py-9 ailora-serif text-[15.5px] leading-[1.84] space-y-4">
+              {officePreviewLoading ? (
+                <div
+                  className="py-8 text-center text-xs"
+                  style={{ color: 'var(--ailora-text-muted)' }}
+                >
+                  {isEn ? 'Reading document…' : '正在加载文档正文…'}
+                </div>
+              ) : officePreview?.kind === 'document' && officePreview.paragraphs.length > 0 ? (
+                officePreview.paragraphs.map((para, pIdx) => (
+                  <p key={pIdx} className="m-0">
+                    {para}
+                  </p>
+                ))
+              ) : (
+                <div
+                  className="py-8 text-center text-xs"
+                  style={{ color: 'var(--ailora-text-muted)' }}
+                >
+                  {isEn
+                    ? 'Use Download above to view this document.'
+                    : '请点击右上角下载查看原文档。'}
+                </div>
+              )}
+            </article>
           ) : (
             /* Binary / Downloadable Attachment Card */
             <div className="collection-doc-sheet rounded-[22px] p-10 flex flex-col items-center justify-center gap-4 text-center">
@@ -1977,9 +2207,11 @@ export function CollectionWorkspace({
                             ? LayoutGrid
                             : kind === 'code'
                               ? FileCode2
-                              : item.title.endsWith('.csv')
+                              : kind === 'spreadsheet'
                                 ? FileSpreadsheet
-                                : FileText;
+                                : kind === 'slides'
+                                  ? Presentation
+                                  : FileText;
 
                   return (
                     <div

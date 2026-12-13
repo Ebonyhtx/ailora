@@ -1,20 +1,25 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   ExternalLink,
+  FileSpreadsheet,
   FileText,
   Film,
   LayoutGrid,
+  Presentation,
   Volume2,
   X,
 } from 'lucide-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ThemeId } from '@ailora/design-tokens';
+import { ailoraApi } from '../lib/api.js';
 import type { CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
-import { THEME_OPTIONS } from '../lib/theme.js';
+import { prefersReducedMotion, THEME_OPTIONS } from '../lib/theme.js';
 import type {
   ContentBlock,
   EphemeralSlipPayload,
@@ -22,6 +27,7 @@ import type {
   LocaleCode,
   MessageAttachmentRef,
   MessageRecord,
+  OfficePreviewPayload,
 } from '../lib/types.js';
 
 export interface ChatStreamProps {
@@ -62,10 +68,307 @@ interface ParsedDialogueOrSlip {
 interface LightboxGalleryState {
   readonly items: readonly {
     readonly url: string;
+    readonly video_url?: string | undefined;
     readonly label?: string | undefined;
     readonly caption?: string | undefined;
   }[];
   readonly index: number;
+}
+
+function classifyAttachmentVisualKind(
+  mimeType: string,
+  title: string,
+): 'image' | 'video' | 'audio' | 'table' | 'slides' | 'pdf' | 'doc' | 'file' {
+  const mime = mimeType.toLowerCase();
+  const name = title.toLowerCase();
+  if (mime.startsWith('image/') || /\.(?:png|jpe?g|gif|webp|svg)$/i.test(name)) return 'image';
+  if (mime.startsWith('video/') || /\.(?:mp4|webm|mov)$/i.test(name)) return 'video';
+  if (mime.startsWith('audio/') || /\.(?:mp3|wav|ogg|m4a)$/i.test(name)) return 'audio';
+  if (mime === 'application/pdf' || name.endsWith('.pdf')) return 'pdf';
+  if (
+    mime.includes('spreadsheet') ||
+    mime.includes('excel') ||
+    mime.includes('csv') ||
+    /\.(?:xlsx|xls|csv|tsv)$/i.test(name)
+  ) {
+    return 'table';
+  }
+  if (
+    mime.includes('presentation') ||
+    mime.includes('powerpoint') ||
+    /\.(?:pptx|ppt)$/i.test(name)
+  ) {
+    return 'slides';
+  }
+  if (
+    mime.includes('markdown') ||
+    mime.includes('wordprocessing') ||
+    mime.startsWith('text/') ||
+    /\.(?:md|txt|docx|doc|json|html?)$/i.test(name)
+  ) {
+    return 'doc';
+  }
+  return 'file';
+}
+
+function InlineStreamFileCard({
+  title,
+  mimeType,
+  bytes,
+  summary,
+  libraryItemId,
+  url,
+  locale,
+  onOpenAttachment,
+  onOpenImageLightbox,
+}: {
+  readonly title: string;
+  readonly mimeType: string;
+  readonly bytes?: number | undefined;
+  readonly summary?: string | undefined;
+  readonly libraryItemId?: string | undefined;
+  readonly url?: string | undefined;
+  readonly locale: LocaleCode;
+  readonly onOpenAttachment?: ((libraryItemId: string) => void) | undefined;
+  readonly onOpenImageLightbox: (imgUrl: string, label: string) => void;
+}) {
+  const isEn = locale === 'en-US';
+  const [expanded, setExpanded] = useState(false);
+  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [preview, setPreview] = useState<OfficePreviewPayload | null>(null);
+  const kind = classifyAttachmentVisualKind(mimeType, title);
+  const rawSrc = libraryItemId
+    ? `/api/library/${encodeURIComponent(libraryItemId)}/raw`
+    : isSafeHttpOrRelativeUrl(url);
+
+  if (kind === 'image' && rawSrc) {
+    return (
+      <div className="inline-flex flex-col gap-1">
+        <button
+          type="button"
+          onClick={() => onOpenImageLightbox(rawSrc, title)}
+          className="border-0 bg-transparent p-0 cursor-pointer rounded-2xl overflow-hidden block shadow-[0_2px_10px_rgba(0,0,0,0.06)]"
+        >
+          <img
+            src={rawSrc}
+            alt={title}
+            className="max-h-60 max-w-[280px] object-contain rounded-2xl block"
+          />
+        </button>
+      </div>
+    );
+  }
+
+  if (kind === 'video' && rawSrc) {
+    return (
+      <figure className="content-block-figure max-w-[360px]">
+        <video
+          controls
+          preload="metadata"
+          src={rawSrc}
+          className="w-full max-h-64 rounded-2xl bg-black/5 block"
+        />
+        <figcaption className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[var(--ailora-text-muted)]">
+          <span className="truncate">{title}</span>
+          {libraryItemId && onOpenAttachment ? (
+            <button
+              type="button"
+              onClick={() => onOpenAttachment(libraryItemId)}
+              className="border-0 bg-transparent p-0 text-[11px] cursor-pointer underline"
+              style={{ color: 'var(--ailora-accent-seal)' }}
+            >
+              {isEn ? 'Open' : '查看'}
+            </button>
+          ) : null}
+        </figcaption>
+      </figure>
+    );
+  }
+
+  if (kind === 'audio' && rawSrc) {
+    return (
+      <div className="content-block-card max-w-[340px]">
+        <div className="flex items-center justify-between gap-2 text-xs font-medium mb-1.5 text-[var(--ailora-text-secondary)]">
+          <span className="inline-flex items-center gap-1.5 min-w-0">
+            <Volume2 size={14} aria-hidden="true" />
+            <span className="truncate">{title}</span>
+          </span>
+        </div>
+        <audio controls src={rawSrc} className="w-full h-9" />
+      </div>
+    );
+  }
+
+  const canInlinePreview = Boolean(
+    libraryItemId && (kind === 'table' || kind === 'slides' || kind === 'doc'),
+  );
+  const extBadge =
+    /\.([a-z0-9]+)$/i.exec(title.trim())?.[1]?.toUpperCase() ??
+    (kind === 'table' ? 'XLSX' : kind === 'slides' ? 'PPTX' : kind === 'pdf' ? 'PDF' : 'DOC');
+  const IconComp =
+    kind === 'table'
+      ? FileSpreadsheet
+      : kind === 'slides'
+        ? Presentation
+        : kind === 'video'
+          ? Film
+          : FileText;
+
+  const handleToggleInlinePreview = async () => {
+    if (expanded) {
+      setExpanded(false);
+      return;
+    }
+    setExpanded(true);
+    if (!preview && libraryItemId) {
+      setLoadingPreview(true);
+      try {
+        const res = await ailoraApi.getLibraryPreview(libraryItemId);
+        setPreview(res);
+      } catch {
+        setPreview(null);
+      } finally {
+        setLoadingPreview(false);
+      }
+    }
+  };
+
+  return (
+    <div className="w-full max-w-[460px] space-y-2">
+      <div className="content-block-file-pill justify-between">
+        <button
+          type="button"
+          onClick={() => {
+            if (libraryItemId && onOpenAttachment) {
+              onOpenAttachment(libraryItemId);
+            } else if (rawSrc) {
+              window.open(rawSrc, '_blank', 'noopener,noreferrer');
+            }
+          }}
+          className="flex items-center gap-2.5 min-w-0 flex-1 border-0 bg-transparent p-0 text-left cursor-pointer"
+        >
+          <span
+            className="w-8 h-8 rounded-xl shrink-0 inline-flex items-center justify-center"
+            style={{
+              background: 'var(--ailora-surface-subtle)',
+              color:
+                kind === 'table'
+                  ? 'var(--ailora-accent-sage)'
+                  : kind === 'slides'
+                    ? 'var(--ailora-accent-seal)'
+                    : 'var(--ailora-accent-indigo)',
+            }}
+          >
+            <IconComp size={15} aria-hidden="true" />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-xs font-medium truncate text-[var(--ailora-text-primary)]">
+              {title}
+            </span>
+            <span className="block text-[11px] truncate text-[var(--ailora-text-muted)]">
+              {[extBadge, formatCompactBytes(bytes), summary].filter(Boolean).join(' · ')}
+            </span>
+          </span>
+        </button>
+
+        {canInlinePreview ? (
+          <button
+            type="button"
+            onClick={() => void handleToggleInlinePreview()}
+            className="shrink-0 inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] border-0 cursor-pointer"
+            style={{
+              background: 'var(--ailora-surface-subtle)',
+              color: 'var(--ailora-text-secondary)',
+            }}
+          >
+            <span>{expanded ? (isEn ? 'Hide' : '收起') : isEn ? 'Preview' : '预览'}</span>
+            {expanded ? (
+              <ChevronUp size={12} aria-hidden="true" />
+            ) : (
+              <ChevronDown size={12} aria-hidden="true" />
+            )}
+          </button>
+        ) : null}
+      </div>
+
+      {expanded ? (
+        <div
+          className="rounded-2xl p-3 text-xs"
+          style={{
+            background: 'var(--ailora-surface-paper)',
+            border: '1px solid var(--ailora-border-subtle)',
+          }}
+        >
+          {loadingPreview ? (
+            <div className="py-4 text-center" style={{ color: 'var(--ailora-text-muted)' }}>
+              {isEn ? 'Loading preview…' : '正在展开内容…'}
+            </div>
+          ) : preview?.kind === 'table' && preview.sheets[0] ? (
+            <div className="ailora-table-wrapper" role="region" tabIndex={0} aria-label={title}>
+              <table className="ailora-data-table">
+                <thead>
+                  <tr>
+                    {preview.sheets[0].headers.map((h, i) => (
+                      <th key={i} scope="col">
+                        {h}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {preview.sheets[0].rows.slice(0, 12).map((r, ri) => (
+                    <tr key={ri}>
+                      {r.map((cell, ci) => (
+                        <td key={ci}>{cell}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : preview?.kind === 'slides' ? (
+            <div className="space-y-2 max-h-56 overflow-y-auto ailora-scroll">
+              {preview.slides.slice(0, 6).map((sl) => (
+                <div
+                  key={sl.index}
+                  className="rounded-xl p-2.5"
+                  style={{ background: 'var(--ailora-surface-elevated)' }}
+                >
+                  <div className="font-medium text-[var(--ailora-text-primary)]">
+                    {sl.index}. {sl.title}
+                  </div>
+                  {sl.bullets.slice(0, 3).map((b, bi) => (
+                    <div
+                      key={bi}
+                      className="text-[11px] mt-0.5 text-[var(--ailora-text-secondary)]"
+                    >
+                      · {b}
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          ) : preview?.kind === 'document' ? (
+            <div className="space-y-1.5 max-h-52 overflow-y-auto ailora-scroll leading-relaxed text-[var(--ailora-text-primary)]">
+              {preview.paragraphs.slice(0, 8).map((p, pi) => (
+                <p key={pi} className="m-0">
+                  {p}
+                </p>
+              ))}
+            </div>
+          ) : preview?.kind === 'text' ? (
+            <div className="max-h-52 overflow-y-auto ailora-scroll">
+              {renderLiteraryMarkdown(preview.text.slice(0, 1800))}
+            </div>
+          ) : (
+            <div className="py-2 text-center" style={{ color: 'var(--ailora-text-muted)' }}>
+              {isEn ? 'Open full view to inspect.' : '点击卡片即可全屏查看。'}
+            </div>
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 function isSafeHttpOrRelativeUrl(raw: string | undefined): string | null {
@@ -518,7 +821,8 @@ export function ChatStream({
             ) : null}
           </figure>
         );
-      case 'gallery':
+      case 'gallery': {
+        const reducedMotion = prefersReducedMotion();
         return (
           <div key={`blk-${idx}`} className="content-block-gallery-wrap">
             {block.title ? (
@@ -527,28 +831,58 @@ export function ChatStream({
               </div>
             ) : null}
             <div className="content-block-gallery">
-              {block.images.map((img, iIdx) => (
-                <button
-                  key={`${img.url}-${iIdx}`}
-                  type="button"
-                  onClick={() => setLightbox({ items: block.images, index: iIdx })}
-                  className="content-block-gallery-tile"
-                >
-                  <img
-                    src={img.url}
-                    alt={img.caption ?? img.label ?? `image ${iIdx + 1}`}
-                    className="w-full aspect-square object-cover rounded-xl block"
-                  />
-                  {img.label ? (
-                    <span className="mt-1.5 block text-[11px] font-medium text-[var(--ailora-text-secondary)] truncate">
-                      {img.label}
-                    </span>
-                  ) : null}
-                </button>
-              ))}
+              {block.images.map((img, iIdx) => {
+                const videoUrl = (img as { video_url?: string | undefined }).video_url;
+                return (
+                  <button
+                    key={`${img.url}-${iIdx}`}
+                    type="button"
+                    onClick={() =>
+                      setLightbox({
+                        items: block.images.map((it) => {
+                          const vUrl = (it as { video_url?: string | undefined }).video_url;
+                          return {
+                            url: it.url,
+                            ...(vUrl ? { video_url: vUrl } : {}),
+                            ...(it.label ? { label: it.label } : {}),
+                            ...(it.caption ? { caption: it.caption } : {}),
+                          };
+                        }),
+                        index: iIdx,
+                      })
+                    }
+                    className="content-block-gallery-tile"
+                  >
+                    {videoUrl && !reducedMotion ? (
+                      <video
+                        src={videoUrl}
+                        poster={img.url}
+                        muted
+                        loop
+                        autoPlay
+                        playsInline
+                        aria-label={img.caption ?? img.label ?? `state ${iIdx + 1}`}
+                        className="w-full aspect-square object-cover rounded-xl block"
+                      />
+                    ) : (
+                      <img
+                        src={img.url}
+                        alt={img.caption ?? img.label ?? `image ${iIdx + 1}`}
+                        className="w-full aspect-square object-cover rounded-xl block"
+                      />
+                    )}
+                    {img.label ? (
+                      <span className="mt-1.5 block text-[11px] font-medium text-[var(--ailora-text-secondary)] truncate">
+                        {img.label}
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })}
             </div>
           </div>
         );
+      }
       case 'video':
         return (
           <figure key={`blk-${idx}`} className="content-block-figure">
@@ -577,36 +911,21 @@ export function ChatStream({
           </div>
         );
       case 'file': {
-        const safeUrl = isSafeHttpOrRelativeUrl(block.url);
         return (
-          <button
+          <InlineStreamFileCard
             key={`blk-${idx}`}
-            type="button"
-            onClick={() => {
-              if (block.library_item_id && onOpenAttachment) {
-                onOpenAttachment(block.library_item_id);
-              } else if (safeUrl) {
-                window.open(safeUrl, '_blank', 'noopener,noreferrer');
-              }
-            }}
-            className="content-block-file-pill"
-          >
-            {block.mime_type.startsWith('video/') ? (
-              <Film size={15} aria-hidden="true" />
-            ) : (
-              <FileText size={15} aria-hidden="true" />
-            )}
-            <span className="min-w-0 flex-1 text-left">
-              <span className="block text-xs font-medium truncate text-[var(--ailora-text-primary)]">
-                {block.title}
-              </span>
-              {block.summary || block.bytes !== undefined ? (
-                <span className="block text-[11px] truncate text-[var(--ailora-text-muted)]">
-                  {[formatCompactBytes(block.bytes), block.summary].filter(Boolean).join(' · ')}
-                </span>
-              ) : null}
-            </span>
-          </button>
+            title={block.title}
+            mimeType={block.mime_type}
+            bytes={block.bytes}
+            summary={block.summary}
+            libraryItemId={block.library_item_id}
+            url={block.url}
+            locale={locale}
+            onOpenAttachment={onOpenAttachment}
+            onOpenImageLightbox={(imgUrl, label) =>
+              setLightbox({ items: [{ url: imgUrl, label }], index: 0 })
+            }
+          />
         );
       }
       case 'board_preview':
@@ -1164,45 +1483,20 @@ export function ChatStream({
                     : 'flex flex-wrap gap-2'
                 }
               >
-                {attachments.map((att) => {
-                  const isImg = att.mime_type.startsWith('image/');
-                  const isVid = att.mime_type.startsWith('video/');
-                  return isImg ? (
-                    <button
-                      key={att.library_item_id}
-                      type="button"
-                      onClick={() => onOpenAttachment?.(att.library_item_id)}
-                      className="border-0 bg-transparent p-0 cursor-pointer rounded-xl overflow-hidden block"
-                    >
-                      <img
-                        src={`/api/library/${encodeURIComponent(att.library_item_id)}/raw`}
-                        alt={att.title}
-                        className="max-h-48 max-w-[240px] object-cover rounded-xl block"
-                      />
-                    </button>
-                  ) : (
-                    <button
-                      key={att.library_item_id}
-                      type="button"
-                      onClick={() => onOpenAttachment?.(att.library_item_id)}
-                      className="inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs border-0 cursor-pointer"
-                      style={{
-                        background:
-                          msg.role === 'user'
-                            ? 'rgba(255, 255, 255, 0.14)'
-                            : 'var(--ailora-surface-elevated)',
-                        color: 'inherit',
-                      }}
-                    >
-                      {isVid ? (
-                        <Film size={13} aria-hidden="true" />
-                      ) : (
-                        <FileText size={13} aria-hidden="true" />
-                      )}
-                      <span className="truncate max-w-[180px]">{att.title}</span>
-                    </button>
-                  );
-                })}
+                {attachments.map((att) => (
+                  <InlineStreamFileCard
+                    key={att.library_item_id}
+                    title={att.title}
+                    mimeType={att.mime_type}
+                    bytes={att.bytes}
+                    libraryItemId={att.library_item_id}
+                    locale={locale}
+                    onOpenAttachment={onOpenAttachment}
+                    onOpenImageLightbox={(imgUrl, label) =>
+                      setLightbox({ items: [{ url: imgUrl, label }], index: 0 })
+                    }
+                  />
+                ))}
               </div>
             ) : null}
             {parsed.text ? renderLiteraryMarkdown(parsed.text) : null}
@@ -1320,11 +1614,23 @@ export function ChatStream({
             >
               <X size={18} aria-hidden="true" />
             </button>
-            <img
-              src={activeLightboxItem.url}
-              alt={activeLightboxItem.caption ?? activeLightboxItem.label ?? 'preview'}
-              className="max-h-[76dvh] max-w-[86vw] rounded-2xl object-contain block"
-            />
+            {activeLightboxItem.video_url ? (
+              <video
+                src={activeLightboxItem.video_url}
+                poster={activeLightboxItem.url}
+                controls
+                autoPlay
+                loop
+                playsInline
+                className="max-h-[76dvh] max-w-[86vw] rounded-2xl block"
+              />
+            ) : (
+              <img
+                src={activeLightboxItem.url}
+                alt={activeLightboxItem.caption ?? activeLightboxItem.label ?? 'preview'}
+                className="max-h-[76dvh] max-w-[86vw] rounded-2xl object-contain block"
+              />
+            )}
             {activeLightboxItem.caption || activeLightboxItem.label ? (
               <div className="mt-3 ailora-serif text-sm text-center text-[#faf7f0]">
                 {activeLightboxItem.caption ?? activeLightboxItem.label}

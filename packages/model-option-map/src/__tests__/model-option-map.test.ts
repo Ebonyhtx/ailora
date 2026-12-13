@@ -148,19 +148,32 @@ describe('@ailora/model-option-map 5-tier catalog & option compiler', () => {
     expect(minimaxM4.contextWindow).toBeGreaterThanOrEqual(200_000);
     expect(minimaxM4.reasoningLevels.length).toBeGreaterThanOrEqual(2);
 
-    // 2026 flagship catalog specs
+    // 2026 flagship catalog specs (including custom relay dated model IDs)
     const dsFlash = resolveModelMeta({
       provider: 'openai_compatible',
-      templateId: 'deepseek',
+      baseUrl: 'https://tokenrhythm.studio/v1',
       apiProtocol: 'openai_chat',
       modelId: 'deepseek-v4.1-flash-1017',
     });
+    expect(dsFlash.matchedEntryId).toBeTruthy();
     expect(dsFlash.contextWindow).toBe(1_000_000);
     expect(dsFlash.maxOutputTokens).toBe(384_000);
     expect(dsFlash.capabilities.vision).toBe(true);
+    expect(dsFlash.capabilities.nativeWebSearch).toBe(true);
+    expect(dsFlash.capabilities.midConversationSystem).toBe(true);
     expect(dsFlash.capabilities.structuredOutput).toBe(false);
     expect(dsFlash.reasoningLevels).toEqual(['disabled', 'low', 'high', 'max']);
     expect(dsFlash.reasoningParamMap).toContain('reasoningLevel == "disabled"');
+
+    const dsAlias = resolveModelMeta({
+      provider: 'openai_compatible',
+      templateId: 'deepseek',
+      apiProtocol: 'anthropic_messages',
+      modelId: 'deepseek-flash',
+    });
+    expect(dsAlias.capabilities.vision).toBe(true);
+    expect(dsAlias.capabilities.nativeWebSearch).toBe(true);
+    expect(dsAlias.capabilities.midConversationSystem).toBe(true);
 
     // Site-specific cascading override check (providerSiteRules)
     const opencodeGlmFlash = resolveModelMeta({

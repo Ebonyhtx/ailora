@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { App } from '../App.js';
 import { CollectionWorkspace } from '../components/CollectionWorkspace.js';
 import { CompanionVisual } from '../components/PortraitFrame.js';
+import { WatchWorkspace } from '../components/WatchWorkspace.js';
 import { buildSandboxedBoardDocument } from '../lib/board-bridge.js';
 import { getCopy } from '../lib/i18n.js';
 import { AiloraWsMultiplexer } from '../lib/ws-multiplexer.js';
@@ -1696,10 +1697,18 @@ describe('Ailora v9.0 Web App', () => {
       '384000',
     );
     expect(within(editModal).getByRole('button', { name: '图片' }).dataset.checked).toBe('true');
+    expect(within(editModal).getByRole('button', { name: '原生联网搜索' }).dataset.checked).toBe(
+      'true',
+    );
+    expect(within(editModal).getByRole('button', { name: '对话中系统消息' }).dataset.checked).toBe(
+      'true',
+    );
 
-    // Toggle Smart Config OFF, enable 对话中系统消息, Save -> auto-saves & persists cleanly on reopen!
-    fireEvent.click(within(editModal).getByRole('switch', { name: '智能配置' }));
-    fireEvent.click(within(editModal).getByRole('button', { name: '对话中系统消息' }));
+    // Smart Config ON still permits direct manual edits without disabling fields, and saves overrides!
+    const ctxInput = within(editModal).getByLabelText('上下文窗口') as HTMLInputElement;
+    expect(ctxInput.disabled).toBe(false);
+    fireEvent.change(ctxInput, { target: { value: '512000' } });
+    fireEvent.click(within(editModal).getByRole('button', { name: '结构化输出' }));
     fireEvent.click(within(editModal).getByRole('button', { name: '保存' }));
 
     await waitFor(() => {
@@ -1708,7 +1717,18 @@ describe('Ailora v9.0 Web App', () => {
 
     fireEvent.click(within(dlg).getByRole('button', { name: '编辑模型' }));
     const reopenedModal = document.querySelector('[aria-label="编辑模型配置"]') as HTMLElement;
+    expect(
+      (
+        within(reopenedModal).getByRole('switch', { name: '智能配置' }) as HTMLButtonElement
+      ).getAttribute('aria-checked'),
+    ).toBe('true');
+    expect((within(reopenedModal).getByLabelText('上下文窗口') as HTMLInputElement).value).toBe(
+      '512000',
+    );
     expect(within(reopenedModal).getByRole('button', { name: '图片' }).dataset.checked).toBe(
+      'true',
+    );
+    expect(within(reopenedModal).getByRole('button', { name: '结构化输出' }).dataset.checked).toBe(
       'true',
     );
     expect(
@@ -1849,5 +1869,213 @@ describe('Ailora v9.0 Web App', () => {
       expect(document.querySelector('.ailora-composing-indicator')).toBeNull();
       expect(screen.queryByText('同步中')).toBeNull();
     });
+  });
+
+  it('merges full HTML docs into buildSandboxedBoardDocument without nesting doctype or height seams', () => {
+    const rawFullDoc = [
+      '<!doctype html>',
+      '<html lang="zh-CN">',
+      '<head><style>html, body { height: 100%; } body { background: radial-gradient(circle, #eee, #ccc); }</style></head>',
+      '<body class="essay"><h1>测试页</h1></body>',
+      '</html>',
+    ].join('\n');
+
+    const built = buildSandboxedBoardDocument(
+      'brd_essay_fix',
+      '测试页',
+      rawFullDoc,
+      'cotton-paper',
+    );
+    const doctypeCount = built.match(/<!doctype html>/gi)?.length ?? 0;
+    expect(doctypeCount).toBe(1);
+    expect(built).toContain('<h1>测试页</h1>');
+    expect(built).toContain('background-attachment: fixed');
+    expect(built).toContain('height: auto !important');
+    expect(built).not.toContain('<body class="essay"><body>');
+  });
+
+  it('folds Bookmark Ribbon cleanly, opens Commitment detail modal with live actions, and renders redesigned Watch rows', async () => {
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation(() => undefined);
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'disconnect').mockImplementation(() => undefined);
+    const fixtures = makeDefaultApiFixtures();
+    let routineEnabled = 1;
+    let permMode: 'auto' | 'ask' = 'auto';
+    let routineDeleted = false;
+    let triggerCount = 0;
+
+    const customRoutines = [
+      {
+        id: 'rtn_watch_1',
+        title: '每天早上七点早安',
+        cron_expr: '0 7 * * *',
+        sop_id: 'sop.agent.task',
+        kind: 'agent',
+        permission_mode: permMode,
+        enabled: routineEnabled,
+        next_run_at: '2026-12-14T23:00:00.000Z',
+      },
+    ];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/auth/session') return jsonResponse(fixtures.session);
+      if (url === '/api/settings') return jsonResponse(fixtures.settings);
+      if (url === '/api/character') return jsonResponse(fixtures.character);
+      if (url.startsWith('/api/threads?')) return jsonResponse({ items: fixtures.threads });
+      if (url.startsWith('/api/threads/thread_main/messages')) {
+        return jsonResponse({ items: fixtures.messagesByThread.thread_main, next_cursor: null });
+      }
+      if (url === '/api/runs') return jsonResponse({ items: fixtures.runs });
+      if (url === '/api/routines') {
+        return jsonResponse({
+          routines: routineDeleted
+            ? []
+            : [{ ...customRoutines[0]!, enabled: routineEnabled, permission_mode: permMode }],
+        });
+      }
+      if (url === '/api/routines/rtn_watch_1/detail') {
+        return jsonResponse({
+          routine: { ...customRoutines[0]!, enabled: routineEnabled, permission_mode: permMode },
+          config: {
+            intent: '每天早安并摘要',
+            kind: 'agent',
+            permission_mode: permMode,
+            one_shot: false,
+            time_zone: 'Asia/Shanghai',
+          },
+          history:
+            triggerCount > 0
+              ? [
+                  {
+                    id: 'run_rtn_m1',
+                    title: '每天早上七点早安',
+                    status: 'completed',
+                    summary_md: '早安',
+                    trigger_source: 'manual',
+                    created_at: '2026-12-14T00:01:00.000Z',
+                    updated_at: '2026-12-14T00:01:05.000Z',
+                  },
+                ]
+              : [],
+        });
+      }
+      if (url === '/api/routines/rtn_watch_1' && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body ?? '{}')) as {
+          enabled?: boolean;
+          permission_mode?: 'auto' | 'ask';
+        };
+        if (body.enabled !== undefined) routineEnabled = body.enabled ? 1 : 0;
+        if (body.permission_mode !== undefined) permMode = body.permission_mode;
+        return jsonResponse({
+          ...customRoutines[0]!,
+          enabled: routineEnabled,
+          permission_mode: permMode,
+        });
+      }
+      if (url === '/api/routines/rtn_watch_1/trigger' && init?.method === 'POST') {
+        triggerCount += 1;
+        return jsonResponse({ run: { id: 'run_rtn_m1', mode: 'react', status: 'queued' } }, 201);
+      }
+      if (url === '/api/routines/rtn_watch_1' && init?.method === 'DELETE') {
+        routineDeleted = true;
+        return jsonResponse({ ok: true });
+      }
+      if (url === '/api/requests') return jsonResponse({ items: fixtures.requests });
+      if (url === '/api/goals') return jsonResponse({ items: fixtures.goals });
+      if (url === '/api/boards') return jsonResponse({ items: fixtures.boards });
+      if (url === '/api/library') return jsonResponse({ items: fixtures.library });
+      if (url === '/api/identity/files') return jsonResponse({ items: fixtures.identityDocs });
+      if (url === '/api/devices') return jsonResponse({ items: fixtures.devices });
+      if (url === '/api/models/config') return jsonResponse(fixtures.modelConfig);
+      if (url.startsWith('/api/sync/events')) return jsonResponse({ items: [], next_seq: 1 });
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { container } = render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText('昨夜案头归拢妥帖，只留一盏纸灯。')).toBeTruthy();
+    });
+
+    // 1. Bookmark Ribbon exposes a clean collapse button (收合) that folds the ribbon
+    fireEvent.click(document.querySelector('#topCompanionTrigger')!);
+    expect(document.querySelector('nav.bookmark-ribbon')?.getAttribute('data-open')).toBe('true');
+    const foldBtn = within(document.querySelector('nav.bookmark-ribbon') as HTMLElement).getByRole(
+      'button',
+      { name: '收合' },
+    );
+    fireEvent.click(foldBtn);
+    expect(document.querySelector('nav.bookmark-ribbon')?.getAttribute('data-open')).toBe('false');
+
+    // 2. Two clicks open CompanionPanel -> click 每天早上七点早安 -> opens CommitmentDetailDialog
+    fireEvent.click(document.querySelector('#topCompanionTrigger')!);
+    fireEvent.click(document.querySelector('#topCompanionTrigger')!);
+    const panel = container.querySelector('.companion-panel') as HTMLElement;
+    const routineBtn = within(panel).getByRole('button', { name: /每天早上七点早安/ });
+    expect(within(panel).getByText('每日')).toBeTruthy();
+    fireEvent.click(routineBtn);
+
+    const commitDlg = await waitFor(() => {
+      const d = document.querySelector('dialog.ailora-dialog-commitment') as HTMLElement;
+      expect(within(d).getByText('每天早上七点早安')).toBeTruthy();
+      return d;
+    });
+
+    // Toggle enabled switch & permission selector
+    fireEvent.click(within(commitDlg).getByRole('switch', { name: '已启用' }));
+    await waitFor(() => {
+      expect(routineEnabled).toBe(0);
+    });
+    fireEvent.click(within(commitDlg).getByRole('button', { name: /按时自动执行/ }));
+    await waitFor(() => {
+      expect(permMode).toBe('ask');
+    });
+
+    // Trigger now -> appears in Run history
+    fireEvent.click(within(commitDlg).getByRole('button', { name: '立即运行' }));
+    await waitFor(() => {
+      expect(triggerCount).toBe(1);
+      expect(within(commitDlg).getByText(/手动触发/)).toBeTruthy();
+    });
+
+    // Delete with inline confirmation
+    fireEvent.click(within(commitDlg).getByRole('button', { name: '删除' }));
+    fireEvent.click(within(commitDlg).getByRole('button', { name: '确认删除' }));
+    await waitFor(() => {
+      expect(routineDeleted).toBe(true);
+    });
+
+    // 3. Redesigned WatchWorkspace renders borderless 追踪 list + ··· overflow menu + stacked starters
+    fireEvent.click(within(container).getByRole('button', { name: '关注' }));
+    await waitFor(() => {
+      expect(screen.getByText('追踪')).toBeTruthy();
+      expect(screen.getByText('健康与作息')).toBeTruthy();
+    });
+    fireEvent.click(screen.getAllByRole('button', { name: '更多操作' })[0]!);
+    expect(screen.getByRole('menuitem', { name: '带去对话' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: '标为已完成' })).toBeTruthy();
+  });
+
+  it('renders WatchWorkspace standalone starter rows with quiet category hints and trailing chevron', () => {
+    const onSelect = vi.fn();
+    render(
+      <WatchWorkspace
+        copy={getCopy('zh-CN')}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        docked={false}
+        goals={[]}
+        onToggleDock={() => undefined}
+        onDiscussInChat={() => undefined}
+        onSelectStarterCategory={onSelect}
+        onCreateGoal={async () => undefined}
+        onPatchGoal={async () => undefined}
+        onDeleteGoal={async () => undefined}
+        onCreateRoutine={async () => undefined}
+      />,
+    );
+    expect(screen.getByText('睡眠、饮水与散步节奏')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /健康与作息/ }));
+    expect(onSelect).toHaveBeenCalledWith('health', '健康与作息');
   });
 });

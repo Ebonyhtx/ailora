@@ -8,6 +8,7 @@ import {
   CalendarDays,
   Check,
   CheckSquare,
+  ChevronUp,
   Compass,
   LayoutGrid,
   MessageCircle,
@@ -340,6 +341,24 @@ export function TopCompanionBar({
             >
               <Plus size={18} aria-hidden="true" />
             </button>
+
+            {workspaceView === 'dialogue' && !companionPanelOpen ? (
+              <>
+                <span className="ribbon-divider" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label={copy.closeLabel}
+                  data-tooltip={copy.closeLabel}
+                  onClick={() => {
+                    setBranchMenuOpen(false);
+                    onFoldRibbon();
+                  }}
+                >
+                  <ChevronUp size={16} aria-hidden="true" />
+                </button>
+              </>
+            ) : null}
           </nav>
 
           {branchMenuOpen && effectiveRibbonOpen && workspaceView === 'dialogue' ? (

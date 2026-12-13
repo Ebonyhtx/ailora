@@ -314,38 +314,13 @@ export function ModelEditModal({
           catalogModels,
         })
       : null;
-    const matchedOnOpen = Boolean(initialResolved?.matchedEntryId);
     const isSmart = model?.smartConfig ?? true;
     setModelId(initialId);
     setSmartConfig(isSmart);
     setAdvancedOpen(true);
 
-    if (model && isSmart && matchedOnOpen && initialResolved) {
-      setContextWindow(String(initialResolved.contextWindow));
-      setMaxOutputTokens(String(initialResolved.maxOutputTokens));
-      setCapVision(Boolean(initialResolved.capabilities.vision));
-      setCapVideo(Boolean(initialResolved.capabilities.video));
-      setCapPdf(Boolean(initialResolved.capabilities.pdf));
-      setCapAudio(Boolean(initialResolved.capabilities.audio));
-      setCapStructuredOutput(Boolean(initialResolved.capabilities.structuredOutput));
-      setCapNativeWebSearch(Boolean(initialResolved.capabilities.nativeWebSearch));
-      setCapMidConvSystem(Boolean(initialResolved.capabilities.midConversationSystem));
-      setReasoningLevels([...initialResolved.reasoningLevels]);
-      const effortToUse =
-        model.reasoningEffort &&
-        (model.reasoningEffort === 'default' ||
-          initialResolved.reasoningLevels.includes(model.reasoningEffort))
-          ? model.reasoningEffort
-          : (initialResolved.defaultReasoningLevel ?? 'default');
-      setReasoningEffort(effortToUse);
-      setReasoningParamMap(
-        initialResolved.reasoningParamMap ?? defaultReasoningMapSnippet(initialId, apiProtocol),
-      );
-      return;
-    }
-
     if (model) {
-      // Lossless restore: never overwrite manually edited capabilities, limits, or reasoning settings on reopen
+      // Lossless restore even when smartConfig is true: preserve user edits made while Smart Config is ON
       setContextWindow(String(model.contextWindow ?? initialResolved?.contextWindow ?? 128_000));
       setMaxOutputTokens(
         String(model.maxOutputTokens ?? initialResolved?.maxOutputTokens ?? 16_384),
@@ -399,7 +374,8 @@ export function ModelEditModal({
 
   if (!open) return null;
 
-  const isLockedBySmart = smartConfig && isMatched;
+  // Smart Config populates recommended defaults without locking any field (text remains fixed)
+  const isLockedBySmart = false;
 
   const handleModelIdChange = (nextId: string) => {
     setModelId(nextId);
@@ -417,9 +393,7 @@ export function ModelEditModal({
   };
 
   const markManualEdit = () => {
-    if (smartConfig && !isMatched) {
-      setSmartConfig(false);
-    }
+    // Keep Smart Config ON while allowing direct field adjustments; user chooses Reset Form to revert
   };
 
   const handleResetForm = () => {
@@ -521,13 +495,15 @@ export function ModelEditModal({
                         : '· 手动微调中'}
                 </span>
               </div>
-              {isLockedBySmart ? (
-                <div className="text-[11px] mt-0.5" style={{ color: 'var(--ailora-text-muted)' }}>
-                  {isEn
-                    ? 'Turn off Smart Config to customize limits or capabilities.'
-                    : '已自动填入该模型规格；如需手调，关闭右侧开关即可。'}
-                </div>
-              ) : null}
+              <div className="text-[11px] mt-0.5" style={{ color: 'var(--ailora-text-muted)' }}>
+                {isEn
+                  ? smartConfig
+                    ? 'Auto-fills recommended specs on change; every option below stays editable.'
+                    : 'Manual mode: customize limits, modalities, capabilities, and reasoning below.'
+                  : smartConfig
+                    ? '自动识别并填入推荐规格，下方各项仍可自由勾选或微调；点“重置表单”恢复推荐。'
+                    : '手动模式：可自由修改下方所有参数，不被自动覆盖。'}
+              </div>
             </div>
             <button
               type="button"

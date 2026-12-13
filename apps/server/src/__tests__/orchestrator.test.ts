@@ -675,4 +675,78 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
       db.close();
     }
   });
+
+  it('spawns general mode=react runs for kind=agent routines and triggers manual runs cleanly', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-agent-rtn-'));
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const scheduler = new RoutineScheduler(db, store);
+      const tInit = Date.parse('2026-12-14T01:00:00.000Z');
+
+      db.prepare(
+        `INSERT INTO goals (id, kind, parent_id, title, subtitle, status, created_at, updated_at)
+         VALUES ('gol_watch_1', 'tracker', NULL, '仓库每日巡检', '检查 CI 与 PR', 'active', '2026-12-14T00:00:00.000Z', '2026-12-14T00:00:00.000Z')`,
+      ).run();
+
+      const rtn = scheduler.registerRoutine({
+        title: '仓库每日巡检',
+        cronExpr: '@hourly',
+        sopId: 'sop.agent.task',
+        nextRunAtIso: '2026-12-14T02:00:00.000Z',
+        nowMs: tInit,
+        config: {
+          kind: 'agent',
+          permission_mode: 'ask',
+          goal_id: 'gol_watch_1',
+          intent: '巡检主干最新构建状态并汇总异常',
+          target_thread_id: 'thread_main',
+        },
+      });
+
+      const ticks = scheduler.tickDueRoutines({
+        threadId: 'thread_main',
+        nowMs: Date.parse('2026-12-14T02:01:00.000Z'),
+      });
+      expect(ticks).toHaveLength(1);
+      const spawned = ticks[0]?.spawnedRun;
+      expect(spawned?.mode).toBe('react');
+      const taskMetaRow = db
+        .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+        .get(spawned!.id) as { value_json: string } | undefined;
+      expect(taskMetaRow).toBeTruthy();
+      expect(JSON.parse(taskMetaRow!.value_json)).toMatchObject({
+        routine_id: rtn.id,
+        permission_mode: 'ask',
+        goal_id: 'gol_watch_1',
+      });
+
+      const goalAfterTick = db
+        .prepare('SELECT updated_at FROM goals WHERE id = ?')
+        .get('gol_watch_1') as { updated_at: string };
+      expect(goalAfterTick.updated_at).not.toBe('2026-12-14T00:00:00.000Z');
+
+      // Manual trigger preserves scheduled next_run_at while spawning a new manual run
+      const nextBeforeManual = (
+        db.prepare('SELECT next_run_at FROM routines WHERE id = ?').get(rtn.id) as {
+          next_run_at: string;
+        }
+      ).next_run_at;
+      const manualRun = scheduler.triggerRoutineNow(rtn.id, {
+        nowMs: Date.parse('2026-12-14T02:02:00.000Z'),
+      });
+      expect(manualRun.mode).toBe('react');
+      expect(manualRun.idempotency_key).toContain(`routine:${rtn.id}:manual:`);
+      const nextAfterManual = (
+        db.prepare('SELECT next_run_at FROM routines WHERE id = ?').get(rtn.id) as {
+          next_run_at: string;
+        }
+      ).next_run_at;
+      expect(nextAfterManual).toBe(nextBeforeManual);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      db.close();
+    }
+  });
 });

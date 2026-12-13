@@ -5,10 +5,13 @@ import { z } from 'zod';
 import { appendEventLog, withImmediateTx } from '../db/index.js';
 import type { RunRow, RunStore } from './checkpointer.js';
 
-const RoutineConfigSchema = z
+export const RoutineConfigSchema = z
   .object({
     intent: z.string().min(1).default('Scheduled routine execution'),
-    kind: z.enum(['sop', 'reminder']).default('sop'),
+    kind: z.enum(['sop', 'reminder', 'agent']).default('sop'),
+    permission_mode: z.enum(['auto', 'ask']).default('auto'),
+    worker_adapter: z.enum(['builtin', 'codex', 'claude_code', 'openclaw']).default('builtin'),
+    goal_id: z.string().min(1).optional(),
     one_shot: z.boolean().default(false),
     target_thread_id: z.string().min(1).optional(),
     remind_at: z.string().datetime({ offset: true }).optional(),
@@ -19,6 +22,14 @@ const RoutineConfigSchema = z
     credential_scope: z.array(z.string().regex(/^cred:\/\/[a-z0-9._-]+$/)).default([]),
   })
   .strict();
+
+export type RoutineConfig = z.infer<typeof RoutineConfigSchema>;
+
+export function parseRoutineConfig(configJson: string): RoutineConfig {
+  const raw = safeJsonParse<Record<string, unknown>>(configJson);
+  const parsed = RoutineConfigSchema.safeParse(raw);
+  return parsed.success ? parsed.data : RoutineConfigSchema.parse({});
+}
 
 interface RoutineRow {
   readonly id: string;
@@ -337,38 +348,133 @@ export class RoutineScheduler {
         continue;
       }
 
-      const spawned = this.store.spawnRun(
-        {
-          schema_version: '1.0',
-          idempotency_key: `routine:${routine.id}:${routine.next_run_at}`,
-          trace_id: `tr_rtn_${randomUUID()}`,
-          thread_id: cfg.target_thread_id ?? options.threadId,
-          session_key: `ailora:scheduler:${routine.id}`,
-          title: routine.title,
-          intent: cfg.intent ?? 'Scheduled routine execution',
-          acceptance_criteria: [],
-          mode: 'sop',
-          sop_id: routine.sop_id,
-          credential_scope: cfg.credential_scope ?? [],
-          constraints: {
-            max_rounds: cfg.max_rounds ?? 8,
-            max_cost_usd: cfg.max_cost_usd ?? 0.5,
-            timeout_ms: cfg.timeout_ms ?? 300_000,
-            durability: 'async',
-          },
-          input_refs: [],
-        },
+      const spawned = this.spawnRunForRoutine(
+        routine,
+        cfg,
+        routine.next_run_at,
         nowIso,
+        options.threadId,
       );
 
       outcomes.push({
         routineId: routine.id,
-        spawnedRun: spawned.run,
+        spawnedRun: spawned,
         skippedMisfire: false,
         nextRunAt,
       });
     }
 
     return outcomes;
+  }
+
+  /**
+   * Manually triggers any configured routine immediately without altering its cron next_run_at.
+   */
+  triggerRoutineNow(
+    routineId: string,
+    options: {
+      readonly threadId?: string | undefined;
+      readonly nowMs?: number | undefined;
+    } = {},
+  ): RunRow {
+    const routine = this.db.prepare('SELECT * FROM routines WHERE id = ?').get(routineId) as
+      RoutineRow | undefined;
+    if (!routine) {
+      throw new AiloraError('ERR_NOT_FOUND', `Routine "${routineId}" not found`);
+    }
+    const cfg = parseRoutineConfig(routine.config_json);
+    const nowMs = options.nowMs ?? Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    withImmediateTx(this.db, () => {
+      this.db
+        .prepare("UPDATE routines SET last_run_at = ?, last_status = 'manual' WHERE id = ?")
+        .run(nowIso, routine.id);
+      appendEventLog(this.db, {
+        eventType: 'routine.updated',
+        entityType: 'routine',
+        entityId: routine.id,
+        payload: { routine_id: routine.id, status: 'manual' },
+        createdAt: nowIso,
+      });
+    });
+    return this.spawnRunForRoutine(
+      routine,
+      cfg,
+      `manual:${randomUUID()}`,
+      nowIso,
+      options.threadId ?? 'thread_main',
+    );
+  }
+
+  private spawnRunForRoutine(
+    routine: RoutineRow,
+    cfg: RoutineConfig,
+    idempotencySuffix: string,
+    nowIso: string,
+    defaultThreadId: string,
+  ): RunRow {
+    const isAgentTask = cfg.kind === 'agent';
+    const spawned = this.store.spawnRun(
+      {
+        schema_version: '1.0',
+        idempotency_key: `routine:${routine.id}:${idempotencySuffix}`,
+        trace_id: `tr_rtn_${randomUUID()}`,
+        thread_id: cfg.target_thread_id ?? defaultThreadId,
+        session_key: `ailora:scheduler:${routine.id}`,
+        title: routine.title,
+        intent: cfg.intent ?? 'Scheduled routine execution',
+        acceptance_criteria: [],
+        mode: isAgentTask ? 'react' : 'sop',
+        ...(isAgentTask ? {} : { sop_id: routine.sop_id }),
+        credential_scope: cfg.credential_scope ?? [],
+        constraints: {
+          max_rounds: cfg.max_rounds ?? 8,
+          max_cost_usd: cfg.max_cost_usd ?? 0.5,
+          timeout_ms: cfg.timeout_ms ?? 300_000,
+          durability: 'async',
+        },
+        input_refs: [],
+      },
+      nowIso,
+    );
+
+    if (spawned.created) {
+      withImmediateTx(this.db, () => {
+        if (isAgentTask) {
+          this.db
+            .prepare('UPDATE runs SET worker_adapter = ? WHERE id = ?')
+            .run(cfg.worker_adapter ?? 'builtin', spawned.run.id);
+          const taskMeta = {
+            intent: cfg.intent ?? routine.title,
+            routine_id: routine.id,
+            permission_mode: cfg.permission_mode ?? 'auto',
+            worker_adapter: cfg.worker_adapter ?? 'builtin',
+            ...(cfg.goal_id ? { goal_id: cfg.goal_id } : {}),
+          };
+          this.db
+            .prepare(
+              `INSERT OR REPLACE INTO run_context (run_id, key, value_json, updated_at)
+               VALUES (?, 'task_meta', ?, ?)`,
+            )
+            .run(spawned.run.id, JSON.stringify(taskMeta), nowIso);
+        }
+        if (cfg.goal_id) {
+          const updatedGoal = this.db
+            .prepare('UPDATE goals SET updated_at = ? WHERE id = ?')
+            .run(nowIso, cfg.goal_id);
+          if (updatedGoal.changes > 0) {
+            appendEventLog(this.db, {
+              eventType: 'goal.updated',
+              entityType: 'goal',
+              entityId: cfg.goal_id,
+              payload: { goal_id: cfg.goal_id, routine_id: routine.id },
+              createdAt: nowIso,
+            });
+          }
+        }
+      });
+    }
+
+    return this.store.requireRun(spawned.run.id);
   }
 }

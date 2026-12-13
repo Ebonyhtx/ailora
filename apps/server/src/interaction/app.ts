@@ -43,7 +43,12 @@ import {
   TierCatalogSchema,
   type ModelGateway,
 } from '../llm/index.js';
-import { BUILT_IN_SOPS, RoutineScheduler, type RunStore } from '../orchestrator/index.js';
+import {
+  BUILT_IN_SOPS,
+  RoutineScheduler,
+  parseRoutineConfig,
+  type RunStore,
+} from '../orchestrator/index.js';
 import {
   loadCharacterState,
   restoreDefaultCompanionAvatar,
@@ -72,6 +77,7 @@ import {
   resolveUploadExt,
   writeLibraryFile,
 } from './library-fs.js';
+import { buildOfficeOrTextPreview } from './office-preview.js';
 import type { DualModeTurnRouter } from './router.js';
 import type { RealtimeWsHub, WsSendSink } from './ws-hub.js';
 
@@ -1812,6 +1818,30 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     });
   });
 
+  app.get('/api/library/:id/preview', (c) => {
+    const id = c.req.param('id');
+    const item = deps.db
+      .prepare(
+        'SELECT id, title, mime_type, storage_path FROM library_items WHERE id = ? AND deleted_at IS NULL',
+      )
+      .get(id) as
+      { id: string; title: string; mime_type: string; storage_path: string } | undefined;
+    if (!item) throw new AiloraError('ERR_NOT_FOUND', `Collection item "${id}" not found`);
+
+    const safe = resolveSafeDataPath(workspaceDataDir, item.storage_path);
+    if (!existsSync(safe.absPath) || !statSync(safe.absPath).isFile()) {
+      return c.json({ kind: 'binary', mime_type: item.mime_type });
+    }
+    const bytes = readFileSync(safe.absPath);
+    return c.json(
+      buildOfficeOrTextPreview({
+        title: item.title,
+        mimeType: item.mime_type,
+        bytes,
+      }),
+    );
+  });
+
   app.put('/api/library/:id', async (c) => {
     const id = c.req.param('id');
     const body = await parseJsonRequest(
@@ -2758,7 +2788,19 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   const routineScheduler = deps.scheduler ?? new RoutineScheduler(deps.db, deps.runStore);
 
   app.get('/api/routines', (c) => {
-    const routines = deps.db.prepare('SELECT * FROM routines ORDER BY created_at DESC').all();
+    const rawRoutines = deps.db
+      .prepare('SELECT * FROM routines ORDER BY created_at DESC')
+      .all() as Array<Record<string, unknown> & { config_json: string }>;
+    const routines = rawRoutines.map((r) => {
+      const cfg = parseRoutineConfig(r.config_json);
+      return {
+        ...r,
+        kind: cfg.kind,
+        permission_mode: cfg.permission_mode,
+        intent: cfg.intent,
+        goal_id: cfg.goal_id ?? null,
+      };
+    });
     return c.json({
       built_in_sops: BUILT_IN_SOPS.map((s) => ({
         sop_id: s.id,
@@ -2770,6 +2812,48 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     });
   });
 
+  app.get('/api/routines/:id/detail', (c) => {
+    const id = c.req.param('id');
+    const raw = deps.db.prepare('SELECT * FROM routines WHERE id = ?').get(id) as
+      (Record<string, unknown> & { config_json: string }) | undefined;
+    if (!raw) throw new AiloraError('ERR_NOT_FOUND', `Routine "${id}" not found`);
+    const cfg = parseRoutineConfig(raw.config_json);
+    const routine = {
+      ...raw,
+      kind: cfg.kind,
+      permission_mode: cfg.permission_mode,
+      intent: cfg.intent,
+      goal_id: cfg.goal_id ?? null,
+    };
+    const runs = deps.db
+      .prepare(
+        `SELECT id, title, status, summary_md, idempotency_key, created_at, updated_at
+         FROM runs
+         WHERE idempotency_key LIKE ?
+         ORDER BY created_at DESC
+         LIMIT 25`,
+      )
+      .all(`routine:${id}:%`) as Array<{
+      id: string;
+      title: string;
+      status: string;
+      summary_md: string | null;
+      idempotency_key: string;
+      created_at: string;
+      updated_at: string;
+    }>;
+    const history = runs.map((r) => ({
+      id: r.id,
+      title: r.title,
+      status: r.status,
+      summary_md: r.summary_md,
+      trigger_source: r.idempotency_key.includes(':manual:') ? 'manual' : 'scheduled',
+      created_at: r.created_at,
+      updated_at: r.updated_at,
+    }));
+    return c.json({ routine, config: cfg, history });
+  });
+
   app.post('/api/routines', async (c) => {
     const body = await parseJsonRequest(
       c,
@@ -2777,9 +2861,15 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         .object({
           title: z.string().min(1).max(100),
           cron_expr: z.string().min(3).max(64),
-          sop_id: z.string().regex(/^sop\.[a-z0-9_]+(\.[a-z0-9_]+)+$/),
+          sop_id: z
+            .string()
+            .regex(/^sop\.[a-z0-9_]+(\.[a-z0-9_]+)+$/)
+            .optional(),
+          kind: z.enum(['sop', 'reminder', 'agent']).optional(),
+          intent: z.string().min(1).max(4000).optional(),
+          permission_mode: z.enum(['auto', 'ask']).optional(),
           misfire_policy: z.enum(['skip', 'run_once']).optional(),
-          delay_minutes: z.number().min(0.5).max(10080).optional(),
+          delay_minutes: z.number().min(0.25).max(10080).optional(),
         })
         .strict(),
     );
@@ -2791,14 +2881,20 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       body.delay_minutes !== undefined
         ? new Date(Date.now() + body.delay_minutes * 60_000).toISOString()
         : undefined;
+    const resolvedKind =
+      body.kind ?? (body.sop_id?.startsWith('sop.reminder') ? 'reminder' : 'sop');
+    const resolvedSopId =
+      body.sop_id ?? (resolvedKind === 'agent' ? 'sop.agent.task' : 'sop.reminder.deliver');
     const created = routineScheduler.registerRoutine({
       title: body.title,
       cronExpr: isOneShot ? '@once' : body.cron_expr,
-      sopId: body.sop_id,
+      sopId: resolvedSopId,
       misfirePolicy: body.misfire_policy,
       nextRunAtIso,
       config: {
-        kind: body.sop_id.startsWith('sop.reminder') ? 'reminder' : 'sop',
+        kind: resolvedKind,
+        permission_mode: body.permission_mode ?? 'auto',
+        intent: body.intent ?? body.title,
         one_shot: isOneShot,
         time_zone: tz,
         ...(nextRunAtIso ? { remind_at: nextRunAtIso } : {}),
@@ -2810,12 +2906,85 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
   app.patch('/api/routines/:id', async (c) => {
     const id = c.req.param('id');
-    const body = await parseJsonRequest(c, z.object({ enabled: z.boolean() }).strict());
+    const body = await parseJsonRequest(
+      c,
+      z
+        .object({
+          enabled: z.boolean().optional(),
+          permission_mode: z.enum(['auto', 'ask']).optional(),
+          title: z.string().min(1).max(100).optional(),
+        })
+        .strict()
+        .refine(
+          (val) =>
+            val.enabled !== undefined ||
+            val.permission_mode !== undefined ||
+            val.title !== undefined,
+          { message: 'At least one updatable field is required' },
+        ),
+    );
     const nowIso = new Date().toISOString();
     withImmediateTx(deps.db, () => {
-      const res = deps.db
-        .prepare('UPDATE routines SET enabled = ? WHERE id = ?')
-        .run(body.enabled ? 1 : 0, id);
+      const existing = deps.db.prepare('SELECT * FROM routines WHERE id = ?').get(id) as
+        { id: string; enabled: number; title: string; config_json: string } | undefined;
+      if (!existing) {
+        throw new AiloraError('ERR_NOT_FOUND', `Routine "${id}" not found`);
+      }
+      const nextCfg = {
+        ...parseRoutineConfig(existing.config_json),
+        ...(body.permission_mode !== undefined ? { permission_mode: body.permission_mode } : {}),
+      };
+      deps.db
+        .prepare('UPDATE routines SET enabled = ?, title = ?, config_json = ? WHERE id = ?')
+        .run(
+          body.enabled !== undefined ? (body.enabled ? 1 : 0) : existing.enabled,
+          body.title?.trim() ?? existing.title,
+          JSON.stringify(nextCfg),
+          id,
+        );
+      appendEventLog(deps.db, {
+        eventType: 'routine.updated',
+        entityType: 'routine',
+        entityId: id,
+        payload: {
+          routine_id: id,
+          ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+          ...(body.permission_mode !== undefined ? { permission_mode: body.permission_mode } : {}),
+        },
+        createdAt: nowIso,
+      });
+    });
+    deps.wsHub.flushPendingEvents();
+    const updated = deps.db.prepare('SELECT * FROM routines WHERE id = ?').get(id) as Record<
+      string,
+      unknown
+    > & { config_json: string };
+    const cfg = parseRoutineConfig(updated.config_json);
+    return c.json({
+      ...updated,
+      kind: cfg.kind,
+      permission_mode: cfg.permission_mode,
+      intent: cfg.intent,
+      goal_id: cfg.goal_id ?? null,
+    });
+  });
+
+  app.post('/api/routines/:id/trigger', (c) => {
+    const id = c.req.param('id');
+    const run = routineScheduler.triggerRoutineNow(id);
+    deps.wsHub.flushPendingEvents();
+    deps.onRunSpawned?.();
+    return c.json({ run }, 201);
+  });
+
+  app.delete('/api/routines/:id', (c) => {
+    const id = c.req.param('id');
+    const nowIso = new Date().toISOString();
+    withImmediateTx(deps.db, () => {
+      deps.db
+        .prepare('UPDATE goals SET routine_id = NULL, updated_at = ? WHERE routine_id = ?')
+        .run(nowIso, id);
+      const res = deps.db.prepare('DELETE FROM routines WHERE id = ?').run(id);
       if (res.changes === 0) {
         throw new AiloraError('ERR_NOT_FOUND', `Routine "${id}" not found`);
       }
@@ -2823,12 +2992,13 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         eventType: 'routine.updated',
         entityType: 'routine',
         entityId: id,
-        payload: { routine_id: id, enabled: body.enabled },
+        payload: { routine_id: id },
+        isTombstone: true,
         createdAt: nowIso,
       });
     });
     deps.wsHub.flushPendingEvents();
-    return c.json(deps.db.prepare('SELECT * FROM routines WHERE id = ?').get(id));
+    return c.json({ ok: true });
   });
 
   app.post('/api/routines/trigger', async (c) => {

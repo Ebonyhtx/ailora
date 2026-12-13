@@ -1291,6 +1291,26 @@ export function createBuiltinWorkerTools(
         atomicWriteUtf8(resultMdPath.absPath, lines);
 
         if (publish_board && ctx.deskBridge) {
+          const requestedKind = spec.metadata?.['task_kind'];
+          const intentHay = `${spec.title} ${spec.intent}`;
+          const explicitlyApp =
+            requestedKind === 'interactive_app' ||
+            /(?:应用|画板|网页|面板|计算器|计时|清单|打卡|图表|看板|转盘|web\b|html\b|app\b|board\b|widget|dashboard|tracker)/i.test(
+              intentHay,
+            );
+          const isDocumentTask =
+            requestedKind === 'document' ||
+            (!explicitlyApp &&
+              /(?:文章|散文|随笔|日记|故事|小说|作文|文档|笔记|报告|摘要|总结|书评|随感|随记|essay|article|report|document|note|markdown)/i.test(
+                intentHay,
+              ));
+          if (isDocumentTask) {
+            return {
+              ok: false,
+              error:
+                'Document/essay tasks must save only clean Markdown/document files into Collection (收藏); do NOT create HTML files or call finish.publish_board.',
+            };
+          }
           const htmlRes = resolveWorkerFile(
             ctx.dataDir,
             spec.workspaceSubdir,

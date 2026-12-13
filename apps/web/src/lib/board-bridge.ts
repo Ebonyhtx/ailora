@@ -216,6 +216,34 @@ export function buildSandboxedBoardDocument(
     })();
   `;
 
+  // Extract inner <head> styles/metas & <body> content when custom HTML supplies a full document,
+  // preventing nested <!doctype>/<html> tags inside <body> and removing fixed-viewport height seams.
+  let userHeadFragments = '';
+  let userBodyAttrStyle = '';
+  let resolvedBody = boardHtml;
+  const hasFullDoc = /<(?:!doctype|html|head|body)\b/i.test(boardHtml);
+  if (hasFullDoc) {
+    const headMatch = /<head\b[^>]*>([\s\S]*?)<\/head>/i.exec(boardHtml);
+    if (headMatch?.[1]) {
+      userHeadFragments = headMatch[1]
+        .replace(/<script\b[^>]*\bsrc\s*=[^>]*>[\s\S]*?<\/script>/gi, '')
+        .replace(/<meta\b[^>]*http-equiv\s*=\s*["']content-security-policy["'][^>]*>/gi, '')
+        .replace(/<title\b[^>]*>[\s\S]*?<\/title>/gi, '');
+    }
+    const bodyMatch = /<body\b([^>]*)>([\s\S]*?)<\/body>/i.exec(boardHtml);
+    if (bodyMatch) {
+      const attrs = bodyMatch[1] ?? '';
+      const styleAttr = /\bstyle\s*=\s*["']([^"']*)["']/i.exec(attrs);
+      if (styleAttr?.[1]) userBodyAttrStyle = styleAttr[1];
+      resolvedBody = bodyMatch[2] ?? '';
+    } else {
+      resolvedBody = boardHtml
+        .replace(/<!doctype\b[^>]*>/gi, '')
+        .replace(/<\/?(?:html|head)\b[^>]*>/gi, '')
+        .replace(/<\/?body\b[^>]*>/gi, '');
+    }
+  }
+
   return `<!doctype html>
 <html lang="zh-CN">
   <head>
@@ -280,8 +308,21 @@ export function buildSandboxedBoardDocument(
         min-height: 44px;
       }
     </style>
+    ${userHeadFragments}
+    <style>
+      /* Prevent horizontal two-tone cutoff when user/AI CSS puts height: 100% + radial-gradient on html/body */
+      html {
+        min-height: 100%;
+        height: auto !important;
+      }
+      body {
+        min-height: 100%;
+        height: auto !important;
+        background-attachment: fixed;
+      }
+    </style>
     <script>${bridgeBootstrap}</script>
   </head>
-  <body>${boardHtml}</body>
+  <body${userBodyAttrStyle ? ` style="${userBodyAttrStyle.replace(/"/g, '&quot;')}"` : ''}>${resolvedBody}</body>
 </html>`;
 }

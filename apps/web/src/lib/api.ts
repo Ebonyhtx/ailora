@@ -42,6 +42,7 @@ import type {
   ProvidersV2State,
   ReasoningEffort,
   RequestEntry,
+  RoutineDetailPayload,
   RoutineRecord,
   RunDetailPayload,
   RunRecord,
@@ -474,6 +475,10 @@ export const ailoraApi = {
     return res.text();
   },
 
+  getLibraryPreview(id: string): Promise<import('./types.js').OfficePreviewPayload> {
+    return requestJson(`/api/library/${encodeURIComponent(id)}/preview`);
+  },
+
   updateLibraryItem(
     id: string,
     input: { title?: string | undefined; content_text?: string | undefined },
@@ -745,18 +750,52 @@ export const ailoraApi = {
     return requestJson('/api/routines');
   },
 
+  getRoutineDetail(id: string): Promise<RoutineDetailPayload> {
+    return requestJson(`/api/routines/${encodeURIComponent(id)}/detail`);
+  },
+
   createRoutine(input: {
     title: string;
     cron_expr: string;
     sop_id?: BuiltInSopId | undefined;
+    kind?: 'sop' | 'reminder' | 'agent' | undefined;
+    intent?: string | undefined;
   }): Promise<RoutineRecord> {
     return requestJson('/api/routines', {
       method: 'POST',
       body: JSON.stringify({
         title: input.title,
         cron_expr: input.cron_expr,
-        sop_id: input.sop_id ?? 'sop.digest.daily',
+        ...(input.sop_id ? { sop_id: input.sop_id } : {}),
+        ...(input.kind ? { kind: input.kind } : {}),
+        ...(input.intent ? { intent: input.intent } : {}),
       }),
+    });
+  },
+
+  updateRoutine(
+    id: string,
+    patch: {
+      enabled?: boolean | undefined;
+      permission_mode?: 'auto' | 'ask' | undefined;
+      title?: string | undefined;
+    },
+  ): Promise<RoutineRecord> {
+    return requestJson(`/api/routines/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  triggerRoutine(id: string): Promise<{ run: RunRecord }> {
+    return requestJson(`/api/routines/${encodeURIComponent(id)}/trigger`, {
+      method: 'POST',
+    });
+  },
+
+  deleteRoutine(id: string): Promise<{ ok: boolean }> {
+    return requestJson(`/api/routines/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
     });
   },
 

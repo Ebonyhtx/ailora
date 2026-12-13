@@ -201,13 +201,21 @@ export class IdentityAndMarkdownProjector {
 
     const factLines: string[] = [];
     const prefLines: string[] = [];
+    const commitmentLines: string[] = [];
     let factCharBudget = 0;
     let prefCharBudget = 0;
+    let ruleCharBudget = 0;
     for (const c of coreClaims) {
+      if (c.text.includes('\uFFFD')) continue;
       const hasDate = /\b20\d{2}-\d{2}-\d{2}\b/.test(c.text);
       const datePrefix = !hasDate && c.created_at ? `[${c.created_at.slice(0, 10)}] ` : '';
       const line = `- ${datePrefix}${c.text}`;
-      if (c.topic === 'preference' || c.topic === 'rule') {
+      if (c.topic === 'rule') {
+        if (ruleCharBudget + line.length <= 2000 || commitmentLines.length === 0) {
+          commitmentLines.push(line);
+          ruleCharBudget += line.length + 1;
+        }
+      } else if (c.topic === 'preference') {
         if (prefCharBudget + line.length <= 2400 || prefLines.length === 0) {
           prefLines.push(line);
           prefCharBudget += line.length + 1;
@@ -218,29 +226,16 @@ export class IdentityAndMarkdownProjector {
       }
     }
 
-    const activeGoals = this.db
+    const activeLongTermGoals = this.db
       .prepare(
         `SELECT title, subtitle FROM goals
-         WHERE status = 'active'
-         ORDER BY created_at ASC, rowid ASC
-         LIMIT 12`,
-      )
-      .all() as Array<{ title: string; subtitle: string | null }>;
-    const activeRoutines = this.db
-      .prepare(
-        `SELECT title, cron_expr FROM routines
-         WHERE enabled = 1
+         WHERE status = 'active' AND kind = 'goal'
          ORDER BY created_at ASC, rowid ASC
          LIMIT 8`,
       )
-      .all() as Array<{ title: string; cron_expr: string }>;
-
-    const commitmentLines: string[] = [];
-    for (const g of activeGoals) {
+      .all() as Array<{ title: string; subtitle: string | null }>;
+    for (const g of activeLongTermGoals) {
       commitmentLines.push(g.subtitle ? `- ${g.title}（${g.subtitle}）` : `- ${g.title}`);
-    }
-    for (const r of activeRoutines) {
-      commitmentLines.push(`- 约定：${r.title}（${r.cron_expr}）`);
     }
 
     const memoryMd = [

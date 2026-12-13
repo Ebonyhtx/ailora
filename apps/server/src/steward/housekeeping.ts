@@ -137,8 +137,51 @@ export function runNightlyHousekeeping(input: {
     const seenByText = new Map<string, string>();
     let deduplicatedClaims = 0;
     let prunedNoiseClaims = 0;
+    const repairCorruptClaimFromQuote = (
+      text: string,
+      sourceQuote: string | null,
+    ): string | null => {
+      if (!sourceQuote || sourceQuote.includes('\uFFFD')) return null;
+      const repaired = text.replace(
+        /(.{1,2})\uFFFD+(.{1,2})/g,
+        (match, before: string, after: string) => {
+          const escapedBefore = before.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const escapedAfter = after.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const re = new RegExp(`${escapedBefore}([^\\uFFFD]{1,6})${escapedAfter}`);
+          const hit = re.exec(sourceQuote);
+          return hit ? `${before}${hit[1]}${after}` : match;
+        },
+      );
+      return repaired.includes('\uFFFD') ? null : repaired;
+    };
+
     for (const c of active) {
-      const clean = c.text.trim();
+      let clean = c.text.trim();
+      if (clean.includes('\uFFFD')) {
+        const repaired = repairCorruptClaimFromQuote(clean, c.source_quote);
+        if (repaired) {
+          clean = repaired;
+          input.db
+            .prepare('UPDATE claims SET text = ?, updated_at = ? WHERE id = ?')
+            .run(clean, nowIso, c.id);
+          input.db.prepare('DELETE FROM claims_fts WHERE claim_id = ?').run(c.id);
+          input.db
+            .prepare('INSERT INTO claims_fts (claim_id, text, topic) VALUES (?, ?, ?)')
+            .run(c.id, clean, c.topic);
+        } else {
+          input.db
+            .prepare(
+              `UPDATE claims
+               SET status = 'superseded', invalid_at = ?, updated_at = ?
+               WHERE id = ?`,
+            )
+            .run(nowIso, nowIso, c.id);
+          input.db.prepare('DELETE FROM claims_fts WHERE claim_id = ?').run(c.id);
+          prunedNoiseClaims += 1;
+          continue;
+        }
+      }
+
       const isNoise =
         (clean.length < 7 && c.topic !== 'person' && !/^用户/.test(clean)) ||
         NOISE_FRAGMENT_RE.test(clean);
