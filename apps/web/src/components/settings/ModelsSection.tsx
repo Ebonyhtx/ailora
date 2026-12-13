@@ -1,14 +1,6 @@
-import { useEffect, useState } from 'react';
-import {
-  ChevronDown,
-  ChevronRight,
-  Eye,
-  EyeOff,
-  Loader2,
-  Pencil,
-  Plus,
-  Trash2,
-} from 'lucide-react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { BUNDLED_CATALOG } from '@ailora/model-option-map';
+import { Check, Loader2, Lock, Pencil, Plus, Search, Sparkles, Trash2, X } from 'lucide-react';
 import { formatLocalizedError } from '../../lib/errors.js';
 import type {
   ApiProtocol,
@@ -18,6 +10,7 @@ import type {
   ModelConfigState,
   ModelEntryV2,
   ModelProfile,
+  ModelScenario,
   ModelStudioConfig,
   ProviderEntryV2,
   ProviderGroup,
@@ -26,7 +19,7 @@ import type {
   ProvidersV2State,
   ReasoningEffort,
 } from '../../lib/types.js';
-import { ModelEditModal, matchCatalogSpec } from './ModelEditModal.js';
+import { ModelEditModal, resolveModelMetaForUi } from './ModelEditModal.js';
 
 function getTemplateName(tpl: CatalogTemplateItem): string {
   return tpl.displayName || tpl.name || tpl.id;
@@ -51,7 +44,7 @@ const TEMPLATE_GROUPS: ReadonlyArray<{
 }> = [
   { group: 'official', zh: '官方直连', en: 'Official Labs' },
   { group: 'cloud', zh: '主流云平台', en: 'Cloud Platforms' },
-  { group: 'relay', zh: '聚合与中转', en: 'Gateways & Relays' },
+  { group: 'relay', zh: '聚合平台', en: 'Gateways' },
   { group: 'local', zh: '本地运行', en: 'Local Runtimes' },
 ];
 
@@ -128,6 +121,68 @@ function inferProtocol(p: ProviderKind): ApiProtocol {
   return 'openai_chat';
 }
 
+function makeUniqueSlug(prefix: string): string {
+  const rand =
+    typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 6)
+      : Math.random().toString(36).slice(2, 8);
+  return `${prefix.replace(/[^a-zA-Z0-9_]/g, '_')}_${Date.now().toString(36)}_${rand}`;
+}
+
+function withUpdatedProviderFields(
+  prv: ProviderEntryV2,
+  patch: {
+    readonly name?: string | undefined;
+    readonly baseUrl?: string | undefined;
+    readonly models?: readonly ModelEntryV2[] | undefined;
+  },
+): ProviderEntryV2 {
+  const next: ProviderEntryV2 = {
+    id: prv.id,
+    name: patch.name !== undefined ? patch.name : prv.name,
+    ...(prv.templateId !== undefined ? { templateId: prv.templateId } : {}),
+    providerKind: prv.providerKind,
+    apiProtocol: prv.apiProtocol,
+    ...(patch.baseUrl !== undefined
+      ? patch.baseUrl
+        ? { baseUrl: patch.baseUrl }
+        : {}
+      : prv.baseUrl !== undefined
+        ? { baseUrl: prv.baseUrl }
+        : {}),
+    credentialHandle: prv.credentialHandle,
+    ...(prv.allowPrivateHost !== undefined ? { allowPrivateHost: prv.allowPrivateHost } : {}),
+    enabled: prv.enabled,
+    models: patch.models ?? prv.models,
+  };
+  return next;
+}
+
+function formatReasoningLabel(level: ReasoningEffort, isEn: boolean): string {
+  switch (level) {
+    case 'default':
+      return isEn ? 'Model Default' : '跟随模型默认';
+    case 'off':
+    case 'disabled':
+    case 'none':
+      return isEn ? `Off (${level})` : `关闭思考 (${level})`;
+    case 'minimal':
+      return isEn ? 'Minimal' : '极简 (minimal)';
+    case 'low':
+      return isEn ? 'Low' : '轻度 (low)';
+    case 'medium':
+      return isEn ? 'Balanced (medium)' : '适中 (medium)';
+    case 'high':
+      return isEn ? 'Deep (high)' : '深度 (high)';
+    case 'xhigh':
+      return isEn ? 'Ultra (xhigh)' : '极高 (xhigh)';
+    case 'max':
+      return isEn ? 'Max' : '极致 (max)';
+    case 'enabled':
+      return isEn ? 'Enabled' : '开启思考 (enabled)';
+  }
+}
+
 function buildFallbackV2FromStudio(studio: ModelStudioConfig | undefined): ProvidersConfigV2 {
   if (!studio || studio.profiles.length === 0) {
     return {
@@ -157,7 +212,7 @@ function buildFallbackV2FromStudio(studio: ModelStudioConfig | undefined): Provi
     };
     if (existing) {
       byKey.set(key, { ...existing, models: [...existing.models, entry] });
-      refByProfileId.set(prof.id, `${existing.id}:${prof.modelId}`);
+      refByProfileId.set(prof.id, `${existing.id}:${entry.id}`);
     } else {
       const prvId = `prv_${prof.id.replace(/[^a-zA-Z0-9_]/g, '').slice(0, 16) || 'main'}`;
       byKey.set(key, {
@@ -171,7 +226,7 @@ function buildFallbackV2FromStudio(studio: ModelStudioConfig | undefined): Provi
         enabled: true,
         models: [entry],
       });
-      refByProfileId.set(prof.id, `${prvId}:${prof.modelId}`);
+      refByProfileId.set(prof.id, `${prvId}:${entry.id}`);
     }
   }
   const mapId = (id?: string | null) => (id ? (refByProfileId.get(id) ?? null) : null);
@@ -194,6 +249,7 @@ function buildFallbackV2FromStudio(studio: ModelStudioConfig | undefined): Provi
         ? { media: mapId(studio.mediaGeneration.profileId) }
         : {}),
     },
+    ...(studio.scenarioReasoning ? { scenarioReasoning: studio.scenarioReasoning } : {}),
   };
 }
 
@@ -204,8 +260,11 @@ function toLegacyStudio(v2: ProvidersConfigV2): ModelStudioConfig {
     if (!prv.enabled) continue;
     for (const m of prv.models) {
       if (!m.enabled) continue;
-      const pid = `${prv.id}__${m.id}`.slice(0, 60);
-      profileByRef.set(`${prv.id}:${m.modelId}`, pid);
+      const pid = m.id;
+      profileByRef.set(`${prv.id}:${m.id}`, pid);
+      if (!profileByRef.has(`${prv.id}:${m.modelId}`)) {
+        profileByRef.set(`${prv.id}:${m.modelId}`, pid);
+      }
       profiles.push({
         id: pid,
         name: m.label || `${prv.name} · ${m.modelId}`,
@@ -238,6 +297,7 @@ function toLegacyStudio(v2: ProvidersConfigV2): ModelStudioConfig {
       steward: mapRef(v2.assignments.attention) ?? quickId,
       quick: mapRef(v2.assignments.quick) ?? quickId,
     },
+    ...(v2.scenarioReasoning ? { scenarioReasoning: v2.scenarioReasoning } : {}),
   };
 }
 
@@ -252,23 +312,39 @@ export function ModelsSection({
   onNotify,
 }: ModelsSectionProps) {
   const isEn = locale === 'en-US';
+  const pickerHeadingId = useId();
+  const pickerDialogRef = useRef<HTMLDialogElement | null>(null);
+  const pickerBackdropPressedRef = useRef(false);
+
   const [draft, setDraft] = useState<ProvidersConfigV2>(
     () => providersState?.providers_v2 ?? buildFallbackV2FromStudio(modelConfig?.studio),
   );
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(
     () => draft.providers[0]?.id ?? null,
   );
-  const [apiKeyDrafts, setApiKeyDrafts] = useState<Record<string, string>>({});
-  const [showApiKey, setShowApiKey] = useState(false);
-  const [showAddTemplate, setShowAddTemplate] = useState(false);
-  const [showLayerOverrides, setShowLayerOverrides] = useState(false);
+  const [nameInputDraft, setNameInputDraft] = useState('');
+  const [baseUrlDraft, setBaseUrlDraft] = useState('');
+  const [keyDraftInput, setKeyDraftInput] = useState('');
+  const [replacingKeyForId, setReplacingKeyForId] = useState<string | null>(null);
+  const [keyFieldNonce, setKeyFieldNonce] = useState(1);
+
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerQuery, setPickerQuery] = useState('');
   const [editingModel, setEditingModel] = useState<ModelEntryV2 | null | 'new'>(null);
   const [testingProvider, setTestingProvider] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [syncState, setSyncState] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const inFlightCountRef = useRef(0);
+  const savedBadgeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    if (inFlightCountRef.current > 0) return;
     const source = providersState?.providers_v2 ?? buildFallbackV2FromStudio(modelConfig?.studio);
     setDraft(source);
+    draftRef.current = source;
     setSelectedProviderId((prev) =>
       prev && source.providers.some((p) => p.id === prev)
         ? prev
@@ -276,108 +352,234 @@ export function ModelsSection({
     );
   }, [providersState, modelConfig?.studio]);
 
-  const templates: readonly CatalogTemplateItem[] = catalog?.templates ?? [
-    {
-      id: 'openai',
-      displayName: 'OpenAI',
-      provider: 'openai',
-      group: 'official',
-      defaultProtocol: 'openai_responses',
-      baseUrl: 'https://api.openai.com/v1',
-      defaultModels: ['gpt-6-astra', 'gpt-5.6'],
-    },
-    {
-      id: 'anthropic',
-      displayName: 'Claude',
-      provider: 'anthropic',
-      group: 'official',
-      defaultProtocol: 'anthropic_messages',
-      baseUrl: 'https://api.anthropic.com/v1',
-      defaultModels: ['claude-fable-5-1', 'claude-sonnet-5-5'],
-    },
-    {
-      id: 'google',
-      displayName: 'Gemini',
-      provider: 'google',
-      group: 'official',
-      defaultProtocol: 'google_genai',
-      baseUrl: '',
-      defaultModels: ['gemini-4-neon', 'gemini-3.5-flash'],
-    },
-    {
-      id: 'deepseek',
-      displayName: 'DeepSeek',
-      provider: 'openai_compatible',
-      group: 'cloud',
-      defaultProtocol: 'anthropic_messages',
-      baseUrl: 'https://api.deepseek.com/anthropic',
-      defaultModels: ['deepseek-flash', 'deepseek-v4.1-flash'],
-    },
-    {
-      id: 'openrouter',
-      displayName: 'OpenRouter',
-      provider: 'openai_compatible',
-      group: 'relay',
-      defaultProtocol: 'openai_chat',
-      baseUrl: 'https://openrouter.ai/api/v1',
-      defaultModels: ['anthropic/claude-sonnet-5-5'],
-    },
-    {
-      id: 'ollama',
-      displayName: isEn ? 'Ollama (Local)' : 'Ollama 本地模型',
-      provider: 'openai_compatible',
-      group: 'local',
-      defaultProtocol: 'openai_chat',
-      baseUrl: 'http://127.0.0.1:11434/v1',
-      defaultModels: ['qwen3.8-flash'],
-    },
-  ];
+  const templates: readonly CatalogTemplateItem[] =
+    catalog && Array.isArray(catalog.templates) && catalog.templates.length > 0
+      ? catalog.templates
+      : BUNDLED_CATALOG.templates.map((t) => ({
+          ...t,
+          displayName: t.name,
+          provider: t.providerKind,
+          baseUrl: t.defaultBaseUrl,
+          defaultModels: t.suggestedModels,
+        }));
+  const catalogModelsList = catalog && Array.isArray(catalog.models) ? catalog.models : undefined;
 
-  const configuredHandles = new Set(
-    providersState?.configured_handles ?? modelConfig?.configured_handles ?? [],
+  const configuredHandles = useMemo(
+    () => new Set(providersState?.configured_handles ?? modelConfig?.configured_handles ?? []),
+    [modelConfig?.configured_handles, providersState?.configured_handles],
   );
-  const selectedProvider =
-    draft.providers.find((p) => p.id === selectedProviderId) ?? draft.providers[0] ?? null;
 
-  const updateProvider = (id: string, updater: (prev: ProviderEntryV2) => ProviderEntryV2) => {
-    setDraft((prev) => ({
-      ...prev,
-      providers: prev.providers.map((p) => (p.id === id ? updater(p) : p)),
-    }));
+  const selectedProvider = useMemo(
+    () => draft.providers.find((p) => p.id === selectedProviderId) ?? draft.providers[0] ?? null,
+    [draft.providers, selectedProviderId],
+  );
+
+  useEffect(() => {
+    setNameInputDraft(selectedProvider?.name ?? '');
+    setBaseUrlDraft(selectedProvider?.baseUrl ?? '');
+    setKeyDraftInput('');
+    setReplacingKeyForId(null);
+  }, [selectedProvider?.id, selectedProvider?.name, selectedProvider?.baseUrl]);
+
+  useEffect(() => {
+    const el = pickerDialogRef.current;
+    if (!el) return;
+    if (pickerOpen) {
+      if (!el.open) {
+        if (typeof el.showModal === 'function') {
+          el.showModal();
+        } else {
+          el.setAttribute('open', '');
+        }
+      }
+    } else if (el.open) {
+      if (typeof el.close === 'function') {
+        el.close();
+      } else {
+        el.removeAttribute('open');
+      }
+    }
+  }, [pickerOpen]);
+
+  useEffect(
+    () => () => {
+      if (savedBadgeTimerRef.current !== null) {
+        window.clearTimeout(savedBadgeTimerRef.current);
+      }
+    },
+    [],
+  );
+
+  const persistV2 = useCallback(
+    (nextDraft: ProvidersConfigV2, inlineSecrets?: Record<string, string>) => {
+      setDraft(nextDraft);
+      draftRef.current = nextDraft;
+      inFlightCountRef.current += 1;
+      setSyncState('saving');
+      if (savedBadgeTimerRef.current !== null) {
+        window.clearTimeout(savedBadgeTimerRef.current);
+        savedBadgeTimerRef.current = null;
+      }
+
+      const task = saveQueueRef.current
+        .then(async () => {
+          if (onSaveProvidersV2) {
+            await onSaveProvidersV2({
+              providers_v2: nextDraft,
+              ...(inlineSecrets && Object.keys(inlineSecrets).length > 0
+                ? { inline_secrets: inlineSecrets }
+                : {}),
+            });
+          } else {
+            await onSaveModelStudio({
+              studio: toLegacyStudio(nextDraft),
+              ...(inlineSecrets && Object.keys(inlineSecrets).length > 0
+                ? { inline_secrets: inlineSecrets }
+                : {}),
+            });
+          }
+        })
+        .finally(() => {
+          inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1);
+        });
+
+      saveQueueRef.current = task.then(
+        () => {
+          setSyncState('saved');
+          savedBadgeTimerRef.current = window.setTimeout(() => {
+            setSyncState('idle');
+            savedBadgeTimerRef.current = null;
+          }, 1800);
+        },
+        (err) => {
+          setSyncState('idle');
+          onNotify(formatLocalizedError(err, locale), 'error');
+        },
+      );
+      return task;
+    },
+    [locale, onNotify, onSaveModelStudio, onSaveProvidersV2],
+  );
+
+  const allModelRefs = useMemo(() => {
+    const out: Array<{
+      readonly canonicalRef: string;
+      readonly legacyRef: string;
+      readonly label: string;
+      readonly provider: ProviderEntryV2;
+      readonly model: ModelEntryV2;
+    }> = [];
+    for (const prv of draft.providers) {
+      if (!prv.enabled) continue;
+      for (const m of prv.models) {
+        if (!m.enabled) continue;
+        out.push({
+          canonicalRef: `${prv.id}:${m.id}`,
+          legacyRef: `${prv.id}:${m.modelId}`,
+          label: `${prv.name} · ${m.modelId}`,
+          provider: prv,
+          model: m,
+        });
+      }
+    }
+    return out;
+  }, [draft.providers]);
+
+  const chatModelRefs = useMemo(
+    () => allModelRefs.filter((r) => r.model.kind === 'chat' || !r.model.kind),
+    [allModelRefs],
+  );
+
+  const normalizeRef = useCallback(
+    (rawRef: string | null | undefined): string => {
+      if (!rawRef) return '';
+      const byCanonical = allModelRefs.find((r) => r.canonicalRef === rawRef);
+      if (byCanonical) return byCanonical.canonicalRef;
+      const byLegacy = allModelRefs.find((r) => r.legacyRef === rawRef);
+      if (byLegacy) return byLegacy.canonicalRef;
+      return '';
+    },
+    [allModelRefs],
+  );
+
+  const primaryRef = normalizeRef(draft.assignments.dialogue ?? draft.assignments.primaryModelRef);
+  const creationRef = normalizeRef(draft.assignments.worker);
+  const lightweightRef = normalizeRef(
+    draft.assignments.quick ?? draft.assignments.lightweightModelRef,
+  );
+
+  const findEffectiveModelItem = (explicitRef: string) =>
+    allModelRefs.find((r) => r.canonicalRef === explicitRef) ??
+    allModelRefs.find((r) => r.canonicalRef === primaryRef) ??
+    chatModelRefs[0] ??
+    allModelRefs[0] ??
+    null;
+
+  const resolveReasoningChoicesForTier = (explicitRef: string): readonly ReasoningEffort[] => {
+    const item = findEffectiveModelItem(explicitRef);
+    if (!item) return [];
+    if (item.model.reasoningLevels !== undefined) {
+      return item.model.reasoningLevels;
+    }
+    return resolveModelMetaForUi({
+      modelId: item.model.modelId,
+      providerKind: item.provider.providerKind,
+      apiProtocol: item.provider.apiProtocol,
+      templateId: item.provider.templateId,
+      baseUrl: item.provider.baseUrl,
+      catalogModels: catalogModelsList,
+    }).reasoningLevels;
+  };
+
+  const updateSelectedProviderAndPersist = (
+    id: string,
+    updater: (prev: ProviderEntryV2) => ProviderEntryV2,
+    inlineSecrets?: Record<string, string>,
+  ) => {
+    const cur = draftRef.current;
+    const nextDraft: ProvidersConfigV2 = {
+      ...cur,
+      providers: cur.providers.map((p) => (p.id === id ? updater(p) : p)),
+    };
+    return persistV2(nextDraft, inlineSecrets);
   };
 
   const addProviderFromTemplate = (tpl: CatalogTemplateItem) => {
-    const slug = `${tpl.id}_${Date.now().toString(36).slice(-4)}`;
+    const slug = makeUniqueSlug(tpl.id);
     const handle = `cred://prv_${slug}`;
     const suggested = getTemplateModels(tpl);
+    const baseUrl = getTemplateBaseUrl(tpl);
+    const prvKind = getTemplateProvider(tpl);
     const models: ModelEntryV2[] = suggested.slice(0, 3).map((mId, idx) => {
-      const spec = matchCatalogSpec(mId, catalog?.models ?? []);
-      return {
-        id: `m_${idx}_${Date.now().toString(36).slice(-3)}`,
+      const meta = resolveModelMetaForUi({
         modelId: mId,
-        kind: spec?.kind ?? 'chat',
+        providerKind: prvKind,
+        apiProtocol: tpl.defaultProtocol,
+        templateId: tpl.id,
+        baseUrl: baseUrl || undefined,
+        catalogModels: catalogModelsList,
+      });
+      return {
+        id: `m_${idx}_${Date.now().toString(36).slice(-3)}_${Math.random().toString(36).slice(2, 4)}`,
+        modelId: mId,
+        kind: meta.modelKind,
         smartConfig: true,
-        ...(spec
-          ? {
-              capabilities: spec.capabilities,
-              contextWindow: spec.contextWindow,
-              maxOutputTokens: spec.maxOutputTokens,
-              reasoningLevels: [...spec.reasoningLevels],
-              ...(spec.reasoningParamMap ? { reasoningParamMap: spec.reasoningParamMap } : {}),
-            }
-          : {}),
-        reasoningEffort: spec?.defaultReasoningLevel ?? 'default',
+        capabilities: meta.capabilities,
+        contextWindow: meta.contextWindow,
+        maxOutputTokens: meta.maxOutputTokens,
+        reasoningLevels: [...meta.reasoningLevels],
+        ...(meta.reasoningParamMap ? { reasoningParamMap: meta.reasoningParamMap } : {}),
+        reasoningEffort: meta.defaultReasoningLevel ?? 'default',
         inputCostPer1M: 0,
         outputCostPer1M: 0,
         enabled: true,
       };
     });
-    const baseUrl = getTemplateBaseUrl(tpl);
     const nextPrv: ProviderEntryV2 = {
       id: `prv_${slug}`,
       name: getTemplateName(tpl),
-      templateId: tpl.id,
-      providerKind: getTemplateProvider(tpl),
+      ...(tpl.id !== 'custom' ? { templateId: tpl.id } : {}),
+      providerKind: prvKind,
       apiProtocol: tpl.defaultProtocol,
       ...(baseUrl ? { baseUrl } : {}),
       credentialHandle: handle,
@@ -387,76 +589,253 @@ export function ModelsSection({
       enabled: true,
       models,
     };
-    const firstRef = models[0]
-      ? `${nextPrv.id}:${models[0].modelId}`
-      : draft.assignments.primaryModelRef;
-    setDraft((prev) => ({
-      ...prev,
-      providers: [...prev.providers, nextPrv],
+    const cur = draftRef.current;
+    const firstRef = models[0] ? `${nextPrv.id}:${models[0].id}` : null;
+    const nextPrimary = cur.assignments.primaryModelRef || firstRef;
+    const nextDraft: ProvidersConfigV2 = {
+      ...cur,
+      providers: [...cur.providers, nextPrv],
       assignments: {
-        ...prev.assignments,
-        primaryModelRef: prev.assignments.primaryModelRef ?? firstRef,
+        ...cur.assignments,
+        primaryModelRef: nextPrimary,
+        dialogue: cur.assignments.dialogue || nextPrimary,
       },
-    }));
+    };
     setSelectedProviderId(nextPrv.id);
-    setShowAddTemplate(false);
+    setKeyDraftInput('');
+    setReplacingKeyForId(null);
+    setKeyFieldNonce((n) => n + 1);
+    setPickerOpen(false);
+    setPickerQuery('');
+    void persistV2(nextDraft);
   };
 
-  const allModelRefs = draft.providers.flatMap((prv) =>
-    prv.enabled
-      ? prv.models
-          .filter((m) => m.enabled)
-          .map((m) => ({
-            ref: `${prv.id}:${m.modelId}`,
-            label: `${prv.name} · ${m.modelId}`,
-            kind: m.kind,
-          }))
-      : [],
+  const addCustomProvider = () =>
+    addProviderFromTemplate({
+      id: 'custom',
+      displayName: isEn ? 'Custom Provider' : '自定义提供商',
+      provider: 'openai_compatible',
+      defaultProtocol: 'openai_chat',
+      baseUrl: '',
+      defaultModels: [],
+    });
+
+  const handleDeleteProvider = (prv: ProviderEntryV2) => {
+    const cur = draftRef.current;
+    const remaining = cur.providers.filter((p) => p.id !== prv.id);
+    const removedPrefix = `${prv.id}:`;
+    const scrub = (ref: string | null | undefined) =>
+      ref && ref.startsWith(removedPrefix) ? null : (ref ?? null);
+
+    let fallbackRef: string | null = null;
+    for (const p of remaining) {
+      if (p.enabled && p.models.length > 0) {
+        const m = p.models.find((x) => x.enabled) ?? p.models[0];
+        if (m) {
+          fallbackRef = `${p.id}:${m.id}`;
+          break;
+        }
+      }
+    }
+
+    const nextPrimary = scrub(cur.assignments.primaryModelRef) ?? fallbackRef;
+    const nextDraft: ProvidersConfigV2 = {
+      ...cur,
+      providers: remaining,
+      assignments: {
+        ...cur.assignments,
+        primaryModelRef: nextPrimary,
+        lightweightModelRef: scrub(cur.assignments.lightweightModelRef),
+        dialogue: scrub(cur.assignments.dialogue) ?? nextPrimary,
+        worker: scrub(cur.assignments.worker),
+        router: scrub(cur.assignments.router),
+        watch: scrub(cur.assignments.watch),
+        attention: scrub(cur.assignments.attention),
+        quick: scrub(cur.assignments.quick),
+      },
+    };
+    setKeyDraftInput('');
+    setReplacingKeyForId(null);
+    setKeyFieldNonce((n) => n + 1);
+    setSelectedProviderId(remaining[0]?.id ?? null);
+    void persistV2(nextDraft);
+  };
+
+  const commitProviderName = () => {
+    if (!selectedProvider) return;
+    const trimmed = nameInputDraft.trim();
+    if (!trimmed) {
+      setNameInputDraft(selectedProvider.name);
+      return;
+    }
+    if (trimmed === selectedProvider.name) return;
+    void updateSelectedProviderAndPersist(selectedProvider.id, (p) => ({ ...p, name: trimmed }));
+  };
+
+  const commitBaseUrl = () => {
+    if (!selectedProvider) return;
+    const trimmed = baseUrlDraft.trim();
+    if (trimmed === (selectedProvider.baseUrl ?? '')) return;
+    void updateSelectedProviderAndPersist(selectedProvider.id, (p) =>
+      withUpdatedProviderFields(p, { baseUrl: trimmed }),
+    );
+  };
+
+  const commitApiKey = async () => {
+    if (!selectedProvider) return;
+    const trimmed = keyDraftInput.trim();
+    if (!trimmed) return;
+    const targetHandle = selectedProvider.credentialHandle;
+    const trimmedUrl = baseUrlDraft.trim();
+    const trimmedName = nameInputDraft.trim() || selectedProvider.name;
+    const cur = draftRef.current;
+    const nextDraft: ProvidersConfigV2 = {
+      ...cur,
+      providers: cur.providers.map((p) =>
+        p.id === selectedProvider.id
+          ? withUpdatedProviderFields(p, { name: trimmedName, baseUrl: trimmedUrl })
+          : p,
+      ),
+    };
+    try {
+      await persistV2(nextDraft, { [targetHandle]: trimmed });
+      setKeyDraftInput('');
+      setReplacingKeyForId(null);
+      setKeyFieldNonce((n) => n + 1);
+    } catch {
+      // persistV2 notifies error cleanly
+    }
+  };
+
+  const updateTierAssignment = (
+    tier: 'dialogue' | 'creation' | 'lightweight',
+    nextCanonicalRef: string,
+  ) => {
+    const cur = draftRef.current;
+    const val = nextCanonicalRef || null;
+    const prevSr = cur.scenarioReasoning ?? {};
+    const tierModelChoices = resolveReasoningChoicesForTier(val ?? '');
+    const scrubInvalidReasoning = (
+      lvl: ReasoningEffort | undefined,
+    ): ReasoningEffort | undefined =>
+      lvl && lvl !== 'default' && tierModelChoices.length > 0 && !tierModelChoices.includes(lvl)
+        ? 'default'
+        : lvl;
+
+    const nextAssignments =
+      tier === 'dialogue'
+        ? { ...cur.assignments, primaryModelRef: val, dialogue: val }
+        : tier === 'creation'
+          ? { ...cur.assignments, worker: val }
+          : {
+              ...cur.assignments,
+              lightweightModelRef: val,
+              router: val,
+              watch: val,
+              attention: val,
+              quick: val,
+            };
+
+    const nextSrMap: Partial<Record<ModelScenario, ReasoningEffort>> = { ...prevSr };
+    if (tier === 'dialogue') {
+      const nextDialogue = scrubInvalidReasoning(prevSr.dialogue);
+      if (nextDialogue === undefined) delete nextSrMap.dialogue;
+      else nextSrMap.dialogue = nextDialogue;
+    } else if (tier === 'creation') {
+      const nextCreation = scrubInvalidReasoning(prevSr.creation);
+      if (nextCreation === undefined) delete nextSrMap.creation;
+      else nextSrMap.creation = nextCreation;
+    } else {
+      for (const key of ['quick', 'watch', 'steward'] as const) {
+        const nextVal = scrubInvalidReasoning(prevSr[key]);
+        if (nextVal === undefined) delete nextSrMap[key];
+        else nextSrMap[key] = nextVal;
+      }
+    }
+
+    void persistV2({
+      ...cur,
+      assignments: nextAssignments,
+      scenarioReasoning: nextSrMap,
+    });
+  };
+
+  const updateTierReasoning = (
+    tier: 'dialogue' | 'creation' | 'lightweight',
+    effort: ReasoningEffort,
+  ) => {
+    const cur = draftRef.current;
+    const prevSr = cur.scenarioReasoning ?? {};
+    const nextSr =
+      tier === 'dialogue'
+        ? { ...prevSr, dialogue: effort }
+        : tier === 'creation'
+          ? { ...prevSr, creation: effort }
+          : { ...prevSr, quick: effort, watch: effort, steward: effort };
+
+    void persistV2({
+      ...cur,
+      scenarioReasoning: nextSr,
+    });
+  };
+
+  const selectedTemplate = selectedProvider?.templateId
+    ? templates.find((t) => t.id === selectedProvider.templateId)
+    : undefined;
+
+  const hasSavedKey = Boolean(
+    selectedProvider && configuredHandles.has(selectedProvider.credentialHandle),
+  );
+  const showKeyInput = Boolean(
+    selectedProvider && (!hasSavedKey || replacingKeyForId === selectedProvider.id),
   );
 
-  const persistAll = async () => {
-    setSaving(true);
-    try {
-      const inline_secrets: Record<string, string> = {};
-      for (const prv of draft.providers) {
-        const keyVal = apiKeyDrafts[prv.credentialHandle]?.trim();
-        if (keyVal) inline_secrets[prv.credentialHandle] = keyVal;
-      }
-      if (onSaveProvidersV2) {
-        await onSaveProvidersV2({
-          providers_v2: draft,
-          ...(Object.keys(inline_secrets).length > 0 ? { inline_secrets } : {}),
-        });
-      } else {
-        await onSaveModelStudio({
-          studio: toLegacyStudio(draft),
-          ...(Object.keys(inline_secrets).length > 0 ? { inline_secrets } : {}),
-        });
-      }
-      setApiKeyDrafts({});
-      onNotify(isEn ? 'Models saved cleanly.' : '模型与密钥配置已生效。', 'info');
-    } catch (err) {
-      onNotify(formatLocalizedError(err, locale), 'error');
-    } finally {
-      setSaving(false);
-    }
+  const normalizedQuery = pickerQuery.trim().toLowerCase();
+  const matchesTemplate = (tpl: CatalogTemplateItem) => {
+    if (!normalizedQuery) return true;
+    return (
+      getTemplateName(tpl).toLowerCase().includes(normalizedQuery) ||
+      tpl.id.toLowerCase().includes(normalizedQuery) ||
+      getTemplateModels(tpl).some((m) => m.toLowerCase().includes(normalizedQuery))
+    );
   };
 
   return (
     <div className="space-y-4">
-      {/* Header action */}
+      {/* Header action + silent auto-save indicator */}
       <div className="flex items-center justify-between gap-3">
         <div>
-          <h3 className="text-sm font-medium">{isEn ? 'Model Providers' : '模型提供方与密钥'}</h3>
-          <p className="text-xs mt-0.5" style={{ color: 'var(--ailora-text-muted)' }}>
+          <div className="flex items-center gap-2">
+            <h3 className="text-sm font-medium m-0">
+              {isEn ? 'Model Providers' : '模型提供方与密钥'}
+            </h3>
+            {syncState === 'saving' ? (
+              <span
+                className="inline-flex items-center gap-1 text-[11px]"
+                style={{ color: 'var(--ailora-text-muted)' }}
+              >
+                <Loader2 size={11} className="animate-spin" />
+                <span>{isEn ? 'Saving...' : '保存中…'}</span>
+              </span>
+            ) : syncState === 'saved' ? (
+              <span
+                className="inline-flex items-center gap-1 text-[11px]"
+                style={{ color: 'var(--ailora-accent-sage)' }}
+              >
+                <Check size={11} />
+                <span>{isEn ? 'Saved' : '已自动保存'}</span>
+              </span>
+            ) : null}
+          </div>
+          <p className="text-xs mt-0.5 m-0" style={{ color: 'var(--ailora-text-muted)' }}>
             {isEn
-              ? 'Fill address & key; capabilities match automatically.'
-              : '填好地址、密钥与模型名，规格与推理方式会自动匹配。'}
+              ? 'Changes save automatically; model limits and thinking modes match when typed.'
+              : '改动即刻生效；填好密钥与模型名后，规格与思考方式会自动匹配。'}
           </p>
         </div>
         <button
           type="button"
-          onClick={() => setShowAddTemplate((v) => !v)}
+          onClick={() => setPickerOpen(true)}
           className="ailora-hit inline-flex items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium border-0 cursor-pointer shrink-0"
           style={{
             background: 'var(--ailora-accent-ink)',
@@ -468,109 +847,75 @@ export function ModelsSection({
         </button>
       </div>
 
-      {/* Grouped 2026 Template Picker */}
-      {showAddTemplate ? (
-        <div
-          className="rounded-2xl p-3.5 space-y-3 max-h-[260px] overflow-y-auto ailora-panel-scroll"
+      {/* Empty State vs Master-Detail Provider List */}
+      {draft.providers.length === 0 ? (
+        <section
+          className="rounded-2xl px-6 py-8 text-center space-y-4"
           style={{
             background: 'var(--ailora-surface-elevated)',
             border: '1px solid var(--ailora-border-subtle)',
           }}
         >
-          {TEMPLATE_GROUPS.map((grp) => {
-            const items = templates.filter((t) => {
-              const inferredGroup =
-                t.group ??
-                (t.id === 'openai' || t.id === 'anthropic' || t.id === 'google'
-                  ? 'official'
-                  : t.id === 'ollama' || t.id === 'lmstudio'
-                    ? 'local'
-                    : 'cloud');
-              return inferredGroup === grp.group;
-            });
-            if (items.length === 0) return null;
-            return (
-              <div key={grp.group} className="space-y-1.5">
-                <div
-                  className="text-[11px] font-medium px-1"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  {isEn ? grp.en : grp.zh}
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {items.map((tpl) => {
-                    const modelsList = getTemplateModels(tpl);
-                    return (
-                      <button
-                        key={tpl.id}
-                        type="button"
-                        onClick={() => addProviderFromTemplate(tpl)}
-                        className="rounded-xl px-3 py-2 text-left text-xs border cursor-pointer transition-transform active:scale-[0.98]"
-                        style={{
-                          borderColor: 'var(--ailora-border-subtle)',
-                          background: 'var(--ailora-surface-paper)',
-                          color: 'var(--ailora-text-primary)',
-                        }}
-                      >
-                        <div className="font-medium truncate">{getTemplateName(tpl)}</div>
-                        <div
-                          className="text-[11px] truncate mt-0.5"
-                          style={{ color: 'var(--ailora-text-muted)' }}
-                        >
-                          {modelsList[0] ?? (isEn ? 'Custom URL & Key' : '自由配置接口')}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })}
-          <div className="pt-1 flex justify-end">
-            <button
-              type="button"
-              onClick={() =>
-                addProviderFromTemplate({
-                  id: 'custom',
-                  displayName: isEn ? 'Custom Relay' : '自定义服务站',
-                  provider: 'openai_compatible',
-                  defaultProtocol: 'openai_chat',
-                  baseUrl: '',
-                  defaultModels: [],
-                })
-              }
-              className="rounded-xl px-3 py-1.5 text-xs border cursor-pointer"
-              style={{
-                borderColor: 'var(--ailora-border-strong)',
-                background: 'var(--ailora-surface-paper)',
-                color: 'var(--ailora-text-secondary)',
-              }}
-            >
-              + {isEn ? 'Custom OpenAI/Anthropic Endpoint' : '添加自定义中转 / 私有接口'}
-            </button>
+          <div
+            className="mx-auto w-10 h-10 rounded-2xl flex items-center justify-center"
+            style={{
+              background: 'var(--ailora-surface-paper)',
+              color: 'var(--ailora-accent-seal)',
+            }}
+          >
+            <Sparkles size={18} />
           </div>
-        </div>
-      ) : null}
-
-      {/* Master-Detail Provider List */}
-      <div className="grid grid-cols-1 md:grid-cols-[200px_1fr] gap-3">
-        <div
-          className="rounded-2xl p-2 space-y-1 min-h-[210px] max-h-[290px] overflow-y-auto ailora-panel-scroll"
-          style={{ background: 'var(--ailora-surface-subtle)' }}
-        >
-          {draft.providers.length === 0 ? (
-            <div
-              className="px-3 py-6 text-center text-xs"
+          <div className="space-y-1 max-w-sm mx-auto">
+            <div className="ailora-serif text-sm font-medium">
+              {isEn ? 'No model providers configured yet' : '还没有配置模型提供商'}
+            </div>
+            <p
+              className="text-xs leading-relaxed m-0"
               style={{ color: 'var(--ailora-text-muted)' }}
             >
-              {isEn ? 'No provider yet' : '点击右上角添加服务站'}
-            </div>
-          ) : (
-            draft.providers.map((prv) => {
+              {isEn
+                ? 'Choose a popular preset or add any OpenAI / Anthropic / Gemini compatible custom provider.'
+                : '挑一个常用官方或云平台，或直接添加自定义提供商，填入密钥就能开启对话与创作。'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={() => setPickerOpen(true)}
+              className="ailora-hit inline-flex items-center gap-1.5 rounded-xl px-4 text-xs font-medium border-0 cursor-pointer"
+              style={{
+                background: 'var(--ailora-accent-ink)',
+                color: 'var(--ailora-accent-seal-ink)',
+              }}
+            >
+              <Plus size={14} />
+              <span>{isEn ? 'Choose a Preset' : '挑选常用平台'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={addCustomProvider}
+              className="ailora-hit inline-flex items-center gap-1.5 rounded-xl px-4 text-xs font-medium border cursor-pointer"
+              style={{
+                background: 'var(--ailora-surface-paper)',
+                borderColor: 'var(--ailora-border-strong)',
+                color: 'var(--ailora-text-primary)',
+              }}
+            >
+              <Plus size={14} />
+              <span>{isEn ? 'Add Custom Provider' : '添加自定义提供商'}</span>
+            </button>
+          </div>
+        </section>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-[196px_1fr] gap-3">
+          {/* Left Provider List */}
+          <div
+            className="rounded-2xl p-2 space-y-1 min-h-[210px] max-h-[340px] overflow-y-auto ailora-panel-scroll"
+            style={{ background: 'var(--ailora-surface-subtle)' }}
+          >
+            {draft.providers.map((prv) => {
               const active = selectedProvider?.id === prv.id;
-              const hasKey =
-                configuredHandles.has(prv.credentialHandle) ||
-                Boolean(apiKeyDrafts[prv.credentialHandle]?.trim());
+              const prvHasKey = configuredHandles.has(prv.credentialHandle);
               return (
                 <button
                   key={prv.id}
@@ -586,516 +931,784 @@ export function ModelsSection({
                   <span className="truncate font-medium">{prv.name}</span>
                   <span
                     className="w-2 h-2 rounded-full shrink-0"
+                    title={
+                      !prv.enabled
+                        ? isEn
+                          ? 'Disabled'
+                          : '已停用'
+                        : prvHasKey
+                          ? isEn
+                            ? 'Key saved'
+                            : '密钥已保存'
+                          : isEn
+                            ? 'Needs key'
+                            : '待填密钥'
+                    }
                     style={{
                       background: !prv.enabled
                         ? 'var(--ailora-text-muted)'
-                        : hasKey
+                        : prvHasKey
                           ? 'var(--ailora-accent-sage)'
                           : 'var(--ailora-accent-amber)',
                     }}
                   />
                 </button>
               );
-            })
-          )}
-        </div>
+            })}
+          </div>
 
-        {/* Selected Provider Detail Card */}
-        {selectedProvider ? (
-          <div
-            className="rounded-2xl p-3.5 space-y-2.5"
-            style={{ background: 'var(--ailora-surface-elevated)' }}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <input
-                type="text"
-                value={selectedProvider.name}
-                onChange={(e) =>
-                  updateProvider(selectedProvider.id, (p) => ({ ...p, name: e.target.value }))
-                }
-                aria-label={isEn ? 'Provider Name' : '提供方名称'}
-                className="font-medium text-sm bg-transparent border-0 outline-none flex-1 min-w-0"
-                style={{ color: 'var(--ailora-text-primary)' }}
-              />
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={selectedProvider.enabled}
-                  aria-label={isEn ? 'Enable provider' : '启用提供方'}
-                  onClick={() =>
-                    updateProvider(selectedProvider.id, (p) => ({ ...p, enabled: !p.enabled }))
-                  }
-                  className="ailora-switch"
-                >
-                  <span className="ailora-switch-thumb" />
-                </button>
-                <button
-                  type="button"
-                  aria-label={isEn ? 'Delete provider' : '移除提供方'}
-                  onClick={() => {
-                    setDraft((prev) => ({
-                      ...prev,
-                      providers: prev.providers.filter((p) => p.id !== selectedProvider.id),
-                    }));
-                  }}
-                  className="rounded-lg p-1.5 border-0 bg-transparent cursor-pointer"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  <Trash2 size={14} />
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-2.5 text-xs">
-              <label className="block space-y-1">
-                <span style={{ color: 'var(--ailora-text-secondary)' }}>
-                  {isEn ? 'API Protocol' : '接口协议'}
-                </span>
-                <select
-                  value={selectedProvider.apiProtocol}
-                  onChange={(e) => {
-                    const nextProto = e.target.value as ApiProtocol;
-                    const mappedKind =
-                      selectedProvider.providerKind === 'openai_compatible'
-                        ? 'openai_compatible'
-                        : (PROTOCOL_CHOICES.find((c) => c.value === nextProto)?.providerKind ??
-                          selectedProvider.providerKind);
-                    updateProvider(selectedProvider.id, (p) => ({
-                      ...p,
-                      apiProtocol: nextProto,
-                      providerKind: mappedKind,
-                    }));
-                  }}
-                  className="ailora-select w-full px-3 py-2 text-xs"
-                >
-                  {PROTOCOL_CHOICES.map((c) => (
-                    <option key={c.value} value={c.value}>
-                      {isEn ? c.labelEn : c.labelZh}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="block space-y-1">
-                <span style={{ color: 'var(--ailora-text-secondary)' }}>
-                  {isEn ? 'Base URL' : '接口地址 (Base URL)'}
-                </span>
+          {/* Right Selected Provider Detail */}
+          {selectedProvider ? (
+            <div
+              className="rounded-2xl p-3.5 space-y-3"
+              style={{ background: 'var(--ailora-surface-elevated)' }}
+            >
+              <div className="flex items-center justify-between gap-2">
                 <input
-                  type="url"
-                  value={selectedProvider.baseUrl ?? ''}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    updateProvider(selectedProvider.id, (p) => ({
-                      ...p,
-                      ...(val.trim() ? { baseUrl: val } : {}),
-                    }));
-                  }}
-                  placeholder={
-                    (selectedProvider.templateId &&
-                      templates.find((t) => t.id === selectedProvider.templateId)?.baseUrl) ||
-                    (selectedProvider.providerKind === 'anthropic' ||
-                    selectedProvider.apiProtocol === 'anthropic_messages'
-                      ? 'https://api.anthropic.com/v1'
-                      : selectedProvider.providerKind === 'google' ||
-                          selectedProvider.apiProtocol === 'google_genai'
-                        ? 'https://generativelanguage.googleapis.com/v1beta'
-                        : 'https://api.openai.com/v1')
-                  }
-                  className="ailora-field w-full px-3 py-2 text-xs"
-                />
-              </label>
-
-              <label className="block space-y-1">
-                <span style={{ color: 'var(--ailora-text-secondary)' }}>API Key</span>
-                <div className="relative">
-                  <input
-                    type={showApiKey ? 'text' : 'password'}
-                    value={apiKeyDrafts[selectedProvider.credentialHandle] ?? ''}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      setApiKeyDrafts((prev) => ({
-                        ...prev,
-                        [selectedProvider.credentialHandle]: v,
-                      }));
-                    }}
-                    placeholder={
-                      configuredHandles.has(selectedProvider.credentialHandle)
-                        ? isEn
-                          ? 'Saved securely (leave blank to keep)'
-                          : '已加密保存在安全箱中（留空保持不变）'
-                        : isEn
-                          ? 'Paste API key'
-                          : '粘贴 API Key'
+                  type="text"
+                  value={nameInputDraft}
+                  onChange={(e) => setNameInputDraft(e.target.value)}
+                  onBlur={commitProviderName}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                      e.currentTarget.blur();
                     }
-                    className="ailora-field w-full pl-3 pr-9 py-2 text-xs"
-                  />
+                  }}
+                  aria-label={isEn ? 'Provider Name' : '提供商名称'}
+                  className="font-medium text-sm bg-transparent border-0 outline-none flex-1 min-w-0 rounded-lg px-1.5 py-0.5 focus:bg-[var(--ailora-surface-paper)]"
+                  style={{ color: 'var(--ailora-text-primary)' }}
+                />
+                <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    aria-label={
-                      showApiKey
-                        ? isEn
-                          ? 'Hide API key'
-                          : '隐藏密钥'
-                        : isEn
-                          ? 'Show API key'
-                          : '显示密钥'
-                    }
-                    onClick={() => setShowApiKey((v) => !v)}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 border-0 bg-transparent p-1 cursor-pointer"
-                    style={{ color: 'var(--ailora-text-muted)' }}
-                  >
-                    {showApiKey ? <EyeOff size={14} /> : <Eye size={14} />}
-                  </button>
-                </div>
-              </label>
-            </div>
-
-            {/* Models under this provider */}
-            <div className="space-y-2 pt-1">
-              <div className="flex items-center justify-between text-xs">
-                <span style={{ color: 'var(--ailora-text-secondary)' }}>
-                  {isEn ? 'Models' : '已配模型'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setEditingModel('new')}
-                  className="rounded-lg px-2.5 py-1 text-[11px] border-0 cursor-pointer inline-flex items-center gap-1"
-                  style={{
-                    background: 'var(--ailora-surface-paper)',
-                    color: 'var(--ailora-text-primary)',
-                  }}
-                >
-                  <Plus size={12} />
-                  <span>{isEn ? 'Add Model' : '添加模型'}</span>
-                </button>
-              </div>
-
-              <ul className="space-y-1.5 list-none p-0 m-0">
-                {selectedProvider.models.map((m) => {
-                  const spec = matchCatalogSpec(m.modelId, catalog?.models ?? []);
-                  const ctxK = Math.round(
-                    (m.contextWindow ?? spec?.contextWindow ?? 128_000) / 1024,
-                  );
-                  const caps = m.capabilities ?? spec?.capabilities;
-                  return (
-                    <li
-                      key={m.id}
-                      className="rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs"
-                      style={{ background: 'var(--ailora-surface-paper)' }}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-medium truncate">{m.modelId}</span>
-                          <span
-                            className="rounded px-1.5 py-0.5 text-[10px]"
-                            style={{
-                              background: 'var(--ailora-surface-subtle)',
-                              color: 'var(--ailora-text-muted)',
-                            }}
-                          >
-                            {ctxK >= 1000 ? `${Number((ctxK / 1000).toFixed(1))}M` : `${ctxK}K`}
-                          </span>
-                          {caps?.vision ? (
-                            <span
-                              className="rounded px-1.5 py-0.5 text-[10px]"
-                              style={{ background: 'var(--ailora-surface-subtle)' }}
-                            >
-                              {isEn ? 'Vision' : '视觉'}
-                            </span>
-                          ) : null}
-                          {caps?.pdf ? (
-                            <span
-                              className="rounded px-1.5 py-0.5 text-[10px]"
-                              style={{ background: 'var(--ailora-surface-subtle)' }}
-                            >
-                              PDF
-                            </span>
-                          ) : null}
-                          {caps?.reasoning ? (
-                            <span
-                              className="rounded px-1.5 py-0.5 text-[10px]"
-                              style={{ background: 'var(--ailora-surface-subtle)' }}
-                            >
-                              {isEn ? 'Reason' : '推理'}
-                            </span>
-                          ) : null}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={m.enabled}
-                          aria-label={isEn ? `Toggle ${m.modelId}` : `开关 ${m.modelId}`}
-                          onClick={() =>
-                            updateProvider(selectedProvider.id, (p) => ({
-                              ...p,
-                              models: p.models.map((item) =>
-                                item.id === m.id ? { ...item, enabled: !item.enabled } : item,
-                              ),
-                            }))
-                          }
-                          className="ailora-switch scale-[0.82]"
-                        >
-                          <span className="ailora-switch-thumb" />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={isEn ? 'Edit model' : '编辑模型'}
-                          onClick={() => setEditingModel(m)}
-                          className="rounded-lg p-1.5 border-0 bg-transparent cursor-pointer"
-                          style={{ color: 'var(--ailora-text-secondary)' }}
-                        >
-                          <Pencil size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={isEn ? 'Remove model' : '删除模型'}
-                          onClick={() =>
-                            updateProvider(selectedProvider.id, (p) => ({
-                              ...p,
-                              models: p.models.filter((item) => item.id !== m.id),
-                            }))
-                          }
-                          className="rounded-lg p-1.5 border-0 bg-transparent cursor-pointer"
-                          style={{ color: 'var(--ailora-text-muted)' }}
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-
-              <div className="flex justify-end pt-1">
-                <button
-                  type="button"
-                  disabled={testingProvider || selectedProvider.models.length === 0}
-                  onClick={() => {
-                    const targetModel = selectedProvider.models[0];
-                    if (!targetModel) return;
-                    setTestingProvider(true);
-                    void onTestModel({
-                      provider: selectedProvider.providerKind,
-                      api_protocol: selectedProvider.apiProtocol,
-                      model_id: targetModel.modelId,
-                      credential_handle: selectedProvider.credentialHandle,
-                      ...(apiKeyDrafts[selectedProvider.credentialHandle]?.trim()
-                        ? { api_key: apiKeyDrafts[selectedProvider.credentialHandle]!.trim() }
-                        : {}),
-                      ...(selectedProvider.baseUrl ? { base_url: selectedProvider.baseUrl } : {}),
-                      allow_private_host: selectedProvider.allowPrivateHost,
-                      reasoning_effort: targetModel.reasoningEffort,
-                    })
-                      .then((r) =>
-                        onNotify(
-                          r.ok
-                            ? `${targetModel.modelId} ${isEn ? 'OK' : '连通正常'} (${r.latency_ms ?? 0}ms)`
-                            : formatLocalizedError(r.message, locale),
-                          r.ok ? 'info' : 'error',
-                        ),
-                      )
-                      .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'))
-                      .finally(() => setTestingProvider(false));
-                  }}
-                  className="rounded-xl px-3 py-1.5 text-xs border-0 cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50"
-                  style={{
-                    background: 'var(--ailora-surface-paper)',
-                    color: 'var(--ailora-text-primary)',
-                  }}
-                >
-                  {testingProvider ? <Loader2 size={12} className="animate-spin" /> : null}
-                  <span>{isEn ? 'Test Provider' : '测试连通'}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        ) : (
-          <div
-            className="rounded-2xl p-6 text-center text-xs"
-            style={{
-              background: 'var(--ailora-surface-elevated)',
-              color: 'var(--ailora-text-muted)',
-            }}
-          >
-            {isEn
-              ? 'Add a provider on the top right to begin.'
-              : '还没有模型配置。点击右上方“添加提供方”，选一个常用模型填好密钥即可。'}
-          </div>
-        )}
-      </div>
-
-      {/* Primary / Lightweight + Collapsible Advanced Assignments */}
-      {allModelRefs.length > 0 ? (
-        <section
-          className="rounded-2xl p-3.5 space-y-2.5"
-          style={{ background: 'var(--ailora-surface-elevated)' }}
-        >
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-            <label className="block space-y-1">
-              <span style={{ color: 'var(--ailora-text-secondary)' }}>
-                {isEn ? 'Primary Model' : '主力对话与创作'}
-              </span>
-              <select
-                value={draft.assignments.primaryModelRef ?? ''}
-                onChange={(e) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    assignments: {
-                      ...prev.assignments,
-                      primaryModelRef: e.target.value || null,
-                    },
-                  }))
-                }
-                className="ailora-select w-full px-3 py-2 text-xs"
-              >
-                <option value="">{isEn ? 'Auto select' : '自动挑选'}</option>
-                {allModelRefs.map((m) => (
-                  <option key={m.ref} value={m.ref}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="block space-y-1">
-              <span style={{ color: 'var(--ailora-text-secondary)' }}>
-                {isEn ? 'Lightweight Model' : '轻快梳理与日常'}
-              </span>
-              <select
-                value={draft.assignments.lightweightModelRef ?? ''}
-                onChange={(e) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    assignments: {
-                      ...prev.assignments,
-                      lightweightModelRef: e.target.value || null,
-                    },
-                  }))
-                }
-                className="ailora-select w-full px-3 py-2 text-xs"
-              >
-                <option value="">{isEn ? 'Follow Primary' : '跟随主力模型'}</option>
-                {allModelRefs.map((m) => (
-                  <option key={m.ref} value={m.ref}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setShowLayerOverrides((v) => !v)}
-            className="inline-flex items-center gap-1 text-xs border-0 bg-transparent p-0 cursor-pointer"
-            style={{ color: 'var(--ailora-text-muted)' }}
-          >
-            {showLayerOverrides ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-            <span>{isEn ? 'Advanced Role Assignment' : '高级分工（按需单独指定）'}</span>
-          </button>
-
-          {showLayerOverrides ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs pt-1">
-              {(
-                [
-                  { key: 'dialogue', zh: '日常陪伴对话', en: 'Dialogue' },
-                  { key: 'worker', zh: '独立任务执行', en: 'Execution' },
-                  { key: 'router', zh: '轻量意图分流', en: 'Routing' },
-                  { key: 'watch', zh: '任务进度巡检', en: 'Observation' },
-                  { key: 'attention', zh: '记忆沉淀与梳理', en: 'Memory' },
-                  { key: 'media', zh: '生图画作接口（可选）', en: 'Visual Generation' },
-                ] as const
-              ).map((slot) => (
-                <label key={slot.key} className="block space-y-1">
-                  <span style={{ color: 'var(--ailora-text-muted)' }}>
-                    {isEn ? slot.en : slot.zh}
-                  </span>
-                  <select
-                    value={draft.assignments[slot.key] ?? ''}
-                    onChange={(e) =>
-                      setDraft((prev) => ({
-                        ...prev,
-                        assignments: {
-                          ...prev.assignments,
-                          [slot.key]: e.target.value || null,
-                        },
+                    role="switch"
+                    aria-checked={selectedProvider.enabled}
+                    aria-label={isEn ? 'Enable provider' : '启用提供商'}
+                    onClick={() =>
+                      void updateSelectedProviderAndPersist(selectedProvider.id, (p) => ({
+                        ...p,
+                        enabled: !p.enabled,
                       }))
                     }
-                    className="ailora-select w-full px-2.5 py-1.5 text-xs"
+                    className="ailora-switch"
                   >
-                    <option value="">{isEn ? 'Follow default' : '跟随上面默认'}</option>
-                    {allModelRefs.map((m) => (
-                      <option key={m.ref} value={m.ref}>
-                        {m.label}
+                    <span className="ailora-switch-thumb" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={isEn ? 'Delete provider' : '删除提供商'}
+                    onClick={() => handleDeleteProvider(selectedProvider)}
+                    className="rounded-lg p-1.5 border-0 bg-transparent cursor-pointer"
+                    style={{ color: 'var(--ailora-text-muted)' }}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2.5 text-xs">
+                <label className="block space-y-1">
+                  <span style={{ color: 'var(--ailora-text-secondary)' }}>
+                    {isEn ? 'API Protocol' : '接口协议'}
+                  </span>
+                  <select
+                    value={selectedProvider.apiProtocol}
+                    onChange={(e) => {
+                      const nextProto = e.target.value as ApiProtocol;
+                      const mappedKind =
+                        selectedProvider.providerKind === 'openai_compatible'
+                          ? 'openai_compatible'
+                          : (PROTOCOL_CHOICES.find((c) => c.value === nextProto)?.providerKind ??
+                            selectedProvider.providerKind);
+                      void updateSelectedProviderAndPersist(selectedProvider.id, (p) => ({
+                        ...p,
+                        apiProtocol: nextProto,
+                        providerKind: mappedKind,
+                      }));
+                    }}
+                    className="ailora-select w-full px-3 py-2 text-xs"
+                  >
+                    {PROTOCOL_CHOICES.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {isEn ? c.labelEn : c.labelZh}
                       </option>
                     ))}
                   </select>
                 </label>
-              ))}
+
+                <label className="block space-y-1">
+                  <span style={{ color: 'var(--ailora-text-secondary)' }}>
+                    {isEn ? 'Base URL' : '接口地址 (Base URL)'}
+                  </span>
+                  <input
+                    type="url"
+                    value={baseUrlDraft}
+                    onChange={(e) => setBaseUrlDraft(e.target.value)}
+                    onBlur={commitBaseUrl}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    placeholder={
+                      selectedTemplate?.baseUrl ||
+                      selectedTemplate?.defaultBaseUrl ||
+                      (selectedProvider.providerKind === 'anthropic' ||
+                      selectedProvider.apiProtocol === 'anthropic_messages'
+                        ? 'https://api.anthropic.com/v1'
+                        : selectedProvider.providerKind === 'google' ||
+                            selectedProvider.apiProtocol === 'google_genai'
+                          ? 'https://generativelanguage.googleapis.com/v1beta'
+                          : 'https://api.openai.com/v1')
+                    }
+                    className="ailora-field w-full px-3 py-2 text-xs"
+                  />
+                </label>
+
+                {/* API Key: Write-only Sealed Vault Pattern (zero plaintext reveal once saved) */}
+                <div className="space-y-1">
+                  <span style={{ color: 'var(--ailora-text-secondary)' }}>API Key</span>
+                  {showKeyInput ? (
+                    <div className="flex items-center gap-2">
+                      <input
+                        key={`key_${selectedProvider.id}_${keyFieldNonce}`}
+                        type="password"
+                        name={`ailora_prv_key_${selectedProvider.id}_${keyFieldNonce}`}
+                        autoComplete="new-password"
+                        data-lpignore="true"
+                        data-1p-ignore="true"
+                        autoCorrect="off"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        value={keyDraftInput}
+                        onChange={(e) => setKeyDraftInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                            e.preventDefault();
+                            void commitApiKey();
+                          }
+                        }}
+                        aria-label="API Key"
+                        placeholder={
+                          isEn
+                            ? 'Paste API key (sealed on save, never shown again)'
+                            : '粘贴 API Key（保存后加密封存，不再显示明文）'
+                        }
+                        className="ailora-field flex-1 min-w-0 px-3 py-2 text-xs"
+                      />
+                      <button
+                        type="button"
+                        disabled={!keyDraftInput.trim()}
+                        onClick={() => void commitApiKey()}
+                        className="rounded-xl px-3 py-2 text-xs font-medium border-0 cursor-pointer shrink-0 disabled:opacity-45"
+                        style={{
+                          background: 'var(--ailora-accent-ink)',
+                          color: 'var(--ailora-accent-seal-ink)',
+                        }}
+                      >
+                        {isEn ? 'Seal Key' : '存入密钥'}
+                      </button>
+                      {hasSavedKey ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setKeyDraftInput('');
+                            setReplacingKeyForId(null);
+                          }}
+                          className="rounded-xl px-2.5 py-2 text-xs border-0 cursor-pointer shrink-0"
+                          style={{
+                            background: 'var(--ailora-surface-paper)',
+                            color: 'var(--ailora-text-secondary)',
+                          }}
+                        >
+                          {isEn ? 'Cancel' : '取消'}
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <div
+                      className="rounded-xl px-3 py-2 flex items-center justify-between gap-2"
+                      style={{
+                        background: 'var(--ailora-surface-paper)',
+                        border: '1px solid var(--ailora-border-subtle)',
+                      }}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Lock
+                          size={13}
+                          aria-hidden="true"
+                          style={{ color: 'var(--ailora-accent-sage)' }}
+                        />
+                        <span className="ailora-mono tracking-widest text-[11px]">
+                          ••••••••••••
+                        </span>
+                        <span
+                          className="text-[11px] truncate"
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                        >
+                          {isEn
+                            ? 'Encrypted in Vault (cannot reveal plaintext)'
+                            : '已加密保存（不可查看明文）'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setKeyDraftInput('');
+                          setKeyFieldNonce((n) => n + 1);
+                          setReplacingKeyForId(selectedProvider.id);
+                        }}
+                        className="rounded-lg px-2.5 py-1 text-[11px] border-0 cursor-pointer shrink-0"
+                        style={{
+                          background: 'var(--ailora-surface-elevated)',
+                          color: 'var(--ailora-text-primary)',
+                        }}
+                      >
+                        {isEn ? 'Replace Key' : '更换密钥'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Models under this provider */}
+              <div className="space-y-2 pt-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span style={{ color: 'var(--ailora-text-secondary)' }}>
+                    {isEn ? 'Models' : '已配模型'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setEditingModel('new')}
+                    className="rounded-lg px-2.5 py-1 text-[11px] border-0 cursor-pointer inline-flex items-center gap-1"
+                    style={{
+                      background: 'var(--ailora-surface-paper)',
+                      color: 'var(--ailora-text-primary)',
+                    }}
+                  >
+                    <Plus size={12} />
+                    <span>{isEn ? 'Add Model' : '添加模型'}</span>
+                  </button>
+                </div>
+
+                {selectedProvider.models.length === 0 ? (
+                  <div
+                    className="rounded-xl px-3 py-4 text-center text-[11px]"
+                    style={{
+                      background: 'var(--ailora-surface-paper)',
+                      color: 'var(--ailora-text-muted)',
+                    }}
+                  >
+                    {isEn
+                      ? 'Click "Add Model" on the top right and enter a model ID.'
+                      : '点击右上方“添加模型”，填入模型 ID 即可自动匹配规格。'}
+                  </div>
+                ) : (
+                  <ul className="space-y-1.5 list-none p-0 m-0">
+                    {selectedProvider.models.map((m) => {
+                      const meta = resolveModelMetaForUi({
+                        modelId: m.modelId,
+                        providerKind: selectedProvider.providerKind,
+                        apiProtocol: selectedProvider.apiProtocol,
+                        templateId: selectedProvider.templateId,
+                        baseUrl: selectedProvider.baseUrl,
+                        catalogModels: catalogModelsList,
+                      });
+                      const effectiveCtx =
+                        m.smartConfig !== false && meta.matchedEntryId
+                          ? meta.contextWindow
+                          : (m.contextWindow ?? meta.contextWindow);
+                      const ctxK = Math.round(effectiveCtx / 1024);
+                      const caps =
+                        m.smartConfig !== false && meta.matchedEntryId
+                          ? meta.capabilities
+                          : (m.capabilities ?? meta.capabilities);
+                      const levels =
+                        m.smartConfig !== false && meta.matchedEntryId
+                          ? meta.reasoningLevels
+                          : (m.reasoningLevels ?? meta.reasoningLevels);
+                      return (
+                        <li
+                          key={m.id}
+                          className="rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                          style={{ background: 'var(--ailora-surface-paper)' }}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-medium truncate">{m.modelId}</span>
+                              <span
+                                className="rounded px-1.5 py-0.5 text-[10px]"
+                                style={{
+                                  background: 'var(--ailora-surface-subtle)',
+                                  color: 'var(--ailora-text-muted)',
+                                }}
+                              >
+                                {ctxK >= 1000 ? `${Number((ctxK / 1000).toFixed(1))}M` : `${ctxK}K`}
+                              </span>
+                              {caps?.vision ? (
+                                <span
+                                  className="rounded px-1.5 py-0.5 text-[10px]"
+                                  style={{ background: 'var(--ailora-surface-subtle)' }}
+                                >
+                                  {isEn ? 'Image' : '图片'}
+                                </span>
+                              ) : null}
+                              {caps?.pdf ? (
+                                <span
+                                  className="rounded px-1.5 py-0.5 text-[10px]"
+                                  style={{ background: 'var(--ailora-surface-subtle)' }}
+                                >
+                                  PDF
+                                </span>
+                              ) : null}
+                              {levels.length > 0 || caps?.reasoning ? (
+                                <span
+                                  className="rounded px-1.5 py-0.5 text-[10px]"
+                                  style={{ background: 'var(--ailora-surface-subtle)' }}
+                                >
+                                  {isEn ? 'Thinking' : '思考'}
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={m.enabled}
+                              aria-label={isEn ? `Toggle ${m.modelId}` : `开关 ${m.modelId}`}
+                              onClick={() =>
+                                void updateSelectedProviderAndPersist(selectedProvider.id, (p) => ({
+                                  ...p,
+                                  models: p.models.map((item) =>
+                                    item.id === m.id ? { ...item, enabled: !item.enabled } : item,
+                                  ),
+                                }))
+                              }
+                              className="ailora-switch scale-[0.82]"
+                            >
+                              <span className="ailora-switch-thumb" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={isEn ? 'Edit model' : '编辑模型'}
+                              onClick={() => setEditingModel(m)}
+                              className="rounded-lg p-1.5 border-0 bg-transparent cursor-pointer"
+                              style={{ color: 'var(--ailora-text-secondary)' }}
+                            >
+                              <Pencil size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={isEn ? 'Remove model' : '删除模型'}
+                              onClick={() =>
+                                void updateSelectedProviderAndPersist(selectedProvider.id, (p) => ({
+                                  ...p,
+                                  models: p.models.filter((item) => item.id !== m.id),
+                                }))
+                              }
+                              className="rounded-lg p-1.5 border-0 bg-transparent cursor-pointer"
+                              style={{ color: 'var(--ailora-text-muted)' }}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    disabled={testingProvider || selectedProvider.models.length === 0}
+                    onClick={() => {
+                      const targetModel = selectedProvider.models[0];
+                      if (!targetModel) return;
+                      setTestingProvider(true);
+                      void onTestModel({
+                        provider: selectedProvider.providerKind,
+                        api_protocol: selectedProvider.apiProtocol,
+                        model_id: targetModel.modelId,
+                        credential_handle: selectedProvider.credentialHandle,
+                        ...(keyDraftInput.trim() ? { api_key: keyDraftInput.trim() } : {}),
+                        ...(baseUrlDraft.trim() ? { base_url: baseUrlDraft.trim() } : {}),
+                        allow_private_host: selectedProvider.allowPrivateHost,
+                        reasoning_effort: targetModel.reasoningEffort,
+                      })
+                        .then((r) =>
+                          onNotify(
+                            r.ok
+                              ? `${targetModel.modelId} ${isEn ? 'OK' : '连通正常'} (${r.latency_ms ?? 0}ms)`
+                              : formatLocalizedError(r.message, locale),
+                            r.ok ? 'info' : 'error',
+                          ),
+                        )
+                        .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'))
+                        .finally(() => setTestingProvider(false));
+                    }}
+                    className="rounded-xl px-3 py-1.5 text-xs border-0 cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50"
+                    style={{
+                      background: 'var(--ailora-surface-paper)',
+                      color: 'var(--ailora-text-primary)',
+                    }}
+                  >
+                    {testingProvider ? <Loader2 size={12} className="animate-spin" /> : null}
+                    <span>{isEn ? 'Test Provider' : '测试连通'}</span>
+                  </button>
+                </div>
+              </div>
             </div>
           ) : null}
+        </div>
+      )}
+
+      {/* Simple 3-Tier Scheduling with Per-Tier Thinking Intensity */}
+      {allModelRefs.length > 0 ? (
+        <section
+          className="rounded-2xl p-4 space-y-3"
+          style={{ background: 'var(--ailora-surface-elevated)' }}
+        >
+          <div className="space-y-0.5">
+            <h4 className="text-xs font-medium m-0" style={{ color: 'var(--ailora-text-primary)' }}>
+              {isEn ? '3-Tier Model & Thinking Preferences' : '三档模型与思考强度'}
+            </h4>
+            <p className="text-[11px] m-0" style={{ color: 'var(--ailora-text-muted)' }}>
+              {isEn
+                ? 'Choose which model and thinking depth each level of work should use.'
+                : '按事的轻重选好三档默认模型，并可单独调节每一档的思考深度。'}
+            </p>
+          </div>
+
+          <div className="space-y-2.5 text-xs">
+            {(
+              [
+                {
+                  tier: 'dialogue' as const,
+                  title: isEn ? 'Daily & Main Chat' : '日常与主谈',
+                  desc: isEn
+                    ? 'Everyday conversation, companion care & quick Q&A'
+                    : '平时聊天沟通、随手问事与日常陪伴',
+                  value: primaryRef,
+                  emptyLabel: isEn ? 'Auto select best match' : '自动挑选',
+                  reasoningVal: draft.scenarioReasoning?.dialogue ?? 'default',
+                },
+                {
+                  tier: 'creation' as const,
+                  title: isEn ? 'Deep Work & Creation' : '深度与创作',
+                  desc: isEn
+                    ? 'Writing essays, building apps & complex multi-step tasks'
+                    : '长文撰写、构建交互应用与多步复杂任务',
+                  value: creationRef,
+                  emptyLabel: isEn ? 'Follow Daily & Main' : '跟随日常与主谈',
+                  reasoningVal: draft.scenarioReasoning?.creation ?? 'default',
+                },
+                {
+                  tier: 'lightweight' as const,
+                  title: isEn ? 'Quiet Housekeeping' : '轻快与后台',
+                  desc: isEn
+                    ? 'Background memory tidying, branch naming & calm check-ins'
+                    : '后台记忆梳理、支线拟题与关注巡检',
+                  value: lightweightRef,
+                  emptyLabel: isEn ? 'Follow Daily & Main' : '跟随日常与主谈',
+                  reasoningVal: draft.scenarioReasoning?.quick ?? 'default',
+                },
+              ] as const
+            ).map((row) => {
+              const supportedLevels = resolveReasoningChoicesForTier(row.value);
+              const selectReasoningValue = supportedLevels.includes(row.reasoningVal)
+                ? row.reasoningVal
+                : 'default';
+              return (
+                <div
+                  key={row.tier}
+                  className="rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                  style={{ background: 'var(--ailora-surface-paper)' }}
+                >
+                  <div className="min-w-0 sm:max-w-[44%]">
+                    <div className="font-medium text-xs">{row.title}</div>
+                    <div
+                      className="text-[11px] mt-0.5 leading-snug"
+                      style={{ color: 'var(--ailora-text-muted)' }}
+                    >
+                      {row.desc}
+                    </div>
+                  </div>
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 sm:flex-1 sm:justify-end">
+                    <select
+                      aria-label={row.title}
+                      value={row.value}
+                      onChange={(e) => updateTierAssignment(row.tier, e.target.value)}
+                      className="ailora-select px-2.5 py-1.5 text-xs min-w-0 sm:max-w-[205px] flex-1"
+                    >
+                      <option value="">{row.emptyLabel}</option>
+                      {chatModelRefs.map((m) => (
+                        <option key={m.canonicalRef} value={m.canonicalRef}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+
+                    {supportedLevels.length > 0 ? (
+                      <select
+                        aria-label={`${row.title}${isEn ? ' Thinking Intensity' : '思考强度'}`}
+                        value={selectReasoningValue}
+                        onChange={(e) =>
+                          updateTierReasoning(row.tier, e.target.value as ReasoningEffort)
+                        }
+                        className="ailora-select px-2.5 py-1.5 text-xs sm:w-[138px] shrink-0"
+                      >
+                        <option value="default">
+                          {row.tier === 'lightweight'
+                            ? isEn
+                              ? 'Auto · Economy'
+                              : '自动省流'
+                            : isEn
+                              ? 'Model Default'
+                              : '跟随模型默认'}
+                        </option>
+                        {supportedLevels.map((lvl) => (
+                          <option key={lvl} value={lvl}>
+                            {formatReasoningLabel(lvl, isEn)}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <span
+                        className="rounded-xl px-2.5 py-1.5 text-[11px] shrink-0 text-center"
+                        style={{
+                          background: 'var(--ailora-surface-elevated)',
+                          color: 'var(--ailora-text-muted)',
+                        }}
+                      >
+                        {isEn ? 'Standard output' : '常规直出'}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </section>
       ) : null}
 
-      <div className="h-5" aria-hidden="true" />
-      <div
-        className="sticky -bottom-6 z-10 -mx-5 sm:-mx-6 px-5 sm:px-6 pt-3 pb-4 flex justify-end border-t shadow-[0_-8px_20px_rgba(38,34,29,0.05)]"
-        style={{
-          background: 'var(--ailora-surface-paper)',
-          borderColor: 'var(--ailora-border-subtle)',
-        }}
-      >
-        <button
-          type="button"
-          disabled={saving}
-          onClick={() => void persistAll()}
-          className="ailora-hit rounded-xl px-5 text-xs font-medium border-0 cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+      {/* Spacious Provider Preset + Custom Provider Picker Modal */}
+      {pickerOpen ? (
+        <dialog
+          ref={pickerDialogRef}
+          aria-labelledby={pickerHeadingId}
+          aria-label={isEn ? 'Choose a Model Provider' : '选择模型提供方'}
+          className="ailora-dialog ailora-modal m-auto rounded-3xl p-0 shadow-2xl overflow-hidden"
           style={{
-            background: 'var(--ailora-accent-ink)',
-            color: 'var(--ailora-accent-seal-ink)',
+            width: 'min(620px, calc(100vw - 32px))',
+            maxHeight: '84dvh',
+            background: 'var(--ailora-surface-paper)',
+            border: '1px solid var(--ailora-border-strong)',
+            color: 'var(--ailora-text-primary)',
+          }}
+          onCancel={(e) => {
+            e.preventDefault();
+            setPickerOpen(false);
+          }}
+          onMouseDown={(e) => {
+            pickerBackdropPressedRef.current = e.target === e.currentTarget;
+          }}
+          onClick={(e) => {
+            if (pickerBackdropPressedRef.current && e.target === e.currentTarget) {
+              setPickerOpen(false);
+            }
+            pickerBackdropPressedRef.current = false;
           }}
         >
-          {saving ? <Loader2 size={13} className="animate-spin" /> : null}
-          <span>{isEn ? 'Save Models' : '保存模型配置'}</span>
-        </button>
-      </div>
+          <div className="flex flex-col max-h-[84dvh] min-h-0">
+            <div
+              className="flex items-center justify-between px-6 py-4 shrink-0"
+              style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
+            >
+              <h3 id={pickerHeadingId} className="ailora-serif text-base font-semibold m-0">
+                {isEn ? 'Add Model Provider' : '添加模型提供方'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPickerOpen(false)}
+                aria-label={isEn ? 'Close' : '关闭'}
+                className="rounded-full p-1.5 border-0 bg-transparent cursor-pointer"
+                style={{ color: 'var(--ailora-text-muted)' }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="px-6 pt-3.5 pb-2 shrink-0 space-y-3">
+              <div className="relative">
+                <Search
+                  size={14}
+                  aria-hidden="true"
+                  className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                  style={{ color: 'var(--ailora-text-muted)' }}
+                />
+                <input
+                  type="search"
+                  value={pickerQuery}
+                  onChange={(e) => setPickerQuery(e.target.value)}
+                  placeholder={isEn ? 'Search presets or model names...' : '搜索平台或模型名称…'}
+                  aria-label={isEn ? 'Search providers' : '搜索提供方'}
+                  className="ailora-field w-full pl-9 pr-3 py-2 text-xs"
+                />
+              </div>
+
+              {/* Peer-level Custom Provider Entry */}
+              <button
+                type="button"
+                onClick={addCustomProvider}
+                className="w-full rounded-2xl px-4 py-3 text-left border cursor-pointer transition-colors flex items-center justify-between gap-3"
+                style={{
+                  borderColor: 'var(--ailora-border-strong)',
+                  background: 'var(--ailora-surface-elevated)',
+                  color: 'var(--ailora-text-primary)',
+                }}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span
+                    className="w-8 h-8 rounded-xl inline-flex items-center justify-center shrink-0"
+                    style={{
+                      background: 'var(--ailora-accent-ink)',
+                      color: 'var(--ailora-accent-seal-ink)',
+                    }}
+                  >
+                    <Plus size={15} />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium">
+                      {isEn ? 'Add Custom Provider' : '添加自定义提供商'}
+                    </div>
+                    <div
+                      className="text-[11px] mt-0.5 truncate"
+                      style={{ color: 'var(--ailora-text-muted)' }}
+                    >
+                      {isEn
+                        ? 'Any OpenAI, Anthropic, or Gemini compatible Base URL & key'
+                        : '自由填写 OpenAI、Anthropic 或 Gemini 兼容地址与密钥'}
+                    </div>
+                  </div>
+                </div>
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto ailora-panel-scroll px-6 pb-6 pt-2 space-y-4">
+              {TEMPLATE_GROUPS.map((grp) => {
+                const items = templates.filter((t) => {
+                  const inferredGroup =
+                    t.group ??
+                    (t.id === 'openai' || t.id === 'anthropic' || t.id === 'google'
+                      ? 'official'
+                      : t.id === 'ollama' || t.id === 'lmstudio'
+                        ? 'local'
+                        : 'cloud');
+                  return inferredGroup === grp.group && matchesTemplate(t);
+                });
+                if (items.length === 0) return null;
+                return (
+                  <div key={grp.group} className="space-y-2">
+                    <div
+                      className="text-[11px] font-medium px-0.5"
+                      style={{ color: 'var(--ailora-text-muted)' }}
+                    >
+                      {isEn ? grp.en : grp.zh}
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {items.map((tpl) => {
+                        const modelsList = getTemplateModels(tpl);
+                        return (
+                          <button
+                            key={tpl.id}
+                            type="button"
+                            onClick={() => addProviderFromTemplate(tpl)}
+                            className="rounded-xl px-3 py-2.5 text-left text-xs border cursor-pointer transition-transform active:scale-[0.98]"
+                            style={{
+                              borderColor: 'var(--ailora-border-subtle)',
+                              background: 'var(--ailora-surface-elevated)',
+                              color: 'var(--ailora-text-primary)',
+                            }}
+                          >
+                            <div className="font-medium truncate">{getTemplateName(tpl)}</div>
+                            <div
+                              className="text-[11px] truncate mt-0.5"
+                              style={{ color: 'var(--ailora-text-muted)' }}
+                            >
+                              {modelsList[0] ?? (isEn ? 'Custom Model' : '自由填入模型')}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </dialog>
+      ) : null}
 
       {selectedProvider ? (
         <ModelEditModal
           open={editingModel !== null}
           model={editingModel === 'new' || editingModel === null ? null : editingModel}
+          templateId={selectedProvider.templateId}
+          suggestedModels={selectedTemplate ? getTemplateModels(selectedTemplate) : []}
           providerKind={selectedProvider.providerKind}
           apiProtocol={selectedProvider.apiProtocol}
           credentialHandle={selectedProvider.credentialHandle}
-          baseUrl={selectedProvider.baseUrl}
+          baseUrl={baseUrlDraft.trim() || selectedProvider.baseUrl}
           allowPrivateHost={selectedProvider.allowPrivateHost}
-          apiKeyDraft={apiKeyDrafts[selectedProvider.credentialHandle]}
-          catalogModels={catalog?.models ?? []}
+          apiKeyDraft={keyDraftInput}
+          catalogModels={catalogModelsList}
           locale={locale}
           onTestConnection={onTestModel}
           onClose={() => setEditingModel(null)}
           onSave={(savedModel) => {
-            updateProvider(selectedProvider.id, (p) => {
+            const cur = draftRef.current;
+            const pendingUrl = baseUrlDraft.trim();
+            const pendingName = nameInputDraft.trim();
+            const pendingKey = keyDraftInput.trim();
+            const updatedProviders = cur.providers.map((p) => {
+              if (p.id !== selectedProvider.id) return p;
               const exists = p.models.some((x) => x.id === savedModel.id);
               const nextModels = exists
                 ? p.models.map((x) => (x.id === savedModel.id ? savedModel : x))
                 : [...p.models, savedModel];
-              return { ...p, models: nextModels };
+              return withUpdatedProviderFields(p, {
+                name: pendingName || p.name,
+                baseUrl: pendingUrl,
+                models: nextModels,
+              });
             });
-            if (!draft.assignments.primaryModelRef) {
-              setDraft((prev) => ({
-                ...prev,
-                assignments: {
-                  ...prev.assignments,
-                  primaryModelRef: `${selectedProvider.id}:${savedModel.modelId}`,
-                },
-              }));
-            }
+            const defaultRef =
+              cur.assignments.primaryModelRef || `${selectedProvider.id}:${savedModel.id}`;
+            const nextDraft: ProvidersConfigV2 = {
+              ...cur,
+              providers: updatedProviders,
+              assignments: {
+                ...cur.assignments,
+                primaryModelRef: defaultRef,
+                dialogue: cur.assignments.dialogue || defaultRef,
+              },
+            };
             setEditingModel(null);
+            if (pendingKey) {
+              setKeyDraftInput('');
+              setReplacingKeyForId(null);
+              setKeyFieldNonce((n) => n + 1);
+            }
+            void persistV2(
+              nextDraft,
+              pendingKey ? { [selectedProvider.credentialHandle]: pendingKey } : undefined,
+            );
           }}
         />
       ) : null}

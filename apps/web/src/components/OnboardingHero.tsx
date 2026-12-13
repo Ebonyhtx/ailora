@@ -79,7 +79,7 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
   },
   {
     id: 'custom',
-    label: '自定义兼容',
+    label: '自定义提供商',
     provider: 'openai_compatible',
     baseUrl: '',
     defaultModel: '',
@@ -381,6 +381,8 @@ export function OnboardingHero({
                   <span>{locale === 'en-US' ? 'One-time secret' : '一次性口令'}</span>
                   <input
                     type="password"
+                    name="ailora-onboarding-invite-secret"
+                    autoComplete="new-password"
                     value={secret}
                     onChange={(e) => setSecret(e.target.value)}
                     className="w-full rounded-2xl px-3.5 py-2.5 text-sm ailora-mono"
@@ -482,6 +484,8 @@ export function OnboardingHero({
                   <span>API 密钥</span>
                   <input
                     type="password"
+                    name="ailora-onboarding-api-key"
+                    autoComplete="new-password"
                     value={apiKey}
                     onChange={(e) => setApiKey(e.target.value)}
                     placeholder={keyPlaceholder}

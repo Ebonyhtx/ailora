@@ -514,15 +514,25 @@ export function compileProvidersV2ToStudio(
 ): ModelStudioConfig {
   const profiles: ModelProfile[] = [];
   const profileIdByRef = new Map<string, string>();
+  let firstImageProfileId: string | null = null;
 
   for (const prv of v2.providers) {
     if (!prv.enabled) continue;
     for (const mdl of prv.models) {
       if (!mdl.enabled) continue;
       const profId = mdl.id;
-      const ref = `${prv.id}:${mdl.id}`;
-      profileIdByRef.set(ref, profId);
-      profileIdByRef.set(mdl.id, profId);
+      const refById = `${prv.id}:${mdl.id}`;
+      const refByModelId = `${prv.id}:${mdl.modelId}`;
+      profileIdByRef.set(refById, profId);
+      if (!profileIdByRef.has(refByModelId)) {
+        profileIdByRef.set(refByModelId, profId);
+      }
+      if (!profileIdByRef.has(mdl.id)) {
+        profileIdByRef.set(mdl.id, profId);
+      }
+      if (!firstImageProfileId && (mdl.kind === 'image' || mdl.capabilities?.imageGen)) {
+        firstImageProfileId = profId;
+      }
       profiles.push({
         id: profId,
         name: mdl.label ?? mdl.modelId,
@@ -552,7 +562,7 @@ export function compileProvidersV2ToStudio(
 
   const primaryId = resolveRef(v2.assignments.primaryModelRef) ?? profiles[0]?.id ?? null;
   const lightId = resolveRef(v2.assignments.lightweightModelRef) ?? primaryId;
-  const mediaProfileId = resolveRef(v2.assignments.media);
+  const mediaProfileId = resolveRef(v2.assignments.media) ?? firstImageProfileId;
   const mediaProf = mediaProfileId ? profiles.find((p) => p.id === mediaProfileId) : undefined;
 
   return {

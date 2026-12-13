@@ -659,6 +659,7 @@ export interface BundledCatalogPayload {
   readonly revision: number;
   readonly templates: readonly CatalogTemplateItem[];
   readonly models: readonly CatalogModelSpec[];
+  readonly cascadingRules?: readonly unknown[] | undefined;
 }
 
 export interface PersonalVaultItem {

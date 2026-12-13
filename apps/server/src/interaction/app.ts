@@ -2559,6 +2559,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   app.put('/api/settings/providers', async (c) => {
     const body = await parseJsonRequest(c, ProvidersV2SaveSchema);
     ensureVaultUnlocked();
+    const priorProviders = deps.gateway.getProvidersV2Config().providers;
     if (body.inline_secrets) {
       for (const [handle, secret] of Object.entries(body.inline_secrets)) {
         const clean = secret.trim();
@@ -2568,6 +2569,26 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       }
     }
     const saved = await deps.gateway.updateProvidersV2Config(body.providers_v2);
+    const activeHandles = new Set(saved.providersV2.providers.map((p) => p.credentialHandle));
+    const personalHandles = new Set(
+      (
+        deps.db.prepare('SELECT credential_handle FROM personal_vault_items').all() as Array<{
+          credential_handle: string;
+        }>
+      ).map((r) => r.credential_handle),
+    );
+    const removedHandles: string[] = [];
+    for (const prevPrv of priorProviders) {
+      if (
+        !activeHandles.has(prevPrv.credentialHandle) &&
+        !personalHandles.has(prevPrv.credentialHandle) &&
+        deps.gateway.getVaultStatus().configured_handles.includes(prevPrv.credentialHandle)
+      ) {
+        if (deps.gateway.deleteCredential(prevPrv.credentialHandle)) {
+          removedHandles.push(prevPrv.credentialHandle);
+        }
+      }
+    }
     const nowIso = new Date().toISOString();
     withImmediateTx(deps.db, () => {
       appendAuditLog(deps.db, {
@@ -2578,6 +2599,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         metadata: {
           primaryModelRef: saved.providersV2.assignments.primaryModelRef,
           providerCount: saved.providersV2.providers.length,
+          ...(removedHandles.length > 0 ? { removedHandles } : {}),
         },
         timestamp: nowIso,
       });
@@ -3012,6 +3034,22 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         .all() as Array<{ credential_handle: string }>;
       for (const item of vaultItems) {
         deps.gateway.deleteCredential(item.credential_handle);
+      }
+    }
+    if (!body.keep_models && deps.gateway.getVaultStatus().vault_unlocked) {
+      const keptPersonalHandles = new Set(
+        body.keep_vault
+          ? (
+              deps.db.prepare('SELECT credential_handle FROM personal_vault_items').all() as Array<{
+                credential_handle: string;
+              }>
+            ).map((r) => r.credential_handle)
+          : [],
+      );
+      for (const handle of [...deps.gateway.getVaultStatus().configured_handles]) {
+        if (!keptPersonalHandles.has(handle) && !handle.startsWith('cred://pvault_')) {
+          deps.gateway.deleteCredential(handle);
+        }
       }
     }
 

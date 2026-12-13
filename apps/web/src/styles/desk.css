@@ -500,7 +500,21 @@ select {
   user-select: none;
 }
 
-/* Unfolding Bookmark Ribbon */
+/* Unfolding Bookmark Ribbon + Unclipped Popover Shell */
+.bookmark-ribbon-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 100%;
+  overflow: visible;
+}
+@media (max-width: 640px) {
+  .top-companion-anchor[data-compact='true'] .bookmark-ribbon-shell {
+    align-items: flex-start;
+  }
+}
+
 .bookmark-ribbon {
   display: inline-flex;
   align-items: center;

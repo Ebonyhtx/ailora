@@ -515,7 +515,7 @@ async function main() {
         } else if (opts.provider === 'google') {
           await page.getByRole('button', { name: 'Gemini' }).click();
         } else if (opts.baseUrl) {
-          await page.getByRole('button', { name: '自定义接口' }).click();
+          await page.getByRole('button', { name: /自定义兼容|自定义提供商|自定义接口/ }).click();
         }
         await page.locator('input[type="password"]').fill(opts.apiKey);
         if (opts.model) {
@@ -969,35 +969,121 @@ async function main() {
         await page.waitForTimeout(260);
         await page.screenshot({ path: join(screenshotsDir, 'S10-01-appearance.png') });
 
-        // 2. Models (Grouped 2026 templates + Smart Config edit modal, zero banned jargon)
+        // 2. Models (3-tier scheduling + per-tier thinking intensity + auto-save + Smart Config + zero-leak vault)
         await settingsDialog.getByRole('tab', { name: /模型|Models/ }).click();
         await settingsDialog.getByText('模型提供方与密钥').waitFor({ state: 'visible' });
         await assertSameSettingsSize('models');
         const bannedModelTextCount =
           (await settingsDialog.getByText('前缀缓存').count()) +
           (await settingsDialog.getByText('换装和定妆').count()) +
-          (await settingsDialog.getByText('深度思索').count());
+          (await settingsDialog.getByText('深度思索').count()) +
+          (await settingsDialog.getByText(/服务站|自定义中转/).count()) +
+          (await settingsDialog.getByText(/高级分工/).count()) +
+          (await settingsDialog.getByRole('button', { name: /保存模型配置|Save Models/ }).count());
         if (bannedModelTextCount > 0) {
-          throw new Error('Legacy model jargon rendered inside Models tab');
+          throw new Error(
+            'Legacy model jargon, Save button, or 8-dropdown grid rendered inside Models tab',
+          );
         }
         await page.waitForTimeout(220);
         await page.screenshot({ path: join(screenshotsDir, 'S10-02-models.png') });
-        const editModelBtn = settingsDialog
-          .locator('button[aria-label="编辑模型"], button[aria-label="Edit model"]')
-          .first();
-        if (await editModelBtn.isVisible().catch(() => false)) {
-          await editModelBtn.click();
-          const modelEditModal = page
-            .locator('[aria-label="编辑模型配置"], [aria-label="Edit Model Configuration"]')
-            .first();
-          await modelEditModal.waitFor({ state: 'visible', timeout: 5_000 });
-          await modelEditModal.getByText('智能配置').waitFor({ state: 'visible' });
-          if ((await modelEditModal.getByText('深度思索').count()) > 0) {
-            throw new Error('Legacy 深度思索 copy leaked into ModelEditModal');
+        if (opts.mode === 'smoke') {
+          // Verify custom provider creation + sealed API key + Smart Match + reload capability persistence in clean smoke DB
+          const deletePrvBtns = settingsDialog.locator('button[aria-label="删除提供商"]');
+          while ((await deletePrvBtns.count()) > 0) {
+            await deletePrvBtns.first().click();
+            await page.waitForTimeout(180);
           }
-          await page.waitForTimeout(180);
+          await settingsDialog.getByText('还没有配置模型提供商').waitFor({ state: 'visible' });
+          await page.screenshot({ path: join(screenshotsDir, 'S10-02a-models-empty.png') });
+          await settingsDialog.getByRole('button', { name: '添加自定义提供商' }).click();
+          const newApiKeyField = settingsDialog.locator('input[aria-label="API Key"]');
+          await newApiKeyField.waitFor({ state: 'visible' });
+          const leftoverKey = await newApiKeyField.inputValue();
+          if (leftoverKey !== '') {
+            throw new Error('Deleted provider API key leaked into newly created custom provider!');
+          }
+          await newApiKeyField.fill('synthetic-custom-key-e2e-check');
+          await settingsDialog.getByRole('button', { name: '存入密钥' }).click();
+          await settingsDialog
+            .getByText(/已加密保存（不可查看明文）/)
+            .waitFor({ state: 'visible' });
+
+          await settingsDialog.getByRole('button', { name: '添加模型' }).click();
+          const addModelDlg = page
+            .locator('[aria-label="添加模型配置"], [aria-label="编辑模型配置"]')
+            .first();
+          await addModelDlg.waitFor({ state: 'visible' });
+          const modelIdInput = addModelDlg.locator('input[placeholder*="deepseek"]').first();
+          await modelIdInput.fill('deepseek-v4.1-flash-1017');
+          await page.waitForTimeout(150);
+          const matchedCtx = await addModelDlg.getByLabel('上下文窗口').inputValue();
+          const matchedOut = await addModelDlg.getByLabel('最大输出 Token').inputValue();
+          if (matchedCtx !== '1000000' || matchedOut !== '384000') {
+            throw new Error(
+              `Expected smart-match 1000000/384000 for deepseek-v4.1-flash-1017, got ${matchedCtx}/${matchedOut}`,
+            );
+          }
+          await addModelDlg.getByRole('switch', { name: '智能配置' }).click();
+          await addModelDlg.getByRole('button', { name: '对话中系统消息' }).click();
+          await addModelDlg.getByRole('button', { name: '保存' }).click();
+          await settingsDialog
+            .getByText('日常与主谈', { exact: true })
+            .waitFor({ state: 'visible', timeout: 5_000 });
+          await settingsDialog
+            .locator('select[aria-label="日常与主谈思考强度"]')
+            .selectOption('low');
+          await page.waitForTimeout(250);
+
+          await page.reload({ waitUntil: 'domcontentloaded' });
+          await page.locator('button[aria-label="设置"]').click();
+          await settingsDialog.getByRole('tab', { name: /模型|Models/ }).click();
+          await settingsDialog
+            .getByText('已加密保存（不可查看明文）')
+            .waitFor({ state: 'visible' });
+          const persistedReasoning = await settingsDialog
+            .locator('select[aria-label="日常与主谈思考强度"]')
+            .inputValue();
+          if (persistedReasoning !== 'low') {
+            throw new Error(
+              `Expected persisted dialogue reasoning "low", got "${persistedReasoning}"`,
+            );
+          }
+          await page.screenshot({ path: join(screenshotsDir, 'S10-02-models.png') });
+          await settingsDialog.locator('button[aria-label="编辑模型"]').first().click();
+          const reopenedModelDlg = page.locator('[aria-label="编辑模型配置"]').first();
+          await reopenedModelDlg.waitFor({ state: 'visible' });
+          const visionPersisted = await reopenedModelDlg
+            .getByRole('button', { name: '图片' })
+            .getAttribute('data-checked');
+          const midSysPersisted = await reopenedModelDlg
+            .getByRole('button', { name: '对话中系统消息' })
+            .getAttribute('data-checked');
+          if (visionPersisted !== 'true' || midSysPersisted !== 'true') {
+            throw new Error(
+              `Model capability flags failed persistence across reload: vision=${visionPersisted}, midSys=${midSysPersisted}`,
+            );
+          }
           await page.screenshot({ path: join(screenshotsDir, 'S10-02b-model-edit-modal.png') });
-          await modelEditModal.getByRole('button', { name: /取消|Cancel/ }).click();
+          await reopenedModelDlg.getByRole('button', { name: '取消' }).click();
+        } else {
+          const editModelBtn = settingsDialog
+            .locator('button[aria-label="编辑模型"], button[aria-label="Edit model"]')
+            .first();
+          if (await editModelBtn.isVisible().catch(() => false)) {
+            await editModelBtn.click();
+            const modelEditModal = page
+              .locator('[aria-label="编辑模型配置"], [aria-label="Edit Model Configuration"]')
+              .first();
+            await modelEditModal.waitFor({ state: 'visible', timeout: 5_000 });
+            await modelEditModal.getByText('智能配置').waitFor({ state: 'visible' });
+            if ((await modelEditModal.getByText('深度思索').count()) > 0) {
+              throw new Error('Legacy 深度思索 copy leaked into ModelEditModal');
+            }
+            await page.waitForTimeout(180);
+            await page.screenshot({ path: join(screenshotsDir, 'S10-02b-model-edit-modal.png') });
+            await modelEditModal.getByRole('button', { name: /取消|Cancel/ }).click();
+          }
         }
 
         // 3. Memory & Rhythm
@@ -1135,9 +1221,31 @@ async function main() {
         if (ribbonScrollBouncePx > 4) {
           throw new Error(`Ribbon toggle caused #chatScroll bounce: ${ribbonScrollBouncePx}px`);
         }
+        // Assert Dialogue icon opens an unclipped branch popover below nav.bookmark-ribbon
+        if ((await navRibbon.getAttribute('data-open')) !== 'true') {
+          const compactTrigger = page.locator(
+            '.top-companion-anchor button[id="topCompanionTrigger"]',
+          );
+          if ((await compactTrigger.count()) > 0 && (await compactTrigger.isVisible())) {
+            await compactTrigger.click();
+            await page.waitForTimeout(220);
+          }
+        }
+        await navRibbon.locator('button[aria-label="对话"], button[aria-label="Dialogue"]').click();
+        const branchPopover = page.locator('.anchored-popover');
+        await branchPopover.waitFor({ state: 'visible', timeout: 3_000 });
+        const popoverBox = await branchPopover.boundingBox();
+        if (!popoverBox || popoverBox.height < 80) {
+          throw new Error(
+            `Dialogue branch popover clipped or invisible: box=${JSON.stringify(popoverBox)}`,
+          );
+        }
+        await page.screenshot({ path: join(screenshotsDir, 'S10-09-branch-popover.png') });
         if ((await navRibbon.getAttribute('data-open')) === 'true') {
           await page.keyboard.press('Escape');
-          await page.waitForTimeout(220);
+          await page.waitForTimeout(180);
+          await page.keyboard.press('Escape');
+          await page.waitForTimeout(180);
         }
 
         // Mobile viewport 390x844 check

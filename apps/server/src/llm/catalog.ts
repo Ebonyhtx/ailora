@@ -182,6 +182,7 @@ export function getBundledCatalogView() {
       defaultModels: t.suggestedModels,
     })),
     models: BUNDLED_CATALOG.models,
+    cascadingRules: BUNDLED_CATALOG.cascadingRules ?? [],
     findTemplate: findProviderTemplate,
   };
 }

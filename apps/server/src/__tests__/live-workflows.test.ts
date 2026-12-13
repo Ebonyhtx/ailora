@@ -1443,4 +1443,137 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       ctx.cleanup();
     }
   });
+
+  it('scrubs removed provider vault credentials on update and preserves personal vault on keep_vault reset', async () => {
+    const ctx = setupLiveHarness();
+    try {
+      const saveV2Res = await ctx.app.request('/api/settings/providers', {
+        method: 'PUT',
+        headers: ctx.headers,
+        body: JSON.stringify({
+          providers_v2: {
+            version: 2,
+            providers: [
+              {
+                id: 'prv_custom_1',
+                name: '自定义提供商',
+                providerKind: 'openai_compatible',
+                apiProtocol: 'openai_chat',
+                baseUrl: 'https://example.com/v1',
+                credentialHandle: 'cred://prv_custom_1',
+                enabled: true,
+                models: [
+                  {
+                    id: 'mdl_ds_1',
+                    modelId: 'deepseek-v4.1-flash-1017',
+                    kind: 'chat',
+                    smartConfig: false,
+                    contextWindow: 500_000,
+                    maxOutputTokens: 328_000,
+                    capabilities: {
+                      vision: true,
+                      midConversationSystem: true,
+                    },
+                    inputCostPer1M: 0,
+                    outputCostPer1M: 0,
+                    enabled: true,
+                  },
+                ],
+              },
+            ],
+            assignments: {
+              primaryModelRef: 'prv_custom_1:mdl_ds_1',
+              worker: 'prv_custom_1:deepseek-v4.1-flash-1017',
+            },
+            scenarioReasoning: {
+              dialogue: 'low',
+              creation: 'max',
+            },
+          },
+          inline_secrets: {
+            'cred://prv_custom_1': 'sk-ephemeral-provider-secret-999',
+          },
+        }),
+      });
+      expect(saveV2Res.status).toBe(200);
+      const savedBody = (await saveV2Res.json()) as {
+        configured_handles: string[];
+        studio: {
+          assignments: { dialogue?: string | null; creation?: string | null };
+          scenarioReasoning?: Record<string, string>;
+        };
+      };
+      expect(savedBody.configured_handles).toContain('cred://prv_custom_1');
+      expect(savedBody.studio.assignments.dialogue).toBe('mdl_ds_1');
+      expect(savedBody.studio.assignments.creation).toBe('mdl_ds_1');
+      expect(savedBody.studio.scenarioReasoning?.creation).toBe('max');
+
+      // Add a personal vault secret alongside the model secret
+      const pvaultRes = await ctx.app.request('/api/personal-vault', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({
+          name: 'My Git',
+          secret: 'pvault-token-keep-me',
+        }),
+      });
+      expect(pvaultRes.status).toBe(201);
+
+      // Removing provider from providers_v2 immediately purges its vault key!
+      const deletePrvRes = await ctx.app.request('/api/settings/providers', {
+        method: 'PUT',
+        headers: ctx.headers,
+        body: JSON.stringify({
+          providers_v2: {
+            version: 2,
+            providers: [],
+            assignments: { primaryModelRef: null },
+          },
+        }),
+      });
+      expect(deletePrvRes.status).toBe(200);
+      const afterDeleteBody = (await deletePrvRes.json()) as { configured_handles: string[] };
+      expect(afterDeleteBody.configured_handles).not.toContain('cred://prv_custom_1');
+      expect(afterDeleteBody.configured_handles.some((h) => h.startsWith('cred://pvault_'))).toBe(
+        true,
+      );
+
+      // Save another key and test system reset keep_models=false keeps personal vault intact
+      await ctx.app.request('/api/settings/providers', {
+        method: 'PUT',
+        headers: ctx.headers,
+        body: JSON.stringify({
+          providers_v2: {
+            version: 2,
+            providers: [
+              {
+                id: 'prv_tmp',
+                name: 'Tmp',
+                providerKind: 'openai',
+                apiProtocol: 'openai_responses',
+                credentialHandle: 'cred://prv_tmp',
+                enabled: true,
+                models: [],
+              },
+            ],
+            assignments: { primaryModelRef: null },
+          },
+          inline_secrets: { 'cred://prv_tmp': 'sk-tmp-reset-check' },
+        }),
+      });
+      const resetRes = await ctx.app.request('/api/system/reset', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({ confirm: 'RESET', keep_models: false, keep_vault: true }),
+      });
+      expect(resetRes.status).toBe(200);
+      const vaultCheck = (await (
+        await ctx.app.request('/api/settings/providers', { headers: ctx.headers })
+      ).json()) as { configured_handles: string[] };
+      expect(vaultCheck.configured_handles).not.toContain('cred://prv_tmp');
+      expect(vaultCheck.configured_handles.some((h) => h.startsWith('cred://pvault_'))).toBe(true);
+    } finally {
+      ctx.cleanup();
+    }
+  });
 });

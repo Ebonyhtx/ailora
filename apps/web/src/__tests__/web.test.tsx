@@ -1100,16 +1100,27 @@ describe('Ailora v9.0 Web App', () => {
     expect(within(dlg).getAllByRole('tab')).toHaveLength(1);
     fireEvent.change(searchInput, { target: { value: '' } });
 
-    // Models v2: provider-first, zero prompt-cache toggle, zero dress-up / deep-think copy
+    // Models v2: 3-tier scheduling + per-tier thinking intensity + auto-save + sealed API keys + Smart Config
     fireEvent.click(within(dlg).getByRole('tab', { name: '模型' }));
     await waitFor(() => {
       expect(within(dlg).getByText('模型提供方与密钥')).toBeTruthy();
+      expect(within(dlg).getByText(/已加密保存（不可查看明文）/)).toBeTruthy();
     });
     expect(within(dlg).queryByText(/前缀缓存/)).toBeNull();
     expect(within(dlg).queryByText(/换装和定妆/)).toBeNull();
     expect(within(dlg).queryByText(/深度思索/)).toBeNull();
+    expect(within(dlg).queryByRole('button', { name: '保存模型配置' })).toBeNull();
+    expect(within(dlg).queryByText(/高级分工/)).toBeNull();
+    expect(within(dlg).getByText('日常与主谈')).toBeTruthy();
+    expect(within(dlg).getByText('深度与创作')).toBeTruthy();
+    expect(within(dlg).getByText('轻快与后台')).toBeTruthy();
+    // Saved key is sealed cleanly without plaintext eye icon
+    expect(within(dlg).queryByRole('button', { name: /显示密钥/ })).toBeNull();
+
     fireEvent.click(within(dlg).getByRole('button', { name: '添加提供方' }));
+    expect(within(dlg).getByText('添加自定义提供商')).toBeTruthy();
     expect(within(dlg).getByText('官方直连')).toBeTruthy();
+    fireEvent.click(within(dlg).getByRole('button', { name: '关闭' }));
 
     // Memory & Rhythm: native time input + free 0..999 proactive limit + single pause copy
     fireEvent.click(within(dlg).getByRole('tab', { name: '分寸' }));
@@ -1554,5 +1565,164 @@ describe('Ailora v9.0 Web App', () => {
         content_text: '# 阅读手记\n\n新补记一句',
       });
     });
+  });
+
+  it('keeps Bookmark Ribbon branch popover unclipped outside nav, auto-saves ModelsSection 3 tiers, clears deleted keys, and preserves ModelEditModal capability edits', async () => {
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation(() => undefined);
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'disconnect').mockImplementation(() => undefined);
+    const fixtures = makeDefaultApiFixtures();
+    let storedProvidersV2 = {
+      version: 2,
+      providers: [
+        {
+          id: 'prv_initial',
+          name: 'Initial Provider',
+          providerKind: 'openai_compatible',
+          apiProtocol: 'openai_chat',
+          baseUrl: 'https://relay.example.com/v1',
+          credentialHandle: 'cred://prv_initial',
+          enabled: true,
+          models: [
+            {
+              id: 'm_init_1',
+              modelId: 'deepseek-v4.1-flash-1017',
+              kind: 'chat',
+              smartConfig: true,
+              inputCostPer1M: 0,
+              outputCostPer1M: 0,
+              enabled: true,
+            },
+          ],
+        },
+      ],
+      assignments: { primaryModelRef: 'prv_initial:m_init_1' },
+    };
+    let storedHandles = ['cred://prv_initial'];
+    const putPayloads: Array<Record<string, unknown>> = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/auth/session') return jsonResponse(fixtures.session);
+      if (url === '/api/settings') return jsonResponse(fixtures.settings);
+      if (url === '/api/character') return jsonResponse(fixtures.character);
+      if (url.startsWith('/api/threads?')) return jsonResponse({ items: fixtures.threads });
+      if (url.startsWith('/api/threads/thread_main/messages')) {
+        return jsonResponse({ items: fixtures.messagesByThread.thread_main, next_cursor: null });
+      }
+      if (url === '/api/runs') return jsonResponse({ items: fixtures.runs });
+      if (url === '/api/routines') return jsonResponse({ routines: fixtures.routines });
+      if (url === '/api/requests') return jsonResponse({ items: fixtures.requests });
+      if (url === '/api/goals') return jsonResponse({ items: fixtures.goals });
+      if (url === '/api/boards') return jsonResponse({ items: fixtures.boards });
+      if (url === '/api/library') return jsonResponse({ items: fixtures.library });
+      if (url === '/api/identity/files') return jsonResponse({ items: fixtures.identityDocs });
+      if (url === '/api/devices') return jsonResponse({ items: fixtures.devices });
+      if (url === '/api/models/config') return jsonResponse(fixtures.modelConfig);
+      if (url === '/api/settings/catalog') {
+        return jsonResponse({ version: 2, revision: 53, templates: [], models: [] });
+      }
+      if (url === '/api/settings/providers') {
+        if (init?.method === 'PUT') {
+          const body = JSON.parse(String(init.body ?? '{}')) as {
+            providers_v2: typeof storedProvidersV2;
+            inline_secrets?: Record<string, string>;
+          };
+          putPayloads.push(body);
+          storedProvidersV2 = body.providers_v2;
+          const activeHandles = new Set(storedProvidersV2.providers.map((p) => p.credentialHandle));
+          const mergedHandles = storedHandles.filter((h) => activeHandles.has(h));
+          if (body.inline_secrets) {
+            for (const h of Object.keys(body.inline_secrets)) {
+              if (!mergedHandles.includes(h)) mergedHandles.push(h);
+            }
+          }
+          storedHandles = mergedHandles;
+          return jsonResponse({
+            ok: true,
+            providers_v2: storedProvidersV2,
+            studio: fixtures.modelConfig.studio,
+            configured_handles: storedHandles,
+          });
+        }
+        return jsonResponse({
+          providers_v2: storedProvidersV2,
+          configured_handles: storedHandles,
+          vault_unlocked: true,
+        });
+      }
+      if (url.startsWith('/api/sync/events')) return jsonResponse({ items: [], next_seq: 1 });
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText('昨夜案头归拢妥帖，只留一盏纸灯。')).toBeTruthy();
+    });
+
+    // 1. Open Bookmark Ribbon & click Dialogue -> popover renders OUTSIDE nav.bookmark-ribbon (never clipped)
+    fireEvent.click(document.querySelector('#topCompanionTrigger')!);
+    fireEvent.click(screen.getByRole('button', { name: '对话' }));
+    const popover = document.querySelector('.anchored-popover') as HTMLElement;
+    expect(popover).toBeTruthy();
+    expect(document.querySelector('nav.bookmark-ribbon .anchored-popover')).toBeNull();
+    expect(within(popover).getByText('主线')).toBeTruthy();
+    expect(within(popover).getByRole('button', { name: '开启新支线' })).toBeTruthy();
+
+    // 2. Open Settings -> Models: verify Smart Match + lossless manual edit + delete + fresh Custom Provider
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    const dlg = document.querySelector('dialog.ailora-dialog-settings') as HTMLElement;
+    fireEvent.click(within(dlg).getByRole('tab', { name: '模型' }));
+    await waitFor(() => {
+      expect(within(dlg).getByText('deepseek-v4.1-flash-1017')).toBeTruthy();
+    });
+
+    // Open Edit Model on deepseek-v4.1-flash-1017 -> matched 1000000 / 384000 / 图片 automatically!
+    fireEvent.click(within(dlg).getByRole('button', { name: '编辑模型' }));
+    const editModal = document.querySelector('[aria-label="编辑模型配置"]') as HTMLElement;
+    expect((within(editModal).getByLabelText('上下文窗口') as HTMLInputElement).value).toBe(
+      '1000000',
+    );
+    expect((within(editModal).getByLabelText('最大输出 Token') as HTMLInputElement).value).toBe(
+      '384000',
+    );
+    expect(within(editModal).getByRole('button', { name: '图片' }).dataset.checked).toBe('true');
+
+    // Toggle Smart Config OFF, enable 对话中系统消息, Save -> auto-saves & persists cleanly on reopen!
+    fireEvent.click(within(editModal).getByRole('switch', { name: '智能配置' }));
+    fireEvent.click(within(editModal).getByRole('button', { name: '对话中系统消息' }));
+    fireEvent.click(within(editModal).getByRole('button', { name: '保存' }));
+
+    await waitFor(() => {
+      expect(putPayloads.length).toBeGreaterThanOrEqual(1);
+    });
+
+    fireEvent.click(within(dlg).getByRole('button', { name: '编辑模型' }));
+    const reopenedModal = document.querySelector('[aria-label="编辑模型配置"]') as HTMLElement;
+    expect(within(reopenedModal).getByRole('button', { name: '图片' }).dataset.checked).toBe(
+      'true',
+    );
+    expect(
+      within(reopenedModal).getByRole('button', { name: '对话中系统消息' }).dataset.checked,
+    ).toBe('true');
+    fireEvent.click(within(reopenedModal).getByRole('button', { name: '取消' }));
+
+    // Delete provider -> immediate auto-save + clean empty state + Add Custom Provider with blank empty key input
+    const savesBeforeDelete = putPayloads.length;
+    fireEvent.click(within(dlg).getByRole('button', { name: '删除提供商' }));
+    await waitFor(() => {
+      expect(putPayloads.length).toBeGreaterThan(savesBeforeDelete);
+      expect(within(dlg).getByText('还没有配置模型提供商')).toBeTruthy();
+    });
+    expect(storedHandles).not.toContain('cred://prv_initial');
+
+    fireEvent.click(within(dlg).getByRole('button', { name: '添加自定义提供商' }));
+    await waitFor(() => {
+      expect(within(dlg).getByLabelText('提供商名称')).toBeTruthy();
+    });
+    const newKeyInput = within(dlg).getByLabelText('API Key') as HTMLInputElement;
+    expect(newKeyInput.value).toBe('');
+    expect(newKeyInput.type).toBe('password');
+    expect(newKeyInput.getAttribute('autocomplete')).toBe('new-password');
   });
 });

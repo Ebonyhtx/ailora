@@ -2232,21 +2232,17 @@ export function App() {
         }}
         onSaveProvidersV2={async (payload) => {
           const res = await ailoraApi.saveProvidersV2(payload);
-          const refreshedPrv = await ailoraApi.getProvidersV2().catch(() => null);
-          if (refreshedPrv) setProvidersState(refreshedPrv);
-          const refreshedCfg = await ailoraApi.getModelConfig().catch(() => null);
-          if (refreshedCfg) setModelConfig(refreshedCfg);
-          else {
-            setModelConfig((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    configured_handles: [...res.configured_handles],
-                    studio: res.studio,
-                  }
-                : null,
-            );
-          }
+          setProvidersState({
+            providers_v2: res.providers_v2,
+            configured_handles: res.configured_handles,
+            vault_unlocked: true,
+          });
+          setModelConfig((prev) => ({
+            vault_unlocked: prev?.vault_unlocked ?? true,
+            configured_handles: res.configured_handles,
+            catalog: prev?.catalog ?? {},
+            studio: res.studio,
+          }));
         }}
         onSaveModelStudio={async (payload) => {
           const res = await ailoraApi.saveModelStudio(payload);

@@ -1517,18 +1517,25 @@ export class ModelGateway {
     scenario: ModelScenario,
     fallbackTier: Exclude<ModelTier, 'embedding'>,
   ): readonly ModelRouteCandidate[] {
-    const scenarioReasoning =
-      this.studioConfig.scenarioReasoning?.[scenario] ??
-      (scenario === 'steward' || scenario === 'quick' ? 'off' : undefined);
+    const explicitTierReasoning = this.studioConfig.scenarioReasoning?.[scenario];
+    const effectiveScenarioReasoning =
+      explicitTierReasoning && explicitTierReasoning !== 'default'
+        ? explicitTierReasoning
+        : scenario === 'steward' || scenario === 'quick'
+          ? 'off'
+          : undefined;
 
     const applyScenarioReasoning = (c: ModelRouteCandidate): ModelRouteCandidate => {
-      if (!scenarioReasoning) return c;
+      if (explicitTierReasoning && explicitTierReasoning !== 'default') {
+        return { ...c, reasoningEffort: explicitTierReasoning };
+      }
+      if (!effectiveScenarioReasoning) return c;
       if (scenario === 'steward' || scenario === 'quick') {
-        return { ...c, reasoningEffort: scenarioReasoning };
+        return { ...c, reasoningEffort: effectiveScenarioReasoning };
       }
       return c.reasoningEffort && c.reasoningEffort !== 'default'
         ? c
-        : { ...c, reasoningEffort: scenarioReasoning };
+        : { ...c, reasoningEffort: effectiveScenarioReasoning };
     };
 
     const assignedId =

@@ -586,6 +586,21 @@ describe('apps/server Gateway protocols, capability matrix, caching & scenario r
       expect(gateway.getPrimaryRouteMeta('quick', 'fast_cheap').route?.reasoningEffort).toBe('off');
       expect(gateway.hasMediaGenerationReady()).toBe(true);
 
+      // Explicit per-tier scenarioReasoning overrides model default effort across all scenarios
+      await gateway.updateStudioConfig({
+        ...gateway.getStudioConfig(),
+        scenarioReasoning: {
+          dialogue: 'low',
+          creation: 'max',
+          quick: 'disabled',
+        },
+      });
+      expect(gateway.getPrimaryRouteMeta('dialogue').route?.reasoningEffort).toBe('low');
+      expect(gateway.getPrimaryRouteMeta('creation', 'deep').route?.reasoningEffort).toBe('max');
+      expect(gateway.getPrimaryRouteMeta('quick', 'fast_cheap').route?.reasoningEffort).toBe(
+        'disabled',
+      );
+
       fetchSpy.mockResolvedValueOnce(
         new Response(
           JSON.stringify({

@@ -469,6 +469,8 @@ export function SecuritySection({
                 <div className="relative">
                   <input
                     type={showSecret ? 'text' : 'password'}
+                    name="ailora-vault-secret"
+                    autoComplete="new-password"
                     required={vaultView === 'create'}
                     value={secretInput}
                     onChange={(e) => setSecretInput(e.target.value)}
