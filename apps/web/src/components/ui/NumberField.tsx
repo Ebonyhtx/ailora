@@ -3,6 +3,7 @@ import { Minus, Plus } from '@phosphor-icons/react';
 export interface NumberFieldProps {
   readonly value: string;
   readonly onChange: (value: string) => void;
+  readonly onCommit?: ((value: string) => void) | undefined;
   readonly onBlur?: (() => void) | undefined;
   readonly min?: number | undefined;
   readonly max?: number | undefined;
@@ -17,6 +18,7 @@ export interface NumberFieldProps {
 export function NumberField({
   value,
   onChange,
+  onCommit,
   onBlur,
   min,
   max,
@@ -39,8 +41,9 @@ export function NumberField({
 
   const stepBy = (direction: 1 | -1) => {
     if (disabled) return;
-    const next = clamp(current + direction * step);
-    onChange(String(next));
+    const next = String(clamp(current + direction * step));
+    onChange(next);
+    onCommit?.(next);
   };
 
   return (
@@ -53,6 +56,7 @@ export function NumberField({
         className="ailora-number-step"
         aria-label="Decrease"
         disabled={disabled || (min !== undefined && current <= min)}
+        onMouseDown={(event) => event.preventDefault()}
         onClick={() => stepBy(-1)}
       >
         <Minus size={12} weight="bold" aria-hidden="true" />
@@ -66,7 +70,11 @@ export function NumberField({
         onChange={(event) => onChange(event.target.value)}
         onBlur={onBlur}
         onKeyDown={(event) => {
-          if (event.key === 'ArrowUp') {
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            onCommit?.(value);
+            event.currentTarget.blur();
+          } else if (event.key === 'ArrowUp') {
             event.preventDefault();
             stepBy(1);
           } else if (event.key === 'ArrowDown') {
@@ -81,6 +89,7 @@ export function NumberField({
         className="ailora-number-step"
         aria-label="Increase"
         disabled={disabled || (max !== undefined && current >= max)}
+        onMouseDown={(event) => event.preventDefault()}
         onClick={() => stepBy(1)}
       >
         <Plus size={12} weight="bold" aria-hidden="true" />

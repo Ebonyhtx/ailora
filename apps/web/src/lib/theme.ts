@@ -15,7 +15,13 @@ export const FONT_SCALE_STORAGE_KEY = 'ailora_font_scale';
 export function getSavedFontScale(): FontScale {
   try {
     const raw = window.localStorage.getItem(FONT_SCALE_STORAGE_KEY);
-    if (raw === 'compact' || raw === 'comfortable' || raw === 'large') {
+    if (
+      raw === 'small' ||
+      raw === 'compact' ||
+      raw === 'comfortable' ||
+      raw === 'large' ||
+      raw === 'xlarge'
+    ) {
       return raw;
     }
   } catch {

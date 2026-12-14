@@ -77,8 +77,20 @@ export type DelegateDeliverable = z.infer<typeof DelegateDeliverableSchema>;
 export const DelegateWorkerInputSchema = z
   .object({
     goal: z.string().min(1).max(4000),
-    constraints: z.array(z.string().min(1).max(300)).max(12).optional(),
-    acceptance_criteria: z.array(z.string().min(1).max(300)).max(8).optional(),
+    constraints: z
+      .array(z.string().min(1).max(300))
+      .max(12)
+      .optional()
+      .describe(
+        'Only constraints the user explicitly stated or objective requirements. Never invent numeric word/character limits from vague wording such as "a few hundred words".',
+      ),
+    acceptance_criteria: z
+      .array(z.string().min(1).max(300))
+      .max(8)
+      .optional()
+      .describe(
+        'Objective completion checks only. Include only requirements the user stated or that are inherent to the requested artifact; never invent fixed numeric length ranges (for example 400-600 words) when the user was vague or gave no limit.',
+      ),
     deliverables: z.array(DelegateDeliverableSchema).max(12).optional(),
     context_refs: z.array(z.string().min(1).max(200)).max(12).optional(),
     worker_profile: z

@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -19,7 +20,14 @@ import {
   InteractionQuestionSchema,
   type BrowserActionName,
 } from '@ailora/protocol';
-import { guessMimeType, isBlockedFsPath, resolveSafeDataPath } from '../config/workspace-fs.js';
+import {
+  guessMimeType,
+  isBlockedFsPath,
+  prepareSandboxWorkspaceDir,
+  relaxSandboxWorkspacePath,
+  resolveSafeDataPath,
+  sandboxShellCommand,
+} from '../config/workspace-fs.js';
 import { ActionAuthorizer, isWebFetchAllowed } from '../approval/index.js';
 import { appendAuditLog, applyWorkerPlanUpdate, withImmediateTx } from '../db/index.js';
 import type {
@@ -279,11 +287,21 @@ export function resolveWorkerFile(
   return resolveSafeDataPath(dataDir, `${workspaceSubdir}/${trimmed}`);
 }
 
-function atomicWriteUtf8(absPath: string, content: string): void {
+function atomicWriteUtf8(absPath: string, content: string, sharedWorkspaceRoot?: string): void {
   mkdirSync(dirname(absPath), { recursive: true });
   const tmpPath = `${absPath}.tmp-${randomUUID().slice(0, 6)}`;
   writeFileSync(tmpPath, content, 'utf8');
+  if (sharedWorkspaceRoot) {
+    try {
+      chmodSync(tmpPath, 0o666);
+    } catch {
+      // Non-POSIX platforms ignore mode bits.
+    }
+  }
   renameSync(tmpPath, absPath);
+  if (sharedWorkspaceRoot) {
+    relaxSandboxWorkspacePath(dirname(absPath), sharedWorkspaceRoot);
+  }
 }
 
 function globToRegExp(pattern: string): RegExp {
@@ -679,8 +697,7 @@ export function createBuiltinWorkerTools(
   spec: WorkerTaskSpec,
   ctx: WorkerExecutionContext,
 ): { readonly tools: ToolSet; readonly state: WorkerToolsSessionState } {
-  const workspaceDir = resolveSafeDataPath(ctx.dataDir, spec.workspaceSubdir).absPath;
-  mkdirSync(workspaceDir, { recursive: true });
+  const workspaceDir = prepareSandboxWorkspaceDir(ctx.dataDir, spec.workspaceSubdir);
 
   const state: WorkerToolsSessionState = {
     readHashes: loadReadHashes(ctx.db, spec.runId),
@@ -1047,7 +1064,7 @@ export function createBuiltinWorkerTools(
             };
           }
         }
-        atomicWriteUtf8(resolved.absPath, content);
+        atomicWriteUtf8(resolved.absPath, content, workspaceDir);
         state.readHashes.set(resolved.relPosix, newHash);
         state.writtenPaths.add(resolved.relPosix);
         persistReadHashes();
@@ -1063,6 +1080,7 @@ export function createBuiltinWorkerTools(
         let publishedLibItemId: string | undefined;
         if (publish_to_collection || resolved.relPosix.startsWith('/library/')) {
           const itemTitle = artifact_title ?? path.split('/').at(-1) ?? path;
+          const relPath = resolved.relPosix.replace(/^\//, '');
           if (ctx.deskBridge) {
             const pub = ctx.deskBridge.publishLibraryItem({
               runId: spec.runId,
@@ -1071,18 +1089,25 @@ export function createBuiltinWorkerTools(
               mimeType,
               bytes: Buffer.from(content, 'utf8'),
               tags: ['worker_deliverable'],
+              sourcePath: relPath,
             });
             ctx.deskBridge.flushEvents();
             publishedLibItemId = pub.libraryItemId;
           }
-          state.deliverables.push({
-            path: resolved.relPosix.replace(/^\//, ''),
+          const deliverable: WorkerDeliverable = {
+            path: relPath,
             title: itemTitle,
             artifactKind,
             mimeType,
             bytes,
             ...(publishedLibItemId ? { libraryItemId: publishedLibItemId } : {}),
-          });
+          };
+          const existingIndex = state.deliverables.findIndex((d) => d.path === relPath);
+          if (existingIndex >= 0) {
+            state.deliverables[existingIndex] = deliverable;
+          } else {
+            state.deliverables.push(deliverable);
+          }
         }
         endStep(
           sid,
@@ -1230,9 +1255,9 @@ export function createBuiltinWorkerTools(
         }
 
         try {
-          atomicWriteUtf8(resolved.absPath, working);
+          atomicWriteUtf8(resolved.absPath, working, workspaceDir);
         } catch (err) {
-          atomicWriteUtf8(resolved.absPath, originalText);
+          atomicWriteUtf8(resolved.absPath, originalText, workspaceDir);
           endStep(
             sid,
             `编辑 ${path}`,
@@ -1567,13 +1592,13 @@ export function createBuiltinWorkerTools(
         const written: Array<{ readonly target: (typeof targets)[number] }> = [];
         try {
           for (const target of targets) {
-            atomicWriteUtf8(target.absPath, target.nextText);
+            atomicWriteUtf8(target.absPath, target.nextText, workspaceDir);
             written.push({ target });
           }
         } catch (err) {
           for (const item of written.reverse()) {
             try {
-              atomicWriteUtf8(item.target.absPath, item.target.originalText);
+              atomicWriteUtf8(item.target.absPath, item.target.originalText, workspaceDir);
             } catch {
               // Best-effort rollback of earlier files.
             }
@@ -1778,7 +1803,7 @@ export function createBuiltinWorkerTools(
               job_id: `job_${randomUUID().slice(0, 12)}`,
               run_id: spec.runId,
               image: ctx.sandboxImage ?? DEFAULT_SANDBOX_IMAGE,
-              command: ['/bin/sh', '-lc', command],
+              command: sandboxShellCommand(command),
               env_safe: {},
               timeout_ms: timeout_sec * 1000,
               memory_mb: 512,
@@ -2505,7 +2530,7 @@ export function createBuiltinWorkerTools(
           '## Deliverables',
           ...(deliverable_paths ?? []).map((p) => `- ${p}`),
         ].join('\n');
-        atomicWriteUtf8(resultMdPath.absPath, lines);
+        atomicWriteUtf8(resultMdPath.absPath, lines, workspaceDir);
 
         if (publish_board && ctx.deskBridge) {
           const requestedKind = spec.metadata?.['task_kind'];
@@ -2593,15 +2618,22 @@ export function createBuiltinWorkerTools(
               mimeType: mime,
               bytes,
               tags: ['worker_deliverable'],
+              sourcePath: normRel,
             });
-            state.deliverables.push({
-              path: pub.storagePath,
+            const deliverable: WorkerDeliverable = {
+              path: normRel,
               title: relPath.split('/').at(-1) ?? relPath,
               artifactKind: kind,
               mimeType: mime,
               bytes: bytes.byteLength,
               libraryItemId: pub.libraryItemId,
-            });
+            };
+            const existingIndex = state.deliverables.findIndex((d) => d.path === normRel);
+            if (existingIndex >= 0) {
+              state.deliverables[existingIndex] = deliverable;
+            } else {
+              state.deliverables.push(deliverable);
+            }
           }
           ctx.deskBridge.flushEvents();
         }

@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   BUNDLED_CATALOG,
+  lookupModelPrice,
   resolveModelMeta,
   type BundledCatalogData,
   type ModelCatalogEntry,
@@ -208,13 +209,16 @@ export function ModelEditModal({
 }: ModelEditModalProps) {
   const isEn = locale === 'en-US';
   const headingId = useId();
-  const modelListId = useId();
+  const suggestionListId = useId();
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const backdropPressedRef = useRef(false);
   const [smartConfig, setSmartConfig] = useState(true);
   const [modelId, setModelId] = useState('');
   const [contextWindow, setContextWindow] = useState('1000000');
   const [maxOutputTokens, setMaxOutputTokens] = useState('128000');
+  const [inputCostDraft, setInputCostDraft] = useState('');
+  const [outputCostDraft, setOutputCostDraft] = useState('');
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(true);
 
   const [capVision, setCapVision] = useState(false);
@@ -328,6 +332,11 @@ export function ModelEditModal({
     setModelId(initialId);
     setSmartConfig(isSmart);
     setAdvancedOpen(true);
+    setSuggestionsOpen(false);
+    setInputCostDraft(model && (model.inputCostPer1M ?? 0) > 0 ? String(model.inputCostPer1M) : '');
+    setOutputCostDraft(
+      model && (model.outputCostPer1M ?? 0) > 0 ? String(model.outputCostPer1M) : '',
+    );
 
     if (model) {
       // Lossless restore even when smartConfig is true: preserve user edits made while Smart Config is ON
@@ -382,6 +391,28 @@ export function ModelEditModal({
     }
   }, [open]);
 
+  const suggestionPool = useMemo(
+    () => Array.from(new Set([...suggestedModels, ...BUNDLED_CATALOG.models.map((m) => m.id)])),
+    [suggestedModels],
+  );
+  const visibleSuggestions = useMemo(() => {
+    const query = modelId.trim().toLowerCase();
+    const source = query
+      ? suggestionPool.filter(
+          (id) => id.toLowerCase().includes(query) && id.toLowerCase() !== query,
+        )
+      : [...suggestedModels];
+    return source.slice(0, 8);
+  }, [modelId, suggestionPool, suggestedModels]);
+
+  const officialPrice = useMemo(() => {
+    const clean = modelId.trim();
+    if (!clean) return null;
+    return lookupModelPrice({ provider: providerKind, model: clean });
+  }, [modelId, providerKind]);
+  const formatUsd = (value: number) =>
+    `$${new Intl.NumberFormat(isEn ? 'en-US' : 'zh-CN', { maximumFractionDigits: 4 }).format(value)}`;
+
   if (!open) return null;
 
   // Smart Config populates recommended defaults without locking any field (text remains fixed)
@@ -419,10 +450,6 @@ export function ModelEditModal({
 
   const availableAddLevels = ALL_REASONING_CANDIDATES.filter(
     (lvl) => !reasoningLevels.includes(lvl),
-  );
-
-  const uniqueSuggestions = Array.from(
-    new Set([...suggestedModels, ...BUNDLED_CATALOG.models.slice(0, 32).map((m) => m.id)]),
   );
 
   return (
@@ -534,45 +561,57 @@ export function ModelEditModal({
             <span style={{ color: 'var(--ailora-text-secondary)' }}>
               {isEn ? 'Model ID' : '模型 ID'}
             </span>
-            <input
-              type="text"
-              list={modelListId}
-              value={modelId}
-              onChange={(e) => handleModelIdChange(e.target.value)}
-              placeholder="deepseek-v4.1-flash / GLM-5.4 / gpt-5.6"
-              autoCorrect="off"
-              autoCapitalize="none"
-              spellCheck={false}
-              autoFocus={!model}
-              className="ailora-field w-full px-3.5 py-2.5 text-xs"
-            />
-            <datalist id={modelListId}>
-              {uniqueSuggestions.map((sid) => (
-                <option key={sid} value={sid} />
-              ))}
-            </datalist>
-            {!model && suggestedModels.length > 0 ? (
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {suggestedModels.slice(0, 6).map((sid) => (
-                  <button
-                    key={sid}
-                    type="button"
-                    onClick={() => handleModelIdChange(sid)}
-                    className="rounded-lg px-2 py-1 text-[11px] border cursor-pointer"
-                    style={{
-                      borderColor:
-                        modelId.trim() === sid
-                          ? 'var(--ailora-accent-seal)'
-                          : 'var(--ailora-border-subtle)',
-                      background: 'var(--ailora-surface-elevated)',
-                      color: 'var(--ailora-text-secondary)',
-                    }}
-                  >
-                    {sid}
-                  </button>
-                ))}
-              </div>
-            ) : null}
+            <div className="ailora-model-combo">
+              <input
+                type="text"
+                role="combobox"
+                aria-expanded={suggestionsOpen && visibleSuggestions.length > 0}
+                aria-controls={suggestionListId}
+                aria-autocomplete="list"
+                value={modelId}
+                onChange={(e) => {
+                  handleModelIdChange(e.target.value);
+                  setSuggestionsOpen(true);
+                }}
+                onFocus={() => setSuggestionsOpen(true)}
+                onBlur={() => setSuggestionsOpen(false)}
+                placeholder="deepseek-v4.1-flash / GLM-5.4 / gpt-5.6"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                autoFocus={!model}
+                className="ailora-field w-full px-3.5 py-2.5 text-xs"
+              />
+              {suggestionsOpen && visibleSuggestions.length > 0 ? (
+                <ul
+                  id={suggestionListId}
+                  role="listbox"
+                  aria-label={isEn ? 'Model ID suggestions' : '模型 ID 建议'}
+                  className="ailora-model-suggestion-list"
+                >
+                  {visibleSuggestions.map((sid) => (
+                    <li key={sid} role="option" aria-selected={modelId.trim() === sid}>
+                      <button
+                        type="button"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          handleModelIdChange(sid);
+                          setSuggestionsOpen(false);
+                        }}
+                        className="ailora-model-suggestion-option"
+                      >
+                        {sid}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+            <div className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
+              {isEn
+                ? 'Type part of a model ID to see a few matches, or enter any ID directly.'
+                : '输入模型名的一部分会出现少量匹配，也可以直接填写任意模型 ID。'}
+            </div>
           </label>
 
           <div className="block space-y-1.5">
@@ -614,6 +653,96 @@ export function ModelEditModal({
               inputClassName="flex-1"
             />
           </div>
+
+          {/* Built-in official price reference + optional custom override */}
+          <section className="ailora-price-card" aria-label={isEn ? 'Price estimate' : '价格估算'}>
+            <div className="ailora-price-head">
+              <span className="ailora-price-title">{isEn ? 'Price estimate' : '价格估算'}</span>
+              <span className="ailora-price-unit">USD / 1M tokens</span>
+            </div>
+            {!officialPrice ? (
+              <p className="ailora-price-note">
+                {isEn
+                  ? 'Enter a model ID to look up the built-in official list price.'
+                  : '填入模型 ID 后会自动匹配内置官方公开参考价。'}
+              </p>
+            ) : officialPrice.status === 'free' ? (
+              <p className="ailora-price-note">
+                {isEn
+                  ? 'Local runtime model — free, not billed by a provider.'
+                  : '本地运行模型，不产生云端调用费用。'}
+              </p>
+            ) : officialPrice.status === 'priced' ? (
+              <div className="ailora-price-official">
+                <div className="ailora-price-pair">
+                  <span>
+                    {isEn ? 'Input' : '输入'}{' '}
+                    <strong>{formatUsd(officialPrice.inputPer1M ?? 0)}</strong>
+                  </span>
+                  <span>
+                    {isEn ? 'Output' : '输出'}{' '}
+                    <strong>{formatUsd(officialPrice.outputPer1M ?? 0)}</strong>
+                  </span>
+                </div>
+                <div className="ailora-price-meta">
+                  {officialPrice.providerLabel ?? officialPrice.providerId}
+                  {officialPrice.checkedAt ? ` · ${officialPrice.checkedAt}` : ''}
+                  {officialPrice.cacheReadPer1M !== undefined
+                    ? ` · ${isEn ? 'Cache read' : '缓存读取'} ${formatUsd(officialPrice.cacheReadPer1M)}`
+                    : ''}
+                  {officialPrice.stale ? (isEn ? ' · latest known price' : ' · 最近已知价格') : ''}
+                </div>
+                {officialPrice.note ? (
+                  <div className="ailora-price-meta">{officialPrice.note}</div>
+                ) : null}
+              </div>
+            ) : (
+              <p className="ailora-price-note">
+                {isEn
+                  ? 'Not in the built-in price list yet. Usage will mark it as unpriced unless you set a custom price below.'
+                  : '内置清单暂未收录这个模型；不填写自定义价格时，用量页会标为未定价。'}
+              </p>
+            )}
+            <div className="ailora-price-overrides">
+              <label>
+                <span>{isEn ? 'Custom input ($/1M)' : '自定义输入价 ($/1M)'}</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={inputCostDraft}
+                  onChange={(e) => setInputCostDraft(e.target.value)}
+                  placeholder={
+                    officialPrice?.status === 'priced'
+                      ? String(officialPrice.inputPer1M ?? '')
+                      : '0'
+                  }
+                  aria-label={isEn ? 'Custom input price per million tokens' : '自定义输入价格'}
+                  className="ailora-field w-full px-3 py-2 text-xs"
+                />
+              </label>
+              <label>
+                <span>{isEn ? 'Custom output ($/1M)' : '自定义输出价 ($/1M)'}</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={outputCostDraft}
+                  onChange={(e) => setOutputCostDraft(e.target.value)}
+                  placeholder={
+                    officialPrice?.status === 'priced'
+                      ? String(officialPrice.outputPer1M ?? '')
+                      : '0'
+                  }
+                  aria-label={isEn ? 'Custom output price per million tokens' : '自定义输出价格'}
+                  className="ailora-field w-full px-3 py-2 text-xs"
+                />
+              </label>
+            </div>
+            <p className="ailora-price-note">
+              {isEn
+                ? 'Leave blank to estimate with the built-in official list price; entered values override it.'
+                : '留空则按内置官方公开价估算；填写后以自定义价格为准。'}
+            </p>
+          </section>
 
           {/* Collapsible Advanced Configuration */}
           <div className="space-y-3 pt-1">
@@ -979,8 +1108,14 @@ export function ModelEditModal({
                   ...(reasoningParamMap.trim()
                     ? { reasoningParamMap: reasoningParamMap.trim() }
                     : {}),
-                  inputCostPer1M: model?.inputCostPer1M ?? 0,
-                  outputCostPer1M: model?.outputCostPer1M ?? 0,
+                  inputCostPer1M: (() => {
+                    const parsed = Number.parseFloat(inputCostDraft);
+                    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+                  })(),
+                  outputCostPer1M: (() => {
+                    const parsed = Number.parseFloat(outputCostDraft);
+                    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+                  })(),
                   enabled: model?.enabled ?? true,
                 });
               }}

@@ -18,6 +18,7 @@ import { buildSandboxedBoardDocument } from '../lib/board-bridge.js';
 import { getCopy } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { FootprintDetailDialog } from '../components/FootprintDetailDialog.js';
+import { SecuritySection } from '../components/settings/SecuritySection.js';
 import { RequestDetailDialog } from '../components/RequestDetailDialog.js';
 import { ailoraApi } from '../lib/api.js';
 import type { ComposerContextRef, RunDetailPayload } from '../lib/types.js';
@@ -1001,6 +1002,7 @@ describe('Ailora v9.0 Web App', () => {
       created_at: '2026-12-12T08:00:00.000Z',
     });
     const routineSetupBodies: Array<Record<string, unknown>> = [];
+    const settingsPatchBodies: Array<Record<string, unknown>> = [];
     vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation(() => undefined);
     vi.spyOn(AiloraWsMultiplexer.prototype, 'disconnect').mockImplementation(() => undefined);
 
@@ -1035,7 +1037,15 @@ describe('Ailora v9.0 Web App', () => {
         });
       }
       if (url === '/api/auth/session') return jsonResponse(fixtures.session);
-      if (url === '/api/settings') return jsonResponse(fixtures.settings);
+      if (url === '/api/settings') {
+        if (method === 'PATCH') {
+          const patch = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+          settingsPatchBodies.push(patch);
+          fixtures.settings.ui_prefs = { ...fixtures.settings.ui_prefs, ...patch } as never;
+          return jsonResponse({ ok: true, ui_prefs: fixtures.settings.ui_prefs });
+        }
+        return jsonResponse(fixtures.settings);
+      }
       if (url === '/api/character') return jsonResponse(fixtures.character);
       if (url.startsWith('/api/threads?')) return jsonResponse({ items: fixtures.threads });
       if (url.includes('/messages')) {
@@ -1252,6 +1262,15 @@ describe('Ailora v9.0 Web App', () => {
     for (const bg of previewBackgrounds) {
       expect(bg).not.toMatch(/rgb\(0,\s*0,\s*0\)|#000/);
     }
+    // Global five-level text scale lives in Appearance and persists via ui_prefs.
+    const fontGroup = within(dlg).getByRole('group', { name: '界面与阅读字号' });
+    expect(within(fontGroup).getAllByRole('button')).toHaveLength(5);
+    expect(dlg.querySelector('.settings-font-sample')).toBeTruthy();
+    fireEvent.click(within(fontGroup).getByRole('button', { name: '特大' }));
+    await waitFor(() => {
+      expect(settingsPatchBodies.some((p) => p.font_scale === 'xlarge')).toBe(true);
+    });
+    expect(document.documentElement.dataset.fontScale).toBe('xlarge');
     // Selected tab icon uses accent seal tone, never a black fill block.
     const activeTab = within(dlg).getByRole('tab', { selected: true });
     expect(activeTab.className).not.toContain('accent-ink');
@@ -1293,13 +1312,29 @@ describe('Ailora v9.0 Web App', () => {
     fireEvent.click(within(dlg).getByRole('tab', { name: '分寸' }));
     expect(within(dlg).getByText('夜间静谧时段')).toBeTruthy();
     expect(dlg.querySelectorAll('input[type="time"]')).toHaveLength(0);
-    const quietStart = within(dlg).getByLabelText('夜间静谧开始时间') as HTMLInputElement;
-    const quietEnd = within(dlg).getByLabelText('夜间静谧结束时间') as HTMLInputElement;
-    expect(quietStart.value).toBe('00:00');
-    expect(quietEnd.value).toBe('00:00');
+    const quietStart = within(dlg).getByRole('button', { name: '夜间静谧开始时间' });
+    const quietEnd = within(dlg).getByRole('button', { name: '夜间静谧结束时间' });
+    expect(quietStart.textContent).toContain('00:00');
+    expect(quietEnd.textContent).toContain('00:00');
+    fireEvent.click(quietStart);
+    const hourList = await waitFor(() =>
+      within(document.body).getByRole('listbox', { name: 'Hour' }),
+    );
+    fireEvent.click(within(hourList).getByRole('option', { name: '23' }));
+    const minuteList = within(document.body).getByRole('listbox', { name: 'Minute' });
+    fireEvent.click(within(minuteList).getByRole('option', { name: '30' }));
+    await waitFor(() => {
+      expect(settingsPatchBodies.some((p) => p.quiet_hours_start === '23:30')).toBe(true);
+    });
     const proactiveInput = within(dlg).getByLabelText('每日最多主动提醒次数') as HTMLInputElement;
     fireEvent.change(proactiveInput, { target: { value: '25' } });
     expect(proactiveInput.value).toBe('25');
+    const increaseBtn = within(dlg).getByRole('button', { name: 'Increase' });
+    for (let i = 0; i < 5; i += 1) fireEvent.click(increaseBtn);
+    await waitFor(() => {
+      expect(proactiveInput.value).toBe('30');
+      expect(settingsPatchBodies.at(-1)?.max_proactive_per_day).toBe(30);
+    });
     expect(within(dlg).getByText('现在轻整理')).toBeTruthy();
 
     // Security & isolated Safe Storage list + sub-view (never shows cred://custom model key)
@@ -1346,6 +1381,13 @@ describe('Ailora v9.0 Web App', () => {
     fireEvent.click(within(dlg).getByRole('button', { name: '准备重置…' }));
     expect(within(dlg).getByRole('button', { name: '先导出一份备份' })).toBeTruthy();
     expect(within(dlg).getByRole('button', { name: '彻底重置' })).toBeTruthy();
+  });
+
+  it('always shows the scheduled-automation permissions entry with a calm empty state', () => {
+    render(<SecuritySection locale="zh-CN" preapprovals={[]} onNotify={() => undefined} />);
+    expect(screen.getByText('自动执行授权')).toBeTruthy();
+    expect(screen.getByText(/还没有定时任务获得自动执行授权/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '收回' })).toBeNull();
   });
 
   it('renders ContentBlock galleries with lightbox, resolves multi-question cards, keeps composer clean & non-blocking, and omits dock/stop clutter', async () => {
@@ -1882,16 +1924,39 @@ describe('Ailora v9.0 Web App', () => {
       'true',
     );
 
+    // Official price reference card and custom price overrides are visible in the edit modal.
+    expect(within(editModal).getByText('价格估算')).toBeTruthy();
+    expect(within(editModal).getByText('USD / 1M tokens')).toBeTruthy();
+    const customInputPrice = within(editModal).getByLabelText('自定义输入价格') as HTMLInputElement;
+    const customOutputPrice = within(editModal).getByLabelText(
+      '自定义输出价格',
+    ) as HTMLInputElement;
+
+    // Model ID suggestions are a compact filtered combobox (capped at 8), never a huge datalist.
+    const modelIdInput = within(editModal).getByRole('combobox') as HTMLInputElement;
+    fireEvent.change(modelIdInput, { target: { value: 'deepseek' } });
+    const suggestionListbox = within(editModal).getByRole('listbox', { name: '模型 ID 建议' });
+    const suggestionOptions = within(suggestionListbox).getAllByRole('option');
+    expect(suggestionOptions.length).toBeGreaterThan(0);
+    expect(suggestionOptions.length).toBeLessThanOrEqual(8);
+    fireEvent.change(modelIdInput, { target: { value: 'deepseek-v4.1-flash-1017' } });
+    fireEvent.blur(modelIdInput);
+
     // Smart Config ON still permits direct manual edits without disabling fields, and saves overrides!
     const ctxInput = within(editModal).getByLabelText('上下文窗口') as HTMLInputElement;
     expect(ctxInput.disabled).toBe(false);
     fireEvent.change(ctxInput, { target: { value: '512000' } });
+    fireEvent.change(customInputPrice, { target: { value: '1.25' } });
+    fireEvent.change(customOutputPrice, { target: { value: '2.5' } });
     fireEvent.click(within(editModal).getByRole('button', { name: '结构化输出' }));
     fireEvent.click(within(editModal).getByRole('button', { name: '保存' }));
 
     await waitFor(() => {
       expect(putPayloads.length).toBeGreaterThanOrEqual(1);
     });
+    const savedInitialModel = storedProvidersV2.providers[0]?.models[0];
+    expect(savedInitialModel?.inputCostPer1M).toBe(1.25);
+    expect(savedInitialModel?.outputCostPer1M).toBe(2.5);
 
     fireEvent.click(within(dlg).getByRole('button', { name: '编辑模型' }));
     const reopenedModal = document.querySelector('[aria-label="编辑模型配置"]') as HTMLElement;

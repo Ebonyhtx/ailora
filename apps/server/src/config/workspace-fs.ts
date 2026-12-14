@@ -1,4 +1,5 @@
-import { extname, resolve, sep } from 'node:path';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync } from 'node:fs';
+import { extname, join, resolve, sep } from 'node:path';
 import { AiloraError } from '@ailora/protocol';
 
 const MIME_BY_EXT: Readonly<Record<string, string>> = {
@@ -137,4 +138,87 @@ export function resolveSafeDataPath(
   }
 
   return { absPath: absResolved, relPosix: rel ? `/${rel}` : '/' };
+}
+
+const SANDBOX_SHARED_SKIP_DIRS = new Set(['node_modules', '.git', 'dist']);
+
+/**
+ * Makes a per-run sandbox workspace traversable and writable by the isolated sandbox uid
+ * (`10001:10001`) while staying usable by the host/core process. Docker bind mounts preserve
+ * host ownership; without this a hardened container cannot write `/workspace`.
+ */
+export function prepareSandboxWorkspaceDir(rootDir: string, requestedPath: string): string {
+  const target = resolveSafeDataPath(rootDir, requestedPath);
+  mkdirSync(target.absPath, { recursive: true });
+  let visited = 0;
+  const visit = (absDir: string) => {
+    if (visited > 500) return;
+    visited += 1;
+    try {
+      const st = lstatSync(absDir);
+      if (!st.isDirectory() || st.isSymbolicLink()) return;
+      chmodSync(absDir, 0o777);
+    } catch {
+      return;
+    }
+    let entries;
+    try {
+      entries = readdirSync(absDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (SANDBOX_SHARED_SKIP_DIRS.has(ent.name)) continue;
+      const child = join(absDir, ent.name);
+      try {
+        const st = lstatSync(child);
+        if (st.isSymbolicLink()) continue;
+        if (st.isDirectory()) {
+          visit(child);
+        } else if (st.isFile()) {
+          chmodSync(child, 0o666);
+        }
+      } catch {
+        // Best-effort: ignore entries created by another uid we cannot chmod.
+      }
+    }
+  };
+  visit(target.absPath);
+  return target.absPath;
+}
+
+/**
+ * Ensures newly created subdirectories and files inside a sandbox workspace remain shared with
+ * the sandbox uid without weakening permissions outside the task workspace.
+ */
+export function relaxSandboxWorkspacePath(absPath: string, workspaceRoot: string): void {
+  if (!existsSync(workspaceRoot)) return;
+  const normalizedRoot = resolve(workspaceRoot);
+  let current = resolve(absPath);
+  try {
+    const st = lstatSync(current);
+    if (st.isFile() && !st.isSymbolicLink()) chmodSync(current, 0o666);
+  } catch {
+    // ignore
+  }
+  while (current === normalizedRoot || current.startsWith(normalizedRoot + sep)) {
+    try {
+      const st = lstatSync(current);
+      if (st.isDirectory() && !st.isSymbolicLink()) chmodSync(current, 0o777);
+    } catch {
+      // ignore
+    }
+    if (current === normalizedRoot) break;
+    const parent = resolve(current, '..');
+    if (parent === current) break;
+    current = parent;
+  }
+}
+
+/**
+ * Shell wrapper giving files/directories created inside the sandbox shared permissions
+ * (`0666`/`0777`) so the core process can revise them after the container exits.
+ */
+export function sandboxShellCommand(command: string): string[] {
+  return ['/bin/sh', '-lc', `umask 000\n${command}`];
 }

@@ -60,14 +60,15 @@
     'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Consolas, 'Noto Sans SC Variable',
     'PingFang SC', 'Microsoft YaHei', monospace;
 
-  --ailora-font-size-body: 16.5px;
-  --ailora-text-xs: 12px;
-  --ailora-text-sm: 13px;
-  --ailora-text-base: 14px;
-  --ailora-text-md: 16px;
-  --ailora-text-lg: 20px;
-  --ailora-text-xl: 24px;
-  --ailora-text-2xl: 32px;
+  --ailora-ui-scale: 1;
+  --ailora-font-size-body: calc(16.5px * var(--ailora-ui-scale));
+  --ailora-text-xs: calc(13px * var(--ailora-ui-scale));
+  --ailora-text-sm: calc(14px * var(--ailora-ui-scale));
+  --ailora-text-base: calc(15px * var(--ailora-ui-scale));
+  --ailora-text-md: calc(17px * var(--ailora-ui-scale));
+  --ailora-text-lg: calc(21px * var(--ailora-ui-scale));
+  --ailora-text-xl: calc(26px * var(--ailora-ui-scale));
+  --ailora-text-2xl: calc(34px * var(--ailora-ui-scale));
 
   --ailora-motion-micro: 100ms;
   --ailora-motion-fast: 160ms;
@@ -82,12 +83,24 @@
   scrollbar-color: var(--ailora-scrollbar-thumb) var(--ailora-scrollbar-track);
 }
 
+:root[data-font-scale='small'] {
+  --ailora-ui-scale: 0.86;
+}
+
 :root[data-font-scale='compact'] {
-  --ailora-font-size-body: 15px;
+  --ailora-ui-scale: 0.93;
+}
+
+:root[data-font-scale='comfortable'] {
+  --ailora-ui-scale: 1;
 }
 
 :root[data-font-scale='large'] {
-  --ailora-font-size-body: 18px;
+  --ailora-ui-scale: 1.1;
+}
+
+:root[data-font-scale='xlarge'] {
+  --ailora-ui-scale: 1.2;
 }
 
 :root[data-theme='midnight-study'],
@@ -2989,8 +3002,8 @@ select {
 @media (max-width: 767px) {
   .ailora-dialog.ailora-dialog-settings {
     width: min(96vw, 560px);
-    height: 88dvh;
-    max-height: 88dvh;
+    height: 90dvh;
+    max-height: 90dvh;
   }
 
   .ailora-dialog.ailora-dialog-footprint {
@@ -3468,8 +3481,7 @@ dialog.ailora-dialog::backdrop {
   }
 }
 
-.ailora-number-field,
-.ailora-time-field {
+.ailora-number-field {
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -3479,28 +3491,26 @@ dialog.ailora-dialog::backdrop {
   border: 1px solid var(--ailora-border-subtle);
   background: var(--ailora-surface-paper);
   color: var(--ailora-text-primary);
-  transition: box-shadow var(--ailora-motion-fast, 160ms) ease-out;
+  transition:
+    border-color var(--ailora-motion-fast, 160ms) ease-out,
+    box-shadow var(--ailora-motion-fast, 160ms) ease-out;
 }
-.ailora-number-field:focus-within,
-.ailora-time-field:focus-within {
+.ailora-number-field:focus-within {
   border-color: var(--ailora-accent-indigo);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--ailora-accent-indigo) 14%, transparent);
 }
-.ailora-number-input,
-.ailora-time-field input {
+.ailora-number-input {
   min-width: 0;
+  width: 58px;
+  padding: 0 4px;
   border: 0;
   outline: none;
   background: transparent;
   color: inherit;
   font-family: inherit;
-  font-size: var(--ailora-text-sm, 13px);
+  font-size: var(--ailora-text-sm, 14px);
   font-variant-numeric: tabular-nums;
   text-align: center;
-}
-.ailora-number-input {
-  width: 58px;
-  padding: 0 4px;
 }
 .ailora-number-step {
   display: inline-flex;
@@ -3529,26 +3539,319 @@ dialog.ailora-dialog::backdrop {
   cursor: default;
 }
 .ailora-time-field {
-  padding-left: 10px;
-  padding-right: 4px;
+  display: inline-flex;
 }
-.ailora-time-field .ailora-time-icon {
-  color: var(--ailora-text-muted);
+.ailora-time-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 10px 0 12px;
+  border-radius: 11px;
+  border: 1px solid var(--ailora-border-subtle);
+  background: var(--ailora-surface-paper);
+  color: var(--ailora-text-primary);
+  font-family: inherit;
+  font-size: var(--ailora-text-sm, 14px);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition:
+    transform var(--ailora-motion-micro, 100ms) var(--ailora-ease-out, ease-out),
+    border-color var(--ailora-motion-fast, 160ms) ease-out,
+    background-color var(--ailora-motion-fast, 160ms) ease-out,
+    box-shadow var(--ailora-motion-fast, 160ms) ease-out;
+}
+.ailora-time-trigger:hover {
+  border-color: var(--ailora-border-strong);
+  background: var(--ailora-surface-elevated);
+}
+.ailora-time-trigger:active {
+  transform: scale(0.98);
+}
+.ailora-time-trigger[data-popup-open] {
+  border-color: var(--ailora-accent-indigo);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ailora-accent-indigo) 14%, transparent);
+}
+.ailora-time-trigger:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.ailora-time-icon {
+  color: var(--ailora-accent-seal);
   flex-shrink: 0;
-  margin-right: 4px;
 }
-.ailora-time-field input {
-  width: 58px;
-  padding: 0 4px;
+.ailora-time-value {
+  min-width: 46px;
   text-align: left;
-  letter-spacing: 0.02em;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.ailora-time-caret {
+  color: var(--ailora-text-muted);
+  margin-left: 2px;
+  transition: transform var(--ailora-motion-fast, 160ms) var(--ailora-ease-out, ease-out);
+}
+.ailora-time-trigger[data-popup-open] .ailora-time-caret {
+  transform: rotate(180deg);
+}
+.ailora-time-positioner {
+  z-index: 170;
+  outline: none;
+}
+.ailora-time-popup {
+  width: 224px;
+  max-width: calc(100vw - 24px);
+  padding: 10px;
+  border-radius: 16px;
+  border: 1px solid var(--ailora-border-strong);
+  background: var(--ailora-surface-elevated);
+  color: var(--ailora-text-primary);
+  box-shadow: 0 18px 48px color-mix(in srgb, var(--ailora-text-primary) 18%, transparent);
+  transform-origin: var(--transform-origin, top);
+  outline: none;
+}
+.ailora-time-popup[data-starting-style],
+.ailora-time-popup[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.97) translateY(-4px);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ailora-time-popup {
+    transition:
+      opacity var(--ailora-motion-fast, 160ms) var(--ailora-ease-out, ease-out),
+      transform var(--ailora-motion-fast, 160ms) var(--ailora-ease-out, ease-out);
+  }
+}
+.ailora-time-popup-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 6px 8px;
+  border-bottom: 1px solid var(--ailora-border-subtle);
+}
+.ailora-time-popup-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--ailora-text-xs, 13px);
+  color: var(--ailora-text-secondary);
+}
+.ailora-time-preview {
+  font-size: var(--ailora-text-md, 17px);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.03em;
+  color: var(--ailora-accent-seal);
+}
+.ailora-time-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 12px minmax(0, 1fr);
+  align-items: stretch;
+  gap: 2px;
+  padding: 8px 0;
+}
+.ailora-time-column {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  height: 228px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ailora-border-strong) transparent;
+  outline: none;
+  padding: 0 2px;
+}
+.ailora-time-column::-webkit-scrollbar {
+  width: 5px;
+}
+.ailora-time-column::-webkit-scrollbar-thumb {
+  background: var(--ailora-border-strong);
+  border-radius: 999px;
+}
+.ailora-time-colon {
+  align-self: start;
+  padding-top: 10px;
+  text-align: center;
+  color: var(--ailora-text-muted);
+  font-weight: 600;
+}
+.ailora-time-option {
+  flex-shrink: 0;
+  min-height: 36px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ailora-text-secondary);
+  font-family: inherit;
+  font-size: var(--ailora-text-sm, 14px);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition:
+    background-color var(--ailora-motion-fast, 140ms) ease-out,
+    color var(--ailora-motion-fast, 140ms) ease-out,
+    transform var(--ailora-motion-micro, 100ms) ease-out;
+}
+.ailora-time-option:hover {
+  background: var(--ailora-surface-subtle);
+  color: var(--ailora-text-primary);
+}
+.ailora-time-option:active {
+  transform: scale(0.97);
+}
+.ailora-time-option[aria-selected='true'] {
+  background: var(--ailora-selection-bg);
+  color: var(--ailora-accent-seal);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--ailora-selection-line);
+}
+.ailora-time-popup-foot {
+  padding-top: 8px;
+  border-top: 1px solid var(--ailora-border-subtle);
+  display: flex;
+  justify-content: flex-end;
+}
+.ailora-time-now {
+  min-height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--ailora-surface-subtle);
+  color: var(--ailora-text-secondary);
+  font-family: inherit;
+  font-size: var(--ailora-text-xs, 13px);
+  cursor: pointer;
+  transition:
+    background-color var(--ailora-motion-fast, 140ms) ease-out,
+    color var(--ailora-motion-fast, 140ms) ease-out,
+    transform var(--ailora-motion-micro, 100ms) ease-out;
+}
+.ailora-time-now:hover {
+  background: var(--ailora-selection-bg);
+  color: var(--ailora-accent-seal);
+}
+.ailora-time-now:active {
+  transform: scale(0.97);
+}
+
+.ailora-model-combo {
+  position: relative;
+}
+.ailora-model-suggestion-list {
+  position: absolute;
+  z-index: 30;
+  left: 0;
+  right: 0;
+  top: calc(100% + 5px);
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  border-radius: 12px;
+  border: 1px solid var(--ailora-border-strong);
+  background: var(--ailora-surface-elevated);
+  box-shadow: 0 14px 34px color-mix(in srgb, var(--ailora-text-primary) 14%, transparent);
+  max-height: 236px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.ailora-model-suggestion-option {
+  display: block;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ailora-text-primary);
+  font-family: var(--ailora-font-mono);
+  font-size: var(--ailora-text-xs, 13px);
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ailora-model-suggestion-option:hover {
+  background: var(--ailora-selection-bg);
+  color: var(--ailora-accent-seal);
+}
+.ailora-price-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 13px;
+  border: 1px solid var(--ailora-border-subtle);
+  background: var(--ailora-surface-elevated);
+}
+.ailora-price-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ailora-price-title {
+  font-size: var(--ailora-text-sm, 14px);
+  font-weight: 600;
+  color: var(--ailora-text-primary);
+}
+.ailora-price-unit {
+  font-size: calc(11.5px * var(--ailora-ui-scale));
+  color: var(--ailora-text-muted);
+}
+.ailora-price-official {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ailora-price-pair {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: var(--ailora-text-xs, 13px);
+  color: var(--ailora-text-secondary);
+}
+.ailora-price-pair strong {
+  color: var(--ailora-text-primary);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.ailora-price-meta {
+  font-size: calc(11.5px * var(--ailora-ui-scale));
+  line-height: 1.5;
+  color: var(--ailora-text-muted);
+}
+.ailora-price-note {
+  margin: 0;
+  font-size: calc(11.5px * var(--ailora-ui-scale));
+  line-height: 1.55;
+  color: var(--ailora-text-secondary);
+}
+.ailora-price-overrides {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.ailora-price-overrides label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: calc(11.5px * var(--ailora-ui-scale));
+  color: var(--ailora-text-secondary);
+}
+@media (max-width: 520px) {
+  .ailora-price-overrides {
+    grid-template-columns: 1fr;
+  }
 }
 
 /* Quiet editorial Settings layout (ADR-0029) */
 .ailora-dialog.ailora-dialog-settings {
-  width: min(960px, calc(100vw - 28px));
-  height: min(760px, 90dvh);
-  max-height: 90dvh;
+  width: min(1060px, calc(100vw - 40px));
+  height: min(840px, 92dvh);
+  max-height: 92dvh;
   border: 1px solid var(--ailora-border-subtle);
   box-shadow: 0 32px 84px rgba(24, 21, 17, 0.24);
 }
@@ -3559,12 +3862,12 @@ dialog.ailora-dialog::backdrop {
   min-height: 0;
 }
 .settings-sidebar {
-  width: 224px;
+  width: 238px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 18px 13px 14px;
+  gap: 14px;
+  padding: 20px 14px 16px;
   background: linear-gradient(
     180deg,
     color-mix(in srgb, var(--ailora-surface-subtle) 90%, transparent),
@@ -3580,14 +3883,14 @@ dialog.ailora-dialog::backdrop {
 }
 .settings-heading {
   margin: 0;
-  font-size: var(--ailora-text-xl, 24px);
+  font-size: var(--ailora-text-xl, 26px);
   line-height: 1.15;
   font-weight: 600;
   letter-spacing: 0.015em;
 }
 .settings-seal {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -3595,7 +3898,7 @@ dialog.ailora-dialog::backdrop {
   background: var(--ailora-accent-seal);
   color: var(--ailora-accent-seal-ink);
   font-family: var(--ailora-font-serif, Georgia, serif);
-  font-size: 13px;
+  font-size: 14px;
   opacity: 0.9;
 }
 .settings-search {
@@ -3612,9 +3915,9 @@ dialog.ailora-dialog::backdrop {
 }
 .settings-search-input {
   width: 100%;
-  border-radius: 11px;
-  padding: 9px 10px 9px 32px;
-  font-size: var(--ailora-text-sm, 13px);
+  border-radius: 12px;
+  padding: 10px 11px 10px 34px;
+  font-size: var(--ailora-text-sm, 14px);
   outline: none;
   border: 1px solid var(--ailora-border-subtle);
   background: color-mix(in srgb, var(--ailora-surface-paper) 82%, transparent);
@@ -3640,10 +3943,10 @@ dialog.ailora-dialog::backdrop {
 .settings-tab {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 11px;
   width: 100%;
-  min-height: 46px;
-  padding: 8px 10px;
+  min-height: 52px;
+  padding: 9px 11px;
   text-align: left;
   border: 0;
   border-radius: 12px;
@@ -3669,8 +3972,8 @@ dialog.ailora-dialog::backdrop {
     inset 0 0 0 1px var(--ailora-border-subtle);
 }
 .settings-tab-icon {
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   border-radius: 10px;
   display: inline-flex;
   align-items: center;
@@ -3691,12 +3994,12 @@ dialog.ailora-dialog::backdrop {
   min-width: 0;
 }
 .settings-tab-label {
-  font-size: var(--ailora-text-sm, 13px);
+  font-size: var(--ailora-text-sm, 14px);
   font-weight: 600;
   line-height: 1.3;
 }
 .settings-tab-caption {
-  font-size: 11.5px;
+  font-size: calc(12.5px * var(--ailora-ui-scale));
   line-height: 1.35;
   color: var(--ailora-text-muted);
   white-space: nowrap;
@@ -3720,7 +4023,7 @@ dialog.ailora-dialog::backdrop {
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
-  padding: 22px 28px 14px;
+  padding: 24px 30px 16px;
   flex-shrink: 0;
 }
 .settings-main-heading {
@@ -3729,13 +4032,13 @@ dialog.ailora-dialog::backdrop {
   gap: 2px;
 }
 .settings-main-eyebrow {
-  font-size: 11.5px;
+  font-size: calc(12.5px * var(--ailora-ui-scale));
   letter-spacing: 0.08em;
   color: var(--ailora-text-muted);
 }
 .settings-pane-title {
   margin: 0;
-  font-size: var(--ailora-text-xl, 24px);
+  font-size: var(--ailora-text-xl, 26px);
   line-height: 1.2;
   font-weight: 600;
   letter-spacing: 0.01em;
@@ -3763,7 +4066,7 @@ dialog.ailora-dialog::backdrop {
   transform: scale(0.94);
 }
 .settings-notice {
-  margin: 0 28px 12px;
+  margin: 0 30px 12px;
   padding: 10px 14px;
   border-radius: 12px;
   background: var(--ailora-surface-elevated);
@@ -3784,18 +4087,18 @@ dialog.ailora-dialog::backdrop {
   min-width: 0;
 }
 .settings-body {
-  padding: 2px 28px 32px;
+  padding: 2px 30px 36px;
 }
 .settings-pane {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 18px;
 }
 .settings-card {
   background: var(--ailora-surface-elevated);
   border: 1px solid var(--ailora-border-subtle);
   border-radius: 18px;
-  padding: 18px 20px;
+  padding: 20px 22px;
 }
 .settings-card-head {
   display: flex;
@@ -3811,25 +4114,26 @@ dialog.ailora-dialog::backdrop {
   margin-bottom: 0;
 }
 .settings-eyebrow {
-  margin-bottom: 4px;
-  font-size: 11.5px;
+  margin-bottom: 5px;
+  font-size: calc(12px * var(--ailora-ui-scale));
+  font-weight: 500;
   letter-spacing: 0.08em;
   color: var(--ailora-text-muted);
 }
 .settings-card-title {
   margin: 0;
   font-family: var(--ailora-font-sans);
-  font-size: 15px;
+  font-size: calc(17px * var(--ailora-ui-scale));
   font-weight: 600;
   line-height: 1.35;
   letter-spacing: 0;
 }
 .settings-card-desc {
-  margin: 5px 0 0;
-  max-width: 60ch;
-  font-size: var(--ailora-text-sm, 13px);
+  margin: 6px 0 0;
+  max-width: 64ch;
+  font-size: var(--ailora-text-sm, 14px);
   line-height: 1.65;
-  color: var(--ailora-text-muted);
+  color: var(--ailora-text-secondary);
 }
 .settings-card-block {
   min-width: 0;
@@ -3847,8 +4151,8 @@ dialog.ailora-dialog::backdrop {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 18px;
-  padding: 13px 0;
+  gap: 20px;
+  padding: 15px 0;
 }
 .settings-row-list .settings-row:first-child {
   padding-top: 0;
@@ -3873,21 +4177,21 @@ dialog.ailora-dialog::backdrop {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: var(--ailora-text-sm, 13px);
+  font-size: var(--ailora-text-sm, 14px);
   font-weight: 600;
   line-height: 1.45;
   color: var(--ailora-text-primary);
 }
 .settings-row-desc {
-  margin-top: 4px;
-  max-width: 60ch;
-  font-size: var(--ailora-text-xs, 12px);
-  line-height: 1.65;
-  color: var(--ailora-text-muted);
+  margin-top: 5px;
+  max-width: 64ch;
+  font-size: var(--ailora-text-xs, 13px);
+  line-height: 1.68;
+  color: var(--ailora-text-secondary);
 }
 .settings-row-desc-mono {
   font-family: var(--ailora-font-mono);
-  font-size: 12px;
+  font-size: var(--ailora-text-xs, 13px);
   overflow-wrap: anywhere;
 }
 .settings-row-actions {
@@ -3904,8 +4208,8 @@ dialog.ailora-dialog::backdrop {
 .settings-name-input {
   flex: 1;
   min-width: 0;
-  padding: 10px 13px;
-  font-size: var(--ailora-text-base, 14px);
+  padding: 11px 14px;
+  font-size: var(--ailora-text-base, 15px);
   border-radius: 12px;
 }
 .settings-btn {
@@ -3914,12 +4218,12 @@ dialog.ailora-dialog::backdrop {
   justify-content: center;
   gap: 6px;
   min-height: 44px;
-  padding: 0 15px;
+  padding: 0 16px;
   border-radius: 11px;
   border: 1px solid var(--ailora-border-subtle);
   background: var(--ailora-surface-paper);
   color: var(--ailora-text-primary);
-  font-size: var(--ailora-text-sm, 13px);
+  font-size: var(--ailora-text-sm, 14px);
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -3952,10 +4256,10 @@ dialog.ailora-dialog::backdrop {
 }
 .settings-btn-small {
   position: relative;
-  min-height: 34px;
-  padding: 0 10px;
+  min-height: 36px;
+  padding: 0 11px;
   border-radius: 9px;
-  font-size: 12px;
+  font-size: var(--ailora-text-xs, 13px);
 }
 .settings-btn-small::after {
   content: '';
@@ -3970,15 +4274,38 @@ dialog.ailora-dialog::backdrop {
   border: 1px solid var(--ailora-border-subtle);
   background: var(--ailora-surface-paper);
 }
+.settings-segmented-five {
+  gap: 2px;
+  padding: 3px;
+}
+.settings-segmented-five .settings-seg {
+  padding: 0 4px;
+  font-size: calc(13px * var(--ailora-ui-scale));
+}
+.settings-font-sample {
+  margin-top: 10px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px dashed var(--ailora-border-subtle);
+  background: var(--ailora-surface-paper);
+  color: var(--ailora-text-secondary);
+  font-family: var(--ailora-font-serif);
+  font-size: var(--ailora-font-size-body);
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .settings-seg {
   flex: 1;
-  min-height: 40px;
+  min-width: 0;
+  min-height: 42px;
   padding: 0 10px;
   border: 0;
   border-radius: 9px;
   background: transparent;
   color: var(--ailora-text-secondary);
-  font-size: var(--ailora-text-sm, 13px);
+  font-size: var(--ailora-text-sm, 14px);
   cursor: pointer;
   transition:
     transform var(--ailora-motion-micro, 100ms) var(--ailora-ease-out, ease-out),
@@ -4079,7 +4406,7 @@ dialog.ailora-dialog::backdrop {
   border-radius: 999px;
 }
 .settings-theme-label {
-  font-size: var(--ailora-text-xs, 12px);
+  font-size: var(--ailora-text-xs, 13px);
   line-height: 1.35;
   font-weight: 500;
 }
@@ -4093,18 +4420,18 @@ dialog.ailora-dialog::backdrop {
   padding: 2px;
 }
 .settings-row-inline .settings-row-actions .settings-btn {
-  min-height: 36px;
-  padding: 0 12px;
-  font-size: 12.5px;
+  min-height: 38px;
+  padding: 0 13px;
+  font-size: var(--ailora-text-xs, 13px);
 }
 .settings-subrow {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
-  margin: 0 0 12px;
-  padding: 9px 12px;
-  border-radius: 12px;
+  margin: 0 0 14px;
+  padding: 11px 13px;
+  border-radius: 13px;
   background: var(--ailora-surface-paper);
   border: 1px solid var(--ailora-border-subtle);
 }
@@ -4112,8 +4439,8 @@ dialog.ailora-dialog::backdrop {
 .settings-limit-field {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: 12.5px;
+  gap: 9px;
+  font-size: var(--ailora-text-xs, 13px);
   color: var(--ailora-text-secondary);
 }
 .settings-time-input {
@@ -4133,10 +4460,10 @@ dialog.ailora-dialog::backdrop {
   color: var(--ailora-text-muted);
 }
 .settings-footnote {
-  margin: 13px 0 0;
-  font-size: 12px;
+  margin: 14px 0 0;
+  font-size: var(--ailora-text-xs, 13px);
   line-height: 1.6;
-  color: var(--ailora-text-muted);
+  color: var(--ailora-text-secondary);
 }
 .settings-status-badge {
   display: inline-flex;
@@ -4165,11 +4492,11 @@ dialog.ailora-dialog::backdrop {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 12px;
+  padding: 11px 13px;
   border-radius: 12px;
   border: 1px solid var(--ailora-border-subtle);
   background: var(--ailora-surface-paper);
-  font-size: 13px;
+  font-size: var(--ailora-text-sm, 14px);
 }
 .settings-list-label {
   min-width: 0;
@@ -4185,18 +4512,19 @@ dialog.ailora-dialog::backdrop {
   border: 0;
   background: transparent;
   color: var(--ailora-accent-danger);
-  font-size: 12.5px;
-  padding: 5px 2px;
+  font-size: var(--ailora-text-xs, 13px);
+  padding: 6px 2px;
   cursor: pointer;
 }
 .settings-empty {
-  padding: 22px 14px;
+  padding: 24px 16px;
   text-align: center;
   border-radius: 12px;
   border: 1px dashed var(--ailora-border-subtle);
   background: var(--ailora-surface-paper);
-  color: var(--ailora-text-muted);
-  font-size: 13px;
+  color: var(--ailora-text-secondary);
+  font-size: var(--ailora-text-sm, 14px);
+  line-height: 1.65;
 }
 .settings-vault-main {
   flex: 1;
@@ -4744,7 +5072,7 @@ dialog.ailora-dialog::backdrop {
     padding: 14px 16px 10px;
   }
   .settings-pane-title {
-    font-size: 20px;
+    font-size: var(--ailora-text-lg, 21px);
   }
   .settings-notice {
     margin: 0 16px 10px;
@@ -4753,8 +5081,22 @@ dialog.ailora-dialog::backdrop {
     padding: 2px 16px 24px;
   }
   .settings-card {
-    padding: 15px;
+    padding: 16px;
     border-radius: 16px;
+  }
+  .settings-row,
+  .settings-row-inline {
+    gap: 12px;
+  }
+  .settings-subrow {
+    padding: 10px;
+  }
+  .settings-time-field,
+  .settings-limit-field {
+    flex-wrap: wrap;
+  }
+  .settings-font-sample {
+    white-space: normal;
   }
   .settings-grid-2,
   .settings-form-grid,

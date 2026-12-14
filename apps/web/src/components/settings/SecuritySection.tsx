@@ -365,16 +365,27 @@ export function SecuritySection({
         </section>
       ) : null}
 
-      {activePreapprovals.length > 0 && onRevokePreapproval ? (
-        <section className="settings-card">
-          <div className="settings-card-head">
-            <div>
-              <div className="settings-eyebrow">{isEn ? 'Automations' : '自动执行'}</div>
-              <h4 className="settings-card-title">
-                {isEn ? 'Scheduled permissions' : '自动执行授权'}
-              </h4>
-            </div>
+      <section className="settings-card">
+        <div className="settings-card-head">
+          <div>
+            <div className="settings-eyebrow">{isEn ? 'Automations' : '自动执行'}</div>
+            <h4 className="settings-card-title">
+              {isEn ? 'Scheduled permissions' : '自动执行授权'}
+            </h4>
+            <p className="settings-card-desc">
+              {isEn
+                ? 'Remembered scopes for scheduled tasks. Revoke anytime; payments, permanent deletes and external sends still ask every time.'
+                : '定时任务已记住的自动执行范围，随时可以收回；付款、永久删除和对外发送仍会每次先问。'}
+            </p>
           </div>
+        </div>
+        {activePreapprovals.length === 0 ? (
+          <div className="settings-empty">
+            {isEn
+              ? 'No scheduled task has a remembered permission yet. When you choose “Allow this scope from now on”, it appears here.'
+              : '还没有定时任务获得自动执行授权。以后在审批里选择「以后同范围都准许」，授权会列在这里，可随时收回。'}
+          </div>
+        ) : (
           <ul className="settings-list">
             {activePreapprovals.map((item) => {
               const usage =
@@ -397,6 +408,7 @@ export function SecuritySection({
                   <button
                     type="button"
                     onClick={() => {
+                      if (!onRevokePreapproval) return;
                       void onRevokePreapproval(item.id)
                         .then(() =>
                           onNotify(
@@ -414,8 +426,8 @@ export function SecuritySection({
               );
             })}
           </ul>
-        </section>
-      ) : null}
+        )}
+      </section>
 
       <section className="settings-card">
         {vaultView === 'list' ? (

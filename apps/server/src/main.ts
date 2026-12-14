@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { loadServerConfig, type ServerConfig } from './config/env.js';
+import { prepareSandboxWorkspaceDir, sandboxShellCommand } from './config/workspace-fs.js';
 import { appendEventLog, openAiloraDatabase, runMigrations, withImmediateTx } from './db/index.js';
 import { SealedVault, SecretRedactor } from './vault/index.js';
 import { ApprovalGate, ConnectorPolicyStore, PreapprovalStore } from './approval/index.js';
@@ -204,6 +205,7 @@ export function startAiloraServer(
       : null;
   const mcpManager = new McpRuntimeManager({
     db,
+    dataDir: config.dataDir,
     vault,
     approvalGate,
     preapprovalStore,
@@ -410,12 +412,12 @@ export function startAiloraServer(
       ? {
           runSandboxCommand: async ({ command, timeoutSec = 20 }) => {
             try {
-              mkdirSync(join(config.dataDir, 'tasks', 'workspace'), { recursive: true });
+              prepareSandboxWorkspaceDir(config.dataDir, 'tasks/workspace');
               const jobRes = await sandboxClient.execJob({
                 job_id: `job_${randomUUID().slice(0, 12)}`,
                 run_id: `cmd_${randomUUID().slice(0, 12)}`,
                 image: config.sandboxImage,
-                command: ['/bin/sh', '-lc', command],
+                command: sandboxShellCommand(command),
                 env_safe: {},
                 timeout_ms: timeoutSec * 1000,
                 memory_mb: 256,

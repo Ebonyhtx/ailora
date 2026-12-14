@@ -203,18 +203,22 @@ export function AppearanceSection({
           </div>
 
           <div className="settings-card-block">
-            <div className="settings-eyebrow">{isEn ? 'Reading' : '阅读'}</div>
-            <h4 className="settings-card-title">{isEn ? 'Text size' : '阅读字号'}</h4>
+            <div className="settings-eyebrow">{isEn ? 'Display' : '显示'}</div>
+            <h4 className="settings-card-title">
+              {isEn ? 'Text size for interface & reading' : '界面与阅读字号'}
+            </h4>
             <div
-              className="settings-segmented"
+              className="settings-segmented settings-segmented-five"
               role="group"
-              aria-label={isEn ? 'Reading size' : '阅读字号'}
+              aria-label={isEn ? 'Text size' : '界面与阅读字号'}
             >
               {(
                 [
+                  { id: 'small', zh: '小号', en: 'Small' },
                   { id: 'compact', zh: '紧凑', en: 'Compact' },
                   { id: 'comfortable', zh: '舒展', en: 'Comfort' },
                   { id: 'large', zh: '宽大', en: 'Large' },
+                  { id: 'xlarge', zh: '特大', en: 'XL' },
                 ] as const satisfies ReadonlyArray<{ id: FontScale; zh: string; en: string }>
               ).map((fs) => {
                 const active = uiPrefs.font_scale === fs.id;
@@ -235,6 +239,9 @@ export function AppearanceSection({
                   </button>
                 );
               })}
+            </div>
+            <div className="settings-font-sample" aria-hidden="true">
+              {isEn ? 'Ailora · calm words at your desk' : '案头灯下，字迹舒展。'}
             </div>
           </div>
         </div>

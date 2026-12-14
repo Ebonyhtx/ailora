@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
-import { Clock } from '@phosphor-icons/react';
+import { useEffect, useRef, useState } from 'react';
+import { Popover as BasePopover } from '@base-ui/react/popover';
+import { CaretDown, Clock } from '@phosphor-icons/react';
 
 export interface TimeFieldProps {
   readonly value: string;
@@ -9,64 +10,145 @@ export interface TimeFieldProps {
   readonly className?: string | undefined;
 }
 
-function normalizeTime(raw: string): string | null {
-  const trimmed = raw.trim();
-  const match = /^(\d{1,2}):?(\d{2})?$/.exec(trimmed);
-  if (!match) return null;
-  const hour = Number.parseInt(match[1] ?? '', 10);
-  const minute = Number.parseInt(match[2] ?? '00', 10);
-  if (!Number.isFinite(hour) || !Number.isFinite(minute)) return null;
-  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
-  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+const HOURS = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'));
+const MINUTES = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0'));
+
+function parseTime(raw: string): { hour: string; minute: string } {
+  const match = /^(\d{2}):(\d{2})$/.exec(raw.trim());
+  if (match) {
+    const h = Number.parseInt(match[1] ?? '0', 10);
+    const m = Number.parseInt(match[2] ?? '0', 10);
+    if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+      return { hour: String(h).padStart(2, '0'), minute: String(m).padStart(2, '0') };
+    }
+  }
+  return { hour: '23', minute: '00' };
 }
 
 export function TimeField({ value, onChange, ariaLabel, disabled, className }: TimeFieldProps) {
-  const [draft, setDraft] = useState(value);
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState(() => parseTime(value));
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const hourColumnRef = useRef<HTMLDivElement>(null);
+  const minuteColumnRef = useRef<HTMLDivElement>(null);
+  const [portalContainer, setPortalContainer] = useState<HTMLElement | null>(null);
 
   useEffect(() => {
-    setDraft(value);
-  }, [value]);
+    setPortalContainer(triggerRef.current?.closest('dialog') ?? null);
+  }, []);
 
-  const commit = () => {
-    const normalized = normalizeTime(draft);
-    if (!normalized) {
-      setDraft(value);
-      return;
-    }
-    setDraft(normalized);
-    if (normalized !== value) onChange(normalized);
+  useEffect(() => {
+    if (!open) setDraft(parseTime(value));
+  }, [open, value]);
+
+  useEffect(() => {
+    if (!open) return;
+    const frame = window.requestAnimationFrame(() => {
+      hourColumnRef.current
+        ?.querySelector<HTMLElement>('[aria-selected="true"]')
+        ?.scrollIntoView({ block: 'center' });
+      minuteColumnRef.current
+        ?.querySelector<HTMLElement>('[aria-selected="true"]')
+        ?.scrollIntoView({ block: 'center' });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [open]);
+
+  const commit = (next: { hour: string; minute: string }, close: boolean) => {
+    setDraft(next);
+    const formatted = `${next.hour}:${next.minute}`;
+    if (formatted !== value) onChange(formatted);
+    if (close) setOpen(false);
+  };
+
+  const pickNow = () => {
+    const now = new Date();
+    commit(
+      {
+        hour: String(now.getHours()).padStart(2, '0'),
+        minute: String(now.getMinutes()).padStart(2, '0'),
+      },
+      true,
+    );
   };
 
   return (
-    <span className={`ailora-time-field ${className ?? ''}`.trim()}>
-      <Clock size={14} aria-hidden="true" className="ailora-time-icon" />
-      <input
-        type="text"
-        inputMode="numeric"
-        value={draft}
-        disabled={disabled}
+    <BasePopover.Root open={open} onOpenChange={setOpen} modal={false}>
+      <BasePopover.Trigger
+        ref={triggerRef}
+        className={`ailora-time-trigger ${className ?? ''}`.trim()}
         aria-label={ariaLabel}
-        placeholder="HH:MM"
-        maxLength={5}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') {
-            event.preventDefault();
-            event.currentTarget.blur();
-          } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-            event.preventDefault();
-            const normalized = normalizeTime(draft) ?? value;
-            const [hStr, mStr] = normalized.split(':');
-            const total = Number.parseInt(hStr ?? '0', 10) * 60 + Number.parseInt(mStr ?? '0', 10);
-            const delta = (event.key === 'ArrowUp' ? 30 : -30) * 2;
-            const nextTotal = (((total + delta) % 1440) + 1440) % 1440;
-            const next = `${String(Math.floor(nextTotal / 60)).padStart(2, '0')}:${String(nextTotal % 60).padStart(2, '0')}`;
-            setDraft(next);
-            onChange(next);
-          }
-        }}
-      />
-    </span>
+        disabled={disabled}
+      >
+        <Clock size={14} aria-hidden="true" className="ailora-time-icon" />
+        <span className="ailora-time-value">{value}</span>
+        <CaretDown size={12} weight="bold" aria-hidden="true" className="ailora-time-caret" />
+      </BasePopover.Trigger>
+      <BasePopover.Portal {...(portalContainer ? { container: portalContainer } : {})}>
+        <BasePopover.Positioner
+          sideOffset={6}
+          align="start"
+          collisionPadding={12}
+          className="ailora-time-positioner"
+        >
+          <BasePopover.Popup className="ailora-time-popup" aria-label={ariaLabel}>
+            <div className="ailora-time-popup-head">
+              <span className="ailora-time-popup-label">{ariaLabel}</span>
+              <span className="ailora-time-preview">
+                {draft.hour}:{draft.minute}
+              </span>
+            </div>
+            <div className="ailora-time-columns">
+              <div
+                ref={hourColumnRef}
+                className="ailora-time-column"
+                role="listbox"
+                aria-label="Hour"
+              >
+                {HOURS.map((hour) => (
+                  <button
+                    key={hour}
+                    type="button"
+                    role="option"
+                    aria-selected={draft.hour === hour}
+                    className="ailora-time-option"
+                    onClick={() => commit({ ...draft, hour }, false)}
+                  >
+                    {hour}
+                  </button>
+                ))}
+              </div>
+              <span className="ailora-time-colon" aria-hidden="true">
+                :
+              </span>
+              <div
+                ref={minuteColumnRef}
+                className="ailora-time-column"
+                role="listbox"
+                aria-label="Minute"
+              >
+                {MINUTES.map((minute) => (
+                  <button
+                    key={minute}
+                    type="button"
+                    role="option"
+                    aria-selected={draft.minute === minute}
+                    className="ailora-time-option"
+                    onClick={() => commit({ ...draft, minute }, true)}
+                  >
+                    {minute}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="ailora-time-popup-foot">
+              <button type="button" className="ailora-time-now" onClick={pickNow}>
+                此刻 · Now
+              </button>
+            </div>
+          </BasePopover.Popup>
+        </BasePopover.Positioner>
+      </BasePopover.Portal>
+    </BasePopover.Root>
   );
 }

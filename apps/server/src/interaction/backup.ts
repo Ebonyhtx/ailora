@@ -33,7 +33,9 @@ export const BackupScopeSchema = z.enum(BACKUP_SCOPES);
 
 const RestoredUiPrefsSchema = z
   .object({
-    font_scale: z.enum(['compact', 'comfortable', 'large']).default('comfortable'),
+    font_scale: z
+      .enum(['small', 'compact', 'comfortable', 'large', 'xlarge'])
+      .default('comfortable'),
     quiet_hours_enabled: z.boolean().default(true),
     quiet_hours_start: z
       .string()

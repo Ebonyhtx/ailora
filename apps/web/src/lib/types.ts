@@ -722,7 +722,7 @@ export type ReasoningEffort =
   | 'high'
   | 'xhigh'
   | 'max';
-export type FontScale = 'compact' | 'comfortable' | 'large';
+export type FontScale = 'small' | 'compact' | 'comfortable' | 'large' | 'xlarge';
 
 export interface ModelCapabilities {
   readonly vision?: boolean | undefined;

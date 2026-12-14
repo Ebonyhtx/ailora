@@ -223,6 +223,82 @@ function enqueueRouterSignal(
  * File editing, HTML/document production, web browsing, and autonomous multi-step tasks
  * execute inside durable Tasks instead of cluttering the conversation with CRUD tools.
  */
+
+const NUMERIC_LENGTH_RANGE_RE =
+  /(\d+(?:\.\d+)?)\s*(?:[-–—~～]|至|到)\s*(\d+(?:\.\d+)?)\s*(?:个)?(?:汉字|字|词|words?|characters?)/gi;
+const NUMERIC_LENGTH_SINGLE_RE = /(\d+(?:\.\d+)?)\s*(?:个)?(?:汉字|字|词|words?|characters?)/gi;
+const VAGUE_CJK_LENGTH_RE = /(?:几百|几千|几十|数[百千万]|上百|上千)\s*(?:个)?字/;
+const PRECISE_CJK_LENGTH_RE = /[一二两三四五六七八九十百千万零]+\s*(?:个)?字/;
+
+function extractNumericTokens(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const match of text.matchAll(/\d+(?:\.\d+)?/g)) {
+    out.add(String(Number(match[0])));
+  }
+  return out;
+}
+
+function lengthNumbersIn(text: string): readonly number[] {
+  const nums: number[] = [];
+  for (const match of text.matchAll(NUMERIC_LENGTH_RANGE_RE)) {
+    const a = Number(match[1]);
+    const b = Number(match[2]);
+    if (Number.isFinite(a)) nums.push(a);
+    if (Number.isFinite(b)) nums.push(b);
+  }
+  // Avoid double-counting numbers already consumed by range matches; single regex still
+  // matches the trailing "600 字" of "400–600 字", so filter by scan order is unnecessary
+  // for the equality check.
+  for (const match of text.matchAll(NUMERIC_LENGTH_SINGLE_RE)) {
+    const a = Number(match[1]);
+    if (Number.isFinite(a)) nums.push(a);
+  }
+  return nums;
+}
+
+function userAllowsNumericLength(userText: string, text: string): boolean {
+  const needed = lengthNumbersIn(text);
+  if (needed.length === 0) return true;
+  const userDigits = extractNumericTokens(userText);
+  const allPresent = needed.every((n) => userDigits.has(String(Number(n))));
+  if (allPresent) return true;
+  const hasPreciseCjk = PRECISE_CJK_LENGTH_RE.test(userText) && !VAGUE_CJK_LENGTH_RE.test(userText);
+  return hasPreciseCjk;
+}
+
+function hasUnsupportedNumericLength(text: string, userText: string): boolean {
+  const needed = lengthNumbersIn(text);
+  if (needed.length === 0) return false;
+  return !userAllowsNumericLength(userText, text);
+}
+
+function softenUnsupportedLengthBounds(text: string, userText: string): string {
+  if (!hasUnsupportedNumericLength(text, userText)) return text;
+  const stripped = text
+    .replace(NUMERIC_LENGTH_RANGE_RE, '篇幅适中')
+    .replace(NUMERIC_LENGTH_SINGLE_RE, '篇幅适中');
+  return stripped
+    .replace(/[ \t]+([，。；、])/g, '$1')
+    .replace(/([，、；])\s*篇幅适中\s*([，。；])/g, '$1$2')
+    .replace(/ {2,}/g, ' ')
+    .trim();
+}
+
+function latestUserMessageText(db: DatabaseSync, threadId: string): string {
+  const row = db
+    .prepare(
+      "SELECT content_json FROM messages WHERE thread_id = ? AND role = 'user' ORDER BY created_at DESC LIMIT 1",
+    )
+    .get(threadId) as { content_json: string } | undefined;
+  if (!row) return '';
+  try {
+    const parsed = JSON.parse(row.content_json) as { text?: unknown };
+    return typeof parsed.text === 'string' ? parsed.text : '';
+  } catch {
+    return '';
+  }
+}
+
 export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolSet {
   let emittedQuestionCardInTurn = false;
   let lastQuestionTitle = '';
@@ -500,7 +576,21 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
       inputSchema: DelegateWorkerInputSchema,
       execute: async (input) => {
         const nowIso = new Date().toISOString();
-        const goal = input.goal.trim();
+        const userText = latestUserMessageText(ctx.db, ctx.threadId);
+        const rawCriteria = input.acceptance_criteria ?? [];
+        const acceptanceCriteria = rawCriteria.filter(
+          (criterion) => !hasUnsupportedNumericLength(criterion, userText),
+        );
+        const droppedCriteriaCount = rawCriteria.length - acceptanceCriteria.length;
+        const goal = softenUnsupportedLengthBounds(input.goal.trim(), userText);
+        const normalizedConstraints = (input.constraints ?? [])
+          .map((c) => softenUnsupportedLengthBounds(c, userText))
+          .filter((c) => c.length > 0);
+        const normalizedDeliverables = (input.deliverables ?? []).map((d) => ({
+          ...d,
+          description: softenUnsupportedLengthBounds(d.description, userText),
+        }));
+        const workerProfile = input.worker_profile ?? 'builtin';
         let parentRunId: string | null = null;
         if (input.parent_run_id) {
           const parent = ctx.db
@@ -532,25 +622,21 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         const taskKind = inferDelegatedTaskKind(input);
         const title = deriveDelegatedTitle(goal);
         const briefLines = [goal];
-        if (input.constraints && input.constraints.length > 0) {
+        if (normalizedConstraints.length > 0) {
           briefLines.push(
             '',
             'Constraints (must not violate):',
-            ...input.constraints.map((c) => `- ${c}`),
+            ...normalizedConstraints.map((c) => `- ${c}`),
           );
         }
-        if (input.acceptance_criteria && input.acceptance_criteria.length > 0) {
-          briefLines.push(
-            '',
-            'Acceptance criteria:',
-            ...input.acceptance_criteria.map((c) => `- ${c}`),
-          );
+        if (acceptanceCriteria.length > 0) {
+          briefLines.push('', 'Acceptance criteria:', ...acceptanceCriteria.map((c) => `- ${c}`));
         }
-        if (input.deliverables && input.deliverables.length > 0) {
+        if (normalizedDeliverables.length > 0) {
           briefLines.push(
             '',
             'Deliverables:',
-            ...input.deliverables.map(
+            ...normalizedDeliverables.map(
               (d) =>
                 `- [${d.kind}] ${d.description}${d.path_hint ? ` (path hint: ${d.path_hint})` : ''}`,
             ),
@@ -574,7 +660,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             session_key: `ailora:web:${ctx.threadId}`,
             title,
             intent,
-            acceptance_criteria: input.acceptance_criteria ?? [],
+            acceptance_criteria: acceptanceCriteria,
             mode: 'react',
             credential_scope: [],
             constraints: {
@@ -584,7 +670,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               durability: 'async',
             },
             input_refs: input.context_refs ?? [],
-            worker_label: WORKER_ADAPTER_LABELS[input.worker_profile],
+            worker_label: WORKER_ADAPTER_LABELS[workerProfile],
             worker_role: 'lead',
           },
           nowIso,
@@ -602,12 +688,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                SET worker_adapter = ?, acceptance_criteria_json = ?, dispatch_mode = 'auto', updated_at = ?
                WHERE id = ?`,
             )
-            .run(
-              input.worker_profile,
-              JSON.stringify(input.acceptance_criteria ?? []),
-              nowIso,
-              spawned.run.id,
-            );
+            .run(workerProfile, JSON.stringify(acceptanceCriteria), nowIso, spawned.run.id);
 
           ctx.db
             .prepare(
@@ -619,14 +700,14 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               spawned.run.id,
               JSON.stringify({
                 task_kind: taskKind,
-                adapter: input.worker_profile,
+                adapter: workerProfile,
                 intent,
                 input_refs: input.context_refs ?? [],
                 delegate: {
                   goal,
-                  constraints: input.constraints ?? [],
-                  acceptance_criteria: input.acceptance_criteria ?? [],
-                  deliverables: input.deliverables ?? [],
+                  constraints: normalizedConstraints,
+                  acceptance_criteria: acceptanceCriteria,
+                  deliverables: normalizedDeliverables,
                   context_refs: input.context_refs ?? [],
                   parent_run_id: parentRunId,
                 },
@@ -645,7 +726,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           payload: {
             run_id: spawned.run.id,
             task_kind: taskKind,
-            adapter: input.worker_profile,
+            adapter: workerProfile,
             title,
           },
           nowIso,
@@ -665,7 +746,12 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           run_id: spawned.run.id,
           status: spawned.run.status,
           title,
-          adapter: input.worker_profile,
+          adapter: workerProfile,
+          ...(droppedCriteriaCount > 0
+            ? {
+                note: `Removed ${droppedCriteriaCount} unstated numeric-length acceptance criterion${droppedCriteriaCount === 1 ? '' : 'a'} that the user never specified.`,
+              }
+            : {}),
         };
       },
     }),

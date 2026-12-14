@@ -11,6 +11,7 @@ import {
   type McpOAuthStartResponse,
 } from '@ailora/protocol';
 import { ActionAuthorizer, type ApprovalGate, type PreapprovalStore } from '../approval/index.js';
+import { prepareSandboxWorkspaceDir } from '../config/workspace-fs.js';
 import {
   fetchWithSsrfGuard,
   type DnsLookupFn,
@@ -48,6 +49,7 @@ export interface McpSandboxRunner {
 
 export interface McpRuntimeManagerOptions {
   readonly db: DatabaseSync;
+  readonly dataDir?: string | undefined;
   readonly vault: SealedVault;
   readonly approvalGate: ApprovalGate;
   readonly preapprovalStore?: PreapprovalStore | undefined;
@@ -485,6 +487,8 @@ export class McpRuntimeManager {
       );
     }
     const safeRunId = /^[a-zA-Z0-9_-]{3,64}$/.test(runId) ? runId : 'mcp_stdio';
+    const dataDir = this.options.dataDir;
+    if (dataDir) prepareSandboxWorkspaceDir(dataDir, `tasks/${safeRunId}`);
     const requests = [
       {
         jsonrpc: '2.0',

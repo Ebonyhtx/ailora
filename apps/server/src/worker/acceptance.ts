@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_SANDBOX_IMAGE } from '@ailora/protocol';
 import type { SandboxBrokerClient } from '../capabilities/index.js';
+import { prepareSandboxWorkspaceDir, sandboxShellCommand } from '../config/workspace-fs.js';
 import { readRunContextJson, writeRunContextJson } from './run-state.js';
 import { spillLargeToolOutput } from './tool-contracts.js';
 
@@ -128,6 +129,7 @@ export async function runWorkspaceChecks(params: {
   const image = params.sandboxImage ?? DEFAULT_SANDBOX_IMAGE;
   const timeoutMs = Math.max(5_000, Math.min(params.timeoutMsPerCheck ?? 45_000, 180_000));
   const results: AcceptanceCheckResult[] = [];
+  prepareSandboxWorkspaceDir(params.dataDir, params.workspaceSubdir);
   for (const check of params.checks) {
     const startedAt = Date.now();
     try {
@@ -135,7 +137,7 @@ export async function runWorkspaceChecks(params: {
         job_id: `chk_${randomUUID().slice(0, 12)}`,
         run_id: params.runId,
         image,
-        command: ['/bin/sh', '-lc', check.command],
+        command: sandboxShellCommand(check.command),
         env_safe: { CI: '1' },
         timeout_ms: timeoutMs,
         memory_mb: 512,

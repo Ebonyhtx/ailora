@@ -190,7 +190,8 @@ export function ensureCollectionDeliverablePublished(
   const MAX_AUTO_DELIVERABLES = 24;
   const chosenList = candidates.slice(0, MAX_AUTO_DELIVERABLES);
   if (chosenList.length === 0) return;
-  const quotedTitle = hay.match(/[《「]([^》」]{1,80})[》」]/)?.[1]?.trim();
+  const quotedTitle =
+    chosenList.length === 1 ? hay.match(/[《「]([^》」]{1,80})[》」]/)?.[1]?.trim() : undefined;
 
   for (const chosen of chosenList) {
     const resolved = resolveWorkerFile(
@@ -221,15 +222,22 @@ export function ensureCollectionDeliverablePublished(
       mimeType: mime,
       bytes,
       tags: ['worker_deliverable'],
+      sourcePath: chosen.relPosix,
     });
-    state.deliverables.push({
-      path: pub.storagePath,
+    const deliverable: WorkerDeliverable = {
+      path: chosen.relPosix,
       title,
       artifactKind,
       mimeType: mime,
       bytes: bytes.byteLength,
       libraryItemId: pub.libraryItemId,
-    });
+    };
+    const existingIndex = state.deliverables.findIndex((d) => d.path === chosen.relPosix);
+    if (existingIndex >= 0) {
+      state.deliverables[existingIndex] = deliverable;
+    } else {
+      state.deliverables.push(deliverable);
+    }
   }
   ctx.deskBridge.flushEvents();
 }

@@ -622,6 +622,97 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     }
   });
 
+  it('drops unstated numeric length gates invented from vague wording when delegating', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-delegate-filter-'));
+    try {
+      runMigrations(db);
+      const nowIso = new Date().toISOString();
+      db.prepare(
+        `INSERT INTO messages (id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at)
+         VALUES ('msg_user_vague_length', 'thread_main', 'user', ?, NULL, NULL, 0, ?)`,
+      ).run(
+        JSON.stringify({
+          text: '三个完全不同的题目 · 你定 · 短篇随笔，每篇几百字 · 给我自己看',
+        }),
+        nowIso,
+      );
+      const tools = createInteractionAgentTools({
+        db,
+        runStore: new RunStore(db),
+        threadId: 'thread_main',
+        traceId: 'tr_delegate_filter',
+        dataDir: dir,
+        flushEvents: () => undefined,
+      });
+      const delegate = tools.delegate_worker as unknown as {
+        execute: (
+          input: Record<string, unknown>,
+          options: Record<string, unknown>,
+        ) => Promise<{ ok: boolean; run_id: string; note?: string }>;
+      };
+      const res = await delegate.execute(
+        {
+          goal: '写三篇彼此完全无关的短篇随笔（中文），收进同一个 Markdown 文件里。每篇 400–600 字，各有标题。',
+          constraints: ['每篇 400–600 字，短小克制', '每篇有一个自己的标题'],
+          worker_profile: 'builtin',
+          acceptance_criteria: [
+            'Markdown 文件里恰好三篇随笔，各自标题明确',
+            '篇幅都在 400–600 字区间',
+          ],
+          deliverables: [
+            {
+              kind: 'file',
+              description: '一个 Markdown 文件，每篇 400–600 字，只有标题与正文。',
+              path_hint: '三篇随笔.md',
+            },
+          ],
+        },
+        { toolCallId: 'tc_delegate', messages: [] },
+      );
+      expect(res.ok).toBe(true);
+      const runRow = db
+        .prepare('SELECT acceptance_criteria_json FROM runs WHERE id = ?')
+        .get(res.run_id) as { acceptance_criteria_json: string };
+      const criteria = JSON.parse(runRow.acceptance_criteria_json) as string[];
+      expect(criteria).toEqual(['Markdown 文件里恰好三篇随笔，各自标题明确']);
+      const metaRow = db
+        .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+        .get(res.run_id) as { value_json: string };
+      const meta = JSON.parse(metaRow.value_json) as {
+        intent: string;
+        delegate: { constraints: string[]; deliverables: Array<{ description: string }> };
+      };
+      expect(meta.intent).toContain('篇幅适中');
+      expect(meta.intent).not.toContain('400–600');
+      expect(meta.delegate.constraints[0]).toContain('篇幅适中');
+      expect(meta.delegate.deliverables[0]?.description).not.toContain('400–600');
+
+      // Explicit numeric limits from the user are preserved.
+      db.prepare(
+        `INSERT INTO messages (id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at)
+         VALUES ('msg_user_explicit_length', 'thread_main', 'user', ?, NULL, NULL, 0, ?)`,
+      ).run(
+        JSON.stringify({ text: '写三篇随笔，每篇 400-600 字' }),
+        new Date(Date.now() + 1000).toISOString(),
+      );
+      const second = await delegate.execute(
+        {
+          goal: '写三篇随笔，每篇 400-600 字。',
+          acceptance_criteria: ['每篇都在 400-600 字区间'],
+        },
+        { toolCallId: 'tc_delegate_2', messages: [] },
+      );
+      const secondRow = db
+        .prepare('SELECT acceptance_criteria_json FROM runs WHERE id = ?')
+        .get(second.run_id) as { acceptance_criteria_json: string };
+      expect(JSON.parse(secondRow.acceptance_criteria_json)).toEqual(['每篇都在 400-600 字区间']);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('unit-validates claims, negation, correction prompts, and control parsing', () => {
     expect(findUnbackedCompletionClaims('还没写好，我先整理材料。', []).suspicious).toBe(false);
     expect(findUnbackedCompletionClaims('这道题我已经做完了，下一题吧。', []).suspicious).toBe(

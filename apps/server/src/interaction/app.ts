@@ -328,7 +328,7 @@ const SettingsPatchSchema = z
     memory_paused: z.boolean().optional(),
     theme_id: z.string().optional(),
     custom_palette: z.record(z.string()).optional(),
-    font_scale: z.enum(['compact', 'comfortable', 'large']).optional(),
+    font_scale: z.enum(['small', 'compact', 'comfortable', 'large', 'xlarge']).optional(),
     quiet_hours_enabled: z.boolean().optional(),
     quiet_hours_start: z
       .string()
@@ -431,7 +431,9 @@ const TestModelRequestSchema = z
 
 const UiPrefsSchema = z
   .object({
-    font_scale: z.enum(['compact', 'comfortable', 'large']).default('comfortable'),
+    font_scale: z
+      .enum(['small', 'compact', 'comfortable', 'large', 'xlarge'])
+      .default('comfortable'),
     quiet_hours_enabled: z.boolean().default(true),
     quiet_hours_start: z
       .string()

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { BUNDLED_CATALOG } from '@ailora/model-option-map';
+import { BUNDLED_CATALOG, lookupModelPrice } from '@ailora/model-option-map';
 import {
   Check,
   CircleNotch as Loader2,
@@ -851,8 +851,8 @@ export function ModelsSection({
           </div>
           <p className="text-xs mt-0.5 m-0" style={{ color: 'var(--ailora-text-muted)' }}>
             {isEn
-              ? 'Changes save automatically; model limits and thinking modes match as you type.'
-              : '改动自动保存；填好密钥与模型名后，规格与思考方式会自动匹配。'}
+              ? 'Changes save automatically; specs, thinking modes and the official reference price match as you type. Open a model to override its price.'
+              : '改动自动保存；填好密钥与模型名后，规格、思考方式与官方参考价会自动匹配，点开模型可改自定义价格。'}
           </p>
         </div>
         <button
@@ -1284,6 +1284,25 @@ export function ModelsSection({
                       const ctxK = Math.round(effectiveCtx / 1024);
                       const caps = m.capabilities ?? meta.capabilities;
                       const levels = m.reasoningLevels ?? meta.reasoningLevels;
+                      const officialPrice = lookupModelPrice({
+                        provider: selectedProvider.providerKind,
+                        model: m.modelId,
+                      });
+                      const hasCustomPrice =
+                        (m.inputCostPer1M ?? 0) > 0 || (m.outputCostPer1M ?? 0) > 0;
+                      const fmtPrice = (v: number) =>
+                        `$${new Intl.NumberFormat(isEn ? 'en-US' : 'zh-CN', { maximumFractionDigits: 4 }).format(v)}`;
+                      const priceLine = hasCustomPrice
+                        ? `${isEn ? 'Custom' : '自定义'} ${fmtPrice(m.inputCostPer1M ?? 0)} / ${fmtPrice(m.outputCostPer1M ?? 0)} · 1M`
+                        : officialPrice.status === 'priced'
+                          ? `${isEn ? 'Official' : '官方参考'} ${fmtPrice(officialPrice.inputPer1M ?? 0)} / ${fmtPrice(officialPrice.outputPer1M ?? 0)} · 1M`
+                          : officialPrice.status === 'free'
+                            ? isEn
+                              ? 'Local · free'
+                              : '本地运行 · 免费'
+                            : isEn
+                              ? 'No built-in reference price'
+                              : '暂未收录参考价';
                       return (
                         <li
                           key={m.id}
@@ -1326,6 +1345,12 @@ export function ModelsSection({
                                   {isEn ? 'Thinking' : '思考'}
                                 </span>
                               ) : null}
+                            </div>
+                            <div
+                              className="mt-0.5 text-[11px]"
+                              style={{ color: 'var(--ailora-text-muted)' }}
+                            >
+                              {priceLine}
                             </div>
                           </div>
 

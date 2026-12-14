@@ -486,6 +486,111 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
     }
   });
 
+  it('surfaces deliverables in their own bubble even when acceptance fails, and dedupes rewrites by path', async () => {
+    const h = createHarness();
+    try {
+      const runStore = new RunStore(h.db);
+      const spawned = runStore.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'wave2:failed-with-deliverable',
+        trace_id: 'tr_wave2_failed_delivery',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '三篇彼此完全无关的短篇随笔（中文）',
+        intent: '写三篇短篇随笔',
+        acceptance_criteria: ['篇幅适中'],
+        mode: 'react',
+        credential_scope: [],
+        constraints: {
+          max_rounds: 4,
+          max_cost_usd: 1,
+          timeout_ms: 120_000,
+          durability: 'async',
+        },
+        input_refs: [],
+      });
+      let publishCalls = 0;
+      const adapter: WorkerAdapter = {
+        kind: 'builtin',
+        label: 'Drafting Worker',
+        isAvailable: () => true,
+        execute: async (spec, ctx) => {
+          publishCalls += 1;
+          const content = Buffer.from(`# 随笔\n\n第 ${publishCalls} 稿。\n`, 'utf8');
+          const pub = ctx.deskBridge?.publishLibraryItem({
+            runId: spec.runId,
+            title: '三篇随笔.md',
+            artifactKind: 'markdown',
+            mimeType: 'text/markdown',
+            bytes: content,
+            tags: ['worker_deliverable'],
+            sourcePath: '三篇随笔.md',
+          });
+          ctx.deskBridge?.flushEvents();
+          return {
+            status: 'completed',
+            summary: '三篇随笔已经写好。',
+            artifacts: [
+              {
+                path: '三篇随笔.md',
+                title: '三篇随笔.md',
+                artifactKind: 'markdown' as const,
+                mimeType: 'text/markdown',
+                bytes: content.byteLength,
+                ...(pub ? { libraryItemId: pub.libraryItemId } : {}),
+              },
+            ],
+            acceptancePassed: true,
+          };
+        },
+      };
+      const registry = new WorkerRegistry();
+      registry.register(adapter);
+      const worker = new BuiltInRunWorker(h.db, runStore, h.gateway, undefined, {
+        dataDir: h.dir,
+        workerRegistry: registry,
+        watchObserver: {
+          inspectAcceptance: async () => ({
+            passed: false,
+            note: '第三篇字数略少，还没达到约定要求',
+          }),
+        },
+      });
+      await worker.drainQueuedRuns(3);
+      const runRow = h.db
+        .prepare('SELECT status, summary_md FROM runs WHERE id = ?')
+        .get(spawned.run.id) as {
+        status: string;
+        summary_md: string;
+      };
+      expect(runRow.status).toBe('failed');
+      expect(runRow.summary_md).toContain('已经写好了');
+      expect(runRow.summary_md).toContain('第三篇字数略少');
+      const rows = h.db
+        .prepare(
+          "SELECT content_json FROM messages WHERE role = 'ailora' AND run_id = ? ORDER BY created_at ASC",
+        )
+        .all(spawned.run.id) as Array<{ content_json: string }>;
+      expect(rows).toHaveLength(2);
+      const textPayload = JSON.parse(rows[0]!.content_json) as { text?: string };
+      expect(textPayload.text).toContain('已经写好了');
+      const deliveryPayload = JSON.parse(rows[1]!.content_json) as {
+        blocks?: Array<{ type: string; items?: Array<{ title: string }> }>;
+        attachments?: unknown[];
+      };
+      const group = deliveryPayload.blocks?.find((b) => b.type === 'delivery_group');
+      expect(group?.items).toHaveLength(1);
+      expect(group?.items?.[0]?.title).toBe('三篇随笔.md');
+      expect(deliveryPayload.attachments).toHaveLength(1);
+      const libCount = h.db
+        .prepare('SELECT COUNT(*) AS cnt FROM library_items WHERE source_run_id = ?')
+        .get(spawned.run.id) as { cnt: number };
+      expect(libCount.cnt).toBe(1);
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it('keeps a living checklist: revises steps, preserves ids, supports 100 steps, and finalizes pending on failure', () => {
     const h = createHarness();
     try {

@@ -291,6 +291,9 @@ export function App() {
     max_proactive_per_day: 3,
     auto_approve_personality_edits: true,
   }));
+  const uiPrefsRef = useRef(uiPrefs);
+  const uiPrefsQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const uiPrefsSeqRef = useRef(0);
   const [userState, setUserState] = useState<UserStateRecord>({
     focus_mode: 'life',
     timezone:
@@ -501,6 +504,10 @@ export function App() {
   }, []);
 
   // Theme & font scale application & system color-scheme tracking
+  useEffect(() => {
+    uiPrefsRef.current = uiPrefs;
+  }, [uiPrefs]);
+
   useEffect(() => {
     applyFontScale(uiPrefs.font_scale);
   }, [uiPrefs.font_scale]);
@@ -2639,13 +2646,26 @@ export function App() {
               }
             }}
             onPatchUiPrefs={async (patch) => {
-              const prev = uiPrefs;
-              setUiPrefs((cur) => ({ ...cur, ...patch }));
+              const previous = uiPrefsRef.current;
+              const optimistic = { ...previous, ...patch };
+              uiPrefsRef.current = optimistic;
+              setUiPrefs(optimistic);
+              const seq = ++uiPrefsSeqRef.current;
+              const run = uiPrefsQueueRef.current
+                .catch(() => undefined)
+                .then(() => ailoraApi.patchSettings(patch));
+              uiPrefsQueueRef.current = run;
               try {
-                const res = await ailoraApi.patchSettings(patch);
-                if (res.ui_prefs) setUiPrefs(res.ui_prefs);
+                const res = await run;
+                if (seq === uiPrefsSeqRef.current && res.ui_prefs) {
+                  uiPrefsRef.current = res.ui_prefs;
+                  setUiPrefs(res.ui_prefs);
+                }
               } catch (err) {
-                setUiPrefs(prev);
+                if (seq === uiPrefsSeqRef.current) {
+                  uiPrefsRef.current = previous;
+                  setUiPrefs(previous);
+                }
                 throw err;
               }
             }}

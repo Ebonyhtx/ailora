@@ -214,6 +214,11 @@ function buildNaturalFailureSummary(title: string, reasonRaw: string): string {
   return `这次没能把「${title}」收好。${reason}。我先停在这里，等你说一声，再接着把它办妥。`;
 }
 
+function buildPartialFailureSummary(title: string, reasonRaw: string): string {
+  const reason = sanitizeAcceptanceReasonForUser(reasonRaw).replace(/[。.!！?？]+$/u, '');
+  return `「${title}」已经写好了，放在下方这张收藏卡片里。还有一处没达到要求：${reason}。我先停在这里，等你说一声，再接着把它补妥。`;
+}
+
 export interface BuiltInRunWorkerOptions {
   readonly dataDir?: string | undefined;
   readonly approvalGate?: ApprovalGate | undefined;
@@ -379,17 +384,66 @@ export function createSqliteFallbackDeskBridge(
     publishLibraryItem: (input) => {
       const nowIso = new Date().toISOString();
       const contentHash = createHash('sha256').update(input.bytes).digest('hex');
-      if (input.runId) {
-        const existing = db
+      const sourcePathTag = input.sourcePath ? `worker_source_path:${input.sourcePath}` : null;
+      let existing: { id: string; storage_path: string } | undefined;
+      if (input.runId && sourcePathTag) {
+        const candidates = db
+          .prepare(
+            `SELECT id, storage_path, tags_json FROM library_items
+             WHERE source_run_id = ? AND deleted_at IS NULL
+             ORDER BY created_at ASC`,
+          )
+          .all(input.runId) as Array<{ id: string; storage_path: string; tags_json: string }>;
+        const matched = candidates.find((row) => {
+          try {
+            const tags = JSON.parse(row.tags_json) as unknown;
+            return Array.isArray(tags) && tags.includes(sourcePathTag);
+          } catch {
+            return false;
+          }
+        });
+        if (matched) existing = matched;
+      }
+      if (!existing && input.runId) {
+        existing = db
           .prepare(
             `SELECT id, storage_path FROM library_items
              WHERE source_run_id = ? AND content_hash = ? AND deleted_at IS NULL
              ORDER BY created_at ASC LIMIT 1`,
           )
           .get(input.runId, contentHash) as { id: string; storage_path: string } | undefined;
-        if (existing) {
-          return { libraryItemId: existing.id, storagePath: existing.storage_path };
-        }
+      }
+      if (existing) {
+        const existingPath = existing.storage_path;
+        const safeExisting = resolveSafeDataPath(dataDir, existingPath);
+        mkdirSync(dirname(safeExisting.absPath), { recursive: true });
+        writeFileSync(safeExisting.absPath, input.bytes);
+        const tags = Array.from(
+          new Set([...(input.tags ?? []), ...(sourcePathTag ? [sourcePathTag] : [])]),
+        );
+        withImmediateTx(db, () => {
+          db.prepare(
+            `UPDATE library_items
+             SET title = ?, artifact_kind = ?, mime_type = ?, content_hash = ?, bytes = ?, tags_json = ?
+             WHERE id = ?`,
+          ).run(
+            input.title,
+            input.artifactKind,
+            input.mimeType,
+            contentHash,
+            input.bytes.byteLength,
+            JSON.stringify(tags),
+            existing!.id,
+          );
+          appendEventLog(db, {
+            eventType: 'library.updated',
+            entityType: 'library_item',
+            entityId: existing!.id,
+            payload: { id: existing!.id, title: input.title, updated: true },
+            createdAt: nowIso,
+          });
+        });
+        return { libraryItemId: existing.id, storagePath: existingPath };
       }
       const libId = `lib_${randomUUID()}`;
       const ext = input.mimeType.includes('html')
@@ -401,6 +455,9 @@ export function createSqliteFallbackDeskBridge(
       const safeFile = resolveSafeDataPath(dataDir, storagePath);
       mkdirSync(dirname(safeFile.absPath), { recursive: true });
       writeFileSync(safeFile.absPath, input.bytes);
+      const tags = Array.from(
+        new Set([...(input.tags ?? []), ...(sourcePathTag ? [sourcePathTag] : [])]),
+      );
       withImmediateTx(db, () => {
         db.prepare(
           `INSERT INTO library_items (
@@ -415,7 +472,7 @@ export function createSqliteFallbackDeskBridge(
           contentHash,
           storagePath,
           input.bytes.byteLength,
-          JSON.stringify(input.tags ?? []),
+          JSON.stringify(tags),
           nowIso,
         );
         appendEventLog(db, {
@@ -1286,10 +1343,18 @@ export class BuiltInRunWorker {
         acceptanceStatus: 'failed',
       });
       if (!isChildRun) {
+        const hasDeliverables = this.runHasDeliverables(run.id);
+        const failureSummary =
+          res.errorCode === 'ERR_ACCEPTANCE_FAILED' && hasDeliverables
+            ? buildPartialFailureSummary(run.title, res.errorMessage ?? effectiveSummary)
+            : effectiveSummary;
+        if (failureSummary !== effectiveSummary) {
+          persistSummary(failureSummary);
+        }
         const failedDecision = this.options?.onBeforePostRunReply
           ? this.options.onBeforePostRunReply({
               run,
-              summary: effectiveSummary,
+              summary: failureSummary,
               isRoutine: isRoutineRun,
               status: 'failed',
               acceptancePassed: false,
@@ -1299,9 +1364,9 @@ export class BuiltInRunWorker {
           this.postRunReplyToThread(
             run.thread_id,
             run.id,
-            failedDecision.overrideSummary ?? effectiveSummary,
+            failedDecision.overrideSummary ?? failureSummary,
             nowIso,
-            { includeDeliverables: false },
+            { includeDeliverables: true },
           );
         }
       }
@@ -1433,12 +1498,30 @@ export class BuiltInRunWorker {
           mimeType: artifact.mimeType,
           bytes,
           tags: ['worker_deliverable', 'external_adapter'],
+          sourcePath: rel,
         });
       } catch {
         // Missing or inaccessible external artifacts are skipped without breaking the reply.
       }
     }
     this.deskBridge.flushEvents();
+  }
+
+  private runHasDeliverables(runId: string): boolean {
+    const row = this.db
+      .prepare(
+        `WITH RECURSIVE run_tree(id) AS (
+           SELECT ?
+           UNION ALL
+           SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
+         )
+         SELECT 1 AS present
+         FROM library_items li
+         WHERE li.source_run_id IN (SELECT id FROM run_tree) AND li.deleted_at IS NULL
+         LIMIT 1`,
+      )
+      .get(runId) as { present: number } | undefined;
+    return Boolean(row);
   }
 
   private postRunReplyToThread(

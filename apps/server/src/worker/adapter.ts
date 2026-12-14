@@ -90,6 +90,7 @@ export interface WorkerDeskBridge {
     readonly bytes: Buffer;
     readonly tags?: readonly string[] | undefined;
     readonly storageFilename?: string | undefined;
+    readonly sourcePath?: string | undefined;
   }) => { readonly libraryItemId: string; readonly storagePath: string };
 
   readonly emitInteractionCard: (input: {

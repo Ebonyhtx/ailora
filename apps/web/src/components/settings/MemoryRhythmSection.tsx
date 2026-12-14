@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CircleNotch as Loader2, Sparkle as Sparkles } from '@phosphor-icons/react';
 import { NumberField } from '../ui/NumberField.js';
 import { TimeField } from '../ui/TimeField.js';
@@ -36,21 +36,28 @@ export function MemoryRhythmSection({
   const [limitDraft, setLimitDraft] = useState(String(uiPrefs.max_proactive_per_day));
   const [tidying, setTidying] = useState(false);
   const [pendingToggle, setPendingToggle] = useState<PendingToggle | null>(null);
-  const [pendingKey, setPendingKey] = useState<string | null>(null);
+  const [pendingKeys, setPendingKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const limitRef = useRef(uiPrefs.max_proactive_per_day);
 
   useEffect(() => {
     setLimitDraft(String(uiPrefs.max_proactive_per_day));
+    limitRef.current = uiPrefs.max_proactive_per_day;
   }, [uiPrefs.max_proactive_per_day]);
 
+  const isPending = (key: string) => pendingKeys.has(key);
+
   const applyPrefs = async (key: string, patch: Partial<UiPrefs>) => {
-    if (pendingKey) return;
-    setPendingKey(key);
+    setPendingKeys((prev) => new Set(prev).add(key));
     try {
       await onPatchUiPrefs(patch);
     } catch (err) {
       onNotify(formatLocalizedError(err, locale), 'error');
     } finally {
-      setPendingKey(null);
+      setPendingKeys((prev) => {
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
     }
   };
 
@@ -104,10 +111,20 @@ export function MemoryRhythmSection({
   };
 
   const commitProactiveLimit = (raw: string) => {
-    const parsed = Number.parseInt(raw, 10);
-    const clamped = Number.isFinite(parsed) ? Math.max(0, Math.min(999, parsed)) : 0;
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setLimitDraft(String(limitRef.current));
+      return;
+    }
+    const parsed = Number.parseInt(trimmed, 10);
+    if (!Number.isFinite(parsed)) {
+      setLimitDraft(String(limitRef.current));
+      return;
+    }
+    const clamped = Math.max(0, Math.min(999, parsed));
     setLimitDraft(String(clamped));
-    if (clamped !== uiPrefs.max_proactive_per_day) {
+    if (clamped !== limitRef.current) {
+      limitRef.current = clamped;
       void applyPrefs('proactive', { max_proactive_per_day: clamped });
     }
   };
@@ -204,7 +221,7 @@ export function MemoryRhythmSection({
               role="switch"
               aria-checked={uiPrefs.quiet_hours_enabled}
               aria-label={isEn ? 'Quiet hours' : '夜间静谧时段'}
-              disabled={pendingKey === 'quiet'}
+              disabled={isPending('quiet')}
               onClick={() =>
                 void applyPrefs('quiet', {
                   quiet_hours_enabled: !uiPrefs.quiet_hours_enabled,
@@ -258,7 +275,7 @@ export function MemoryRhythmSection({
               role="switch"
               aria-checked={uiPrefs.proactive_reminders_enabled}
               aria-label={isEn ? 'Proactive check-ins' : '每日主动提醒'}
-              disabled={pendingKey === 'proactive-on'}
+              disabled={isPending('proactive-on')}
               onClick={() =>
                 void applyPrefs('proactive-on', {
                   proactive_reminders_enabled: !uiPrefs.proactive_reminders_enabled,
@@ -277,11 +294,12 @@ export function MemoryRhythmSection({
                 <NumberField
                   value={limitDraft}
                   onChange={setLimitDraft}
+                  onCommit={(next) => commitProactiveLimit(next)}
                   onBlur={() => commitProactiveLimit(limitDraft)}
                   min={0}
                   max={999}
                   ariaLabel={isEn ? 'Daily proactive limit' : '每日最多主动提醒次数'}
-                  width="124px"
+                  width="132px"
                 />
                 <span style={{ color: 'var(--ailora-text-muted)' }}>
                   {isEn ? 'times a day' : '次 / 天'}

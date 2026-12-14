@@ -997,6 +997,36 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       });
       expect(b.libraryItemId).toBe(a.libraryItemId);
 
+      // Overwriting the same workspace path within a run updates the existing library item
+      // in place instead of creating duplicate Collection cards with the same title.
+      const firstVersion = bridge.publishLibraryItem({
+        runId: run.id,
+        title: '三篇随笔.md',
+        artifactKind: 'markdown',
+        mimeType: 'text/markdown',
+        bytes: Buffer.from('# 初稿\n', 'utf8'),
+        tags: ['worker_deliverable'],
+        sourcePath: '三篇随笔.md',
+      });
+      const secondVersion = bridge.publishLibraryItem({
+        runId: run.id,
+        title: '三篇随笔.md',
+        artifactKind: 'markdown',
+        mimeType: 'text/markdown',
+        bytes: Buffer.from('# 定稿\n', 'utf8'),
+        tags: ['worker_deliverable'],
+        sourcePath: '三篇随笔.md',
+      });
+      expect(secondVersion.libraryItemId).toBe(firstVersion.libraryItemId);
+      const samePathRows = h.db
+        .prepare(
+          "SELECT COUNT(*) AS cnt, MAX(bytes) AS bytes FROM library_items WHERE source_run_id = ? AND title = '三篇随笔.md'",
+        )
+        .get(run.id) as { cnt: number; bytes: number };
+      expect(samePathRows.cnt).toBe(1);
+      expect(samePathRows.bytes).toBe(Buffer.from('# 定稿\n', 'utf8').byteLength);
+      expect(readFileSync(join(h.dir, firstVersion.storagePath), 'utf8')).toBe('# 定稿\n');
+
       // Board with null entry_library_item_id still surfaces a board_preview block on reply.
       let finishBoardRunId = '';
       const boardAdapter: WorkerAdapter = {
