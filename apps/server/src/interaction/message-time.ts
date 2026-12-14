@@ -1,9 +1,9 @@
 /**
- * Fixed absolute local timestamps for model-facing message history.
+ * Absolute local timestamps returned only by explicit `recall_messages` reads.
  *
- * UI deliberately renders zero per-bubble timestamps (docs/06); the model still
- * needs to know when an earlier message was said. Times must be absolute and
- * stable so the prompt prefix cache is not invalidated every turn.
+ * UI deliberately renders zero per-bubble timestamps (docs/06), and prompt history
+ * carries no timestamps so replies stay natural. The model must actively query when
+ * the user asks when something happened.
  */
 export function formatMessageLocalTime(createdAt: string, timeZone: string): string {
   const date = new Date(createdAt);

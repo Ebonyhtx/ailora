@@ -9,7 +9,7 @@ export interface PromptContextInput {
   readonly toolSchemasJson: string;
   readonly pinnedCoreMemory: string;
   readonly threadSummary?: string | undefined;
-  readonly localTimeIso: string;
+  readonly localDate: string;
   readonly focusMode: FocusMode;
   readonly activeRunDelta?: string | undefined;
   readonly archivalClaims?: readonly string[] | undefined;
@@ -21,7 +21,7 @@ export interface ComposedPromptState {
   readonly immutablePrefix: string;
   readonly prefixSha256: string;
   readonly semiStaticAnchor: string;
-  /** Per-turn volatile suffix (`time + focusMode + activeRun + archival recall + turns`). */
+  /** Per-turn volatile suffix (`date + focusMode + activeRun + archival recall + turns`). */
   readonly dynamicSuffix: string;
 }
 
@@ -57,7 +57,7 @@ export function buildPrefixStablePrompt(input: PromptContextInput): ComposedProm
     : '';
 
   const dynamicParts: string[] = [
-    `<turn_context local_time="${input.localTimeIso}" focus_mode="${input.focusMode}" />`,
+    `<turn_context date="${input.localDate}" focus_mode="${input.focusMode}" />`,
   ];
 
   if (input.activeRunDelta?.trim()) {

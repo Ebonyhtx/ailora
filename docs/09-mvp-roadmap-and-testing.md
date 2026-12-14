@@ -10,7 +10,7 @@
 
 ### 1.1 Workspaces & Migrations
 - `apps/server`, `apps/web`, `packages/{core,design-tokens,model-option-map,protocol}`, `services/sandbox-broker`.
-- Migrations: `0001_initial.sql`, `0002_five_layer_runtime.sql`, `0003_footprint_step_details.sql`, `0004_trash_and_runtime_evolution.sql`, `0005_agent_core.sql`, `0006_plan_and_delivery.sql`, `0007_steward_lifecycles.sql`, `0008_wave5_hardening.sql`, `0009_memory_autonomy.sql` (both `src/db/migrations/` and `docs/schemas/`).
+- Migrations: `0001_initial.sql`, `0002_five_layer_runtime.sql`, `0003_footprint_step_details.sql`, `0004_trash_and_runtime_evolution.sql`, `0005_agent_core.sql`, `0006_plan_and_delivery.sql`, `0007_steward_lifecycles.sql`, `0008_wave5_hardening.sql`, `0009_memory_autonomy.sql`, `0010_memory_autonomy_default.sql` (both `src/db/migrations/` and `docs/schemas/`).
 
 ### 1.2 Runtime capabilities that are live
 | Area | Status | Anchor |
@@ -43,7 +43,7 @@
 | E2E smoke (12/12) + workspace test suites | shipped | `scripts/e2e-live.mjs`, `**/__tests__` |
 
 ### 1.3 Tests
-- Server: 19 suites / 113 tests (`apps/server/src/__tests__/`, including `wave5-browser-hardening.test.ts` with 10 tests).
+- Server: 19 suites / 114 tests (`apps/server/src/__tests__/`, including `wave5-browser-hardening.test.ts` with 10 tests).
 - Web: 3 suites / 24 tests (`apps/web/src/__tests__/web.test.tsx` 18 + `errors.test.ts` 4 + `memory-autonomy.test.tsx` 2).
 - Packages + broker: core 4 tests; broker 2 suites / 4 tests (3 pass + 1 Docker-gated `node --version` integration test skipped when no daemon/image).
 - E2E: `node scripts/e2e-live.mjs --mode=smoke` (S01–S12, includes mobile `390×844`).
@@ -169,7 +169,7 @@ The architecture reform is tracked by [`ADR-0021`](adr/0021-one-agent-core-turn-
 ## 5. Verification Pyramid
 
 - **Static & boundary**: `pnpm build && pnpm typecheck && pnpm lint`; `scripts/check-{public-repo,boundaries,foundation}.mjs`.
-- **Unit/contract**: Vitest across server/web/packages/broker (currently server 113 + web 24 + core 4 + broker 3 passing + 1 Docker-gated skipped).
+- **Unit/contract**: Vitest across server/web/packages/broker (currently server 114 + web 24 + core 4 + broker 3 passing + 1 Docker-gated skipped).
 - **Live E2E**: `node scripts/e2e-live.mjs --mode=smoke` (12/12, zero console/page errors) and `--mode=live` with a real provider.
 - **Deterministic evals**: `evals/promptfooconfig.yaml` (15 gates) before changing prompts/routing/models.
 - **Restore drill**: monthly restore + `PRAGMA integrity_check`.

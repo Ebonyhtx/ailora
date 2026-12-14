@@ -257,23 +257,26 @@ function isProposalDocKey(value: string): value is PersonalityProposalDocument {
 }
 
 /**
- * The opt-in familiarity preference only governs proposals that touch USER.md / SOUL.md.
- * IDENTITY.md and MEMORY.md keep their existing paths.
+ * Familiarity updates are on by default and govern the three conversational manuscripts
+ * (USER.md / SOUL.md / IDENTITY.md). MEMORY.md keeps its own automatic lifecycle.
  */
 export function isPersonalityAutoApproveEnabled(db: DatabaseSync): boolean {
   try {
     const row = db.prepare("SELECT value FROM system_meta WHERE key = 'ui_prefs_v1'").get() as
       { value: string } | undefined;
-    if (!row) return false;
+    if (!row) return true;
     const parsed = JSON.parse(row.value) as Record<string, unknown>;
-    return parsed['auto_approve_personality_edits'] === true;
+    return parsed['auto_approve_personality_edits'] !== false;
   } catch {
-    return false;
+    return true;
   }
 }
 
 export function shouldAutoApprovePersonalityDoc(db: DatabaseSync, docKey: string): boolean {
-  return (docKey === 'USER.md' || docKey === 'SOUL.md') && isPersonalityAutoApproveEnabled(db);
+  return (
+    (docKey === 'USER.md' || docKey === 'SOUL.md' || docKey === 'IDENTITY.md') &&
+    isPersonalityAutoApproveEnabled(db)
+  );
 }
 
 export function linkPersonalityProposalCard(

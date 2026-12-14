@@ -709,7 +709,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     propose_personality_edit: tool({
       description:
-        'Propose a change to IDENTITY.md, SOUL.md, or USER.md. Normally returns a readable diff and a confirmation card in the conversation (also listed in 请示); when the user enabled automatic familiarity updates for USER.md/SOUL.md it applies the change immediately and returns auto_approved: true.',
+        'Propose a change to IDENTITY.md, SOUL.md, or USER.md. When familiarity updates are on (the default), applies the change immediately across IDENTITY.md/SOUL.md/USER.md and returns auto_approved: true; when turned off, returns requires_confirmation: true and shows a confirmation card in the conversation (also listed in 请示). After calling, reply in one natural human line without quoting the tool result, diff, or note.',
       inputSchema: z.object({
         doc_key: z.enum(['IDENTITY.md', 'SOUL.md', 'USER.md']).default('SOUL.md'),
         proposed_content_md: z.string().min(1).max(20_000),
@@ -755,7 +755,6 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               diff_md: result.diff_md,
               requires_confirmation: false,
               auto_approved: true,
-              note: `已按你的设置写进「${docLabel}」。`,
             };
           }
           return {
@@ -855,7 +854,6 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           requires_confirmation: true,
           card_id: cardId,
           message_id: msgId,
-          note: '我把改动写在了对话里的卡片上；你点头之后才会写进这份手稿。',
         };
       },
     }),

@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import { recallMessages } from '../interaction/message-recall.js';
 import { formatMessageLocalTime } from '../interaction/message-time.js';
+import { createReplyStreamSanitizer, stripReplyTimestamps } from '../interaction/reply-hygiene.js';
 
 describe('interaction message timestamps and read-only recall', () => {
-  it('formats fixed absolute local times for model history across time zones', () => {
+  it('formats fixed absolute local times for explicit recall across time zones', () => {
     expect(formatMessageLocalTime('2026-03-01T01:30:00.000Z', 'Asia/Shanghai')).toBe(
       '2026-03-01 09:30',
     );
@@ -13,6 +14,25 @@ describe('interaction message timestamps and read-only recall', () => {
     expect(formatMessageLocalTime('2026-03-01T01:30:00.000Z', 'Not/AZone')).toBe(
       '2026-03-01 01:30',
     );
+  });
+
+  it('strips leaked bracketed timestamps from streamed replies without harming normal dates', () => {
+    expect(
+      stripReplyTimestamps('[2026-12-14 23:09] 「小萝」——好。\n[2026-12-14 23:12] 当然可以。'),
+    ).toBe('「小萝」——好。\n当然可以。');
+    expect(stripReplyTimestamps('今天是 2026-12-14，[2026-12-14 23:12]记下了。')).toBe(
+      '今天是 2026-12-14，记下了。',
+    );
+
+    const sanitizer = createReplyStreamSanitizer();
+    const chunks = [
+      '[2026-12-14 23:09] 「小萝」',
+      '——好。\n[2026-12',
+      '-14 23:12] 当然可以。',
+      '今天 [2026-12-14 23:12] 微风不错。',
+    ];
+    const streamed = chunks.map((chunk) => sanitizer.push(chunk)).join('') + sanitizer.flush();
+    expect(streamed).toBe('「小萝」——好。\n当然可以。今天 微风不错。');
   });
 
   it('recalls only dialogue rows, respects branch scope, and filters by time or exact id', () => {

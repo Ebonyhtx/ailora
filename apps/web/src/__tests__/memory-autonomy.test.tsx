@@ -13,7 +13,7 @@ function makePrefs(overrides: Partial<UiPrefs> = {}): UiPrefs {
     quiet_hours_end: '07:30',
     proactive_reminders_enabled: true,
     max_proactive_per_day: 3,
-    auto_approve_personality_edits: false,
+    auto_approve_personality_edits: true,
     ...overrides,
   };
 }
@@ -51,15 +51,16 @@ describe('memory autonomy settings and proposal slips', () => {
     );
 
     const familiarSwitch = screen.getByRole('switch', { name: '让 Ailora 慢慢熟悉你' });
+    expect(familiarSwitch.getAttribute('aria-checked')).toBe('true');
     fireEvent.click(familiarSwitch);
     expect(onPatchUiPrefs).not.toHaveBeenCalled();
-    expect(screen.getByText(/相处中慢慢了解到的你/)).toBeTruthy();
+    expect(screen.getByText(/关闭后，想改动「关于你」「心性」或「自述」时/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
     expect(onPatchUiPrefs).not.toHaveBeenCalled();
 
     fireEvent.click(familiarSwitch);
-    fireEvent.click(screen.getByRole('button', { name: '确认开启' }));
-    expect(onPatchUiPrefs).toHaveBeenCalledWith({ auto_approve_personality_edits: true });
+    fireEvent.click(screen.getByRole('button', { name: '确认关闭' }));
+    expect(onPatchUiPrefs).toHaveBeenCalledWith({ auto_approve_personality_edits: false });
 
     const pauseSwitch = screen.getByRole('switch', { name: '暂缓记下新的日常细节' });
     fireEvent.click(pauseSwitch);
@@ -114,6 +115,10 @@ describe('memory autonomy settings and proposal slips', () => {
 
     const slip = document.querySelector('[data-slip-kind="proposal"]') as HTMLElement;
     expect(slip).toBeTruthy();
+    expect(slip.classList.contains('slip-card')).toBe(true);
+    expect(slip.querySelector('.slip-card-header')).toBeTruthy();
+    expect(slip.querySelector('.slip-card-body')).toBeTruthy();
+    expect(slip.querySelector('.slip-card-footer')).toBeTruthy();
     expect(within(slip).getByText('关于「关于你」的一处修改')).toBeTruthy();
     expect(within(slip).getByText('看看改动')).toBeTruthy();
     fireEvent.click(within(slip).getByRole('button', { name: '写进去吧' }));

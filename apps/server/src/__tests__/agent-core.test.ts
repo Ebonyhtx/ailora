@@ -344,7 +344,7 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     }
   });
 
-  it('stores a SOUL.md proposal with a diff and applies it only after the out-of-band decision endpoint', async () => {
+  it('stores a SOUL.md proposal with a diff when familiarity updates are off and applies it only after the out-of-band decision endpoint', async () => {
     const ctx = createAgentTestCtx({
       streams: [
         toolCallStream('propose_personality_edit', {
@@ -356,6 +356,13 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       ],
     });
     try {
+      const headers = await getAuthHeaders(ctx.app);
+      const offRes = await ctx.app.request('/api/settings', {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ auto_approve_personality_edits: false }),
+      });
+      expect(offRes.status).toBe(200);
       const outcome = await ctx.router.handleUserTurn({
         threadId: 'thread_main',
         text: '把你的心性改得更安静一点，少说教。',
@@ -397,7 +404,6 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         .get() as { content_md: string };
       expect(soulBefore.content_md).not.toContain('更愿意先问一句');
 
-      const headers = await getAuthHeaders(ctx.app);
       const requestsRes = await ctx.app.request('/api/requests', { headers });
       const requestsJson = (await requestsRes.json()) as {
         items: Array<{ id: string; source_kind: string; message_id?: string; card_kind?: string }>;
@@ -442,7 +448,7 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     }
   });
 
-  it('auto-approves USER.md/SOUL.md proposals only when the familiarity setting is on, while IDENTITY.md still asks', async () => {
+  it('turns familiarity on by default for USER/SOUL/IDENTITY, and shows a card only after it is switched off', async () => {
     const ctx = createAgentTestCtx({
       streams: [
         toolCallStream('propose_personality_edit', {
@@ -450,27 +456,29 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
           proposed_content_md: '# 关于你\n\n## 你的样子\n\n- 称呼：cake\n',
           reason: '用户第一次告诉我称呼是 cake，想记进关于你的手稿里。',
         }),
-        textStream('好，我记下了，以后就这样叫你。'),
+        textStream('好，我记下了，cake。以后就这么叫你。'),
         toolCallStream('propose_personality_edit', {
           doc_key: 'IDENTITY.md',
           proposed_content_md: '# 自述\n\n- 称呼：Ailora\n- 气息：多了一点茶香\n',
           reason: '用户想让我换一句气息描述',
         }),
-        textStream('这句气息的改动我写在卡片上了，等你点头。'),
+        textStream('改好了，我现在多了一点茶香。'),
+        toolCallStream('propose_personality_edit', {
+          doc_key: 'IDENTITY.md',
+          proposed_content_md: '# 自述\n\n- 称呼：Ailora\n- 气息：多了一点墨香\n',
+          reason: '用户想再换一句气息描述',
+        }),
+        textStream('这处我先放在这儿，你看看合不合心意。'),
       ],
     });
     try {
       const headers = await getAuthHeaders(ctx.app);
-      const patchRes = await ctx.app.request('/api/settings', {
-        method: 'PATCH',
-        headers,
-        body: JSON.stringify({ auto_approve_personality_edits: true }),
-      });
-      expect(patchRes.status).toBe(200);
-      const patched = (await patchRes.json()) as {
+      const defaultRes = await ctx.app.request('/api/settings', { headers });
+      expect(defaultRes.status).toBe(200);
+      const defaultSettings = (await defaultRes.json()) as {
         ui_prefs: { auto_approve_personality_edits: boolean };
       };
-      expect(patched.ui_prefs.auto_approve_personality_edits).toBe(true);
+      expect(defaultSettings.ui_prefs.auto_approve_personality_edits).toBe(true);
       const pausedBefore = ctx.db
         .prepare('SELECT memory_paused FROM user_state WHERE id = 1')
         .get() as { memory_paused: number };
@@ -508,15 +516,37 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         text: '把你的气息描述改一改。',
       });
       expect(second.kind).toBe('direct_reply');
+      const identityDoc = ctx.db
+        .prepare("SELECT content_md FROM identity_docs WHERE doc_key = 'IDENTITY.md'")
+        .get() as { content_md: string };
+      expect(identityDoc.content_md).toContain('多了一点茶香');
+      const cardsStillEmpty = ctx.db
+        .prepare("SELECT COUNT(*) AS cnt FROM interaction_cards WHERE card_kind = 'proposal'")
+        .get() as { cnt: number };
+      expect(cardsStillEmpty.cnt).toBe(0);
+
+      const offRes = await ctx.app.request('/api/settings', {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ auto_approve_personality_edits: false }),
+      });
+      expect(offRes.status).toBe(200);
+      const third = await ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '再把气息改成墨香。',
+      });
+      expect(third.kind).toBe('direct_reply');
       const identityProposal = ctx.db
-        .prepare("SELECT status, card_id FROM personality_proposals WHERE doc_key = 'IDENTITY.md'")
+        .prepare(
+          "SELECT status, card_id FROM personality_proposals WHERE doc_key = 'IDENTITY.md' ORDER BY created_at DESC LIMIT 1",
+        )
         .get() as { status: string; card_id: string | null };
       expect(identityProposal.status).toBe('pending');
       expect(identityProposal.card_id).toMatch(/^crd_/);
-      const cardsAfterIdentity = ctx.db
+      const cardsAfterOff = ctx.db
         .prepare("SELECT COUNT(*) AS cnt FROM interaction_cards WHERE card_kind = 'proposal'")
         .get() as { cnt: number };
-      expect(cardsAfterIdentity.cnt).toBe(1);
+      expect(cardsAfterOff.cnt).toBe(1);
 
       // MEMORY.md stays on its existing automatic update path regardless of the setting.
       ctx.projector.reconcileUserEdit(

@@ -53,7 +53,7 @@ function makeDefaultApiFixtures() {
         quiet_hours_end: '00:00',
         proactive_reminders_enabled: true,
         max_proactive_per_day: 3,
-        auto_approve_personality_edits: false,
+        auto_approve_personality_edits: true,
       },
     },
     character: {
@@ -1450,6 +1450,9 @@ describe('Ailora v9.0 Web App', () => {
     const noteInput = screen.getByPlaceholderText('写在这里…');
     fireEvent.change(noteInput, { target: { value: '加上茶会安排' } });
     const formSlip = document.querySelector('[data-slip-kind="form"]') as HTMLElement;
+    expect(formSlip.classList.contains('slip-card')).toBe(true);
+    expect(formSlip.querySelector('.slip-card-header')).toBeTruthy();
+    expect(formSlip.querySelector('.slip-card-footer')).toBeTruthy();
     fireEvent.click(within(formSlip).getByRole('button', { name: '寄出' }));
     await waitFor(() => {
       expect(resolvedCardBodies.length).toBeGreaterThanOrEqual(1);

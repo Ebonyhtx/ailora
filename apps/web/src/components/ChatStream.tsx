@@ -1393,43 +1393,50 @@ export function ChatStream({
     }
   };
 
-  const renderQuestionCard = (msg: MessageRecord, slip: EphemeralSlipPayload) => {
+  const renderQuestionCard = (
+    msg: MessageRecord,
+    slip: EphemeralSlipPayload,
+  ): { readonly body: React.ReactNode; readonly footer: React.ReactNode } => {
     const questions = normalizeSlipQuestions(slip, locale);
     const msgAnswers = formAnswers[msg.id] ?? {};
     const msgOtherOpen = otherOpen[msg.id] ?? {};
     const msgOtherDrafts = otherDrafts[msg.id] ?? {};
+    const quickHint = (
+      <span className="slip-card-hint">
+        {locale === 'en-US' ? 'One tap is enough.' : '点一下就好。'}
+      </span>
+    );
 
     // Fast path: 1 theme picker -> single click resolves cleanly
     if (questions.length === 1 && questions[0]!.kind === 'theme') {
       const q = questions[0]!;
-      return (
-        <div className="flex flex-wrap gap-2">
-          {(q.options ?? []).map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              className="ailora-hit inline-flex items-center gap-2 rounded-xl px-3 py-2 text-sm cursor-pointer"
-              style={{
-                background: 'var(--ailora-surface-paper)',
-                border: '1px solid var(--ailora-border-strong)',
-                color: 'var(--ailora-text-primary)',
-              }}
-              onClick={() => {
-                dismissSoon(msg.id);
-                onSelectThemeFromSlip(msg.id, opt.id as ThemeId);
-              }}
-            >
-              {opt.preview_color ? (
-                <span
-                  className="inline-block h-3.5 w-3.5 rounded-full border border-black/15"
-                  style={{ background: opt.preview_color }}
-                />
-              ) : null}
-              <span>{opt.label}</span>
-            </button>
-          ))}
-        </div>
-      );
+      return {
+        body: (
+          <div className="slip-option-grid" role="group" aria-label={q.prompt}>
+            {(q.options ?? []).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                className="slip-option-btn slip-theme-option"
+                onClick={() => {
+                  dismissSoon(msg.id);
+                  onSelectThemeFromSlip(msg.id, opt.id as ThemeId);
+                }}
+              >
+                {opt.preview_color ? (
+                  <span
+                    className="slip-theme-dot"
+                    style={{ background: opt.preview_color }}
+                    aria-hidden="true"
+                  />
+                ) : null}
+                <span>{opt.label}</span>
+              </button>
+            ))}
+          </div>
+        ),
+        footer: quickHint,
+      };
     }
 
     // Fast path: 1 single_select question without "其他" open -> single tap sends cleanly
@@ -1437,81 +1444,71 @@ export function ChatStream({
       const q = questions[0]!;
       const isOther = Boolean(msgOtherOpen[q.id]);
       const otherVal = msgOtherDrafts[q.id] ?? '';
-      return (
-        <div className="space-y-2.5">
-          <div className="flex flex-wrap gap-2">
-            {(q.options ?? []).map((opt) => (
+      return {
+        body: (
+          <div className="space-y-3">
+            <div className="slip-option-list" role="group" aria-label={q.prompt}>
+              {(q.options ?? []).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className="slip-option-btn"
+                  onClick={() => {
+                    dismissSoon(msg.id);
+                    onResolveChoice(msg.id, opt.label, [opt.id], { [q.id]: opt.id });
+                  }}
+                >
+                  <span>{opt.label}</span>
+                </button>
+              ))}
               <button
-                key={opt.id}
                 type="button"
-                className="ailora-hit rounded-xl px-4 py-2 text-sm cursor-pointer text-left"
-                style={{
-                  background: 'var(--ailora-surface-paper)',
-                  border: '1px solid var(--ailora-border-strong)',
-                  color: 'var(--ailora-text-primary)',
-                }}
-                onClick={() => {
-                  dismissSoon(msg.id);
-                  onResolveChoice(msg.id, opt.label, [opt.id], { [q.id]: opt.id });
-                }}
-              >
-                {opt.label}
-              </button>
-            ))}
-            <button
-              type="button"
-              aria-expanded={isOther}
-              className="ailora-hit rounded-xl px-3.5 py-2 text-sm cursor-pointer"
-              style={{
-                background: isOther ? 'var(--ailora-accent-indigo)' : 'transparent',
-                color: isOther ? '#fff' : 'var(--ailora-text-secondary)',
-                border: '1px dashed var(--ailora-border-strong)',
-              }}
-              onClick={() =>
-                setOtherOpen((prev) => ({
-                  ...prev,
-                  [msg.id]: { ...prev[msg.id], [q.id]: !isOther },
-                }))
-              }
-            >
-              {locale === 'en-US' ? 'Other…' : '其他…'}
-            </button>
-          </div>
-          {isOther ? (
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                value={otherVal}
-                onChange={(e) =>
-                  setOtherDrafts((prev) => ({
+                aria-expanded={isOther}
+                className="slip-option-btn slip-option-other"
+                data-active={isOther ? 'true' : undefined}
+                onClick={() =>
+                  setOtherOpen((prev) => ({
                     ...prev,
-                    [msg.id]: { ...prev[msg.id], [q.id]: e.target.value },
+                    [msg.id]: { ...prev[msg.id], [q.id]: !isOther },
                   }))
                 }
-                placeholder={locale === 'en-US' ? 'Write what you prefer…' : '按你的意思写一句…'}
-                className="flex-1 min-w-0 rounded-xl px-3 py-2 text-sm border border-[var(--ailora-border-strong)] bg-[var(--ailora-surface-paper)] text-[var(--ailora-text-primary)] outline-none"
-              />
-              <button
-                type="button"
-                disabled={!otherVal.trim()}
-                className="ailora-hit rounded-xl px-4 py-2 text-sm font-medium border-0 cursor-pointer disabled:opacity-40"
-                style={{
-                  background: 'var(--ailora-accent-seal)',
-                  color: 'var(--ailora-accent-seal-ink)',
-                }}
-                onClick={() => {
-                  const clean = otherVal.trim();
-                  if (!clean) return;
-                  dismissSoon(msg.id);
-                  onResolveChoice(msg.id, clean, ['__other__'], { [q.id]: clean });
-                }}
               >
-                {copy.composerSend}
+                {locale === 'en-US' ? 'Something else…' : '其他…'}
               </button>
             </div>
-          ) : null}
-        </div>
-      );
+            {isOther ? (
+              <div className="slip-inline-input">
+                <input
+                  type="text"
+                  value={otherVal}
+                  onChange={(e) =>
+                    setOtherDrafts((prev) => ({
+                      ...prev,
+                      [msg.id]: { ...prev[msg.id], [q.id]: e.target.value },
+                    }))
+                  }
+                  placeholder={locale === 'en-US' ? 'Write what you prefer…' : '按你的意思写一句…'}
+                  className="slip-text-input"
+                />
+                <button
+                  type="button"
+                  disabled={!otherVal.trim()}
+                  className="slip-btn slip-btn-primary"
+                  onClick={() => {
+                    const clean = otherVal.trim();
+                    if (!clean) return;
+                    dismissSoon(msg.id);
+                    onResolveChoice(msg.id, clean, ['__other__'], { [q.id]: clean });
+                  }}
+                >
+                  {copy.composerSend}
+                </button>
+              </div>
+            ) : null}
+          </div>
+        ),
+        footer: quickHint,
+      };
     }
 
     // Unified Multi-Question / Multi-Select / Form Slip
@@ -1576,147 +1573,144 @@ export function ChatStream({
       onResolveChoice(msg.id, finalSummary, flatSelected, finalAnswers);
     };
 
-    return (
-      <div className="interaction-form-card space-y-4">
-        {questions.map((q, qIdx) => {
-          const curVal = msgAnswers[q.id];
-          const isOther = Boolean(msgOtherOpen[q.id]);
-          const otherVal = msgOtherDrafts[q.id] ?? '';
-          const showPromptHeader = questions.length > 1 || q.prompt !== slip.prompt;
-          return (
-            <div key={q.id} className="space-y-2">
-              {showPromptHeader ? (
-                <div className="text-sm font-medium text-[var(--ailora-text-primary)]">
-                  {questions.length > 1 ? `${qIdx + 1}. ` : ''}
-                  {q.prompt}
-                </div>
-              ) : null}
+    return {
+      body: (
+        <div className="space-y-4">
+          {questions.map((q, qIdx) => {
+            const curVal = msgAnswers[q.id];
+            const isOther = Boolean(msgOtherOpen[q.id]);
+            const otherVal = msgOtherDrafts[q.id] ?? '';
+            const showPromptHeader = questions.length > 1 || q.prompt !== slip.prompt;
+            return (
+              <div key={q.id} className="space-y-2.5">
+                {showPromptHeader ? (
+                  <div className="slip-question-prompt">
+                    {questions.length > 1 ? `${qIdx + 1}. ` : ''}
+                    {q.prompt}
+                  </div>
+                ) : null}
 
-              {q.kind === 'text' ? (
-                <input
-                  type="text"
-                  value={typeof curVal === 'string' ? curVal : ''}
-                  onChange={(e) =>
-                    setFormAnswers((prev) => ({
-                      ...prev,
-                      [msg.id]: { ...prev[msg.id], [q.id]: e.target.value },
-                    }))
-                  }
-                  placeholder={
-                    q.placeholder ?? (locale === 'en-US' ? 'Write your answer…' : '写在这里…')
-                  }
-                  className="w-full rounded-xl px-3 py-2 text-sm border border-[var(--ailora-border-strong)] bg-[var(--ailora-surface-paper)] text-[var(--ailora-text-primary)] outline-none"
-                />
-              ) : (
-                <div className="space-y-2">
-                  <div className="flex flex-wrap gap-2">
-                    {(q.options ?? []).map((opt) => {
-                      const active =
-                        q.kind === 'multi_select'
-                          ? Array.isArray(curVal) && curVal.includes(opt.id)
-                          : curVal === opt.id && !isOther;
-                      return (
+                {q.kind === 'text' ? (
+                  <input
+                    type="text"
+                    value={typeof curVal === 'string' ? curVal : ''}
+                    onChange={(e) =>
+                      setFormAnswers((prev) => ({
+                        ...prev,
+                        [msg.id]: { ...prev[msg.id], [q.id]: e.target.value },
+                      }))
+                    }
+                    placeholder={
+                      q.placeholder ?? (locale === 'en-US' ? 'Write your answer…' : '写在这里…')
+                    }
+                    className="slip-text-input"
+                  />
+                ) : (
+                  <div className="space-y-2.5">
+                    <div className="slip-option-list">
+                      {(q.options ?? []).map((opt) => {
+                        const active =
+                          q.kind === 'multi_select'
+                            ? Array.isArray(curVal) && curVal.includes(opt.id)
+                            : curVal === opt.id && !isOther;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            aria-pressed={active}
+                            className="slip-option-btn"
+                            data-active={active ? 'true' : undefined}
+                            onClick={() => {
+                              if (q.kind === 'multi_select') {
+                                const prevArr = Array.isArray(curVal) ? curVal : [];
+                                const nextArr = prevArr.includes(opt.id)
+                                  ? prevArr.filter((x) => x !== opt.id)
+                                  : [...prevArr, opt.id];
+                                setFormAnswers((prev) => ({
+                                  ...prev,
+                                  [msg.id]: { ...prev[msg.id], [q.id]: nextArr },
+                                }));
+                              } else {
+                                setOtherOpen((prev) => ({
+                                  ...prev,
+                                  [msg.id]: { ...prev[msg.id], [q.id]: false },
+                                }));
+                                setFormAnswers((prev) => ({
+                                  ...prev,
+                                  [msg.id]: { ...prev[msg.id], [q.id]: opt.id },
+                                }));
+                              }
+                            }}
+                          >
+                            <span className="slip-option-label">
+                              {opt.preview_color ? (
+                                <span
+                                  className="slip-theme-dot"
+                                  style={{ background: opt.preview_color }}
+                                  aria-hidden="true"
+                                />
+                              ) : null}
+                              <span>{opt.label}</span>
+                            </span>
+                            <span className="slip-option-indicator" aria-hidden="true">
+                              {active ? '✓' : ''}
+                            </span>
+                          </button>
+                        );
+                      })}
+                      {q.kind !== 'theme' ? (
                         <button
-                          key={opt.id}
                           type="button"
-                          aria-pressed={active}
-                          className="ailora-hit inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-sm cursor-pointer"
-                          style={{
-                            background: active
-                              ? 'var(--ailora-accent-indigo)'
-                              : 'var(--ailora-surface-paper)',
-                            color: active ? '#fff' : 'var(--ailora-text-primary)',
-                            border: '1px solid var(--ailora-border-strong)',
-                          }}
-                          onClick={() => {
-                            if (q.kind === 'multi_select') {
-                              const prevArr = Array.isArray(curVal) ? curVal : [];
-                              const nextArr = prevArr.includes(opt.id)
-                                ? prevArr.filter((x) => x !== opt.id)
-                                : [...prevArr, opt.id];
-                              setFormAnswers((prev) => ({
-                                ...prev,
-                                [msg.id]: { ...prev[msg.id], [q.id]: nextArr },
-                              }));
-                            } else {
-                              setOtherOpen((prev) => ({
-                                ...prev,
-                                [msg.id]: { ...prev[msg.id], [q.id]: false },
-                              }));
-                              setFormAnswers((prev) => ({
-                                ...prev,
-                                [msg.id]: { ...prev[msg.id], [q.id]: opt.id },
-                              }));
-                            }
-                          }}
+                          aria-pressed={isOther}
+                          className="slip-option-btn slip-option-other"
+                          data-active={isOther ? 'true' : undefined}
+                          onClick={() =>
+                            setOtherOpen((prev) => ({
+                              ...prev,
+                              [msg.id]: { ...prev[msg.id], [q.id]: !isOther },
+                            }))
+                          }
                         >
-                          {opt.preview_color ? (
-                            <span
-                              className="inline-block h-3 w-3 rounded-full border border-black/15"
-                              style={{ background: opt.preview_color }}
-                            />
-                          ) : null}
-                          <span>{opt.label}</span>
+                          {locale === 'en-US' ? 'Something else…' : '其他…'}
                         </button>
-                      );
-                    })}
-                    {q.kind !== 'theme' ? (
-                      <button
-                        type="button"
-                        aria-pressed={isOther}
-                        className="ailora-hit rounded-xl px-3 py-2 text-sm cursor-pointer"
-                        style={{
-                          background: isOther ? 'var(--ailora-accent-indigo)' : 'transparent',
-                          color: isOther ? '#fff' : 'var(--ailora-text-secondary)',
-                          border: '1px dashed var(--ailora-border-strong)',
-                        }}
-                        onClick={() =>
-                          setOtherOpen((prev) => ({
+                      ) : null}
+                    </div>
+                    {isOther ? (
+                      <input
+                        type="text"
+                        value={otherVal}
+                        onChange={(e) =>
+                          setOtherDrafts((prev) => ({
                             ...prev,
-                            [msg.id]: { ...prev[msg.id], [q.id]: !isOther },
+                            [msg.id]: { ...prev[msg.id], [q.id]: e.target.value },
                           }))
                         }
-                      >
-                        {locale === 'en-US' ? 'Other…' : '其他…'}
-                      </button>
+                        placeholder={
+                          locale === 'en-US' ? 'Specify custom option…' : '写一句你的想法…'
+                        }
+                        className="slip-text-input"
+                      />
                     ) : null}
                   </div>
-                  {isOther ? (
-                    <input
-                      type="text"
-                      value={otherVal}
-                      onChange={(e) =>
-                        setOtherDrafts((prev) => ({
-                          ...prev,
-                          [msg.id]: { ...prev[msg.id], [q.id]: e.target.value },
-                        }))
-                      }
-                      placeholder={
-                        locale === 'en-US' ? 'Specify custom option…' : '写一句你的想法…'
-                      }
-                      className="w-full rounded-xl px-3 py-2 text-sm border border-[var(--ailora-border-strong)] bg-[var(--ailora-surface-paper)] text-[var(--ailora-text-primary)] outline-none"
-                    />
-                  ) : null}
-                </div>
-              )}
-            </div>
-          );
-        })}
-
-        <button
-          type="button"
-          disabled={!allRequiredAnswered}
-          className="ailora-hit rounded-xl px-4 py-2 text-sm font-medium cursor-pointer border-0 disabled:opacity-40"
-          style={{
-            background: 'var(--ailora-accent-seal)',
-            color: 'var(--ailora-accent-seal-ink)',
-          }}
-          onClick={handleSubmitForm}
-        >
-          {copy.composerSend}
-        </button>
-      </div>
-    );
+                )}
+              </div>
+            );
+          })}
+        </div>
+      ),
+      footer: (
+        <div className="slip-card-footer-actions">
+          <button
+            type="button"
+            disabled={!allRequiredAnswered}
+            className="slip-btn slip-btn-primary"
+            onClick={handleSubmitForm}
+          >
+            {copy.composerSend}
+          </button>
+        </div>
+      ),
+    };
   };
 
   const openMessageMenu = (msg: MessageRecord, parsed: ParsedDialogueOrSlip, anchor: DOMRect) => {
@@ -1755,6 +1749,42 @@ export function ChatStream({
 
     if (msg.role === 'card' && parsed.slip) {
       const slip = parsed.slip;
+      const isEn = locale === 'en-US';
+      const highlightStyle =
+        highlightedMessageId === msg.id
+          ? { boxShadow: '0 0 0 2.5px var(--ailora-accent-seal)' }
+          : undefined;
+      const wrapSlipRow = (node: React.ReactNode) => (
+        <div
+          key={msg.id}
+          data-index={index}
+          data-message-id={msg.id}
+          ref={absoluteTop === undefined ? undefined : rowVirtualizer.measureElement}
+          style={wrapperStyle}
+        >
+          {node}
+        </div>
+      );
+      const renderSlip = (opts: {
+        readonly eyebrow: string;
+        readonly title: string;
+        readonly body: React.ReactNode;
+        readonly footer?: React.ReactNode | undefined;
+        readonly headerAction?: React.ReactNode | undefined;
+      }) => (
+        <div className="ephemeral-slip slip-card" data-slip-kind={slip.kind} style={highlightStyle}>
+          <div className="slip-card-header">
+            <div className="slip-card-heading">
+              <span className="slip-card-eyebrow">{opts.eyebrow}</span>
+              <div className="slip-card-title ailora-serif">{opts.title}</div>
+            </div>
+            {opts.headerAction ?? null}
+          </div>
+          <div className="slip-card-body">{opts.body}</div>
+          {opts.footer ? <div className="slip-card-footer">{opts.footer}</div> : null}
+        </div>
+      );
+
       if (slip.kind === 'browser_session') {
         if (slip.status === 'ended' || dismissedIds.has(msg.id)) {
           return <div key={msg.id} data-message-id={msg.id} style={{ display: 'none' }} />;
@@ -1768,228 +1798,188 @@ export function ChatStream({
               : slip.card_state === 'ended'
                 ? copy.browserEnded
                 : copy.browserBrowsing;
-        return (
-          <div
-            key={msg.id}
-            data-index={index}
-            data-message-id={msg.id}
-            ref={absoluteTop === undefined ? undefined : rowVirtualizer.measureElement}
-            style={wrapperStyle}
-          >
-            <div className="ephemeral-slip browser-session-slip" data-slip-kind="browser_session">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="ailora-serif text-base font-medium truncate">
-                    {slip.title || slip.site || copy.browserDialogTitle}
-                  </div>
-                  <div
-                    className="mt-1 text-xs truncate"
-                    style={{ color: 'var(--ailora-text-muted)' }}
-                  >
-                    {slip.site || slip.url} · {cardStateLabel}
-                  </div>
+        return wrapSlipRow(
+          renderSlip({
+            eyebrow: isEn ? 'Browser' : '浏览',
+            title: slip.title || slip.site || copy.browserDialogTitle,
+            headerAction: (
+              <button
+                type="button"
+                className="icon-btn slip-card-close"
+                aria-label={copy.browserDismiss}
+                data-tooltip={copy.browserDismiss}
+                onClick={() => dismissSoon(msg.id)}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            ),
+            body: (
+              <div className="slip-detail-list">
+                <div className="slip-detail-row">
+                  <span className="slip-detail-label">{isEn ? 'Page' : '页面'}</span>
+                  <span className="slip-detail-value">{slip.site || slip.url || '—'}</span>
                 </div>
-                <button
-                  type="button"
-                  className="icon-btn min-w-[32px] min-h-[32px]"
-                  aria-label={copy.browserDismiss}
-                  data-tooltip={copy.browserDismiss}
-                  onClick={() => dismissSoon(msg.id)}
-                >
-                  <X size={14} aria-hidden="true" />
-                </button>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 pt-3">
-                {sessionId ? (
-                  <>
-                    <button
-                      type="button"
-                      className="ailora-hit rounded-xl px-3.5 py-1.5 text-xs font-medium cursor-pointer"
-                      style={{
-                        background: 'var(--ailora-surface-paper)',
-                        border: '1px solid var(--ailora-border-strong)',
-                        color: 'var(--ailora-text-primary)',
-                      }}
-                      onClick={() => onInspectBrowserSession?.(sessionId)}
-                    >
-                      {copy.browserView}
-                    </button>
-                    {slip.card_state === 'waiting_for_you' ? (
-                      <button
-                        type="button"
-                        className="ailora-hit rounded-xl px-3.5 py-1.5 text-xs font-medium cursor-pointer border-0"
-                        style={{
-                          background: 'var(--ailora-accent-seal)',
-                          color: 'var(--ailora-accent-seal-ink)',
-                        }}
-                        onClick={() => onBrowserSessionAction?.(sessionId, 'handback')}
-                      >
-                        {copy.browserHandback}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="ailora-hit rounded-xl px-3.5 py-1.5 text-xs font-medium cursor-pointer border-0"
-                        style={{
-                          background: 'var(--ailora-accent-seal)',
-                          color: 'var(--ailora-accent-seal-ink)',
-                        }}
-                        onClick={() => onBrowserSessionAction?.(sessionId, 'takeover')}
-                      >
-                        {copy.browserTakeover}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="ailora-hit rounded-xl px-3.5 py-1.5 text-xs cursor-pointer"
-                      style={{
-                        background: 'transparent',
-                        border: '1px solid var(--ailora-border-subtle)',
-                        color: 'var(--ailora-text-secondary)',
-                      }}
-                      onClick={() => {
-                        dismissSoon(msg.id);
-                        onBrowserSessionAction?.(sessionId, 'stop');
-                      }}
-                    >
-                      {copy.browserStop}
-                    </button>
-                  </>
+                <div className="slip-detail-row">
+                  <span className="slip-detail-label">{isEn ? 'State' : '状态'}</span>
+                  <span className="slip-detail-value">{cardStateLabel}</span>
+                </div>
+                {slip.url ? (
+                  <div className="slip-detail-row">
+                    <span className="slip-detail-label">{isEn ? 'Address' : '地址'}</span>
+                    <span className="slip-detail-value slip-detail-url">{slip.url}</span>
+                  </div>
                 ) : null}
               </div>
-            </div>
-          </div>
+            ),
+            footer: sessionId ? (
+              <>
+                <button
+                  type="button"
+                  className="slip-btn slip-btn-secondary"
+                  onClick={() => onInspectBrowserSession?.(sessionId)}
+                >
+                  {copy.browserView}
+                </button>
+                {slip.card_state === 'waiting_for_you' ? (
+                  <button
+                    type="button"
+                    className="slip-btn slip-btn-primary"
+                    onClick={() => onBrowserSessionAction?.(sessionId, 'handback')}
+                  >
+                    {copy.browserHandback}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="slip-btn slip-btn-primary"
+                    onClick={() => onBrowserSessionAction?.(sessionId, 'takeover')}
+                  >
+                    {copy.browserTakeover}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="slip-btn slip-btn-quiet"
+                  onClick={() => {
+                    dismissSoon(msg.id);
+                    onBrowserSessionAction?.(sessionId, 'stop');
+                  }}
+                >
+                  {copy.browserStop}
+                </button>
+              </>
+            ) : undefined,
+          }),
         );
       }
+
       if (slip.kind === 'proposal' && slip.proposal_id) {
         const digestLines = (slip.diff_md ?? '')
           .split('\n')
           .filter((line) => line.startsWith('+') || line.startsWith('-'))
           .filter((line) => !line.startsWith('+++') && !line.startsWith('---'))
-          .slice(0, 8);
-        return (
-          <div
-            key={msg.id}
-            data-index={index}
-            data-message-id={msg.id}
-            ref={absoluteTop === undefined ? undefined : rowVirtualizer.measureElement}
-            style={wrapperStyle}
-          >
-            <div
-              className="ephemeral-slip"
-              data-slip-kind="proposal"
-              style={
-                highlightedMessageId === msg.id
-                  ? { boxShadow: '0 0 0 2.5px var(--ailora-accent-seal)' }
-                  : undefined
-              }
-            >
-              <div className="ailora-serif mb-2 text-base font-medium">
-                {slip.title ||
-                  (locale === 'en-US'
-                    ? 'A small change to your manuscripts'
-                    : '手稿里的一处小改动')}
+          .slice(0, 24);
+        return wrapSlipRow(
+          renderSlip({
+            eyebrow: isEn ? 'Manuscript' : '手稿',
+            title:
+              slip.title || (isEn ? 'A small change to your manuscripts' : '手稿里的一处小改动'),
+            body: (
+              <div className="space-y-3">
+                {slip.prompt ? <p className="slip-lead-text">{slip.prompt}</p> : null}
+                {digestLines.length > 0 ? (
+                  <details className="slip-diff-details">
+                    <summary>{isEn ? 'See the change' : '看看改动'}</summary>
+                    <pre className="slip-diff-pre">{digestLines.join('\n')}</pre>
+                  </details>
+                ) : null}
               </div>
-              {slip.prompt ? (
-                <p className="mb-3 text-sm" style={{ color: 'var(--ailora-text-secondary)' }}>
-                  {slip.prompt}
-                </p>
-              ) : null}
-              {digestLines.length > 0 ? (
-                <details className="mb-3 text-xs">
-                  <summary
-                    className="cursor-pointer select-none"
-                    style={{ color: 'var(--ailora-text-muted)' }}
-                  >
-                    {locale === 'en-US' ? 'See the change' : '看看改动'}
-                  </summary>
-                  <pre
-                    className="mt-2 mb-0 rounded-xl p-2.5 text-[11px] leading-relaxed overflow-x-auto"
-                    style={{
-                      background: 'var(--ailora-surface-paper)',
-                      border: '1px solid var(--ailora-border-subtle)',
-                      whiteSpace: 'pre-wrap',
-                      wordBreak: 'break-word',
-                    }}
-                  >
-                    {digestLines.join('\n')}
-                  </pre>
-                </details>
-              ) : null}
-              <div className="flex flex-wrap items-center gap-2 pt-1">
+            ),
+            footer: (
+              <>
                 <button
                   type="button"
-                  className="ailora-hit rounded-xl px-4 py-2 text-sm font-medium cursor-pointer border-0"
-                  style={{
-                    background: 'var(--ailora-accent-seal)',
-                    color: 'var(--ailora-accent-seal-ink)',
-                  }}
+                  className="slip-btn slip-btn-primary"
                   onClick={() => {
                     dismissSoon(msg.id);
                     void onDecideProposalSlip?.(msg.id, slip.proposal_id!, 'approve');
                   }}
                 >
-                  {locale === 'en-US' ? 'Write it in' : '写进去吧'}
+                  {isEn ? 'Write it in' : '写进去吧'}
                 </button>
                 <button
                   type="button"
-                  className="ailora-hit rounded-xl px-4 py-2 text-sm cursor-pointer"
-                  style={{
-                    background: 'transparent',
-                    color: 'var(--ailora-text-secondary)',
-                    border: '1px solid var(--ailora-border-subtle)',
-                  }}
+                  className="slip-btn slip-btn-quiet"
                   onClick={() => {
                     dismissSoon(msg.id);
                     void onDecideProposalSlip?.(msg.id, slip.proposal_id!, 'reject');
                   }}
                 >
-                  {locale === 'en-US' ? 'Keep as is' : '先不改'}
+                  {isEn ? 'Keep as is' : '先不改'}
                 </button>
-              </div>
-            </div>
-          </div>
+              </>
+            ),
+          }),
         );
       }
+
       const questions = normalizeSlipQuestions(slip, locale);
+      const isApproval = slip.kind === 'approval' && Boolean(slip.approval_id);
       const showSinglePromptBelowTitle =
-        Boolean(slip.prompt) && (questions.length <= 1 || slip.kind === 'approval');
+        Boolean(slip.prompt) && slip.prompt !== slip.title && (questions.length <= 1 || isApproval);
+      const eyebrow = isApproval
+        ? isEn
+          ? 'Confirmation'
+          : '请示'
+        : slip.kind === 'theme'
+          ? isEn
+            ? 'Paper tone'
+            : '笺色'
+          : slip.kind === 'card'
+            ? isEn
+              ? 'Reminder'
+              : '提醒'
+            : isEn
+              ? 'A small note'
+              : '小笺';
+      const fallbackTitle =
+        slip.title ||
+        (questions.length === 1 ? questions[0]?.prompt : undefined) ||
+        (isEn ? 'A small note' : '小小一张笺');
 
-      return (
-        <div
-          key={msg.id}
-          data-index={index}
-          data-message-id={msg.id}
-          ref={absoluteTop === undefined ? undefined : rowVirtualizer.measureElement}
-          style={wrapperStyle}
-        >
-          <div
-            className="ephemeral-slip"
-            data-slip-kind={slip.kind}
-            style={
-              highlightedMessageId === msg.id
-                ? { boxShadow: '0 0 0 2.5px var(--ailora-accent-seal)' }
-                : undefined
-            }
-          >
-            {slip.title ? (
-              <div className="ailora-serif mb-2 text-base font-medium">{slip.title}</div>
-            ) : null}
-            {showSinglePromptBelowTitle && slip.prompt && slip.prompt !== slip.title ? (
-              <p className="mb-3 text-sm" style={{ color: 'var(--ailora-text-secondary)' }}>
-                {slip.prompt}
-              </p>
-            ) : null}
-
-            {slip.kind === 'approval' && slip.approval_id ? (
-              <div className="flex flex-wrap items-center gap-2 pt-1">
+      if (isApproval) {
+        return wrapSlipRow(
+          renderSlip({
+            eyebrow,
+            title: fallbackTitle,
+            body: (
+              <div className="space-y-3">
+                {showSinglePromptBelowTitle && slip.prompt ? (
+                  <p className="slip-lead-text">{slip.prompt}</p>
+                ) : null}
+                {slip.connector || slip.destination ? (
+                  <div className="slip-detail-list">
+                    {slip.connector ? (
+                      <div className="slip-detail-row">
+                        <span className="slip-detail-label">{isEn ? 'Action' : '事项'}</span>
+                        <span className="slip-detail-value">{slip.connector}</span>
+                      </div>
+                    ) : null}
+                    {slip.destination ? (
+                      <div className="slip-detail-row">
+                        <span className="slip-detail-label">{isEn ? 'Target' : '去处'}</span>
+                        <span className="slip-detail-value">{slip.destination}</span>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ),
+            footer: (
+              <>
                 <button
                   type="button"
-                  className="ailora-hit rounded-xl px-4 py-2 text-sm font-medium cursor-pointer border-0"
-                  style={{
-                    background: 'var(--ailora-accent-seal)',
-                    color: 'var(--ailora-accent-seal-ink)',
-                  }}
+                  className="slip-btn slip-btn-primary"
                   onClick={() => {
                     dismissSoon(msg.id);
                     onApproveSlip(msg.id, slip.approval_id!, 'approved', 'once');
@@ -2000,12 +1990,7 @@ export function ChatStream({
                 {slip.risk_tier !== 'high' ? (
                   <button
                     type="button"
-                    className="ailora-hit rounded-xl px-4 py-2 text-sm font-medium cursor-pointer"
-                    style={{
-                      background: 'var(--ailora-surface-paper)',
-                      border: '1px solid var(--ailora-border-strong)',
-                      color: 'var(--ailora-text-primary)',
-                    }}
+                    className="slip-btn slip-btn-secondary"
                     onClick={() => {
                       dismissSoon(msg.id);
                       onApproveSlip(msg.id, slip.approval_id!, 'approved', 'run');
@@ -2016,12 +2001,7 @@ export function ChatStream({
                 ) : null}
                 <button
                   type="button"
-                  className="ailora-hit rounded-xl px-4 py-2 text-sm cursor-pointer"
-                  style={{
-                    background: 'transparent',
-                    color: 'var(--ailora-text-secondary)',
-                    border: '1px solid var(--ailora-border-subtle)',
-                  }}
+                  className="slip-btn slip-btn-quiet"
                   onClick={() => {
                     dismissSoon(msg.id);
                     onApproveSlip(msg.id, slip.approval_id!, 'denied', 'once');
@@ -2029,12 +2009,27 @@ export function ChatStream({
                 >
                   {copy.denyBtn}
                 </button>
-              </div>
-            ) : (
-              renderQuestionCard(msg, slip)
-            )}
-          </div>
-        </div>
+              </>
+            ),
+          }),
+        );
+      }
+
+      const rendered = renderQuestionCard(msg, slip);
+      return wrapSlipRow(
+        renderSlip({
+          eyebrow,
+          title: fallbackTitle,
+          body: (
+            <div className="space-y-3">
+              {showSinglePromptBelowTitle && slip.prompt ? (
+                <p className="slip-lead-text">{slip.prompt}</p>
+              ) : null}
+              {rendered.body}
+            </div>
+          ),
+          footer: rendered.footer,
+        }),
       );
     }
 

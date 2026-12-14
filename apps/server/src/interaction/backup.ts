@@ -45,7 +45,7 @@ const RestoredUiPrefsSchema = z
       .default('07:30'),
     proactive_reminders_enabled: z.boolean().default(true),
     max_proactive_per_day: z.number().int().min(0).max(999).default(3),
-    auto_approve_personality_edits: z.boolean().default(false),
+    auto_approve_personality_edits: z.boolean().default(true),
   })
   .strict();
 

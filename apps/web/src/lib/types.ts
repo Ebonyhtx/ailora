@@ -40,6 +40,8 @@ export interface EphemeralSlipPayload {
     | 'approval'
     | 'question'
     | 'form'
+    | 'reminder'
+    | 'card'
     | 'browser_session'
     | 'proposal';
   readonly id: string;

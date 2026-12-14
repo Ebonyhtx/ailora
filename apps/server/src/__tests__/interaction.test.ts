@@ -1366,7 +1366,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
     }
   });
 
-  it('gives the model fixed history timestamps and resolves reply-quote time from the durable ledger', async () => {
+  it('keeps timestamps out of model history and reply quotes while recall_messages stays available', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ailora-msg-time-'));
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     runMigrations(db);
@@ -1449,13 +1449,14 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       });
       expect(turn.kind).toBe('direct_reply');
 
-      // Both earlier turns keep an absolute local time in the model-facing history.
-      expect(capturedPrompt).toContain('[2026-03-01 09:30]');
-      expect(capturedPrompt).toContain('[2026-03-01 09:31]');
-      // The replied-to message carries its ledger id, UTC instant and local time.
+      // Model-facing history deliberately carries no per-message timestamps; recall_messages
+      // is the only way to look up when something was said.
+      expect(capturedPrompt).not.toContain('[2026-03-01 09:30]');
+      expect(capturedPrompt).not.toContain('[2026-03-01 09:31]');
+      expect(capturedPrompt).not.toContain('local_time=');
+      expect(capturedPrompt).not.toContain('created_at=');
+      // The replied-to message carries its ledger id without timestamp noise.
       expect(capturedPrompt).toContain('message_id=\\"m_hist_user\\"');
-      expect(capturedPrompt).toContain('created_at=\\"2026-03-01T01:30:00.000Z\\"');
-      expect(capturedPrompt).toContain('local_time=\\"2026-03-01 09:30\\"');
       expect(capturedPrompt).toContain('我上一条是什么时候发的？');
     } finally {
       db.close();

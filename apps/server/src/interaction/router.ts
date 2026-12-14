@@ -29,6 +29,7 @@ import {
   type MessageQuote,
 } from './agent-core.js';
 import { resolveLegacySemanticRoute } from './legacy-semantic-router.js';
+import { createReplyStreamSanitizer, stripReplyTimestamps } from './reply-hygiene.js';
 import { toolRequiresRecordedRun, toolsForProfile } from './tool-metadata.js';
 import { createInteractionAgentTools, type DeferredTurnCard } from './tools.js';
 import { resolveTurnControl } from './turn-control.js';
@@ -368,12 +369,7 @@ export class DualModeTurnRouter {
         ...resolvedAttachments.map((a) => `[${a.title}]`),
       ].join(' ');
 
-    const quoteTimeZone =
-      (
-        this.db.prepare('SELECT timezone FROM user_state WHERE id = 1').get() as
-          { timezone?: string } | undefined
-      )?.timezone ?? 'UTC';
-    const quoteBlock = buildQuotedMessageBlock(this.db, input.threadId, input.quote, quoteTimeZone);
+    const quoteBlock = buildQuotedMessageBlock(this.db, input.threadId, input.quote);
     const userMsg = this.insertMessage(
       input.threadId,
       'user',
@@ -815,8 +811,9 @@ export class DualModeTurnRouter {
         abortSignal: abortController.signal,
       });
 
-      for await (const delta of handle.textStream) {
-        if (abortController.signal.aborted) break;
+      const sanitizer = createReplyStreamSanitizer();
+      const emitVisibleDelta = (delta: string) => {
+        if (!delta || abortController.signal.aborted) return;
         if (chunkSeq === 0) {
           this.wsHub?.emitPresence('working', new Date().toISOString());
         }
@@ -837,12 +834,18 @@ export class DualModeTurnRouter {
           .prepare('UPDATE active_streams SET last_seq = ?, updated_at = ? WHERE stream_id = ?')
           .run(chunkSeq + 1, new Date().toISOString(), streamId);
         chunkSeq += 1;
+      };
+
+      for await (const delta of handle.textStream) {
+        if (abortController.signal.aborted) break;
+        emitVisibleDelta(sanitizer.push(delta));
       }
+      emitVisibleDelta(sanitizer.flush());
 
       if (!abortController.signal.aborted) {
         const finalized = await handle.finalize();
         if (!replyText && finalized.text) {
-          replyText = finalized.text;
+          replyText = stripReplyTimestamps(finalized.text);
           const buf = this.activeStreamBuffers.get(input.threadId);
           if (buf && buf.streamId === streamId) {
             buf.text = replyText;
@@ -867,7 +870,7 @@ export class DualModeTurnRouter {
             abortSignal: abortController.signal,
           });
           if (repaired && repaired !== replyText) {
-            replyText = repaired;
+            replyText = stripReplyTimestamps(repaired);
             const buf = this.activeStreamBuffers.get(input.threadId);
             if (buf && buf.streamId === streamId) buf.text = replyText;
             this.wsHub?.broadcastFrame({

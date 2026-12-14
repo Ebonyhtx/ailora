@@ -65,16 +65,16 @@ export function MemoryRhythmSection({
         return {
           title: isEn ? 'Let Ailora get to know you' : '让 Ailora 慢慢熟悉你',
           body: isEn
-            ? 'Once on, what she learns about you in daily company is written straight into “About You” and “Temperament” without a card each time. “Memory” and “Self” keep updating as usual.'
-            : '开启后，相处中慢慢了解到的你，会直接写进「关于你」和「心性」，不再每次都递卡片询问。「记忆」和「自述」的更新照常进行，不受影响。',
+            ? 'Once on, what she learns about you in daily company is written straight into “About You”, “Temperament”, and “Self” without a card each time. “Memory” keeps updating as usual.'
+            : '开启后，相处中慢慢了解到的你，会直接写进「关于你」「心性」和「自述」，不再每次都递卡片询问。「记忆」的更新照常进行，不受影响。',
           confirmLabel: isEn ? 'Turn on' : '确认开启',
         };
       }
       return {
         title: isEn ? 'Turn off getting to know you?' : '先关掉「慢慢熟悉你」？',
         body: isEn
-          ? 'Once off, changes to “About You” or “Temperament” come back as a card in the conversation and wait for your nod. What is already written stays as it is.'
-          : '关闭后，想改动「关于你」或「心性」时，Ailora 会重新在消息里递上卡片，等你点头之后再写。已经写下的内容都会原样留着。',
+          ? 'Once off, changes to “About You”, “Temperament”, or “Self” come back as a card in the conversation and wait for your nod. What is already written stays as it is.'
+          : '关闭后，想改动「关于你」「心性」或「自述」时，Ailora 会重新在消息里递上卡片，等你点头之后再写。已经写下的内容都会原样留着。',
         confirmLabel: isEn ? 'Turn off' : '确认关闭',
       };
     }
@@ -130,8 +130,8 @@ export function MemoryRhythmSection({
             style={{ color: 'var(--ailora-text-muted)' }}
           >
             {isEn
-              ? 'What she learns about you can go into “About You” and “Temperament” without asking each time.'
-              : '相处里慢慢了解到的你，会悄悄写进「关于你」和「心性」，不用每次都先来问一声。'}
+              ? 'What she learns about you can go into “About You”, “Temperament”, and “Self” without asking each time.'
+              : '相处里慢慢了解到的你，会悄悄写进「关于你」「心性」和「自述」，不用每次都先来问一声。'}
           </div>
         </div>
         <button

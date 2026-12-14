@@ -101,7 +101,7 @@ node scripts/e2e-live.mjs --mode=smoke   # 12/12，0 console/page errors
 - Node 24 LTS（仓库锁定 `.nvmrc`），pnpm 10。
 - 数据库是 `node:sqlite` + FTS5；没有 Postgres/Redis/外部向量库。
 - `pnpm dev` 起开发服务；E2E 会自起隔离实例，不需要手工造数据。
-- 当前测试基线：server 19 suites / 113 tests（含 Wave 5 `wave5-browser-hardening.test.ts` 10 tests），web 3 suites / 24 tests，core 4 tests，broker 2 suites / 4 tests（3 pass + 1 个需本机 Docker daemon 的 `node --version` 集成测试，缺环境时 skip），`pnpm verify` 全绿，E2E 12/12。
+- 当前测试基线：server 19 suites / 114 tests（含 Wave 5 `wave5-browser-hardening.test.ts` 10 tests），web 3 suites / 24 tests，core 4 tests，broker 2 suites / 4 tests（3 pass + 1 个需本机 Docker daemon 的 `node --version` 集成测试，缺环境时 skip），`pnpm verify` 全绿，E2E 12/12。
 
 ---
 
@@ -124,7 +124,7 @@ node scripts/e2e-live.mjs --mode=smoke   # 12/12，0 console/page errors
 | “删掉对话就删掉记忆” | 删对话不抹掉蒸馏后的 claims；UI 必须如实说明。 |
 | “应用恢复后应该自动回到书签栏” | 恢复必须保持删除前的 PIN 状态：原来钉着就钉着，原来没钉就不钉。 |
 | “审批可以从聊天文本或工具输出里解析” | 不可以。决定只能来自 `POST /api/approvals/:id/decide` 的已认证带外请求。 |
-| “消息流应该显示每条消息时间” | UI 不显示逐条时间；模型通过历史前缀与只读 `recall_messages` 知道时间。 |
+| “消息流应该显示每条消息时间” | UI 不显示逐条时间；模型历史也不带时间前缀，只在需要时通过只读 `recall_messages` 查询。 |
 | “先把功能堆上去，文档以后再补” | 文档与门禁是交付的一部分；未验证的声明会被 `check-public-repo` / 评审打回。 |
 
 ---
