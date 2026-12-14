@@ -1347,6 +1347,54 @@ async function main() {
             }
           }
         }
+        const identityAside = page.locator('aside[aria-label="Companion Panel"]');
+        const identityTrigger = page.locator('#topCompanionTrigger').first();
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          if ((await identityAside.getAttribute('data-open')) === 'true') break;
+          if (await identityTrigger.isVisible().catch(() => false)) {
+            await identityTrigger.click();
+            await page.waitForTimeout(280);
+          }
+        }
+        if ((await identityAside.getAttribute('data-open')) === 'true') {
+          const openIdentityAside = page.locator(
+            'aside[aria-label="Companion Panel"][data-open="true"]',
+          );
+          const personalityTab = openIdentityAside
+            .getByRole('tab', { name: /性格|Personality/ })
+            .first();
+          if (await personalityTab.isVisible().catch(() => false)) {
+            await personalityTab.click();
+            await page.waitForTimeout(180);
+            const userDocButton = openIdentityAside
+              .locator('button')
+              .filter({ hasText: /关于你|About You/ })
+              .first();
+            if (await userDocButton.isVisible().catch(() => false)) {
+              await userDocButton.click();
+              const detailDialog = page.locator('dialog.ailora-dialog-wide[open]');
+              await detailDialog.waitFor({ state: 'visible', timeout: 5_000 });
+              const identityText = await detailDialog.innerText();
+              if (
+                identityText.includes('[preference]') ||
+                identityText.includes('<!--') ||
+                identityText.includes('clm_')
+              ) {
+                throw new Error('Identity note modal leaked internal memory markers');
+              }
+              await page.waitForTimeout(260);
+              await page.screenshot({
+                path: join(screenshotsDir, 'S10-08b-identity-user.png'),
+              });
+              await detailDialog.locator('button[aria-label="收合"]').click();
+              await page.waitForTimeout(180);
+            }
+          }
+          if ((await openIdentityAside.getAttribute('data-open')) === 'true') {
+            await openIdentityAside.locator('button[aria-label="收合"]').click();
+            await page.waitForTimeout(220);
+          }
+        }
         await page.locator('#chatScroll').waitFor({ state: 'visible' });
         const scrollTopBefore = await page.evaluate(
           () => document.querySelector('#chatScroll')?.scrollTop ?? 0,
