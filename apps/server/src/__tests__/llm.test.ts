@@ -833,3 +833,91 @@ describe('apps/server Gateway protocols, capability matrix, caching & scenario r
     expect(sliced).not.toContain('\uFFFD');
   });
 });
+
+describe('apps/server ModelGateway Anthropic prompt standardization', () => {
+  it('accepts cache-hinted system messages on Anthropic-protocol routes for streamText and generateText', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const tv = createTempVault();
+    try {
+      runMigrations(db);
+      tv.vault.setSecret('cred://deepseek', 'sk-test-deepseek');
+      const gateway = new ModelGateway({
+        db,
+        vault: tv.vault,
+        catalog: {
+          balanced: [
+            {
+              provider: 'openai_compatible',
+              apiProtocol: 'anthropic_messages',
+              modelId: 'deepseek-flash',
+              credentialHandle: 'cred://deepseek',
+              baseUrl: 'https://api.deepseek.com/anthropic',
+              reasoningEffort: 'high',
+              inputCostPer1M: 0,
+              outputCostPer1M: 0,
+            },
+          ],
+        },
+        resolveLanguageModel: () =>
+          new MockLanguageModelV4({
+            doGenerate: async () => ({
+              content: [{ type: 'text', text: 'OK' }],
+              finishReason: { unified: 'stop', raw: 'stop' },
+              usage: {
+                inputTokens: { total: 20, noCache: 20, cacheRead: 0, cacheWrite: 0 },
+                outputTokens: { total: 2, text: 2, reasoning: 0 },
+              },
+              warnings: [],
+            }),
+            doStream: async () => ({
+              stream: simulateReadableStream({
+                chunks: [
+                  { type: 'text-start', id: 'sys1' },
+                  { type: 'text-delta', id: 'sys1', delta: 'OK' },
+                  { type: 'text-end', id: 'sys1' },
+                  {
+                    type: 'finish',
+                    finishReason: { unified: 'stop', raw: 'stop' },
+                    usage: {
+                      inputTokens: { total: 20, noCache: 20, cacheRead: 0, cacheWrite: 0 },
+                      outputTokens: { total: 2, text: 2, reasoning: 0 },
+                    },
+                  },
+                ],
+              }),
+            }),
+          }),
+      });
+
+      const longSystem = 'S'.repeat(1500);
+      const messages = [{ role: 'user' as const, content: '你好' }];
+      const streamHandle = await gateway.streamText({
+        tier: 'balanced',
+        scenario: 'dialogue',
+        plane: 'interaction',
+        traceId: 'tr-sys-stream',
+        cacheKey: 'ck_sys_stream',
+        system: longSystem,
+        messages,
+      });
+      let streamed = '';
+      for await (const delta of streamHandle.textStream) streamed += delta;
+      await streamHandle.finalize();
+      expect(streamed).toBe('OK');
+
+      const generated = await gateway.generateText({
+        tier: 'balanced',
+        scenario: 'dialogue',
+        plane: 'interaction',
+        traceId: 'tr-sys-generate',
+        cacheKey: 'ck_sys_generate',
+        system: longSystem,
+        messages,
+      });
+      expect(generated.text).toBe('OK');
+    } finally {
+      tv.cleanup();
+      db.close();
+    }
+  });
+});

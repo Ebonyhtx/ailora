@@ -885,6 +885,7 @@ export class ModelGateway {
               ...(hinted.messages && hinted.messages.length > 0
                 ? { messages: hinted.messages }
                 : { prompt: req.prompt ?? '' }),
+              allowSystemInMessages: true,
               maxRetries: 0,
               ...(hinted.system !== undefined ? { system: hinted.system } : {}),
               ...(req.tools !== undefined
@@ -1056,6 +1057,7 @@ export class ModelGateway {
         ...(hinted.messages && hinted.messages.length > 0
           ? { messages: hinted.messages }
           : { prompt: req.prompt ?? '' }),
+        allowSystemInMessages: true,
         maxRetries: 0,
         ...(hinted.system !== undefined ? { system: hinted.system } : {}),
         ...(req.tools !== undefined
@@ -1076,7 +1078,12 @@ export class ModelGateway {
     };
 
     const allowReplacement = requestMentionsReplacementChar(req.messages, req.prompt);
-    let activeResult = await openStream(stripFields);
+    let activeResult: Awaited<ReturnType<typeof openStream>>;
+    try {
+      activeResult = await openStream(stripFields);
+    } catch (err) {
+      throw classifyModelError(err, req.traceId);
+    }
 
     // Self-healing async iterable wrapper: catches immediate HTTP 400 body-field rejections
     // on the very first stream chunk, strips the unfit field, and retries once transparently,
@@ -1124,7 +1131,7 @@ export class ModelGateway {
                   innerIter = activeResult.textStream[Symbol.asyncIterator]();
                   continue;
                 }
-                throw err;
+                throw details.error;
               }
             }
           },

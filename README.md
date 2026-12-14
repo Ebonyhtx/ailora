@@ -75,7 +75,7 @@ pnpm install
 pnpm build          # 构建全部 workspace
 pnpm typecheck      # TypeScript 严格检查
 pnpm lint           # ESLint + Prettier
-pnpm test           # Vitest（server 111 + web 22 + packages/broker）
+pnpm test           # Vitest（server 112 + web 22 + packages/broker）
 pnpm run verify     # 公开仓脱敏、分层边界与地基规格
 pnpm e2e:smoke      # Playwright 12 场景实机验收（含 390×844 移动端）
 ```

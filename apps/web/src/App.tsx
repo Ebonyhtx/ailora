@@ -1404,17 +1404,14 @@ export function App() {
             .catch(() => undefined),
         ]);
       } catch (err) {
-        if (
-          !(err instanceof ApiRequestError) ||
-          err.retryable ||
-          err.status === 0 ||
-          err.status >= 500
-        ) {
+        const isNetworkFailure = !(err instanceof ApiRequestError) || err.status === 0;
+        if (isNetworkFailure) {
           await enqueueOffline();
         } else {
           removePendingSendMirror(mutationId);
           showTransientNote(formatLocalizedError(err, locale));
           setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
+          void loadMessagesForThread(targetThreadId, { clearStreamOnSettled: true });
         }
       } finally {
         const setForThread = activeSendMutationsByThreadRef.current.get(targetThreadId);

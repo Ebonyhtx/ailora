@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Anthropic-protocol chat turns (`apps/server/src/llm/gateway.ts`, `interaction/router.ts`, `apps/web/src/App.tsx`)**: AI SDK v7 prompt standardization now receives `allowSystemInMessages: true`, so Anthropic ephemeral-cache system messages injected by `applyProviderCacheHints` no longer fail every turn on `anthropic_messages` routes (including DeepSeek's Anthropic endpoint) with `InvalidPromptError`. Model failures during a streamed turn now persist a friendly Ailora reply instead of returning HTTP 5xx after the user message was stored, and the web client only queues offline retries for actual network failures (structured 4xx/5xx errors reload server state instead of sticking on “待送达”). Added an LLM regression test; server suite is now 19 suites / 112 tests.
 - **Model connection test error visibility (`apps/web/src/lib/errors.ts`)**: `formatLocalizedError` now maps upstream provider errors (invalid API key/401, insufficient balance/quota, rate limit/overload, invalid model/endpoint, timeout, network failure) into actionable localized messages instead of discarding English provider text behind the generic “操作未能完成，请稍后再试” fallback. Added `apps/web/src/__tests__/errors.test.ts` (4 tests); web suite is now 2 suites / 22 tests.
 
 ### Added — Architecture Reform Wave 5: Browser Matrix, Hardening & Release (ADR-0023)

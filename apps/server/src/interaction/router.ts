@@ -225,6 +225,22 @@ function resolveAttachmentMetaList(
   return results;
 }
 
+function buildTurnFailureReply(errorCode: string): string {
+  if (errorCode === 'ERR_LLM_AUTH') {
+    return '刚才模型密钥没有验证通过，这句话我先收下了。请到右上角「设置 → 模型」更新密钥后，再发我一次好吗？';
+  }
+  if (errorCode === 'ERR_LLM_RATE_LIMIT') {
+    return '模型那边这会儿有些忙，这句话我先收下了，稍等片刻再发我一次好吗？';
+  }
+  if (errorCode === 'ERR_LLM_TIMEOUT') {
+    return '刚才没能连上模型，回复没有生成出来。请检查一下网络或「设置 → 模型」里的配置，再试一次。';
+  }
+  if (errorCode === 'ERR_LLM_INVALID' || errorCode === 'ERR_LLM_UNCONFIGURED') {
+    return '模型配置好像有些不对，回复没能生成。请到「设置 → 模型」检查地址和模型名称后再试。';
+  }
+  return '刚才生成回复时出了点状况，这句话我已经收到了。稍后再试一次，或检查一下「设置 → 模型」里的配置。';
+}
+
 export class DualModeTurnRouter {
   private readonly activeThreadAbort = new Map<
     string,
@@ -1132,15 +1148,41 @@ export class DualModeTurnRouter {
       };
     } catch (error) {
       const failIso = new Date().toISOString();
+      const wasAborted = abortController.signal.aborted;
+      const errorCode = error instanceof AiloraError ? error.code : 'ERR_INTERNAL';
       withImmediateTx(this.db, () => {
         this.db
           .prepare(
-            "UPDATE active_streams SET status = 'failed', error_code = ?, updated_at = ? WHERE stream_id = ?",
+            'UPDATE active_streams SET status = ?, error_code = ?, updated_at = ? WHERE stream_id = ?',
           )
-          .run(error instanceof AiloraError ? error.code : 'ERR_INTERNAL', failIso, streamId);
+          .run(wasAborted ? 'stopped' : 'failed', wasAborted ? null : errorCode, failIso, streamId);
       });
       this.wsHub?.emitPresence('idle', failIso);
-      throw error;
+      if (wasAborted) {
+        throw error;
+      }
+      this.wsHub?.broadcastFrame({
+        kind: 'chat.delta',
+        stream_id: streamId,
+        thread_id: input.threadId,
+        chunk_seq: chunkSeq,
+        text: '',
+        done: true,
+      });
+      const replyMsg = this.insertMessage(
+        input.threadId,
+        'ailora',
+        { text: buildTurnFailureReply(errorCode) },
+        { nowIso: nextCausalIso(failIso) },
+      );
+      this.wsHub?.flushPendingEvents();
+      return {
+        deduplicated: false,
+        kind: 'direct_reply',
+        userMessage: userMsg,
+        replyMessage: replyMsg,
+        streamId,
+      };
     } finally {
       this.activeThreadAbort.delete(input.threadId);
       this.activeStreamBuffers.delete(input.threadId);
