@@ -62,8 +62,8 @@ interaction/router ── 纯聊天 ──► direct_reply（即时回答，不�
 
 ```text
 apps/server/src/
-  interaction/   网关、鉴权、对话路由、CHAT 工具、消息/收藏/备份 HTTP
-  orchestrator/  Run 状态机、SOP/DAG、调度器、checkpointer、watchdog、HybridRouter
+  interaction/   网关、鉴权、One Agent Core（`agent-core.ts`）、Turn 控制面、消息/收藏/备份 HTTP
+  orchestrator/  Run 状态机、SOP/DAG、调度器、checkpointer、watchdog、ConcurrentRunPool
   worker/        内置 peer agent 运行时、12 个通用工具、外部 adapter、SKILL 目录
   watch/         只读验收/足迹投影
   capabilities/  连接器、MCP、sandbox-broker 客户端、浏览器
@@ -101,7 +101,7 @@ node scripts/e2e-live.mjs --mode=smoke   # 12/12，0 console/page errors
 - Node 24 LTS（仓库锁定 `.nvmrc`），pnpm 10。
 - 数据库是 `node:sqlite` + FTS5；没有 Postgres/Redis/外部向量库。
 - `pnpm dev` 起开发服务；E2E 会自起隔离实例，不需要手工造数据。
-- 当前测试基线：server 14 suites / 67 tests，web 14 tests，packages+broker 5 suites，E2E 12/12。
+- 当前测试基线：server 15 suites / 76 tests，web 14 tests，packages+broker 5 suites，E2E 12/12。
 
 ---
 

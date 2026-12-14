@@ -12,7 +12,6 @@ import {
   BoundedReactRunner,
   BuiltInRunWorker,
   ConcurrentRunPool,
-  HybridRouter,
   RoutineScheduler,
   RouterSignalBus,
   RunStore,
@@ -364,7 +363,7 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
     }
   });
 
-  it('processes RouterSignalBus priority lanes/dedup/drop, HybridRouter L0/L1/L2, and ConcurrentRunPool bounds/steers', async () => {
+  it('processes RouterSignalBus priority lanes/dedup/drop, verifies SOP DAGs, and bounds ConcurrentRunPool steers', async () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     const dir = mkdtempSync(join(tmpdir(), 'ailora-pool-'));
     try {
@@ -419,130 +418,10 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
       bus.claimNext(new Date(Date.now() + 120_000).toISOString());
       expect(bus.fail(normId, 'err 3', 0)).toBe('dropped');
 
-      // 2. HybridRouter L0 / L1 / L2 + DAG cycle verification
+      // 2. SOP DAGs remain acyclic for scheduled and explicit runs
       for (const s of BUILT_IN_SOPS) {
         expect(verifySopDagAcyclic(s.spec)).toBe(true);
       }
-      const vault = new SealedVault(join(dir, 'vault.enc'));
-      vault.create('hybrid-router-test-key-1234');
-      vault.setSecret('cred://q', 'sk-q');
-
-      let routerLlmCalls = 0;
-      const gateway = new ModelGateway({
-        db,
-        vault,
-        catalog: {
-          fast_cheap: [
-            {
-              provider: 'openai',
-              modelId: 'gpt-4o-mini',
-              credentialHandle: 'cred://q',
-              inputCostPer1M: 0,
-              outputCostPer1M: 0,
-            },
-          ],
-          balanced: [
-            {
-              provider: 'openai',
-              modelId: 'gpt-4o',
-              credentialHandle: 'cred://q',
-              inputCostPer1M: 0,
-              outputCostPer1M: 0,
-            },
-          ],
-        },
-        resolveLanguageModel: () =>
-          new MockLanguageModelV4({
-            doGenerate: async () => {
-              routerLlmCalls += 1;
-              return {
-                content: [
-                  {
-                    type: 'text',
-                    text: JSON.stringify({
-                      action: 'parallel_split',
-                      adapter: 'builtin',
-                      title: 'Split Tasks',
-                      subtasks: [
-                        { title: 'Part A', intent: 'Draft section A' },
-                        { title: 'Part B', intent: 'Draft section B' },
-                      ],
-                    }),
-                  },
-                ],
-                finishReason: { unified: 'stop', raw: 'stop' },
-                usage: {
-                  inputTokens: { total: 40, noCache: 40, cacheRead: 0, cacheWrite: 0 },
-                  outputTokens: { total: 20, text: 20, reasoning: 0 },
-                },
-                warnings: [],
-              };
-            },
-          }),
-      });
-      await gateway.updateStudioConfig({
-        profiles: [
-          {
-            id: 'p_quick',
-            name: 'Quick',
-            provider: 'openai',
-            modelId: 'gpt-4o-mini',
-            credentialHandle: 'cred://q',
-            inputCostPer1M: 0,
-            outputCostPer1M: 0,
-          },
-        ],
-        defaultProfileId: 'p_quick',
-        assignments: {
-          dialogue: 'p_quick',
-          creation: 'p_quick',
-          steward: 'p_quick',
-          watch: 'p_quick',
-          quick: 'p_quick',
-        },
-      });
-
-      const router = new HybridRouter(gateway);
-      const sparkRoute = await router.routeTurn({
-        threadId: 'thread_main',
-        text: '记一下：周四开会带样本',
-        hasAttachments: false,
-        traceId: 'tr-rt-1',
-      });
-      expect(sparkRoute.stage).toBe('L0_deterministic');
-      expect(sparkRoute.action).toBe('spark');
-      expect(routerLlmCalls).toBe(0);
-
-      const docRoute = await router.routeTurn({
-        threadId: 'thread_main',
-        text: '你写三份MD文件给我，内容随机',
-        hasAttachments: false,
-        traceId: 'tr-rt-doc',
-      });
-      expect(docRoute.stage).toBe('L0_deterministic');
-      expect(docRoute.action).toBe('dispatch');
-      expect(routerLlmCalls).toBe(0);
-
-      const sopRoute = await router.routeTurn({
-        threadId: 'thread_main',
-        text: '帮我跑一下每日晨报',
-        hasAttachments: false,
-        traceId: 'tr-rt-2',
-      });
-      expect(sopRoute.stage).toBe('L1_sop_dag');
-      expect(sopRoute.sopId).toBe('sop.digest.daily');
-      expect(routerLlmCalls).toBe(0);
-
-      const parallelRoute = await router.routeTurn({
-        threadId: 'thread_main',
-        text: '请同时分别帮我编写两个独立脚本：一个是日志分析工具，另一个是数据校对小工具，都需要完整源码与说明文档',
-        hasAttachments: false,
-        traceId: 'tr-rt-3',
-      });
-      expect(parallelRoute.stage).toBe('L2_llm_planner');
-      expect(parallelRoute.action).toBe('parallel_split');
-      expect(parallelRoute.subtasks).toHaveLength(2);
-      expect(routerLlmCalls).toBe(1);
 
       // 3. ConcurrentRunPool maxConcurrency=2 + parked steer + interrupt/resume + completion signal
       const pool = new ConcurrentRunPool(db, store, bus, 2);
@@ -622,9 +501,10 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
       );
       expect(nextShanghai).toBe('2026-12-12T15:30:00.000Z');
 
-      // Register one-shot reminder due in 5 minutes
-      const tStart = Date.parse('2026-12-14T04:21:00.000Z');
-      const tDue = Date.parse('2026-12-14T04:26:00.000Z');
+      // Register one-shot reminder due in 5 minutes (relative to now so the run never
+      // looks stale against wall-clock timeout checks in long-lived test environments).
+      const tDue = Date.now() - 15_000;
+      const tStart = tDue - 5 * 60_000;
       const rtn = scheduler.registerRoutine({
         title: '五分钟喝水提醒',
         cronExpr: '@once',
@@ -695,15 +575,8 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
         ),
       ).toBe(true);
 
-      // HybridRouter keeps reminder phrasing on direct turn so CHAT invokes manage_commitment directly
-      const hRouter = new HybridRouter(gateway);
-      const decision = await hRouter.routeTurn({
-        threadId: 'thread_main',
-        text: '帮我定时五分钟后提醒我喝水',
-        hasAttachments: false,
-        traceId: 'tr_h_rem',
-      });
-      expect(decision.action).toBe('direct');
+      // Reminder phrasing no longer goes through a phrase router: the conversational
+      // model decides to call `manage_commitment`, while timed routines run durably.
     } finally {
       rmSync(dir, { recursive: true, force: true });
       db.close();

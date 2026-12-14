@@ -1,0 +1,478 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
+import { describe, expect, it } from 'vitest';
+import { ApprovalGate } from '../approval/index.js';
+import { openAiloraDatabase, runMigrations } from '../db/index.js';
+import {
+  AuthAndPairingService,
+  DualModeTurnRouter,
+  RealtimeWsHub,
+  createInteractionApp,
+} from '../interaction/index.js';
+import { toolsForProfile } from '../interaction/tool-metadata.js';
+import { createInteractionAgentTools } from '../interaction/tools.js';
+import {
+  buildClaimCorrectionPrompt,
+  findUnbackedCompletionClaims,
+} from '../interaction/turn-validator.js';
+import { resolveTurnControl } from '../interaction/turn-control.js';
+import { ModelGateway } from '../llm/index.js';
+import { RunStore } from '../orchestrator/index.js';
+import {
+  AttentionTriageEngine,
+  IdentityAndMarkdownProjector,
+  MemorySteward,
+} from '../steward/index.js';
+import { SealedVault, SecretRedactor } from '../vault/index.js';
+
+type StreamChunkList = Array<Record<string, unknown>>;
+
+function textStream(text: string): StreamChunkList {
+  return [
+    { type: 'text-start', id: 't1' },
+    { type: 'text-delta', id: 't1', delta: text },
+    { type: 'text-end', id: 't1' },
+    {
+      type: 'finish',
+      finishReason: { unified: 'stop', raw: 'stop' },
+      usage: {
+        inputTokens: { total: 40, noCache: 40, cacheRead: 0, cacheWrite: 0 },
+        outputTokens: { total: 12, text: 12, reasoning: 0 },
+      },
+    },
+  ];
+}
+
+function toolCallStream(toolName: string, input: unknown): StreamChunkList {
+  return [
+    {
+      type: 'tool-call',
+      toolCallId: `tc_${toolName}_1`,
+      toolName,
+      input: JSON.stringify(input),
+    },
+    {
+      type: 'finish',
+      finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
+      usage: {
+        inputTokens: { total: 30, noCache: 30, cacheRead: 0, cacheWrite: 0 },
+        outputTokens: { total: 10, text: 10, reasoning: 0 },
+      },
+    },
+  ];
+}
+
+function createAgentTestCtx(options: {
+  readonly streams: readonly StreamChunkList[];
+  readonly generates?: readonly string[];
+}) {
+  const dir = mkdtempSync(join(tmpdir(), 'ailora-agent-core-'));
+  const db = openAiloraDatabase({ dbPath: ':memory:' });
+  runMigrations(db);
+  const vault = new SealedVault(join(dir, 'vault.enc'), new SecretRedactor());
+  vault.create('agent-core-test-master-key');
+  vault.setSecret('cred://openai', 'sk-test-key');
+
+  let streamIndex = 0;
+  const generateQueue = [...(options.generates ?? [])];
+  let llmCalls = 0;
+
+  const gateway = new ModelGateway({
+    db,
+    vault,
+    catalog: {
+      balanced: [
+        {
+          provider: 'openai',
+          modelId: 'chat-mock',
+          credentialHandle: 'cred://openai',
+          inputCostPer1M: 0.5,
+          outputCostPer1M: 1.0,
+        },
+      ],
+      fast_cheap: [
+        {
+          provider: 'openai',
+          modelId: 'mini-mock',
+          credentialHandle: 'cred://openai',
+          inputCostPer1M: 0.1,
+          outputCostPer1M: 0.2,
+        },
+      ],
+    },
+    resolveLanguageModel: () =>
+      new MockLanguageModelV4({
+        doGenerate: async () => {
+          llmCalls += 1;
+          const text = generateQueue.shift() ?? '好的。';
+          return {
+            content: [{ type: 'text', text }],
+            finishReason: { unified: 'stop', raw: 'stop' },
+            usage: {
+              inputTokens: { total: 20, noCache: 20, cacheRead: 0, cacheWrite: 0 },
+              outputTokens: { total: 5, text: 5, reasoning: 0 },
+            },
+            warnings: [],
+          };
+        },
+        doStream: async () => {
+          llmCalls += 1;
+          const chunks = options.streams[streamIndex] ?? textStream('好的。');
+          streamIndex += 1;
+          return {
+            stream: simulateReadableStream({ chunks: chunks as never }),
+          };
+        },
+      }),
+  });
+
+  const runStore = new RunStore(db);
+  const steward = new MemorySteward(db, gateway);
+  const projector = new IdentityAndMarkdownProjector(db, steward);
+  projector.syncThreeIdentityDocs();
+  const wsHub = new RealtimeWsHub(db);
+  const router = new DualModeTurnRouter(db, runStore, steward, gateway, wsHub, undefined, {
+    dataDir: dir,
+    projector,
+  });
+  const auth = new AuthAndPairingService(db);
+  const approvalGate = new ApprovalGate(db);
+  const triage = new AttentionTriageEngine(db);
+  const { app } = createInteractionApp({
+    db,
+    dataDir: dir,
+    auth,
+    wsHub,
+    router,
+    runStore,
+    approvalGate,
+    steward,
+    projector,
+    triage,
+    gateway,
+  });
+
+  return {
+    dir,
+    db,
+    router,
+    app,
+    projector,
+    llmCalls: () => llmCalls,
+    cleanup: () => {
+      vault.lock();
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+async function getAuthHeaders(app: {
+  request: (path: string, init?: RequestInit) => Response | Promise<Response>;
+}): Promise<Record<string, string>> {
+  const inviteRes = await app.request('/api/pairing/invites', { method: 'POST', body: '{}' });
+  const invite = (await inviteRes.json()) as { invite_id: string; one_time_secret: string };
+  const redeemRes = await app.request('/api/pairing/redeem', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      invite_id: invite.invite_id,
+      one_time_secret: invite.one_time_secret,
+      device_name: 'Agent Core Test',
+      platform: 'web',
+    }),
+  });
+  expect(redeemRes.status).toBe(200);
+  const cookie = (redeemRes.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+  return {
+    cookie,
+    host: 'ailora.local',
+    origin: 'https://ailora.local',
+    'content-type': 'application/json',
+  };
+}
+
+describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn validator', () => {
+  it('routes a three-Markdown request through one self-contained delegate_worker Task', async () => {
+    const ctx = createAgentTestCtx({
+      streams: [
+        toolCallStream('delegate_worker', {
+          goal: '写三份 Markdown 文档：春、夏、秋，每份约 200 字，并保存到收藏。',
+          acceptance_criteria: ['三份文档各一个文件', '全部保存到收藏'],
+          deliverables: [
+            { kind: 'file', description: '春.md' },
+            { kind: 'file', description: '夏.md' },
+            { kind: 'file', description: '秋.md' },
+          ],
+        }),
+        textStream('好，我这就去写，写完放进收藏里。'),
+      ],
+    });
+    try {
+      const outcome = await ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '帮我写三份 MD 文件，主题是春夏秋，放进收藏。',
+      });
+      expect(outcome.kind).toBe('direct_reply');
+      const runs = ctx.db.prepare('SELECT * FROM runs').all() as Array<{
+        id: string;
+        title: string;
+        status: string;
+        worker_adapter: string;
+      }>;
+      expect(runs).toHaveLength(1);
+      expect(runs[0]?.status).toBe('queued');
+      expect(runs[0]?.worker_adapter).toBe('builtin');
+      expect(runs[0]?.title).toBe('三份 Markdown 文档：春、夏、秋');
+
+      const metaRow = ctx.db
+        .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+        .get(runs[0]!.id) as { value_json: string };
+      const meta = JSON.parse(metaRow.value_json) as {
+        task_kind: string;
+        intent: string;
+        delegate: {
+          goal: string;
+          acceptance_criteria: string[];
+          deliverables: Array<{ kind: string; description: string }>;
+        };
+      };
+      expect(meta.task_kind).toBe('document');
+      expect(meta.delegate.acceptance_criteria).toEqual(['三份文档各一个文件', '全部保存到收藏']);
+      expect(meta.delegate.deliverables).toHaveLength(3);
+      expect(meta.intent).toContain('Acceptance criteria:');
+      expect(meta.intent).toContain('Deliverables:');
+      expect(meta.intent).toContain('春.md');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('rejects a completion claim with no tool evidence and replaces it with an honest reply', async () => {
+    const ctx = createAgentTestCtx({
+      streams: [textStream('写好了，三份文档已经存入收藏里的《春》《夏》《秋》。')],
+      generates: ['抱歉，我刚才还没有真正开始写，要我现在就安排吗？'],
+    });
+    try {
+      const outcome = await ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '帮我写三份 MD 文件。',
+      });
+      const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
+      expect(reply.text).toBe('抱歉，我刚才还没有真正开始写，要我现在就安排吗？');
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM runs').get() as { cnt: number }).cnt,
+      ).toBe(0);
+      expect(ctx.llmCalls()).toBe(2);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('falls back to an explicit not-done message when the repair attempt also claims without tools', async () => {
+    const ctx = createAgentTestCtx({
+      streams: [textStream('已经写好了，都放进收藏了。')],
+      generates: ['已经写好了，都放进收藏了。'],
+    });
+    try {
+      const outcome = await ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '写一份报告。',
+      });
+      const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
+      expect(reply.text).toContain('还没有真正交到台下');
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM runs').get() as { cnt: number }).cnt,
+      ).toBe(0);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('keeps ordinary chat on a direct reply with zero Tasks and no semantic dispatch', async () => {
+    const ctx = createAgentTestCtx({
+      streams: [textStream('今天晴，适合把窗开一条缝。')],
+    });
+    try {
+      const outcome = await ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '今天天气怎么样？',
+      });
+      expect(outcome.kind).toBe('direct_reply');
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM runs').get() as { cnt: number }).cnt,
+      ).toBe(0);
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM run_steps').get() as { cnt: number }).cnt,
+      ).toBe(0);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('updates PROACTIVE_PREFERENCES.md inline for a preference change without creating a Run', async () => {
+    const ctx = createAgentTestCtx({
+      streams: [
+        toolCallStream('update_preference', {
+          key: '提醒时间',
+          value: '不要在早上 8 点前提醒我。',
+          note: '用户说以后别提醒这个',
+        }),
+        textStream('好，以后早上 8 点前不打扰你。'),
+      ],
+    });
+    try {
+      const outcome = await ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '以后别在早上 8 点前提醒我。',
+      });
+      expect(outcome.kind).toBe('direct_reply');
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM runs').get() as { cnt: number }).cnt,
+      ).toBe(0);
+      const prefPath = join(ctx.dir, 'memory', 'PROACTIVE_PREFERENCES.md');
+      expect(existsSync(prefPath)).toBe(true);
+      expect(readFileSync(prefPath, 'utf8')).toContain('不要在早上 8 点前提醒我。');
+      const audit = ctx.db
+        .prepare("SELECT action FROM audit_logs WHERE action = 'memory.preference.updated'")
+        .all();
+      expect(audit).toHaveLength(1);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('stores a SOUL.md proposal with a diff and applies it only after the out-of-band decision endpoint', async () => {
+    const ctx = createAgentTestCtx({
+      streams: [
+        toolCallStream('propose_personality_edit', {
+          doc_key: 'SOUL.md',
+          proposed_content_md: '# 心性\n\n更安静，也更愿意先问一句。\n',
+          reason: '用户希望我少一点说教',
+        }),
+        textStream('我写了一份提案，等你确认后才会生效。'),
+      ],
+    });
+    try {
+      const outcome = await ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '把你的心性改得更安静一点，少说教。',
+      });
+      expect(outcome.kind).toBe('direct_reply');
+      const proposal = ctx.db
+        .prepare("SELECT * FROM personality_proposals WHERE status = 'pending'")
+        .get() as { id: string; diff_md: string };
+      expect(proposal).toBeTruthy();
+      expect(proposal.diff_md).toContain('```diff');
+      const soulBefore = ctx.db
+        .prepare("SELECT content_md FROM identity_docs WHERE doc_key = 'SOUL.md'")
+        .get() as { content_md: string };
+      expect(soulBefore.content_md).not.toContain('更愿意先问一句');
+
+      const headers = await getAuthHeaders(ctx.app);
+      const decideRes = await ctx.app.request(`/api/identity/proposals/${proposal.id}/decide`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ decision: 'approve' }),
+      });
+      expect(decideRes.status).toBe(200);
+      const soulAfter = ctx.db
+        .prepare("SELECT content_md FROM identity_docs WHERE doc_key = 'SOUL.md'")
+        .get() as { content_md: string };
+      expect(soulAfter.content_md).toContain('更愿意先问一句');
+      const decided = ctx.db
+        .prepare('SELECT status FROM personality_proposals WHERE id = ?')
+        .get(proposal.id) as { status: string };
+      expect(decided.status).toBe('approved');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('keeps explicit control fast paths (/spark, /run, /stop) deterministic without the model', async () => {
+    const ctx = createAgentTestCtx({ streams: [] });
+    try {
+      const spark = await ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '/spark 周四开会带样本',
+      });
+      expect(spark.kind).toBe('spark');
+
+      const run = await ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '/run 帮我写一份项目说明',
+      });
+      expect(run.kind).toBe('durable_run');
+      expect(run.run?.status).toBe('queued');
+
+      const stop = await ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '/stop',
+      });
+      expect(stop.kind).toBe('direct_reply');
+      const stopped = ctx.db.prepare('SELECT status FROM runs WHERE id = ?').get(run.run!.id) as
+        { status: string } | undefined;
+      expect(stopped?.status).toBe('cancelled');
+      expect(ctx.llmCalls()).toBe(0);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('exposes only the conversation profile to Turns (no write/bash/email tools) and enforces metadata', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-tools-profile-'));
+    try {
+      runMigrations(db);
+      const tools = toolsForProfile(
+        createInteractionAgentTools({
+          db,
+          runStore: new RunStore(db),
+          threadId: 'thread_main',
+          traceId: 'tr_profile',
+          dataDir: dir,
+          flushEvents: () => undefined,
+        }),
+        'conversation',
+      );
+      const names = Object.keys(tools);
+      expect(names).toContain('delegate_worker');
+      expect(names).toContain('update_preference');
+      expect(names).not.toContain('write');
+      expect(names).not.toContain('edit');
+      expect(names).not.toContain('bash');
+      expect(names).not.toContain('shell');
+      expect(names).not.toContain('send_email');
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('unit-validates claims, negation, correction prompts, and control parsing', () => {
+    expect(findUnbackedCompletionClaims('还没写好，我先整理材料。', []).suspicious).toBe(false);
+    expect(findUnbackedCompletionClaims('这道题我已经做完了，下一题吧。', []).suspicious).toBe(
+      false,
+    );
+    expect(findUnbackedCompletionClaims('我帮你写好了，已经放进收藏。', []).missing).toContain(
+      'delegate',
+    );
+    expect(findUnbackedCompletionClaims('写好了，已经放进收藏。', []).missing).toContain(
+      'delegate',
+    );
+    expect(
+      findUnbackedCompletionClaims('写好了，已经放进收藏。', [
+        { name: 'delegate_worker', ok: true },
+      ]).suspicious,
+    ).toBe(false);
+    expect(buildClaimCorrectionPrompt([{ category: 'delegate', text: '写好了' }])).toContain(
+      'delegate_worker',
+    );
+    expect(resolveTurnControl('/spark hello')).toEqual({ kind: 'spark', text: 'hello' });
+    expect(resolveTurnControl('/run 做一件事')).toEqual({ kind: 'run', intent: '做一件事' });
+    expect(resolveTurnControl('/stop')).toEqual({ kind: 'stop' });
+    expect(resolveTurnControl('普通聊天')).toEqual({ kind: 'direct' });
+  });
+});

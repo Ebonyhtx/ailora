@@ -1310,7 +1310,7 @@ async function main() {
           throw new Error(`Watch category click unexpectedly opened modal (${openModalsCount})`);
         }
         // Clear draft, send one message -> verify NO "同步中" renders while/after sending
-        const smokeMsg = opts.mode === 'live' ? '五分钟后提醒我喝水' : '记一下 每日睡眠与饮水节奏';
+        const smokeMsg = opts.mode === 'live' ? '五分钟后提醒我喝水' : '/spark 每日睡眠与饮水节奏';
         await page.locator('#ailoraComposer').fill(smokeMsg);
         await page.keyboard.press('Enter');
         await page.waitForTimeout(120);

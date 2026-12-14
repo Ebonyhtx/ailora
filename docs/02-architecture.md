@@ -17,17 +17,17 @@
   ┌──────────────────────────────────────────────────────────────────────────┐
   │ 1 · INTERACTION (`src/interaction/`)                                    │
   │  - AuthN/Z, device presence, multiplexed WSS event bus, outbox dedup     │
-  │  - Prefix-stable context composer + HybridRouter dispatch                │
-  │  - Direct Turn (plain Q&A / sparks / memory reads)                       │
-  │  - Durable handoff when `hasNonChatExecution`                            │
+  │  - Prefix-stable context composer + One Agent Core (Turn profile)         │
+  │  - Direct Turn (Q&A / explicit /spark / inline memory)                  │
+  │  - `delegate_worker` handoff + post-turn claim validator                 │
   └───────────────┬──────────────────────────────────────────▲───────────────┘
-                  │ SpawnRunCommand                          │ event_log deltas
+                  │ SpawnRunCommand (via delegate_worker)    │ event_log deltas
                   ▼                                          │ (summary + refs)
   ┌──────────────────────────────────────────────────────────┴───────────────┐
   │ 2 · ORCHESTRATOR (`src/orchestrator/`)                                   │
   │  - SQLite run engine: SOP/DAG + bounded ReAct                            │
   │  - Cron/interval scheduler, checkpointer, watchdogs                      │
-  │  - HybridRouter L0→L1→L2 + ConcurrentRunPool (parallel split)            │
+  │  - SOP DAG validation + ConcurrentRunPool                                 │
   └───────────────┬──────────────────────────────────────────────────────────┘
                   │ RunSpec / step execution
                   ▼
@@ -91,10 +91,11 @@
   1. **Immutable prefix**: system contract + `character.json` + active capability/MCP tool schemas + pinned core memory (~4k token cap).
   2. **Semi-static anchor**: rolling thread summary once the window overflows.
   3. **Dynamic suffix**: local time/timezone + focus mode + run deltas + recalled claims + recent turns.
-- **Routing**:
-  - **Direct Turn**: plain Q&A, spark capture, and direct memory reads answer inline without a `run`.
-  - **Durable handoff**: any turn with `hasNonChatExecution` (file writes, search, tools, scheduling) creates a run, records the `轨迹` entry, and yields immediately.
-  - `HybridRouter` selects `L0` (direct), `L1` (single durable run), or `L2` (parallel split fan-out via `ConcurrentRunPool`).
+- **Routing (ADR-0021)**:
+  - **Control fast paths**: only explicit `/spark`, `/stop`, and `/run` (or `forceDurableRun`) are resolved deterministically before the model. `/spark` captures a thought; `/stop` cancels active work; `/run <intent>` spawns an explicit durable task.
+  - **Direct Turn**: conversation runs through the one Agent Core under the `conversation` tool profile (read-only + presentation/desk controls + `delegate_worker` + `inline_memory`). Plain chat and preferences finish inline without a `run`.
+  - **Durable handoff**: only the model's `delegate_worker` tool spawns a self-contained Task (`goal`, `constraints`, `acceptance_criteria`, `deliverables`, `context_refs`) and returns immediately. Semantic phrase routing (`isDocumentIntent`, SOP phrase matching, L2 planner) has been removed; `AILORA_LEGACY_SEMANTIC_ROUTER=1` is a temporary one-release rollback flag.
+  - **Post-turn validator**: a reply that claims completion without a matching successful tool in the same turn is replaced (after one corrective retry) by an honest not-done reply.
 
 ### 3.2 Orchestrator (`src/orchestrator/`)
 - Owns `runs`, `run_steps`, `run_checkpoints`, `run_context`, `run_incidents`, and `routines`.

@@ -283,7 +283,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       const boardTurnRes = await ctx.app.request('/api/threads/thread_main/messages', {
         method: 'POST',
         headers: ctx.headers,
-        body: JSON.stringify({ text: '我要创建一个应用关于 计算器' }),
+        body: JSON.stringify({ text: '/run 我要创建一个应用关于 计算器' }),
       });
       expect(boardTurnRes.status).toBe(201);
       const turnJson = (await boardTurnRes.json()) as {
@@ -575,7 +575,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       const b1 = await ctx.app.request('/api/threads/thread_main/messages', {
         method: 'POST',
         headers: ctx.headers,
-        body: JSON.stringify({ text: '我要创建一个应用关于 每日阅读追踪' }),
+        body: JSON.stringify({ text: '/run 我要创建一个应用关于 每日阅读追踪' }),
       });
       expect(b1.status).toBe(201);
       await ctx.worker.drainQueuedRuns(3);
@@ -820,11 +820,11 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
                     {
                       type: 'tool-call',
                       toolCallId: 'tc_doc_1',
-                      toolName: 'dispatch_worker',
+                      toolName: 'delegate_worker',
                       input: JSON.stringify({
-                        title: '深夜随笔',
-                        intent: '写一篇深夜随笔并收进收藏。',
-                        task_kind: 'document',
+                        goal: '写一篇深夜随笔并收进收藏。',
+                        acceptance_criteria: ['正文完整', '保存进收藏'],
+                        deliverables: [{ kind: 'report', description: '一篇深夜随笔' }],
                       }),
                     },
                     {
@@ -1209,7 +1209,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
     }
   });
 
-  it('exposes strictly 5 pure CHAT primitives, validates CSP/eval-free interactive apps, and verifies Milestone 3 APIs (vault/policy/revoke/usage/reset)', async () => {
+  it('exposes the one-Agent-Core conversation tool profile, validates CSP/eval-free interactive apps, and verifies Milestone 3 APIs (vault/policy/revoke/usage/reset)', async () => {
     const ctx = setupLiveHarness();
     try {
       expect(containsCspBlockedEval('<script>eval("1+1")</script>')).toBe(true);
@@ -1234,7 +1234,9 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(Object.keys(tools)).toEqual([
         'present_question',
         'present_media',
-        'dispatch_worker',
+        'delegate_worker',
+        'update_preference',
+        'propose_personality_edit',
         'steer_worker',
         'inspect_worker',
         'read_webpage',

@@ -1,16 +1,23 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 import type { ContentBlock, InteractionCardKind, InteractionQuestion } from '@ailora/protocol';
 import {
   ContentBlockSchema,
+  DelegateWorkerInputSchema,
   InteractionQuestionSchema,
-  WorkerAdapterKindSchema,
+  MAX_TASK_NESTING_DEPTH,
 } from '@ailora/protocol';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import { RoutineScheduler, type RunRow, type RunStore } from '../orchestrator/index.js';
-import { AVATAR_STATES, loadCharacterState, type AvatarStateKey } from '../steward/index.js';
+import {
+  AVATAR_STATES,
+  createPersonalityProposal,
+  loadCharacterState,
+  updateProactivePreference,
+  type AvatarStateKey,
+} from '../steward/index.js';
 import type { CapabilityBridge } from './workspace-tools.js';
 import { recallMessages } from './message-recall.js';
 
@@ -24,11 +31,51 @@ export interface DeferredTurnCard {
   readonly expiresAt: string;
 }
 
+function deriveDelegatedTitle(goal: string): string {
+  let text = goal.split(/\n|[。！？!?]/)[0]?.trim() ?? goal;
+  text = text.replace(/^[#>*\-\s]+/, '');
+  text = text.replace(
+    /^(?:请|麻烦|帮我|替我|给我|你)?\s*(?:先|再)?\s*(?:写|撰写|起草|生成|创建|新建|做|整理|准备|输出|完成)\s*(?:一篇|一份|一个)?\s*/,
+    '',
+  );
+  text = text.split(/(?:并|，|,|；|;)/)[0]?.trim() ?? text;
+  const quoted = /^[《「『"“](.+?)[》」』"”]/.exec(text);
+  if (quoted?.[1]) return quoted[1].slice(0, 64);
+  text = text.replace(/^[《「『"“]|[》」』"”]$/g, '').trim();
+  return text.slice(0, 64) || '台下任务';
+}
+
+function inferDelegatedTaskKind(input: {
+  readonly goal: string;
+  readonly deliverables?:
+    readonly { readonly kind: string; readonly path_hint?: string | undefined }[] | undefined;
+}): 'general' | 'interactive_app' | 'document' | 'avatar_pack' | 'research' {
+  const goal = input.goal;
+  if (/(?:头像|立绘|虚拟形象|avatar\s*(?:pack|gallery|redesign))/i.test(goal)) return 'avatar_pack';
+  if (
+    input.deliverables?.some((d) => d.kind === 'app' || d.path_hint?.endsWith('.html')) ||
+    /(?:创建一个应用|画板|交互(?:网页|应用)|计算器|网页应用|html\s*app|interactive\s*app)/i.test(
+      goal,
+    )
+  ) {
+    return 'interactive_app';
+  }
+  if (
+    input.deliverables?.some((d) => d.kind === 'report' || d.kind === 'file') ||
+    /(?:写|撰写|起草|生成|整理|输出|报告|文章|笔记|散文|手册|文档|\.md\b)/i.test(goal)
+  ) {
+    return 'document';
+  }
+  if (/(?:调研|研究|搜集|对比|research|investigate)/i.test(goal)) return 'research';
+  return 'general';
+}
+
 export interface InteractionToolsContext {
   readonly db: DatabaseSync;
   readonly runStore: RunStore;
   readonly threadId: string;
   readonly traceId: string;
+  readonly dataDir?: string | undefined;
   readonly flushEvents: () => void;
   readonly capabilityBridge?: CapabilityBridge | undefined;
   readonly onRunSpawned?: (() => void) | undefined;
@@ -158,11 +205,11 @@ function enqueueRouterSignal(
 }
 
 /**
- * Constructs the pure conversational, desk-state, & orchestration primitives for CHAT
- * (`present_question`, `present_media`, `manage_watch`, `manage_commitment`,
- *  `dispatch_worker`, `steer_worker`, `inspect_worker`).
+ * Constructs the pure conversational, desk-state, and orchestration primitives for the
+ * one Agent Core (`present_question`, `present_media`, `manage_watch`, `manage_commitment`,
+ * `delegate_worker`, `steer_worker`, `inspect_worker`, inline-memory edits).
  * File editing, HTML/document production, web browsing, and autonomous multi-step tasks
- * execute cleanly through ROUTER -> WORKER instead of cluttering CHAT with specialized CRUD tools.
+ * execute inside durable Tasks instead of cluttering the conversation with CRUD tools.
  */
 export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolSet {
   let emittedQuestionCardInTurn = false;
@@ -435,31 +482,87 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
       },
     }),
 
-    dispatch_worker: tool({
+    delegate_worker: tool({
       description:
-        'Hand off multi-step execution, file/document creation, interactive HTML apps, web research, avatar redesigns, or external agent tasks to ROUTER + WORKER cleanly without blocking conversation.',
-      inputSchema: z.object({
-        title: z.string().min(1).max(120),
-        intent: z.string().min(1).max(4000),
-        task_kind: z
-          .enum(['general', 'interactive_app', 'document', 'avatar_pack', 'research'])
-          .default('general'),
-        adapter: WorkerAdapterKindSchema.default('builtin'),
-        acceptance_criteria: z.array(z.string().min(1).max(300)).max(8).optional(),
-        input_refs: z.array(z.string().min(1)).max(12).optional(),
-      }),
-      execute: async ({ title, intent, task_kind, adapter, acceptance_criteria, input_refs }) => {
+        'Hand off one self-contained Task: writing documents, building an explicitly requested app, research, code changes, or any multi-step work that needs files, commands, or browsing. The brief must stand alone because the Task does not inherit this conversation. Never claim work was done unless this tool was actually called.',
+      inputSchema: DelegateWorkerInputSchema,
+      execute: async (input) => {
         const nowIso = new Date().toISOString();
+        const goal = input.goal.trim();
+        let parentRunId: string | null = null;
+        if (input.parent_run_id) {
+          const parent = ctx.db
+            .prepare('SELECT id, thread_id, parent_run_id FROM runs WHERE id = ?')
+            .get(input.parent_run_id) as
+            { id: string; thread_id: string; parent_run_id: string | null } | undefined;
+          if (!parent || parent.thread_id !== ctx.threadId) {
+            return { ok: false, error: '找不到要接续的那个任务。' };
+          }
+          let depth = 0;
+          let cursor: string | null = parent.id;
+          while (cursor && depth <= MAX_TASK_NESTING_DEPTH) {
+            const row = ctx.db
+              .prepare('SELECT parent_run_id FROM runs WHERE id = ?')
+              .get(cursor) as { parent_run_id: string | null } | undefined;
+            if (!row?.parent_run_id) break;
+            depth += 1;
+            cursor = row.parent_run_id;
+          }
+          if (depth >= MAX_TASK_NESTING_DEPTH) {
+            return {
+              ok: false,
+              error: '任务嵌套已经到最深处了，请把这一步交给当前任务自己完成。',
+            };
+          }
+          parentRunId = parent.id;
+        }
+
+        const taskKind = inferDelegatedTaskKind(input);
+        const title = deriveDelegatedTitle(goal);
+        const briefLines = [goal];
+        if (input.constraints && input.constraints.length > 0) {
+          briefLines.push(
+            '',
+            'Constraints (must not violate):',
+            ...input.constraints.map((c) => `- ${c}`),
+          );
+        }
+        if (input.acceptance_criteria && input.acceptance_criteria.length > 0) {
+          briefLines.push(
+            '',
+            'Acceptance criteria:',
+            ...input.acceptance_criteria.map((c) => `- ${c}`),
+          );
+        }
+        if (input.deliverables && input.deliverables.length > 0) {
+          briefLines.push(
+            '',
+            'Deliverables:',
+            ...input.deliverables.map(
+              (d) =>
+                `- [${d.kind}] ${d.description}${d.path_hint ? ` (path hint: ${d.path_hint})` : ''}`,
+            ),
+          );
+        }
+        if (input.context_refs && input.context_refs.length > 0) {
+          briefLines.push('', `Context references: ${input.context_refs.join(', ')}`);
+        }
+        const intent = briefLines.join('\n');
+        const idempotencyKey = `delegate:${ctx.traceId}:${createHash('sha256')
+          .update(goal, 'utf8')
+          .digest('hex')
+          .slice(0, 16)}`;
+
         const spawned = ctx.runStore.spawnRun(
           {
             schema_version: '1.0',
-            idempotency_key: `dispatch:${ctx.traceId}:${randomUUID().slice(0, 8)}`,
+            idempotency_key: idempotencyKey,
             trace_id: ctx.traceId,
             thread_id: ctx.threadId,
             session_key: `ailora:web:${ctx.threadId}`,
-            title: title.trim().slice(0, 80),
-            intent: intent.trim(),
-            acceptance_criteria: acceptance_criteria ?? [],
+            title,
+            intent,
+            acceptance_criteria: input.acceptance_criteria ?? [],
             mode: 'react',
             credential_scope: [],
             constraints: {
@@ -468,19 +571,29 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               timeout_ms: 3_600_000,
               durability: 'async',
             },
-            input_refs: input_refs ?? [],
+            input_refs: input.context_refs ?? [],
           },
           nowIso,
         );
 
         withImmediateTx(ctx.db, () => {
+          if (parentRunId) {
+            ctx.db
+              .prepare('UPDATE runs SET parent_run_id = ?, updated_at = ? WHERE id = ?')
+              .run(parentRunId, nowIso, spawned.run.id);
+          }
           ctx.db
             .prepare(
               `UPDATE runs
                SET worker_adapter = ?, acceptance_criteria_json = ?, dispatch_mode = 'auto', updated_at = ?
                WHERE id = ?`,
             )
-            .run(adapter, JSON.stringify(acceptance_criteria ?? []), nowIso, spawned.run.id);
+            .run(
+              input.worker_profile,
+              JSON.stringify(input.acceptance_criteria ?? []),
+              nowIso,
+              spawned.run.id,
+            );
 
           ctx.db
             .prepare(
@@ -491,10 +604,18 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             .run(
               spawned.run.id,
               JSON.stringify({
-                task_kind,
-                adapter,
-                intent: intent.trim(),
-                input_refs: input_refs ?? [],
+                task_kind: taskKind,
+                adapter: input.worker_profile,
+                intent,
+                input_refs: input.context_refs ?? [],
+                delegate: {
+                  goal,
+                  constraints: input.constraints ?? [],
+                  acceptance_criteria: input.acceptance_criteria ?? [],
+                  deliverables: input.deliverables ?? [],
+                  context_refs: input.context_refs ?? [],
+                  parent_run_id: parentRunId,
+                },
               }),
               nowIso,
             );
@@ -509,17 +630,18 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           dedupKey: `dispatch:${spawned.run.id}`,
           payload: {
             run_id: spawned.run.id,
-            task_kind,
-            adapter,
-            title: title.trim(),
+            task_kind: taskKind,
+            adapter: input.worker_profile,
+            title,
           },
           nowIso,
         });
 
         ctx.onToolExecuted?.({
-          name: 'dispatch_worker',
-          summary: `交办台下处理：${title.trim()}`,
+          name: 'delegate_worker',
+          summary: `交办台下处理：${title}`,
           ok: true,
+          meta: { run_id: spawned.run.id, task_kind: taskKind },
         });
         ctx.flushEvents();
         ctx.onRunSpawned?.();
@@ -527,9 +649,84 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         return {
           ok: true,
           run_id: spawned.run.id,
-          adapter,
           status: spawned.run.status,
-          title: spawned.run.title,
+          title,
+          adapter: input.worker_profile,
+        };
+      },
+    }),
+
+    update_preference: tool({
+      description:
+        'Change how or when Ailora reaches out (timing, quiet hours, digest frequency, tone). Writes only the managed PROACTIVE_PREFERENCES.md standing file, never an arbitrary path. Use this instead of creating a task for a preference change.',
+      inputSchema: z.object({
+        key: z.string().min(1).max(80),
+        value: z.string().min(1).max(2000),
+        note: z.string().max(500).optional(),
+      }),
+      execute: async ({ key, value, note }) => {
+        if (!ctx.dataDir) {
+          return { ok: false, error: '现在还没法改这份偏好，请稍后再试。' };
+        }
+        const result = updateProactivePreference({
+          db: ctx.db,
+          dataDir: ctx.dataDir,
+          key,
+          value,
+          note,
+          threadId: ctx.threadId,
+        });
+        ctx.onToolExecuted?.({
+          name: 'update_preference',
+          summary: `更新偏好：${result.key}`,
+          ok: true,
+          meta: { key: result.key, changed: result.changed },
+        });
+        ctx.onDeskStateChanged?.();
+        ctx.flushEvents();
+        return {
+          ok: true,
+          key: result.key,
+          changed: result.changed,
+          diff_md: result.diff_md,
+          applies_to: '以后主动联系你的方式与时机',
+        };
+      },
+    }),
+
+    propose_personality_edit: tool({
+      description:
+        "Propose a change to IDENTITY.md or SOUL.md. Returns a readable diff and waits for the user's explicit confirmation in the 请示 ledger; it never writes the standing document immediately.",
+      inputSchema: z.object({
+        doc_key: z.enum(['IDENTITY.md', 'SOUL.md']).default('SOUL.md'),
+        proposed_content_md: z.string().min(1).max(20_000),
+        reason: z.string().max(1000).optional(),
+      }),
+      execute: async ({ doc_key, proposed_content_md, reason }) => {
+        const result = createPersonalityProposal({
+          db: ctx.db,
+          docKey: doc_key,
+          proposedContentMd: proposed_content_md,
+          reason,
+          threadId: ctx.threadId,
+        });
+        if (!result.ok) {
+          return { ok: false, error: result.error };
+        }
+        ctx.onToolExecuted?.({
+          name: 'propose_personality_edit',
+          summary: `提议修改${doc_key === 'SOUL.md' ? '心性' : '自述'}`,
+          ok: true,
+          meta: { proposal_id: result.proposal_id, doc_key },
+        });
+        ctx.flushEvents();
+        return {
+          ok: true,
+          proposal_id: result.proposal_id,
+          doc_key: result.doc_key,
+          diff_md: result.diff_md,
+          requires_confirmation: true,
+          note: '已经放进请示里了；你确认之后才会真正写进这份文档。',
         };
       },
     }),
@@ -676,7 +873,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           return {
             ok: false,
             error:
-              'Direct webpage reader unavailable; use dispatch_worker(task_kind="research") instead.',
+              'Direct webpage reader unavailable; use delegate_worker with a research goal instead.',
           };
         }
         const policyRow = ctx.db

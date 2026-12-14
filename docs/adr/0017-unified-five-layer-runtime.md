@@ -1,7 +1,8 @@
 # ADR-0017: Unified Five-Layer Runtime, Hybrid Router, Peer Worker Runtime & Data-Driven Model Gateway
 
-- **Status**: Accepted
+- **Status**: Accepted (partially amended by ADR-0021)
 - **Date**: 2026-12-13
+- **Amendment (2026-12-14)**: ADR-0021 Wave 1 retired the semantic `HybridRouter` (`L0 -> L1 -> L2`, `isDocumentIntent`, SOP phrase matching) and the fixed five-primitive Interaction list in favour of one Agent Core with a `conversation` tool profile (`delegate_worker`, inline-memory whitelist) and explicit `/spark` `/stop` `/run` control paths. The five-layer boundaries, peer worker runtime, watch read-only rule, and ModelGateway remain in force.
 - **Scope**: Kernel Planes (`apps/server/src/{interaction,orchestrator,worker,watch,steward,llm,approval,vault}/`), Model Catalog (`packages/model-option-map/`), Wire Protocols (`packages/protocol/`), Database Schema (`0002_five_layer_runtime.sql`), Modular Settings UI (`apps/web/src/components/settings/`)
 
 ## Context

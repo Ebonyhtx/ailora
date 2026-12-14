@@ -6,6 +6,7 @@ export interface StreamChunk {
   readonly chunkSeq: number;
   readonly text: string;
   readonly done: boolean;
+  readonly replace?: boolean;
 }
 
 export interface StreamSnapshot {
@@ -22,7 +23,7 @@ interface MutableStreamState {
   status: StreamLifecycleStatus;
   text: string;
   nextExpectedChunkSeq: number;
-  readonly buffered: Map<number, { text: string; done: boolean }>;
+  readonly buffered: Map<number, { text: string; done: boolean; replace: boolean }>;
   eofChunkSeq: number | null;
 }
 
@@ -60,14 +61,18 @@ export class ResumableStreamAssembler {
     }
 
     if (!state.buffered.has(chunk.chunkSeq)) {
-      state.buffered.set(chunk.chunkSeq, { text: chunk.text, done: chunk.done });
+      state.buffered.set(chunk.chunkSeq, {
+        text: chunk.text,
+        done: chunk.done,
+        replace: chunk.replace === true,
+      });
     }
 
     while (state.buffered.has(state.nextExpectedChunkSeq)) {
       const next = state.buffered.get(state.nextExpectedChunkSeq);
       if (!next) break;
       state.buffered.delete(state.nextExpectedChunkSeq);
-      state.text += next.text;
+      state.text = next.replace ? next.text : state.text + next.text;
       if (next.done || state.eofChunkSeq === state.nextExpectedChunkSeq) {
         state.status = 'completed';
       }

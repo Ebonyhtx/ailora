@@ -430,6 +430,7 @@ export function startAiloraServer(
     dataDir: config.dataDir,
     projector,
     capabilityBridge,
+    legacySemanticRouter: config.legacySemanticRouter,
   });
 
   const moduleDir = dirname(fileURLToPath(import.meta.url));

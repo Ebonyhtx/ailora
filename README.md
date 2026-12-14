@@ -83,7 +83,7 @@ pnpm e2e:smoke      # Playwright 10 场景实机验收（含 390×844 移动端�
 
 - **产品展示页**：[`docs/ailora-landing.html`](docs/ailora-landing.html)（含亮暗纸墨徽标切换与四端简介）
 - **历史交互原型**：[`docs/prototype/ailora-ui-v4-preview.html`](docs/prototype/ailora-ui-v4-preview.html)（早期四端/四主题预览；文案以 [`docs/06-ui-ux-spec.md`](docs/06-ui-ux-spec.md) 为准）
-- **工程宪法与设计系统**：[`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/README.md`](docs/README.md)（架构文档 `01`–`15`、SQLite DDL `0001`–`0004`、Schema 与 ADR `0001`–`0019`）
+- **工程宪法与设计系统**：[`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/README.md`](docs/README.md)（架构文档 `01`–`17`、SQLite DDL `0001`–`0005`、Schema 与 ADR `0001`–`0023`）
 
 ## 参与贡献与许可
 

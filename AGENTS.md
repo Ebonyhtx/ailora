@@ -34,13 +34,15 @@
 ### Layer Rules
 1. **Interaction Layer (`interaction/`: Gateway + Companion Chat)**:
    - Sole user-facing conversational voice. NEVER blocks on long-running work.
-   - **Direct Turn**: Simple Q&A, Thought Spark captures, and direct memory reads finish inline without creating `runs`.
-   - **Non-Chat Execution & Durable Handoff**: Any turn that performs non-chat execution (`hasNonChatExecution`—file writes, search, tools, scheduling) MUST spawn a Run in `orchestrator/`, record the `轨迹` entry, and yield immediately; long, multi-step, scheduled, or approval-gated requests always hand off.
+   - **One Agent Core (ADR-0021)**: A Turn runs the same identity/memory prefix and tool registry as a Task under the `conversation` profile: read-only tools, presentation/desk controls, `delegate_worker`, and the `inline_memory` whitelist (`update_preference`, `propose_personality_edit`). Turns never register `write`/`edit`/`bash`/external-send tools.
+   - **Direct Turn**: Simple Q&A, explicit `/spark` captures, and direct memory reads finish inline without creating `runs`. A model that claims completion must be backed by a successful tool call in the same turn; otherwise the post-turn validator rejects the draft and retries once, then falls back to an honest not-done reply.
+   - **Durable Handoff**: Real deliverables/execution are handed off only through the model's `delegate_worker` call (a self-contained goal/constraints/acceptance/deliverables brief), which spawns exactly one Run and yields immediately. Semantic phrase routers (`/run` is the sole explicit escape hatch) MUST NOT guess task intent.
+   - **Inline Memory**: `update_preference` writes only the managed `memory/PROACTIVE_PREFERENCES.md` section; `propose_personality_edit` stores a diffed proposal that requires an authenticated out-of-band decision (`POST /api/identity/proposals/:id/decide`) before `SOUL.md`/`IDENTITY.md` changes.
    - **Prefix-Stable Context Assembly**: Keep system persona, tool schemas, and pinned core memory as an immutable prefix to maximize LLM prompt caching.
    - MUST NOT import `capabilities/` sandbox drivers, MCP subprocess managers, Playwright internals, or raw `vault/` decryption APIs.
 2. **Durable Orchestrator (`orchestrator/`)**:
-   - Owns the SQLite-backed Run State Machine, SOP/DAG engine, bounded ReAct loop runner, persistent Cron/Interval Scheduler, step Checkpointer, and deterministic Watchdogs.
-   - Owns `HybridRouter` (`L0 -> L1 -> L2`) and `ConcurrentRunPool` for parallel split runs.
+   - Owns the SQLite-backed Run State Machine, SOP/DAG validation, bounded ReAct loop runner, persistent Cron/Interval Scheduler, step Checkpointer, and deterministic Watchdogs.
+   - Owns `ConcurrentRunPool` for bounded parallel execution; conversational turn control (`/spark`, `/stop`, `/run`) lives in `interaction/turn-control.ts`.
    - Every Run MUST enforce `max_rounds`, `max_cost_usd`, `timeout_ms`, and incident circuit breaker (`max_reopens = 3`).
    - Watchdogs are **strictly read-only** over `run_checkpoints`, `model_usage`, and workspace outputs—never mutating LLM prompts or contacting the user directly.
 3. **Peer Worker Layer (`worker/`)**:

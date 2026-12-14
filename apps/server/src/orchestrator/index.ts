@@ -5,5 +5,5 @@ export * from './watchdog.js';
 export * from './scheduler.js';
 export * from './built-in-sops.js';
 export * from './signal-bus.js';
-export * from './hybrid-router.js';
+export * from './sop-dag.js';
 export * from './pool.js';

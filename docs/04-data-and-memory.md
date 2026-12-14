@@ -2,7 +2,7 @@
 
 > **Document Status**: Authoritative v9.0 (2026-12-14)  
 > **Database Engine**: Single WAL-mode SQLite database (`data/ailora.db`) via Node.js **`node:sqlite`** + **FTS5** (live). **`sqlite-vec`** semantic recall and **`drizzle-orm/node-sqlite`** are planned (`docs/09` P2-4), not yet installed.  
-> **Concrete DDL Reference**: [`docs/schemas/0001_initial.sql`](schemas/0001_initial.sql) … [`0004_trash_and_runtime_evolution.sql`](schemas/0004_trash_and_runtime_evolution.sql) · **Tuning & Budgets**: [`docs/13-performance-and-efficiency.md`](13-performance-and-efficiency.md).
+> **Concrete DDL Reference**: [`docs/schemas/0001_initial.sql`](schemas/0001_initial.sql) … [`0005_agent_core.sql`](schemas/0005_agent_core.sql) · **Tuning & Budgets**: [`docs/13-performance-and-efficiency.md`](13-performance-and-efficiency.md).
 
 ---
 

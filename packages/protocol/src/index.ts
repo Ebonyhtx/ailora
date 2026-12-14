@@ -5,3 +5,4 @@ export * from './manifests.js';
 export * from './sync.js';
 export * from './broker.js';
 export * from './runtime-v2.js';
+export * from './agent.js';

@@ -51,6 +51,8 @@ import {
   type RunStore,
 } from '../orchestrator/index.js';
 import {
+  decidePersonalityProposal,
+  getPersonalityProposal,
   loadCharacterState,
   restoreDefaultCompanionAvatar,
   runNightlyHousekeeping,
@@ -207,6 +209,12 @@ const SparkPatchSchema = z
 const IdentityPutSchema = z
   .object({
     content_md: z.string().min(1).max(64_000),
+  })
+  .strict();
+
+const IdentityProposalDecisionSchema = z
+  .object({
+    decision: z.enum(['approve', 'reject']),
   })
   .strict();
 
@@ -2391,6 +2399,51 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     }
     const body = await parseJsonRequest(c, IdentityPutSchema);
     const result = deps.projector.reconcileUserEdit(name as IdentityDocKey, body.content_md);
+    deps.wsHub.flushPendingEvents();
+    return c.json(result);
+  });
+
+  app.get('/api/identity/proposals', (c) => {
+    const status = c.req.query('status');
+    const rows = status
+      ? (deps.db
+          .prepare(
+            `SELECT id, doc_key, reason_md, status, decided_at, created_at, updated_at
+             FROM personality_proposals WHERE status = ? ORDER BY created_at DESC LIMIT 100`,
+          )
+          .all(status) as unknown[])
+      : (deps.db
+          .prepare(
+            `SELECT id, doc_key, reason_md, status, decided_at, created_at, updated_at
+             FROM personality_proposals ORDER BY created_at DESC LIMIT 100`,
+          )
+          .all() as unknown[]);
+    return c.json({ items: rows });
+  });
+
+  app.get('/api/identity/proposals/:id', (c) => {
+    const proposal = getPersonalityProposal(deps.db, c.req.param('id'));
+    if (!proposal) throw new AiloraError('ERR_NOT_FOUND', 'Proposal not found');
+    return c.json(proposal);
+  });
+
+  app.post('/api/identity/proposals/:id/decide', async (c) => {
+    const body = await parseJsonRequest(c, IdentityProposalDecisionSchema);
+    const result = decidePersonalityProposal({
+      db: deps.db,
+      projector: deps.projector,
+      proposalId: c.req.param('id'),
+      decision: body.decision,
+    });
+    if (result.status === 'missing') {
+      throw new AiloraError('ERR_NOT_FOUND', 'Proposal not found');
+    }
+    if (result.status === 'stale') {
+      throw new AiloraError('ERR_CONFLICT', 'This document changed after the proposal was made');
+    }
+    if (result.status === 'already_decided') {
+      throw new AiloraError('ERR_CONFLICT', 'This proposal was already decided');
+    }
     deps.wsHub.flushPendingEvents();
     return c.json(result);
   });

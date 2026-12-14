@@ -41,8 +41,8 @@ ailora/
 │   └── config/                 # Shared eslint/vitest helpers
 ├── apps/
 │   ├── server/                 # Single-Brain Core (ailora-core):
-│   │                           #   src/interaction/   Gateway, auth, pairing, presence, chat, composer, composeState
-│   │                           #   src/orchestrator/  Durable Run engine, SOP/DAG, HybridRouter, ConcurrentRunPool, watchdog
+│   │                           #   src/interaction/   Gateway, auth, pairing, presence, One Agent Core, chat, composeState
+│   │                           #   src/orchestrator/  Durable Run engine, SOP/DAG, ConcurrentRunPool, watchdog
 │   │                           #   src/worker/        Peer agent runtime, 12 universal tools, skill catalog, external adapters
 │   │                           #   src/watch/         Read-only acceptance inspection + footprint/goal projection
 │   │                           #   src/capabilities/  Host connectors, MCP client, sandbox-broker RPC, lazy browser CDP

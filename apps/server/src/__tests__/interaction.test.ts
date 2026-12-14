@@ -17,7 +17,7 @@ import {
   readZipArchive,
 } from '../interaction/index.js';
 import { ModelGateway } from '../llm/index.js';
-import { HybridRouter, RunStore } from '../orchestrator/index.js';
+import { RunStore } from '../orchestrator/index.js';
 import { createInteractionAgentTools } from '../interaction/tools.js';
 import {
   AttentionTriageEngine,
@@ -223,7 +223,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
-          text: '记一下买咖啡豆',
+          text: '/spark 记一下买咖啡豆',
           client_mutation_id: 'mut_spark_0001',
         }),
       });
@@ -238,7 +238,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
-          text: '记一下买咖啡豆',
+          text: '/spark 记一下买咖啡豆',
           client_mutation_id: 'mut_spark_0001',
         }),
       });
@@ -409,7 +409,9 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(Object.keys(tools)).toEqual([
         'present_question',
         'present_media',
-        'dispatch_worker',
+        'delegate_worker',
+        'update_preference',
+        'propose_personality_edit',
         'steer_worker',
         'inspect_worker',
         'read_webpage',
@@ -1228,16 +1230,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(permDelRes.status).toBe(200);
       expect(((await permDelRes.json()) as { trashed?: boolean }).trashed).toBe(false);
 
-      // 2. HybridRouter routes single-URL direct questions to direct path so CHAT can use read_webpage
-      const hybridRouter = new HybridRouter(ctx.gateway);
-      const decision = await hybridRouter.routeTurn({
-        threadId: 'thread_main',
-        text: 'https://ui.shadcn.com/ 这个网页你能访问吗',
-        hasAttachments: false,
-        traceId: 'tr_url_direct',
-      });
-      expect(decision.action).toBe('direct');
-
+      // Direct webpage questions stay in the Turn and use `read_webpage` directly.
       const pageOut = (await (tools.read_webpage as ExecTool).execute!(
         { url: 'https://ui.shadcn.com/' },
         {},
@@ -1245,13 +1238,12 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(pageOut.ok).toBe(true);
       expect(fetchedUrls).toEqual(['https://ui.shadcn.com/']);
 
-      // A document request is always dispatched as a durable Worker run, never a
-      // direct reply that merely claims files were produced.
+      // The /run control path still creates an explicit durable Worker task.
       const docRes = await ctx.app.request('/api/threads/thread_main/messages', {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
-          text: '你写三份MD文件给我，内容随机',
+          text: '/run 你写三份MD文件给我，内容随机',
           client_mutation_id: 'mut_doc_route_1',
         }),
       });
@@ -1266,6 +1258,20 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
         .get(docOut.run!.id) as { value_json: string };
       expect(JSON.parse(docMeta.value_json).task_kind).toBe('document');
+
+      // A plain sentence is no longer dispatched by a semantic regex. With a model that
+      // does not call `delegate_worker`, the turn stays a direct reply.
+      const plainDocRes = await ctx.app.request('/api/threads/thread_main/messages', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          text: '你写三份MD文件给我，内容随机',
+          client_mutation_id: 'mut_doc_route_plain_1',
+        }),
+      });
+      expect(plainDocRes.status).toBe(201);
+      const plainDocOut = (await plainDocRes.json()) as { kind: string };
+      expect(plainDocOut.kind).toBe('direct_reply');
 
       // 3. MCP servers CRUD + structured message refs persistence
       const mcpCreate = await ctx.app.request('/api/mcp-servers', {

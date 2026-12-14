@@ -9,28 +9,27 @@
 
 | 层/底座 | 状态 | 一句话 |
 | :--- | :--- | :--- |
-| `interaction/` | shipped | 对话、Direct Turn、durable handoff、消息/收藏/备份 HTTP、WSS 回放、会话鉴权。 |
+| `interaction/` | shipped | 对话、One Agent Core（Turn profile / `delegate_worker` / 回合后校验 / inline memory，ADR-0021 Wave 1）、消息/收藏/备份 HTTP、WSS 回放、会话鉴权。 |
 | `orchestrator/` | shipped（局部 partial） | Run 状态机、SOP/DAG、调度、checkpointer、watchdog、ConcurrentRunPool；验收未接入完成前。 |
 | `worker/` | shipped（编程闭环 partial） | 12 个通用工具、外部 adapter、SKILL 目录；可读写代码，但缺少测试/验收闭环与跨轮工具上下文。 |
 | `watch/` | partial | 只读观察与验收模块存在；`inspectAcceptance` 尚未接入 run 完成前。 |
 | `capabilities/` | shipped（安全接线 partial） | Host connectors、MCP StreamableHTTP、sandbox-broker、lazy browser；PKCE/elicitation/stdio 沙箱未接线。 |
-| `steward/` | shipped | claims、压缩、dreaming、projector、triage、housekeeping。 |
+| `steward/` | shipped | claims、压缩、dreaming、projector、triage、housekeeping；Wave 1 增加 `standing-docs.ts`（主动偏好文件与人格修改提案）。 |
 | `approval/` `vault/` `llm/` `db/` `config/` `protocol/` | shipped | 审批 fail-closed、密钥隔离、ModelGateway、SQLite/FTS5、Zod 契约。 |
 | `apps/web/` | shipped | v9.0 文学化对话、顶部伴侣、ribbon、伴侣面板、收藏/关注/应用、六页设置。 |
 
-### 1.1 Accepted target, not shipped
+### 1.1 Architecture reform waves (ADR-0021/0022/0023)
 
-[`ADR-0021`](adr/0021-one-agent-core-turn-task.md), [`ADR-0022`](adr/0022-attention-gate-handoff-and-steward-lifecycles.md), and [`ADR-0023`](adr/0023-browser-matrix.md) define the next architecture (one Agent Core, Turn/Task contracts, Attention Gate + Steward lifecycles, BrowserBroker). They are **accepted targets, not shipped behavior**:
+The reform ships wave by wave; later waves are still **accepted targets, not shipped behavior**.
 
-| Target | Status | Shipped until migration |
+| Wave | Status | Shipped anchor / notes |
 | :--- | :--- | :--- |
-| One Agent Core + Turn/Task + `delegate_worker` + post-turn validator | planned (Wave 1) | `HybridRouter` L0/L1/L2 + separate CHAT/WORKER loops |
-| `run_plan_steps`, worker identity, `run_steers`, delivery groups | planned (Wave 2) | raw `run_steps` + single-message deliverable blocks |
-| Test/acceptance loop, tool transcript, read-hash persistence, repo map, git/diff | planned (Wave 3) | partial worker tools; gaps listed in §2 |
-| `IDENTITY/SOUL/USER/MEMORY` four files; Attention Gate; Steward lifecycles | planned (Wave 4) | three standing files + current `steward/` triage |
-| BrowserBroker matrix (sidecar, extension, mobile takeover, WSL bridge) | planned (Wave 5) | in-process `playwright-core` browser tool |
-| Handoff envelope (main agent decides delivery) | planned (Wave 4) | current run completion + triage path |
-| Public sharing / public links | out of scope | no sharing feature; local-only artifacts |
+| **Wave 1** — One Agent Core, Turn/Task contracts, `delegate_worker`, post-turn validator, inline memory | **shipped (2026-12-14)** | `interaction/agent-core.ts`, `interaction/tool-metadata.ts`, `interaction/turn-validator.ts`, `interaction/turn-control.ts`, `steward/standing-docs.ts`; migration `0005_agent_core.sql` (`personality_proposals`, `run_steers`); model stream frames accept `replace` for corrected replies. Semantic L0 / SOP phrase routing removed; `/spark`, `/stop`, `/run` remain explicit controls; `AILORA_LEGACY_SEMANTIC_ROUTER=1` is a temporary rollback flag. |
+| **Wave 2** — `run_plan_steps`, worker identity, delivery groups, plan checklist UI, `请示` detail, desktop hover actions | planned (Wave 2) | raw `run_steps` + single-message deliverable blocks; `run_steers` table exists but router signals remain the steering transport. |
+| **Wave 3** — Test/acceptance loop, tool transcript, read-hash persistence, repo map, git/diff/patch | planned (Wave 3) | partial worker tools; gaps listed in §2. |
+| **Wave 4** — `USER.md` four-file memory, Attention Gate, Steward lifecycles, Day-0 reset, recycle-bin reminder | planned (Wave 4) | three standing files + current `steward/` triage. Note: Wave 1 `update_preference` writes `memory/PROACTIVE_PREFERENCES.md` already. |
+| **Wave 5** — BrowserBroker matrix (sidecar, extension, mobile takeover, WSL bridge), handoff envelope, hardening | planned (Wave 5) | in-process `playwright-core` browser tool; current run completion + triage path. |
+| Public sharing / public links | out of scope | no sharing feature; local-only artifacts. |
 
 **Rule**: do not change shipped statements above to “shipped” until the corresponding wave lands and its tests/E2E pass. The ADRs are the target; this table is the current truth.
 
