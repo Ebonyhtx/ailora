@@ -1,4 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import {
+  CheckCircle,
+  DeviceMobile,
+  Key,
+  LinkSimple,
+  Monitor,
+  ShieldCheck,
+} from '@phosphor-icons/react';
 import type { LocaleCode, ProviderKind } from '../lib/types.js';
 
 export interface ModelPreset {
@@ -112,6 +120,35 @@ export interface OnboardingHeroProps {
   readonly onEnterDeskAfterModel?: () => void;
 }
 
+function parsePairingLink(raw: string): { inviteId: string; secret: string } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const extract = (params: URLSearchParams) => {
+    const inviteId = params.get('pair') ?? params.get('pair_id') ?? params.get('invite_id') ?? '';
+    const secret =
+      params.get('secret') ?? params.get('pair_secret') ?? params.get('one_time_secret') ?? '';
+    return { inviteId: inviteId.trim(), secret: secret.trim() };
+  };
+  try {
+    const url = new URL(trimmed);
+    const fromQuery = extract(url.searchParams);
+    if (fromQuery.inviteId && fromQuery.secret) return fromQuery;
+    const hash = url.hash.replace(/^#/, '');
+    if (hash) {
+      const fromHash = extract(new URLSearchParams(hash));
+      if (fromHash.inviteId && fromHash.secret) return fromHash;
+    }
+  } catch {
+    // Also accept a bare query fragment pasted from the address bar.
+    const fragment = trimmed.replace(/^[?#]/, '');
+    if (fragment.includes('=')) {
+      const fromFragment = extract(new URLSearchParams(fragment));
+      if (fromFragment.inviteId && fromFragment.secret) return fromFragment;
+    }
+  }
+  return null;
+}
+
 export function OnboardingHero({
   locale,
   canBootstrap,
@@ -123,17 +160,28 @@ export function OnboardingHero({
   onQuickModelSetup,
   onEnterDeskAfterModel,
 }: OnboardingHeroProps) {
+  const isEn = locale === 'en-US';
   const defaultDeviceLabel =
-    typeof window !== 'undefined' && window.innerWidth < 768 ? '手机随身' : '桌前电脑';
+    typeof window !== 'undefined' && window.innerWidth < 768
+      ? isEn
+        ? 'Phone'
+        : '手机随身'
+      : isEn
+        ? 'Desk computer'
+        : '桌前电脑';
 
   const [step, setStep] = useState<'hero' | 'model'>('hero');
   const [companionName, setCompanionName] = useState('Ailora');
   const [deviceName, setDeviceName] = useState(defaultDeviceLabel);
+  const [inviteId, setInviteId] = useState(prefillInviteId);
+  const [secret, setSecret] = useState(prefillSecret);
   const [showInviteForm, setShowInviteForm] = useState(
     Boolean(prefillInviteId && prefillSecret) || !canBootstrap,
   );
-  const [inviteId, setInviteId] = useState(prefillInviteId);
-  const [secret, setSecret] = useState(prefillSecret);
+  const [manualPairOpen, setManualPairOpen] = useState(!(prefillInviteId && prefillSecret));
+  const [pairLinkInput, setPairLinkInput] = useState('');
+  const [pairLinkNotice, setPairLinkNotice] = useState<string | null>(null);
+  const [showSecret, setShowSecret] = useState(false);
   const [busy, setBusy] = useState(false);
 
   // Optional step-2 model quick preset
@@ -143,7 +191,17 @@ export function OnboardingHero({
   const [apiKey, setApiKey] = useState('');
   const [modelNotice, setModelNotice] = useState<string | null>(null);
 
+  const hasLinkedPrefill = Boolean(prefillInviteId && prefillSecret);
   const activePreset = MODEL_PRESETS.find((p) => p.id === selectedPreset) ?? MODEL_PRESETS[0]!;
+
+  useEffect(() => {
+    if (!prefillInviteId || !prefillSecret) return;
+    setInviteId(prefillInviteId);
+    setSecret(prefillSecret);
+    setShowInviteForm(true);
+    setManualPairOpen(false);
+    setPairLinkNotice(null);
+  }, [prefillInviteId, prefillSecret]);
 
   const handleSelectPreset = (preset: ModelPreset) => {
     setSelectedPreset(preset.id);
@@ -178,6 +236,25 @@ export function OnboardingHero({
     }
   };
 
+  const handleReadPairLink = () => {
+    const parsed = parsePairingLink(pairLinkInput);
+    if (!parsed) {
+      setPairLinkNotice(
+        isEn
+          ? 'That does not look like a complete pairing link. Make sure it includes both the pairing ID and secret.'
+          : '没有识别到完整的配对链接，请确认链接里同时带有配对编号和一次性口令。',
+      );
+      return;
+    }
+    setInviteId(parsed.inviteId);
+    setSecret(parsed.secret);
+    setPairLinkNotice(
+      isEn
+        ? 'Pairing details filled in. Tap “Confirm Pairing” below.'
+        : '已从链接读入配对编号与口令，点下方「确认接入」即可。',
+    );
+  };
+
   const handleSaveModelStep = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!onQuickModelSetup || !modelId.trim()) return;
@@ -193,7 +270,7 @@ export function OnboardingHero({
       });
       onEnterDeskAfterModel?.();
     } catch (err) {
-      setModelNotice(err instanceof Error ? err.message : '保存失败');
+      setModelNotice(err instanceof Error ? err.message : isEn ? 'Save failed' : '保存失败');
     } finally {
       setBusy(false);
     }
@@ -205,258 +282,332 @@ export function OnboardingHero({
       : activePreset.provider === 'google'
         ? 'AIza...'
         : 'sk-...';
+  const maskedInviteId =
+    inviteId.length <= 12 ? inviteId : `${inviteId.slice(0, 6)}…${inviteId.slice(-4)}`;
 
   return (
-    <main className="h-full w-full flex items-center justify-center p-5 overflow-y-auto ailora-scroll">
-      <div
-        className="w-full max-w-[460px] rounded-3xl p-7 sm:p-8 space-y-6"
-        style={{
-          background: 'var(--ailora-surface-paper)',
-          border: '1px solid var(--ailora-border-subtle)',
-          boxShadow: '0 24px 64px rgba(0, 0, 0, 0.08)',
-        }}
-      >
+    <main className="onboarding-page">
+      <div className="onboarding-shell">
+        <div className="onboarding-brand">
+          <span className="settings-seal" aria-hidden="true">
+            笺
+          </span>
+          <span className="onboarding-brand-name">Ailora</span>
+          <span className="onboarding-brand-sub">
+            {isEn ? 'Private desk companion' : '只属于你的案头伙伴'}
+          </span>
+        </div>
+
         {step === 'hero' ? (
-          <>
-            <div className="flex flex-col items-center text-center space-y-4">
-              <div
-                className="relative h-24 w-24 rounded-2xl overflow-hidden"
-                style={{
-                  background: 'var(--ailora-surface-paper)',
-                  border: '1px solid var(--ailora-border-subtle)',
-                }}
-              >
+          <div className="onboarding-card">
+            <div className="onboarding-hero-head">
+              <div className="onboarding-portrait">
                 <img
                   src="/assets/companion/ailora-idle-poster.jpg"
                   alt="Ailora"
-                  width={96}
-                  height={96}
+                  width={84}
+                  height={84}
                   className="companion-portrait-media h-full w-full object-cover"
                 />
               </div>
-              <div className="space-y-2">
-                <h1 className="ailora-serif text-2xl font-medium m-0">
-                  {prefillInviteId
-                    ? locale === 'en-US'
-                      ? 'Welcome to your desk'
-                      : '扫码成功 · 准备坐到桌前'
-                    : canBootstrap
-                      ? locale === 'en-US'
+              <div className="min-w-0">
+                <div className="onboarding-eyebrow">
+                  {prefillInviteId && prefillSecret
+                    ? isEn
+                      ? 'PAIRING LINK READY'
+                      : '配对链接已识别'
+                    : canBootstrap && !showInviteForm
+                      ? isEn
+                        ? 'FIRST MEETING · STEP 1 OF 2'
+                        : '初次开启 · 第 1 步 / 共 2 步'
+                      : isEn
+                        ? 'ADD A DEVICE'
+                        : '接入新设备'}
+                </div>
+                <h1 className="onboarding-title">
+                  {prefillInviteId && prefillSecret
+                    ? isEn
+                      ? 'Bring this device to your desk'
+                      : '把这台设备接到桌前'
+                    : canBootstrap && !showInviteForm
+                      ? isEn
                         ? 'Hello, I am here whenever you are ready.'
                         : '你好，我安安静静在这里了。'
-                      : locale === 'en-US'
+                      : isEn
                         ? 'Connect another device'
                         : '接入一台新设备'}
                 </h1>
-                <p
-                  className="ailora-serif text-sm m-0 leading-relaxed"
-                  style={{ color: 'var(--ailora-text-secondary)' }}
-                >
-                  {locale === 'en-US'
-                    ? 'Your letters, companionships, and memories stay softly inside your own space.'
-                    : '所有对话、手稿与记忆都只留在你自己的设备里。'}
+                <p className="onboarding-lead">
+                  {prefillInviteId && prefillSecret
+                    ? isEn
+                      ? 'The pairing details came with your link. Just name this device and step in.'
+                      : '配对信息已经随链接带好，给这台设备起个名字，点一下就能坐回桌前。'
+                    : canBootstrap && !showInviteForm
+                      ? isEn
+                        ? 'First, name your companion and this device, then pick a model to start talking. Everything stays on your own device.'
+                        : '先给伙伴和这台设备起个名字，再挑一个对话模型就能开始。所有对话、手稿与记忆都只留在这台设备里。'
+                      : isEn
+                        ? 'Open Settings → Devices & Backup → Pairing on the device where Ailora already lives, then scan or paste the pairing link here.'
+                        : '先在已有 Ailora 的设备上打开「设置 → 设备与备份 → 配对一台新设备」，再扫描二维码或把配对链接粘贴到下面。'}
                 </p>
               </div>
             </div>
 
             {errorText ? (
-              <div
-                role="alert"
-                className="rounded-2xl px-4 py-3 text-xs"
-                style={{
-                  background: 'rgba(179, 69, 59, 0.1)',
-                  color: 'var(--ailora-accent-danger)',
-                }}
-              >
+              <div role="alert" className="onboarding-alert">
                 {errorText}
               </div>
             ) : null}
 
             {canBootstrap && !showInviteForm ? (
-              <div className="space-y-4">
-                <label
-                  className="block space-y-1.5 text-xs"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  <span>
-                    {locale === 'en-US' ? 'What would you like to call me?' : '你想怎么称呼我？'}
+              <>
+                <div className="onboarding-steps" aria-hidden="true">
+                  <span className="onboarding-step-chip" data-active="true">
+                    <span>1</span>
+                    {isEn ? 'Name & device' : '起名与设备'}
                   </span>
-                  <input
-                    type="text"
-                    value={companionName}
-                    onChange={(e) => setCompanionName(e.target.value)}
-                    placeholder="Ailora"
-                    className="w-full rounded-2xl px-3.5 py-2.5 text-sm ailora-serif"
-                    style={{
-                      background: 'var(--ailora-surface-elevated)',
-                      border: '1px solid var(--ailora-border-strong)',
-                      color: 'var(--ailora-text-primary)',
-                    }}
-                  />
-                </label>
+                  <span className="onboarding-step-sep" />
+                  <span className="onboarding-step-chip" data-active="false">
+                    <span>2</span>
+                    {isEn ? 'Pick a model' : '选择模型'}
+                  </span>
+                </div>
 
-                <label
-                  className="block space-y-1.5 text-xs"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  <span>{locale === 'en-US' ? 'Device name' : '给这台设备起个名字'}</span>
-                  <input
-                    type="text"
-                    value={deviceName}
-                    onChange={(e) => setDeviceName(e.target.value)}
-                    className="w-full rounded-2xl px-3.5 py-2.5 text-sm"
-                    style={{
-                      background: 'var(--ailora-surface-elevated)',
-                      border: '1px solid var(--ailora-border-strong)',
-                      color: 'var(--ailora-text-primary)',
-                    }}
-                  />
-                </label>
+                <div className="onboarding-form-grid">
+                  <label className="onboarding-field">
+                    <span>{isEn ? 'What would you like to call me?' : '你想怎么称呼我？'}</span>
+                    <input
+                      type="text"
+                      value={companionName}
+                      onChange={(e) => setCompanionName(e.target.value)}
+                      placeholder="Ailora"
+                      className="ailora-field onboarding-serif-input"
+                    />
+                  </label>
+
+                  <label className="onboarding-field">
+                    <span>{isEn ? 'Name this device' : '给这台设备起个名字'}</span>
+                    <input
+                      type="text"
+                      value={deviceName}
+                      onChange={(e) => setDeviceName(e.target.value)}
+                      placeholder={defaultDeviceLabel}
+                      className="ailora-field"
+                    />
+                  </label>
+                </div>
 
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => void handleStart()}
-                  className="ailora-hit w-full rounded-2xl py-3 text-sm font-medium border-0 cursor-pointer transition-transform active:scale-[0.98] disabled:opacity-50"
-                  style={{
-                    background: 'var(--ailora-accent-seal)',
-                    color: 'var(--ailora-accent-seal-ink)',
-                  }}
+                  className="onboarding-primary-btn"
                 >
-                  {locale === 'en-US' ? 'Sit down together' : '开始同桌'}
+                  {isEn ? 'Sit down together' : '开始同桌'}
                 </button>
+
+                <div className="onboarding-trust-row">
+                  <span>
+                    <ShieldCheck size={14} aria-hidden="true" />
+                    {isEn ? 'Local-first · no telemetry' : '本地优先 · 无遥测上报'}
+                  </span>
+                  <span>
+                    <DeviceMobile size={14} aria-hidden="true" />
+                    {isEn ? 'Add phones later in Settings' : '之后可在设置里添加手机或电脑'}
+                  </span>
+                  <span>
+                    <Key size={14} aria-hidden="true" />
+                    {isEn ? 'Keys stay encrypted' : '密钥加密保存'}
+                  </span>
+                </div>
 
                 <button
                   type="button"
-                  onClick={() => setShowInviteForm(true)}
-                  className="w-full text-center py-1 text-xs border-0 bg-transparent cursor-pointer"
-                  style={{ color: 'var(--ailora-text-muted)' }}
+                  onClick={() => {
+                    setShowInviteForm(true);
+                    setManualPairOpen(true);
+                  }}
+                  className="onboarding-secondary-link"
                 >
-                  {locale === 'en-US' ? 'Already set up? Pair with code' : '已有设备？用配对码接入'}
+                  {isEn
+                    ? 'Already have Ailora on another device? Pair with a link or code'
+                    : '已有 Ailora 在别的设备上？用配对链接或配对码接入'}
                 </button>
-              </div>
+              </>
             ) : (
-              <form onSubmit={(e) => void handleRedeem(e)} className="space-y-3.5">
-                <label
-                  className="block space-y-1 text-xs"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  <span>{locale === 'en-US' ? 'This device' : '这台设备名称'}</span>
+              <form onSubmit={(e) => void handleRedeem(e)} className="onboarding-pair-form">
+                <label className="onboarding-field">
+                  <span>{isEn ? 'Name this device' : '这台设备叫什么'}</span>
                   <input
                     type="text"
                     value={deviceName}
                     onChange={(e) => setDeviceName(e.target.value)}
-                    className="w-full rounded-2xl px-3.5 py-2.5 text-sm"
-                    style={{
-                      background: 'var(--ailora-surface-elevated)',
-                      border: '1px solid var(--ailora-border-strong)',
-                      color: 'var(--ailora-text-primary)',
-                    }}
+                    placeholder={defaultDeviceLabel}
+                    className="ailora-field"
                   />
                 </label>
 
-                <label
-                  className="block space-y-1 text-xs"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  <span>{locale === 'en-US' ? 'Pairing ID' : '配对编号'}</span>
-                  <input
-                    type="text"
-                    value={inviteId}
-                    onChange={(e) => setInviteId(e.target.value)}
-                    placeholder="inv_..."
-                    className="w-full rounded-2xl px-3.5 py-2.5 text-sm ailora-mono"
-                    style={{
-                      background: 'var(--ailora-surface-elevated)',
-                      border: '1px solid var(--ailora-border-strong)',
-                      color: 'var(--ailora-text-primary)',
-                    }}
-                  />
-                </label>
+                {hasLinkedPrefill && !manualPairOpen ? (
+                  <div className="onboarding-pair-summary">
+                    <span className="onboarding-pair-check" aria-hidden="true">
+                      <CheckCircle size={18} weight="fill" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="onboarding-pair-summary-title">
+                        {isEn
+                          ? 'Pairing details loaded from the link'
+                          : '已从链接读取配对编号与口令'}
+                      </div>
+                      <div className="onboarding-pair-summary-meta">
+                        <code title={inviteId}>{maskedInviteId}</code>
+                        <span>{isEn ? 'Secret filled automatically' : '一次性口令已自动填入'}</span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setManualPairOpen(true)}
+                      className="settings-link-btn"
+                    >
+                      {isEn ? 'Edit' : '修改'}
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    {!hasLinkedPrefill ? (
+                      <div className="onboarding-paste-link">
+                        <label className="onboarding-field">
+                          <span>
+                            <LinkSimple size={13} aria-hidden="true" />
+                            {isEn
+                              ? 'Paste the pairing link from the other device'
+                              : '粘贴另一台设备生成的配对链接（最省事）'}
+                          </span>
+                          <div className="onboarding-link-row">
+                            <input
+                              type="text"
+                              value={pairLinkInput}
+                              onChange={(e) => {
+                                setPairLinkInput(e.target.value);
+                                setPairLinkNotice(null);
+                              }}
+                              placeholder="http://.../?pair=...&secret=..."
+                              className="ailora-field flex-1 min-w-0"
+                            />
+                            <button
+                              type="button"
+                              onClick={handleReadPairLink}
+                              className="settings-btn settings-btn-quiet settings-btn-small"
+                            >
+                              {isEn ? 'Fill' : '识别填入'}
+                            </button>
+                          </div>
+                        </label>
+                        {pairLinkNotice ? (
+                          <div className="onboarding-inline-note">{pairLinkNotice}</div>
+                        ) : null}
+                      </div>
+                    ) : null}
 
-                <label
-                  className="block space-y-1 text-xs"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  <span>{locale === 'en-US' ? 'One-time secret' : '一次性口令'}</span>
-                  <input
-                    type="password"
-                    name="ailora-onboarding-invite-secret"
-                    autoComplete="new-password"
-                    value={secret}
-                    onChange={(e) => setSecret(e.target.value)}
-                    className="w-full rounded-2xl px-3.5 py-2.5 text-sm ailora-mono"
-                    style={{
-                      background: 'var(--ailora-surface-elevated)',
-                      border: '1px solid var(--ailora-border-strong)',
-                      color: 'var(--ailora-text-primary)',
-                    }}
-                  />
-                </label>
+                    <div className="onboarding-manual-divider">
+                      <span>
+                        {isEn ? 'Or enter the pairing code manually' : '或手动填写配对编号与口令'}
+                      </span>
+                    </div>
+
+                    <div className="onboarding-form-grid">
+                      <label className="onboarding-field">
+                        <span>{isEn ? 'Pairing ID' : '配对编号'}</span>
+                        <input
+                          type="text"
+                          value={inviteId}
+                          onChange={(e) => setInviteId(e.target.value)}
+                          placeholder="inv_..."
+                          className="ailora-field ailora-mono"
+                        />
+                      </label>
+                      <label className="onboarding-field">
+                        <span>
+                          {isEn ? 'One-time secret' : '一次性口令'}
+                          <button
+                            type="button"
+                            onClick={() => setShowSecret((v) => !v)}
+                            className="onboarding-inline-toggle"
+                          >
+                            {showSecret ? (isEn ? 'Hide' : '隐藏') : isEn ? 'Show' : '显示'}
+                          </button>
+                        </span>
+                        <input
+                          type={showSecret ? 'text' : 'password'}
+                          name="ailora-onboarding-invite-secret"
+                          autoComplete="new-password"
+                          value={secret}
+                          onChange={(e) => setSecret(e.target.value)}
+                          placeholder={isEn ? 'Paste one-time secret' : '粘贴一次性口令'}
+                          className="ailora-field ailora-mono"
+                        />
+                      </label>
+                    </div>
+                    {hasLinkedPrefill ? (
+                      <button
+                        type="button"
+                        onClick={() => setManualPairOpen(false)}
+                        className="settings-link-btn"
+                      >
+                        {isEn ? 'Use the pair details from the link' : '改用链接里的配对信息'}
+                      </button>
+                    ) : null}
+                  </>
+                )}
 
                 <button
                   type="submit"
                   disabled={busy || !inviteId.trim() || !secret.trim()}
-                  className="ailora-hit w-full rounded-2xl py-3 text-sm font-medium border-0 cursor-pointer disabled:cursor-default transition-colors"
-                  style={{
-                    background:
-                      busy || !inviteId.trim() || !secret.trim()
-                        ? 'var(--ailora-surface-subtle)'
-                        : 'var(--ailora-accent-seal)',
-                    color:
-                      busy || !inviteId.trim() || !secret.trim()
-                        ? 'var(--ailora-text-muted)'
-                        : 'var(--ailora-accent-seal-ink)',
-                  }}
+                  className="onboarding-primary-btn"
                 >
-                  {locale === 'en-US' ? 'Confirm Pairing' : '确认接入'}
+                  {isEn ? 'Confirm Pairing' : '确认接入'}
                 </button>
 
                 {canBootstrap ? (
                   <button
                     type="button"
                     onClick={() => setShowInviteForm(false)}
-                    className="w-full text-center py-1 text-xs border-0 bg-transparent cursor-pointer"
-                    style={{ color: 'var(--ailora-text-muted)' }}
+                    className="onboarding-secondary-link"
                   >
-                    {locale === 'en-US' ? 'Back to first-time welcome' : '返回首次开启'}
+                    {isEn ? 'Back to first-time welcome' : '返回首次开启'}
                   </button>
                 ) : null}
               </form>
             )}
-          </>
+          </div>
         ) : (
           /* Optional Step 2: 1-Click Model Preset */
-          <form onSubmit={(e) => void handleSaveModelStep(e)} className="space-y-4">
-            <div className="space-y-1.5 text-center">
-              <h2 className="ailora-serif text-xl font-medium m-0">
-                {locale === 'en-US' ? 'Choose a model to talk with' : '挑一个趁手的大模型'}
+          <form onSubmit={(e) => void handleSaveModelStep(e)} className="onboarding-card">
+            <div className="onboarding-model-head">
+              <div className="onboarding-eyebrow">
+                {isEn ? 'FIRST MEETING · STEP 2 OF 2' : '初次开启 · 第 2 步 / 共 2 步'}
+              </div>
+              <h2 className="onboarding-title">
+                {isEn ? 'Choose a model to talk with' : '挑一个趁手的大模型'}
               </h2>
-              <p className="text-xs m-0" style={{ color: 'var(--ailora-text-secondary)' }}>
-                {locale === 'en-US'
-                  ? 'Fill in your key to start right away, or skip for later.'
-                  : '选好常用服务填上密钥就能开口聊，也可以先跳过去。'}
+              <p className="onboarding-lead">
+                {isEn
+                  ? 'Pick a service you already use, fill in your key, and start chatting. You can fine-tune everything later in Settings → Models.'
+                  : '选一个常用的服务并填入密钥即可开始聊天；也可以先跳过，之后在「设置 → 模型」里慢慢调整。'}
               </p>
             </div>
 
-            <div className="flex flex-wrap gap-1.5 justify-center">
+            <div
+              className="onboarding-preset-grid"
+              role="group"
+              aria-label={isEn ? 'Model providers' : '模型服务'}
+            >
               {MODEL_PRESETS.map((p) => (
                 <button
                   key={p.id}
                   type="button"
+                  aria-pressed={selectedPreset === p.id}
                   onClick={() => handleSelectPreset(p)}
-                  className="rounded-xl px-3 py-1.5 text-xs font-medium cursor-pointer transition-colors"
-                  style={{
-                    background:
-                      selectedPreset === p.id
-                        ? 'var(--ailora-surface-subtle)'
-                        : 'var(--ailora-surface-elevated)',
-                    color: 'var(--ailora-text-primary)',
-                    border:
-                      selectedPreset === p.id
-                        ? '1.5px solid var(--ailora-accent-seal)'
-                        : '1px solid var(--ailora-border-subtle)',
-                  }}
+                  className="onboarding-preset-btn"
                 >
                   {p.label}
                 </button>
@@ -464,23 +615,14 @@ export function OnboardingHero({
             </div>
 
             {modelNotice ? (
-              <div
-                className="rounded-xl px-3 py-2 text-xs"
-                style={{
-                  background: 'rgba(179, 69, 59, 0.1)',
-                  color: 'var(--ailora-accent-danger)',
-                }}
-              >
+              <div role="alert" className="onboarding-alert">
                 {modelNotice}
               </div>
             ) : null}
 
-            <div className="space-y-3">
+            <div className="onboarding-form-grid">
               {activePreset.needsKey ? (
-                <label
-                  className="block space-y-1 text-xs"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
+                <label className="onboarding-field">
                   <span>API 密钥</span>
                   <input
                     type="password"
@@ -489,81 +631,60 @@ export function OnboardingHero({
                     value={apiKey}
                     onChange={(e) => setApiKey(e.target.value)}
                     placeholder={keyPlaceholder}
-                    className="w-full rounded-2xl px-3.5 py-2.5 text-xs ailora-mono"
-                    style={{
-                      background: 'var(--ailora-surface-elevated)',
-                      border: '1px solid var(--ailora-border-strong)',
-                      color: 'var(--ailora-text-primary)',
-                    }}
+                    className="ailora-field ailora-mono"
                   />
                 </label>
               ) : null}
 
-              <label
-                className="block space-y-1 text-xs"
-                style={{ color: 'var(--ailora-text-muted)' }}
-              >
-                <span>模型名称</span>
+              <label className="onboarding-field">
+                <span>{isEn ? 'Model name' : '模型名称'}</span>
                 <input
                   type="text"
                   value={modelId}
                   onChange={(e) => setModelId(e.target.value)}
-                  className="w-full rounded-2xl px-3.5 py-2.5 text-xs ailora-mono"
-                  style={{
-                    background: 'var(--ailora-surface-elevated)',
-                    border: '1px solid var(--ailora-border-strong)',
-                    color: 'var(--ailora-text-primary)',
-                  }}
+                  className="ailora-field ailora-mono"
                 />
               </label>
 
               {activePreset.provider === 'openai_compatible' ? (
-                <label
-                  className="block space-y-1 text-xs"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  <span>接口地址</span>
+                <label className="onboarding-field onboarding-field-wide">
+                  <span>{isEn ? 'Endpoint URL' : '接口地址'}</span>
                   <input
                     type="url"
                     value={baseUrl}
                     onChange={(e) => setBaseUrl(e.target.value)}
                     placeholder="https://api.example.com/v1"
-                    className="w-full rounded-2xl px-3.5 py-2.5 text-xs ailora-mono"
-                    style={{
-                      background: 'var(--ailora-surface-elevated)',
-                      border: '1px solid var(--ailora-border-strong)',
-                      color: 'var(--ailora-text-primary)',
-                    }}
+                    className="ailora-field ailora-mono"
                   />
                 </label>
               ) : null}
             </div>
 
-            <div className="space-y-2 pt-1">
+            {activePreset.needsKey ? (
+              <div className="onboarding-hint-row">
+                <Monitor size={14} aria-hidden="true" />
+                <span>
+                  {isEn
+                    ? 'The key is stored encrypted on this device and never shown to the model.'
+                    : '密钥只加密保存在本机，不会以明文暴露给对话模型。'}
+                </span>
+              </div>
+            ) : null}
+
+            <div className="onboarding-model-actions">
               <button
                 type="submit"
                 disabled={busy || !modelId.trim() || (activePreset.needsKey && !apiKey.trim())}
-                className="ailora-hit w-full rounded-2xl py-2.5 text-sm font-medium border-0 cursor-pointer disabled:cursor-default transition-colors"
-                style={{
-                  background:
-                    busy || !modelId.trim() || (activePreset.needsKey && !apiKey.trim())
-                      ? 'var(--ailora-surface-subtle)'
-                      : 'var(--ailora-accent-seal)',
-                  color:
-                    busy || !modelId.trim() || (activePreset.needsKey && !apiKey.trim())
-                      ? 'var(--ailora-text-muted)'
-                      : 'var(--ailora-accent-seal-ink)',
-                }}
+                className="onboarding-primary-btn"
               >
-                {locale === 'en-US' ? 'Save & Enter Desk' : '填好了，走进桌前'}
+                {isEn ? 'Save & Enter Desk' : '填好了，走进桌前'}
               </button>
               <button
                 type="button"
                 onClick={() => onEnterDeskAfterModel?.()}
-                className="w-full text-center py-2 text-xs border-0 bg-transparent cursor-pointer"
-                style={{ color: 'var(--ailora-text-muted)' }}
+                className="onboarding-secondary-link"
               >
-                {locale === 'en-US' ? 'Skip for now' : '稍后再配，先看看'}
+                {isEn ? 'Skip for now' : '稍后再配，先看看'}
               </button>
             </div>
           </form>

@@ -82,6 +82,16 @@ function findExistingBoardForTask(
   db: DatabaseSync,
   spec: WorkerTaskSpec,
 ): ExistingBoardRow | undefined {
+  // A reopened acceptance attempt for the same run must update the same board in place.
+  const ownRunBoard = db
+    .prepare(
+      `SELECT id, title, config_json FROM boards
+       WHERE deleted_at IS NULL AND json_extract(config_json, '$.source_run_id') = ?
+       ORDER BY updated_at DESC LIMIT 1`,
+    )
+    .get(spec.runId) as unknown as ExistingBoardRow | undefined;
+  if (ownRunBoard) return ownRunBoard;
+
   const candidates: string[] = [];
   if (typeof spec.metadata?.['board_id'] === 'string') {
     candidates.push(spec.metadata['board_id']);
@@ -314,11 +324,46 @@ function beginWorkerStepRow(
   capability: string,
   detailMd?: string,
   meta?: Record<string, unknown>,
+  stableKey?: string,
 ): string {
   const stepId = `step_${randomUUID().slice(0, 10)}`;
   const nowIso = new Date().toISOString();
+  let resolvedId = stepId;
   withImmediateTx(ctx.db, () => {
     const planStepId = getRunningPlanStep(ctx.db, runId)?.id ?? null;
+    if (stableKey) {
+      const existing = ctx.db
+        .prepare('SELECT id FROM run_steps WHERE run_id = ? AND idempotency_key = ? LIMIT 1')
+        .get(runId, stableKey) as { id: string } | undefined;
+      if (existing) {
+        resolvedId = existing.id;
+        ctx.db
+          .prepare(
+            `UPDATE run_steps
+             SET step_index = ?, name = ?, capability = ?, status = 'running',
+                 error_code = NULL, detail_md = ?, meta_json = ?,
+                 started_at = ?, finished_at = NULL,
+                 plan_step_id = COALESCE(plan_step_id, ?),
+                 worker_id = COALESCE(worker_id, ?), tool_name = ?,
+                 approval_state = NULL, output_ref = NULL
+             WHERE id = ?`,
+          )
+          .run(
+            stepIndex,
+            name.slice(0, 120),
+            capability.slice(0, 80),
+            clipDetailMd(detailMd),
+            serializeMeta(meta),
+            nowIso,
+            planStepId,
+            ctx.workerId ?? runId,
+            capability.slice(0, 80),
+            existing.id,
+          );
+        emitRunStepEvent(ctx, runId, nowIso);
+        return;
+      }
+    }
     ctx.db
       .prepare(
         `INSERT INTO run_steps (
@@ -333,7 +378,7 @@ function beginWorkerStepRow(
         stepIndex,
         name.slice(0, 120),
         capability.slice(0, 80),
-        `wk_${runId}_${stepIndex}_${randomUUID().slice(0, 6)}`,
+        stableKey ?? `wk_${runId}_${stepIndex}_${randomUUID().slice(0, 6)}`,
         clipDetailMd(detailMd),
         serializeMeta(meta),
         nowIso,
@@ -344,7 +389,31 @@ function beginWorkerStepRow(
     emitRunStepEvent(ctx, runId, nowIso);
   });
   ctx.deskBridge?.flushEvents();
-  return stepId;
+  return resolvedId;
+}
+
+function recordStableWorkerStepRow(
+  ctx: WorkerExecutionContext,
+  runId: string,
+  stepIndex: number,
+  name: string,
+  capability: string,
+  ok: boolean,
+  stableKey: string,
+  detailMd?: string,
+  meta?: Record<string, unknown>,
+): void {
+  const stepId = beginWorkerStepRow(
+    ctx,
+    runId,
+    stepIndex,
+    name,
+    capability,
+    detailMd,
+    meta,
+    stableKey,
+  );
+  finishWorkerStepRow(ctx, runId, stepId, stepIndex, name, capability, ok, detailMd, meta);
 }
 
 function finishWorkerStepRow(
@@ -643,25 +712,32 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       : undefined;
     const targetTitle = existingBoard?.title || cleanTitle;
 
-    let stepIdx = 0;
-    recordWorkerStepRow(
+    const stepStart = 0;
+    const stepBuild = 1;
+    const stepSteer = 2;
+    const stepVerify = 3;
+    const stepComplete = 4;
+
+    recordStableWorkerStepRow(
       ctx,
       spec.runId,
-      stepIdx++,
+      stepStart,
       '已开始',
       'worker.start',
       true,
-      undefined,
+      `app:${spec.runId}:start`,
       `开始办理「${targetTitle}」\n\n${spec.intent}`,
     );
 
     const buildStepId = beginWorkerStepRow(
       ctx,
       spec.runId,
-      stepIdx,
+      stepBuild,
       existingBoard ? `正在构思并更新「${targetTitle}」` : `正在构思并编写「${targetTitle}」`,
       'worker.skill.app',
       `正在整理结构、配色与交互细节…`,
+      undefined,
+      `app:${spec.runId}:build`,
     );
     const htmlOutcome = await generateBoardHtmlDetailed({
       gateway: ctx.gateway,
@@ -675,7 +751,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       ctx,
       spec.runId,
       buildStepId,
-      stepIdx++,
+      stepBuild,
       existingBoard ? `已更新「${targetTitle}」代码` : `已编写「${targetTitle}」代码`,
       'worker.skill.app',
       true,
@@ -698,10 +774,12 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       const steerStepId = beginWorkerStepRow(
         ctx,
         spec.runId,
-        stepIdx,
+        stepSteer,
         `正在调整：${steerNote.slice(0, 28)}`,
         'worker.steer',
         `补充要求：${steerNote}`,
+        undefined,
+        `app:${spec.runId}:steer`,
       );
       const refined = await generateBoardHtmlDetailed({
         gateway: ctx.gateway,
@@ -715,7 +793,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
         ctx,
         spec.runId,
         steerStepId,
-        stepIdx++,
+        stepSteer,
         `已响应中途补充：${steerNote.slice(0, 28)}`,
         'worker.steer',
         true,
@@ -736,17 +814,19 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
     const verifyStepId = beginWorkerStepRow(
       ctx,
       spec.runId,
-      stepIdx,
+      stepVerify,
       `正在核验「${targetTitle}」安全与交互`,
       'worker.browser',
       '正在执行沙箱安全策略与交互自检…',
+      undefined,
+      `app:${spec.runId}:verify`,
     );
     const verification = await verifyInteractiveAppHtml(sanitized, { runBrowserSmoke: true });
     finishWorkerStepRow(
       ctx,
       spec.runId,
       verifyStepId,
-      stepIdx++,
+      stepVerify,
       verification.smokeTestedInBrowser ? '无头浏览器实测交互通过' : 'CSP 与语法自检通过',
       'worker.browser',
       verification.ok,
@@ -755,13 +835,37 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
         : `自检发现异常：${verification.errors.join('; ')}`,
     );
 
+    if (!verification.ok) {
+      const verifyError =
+        verification.errors.slice(0, 2).join('；') || '页面结构或交互自检没有通过';
+      const failureSummary = `这次没能把「${targetTitle}」做好：应用自检没有通过（${verifyError}）。我先停在这里，没有把未通过自检的应用放到桌前。`;
+      recordStableWorkerStepRow(
+        ctx,
+        spec.runId,
+        stepComplete,
+        '未能完成',
+        'worker.complete',
+        false,
+        `app:${spec.runId}:complete`,
+        failureSummary,
+      );
+      return {
+        status: 'failed',
+        summary: failureSummary,
+        artifacts: [],
+        acceptancePassed: false,
+        errorCode: 'ERR_INTERACTIVE_APP_INVALID',
+        errorMessage: verifyError,
+      };
+    }
+
     const deliverables: WorkerDeliverable[] = [];
     if (ctx.deskBridge) {
       const published = ctx.deskBridge.publishBoard({
         ...(existingBoard ? { boardId: existingBoard.id } : {}),
         runId: spec.runId,
         title: targetTitle,
-        summary: spec.intent.slice(0, 240),
+        summary: '可交互应用，点击卡片即可打开使用。',
         appMode: 'interactive',
         html: sanitized,
       });
@@ -781,14 +885,14 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
     const finalSummary = existingBoard
       ? `已更新交互应用「${targetTitle}」。`
       : `已做好交互应用「${targetTitle}」，并放上书签栏与收藏。`;
-    recordWorkerStepRow(
+    recordStableWorkerStepRow(
       ctx,
       spec.runId,
-      stepIdx++,
+      stepComplete,
       '已完成',
       'worker.complete',
       true,
-      undefined,
+      `app:${spec.runId}:complete`,
       finalSummary,
     );
     recordCheckpointRow(ctx, spec.runId, 1, JSON.stringify({ title: targetTitle }), null);
@@ -796,7 +900,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       status: 'completed',
       summary: finalSummary,
       artifacts: deliverables,
-      acceptancePassed: verification.ok,
+      acceptancePassed: true,
     };
   }
 

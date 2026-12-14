@@ -42,7 +42,8 @@ These names are reserved by [`ADR-0021`](adr/0021-one-agent-core-turn-task.md), 
 
 | 术语 | 定义 | 备注 |
 | :--- | :--- | :--- |
-| **交付组** | **独立于正文气泡**的一组产物卡片；1 份完整、2–3 份并列、4+ 份折叠为“还有 N 份 · 查看全部”浮层；多 worker 时分组显示；同一文件只保留最新版本。 | shipped (Wave 2 + ADR-0027): 正文与交付组各占一条 assistant 消息；不是每份文件一个气泡，也不挤在正文气泡里。 |
+| **交付组** | **独立于正文气泡**的一组产物卡片；整体限宽 `min(100%, 560px)` 并按数量自适应：1 份单卡（≤390px）、2 份等列、3 份紧凑三列、4+ 份折叠为“还有 N 份 · 查看全部”浮层（auto-fit 网格），移动端单列；多 worker 时分组显示；同一文件只保留最新版本。 | shipped (Wave 2 + ADR-0027/ADR-0033): 正文与交付组各占一条 assistant 消息；不是每份文件一个气泡，也不挤在正文气泡里；失败的交互应用不会附带交付气泡。 |
+| **应用预览卡** | `board_preview` 交付卡：沙箱 iframe 实时渲染应用成果缩略预览，显示干净摘要与 `应用` 徽标；正文汇报与卡片分离，失败的交互应用不发布也不出卡。 | shipped (ADR-0033): 缩略图不再是派发任务的提示词，标签不再使用旧词。 |
 | **计划 / 步骤** | Task 的活清单与当前状态（待开始 / 正在做 / 已做好 / 等你点头 / 没做成 / 略过，最多 100 步）；可整表修订（保留步骤 id 与证据）或增量增删、改文案、改状态、重开；同一时间最多一个进行中步骤，过程记录在展开层，旧 Run 回退执行记录。 | shipped (Wave 2 + ADR-0027/0028): `run_plan_steps` + `update_plan`；不是原始工具调用日志；不是模型不得修改的冻结列表。 |
 | **活会话卡片** | 浏览器任务在消息流里的实时卡片；可关闭但会话继续，只有“停止”才结束。 | shipped (Wave 5): `browser_session` card + `browser_sessions`；不是问题/审批卡。 |
 | **浏览** | 窄屏（`<=640px`）伴侣面板里与 `足迹` / `请示` / `性格` 平级的浏览器入口，查看活跃/历史会话并可看截图、接管、交回、停止。 | shipped (Wave 5) 于 PWA 窄屏；桌面 Web 不新增常驻入口；原生 `apps/mobile` 仍 v1.1 planned。 |
@@ -63,8 +64,9 @@ These names are reserved by [`ADR-0021`](adr/0021-one-agent-core-turn-task.md), 
 | **Repo Map** | 有界、按 mtime 刷新的工作区索引（路径/语言、package scripts、测试文件、导出符号），作为稳定 system prefix 注入；不引入外部索引器或向量库。 |
 | **CHAT 原语** | 对话层允许调用的少量工具：呈现问题/媒体、`delegate_worker`、改向/查看 worker、读取网页、回忆消息、收藏回收站、关注、约定、偏好更新、人格提议。 |
 | **delegate_worker** | 唯一的任务交办入口：模型给出自包含的 goal/constraints/acceptance_criteria/deliverables/context_refs，创建恰好一个 Task 后立即返回。 |
-| **inline_memory** | 白名单内的受控记忆编辑：`update_preference` 写 `memory/PROACTIVE_PREFERENCES.md`；`propose_personality_edit` 默认在「慢慢熟悉你」开启时直接写入 `SOUL.md`/`IDENTITY.md`/`USER.md`（`identity.proposal.auto_approved`），关闭时生成带 diff 的提案与对话内修改条子，由带外端点决定。 |
-| **回合后校验** | 回复若声称完成但没有对应的成功工具调用，则被拒绝并重试一次，仍无证据时改为明确说明尚未执行。 |
+| **inline_memory** | 白名单内的受控记忆编辑：`update_preference` 写 `memory/PROACTIVE_PREFERENCES.md`；`update_companion_name` 对话内改称呼并同步身份手稿；`tidy_memory` 运行受管轻整理（设置中不再有对应按钮）；`propose_personality_edit` 默认在「慢慢熟悉你」开启时直接写入 `SOUL.md`/`IDENTITY.md`/`USER.md`（`identity.proposal.auto_approved`），关闭时生成带 diff 的提案与对话内修改条子，由带外端点决定。 |
+| **Ailora 使用手册** | 随版本迭代的内核手册（`AILORA_HANDBOOK_VERSION` + 每回合生成的 `<self_manifest>`）：说明 Ailora 是什么、可见空间与工具契约、通用富媒体呈现方式、任务交办、记忆、错误恢复矩阵与维护纪律；用户记忆与技能不能改写它。 |
+| **回合后校验** | 回复若声称完成或呈现了内容（包括用户请求“看看你的形象”却未调用 `present_media`）但没有对应的成功工具调用，则被拒绝并重试一次，仍无证据时改为明确说明尚未执行。 |
 | **Worker** | 真正执行文件、命令、检索、浏览器、MCP 的 peer agent 运行时（规范工具名以 `worker/builtin-tools.ts` 为准）；不得直接给用户发消息。 |
 | **Capability** | 受审批与 vault 约束的外部能力：连接器、MCP、sandbox、browser。 |
 | **Steward** | 后台异步管家：claims、压缩、dreaming、四份站立手稿、技能生命周期、受控进化、清洁与反熵；不是第二人格。 |
@@ -78,7 +80,7 @@ These names are reserved by [`ADR-0021`](adr/0021-one-agent-core-turn-task.md), 
 | **BrowserBroker** | 统一浏览器动作层：受管 CDP 会话、扩展标签页、窄屏查看与本地桥接共用 `navigate/snapshot/click/type/scroll/screenshot/takeover/handback/close` 契约；会话状态持久化在 `browser_sessions`。 |
 | **连接器策略** | 每个 connector 的 `allow / ask / deny` 档位（默认 `ask`）；`deny` 直接阻断，`allow` 仍保留支付/外发等高风险审批。 |
 | **自动读网页** | `权限与凭据` 中的开关（`approval_policy_v1.web_fetch`，默认 `auto`）：开启时可直接读取公开网页；关闭（`ask`）时 Turn 的 `read_webpage` 与 worker 的 `web_fetch` / `web_search` 在发起网络请求或写入步骤前就停住并说明需要先开启。外部发信、永久删除与付款始终不可豁免。 |
-| **隔离运行** | `权限与凭据` 中只读的运行状态（`runtime.sandbox_ready`）：`已接入` 表示当前部署已接上 `sandbox-broker`，`未接入` 表示没有隔离沙箱——`shell` 会直接报告不可用且不写失败步骤；没有主机 shell 回退，也没有逐命令白名单。 |
+| **沙箱接入** | 部署层配置（如 `AILORA_SANDBOX_BROKER_URL`）：接上 `sandbox-broker` 后可隔离执行 `shell`；未接通时 `shell` 直接报告不可用且不写失败步骤，没有主机 shell 回退，也没有逐命令白名单。`runtime.sandbox_ready` 仅作诊断字段，不再作为设置中的不可编辑项显示。 |
 | **范围预批准** | `approval_preapprovals`：绑定商家/金额上限/用途与短 TTL；支付在执行时仍必须叠加一次新鲜的 `once` 审批。 |
 
 ---

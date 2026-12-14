@@ -506,6 +506,7 @@ async function main() {
       await page.goto(baseHttpUrl, { waitUntil: 'domcontentloaded' });
       const startBtn = page.getByRole('button', { name: /开始同桌|Sit down together/ });
       await startBtn.waitFor({ state: 'visible', timeout: 10_000 });
+      await page.screenshot({ path: join(screenshotsDir, 'S01-00-onboarding-hero.png') });
       await startBtn.click();
 
       const step2Heading = page.getByRole('heading', {
@@ -1035,11 +1036,41 @@ async function main() {
               `Expected smart-match 1000000/384000 for deepseek-v4.1-flash-1017, got ${matchedCtx}/${matchedOut}`,
             );
           }
+          // Advanced configuration must stay collapsed on first open.
+          const advancedToggle = addModelDlg.getByRole('button', {
+            name: /高级配置|Advanced/,
+          });
+          if ((await advancedToggle.getAttribute('aria-expanded')) !== 'false') {
+            throw new Error('Model edit advanced section must default to collapsed');
+          }
+          if (
+            (await addModelDlg
+              .getByRole('button', { name: '对话中系统消息', exact: true })
+              .count()) > 0
+          ) {
+            throw new Error('Advanced capability controls should be hidden while collapsed');
+          }
+          await addModelDlg.getByLabel('自定义缓存读取价格').waitFor({ state: 'visible' });
+          await addModelDlg.getByLabel('自定义缓存写入价格').waitFor({ state: 'visible' });
+          await addModelDlg.getByLabel('自定义缓存读取价格').fill('0.5');
+          await addModelDlg.getByLabel('自定义缓存写入价格').fill('1.2');
+          await page.waitForTimeout(180);
+          await page.screenshot({
+            path: join(screenshotsDir, 'S10-02b-model-edit-modal.png'),
+          });
+          await advancedToggle.click();
+          await addModelDlg
+            .getByRole('button', { name: '对话中系统消息', exact: true })
+            .waitFor({ state: 'visible' });
+          await page.waitForTimeout(180);
+          await page.screenshot({
+            path: join(screenshotsDir, 'S10-02c-model-edit-advanced.png'),
+          });
           const initialMidSys = await addModelDlg
-            .getByRole('button', { name: '对话中系统消息' })
+            .getByRole('button', { name: '对话中系统消息', exact: true })
             .getAttribute('data-checked');
           const initialWebSearch = await addModelDlg
-            .getByRole('button', { name: '原生联网搜索' })
+            .getByRole('button', { name: '原生联网搜索', exact: true })
             .getAttribute('data-checked');
           if (initialMidSys !== 'true' || initialWebSearch !== 'true') {
             throw new Error(
@@ -1050,7 +1081,7 @@ async function main() {
           if (await addModelDlg.getByLabel('上下文窗口').isDisabled()) {
             throw new Error('Smart Config ON unexpectedly disabled Context Window input');
           }
-          await addModelDlg.getByRole('button', { name: '结构化输出' }).click();
+          await addModelDlg.getByRole('button', { name: '结构化输出', exact: true }).click();
           await addModelDlg.getByRole('button', { name: '保存' }).click();
           await settingsDialog
             .getByText('日常与主谈', { exact: true })
@@ -1078,14 +1109,35 @@ async function main() {
           await settingsDialog.locator('button[aria-label="编辑模型"]').first().click();
           const reopenedModelDlg = page.locator('[aria-label="编辑模型配置"]').first();
           await reopenedModelDlg.waitFor({ state: 'visible' });
+          const reopenedAdvanced = reopenedModelDlg.getByRole('button', {
+            name: /高级配置|Advanced/,
+          });
+          if ((await reopenedAdvanced.getAttribute('aria-expanded')) !== 'false') {
+            throw new Error('Reopened model edit modal must keep advanced collapsed');
+          }
+          const cacheReadPersisted = await reopenedModelDlg
+            .getByLabel('自定义缓存读取价格')
+            .inputValue();
+          const cacheWritePersisted = await reopenedModelDlg
+            .getByLabel('自定义缓存写入价格')
+            .inputValue();
+          if (cacheReadPersisted !== '0.5' || cacheWritePersisted !== '1.2') {
+            throw new Error(
+              `Cache pricing failed persistence across reload: read=${cacheReadPersisted}, write=${cacheWritePersisted}`,
+            );
+          }
+          await reopenedAdvanced.click();
+          await reopenedModelDlg
+            .getByRole('button', { name: '结构化输出', exact: true })
+            .waitFor({ state: 'visible' });
           const visionPersisted = await reopenedModelDlg
-            .getByRole('button', { name: '图片' })
+            .getByRole('button', { name: '图片', exact: true })
             .getAttribute('data-checked');
           const midSysPersisted = await reopenedModelDlg
-            .getByRole('button', { name: '对话中系统消息' })
+            .getByRole('button', { name: '对话中系统消息', exact: true })
             .getAttribute('data-checked');
           const structOutPersisted = await reopenedModelDlg
-            .getByRole('button', { name: '结构化输出' })
+            .getByRole('button', { name: '结构化输出', exact: true })
             .getAttribute('data-checked');
           if (
             visionPersisted !== 'true' ||
@@ -1097,7 +1149,7 @@ async function main() {
             );
           }
           await page.waitForTimeout(260);
-          await page.screenshot({ path: join(screenshotsDir, 'S10-02b-model-edit-modal.png') });
+          await page.screenshot({ path: join(screenshotsDir, 'S10-02c-model-edit-advanced.png') });
           await reopenedModelDlg.getByRole('button', { name: '取消' }).click();
         } else {
           const editModelBtn = settingsDialog
@@ -1110,6 +1162,12 @@ async function main() {
               .first();
             await modelEditModal.waitFor({ state: 'visible', timeout: 5_000 });
             await modelEditModal.getByText('智能配置').waitFor({ state: 'visible' });
+            const liveAdvanced = modelEditModal.getByRole('button', {
+              name: /高级配置|Advanced/,
+            });
+            if ((await liveAdvanced.getAttribute('aria-expanded')) !== 'false') {
+              throw new Error('Model edit advanced section must default to collapsed');
+            }
             if ((await modelEditModal.getByText('深度思索').count()) > 0) {
               throw new Error('Legacy 深度思索 copy leaked into ModelEditModal');
             }
@@ -1126,7 +1184,11 @@ async function main() {
         const proactiveInput = settingsDialog.locator('input[aria-label="每日最多主动提醒次数"]');
         await proactiveInput.fill('25');
         await proactiveInput.blur();
-        await settingsDialog.getByRole('button', { name: /现在轻整理|Tidy now/ }).click();
+        if (
+          (await settingsDialog.getByRole('button', { name: /现在轻整理|Tidy now/ }).count()) > 0
+        ) {
+          throw new Error('Housekeeping action must live in conversation, not Settings');
+        }
         await page.waitForTimeout(350);
         await page.screenshot({ path: join(screenshotsDir, 'S10-03-memory.png') });
 
@@ -1134,7 +1196,9 @@ async function main() {
         await settingsDialog.getByRole('tab', { name: /凭据|Security/ }).click();
         await settingsDialog.getByText('安全存储').waitFor({ state: 'visible' });
         await assertSameSettingsSize('security');
-        await settingsDialog.getByText('隔离运行').waitFor({ state: 'visible' });
+        if ((await settingsDialog.getByText('隔离运行').count()) > 0) {
+          throw new Error('Read-only sandbox status row must not appear in Settings');
+        }
         const webToggle = settingsDialog.getByRole('switch', {
           name: /自动读网页|Automatic web reading/,
         });
@@ -1174,17 +1238,61 @@ async function main() {
         await page.waitForTimeout(220);
         await page.screenshot({ path: join(screenshotsDir, 'S10-05-usage.png') });
 
-        // 6. Devices & Selective .zip Backup / Reset Guard
+        // 6. Devices, Pairing Flow & Selective .zip Backup / Reset Guard
         await settingsDialog.getByRole('tab', { name: /备份|Devices/ }).click();
         await settingsDialog.getByText('选择性备份 (.zip) 与恢复').waitFor({ state: 'visible' });
+        await settingsDialog
+          .getByText(/已连接的设备/)
+          .first()
+          .waitFor({ state: 'visible' });
         await assertSameSettingsSize('devices');
+        await settingsDialog
+          .getByRole('button', { name: /配对一台新设备|Pair New Device/ })
+          .click();
+        const pairLinkInput = settingsDialog.getByLabel(/配对链接|Pairing link/);
+        await pairLinkInput.waitFor({ state: 'visible', timeout: 5_000 });
+        const pairLink = await pairLinkInput.inputValue();
+        if (!/[?&]pair=/.test(pairLink) || !/[?&]secret=/.test(pairLink)) {
+          throw new Error(`Pairing link missing pair/secret params: ${pairLink}`);
+        }
+        await settingsDialog
+          .getByRole('button', { name: /查看配对编号与口令|Show pairing ID/ })
+          .click();
+        await settingsDialog
+          .getByRole('button', { name: /复制配对编号|Copy pairing ID/ })
+          .waitFor({ state: 'visible' });
+        await page.waitForTimeout(220);
+        await page.screenshot({ path: join(screenshotsDir, 'S10-06-devices.png') });
         await settingsDialog.getByRole('button', { name: /准备重置…|Reset\.\.\./ }).click();
         await settingsDialog
           .getByRole('button', { name: /先导出一份备份|Backup first/ })
           .waitFor({ state: 'visible' });
         await page.waitForTimeout(220);
-        await page.screenshot({ path: join(screenshotsDir, 'S10-06-devices.png') });
+        await page.screenshot({ path: join(screenshotsDir, 'S10-06c-reset-guard.png') });
         await settingsDialog.getByRole('button', { name: /^取消$|^Cancel$/ }).click();
+
+        // Verify the generated pairing link opens a mobile-ready paired-device HERO.
+        const browserInstance = page.context().browser();
+        if (browserInstance) {
+          const pairContext = await browserInstance.newContext({
+            viewport: { width: 390, height: 844 },
+          });
+          const pairPage = await pairContext.newPage();
+          await pairPage.goto(pairLink, { waitUntil: 'domcontentloaded' });
+          await pairPage
+            .getByText(/已从链接读取配对编号与口令/)
+            .waitFor({ state: 'visible', timeout: 10_000 });
+          const confirmPairing = pairPage.getByRole('button', {
+            name: /确认接入|Confirm Pairing/,
+          });
+          if (await confirmPairing.isDisabled()) {
+            throw new Error('Pairing HERO should enable Confirm Pairing after prefilling link');
+          }
+          await pairPage.screenshot({
+            path: join(screenshotsDir, 'S10-06b-pair-link-mobile.png'),
+          });
+          await pairContext.close();
+        }
 
         // Close settings & verify two-column Footprint detail modal when runs exist
         await settingsDialog.locator('button[aria-label="收合"]').click();
@@ -1345,6 +1453,200 @@ async function main() {
           );
         }
         await page.screenshot({ path: join(screenshotsDir, 'S10-07-mobile-390.png') });
+
+        // Deterministic real-browser visual fixtures for changed delivery/app-preview and
+        // avatar presentation surfaces (screenshots required for visual acceptance).
+        const fixtureNow = Date.now();
+        const fixtureMessages = (ailoraMessages) => [
+          {
+            id: 'msg_fx_user',
+            thread_id: 'thread_main',
+            role: 'user',
+            content_json: JSON.stringify({ text: '帮我做一个应用并写几份文档。' }),
+            client_mutation_id: null,
+            run_id: null,
+            unread: 0,
+            created_at: new Date(fixtureNow).toISOString(),
+          },
+          ...ailoraMessages.map((message, idx) => ({
+            id: `msg_fx_a_${idx}`,
+            thread_id: 'thread_main',
+            role: 'ailora',
+            content_json: JSON.stringify(message),
+            client_mutation_id: null,
+            run_id: 'run_fx',
+            unread: 0,
+            created_at: new Date(fixtureNow + (idx + 1) * 1000).toISOString(),
+          })),
+        ];
+        const openFixturePage = async (messages, viewport) => {
+          const fixturePage = await page.context().newPage();
+          await fixturePage.setViewportSize(viewport);
+          await fixturePage.route(/\/api\/threads\/[^/]+\/messages/, async (route) => {
+            await route.fulfill({
+              status: 200,
+              contentType: 'application/json',
+              body: JSON.stringify({ items: messages, next_cursor: null }),
+            });
+          });
+          await fixturePage.route(/\/api\/library\/lib_fixture\/raw/, async (route) => {
+            await route.fulfill({
+              status: 200,
+              contentType: 'text/html',
+              body: '<!doctype html><html><body><main style="font-family:serif;padding:18px;background:#f5efe2;color:#3b3128;height:100vh"><h1 style="font-size:22px;margin:0 0 8px">静心清单</h1><p style="margin:0;font-size:13px;color:#786a56">今日三件小事 · 完成 1 / 3</p><div style="margin-top:14px;display:grid;gap:8px"><div style="padding:10px 12px;border:1px solid #d8c9b2;border-radius:10px;background:#fffaf0">写下晨间三件事</div><div style="padding:10px 12px;border:1px solid #d8c9b2;border-radius:10px;background:#fffaf0">整理书桌一角</div></div></main></body></html>',
+            });
+          });
+          await fixturePage.goto(baseHttpUrl, { waitUntil: 'domcontentloaded' });
+          await fixturePage.locator('#chatScroll').waitFor({ state: 'visible', timeout: 10_000 });
+          return fixturePage;
+        };
+
+        const appPreviewPage = await openFixturePage(
+          fixtureMessages([
+            { text: '应用已经做好了，点开就能用。' },
+            {
+              text: '',
+              blocks: [
+                {
+                  type: 'board_preview',
+                  board_id: 'brd_fixture',
+                  slug: 'calm-list',
+                  title: '静心清单',
+                  library_item_id: 'lib_fixture',
+                  summary: '可交互应用，点击卡片即可打开使用。',
+                },
+              ],
+            },
+          ]),
+          { width: 1360, height: 860 },
+        );
+        try {
+          await appPreviewPage.locator('.board-preview-card').waitFor({
+            state: 'visible',
+            timeout: 8_000,
+          });
+          await appPreviewPage.locator('iframe.board-preview-frame').waitFor({
+            state: 'visible',
+            timeout: 8_000,
+          });
+          await appPreviewPage.waitForTimeout(650);
+          const previewText = await appPreviewPage.locator('.board-preview-card').innerText();
+          if (!previewText.includes('应用') || previewText.includes('画板')) {
+            throw new Error(`Board preview card label invalid: ${previewText}`);
+          }
+          await appPreviewPage.screenshot({
+            path: join(screenshotsDir, 'S10-11-delivery-app-preview.png'),
+          });
+          await appPreviewPage.setViewportSize({ width: 390, height: 844 });
+          await appPreviewPage.waitForTimeout(350);
+          const appMobileIntegrity = await assertChatDomIntegrity(appPreviewPage);
+          if (appMobileIntegrity.horizOverflow > 4) {
+            throw new Error(`App preview mobile overflow: ${appMobileIntegrity.horizOverflow}px`);
+          }
+          await appPreviewPage.screenshot({
+            path: join(screenshotsDir, 'S10-11b-delivery-app-preview-mobile.png'),
+          });
+        } finally {
+          await appPreviewPage.close();
+        }
+
+        const deliveryFixtureItems = [1, 2, 3, 4].map((idx) => ({
+          library_item_id: `lib_fx_doc_${idx}`,
+          title: `交付文档${idx}.md`,
+          kind: 'markdown',
+          mime_type: 'text/markdown',
+          bytes: 256 + idx,
+          worker_label: 'Ailora',
+        }));
+        const deliveryPage = await openFixturePage(
+          fixtureMessages([
+            { text: '四份文档都写好了，放在下面。' },
+            {
+              text: '',
+              blocks: [
+                {
+                  type: 'delivery_group',
+                  group_id: 'dg_fixture',
+                  run_id: 'run_fx',
+                  items: deliveryFixtureItems,
+                },
+              ],
+            },
+          ]),
+          { width: 1360, height: 860 },
+        );
+        try {
+          await deliveryPage.locator('.delivery-group').waitFor({ state: 'visible' });
+          if ((await deliveryPage.locator('.delivery-group').getAttribute('data-total')) !== '4') {
+            throw new Error('Delivery group did not expose data-total=4');
+          }
+          await deliveryPage.waitForTimeout(350);
+          await deliveryPage.screenshot({
+            path: join(screenshotsDir, 'S10-11c-delivery-group.png'),
+          });
+          await deliveryPage.setViewportSize({ width: 390, height: 844 });
+          await deliveryPage.waitForTimeout(350);
+          const deliveryMobileIntegrity = await assertChatDomIntegrity(deliveryPage);
+          if (deliveryMobileIntegrity.horizOverflow > 4) {
+            throw new Error(
+              `Delivery group mobile overflow: ${deliveryMobileIntegrity.horizOverflow}px`,
+            );
+          }
+          await deliveryPage.screenshot({
+            path: join(screenshotsDir, 'S10-11c-delivery-group-mobile.png'),
+          });
+        } finally {
+          await deliveryPage.close();
+        }
+
+        const avatarStates = [
+          ['idle', '静候'],
+          ['listening', '聆听'],
+          ['thinking', '思索'],
+          ['working', '忙碌'],
+          ['wait', '稍等'],
+          ['done', '完成'],
+          ['quiet', '安静'],
+        ];
+        const avatarPage = await openFixturePage(
+          fixtureMessages([
+            {
+              text: '这是我现在的七种样子。',
+              blocks: [
+                {
+                  type: 'gallery',
+                  title: 'Ailora · 七态原样',
+                  images: avatarStates.map(([state, label]) => ({
+                    url: `/assets/companion/ailora-${state}-poster.jpg`,
+                    ...(state === 'working'
+                      ? { video_url: '/assets/companion/ailora-working-loop.mp4' }
+                      : {}),
+                    label,
+                    caption: `Ailora · ${label}`,
+                  })),
+                },
+              ],
+            },
+          ]),
+          { width: 1360, height: 860 },
+        );
+        try {
+          await avatarPage.locator('.content-block-gallery-tile').first().waitFor({
+            state: 'visible',
+            timeout: 8_000,
+          });
+          const tileCount = await avatarPage.locator('.content-block-gallery-tile').count();
+          if (tileCount !== 7) {
+            throw new Error(`Expected 7 avatar gallery tiles, got ${tileCount}`);
+          }
+          await avatarPage.waitForTimeout(650);
+          await avatarPage.screenshot({
+            path: join(screenshotsDir, 'S10-11d-avatar-gallery.png'),
+          });
+        } finally {
+          await avatarPage.close();
+        }
+
         return { mobileIntegrity, ribbonScrollBouncePx };
       },
     );

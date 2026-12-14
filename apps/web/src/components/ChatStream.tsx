@@ -20,6 +20,7 @@ import {
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ThemeId } from '@ailora/design-tokens';
 import { ailoraApi } from '../lib/api.js';
+import { buildSandboxedBoardDocument } from '../lib/board-bridge.js';
 import type { CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { prefersReducedMotion, THEME_OPTIONS } from '../lib/theme.js';
@@ -591,6 +592,106 @@ function InlineStreamFileCard({
           )}
         </div>
       ) : null}
+    </div>
+  );
+}
+
+function BoardPreviewCard({
+  block,
+  locale,
+  onOpenBoard,
+}: {
+  readonly block: Extract<ContentBlock, { type: 'board_preview' }>;
+  readonly locale: LocaleCode;
+  readonly onOpenBoard?: ((boardId: string) => void) | undefined;
+}) {
+  const isEn = locale === 'en-US';
+  const [previewHtml, setPreviewHtml] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const loadPreview = async () => {
+      let libId = block.library_item_id;
+      if (!libId) {
+        try {
+          const boards = await ailoraApi.listBoards();
+          libId =
+            boards.items.find((item) => item.id === block.board_id)?.entry_library_item_id ??
+            undefined;
+        } catch {
+          libId = undefined;
+        }
+      }
+      if (!libId) return;
+      const raw = await ailoraApi.getLibraryRawText(libId);
+      if (active && raw.trim()) setPreviewHtml(raw);
+    };
+    void loadPreview().catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [block.board_id, block.library_item_id]);
+
+  const summary =
+    block.summary?.trim() ||
+    (isEn ? 'Interactive app · click to open and use.' : '可交互应用，点击打开使用。');
+  const previewSrcDoc = previewHtml
+    ? buildSandboxedBoardDocument(
+        block.board_id,
+        block.title,
+        previewHtml,
+        ((typeof document !== 'undefined' && document.documentElement.dataset['theme']) as
+          ThemeId | undefined) ?? 'cotton-paper',
+        {},
+      )
+    : '';
+
+  return (
+    <div
+      className="deliverable-doc-card board-preview-card"
+      role="button"
+      tabIndex={0}
+      aria-label={`${isEn ? 'Open app' : '打开应用'} ${block.title}`}
+      onClick={() => onOpenBoard?.(block.board_id)}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          onOpenBoard?.(block.board_id);
+        }
+      }}
+    >
+      <span className="board-preview-thumb" aria-hidden="true">
+        {previewHtml ? (
+          <iframe
+            title=""
+            srcDoc={previewSrcDoc}
+            sandbox="allow-scripts"
+            tabIndex={-1}
+            loading="lazy"
+            className="board-preview-frame"
+          />
+        ) : (
+          <span className="board-preview-placeholder">
+            <LayoutGrid size={24} aria-hidden="true" />
+          </span>
+        )}
+      </span>
+      <span className="board-preview-body">
+        <span className="board-preview-title">{block.title}</span>
+        <span className="board-preview-summary">{summary}</span>
+      </span>
+      <span className="board-preview-foot">
+        <span className="board-preview-badge">
+          <LayoutGrid size={11} aria-hidden="true" />
+          <span>{isEn ? 'App' : '应用'}</span>
+        </span>
+        <span className="board-preview-open">{isEn ? 'Open app' : '打开应用'}</span>
+        <ExternalLink
+          size={12}
+          aria-hidden="true"
+          className="shrink-0 text-[var(--ailora-text-muted)]"
+        />
+      </span>
     </div>
   );
 }
@@ -1277,7 +1378,12 @@ export function ChatStream({
           />
         );
         return (
-          <div key={`blk-${idx}`} className="delivery-group" data-group-id={block.group_id}>
+          <div
+            key={`blk-${idx}`}
+            className="delivery-group"
+            data-group-id={block.group_id}
+            data-total={allItems.length}
+          >
             {previewGroups.map((group, groupIdx) => (
               <section
                 key={`${group.label || 'root'}-${groupIdx}`}
@@ -1309,52 +1415,12 @@ export function ChatStream({
       }
       case 'board_preview':
         return (
-          <button
+          <BoardPreviewCard
             key={`blk-${idx}`}
-            type="button"
-            onClick={() => onOpenBoard?.(block.board_id)}
-            className="deliverable-doc-card"
-          >
-            <span className="block px-3.5 pt-3 pb-2.5 w-full">
-              <span className="block ailora-serif text-[13.5px] font-medium truncate text-[var(--ailora-text-primary)]">
-                {block.title}
-              </span>
-              <span className="block mt-1 text-[11.5px] leading-relaxed line-clamp-2 text-[var(--ailora-text-secondary)]">
-                {block.summary ||
-                  (locale === 'en-US'
-                    ? 'Interactive app ready in your Collection.'
-                    : '可交互应用画板，点击打开使用')}
-              </span>
-            </span>
-            <span
-              className="w-full px-3.5 py-2 flex items-center justify-between gap-2 text-[11px]"
-              style={{
-                background: 'var(--ailora-surface-elevated)',
-                borderTop: '1px solid var(--ailora-border-subtle)',
-              }}
-            >
-              <span className="inline-flex items-center gap-2 min-w-0">
-                <span
-                  className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium inline-flex items-center gap-1"
-                  style={{
-                    background: 'var(--ailora-surface-subtle)',
-                    color: 'var(--ailora-accent-seal)',
-                  }}
-                >
-                  <LayoutGrid size={10} aria-hidden="true" />
-                  <span>{locale === 'en-US' ? 'APP' : '画板'}</span>
-                </span>
-                <span className="truncate font-medium text-[var(--ailora-text-primary)]">
-                  {block.title}
-                </span>
-              </span>
-              <ExternalLink
-                size={12}
-                aria-hidden="true"
-                className="shrink-0 text-[var(--ailora-text-muted)]"
-              />
-            </span>
-          </button>
+            block={block}
+            locale={locale}
+            onOpenBoard={onOpenBoard}
+          />
         );
       case 'table':
         return (

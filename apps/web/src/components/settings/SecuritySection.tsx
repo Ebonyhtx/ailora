@@ -7,7 +7,6 @@ import {
   Globe,
   Plug,
   Plus,
-  ShieldCheck,
   Trash as Trash2,
 } from '@phosphor-icons/react';
 import { Select } from '../ui/Select.js';
@@ -27,7 +26,6 @@ import { SettingsConfirmDialog } from './SettingsConfirmDialog.js';
 export interface SecuritySectionProps {
   readonly locale: LocaleCode;
   readonly approvalPolicy?: ApprovalPolicyState | null | undefined;
-  readonly sandboxReady?: boolean | undefined;
   readonly approvals?: readonly ApprovalItem[] | undefined;
   readonly preapprovals?: readonly PreapprovalItem[] | undefined;
   readonly personalVault?: PersonalVaultPayload | null | undefined;
@@ -126,7 +124,6 @@ function describeGrant(item: ApprovalItem, isEn: boolean): string {
 export function SecuritySection({
   locale,
   approvalPolicy,
-  sandboxReady = false,
   approvals = [],
   preapprovals = [],
   personalVault,
@@ -291,39 +288,6 @@ export function SecuritySection({
             >
               <span className="ailora-switch-thumb" />
             </button>
-          </div>
-
-          <div className="settings-row">
-            <div className="settings-row-copy">
-              <div className="settings-row-title">
-                <span>{isEn ? 'Isolated runtime' : '隔离运行'}</span>
-                <span className="settings-status-badge" data-ready={sandboxReady}>
-                  {sandboxReady
-                    ? isEn
-                      ? 'Connected'
-                      : '已接入'
-                    : isEn
-                      ? 'Not connected'
-                      : '未接入'}
-                </span>
-              </div>
-              <div className="settings-row-desc">
-                {sandboxReady
-                  ? isEn
-                    ? 'Scripts and project checks run inside an isolated sandbox, away from your files.'
-                    : '脚本与项目检查都在隔离沙箱中运行，不触碰本机文件。'
-                  : isEn
-                    ? 'This environment has no isolated sandbox yet. Writing, organizing, and searching still work with file tools.'
-                    : '当前环境尚未接入隔离沙箱；写作、整理与检索仍可用文件工具完成。'}
-              </div>
-            </div>
-            <ShieldCheck
-              size={18}
-              aria-hidden="true"
-              style={{
-                color: sandboxReady ? 'var(--ailora-accent-sage)' : 'var(--ailora-text-muted)',
-              }}
-            />
           </div>
         </div>
 

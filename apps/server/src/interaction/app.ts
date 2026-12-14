@@ -2184,21 +2184,43 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
   app.get('/api/runs/:id', (c) => {
     const run = deps.runStore.requireRun(c.req.param('id'));
-    const steps = deps.db
-      .prepare('SELECT * FROM run_steps WHERE run_id = ? ORDER BY step_index ASC')
-      .all(run.id);
+    const dedupeRunSteps = (rows: unknown[]): unknown[] => {
+      const chosen = new Map<string, Record<string, unknown>>();
+      for (const raw of rows) {
+        if (!raw || typeof raw !== 'object') continue;
+        const row = raw as Record<string, unknown>;
+        const key = `${String(row['step_index'] ?? '')}::${String(row['capability'] ?? '')}`;
+        const prev = chosen.get(key);
+        if (
+          !prev ||
+          String(row['started_at'] ?? '').localeCompare(String(prev['started_at'] ?? '')) >= 0
+        ) {
+          chosen.set(key, row);
+        }
+      }
+      return [...chosen.values()].sort(
+        (a, b) =>
+          Number(a['step_index'] ?? 0) - Number(b['step_index'] ?? 0) ||
+          String(a['started_at'] ?? '').localeCompare(String(b['started_at'] ?? '')),
+      );
+    };
+    const steps = dedupeRunSteps(
+      deps.db
+        .prepare('SELECT * FROM run_steps WHERE run_id = ? ORDER BY step_index ASC, started_at ASC')
+        .all(run.id),
+    );
     const childRunRows = deps.db
       .prepare('SELECT * FROM runs WHERE parent_run_id = ? ORDER BY created_at ASC')
       .all(run.id) as Array<{ id: string } & Record<string, unknown>>;
     const childStepsStmt = deps.db.prepare(
-      'SELECT * FROM run_steps WHERE run_id = ? ORDER BY step_index ASC',
+      'SELECT * FROM run_steps WHERE run_id = ? ORDER BY step_index ASC, started_at ASC',
     );
     const childRuns = childRunRows.map((cr, idx) => ({
       label:
         (typeof cr['worker_label'] === 'string' && cr['worker_label']) ||
         `子智能体 ${String(idx + 1).padStart(2, '0')}`,
       run: cr,
-      steps: childStepsStmt.all(cr.id),
+      steps: dedupeRunSteps(childStepsStmt.all(cr.id)),
     }));
     const relatedIds = [run.id, ...childRunRows.map((cr) => cr.id)];
     const placeholders = relatedIds.map(() => '?').join(', ');
@@ -4293,6 +4315,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       ...(catalogPrice.status === 'priced' && catalogPrice.cacheReadPer1M !== undefined
         ? { cacheReadCostPer1M: catalogPrice.cacheReadPer1M }
         : {}),
+      ...(catalogPrice.status === 'priced' && catalogPrice.cacheWritePer1M !== undefined
+        ? { cacheWriteCostPer1M: catalogPrice.cacheWritePer1M }
+        : {}),
     };
     const nextCatalog = {
       ...deps.gateway.getCatalog(),
@@ -5169,7 +5194,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         label: '收藏与文件',
         count: count('SELECT COUNT(*) AS cnt FROM library_items'),
       },
-      { kind: 'apps', label: '应用与画板', count: count('SELECT COUNT(*) AS cnt FROM boards') },
+      { kind: 'apps', label: '应用', count: count('SELECT COUNT(*) AS cnt FROM boards') },
       { kind: 'runs', label: '任务与计划', count: count('SELECT COUNT(*) AS cnt FROM runs') },
       { kind: 'memory', label: '记忆与手稿', count: count('SELECT COUNT(*) AS cnt FROM claims') },
       {

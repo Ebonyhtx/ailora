@@ -14,6 +14,12 @@ import {
 import { toolsForProfile } from '../interaction/tool-metadata.js';
 import { createInteractionAgentTools } from '../interaction/tools.js';
 import {
+  AILORA_HANDBOOK_VERSION,
+  AILORA_SELF_HANDBOOK,
+  buildSelfManifestText,
+  resolveAvatarAssetManifest,
+} from '../interaction/self-handbook.js';
+import {
   buildClaimCorrectionPrompt,
   findUnbackedCompletionClaims,
 } from '../interaction/turn-validator.js';
@@ -341,6 +347,142 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       expect(audit).toHaveLength(1);
     } finally {
       ctx.cleanup();
+    }
+  });
+
+  it('renames the companion inline from conversation without creating a Run or visiting Settings', async () => {
+    const ctx = createAgentTestCtx({
+      streams: [
+        toolCallStream('update_companion_name', { display_name: '晚晴' }),
+        textStream('好，以后我就是晚晴。'),
+      ],
+    });
+    try {
+      const outcome = await ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '以后叫你晚晴吧。',
+      });
+      expect(outcome.kind).toBe('direct_reply');
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM runs').get() as { cnt: number }).cnt,
+      ).toBe(0);
+      const charRow = ctx.db
+        .prepare("SELECT value FROM system_meta WHERE key = 'character_config_v1'")
+        .get() as { value: string } | undefined;
+      const characterJson = charRow?.value ?? '';
+      expect(characterJson).toContain('晚晴');
+      const identityRow = ctx.db
+        .prepare("SELECT content_md FROM identity_docs WHERE doc_key = 'IDENTITY.md'")
+        .get() as { content_md: string } | undefined;
+      expect(identityRow?.content_md ?? '').toContain('晚晴');
+      const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
+      expect(reply.text).toContain('晚晴');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('tidies memory inline through conversation and grounds the completion claim on the tool call', async () => {
+    const ctx = createAgentTestCtx({
+      streams: [
+        toolCallStream('tidy_memory', { dry_run: false }),
+        textStream('我把重复的笔记归拢好了。'),
+      ],
+    });
+    try {
+      const outcome = await ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '帮我轻整理一下记忆和笔记。',
+      });
+      expect(outcome.kind).toBe('direct_reply');
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM runs').get() as { cnt: number }).cnt,
+      ).toBe(0);
+      const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
+      expect(reply.text).toContain('归拢');
+      expect(ctx.llmCalls()).toBe(2);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('grounds avatar/media presentation requests on present_media and falls back honestly otherwise', async () => {
+    const failCtx = createAgentTestCtx({
+      streams: [textStream('这就是我现在的样子。')],
+      generates: ['抱歉，我刚才说快了：这份内容还没有真正呈现在对话里。要我现在放给你看吗？'],
+    });
+    try {
+      const outcome = await failCtx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '让我看看你的形象。',
+      });
+      const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
+      expect(reply.text).toContain('还没有真正呈现');
+      expect(failCtx.llmCalls()).toBe(2);
+    } finally {
+      failCtx.cleanup();
+    }
+
+    const okCtx = createAgentTestCtx({
+      streams: [
+        toolCallStream('present_media', { asset_ids: ['avatar:all'] }),
+        textStream('这就是我现在的样子。'),
+      ],
+    });
+    try {
+      const outcome = await okCtx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '让我看看你的形象。',
+      });
+      const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
+      expect(reply.text).toBe('这就是我现在的样子。');
+      expect(outcome.replyMessage!.content_json).toContain('image');
+    } finally {
+      okCtx.cleanup();
+    }
+  });
+
+  it('keeps the versioned self-handbook and live avatar manifest aligned with the seven UI states', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-self-handbook-'));
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    runMigrations(db);
+    try {
+      expect(AILORA_HANDBOOK_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
+      expect(AILORA_SELF_HANDBOOK).toContain('<self_manifest>');
+      expect(AILORA_SELF_HANDBOOK).toContain('present_media');
+      expect(AILORA_SELF_HANDBOOK).toContain('update_companion_name');
+      expect(AILORA_SELF_HANDBOOK).toContain('tidy_memory');
+      const manifest = resolveAvatarAssetManifest(db);
+      expect(manifest.mode).toBe('preset');
+      expect(manifest.states.map((s) => s.state)).toEqual([
+        'idle',
+        'listening',
+        'thinking',
+        'working',
+        'wait',
+        'done',
+        'quiet',
+      ]);
+      const working = manifest.states.find((s) => s.state === 'working');
+      expect(working?.video).toContain('ailora-working-loop.mp4');
+      expect(working?.clips).toEqual({
+        enter: '/assets/companion/ailora-working.mp4',
+        loop: '/assets/companion/ailora-working-loop.mp4',
+        exit: '/assets/companion/ailora-working-exit.mp4',
+      });
+      expect(manifest.extraAssetIds).toEqual([
+        'avatar:working-enter',
+        'avatar:working-loop',
+        'avatar:working-exit',
+      ]);
+      const text = buildSelfManifestText(db);
+      expect(text).toContain(`handbook_version="${AILORA_HANDBOOK_VERSION}"`);
+      expect(text).toContain('avatar:all');
+      expect(text).toContain('ailora-working-loop.mp4');
+      expect(text).toContain('present_media');
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
@@ -732,6 +874,29 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     expect(buildClaimCorrectionPrompt([{ category: 'delegate', text: '写好了' }])).toContain(
       'delegate_worker',
     );
+    expect(
+      findUnbackedCompletionClaims('这就是我现在的样子。', [], { userText: '让我看看你的形象' })
+        .missing,
+    ).toContain('presentation');
+    expect(
+      findUnbackedCompletionClaims('这是我现在的样子。', [{ name: 'present_media', ok: false }], {
+        userText: '让我看看你的形象',
+      }).suspicious,
+    ).toBe(true);
+    expect(
+      findUnbackedCompletionClaims('这是我现在的样子。', [{ name: 'present_media', ok: true }], {
+        userText: '让我看看你的形象',
+      }).suspicious,
+    ).toBe(false);
+    expect(
+      findUnbackedCompletionClaims('已把称呼改为晚晴。', [
+        { name: 'update_companion_name', ok: true },
+      ]).suspicious,
+    ).toBe(false);
+    expect(
+      findUnbackedCompletionClaims('我整理好记忆了。', [{ name: 'tidy_memory', ok: true }])
+        .suspicious,
+    ).toBe(false);
     expect(resolveTurnControl('/spark hello')).toEqual({ kind: 'spark', text: 'hello' });
     expect(resolveTurnControl('/run 做一件事')).toEqual({ kind: 'run', intent: '做一件事' });
     expect(resolveTurnControl('/stop')).toEqual({ kind: 'stop' });

@@ -10,14 +10,15 @@
 Every step ships with sensible defaults and a clear skip/continue path—users never edit JSON or YAML to start talking to Ailora.
 
 1. **Meet Ailora (Identity, Avatar & Tone)**:
-   - Choose display name (default: *Ailora*), customizable living companion portrait (default monochrome sumi-ink **Character-as-Mark** with static rest + optional **subtle loop video** per [`ADR-0015`](adr/0015-character-as-mark-and-video-companion.md) — changeable anytime in chat), and tone preset (*Calm Companion* / *Crisp Assistant* / *Playful*). Saved into `config/character.json`.
+   - The first-open HERO explains the two-step start in plain language (`初次开启 · 第 1 步 / 共 2 步`): name your companion (default *Ailora*) and this device, then tap `开始同桌`. The portrait is the default monochrome sumi-ink **Character-as-Mark** with static rest + optional **subtle loop video** per [`ADR-0015`](adr/0015-character-as-mark-and-video-companion.md) — changeable anytime in chat (`请把虚拟形象改成 ...`), and the companion name can also be changed conversationally (`以后叫你 ...`); Settings exposes no name field.
    - Zero multi-page personality questionnaires; can be refined anytime in chat (*"说话再简洁一点"*).
 2. **Connect First Model Key & Master Key Handling**:
    - Paste one LLM provider key (OpenAI, Anthropic, Gemini, OpenRouter, or custom OpenAI-compatible baseURL).
    - Brain runs an instant live validation check, encrypts the key into `vault/vault.enc` (AES-256-GCM + Argon2id), and registers a `cred://...` surrogate handle. The master key comes from `AILORA_MASTER_KEY` in production; local development auto-generates `vault/.local-seal.key` (mode `0600`). There is **no 24-word mnemonic recovery kit yet**—operators must store `AILORA_MASTER_KEY` offline.
    - Raw secrets never enter `ailora.db`.
-3. **Optional Device Pairing (QR + 6-Digit SAS)**:
-   - Surfaces a single-use QR invite (60s–180s TTL) to link a phone browser/PWA or mobile app via 6-digit visual SAS confirmation—cleanly skippable for later via `设置 → 设备与备份`.
+3. **Optional Device Pairing (QR / Link + 6-Digit SAS)**:
+   - On the already-paired device, `设置 → 设备与备份 → 配对一台新设备` surfaces a single-use QR invite (60s–300s TTL) and a copyable pairing link (`/?pair=<invite>&secret=<one-time-secret>`), plus a collapsible `查看配对编号与口令` section for manual entry; the same page lists connected devices with platform, current-device badge, last-seen time and two-step removal (`refresh` re-reads `/api/devices`).
+   - Opening the link on a new phone or computer lands directly on the paired-device HERO: the app reads `pair`/`pair_id` and `secret`/`pair_secret` from query or hash, shows `已从链接读取配对编号与口令` with a masked pairing ID and one-tap `确认接入`, keeps a `修改` path and manual paste/manual code fallback, and clears the URL after redemption. Returning visitors can also reach pairing from the first-open HERO via `已有 Ailora 在别的设备上？用配对链接或配对码接入`. Cleanly skippable for later via `设置 → 设备与备份`.
 4. **First Calm Conversation**:
    - Lands straight on the clean Home stream (`idle` Ailora Avatar).
    - Zero forced modal walkthroughs or tooltip tours—just one optional clickable starter offer (*"要不要先建一个早晚报或记住你的作息偏好？"*).

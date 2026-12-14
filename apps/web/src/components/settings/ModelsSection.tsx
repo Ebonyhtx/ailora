@@ -220,6 +220,12 @@ function buildFallbackV2FromStudio(studio: ModelStudioConfig | undefined): Provi
       ...(prof.reasoningEffort ? { reasoningEffort: prof.reasoningEffort } : {}),
       inputCostPer1M: prof.inputCostPer1M,
       outputCostPer1M: prof.outputCostPer1M,
+      ...(prof.cacheReadCostPer1M !== undefined
+        ? { cacheReadCostPer1M: prof.cacheReadCostPer1M }
+        : {}),
+      ...(prof.cacheWriteCostPer1M !== undefined
+        ? { cacheWriteCostPer1M: prof.cacheWriteCostPer1M }
+        : {}),
       enabled: true,
     };
     if (existing) {
@@ -293,6 +299,10 @@ function toLegacyStudio(v2: ProvidersConfigV2): ModelStudioConfig {
         ...(m.reasoningEffort ? { reasoningEffort: m.reasoningEffort } : {}),
         inputCostPer1M: m.inputCostPer1M,
         outputCostPer1M: m.outputCostPer1M,
+        ...(m.cacheReadCostPer1M !== undefined ? { cacheReadCostPer1M: m.cacheReadCostPer1M } : {}),
+        ...(m.cacheWriteCostPer1M !== undefined
+          ? { cacheWriteCostPer1M: m.cacheWriteCostPer1M }
+          : {}),
       });
     }
   }

@@ -363,7 +363,6 @@ export function App() {
   const [modelConfig, setModelConfig] = useState<ModelConfigState | null>(null);
   const [vaultCredentials, setVaultCredentials] = useState<VaultCredentialsPayload | null>(null);
   const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicyState | null>(null);
-  const [sandboxReady, setSandboxReady] = useState(false);
   const [approvalsList, setApprovalsList] = useState<ApprovalItem[]>([]);
   const [preapprovals, setPreapprovals] = useState<PreapprovalItem[]>([]);
   const [usageBreakdown, setUsageBreakdown] = useState<UsageBreakdownPayload | null>(null);
@@ -750,9 +749,6 @@ export function App() {
           if (settingsRes.value.ui_prefs) {
             setUiPrefs(settingsRes.value.ui_prefs);
           }
-          if (settingsRes.value.runtime) {
-            setSandboxReady(Boolean(settingsRes.value.runtime.sandbox_ready));
-          }
           try {
             if (
               !window.localStorage.getItem(THEME_PREF_STORAGE_KEY) &&
@@ -816,8 +812,19 @@ export function App() {
   useEffect(() => {
     let active = true;
     const params = new URLSearchParams(window.location.search);
-    const pairId = params.get('pair_id') ?? '';
-    const pairSecret = params.get('pair_secret') ?? '';
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const pairId =
+      params.get('pair') ??
+      params.get('pair_id') ??
+      hashParams.get('pair') ??
+      hashParams.get('pair_id') ??
+      '';
+    const pairSecret =
+      params.get('secret') ??
+      params.get('pair_secret') ??
+      hashParams.get('secret') ??
+      hashParams.get('pair_secret') ??
+      '';
     if (pairId || pairSecret) {
       setPairPrefill({ inviteId: pairId, secret: pairSecret });
     }
@@ -1012,7 +1019,6 @@ export function App() {
             .then((s) => {
               if (s?.user_state) setUserState(s.user_state);
               if (s?.ui_prefs) setUiPrefs(s.ui_prefs);
-              if (s?.runtime) setSandboxReady(Boolean(s.runtime.sandbox_ready));
             })
             .catch(() => undefined);
           void ailoraApi
@@ -1199,7 +1205,7 @@ export function App() {
           device_name: deviceName,
         });
         setCurrentDeviceId(redeemed.device_id);
-        if (window.location.search) {
+        if (window.location.search || window.location.hash) {
           window.history.replaceState({}, '', window.location.pathname);
         }
         setPairPrefill({ inviteId: '', secret: '' });
@@ -2130,12 +2136,6 @@ export function App() {
             .then((p) => setApprovalPolicy(p))
             .catch(() => undefined);
           void ailoraApi
-            .getSettings()
-            .then((s) => {
-              if (s?.runtime) setSandboxReady(Boolean(s.runtime.sandbox_ready));
-            })
-            .catch(() => undefined);
-          void ailoraApi
             .listApprovals()
             .then((a) => setApprovalsList(a.items))
             .catch(() => undefined);
@@ -2603,7 +2603,6 @@ export function App() {
           <SettingsDialog
             open={settingsOpen}
             copy={copy}
-            displayName={displayName}
             themePref={themePref}
             locale={locale}
             uiPrefs={uiPrefs}
@@ -2621,19 +2620,11 @@ export function App() {
             mcpServers={mcpServers}
             backupPreview={backupPreview}
             approvalPolicy={approvalPolicy}
-            sandboxReady={sandboxReady}
             approvals={approvalsList}
             preapprovals={preapprovals}
             usageBreakdown={usageBreakdown}
             usageRange={usageRange}
             onClose={() => setSettingsOpen(false)}
-            onSaveDisplayName={async (name) => {
-              const updated = await ailoraApi.patchCharacter({ display_name: name });
-              setDisplayName(updated.character.display_name || name);
-              setAvatarConfig(updated.character.avatar);
-              const docs = await ailoraApi.listIdentityDocs().catch(() => null);
-              if (docs) setIdentityDocs(docs.items);
-            }}
             onSelectTheme={handleSelectTheme}
             onSelectLocale={async (loc) => {
               const prev = userState.locale;
@@ -2703,6 +2694,10 @@ export function App() {
             }}
             onRevokeDevice={async (id) => {
               await ailoraApi.revokeDevice(id);
+              const res = await ailoraApi.listDevices();
+              setDevices(res.items);
+            }}
+            onRefreshDevices={async () => {
               const res = await ailoraApi.listDevices();
               setDevices(res.items);
             }}
@@ -2793,12 +2788,6 @@ export function App() {
               await ailoraApi.revokePreapproval(id);
               const res = await ailoraApi.listPreapprovals();
               setPreapprovals(Array.isArray(res?.items) ? res.items : []);
-            }}
-            onRunHousekeeping={async () => {
-              const res = await ailoraApi.runHousekeeping();
-              const docs = await ailoraApi.listIdentityDocs().catch(() => null);
-              if (docs) setIdentityDocs(docs.items);
-              return res.report;
             }}
             onChangeUsageRange={async (nextRange) => {
               setUsageRange(nextRange);

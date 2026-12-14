@@ -858,7 +858,9 @@ export class DualModeTurnRouter {
           name: entry.name,
           ok: entry.ok,
         }));
-        let claimCheck = findUnbackedCompletionClaims(replyText, evidence);
+        let claimCheck = findUnbackedCompletionClaims(replyText, evidence, {
+          userText: displayFallbackText,
+        });
         if (claimCheck.suspicious) {
           const repaired = await this.repairUnbackedClaims({
             replyText,
@@ -890,6 +892,7 @@ export class DualModeTurnRouter {
           claimCheck = findUnbackedCompletionClaims(
             replyText,
             executedToolDetails.map((entry) => ({ name: entry.name, ok: entry.ok })),
+            { userText: displayFallbackText },
           );
           if (claimCheck.suspicious) {
             replyText = buildHonestFallbackReply(claimCheck.claims);

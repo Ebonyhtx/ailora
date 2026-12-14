@@ -101,6 +101,7 @@ export const ContentBlockSchema = z.discriminatedUnion('type', [
       slug: z.string().min(1),
       title: z.string().min(1).max(120),
       summary: z.string().max(320).optional(),
+      library_item_id: z.string().min(1).max(128).optional(),
     })
     .strict(),
   z

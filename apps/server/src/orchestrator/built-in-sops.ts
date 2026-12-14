@@ -255,21 +255,30 @@ export function createSqliteFallbackDeskBridge(
     applyAvatarPack: () => ({ packId: 'fallback', displayName: 'Ailora' }),
     publishBoard: (input) => {
       const nowIso = new Date().toISOString();
-      const existing = input.boardId
+      type ExistingBoardRow = {
+        id: string;
+        slug: string;
+        title: string;
+        entry_library_item_id: string | null;
+        config_json: string;
+      };
+      let existing = input.boardId
         ? (db
             .prepare(
               'SELECT id, slug, title, entry_library_item_id, config_json FROM boards WHERE id = ? AND deleted_at IS NULL',
             )
-            .get(input.boardId) as
-            | {
-                id: string;
-                slug: string;
-                title: string;
-                entry_library_item_id: string | null;
-                config_json: string;
-              }
-            | undefined)
+            .get(input.boardId) as ExistingBoardRow | undefined)
         : undefined;
+      if (!existing && input.runId) {
+        // One run owns at most one board: reopen/retry updates the same app in place.
+        existing = db
+          .prepare(
+            `SELECT id, slug, title, entry_library_item_id, config_json FROM boards
+             WHERE deleted_at IS NULL AND json_extract(config_json, '$.source_run_id') = ?
+             ORDER BY updated_at DESC LIMIT 1`,
+          )
+          .get(input.runId) as ExistingBoardRow | undefined;
+      }
 
       const boardId = existing?.id ?? input.boardId ?? `brd_${randomUUID().slice(0, 12)}`;
       const slug = existing?.slug ?? `board-${boardId.replace(/^brd_/, '')}`;
@@ -1343,9 +1352,22 @@ export class BuiltInRunWorker {
         acceptanceStatus: 'failed',
       });
       if (!isChildRun) {
-        const hasDeliverables = this.runHasDeliverables(run.id);
+        const taskMetaRow = this.db
+          .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+          .get(run.id) as { value_json: string } | undefined;
+        let taskKind = '';
+        try {
+          const parsed = JSON.parse(taskMetaRow?.value_json ?? '{}') as {
+            task_kind?: unknown;
+          };
+          taskKind = typeof parsed.task_kind === 'string' ? parsed.task_kind : '';
+        } catch {
+          taskKind = '';
+        }
+        const isInteractiveAppRun = taskKind === 'interactive_app';
+        const hasDeliverables = !isInteractiveAppRun && this.runHasDeliverables(run.id);
         const failureSummary =
-          res.errorCode === 'ERR_ACCEPTANCE_FAILED' && hasDeliverables
+          !isInteractiveAppRun && res.errorCode === 'ERR_ACCEPTANCE_FAILED' && hasDeliverables
             ? buildPartialFailureSummary(run.title, res.errorMessage ?? effectiveSummary)
             : effectiveSummary;
         if (failureSummary !== effectiveSummary) {
@@ -1366,7 +1388,7 @@ export class BuiltInRunWorker {
             run.id,
             failedDecision.overrideSummary ?? failureSummary,
             nowIso,
-            { includeDeliverables: true },
+            { includeDeliverables: !isInteractiveAppRun },
           );
         }
       }
@@ -1599,12 +1621,30 @@ export class BuiltInRunWorker {
         .map((b) => b.entry_library_item_id)
         .filter((v): v is string => typeof v === 'string' && v.length > 0),
     );
+    const runIntentRows = this.db
+      .prepare(
+        `WITH RECURSIVE run_tree(id) AS (
+           SELECT ?
+           UNION ALL
+           SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
+         )
+         SELECT title FROM runs WHERE id IN (SELECT id FROM run_tree)`,
+      )
+      .all(runId) as Array<{ title: string }>;
+    const runIntents = runIntentRows.map((row) => row.title.trim()).filter(Boolean);
     const boardBlocks = boardRows.map((b) => {
       let summary: string | undefined;
       try {
         const cfg = JSON.parse(b.config_json) as Record<string, unknown>;
-        if (typeof cfg['summary'] === 'string' && cfg['summary'].trim()) {
-          summary = cfg['summary'].trim();
+        const rawSummary = typeof cfg['summary'] === 'string' ? cfg['summary'].trim() : '';
+        const looksLikeTaskPrompt =
+          rawSummary.length > 120 ||
+          /[\r\n]/.test(rawSummary) ||
+          runIntents.some(
+            (intent) => intent.includes(rawSummary) || rawSummary.includes(intent.slice(0, 60)),
+          );
+        if (rawSummary && !looksLikeTaskPrompt) {
+          summary = rawSummary.slice(0, 220);
         }
       } catch {
         // ignore malformed config_json
@@ -1614,6 +1654,7 @@ export class BuiltInRunWorker {
         board_id: b.id,
         slug: b.slug,
         title: b.title,
+        ...(b.entry_library_item_id ? { library_item_id: b.entry_library_item_id } : {}),
         ...(summary ? { summary } : {}),
       };
     });

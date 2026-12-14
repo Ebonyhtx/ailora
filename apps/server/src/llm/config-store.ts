@@ -72,6 +72,7 @@ export const ModelRouteCandidateSchema = z
     inputCostPer1M: z.number().nonnegative().default(0),
     outputCostPer1M: z.number().nonnegative().default(0),
     cacheReadCostPer1M: z.number().nonnegative().optional(),
+    cacheWriteCostPer1M: z.number().nonnegative().optional(),
   })
   .strict()
   .superRefine((val, ctx) => {
@@ -112,6 +113,7 @@ export const ModelProfileSchema = z
     inputCostPer1M: z.number().nonnegative().default(0),
     outputCostPer1M: z.number().nonnegative().default(0),
     cacheReadCostPer1M: z.number().nonnegative().optional(),
+    cacheWriteCostPer1M: z.number().nonnegative().optional(),
   })
   .strict()
   .superRefine((val, ctx) => {
@@ -189,6 +191,7 @@ export const ModelEntryV2Schema = z
     inputCostPer1M: z.number().nonnegative().default(0),
     outputCostPer1M: z.number().nonnegative().default(0),
     cacheReadCostPer1M: z.number().nonnegative().optional(),
+    cacheWriteCostPer1M: z.number().nonnegative().optional(),
     enabled: z.boolean().default(true),
   })
   .strict();
@@ -279,6 +282,7 @@ function normalizeCandidate(r: z.input<typeof ModelRouteCandidateSchema>): Model
       ? { reasoningEffort: r.reasoningEffort as ReasoningEffort }
       : {}),
     ...(r.cacheReadCostPer1M !== undefined ? { cacheReadCostPer1M: r.cacheReadCostPer1M } : {}),
+    ...(r.cacheWriteCostPer1M !== undefined ? { cacheWriteCostPer1M: r.cacheWriteCostPer1M } : {}),
   };
 }
 
@@ -325,6 +329,9 @@ export function synthesizeStudioFromCatalog(catalog: TierCatalog): ModelStudioCo
       ...(c.maxOutputTokens !== undefined ? { maxOutputTokens: c.maxOutputTokens } : {}),
       ...(c.capabilities !== undefined ? { capabilities: c.capabilities } : {}),
       ...(c.cacheReadCostPer1M !== undefined ? { cacheReadCostPer1M: c.cacheReadCostPer1M } : {}),
+      ...(c.cacheWriteCostPer1M !== undefined
+        ? { cacheWriteCostPer1M: c.cacheWriteCostPer1M }
+        : {}),
     });
     return id;
   };
@@ -478,6 +485,9 @@ export function synthesizeProvidersV2FromStudio(studio: ModelStudioConfig): Prov
       ...(prof.cacheReadCostPer1M !== undefined
         ? { cacheReadCostPer1M: prof.cacheReadCostPer1M }
         : {}),
+      ...(prof.cacheWriteCostPer1M !== undefined
+        ? { cacheWriteCostPer1M: prof.cacheWriteCostPer1M }
+        : {}),
       enabled: true,
     };
     grp.models.push(modelEntry);
@@ -552,6 +562,9 @@ export function compileProvidersV2ToStudio(
         ...(mdl.reasoningEffort !== undefined ? { reasoningEffort: mdl.reasoningEffort } : {}),
         ...(mdl.cacheReadCostPer1M !== undefined
           ? { cacheReadCostPer1M: mdl.cacheReadCostPer1M }
+          : {}),
+        ...(mdl.cacheWriteCostPer1M !== undefined
+          ? { cacheWriteCostPer1M: mdl.cacheWriteCostPer1M }
           : {}),
       });
     }

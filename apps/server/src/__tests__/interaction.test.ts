@@ -410,6 +410,8 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         'present_question',
         'present_media',
         'delegate_worker',
+        'update_companion_name',
+        'tidy_memory',
         'update_preference',
         'propose_personality_edit',
         'steer_worker',

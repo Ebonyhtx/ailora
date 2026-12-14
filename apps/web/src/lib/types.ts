@@ -782,6 +782,7 @@ export interface ModelProfile {
   readonly inputCostPer1M: number;
   readonly outputCostPer1M: number;
   readonly cacheReadCostPer1M?: number | undefined;
+  readonly cacheWriteCostPer1M?: number | undefined;
 }
 
 export interface ScenarioAssignments {
@@ -927,6 +928,7 @@ export interface ModelEntryV2 {
   readonly inputCostPer1M: number;
   readonly outputCostPer1M: number;
   readonly cacheReadCostPer1M?: number | undefined;
+  readonly cacheWriteCostPer1M?: number | undefined;
   readonly enabled: boolean;
 }
 

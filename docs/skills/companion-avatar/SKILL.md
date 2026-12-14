@@ -55,5 +55,7 @@ When the user asks to change Ailora's virtual appearance (`"请把虚拟形象�
    - **Path C — Direct User Media** (when the user uploads an image or looping MP4/WebM portrait and asks to use it directly as Ailora's look): adopt the uploaded asset as the base `idle` frame and pair compatible subtle ambient framing for active states.
    - **Path D — Restore Default**: restore Ailora's bundled 7-state monochrome ink-wash companion (`preset_id: 'companion'`).
 3. **Apply & Confirm Warmly**:
-   - Persist via `customize_companion_avatar`, triggering `identity.updated` so the top desk portrait and left companion folio update immediately in-place.
+   - Persist through the Worker desk bridge (`applyAvatarPack` / character-state update), triggering `identity.updated` so the top-center living companion and companion panel update immediately in-place.
+   - The seven presence states (`idle`, `listening`, `thinking`, `working`, `wait`, `done`, `quiet`) are resolved at runtime by `resolveAvatarAssetManifest()`; the default preset uses enter/loop/exit clips for `working`, while custom packs fall back to their stored per-state media or `idle`.
+   - In conversation, show the current look through the generic `present_media` tool (`asset_ids: ["avatar:all"]` for all seven states or `avatar:<state>` for one state) instead of a retired avatar-only tool; never say it was shown unless `present_media` succeeded in the same turn (ADR-0033).
    - Reply concisely in natural editorial prose describing the look and inviting adjustments—never mention schemas, file paths, or backend storage details.

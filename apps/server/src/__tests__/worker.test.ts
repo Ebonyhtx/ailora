@@ -537,6 +537,152 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     }
   });
 
+  it('reuses one board and stable step rows when an interactive app run executes twice', async () => {
+    const h = setupWorkerHarness();
+    try {
+      const bridge = createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined);
+      const adapter = new BuiltinGeneralWorkerAdapter();
+      const spec = {
+        runId: h.runId,
+        threadId: 'thread_main',
+        traceId: 'tr_reuse',
+        title: '静心清单',
+        intent: '做一个可交互的静心清单应用',
+        mode: 'react' as const,
+        adapter: 'builtin' as const,
+        acceptanceCriteria: [],
+        workspaceSubdir: `tasks/${h.runId}`,
+        maxRounds: 4,
+        maxCostUsd: 1.0,
+        timeoutMs: 60_000,
+        inputRefs: [],
+        metadata: { task_kind: 'interactive_app' },
+      };
+      const ctx = {
+        db: h.db,
+        dataDir: h.dir,
+        gateway: h.gateway,
+        approvalGate: h.approvalGate,
+        abortSignal: new AbortController().signal,
+        drainSteers: () => [],
+        deskBridge: bridge,
+      };
+      const first = await adapter.execute(spec, ctx);
+      expect(first.status).toBe('completed');
+      expect(first.acceptancePassed).toBe(true);
+      const boardsAfterFirst = h.db
+        .prepare('SELECT id, config_json FROM boards WHERE deleted_at IS NULL')
+        .all() as Array<{ id: string; config_json: string }>;
+      expect(boardsAfterFirst).toHaveLength(1);
+      expect(boardsAfterFirst[0]!.config_json).toContain('可交互应用，点击卡片即可打开使用。');
+      const stepsAfterFirst = h.db
+        .prepare(
+          'SELECT id, step_index, idempotency_key, status FROM run_steps WHERE run_id = ? ORDER BY step_index ASC',
+        )
+        .all(h.runId) as Array<{
+        id: string;
+        step_index: number;
+        idempotency_key: string;
+        status: string;
+      }>;
+      expect(stepsAfterFirst.map((s) => s.step_index)).toEqual([0, 1, 3, 4]);
+      expect(stepsAfterFirst.map((s) => s.idempotency_key)).toEqual([
+        `app:${h.runId}:start`,
+        `app:${h.runId}:build`,
+        `app:${h.runId}:verify`,
+        `app:${h.runId}:complete`,
+      ]);
+
+      const second = await adapter.execute(spec, ctx);
+      expect(second.status).toBe('completed');
+      const boardsAfterSecond = h.db
+        .prepare('SELECT id, config_json FROM boards WHERE deleted_at IS NULL')
+        .all() as Array<{ id: string; config_json: string }>;
+      expect(boardsAfterSecond).toHaveLength(1);
+      expect(boardsAfterSecond[0]!.id).toBe(boardsAfterFirst[0]!.id);
+      expect(boardsAfterSecond[0]!.config_json).toContain('可交互应用，点击卡片即可打开使用。');
+      const stepsAfterSecond = h.db
+        .prepare(
+          'SELECT id, step_index, idempotency_key, status FROM run_steps WHERE run_id = ? ORDER BY step_index ASC',
+        )
+        .all(h.runId) as Array<{
+        id: string;
+        step_index: number;
+        idempotency_key: string;
+        status: string;
+      }>;
+      expect(stepsAfterSecond).toHaveLength(4);
+      expect(stepsAfterSecond.map((s) => s.id)).toEqual(stepsAfterFirst.map((s) => s.id));
+      expect(stepsAfterSecond.every((s) => s.status === 'succeeded')).toBe(true);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('fails an interactive app without publishing when verification rejects invalid HTML', async () => {
+    const h = setupWorkerHarness();
+    try {
+      const bridge = createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined);
+      const invalidHtml =
+        '<html><body><button id="go">go</button><script>eval("1 + 1")</script></body></html>';
+      const seeded = bridge.publishBoard({
+        runId: h.runId,
+        title: '坏掉的应用',
+        summary: '旧内容',
+        appMode: 'interactive',
+        html: invalidHtml,
+      });
+      const libCountBefore = (
+        h.db.prepare('SELECT COUNT(*) AS cnt FROM library_items').get() as { cnt: number }
+      ).cnt;
+      const adapter = new BuiltinGeneralWorkerAdapter();
+      const res = await adapter.execute(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_invalid',
+          title: '坏掉的应用',
+          intent: '更新这个应用',
+          mode: 'react',
+          adapter: 'builtin',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 4,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+          metadata: { task_kind: 'interactive_app' },
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+          deskBridge: bridge,
+        },
+      );
+      expect(res.status).toBe('failed');
+      expect(res.errorCode).toBe('ERR_INTERACTIVE_APP_INVALID');
+      expect(res.acceptancePassed).toBe(false);
+      expect(res.artifacts).toHaveLength(0);
+      const boards = h.db
+        .prepare('SELECT id, config_json FROM boards WHERE deleted_at IS NULL')
+        .all() as Array<{ id: string; config_json: string }>;
+      expect(boards).toHaveLength(1);
+      expect(boards[0]!.id).toBe(seeded.boardId);
+      const seededCfg = JSON.parse(boards[0]!.config_json) as { html: string };
+      expect(seededCfg.html).toContain('eval("1 + 1")');
+      const libCountAfter = (
+        h.db.prepare('SELECT COUNT(*) AS cnt FROM library_items').get() as { cnt: number }
+      ).cnt;
+      expect(libCountAfter).toBe(libCountBefore);
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it('auto-publishes every produced deliverable into Collection, not just the first', async () => {
     const h = setupWorkerHarness();
     try {

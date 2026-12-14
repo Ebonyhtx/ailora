@@ -1252,6 +1252,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         'present_question',
         'present_media',
         'delegate_worker',
+        'update_companion_name',
+        'tidy_memory',
         'update_preference',
         'propose_personality_edit',
         'steer_worker',
@@ -1267,14 +1269,35 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       const runTool = async (t: { execute?: unknown }, input: unknown) =>
         await (t.execute as ExecFn)(input);
 
-      // 1. present_media avatar_gallery renders real 7-state poster images
+      // 1. generic present_media renders all seven real avatar states from the self-manifest
       const galleryRes = (await runTool(tools.present_media!, {
-        kind: 'avatar_gallery',
-      })) as { ok: boolean; states: Array<{ url: string }> };
+        asset_ids: ['avatar:all'],
+      })) as { ok: boolean; rendered_count: number; block_types: string[] };
       expect(galleryRes.ok).toBe(true);
-      expect(galleryRes.states).toHaveLength(7);
-      expect(galleryRes.states.every((s) => s.url.startsWith('/assets/companion/'))).toBe(true);
+      expect(galleryRes.rendered_count).toBe(1);
+      expect(galleryRes.block_types).toEqual(['gallery']);
       expect(emittedGalleryBlocks).toHaveLength(1);
+      const galleryBlock = emittedGalleryBlocks[0] as {
+        type: string;
+        images: Array<{ url: string; video_url?: string; label?: string }>;
+      };
+      expect(galleryBlock.type).toBe('gallery');
+      expect(galleryBlock.images).toHaveLength(7);
+      expect(galleryBlock.images.every((s) => s.url.startsWith('/assets/companion/'))).toBe(true);
+      const workingImage = galleryBlock.images.find((img) => img.label === '忙碌');
+      expect(workingImage?.video_url).toContain('ailora-working-loop.mp4');
+      // Unknown asset ids fail with actionable manifest guidance instead of inventing URLs.
+      const missingAssetRes = (await runTool(tools.present_media!, {
+        asset_ids: ['avatar:does-not-exist'],
+      })) as { ok: boolean; available_asset_ids?: string[]; error?: string };
+      expect(missingAssetRes.ok).toBe(false);
+      expect(missingAssetRes.available_asset_ids).toContain('avatar:all');
+      // A dedicated clip asset id renders a video block.
+      const clipRes = (await runTool(tools.present_media!, {
+        asset_ids: ['avatar:working-exit'],
+      })) as { ok: boolean; block_types: string[] };
+      expect(clipRes.ok).toBe(true);
+      expect(clipRes.block_types).toEqual(['video']);
 
       // 2. Fallback calculator app contains zero Function()/eval(), passes syntax check, and keeps evalExpr parser
       const offlineCtx = setupLiveHarness();

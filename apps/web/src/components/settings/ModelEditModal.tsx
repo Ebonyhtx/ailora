@@ -218,8 +218,10 @@ export function ModelEditModal({
   const [maxOutputTokens, setMaxOutputTokens] = useState('128000');
   const [inputCostDraft, setInputCostDraft] = useState('');
   const [outputCostDraft, setOutputCostDraft] = useState('');
+  const [cacheReadCostDraft, setCacheReadCostDraft] = useState('');
+  const [cacheWriteCostDraft, setCacheWriteCostDraft] = useState('');
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
-  const [advancedOpen, setAdvancedOpen] = useState(true);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const [capVision, setCapVision] = useState(false);
   const [capVideo, setCapVideo] = useState(false);
@@ -331,11 +333,17 @@ export function ModelEditModal({
     const isSmart = model?.smartConfig ?? true;
     setModelId(initialId);
     setSmartConfig(isSmart);
-    setAdvancedOpen(true);
+    setAdvancedOpen(false);
     setSuggestionsOpen(false);
     setInputCostDraft(model && (model.inputCostPer1M ?? 0) > 0 ? String(model.inputCostPer1M) : '');
     setOutputCostDraft(
       model && (model.outputCostPer1M ?? 0) > 0 ? String(model.outputCostPer1M) : '',
+    );
+    setCacheReadCostDraft(
+      model && (model.cacheReadCostPer1M ?? 0) > 0 ? String(model.cacheReadCostPer1M) : '',
+    );
+    setCacheWriteCostDraft(
+      model && (model.cacheWriteCostPer1M ?? 0) > 0 ? String(model.cacheWriteCostPer1M) : '',
     );
 
     if (model) {
@@ -412,6 +420,33 @@ export function ModelEditModal({
   }, [modelId, providerKind]);
   const formatUsd = (value: number) =>
     `$${new Intl.NumberFormat(isEn ? 'en-US' : 'zh-CN', { maximumFractionDigits: 4 }).format(value)}`;
+  const hasCustomOverride = [
+    inputCostDraft,
+    outputCostDraft,
+    cacheReadCostDraft,
+    cacheWriteCostDraft,
+  ].some((draft) => {
+    if (!draft.trim()) return false;
+    const parsed = Number.parseFloat(draft);
+    return Number.isFinite(parsed) && parsed >= 0;
+  });
+  const advancedSummary = (() => {
+    const bits: string[] = [];
+    if (capVision) bits.push(isEn ? 'Image' : '图片');
+    if (capVideo) bits.push(isEn ? 'Video' : '视频');
+    if (capPdf) bits.push('PDF');
+    if (capAudio) bits.push(isEn ? 'Audio' : '音频');
+    if (reasoningLevels.length > 0) {
+      bits.push(
+        isEn ? `${reasoningLevels.length} reasoning levels` : `推理 ${reasoningLevels.length} 档`,
+      );
+    }
+    return bits.length > 0
+      ? bits.join(' · ')
+      : isEn
+        ? 'Modalities, capabilities & reasoning'
+        : '输入类型、模型能力与推理参数';
+  })();
 
   if (!open) return null;
 
@@ -459,7 +494,7 @@ export function ModelEditModal({
       aria-label={isEn ? 'Edit Model Configuration' : '编辑模型配置'}
       className="ailora-dialog ailora-modal m-auto rounded-3xl p-0 shadow-2xl overflow-hidden"
       style={{
-        width: 'min(560px, calc(100vw - 32px))',
+        width: 'min(600px, calc(100vw - 28px))',
         maxHeight: '92dvh',
         background: 'var(--ailora-surface-paper)',
         border: '1px solid var(--ailora-border-strong)',
@@ -482,18 +517,23 @@ export function ModelEditModal({
       <div className="flex flex-col max-h-[90dvh] min-h-0">
         {/* Modal Header */}
         <div
-          className="flex items-center justify-between px-6 py-3.5 shrink-0"
+          className="flex items-center justify-between gap-3 px-6 py-3.5 shrink-0"
           style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
         >
-          <h3 id={headingId} className="ailora-serif text-base font-semibold m-0">
-            {isEn
-              ? model
-                ? 'Edit Model Configuration'
-                : 'Add Model'
-              : model
-                ? '编辑模型配置'
-                : '添加模型配置'}
-          </h3>
+          <div className="min-w-0">
+            <h3 id={headingId} className="ailora-serif text-base font-semibold m-0">
+              {isEn
+                ? model
+                  ? 'Edit Model Configuration'
+                  : 'Add Model'
+                : model
+                  ? '编辑模型配置'
+                  : '添加模型配置'}
+            </h3>
+            <div className="model-edit-headmeta">
+              {providerKind} · {apiProtocol}
+            </div>
+          </div>
           <button
             type="button"
             onClick={onClose}
@@ -506,258 +546,353 @@ export function ModelEditModal({
         </div>
 
         {/* Scrollable Body */}
-        <ScrollArea
-          className="flex-1 min-h-0"
-          viewportClassName="px-6 pt-3.5 pb-6 space-y-3 text-xs"
-        >
-          {/* Smart Config Switch */}
-          <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="font-medium text-[13px]">
-                  {isEn ? 'Smart Config' : '智能配置'}
-                </span>
-                <span
-                  style={{
-                    color: isMatched ? 'var(--ailora-accent-sage)' : 'var(--ailora-text-muted)',
-                  }}
+        <ScrollArea className="flex-1 min-h-0" viewportClassName="px-6 pt-4 pb-6 space-y-4 text-xs">
+          <section className="model-edit-section">
+            <div className="model-edit-section-head">
+              <div>
+                <div className="model-edit-eyebrow">{isEn ? 'Basics' : '基础'}</div>
+                <h4 className="model-edit-title">
+                  {isEn ? 'Model & context limits' : '模型与上下文'}
+                </h4>
+              </div>
+              <div className="model-edit-smart">
+                <span className="model-edit-smart-label">{isEn ? 'Smart Config' : '智能配置'}</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={smartConfig}
+                  aria-label={isEn ? 'Smart Config' : '智能配置'}
+                  onClick={handleToggleSmart}
+                  className="ailora-switch"
                 >
-                  {isMatched
-                    ? isEn
-                      ? '· Auto-matched spec'
-                      : '· 已自动识别规格'
+                  <span className="ailora-switch-thumb" />
+                </button>
+              </div>
+            </div>
+            <div className="model-edit-statusline">
+              <span className="model-edit-status-dot" data-matched={isMatched} aria-hidden="true" />
+              <span>
+                {isMatched
+                  ? isEn
+                    ? smartConfig
+                      ? 'Recognized specification · recommendations filled in automatically'
+                      : 'Recognized specification · manual edits preserved'
                     : smartConfig
-                      ? isEn
-                        ? '· Family defaults'
-                        : '· 等待识别或自填'
-                      : isEn
-                        ? '· Custom manual'
-                        : '· 手动微调中'}
-                </span>
-              </div>
-              <div className="text-[11px] mt-0.5" style={{ color: 'var(--ailora-text-muted)' }}>
-                {isEn
-                  ? smartConfig
-                    ? 'Auto-fills recommended specs on change; every option below stays editable.'
-                    : 'Manual mode: customize limits, modalities, capabilities, and reasoning below.'
-                  : smartConfig
-                    ? '自动识别并填入推荐规格，下方各项仍可自由勾选或微调；点“重置表单”恢复推荐。'
-                    : '手动模式：可自由修改下方所有参数，不被自动覆盖。'}
-              </div>
+                      ? 'Recommended specification · self-identified'
+                      : 'Recommended specification · manual edits kept'
+                  : isEn
+                    ? smartConfig
+                      ? 'Not in catalog · using family defaults; you can adjust below'
+                      : 'Not in catalog · manual settings kept; use Reset Form for defaults'
+                    : smartConfig
+                      ? '未收录该型号 · 使用通用默认规格，可在下方自由调整'
+                      : '未收录该型号 · 已保留手动设置，可点重置表单恢复默认'}
+              </span>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={smartConfig}
-              aria-label={isEn ? 'Smart Config' : '智能配置'}
-              onClick={handleToggleSmart}
-              className="ailora-switch"
-            >
-              <span className="ailora-switch-thumb" />
-            </button>
-          </div>
 
-          <label className="block space-y-1.5">
-            <span style={{ color: 'var(--ailora-text-secondary)' }}>
-              {isEn ? 'Model ID' : '模型 ID'}
-            </span>
-            <div className="ailora-model-combo">
-              <input
-                type="text"
-                role="combobox"
-                aria-expanded={suggestionsOpen && visibleSuggestions.length > 0}
-                aria-controls={suggestionListId}
-                aria-autocomplete="list"
-                value={modelId}
-                onChange={(e) => {
-                  handleModelIdChange(e.target.value);
-                  setSuggestionsOpen(true);
-                }}
-                onFocus={() => setSuggestionsOpen(true)}
-                onBlur={() => setSuggestionsOpen(false)}
-                placeholder="deepseek-v4.1-flash / GLM-5.4 / gpt-5.6"
-                autoCorrect="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                autoFocus={!model}
-                className="ailora-field w-full px-3.5 py-2.5 text-xs"
-              />
-              {suggestionsOpen && visibleSuggestions.length > 0 ? (
-                <ul
-                  id={suggestionListId}
-                  role="listbox"
-                  aria-label={isEn ? 'Model ID suggestions' : '模型 ID 建议'}
-                  className="ailora-model-suggestion-list"
-                >
-                  {visibleSuggestions.map((sid) => (
-                    <li key={sid} role="option" aria-selected={modelId.trim() === sid}>
-                      <button
-                        type="button"
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => {
-                          handleModelIdChange(sid);
-                          setSuggestionsOpen(false);
-                        }}
-                        className="ailora-model-suggestion-option"
-                      >
-                        {sid}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-            </div>
-            <div className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
-              {isEn
-                ? 'Type part of a model ID to see a few matches, or enter any ID directly.'
-                : '输入模型名的一部分会出现少量匹配，也可以直接填写任意模型 ID。'}
-            </div>
-          </label>
-
-          <div className="block space-y-1.5">
-            <span style={{ color: 'var(--ailora-text-secondary)' }}>
-              {isEn ? 'Context Window' : '上下文窗口'}
-            </span>
-            <NumberField
-              min={1024}
-              max={4_000_000}
-              step={1000}
-              disabled={isLockedBySmart}
-              value={contextWindow}
-              onChange={(next) => {
-                markManualEdit();
-                setContextWindow(next);
-              }}
-              ariaLabel={isEn ? 'Context Window' : '上下文窗口'}
-              width="100%"
-              inputClassName="flex-1"
-            />
-          </div>
-
-          <div className="block space-y-1.5">
-            <span style={{ color: 'var(--ailora-text-secondary)' }}>
-              {isEn ? 'Max Output Tokens' : '最大输出 Token'}
-            </span>
-            <NumberField
-              min={128}
-              max={4_000_000}
-              step={1000}
-              disabled={isLockedBySmart}
-              value={maxOutputTokens}
-              onChange={(next) => {
-                markManualEdit();
-                setMaxOutputTokens(next);
-              }}
-              ariaLabel={isEn ? 'Max Output Tokens' : '最大输出 Token'}
-              width="100%"
-              inputClassName="flex-1"
-            />
-          </div>
-
-          {/* Built-in official price reference + optional custom override */}
-          <section className="ailora-price-card" aria-label={isEn ? 'Price estimate' : '价格估算'}>
-            <div className="ailora-price-head">
-              <span className="ailora-price-title">{isEn ? 'Price estimate' : '价格估算'}</span>
-              <span className="ailora-price-unit">USD / 1M tokens</span>
-            </div>
-            {!officialPrice ? (
-              <p className="ailora-price-note">
-                {isEn
-                  ? 'Enter a model ID to look up the built-in official list price.'
-                  : '填入模型 ID 后会自动匹配内置官方公开参考价。'}
-              </p>
-            ) : officialPrice.status === 'free' ? (
-              <p className="ailora-price-note">
-                {isEn
-                  ? 'Local runtime model — free, not billed by a provider.'
-                  : '本地运行模型，不产生云端调用费用。'}
-              </p>
-            ) : officialPrice.status === 'priced' ? (
-              <div className="ailora-price-official">
-                <div className="ailora-price-pair">
-                  <span>
-                    {isEn ? 'Input' : '输入'}{' '}
-                    <strong>{formatUsd(officialPrice.inputPer1M ?? 0)}</strong>
-                  </span>
-                  <span>
-                    {isEn ? 'Output' : '输出'}{' '}
-                    <strong>{formatUsd(officialPrice.outputPer1M ?? 0)}</strong>
-                  </span>
-                </div>
-                <div className="ailora-price-meta">
-                  {officialPrice.providerLabel ?? officialPrice.providerId}
-                  {officialPrice.checkedAt ? ` · ${officialPrice.checkedAt}` : ''}
-                  {officialPrice.cacheReadPer1M !== undefined
-                    ? ` · ${isEn ? 'Cache read' : '缓存读取'} ${formatUsd(officialPrice.cacheReadPer1M)}`
-                    : ''}
-                  {officialPrice.stale ? (isEn ? ' · latest known price' : ' · 最近已知价格') : ''}
-                </div>
-                {officialPrice.note ? (
-                  <div className="ailora-price-meta">{officialPrice.note}</div>
+            <label className="block space-y-1.5">
+              <span className="model-edit-label">{isEn ? 'Model ID' : '模型 ID'}</span>
+              <div className="ailora-model-combo">
+                <input
+                  type="text"
+                  role="combobox"
+                  aria-expanded={suggestionsOpen && visibleSuggestions.length > 0}
+                  aria-controls={suggestionListId}
+                  aria-autocomplete="list"
+                  value={modelId}
+                  onChange={(e) => {
+                    handleModelIdChange(e.target.value);
+                    setSuggestionsOpen(true);
+                  }}
+                  onFocus={() => setSuggestionsOpen(true)}
+                  onBlur={() => setSuggestionsOpen(false)}
+                  placeholder="deepseek-v4.1-flash / GLM-5.4 / gpt-5.6"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  autoFocus={!model}
+                  className="ailora-field w-full px-3.5 py-2.5 text-xs"
+                />
+                {suggestionsOpen && visibleSuggestions.length > 0 ? (
+                  <ul
+                    id={suggestionListId}
+                    role="listbox"
+                    aria-label={isEn ? 'Model ID suggestions' : '模型 ID 建议'}
+                    className="ailora-model-suggestion-list"
+                  >
+                    {visibleSuggestions.map((sid) => (
+                      <li key={sid} role="option" aria-selected={modelId.trim() === sid}>
+                        <button
+                          type="button"
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => {
+                            handleModelIdChange(sid);
+                            setSuggestionsOpen(false);
+                          }}
+                          className="ailora-model-suggestion-option"
+                        >
+                          {sid}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
                 ) : null}
               </div>
-            ) : (
-              <p className="ailora-price-note">
+              <span className="model-edit-hint">
                 {isEn
-                  ? 'Not in the built-in price list yet. Usage will mark it as unpriced unless you set a custom price below.'
-                  : '内置清单暂未收录这个模型；不填写自定义价格时，用量页会标为未定价。'}
+                  ? 'Type a fragment to filter a few matches, or enter any model ID directly.'
+                  : '输入片段可筛出少量匹配，也可以直接填写任意模型 ID。'}
+              </span>
+            </label>
+
+            <div className="model-edit-grid-2">
+              <div className="block space-y-1.5">
+                <span className="model-edit-label">{isEn ? 'Context Window' : '上下文窗口'}</span>
+                <NumberField
+                  min={1024}
+                  max={4_000_000}
+                  step={1000}
+                  disabled={isLockedBySmart}
+                  value={contextWindow}
+                  onChange={(next) => {
+                    markManualEdit();
+                    setContextWindow(next);
+                  }}
+                  ariaLabel={isEn ? 'Context Window' : '上下文窗口'}
+                  width="100%"
+                  inputClassName="flex-1"
+                />
+              </div>
+
+              <div className="block space-y-1.5">
+                <span className="model-edit-label">
+                  {isEn ? 'Max Output Tokens' : '最大输出 Token'}
+                </span>
+                <NumberField
+                  min={128}
+                  max={4_000_000}
+                  step={1000}
+                  disabled={isLockedBySmart}
+                  value={maxOutputTokens}
+                  onChange={(next) => {
+                    markManualEdit();
+                    setMaxOutputTokens(next);
+                  }}
+                  ariaLabel={isEn ? 'Max Output Tokens' : '最大输出 Token'}
+                  width="100%"
+                  inputClassName="flex-1"
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* Built-in official price reference + optional custom override */}
+          <section className="model-edit-price" aria-label={isEn ? 'Price estimate' : '价格估算'}>
+            <div className="model-edit-price-head">
+              <div>
+                <div className="model-edit-eyebrow">{isEn ? 'Pricing' : '计费'}</div>
+                <h4 className="model-edit-title">{isEn ? 'Price estimate' : '价格估算'}</h4>
+              </div>
+              <div className="model-edit-price-tags">
+                <span className="model-edit-price-unit">USD / 1M tokens</span>
+                <span
+                  className="model-edit-price-badge"
+                  data-status={officialPrice?.status ?? 'unknown'}
+                >
+                  {hasCustomOverride
+                    ? isEn
+                      ? 'Custom override'
+                      : '自定义覆盖'
+                    : !officialPrice
+                      ? isEn
+                        ? 'Awaiting model ID'
+                        : '待填写模型 ID'
+                      : officialPrice.status === 'free'
+                        ? isEn
+                          ? 'Local · free'
+                          : '本地 · 免费'
+                        : officialPrice.status === 'priced'
+                          ? isEn
+                            ? 'Official reference'
+                            : '官方参考'
+                          : isEn
+                            ? 'Not catalogued'
+                            : '未收录'}
+                </span>
+              </div>
+            </div>
+
+            {officialPrice?.status === 'priced' ? (
+              <>
+                <div className="model-edit-price-metrics">
+                  {(
+                    [
+                      {
+                        key: 'input',
+                        label: isEn ? 'Input' : '输入',
+                        value: officialPrice.inputPer1M,
+                      },
+                      {
+                        key: 'output',
+                        label: isEn ? 'Output' : '输出',
+                        value: officialPrice.outputPer1M,
+                      },
+                      {
+                        key: 'cacheRead',
+                        label: isEn ? 'Cache read' : '缓存读取',
+                        value: officialPrice.cacheReadPer1M,
+                      },
+                      {
+                        key: 'cacheWrite',
+                        label: isEn ? 'Cache write' : '缓存写入',
+                        value: officialPrice.cacheWritePer1M,
+                      },
+                    ] as const
+                  ).map((metric) => (
+                    <div key={metric.key} className="model-edit-price-metric">
+                      <span className="model-edit-price-metric-label">{metric.label}</span>
+                      <strong>{metric.value === undefined ? '—' : formatUsd(metric.value)}</strong>
+                    </div>
+                  ))}
+                </div>
+                <div className="model-edit-price-meta">
+                  {officialPrice.providerLabel ?? officialPrice.providerId}
+                  {officialPrice.checkedAt ? ` · ${officialPrice.checkedAt}` : ''}
+                  {officialPrice.stale ? (isEn ? ' · latest known price' : ' · 最近已知价格') : ''}
+                  {officialPrice.note ? ` · ${officialPrice.note}` : ''}
+                </div>
+              </>
+            ) : (
+              <p className="model-edit-price-note">
+                {!officialPrice
+                  ? isEn
+                    ? 'Enter a model ID to match the built-in public reference price.'
+                    : '填入模型 ID 后会自动匹配内置公开参考价。'
+                  : officialPrice.status === 'free'
+                    ? isEn
+                      ? 'Runs locally — no provider token billing.'
+                      : '本地运行模型，不产生云端调用费用。'
+                    : isEn
+                      ? 'Not in the built-in list yet. Leave overrides blank and usage stays unpriced.'
+                      : '内置清单尚未收录该型号；不填自定义价时，用量会标为未定价。'}
               </p>
             )}
-            <div className="ailora-price-overrides">
-              <label>
-                <span>{isEn ? 'Custom input ($/1M)' : '自定义输入价 ($/1M)'}</span>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={inputCostDraft}
-                  onChange={(e) => setInputCostDraft(e.target.value)}
-                  placeholder={
-                    officialPrice?.status === 'priced'
-                      ? String(officialPrice.inputPer1M ?? '')
-                      : '0'
-                  }
-                  aria-label={isEn ? 'Custom input price per million tokens' : '自定义输入价格'}
-                  className="ailora-field w-full px-3 py-2 text-xs"
-                />
-              </label>
-              <label>
-                <span>{isEn ? 'Custom output ($/1M)' : '自定义输出价 ($/1M)'}</span>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={outputCostDraft}
-                  onChange={(e) => setOutputCostDraft(e.target.value)}
-                  placeholder={
-                    officialPrice?.status === 'priced'
-                      ? String(officialPrice.outputPer1M ?? '')
-                      : '0'
-                  }
-                  aria-label={isEn ? 'Custom output price per million tokens' : '自定义输出价格'}
-                  className="ailora-field w-full px-3 py-2 text-xs"
-                />
-              </label>
+
+            <div className="model-edit-price-divider" />
+            <div className="model-edit-override-head">
+              <span className="model-edit-label">
+                {isEn ? 'Custom rates (optional)' : '自定义价格（可选）'}
+              </span>
+              <span className="model-edit-hint">
+                {officialPrice?.status === 'priced'
+                  ? isEn
+                    ? 'Blank follows official reference'
+                    : '留空沿用官方参考价'
+                  : isEn
+                    ? 'Leave blank to keep unpriced'
+                    : '留空则保持未定价'}
+              </span>
             </div>
-            <p className="ailora-price-note">
-              {isEn
-                ? 'Leave blank to estimate with the built-in official list price; entered values override it.'
-                : '留空则按内置官方公开价估算；填写后以自定义价格为准。'}
+            <div className="model-edit-price-fields">
+              {(
+                [
+                  {
+                    key: 'input',
+                    label: isEn ? 'Input' : '输入',
+                    value: inputCostDraft,
+                    set: setInputCostDraft,
+                    placeholder:
+                      officialPrice?.status === 'priced'
+                        ? String(officialPrice.inputPer1M ?? '')
+                        : '0',
+                    ariaLabel: isEn ? 'Custom input price per million tokens' : '自定义输入价格',
+                  },
+                  {
+                    key: 'output',
+                    label: isEn ? 'Output' : '输出',
+                    value: outputCostDraft,
+                    set: setOutputCostDraft,
+                    placeholder:
+                      officialPrice?.status === 'priced'
+                        ? String(officialPrice.outputPer1M ?? '')
+                        : '0',
+                    ariaLabel: isEn ? 'Custom output price per million tokens' : '自定义输出价格',
+                  },
+                  {
+                    key: 'cacheRead',
+                    label: isEn ? 'Cache read' : '缓存读取',
+                    value: cacheReadCostDraft,
+                    set: setCacheReadCostDraft,
+                    placeholder:
+                      officialPrice?.status === 'priced' &&
+                      officialPrice.cacheReadPer1M !== undefined
+                        ? String(officialPrice.cacheReadPer1M)
+                        : '—',
+                    ariaLabel: isEn
+                      ? 'Custom cache read price per million tokens'
+                      : '自定义缓存读取价格',
+                  },
+                  {
+                    key: 'cacheWrite',
+                    label: isEn ? 'Cache write' : '缓存写入',
+                    value: cacheWriteCostDraft,
+                    set: setCacheWriteCostDraft,
+                    placeholder:
+                      officialPrice?.status === 'priced' &&
+                      officialPrice.cacheWritePer1M !== undefined
+                        ? String(officialPrice.cacheWritePer1M)
+                        : '—',
+                    ariaLabel: isEn
+                      ? 'Custom cache write price per million tokens'
+                      : '自定义缓存写入价格',
+                  },
+                ] as const
+              ).map((field) => (
+                <label key={field.key} className="model-edit-price-field">
+                  <span>
+                    {field.label}
+                    <em>$ / 1M</em>
+                  </span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={field.value}
+                    onChange={(e) => field.set(e.target.value)}
+                    placeholder={field.placeholder}
+                    aria-label={field.ariaLabel}
+                    className="ailora-field w-full px-3 py-2 text-xs"
+                  />
+                </label>
+              ))}
+            </div>
+            <p className="model-edit-price-note">
+              {officialPrice?.status === 'priced'
+                ? isEn
+                  ? 'Entered rates override the built-in reference for usage estimates.'
+                  : '填写后，用量估算按自定义价格计算；未填项目继续沿用参考价。'
+                : isEn
+                  ? 'Entered rates are used for usage estimates; blank items stay unpriced.'
+                  : '填写后，用量估算按自定义价格计算；未填写的项目仍会标为未定价。'}
             </p>
           </section>
 
           {/* Collapsible Advanced Configuration */}
-          <div className="space-y-3 pt-1">
+          <div className="model-edit-advanced">
             <button
               type="button"
+              aria-expanded={advancedOpen}
               onClick={() => setAdvancedOpen((v) => !v)}
-              className="inline-flex items-center gap-1 text-xs font-medium border-0 bg-transparent p-0 cursor-pointer"
-              style={{ color: 'var(--ailora-text-secondary)' }}
+              className="model-edit-advanced-toggle"
             >
               {advancedOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-              <span>{isEn ? 'Advanced Configuration' : '高级配置'}</span>
+              <span className="model-edit-advanced-label">
+                {isEn ? 'Advanced Configuration' : '高级配置'}
+              </span>
+              <span className="model-edit-advanced-summary">{advancedSummary}</span>
             </button>
 
             {advancedOpen ? (
-              <div className="space-y-3 pl-1">
+              <div className="model-advanced-panel space-y-4">
                 {/* Input Modalities */}
                 <div className="space-y-1.5">
                   <div style={{ color: 'var(--ailora-text-secondary)' }}>
@@ -1115,6 +1250,18 @@ export function ModelEditModal({
                   outputCostPer1M: (() => {
                     const parsed = Number.parseFloat(outputCostDraft);
                     return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+                  })(),
+                  ...(() => {
+                    const parsed = Number.parseFloat(cacheReadCostDraft);
+                    return cacheReadCostDraft.trim() && Number.isFinite(parsed) && parsed >= 0
+                      ? { cacheReadCostPer1M: parsed }
+                      : {};
+                  })(),
+                  ...(() => {
+                    const parsed = Number.parseFloat(cacheWriteCostDraft);
+                    return cacheWriteCostDraft.trim() && Number.isFinite(parsed) && parsed >= 0
+                      ? { cacheWriteCostPer1M: parsed }
+                      : {};
                   })(),
                   enabled: model?.enabled ?? true,
                 });

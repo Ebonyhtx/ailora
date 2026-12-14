@@ -6,7 +6,8 @@
  * with the corresponding side effect actually ran successfully in this turn. It replaces
  * the retired semantic intent router as the safety net against "只说不做".
  */
-export type TurnEvidenceCategory = 'delegate' | 'commitment' | 'watch' | 'memory' | 'collection';
+export type TurnEvidenceCategory =
+  'delegate' | 'commitment' | 'watch' | 'memory' | 'collection' | 'presentation';
 
 export interface TurnToolEvidence {
   readonly name: string;
@@ -54,9 +55,24 @@ const CLAIM_PATTERNS: ReadonlyArray<{
       /(?:已经|已|都)\s*(?:把.{0,20})?(?:记住|记下|记好|调整好|改好|更新好).{0,12}(?:偏好|习惯|称呼|以后|不再|别)/,
   },
   {
+    category: 'memory',
+    pattern:
+      /(?:已经|已|都)?\s*(?:轻整理好|整理好|清理好|归并好).{0,10}(?:记忆|手稿|文稿|笔记|重复)/,
+  },
+  {
     category: 'collection',
     pattern:
       /(?:已经|已|都)\s*(?:把.{0,20})?(?:恢复|还原|清空|删掉|删除)(?:了)?\s*(?:收藏|回收站|文件|应用)/,
+  },
+  {
+    category: 'presentation',
+    pattern:
+      /(?:已经|已|这就|都)\s*(?:为你|给你)?\s*(?:展示|呈现|显示|放上|放|发)(?:了|在)?[^。！？\n]{0,16}(?:形象|照片|图片|视频|音频|肖像|立绘|七态|素材|文件|文档|应用|原件)/,
+  },
+  {
+    category: 'presentation',
+    pattern:
+      /(?:这(?:就)?是|以下(?:就)?是|给你看)\s*(?:我的|我原来的|Ailora\s*的)?\s*(?:七态|形象|样子|长相|肖像|立绘|照片|原样)/,
   },
 ];
 
@@ -80,16 +96,45 @@ function evidenceSatisfies(
       return evidence.some((e) => e.ok && e.name === 'manage_watch');
     case 'memory':
       return evidence.some(
-        (e) => e.ok && (e.name === 'update_preference' || e.name === 'propose_personality_edit'),
+        (e) =>
+          e.ok &&
+          (e.name === 'update_preference' ||
+            e.name === 'update_companion_name' ||
+            e.name === 'propose_personality_edit' ||
+            e.name === 'tidy_memory'),
       );
     case 'collection':
       return evidence.some((e) => e.ok && e.name === 'manage_collection_trash');
+    case 'presentation':
+      return evidence.some((e) => e.ok && e.name === 'present_media');
   }
+}
+
+function isMediaPresentationRequest(userText: string | undefined): boolean {
+  if (!userText) return false;
+  const text = userText.trim();
+  if (!text) return false;
+  return (
+    /(?:给我看|让我看|看看|看一下|瞧瞧|展示|亮出|发给我|发出来|打开).{0,16}(?:形象|立绘|肖像|七态|长相|样子|素材|照片|图片|视频|头像|原样)/i.test(
+      text,
+    ) ||
+    /(?:看看|展示|给我看|发给我).{0,10}你(?:自己|的?(?:形象|样子|长相|立绘|肖像|素材|照片|图片|视频))/i.test(
+      text,
+    ) ||
+    /\b(?:show me|let me see|display)\b.{0,24}\b(?:yourself|your (?:avatar|portrait|look|states?|photo|image|assets?))\b/i.test(
+      text,
+    )
+  );
+}
+
+export interface TurnClaimCheckOptions {
+  readonly userText?: string | undefined;
 }
 
 export function findUnbackedCompletionClaims(
   replyText: string,
   evidence: readonly TurnToolEvidence[],
+  options?: TurnClaimCheckOptions,
 ): TurnClaimCheck {
   const deduped = new Map<TurnEvidenceCategory, TurnClaim>();
   for (const { category, pattern } of CLAIM_PATTERNS) {
@@ -107,6 +152,27 @@ export function findUnbackedCompletionClaims(
       });
     }
   }
+  const delegateClaim = deduped.get('delegate');
+  if (
+    delegateClaim &&
+    /(?:整理好|清理好|归并好).{0,8}(?:记忆|笔记|偏好|称呼)|(?:记忆|笔记|偏好|称呼).{0,8}(?:整理好|清理好|归并好)/.test(
+      delegateClaim.text,
+    ) &&
+    (deduped.has('memory') || evidenceSatisfies('memory', evidence))
+  ) {
+    deduped.delete('delegate');
+  }
+  if (
+    options?.userText &&
+    isMediaPresentationRequest(options.userText) &&
+    !evidenceSatisfies('presentation', evidence) &&
+    !deduped.has('presentation')
+  ) {
+    deduped.set('presentation', {
+      category: 'presentation',
+      text: options.userText.trim().slice(0, 48),
+    });
+  }
   const claims = [...deduped.values()];
   return {
     suspicious: claims.length > 0,
@@ -119,11 +185,11 @@ export function buildClaimCorrectionPrompt(claims: readonly TurnClaim[]): string
   const missing = claims.map((claim) => `「${claim.text}」`).join('、');
   return [
     '<turn_validator>',
-    `Your previous draft claimed completion: ${missing}. No matching tool ran successfully in this turn.`,
+    `Your previous draft claimed completion or showed something: ${missing}. No matching tool ran successfully in this turn.`,
     'Do one of two things now:',
-    '1. Call the correct tool (`delegate_worker` for files/documents/apps/research, `manage_commitment` for reminders, `manage_watch` for goals, `update_preference` / `propose_personality_edit` for memory).',
+    '1. Call the correct tool (`delegate_worker` for files/documents/apps/research, `present_media` for showing your avatar/media/files — use `asset_ids:["avatar:all"]` or `asset_ids:["avatar:<state>"]` from `<self_manifest>` or `library_item_ids` for Collection items, `manage_commitment` for reminders, `manage_watch` for goals, `update_preference` / `update_companion_name` / `propose_personality_edit` / `tidy_memory` for memory).',
     '2. If you are not going to do it now, rewrite the reply honestly: say it has not been done yet and ask whether to start.',
-    'Do not repeat the completion claim without a tool call. Return only the user-facing reply.',
+    'Do not repeat the claim without a tool call. Return only the user-facing reply.',
     '</turn_validator>',
   ].join('\n');
 }
@@ -131,6 +197,9 @@ export function buildClaimCorrectionPrompt(claims: readonly TurnClaim[]): string
 export function buildHonestFallbackReply(claims: readonly TurnClaim[]): string {
   if (claims.some((claim) => claim.category === 'delegate')) {
     return '抱歉，我刚才说快了：这件事还没有真正交到台下，也没有生成文件。要我现在就开始做吗？';
+  }
+  if (claims.some((claim) => claim.category === 'presentation')) {
+    return '抱歉，我刚才说快了：这份内容还没有真正呈现在对话里。要我现在放给你看吗？';
   }
   if (claims.some((claim) => claim.category === 'commitment')) {
     return '抱歉，我刚才说快了：提醒还没有真正设好。要我现在替你设上吗？';

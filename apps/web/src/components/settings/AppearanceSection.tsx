@@ -9,9 +9,6 @@ import type { FontScale, LocaleCode, UiPrefs } from '../../lib/types.js';
 export interface AppearanceSectionProps {
   readonly copy: CopyBundle;
   readonly locale: LocaleCode;
-  readonly nameDraft: string;
-  readonly onChangeNameDraft: (name: string) => void;
-  readonly onSaveDisplayName: (name: string) => Promise<void>;
   readonly themePref: ThemePreference;
   readonly onSelectTheme: (pref: ThemePreference) => void;
   readonly onSelectLocale: (locale: LocaleCode) => Promise<void>;
@@ -77,9 +74,6 @@ function ThemePreview({ option }: { readonly option: ThemeOptionMeta }) {
 export function AppearanceSection({
   copy,
   locale,
-  nameDraft,
-  onChangeNameDraft,
-  onSaveDisplayName,
   themePref,
   onSelectTheme,
   onSelectLocale,
@@ -108,42 +102,6 @@ export function AppearanceSection({
 
   return (
     <div className="settings-pane">
-      <section className="settings-card">
-        <div className="settings-card-head">
-          <div>
-            <div className="settings-eyebrow">{isEn ? 'Address' : '称呼'}</div>
-            <h4 className="settings-card-title">
-              {isEn ? 'What should she be called?' : '平时怎么称呼她'}
-            </h4>
-          </div>
-        </div>
-        <div className="settings-name-row">
-          <input
-            type="text"
-            value={nameDraft}
-            maxLength={32}
-            aria-label={copy.companionNameLabel}
-            onChange={(e) => onChangeNameDraft(e.target.value)}
-            className="ailora-field settings-name-input"
-          />
-          <button
-            type="button"
-            disabled={pending === 'name' || !nameDraft.trim()}
-            onClick={() => {
-              const trimmed = nameDraft.trim();
-              if (!trimmed) return;
-              void run('name', async () => {
-                await onSaveDisplayName(trimmed);
-                onNotify(isEn ? 'Name updated.' : '称呼已记下。', 'info');
-              });
-            }}
-            className="settings-btn settings-btn-primary"
-          >
-            {copy.saveAction}
-          </button>
-        </div>
-      </section>
-
       <section className="settings-card">
         <div className="settings-card-head">
           <div>

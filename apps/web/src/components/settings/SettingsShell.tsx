@@ -56,7 +56,7 @@ export function SettingsShell({
     {
       id: 'appearance',
       label: isEn ? 'Appearance' : '外观',
-      caption: isEn ? 'Portrait, paper & language' : '称呼、纸墨与语言',
+      caption: isEn ? 'Paper, type & language' : '纸墨、字号与语言',
       icon: Palette,
     },
     {
@@ -74,7 +74,7 @@ export function SettingsShell({
     {
       id: 'security',
       label: isEn ? 'Access & Security' : '权限与凭据',
-      caption: isEn ? 'Web, sandbox & secrets' : '联网、运行与凭据',
+      caption: isEn ? 'Web, approvals & secrets' : '联网、授权与凭据',
       icon: ShieldCheck,
     },
     {

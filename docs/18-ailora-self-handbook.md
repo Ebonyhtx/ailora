@@ -1,0 +1,55 @@
+# Ailora Self-Handbook Architecture
+
+> Public documentation for the versioned operating handbook and generated self-manifest loaded into Ailora's Agent Core prompt. Kernel source: `apps/server/src/interaction/self-handbook.ts` (`AILORA_HANDBOOK_VERSION`).
+
+## Purpose
+
+A mature conversational agent needs a compact, versioned operating manual that explains:
+
+- what it is and where the user-visible desk surfaces live;
+- which tools exist in a conversational Turn versus a durable Task, and what each guarantees;
+- how to present rich content (avatar media, Collection files, apps) without inventing URLs;
+- how to hand work off to Tasks and keep briefs truthful;
+- how memory, identity and preferences change;
+- what to do for every common failure code or blocked state;
+- how the handbook and generated asset manifest stay in sync with releases.
+
+The handbook is **immutable kernel documentation** — not user memory (`IDENTITY.md`/`SOUL.md`/`USER.md`/`MEMORY.md`) and not a user-installed `SKILL.md`. User memory/skills can influence behavior within their contracts, but they never rewrite the handbook or grant permissions.
+
+## Design patterns
+
+The handbook follows patterns proven across widely used open-source agent runtimes:
+
+- **Short always-on core + generated environment map**: stable capability contracts stay in the immutable prompt prefix; volatile state (active runs, avatar mode, live asset paths) comes from a deterministic `<self_manifest>` generated each turn.
+- **Capabilities are not permissions**: the handbook states what tools exist and which actions still require approval or fail closed (payments, deletes, external sends, disabled web fetch, missing sandbox).
+- **Right-sized playbooks**: direct chat, show-avatar/media presentation, structured questions, document/app/research handoff, reminders/routines, watch goals, memory edits, trash recovery and live steering each have a short recipe rather than a giant rule list.
+- **Tool contracts with recovery**: every tool description states preconditions and error recovery; `present_media` failures return valid asset IDs, paths and recent Collection items so the model can self-correct.
+- **Deterministic post-turn grounding**: completion and presentation claims are checked against actual tool evidence, followed by one corrective retry and an honest fallback reply.
+- **Versioned maintenance**: bump `AILORA_HANDBOOK_VERSION` whenever tool schemas, block types, asset manifests or error recovery codes change, keep this public document in sync, and run the offline eval gate.
+
+## Handbook chapters
+
+1. **Desk map** — 对话, 关注, 约定, 收藏, 应用, 桌前小像面板 (足迹/请示/性格), 设置 six tabs, user-visible terminology.
+2. **Turn capabilities** — `present_media`, `present_question`, `manage_watch`, `manage_commitment`, `delegate_worker`, `steer_worker`, `inspect_worker`, `read_webpage`, `recall_messages`, `update_preference`, `update_companion_name`, `propose_personality_edit`, `tidy_memory`, `manage_collection_trash`.
+3. **Presentation contract** — one generic `present_media` tool with `blocks[]`, `library_item_ids[]`, `asset_ids[]`, `asset_paths[]`; seven avatar states + preset `working` enter/loop/exit clips; no fabricated URLs; no separate avatar-only tool.
+4. **Task handoff contract** — self-contained briefs, acceptance criteria as worker checks, no invented numeric length gates, steer instead of duplicate runs, honest start-vs-finished language.
+5. **Memory, preferences & identity** — conversation-native rename and tidying; `propose_personality_edit` for identity docs; deletion ≠ memory loss.
+6. **Recovery & escalation matrix** — unknown asset/tool, approval pending, web fetch disabled, no model configured, sandbox/shell unavailable, stale read hash, acceptance failure, failed/cancelled tasks, browser takeover/429/payment, provider errors, duplicate-delivery prevention.
+7. **Conduct & maintenance** — no backend jargon, no timestamps in replies, untrusted external data, versioning/eval gates.
+
+## Generated self-manifest
+
+`<self_manifest>` is produced from live DB character state, not hand-written:
+
+- companion name and avatar mode (`preset` / `custom_file`);
+- all seven presence states (`idle`, `listening`, `thinking`, `working`, `wait`, `done`, `quiet`) with labels, asset IDs, poster paths and loop/video paths;
+- for the preset companion, `working` extras `enter`/`loop`/`exit` paths;
+- valid `present_media` targets, including `asset_ids: ["avatar:all"]` for the full look and `asset_ids: ["avatar:<state>"]` for one state.
+
+Because it is generated, asset paths cannot drift from the files the web client actually renders when avatars or packs change.
+
+## Acceptance gates
+
+- `apps/server/src/__tests__/agent-core.test.ts` validates handbook/manifest presence, rich-media presentation, rename/tidy tools and presentation grounding.
+- `apps/server/src/__tests__/live-workflows.test.ts` exercises the generic `present_media` asset and library contracts.
+- `pnpm eval` offline runtime-contract gates cover truthful completion/presentation behavior.

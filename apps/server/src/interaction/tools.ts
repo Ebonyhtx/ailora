@@ -19,18 +19,19 @@ import {
   type RunStore,
 } from '../orchestrator/index.js';
 import {
-  AVATAR_STATES,
   createPersonalityProposal,
   decidePersonalityProposal,
   linkPersonalityProposalCard,
   loadCharacterState,
+  runNightlyHousekeeping,
   shouldAutoApprovePersonalityDoc,
+  updateCharacterState,
   updateProactivePreference,
-  type AvatarStateKey,
   type IdentityAndMarkdownProjector,
 } from '../steward/index.js';
 import type { CapabilityBridge } from './workspace-tools.js';
 import { recallMessages } from './message-recall.js';
+import { resolveAvatarAssetManifest } from './self-handbook.js';
 
 export interface DeferredTurnCard {
   readonly cardId: string;
@@ -65,7 +66,7 @@ function inferDelegatedTaskKind(input: {
   if (/(?:头像|立绘|虚拟形象|avatar\s*(?:pack|gallery|redesign))/i.test(goal)) return 'avatar_pack';
   if (
     input.deliverables?.some((d) => d.kind === 'app' || d.path_hint?.endsWith('.html')) ||
-    /(?:创建一个应用|画板|交互(?:网页|应用)|计算器|网页应用|html\s*app|interactive\s*app)/i.test(
+    /(?:(?:创建|做|写|生成|制作|开发|搭|建)一个?(?:应用|小应用|微应用|网页应用|交互应用)|交互(?:网页|应用)|计算器|网页应用|html\s*app|interactive\s*app|(?:修改|更新|优化|调整).{0,12}应用|\bapp\b)/i.test(
       goal,
     )
   ) {
@@ -105,16 +106,6 @@ export interface InteractionToolsContext {
   readonly projector?: IdentityAndMarkdownProjector | undefined;
 }
 
-const AVATAR_STATE_LABELS: Readonly<Record<AvatarStateKey, string>> = {
-  idle: '静候',
-  listening: '聆听',
-  thinking: '思索',
-  working: '忙碌',
-  wait: '稍等',
-  done: '完成',
-  quiet: '安静',
-};
-
 const BUNDLED_THEME_OPTIONS = [
   { id: 'cotton-paper', label: '棉纸·暖灯', preview_color: '#f5f1e8' },
   { id: 'celadon-mist', label: '青瓷·晴昼', preview_color: '#eef3ef' },
@@ -122,45 +113,82 @@ const BUNDLED_THEME_OPTIONS = [
   { id: 'ink-slate', label: '墨岩·深蓝', preview_color: '#19212c' },
 ] as const;
 
-function resolveAvatarGalleryImages(db: DatabaseSync): Array<{
-  readonly url: string;
-  readonly video_url?: string | undefined;
-  readonly label: string;
-  readonly caption: string;
-}> {
-  const charState = loadCharacterState(db);
-  const avatar = charState.character.avatar;
+interface LibraryBlockRow {
+  readonly id: string;
+  readonly title: string;
+  readonly artifact_kind: string;
+  readonly mime_type: string;
+  readonly bytes: number;
+}
 
-  return AVATAR_STATES.map((stateKey) => {
-    let url = `/assets/companion/ailora-${stateKey}-poster.jpg`;
-    let videoUrl: string | undefined =
-      avatar.kind === 'custom_file' ? undefined : `/assets/companion/ailora-${stateKey}.mp4`;
-    if (avatar.kind === 'custom_file') {
-      const customState = avatar.states?.[stateKey] ?? avatar.states?.idle;
-      const resolveRel = (rel: string | undefined): string | undefined => {
-        if (!rel) return undefined;
-        if (rel.startsWith('library/avatars/')) {
-          const rest = rel.slice('library/avatars/'.length);
-          const [packId, filename] = rest.split('/');
-          if (packId && filename) {
-            return `/api/character/avatar/${encodeURIComponent(packId)}/${encodeURIComponent(filename)}`;
-          }
-        } else if (rel.startsWith('assets/')) {
-          return `/${rel}`;
+function buildLibraryItemBlock(db: DatabaseSync, row: LibraryBlockRow): ContentBlock {
+  const rawUrl = `/api/library/${encodeURIComponent(row.id)}/raw`;
+  const mime = row.mime_type.toLowerCase();
+  if (row.artifact_kind === 'html_preview' || mime === 'text/html') {
+    const board = db
+      .prepare(
+        'SELECT id, slug, title, config_json FROM boards WHERE entry_library_item_id = ? AND deleted_at IS NULL LIMIT 1',
+      )
+      .get(row.id) as { id: string; slug: string; title: string; config_json: string } | undefined;
+    if (board) {
+      let summary: string | undefined;
+      try {
+        const cfg = JSON.parse(board.config_json) as Record<string, unknown>;
+        if (typeof cfg['summary'] === 'string' && cfg['summary'].trim()) {
+          summary = cfg['summary'].trim().slice(0, 220);
         }
-        return undefined;
+      } catch {
+        // Ignore malformed board config.
+      }
+      return {
+        type: 'board_preview',
+        board_id: board.id,
+        slug: board.slug,
+        title: board.title,
+        library_item_id: row.id,
+        ...(summary ? { summary } : {}),
       };
-      url = resolveRel(customState?.poster_image ?? avatar.file_path) ?? url;
-      videoUrl = resolveRel(customState?.loop_video);
     }
-    const label = AVATAR_STATE_LABELS[stateKey];
     return {
-      url,
-      ...(videoUrl ? { video_url: videoUrl } : {}),
-      label,
-      caption: `${charState.character.display_name} · ${label}`,
+      type: 'file',
+      title: row.title,
+      mime_type: row.mime_type,
+      bytes: row.bytes,
+      library_item_id: row.id,
     };
-  });
+  }
+  if (mime.startsWith('image/')) {
+    return {
+      type: 'image',
+      url: rawUrl,
+      alt: row.title.slice(0, 200),
+      caption: row.title.slice(0, 240),
+      library_item_id: row.id,
+    };
+  }
+  if (mime.startsWith('video/')) {
+    return {
+      type: 'video',
+      url: rawUrl,
+      caption: row.title.slice(0, 240),
+      library_item_id: row.id,
+    };
+  }
+  if (mime.startsWith('audio/')) {
+    return {
+      type: 'audio',
+      url: rawUrl,
+      title: row.title.slice(0, 160),
+      library_item_id: row.id,
+    };
+  }
+  return {
+    type: 'file',
+    title: row.title,
+    mime_type: row.mime_type || 'application/octet-stream',
+    bytes: row.bytes,
+    library_item_id: row.id,
+  };
 }
 
 function enqueueRouterSignal(
@@ -529,44 +557,193 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     present_media: tool({
       description:
-        'Render rich media directly inside the reply stream (images, videos, audio, files, tables, charts, board previews, or Ailora real 7-state avatar gallery via kind="avatar_gallery"). ALWAYS call this with kind="avatar_gallery" when the user asks to see your look, original portraits, or all companion states.',
+        'Present any rich content inside the reply stream using one generic contract: `blocks[]` (validated ContentBlock objects), `library_item_ids[]` (any Collection item — image/video/audio/document/table/app — auto-typed by MIME), `asset_ids[]` (built-in/configured assets from `<self_manifest>`, e.g. `avatar:all`, `avatar:<state>`, `avatar:working-loop`), and/or `asset_paths[]` (safe companion asset paths). ALWAYS call this in the same turn when the user asks to see your look/avatar, a file, image, video, audio, document, or app; there is no separate avatar tool. Never invent asset URLs.',
       inputSchema: z.object({
-        kind: z.enum(['avatar_gallery', 'blocks']).default('blocks'),
         title: z.string().max(160).optional(),
-        blocks: z.array(ContentBlockSchema).min(1).max(6).optional(),
+        blocks: z.array(ContentBlockSchema).min(1).max(12).optional(),
+        library_item_ids: z.array(z.string().min(1).max(128)).min(1).max(12).optional(),
+        asset_ids: z.array(z.string().min(1).max(128)).min(1).max(12).optional(),
+        asset_paths: z.array(z.string().min(1).max(300)).min(1).max(12).optional(),
       }),
-      execute: async ({ kind, title, blocks }) => {
-        if (kind === 'avatar_gallery') {
-          const images = resolveAvatarGalleryImages(ctx.db);
-          const galleryBlock: ContentBlock = {
-            type: 'gallery',
-            title: title?.trim() || '桌前七态原样',
-            images,
-          };
-          ctx.onBlocksEmitted?.([galleryBlock]);
-          ctx.onToolExecuted?.({
-            name: 'present_media',
-            summary: '展示七态形象原样',
-            ok: true,
+      execute: async ({ title, blocks, library_item_ids, asset_ids, asset_paths }) => {
+        const manifest = resolveAvatarAssetManifest(ctx.db);
+        const stateByKey = new Map(manifest.states.map((entry) => [entry.state, entry]));
+        const pathEntries = new Map<
+          string,
+          {
+            readonly kind: 'image' | 'video' | 'audio' | 'file';
+            readonly label: string;
+            readonly title: string;
+          }
+        >();
+        for (const entry of manifest.states) {
+          pathEntries.set(entry.poster, {
+            kind: 'image',
+            label: entry.label,
+            title: `${manifest.displayName} · ${entry.label}`,
           });
+          if (entry.video) {
+            pathEntries.set(entry.video, {
+              kind: 'video',
+              label: entry.label,
+              title: `${manifest.displayName} · ${entry.label}`,
+            });
+          }
+          if (entry.clips) {
+            for (const [clipName, clipPath] of Object.entries(entry.clips)) {
+              pathEntries.set(clipPath, {
+                kind: 'video',
+                label: `${entry.label} · ${clipName}`,
+                title: `${manifest.displayName} · ${entry.label} (${clipName})`,
+              });
+            }
+          }
+        }
+
+        const rendered: ContentBlock[] = [];
+        const issues: string[] = [];
+        if (blocks && blocks.length > 0) rendered.push(...blocks);
+
+        if (library_item_ids && library_item_ids.length > 0) {
+          for (const id of library_item_ids) {
+            const row = ctx.db
+              .prepare(
+                `SELECT id, title, artifact_kind, mime_type, bytes
+                 FROM library_items WHERE id = ? AND deleted_at IS NULL`,
+              )
+              .get(id) as LibraryBlockRow | undefined;
+            if (!row) {
+              issues.push(`library_item_not_found:${id}`);
+              continue;
+            }
+            rendered.push(buildLibraryItemBlock(ctx.db, row));
+          }
+        }
+
+        const avatarImageEntries = manifest.states.map((entry) => ({
+          url: entry.poster,
+          ...(entry.video ? { video_url: entry.video } : {}),
+          label: entry.label,
+          caption: `${manifest.displayName} · ${entry.label}`,
+        }));
+
+        if (asset_ids && asset_ids.length > 0) {
+          for (const assetId of asset_ids) {
+            const cleanId = assetId.trim();
+            if (
+              cleanId === 'avatar:all' ||
+              cleanId === 'avatar:gallery' ||
+              cleanId === 'avatar:states'
+            ) {
+              rendered.push({
+                type: 'gallery',
+                title: title?.trim() || `${manifest.displayName} · 七态原样`,
+                images: avatarImageEntries,
+              });
+              continue;
+            }
+            if (cleanId.startsWith('avatar:')) {
+              const stateKey = cleanId.slice('avatar:'.length);
+              const stateEntry = stateByKey.get(
+                stateKey as (typeof manifest.states)[number]['state'],
+              );
+              if (stateEntry) {
+                rendered.push({
+                  type: 'gallery',
+                  title: title?.trim() || `${manifest.displayName} · ${stateEntry.label}`,
+                  images: [
+                    {
+                      url: stateEntry.poster,
+                      ...(stateEntry.video ? { video_url: stateEntry.video } : {}),
+                      label: stateEntry.label,
+                      caption: `${manifest.displayName} · ${stateEntry.label}`,
+                    },
+                  ],
+                });
+                continue;
+              }
+              const clipName = stateKey.replace(/^working-/, '');
+              const workingEntry = stateByKey.get('working');
+              const clipPath = workingEntry?.clips?.[clipName];
+              if (clipName && clipPath) {
+                rendered.push({
+                  type: 'video',
+                  url: clipPath,
+                  poster_url: workingEntry.poster,
+                  caption: `${manifest.displayName} · 忙碌 · ${clipName}`,
+                });
+                continue;
+              }
+            }
+            issues.push(`unknown_asset_id:${cleanId}`);
+          }
+        }
+
+        if (asset_paths && asset_paths.length > 0) {
+          for (const rawPath of asset_paths) {
+            const cleanPath = rawPath.trim();
+            const entry = pathEntries.get(cleanPath);
+            if (!entry) {
+              issues.push(`unknown_asset_path:${cleanPath}`);
+              continue;
+            }
+            if (entry.kind === 'image') {
+              rendered.push({
+                type: 'image',
+                url: cleanPath,
+                alt: entry.title,
+                caption: entry.title,
+              });
+            } else if (entry.kind === 'video') {
+              rendered.push({ type: 'video', url: cleanPath, caption: entry.title });
+            } else if (entry.kind === 'audio') {
+              rendered.push({ type: 'audio', url: cleanPath, title: entry.title });
+            } else {
+              rendered.push({
+                type: 'file',
+                title: entry.title,
+                mime_type: 'application/octet-stream',
+                url: cleanPath,
+              });
+            }
+          }
+        }
+
+        if (rendered.length === 0) {
+          const recent = ctx.db
+            .prepare(
+              `SELECT id, title FROM library_items
+               WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT 8`,
+            )
+            .all() as Array<{ id: string; title: string }>;
           return {
-            ok: true,
-            rendered_count: 1,
-            media_kind: 'animated_video_gallery',
-            states: images.map((i) => ({ label: i.label, url: i.url, video_url: i.video_url })),
+            ok: false,
+            error:
+              'Nothing could be presented. Provide blocks[], library_item_ids[], asset_ids[] (e.g. avatar:all), or asset_paths[] from <self_manifest>.',
+            issues,
+            available_asset_ids: [
+              'avatar:all',
+              ...manifest.states.map((entry) => entry.assetId),
+              ...manifest.extraAssetIds,
+            ],
+            available_asset_paths: [...pathEntries.keys()].slice(0, 24),
+            recent_library_items: recent,
+            hint: 'For your avatar call present_media({ asset_ids: ["avatar:all"] }). For a Collection item pass its library_item_id.',
           };
         }
 
-        if (!blocks || blocks.length === 0) {
-          return { ok: false, error: 'Provide blocks[] when kind is "blocks".' };
-        }
-        ctx.onBlocksEmitted?.(blocks);
+        ctx.onBlocksEmitted?.(rendered);
         ctx.onToolExecuted?.({
           name: 'present_media',
-          summary: `呈递内容块 (${blocks.length})`,
+          summary: `呈递内容 (${rendered.length})`,
           ok: true,
         });
-        return { ok: true, rendered_count: blocks.length };
+        return {
+          ok: true,
+          rendered_count: rendered.length,
+          block_types: rendered.map((block) => block.type),
+          ...(issues.length > 0 ? { issues } : {}),
+        };
       },
     }),
 
@@ -752,6 +929,86 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                 note: `Removed ${droppedCriteriaCount} unstated numeric-length acceptance criterion${droppedCriteriaCount === 1 ? '' : 'a'} that the user never specified.`,
               }
             : {}),
+        };
+      },
+    }),
+
+    update_companion_name: tool({
+      description:
+        'Change what the user calls you (your display name). Use this directly whenever the user asks to rename you (e.g. "以后叫你小禾" / "改名叫…"). Updates the companion display name and identity notes immediately. Never send the user to Settings for a name change.',
+      inputSchema: z.object({
+        display_name: z.string().min(1).max(40),
+      }),
+      execute: async ({ display_name }) => {
+        const clean = display_name.replace(/\s+/g, ' ').trim();
+        if (!clean) {
+          return { ok: false, error: '称呼不能为空。' };
+        }
+        const updated = updateCharacterState(ctx.db, { display_name: clean });
+        ctx.projector?.syncThreeIdentityDocs({ displayName: clean });
+        ctx.onToolExecuted?.({
+          name: 'update_companion_name',
+          summary: `更改称呼为「${clean}」`,
+          ok: true,
+          meta: { display_name: clean },
+        });
+        ctx.onDeskStateChanged?.();
+        ctx.flushEvents();
+        return {
+          ok: true,
+          display_name: updated.character.display_name,
+          applies_immediately: true,
+        };
+      },
+    }),
+
+    tidy_memory: tool({
+      description:
+        'Tidy memories, notes, duplicate claims, and stale fragments when the user asks you to sort out or clean up memory/notes. Runs the managed gentle housekeeping pass. There is no Settings button for this; use this tool directly and summarize the outcome warmly in one line.',
+      inputSchema: z.object({
+        dry_run: z.boolean().optional(),
+      }),
+      execute: async ({ dry_run }) => {
+        if (!ctx.dataDir) {
+          return { ok: false, error: '现在还没法整理记忆，请稍后再试。' };
+        }
+        const report = runNightlyHousekeeping({
+          db: ctx.db,
+          dataDir: ctx.dataDir,
+          dryRun: dry_run === true,
+        });
+        if (!report.dryRun) {
+          ctx.projector?.syncThreeIdentityDocs({
+            displayName: loadCharacterState(ctx.db).character.display_name,
+          });
+        }
+        ctx.onToolExecuted?.({
+          name: 'tidy_memory',
+          summary: report.dryRun
+            ? '检查可整理的记忆与文稿'
+            : `轻整理记忆与文稿（归并 ${report.deduplicatedClaims} 条重复，扫去 ${report.prunedNoiseClaims} 条碎片）`,
+          ok: true,
+          meta: {
+            dry_run: report.dryRun,
+            deduplicated_claims: report.deduplicatedClaims,
+            pruned_noise_claims: report.prunedNoiseClaims,
+          },
+        });
+        ctx.onDeskStateChanged?.();
+        ctx.flushEvents();
+        return {
+          ok: true,
+          dry_run: report.dryRun,
+          deduplicated_claims: report.deduplicatedClaims,
+          pruned_noise_claims: report.prunedNoiseClaims,
+          decayed_claims: report.decayedClaims,
+          expired_claims: report.expiredClaims,
+          cleaned_streams: report.cleanedStreams,
+          cleaned_invites: report.cleanedInvites,
+          purged_trash_items: report.purgedTrashItems,
+          deleted_task_dirs: report.deletedTaskDirs,
+          deleted_log_files: report.deletedLogFiles,
+          cleared_cache_entries: report.clearedCacheEntries,
         };
       },
     }),

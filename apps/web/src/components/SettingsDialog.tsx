@@ -11,7 +11,6 @@ import type {
   BackupScope,
   BundledCatalogPayload,
   DeviceRecord,
-  HousekeepingReport,
   LocaleCode,
   McpInspectPayload,
   McpServerRecord,
@@ -44,7 +43,6 @@ export type { SettingsTabId };
 export interface SettingsDialogProps {
   readonly open: boolean;
   readonly copy: CopyBundle;
-  readonly displayName: string;
   readonly themePref: ThemePreference;
   readonly locale: LocaleCode;
   readonly uiPrefs: UiPrefs;
@@ -62,13 +60,11 @@ export interface SettingsDialogProps {
   readonly mcpServers?: readonly McpServerRecord[] | undefined;
   readonly backupPreview?: BackupPreviewPayload | null | undefined;
   readonly approvalPolicy?: ApprovalPolicyState | null | undefined;
-  readonly sandboxReady?: boolean | undefined;
   readonly approvals?: readonly ApprovalItem[] | undefined;
   readonly preapprovals?: readonly PreapprovalItem[] | undefined;
   readonly usageBreakdown?: UsageBreakdownPayload | null | undefined;
   readonly usageRange?: UsageRange | undefined;
   readonly onClose: () => void;
-  readonly onSaveDisplayName: (name: string) => Promise<void>;
   readonly onSelectTheme: (pref: ThemePreference) => void;
   readonly onSelectLocale: (locale: LocaleCode) => Promise<void>;
   readonly onPatchUiPrefs: (patch: Partial<UiPrefs>) => Promise<void>;
@@ -77,6 +73,7 @@ export interface SettingsDialogProps {
   readonly onToggleMemoryPaused: (paused: boolean) => Promise<void>;
   readonly onCreateInvite: () => Promise<void>;
   readonly onRevokeDevice: (id: string) => Promise<void>;
+  readonly onRefreshDevices?: (() => Promise<void>) | undefined;
   readonly onSaveProvidersV2?:
     | ((payload: {
         providers_v2: ProvidersConfigV2;
@@ -142,7 +139,6 @@ export interface SettingsDialogProps {
     ((patch: { web_fetch?: 'auto' | 'ask' | undefined }) => Promise<void>) | undefined;
   readonly onRevokeApproval?: ((id: string) => Promise<void>) | undefined;
   readonly onRevokePreapproval?: ((id: string) => Promise<void>) | undefined;
-  readonly onRunHousekeeping?: (() => Promise<HousekeepingReport>) | undefined;
   readonly onChangeUsageRange?: ((range: UsageRange) => Promise<void>) | undefined;
   readonly onExportBackup: () => Promise<void>;
   readonly onExportBackupZip?: ((scopes: readonly BackupScope[]) => Promise<void>) | undefined;
@@ -169,7 +165,6 @@ export interface SettingsDialogProps {
 export function SettingsDialog({
   open,
   copy,
-  displayName,
   themePref,
   locale,
   uiPrefs,
@@ -186,13 +181,11 @@ export function SettingsDialog({
   mcpServers = [],
   backupPreview = null,
   approvalPolicy = null,
-  sandboxReady = false,
   approvals = [],
   preapprovals = [],
   usageBreakdown = null,
   usageRange = '30d',
   onClose,
-  onSaveDisplayName,
   onSelectTheme,
   onSelectLocale,
   onPatchUiPrefs,
@@ -201,6 +194,7 @@ export function SettingsDialog({
   onToggleMemoryPaused,
   onCreateInvite,
   onRevokeDevice,
+  onRefreshDevices,
   onSaveProvidersV2,
   onSaveModelStudio,
   onTestModel,
@@ -214,7 +208,6 @@ export function SettingsDialog({
   onPatchApprovalPolicy,
   onRevokeApproval,
   onRevokePreapproval,
-  onRunHousekeeping,
   onChangeUsageRange,
   onExportBackup,
   onExportBackupZip,
@@ -230,7 +223,6 @@ export function SettingsDialog({
     () => new Set(['appearance']),
   );
   const [searchQuery, setSearchQuery] = useState('');
-  const [nameDraft, setNameDraft] = useState(displayName);
   const [notice, setNotice] = useState<{
     readonly text: string;
     readonly tone: 'info' | 'error';
@@ -249,10 +241,6 @@ export function SettingsDialog({
       el.close();
     }
   }, [open]);
-
-  useEffect(() => {
-    setNameDraft(displayName);
-  }, [displayName]);
 
   useEffect(() => {
     if (!notice) return;
@@ -319,9 +307,6 @@ export function SettingsDialog({
         <AppearanceSection
           copy={copy}
           locale={locale}
-          nameDraft={nameDraft}
-          onChangeNameDraft={setNameDraft}
-          onSaveDisplayName={onSaveDisplayName}
           themePref={themePref}
           onSelectTheme={onSelectTheme}
           onSelectLocale={onSelectLocale}
@@ -358,7 +343,6 @@ export function SettingsDialog({
           onToggleMemoryPaused={onToggleMemoryPaused}
           uiPrefs={uiPrefs}
           onPatchUiPrefs={onPatchUiPrefs}
-          onRunHousekeeping={onRunHousekeeping}
           onNotify={handleNotify}
         />,
       )}
@@ -368,7 +352,6 @@ export function SettingsDialog({
         <SecuritySection
           locale={locale}
           approvalPolicy={approvalPolicy}
-          sandboxReady={sandboxReady}
           approvals={approvals}
           preapprovals={preapprovals}
           personalVault={personalVault}
@@ -408,6 +391,7 @@ export function SettingsDialog({
           backupPreview={backupPreview}
           onCreateInvite={onCreateInvite}
           onRevokeDevice={onRevokeDevice}
+          onRefreshDevices={onRefreshDevices}
           onExportBackup={onExportBackup}
           onExportBackupZip={onExportBackupZip}
           onRestoreBackup={onRestoreBackup}

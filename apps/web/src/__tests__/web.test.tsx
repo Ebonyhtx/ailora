@@ -793,12 +793,20 @@ describe('Ailora v9.0 Web App', () => {
     expect(within(settingsDlg).getByText('夜间静谧时段')).toBeTruthy();
 
     fireEvent.click(within(settingsDlg).getByRole('tab', { name: '设备与备份' }));
-    expect(within(settingsDlg).getByRole('button', { name: /扫码配对新设备/ })).toBeTruthy();
-    fireEvent.click(within(settingsDlg).getByRole('button', { name: /扫码配对新设备/ }));
+    expect(within(settingsDlg).getByText('已连接的设备（1）')).toBeTruthy();
+    expect(within(settingsDlg).getByText('当前设备')).toBeTruthy();
+    expect(within(settingsDlg).getByRole('button', { name: /配对一台新设备/ })).toBeTruthy();
+    fireEvent.click(within(settingsDlg).getByRole('button', { name: /配对一台新设备/ }));
     await waitFor(() => {
       const qrImg = within(settingsDlg).getByAltText('设备配对二维码') as HTMLImageElement;
       expect(qrImg.src.startsWith('data:image/')).toBe(true);
     });
+    const pairingLink = within(settingsDlg).getByLabelText('配对链接') as HTMLInputElement;
+    expect(pairingLink.value).toContain('?pair=inv_qr_1');
+    expect(pairingLink.value).toContain('&secret=sec_qr_1');
+    fireEvent.click(within(settingsDlg).getByRole('button', { name: '查看配对编号与口令' }));
+    expect(within(settingsDlg).getByText('配对编号')).toBeTruthy();
+    expect(within(settingsDlg).getByText('一次性口令')).toBeTruthy();
   });
 
   it('guides Day-0 unpaired visitors through companion naming into quick model setup', async () => {
@@ -846,6 +854,87 @@ describe('Ailora v9.0 Web App', () => {
       expect(screen.getByRole('button', { name: 'DeepSeek' })).toBeTruthy();
       expect(screen.getByRole('button', { name: '稍后再配，先看看' })).toBeTruthy();
     });
+  });
+
+  it('prefills a pairing link into the new-device HERO and redeems without manual entry', async () => {
+    window.history.replaceState({}, '', '/?pair=inv_link_1&secret=sec_link_1');
+    const redeemBodies: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/auth/session') {
+        return jsonResponse({ paired: false, can_bootstrap: false });
+      }
+      if (url === '/api/pairing/redeem' && method === 'POST') {
+        redeemBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+        return jsonResponse({ device_id: 'dev_new', sas_code: '654321', auth_mode: 'cookie' });
+      }
+      if (url === '/api/settings') {
+        return jsonResponse({
+          user_state: {
+            focus_mode: 'life',
+            timezone: 'Asia/Shanghai',
+            locale: 'zh-CN',
+            memory_paused: 0,
+            interruption_budget_daily: 3,
+            interrupts_today: 0,
+          },
+          theme_id: 'cotton-paper',
+          runtime: {},
+          ui_prefs: {
+            font_scale: 'comfortable',
+            quiet_hours_enabled: true,
+            quiet_hours_start: '00:00',
+            quiet_hours_end: '00:00',
+            proactive_reminders_enabled: true,
+            max_proactive_per_day: 3,
+            auto_approve_personality_edits: true,
+          },
+        });
+      }
+      if (url === '/api/character') {
+        return jsonResponse({
+          character: {
+            display_name: 'Ailora',
+            avatar: { kind: 'preset', preset_id: 'companion' },
+          },
+          style_note: '',
+        });
+      }
+      if (url.startsWith('/api/threads?')) return jsonResponse({ items: [] });
+      if (url === '/api/runs' || url === '/api/requests' || url === '/api/goals') {
+        return jsonResponse({ items: [] });
+      }
+      if (url === '/api/boards' || url === '/api/library') return jsonResponse({ items: [] });
+      if (url === '/api/identity/files') return jsonResponse({ items: [] });
+      if (url === '/api/devices') return jsonResponse({ items: [] });
+      if (url === '/api/routines') {
+        return jsonResponse({ items: [], routines: [], built_in_sops: [] });
+      }
+      if (url.startsWith('/api/sync/events')) return jsonResponse({ items: [], next_seq: 0 });
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    try {
+      render(<App />);
+      await waitFor(() => {
+        expect(screen.getByText('已从链接读取配对编号与口令')).toBeTruthy();
+      });
+      const confirmBtn = screen.getByRole('button', { name: '确认接入' }) as HTMLButtonElement;
+      expect(confirmBtn.disabled).toBe(false);
+      fireEvent.click(confirmBtn);
+      await waitFor(() => {
+        expect(redeemBodies).toHaveLength(1);
+      });
+      expect(redeemBodies[0]).toMatchObject({
+        invite_id: 'inv_link_1',
+        one_time_secret: 'sec_link_1',
+      });
+      expect(window.location.search).toBe('');
+    } finally {
+      window.history.replaceState({}, '', '/');
+    }
   });
 
   it('exposes sandboxed BoardBridge storage + localStorage shim and persists KV actions without reloading iframe', async () => {
@@ -1335,7 +1424,8 @@ describe('Ailora v9.0 Web App', () => {
       expect(proactiveInput.value).toBe('30');
       expect(settingsPatchBodies.at(-1)?.max_proactive_per_day).toBe(30);
     });
-    expect(within(dlg).getByText('现在轻整理')).toBeTruthy();
+    expect(within(dlg).queryByText('现在轻整理')).toBeNull();
+    expect(within(dlg).queryByText('轻整理记忆与文稿')).toBeNull();
 
     // Security & isolated Safe Storage list + sub-view (never shows cred://custom model key)
     fireEvent.click(within(dlg).getByRole('tab', { name: '权限与凭据' }));
@@ -1345,6 +1435,7 @@ describe('Ailora v9.0 Web App', () => {
       expect(within(dlg).getByText('自动执行授权')).toBeTruthy();
       expect(within(dlg).getByText(/读取网页 · example\.com/)).toBeTruthy();
     });
+    expect(within(dlg).queryByText('隔离运行')).toBeNull();
     expect(within(dlg).queryByText('cred://custom')).toBeNull();
     fireEvent.click(within(dlg).getByRole('button', { name: '添加' }));
     expect(within(dlg).getByText('返回安全存储')).toBeTruthy();
@@ -1820,6 +1911,8 @@ describe('Ailora v9.0 Web App', () => {
               smartConfig: true,
               inputCostPer1M: 0,
               outputCostPer1M: 0,
+              cacheReadCostPer1M: undefined as number | undefined,
+              cacheWriteCostPer1M: undefined as number | undefined,
               enabled: true,
             },
           ],
@@ -1916,6 +2009,19 @@ describe('Ailora v9.0 Web App', () => {
     expect((within(editModal).getByLabelText('最大输出 Token') as HTMLInputElement).value).toBe(
       '384000',
     );
+    // Advanced configuration starts collapsed (calmer modal); expanding reveals capabilities.
+    expect(
+      within(editModal)
+        .getByRole('button', { name: /高级配置/ })
+        .getAttribute('aria-expanded'),
+    ).toBe('false');
+    expect(within(editModal).queryByRole('button', { name: '图片' })).toBeNull();
+    fireEvent.click(within(editModal).getByRole('button', { name: /高级配置/ }));
+    expect(
+      within(editModal)
+        .getByRole('button', { name: /高级配置/ })
+        .getAttribute('aria-expanded'),
+    ).toBe('true');
     expect(within(editModal).getByRole('button', { name: '图片' }).dataset.checked).toBe('true');
     expect(within(editModal).getByRole('button', { name: '原生联网搜索' }).dataset.checked).toBe(
       'true',
@@ -1927,9 +2033,17 @@ describe('Ailora v9.0 Web App', () => {
     // Official price reference card and custom price overrides are visible in the edit modal.
     expect(within(editModal).getByText('价格估算')).toBeTruthy();
     expect(within(editModal).getByText('USD / 1M tokens')).toBeTruthy();
+    expect(within(editModal).getByText('缓存读取')).toBeTruthy();
+    expect(within(editModal).getByText('缓存写入')).toBeTruthy();
     const customInputPrice = within(editModal).getByLabelText('自定义输入价格') as HTMLInputElement;
     const customOutputPrice = within(editModal).getByLabelText(
       '自定义输出价格',
+    ) as HTMLInputElement;
+    const customCacheReadPrice = within(editModal).getByLabelText(
+      '自定义缓存读取价格',
+    ) as HTMLInputElement;
+    const customCacheWritePrice = within(editModal).getByLabelText(
+      '自定义缓存写入价格',
     ) as HTMLInputElement;
 
     // Model ID suggestions are a compact filtered combobox (capped at 8), never a huge datalist.
@@ -1948,6 +2062,8 @@ describe('Ailora v9.0 Web App', () => {
     fireEvent.change(ctxInput, { target: { value: '512000' } });
     fireEvent.change(customInputPrice, { target: { value: '1.25' } });
     fireEvent.change(customOutputPrice, { target: { value: '2.5' } });
+    fireEvent.change(customCacheReadPrice, { target: { value: '0.25' } });
+    fireEvent.change(customCacheWritePrice, { target: { value: '1.5' } });
     fireEvent.click(within(editModal).getByRole('button', { name: '结构化输出' }));
     fireEvent.click(within(editModal).getByRole('button', { name: '保存' }));
 
@@ -1957,6 +2073,8 @@ describe('Ailora v9.0 Web App', () => {
     const savedInitialModel = storedProvidersV2.providers[0]?.models[0];
     expect(savedInitialModel?.inputCostPer1M).toBe(1.25);
     expect(savedInitialModel?.outputCostPer1M).toBe(2.5);
+    expect(savedInitialModel?.cacheReadCostPer1M).toBe(0.25);
+    expect(savedInitialModel?.cacheWriteCostPer1M).toBe(1.5);
 
     fireEvent.click(within(dlg).getByRole('button', { name: '编辑模型' }));
     const reopenedModal = document.querySelector('[aria-label="编辑模型配置"]') as HTMLElement;
@@ -1965,9 +2083,21 @@ describe('Ailora v9.0 Web App', () => {
         within(reopenedModal).getByRole('switch', { name: '智能配置' }) as HTMLButtonElement
       ).getAttribute('aria-checked'),
     ).toBe('true');
+    expect(
+      within(reopenedModal)
+        .getByRole('button', { name: /高级配置/ })
+        .getAttribute('aria-expanded'),
+    ).toBe('false');
     expect((within(reopenedModal).getByLabelText('上下文窗口') as HTMLInputElement).value).toBe(
       '512000',
     );
+    expect(
+      (within(reopenedModal).getByLabelText('自定义缓存读取价格') as HTMLInputElement).value,
+    ).toBe('0.25');
+    expect(
+      (within(reopenedModal).getByLabelText('自定义缓存写入价格') as HTMLInputElement).value,
+    ).toBe('1.5');
+    fireEvent.click(within(reopenedModal).getByRole('button', { name: /高级配置/ }));
     expect(within(reopenedModal).getByRole('button', { name: '图片' }).dataset.checked).toBe(
       'true',
     );
@@ -2640,6 +2770,7 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
     expect(two.container.querySelector('.delivery-group-grid')?.getAttribute('data-count')).toBe(
       '2',
     );
+    expect(two.container.querySelector('.delivery-group')?.getAttribute('data-total')).toBe('2');
     expect(screen.queryByRole('button', { name: /查看全部/ })).toBeNull();
     cleanup();
 
@@ -2666,6 +2797,67 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
     expect(overlay.querySelectorAll('.deliverable-doc-card')).toHaveLength(8);
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('dialog', { name: '全部成果' })).toBeNull();
+  });
+
+  it('renders board_preview as a live sandboxed app preview labeled 应用, never 画板', async () => {
+    const getRawSpy = vi
+      .spyOn(ailoraApi, 'getLibraryRawText')
+      .mockResolvedValue('<html><body><main id="planner">Calm Planner</main></body></html>');
+    const copy = getCopy('zh-CN');
+    const message = {
+      id: 'msg_board_preview',
+      thread_id: 'thread_main',
+      role: 'ailora' as const,
+      content_json: JSON.stringify({
+        text: '应用已经做好了。',
+        blocks: [
+          {
+            type: 'board_preview',
+            board_id: 'brd_planner',
+            slug: 'planner',
+            title: '静心清单',
+            library_item_id: 'lib_app_1',
+            summary: '可交互应用，点击卡片即可打开使用。',
+          },
+        ],
+      }),
+      client_mutation_id: null,
+      run_id: 'run_1',
+      unread: 0,
+      created_at: '2026-12-14T08:00:00.000Z',
+    };
+    const onOpenBoard = vi.fn();
+    const rendered = render(
+      <ChatStream
+        threadId="thread_main"
+        messages={[message]}
+        streamingText={null}
+        copy={copy}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        chapterDate="十二月十四日"
+        onResolveChoice={() => undefined}
+        onApproveSlip={() => undefined}
+        onSelectThemeFromSlip={() => undefined}
+        onOpenBoard={onOpenBoard}
+      />,
+    );
+    await waitFor(() => {
+      expect(rendered.container.querySelector('iframe.board-preview-frame')).toBeTruthy();
+    });
+    const iframe = rendered.container.querySelector(
+      'iframe.board-preview-frame',
+    ) as HTMLIFrameElement;
+    expect(iframe.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(iframe.getAttribute('srcdoc')).toContain('Calm Planner');
+    expect(iframe.getAttribute('srcdoc')).toContain('Content-Security-Policy');
+    expect(getRawSpy).toHaveBeenCalledWith('lib_app_1');
+    const card = rendered.container.querySelector('.board-preview-card') as HTMLElement;
+    expect(card.textContent).toContain('应用');
+    expect(card.textContent).not.toContain('画板');
+    expect(card.textContent).toContain('可交互应用，点击卡片即可打开使用。');
+    fireEvent.click(card);
+    expect(onOpenBoard).toHaveBeenCalledWith('brd_planner');
   });
 
   it('renders the plan checklist with expandable evidence and worker groups, falling back for old runs', () => {

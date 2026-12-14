@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { CircleNotch as Loader2, Sparkle as Sparkles } from '@phosphor-icons/react';
 import { NumberField } from '../ui/NumberField.js';
 import { TimeField } from '../ui/TimeField.js';
 import { formatLocalizedError } from '../../lib/errors.js';
 import type { CopyBundle } from '../../lib/i18n.js';
-import type { HousekeepingReport, LocaleCode, UiPrefs } from '../../lib/types.js';
+import type { LocaleCode, UiPrefs } from '../../lib/types.js';
 import { SettingsConfirmDialog } from './SettingsConfirmDialog.js';
 
 export interface MemoryRhythmSectionProps {
@@ -14,7 +13,6 @@ export interface MemoryRhythmSectionProps {
   readonly onToggleMemoryPaused: (paused: boolean) => Promise<void>;
   readonly uiPrefs: UiPrefs;
   readonly onPatchUiPrefs: (patch: Partial<UiPrefs>) => Promise<void>;
-  readonly onRunHousekeeping?: (() => Promise<HousekeepingReport>) | undefined;
   readonly onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
 
@@ -29,12 +27,10 @@ export function MemoryRhythmSection({
   onToggleMemoryPaused,
   uiPrefs,
   onPatchUiPrefs,
-  onRunHousekeeping,
   onNotify,
 }: MemoryRhythmSectionProps) {
   const isEn = locale === 'en-US';
   const [limitDraft, setLimitDraft] = useState(String(uiPrefs.max_proactive_per_day));
-  const [tidying, setTidying] = useState(false);
   const [pendingToggle, setPendingToggle] = useState<PendingToggle | null>(null);
   const [pendingKeys, setPendingKeys] = useState<ReadonlySet<string>>(() => new Set());
   const limitRef = useRef(uiPrefs.max_proactive_per_day);
@@ -309,41 +305,6 @@ export function MemoryRhythmSection({
           ) : null}
         </div>
       </section>
-
-      {onRunHousekeeping ? (
-        <section className="settings-card settings-row-inline">
-          <div className="settings-row-copy">
-            <div className="settings-row-title">{isEn ? 'Gentle tidying' : '轻整理记忆与文稿'}</div>
-            <div className="settings-row-desc">
-              {isEn
-                ? 'Merge duplicates and sweep away stale fragments.'
-                : '归并重复条目，扫去过时的零碎记录。'}
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={tidying}
-            onClick={() => {
-              setTidying(true);
-              void onRunHousekeeping()
-                .then((r) =>
-                  onNotify(
-                    isEn
-                      ? `Tidied ${r.deduplicatedClaims} duplicates, pruned ${r.prunedNoiseClaims} stale notes.`
-                      : `整理好了：归并 ${r.deduplicatedClaims} 条重复，扫去 ${r.prunedNoiseClaims} 条碎片。`,
-                    'info',
-                  ),
-                )
-                .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'))
-                .finally(() => setTidying(false));
-            }}
-            className="settings-btn settings-btn-quiet"
-          >
-            {tidying ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-            <span>{isEn ? 'Tidy now' : '现在轻整理'}</span>
-          </button>
-        </section>
-      ) : null}
 
       <SettingsConfirmDialog
         open={pendingToggle !== null}

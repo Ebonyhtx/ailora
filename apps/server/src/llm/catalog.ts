@@ -89,6 +89,7 @@ export interface ModelRouteCandidate {
   readonly inputCostPer1M: number;
   readonly outputCostPer1M: number;
   readonly cacheReadCostPer1M?: number | undefined;
+  readonly cacheWriteCostPer1M?: number | undefined;
 }
 
 export interface InferredModelMeta {

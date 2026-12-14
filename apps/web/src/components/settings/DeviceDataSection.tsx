@@ -1,5 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { Archive, Check, Copy, CircleNotch as Loader2, QrCode } from '@phosphor-icons/react';
+import {
+  Archive,
+  Check,
+  Copy,
+  DeviceMobile,
+  Globe,
+  Laptop,
+  Monitor,
+  CircleNotch as Loader2,
+  QrCode,
+} from '@phosphor-icons/react';
 import QRCode from 'qrcode';
 import { Checkbox } from '../ui/Checkbox.js';
 import { formatLocalizedError } from '../../lib/errors.js';
@@ -23,6 +33,7 @@ export interface DeviceDataSectionProps {
   readonly backupPreview?: BackupPreviewPayload | null | undefined;
   readonly onCreateInvite: () => Promise<void>;
   readonly onRevokeDevice: (id: string) => Promise<void>;
+  readonly onRefreshDevices?: (() => Promise<void>) | undefined;
   readonly onExportBackup: () => Promise<void>;
   readonly onExportBackupZip?: ((scopes: readonly BackupScope[]) => Promise<void>) | undefined;
   readonly onRestoreBackup: (bundle: Record<string, unknown>) => Promise<void>;
@@ -73,6 +84,7 @@ export function DeviceDataSection({
   backupPreview,
   onCreateInvite,
   onRevokeDevice,
+  onRefreshDevices,
   onExportBackup,
   onExportBackupZip,
   onRestoreBackup,
@@ -83,7 +95,11 @@ export function DeviceDataSection({
 }: DeviceDataSectionProps) {
   const isEn = locale === 'en-US';
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
-  const [copiedUrl, setCopiedUrl] = useState(false);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [showManualCode, setShowManualCode] = useState(false);
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [refreshingDevices, setRefreshingDevices] = useState(false);
 
   const [selectedScopes, setSelectedScopes] = useState<ReadonlySet<BackupScope>>(
     () => new Set(SCOPE_META.map((m) => m.scope)),
@@ -124,6 +140,74 @@ export function DeviceDataSection({
   const pairUrl = latestInvite
     ? `${window.location.origin}/?pair=${encodeURIComponent(latestInvite.invite_id)}&secret=${encodeURIComponent(latestInvite.one_time_secret)}`
     : '';
+  const activeDevices = devices.filter((d) => !d.revoked_at);
+  const revokedDeviceCount = devices.length - activeDevices.length;
+  const inviteExpired = Boolean(latestInvite && Date.parse(latestInvite.expires_at) <= Date.now());
+  const copyText = (key: string, text: string) => {
+    void navigator.clipboard?.writeText(text);
+    setCopiedField(key);
+    window.setTimeout(() => {
+      setCopiedField((current) => (current === key ? null : current));
+    }, 1800);
+  };
+  const platformLabel = (platform: DeviceRecord['platform']) => {
+    if (isEn) {
+      switch (platform) {
+        case 'web':
+          return 'Browser';
+        case 'pwa':
+          return 'Installed web app';
+        case 'ios':
+          return 'iPhone / iPad';
+        case 'android':
+          return 'Android';
+        case 'desktop':
+          return 'Desktop';
+        default:
+          return 'Command line';
+      }
+    }
+    switch (platform) {
+      case 'web':
+        return '浏览器';
+      case 'pwa':
+        return '已安装的网页应用';
+      case 'ios':
+        return 'iPhone / iPad';
+      case 'android':
+        return 'Android';
+      case 'desktop':
+        return '桌面端';
+      default:
+        return '命令行';
+    }
+  };
+  const PlatformIcon = (platform: DeviceRecord['platform']) => {
+    if (platform === 'ios' || platform === 'android' || platform === 'pwa') return DeviceMobile;
+    if (platform === 'web' || platform === 'desktop')
+      return platform === 'desktop' ? Monitor : Laptop;
+    return Globe;
+  };
+  const formatTime = (iso: string) => {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '—';
+    return d.toLocaleString(isEn ? 'en-US' : 'zh-CN', {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  };
+  const formatDay = (iso: string) => {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '—';
+    return d.toLocaleDateString(isEn ? 'en-US' : 'zh-CN', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+    });
+  };
+  const maskInviteId = (id: string) => (id.length <= 10 ? id : `${id.slice(0, 6)}…${id.slice(-4)}`);
 
   useEffect(() => {
     if (!pairUrl) {
@@ -175,10 +259,16 @@ export function DeviceDataSection({
   return (
     <div className="settings-pane">
       {/* Devices & QR Pairing */}
-      <section className="settings-card space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="text-xs font-medium" style={{ color: 'var(--ailora-text-secondary)' }}>
-            {copy.devicesTitle}
+      <section className="settings-card space-y-4">
+        <div className="settings-card-head settings-card-head-row">
+          <div>
+            <div className="settings-eyebrow">{isEn ? 'Companionship' : '多端同桌'}</div>
+            <h4 className="settings-card-title">{copy.devicesTitle}</h4>
+            <p className="settings-card-desc">
+              {isEn
+                ? 'Add a phone or another computer to the same desk. Pairing only takes one scan or link.'
+                : '把手机或另一台电脑也接到同一张桌前，扫码或打开链接就能一起使用。'}
+            </p>
           </div>
           <button
             type="button"
@@ -190,91 +280,274 @@ export function DeviceDataSection({
             }}
           >
             <QrCode size={14} />
-            <span>{isEn ? 'Pair New Device' : '扫码配对新设备'}</span>
+            <span>{isEn ? 'Pair New Device' : '配对一台新设备'}</span>
           </button>
         </div>
 
         {latestInvite ? (
-          <div
-            className="rounded-2xl p-4 flex flex-col sm:flex-row items-center gap-4"
-            style={{ background: 'var(--ailora-surface-elevated)' }}
-          >
-            {qrDataUrl ? (
-              <img
-                src={qrDataUrl}
-                alt={isEn ? 'Device pairing QR code' : '设备配对二维码'}
-                className="w-36 h-36 rounded-xl bg-white p-1.5 shrink-0"
-              />
-            ) : null}
-            <div className="min-w-0 flex-1 space-y-2 text-xs">
-              <div className="font-medium">
-                {isEn ? 'Scan on your phone or tablet' : '用手机或平板扫一扫即可配对'}
+          <div className="device-pair-panel">
+            <div className="device-pair-qr">
+              {qrDataUrl ? (
+                <img
+                  src={qrDataUrl}
+                  alt={isEn ? 'Device pairing QR code' : '设备配对二维码'}
+                  className="w-36 h-36 rounded-xl bg-white p-1.5 block"
+                />
+              ) : (
+                <div className="w-36 h-36 rounded-xl inline-flex items-center justify-center">
+                  <QrCode size={32} style={{ color: 'var(--ailora-text-muted)' }} />
+                </div>
+              )}
+              <div className="device-pair-expiry" data-expired={inviteExpired}>
+                {inviteExpired
+                  ? isEn
+                    ? 'Expired · generate a new one'
+                    : '已过期 · 请重新生成'
+                  : isEn
+                    ? `Valid until ${formatTime(latestInvite.expires_at)}`
+                    : `${formatTime(latestInvite.expires_at)} 前有效`}
               </div>
-              <div className="flex items-center gap-2">
+            </div>
+
+            <div className="device-pair-copy">
+              <div className="device-pair-title">
+                {isEn
+                  ? 'Scan with the new device, or open the link'
+                  : '用新设备扫一扫，或直接打开链接'}
+              </div>
+              <ol className="device-pair-steps">
+                <li>
+                  {isEn
+                    ? 'On the new phone or computer, scan this code or open the link below.'
+                    : '在新手机或新电脑上扫描二维码，或复制链接在浏览器里打开。'}
+                </li>
+                <li>
+                  {isEn
+                    ? 'The page reads the pairing ID and one-time secret automatically — just confirm the device name.'
+                    : '页面会自动读入配对编号与一次性口令，只需确认设备名称即可接入。'}
+                </li>
+                <li>
+                  {isEn
+                    ? 'Single-use only. If it expires, tap “Pair New Device” again.'
+                    : '链接仅可使用一次；过期后重新点「配对一台新设备」即可。'}
+                </li>
+              </ol>
+
+              <div className="device-pair-link-row">
                 <input
                   readOnly
                   value={pairUrl}
-                  className="flex-1 min-w-0 rounded-xl px-2.5 py-1.5 text-[11px] border-0"
-                  style={{ background: 'var(--ailora-surface-paper)' }}
+                  aria-label={isEn ? 'Pairing link' : '配对链接'}
+                  className="ailora-field flex-1 min-w-0 px-3 py-2 text-[11px]"
+                  onFocus={(e) => e.currentTarget.select()}
                 />
                 <button
                   type="button"
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(pairUrl);
-                    setCopiedUrl(true);
-                    window.setTimeout(() => setCopiedUrl(false), 1800);
-                  }}
-                  className="rounded-xl px-2.5 py-1.5 text-[11px] border-0 cursor-pointer inline-flex items-center gap-1 shrink-0"
-                  style={{
-                    background: 'var(--ailora-surface-paper)',
-                    color: 'var(--ailora-text-primary)',
-                  }}
+                  onClick={() => copyText('link', pairUrl)}
+                  className="settings-btn settings-btn-quiet settings-btn-small"
                 >
-                  {copiedUrl ? <Check size={12} /> : <Copy size={12} />}
-                  <span>{copiedUrl ? (isEn ? 'Copied' : '已复制') : isEn ? 'Copy' : '复制'}</span>
+                  {copiedField === 'link' ? <Check size={12} /> : <Copy size={12} />}
+                  <span>
+                    {copiedField === 'link'
+                      ? isEn
+                        ? 'Copied'
+                        : '已复制'
+                      : isEn
+                        ? 'Copy link'
+                        : '复制链接'}
+                  </span>
                 </button>
               </div>
+
+              <button
+                type="button"
+                aria-expanded={showManualCode}
+                onClick={() => setShowManualCode((v) => !v)}
+                className="settings-link-btn"
+              >
+                {showManualCode
+                  ? isEn
+                    ? 'Hide pairing ID & secret'
+                    : '收起配对编号与口令'
+                  : isEn
+                    ? 'Show pairing ID & secret'
+                    : '查看配对编号与口令'}
+              </button>
+
+              {showManualCode ? (
+                <div className="device-pair-manual">
+                  <div className="device-pair-manual-row">
+                    <span>{isEn ? 'Pairing ID' : '配对编号'}</span>
+                    <code title={latestInvite.invite_id}>
+                      {maskInviteId(latestInvite.invite_id)}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => copyText('invite', latestInvite.invite_id)}
+                      className="settings-icon-btn"
+                      aria-label={isEn ? 'Copy pairing ID' : '复制配对编号'}
+                    >
+                      {copiedField === 'invite' ? <Check size={12} /> : <Copy size={12} />}
+                    </button>
+                  </div>
+                  <div className="device-pair-manual-row">
+                    <span>{isEn ? 'One-time secret' : '一次性口令'}</span>
+                    <code title={latestInvite.one_time_secret}>
+                      {isEn ? 'Hidden · tap copy' : '已隐藏 · 点右侧复制'}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => copyText('secret', latestInvite.one_time_secret)}
+                      className="settings-icon-btn"
+                      aria-label={isEn ? 'Copy one-time secret' : '复制一次性口令'}
+                    >
+                      {copiedField === 'secret' ? <Check size={12} /> : <Copy size={12} />}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
             </div>
           </div>
-        ) : null}
+        ) : (
+          <div className="settings-empty">
+            {isEn
+              ? 'No pairing invite active. Tap “Pair New Device” to create a QR code and link for a new phone or computer.'
+              : '当前没有待使用的配对链接。点右上角「配对一台新设备」，会生成二维码和链接，用新手机或新电脑扫一扫就能加入。'}
+          </div>
+        )}
+      </section>
 
-        <ul className="space-y-1.5 list-none p-0 m-0 text-xs">
-          {devices.map((d) => {
-            const isSelf = currentDeviceId === d.id;
-            return (
-              <li
-                key={d.id}
-                className="flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5"
-                style={{ background: 'var(--ailora-surface-elevated)' }}
-              >
-                <div className="min-w-0">
-                  <span className="font-medium">{d.name}</span>
-                  <span className="ml-2 text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
-                    {d.platform}
-                    {isSelf ? (isEn ? ' · Current' : ' · 本机') : ''}
+      {/* Connected devices management */}
+      <section className="settings-card space-y-3">
+        <div className="settings-card-head settings-card-head-row">
+          <div>
+            <div className="settings-eyebrow">{isEn ? 'Connected' : '已连接'}</div>
+            <h4 className="settings-card-title">
+              {isEn
+                ? `Connected devices${activeDevices.length > 0 ? ` (${activeDevices.length})` : ''}`
+                : `已连接的设备${activeDevices.length > 0 ? `（${activeDevices.length}）` : ''}`}
+            </h4>
+            <p className="settings-card-desc">
+              {isEn
+                ? 'Each device has its own session. Removing a device signs it out immediately; conversations and memories stay on this desk.'
+                : '每台设备各自登录。移除后该设备会立刻退出；对话与记忆仍安全留在这张桌前。'}
+            </p>
+          </div>
+          {onRefreshDevices ? (
+            <button
+              type="button"
+              disabled={refreshingDevices}
+              onClick={() => {
+                setRefreshingDevices(true);
+                void onRefreshDevices()
+                  .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'))
+                  .finally(() => setRefreshingDevices(false));
+              }}
+              className="settings-btn settings-btn-quiet settings-btn-small"
+            >
+              {refreshingDevices ? <Loader2 size={12} className="animate-spin" /> : null}
+              <span>{isEn ? 'Refresh' : '刷新'}</span>
+            </button>
+          ) : null}
+        </div>
+
+        {activeDevices.length === 0 ? (
+          <div className="settings-empty">
+            {isEn ? 'No active devices yet.' : '还没有已连接的设备。'}
+          </div>
+        ) : (
+          <ul className="device-list">
+            {activeDevices.map((d) => {
+              const isSelf = currentDeviceId === d.id;
+              const Icon = PlatformIcon(d.platform);
+              const confirming = confirmRevokeId === d.id;
+              const revoking = revokingId === d.id;
+              return (
+                <li key={d.id} className="device-list-row" data-self={isSelf}>
+                  <span className="device-list-icon" aria-hidden="true">
+                    <Icon size={18} />
                   </span>
-                </div>
-                {!isSelf && !d.revoked_at ? (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void onRevokeDevice(d.id).catch((err) =>
-                        onNotify(formatLocalizedError(err, locale), 'error'),
-                      )
-                    }
-                    className="rounded-lg px-2.5 py-1 text-[11px] border-0 cursor-pointer"
-                    style={{
-                      background: 'var(--ailora-surface-paper)',
-                      color: 'var(--ailora-accent-danger)',
-                    }}
-                  >
-                    {isEn ? 'Remove' : '移除'}
-                  </button>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
+                  <div className="device-list-main">
+                    <div className="device-list-title-row">
+                      <span className="device-list-name">{d.name}</span>
+                      {isSelf ? (
+                        <span className="device-list-badge">
+                          {isEn ? 'This device' : '当前设备'}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="device-list-meta">
+                      <span>{platformLabel(d.platform)}</span>
+                      <span>
+                        {isEn ? 'Last active ' : '最近活跃 '}
+                        {formatTime(d.last_seen_at)}
+                      </span>
+                      <span>
+                        {isEn ? 'Paired ' : '接入于 '}
+                        {formatDay(d.created_at)}
+                      </span>
+                    </div>
+                  </div>
+                  {!isSelf ? (
+                    confirming ? (
+                      <div className="device-list-confirm">
+                        <span>{isEn ? 'Remove this device?' : '移除这台设备？'}</span>
+                        <button
+                          type="button"
+                          disabled={revoking}
+                          onClick={() => {
+                            setRevokingId(d.id);
+                            void onRevokeDevice(d.id)
+                              .then(() => {
+                                setConfirmRevokeId(null);
+                                onNotify(isEn ? 'Device removed.' : '已移除该设备。', 'info');
+                              })
+                              .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'))
+                              .finally(() => setRevokingId(null));
+                          }}
+                          className="settings-btn settings-btn-danger settings-btn-small"
+                        >
+                          {revoking ? (
+                            <Loader2 size={12} className="animate-spin" />
+                          ) : (
+                            <span>{isEn ? 'Remove' : '确认移除'}</span>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={revoking}
+                          onClick={() => setConfirmRevokeId(null)}
+                          className="settings-btn settings-btn-small"
+                        >
+                          {isEn ? 'Cancel' : '取消'}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRevokeId(d.id)}
+                        className="settings-btn settings-btn-quiet settings-btn-small device-list-remove"
+                      >
+                        {isEn ? 'Remove' : '移除'}
+                      </button>
+                    )
+                  ) : (
+                    <span className="device-list-current-note">
+                      {isEn ? 'Signed in here' : '正在这里使用'}
+                    </span>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {revokedDeviceCount > 0 ? (
+          <div className="device-list-history-note">
+            {isEn
+              ? `${revokedDeviceCount} removed device${revokedDeviceCount === 1 ? '' : 's'} kept in history.`
+              : `历史中保留 ${revokedDeviceCount} 台已移除设备。`}
+          </div>
+        ) : null}
       </section>
 
       {/* Selective .zip Backup & Dry-Run Restore */}

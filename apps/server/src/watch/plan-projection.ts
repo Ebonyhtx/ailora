@@ -161,6 +161,22 @@ function getRunRow(db: DatabaseSync, runId: string): RunProjectionRow | null {
   return row ?? null;
 }
 
+function dedupeEvidenceRows(rows: readonly EvidenceRow[]): EvidenceRow[] {
+  const chosen = new Map<string, EvidenceRow>();
+  for (const row of rows) {
+    const key = `${row.plan_step_id ?? ''}::${row.step_index}::${row.capability}`;
+    const prev = chosen.get(key);
+    if (!prev || String(row.started_at ?? '').localeCompare(String(prev.started_at ?? '')) >= 0) {
+      chosen.set(key, row);
+    }
+  }
+  return [...chosen.values()].sort(
+    (a, b) =>
+      a.step_index - b.step_index ||
+      String(a.started_at ?? '').localeCompare(String(b.started_at ?? '')),
+  );
+}
+
 function listEvidence(db: DatabaseSync, runId: string, label: string | null): ProjectedEvidence[] {
   const rows = db
     .prepare(
@@ -169,7 +185,7 @@ function listEvidence(db: DatabaseSync, runId: string, label: string | null): Pr
        FROM run_steps WHERE run_id = ? ORDER BY step_index ASC, started_at ASC`,
     )
     .all(runId) as unknown as EvidenceRow[];
-  return rows.map((row) => ({
+  return dedupeEvidenceRows(rows).map((row) => ({
     id: row.id,
     step_index: row.step_index,
     name: row.name,
@@ -209,7 +225,7 @@ function projectPlan(
     const rows = evidenceStmt.all(runRow.id, step.id) as unknown as EvidenceRow[];
     byPlanStep.set(
       step.id,
-      rows.map((row) => ({
+      dedupeEvidenceRows(rows).map((row) => ({
         id: row.id,
         step_index: row.step_index,
         name: row.name,

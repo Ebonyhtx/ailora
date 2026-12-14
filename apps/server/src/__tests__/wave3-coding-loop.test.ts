@@ -1078,6 +1078,90 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       };
       const preview = payload.blocks?.find((b) => b.type === 'board_preview');
       expect(preview?.board_id).toBe('brd_nolib');
+      expect((preview as { summary?: string } | undefined)?.summary).toBe('无库条目预览');
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('attaches no delivery bubble or partial-success summary when an interactive-app run fails', async () => {
+    const h = createHarness();
+    try {
+      const bridge = createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined);
+      const adapter: WorkerAdapter = {
+        kind: 'builtin',
+        label: 'Failing App Worker',
+        isAvailable: () => true,
+        execute: async (spec, ctx) => {
+          const pub = ctx.deskBridge?.publishLibraryItem({
+            runId: spec.runId,
+            title: '失败的应用产物',
+            artifactKind: 'html_preview',
+            mimeType: 'text/html',
+            bytes: Buffer.from('<html><body>partial</body></html>', 'utf8'),
+          });
+          ctx.deskBridge?.flushEvents();
+          return {
+            status: 'failed',
+            summary: '这次没能把应用做好：自检没有通过。',
+            artifacts: pub
+              ? [
+                  {
+                    path: 'library/failed.html',
+                    title: '失败的应用产物',
+                    artifactKind: 'html_preview' as const,
+                    mimeType: 'text/html',
+                    bytes: 37,
+                    libraryItemId: pub.libraryItemId,
+                  },
+                ]
+              : [],
+            acceptancePassed: false,
+            errorCode: 'ERR_ACCEPTANCE_FAILED',
+            errorMessage: '自检没有通过',
+          };
+        },
+      };
+      const registry = new WorkerRegistry();
+      registry.register(adapter);
+      const worker = new BuiltInRunWorker(h.db, h.runStore, h.gateway, undefined, {
+        dataDir: h.dir,
+        workerRegistry: registry,
+        deskBridge: bridge,
+      });
+      const run = h.spawnRun({ key: 'w3:app-fail', title: '做一个应用', criteria: ['通过自检'] });
+      h.db
+        .prepare(
+          "INSERT INTO run_context (run_id, key, value_json, updated_at) VALUES (?, 'task_meta', ?, ?)",
+        )
+        .run(
+          run.id,
+          JSON.stringify({
+            task_kind: 'interactive_app',
+            intent: '做一个应用',
+            delegate: { goal: '做一个应用', constraints: [], deliverables: [] },
+          }),
+          new Date().toISOString(),
+        );
+      await worker.drainQueuedRuns(3);
+      const failRow = h.db
+        .prepare('SELECT status, summary_md FROM runs WHERE id = ?')
+        .get(run.id) as { status: string; summary_md: string };
+      expect(failRow.status).toBe('failed');
+      expect(failRow.summary_md).toContain('这次没能把应用做好');
+      expect(failRow.summary_md).not.toContain('已经完成的部分');
+      const chatRows = h.db
+        .prepare(
+          "SELECT content_json FROM messages WHERE role = 'ailora' AND run_id = ? ORDER BY created_at ASC",
+        )
+        .all(run.id) as Array<{ content_json: string }>;
+      expect(chatRows.length).toBeGreaterThanOrEqual(1);
+      for (const row of chatRows) {
+        const parsed = JSON.parse(row.content_json) as { blocks?: unknown };
+        expect(parsed.blocks).toBeUndefined();
+        expect(row.content_json).not.toContain('delivery_group');
+        expect(row.content_json).not.toContain('board_preview');
+      }
     } finally {
       h.cleanup();
     }
