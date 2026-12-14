@@ -15,10 +15,10 @@
 | **约定** | routine / `routines` | **定时任务**。支持 cron、固定间隔、一次性（`@once`）。一次性约定触发后从约定消失，历史进足迹。 | 不是关注本身；提醒不会自动创建关注。 |
 | **足迹** | footprint / run steps | 按日期折叠的执行轨迹：约定触发、Run 步骤、交付结果。只读。 | 不是可编辑的待办清单；不是审计日志的完整副本。 |
 | **收藏** | Collection / `library_items` | 用户主动收下的资源库：文件、图片、文档、网页、应用。含 30 天**回收站**。 | 不是系统临时目录；不是自动收集的所有生成物。 |
-| **回收站** | trash / `deleted_at` | 收藏内 30 天软删除区。恢复应用时保持删除前的 PIN 状态。 | 不是永久删除；不是版本历史。 |
+| **回收站** | trash / `deleted_at` | 收藏内 30 天软删除区。恢复应用时保持删除前的 PIN 状态。目标行为：到期自动永久删除，并在到期前主动提醒（ADR-0022）。 | 不是永久删除；不是版本历史；不是无限保留。 |
 | **应用** | board / `boards` | 用户的自定义 HTML 应用，可钉在书签 ribbon。运行在 null-origin sandbox iframe，经 `BoardBridge` 通信。 | 不是普通网页书签；不是后端插件。 |
-| **请示** | approval / `approvals` | 需要用户决定的审批台账：连接器、外发、付款、不可逆操作。决定只来自带外已认证端点。 | 不是聊天里的“你同意吗”文本；不是模型可自行填写的表单。 |
-| **性格** | identity / `identity_docs` | 伴侣面板中的三张文学卡片：`自述`（IDENTITY.md）、`心性`（SOUL.md）、`记忆`（MEMORY.md）。 | 不是 claims 数据库的原始行；不是设置项清单。 |
+| **请示** | approval / card ledger | 需要用户定夺的耐久记录：审批、单选/多选/主题/表单卡片。审批决定只来自带外已认证端点；选择卡回答走卡片回答端点。目标：每条记录可点开详情（ADR-0021）。 | 不是聊天里的“你同意吗”文本；不是模型可自行填写的表单；不是通知。 |
+| **性格** | identity / `identity_docs` | 伴侣面板中的文学卡片。当前三张：`自述`（IDENTITY.md）、`心性`（SOUL.md）、`记忆`（MEMORY.md）。目标（ADR-0022）增加 `关于你`（USER.md），仍只在 `性格` 内。 | 不是 claims 数据库的原始行；不是设置项清单。 |
 
 ---
 
@@ -33,6 +33,18 @@
 | **设置** | settings | 右上角两个图标之一，六页：`外观` / `模型` / `分寸` / `凭据` / `用量` / `备份`。 |
 | **输入框 / 案头输入** | `.composer-pill` | 对话输入区。引用、长文、文件、图片都以**框内 token** 存在，不另起悬浮块。 |
 | **交付卡片** | `.deliverable-doc-card` | Run 完成后贴在回复里的可点击产物卡片。 |
+
+### 2.1 Target-only terms (accepted, not shipped)
+
+These names are reserved by [`ADR-0021`](adr/0021-one-agent-core-turn-task.md), [`ADR-0022`](adr/0022-attention-gate-handoff-and-steward-lifecycles.md), and [`ADR-0023`](adr/0023-browser-matrix.md); do not present them as live UI until the implementation wave lands.
+
+| 术语 | 定义 | 备注 |
+| :--- | :--- | :--- |
+| **交付组** | 一条回复下的一组独立产物卡片；1 份完整、2–3 份并列、4+ 份折叠为“还有 N 份”。 | 不是每份文件一个气泡。 |
+| **计划 / 步骤** | Task 的待办清单与当前状态（pending/running/done/failed/blocked/skipped），技术证据在展开层。 | 不是原始工具调用日志。 |
+| **活会话卡片** | 浏览器任务在消息流里的实时卡片；可关闭但会话继续，只有“停止”才结束。 | 不是问题/审批卡。 |
+| **浏览** | 手机端与 `足迹` / `请示` / `性格` 平级的浏览器入口；仅手机有。 | Web 不新增常驻入口。 |
+| **关于你** | `性格` 中 `USER.md` 对应的用户画像卡（目标四文件模型）。 | 当前仍为三张卡。 |
 
 ---
 

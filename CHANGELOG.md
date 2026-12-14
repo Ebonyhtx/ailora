@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Architecture Reform Wave 0: One Agent Core, Attention Gate & Browser Matrix (docs only)
+- **ADR-0021 · One Agent Core / Turn-Task**: replaces the semantic L0 specialist split with one Agent Core over a shared context/plan/tool registry; adds Turn/Task execution contracts, a thin `TurnCoordinator`, `delegate_worker`, the `inline_memory` whitelist, a post-turn action validator, and the conversation ledger / turn lane / task registry / steering inbox. `请示` becomes the durable user-decision ledger for approvals and question/select/form cards.
+- **ADR-0022 · Attention Gate, Handoff & Steward Lifecycles**: the main agent revalidates and decides delivery; Attention applies focus/quiet/budget/dedupe policy; Steward owns memory, skills, hygiene, and controlled evolution. Adds the Handoff Envelope, memory v2 (`IDENTITY/SOUL/USER/MEMORY`, daily notes, people/groups, `PROACTIVE_PREFERENCES.md`, `ALIGNMENT.md`), the immutable main chat, Day-0 full reset, and the 30-day recycle-bin reminder.
+- **ADR-0023 · Browser Matrix**: Playwright Chromium as the managed primary, Chrome/Edge MV3 side-panel extension, mobile remote viewer + on-device WebView, WSL extension bridge, live session cards, mobile-only `浏览`, and takeover/CAPTCHA/purchase/download/429 security rules.
+- **Target-only glossary terms**: `交付组`, `计划 / 步骤`, `活会话卡片`, `浏览`, `关于你` are reserved in `docs/16` and explicitly marked as not shipped.
+- **`scripts/check-adr-index.mjs`** (`pnpm check:adr`): fails when an ADR file is missing from `ADR-INDEX.md`, an index link is dangling, or ids collide; wired into `pnpm verify`.
+- No runtime behavior changes in Wave 0. `docs/17` now carries an “Accepted target, not shipped” table, and `docs/09` maps Waves 1–5; the shipped five-layer runtime, three-file memory, and in-process browser remain authoritative until each wave passes its gates.
+
 ### Changed — Documentation Onboarding Truth Pass
 - Added `docs/00-START-HERE.md` (first-hour reading order, concept/code map, gates), `docs/16-product-glossary.md` (authoritative names + forbidden legacy labels), and `docs/17-implementation-status.md` (shipped/partial/planned ledger with the coding-toolchain gap analysis).
 - Corrected overclaims in architecture, data, security, performance, operations, and lifecycle docs: encrypted backups/recovery kit, `claims_vec`/Receipt Mode, MCP PKCE/elicitation, skill vetting, browser download quarantine, `/healthz` metrics, and the admin drain endpoint are now marked partial/planned.

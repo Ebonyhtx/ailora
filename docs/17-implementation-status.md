@@ -18,6 +18,22 @@
 | `approval/` `vault/` `llm/` `db/` `config/` `protocol/` | shipped | 审批 fail-closed、密钥隔离、ModelGateway、SQLite/FTS5、Zod 契约。 |
 | `apps/web/` | shipped | v9.0 文学化对话、顶部伴侣、ribbon、伴侣面板、收藏/关注/应用、六页设置。 |
 
+### 1.1 Accepted target, not shipped
+
+[`ADR-0021`](adr/0021-one-agent-core-turn-task.md), [`ADR-0022`](adr/0022-attention-gate-handoff-and-steward-lifecycles.md), and [`ADR-0023`](adr/0023-browser-matrix.md) define the next architecture (one Agent Core, Turn/Task contracts, Attention Gate + Steward lifecycles, BrowserBroker). They are **accepted targets, not shipped behavior**:
+
+| Target | Status | Shipped until migration |
+| :--- | :--- | :--- |
+| One Agent Core + Turn/Task + `delegate_worker` + post-turn validator | planned (Wave 1) | `HybridRouter` L0/L1/L2 + separate CHAT/WORKER loops |
+| `run_plan_steps`, worker identity, `run_steers`, delivery groups | planned (Wave 2) | raw `run_steps` + single-message deliverable blocks |
+| Test/acceptance loop, tool transcript, read-hash persistence, repo map, git/diff | planned (Wave 3) | partial worker tools; gaps listed in §2 |
+| `IDENTITY/SOUL/USER/MEMORY` four files; Attention Gate; Steward lifecycles | planned (Wave 4) | three standing files + current `steward/` triage |
+| BrowserBroker matrix (sidecar, extension, mobile takeover, WSL bridge) | planned (Wave 5) | in-process `playwright-core` browser tool |
+| Handoff envelope (main agent decides delivery) | planned (Wave 4) | current run completion + triage path |
+| Public sharing / public links | out of scope | no sharing feature; local-only artifacts |
+
+**Rule**: do not change shipped statements above to “shipped” until the corresponding wave lands and its tests/E2E pass. The ADRs are the target; this table is the current truth.
+
 ---
 
 ## 2. 代码/编程能力（诚实评估）

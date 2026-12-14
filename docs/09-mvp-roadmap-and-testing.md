@@ -103,12 +103,24 @@ This is the shortest path from “can edit files” to “can deliver verified c
 6. **Harden resume/idempotency**: persist read hashes and loop position; attach a deterministic `idempotency_key` to every side-effecting tool so a restart never repeats a write or external send.
 7. **Deliverable completeness**: publish every file produced by the run, not the first candidate; include board previews even without an `entry_library_item_id`; return the same `content_blocks` shape for Direct Turn and durable runs.
 
-**Architecture decisions to settle before implementation**:
-- **Acceptance semantics**: is `inspectAcceptance` a hard gate for every run, or only for runs with explicit acceptance criteria? Recommended: hard gate when criteria exist, advisory otherwise.
-- **Tool transcript retention**: store full bounded outputs in `run_steps` (already durable) and project a compact summary to the model, or add a separate `run_tool_messages` table. Recommended: project from `run_steps` first; add a table only if replay needs exact bytes.
-- **Sandbox image ownership**: worker should never choose an image; the broker's allowlist is the single authority.
+**Decisions locked before implementation**:
+- **Acceptance semantics**: a run with explicit `acceptance_criteria` is a hard gate; runs without criteria are advisory. Failure reopens at most once, then fails closed with a plain-language missing-criterion summary.
+- **Tool transcript retention**: `run_steps` is the canonical durable ledger; project a bounded transcript back into the next round and keep large outputs behind `output_ref`. Add a separate exact-replay table only if a provider requires it.
+- **Sandbox image ownership**: the broker's allowlist is the only authority; the worker never selects an image.
 
 **Done when**: a run can (a) edit a TypeScript repo, (b) run its test command, (c) see failures in the next round, (d) fix them, (e) attach a diff and all deliverables, and (f) survive a process restart without duplicating side effects.
+
+### P2-10 · One Agent Core, Attention Gate, Memory v2 & Browser Matrix
+
+The architecture reform is tracked by [`ADR-0021`](adr/0021-one-agent-core-turn-task.md), [`ADR-0022`](adr/0022-attention-gate-handoff-and-steward-lifecycles.md), and [`ADR-0023`](adr/0023-browser-matrix.md). No behavior changes in Wave 0; the shipped five-layer runtime remains authoritative until each wave passes its gates.
+
+1. **Wave 1 — One Agent Core / Turn-Task**: shared context/plan/tool registry, `delegate_worker`, `inline_memory` whitelist, post-turn action validator, semantic-L0 removal, control fast path (`/spark`, `/stop`, `/run`), conversation ledger/turn lane/task registry/steering inbox.
+2. **Wave 2 — Plan, footprint & delivery**: `run_plan_steps`, worker identity, Watch projection, plan checklist UI, delivery groups, ephemeral cards archived to `请示` with clickable detail; desktop hover actions.
+3. **Wave 3 — Coding quality loop**: P2-9 items (sandbox image, tool transcript, acceptance/test loop, read-hash persistence, repo map, git/diff/patch, multi-file delivery).
+4. **Wave 4 — Attention Gate & Steward**: Handoff envelope (main agent decides delivery), memory v2 (`IDENTITY/SOUL/USER/MEMORY`), daily notes/people/preferences/alignment, skill lifecycle, anti-entropy, Day-0 reset, 30-day recycle-bin reminder; no new preference/settings UI.
+5. **Wave 5 — Browser matrix & hardening**: managed Chromium sidecar, Chrome/Edge MV3 extension, mobile remote viewer + on-device WebView, WSL extension bridge, live session card + mobile-only `浏览` entry, takeover/CAPTCHA/purchase rules, download quarantine, security red team.
+
+**No public sharing**: Ailora artifacts remain local-only in this reform; public links/sharing would require a separate ADR.
 
 ---
 
