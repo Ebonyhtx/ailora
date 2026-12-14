@@ -335,43 +335,6 @@ export function startAiloraServer(
             });
             return { deliverToChat: false };
           }
-          // User-requested reminders always deliver; self-initiated routine nudges honor
-          // the daily proactive budget before touching the chat stream.
-          if (run.sop_id !== 'sop.reminder.deliver') {
-            const budgetRow = db
-              .prepare(
-                'SELECT interruption_budget_daily, interrupts_today, budget_reset_date FROM user_state WHERE id = 1',
-              )
-              .get() as
-              | {
-                  interruption_budget_daily: number;
-                  interrupts_today: number;
-                  budget_reset_date: string;
-                }
-              | undefined;
-            const today = new Date().toISOString().slice(0, 10);
-            const used =
-              budgetRow && budgetRow.budget_reset_date === today ? budgetRow.interrupts_today : 0;
-            const rawLimit = prefs['max_proactive_per_day'];
-            const configuredLimit =
-              typeof rawLimit === 'number' && Number.isFinite(rawLimit)
-                ? rawLimit
-                : (budgetRow?.interruption_budget_daily ?? 3);
-            const dailyLimit = Math.max(0, Math.min(999, configuredLimit));
-            if (used >= dailyLimit) {
-              triage.evaluateAndEnqueue({
-                kind: 'digest',
-                refId: run.id,
-                title: run.title || summary.slice(0, 60),
-                urgency: 0.3,
-                actionability: 0.4,
-              });
-              return { deliverToChat: false };
-            }
-            db.prepare(
-              'UPDATE user_state SET interrupts_today = ?, budget_reset_date = ?, updated_at = ? WHERE id = 1',
-            ).run(used + 1, today, new Date().toISOString());
-          }
         } catch (err) {
           logger.warn({ err }, 'run_worker.handoff_gate_failed');
         }
