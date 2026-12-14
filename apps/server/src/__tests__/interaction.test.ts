@@ -1144,7 +1144,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         ctx.db
           .prepare(
             `INSERT INTO boards (id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id, config_json, created_at, updated_at)
-             VALUES ('brd_app_1', 'note-pad', '小记板', 'layout-grid', 'html_app', 1, 1, 'lib_app_1', '{}', ?, ?)`,
+             VALUES ('brd_app_1', 'note-pad', '小记板', 'layout-grid', 'html_app', 0, 1, 'lib_app_1', '{}', ?, ?)`,
           )
           .run(nowIso, nowIso);
       });
@@ -1213,6 +1213,11 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         })
       ).json()) as { items: Array<{ id: string }> };
       expect(boardsRestored.items.some((b) => b.id === 'brd_app_1')).toBe(true);
+      const restoredPin = ctx.db
+        .prepare('SELECT pinned_to_rail FROM boards WHERE id = ?')
+        .get('brd_app_1') as { pinned_to_rail: number };
+      // An app the user had unpinned before deleting must stay off the ribbon after restore.
+      expect(restoredPin.pinned_to_rail).toBe(0);
 
       // Permanent delete
       const permDelRes = await ctx.app.request('/api/boards/brd_app_1?permanent=true', {
