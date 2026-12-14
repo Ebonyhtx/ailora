@@ -1279,6 +1279,10 @@ async function main() {
         await navRibbon.locator('button[aria-label="关注"], button[aria-label="Watch"]').click();
         await page.waitForTimeout(260);
         await page.screenshot({ path: join(screenshotsDir, 'S10-10-watch-view.png') });
+        const threadCountBefore = await page.evaluate(async () => {
+          const res = await fetch('/api/threads?include_archived=1', { credentials: 'include' });
+          return ((await res.json()).items ?? []).length;
+        });
         await page
           .locator('.workspace-surface')
           .getByRole('button', { name: /健康与作息|Health/ })
@@ -1287,6 +1291,19 @@ async function main() {
         const seededVal = await page.locator('#ailoraComposer').inputValue();
         if (!seededVal.includes('健康与作息') && !seededVal.includes('Health')) {
           throw new Error(`Watch category click did not seed #ailoraComposer: "${seededVal}"`);
+        }
+        let threadCountAfter = threadCountBefore;
+        for (let i = 0; i < 15 && threadCountAfter <= threadCountBefore; i += 1) {
+          await page.waitForTimeout(200);
+          threadCountAfter = await page.evaluate(async () => {
+            const res = await fetch('/api/threads?include_archived=1', { credentials: 'include' });
+            return ((await res.json()).items ?? []).length;
+          });
+        }
+        if (threadCountAfter <= threadCountBefore) {
+          throw new Error(
+            `Watch starter did not open a new branch (before=${threadCountBefore}, after=${threadCountAfter})`,
+          );
         }
         const openModalsCount = await page.locator('dialog[open]').count();
         if (openModalsCount > 0) {
