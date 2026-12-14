@@ -1,6 +1,6 @@
 import { z } from 'zod';
+import { DEFAULT_SANDBOX_IMAGE } from '@ailora/protocol';
 import { createBrokerHttpServer } from './app.js';
-import { DEFAULT_SANDBOX_IMAGE } from './policy.js';
 import { SandboxBrokerRuntime } from './runtime.js';
 
 const BrokerEnvSchema = z.object({

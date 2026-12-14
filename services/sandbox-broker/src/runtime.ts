@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import {
   AiloraError,
+  DEFAULT_SANDBOX_IMAGE,
   type BrokerBrowserStateResponse,
   type BrokerExecRequest,
   type BrokerExecResponse,
@@ -8,7 +9,6 @@ import {
 } from '@ailora/protocol';
 import {
   BROWSER_IDLE_REAP_MS,
-  DEFAULT_SANDBOX_IMAGE,
   MAX_CONCURRENT_SANDBOX_JOBS,
   MAX_SANDBOX_OUTPUT_BYTES,
   buildHardenedDockerArgs,

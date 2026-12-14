@@ -55,12 +55,15 @@ These names are reserved by [`ADR-0021`](adr/0021-one-agent-core-turn-task.md), 
 | **Direct Turn** | 不需要 durable Run 的即时对话回合；纯问答、显式 `/spark` 捕获、直接记忆读取与白名单内的偏好/人格提议在 interaction 层内完成。 |
 | **Durable Run / Task** | 有状态、可恢复、受预算与 watchdog 约束的执行单元；写入 `runs` / `run_steps` / `run_checkpoints`。 |
 | **One Agent Core** | Turn 与 Task 共用同一身份/记忆前缀与工具注册表；区别只在执行契约（`conversation` profile vs durable Task），不是两个人格。 |
-| **Turn profile** | 对话回合可用的工具集合：只读、呈现/案头控制、`delegate_worker`、以及 `inline_memory` 白名单；不含 `write`/`edit`/`bash`/外发工具。 |
+| **Turn profile** | 对话回合可用的工具集合：只读、呈现/案头控制、`delegate_worker`、以及 `inline_memory` 白名单；不含 `write`/`edit`/`shell`/外发工具。 |
+| **工具转录** | 从耐久 `run_steps` 投影到下一轮/重开执行的受限摘要（工具名、脱敏输入、有界输出、`output_ref`）；大输出留在磁盘，不新增并行消息表。 |
+| **验收门** | 有 `acceptance_criteria` 的 Run 为硬门禁：在统一沙箱镜像运行 `package.json` 的 `test`/`typecheck`/`lint`，经 `WatchObserver.inspectAcceptance` 判定；失败最多 reopen 一次后 fail-closed。无 criteria 仅建议、不阻塞完成。 |
+| **Repo Map** | 有界、按 mtime 刷新的工作区索引（路径/语言、package scripts、测试文件、导出符号），作为稳定 system prefix 注入；不引入外部索引器或向量库。 |
 | **CHAT 原语** | 对话层允许调用的少量工具：呈现问题/媒体、`delegate_worker`、改向/查看 worker、读取网页、回忆消息、收藏回收站、关注、约定、偏好更新、人格提议。 |
 | **delegate_worker** | 唯一的任务交办入口：模型给出自包含的 goal/constraints/acceptance_criteria/deliverables/context_refs，创建恰好一个 Task 后立即返回。 |
 | **inline_memory** | 白名单内的受控记忆编辑：`update_preference` 写 `memory/PROACTIVE_PREFERENCES.md`；`propose_personality_edit` 只生成带 diff 的待确认提案（带外端点决定后才写入 `SOUL.md`/`IDENTITY.md`）。 |
 | **回合后校验** | 回复若声称完成但没有对应的成功工具调用，则被拒绝并重试一次，仍无证据时改为明确说明尚未执行。 |
-| **Worker** | 真正执行文件、命令、检索、浏览器、MCP 的 peer agent 运行时；不得直接给用户发消息。 |
+| **Worker** | 真正执行文件、命令、检索、浏览器、MCP 的 peer agent 运行时（规范工具名以 `worker/builtin-tools.ts` 为准）；不得直接给用户发消息。 |
 | **Capability** | 受审批与 vault 约束的外部能力：连接器、MCP、sandbox、browser。 |
 | **Steward** | 后台异步记忆与注意力管家：claims、压缩、dreaming、triage、GC；不是第二人格。 |
 | **Watch** | 只读观察层：验收、足迹投影、目标进度；不得修改 Run 或联系用户。 |

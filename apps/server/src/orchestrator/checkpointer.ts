@@ -135,9 +135,9 @@ export class RunStore {
           `INSERT INTO runs (
              id, thread_id, idempotency_key, trace_id, title, mode, sop_id,
              status, current_round, max_rounds, max_cost_usd, timeout_ms, durability,
-             credential_scope_json, worker_id, worker_label, worker_role,
+             credential_scope_json, acceptance_criteria_json, worker_id, worker_label, worker_role,
              created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -152,6 +152,7 @@ export class RunStore {
           cmd.constraints.timeout_ms,
           cmd.constraints.durability,
           JSON.stringify(cmd.credential_scope),
+          JSON.stringify(cmd.acceptance_criteria),
           cmd.worker_id ?? id,
           cmd.worker_label ?? null,
           cmd.worker_role ?? 'lead',

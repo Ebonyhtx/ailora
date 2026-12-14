@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ModelMessage } from 'ai';
-import { guessMimeType } from '../config/workspace-fs.js';
+import { guessMimeType, resolveSafeDataPath } from '../config/workspace-fs.js';
 import { appendEventLog, getRunningPlanStep, withImmediateTx } from '../db/index.js';
 import type {
   WorkerAdapter,
@@ -11,7 +11,21 @@ import type {
   WorkerRunResult,
   WorkerTaskSpec,
 } from './adapter.js';
+import {
+  findDeclaredWorkspaceChecks,
+  persistAcceptanceResult,
+  runWorkspaceChecks,
+  type AcceptanceResultRecord,
+} from './acceptance.js';
 import { createBuiltinWorkerTools, resolveWorkerFile } from './builtin-tools.js';
+import { buildWorkspaceRepoMap, formatRepoMapPrompt } from './repo-map.js';
+import {
+  buildToolTranscript,
+  getMaxStepIndex,
+  getNextStepIndex,
+  saveLoopState,
+  takeAcceptanceFeedback,
+} from './run-state.js';
 import { discoverSkillCatalog, formatSkillCatalogPrompt } from './skill-catalog.js';
 import { executeAvatarPackSkill } from './skills/avatar-pack.js';
 import {
@@ -23,7 +37,8 @@ import {
 const BUILTIN_WORKER_SYSTEM_PREFIX = [
   'You are Ailora Built-in General Worker, a focused, self-reliant autonomous execution agent.',
   'Operate methodically inside the assigned workspace (`tasks/<run-id>/`) using your general tools:',
-  '- Files & code: `read`, `write`, `edit` (multi-hunk fuzzy patch with preflight), `glob`, `grep`.',
+  '- Files & code: `read`, `write`, `edit` (exact/line-level by default; `fuzzy: true` returns a diff preview), `apply_patch` (unified diff), `glob`, `grep`.',
+  '- Git & repo: `git_status`, `git_diff` (read-only) and the Workspace Repo Map prefix.',
   '- Execution & Web: `shell` (sandboxed), `web_fetch`, `web_search`, `browser` (headless Chromium verification), `mcp_call`.',
   '- Coordination: `update_plan`, `spawn_subagent` (depth <= 2), `ask_user`, and ALWAYS invoke `finish` when all deliverables and acceptance checks succeed.',
   'Rules:',
@@ -34,6 +49,8 @@ const BUILTIN_WORKER_SYSTEM_PREFIX = [
   '5. Always write user-facing `finish` summaries in the user language (warm, concise Chinese for Chinese tasks); never emit raw English internal planning prose ("Now let me...", "Shell/node execution is blocked...") as the final summary.',
   '6. If a scheduled background monitor (`Watch`/periodic check) finds NO meaningful change worth interrupting the user about, finish with exact prefix `[NO_REPLY]` so Ailora keeps chat calm and quiet.',
   '7. At the start of real multi-step work, call `update_plan` with 3-7 concrete outcome steps so the user can follow progress in Footprint. As each milestone finishes, call `update_plan(complete_current=true, advance_to="<next step>")` (or pass the next 1-based index). Keep the checklist truthful; never mark steps done before their evidence exists.',
+  '8. Prefer exact `edit` hunks; only pass `fuzzy: true` when whitespace drift is real, and inspect the returned `diff`. Use `apply_patch` for multi-file unified diffs after reading target files (read-before-modify is enforced).',
+  '9. Declared project checks (`package.json` scripts `test`, `typecheck`, `lint`) run automatically inside the sandbox on `finish`; fix failures before the final attempt. A hard-gated task fails closed after one reopen.',
 ].join('\n');
 
 interface ExistingBoardRow {
@@ -166,7 +183,7 @@ export function ensureCollectionDeliverablePublished(
   // Publish every plausible deliverable (not just the top-scored one) so a run that
   // produced `a.md` + `b.html` + `c.png` yields three clickable cards. Bounded to keep
   // the reply readable; explicitly published files are left untouched.
-  const MAX_AUTO_DELIVERABLES = 6;
+  const MAX_AUTO_DELIVERABLES = 24;
   const chosenList = candidates.slice(0, MAX_AUTO_DELIVERABLES);
   if (chosenList.length === 0) return;
   const quotedTitle = hay.match(/[《「]([^》」]{1,80})[》」]/)?.[1]?.trim();
@@ -775,7 +792,13 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
     spec: WorkerTaskSpec,
     ctx: WorkerExecutionContext,
   ): Promise<WorkerRunResult> {
-    let stepIndex = 0;
+    const priorTranscript = buildToolTranscript(ctx.db, spec.runId, {
+      maxEntries: 12,
+      maxChars: 5_000,
+    });
+    let lastProjectedStepIndex = getMaxStepIndex(ctx.db, spec.runId);
+    const feedback = takeAcceptanceFeedback(ctx.db, spec.runId);
+    let stepIndex = getNextStepIndex(ctx.db, spec.runId);
     recordWorkerStepRow(
       ctx,
       spec.runId,
@@ -851,29 +874,106 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       };
     }
 
-    const messages: ModelMessage[] = [
-      {
-        role: 'user',
-        content: [
-          `Task Title: ${spec.title}`,
-          `Goal / Intent: ${spec.intent}`,
-          ...(spec.acceptanceCriteria.length > 0
-            ? [
-                '',
-                'Acceptance Criteria:',
-                ...spec.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`),
-              ]
-            : []),
-          '',
-          'Execute cleanly using the available tools, incorporate any mid-flight steering messages, and conclude by calling `finish`.',
-        ].join('\n'),
-      },
+    let acceptanceRecord: AcceptanceResultRecord | null = null;
+    const runAcceptanceGateChecks = async (): Promise<AcceptanceResultRecord> => {
+      if (acceptanceRecord) return acceptanceRecord;
+      const workspaceAbs = resolveSafeDataPath(ctx.dataDir, spec.workspaceSubdir).absPath;
+      const checks = findDeclaredWorkspaceChecks(workspaceAbs);
+      const record = await runWorkspaceChecks({
+        dataDir: ctx.dataDir,
+        workspaceSubdir: spec.workspaceSubdir,
+        runId: spec.runId,
+        checks,
+        sandboxClient: ctx.sandboxClient,
+        sandboxImage: ctx.sandboxImage,
+        mode: spec.acceptanceCriteria.length > 0 ? 'hard' : 'advisory',
+      });
+      for (const check of record.checks) {
+        recordWorkerStepRow(
+          ctx,
+          spec.runId,
+          stepIndex++,
+          `检查：${check.name}`,
+          'worker.acceptance',
+          check.ok,
+          undefined,
+          `\`${check.command}\` 退出码 ${check.exit_code ?? 'n/a'}${check.timed_out ? '（超时）' : ''}${
+            check.error ? `\n\n${check.error}` : ''
+          }${check.output ? `\n\n\`\`\`\n${check.output.slice(0, 900)}\n\`\`\`` : ''}`,
+          {
+            check: check.name,
+            exitCode: check.exit_code,
+            ...(check.output_ref ? { output_ref: check.output_ref } : {}),
+          },
+        );
+      }
+      persistAcceptanceResult(ctx.db, spec.runId, record);
+      acceptanceRecord = record;
+      return record;
+    };
+
+    const complete = async (
+      summaryRaw: string,
+      round: number,
+      forceAcceptancePassed = true,
+    ): Promise<WorkerRunResult> => {
+      ensureCollectionDeliverablePublished(spec, ctx, state);
+      const record = await runAcceptanceGateChecks();
+      const criteriaPresent = spec.acceptanceCriteria.length > 0;
+      const acceptancePassed = criteriaPresent
+        ? record.checks_run > 0
+          ? record.passed
+          : forceAcceptancePassed
+        : true;
+      const summary = sanitizeWorkerSummary(summaryRaw, spec.title, state.deliverables);
+      recordWorkerStepRow(
+        ctx,
+        spec.runId,
+        stepIndex++,
+        '已完成',
+        'worker.complete',
+        true,
+        undefined,
+        summary,
+      );
+      saveLoopState(ctx.db, spec.runId, { round, step_index: stepIndex });
+      return {
+        status: 'completed',
+        summary,
+        artifacts: state.deliverables,
+        acceptancePassed,
+      };
+    };
+
+    const introLines = [
+      `Task Title: ${spec.title}`,
+      `Goal / Intent: ${spec.intent}`,
+      ...(spec.acceptanceCriteria.length > 0
+        ? ['', 'Acceptance Criteria:', ...spec.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`)]
+        : []),
+      ...(feedback
+        ? [
+            '',
+            '<acceptance_feedback note="Previous attempt failed acceptance checks; fix these issues and finish again.">',
+            `上一轮验收未通过：${feedback.note}`,
+            ...(feedback.failed_checks && feedback.failed_checks.length > 0
+              ? [`未通过的检查：${feedback.failed_checks.join(', ')}`]
+              : []),
+            '</acceptance_feedback>',
+          ]
+        : []),
+      ...(priorTranscript.text ? ['', priorTranscript.text] : []),
+      '',
+      'Execute cleanly using the available tools, incorporate any mid-flight steering messages, and conclude by calling `finish`.',
     ];
+    const messages: ModelMessage[] = [{ role: 'user', content: introLines.join('\n') }];
+    let pendingTranscript = '';
 
     const maxLoops = Math.max(1, Math.min(spec.maxRounds, 12));
     for (let round = 0; round < maxLoops; round += 1) {
       if (ctx.abortSignal.aborted) {
         recordCheckpointRow(ctx, spec.runId, stepIndex, JSON.stringify({ round }), 'resume_react');
+        saveLoopState(ctx.db, spec.runId, { round, step_index: stepIndex });
         return {
           status: 'cancelled',
           summary: '任务已按你的要求停下来。',
@@ -882,14 +982,18 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
         };
       }
 
-      // Drain any live user steering instructions before next round
+      // Project bounded earlier tool calls and drain live steering before the next round.
       const steers = ctx.drainSteers();
+      const prefaces: string[] = [];
+      if (pendingTranscript) {
+        prefaces.push(pendingTranscript);
+        pendingTranscript = '';
+      }
       if (steers.length > 0) {
         const steerText = steers.map((s) => `- ${s.instruction}`).join('\n');
-        messages.push({
-          role: 'user',
-          content: `<mid_flight_steer>\n用户中途补充要求：\n${steerText}\n请立刻结合新要求调整接下来的执行并核验产出。\n</mid_flight_steer>`,
-        });
+        prefaces.push(
+          `<mid_flight_steer>\n用户中途补充要求：\n${steerText}\n请立刻结合新要求调整接下来的执行并核验产出。\n</mid_flight_steer>`,
+        );
         recordWorkerStepRow(
           ctx,
           spec.runId,
@@ -900,18 +1004,29 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
         );
         stepIndex += 1;
       }
-
-      if (messages[messages.length - 1]?.role !== 'user') {
+      if (prefaces.length > 0) {
+        messages.push({ role: 'user', content: prefaces.join('\n\n') });
+      } else if (messages[messages.length - 1]?.role !== 'user') {
         messages.push({
           role: 'user',
           content: 'Continue remaining steps or call `finish` with your concise summary.',
         });
       }
 
+      const repoMapSection = formatRepoMapPrompt(
+        buildWorkspaceRepoMap({
+          dataDir: ctx.dataDir,
+          workspaceSubdir: spec.workspaceSubdir,
+        }),
+      );
       const skillCatalogSection = formatSkillCatalogPrompt(discoverSkillCatalog(ctx.dataDir));
-      const effectiveSystemPrompt = skillCatalogSection
-        ? `${BUILTIN_WORKER_SYSTEM_PREFIX}\n\n${skillCatalogSection}`
-        : BUILTIN_WORKER_SYSTEM_PREFIX;
+      const effectiveSystemPrompt = [
+        BUILTIN_WORKER_SYSTEM_PREFIX,
+        repoMapSection,
+        skillCatalogSection,
+      ]
+        .filter((section) => section.trim().length > 0)
+        .join('\n\n');
 
       const gen = await ctx.gateway.generateText({
         tier: ctx.gateway.isTierReady('deep') ? 'deep' : 'balanced',
@@ -930,6 +1045,15 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       if (gen.text.trim()) {
         messages.push({ role: 'assistant', content: gen.text });
       }
+      const projection = buildToolTranscript(ctx.db, spec.runId, {
+        afterStepIndex: lastProjectedStepIndex,
+        maxEntries: 10,
+        maxChars: 4_500,
+      });
+      if (projection.text) {
+        pendingTranscript = projection.text;
+      }
+      lastProjectedStepIndex = Math.max(lastProjectedStepIndex, projection.maxStepIndex);
       recordCheckpointRow(
         ctx,
         spec.runId,
@@ -937,77 +1061,27 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
         JSON.stringify({ round, finished: state.finishAccepted }),
         null,
       );
+      saveLoopState(ctx.db, spec.runId, { round, step_index: stepIndex });
 
       if (state.finishAccepted) {
-        ensureCollectionDeliverablePublished(spec, ctx, state);
-        const summary = sanitizeWorkerSummary(
+        return complete(
           state.finishSummary ?? gen.text.trim() ?? `已完成「${spec.title}」。`,
-          spec.title,
-          state.deliverables,
-        );
-        recordWorkerStepRow(
-          ctx,
-          spec.runId,
-          stepIndex++,
-          '已完成',
-          'worker.complete',
+          round,
           true,
-          undefined,
-          summary,
         );
-        return {
-          status: 'completed',
-          summary,
-          artifacts: state.deliverables,
-          acceptancePassed: true,
-        };
       }
 
       // If no steers arrived and model produced final natural text without calling finish,
       // exit cleanly after prompting once unless finish is still needed.
       if (ctx.drainSteers().length === 0 && round >= 1 && gen.text.trim()) {
-        ensureCollectionDeliverablePublished(spec, ctx, state);
-        const summary = sanitizeWorkerSummary(gen.text.trim(), spec.title, state.deliverables);
-        recordWorkerStepRow(
-          ctx,
-          spec.runId,
-          stepIndex++,
-          '已完成',
-          'worker.complete',
-          true,
-          undefined,
-          summary,
-        );
-        return {
-          status: 'completed',
-          summary,
-          artifacts: state.deliverables,
-          acceptancePassed: state.deliverables.length > 0,
-        };
+        return complete(gen.text.trim(), round, state.deliverables.length > 0);
       }
     }
 
-    ensureCollectionDeliverablePublished(spec, ctx, state);
-    const fallbackSummary = sanitizeWorkerSummary(
+    return complete(
       state.finishSummary ?? `已完成「${spec.title}」的阶段执行。`,
-      spec.title,
-      state.deliverables,
+      maxLoops - 1,
+      state.finishAccepted || state.deliverables.length > 0,
     );
-    recordWorkerStepRow(
-      ctx,
-      spec.runId,
-      stepIndex++,
-      '已完成',
-      'worker.complete',
-      true,
-      undefined,
-      fallbackSummary,
-    );
-    return {
-      status: 'completed',
-      summary: fallbackSummary,
-      artifacts: state.deliverables,
-      acceptancePassed: state.finishAccepted || state.deliverables.length > 0,
-    };
   }
 }

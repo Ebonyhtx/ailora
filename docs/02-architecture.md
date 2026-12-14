@@ -33,8 +33,9 @@
                   ▼
   ┌──────────────────────────────────────────────────────────────────────────┐
   │ 3 · WORKER (`src/worker/`)                                               │
-  │  - Built-in peer agent runtime: 12 universal tools + `finish`            │
-  │  - Read-before-modify guards, atomic multi-hunk edits                    │
+  │  - Built-in peer agent runtime: canonical toolset + `finish`             │
+  │  - Read-hash persistence, session/round transcript, deterministic idempotency │
+  │  - Repo map prefix cache, sandbox project checks, acceptance evidence    │
   │  - Skill catalog (`SKILL.md` index + on-demand `read_skill`)             │
   │  - External adapters: codex / claude_code / acp / http_agent             │
   │  - Deliverable publish → Collection + reply cards                        │
@@ -104,23 +105,27 @@
 - **SOP/DAG runner**: typed pipelines (`sop.digest.daily`, `sop.review.weekly`, `sop.library.triage`) with human gates and a bounded-exploration fallback.
 - **Bounded ReAct loop**: `max_rounds`, `max_cost_usd`, `timeout_ms: 60m`.
 - **Watchdogs**: zero-LLM heartbeats, hard timeouts, budget ceilings, incident breaker (`max_reopens = 3`); strictly read-only.
-- **Handoff**: `onBeforePostRunReply` routes worker results back into the originating thread with a unified `content_blocks` payload: board previews plus **one `delivery_group` block** aggregating deliverables across the run tree (with `worker_label` per item); legacy `attachments` stay mirrored for older clients. Routine runs respect quiet hours and `[NO_REPLY]`.
+- **Handoff**: `onBeforePostRunReply` routes worker results back into the originating thread with a unified `content_blocks` payload: board previews plus **one `delivery_group` block** aggregating deliverables across the run tree (with `worker_label` per item); legacy `attachments` stay mirrored for older clients. Collection publishing dedupes by `(source_run_id, content_hash)`, boards without `entry_library_item_id` still emit `board_preview`, and non-builtin adapter artifacts are published into the group. Routine runs respect quiet hours and `[NO_REPLY]`.
+- **Acceptance gate (Wave 3)**: after a completed attempt on a run with explicit `acceptance_criteria`, `BuiltInRunWorker` calls `WatchObserver.inspectAcceptance`. A rejection records a `next_step='reopen'` checkpoint, stores plain-language feedback in `run_context.acceptance_feedback`, and re-executes the adapter once; a second rejection transitions to `failed` (`ERR_ACCEPTANCE_FAILED`, `acceptance_status='failed'`) with a plain-language summary. Criterion-less runs are advisory and never blocked.
 
 ### 3.3 Worker (`src/worker/`)
-- **Core tools**: the 12 universal tools (`read`, `write`, `edit`, `shell`, `glob`, `grep`, `list`, `web_fetch`, `web_search`, `browser`, `mcp_call`, `spawn_subagent`) plus `update_plan`, `ask_user`, and `finish`.
+- **Canonical tools (`builtin-tools.ts` is authoritative)**: `read`, `write`, `edit`, `apply_patch`, `git_status`, `git_diff`, `glob`, `grep`, `shell`, `web_fetch`, `web_search`, `browser`, `mcp_call`, `spawn_subagent`, `update_plan`, `ask_user`, `finish`.
 - **Plan tool**: `update_plan({ steps?, advance_to?, complete_current? })` publishes/advances the user-facing checklist; steps are stored by `plan-store` with Orchestrator-owned statuses (`pending|running|done|failed|blocked|skipped`).
-- **Safety**: `write` refuses to overwrite an existing file that was not read in this run; `edit` requires a fresh read hash and rejects stale hashes; multi-hunk edits apply atomically or roll back.
+- **Safety & edits**: read hashes persist in `run_context.worker_read_hashes`; `write` refuses to clobber an existing file unless read, matched by `expected_hash`, or explicitly `overwrite: true`; `edit` requires a fresh read hash or matching `expected_hash` and matches exactly/line-level by default (`fuzzy: true` enables indentation/anchored fuzzy matching and returns a `diff` preview); `apply_patch` parses unified diffs with exact/line-level context, preflight + atomic multi-file write + rollback + `dry_run`. `git_status`/`git_diff` are read-only.
+- **Transcript & durable state**: each outer round projects new `run_steps` into a bounded `<tool_transcript>` message (tool name, sanitized input, bounded output, `output_ref`). `worker_loop_state`, `worker_workspace_version`, `acceptance_result`, `acceptance_feedback` and `tool_idem:*` live in `run_context`; workspace mutations bump the version and side-effecting tools carry deterministic idempotency keys.
+- **Repo map**: `repo-map.ts` builds a bounded mtime-cached prefix (paths/languages, package scripts, test files, exported symbols) with no vector DB; stale entries refresh when file mtimes change.
+- **Sandbox & acceptance**: `shell` and declared `package.json` checks (`test`/`typecheck`/`lint`) run through the broker with the shared `DEFAULT_SANDBOX_IMAGE`; checks record `worker.acceptance` evidence rows and persist `acceptance_result`. Checks are hard-gated only for runs with explicit `acceptance_criteria`.
 - **Skills**: `skill-catalog.ts` indexes bundled and `workspace/custom-skills/` `SKILL.md` bundles in a compact prefix and exposes `read_skill` on demand.
-- **Deliverables**: `finish.deliverable_paths` / `publish_to_collection` publish files into `library_items`; the reply carries board previews and one `delivery_group` block.
+- **Deliverables**: `finish.deliverable_paths` (up to 24) / `publish_to_collection` publish files into `library_items`; auto-publish covers all candidate files (max 24), deduped by `(source_run_id, content_hash)`; the reply carries board previews and one `delivery_group` block.
 
 ### 3.4 Watch (`src/watch/`)
-- Read-only observer: acceptance inspection (`inspectAcceptance`), footprint/step projection (`plan-projection.ts`: projects `run_plan_steps`, evidence links, worker groups, maps `awaiting_approval` running steps to `blocked`, and returns `has_plan: false` for legacy runs), goal progress.
+- Read-only observer: acceptance inspection (`inspectAcceptance` reads persisted `run_context.acceptance_result` for deterministic check verdicts before optional LLM evaluation), footprint/step projection (`plan-projection.ts`: projects `run_plan_steps`, evidence links, worker groups, maps `awaiting_approval` running steps to `blocked`, and returns `has_plan: false` for legacy runs), goal progress.
 - May import only `db`, `llm`, `config`, `protocol`; never mutates runs or contacts the user.
 
 ### 3.5 Capabilities (`src/capabilities/`)
 - **Host connectors**: typed adapters gated by `approval/` and `vault/` egress.
 - **MCP**: pinned `StreamableHTTPClientTransport` through host egress. Manifest-digest, OAuth 2.1 + PKCE S256, RFC 8707 resource-indicator, and approval-gated elicitation helpers exist, but the live OAuth/elicitation flow is **not wired yet** (P2-6). `stdio_sandbox` runners remain planned.
-- **Untrusted compute**: `sandbox-broker` only (`--network=none`, `--read-only`, `--cap-drop=ALL`, `tasks/<run-id>/` mount). Core never mounts `/var/run/docker.sock`.
+- **Untrusted compute**: `sandbox-broker` only (`--network=none`, `--read-only`, `--cap-drop=ALL`, `--user=10001:10001`, `tasks/<run-id>/` mount) with the shared `DEFAULT_SANDBOX_IMAGE` contract (server `AILORA_SANDBOX_IMAGE` defaults to the same value; broker allowlist is the sole authority). Core never mounts `/var/run/docker.sock`.
 - **Browser**: lazy `ailora-browser` CDP sidecar; read-only inspection today, interactive takeover planned.
 
 ### 3.6 Steward (`src/steward/`)

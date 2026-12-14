@@ -34,7 +34,7 @@
 ### Layer Rules
 1. **Interaction Layer (`interaction/`: Gateway + Companion Chat)**:
    - Sole user-facing conversational voice. NEVER blocks on long-running work.
-   - **One Agent Core (ADR-0021)**: A Turn runs the same identity/memory prefix and tool registry as a Task under the `conversation` profile: read-only tools, presentation/desk controls, `delegate_worker`, and the `inline_memory` whitelist (`update_preference`, `propose_personality_edit`). Turns never register `write`/`edit`/`bash`/external-send tools.
+   - **One Agent Core (ADR-0021)**: A Turn runs the same identity/memory prefix and tool registry as a Task under the `conversation` profile: read-only tools, presentation/desk controls, `delegate_worker`, and the `inline_memory` whitelist (`update_preference`, `propose_personality_edit`). Turns never register `write`/`edit`/`shell`/external-send tools.
    - **Direct Turn**: Simple Q&A, explicit `/spark` captures, and direct memory reads finish inline without creating `runs`. A model that claims completion must be backed by a successful tool call in the same turn; otherwise the post-turn validator rejects the draft and retries once, then falls back to an honest not-done reply.
    - **Durable Handoff**: Real deliverables/execution are handed off only through the model's `delegate_worker` call (a self-contained goal/constraints/acceptance/deliverables brief), which spawns exactly one Run and yields immediately. Semantic phrase routers (`/run` is the sole explicit escape hatch) MUST NOT guess task intent.
    - **Inline Memory**: `update_preference` writes only the managed `memory/PROACTIVE_PREFERENCES.md` section; `propose_personality_edit` stores a diffed proposal that requires an authenticated out-of-band decision (`POST /api/identity/proposals/:id/decide`) before `SOUL.md`/`IDENTITY.md` changes.
@@ -46,15 +46,17 @@
    - Every Run MUST enforce `max_rounds`, `max_cost_usd`, `timeout_ms`, and incident circuit breaker (`max_reopens = 3`).
    - Watchdogs are **strictly read-only** over `run_checkpoints`, `model_usage`, and workspace outputs—never mutating LLM prompts or contacting the user directly.
 3. **Peer Worker Layer (`worker/`)**:
-   - Owns the built-in peer agent runtime: 12 universal tools (`read`/`write`/`edit`/`bash`/`glob`/`grep`/`list`/`fetch`/`browser`/`spawn`/`finish`/`board`), external adapters (`codex`, `claude_code`, `acp`, `http_agent`), and the on-demand `SKILL.md` catalog.
-   - `write`/`edit` MUST enforce **read-before-modify** (existing files require a prior fresh `read`; stale hashes block the write) and publish deliverables into the Collection via `publish_to_collection` / `finish.deliverable_paths`.
+   - Owns the built-in peer agent runtime: canonical tools (`read`/`write`/`edit`/`apply_patch`/`git_status`/`git_diff`/`glob`/`grep`/`shell`/`web_fetch`/`web_search`/`browser`/`mcp_call`/`spawn_subagent`/`update_plan`/`ask_user`/`finish`), external adapters (`codex`, `claude_code`, `acp`, `http_agent`), and the on-demand `SKILL.md` catalog. `worker/builtin-tools.ts` is the authoritative tool-name registry.
+   - `write`/`edit`/`apply_patch` MUST enforce **read-before-modify** (existing files require a prior fresh `read` or matching `expected_hash`; persisted read hashes and stale hashes block the write) and publish deliverables into the Collection via `publish_to_collection` / `finish.deliverable_paths`. `edit` matches exactly/line-level by default; fuzzy indentation/anchor matching requires explicit `fuzzy: true` and returns a visible diff preview.
+   - Side-effecting tools use deterministic `idempotency_key`s (cached in `run_context`) so reopen/restart does not repeat writes or external sends; `run_steps` is the canonical durable tool ledger projected into the next round as a bounded `<tool_transcript>`.
+   - Declared `package.json` checks (`test`/`typecheck`/`lint`) run in the broker sandbox (shared `DEFAULT_SANDBOX_IMAGE`, never a worker-chosen image). Runs with explicit `acceptance_criteria` are hard-gated through `WatchObserver.inspectAcceptance`: at most one reopen with feedback, then fail-closed; runs without criteria are advisory and never blocked.
    - Background worker runs MUST NOT message the user directly; results pass through `interaction/` handoff and Attention Triage.
 4. **Read-Only Watch Layer (`watch/`)**:
-   - Live observation only: acceptance inspection, footprint/step projection, and goal progress. `server-watch` may import only `db`, `llm`, `config`, and `protocol`; it must never mutate runs or prompt the user.
+   - Live observation only: acceptance inspection (including persisted sandbox check verdicts in `acceptance_result`), footprint/step projection, and goal progress. `server-watch` may import only `db`, `llm`, `config`, and `protocol`; it must never mutate runs or prompt the user.
 5. **Isolated Capabilities (`capabilities/`)**:
    - **Host Connectors** (Email, GitHub, HTTP/Fetch, Search) execute typed adapters gated by `approval/` and `vault/` egress.
    - **MCP Servers** (`@modelcontextprotocol/sdk`) run either pinned inside `sandbox-broker` (`StdioClientTransport`) or over stateless `StreamableHTTPClientTransport` through Host Egress (`OAuth 2.1 + PKCE S256 + RFC 8707`, `approval/`-gated elicitation)—never unconditionally trusted.
-   - **Untrusted Compute** MUST execute via `sandbox-broker` (`--network=none`, `--read-only`, `--cap-drop=ALL`, workspace-only mount `tasks/<run-id>/`). `ailora-core` MUST NEVER mount `/var/run/docker.sock`.
+   - **Untrusted Compute** MUST execute via `sandbox-broker` (`--network=none`, `--read-only`, `--cap-drop=ALL`, workspace-only mount `tasks/<run-id>/`) using the shared `DEFAULT_SANDBOX_IMAGE` contract; the broker allowlist remains the sole image authority. `ailora-core` MUST NEVER mount `/var/run/docker.sock`.
    - **Playwright Browser (`ailora-browser`)** runs as an isolated CDP sidecar with **lazy startup + 5m idle shutdown**.
    - Every side-effecting capability step MUST accept and enforce a deterministic `idempotency_key`.
 6. **Memory & Attention Steward (`steward/`)**:

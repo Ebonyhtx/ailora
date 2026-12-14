@@ -1,8 +1,13 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { posix } from 'node:path';
-import { AiloraError, BrokerExecRequestSchema, type BrokerExecRequest } from '@ailora/protocol';
+import {
+  AiloraError,
+  BrokerExecRequestSchema,
+  DEFAULT_SANDBOX_IMAGE,
+  type BrokerExecRequest,
+} from '@ailora/protocol';
 
-export const DEFAULT_SANDBOX_IMAGE = 'ghcr.io/ebonyhtx/ailora-sandbox:latest';
+export { DEFAULT_SANDBOX_IMAGE };
 export const MAX_SANDBOX_OUTPUT_BYTES = 512 * 1024;
 export const MAX_CONCURRENT_SANDBOX_JOBS = 2;
 export const BROWSER_IDLE_REAP_MS = 5 * 60 * 1000;
@@ -80,7 +85,7 @@ export function buildHardenedDockerArgs(
     '--read-only',
     '--cap-drop=ALL',
     '--security-opt=no-new-privileges:true',
-    '--user=65532:65532',
+    '--user=10001:10001',
     '--tmpfs=/tmp:rw,noexec,nosuid,size=64m',
     '--memory',
     `${req.memory_mb}m`,

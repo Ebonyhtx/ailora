@@ -26,6 +26,7 @@
 | Deliverable publish + `delivery_group` (1 / 2–3 / 4+ fold, worker groups) + unified `content_blocks` | shipped (Wave 2) | `orchestrator/built-in-sops.ts`, `web/src/components/ChatStream.tsx`, `packages/protocol/src/runtime-v2.ts` |
 | Plan checklist Footprint + expandable evidence + legacy `执行记录` fallback | shipped (Wave 2) | `watch/plan-projection.ts`, `web/src/components/FootprintDetailDialog.tsx` |
 | `请示` ledger detail view (answers/options/approval scope/linked task/proposals) + desktop bubble hover actions (native right-click preserved) | shipped (Wave 2) | `interaction/app.ts`, `web/src/components/RequestDetailDialog.tsx`, `web/src/components/ChatStream.tsx` |
+| Coding quality loop (sandbox image, tool transcript, acceptance gate, read-hash/loop/idempotency, repo map, git/diff/apply_patch, delivery completeness) | shipped (Wave 3) | `worker/acceptance.ts`, `worker/run-state.ts`, `worker/repo-map.ts`, `worker/builtin-tools.ts`, `watch/observer.ts`, `orchestrator/built-in-sops.ts` |
 | 30-day trash + restore + nightly purge | shipped | `interaction/app.ts`, `interaction/library-fs.ts`, `steward/housekeeping.ts`, migration `0004` |
 | UTF-16 stream hygiene + auto-linked bubbles | shipped | `llm/text-hygiene.ts`, `web/src/lib/markdown.tsx` |
 | Composer reference blocks (links / snippets / files / media) | shipped | `web/src/components/ComposerDock.tsx` |
@@ -36,9 +37,9 @@
 | E2E smoke (12/12) + workspace test suites | shipped | `scripts/e2e-live.mjs`, `**/__tests__` |
 
 ### 1.3 Tests
-- Server: 16 suites / 81 tests (`apps/server/src/__tests__/`).
+- Server: 17 suites / 91 tests (`apps/server/src/__tests__/`).
 - Web: 1 suite / 18 tests (`apps/web/src/__tests__/web.test.tsx`).
-- Packages + broker: 5 suites.
+- Packages + broker: broker 2 suites / 4 tests (3 pass + 1 Docker-gated `node --version` integration test skipped when no daemon/image).
 - E2E: `node scripts/e2e-live.mjs --mode=smoke` (S01–S12, includes mobile `390×844`).
 
 ---
@@ -48,7 +49,7 @@
 Ordered by user-visible impact. Each item lists a concrete definition of done.
 
 ### P2-1 · Deliverable & Artifact Handoff Hardening
-> **Status (2026-12-14)**: Wave 2 shipped multi-file deliverables as one `delivery_group` block across the run tree (1 / 2–3 / 4+ fold, worker groups, legacy attachment mirror, unified `content_blocks`). Any remaining artifact-handoff hardening stays with Wave 3's acceptance loop.
+> **Status (2026-12-14)**: shipped across Wave 2 + Wave 3 — one `delivery_group` block across the run tree (1 / 2–3 / 4+ fold, worker groups, legacy attachment mirror, unified `content_blocks`), auto-publish up to 24 candidates, `(source_run_id, content_hash)` dedupe, board preview without `entry_library_item_id`, external adapter artifacts published.
 
 1. Attach **all** files produced by a run, not just `candidates[0]`:
    - `worker/builtin-agent.ts` (`ensureCollectionDeliverablePublished`) → collect every written path matching document/media extensions; publish each; dedupe by `source_run_id`.
@@ -59,16 +60,20 @@ Ordered by user-visible impact. Each item lists a concrete definition of done.
 **Done when**: a run writing `a.md` + `b.html` + `c.png` renders three clickable cards, and E2E S03/S08 still pass.
 
 ### P2-2 · Acceptance Verifier & Delivery Integrity
-1. Wire `WatchObserver.inspectAcceptance(runId, traceId)` into run completion (`main.ts` / `orchestrator/built-in-sops.ts`) before transitioning to `completed`.
-2. Failed acceptance → reopen once with the verifier's reasons injected into the next round; then fail closed with a plain-language summary.
-3. Enforce `max_proactive_per_day` / `interrupts_today` in `main.ts` routine handoff (currently only quiet hours are checked).
+> **Status (2026-12-14)**: acceptance items shipped (Wave 3, ADR-0024) — `WatchObserver.inspectAcceptance` runs before `completed`, worker executes declared `package.json` checks (`test`/`typecheck`/`lint`) in the unified sandbox image and persists `acceptance_result`, hard-gated runs reopen once with feedback then fail closed, and criterion-less runs stay advisory. Remaining item: routine handoff `max_proactive_per_day` enforcement (Wave 4).
+
+1. Wire `WatchObserver.inspectAcceptance(runId, traceId)` into run completion (`main.ts` / `orchestrator/built-in-sops.ts`) before transitioning to `completed`. **(shipped)**
+2. Failed acceptance → reopen once with the verifier's reasons injected into the next round; then fail closed with a plain-language summary. **(shipped)**
+3. Enforce `max_proactive_per_day` / `interrupts_today` in `main.ts` routine handoff (currently only quiet hours are checked). **(planned — Wave 4)**
 
 **Done when**: a deliberately incomplete run reopens at most once and surfaces the missing criterion; a 4th proactive message in a day is suppressed.
 
 ### P2-3 · Stale-Read Guard Completion
-1. `worker/builtin-tools.ts`: add `overwrite?: boolean` and `expected_hash?: string` to `write`; let `edit` accept a valid `expected_hash` even without `priorHash`.
-2. Persist read hashes across suspension/resume in `run_context` (or a `run_read_hashes` table) instead of the in-memory `Map`.
-3. Keep `interaction/workspace-tools.ts` and worker tools behaviorally identical.
+> **Status (2026-12-14)**: shipped (Wave 3) — `write` accepts `expected_hash` / `overwrite`, `edit` accepts a valid `expected_hash` without a prior read, and read hashes persist in `run_context.worker_read_hashes`.
+
+1. `worker/builtin-tools.ts`: add `overwrite?: boolean` and `expected_hash?: string` to `write`; let `edit` accept a valid `expected_hash` even without `priorHash`. **(shipped)**
+2. Persist read hashes across suspension/resume in `run_context` (or a `run_read_hashes` table) instead of the in-memory `Map`. **(shipped — `run_context.worker_read_hashes`)**
+3. Keep `interaction/workspace-tools.ts` and worker tools behaviorally identical. (interaction has its own hash-guarded workspace tools; worker persistence keys are run-scoped.)
 
 **Done when**: resume-after-suspend still rejects stale edits; a create-only write refuses to clobber an unread file.
 
@@ -99,7 +104,7 @@ Ordered by user-visible impact. Each item lists a concrete definition of done.
 3. Wire Litestream WAL replication hooks; keep the 30-day trash purge in housekeeping.
 
 ### P2-9 · Professional Coding Agent Loop
-This is the shortest path from “can edit files” to “can deliver verified code”. It reuses the five-layer runtime; no new execution plane is required.
+> **Status (2026-12-14)**: shipped as Wave 3 (ADR-0024). Items 1–7 below are implemented and covered by `apps/server/src/__tests__/wave3-coding-loop.test.ts` + broker image tests; optional LSP diagnostics remain explicitly not wired (tracked in `docs/17` §2.2).
 
 1. **Fix the shell contract first**: stop hard-coding `alpine:3.20` in `worker/builtin-tools.ts`; request the broker's configured sandbox image (default `ghcr.io/ebonyhtx/ailora-sandbox:latest`) and add a broker integration test that actually runs `node --version` in the sandbox.
 2. **Persist tool context across rounds**: project `run_steps` (tool name, sanitized input, bounded output, exit code) back into the next round's `messages` instead of only pushing assistant text. Define one canonical schema so resume and subagents see the same transcript.
@@ -118,11 +123,11 @@ This is the shortest path from “can edit files” to “can deliver verified c
 
 ### P2-10 · One Agent Core, Attention Gate, Memory v2 & Browser Matrix
 
-The architecture reform is tracked by [`ADR-0021`](adr/0021-one-agent-core-turn-task.md), [`ADR-0022`](adr/0022-attention-gate-handoff-and-steward-lifecycles.md), and [`ADR-0023`](adr/0023-browser-matrix.md). No behavior changes in Wave 0; the shipped five-layer runtime remains authoritative until each wave passes its gates.
+The architecture reform is tracked by [`ADR-0021`](adr/0021-one-agent-core-turn-task.md), [`ADR-0022`](adr/0022-attention-gate-handoff-and-steward-lifecycles.md), [`ADR-0023`](adr/0023-browser-matrix.md), and [`ADR-0024`](adr/0024-coding-quality-loop.md). No behavior changes in Wave 0; the shipped five-layer runtime remains authoritative until each wave passes its gates.
 
 1. **Wave 1 — One Agent Core / Turn-Task** — **shipped (2026-12-14)**: shared context/tool registry (`agent-core.ts`, `tool-metadata.ts`), `delegate_worker` contract, `inline_memory` whitelist (`update_preference`, `propose_personality_edit` + out-of-band decision endpoint), post-turn action validator with replacement stream frames, semantic-L0/SOP-phrase routing removal, control fast path (`/spark`, `/stop`, `/run`), temporary rollback flag `AILORA_LEGACY_SEMANTIC_ROUTER=1`, migration `0005_agent_core.sql` (`personality_proposals`, `run_steers`). Turn lane already serializes per-thread streams; `run_steers` is created as a scaffold while `router_signals` remain the active durable steering transport.
 2. **Wave 2 — Plan, footprint & delivery** — **shipped (2026-12-14)**: migration `0006_plan_and_delivery.sql` (`run_plan_steps`; `runs.worker_id/worker_label/worker_role/plan_version/acceptance_status`; `run_steps.plan_step_id/worker_id/tool_name/approval_state/output_ref`), `db/plan-store.ts` + worker `update_plan` respecting Orchestrator-owned statuses, read-only WATCH projection (`watch/plan-projection.ts`, awaiting-approval running step → `blocked`, legacy `has_plan=false`), plan checklist Footprint with expandable evidence and worker groups, one-message `delivery_group` block (1 full / 2–3 independent / 4+ first three + `还有 N 份 · 查看全部` overlay; two-column desktop, single-column mobile; worker grouping), `请示` detail endpoint + dialog (approval/card/proposal), desktop bubble hover copy/reply with selection-hide and preserved native right-click (touch/pen long-press kept). `run_steers` remains scaffolded; `router_signals` remains the active durable steering transport.
-3. **Wave 3 — Coding quality loop**: P2-9 items (sandbox image, tool transcript, acceptance/test loop, read-hash persistence, repo map, git/diff/patch, multi-file delivery).
+3. **Wave 3 — Coding quality loop** — **shipped (2026-12-14)**: ADR-0024; shared `DEFAULT_SANDBOX_IMAGE` + `AILORA_SANDBOX_IMAGE`; `worker/run-state.ts` durable read hash/loop state/workspace version/tool idempotency; `run_steps` bounded `<tool_transcript>`; `worker/repo-map.ts` mtime prefix cache; `worker/acceptance.ts` sandbox `test`/`typecheck`/`lint` checks wired through `WatchObserver.inspectAcceptance` with one reopen then fail-closed; `git_status`/`git_diff`/`apply_patch`; explicit fuzzy edit opt-in with diff; delivery dedupe + board-without-library-item + external artifacts. Optional LSP diagnostics deferred.
 4. **Wave 4 — Attention Gate & Steward**: Handoff envelope (main agent decides delivery), memory v2 (`IDENTITY/SOUL/USER/MEMORY`), daily notes/people/preferences/alignment, skill lifecycle, anti-entropy, Day-0 reset, 30-day recycle-bin reminder; no new preference/settings UI.
 5. **Wave 5 — Browser matrix & hardening**: managed Chromium sidecar, Chrome/Edge MV3 extension, mobile remote viewer + on-device WebView, WSL extension bridge, live session card + mobile-only `浏览` entry, takeover/CAPTCHA/purchase rules, download quarantine, security red team.
 

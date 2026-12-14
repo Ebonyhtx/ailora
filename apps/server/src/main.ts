@@ -155,6 +155,7 @@ export function startAiloraServer(
   const auth = new AuthAndPairingService(db);
   const wsHub = new RealtimeWsHub(db);
   const scheduler = new RoutineScheduler(db, runStore);
+  const watchObserver = new WatchObserver(db, { gateway });
 
   let runWorker: BuiltInRunWorker | null = null;
   const triggerRunDrain = () => {
@@ -287,8 +288,10 @@ export function startAiloraServer(
       approvalGate,
       httpConnector,
       sandboxClient,
+      sandboxImage: config.sandboxImage,
       mcpManager,
       deskBridge: workerDeskBridge,
+      watchObserver,
       workerRegistry,
       onBeforePostRunReply: ({ run, summary, isRoutine }) => {
         if (!isRoutine) {
@@ -400,7 +403,7 @@ export function startAiloraServer(
               const jobRes = await sandboxClient.execJob({
                 job_id: `job_${randomUUID().slice(0, 12)}`,
                 run_id: `cmd_${randomUUID().slice(0, 12)}`,
-                image: 'alpine:3.20',
+                image: config.sandboxImage,
                 command: ['/bin/sh', '-lc', command],
                 env_safe: {},
                 timeout_ms: timeoutSec * 1000,
@@ -472,8 +475,6 @@ export function startAiloraServer(
     wsHub.pingAll();
   }, 25_000);
   pingInterval.unref?.();
-
-  const watchObserver = new WatchObserver(db, { gateway });
 
   const routineInterval = setInterval(() => {
     const ticks = scheduler.tickDueRoutines({ threadId: 'thread_main' });

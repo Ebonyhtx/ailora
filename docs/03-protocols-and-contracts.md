@@ -54,6 +54,17 @@ Assistant message content blocks include **`delivery_group`**:
 }
 ```
 
+Worker tool contracts (canonical names registered in `worker/builtin-tools.ts`, ADR-0024):
+- Workspace files: `read(path, start_line?, end_line?)`, `write(path, content, artifact_title?, publish_to_collection?, expected_hash?, overwrite?, idempotency_key?)`, `edit(path, hunks[], expected_hash?, fuzzy?=false, idempotency_key?)`, `apply_patch(patch, dry_run?=false, expected_hashes?, idempotency_key?)`, `glob(pattern, scope)`, `grep(query, is_regex, scope)`.
+- Structured git: `git_status()` (read-only), `git_diff(path?, staged?=false, context_lines?=3)` (read-only); `apply_patch` accepts unified diffs (`---`/`+++`/`@@`) with workspace-relative paths only, read-hash guards, atomic multi-file write + rollback.
+- Execution/web: `shell(command, timeout_sec, approval_id?, idempotency_key?)` (requests the shared `DEFAULT_SANDBOX_IMAGE` unless `AILORA_SANDBOX_IMAGE` overrides server config; the broker allowlist validates it), `web_fetch`, `web_search`, `browser`, `mcp_call(server_name, tool_name, args, approval_id?, idempotency_key?)`.
+- Coordination: `spawn_subagent(title, intent, acceptance_criteria?, idempotency_key?)`, `update_plan(steps?, advance_to?, complete_current?)`, `ask_user(title?, questions[], idempotency_key?)`, `finish(summary, deliverable_paths? (max 24), publish_board?)`.
+- `edit` defaults to exact/line-level matching (Tier 2 tolerates trailing whitespace only); Tier 3 indentation-normalized and Tier 4 anchored matching require `fuzzy: true`, and the result includes `fuzzy_used` + unified `diff` preview.
+- Side-effecting tools accept optional `idempotency_key`; otherwise a deterministic key is derived from run + tool + canonical arguments (plus `worker_workspace_version` for `shell`). Successful results cache under `run_context.tool_idem:<key>` and replay with `idempotent_replay: true`.
+- Durable worker context keys (`run_context`): `worker_read_hashes` (path → SHA-256), `worker_loop_state` (`{round, step_index, updated_at}`), `worker_workspace_version` (`{version}`), `acceptance_result` (`{mode, passed, checks_run, checks[], note, recorded_at}`), `acceptance_feedback` (`{note, failed_checks?, attempt, recorded_at}`), `tool_idem:<key>`.
+- Cross-round transcript: `worker/run-state.ts` projects `run_steps` into a bounded `<tool_transcript>` message (`tool`, sanitized `input`, bounded `output`, optional `output_ref`); large outputs are spilled to `tasks/<run-id>/tool-outputs/`.
+- Acceptance gate: `BuiltInRunWorker` calls `WatchObserver.inspectAcceptance` after a completed attempt when `acceptance_criteria` is non-empty. Failure writes `acceptance_feedback`, records a checkpoint with `next_step='reopen'`, re-executes once; a second failure transitions to `failed` with `ERR_ACCEPTANCE_FAILED` and a plain-language summary.
+
 ### 1.2 Step Execution & Interrupt Contract (`Capabilities → Orchestrator`)
 ```typescript
 export interface StepExecutionResult {
@@ -184,7 +195,8 @@ All internal broker calls originate solely from `apps/server/src/capabilities/` 
 
 - **`POST /v1/jobs/exec`**:
   - Request: `{ job_id, run_id, image, command[], env_safe{}, timeout_ms, memory_mb, cpus, pids_limit, workspace_subdir }`.
-  - Broker enforces: `workspace_subdir` MUST match `^tasks/[a-zA-Z0-9_-]+$` (zero `..` traversal, clean host bind only); container MUST launch with `--network=none`, `--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`; captured `stdout`/`stderr` truncated cleanly at `512 KB`.
+  - `DEFAULT_SANDBOX_IMAGE` (`ghcr.io/ebonyhtx/ailora-sandbox:latest`) is defined once in `@ailora/protocol`; server `AILORA_SANDBOX_IMAGE` defaults to it and broker `SANDBOX_IMAGE` defaults to it. The broker allowlist is the only execution authority and rejects any non-allowlisted image (including `alpine:3.20`).
+  - Broker enforces: `workspace_subdir` MUST match `^tasks/[a-zA-Z0-9_-]+$` (zero `..` traversal, clean host bind only); container MUST launch with `--network=none`, `--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, `--user=10001:10001`; captured `stdout`/`stderr` truncated cleanly at `512 KB`.
 - **`POST /v1/jobs/:job_id/kill`** & **`GET /v1/health`**: Terminates timed-out/cancelled jobs or reports Docker daemon connectivity & active sandbox count (`max 2`).
 - **`POST /v1/browser/acquire` & `POST /v1/browser/release`**: Reference-counted lazy start of `ailora-browser` CDP sidecar; stops container automatically after **5 minutes idle** (`0 MB` idle RAM).
 

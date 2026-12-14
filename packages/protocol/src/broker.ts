@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+/** Single source of truth for the sandbox image; broker allowlists remain the execution authority. */
+export const DEFAULT_SANDBOX_IMAGE = 'ghcr.io/ebonyhtx/ailora-sandbox:latest';
+
 const FORBIDDEN_SANDBOX_ENV_KEYS = new Set([
   'AILORA_MASTER_KEY',
   'AILORA_BROKER_SECRET',

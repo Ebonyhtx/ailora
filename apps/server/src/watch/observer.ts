@@ -266,6 +266,56 @@ export class WatchObserver {
       criteria = [];
     }
 
+    // Durable workspace-check verdict persisted by the worker (`run_context.acceptance_result`).
+    const acceptanceRow = this.db
+      .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'acceptance_result'")
+      .get(runId) as { value_json: string } | undefined;
+    if (acceptanceRow) {
+      try {
+        const persisted = JSON.parse(acceptanceRow.value_json) as {
+          passed?: unknown;
+          checks_run?: unknown;
+          checks?: Array<{ name?: unknown; ok?: unknown }>;
+          note?: unknown;
+        };
+        const checksRun = typeof persisted.checks_run === 'number' ? persisted.checks_run : 0;
+        if (checksRun > 0) {
+          if (persisted.passed === false) {
+            const failedNames = Array.isArray(persisted.checks)
+              ? persisted.checks
+                  .filter((c) => c && c.ok === false)
+                  .map((c) => String(c.name ?? 'check'))
+              : [];
+            const note =
+              typeof persisted.note === 'string' && persisted.note.trim()
+                ? persisted.note.trim()
+                : `验收检查未通过：${failedNames.join('、') || 'check'}`;
+            const finding = this.recordFindingOnce({
+              runId,
+              threadId: run.thread_id,
+              concern: 'acceptance',
+              severity: 'warn',
+              fingerprint: `acceptance_checks:${reopens}`,
+              summary: note,
+              details: {
+                failed_checks: failedNames,
+                checks_run: checksRun,
+                criteria,
+              },
+              signalLane: 'normal',
+              signalType: 'watch.acceptance_failed',
+            });
+            return { passed: false, note: finding?.summary ?? note };
+          }
+          if (persisted.passed === true) {
+            return { passed: true, note: 'OK' };
+          }
+        }
+      } catch {
+        // Malformed persisted result falls back to deterministic checks below.
+      }
+    }
+
     if (
       criteria.length > 0 &&
       hasSummary &&

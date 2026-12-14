@@ -36,7 +36,19 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
     expect(built.dockerArgs).toContain('--read-only');
     expect(built.dockerArgs).toContain('--cap-drop=ALL');
     expect(built.dockerArgs).toContain('--security-opt=no-new-privileges:true');
+    expect(built.dockerArgs).toContain('--user=10001:10001');
     expect(built.dockerArgs).toContain('/var/lib/ailora/tasks/run_001:/workspace:rw');
+    expect(built.dockerArgs.at(-1)).toBe('script.js');
+    expect(built.dockerArgs).toContain(DEFAULT_SANDBOX_IMAGE);
+    expect(DEFAULT_SANDBOX_IMAGE).toBe('ghcr.io/ebonyhtx/ailora-sandbox:latest');
+
+    // The retired alpine image is never allowed by the default allowlist.
+    expect(() =>
+      buildHardenedDockerArgs(
+        { ...validReq, image: 'alpine:3.20' },
+        { dataHostDir: '/var/lib/ailora', allowedImages: [DEFAULT_SANDBOX_IMAGE] },
+      ),
+    ).toThrowError();
 
     expect(() =>
       buildHardenedDockerArgs(

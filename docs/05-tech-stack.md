@@ -43,7 +43,7 @@ ailora/
 │   ├── server/                 # Single-Brain Core (ailora-core):
 │   │                           #   src/interaction/   Gateway, auth, pairing, presence, One Agent Core, chat, composeState
 │   │                           #   src/orchestrator/  Durable Run engine, SOP/DAG, ConcurrentRunPool, watchdog
-│   │                           #   src/worker/        Peer agent runtime, 12 universal tools, skill catalog, external adapters
+│   │                           #   src/worker/        Peer agent runtime, canonical worker toolset, skill catalog, external adapters
 │   │                           #   src/watch/         Read-only acceptance inspection + footprint/goal projection
 │   │                           #   src/capabilities/  Host connectors, MCP client, sandbox-broker RPC, lazy browser CDP
 │   │                           #   src/steward/       Post-turn claims/sparks, Dreaming, Attention Triage, nightly GC

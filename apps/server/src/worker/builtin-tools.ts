@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -9,15 +9,25 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
-import { InteractionQuestionSchema } from '@ailora/protocol';
+import { DEFAULT_SANDBOX_IMAGE, InteractionQuestionSchema } from '@ailora/protocol';
 import { guessMimeType, isBlockedFsPath, resolveSafeDataPath } from '../config/workspace-fs.js';
 import { appendAuditLog, applyWorkerPlanUpdate, withImmediateTx } from '../db/index.js';
 import type { WorkerDeliverable, WorkerExecutionContext, WorkerTaskSpec } from './adapter.js';
+import {
+  bumpWorkspaceVersion,
+  computeToolIdempotencyKey,
+  getWorkspaceVersion,
+  loadReadHashes,
+  lookupToolIdempotency,
+  rememberToolIdempotency,
+  saveReadHashes,
+  sha256Hex,
+} from './run-state.js';
 import { readSkillFullText, saveCustomSkillPlaybook } from './skill-catalog.js';
 import { spillLargeToolOutput } from './tool-contracts.js';
 import { sanitizeBoardHtml, verifyInteractiveAppHtml } from './skills/interactive-app.js';
@@ -35,10 +45,6 @@ export interface ApplyPatchHunk {
 export interface FuzzyMatchResult {
   readonly content: string;
   readonly matchTier: 1 | 2 | 3 | 4;
-}
-
-function sha256Hex(text: string): string {
-  return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
 function findAllOccurrences(haystack: string, needle: string): number[] {
@@ -74,12 +80,13 @@ function normalizeIndent(lines: readonly string[]): string[] {
  * Four-tier fuzzy block matcher with strict ambiguity rejection:
  * Tier 1: Exact substring match
  * Tier 2: Line-trimmed match
- * Tier 3: Relative indentation-normalized match
- * Tier 4: Anchored head/tail line match (for >= 3-line hunks)
+ * Tier 3: Relative indentation-normalized match (fuzzy, requires explicit opt-in in edit)
+ * Tier 4: Anchored head/tail line match for >= 3-line hunks (fuzzy, explicit opt-in)
  */
 export function applyFuzzyPatchHunk(
   sourceText: string,
   hunk: ApplyPatchHunk,
+  options: { readonly allowFuzzy?: boolean | undefined } = {},
 ):
   | { readonly ok: true; readonly result: FuzzyMatchResult }
   | { readonly ok: false; readonly error: string } {
@@ -115,13 +122,13 @@ export function applyFuzzyPatchHunk(
     return { ok: false, error: 'Patch target not found in file.' };
   }
 
-  // Tier 2: Line-trimmed match
-  const trimmedTarget = tgt.lines.map((l) => l.trim());
+  // Tier 2: Line-level match (whole lines, trailing whitespace tolerant, indentation exact)
+  const trimmedTarget = tgt.lines.map((l) => l.trimEnd());
   const tier2Hits: number[] = [];
   for (let i = 0; i <= src.lines.length - n; i += 1) {
     let matched = true;
     for (let j = 0; j < n; j += 1) {
-      if (src.lines[i + j]!.trim() !== trimmedTarget[j]) {
+      if (src.lines[i + j]!.trimEnd() !== trimmedTarget[j]) {
         matched = false;
         break;
       }
@@ -134,6 +141,20 @@ export function applyFuzzyPatchHunk(
     return {
       ok: true,
       result: { content: nextLines.join(src.eol), matchTier: 2 },
+    };
+  }
+
+  if (options.allowFuzzy === false) {
+    if (tier2Hits.length > 1) {
+      return {
+        ok: false,
+        error: `Patch target matched ${tier2Hits.length} blocks after line-level trimming; include more surrounding context.`,
+      };
+    }
+    return {
+      ok: false,
+      error:
+        'Patch target did not match exact or line-level text. Set fuzzy=true to enable indentation-normalized/anchored fuzzy matching (returns a visible diff preview).',
     };
   }
 
@@ -311,6 +332,303 @@ function isPrivateOrLocalHostname(urlStr: string): boolean {
   }
 }
 
+export interface ParsedUnifiedHunk {
+  readonly oldStart: number;
+  readonly oldCount: number;
+  readonly newStart: number;
+  readonly newCount: number;
+  readonly lines: readonly { readonly kind: ' ' | '-' | '+'; readonly text: string }[];
+}
+
+export interface ParsedUnifiedFile {
+  readonly oldPath: string | null;
+  readonly newPath: string | null;
+  readonly hunks: readonly ParsedUnifiedHunk[];
+}
+
+function parseDiffPathHeader(raw: string): string | null {
+  const first = raw.trim().split(/\t/)[0]?.trim() ?? '';
+  if (!first) return null;
+  if (first === '/dev/null') return null;
+  const stripped = first.replace(/^(?:a|b)\//, '');
+  return stripped;
+}
+
+export function parseUnifiedDiff(
+  patch: string,
+  maxFiles = 16,
+):
+  | { readonly ok: true; readonly files: ParsedUnifiedFile[] }
+  | { readonly ok: false; readonly error: string } {
+  const rawLines = patch.replace(/\r\n/g, '\n').split('\n');
+  const files: Array<{
+    oldPath: string | null;
+    newPath: string | null;
+    hunks: ParsedUnifiedHunk[];
+  }> = [];
+  let currentFile: {
+    oldPath: string | null;
+    newPath: string | null;
+    hunks: ParsedUnifiedHunk[];
+  } | null = null;
+  let currentHunk: {
+    oldStart: number;
+    oldCount: number;
+    newStart: number;
+    newCount: number;
+    lines: Array<{ kind: ' ' | '-' | '+'; text: string }>;
+    oldSeen: number;
+    newSeen: number;
+  } | null = null;
+
+  const finalizeHunk = (): string | null => {
+    if (!currentHunk) return null;
+    const h = currentHunk;
+    currentHunk = null;
+    if (h.oldSeen !== h.oldCount || h.newSeen !== h.newCount) {
+      return `Hunk header counts mismatch (expected -${h.oldCount}/+${h.newCount}, got -${h.oldSeen}/+${h.newSeen}).`;
+    }
+    currentFile?.hunks.push({
+      oldStart: h.oldStart,
+      oldCount: h.oldCount,
+      newStart: h.newStart,
+      newCount: h.newCount,
+      lines: h.lines,
+    });
+    return null;
+  };
+
+  let idx = 0;
+  while (idx < rawLines.length) {
+    const line = rawLines[idx] ?? '';
+    if (line.startsWith('--- ') && (rawLines[idx + 1] ?? '').startsWith('+++ ')) {
+      const hunkErr = finalizeHunk();
+      if (hunkErr) return { ok: false, error: hunkErr };
+      const oldPath = parseDiffPathHeader(line.slice(4));
+      const newPath = parseDiffPathHeader((rawLines[idx + 1] ?? '').slice(4));
+      if (!oldPath && !newPath) {
+        return { ok: false, error: 'Patch file header has neither old nor new path.' };
+      }
+      if (files.length >= maxFiles) {
+        return { ok: false, error: `Patch exceeds maximum ${maxFiles} files.` };
+      }
+      currentFile = { oldPath, newPath, hunks: [] };
+      files.push(currentFile);
+      idx += 2;
+      continue;
+    }
+    if (line.startsWith('diff --git ')) {
+      const hunkErr = finalizeHunk();
+      if (hunkErr) return { ok: false, error: hunkErr };
+      currentFile = null;
+      idx += 1;
+      continue;
+    }
+    const hunkHeader = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (hunkHeader) {
+      const hunkErr = finalizeHunk();
+      if (hunkErr) return { ok: false, error: hunkErr };
+      if (!currentFile) {
+        return { ok: false, error: 'Patch hunk appeared before any ---/+++ file header.' };
+      }
+      currentHunk = {
+        oldStart: Number(hunkHeader[1]),
+        oldCount: hunkHeader[2] !== undefined ? Number(hunkHeader[2]) : 1,
+        newStart: Number(hunkHeader[3]),
+        newCount: hunkHeader[4] !== undefined ? Number(hunkHeader[4]) : 1,
+        lines: [],
+        oldSeen: 0,
+        newSeen: 0,
+      };
+      idx += 1;
+      continue;
+    }
+    if (!currentHunk) {
+      idx += 1;
+      continue;
+    }
+    if (line.startsWith('\\')) {
+      idx += 1;
+      continue;
+    }
+    if (line.startsWith(' ')) {
+      currentHunk.lines.push({ kind: ' ', text: line.slice(1) });
+      currentHunk.oldSeen += 1;
+      currentHunk.newSeen += 1;
+      idx += 1;
+      continue;
+    }
+    if (line.startsWith('-')) {
+      currentHunk.lines.push({ kind: '-', text: line.slice(1) });
+      currentHunk.oldSeen += 1;
+      idx += 1;
+      continue;
+    }
+    if (line.startsWith('+')) {
+      currentHunk.lines.push({ kind: '+', text: line.slice(1) });
+      currentHunk.newSeen += 1;
+      idx += 1;
+      continue;
+    }
+    if (line === '' && idx === rawLines.length - 1) {
+      const hunkErr = finalizeHunk();
+      if (hunkErr) return { ok: false, error: hunkErr };
+      idx += 1;
+      continue;
+    }
+    if (line.startsWith('Binary files ') || line.startsWith('GIT binary patch')) {
+      return { ok: false, error: 'Binary patches are not supported by apply_patch.' };
+    }
+    return { ok: false, error: `Unexpected patch line: "${line.slice(0, 120)}"` };
+  }
+  const hunkErr = finalizeHunk();
+  if (hunkErr) return { ok: false, error: hunkErr };
+  if (files.length === 0) return { ok: false, error: 'Patch contained no file hunks.' };
+  for (const file of files) {
+    if (file.hunks.length === 0) {
+      return { ok: false, error: 'Patch file header contained no hunks.' };
+    }
+    if (file.oldPath && !file.newPath) {
+      return {
+        ok: false,
+        error: 'File deletion patches are not supported; edit the file instead.',
+      };
+    }
+  }
+  return { ok: true, files };
+}
+
+export function applyUnifiedHunksToContent(
+  originalText: string,
+  hunks: readonly ParsedUnifiedHunk[],
+):
+  { readonly ok: true; readonly content: string } | { readonly ok: false; readonly error: string } {
+  const eol = originalText.includes('\r\n') ? '\r\n' : '\n';
+  const hasTrailingNewline = originalText.endsWith('\n');
+  const working =
+    originalText.length === 0 ? [] : originalText.replace(/\r?\n$/, '').split(/\r?\n/);
+  let offset = 0;
+  for (let hunkIdx = 0; hunkIdx < hunks.length; hunkIdx += 1) {
+    const hunk = hunks[hunkIdx]!;
+    const oldBlock = hunk.lines.filter((l) => l.kind !== '+').map((l) => l.text);
+    const newBlock = hunk.lines.filter((l) => l.kind !== '-').map((l) => l.text);
+    if (oldBlock.length !== hunk.oldCount) {
+      return { ok: false, error: `Hunk #${hunkIdx + 1} old line count mismatch.` };
+    }
+    const expectedStart = Math.max(0, hunk.oldStart <= 0 ? 0 : hunk.oldStart - 1 + offset);
+    let hit = -1;
+    if (oldBlock.length === 0) {
+      hit = Math.min(expectedStart, working.length);
+    } else {
+      const matchesAt = (pos: number): boolean =>
+        pos >= 0 &&
+        pos + oldBlock.length <= working.length &&
+        oldBlock.every((line, i) => working[pos + i] === line);
+      if (matchesAt(expectedStart)) {
+        hit = expectedStart;
+      } else {
+        const hits: number[] = [];
+        for (let pos = 0; pos + oldBlock.length <= working.length; pos += 1) {
+          if (matchesAt(pos)) hits.push(pos);
+        }
+        if (hits.length === 1) {
+          hit = hits[0]!;
+        } else if (hits.length > 1) {
+          return {
+            ok: false,
+            error: `Hunk #${hunkIdx + 1} matched ${hits.length} locations; include more context.`,
+          };
+        } else {
+          return {
+            ok: false,
+            error: `Hunk #${hunkIdx + 1} context did not match the file exactly.`,
+          };
+        }
+      }
+    }
+    working.splice(hit, oldBlock.length, ...newBlock);
+    offset += newBlock.length - oldBlock.length;
+  }
+  if (working.length === 0) return { ok: true, content: '' };
+  const joining = working.join(eol);
+  const content = hasTrailingNewline || originalText.length === 0 ? `${joining}${eol}` : joining;
+  return { ok: true, content };
+}
+
+function buildEditDiffPreview(
+  relPath: string,
+  hunks: readonly ApplyPatchHunk[],
+  tiers: readonly number[],
+): string {
+  const normalized = relPath.replace(/^\/+/, '');
+  const lines = [`--- a/${normalized}`, `+++ b/${normalized}`];
+  hunks.forEach((hunk, idx) => {
+    const tier = tiers[idx] ?? 1;
+    lines.push(`@@ hunk ${idx + 1} (tier ${tier}) @@`);
+    for (const line of hunk.target.split(/\r?\n/)) lines.push(`-${line}`);
+    for (const line of hunk.replacement.split(/\r?\n/)) lines.push(`+${line}`);
+  });
+  return lines.join('\n');
+}
+
+function resolveWorkspaceFileStrict(
+  workspaceDir: string,
+  dataDir: string,
+  workspaceSubdir: string,
+  rawPath: string,
+):
+  | {
+      readonly ok: true;
+      readonly absPath: string;
+      readonly relToWorkspace: string;
+      readonly relPosix: string;
+    }
+  | { readonly ok: false; readonly error: string } {
+  const cleaned = rawPath.replace(/\\/g, '/').trim();
+  if (!cleaned || cleaned.startsWith('/') || /^[a-zA-Z]:/.test(cleaned)) {
+    return { ok: false, error: 'Patch paths must be workspace-relative.' };
+  }
+  if (cleaned.split('/').includes('..')) {
+    return { ok: false, error: 'Patch paths must not traverse outside the workspace.' };
+  }
+  const resolved = resolveWorkerFile(dataDir, workspaceSubdir, cleaned);
+  const rel = relative(workspaceDir, resolved.absPath).replace(/\\/g, '/');
+  if (!rel || rel.startsWith('..') || rel.split('/').includes('..')) {
+    return { ok: false, error: 'Patch path escapes the task workspace.' };
+  }
+  return { ok: true, absPath: resolved.absPath, relToWorkspace: rel, relPosix: resolved.relPosix };
+}
+
+async function runGitCommand(
+  cwd: string,
+  args: readonly string[],
+  timeoutMs = 15_000,
+): Promise<
+  | { readonly ok: true; readonly stdout: string; readonly stderr: string }
+  | { readonly ok: false; readonly error: string; readonly stdout: string; readonly stderr: string }
+> {
+  try {
+    const res = await execFileAsync('git', ['-C', cwd, ...args], {
+      cwd,
+      timeout: timeoutMs,
+      maxBuffer: 2 * 1024 * 1024,
+      env: { ...buildScrubbedEnv(), GIT_TERMINAL_PROMPT: '0' },
+    });
+    return { ok: true, stdout: res.stdout, stderr: res.stderr };
+  } catch (err) {
+    const errObj = err as {
+      stdout?: string;
+      stderr?: string;
+      message?: string;
+      code?: number | string;
+    };
+    const stdout = typeof errObj.stdout === 'string' ? errObj.stdout : '';
+    const stderr = typeof errObj.stderr === 'string' ? errObj.stderr : '';
+    const detail = stderr.trim() || errObj.message || 'git command failed';
+    return { ok: false, error: detail, stdout, stderr };
+  }
+}
+
 export interface WorkerToolsSessionState {
   readonly readHashes: Map<string, string>;
   readonly writtenPaths: Set<string>;
@@ -320,7 +638,9 @@ export interface WorkerToolsSessionState {
 }
 
 /**
- * Constructs the 12 universal core tools + `finish` for Ailora's built-in General Worker Agent.
+ * Constructs Ailora's canonical built-in worker toolset: workspace file tools,
+ * structured code tools (`git_status` / `git_diff` / `apply_patch`), sandbox shell,
+ * web/MCP/browser tools, plan/steering coordination and `finish`.
  */
 export function createBuiltinWorkerTools(
   spec: WorkerTaskSpec,
@@ -330,11 +650,46 @@ export function createBuiltinWorkerTools(
   mkdirSync(workspaceDir, { recursive: true });
 
   const state: WorkerToolsSessionState = {
-    readHashes: new Map<string, string>(),
+    readHashes: loadReadHashes(ctx.db, spec.runId),
     writtenPaths: new Set<string>(),
     deliverables: [],
     finishSummary: null,
     finishAccepted: false,
+  };
+
+  const persistReadHashes = (): void => {
+    saveReadHashes(ctx.db, spec.runId, state.readHashes);
+  };
+
+  const toolIdemKey = (
+    toolName: string,
+    explicitKey: string | undefined,
+    material: unknown,
+  ): string =>
+    computeToolIdempotencyKey({
+      runId: spec.runId,
+      tool: toolName,
+      ...(explicitKey ? { explicitKey } : {}),
+      material,
+    });
+
+  const cachedIdempotentResult = (
+    key: string,
+    stillValid: (cached: Record<string, unknown>) => boolean = () => true,
+  ): Record<string, unknown> | null => {
+    const lookup = lookupToolIdempotency(ctx.db, spec.runId, key);
+    if (!lookup.hit || !lookup.result || typeof lookup.result !== 'object') return null;
+    const cached = lookup.result as Record<string, unknown>;
+    if (!stillValid(cached)) return null;
+    return { ...cached, idempotent_replay: true };
+  };
+
+  const rememberIdempotentResult = (
+    key: string,
+    toolName: string,
+    result: Record<string, unknown>,
+  ): void => {
+    rememberToolIdempotency(ctx.db, spec.runId, key, toolName, result);
   };
 
   const startStep = (
@@ -456,6 +811,7 @@ export function createBuiltinWorkerTools(
         const rawText = buf.toString('utf8');
         const hash = sha256Hex(rawText);
         state.readHashes.set(resolved.relPosix, hash);
+        persistReadHashes();
 
         const allLines = rawText.split(/\r?\n/);
         const s = Math.max(1, start_line ?? 1);
@@ -494,14 +850,25 @@ export function createBuiltinWorkerTools(
 
     write: tool({
       description:
-        'Write or overwrite a file atomically inside the task workspace or deliverables.',
+        'Write or overwrite a file atomically inside the task workspace or deliverables. Existing files require a prior read unless `expected_hash` matches the current disk hash or `overwrite: true` is explicit.',
       inputSchema: z.object({
         path: z.string().min(1),
         content: z.string(),
         artifact_title: z.string().max(160).optional(),
         publish_to_collection: z.boolean().optional(),
+        expected_hash: z.string().optional(),
+        overwrite: z.boolean().optional(),
+        idempotency_key: z.string().min(1).max(128).optional(),
       }),
-      execute: async ({ path, content, artifact_title, publish_to_collection }) => {
+      execute: async ({
+        path,
+        content,
+        artifact_title,
+        publish_to_collection,
+        expected_hash,
+        overwrite,
+        idempotency_key,
+      }) => {
         if (path.trim().toLowerCase().startsWith('skill:')) {
           const slug = path.trim().slice('skill:'.length).trim();
           const saved = saveCustomSkillPlaybook({
@@ -528,29 +895,42 @@ export function createBuiltinWorkerTools(
           );
           return { ok: true, path: `skill:${slug}`, saved: true };
         }
+        const resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, path);
+        const newHash = sha256Hex(content);
+        const idemKey = toolIdemKey('write', idempotency_key, {
+          path: resolved.relPosix,
+          content_hash: newHash,
+        });
+        const replayed = cachedIdempotentResult(idemKey, (cached) => {
+          if (!existsSync(resolved.absPath)) return false;
+          if (typeof cached['content_hash'] !== 'string') return true;
+          return sha256Hex(readFileSync(resolved.absPath, 'utf8')) === cached['content_hash'];
+        });
+        if (replayed) return replayed;
+
         const sid = startStep(`正在写入 ${path}`, 'worker.write', `正在写入 \`${path}\`…`, {
           path,
         });
-        const resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, path);
         if (existsSync(resolved.absPath) && statSync(resolved.absPath).isFile()) {
           const priorHash = state.readHashes.get(resolved.relPosix);
           const diskHash = sha256Hex(readFileSync(resolved.absPath, 'utf8'));
-          if (!priorHash) {
+          const expectedMatches = Boolean(expected_hash && expected_hash === diskHash);
+          if (expected_hash && !expectedMatches) {
             endStep(
               sid,
               `写入 ${path}`,
               'worker.write',
               false,
-              `安全防误写：请先用 \`read\` 读取 \`${resolved.relPosix}\` 最新内容，再决定覆写。`,
-              { path, unread: true },
-              { path, unread: true },
+              `expected_hash 与 \`${resolved.relPosix}\` 当前内容不一致，已中止写入。`,
+              { path, stale: true },
+              { path, stale: true },
             );
             return {
               ok: false,
-              error: `Read-before-overwrite guard: "${resolved.relPosix}" already exists. Read it with \`read\` first before overwriting.`,
+              error: `expected_hash mismatch on "${resolved.relPosix}". Re-read the latest file before overwriting.`,
             };
           }
-          if (priorHash !== diskHash) {
+          if (priorHash !== undefined && priorHash !== diskHash && !expectedMatches) {
             endStep(
               sid,
               `写入 ${path}`,
@@ -565,11 +945,28 @@ export function createBuiltinWorkerTools(
               error: `Stale-read guard: "${resolved.relPosix}" changed on disk since you last read it. Re-read the latest file before overwriting.`,
             };
           }
+          const readable = priorHash !== undefined && priorHash === diskHash;
+          if (!readable && !expectedMatches && overwrite !== true) {
+            endStep(
+              sid,
+              `写入 ${path}`,
+              'worker.write',
+              false,
+              `安全防误写：请先用 \`read\` 读取 \`${resolved.relPosix}\` 最新内容，再决定覆写（或提供匹配的 expected_hash / explicit overwrite）。`,
+              { path, unread: true },
+              { path, unread: true },
+            );
+            return {
+              ok: false,
+              error: `Read-before-overwrite guard: "${resolved.relPosix}" already exists. Read it with \`read\` first before overwriting.`,
+            };
+          }
         }
         atomicWriteUtf8(resolved.absPath, content);
-        const newHash = sha256Hex(content);
         state.readHashes.set(resolved.relPosix, newHash);
         state.writtenPaths.add(resolved.relPosix);
+        persistReadHashes();
+        bumpWorkspaceVersion(ctx.db, spec.runId);
 
         const mimeType = guessMimeType(resolved.absPath);
         const bytes = Buffer.byteLength(content, 'utf8');
@@ -611,22 +1008,26 @@ export function createBuiltinWorkerTools(
           { path, bytes, libraryItemId: publishedLibItemId },
           { path },
         );
-        return {
+        const result = {
           ok: true,
           path: resolved.relPosix,
           bytes,
           content_hash: newHash,
           ...(publishedLibItemId ? { published_library_item_id: publishedLibItemId } : {}),
         };
+        rememberIdempotentResult(idemKey, 'write', result);
+        return result;
       },
     }),
 
     edit: tool({
       description:
-        'Apply surgical multi-hunk edits (`apply_patch` 4-tier fuzzy matching) with preflight checks and atomic rollback.',
+        'Apply surgical multi-hunk edits with preflight checks and atomic rollback. Defaults to exact/line-level matching; set `fuzzy: true` to allow indentation-normalized/anchored fuzzy matching (returns a visible diff preview).',
       inputSchema: z.object({
         path: z.string().min(1),
         expected_hash: z.string().optional(),
+        fuzzy: z.boolean().default(false),
+        idempotency_key: z.string().min(1).max(128).optional(),
         hunks: z
           .array(
             z.object({
@@ -637,14 +1038,27 @@ export function createBuiltinWorkerTools(
           .min(1)
           .max(24),
       }),
-      execute: async ({ path, expected_hash, hunks }) => {
+      execute: async ({ path, expected_hash, fuzzy = false, idempotency_key, hunks }) => {
+        const resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, path);
+        const idemKey = toolIdemKey('edit', idempotency_key, {
+          path: resolved.relPosix,
+          ...(expected_hash ? { expected_hash } : {}),
+          fuzzy,
+          hunks,
+        });
+        const replayed = cachedIdempotentResult(idemKey, (cached) => {
+          if (!existsSync(resolved.absPath)) return false;
+          if (typeof cached['content_hash'] !== 'string') return true;
+          return sha256Hex(readFileSync(resolved.absPath, 'utf8')) === cached['content_hash'];
+        });
+        if (replayed) return replayed;
+
         const sid = startStep(
           `正在编辑 ${path}`,
           'worker.edit',
           `计划修订 \`${path}\`（${hunks.length} 处）。`,
           { path },
         );
-        const resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, path);
         if (!existsSync(resolved.absPath)) {
           endStep(
             sid,
@@ -660,7 +1074,23 @@ export function createBuiltinWorkerTools(
         const originalText = readFileSync(resolved.absPath, 'utf8');
         const actualHash = sha256Hex(originalText);
         const priorHash = state.readHashes.get(resolved.relPosix);
-        if (!priorHash) {
+        const expectedMatches = Boolean(expected_hash && expected_hash === actualHash);
+        if (expected_hash && !expectedMatches) {
+          endStep(
+            sid,
+            `编辑 ${path}`,
+            'worker.edit',
+            false,
+            `文件内容已发生变化，已中止覆写以确保安全。`,
+            { path, stale: true },
+            { path, stale: true },
+          );
+          return {
+            ok: false,
+            error: `Content hash mismatch on ${resolved.relPosix}. Read latest file before editing.`,
+          };
+        }
+        if (!priorHash && !expectedMatches) {
           endStep(
             sid,
             `编辑 ${path}`,
@@ -675,7 +1105,7 @@ export function createBuiltinWorkerTools(
             error: `Read-before-edit guard: "${resolved.relPosix}" has not been read in this task yet. Read the latest file first.`,
           };
         }
-        if (priorHash !== actualHash || (expected_hash && expected_hash !== actualHash)) {
+        if (priorHash && priorHash !== actualHash) {
           endStep(
             sid,
             `编辑 ${path}`,
@@ -695,7 +1125,9 @@ export function createBuiltinWorkerTools(
         let working = originalText;
         const tiersUsed: number[] = [];
         for (let idx = 0; idx < hunks.length; idx += 1) {
-          const applied = applyFuzzyPatchHunk(working, hunks[idx]!);
+          const applied = applyFuzzyPatchHunk(working, hunks[idx]!, {
+            allowFuzzy: fuzzy === true,
+          });
           if (!applied.ok) {
             endStep(
               sid,
@@ -734,22 +1166,363 @@ export function createBuiltinWorkerTools(
         const newHash = sha256Hex(working);
         state.readHashes.set(resolved.relPosix, newHash);
         state.writtenPaths.add(resolved.relPosix);
+        persistReadHashes();
+        bumpWorkspaceVersion(ctx.db, spec.runId);
+        const workspaceRelative = relative(workspaceDir, resolved.absPath).replace(/\\/g, '/');
+        const diff = buildEditDiffPreview(
+          workspaceRelative.startsWith('..') ? resolved.relPosix : workspaceRelative,
+          hunks.map((hunk) => ({ target: hunk.target, replacement: hunk.replacement })),
+          tiersUsed,
+        );
+        const fuzzyUsed = tiersUsed.some((tier) => tier >= 3);
         endStep(
           sid,
           `编辑 ${path}`,
           'worker.edit',
           true,
-          `已精准完成 \`${resolved.relPosix}\` 的 ${hunks.length} 处修订。`,
-          { path, hunks: hunks.length },
+          `已精准完成 \`${resolved.relPosix}\` 的 ${hunks.length} 处修订${fuzzyUsed ? `（fuzzy 匹配层 ${tiersUsed.join('/')}）` : ''}。\n\n\`\`\`diff\n${diff.slice(0, 1200)}\n\`\`\``,
+          { path, hunks: hunks.length, fuzzyUsed },
           { path, hunks: hunks.length },
         );
-        return {
+        const result = {
           ok: true,
           path: resolved.relPosix,
           hunks_applied: hunks.length,
           match_tiers: tiersUsed,
+          fuzzy_used: fuzzyUsed,
+          diff,
           content_hash: newHash,
         };
+        rememberIdempotentResult(idemKey, 'edit', result);
+        return result;
+      },
+    }),
+
+    git_status: tool({
+      description:
+        'Inspect the task workspace git branch and working tree status (read-only). Returns branch, clean flag and changed/untracked paths.',
+      inputSchema: z.object({}),
+      execute: async () => {
+        const sid = startStep('正在查看仓库状态', 'worker.git_status', '读取 git 状态…');
+        const res = await runGitCommand(workspaceDir, ['status', '--porcelain=v1', '-b']);
+        if (!res.ok) {
+          endStep(
+            sid,
+            '查看仓库状态',
+            'worker.git_status',
+            false,
+            `无法读取 git 状态：${res.error}`,
+            {},
+            {},
+          );
+          return { ok: false, error: res.error };
+        }
+        const lines = res.stdout.split(/\r?\n/).filter((line) => line.length > 0);
+        let branch: string | null = null;
+        const changes: Array<{ status: string; path: string }> = [];
+        for (const line of lines) {
+          if (line.startsWith('## ')) {
+            branch = line.slice(3).trim();
+          } else if (line.length >= 3) {
+            changes.push({ status: line.slice(0, 2), path: line.slice(3).trim() });
+          }
+        }
+        endStep(
+          sid,
+          '查看仓库状态',
+          'worker.git_status',
+          true,
+          `分支：${branch ?? '未知'}，变更 ${changes.length} 项。`,
+          { branch, count: changes.length },
+          { branch },
+        );
+        return { ok: true, branch, clean: changes.length === 0, changes };
+      },
+    }),
+
+    git_diff: tool({
+      description:
+        'Read a bounded unified git diff for the task workspace (read-only). Optionally filter by workspace-relative path and staged changes.',
+      inputSchema: z.object({
+        path: z.string().min(1).optional(),
+        staged: z.boolean().default(false),
+        context_lines: z.number().int().min(0).max(12).default(3),
+      }),
+      execute: async ({ path, staged = false, context_lines = 3 }) => {
+        const sid = startStep('正在读取代码差异', 'worker.git_diff', '生成 git diff…');
+        const args = ['diff', '--no-color', `--unified=${context_lines}`];
+        if (staged) args.push('--cached');
+        if (path) {
+          const resolved = resolveWorkspaceFileStrict(
+            workspaceDir,
+            ctx.dataDir,
+            spec.workspaceSubdir,
+            path,
+          );
+          if (!resolved.ok) {
+            endStep(
+              sid,
+              '读取代码差异',
+              'worker.git_diff',
+              false,
+              resolved.error,
+              { path },
+              { path },
+            );
+            return { ok: false, error: resolved.error };
+          }
+          args.push('--', resolved.relToWorkspace);
+        }
+        const res = await runGitCommand(workspaceDir, args);
+        if (!res.ok) {
+          endStep(
+            sid,
+            '读取代码差异',
+            'worker.git_diff',
+            false,
+            `读取差异失败：${res.error}`,
+            { path },
+            { path },
+          );
+          return { ok: false, error: res.error };
+        }
+        const budgeted = spillLargeToolOutput({
+          dataDir: ctx.dataDir,
+          runId: spec.runId,
+          toolName: 'git_diff',
+          content: res.stdout,
+        });
+        endStep(
+          sid,
+          '读取代码差异',
+          'worker.git_diff',
+          true,
+          budgeted.text.trim()
+            ? `已生成差异（${budgeted.text.length} 字符${budgeted.spilled ? '，完整内容已落盘' : ''}）。`
+            : '当前没有差异。',
+          { staged, context_lines, ...(path ? { path } : {}) },
+          { staged, path },
+        );
+        return {
+          ok: true,
+          diff: budgeted.text,
+          spilled: budgeted.spilled,
+          ...(budgeted.spillRelPath ? { spill_path: budgeted.spillRelPath } : {}),
+        };
+      },
+    }),
+
+    apply_patch: tool({
+      description:
+        'Apply a unified diff patch to files inside the task workspace. Exact/line-level context matching, read-hash guard, atomic multi-file write with rollback, optional dry_run preview.',
+      inputSchema: z.object({
+        patch: z.string().min(1).max(200_000),
+        dry_run: z.boolean().default(false),
+        expected_hashes: z.record(z.string()).optional(),
+        idempotency_key: z.string().min(1).max(128).optional(),
+      }),
+      execute: async ({ patch, dry_run = false, expected_hashes, idempotency_key }) => {
+        const sid = startStep(
+          '正在应用补丁',
+          'worker.apply_patch',
+          `准备应用补丁（${patch.length} 字符）。`,
+        );
+        const parsed = parseUnifiedDiff(patch);
+        if (!parsed.ok) {
+          endStep(sid, '应用补丁', 'worker.apply_patch', false, parsed.error, {}, {});
+          return { ok: false, error: parsed.error };
+        }
+
+        const targets: Array<{
+          readonly relPosix: string;
+          readonly relToWorkspace: string;
+          readonly absPath: string;
+          readonly hunks: ParsedUnifiedHunk[];
+          readonly isNewFile: boolean;
+          originalText: string;
+          nextText: string;
+        }> = [];
+        const seenPaths = new Set<string>();
+        for (const file of parsed.files) {
+          const rawPath = file.newPath ?? file.oldPath;
+          if (!rawPath) {
+            const msg = 'Patch file has no target path.';
+            endStep(sid, '应用补丁', 'worker.apply_patch', false, msg, {}, {});
+            return { ok: false, error: msg };
+          }
+          const ws = resolveWorkspaceFileStrict(
+            workspaceDir,
+            ctx.dataDir,
+            spec.workspaceSubdir,
+            rawPath,
+          );
+          if (!ws.ok) {
+            endStep(sid, '应用补丁', 'worker.apply_patch', false, ws.error, {}, {});
+            return { ok: false, error: ws.error };
+          }
+          if (seenPaths.has(ws.relPosix)) {
+            const msg = `Patch modifies "${ws.relToWorkspace}" more than once.`;
+            endStep(sid, '应用补丁', 'worker.apply_patch', false, msg, {}, {});
+            return { ok: false, error: msg };
+          }
+          seenPaths.add(ws.relPosix);
+          targets.push({
+            relPosix: ws.relPosix,
+            relToWorkspace: ws.relToWorkspace,
+            absPath: ws.absPath,
+            hunks: [...file.hunks],
+            isNewFile: file.oldPath === null,
+            originalText: '',
+            nextText: '',
+          });
+        }
+
+        const idemKey = toolIdemKey('apply_patch', idempotency_key, {
+          patch,
+          dry_run,
+        });
+        if (!dry_run) {
+          const replayed = cachedIdempotentResult(idemKey, (cached) => {
+            const cachedFiles = Array.isArray(cached['files'])
+              ? (cached['files'] as Array<{ path?: unknown; content_hash?: unknown }>)
+              : [];
+            if (cachedFiles.length === 0) return false;
+            for (const item of cachedFiles) {
+              if (typeof item.path !== 'string') return false;
+              const target = targets.find(
+                (t) => t.relPosix === item.path || `/${t.relToWorkspace}` === item.path,
+              );
+              if (!target || !existsSync(target.absPath)) return false;
+              if (
+                typeof item.content_hash === 'string' &&
+                sha256Hex(readFileSync(target.absPath, 'utf8')) !== item.content_hash
+              ) {
+                return false;
+              }
+            }
+            return true;
+          });
+          if (replayed) return replayed;
+        }
+
+        // Preflight every file in memory; never partially mutate on error.
+        for (const target of targets) {
+          const exists = existsSync(target.absPath) && statSync(target.absPath).isFile();
+          if (target.isNewFile && exists) {
+            const msg = `New-file patch target "${target.relToWorkspace}" already exists.`;
+            endStep(sid, '应用补丁', 'worker.apply_patch', false, msg, {}, {});
+            return { ok: false, error: msg };
+          }
+          if (!target.isNewFile && !exists) {
+            const msg = `Patch target "${target.relToWorkspace}" does not exist.`;
+            endStep(sid, '应用补丁', 'worker.apply_patch', false, msg, {}, {});
+            return { ok: false, error: msg };
+          }
+          target.originalText = exists ? readFileSync(target.absPath, 'utf8') : '';
+          if (exists) {
+            const actualHash = sha256Hex(target.originalText);
+            const expected =
+              expected_hashes?.[target.relToWorkspace] ??
+              expected_hashes?.[`/${target.relToWorkspace}`] ??
+              expected_hashes?.[target.relPosix] ??
+              expected_hashes?.[target.relPosix.replace(/^\//, '')];
+            if (expected && expected !== actualHash) {
+              const msg = `expected_hash mismatch for "${target.relToWorkspace}".`;
+              endStep(sid, '应用补丁', 'worker.apply_patch', false, msg, {}, {});
+              return { ok: false, error: msg };
+            }
+            const priorHash = state.readHashes.get(target.relPosix);
+            const expectedMatches = Boolean(expected && expected === actualHash);
+            if (!priorHash && !expectedMatches) {
+              const msg = `Read-before-apply guard: read "${target.relToWorkspace}" first or pass expected_hashes.`;
+              endStep(sid, '应用补丁', 'worker.apply_patch', false, msg, {}, {});
+              return { ok: false, error: msg };
+            }
+            if (priorHash && priorHash !== actualHash && !expectedMatches) {
+              const msg = `Stale-read guard: "${target.relToWorkspace}" changed on disk since last read.`;
+              endStep(sid, '应用补丁', 'worker.apply_patch', false, msg, {}, {});
+              return { ok: false, error: msg };
+            }
+          }
+          const applied = applyUnifiedHunksToContent(target.originalText, target.hunks);
+          if (!applied.ok) {
+            const msg = `${target.relToWorkspace}: ${applied.error}`;
+            endStep(sid, '应用补丁', 'worker.apply_patch', false, msg, {}, {});
+            return { ok: false, error: msg };
+          }
+          target.nextText = applied.content;
+        }
+
+        const fileSummaries = targets.map((target) => ({
+          path: target.relPosix,
+          workspace_path: target.relToWorkspace,
+          hunks: target.hunks.length,
+          bytes: Buffer.byteLength(target.nextText, 'utf8'),
+          content_hash: sha256Hex(target.nextText),
+        }));
+
+        if (dry_run) {
+          endStep(
+            sid,
+            '预览补丁',
+            'worker.apply_patch',
+            true,
+            `补丁可干净应用（${targets.length} 个文件），本次仅预览未写入。`,
+            { dryRun: true, files: targets.map((t) => t.relToWorkspace) },
+            { files: targets.length },
+          );
+          return {
+            ok: true,
+            dry_run: true,
+            files: fileSummaries,
+            diff: patch.slice(0, 8_000),
+          };
+        }
+
+        const written: Array<{ readonly target: (typeof targets)[number] }> = [];
+        try {
+          for (const target of targets) {
+            atomicWriteUtf8(target.absPath, target.nextText);
+            written.push({ target });
+          }
+        } catch (err) {
+          for (const item of written.reverse()) {
+            try {
+              atomicWriteUtf8(item.target.absPath, item.target.originalText);
+            } catch {
+              // Best-effort rollback of earlier files.
+            }
+          }
+          const msg =
+            err instanceof Error ? err.message : 'Atomic patch write failed; rolled back.';
+          endStep(sid, '应用补丁', 'worker.apply_patch', false, `写入失败，已回滚：${msg}`, {}, {});
+          return { ok: false, error: msg };
+        }
+
+        for (const target of targets) {
+          const hash = sha256Hex(target.nextText);
+          state.readHashes.set(target.relPosix, hash);
+          state.writtenPaths.add(target.relPosix);
+        }
+        persistReadHashes();
+        bumpWorkspaceVersion(ctx.db, spec.runId);
+        endStep(
+          sid,
+          '应用补丁',
+          'worker.apply_patch',
+          true,
+          `已应用补丁：${targets.length} 个文件（${targets.map((t) => t.relToWorkspace).join('、')}）。`,
+          { files: targets.map((t) => t.relToWorkspace) },
+          { files: targets.map((t) => t.relToWorkspace) },
+        );
+        const result = {
+          ok: true,
+          dry_run: false,
+          files: fileSummaries,
+          diff: patch.slice(0, 8_000),
+        };
+        rememberIdempotentResult(idemKey, 'apply_patch', result);
+        return result;
       },
     }),
 
@@ -886,8 +1659,16 @@ export function createBuiltinWorkerTools(
         command: z.string().min(1).max(4000),
         timeout_sec: z.number().int().min(1).max(120).default(30),
         approval_id: z.string().optional(),
+        idempotency_key: z.string().min(1).max(128).optional(),
       }),
-      execute: async ({ command, timeout_sec, approval_id }) => {
+      execute: async ({ command, timeout_sec, approval_id, idempotency_key }) => {
+        const idemKey = toolIdemKey('shell', idempotency_key, {
+          command,
+          timeout_sec,
+          workspace_version: getWorkspaceVersion(ctx.db, spec.runId),
+        });
+        const replayed = cachedIdempotentResult(idemKey);
+        if (replayed) return replayed;
         const sid = startStep(
           '正在运行命令',
           'worker.shell',
@@ -900,7 +1681,7 @@ export function createBuiltinWorkerTools(
               {
                 job_id: `job_${randomUUID().slice(0, 12)}`,
                 run_id: spec.runId,
-                image: 'alpine:3.20',
+                image: ctx.sandboxImage ?? DEFAULT_SANDBOX_IMAGE,
                 command: ['/bin/sh', '-lc', command],
                 env_safe: {},
                 timeout_ms: timeout_sec * 1000,
@@ -930,12 +1711,14 @@ export function createBuiltinWorkerTools(
               { command, exitCode: job.exit_code },
               { command },
             );
-            return {
+            const result = {
               ok,
               exit_code: job.exit_code,
               output: budgeted.text,
               ...(budgeted.spillRelPath ? { spill_path: budgeted.spillRelPath } : {}),
             };
+            if (ok) rememberIdempotentResult(idemKey, 'shell', result);
+            return result;
           } catch (err) {
             const msg = err instanceof Error ? err.message : 'Sandbox exec failed';
             endStep(
@@ -1004,12 +1787,14 @@ export function createBuiltinWorkerTools(
             { command, exitCode: 0 },
             { command },
           );
-          return {
+          const result = {
             ok: true,
             exit_code: 0,
             output: budgeted.text,
             ...(budgeted.spillRelPath ? { spill_path: budgeted.spillRelPath } : {}),
           };
+          rememberIdempotentResult(idemKey, 'shell', result);
+          return result;
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Command execution failed';
           endStep(
@@ -1226,8 +2011,9 @@ export function createBuiltinWorkerTools(
         tool_name: z.string().min(1),
         args: z.record(z.unknown()).default({}),
         approval_id: z.string().optional(),
+        idempotency_key: z.string().min(1).max(128).optional(),
       }),
-      execute: async ({ server_name, tool_name, args, approval_id }) => {
+      execute: async ({ server_name, tool_name, args, approval_id, idempotency_key }) => {
         const srv = ctx.db
           .prepare('SELECT id, name, enabled FROM mcp_servers WHERE name = ? AND enabled = 1')
           .get(server_name) as { id: string; name: string; enabled: number } | undefined;
@@ -1237,6 +2023,13 @@ export function createBuiltinWorkerTools(
         if (!ctx.mcpManager) {
           return { ok: false, error: 'MCP manager runtime is not attached in this worker.' };
         }
+        const idemKey = toolIdemKey('mcp_call', idempotency_key, {
+          server_name,
+          tool_name,
+          args,
+        });
+        const replayed = cachedIdempotentResult(idemKey);
+        if (replayed) return replayed;
         const sid = startStep(
           `正在调用 ${server_name}.${tool_name}`,
           'worker.mcp_call',
@@ -1259,7 +2052,9 @@ export function createBuiltinWorkerTools(
             { server_name, tool_name },
             { server_name, tool_name },
           );
-          return { ok: true, result: out };
+          const result = { ok: true, result: out };
+          rememberIdempotentResult(idemKey, 'mcp_call', result);
+          return result;
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'MCP call failed';
           endStep(
@@ -1283,14 +2078,22 @@ export function createBuiltinWorkerTools(
         title: z.string().min(1).max(120),
         intent: z.string().min(1).max(2000),
         acceptance_criteria: z.array(z.string().min(1).max(300)).max(8).optional(),
+        idempotency_key: z.string().min(1).max(128).optional(),
       }),
-      execute: async ({ title, intent, acceptance_criteria }) => {
+      execute: async ({ title, intent, acceptance_criteria, idempotency_key }) => {
         if (!ctx.spawnChildTask) {
           return {
             ok: false,
             error: 'Subagent spawning is not enabled in this execution context.',
           };
         }
+        const idemKey = toolIdemKey('spawn_subagent', idempotency_key, {
+          title,
+          intent,
+          acceptance_criteria: acceptance_criteria ?? [],
+        });
+        const replayed = cachedIdempotentResult(idemKey);
+        if (replayed) return replayed;
         // Enforce depth <= 2 cleanly via parent_run_id lookup
         let depth = 0;
         let cursor: string | null = spec.runId;
@@ -1325,11 +2128,13 @@ export function createBuiltinWorkerTools(
           { title, childRunId: child.runId },
           { title },
         );
-        return {
+        const result = {
           ok: true,
           background_result: `<background-result status="${child.status}" run_id="${child.runId}" />`,
           run_id: child.runId,
         };
+        rememberIdempotentResult(idemKey, 'spawn_subagent', result);
+        return result;
       },
     }),
 
@@ -1397,11 +2202,15 @@ export function createBuiltinWorkerTools(
       inputSchema: z.object({
         title: z.string().max(120).optional(),
         questions: z.array(InteractionQuestionSchema).min(1).max(4),
+        idempotency_key: z.string().min(1).max(128).optional(),
       }),
-      execute: async ({ title, questions }) => {
+      execute: async ({ title, questions, idempotency_key }) => {
         if (!ctx.deskBridge) {
           return { ok: false, error: 'Desk interaction bridge unavailable.' };
         }
+        const idemKey = toolIdemKey('ask_user', idempotency_key, { title, questions });
+        const replayed = cachedIdempotentResult(idemKey);
+        if (replayed) return replayed;
         const emitted = ctx.deskBridge.emitInteractionCard({
           threadId: spec.threadId,
           runId: spec.runId,
@@ -1420,7 +2229,9 @@ export function createBuiltinWorkerTools(
           { title },
           { title },
         );
-        return { ok: true, card_id: emitted.cardId, message_id: emitted.messageId };
+        const result = { ok: true, card_id: emitted.cardId, message_id: emitted.messageId };
+        rememberIdempotentResult(idemKey, 'ask_user', result);
+        return result;
       },
     }),
 
@@ -1429,7 +2240,7 @@ export function createBuiltinWorkerTools(
         'Finalize task deliverables, write RESULT.md, run acceptance self-check, and mark the run ready to conclude.',
       inputSchema: z.object({
         summary: z.string().min(1).max(2000),
-        deliverable_paths: z.array(z.string().min(1)).max(12).optional(),
+        deliverable_paths: z.array(z.string().min(1)).max(24).optional(),
         publish_board: z
           .object({
             html_path: z.string().min(1),

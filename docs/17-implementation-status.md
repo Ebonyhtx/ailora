@@ -10,23 +10,23 @@
 | 层/底座 | 状态 | 一句话 |
 | :--- | :--- | :--- |
 | `interaction/` | shipped | 对话、One Agent Core（Turn profile / `delegate_worker` / 回合后校验 / inline memory，ADR-0021 Wave 1）、消息/收藏/备份 HTTP、WSS 回放、会话鉴权；Wave 2 增加 `GET /api/requests/:id` 与 `/api/runs` 计划/worker 投影。 |
-| `orchestrator/` | shipped（局部 partial） | Run 状态机、计划状态机（`run_plan_steps`）、worker 归属、`delivery_group` 交付组、SOP/DAG、调度、checkpointer、watchdog、ConcurrentRunPool；验收自动门禁 not wired yet（Wave 3）。 |
-| `worker/` | shipped（编程闭环 partial） | 12 个通用工具 + `update_plan` + `ask_user` + `finish`、外部 adapter、SKILL 目录；可读写代码，但缺少测试/验收闭环与跨轮工具上下文（Wave 3）。 |
-| `watch/` | shipped（验收门禁 partial） | 只读观察、计划/证据/worker 投影（`plan-projection.ts`）；`inspectAcceptance` 尚未接入 run 完成前。 |
+| `orchestrator/` | shipped | Run 状态机、计划状态机（`run_plan_steps`）、worker 归属、`delivery_group` 交付组、SOP/DAG、调度、checkpointer、watchdog、ConcurrentRunPool；Wave 3 增加硬/建议验收门（有 `acceptance_criteria` 时经 `WatchObserver.inspectAcceptance` 判定，失败最多 reopen 一次后 fail-closed；`acceptance_result` / `acceptance_feedback` 落 `run_context`）。 |
+| `worker/` | shipped | 规范工具集（`read`/`write`/`edit`/`apply_patch`/`git_status`/`git_diff`/`glob`/`grep`/`shell`/`web_fetch`/`web_search`/`browser`/`mcp_call`/`spawn_subagent`/`update_plan`/`ask_user`/`finish`）、外部 adapter、SKILL 目录；Wave 3 增加持久化 read hash / loop 位置 / 工具幂等、跨轮 `run_steps` 工具转录、`package.json` test/typecheck/lint 沙箱检查、mtime 缓存 repo map、统一 `DEFAULT_SANDBOX_IMAGE` 与 fuzzy 显式启用 + diff 预览。 |
+| `watch/` | shipped | 只读观察、计划/证据/worker 投影（`plan-projection.ts`）；`inspectAcceptance` 已接入 run 完成前，并读取 worker 持久化的 `acceptance_result` 作确定性判定。 |
 | `capabilities/` | shipped（安全接线 partial） | Host connectors、MCP StreamableHTTP、sandbox-broker、lazy browser；PKCE/elicitation/stdio 沙箱未接线。 |
 | `steward/` | shipped | claims、压缩、dreaming、projector、triage、housekeeping；Wave 1 增加 `standing-docs.ts`（主动偏好文件与人格修改提案）。 |
 | `approval/` `vault/` `llm/` `db/` `config/` `protocol/` | shipped | 审批 fail-closed、密钥隔离、ModelGateway、SQLite/FTS5、Zod 契约；Wave 2 增加 `delivery_group` 内容块与 SpawnRunCommand worker 字段。 |
 | `apps/web/` | shipped | v9.0 文学化对话、顶部伴侣、ribbon、伴侣面板、收藏/关注/应用、六页设置；Wave 2 增加计划清单足迹（证据展开/多 worker/旧 Run 回退）、交付组折叠与浮层、请示详情、桌面悬浮复制/回复（原生右键保留）。 |
 
-### 1.1 Architecture reform waves (ADR-0021/0022/0023)
+### 1.1 Architecture reform waves (ADR-0021/0022/0023/0024)
 
-The reform ships wave by wave; later waves are still **accepted targets, not shipped behavior**.
+The reform ships wave by wave; Waves 1–3 have shipped and Waves 4–5 remain **accepted targets, not shipped behavior**.
 
 | Wave | Status | Shipped anchor / notes |
 | :--- | :--- | :--- |
 | **Wave 1** — One Agent Core, Turn/Task contracts, `delegate_worker`, post-turn validator, inline memory | **shipped (2026-12-14)** | `interaction/agent-core.ts`, `interaction/tool-metadata.ts`, `interaction/turn-validator.ts`, `interaction/turn-control.ts`, `steward/standing-docs.ts`; migration `0005_agent_core.sql` (`personality_proposals`, `run_steers`); model stream frames accept `replace` for corrected replies. Semantic L0 / SOP phrase routing removed; `/spark`, `/stop`, `/run` remain explicit controls; `AILORA_LEGACY_SEMANTIC_ROUTER=1` is a temporary rollback flag. |
 | **Wave 2** — `run_plan_steps`, worker identity, delivery groups, plan checklist UI, `请示` detail, desktop hover actions | **shipped (2026-12-14)** | migration `0006_plan_and_delivery.sql`; `db/plan-store.ts`; `worker` `update_plan`; `watch/plan-projection.ts`; `built-in-sops.ts` `delivery_group` + recursive run-tree deliverables; `GET /api/requests/:id`; `ChatStream.tsx` hover actions + delivery group overlay; `FootprintDetailDialog.tsx` plan checklist/evidence/legacy fallback; `RequestDetailDialog.tsx`. Desktop right-click stays native; touch/pen long-press menu retained. `run_steers` remains scaffolded; `router_signals` remains the active durable steering transport. |
-| **Wave 3** — Test/acceptance loop, tool transcript, read-hash persistence, repo map, git/diff/patch | planned (Wave 3) | partial worker tools; gaps listed in §2. |
+| **Wave 3** — Test/acceptance loop, tool transcript, read-hash persistence, repo map, git/diff/patch | **shipped (2026-12-14)** | ADR-0024; shared `DEFAULT_SANDBOX_IMAGE` in `@ailora/protocol` + `AILORA_SANDBOX_IMAGE` config; broker uid `10001:10001`; `worker/run-state.ts` (`worker_read_hashes`, `worker_loop_state`, `worker_workspace_version`, `acceptance_result`, `acceptance_feedback`, `tool_idem:*`), `worker/run-state.ts` `buildToolTranscript` projection (`run_steps` bounded `<tool_transcript>`), `worker/repo-map.ts` mtime cache, `worker/acceptance.ts` sandbox checks, `git_status`/`git_diff`/`apply_patch`, explicit `fuzzy` edit opt-in with diff, hard/advisory acceptance gate with one reopen + fail-closed, delivery dedupe/boards-without-library-item/external artifacts. Optional LSP diagnostics not wired (see §2.2). |
 | **Wave 4** — `USER.md` four-file memory, Attention Gate, Steward lifecycles, Day-0 reset, recycle-bin reminder | planned (Wave 4) | three standing files + current `steward/` triage. Note: Wave 1 `update_preference` writes `memory/PROACTIVE_PREFERENCES.md` already. |
 | **Wave 5** — BrowserBroker matrix (sidecar, extension, mobile takeover, WSL bridge), handoff envelope, hardening | planned (Wave 5) | in-process `playwright-core` browser tool; current run completion + triage path. |
 | Public sharing / public links | out of scope | no sharing feature; local-only artifacts. |
@@ -41,35 +41,29 @@ The reform ships wave by wave; later waves are still **accepted targets, not shi
 
 | 能力 | 锚点 | 实际行为 |
 | :--- | :--- | :--- |
-| `read` | `worker/builtin-tools.ts` | 读取工作区文件，记录 SHA-256 到本次 run 的内存 `readHashes`；支持行范围与二进制拒绝。 |
-| `write` | 同上 | 新文件直接写；覆盖已有文件要求本次 run 先 `read`，否则拒绝；写后更新 hash。 |
-| `edit` | 同上 | 必须已有 `read` hash；支持 `expected_hash`；多 hunk 先整体预检、再单文件原子替换；失败不落盘。 |
-| 唯一匹配 | `worker/patch-match.ts`（fuzzy 匹配等级） | 精确 → 行级 → 空白归一 → 首尾锚定；多个候选会报“匹配不唯一”，要求补上下文。 |
-| `glob` / `grep` / `list` | `worker/builtin-tools.ts` | 工作区内检索与列目录，输出有大小预算。 |
-| `bash` | 同上 | 经 `sandbox-broker` 执行（无网络、只读根、cap-drop、workspace 挂载）；无 broker 时拒绝。 |
-| `fetch` / `browser` | 同上 + `capabilities/` | 网页文本抓取；浏览器为独立 lazy sidecar。 |
-| `spawn` | 同上 | 可派生子 worker；父 run 受预算与 watchdog 约束。 |
-| `finish` / `board` | 同上 | 交付路径发布到收藏；应用/看板可生成预览卡片。 |
-| 工具足迹 | `worker/*` + `run_steps` | 每次工具调用记录步骤、结果摘要与耗时，供足迹/验收读取。 |
+| `read` | `worker/builtin-tools.ts` | 读取工作区文件，SHA-256 写入持久化 `run_context.worker_read_hashes`；支持行范围与二进制拒绝。 |
+| `write` | 同上 | 新文件直接写；覆盖已有文件要求先 `read`、匹配 `expected_hash` 或显式 `overwrite: true`；写后更新 hash 并 bump `worker_workspace_version`。 |
+| `edit` | 同上 | 读取 hash 或匹配 `expected_hash` 方可编辑；默认精确/行级匹配；`fuzzy: true` 才允许缩进归一/首尾锚定并返回 `diff` 预览；多 hunk 原子回滚。 |
+| `apply_patch` | 同上 | 解析 unified diff，精确/行级上下文匹配、读后写守卫、多文件先预检后原子写入、失败回滚、`dry_run` 预览、幂等重放。 |
+| `git_status` / `git_diff` | 同上 | 只读检查任务工作区 git 分支/改动/差异，差异输出有预算并可落盘到 `output_ref`。 |
+| Repo map | `worker/repo-map.ts` | 有界 mtime 缓存（路径/语言、package scripts、测试文件、导出符号），作为稳定 system prefix 注入，文件 mtime 变化即刷新。 |
+| 跨轮工具转录 | `worker/run-state.ts` + `run_steps` | 每轮把新增步骤（工具名、脱敏输入、有界输出、`output_ref`）投影为 `<tool_transcript>` 注入下一轮；大输出留在磁盘。 |
+| 状态与幂等 | `worker/run-state.ts` | `run_context` 保存 read hashes、loop 位置、workspace version、`acceptance_result`/`acceptance_feedback`、`tool_idem:*`；写/改/补丁/shell/MCP/spawn/ask 带确定性幂等键。 |
+| 验收门 | `worker/acceptance.ts` + `watch/observer.ts` + `orchestrator/built-in-sops.ts` | `package.json` 的 `test`/`typecheck`/`lint` 在统一沙箱镜像执行并记入证据；有 `acceptance_criteria` 为硬门禁，最多 reopen 一次后 fail-closed；无 criteria 仅建议、不阻塞完成。 |
+| 交付完整性 | `worker/builtin-agent.ts` + `orchestrator/built-in-sops.ts` | 自动收集全部候选交付物（上限 24）、按 `(source_run_id, content_hash)` 去重发布、board 无 `entry_library_item_id` 也出 `board_preview`、外部 adapter artifacts 发布进 `delivery_group`。 |
 
-### 2.2 与成熟编程 Agent 的差距（按影响排序）
+### 2.2 仍存在的差距（诚实边界）
 
-| 差距 | 现状 | 后果 | 计划 |
+| 差距 | 现状 | 后果 | 后续 |
 | :--- | :--- | :--- | :--- |
-| **没有“改完必验”的闭环** | worker 可以写文件，但没有自动运行项目测试/类型检查并把失败喂回下一轮；`WatchObserver.inspectAcceptance` 未接入完成前。 | 模型可能交付语法正确但测试失败的代码，且自述“已完成”。 | P2-2：验收 verifier + 失败 reopen 一次 + fail-closed。 |
-| **跨轮工具结果不持久** | `builtin-agent` 每轮只把 assistant 文本 push 回 `messages`；工具调用/结果由单次 `generateText(maxSteps:6)` 内部消化，下一轮模型看不到完整工具历史。 | 长任务容易丢失“刚才读了什么/改了什么”，重复读、重复改。 | 新增持久化工具转录（run_steps 已是事实源，需投影回模型消息）。 |
-| **read hash 只在内存** | `readHashes: Map` 随进程消失；checkpoint 只记 round 状态，不记读取版本。 | 进程重启/暂停恢复后，stale-read 守卫失效或误拒。 | P2-3：hash 落 `run_context` 或 `run_read_hashes`。 |
-| **shell 镜像默认不一致** | worker 固定请求 `alpine:3.20`；broker 默认允许 `ghcr.io/ebonyhtx/ailora-sandbox:latest`。 | 默认 compose 下 shell 可能直接被策略拒绝。 | 统一为 broker 默认镜像（或用配置注入），加集成测试。 |
-| **没有 git / diff / LSP** | 只有通用文件与 shell；没有结构化 diff 预览、分支/提交、符号跳转、诊断。 | 不能像专业编码 Agent 那样做安全重构与代码审查。 | 新增 `git_status` / `git_diff` / `apply_patch` / LSP 诊断工具（需 ADR）。 |
-| **交付完整性依赖启发式** | 单交付物路径优先；多文件/board 无 library item/外部 adapter artifacts 仍可能漏卡片。 | 用户看到“完成”，但收藏里缺文件。 | P2-1：收集全部产物，去重发布，直接对话也返回 content_blocks。 |
-| **无 mid-loop resume / 工具幂等** | checkpoint 行存在，但 worker loop 从中断处继续的能力有限；工具副作用没有统一幂等键。 | 重启后可能从头跑，重复写文件/重复外部调用。 | 持久化循环状态 + 每工具 `idempotency_key`。 |
-| **无仓库级上下文** | 没有 repo map、依赖图、测试选择、符号索引；每轮靠 glob/grep 现找。 | 大仓库探索慢，容易漏文件。 | 轻量 repo map + 文件摘要缓存（不引入外部向量库）。 |
-| **fuzzy 匹配仍有误伤风险** | 四级匹配中首尾锚定可能把相似片段当目标；虽有唯一性检查，但不等于语义安全。 | 大文件重构可能改错位置。 | 默认只用精确/行级；fuzzy 需显式开关并展示 diff。 |
-| **文档/测试工具名不一致** | `docs/02` 写 12 工具，部分旧文档仍写 `shell`/`web_fetch` 等别名。 | 接手者按文档调用会找不到工具。 | 以 `builtin-tools.ts` 的注册名为准，统一文档。 |
+| **LSP 诊断（可选）** | 已提供 repo map 导出符号与 `package.json` typecheck 验收检查；没有常驻 LSP 客户端。 | 无实时符号跳转/编辑器级诊断。 | 保持可选，按需接入轻量 TS/JS 诊断（需新 ADR），当前不宣称已发货。 |
+| **验收脚本范围** | 仅执行工作区根 `package.json` 的 `test`/`typecheck`/`lint` 脚本；不含 monorepo 子包选择或自定义命令。 | 复杂 monorepo 需要把聚合命令挂到根 scripts。 | 后续按项目配置扩展，仍保持沙箱执行。 |
+| **Docker 集成测试环境依赖** | `sandbox-image.integration.test.ts` 的真实 `node --version` 测试需要本机 Docker daemon 与已构建 sandbox 镜像，否则 skip；镜像契约/flags 单测恒跑。 | 无 Docker 的环境只验证契约，不验证真实容器启动。 | CI/发布机确保 Docker 可用并运行该集成测试。 |
+| **精确重放表** | 工具转录以 `run_steps` 为唯一耐久事实源做有界投影，未新增精确重放表。 | 若某 provider 要求逐字 tool-call 重放，需要新表。 | 等真实 provider 需求出现再评估（ADR-0024）。 |
 
 ### 2.3 结论
 
-Ailora 已经具备**单文件级**的专业编码基础：读后写、stale 拒绝、唯一匹配、多 hunk 原子回滚、沙箱 shell、产物发布。它还不是专业编程 Agent，差在**验证闭环、跨轮上下文、可恢复性、仓库级理解、结构化 git/diff/LSP**。这些差距大多不需要推翻五层架构：验收属于 `watch/` + `orchestrator/`，工具转录属于 `run_steps` 投影，git/diff/LSP 属于 `worker/tools`，repo map 属于 `worker` 的只读缓存。真正需要架构决策的是**验收失败后的 reopen 语义**与**工具结果持久化格式**（见 `docs/09` P2-2/P2-3 与 ADR 草案讨论）。
+Wave 3 后 Ailora 已形成**编程闭环**：读后写与 stale 拒写、显式 fuzzy 与 diff 预览、结构化 git/patch、持久化 read hash / loop 位置 / 幂等、跨轮工具转录、repo map、沙箱项目检查与“最多 reopen 一次 + fail-closed”的验收门，以及完整多文件交付。剩余差距主要集中在可选 LSP、monorepo 检查选择与依赖 Docker 的真实镜像集成测试。
 
 ---
 
@@ -94,9 +88,9 @@ Ailora 已经具备**单文件级**的专业编码基础：读后写、stale 拒
 
 ```text
 pnpm build / typecheck / lint / test        全绿
-server: 16 suites / 81 tests
+server: 17 suites / 91 tests
 web:    1 suite / 18 tests
-packages + broker: 5 suites
+packages + broker: broker 2 suites / 4 tests (3 pass + 1 Docker-gated node --version integration test skipped without daemon)
 E2E smoke: 12/12, 0 console/page errors
 ```
 

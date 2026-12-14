@@ -89,7 +89,7 @@ function setupWorkerHarness() {
   };
 }
 
-describe('M1 Peer Worker Runtime & 12 Universal Core Tools', () => {
+describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
   it('supports 4-tier fuzzy patch matching and rejects ambiguous blocks cleanly', () => {
     // Tier 1: Exact substring
     const t1 = applyFuzzyPatchHunk('line A\nline B\nline C', {
@@ -102,10 +102,10 @@ describe('M1 Peer Worker Runtime & 12 Universal Core Tools', () => {
       expect(t1.result.content).toBe('line A\nLINE B2\nline C');
     }
 
-    // Tier 2: Line-trimmed match
-    const t2 = applyFuzzyPatchHunk('function alpha() {\n    const x = 1;   \n}', {
-      target: 'function alpha() {\nconst x = 1;\n}',
-      replacement: 'function alpha() {\n    const x = 42;\n}',
+    // Tier 2: Line-level match (trailing whitespace tolerant, indentation exact)
+    const t2 = applyFuzzyPatchHunk('function alpha() {\n  const x = 1;   \n}', {
+      target: 'function alpha() {\n  const x = 1;\n}',
+      replacement: 'function alpha() {\n  const x = 42;\n}',
     });
     expect(t2.ok).toBe(true);
     if (t2.ok) {
@@ -177,7 +177,7 @@ describe('M1 Peer Worker Runtime & 12 Universal Core Tools', () => {
     }
   });
 
-  it('exposes the 12 universal tools + finish, performs atomic multi-hunk rollback, and caps subagent depth <= 2', async () => {
+  it('exposes the canonical worker tools + finish, performs atomic multi-hunk rollback, and caps subagent depth <= 2', async () => {
     const h = setupWorkerHarness();
     try {
       const { tools, state } = createBuiltinWorkerTools(
@@ -211,6 +211,9 @@ describe('M1 Peer Worker Runtime & 12 Universal Core Tools', () => {
         'read',
         'write',
         'edit',
+        'git_status',
+        'git_diff',
+        'apply_patch',
         'glob',
         'grep',
         'shell',

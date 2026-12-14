@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   BoardManifestSchema,
+  DEFAULT_SANDBOX_IMAGE,
   SopSpecSchema,
   type SopSpec,
   type WorkerAdapterKind,
@@ -24,6 +25,7 @@ import {
   type WorkerMcpBridge,
   type WorkerSteerMessage,
 } from '../worker/index.js';
+import { WatchObserver } from '../watch/index.js';
 import type { RunRow, RunStore } from './checkpointer.js';
 import { ConcurrentRunPool } from './pool.js';
 import { RouterSignalBus } from './signal-bus.js';
@@ -194,9 +196,11 @@ export interface BuiltInRunWorkerOptions {
   readonly approvalGate?: ApprovalGate | undefined;
   readonly httpConnector?: HostHttpConnector | undefined;
   readonly sandboxClient?: SandboxBrokerClient | null | undefined;
+  readonly sandboxImage?: string | undefined;
   readonly mcpManager?: WorkerMcpBridge | undefined;
   readonly deskBridge?: WorkerDeskBridge | undefined;
   readonly workerRegistry?: WorkerRegistry | undefined;
+  readonly watchObserver?: Pick<WatchObserver, 'inspectAcceptance'> | undefined;
   readonly maxConcurrency?: number | undefined;
   readonly onBeforePostRunReply?:
     | ((ctx: { readonly run: RunRow; readonly summary: string; readonly isRoutine: boolean }) => {
@@ -237,15 +241,22 @@ export function createSqliteFallbackDeskBridge(
       const storagePath = `library/${boardId}.html`;
 
       let preservedState: Record<string, unknown> = {};
+      let preservedSourceRunId: string | null = null;
       if (existing) {
         try {
-          const parsedCfg = JSON.parse(existing.config_json) as { state?: unknown };
+          const parsedCfg = JSON.parse(existing.config_json) as {
+            state?: unknown;
+            source_run_id?: unknown;
+          };
           if (
             parsedCfg.state &&
             typeof parsedCfg.state === 'object' &&
             !Array.isArray(parsedCfg.state)
           ) {
             preservedState = parsedCfg.state as Record<string, unknown>;
+          }
+          if (typeof parsedCfg.source_run_id === 'string' && parsedCfg.source_run_id) {
+            preservedSourceRunId = parsedCfg.source_run_id;
           }
         } catch {
           preservedState = {};
@@ -274,6 +285,7 @@ export function createSqliteFallbackDeskBridge(
         summary: input.summary,
         app_mode: input.appMode ?? 'interactive',
         state: preservedState,
+        source_run_id: input.runId ?? preservedSourceRunId,
         data_bindings: [{ key: 'state', source: 'board_state', readonly: false }],
         allowed_actions: ['quote_to_chat', 'update_board_state'],
       });
@@ -335,6 +347,19 @@ export function createSqliteFallbackDeskBridge(
     },
     publishLibraryItem: (input) => {
       const nowIso = new Date().toISOString();
+      const contentHash = createHash('sha256').update(input.bytes).digest('hex');
+      if (input.runId) {
+        const existing = db
+          .prepare(
+            `SELECT id, storage_path FROM library_items
+             WHERE source_run_id = ? AND content_hash = ? AND deleted_at IS NULL
+             ORDER BY created_at ASC LIMIT 1`,
+          )
+          .get(input.runId, contentHash) as { id: string; storage_path: string } | undefined;
+        if (existing) {
+          return { libraryItemId: existing.id, storagePath: existing.storage_path };
+        }
+      }
       const libId = `lib_${randomUUID()}`;
       const ext = input.mimeType.includes('html')
         ? '.html'
@@ -356,7 +381,7 @@ export function createSqliteFallbackDeskBridge(
           input.title,
           input.artifactKind,
           input.mimeType,
-          createHash('sha256').update(input.bytes).digest('hex'),
+          contentHash,
           storagePath,
           input.bytes.byteLength,
           JSON.stringify(input.tags ?? []),
@@ -429,6 +454,7 @@ export class BuiltInRunWorker {
   private readonly deskBridge: WorkerDeskBridge;
   private readonly signalBus: RouterSignalBus;
   private readonly pool: ConcurrentRunPool;
+  private readonly watchObserver: Pick<WatchObserver, 'inspectAcceptance'>;
 
   constructor(
     private readonly db: DatabaseSync,
@@ -448,6 +474,7 @@ export class BuiltInRunWorker {
       createSqliteFallbackDeskBridge(db, this.dataDir, () => this.onEventsFlushed?.());
     this.signalBus = new RouterSignalBus(db);
     this.pool = new ConcurrentRunPool(db, store, this.signalBus, options?.maxConcurrency ?? 3);
+    this.watchObserver = options?.watchObserver ?? new WatchObserver(db, { gateway });
   }
 
   getPool(): ConcurrentRunPool {
@@ -813,106 +840,203 @@ export class BuiltInRunWorker {
     }, 45_000);
     leaseHeartbeat.unref();
 
+    const workspaceSubdir = `tasks/${run.id}`;
+    const buildSpec = () => ({
+      runId: run.id,
+      threadId: run.thread_id,
+      traceId: run.trace_id,
+      title: run.title,
+      intent,
+      mode: run.mode,
+      sopId: run.sop_id,
+      adapter: adapterKind,
+      acceptanceCriteria: criteria,
+      workspaceSubdir,
+      maxRounds: run.max_rounds,
+      maxCostUsd: run.max_cost_usd,
+      timeoutMs: run.timeout_ms,
+      inputRefs: Array.isArray(taskMeta['input_refs'])
+        ? taskMeta['input_refs'].map((r) => String(r))
+        : [],
+      metadata: taskMeta,
+    });
+    const buildContext = () => ({
+      db: this.db,
+      dataDir: this.dataDir,
+      gateway: this.gateway,
+      approvalGate:
+        this.options?.approvalGate ??
+        ({
+          verifyAndConsumeGrant: () => {
+            throw new Error('ApprovalGate unavailable');
+          },
+        } as unknown as ApprovalGate),
+      httpConnector: this.options?.httpConnector,
+      sandboxClient: this.options?.sandboxClient ?? undefined,
+      sandboxImage: this.options?.sandboxImage ?? DEFAULT_SANDBOX_IMAGE,
+      mcpManager: this.options?.mcpManager,
+      deskBridge: this.deskBridge,
+      workerId: run.worker_id ?? run.id,
+      abortSignal,
+      drainSteers: () => {
+        const fromCheckpoints = this.drainPendingSteers(run.id);
+        const fromPool = helpers?.drainSteers?.() ?? [];
+        if (fromPool.length === 0) return fromCheckpoints;
+        if (fromCheckpoints.length === 0) return [...fromPool];
+        const seen = new Set(fromCheckpoints.map((s) => s.id));
+        return [...fromCheckpoints, ...fromPool.filter((s) => !seen.has(s.id))];
+      },
+      spawnChildTask: async (child: {
+        readonly parentRunId: string;
+        readonly threadId: string;
+        readonly title: string;
+        readonly intent: string;
+        readonly adapter?: WorkerAdapterKind | undefined;
+        readonly acceptanceCriteria?: readonly string[] | undefined;
+      }) => {
+        const spawned = this.store.spawnRun({
+          schema_version: '1.0',
+          idempotency_key: `child:${child.parentRunId}:${randomUUID().slice(0, 8)}`,
+          trace_id: run.trace_id,
+          thread_id: child.threadId,
+          session_key: `ailora:web:${child.threadId}`,
+          title: child.title,
+          intent: child.intent,
+          acceptance_criteria: [...(child.acceptanceCriteria ?? [])],
+          mode: 'react',
+          credential_scope: [],
+          constraints: {
+            max_rounds: 8,
+            max_cost_usd: 0.75,
+            timeout_ms: 300_000,
+            durability: 'async',
+          },
+          input_refs: [],
+          worker_label: child.title.slice(0, 120) || '子智能体',
+          worker_role: 'subagent',
+        });
+        withImmediateTx(this.db, () => {
+          this.db
+            .prepare('UPDATE runs SET parent_run_id = ? WHERE id = ?')
+            .run(child.parentRunId, spawned.run.id);
+          appendEventLog(this.db, {
+            eventType: 'run.updated',
+            entityType: 'run',
+            entityId: child.parentRunId,
+            payload: { run_id: child.parentRunId, child_run_id: spawned.run.id },
+            createdAt: new Date().toISOString(),
+          });
+        });
+        this.onEventsFlushed?.();
+        queueMicrotask(() => {
+          void this.drainQueuedRuns(this.pool.maxConcurrency).catch(() => undefined);
+        });
+        return { runId: spawned.run.id, status: spawned.run.status };
+      },
+    });
+    const persistSummary = (text: string): void => {
+      withImmediateTx(this.db, () => {
+        this.db
+          .prepare('UPDATE runs SET summary_md = ?, updated_at = ? WHERE id = ?')
+          .run(text, new Date().toISOString(), run.id);
+      });
+    };
+
     let res;
+    let roundsSeen = run.current_round ?? 0;
     try {
-      res = await adapter.execute(
-        {
-          runId: run.id,
-          threadId: run.thread_id,
-          traceId: run.trace_id,
-          title: run.title,
-          intent,
-          mode: run.mode,
-          sopId: run.sop_id,
-          adapter: adapterKind,
-          acceptanceCriteria: criteria,
-          workspaceSubdir: `tasks/${run.id}`,
-          maxRounds: run.max_rounds,
-          maxCostUsd: run.max_cost_usd,
-          timeoutMs: run.timeout_ms,
-          inputRefs: Array.isArray(taskMeta['input_refs'])
-            ? taskMeta['input_refs'].map((r) => String(r))
-            : [],
-          metadata: taskMeta,
-        },
-        {
-          db: this.db,
-          dataDir: this.dataDir,
-          gateway: this.gateway,
-          approvalGate:
-            this.options?.approvalGate ??
-            ({
-              verifyAndConsumeGrant: () => {
-                throw new Error('ApprovalGate unavailable');
+      res = await adapter.execute(buildSpec(), buildContext());
+      persistSummary(res.summary);
+      let latestRun = this.store.getRunById(run.id);
+      if (!latestRun || latestRun.status !== 'running') {
+        this.onEventsFlushed?.();
+        return;
+      }
+
+      const reopenCountRow = this.db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM run_checkpoints WHERE run_id = ? AND next_step = 'reopen'",
+        )
+        .get(run.id) as { cnt: number };
+      let reopenUsed = (reopenCountRow?.cnt ?? 0) >= 1;
+
+      // Hard acceptance gate for runs with explicit criteria (advisory when criteria are empty).
+      while (res.status === 'completed' && criteria.length > 0) {
+        const acceptance = await this.watchObserver.inspectAcceptance(run.id, run.trace_id);
+        if (acceptance.passed) {
+          if (!res.acceptancePassed) {
+            res = { ...res, acceptancePassed: true };
+          }
+          break;
+        }
+        if (!reopenUsed) {
+          reopenUsed = true;
+          const feedbackNow = new Date().toISOString();
+          withImmediateTx(this.db, () => {
+            this.db
+              .prepare(
+                `INSERT INTO run_context (run_id, key, value_json, updated_at)
+                 VALUES (?, 'acceptance_feedback', ?, ?)
+                 ON CONFLICT(run_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+              )
+              .run(
+                run.id,
+                JSON.stringify({
+                  note: acceptance.note,
+                  attempt: 1,
+                  recorded_at: feedbackNow,
+                }),
+                feedbackNow,
+              );
+            appendEventLog(this.db, {
+              eventType: 'run.updated',
+              entityType: 'run',
+              entityId: run.id,
+              payload: {
+                run_id: run.id,
+                phase: 'acceptance_reopen',
+                note: acceptance.note,
               },
-            } as unknown as ApprovalGate),
-          httpConnector: this.options?.httpConnector,
-          sandboxClient: this.options?.sandboxClient ?? undefined,
-          mcpManager: this.options?.mcpManager,
-          deskBridge: this.deskBridge,
-          workerId: run.worker_id ?? run.id,
-          abortSignal,
-          drainSteers: () => {
-            const fromCheckpoints = this.drainPendingSteers(run.id);
-            const fromPool = helpers?.drainSteers?.() ?? [];
-            if (fromPool.length === 0) return fromCheckpoints;
-            if (fromCheckpoints.length === 0) return [...fromPool];
-            const seen = new Set(fromCheckpoints.map((s) => s.id));
-            return [...fromCheckpoints, ...fromPool.filter((s) => !seen.has(s.id))];
-          },
-          spawnChildTask: async (child) => {
-            const spawned = this.store.spawnRun({
-              schema_version: '1.0',
-              idempotency_key: `child:${child.parentRunId}:${randomUUID().slice(0, 8)}`,
-              trace_id: run.trace_id,
-              thread_id: child.threadId,
-              session_key: `ailora:web:${child.threadId}`,
-              title: child.title,
-              intent: child.intent,
-              acceptance_criteria: [...(child.acceptanceCriteria ?? [])],
-              mode: 'react',
-              credential_scope: [],
-              constraints: {
-                max_rounds: 8,
-                max_cost_usd: 0.75,
-                timeout_ms: 300_000,
-                durability: 'async',
-              },
-              input_refs: [],
-              worker_label: child.title.slice(0, 120) || '子智能体',
-              worker_role: 'subagent',
+              createdAt: feedbackNow,
             });
-            withImmediateTx(this.db, () => {
-              this.db
-                .prepare('UPDATE runs SET parent_run_id = ? WHERE id = ?')
-                .run(child.parentRunId, spawned.run.id);
-              appendEventLog(this.db, {
-                eventType: 'run.updated',
-                entityType: 'run',
-                entityId: child.parentRunId,
-                payload: { run_id: child.parentRunId, child_run_id: spawned.run.id },
-                createdAt: new Date().toISOString(),
-              });
-            });
+          });
+          roundsSeen += 1;
+          this.store.saveRoundCheckpoint(run.id, {
+            currentRound: roundsSeen,
+            checkpointState: { acceptance_reopen: true, note: acceptance.note },
+            nextStep: 'reopen',
+          });
+          this.onEventsFlushed?.();
+          res = await adapter.execute(buildSpec(), buildContext());
+          persistSummary(res.summary);
+          latestRun = this.store.getRunById(run.id);
+          if (!latestRun || latestRun.status !== 'running') {
             this.onEventsFlushed?.();
-            queueMicrotask(() => {
-              void this.drainQueuedRuns(this.pool.maxConcurrency).catch(() => undefined);
-            });
-            return { runId: spawned.run.id, status: spawned.run.status };
-          },
-        },
-      );
+            return;
+          }
+          continue;
+        }
+        const plainSummary = `未能通过验收：${acceptance.note}`;
+        res = {
+          ...res,
+          status: 'failed',
+          summary: plainSummary,
+          acceptancePassed: false,
+          errorCode: 'ERR_ACCEPTANCE_FAILED',
+          errorMessage: acceptance.note,
+        };
+        persistSummary(plainSummary);
+        break;
+      }
+
+      if (res.status === 'completed' && adapterKind !== 'builtin') {
+        this.publishUnpublishedArtifacts(run.id, workspaceSubdir, res.artifacts);
+      }
     } finally {
       clearInterval(leaseHeartbeat);
     }
 
     const nowIso = new Date().toISOString();
-    withImmediateTx(this.db, () => {
-      this.db
-        .prepare('UPDATE runs SET summary_md = ?, updated_at = ? WHERE id = ?')
-        .run(res.summary, nowIso, run.id);
-    });
-
     const latestRun = this.store.getRunById(run.id);
     if (!latestRun || latestRun.status !== 'running') {
       this.onEventsFlushed?.();
@@ -926,14 +1050,10 @@ export class BuiltInRunWorker {
 
     if (res.status === 'completed') {
       if (effectiveSummary !== res.summary) {
-        withImmediateTx(this.db, () => {
-          this.db
-            .prepare('UPDATE runs SET summary_md = ?, updated_at = ? WHERE id = ?')
-            .run(effectiveSummary, nowIso, run.id);
-        });
+        persistSummary(effectiveSummary);
       }
       this.store.transitionRun(run.id, 'completed', {
-        currentRound: 1,
+        currentRound: Math.max(1, roundsSeen),
         reason: 'worker_completed',
         acceptanceStatus: res.acceptancePassed ? 'passed' : 'failed',
       });
@@ -982,6 +1102,43 @@ export class BuiltInRunWorker {
     this.onEventsFlushed?.();
   }
 
+  private publishUnpublishedArtifacts(
+    runId: string,
+    workspaceSubdir: string,
+    artifacts: readonly {
+      readonly path: string;
+      readonly title: string;
+      readonly artifactKind:
+        'markdown' | 'table' | 'code_diff' | 'mermaid' | 'html_preview' | 'media' | 'file';
+      readonly mimeType: string;
+      readonly libraryItemId?: string | undefined;
+    }[],
+  ): void {
+    for (const artifact of artifacts) {
+      if (artifact.libraryItemId) continue;
+      const rel = artifact.path.replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!rel) continue;
+      const storageRel =
+        rel.startsWith('tasks/') || rel.startsWith('library/') ? rel : `${workspaceSubdir}/${rel}`;
+      try {
+        const resolved = resolveSafeDataPath(this.dataDir, storageRel);
+        if (!existsSync(resolved.absPath) || !statSync(resolved.absPath).isFile()) continue;
+        const bytes = readFileSync(resolved.absPath);
+        this.deskBridge.publishLibraryItem({
+          runId,
+          title: artifact.title,
+          artifactKind: artifact.artifactKind,
+          mimeType: artifact.mimeType,
+          bytes,
+          tags: ['worker_deliverable', 'external_adapter'],
+        });
+      } catch {
+        // Missing or inaccessible external artifacts are skipped without breaking the reply.
+      }
+    }
+    this.deskBridge.flushEvents();
+  }
+
   private postRunReplyToThread(
     threadId: string,
     runId: string,
@@ -1020,10 +1177,13 @@ export class BuiltInRunWorker {
          )
          SELECT b.id, b.slug, b.title, b.entry_library_item_id, b.config_json
          FROM boards b
-         JOIN library_items li ON li.id = b.entry_library_item_id
-         WHERE li.source_run_id IN (SELECT id FROM run_tree)
-           AND b.deleted_at IS NULL AND li.deleted_at IS NULL
-         ORDER BY b.created_at ASC`,
+         LEFT JOIN library_items li ON li.id = b.entry_library_item_id
+         WHERE b.deleted_at IS NULL
+           AND (
+             (li.deleted_at IS NULL AND li.source_run_id IN (SELECT id FROM run_tree))
+             OR json_extract(b.config_json, '$.source_run_id') IN (SELECT id FROM run_tree)
+           )
+         ORDER BY b.updated_at ASC`,
       )
       .all(runId) as Array<{
       id: string;
