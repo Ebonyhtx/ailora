@@ -49,6 +49,18 @@ const L2PlannerDecisionSchema = z
   .strict();
 
 /**
+ * A request to produce documents/files is always a durable Worker deliverable,
+ * never a Direct Turn that can merely claim it dispatched one.
+ */
+export function isDocumentIntent(text: string): boolean {
+  const zh =
+    /(?:写|撰写|起草|生成|整理|输出|做|准备|给我)\s*(?:\d+\s*[份个篇册本]|[一二三四五六七八九十两]+\s*[份个篇册本]|几[份个篇册本])?\s*(?:MD|md|Markdown|markdown|文档|文件|报告|笔记|文章|短文|手册|清单|表格|幻灯片|PPT|PDF|Word|Excel)/;
+  const en =
+    /(?:write|draft|generate|create|prepare|produce)\s+(?:\d+\s+)?(?:md|markdown|documents?|files?|reports?|notes?|essays?|articles?|slides?|decks?|pdfs?|spreadsheets?)/i;
+  return zh.test(text) || en.test(text);
+}
+
+/**
  * Verifies an SOP step DAG contains zero cycles using topological Kahn traversal.
  */
 export function verifySopDagAcyclic(spec: SopSpec): boolean {
@@ -112,6 +124,7 @@ export class HybridRouter {
     }
 
     if (
+      isDocumentIntent(trimmed) ||
       /^(?:\/run\s+|我要创建一个应用|创建一个应用|帮我(?:在后台|自动|调研并整理|加一个?画板|建一个?画板|新建画板|创建画板|加一个?应用|建一个?应用)|Help me create (?:a board|an app))/i.test(
         trimmed,
       )

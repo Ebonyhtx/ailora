@@ -23,7 +23,7 @@ Three operational and architectural gaps remained between Ailora's multi-plane d
    - Guard streaming deltas across chunk boundaries with a UTF-16 surrogate buffer, strip stray `U+FFFD` replacement artifacts unless explicitly supplied in user prompts, and slice HTTP byte buffers on valid UTF-8 codepoint boundaries.
    - Render both Markdown anchor links and standalone `http(s)://...` URLs in all bubbles as accessible hyperlinks styled cleanly across all four themes.
 
-3. **Rich Composer Reference Blocks & Expanded Writing Mode (`ComposerDock`)**:
+3. **Rich Composer Reference Blocks & Expanded Writing Mode (`ComposerDock`)** *(superseded by [ADR-0020](0020-composer-tokens-and-message-reply-quotes.md))*:
    - Represent workspace citations, video clip ranges, image crop regions, file paths, long pasted passages (`>= 600` chars or `>= 10` lines), and detected links as first-class structured blocks (`ComposerReferenceBlock`) above an expandable Cotton Paper writing area.
 
 4. **Cohesive 5-Layer Runtime Wiring (`HybridRouter` + Worker Handoff + On-Demand Skills + MCP + Nocturnal Dreaming)**:

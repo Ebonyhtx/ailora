@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App } from '../App.js';
 import { CollectionWorkspace } from '../components/CollectionWorkspace.js';
+import { ChatStream } from '../components/ChatStream.js';
 import { ComposerDock } from '../components/ComposerDock.js';
 import { CompanionVisual } from '../components/PortraitFrame.js';
 import { WatchWorkspace } from '../components/WatchWorkspace.js';
@@ -2111,14 +2112,15 @@ describe('Ailora v9.0 Web App', () => {
         value="看看 https://ui.shadcn.com/"
         stagedRefs={stagedRefs}
         stagedAttachments={[]}
+        replyQuote={null}
         transientNote={null}
         recording={false}
         onChangeText={() => undefined}
         onTypingChange={() => undefined}
         onRemoveRef={() => undefined}
-        onUnwrapSnippetRef={() => undefined}
+        onUpdateSnippetRef={() => undefined}
         onAddSnippetRef={onAddSnippetRef}
-        onAddLinkRef={() => undefined}
+        onClearReplyQuote={() => undefined}
         onStageFiles={() => undefined}
         onRemoveAttachment={() => undefined}
         onToggleVoice={() => undefined}
@@ -2127,7 +2129,8 @@ describe('Ailora v9.0 Web App', () => {
       />,
     );
     expect(within(composerRender.container).getByText('notes.md')).toBeTruthy();
-    expect(within(composerRender.container).getByText('ui.shadcn.com')).toBeTruthy();
+    expect(within(composerRender.container).queryByText('ui.shadcn.com')).toBeNull();
+    expect(composerRender.container.querySelector('.composer-refs-strip')).toBeNull();
     const ta = composerRender.container.querySelector('#ailoraComposer') as HTMLTextAreaElement;
     fireEvent.paste(ta, {
       clipboardData: {
@@ -2185,5 +2188,104 @@ describe('Ailora v9.0 Web App', () => {
     expect(within(colRender.container).getByText('旧日画板')).toBeTruthy();
     fireEvent.click(within(colRender.container).getByRole('button', { name: '放回收藏' }));
     expect(onRestoreBoard).toHaveBeenCalledWith('brd_trash_1');
+  });
+
+  it('keeps long pastes and reply quotes inside the composer and exposes copy/reply on messages', () => {
+    const copy = getCopy('zh-CN');
+    const onUpdateSnippetRef = vi.fn();
+    const onClearReplyQuote = vi.fn();
+    const composerRender = render(
+      <ComposerDock
+        composerRef={{ current: null }}
+        uploadInputRef={{ current: null }}
+        copy={copy}
+        locale="zh-CN"
+        value=""
+        stagedRefs={[
+          {
+            id: 'snippet:1',
+            kind: 'snippet',
+            title: '第一行摘录',
+            content: '第一行摘录\n第二行内容',
+          },
+        ]}
+        stagedAttachments={[]}
+        replyQuote={{ role: 'ailora', excerpt: '周六有空吗' }}
+        transientNote={null}
+        recording={false}
+        onChangeText={() => undefined}
+        onTypingChange={() => undefined}
+        onRemoveRef={() => undefined}
+        onUpdateSnippetRef={onUpdateSnippetRef}
+        onAddSnippetRef={() => undefined}
+        onClearReplyQuote={onClearReplyQuote}
+        onStageFiles={() => undefined}
+        onRemoveAttachment={() => undefined}
+        onToggleVoice={() => undefined}
+        onSend={() => undefined}
+        onKeyDown={() => undefined}
+      />,
+    );
+    const token = composerRender.container.querySelector('.composer-token');
+    expect(token).toBeTruthy();
+    expect(token?.closest('.composer-pill')).toBeTruthy();
+    expect(composerRender.container.querySelector('.composer-quote')?.textContent).toContain(
+      '周六有空吗',
+    );
+    fireEvent.click(composerRender.container.querySelector('.composer-token-main')!);
+    const editor = composerRender.container.querySelector(
+      '.composer-token-editor-field',
+    ) as HTMLTextAreaElement;
+    expect(editor).toBeTruthy();
+    fireEvent.change(editor, { target: { value: '改过的摘录' } });
+    fireEvent.click(within(composerRender.container).getByText('改好了'));
+    expect(onUpdateSnippetRef).toHaveBeenCalledWith('snippet:1', '改过的摘录');
+    fireEvent.click(
+      within(composerRender.container).getByRole('button', { name: copy.composerClearReply }),
+    );
+    expect(onClearReplyQuote).toHaveBeenCalledTimes(1);
+
+    const onReplyToMessage = vi.fn();
+    const message = {
+      id: 'msg_1',
+      thread_id: 'thread_main',
+      role: 'user' as const,
+      content_json: JSON.stringify({
+        text: '这周六去看展',
+        quote: { message_id: 'msg_0', role: 'ailora', excerpt: '周六有空吗' },
+      }),
+      client_mutation_id: null,
+      run_id: null,
+      unread: 0,
+      created_at: '2026-12-14T08:00:00.000Z',
+    };
+    const chatRender = render(
+      <ChatStream
+        threadId="thread_main"
+        messages={[message]}
+        streamingText={null}
+        copy={copy}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        chapterDate="十二月十四日"
+        onResolveChoice={() => undefined}
+        onApproveSlip={() => undefined}
+        onSelectThemeFromSlip={() => undefined}
+        onReplyToMessage={onReplyToMessage}
+      />,
+    );
+    expect(chatRender.container.querySelector('.bubble-quote')?.textContent).toContain(
+      '周六有空吗',
+    );
+    fireEvent.contextMenu(chatRender.container.querySelector('.bubble-paper')!, {
+      clientX: 200,
+      clientY: 200,
+    });
+    fireEvent.click(within(chatRender.container).getByRole('menuitem', { name: '回复' }));
+    expect(onReplyToMessage).toHaveBeenCalledWith({
+      message_id: 'msg_1',
+      role: 'user',
+      excerpt: '这周六去看展',
+    });
   });
 });

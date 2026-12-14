@@ -1,10 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, RefObject } from 'react';
 import {
   AlignLeft,
   ArrowUp,
   Clock,
-  Eye,
   FileText,
   Film,
   FolderOpen,
@@ -24,6 +23,7 @@ import type {
   ComposerContextRefKind,
   LocaleCode,
   MessageAttachmentRef,
+  MessageQuote,
 } from '../lib/types.js';
 
 export interface ComposerDockProps {
@@ -34,6 +34,7 @@ export interface ComposerDockProps {
   readonly value: string;
   readonly stagedRefs: readonly ComposerContextRef[];
   readonly stagedAttachments: readonly MessageAttachmentRef[];
+  readonly replyQuote?: MessageQuote | null | undefined;
   readonly transientNote: string | null;
   readonly transientAction?:
     | {
@@ -46,38 +47,14 @@ export interface ComposerDockProps {
   readonly onChangeText: (next: string) => void;
   readonly onTypingChange: (typing: boolean) => void;
   readonly onRemoveRef: (id: string) => void;
-  readonly onUnwrapSnippetRef: (ref: ComposerContextRef) => void;
+  readonly onUpdateSnippetRef: (id: string, content: string) => void;
   readonly onAddSnippetRef: (pastedText: string) => void;
-  readonly onAddLinkRef: (url: string) => void;
+  readonly onClearReplyQuote: () => void;
   readonly onStageFiles: (files: FileList | readonly File[]) => void;
   readonly onRemoveAttachment: (libraryItemId: string) => void;
   readonly onToggleVoice: () => void;
   readonly onSend: () => void;
   readonly onKeyDown: (e: KeyboardEvent<HTMLTextAreaElement>) => void;
-}
-
-const URL_IN_INPUT_RE = /https?:\/\/[^\s<>"'`\u3000-\u303F\uFF00-\uFFEF\u4e00-\u9fff]+/gi;
-
-function extractInlineUrls(text: string): string[] {
-  const matches = text.match(URL_IN_INPUT_RE);
-  if (!matches) return [];
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of matches) {
-    const cleaned = raw.replace(/[.,;:!?)'"\]`）］】》」』、，。；：！？]+$/, '');
-    if (cleaned.length <= 'https://'.length || seen.has(cleaned)) continue;
-    seen.add(cleaned);
-    out.push(cleaned);
-    if (out.length >= 4) break;
-  }
-  return out;
-}
-
-function formatCompactSize(bytes: number | undefined): string {
-  if (bytes === undefined || !Number.isFinite(bytes)) return '';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function renderRefIcon(kind: ComposerContextRefKind) {
@@ -100,25 +77,6 @@ function renderRefIcon(kind: ComposerContextRefKind) {
   }
 }
 
-function labelForRefKind(kind: ComposerContextRefKind, copy: CopyBundle): string {
-  switch (kind) {
-    case 'board':
-      return copy.composerRefBoard;
-    case 'goal':
-      return copy.composerRefGoal;
-    case 'commitment':
-      return copy.composerRefCommitment;
-    case 'file':
-    case 'library':
-      return copy.composerRefFile;
-    case 'link':
-      return copy.composerRefLink;
-    case 'snippet':
-    default:
-      return copy.composerRefSnippet;
-  }
-}
-
 function isLongPasteText(text: string): boolean {
   if (text.length >= 600) return true;
   const lineCount = text.split(/\r?\n/).length;
@@ -133,15 +91,16 @@ export function ComposerDock({
   value,
   stagedRefs,
   stagedAttachments,
+  replyQuote,
   transientNote,
   transientAction,
   recording,
   onChangeText,
   onTypingChange,
   onRemoveRef,
-  onUnwrapSnippetRef,
+  onUpdateSnippetRef,
   onAddSnippetRef,
-  onAddLinkRef,
+  onClearReplyQuote,
   onStageFiles,
   onRemoveAttachment,
   onToggleVoice,
@@ -150,9 +109,12 @@ export function ComposerDock({
 }: ComposerDockProps) {
   const isEn = locale === 'en-US';
   const [expanded, setExpanded] = useState(false);
-  const [previewRefId, setPreviewRefId] = useState<string | null>(null);
+  const [editingRefId, setEditingRefId] = useState<string | null>(null);
+  const [editingText, setEditingText] = useState('');
+  const [imagePreview, setImagePreview] = useState<{ url: string; title: string } | null>(null);
+  const [refPreview, setRefPreview] = useState<ComposerContextRef | null>(null);
+  const previewDialogRef = useRef<HTMLDialogElement | null>(null);
 
-  const detectedUrls = useMemo(() => extractInlineUrls(value), [value]);
   const lineBreaks = useMemo(() => (value.match(/\n/g) ?? []).length, [value]);
   const showExpandToggle = expanded || value.length >= 90 || lineBreaks >= 2;
   const canSend = Boolean(value.trim() || stagedAttachments.length > 0 || stagedRefs.length > 0);
@@ -169,7 +131,55 @@ export function ComposerDock({
     el.style.height = `${Math.min(220, Math.max(40, el.scrollHeight))}px`;
   }, [composerRef, expanded, value]);
 
-  const previewRef = previewRefId ? (stagedRefs.find((r) => r.id === previewRefId) ?? null) : null;
+  useEffect(() => {
+    const el = previewDialogRef.current;
+    if (!el) return;
+    if ((imagePreview || refPreview) && !el.open && typeof el.showModal === 'function') {
+      el.showModal();
+    } else if (!imagePreview && !refPreview && el.open) {
+      el.close();
+    }
+  }, [imagePreview, refPreview]);
+
+  const handleTokenClick = (ref: ComposerContextRef) => {
+    if (ref.kind === 'snippet') {
+      setEditingRefId(ref.id);
+      setEditingText(ref.content ?? '');
+      return;
+    }
+    if (ref.content) {
+      setRefPreview(ref);
+      return;
+    }
+    if (ref.url) {
+      window.open(ref.url, '_blank', 'noopener,noreferrer');
+    }
+  };
+
+  const handleComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (
+      e.key === 'Backspace' &&
+      value.length === 0 &&
+      !editingRefId &&
+      (stagedRefs.length > 0 || stagedAttachments.length > 0)
+    ) {
+      e.preventDefault();
+      const lastRef = stagedRefs.at(-1);
+      if (lastRef) {
+        onRemoveRef(lastRef.id);
+      } else {
+        const lastAttachment = stagedAttachments.at(-1);
+        if (lastAttachment) onRemoveAttachment(lastAttachment.library_item_id);
+      }
+      return;
+    }
+    onKeyDown(e);
+  };
+
+  const snippetPreview = (ref: ComposerContextRef): string => {
+    const source = (ref.content ?? ref.title).replace(/\s+/g, ' ').trim();
+    return source.length > 56 ? `${source.slice(0, 56)}…` : source;
+  };
 
   return (
     <div className="composer-dock">
@@ -200,188 +210,150 @@ export function ComposerDock({
         </div>
       ) : null}
 
-      {previewRef && previewRef.content ? (
-        <div
-          className="mb-2 rounded-2xl p-3 text-xs ailora-scroll max-h-[160px] overflow-y-auto"
-          style={{
-            background: 'var(--ailora-surface-paper)',
-            border: '1px solid var(--ailora-border-strong)',
-            color: 'var(--ailora-text-secondary)',
-          }}
-        >
-          <div className="flex items-center justify-between gap-2 mb-1.5">
-            <span className="font-medium" style={{ color: 'var(--ailora-text-primary)' }}>
-              {previewRef.title}
+      <div className="composer-pill">
+        {replyQuote ? (
+          <div className="composer-quote">
+            <span className="composer-quote-label">
+              {replyQuote.role === 'user' ? copy.composerReplyToMe : copy.composerReplyToAilora}
             </span>
-            <div className="flex items-center gap-1.5">
-              {previewRef.kind === 'snippet' ? (
+            <span className="composer-quote-text">{replyQuote.excerpt}</span>
+            <button
+              type="button"
+              aria-label={copy.composerClearReply}
+              onClick={onClearReplyQuote}
+              className="composer-quote-close"
+            >
+              <X size={12} aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
+
+        {stagedRefs.length > 0 || stagedAttachments.length > 0 ? (
+          <div className="composer-tokens">
+            {stagedRefs.map((ref) => (
+              <div
+                key={ref.id}
+                data-ref-kind={ref.kind}
+                data-editing={editingRefId === ref.id ? 'true' : undefined}
+                className="composer-token"
+              >
                 <button
                   type="button"
-                  onClick={() => {
-                    onUnwrapSnippetRef(previewRef);
-                    setPreviewRefId(null);
-                  }}
-                  className="rounded-full px-2.5 py-0.5 text-[11px] border cursor-pointer"
-                  style={{
-                    background: 'var(--ailora-surface-elevated)',
-                    borderColor: 'var(--ailora-border-subtle)',
-                    color: 'var(--ailora-text-primary)',
-                  }}
+                  className="composer-token-main"
+                  onClick={() => handleTokenClick(ref)}
+                  aria-label={ref.kind === 'snippet' ? copy.composerTokenEdit : ref.title}
                 >
-                  {copy.composerUnwrapSnippet}
+                  {ref.kind === 'snippet' ? (
+                    <span className="composer-token-quote" aria-hidden="true">
+                      “
+                    </span>
+                  ) : (
+                    <span
+                      className="composer-token-icon"
+                      style={{ color: 'var(--ailora-accent-seal)' }}
+                    >
+                      {renderRefIcon(ref.kind)}
+                    </span>
+                  )}
+                  <span className="composer-token-text">
+                    {ref.kind === 'snippet' ? snippetPreview(ref) : ref.title}
+                  </span>
                 </button>
-              ) : null}
+                <button
+                  type="button"
+                  aria-label={`${copy.composerRemoveRef} ${ref.title}`}
+                  onClick={() => {
+                    if (editingRefId === ref.id) setEditingRefId(null);
+                    onRemoveRef(ref.id);
+                  }}
+                  className="composer-token-remove"
+                >
+                  <X size={11} aria-hidden="true" />
+                </button>
+              </div>
+            ))}
+
+            {stagedAttachments.map((att) => {
+              const isImg = att.mime_type.startsWith('image/');
+              const isVid = att.mime_type.startsWith('video/');
+              return (
+                <div key={att.library_item_id} className="composer-token">
+                  {isImg ? (
+                    <button
+                      type="button"
+                      className="composer-token-thumb"
+                      aria-label={isEn ? `View ${att.title}` : `查看 ${att.title}`}
+                      onClick={() =>
+                        setImagePreview({
+                          url: `/api/library/${encodeURIComponent(att.library_item_id)}/raw`,
+                          title: att.title,
+                        })
+                      }
+                    >
+                      <img
+                        src={`/api/library/${encodeURIComponent(att.library_item_id)}/raw`}
+                        alt={att.title}
+                      />
+                    </button>
+                  ) : (
+                    <span className="composer-token-icon">
+                      {isVid ? (
+                        <Film size={14} aria-hidden="true" />
+                      ) : (
+                        <FileText size={14} aria-hidden="true" />
+                      )}
+                    </span>
+                  )}
+                  <span className="composer-token-text">{att.title}</span>
+                  <button
+                    type="button"
+                    aria-label={`${copy.closeLabel} ${att.title}`}
+                    onClick={() => onRemoveAttachment(att.library_item_id)}
+                    className="composer-token-remove"
+                  >
+                    <X size={11} aria-hidden="true" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+
+        {editingRefId ? (
+          <div className="composer-token-editor">
+            <textarea
+              value={editingText}
+              onChange={(e) => setEditingText(e.target.value)}
+              rows={3}
+              className="composer-token-editor-field"
+              aria-label={copy.composerTokenEdit}
+            />
+            <div className="composer-token-editor-actions">
               <button
                 type="button"
-                aria-label={copy.closeLabel}
-                onClick={() => setPreviewRefId(null)}
-                className="icon-btn min-w-[26px] min-h-[26px]"
+                className="composer-token-editor-done"
+                onClick={() => {
+                  if (editingText.trim()) {
+                    onUpdateSnippetRef(editingRefId, editingText);
+                  } else {
+                    onRemoveRef(editingRefId);
+                  }
+                  setEditingRefId(null);
+                }}
               >
-                <X size={12} aria-hidden="true" />
+                {copy.composerTokenDone}
+              </button>
+              <button
+                type="button"
+                className="composer-token-editor-cancel"
+                onClick={() => setEditingRefId(null)}
+              >
+                {copy.composerTokenCancel}
               </button>
             </div>
           </div>
-          <pre className="whitespace-pre-wrap break-words font-sans m-0 leading-relaxed">
-            {previewRef.content.slice(0, 1500)}
-            {previewRef.content.length > 1500 ? '…' : ''}
-          </pre>
-        </div>
-      ) : null}
+        ) : null}
 
-      {stagedRefs.length > 0 || stagedAttachments.length > 0 || detectedUrls.length > 0 ? (
-        <div className="composer-refs-strip px-1">
-          {stagedRefs.map((ref) => (
-            <div key={ref.id} data-ref-kind={ref.kind} className="composer-ref-chip">
-              <span className="shrink-0 opacity-75" style={{ color: 'var(--ailora-accent-seal)' }}>
-                {renderRefIcon(ref.kind)}
-              </span>
-              <span
-                className="shrink-0 rounded px-1 py-0.5 text-[10px] font-medium"
-                style={{
-                  background: 'var(--ailora-surface-subtle)',
-                  color: 'var(--ailora-text-secondary)',
-                }}
-              >
-                {labelForRefKind(ref.kind, copy)}
-              </span>
-              <span className="truncate font-medium min-w-0">{ref.title}</span>
-              {ref.subtitle ? (
-                <span
-                  className="truncate max-w-[110px] text-[11px]"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  {ref.subtitle}
-                </span>
-              ) : null}
-              {ref.content ? (
-                <button
-                  type="button"
-                  aria-label={isEn ? `Preview ${ref.title}` : `查看 ${ref.title}`}
-                  onClick={() => setPreviewRefId((cur) => (cur === ref.id ? null : ref.id))}
-                  className="border-0 bg-transparent p-1 cursor-pointer flex items-center opacity-70 hover:opacity-100"
-                  style={{ color: 'var(--ailora-text-secondary)' }}
-                >
-                  <Eye size={12} aria-hidden="true" />
-                </button>
-              ) : null}
-              <button
-                type="button"
-                aria-label={`${copy.composerRemoveRef} ${ref.title}`}
-                onClick={() => {
-                  if (previewRefId === ref.id) setPreviewRefId(null);
-                  onRemoveRef(ref.id);
-                }}
-                className="border-0 bg-transparent p-1 cursor-pointer flex items-center opacity-70 hover:opacity-100"
-                style={{ color: 'var(--ailora-text-muted)' }}
-              >
-                <X size={12} aria-hidden="true" />
-              </button>
-            </div>
-          ))}
-
-          {stagedAttachments.map((att) => {
-            const isImg = att.mime_type.startsWith('image/');
-            const isVid = att.mime_type.startsWith('video/');
-            const sizeLabel = formatCompactSize(att.bytes);
-            return (
-              <div key={att.library_item_id} className="composer-ref-chip">
-                {isImg ? (
-                  <img
-                    src={`/api/library/${encodeURIComponent(att.library_item_id)}/raw`}
-                    alt={att.title}
-                    className="h-7 w-7 rounded-md object-cover shrink-0"
-                  />
-                ) : isVid ? (
-                  <Film size={14} aria-hidden="true" className="shrink-0 opacity-80" />
-                ) : (
-                  <FileText size={14} aria-hidden="true" className="shrink-0 opacity-80" />
-                )}
-                <div className="min-w-0 leading-tight">
-                  <div className="truncate max-w-[140px] font-medium">{att.title}</div>
-                  {sizeLabel ? (
-                    <div className="text-[10px]" style={{ color: 'var(--ailora-text-muted)' }}>
-                      {sizeLabel}
-                    </div>
-                  ) : null}
-                </div>
-                <button
-                  type="button"
-                  aria-label={`${copy.closeLabel} ${att.title}`}
-                  onClick={() => onRemoveAttachment(att.library_item_id)}
-                  className="border-0 bg-transparent p-1 cursor-pointer flex items-center opacity-70 hover:opacity-100"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  <X size={12} aria-hidden="true" />
-                </button>
-              </div>
-            );
-          })}
-
-          {detectedUrls.map((url) => {
-            let host = url;
-            try {
-              const parsed = new URL(url);
-              host = parsed.hostname.replace(/^www\./i, '');
-            } catch {
-              // keep raw string
-            }
-            return (
-              <div
-                key={url}
-                className="composer-ref-chip"
-                style={{ color: 'var(--ailora-text-secondary)' }}
-              >
-                <Link2
-                  size={12}
-                  aria-hidden="true"
-                  className="shrink-0"
-                  style={{ color: 'var(--ailora-accent-seal)' }}
-                />
-                <a
-                  href={url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="truncate max-w-[180px] no-underline"
-                  style={{ color: 'var(--ailora-text-secondary)' }}
-                >
-                  {host}
-                </a>
-                <button
-                  type="button"
-                  aria-label={isEn ? `Pin ${host} as a reference` : `将 ${host} 存为引用`}
-                  onClick={() => onAddLinkRef(url)}
-                  className="border-0 bg-transparent p-1 cursor-pointer flex items-center opacity-70 hover:opacity-100"
-                  style={{ color: 'var(--ailora-text-secondary)' }}
-                >
-                  <Plus size={12} aria-hidden="true" />
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      ) : null}
-
-      <div className="composer-pill">
         <div className="flex w-full items-end gap-1">
           <input
             ref={uploadInputRef}
@@ -428,7 +400,7 @@ export function ComposerDock({
                 onAddSnippetRef(pasted);
               }
             }}
-            onKeyDown={onKeyDown}
+            onKeyDown={handleComposerKeyDown}
             placeholder={copy.composerPlaceholder}
             className="composer-textarea"
           />
@@ -481,6 +453,50 @@ export function ComposerDock({
           </button>
         </div>
       </div>
+
+      <dialog
+        ref={previewDialogRef}
+        className="composer-preview-dialog"
+        onClose={() => {
+          setImagePreview(null);
+          setRefPreview(null);
+        }}
+        onClick={(e) => {
+          if (e.target === previewDialogRef.current) {
+            setImagePreview(null);
+            setRefPreview(null);
+          }
+        }}
+      >
+        <div className="composer-preview-sheet" onClick={(e) => e.stopPropagation()}>
+          <div className="composer-preview-head">
+            <span className="composer-preview-title">
+              {imagePreview?.title ?? refPreview?.title ?? ''}
+            </span>
+            <button
+              type="button"
+              aria-label={copy.closeLabel}
+              className="composer-token-remove"
+              onClick={() => {
+                setImagePreview(null);
+                setRefPreview(null);
+              }}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          </div>
+          {imagePreview ? (
+            <img
+              src={imagePreview.url}
+              alt={imagePreview.title}
+              className="composer-preview-image"
+            />
+          ) : null}
+          {refPreview ? (
+            <pre className="composer-preview-text">{refPreview.content?.slice(0, 6000) ?? ''}</pre>
+          ) : null}
+        </div>
+      </dialog>
     </div>
   );
 }

@@ -1549,7 +1549,7 @@ export function CollectionWorkspace({
           ) : activeItemKind === 'image' ? (
             /* Museum Gallery Image Stage + Zoom + Region Box Selection */
             <div className="space-y-3">
-              <div className="collection-stage relative overflow-auto p-4 sm:p-6 min-h-[340px] max-h-[68dvh] flex items-center justify-center">
+              <div className="collection-stage relative overflow-auto p-2 sm:p-3 min-h-0 max-h-[calc(100dvh-168px)] flex items-center justify-center">
                 <div
                   ref={imgContainerRef}
                   className="relative inline-block select-none overflow-hidden rounded-2xl cursor-crosshair transition-transform duration-150"
@@ -1600,7 +1600,7 @@ export function CollectionWorkspace({
                     src={`/api/library/${encodeURIComponent(activeItem.id)}/raw`}
                     alt={activeItem.title}
                     draggable={false}
-                    className="block max-w-full max-h-[58dvh] rounded-2xl"
+                    className="block max-w-full max-h-[calc(100dvh-186px)] w-auto h-auto rounded-2xl"
                   />
                   {regionBox && regionBox.w > 1 && regionBox.h > 1 ? (
                     <div
@@ -2525,10 +2525,11 @@ export function CollectionWorkspace({
                   return (
                     <div
                       key={item.id}
+                      data-library-kind={kind}
                       className={
                         viewMode === 'grid'
-                          ? 'group rounded-2xl p-3.5 flex flex-col justify-between gap-2.5 transition-all duration-150 hover:-translate-y-0.5 hover:shadow-[0_8px_24px_rgba(38,34,29,0.06)]'
-                          : 'group rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3 transition-colors'
+                          ? 'collection-card group rounded-2xl p-3.5 flex flex-col justify-between gap-2.5 transition-all duration-150 hover:-translate-y-0.5 hover:shadow-[0_8px_24px_rgba(38,34,29,0.06)]'
+                          : 'collection-card group rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3 transition-colors'
                       }
                       style={{
                         background: 'var(--ailora-surface-paper)',
@@ -2583,9 +2584,9 @@ export function CollectionWorkspace({
                         ) : null}
 
                         <div className="flex items-center gap-2.5 min-w-0">
-                          {kind !== 'image' || viewMode === 'grid' ? (
+                          {kind !== 'image' ? (
                             <span
-                              className="w-8 h-8 rounded-lg shrink-0 flex items-center justify-center"
+                              className="collection-type-icon w-8 h-8 rounded-lg shrink-0 flex items-center justify-center"
                               style={{
                                 background: 'var(--ailora-surface-subtle)',
                                 color:

@@ -989,18 +989,16 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(commitOut.ok).toBe(true);
       expect(commitOut.cron_expr).toBe('@once');
 
-      // A plain one-shot reminder (no explicit goal) must still appear in Watch (关注).
+      // A plain one-shot reminder belongs to 约定 only; it must NOT invent a Watch goal.
       const standaloneOut = (await (tools.manage_commitment as ExecTool).execute!(
         { action: 'create_once', title: '十分钟后起身', delay_minutes: 10 },
         {},
       )) as { ok: boolean; routine_id: string; goal_id: string | null };
       expect(standaloneOut.ok).toBe(true);
-      expect(standaloneOut.goal_id).toBeTruthy();
-      const standaloneGoal = db
-        .prepare('SELECT kind, title, routine_id FROM goals WHERE id = ?')
-        .get(standaloneOut.goal_id!) as { kind: string; title: string; routine_id: string };
-      expect(standaloneGoal.kind).toBe('tracker');
-      expect(standaloneGoal.routine_id).toBe(standaloneOut.routine_id);
+      expect(standaloneOut.goal_id).toBeNull();
+      expect((db.prepare('SELECT COUNT(*) AS cnt FROM goals').get() as { cnt: number }).cnt).toBe(
+        1,
+      );
       // The router uses this marker to keep one-shot reminders out of long-term memory.
       expect(
         toolEvents.some((e) => e.name === 'manage_commitment' && e.meta?.['one_shot'] === true),
@@ -1023,7 +1021,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         (db.prepare('SELECT COUNT(*) AS cnt FROM library_items').get() as { cnt: number }).cnt,
       ).toBe(0);
 
-      // 3. Recurring commitment auto-links/creates a Watch tracker goal automatically
+      // 3. Recurring commitments also stay out of Watch unless explicitly attached to a goal.
       const recurringOut = (await (tools.manage_commitment as ExecTool).execute!(
         {
           action: 'create_recurring',
@@ -1037,21 +1035,10 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       )) as { ok: boolean; routine_id: string; goal_id: string | null; kind: string };
       expect(recurringOut.ok).toBe(true);
       expect(recurringOut.kind).toBe('agent');
-      expect(recurringOut.goal_id).toBeTruthy();
-
-      const autoGoal = db
-        .prepare('SELECT id, kind, title, routine_id, status FROM goals WHERE id = ?')
-        .get(recurringOut.goal_id) as {
-        id: string;
-        kind: string;
-        title: string;
-        routine_id: string | null;
-        status: string;
-      };
-      expect(autoGoal.kind).toBe('tracker');
-      expect(autoGoal.title).toBe('每日巡检主线进展');
-      expect(autoGoal.routine_id).toBe(recurringOut.routine_id);
-      expect(autoGoal.status).toBe('active');
+      expect(recurringOut.goal_id).toBeNull();
+      expect((db.prepare('SELECT COUNT(*) AS cnt FROM goals').get() as { cnt: number }).cnt).toBe(
+        1,
+      );
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
@@ -1252,6 +1239,28 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(pageOut.ok).toBe(true);
       expect(fetchedUrls).toEqual(['https://ui.shadcn.com/']);
 
+      // A document request is always dispatched as a durable Worker run, never a
+      // direct reply that merely claims files were produced.
+      const docRes = await ctx.app.request('/api/threads/thread_main/messages', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          text: '你写三份MD文件给我，内容随机',
+          client_mutation_id: 'mut_doc_route_1',
+        }),
+      });
+      expect(docRes.status).toBe(201);
+      const docOut = (await docRes.json()) as {
+        kind: string;
+        run?: { id: string; status: string };
+      };
+      expect(docOut.kind).toBe('durable_run');
+      expect(docOut.run?.status).toBe('queued');
+      const docMeta = ctx.db
+        .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+        .get(docOut.run!.id) as { value_json: string };
+      expect(JSON.parse(docMeta.value_json).task_kind).toBe('document');
+
       // 3. MCP servers CRUD + structured message refs persistence
       const mcpCreate = await ctx.app.request('/api/mcp-servers', {
         method: 'POST',
@@ -1271,6 +1280,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         headers: authHeaders,
         body: JSON.stringify({
           text: '请看这段引用',
+          quote: { role: 'ailora', excerpt: '周六有空吗' },
           refs: [
             {
               id: 'snippet:1',
@@ -1283,7 +1293,12 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       });
       expect(postWithRef.status).toBe(201);
       const msgJson = (await postWithRef.json()) as { userMessage: { content_json: string } };
-      expect(JSON.parse(msgJson.userMessage.content_json).refs).toHaveLength(1);
+      const storedMsg = JSON.parse(msgJson.userMessage.content_json) as {
+        refs: unknown[];
+        quote: { role: string; excerpt: string };
+      };
+      expect(storedMsg.refs).toHaveLength(1);
+      expect(storedMsg.quote).toEqual({ role: 'ailora', excerpt: '周六有空吗' });
     } finally {
       ctx.cleanup();
     }

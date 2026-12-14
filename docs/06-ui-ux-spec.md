@@ -25,7 +25,7 @@
    - The panel and workspaces are mutually exclusive; only one reading surface is visible at a time.
 5. **Deliverable Cards, Not Bare Text**  
    - When a run produces a document, board, table, or media artifact, the reply ends with a clickable **`.deliverable-doc-card`** (title, excerpt, format badge, size, `查看` / `预览` action) in addition to the prose summary.
-   - The composer surfaces staged references as first-class chips—links, snippets (`>= 600` chars or `>= 10` lines), files, images, video crops, and workspace citations—never as flattened text.
+   - The composer keeps long passages and Collection citations as compact tokens **inside** the input frame, never as a floating strip above it. Plain URLs stay plain text and become clickable only in the message stream.
 6. **Four Paper-and-Ink Themes, Self-Hosted Fonts & GPU Motion**  
    Four WCAG-AA themes (`cotton-paper`, `celadon-mist`, `midnight-study`, `ink-slate`) + `system` live as DTCG tokens in [`packages/design-tokens/theme.tokens.json`](../packages/design-tokens/theme.tokens.json). `>= 44×44px` hit targets, `2.6%–3.2%` paper grain, self-hosted `@fontsource-variable/*` typography, `transform`/`opacity`-only motion (`150ms / 300ms / 480ms`), and View Transitions only when reduced motion is not requested.
 
@@ -38,21 +38,23 @@
 - **Click 1 — Bookmark Ribbon (`nav.bookmark-ribbon`)**: pure icons for `对话`, `关注`, `收藏`, pinned custom apps, and `＋`; the `对话` icon opens an `.anchored-popover` branch switcher (`主线`, existing branches, `开启新支线`, `已归档支线`); a fold chevron collapses the ribbon.
 - **Click 2 — Left Companion Panel (`.companion-panel`)**: non-pushing overlay (`86dvh` bottom sheet at `<= 767px`) holding:
   - a `192px` portrait (`152px` on mobile) with `.companion-edit-pen` whispering `"请把虚拟形象改成 "`;
-  - **`足迹`**: `约定` (commitments with cadence/next-run) on top + dated tracks below;
+  - **`足迹`**: `约定` (active scheduled tasks with cadence/next-run; a fired one-shot leaves immediately) on top + dated run tracks below;
   - **`请示`**: the approval/expired-request ledger;
   - **`性格`**: three literary cards `自述` / `心性` / `记忆` backed by `IDENTITY.md` / `SOUL.md` / `MEMORY.md`.
 - **Top-Right Corner**: exactly **two** icons—`翻找` (search) and `设置` (settings).
 
 ### 2.2 Workspaces
-- **`关注`** (`WatchWorkspace`): borderless 追踪 list with `···` overflow (`带去对话` / `标为已完成`), stacked starters, and detail dialog with enable switch, permission mode, run history, and inline delete confirmation.
+- **`关注`** (`WatchWorkspace`): borderless list of `追踪` items and long-term goals; creating one starts from a preset that opens a new branch conversation—there is no inline top-level title field. Each item's detail shows its own `约定`, enable switch, permission mode, and run history.
 - **`收藏`** (`CollectionWorkspace`): media and document library, filters, desktop `并排对照` / `展开全屏`, `设备文件` tree, and a **30-day `回收站`** (restore / permanent delete / empty). Deleting a file or app is always soft-delete into the trash.
 - **`应用`** (`应用` / custom HTML): saved custom apps and HTML boards. They run strictly in a null-origin `<iframe sandbox="allow-scripts">`; the `BoardBridge` contract is Zod-validated and origin-checked.
 - **Settings** (`dialog.ailora-dialog-settings`): six tabs `外观` / `模型` / `分寸` / `凭据` / `用量` / `备份`, fixed geometry across tabs. The model studio is a 3-tier auto-saving editor (`日常与主谈` / `深度与创作` / `轻快与后台`) with per-tier thinking intensity; secrets are write-only (`已加密保存（不可查看明文）`).
 
 ### 2.3 Composer
 - `#ailoraComposer` is a serif textarea inside `.composer-pill`, with attach / expand / voice / send controls.
-- Above it, `.composer-refs-strip` renders structured chips for `引用`/`链接`/`长文片段`/`附件`; each chip can preview or be removed without touching the prose.
-- Long pastes (>= 600 chars or >= 10 lines) are staged as snippet chips instead of flooding the textarea.
+- A **reply quote** opened from a message's long-press menu appears as one compact quote block at the top of the pill (label + excerpt + dismiss), never as a floating strip above the input.
+- Long pastes (`>= 600` chars or `>= 10` lines) and long Collection citations become compact one-line tokens **inside the pill**; only the opening words are shown, clicking opens an in-place editor, and removing the token removes the whole passage.
+- Attachments and images are thumbnails inside the pill; clicking an image opens a large preview. Plain links are never converted into chips—they auto-link in the message stream.
+- Messages expose `复制` / `回复` only through a long-press (or right-click) menu; there is no persistent per-bubble copy button.
 - Mobile keeps `>= 44px` targets, safe-area padding, and zero tab bar.
 
 ---

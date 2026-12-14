@@ -871,7 +871,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
 
       const outcome = await router.handleUserTurn({
         threadId: 'thread_main',
-        text: '写一篇文章放进收藏',
+        text: '把刚才那篇深夜随笔收进收藏',
       });
       expect(outcome.kind).toBe('direct_reply');
 

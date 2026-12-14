@@ -119,5 +119,5 @@
 8. **Mandatory Verification Gates** (every PR / release):
    - `pnpm build && pnpm typecheck && pnpm lint && pnpm test` pass cleanly.
    - `node scripts/check-public-repo.mjs`, `node scripts/check-boundaries.mjs`, and `node scripts/check-foundation.mjs` pass cleanly.
-   - `node scripts/e2e-live.mjs --mode=smoke` passes 10/10 scenarios with zero console/page errors before release.
+   - `node scripts/e2e-live.mjs --mode=smoke` passes 12/12 scenarios with zero console/page errors before release.
    - Promptfoo deterministic golden eval suite (`evals/promptfooconfig.yaml`) passes before changing default prompts/routing/models.

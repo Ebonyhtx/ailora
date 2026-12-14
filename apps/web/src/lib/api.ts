@@ -214,6 +214,7 @@ export const ailoraApi = {
       text: string;
       attachments?: ReadonlyArray<{ readonly library_item_id: string }> | undefined;
       refs?: ReadonlyArray<import('./types.js').ComposerContextRef> | undefined;
+      quote?: import('./types.js').MessageQuote | undefined;
       client_mutation_id?: string | undefined;
       force_durable_run?: boolean | undefined;
       delivery_intent?: DeliveryIntent | undefined;

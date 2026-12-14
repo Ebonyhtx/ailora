@@ -124,15 +124,10 @@ export function CompanionPanel({
   const orderedRoutines = useMemo(
     () =>
       routines
-        // Keep fired one-shot commitments visible (with their run history) instead of
-        // silently disappearing the moment they deliver; they sort to the bottom.
-        .filter((r) => r.enabled === 1 || r.cron_expr.trim() !== '@once' || Boolean(r.last_run_at))
-        .sort((a, b) => {
-          const aDone = a.enabled === 0 && a.cron_expr.trim() === '@once' ? 1 : 0;
-          const bDone = b.enabled === 0 && b.cron_expr.trim() === '@once' ? 1 : 0;
-          if (aDone !== bDone) return aDone - bDone;
-          return Number(b.enabled === 1) - Number(a.enabled === 1);
-        }),
+        // A fired one-shot commitment is finished: it leaves 约定 immediately.
+        // Paused recurring commitments stay visible so they can be resumed.
+        .filter((r) => r.enabled === 1 || r.cron_expr.trim() !== '@once')
+        .sort((a, b) => Number(b.enabled === 1) - Number(a.enabled === 1)),
     [routines],
   );
   const visibleRoutines = showAllCommitments ? orderedRoutines : orderedRoutines.slice(0, 3);

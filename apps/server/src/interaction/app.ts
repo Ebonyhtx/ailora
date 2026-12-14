@@ -175,6 +175,14 @@ const PostMessageSchema = z
       .max(8)
       .optional(),
     refs: z.array(ComposerContextRefSchema).max(12).optional(),
+    quote: z
+      .object({
+        message_id: z.string().min(1).max(128).optional(),
+        role: z.enum(['user', 'ailora']),
+        excerpt: z.string().min(1).max(4000),
+      })
+      .strict()
+      .optional(),
     client_mutation_id: z.string().min(8).max(128).optional(),
     force_durable_run: z.boolean().optional(),
     delivery_intent: DeliveryIntentSchema.optional(),
@@ -844,6 +852,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       text: body.text,
       attachments: body.attachments,
       refs: body.refs,
+      quote: body.quote,
       clientMutationId: body.client_mutation_id,
       traceId: c.get('traceId'),
       forceDurableRun: body.force_durable_run,
@@ -1673,9 +1682,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         }
       } else {
         deps.db
-          .prepare(
-            'UPDATE boards SET deleted_at = ?, pinned_to_rail = 0, updated_at = ? WHERE id = ?',
-          )
+          .prepare('UPDATE boards SET deleted_at = ?, updated_at = ? WHERE id = ?')
           .run(nowIso, nowIso, id);
         for (const libRow of linkedRows) {
           const libDel = deps.db
@@ -1736,11 +1743,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         { id: string; entry_library_item_id: string | null; deleted_at: string | null } | undefined;
       if (!row) throw new AiloraError('ERR_NOT_FOUND', `Board "${id}" not found`);
 
-      // Deleting unpins from the ribbon; restoring puts the app back where the user expects it.
+      // Restoring must not re-pin an app the user had already unpinned before deleting it.
+      // Soft delete keeps pinned_to_rail untouched; the ribbon query hides trashed boards.
       deps.db
-        .prepare(
-          'UPDATE boards SET deleted_at = NULL, pinned_to_rail = 1, updated_at = ? WHERE id = ?',
-        )
+        .prepare('UPDATE boards SET deleted_at = NULL, updated_at = ? WHERE id = ?')
         .run(nowIso, id);
 
       const boardHtmlPath = `library/${id}.html`;

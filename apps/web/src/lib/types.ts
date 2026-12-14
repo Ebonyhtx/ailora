@@ -66,6 +66,12 @@ export interface MessageAttachmentRef {
   readonly bytes: number;
 }
 
+export interface MessageQuote {
+  readonly message_id?: string | undefined;
+  readonly role: 'user' | 'ailora';
+  readonly excerpt: string;
+}
+
 export interface MessageRecord {
   readonly id: string;
   readonly thread_id: string;

@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-/* global document */
+/* global document, DataTransfer, ClipboardEvent */
 /**
  * Ailora Automated End-to-End Scenario & Visual Verification Harness.
  *
  * Boots an isolated `apps/server/dist/main.js` instance serving `apps/web/dist`,
- * drives Chromium via `playwright-core` through real-user scenarios (S01-S10),
+ * drives Chromium via `playwright-core` through real-user scenarios (S01-S11),
  * checks DOM integrity (bubble non-overlap, mobile overflow, sandboxed iframe),
  * captures screenshots, and writes structured JSON + Markdown reports.
  */
@@ -481,10 +481,15 @@ async function main() {
 
     const pngPath = join(fixturesDir, 'test-image.png');
     writeFileSync(pngPath, buildTestPngBuffer());
+    const widePngPath = join(fixturesDir, 'test-wide.png');
+    writeFileSync(widePngPath, buildTestPngBuffer(1280, 720));
 
     browser = await launchBrowser(opts.headed);
     const videoFixturePath = await buildTestVideoFixture(browser, fixturesDir).catch(() => null);
-    const context = await browser.newContext({ viewport: { width: 1360, height: 860 } });
+    const context = await browser.newContext({
+      viewport: { width: 1360, height: 860 },
+      permissions: ['clipboard-read', 'clipboard-write'],
+    });
     const page = await context.newPage();
 
     page.on('console', (msg) => {
@@ -1317,6 +1322,144 @@ async function main() {
         return { mobileIntegrity, ribbonScrollBouncePx };
       },
     );
+
+    // S11: In-composer tokens, long-press reply quote, and no floating refs strip
+    await recordScenario('S11', 'Composer Tokens & Message Reply Quote', async () => {
+      await page.setViewportSize({ width: 1360, height: 860 });
+      await ensureDialogueView(page);
+      const composer = page.locator('#ailoraComposer');
+      await composer.waitFor({ state: 'visible', timeout: 10_000 });
+      await composer.click();
+      const longPassage = `${'长段摘录的起始句子，用来确认输入框内会折叠成定长 token。'.repeat(30)}\n${'第二段继续。'.repeat(8)}`;
+      await composer.evaluate((el, text) => {
+        const dt = new DataTransfer();
+        dt.setData('text/plain', text);
+        el.dispatchEvent(
+          new ClipboardEvent('paste', {
+            clipboardData: dt,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      }, longPassage);
+      await page.waitForTimeout(350);
+      if ((await page.locator('.composer-refs-strip').count()) > 0) {
+        throw new Error('Detected a forbidden floating composer refs strip');
+      }
+      const token = page.locator('.composer-pill .composer-token').first();
+      if ((await token.count()) === 0) {
+        throw new Error('Long paste did not become a token inside .composer-pill');
+      }
+      await page.screenshot({ path: join(screenshotsDir, 'S11-01-composer-token.png') });
+
+      await token.locator('.composer-token-main').click();
+      await page.waitForTimeout(220);
+      if ((await page.locator('.composer-pill .composer-token-editor').count()) === 0) {
+        throw new Error('Clicking a snippet token did not open the in-place editor');
+      }
+      await page.screenshot({ path: join(screenshotsDir, 'S11-02-token-editor.png') });
+      await page.getByRole('button', { name: '改好了' }).click();
+      await page.waitForTimeout(160);
+      await page.locator('.composer-token-remove').first().click();
+      await page.waitForTimeout(160);
+
+      await page.locator('.composer-pill input[type="file"]').setInputFiles(widePngPath);
+      await page.waitForTimeout(950);
+      const thumb = page.locator('.composer-pill .composer-token-thumb').first();
+      await thumb.waitFor({ state: 'visible', timeout: 8_000 });
+      await thumb.click();
+      const previewDialog = page.locator('.composer-preview-dialog');
+      await previewDialog.waitFor({ state: 'visible', timeout: 5_000 });
+      await previewDialog.locator('img').first().waitFor({ state: 'visible', timeout: 5_000 });
+      await page.screenshot({ path: join(screenshotsDir, 'S11-05-composer-image-preview.png') });
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(200);
+      await page.locator('.composer-token-remove').first().click();
+      await page.waitForTimeout(160);
+
+      const bubble = page.locator('.bubble-row[data-role="user"] .bubble-paper').last();
+      await bubble.waitFor({ state: 'visible', timeout: 8_000 });
+      await bubble.click({ button: 'right' });
+      await page.waitForTimeout(220);
+      const menu = page.locator('.message-menu');
+      if ((await menu.count()) === 0) {
+        throw new Error('Right-click on a message did not open the copy/reply menu');
+      }
+      await page.screenshot({ path: join(screenshotsDir, 'S11-03-message-menu.png') });
+      await menu.getByRole('menuitem', { name: '回复' }).click();
+      await page.waitForTimeout(220);
+      if ((await page.locator('.composer-pill .composer-quote').count()) === 0) {
+        throw new Error('Reply menu action did not seed the in-composer quote block');
+      }
+      await page.screenshot({ path: join(screenshotsDir, 'S11-04-composer-reply-quote.png') });
+      return { token: true, menu: true, quote: true };
+    });
+
+    // S12: Collection image naming, no image type icon, viewer fills the reading area
+    await recordScenario('S12', 'Collection Image Naming & Viewer Sizing', async () => {
+      await page.setViewportSize({ width: 1360, height: 860 });
+      await ensureRibbonOpen(page);
+      await page.locator('nav.bookmark-ribbon button[aria-label="收藏"]').click();
+      const col = page.locator('.workspace-surface');
+      await col.waitFor({ state: 'visible', timeout: 8_000 });
+      const uploadInput = col.locator('input[type="file"]');
+      await uploadInput.setInputFiles(widePngPath);
+      await page.waitForTimeout(750);
+      await uploadInput.setInputFiles(widePngPath);
+      await page.waitForTimeout(950);
+
+      const libState = await page.evaluate(async () => {
+        const res = await fetch('/api/library', { credentials: 'include' });
+        return await res.json();
+      });
+      const imageTitles = (libState.items ?? [])
+        .filter((it) => String(it.mime_type ?? '').startsWith('image/'))
+        .map((it) => String(it.title));
+      if (imageTitles.length < 2) {
+        throw new Error(`Expected two uploaded images, got ${imageTitles.length}`);
+      }
+      if (new Set(imageTitles).size !== imageTitles.length) {
+        throw new Error(`Duplicate image titles: ${JSON.stringify(imageTitles)}`);
+      }
+
+      await col.getByRole('button', { name: '图片', exact: true }).click();
+      await page.waitForTimeout(350);
+      const imageCards = col.locator('.collection-card[data-library-kind="image"]');
+      if ((await imageCards.count()) === 0) {
+        throw new Error('No image cards rendered in Collection');
+      }
+      if ((await imageCards.first().locator('.collection-type-icon').count()) > 0) {
+        throw new Error('Image card still renders a redundant type icon');
+      }
+      await page.screenshot({ path: join(screenshotsDir, 'S12-01-collection-images.png') });
+
+      await imageCards.first().getByRole('button').first().click();
+      await page.waitForTimeout(450);
+      const stageImg = col.locator('.collection-stage img').first();
+      await stageImg.waitFor({ state: 'visible', timeout: 8_000 });
+      const sizing = await stageImg.evaluate((el) => {
+        const stage = el.closest('.collection-stage');
+        const stageRect = stage?.getBoundingClientRect();
+        const imgRect = el.getBoundingClientRect();
+        return {
+          stageWidth: stageRect?.width ?? 0,
+          stageHeight: stageRect?.height ?? 0,
+          imgWidth: imgRect.width,
+          imgHeight: imgRect.height,
+          naturalWidth: el.naturalWidth,
+          naturalHeight: el.naturalHeight,
+        };
+      });
+      if (
+        sizing.naturalWidth >= 640 &&
+        sizing.imgWidth < Math.min(sizing.naturalWidth, sizing.stageWidth) * 0.7
+      ) {
+        throw new Error(`Image viewer renders too small: ${JSON.stringify(sizing)}`);
+      }
+      await page.screenshot({ path: join(screenshotsDir, 'S12-02-image-viewer.png') });
+      await ensureDialogueView(page).catch(() => undefined);
+      return { imageTitles, sizing };
+    });
   } finally {
     if (browser) {
       await browser.close().catch(() => undefined);

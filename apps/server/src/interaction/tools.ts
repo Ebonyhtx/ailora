@@ -982,7 +982,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     manage_commitment: tool({
       description:
-        'Create a one-shot timed reminder (e.g. delay_minutes=5), a recurring reminder, or a scheduled general agent task (`kind="agent"`, e.g. periodic web checks, monitoring, report generation) visible immediately under Footprints -> Commitments (约定). Recurring schedules automatically sync into Watch (关注). NEVER create HTML files for reminders.',
+        'Create a one-shot timed reminder (e.g. delay_minutes=5), a recurring reminder, or a scheduled general agent task (`kind="agent"`, e.g. periodic web checks, monitoring, report generation) visible immediately under Footprints -> Commitments (约定). A commitment belongs to a Watch (关注) item only when the user explicitly created it from that goal (pass goal_id); never invent a goal for a reminder. Recurring schedules do not auto-create goals. NEVER create HTML files for reminders.',
       inputSchema: z.object({
         action: z
           .enum(['create_once', 'create_recurring', 'pause', 'resume'])
@@ -1035,64 +1035,21 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         const intentText = reminder_text?.trim() || cleanTitle;
         const resolvedKind = kind === 'agent' ? 'agent' : 'reminder';
         const resolvedSopId = resolvedKind === 'agent' ? 'sop.agent.task' : 'sop.reminder.deliver';
-        const ensureTrackerGoal = (
-          routineId: string,
-          createIfMissing: boolean,
-        ): string | undefined => {
-          if (goal_id) {
-            withImmediateTx(ctx.db, () => {
-              ctx.db
-                .prepare('UPDATE goals SET routine_id = ?, updated_at = ? WHERE id = ?')
-                .run(routineId, nowIso, goal_id);
-              appendEventLog(ctx.db, {
-                eventType: 'goal.updated',
-                entityType: 'goal',
-                entityId: goal_id,
-                payload: { goal_id, routine_id: routineId },
-                createdAt: nowIso,
-              });
-            });
-            return goal_id;
-          }
-          if (!createIfMissing) return undefined;
-          const activeGoals = ctx.db
-            .prepare("SELECT id, title FROM goals WHERE status = 'active' AND parent_id IS NULL")
-            .all() as Array<{ id: string; title: string }>;
-          const normalizeTitleKey = (raw: string) => raw.trim().toLowerCase().replace(/\s+/g, '');
-          const normalizedNew = normalizeTitleKey(cleanTitle);
-          const matched = activeGoals.find((g) => normalizeTitleKey(g.title) === normalizedNew);
-          if (matched) {
-            withImmediateTx(ctx.db, () => {
-              ctx.db
-                .prepare('UPDATE goals SET routine_id = ?, updated_at = ? WHERE id = ?')
-                .run(routineId, nowIso, matched.id);
-              appendEventLog(ctx.db, {
-                eventType: 'goal.updated',
-                entityType: 'goal',
-                entityId: matched.id,
-                payload: { goal_id: matched.id, routine_id: routineId },
-                createdAt: nowIso,
-              });
-            });
-            return matched.id;
-          }
-          const newGoalId = `gol_${randomUUID()}`;
+        const linkExplicitGoal = (routineId: string): string | undefined => {
+          if (!goal_id) return undefined;
           withImmediateTx(ctx.db, () => {
             ctx.db
-              .prepare(
-                `INSERT INTO goals (id, kind, parent_id, title, subtitle, routine_id, status, created_at, updated_at)
-                 VALUES (?, 'tracker', NULL, ?, ?, ?, 'active', ?, ?)`,
-              )
-              .run(newGoalId, cleanTitle, intentText, routineId, nowIso, nowIso);
+              .prepare('UPDATE goals SET routine_id = ?, updated_at = ? WHERE id = ?')
+              .run(routineId, nowIso, goal_id);
             appendEventLog(ctx.db, {
               eventType: 'goal.updated',
               entityType: 'goal',
-              entityId: newGoalId,
-              payload: { goal_id: newGoalId, title: cleanTitle, routine_id: routineId },
+              entityId: goal_id,
+              payload: { goal_id, routine_id: routineId },
               createdAt: nowIso,
             });
           });
-          return newGoalId;
+          return goal_id;
         };
 
         if (action === 'create_once') {
@@ -1117,18 +1074,8 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             },
           });
 
-          // Every commitment (one-shot reminder included) becomes a tracked item in Watch
-          // (关注) so "remind me in five minutes" never leaves the user wondering where it went.
-          const linkedGoalId = ensureTrackerGoal(created.id, true);
-          if (linkedGoalId && linkedGoalId !== goal_id) {
-            withImmediateTx(ctx.db, () => {
-              const cfg = JSON.parse(created.config_json) as Record<string, unknown>;
-              cfg['goal_id'] = linkedGoalId;
-              ctx.db
-                .prepare('UPDATE routines SET config_json = ? WHERE id = ?')
-                .run(JSON.stringify(cfg), created.id);
-            });
-          }
+          // A commitment only belongs to 关注 when the user created it from that goal.
+          const linkedGoalId = linkExplicitGoal(created.id);
 
           ctx.onToolExecuted?.({
             name: 'manage_commitment',
@@ -1176,16 +1123,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           },
         });
 
-        const linkedGoalId = ensureTrackerGoal(created.id, true);
-        if (linkedGoalId && linkedGoalId !== goal_id) {
-          withImmediateTx(ctx.db, () => {
-            const cfg = JSON.parse(created.config_json) as Record<string, unknown>;
-            cfg['goal_id'] = linkedGoalId;
-            ctx.db
-              .prepare('UPDATE routines SET config_json = ? WHERE id = ?')
-              .run(JSON.stringify(cfg), created.id);
-          });
-        }
+        const linkedGoalId = linkExplicitGoal(created.id);
 
         ctx.onToolExecuted?.({
           name: 'manage_commitment',

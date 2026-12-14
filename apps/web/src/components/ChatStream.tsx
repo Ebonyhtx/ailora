@@ -27,6 +27,7 @@ import type {
   InteractionQuestion,
   LocaleCode,
   MessageAttachmentRef,
+  MessageQuote,
   MessageRecord,
   OfficePreviewPayload,
 } from '../lib/types.js';
@@ -57,10 +58,12 @@ export interface ChatStreamProps {
   readonly onSelectThemeFromSlip: (messageId: string, themeId: ThemeId) => void;
   readonly onOpenAttachment?: ((libraryItemId: string) => void) | undefined;
   readonly onOpenBoard?: ((boardId: string) => void) | undefined;
+  readonly onReplyToMessage?: ((quote: MessageQuote) => void) | undefined;
 }
 
 interface ParsedDialogueOrSlip {
   readonly text?: string | undefined;
+  readonly quote?: MessageQuote | undefined;
   readonly attachments?: readonly MessageAttachmentRef[] | undefined;
   readonly refs?: readonly ComposerContextRef[] | undefined;
   readonly blocks?: readonly ContentBlock[] | undefined;
@@ -587,9 +590,12 @@ function parseContentJson(raw: string): ParsedDialogueOrSlip {
       ? (obj.attachments as MessageAttachmentRef[])
       : undefined;
     const refs = Array.isArray(obj.refs) ? (obj.refs as ComposerContextRef[]) : undefined;
+    const quote =
+      obj.quote && typeof obj.quote === 'object' ? (obj.quote as MessageQuote) : undefined;
     const blocks = Array.isArray(obj.blocks) ? (obj.blocks as ContentBlock[]) : undefined;
     return {
       text: typeof obj.text === 'string' ? obj.text : String(obj.content ?? ''),
+      ...(quote ? { quote } : {}),
       ...(attachments && attachments.length > 0 ? { attachments } : {}),
       ...(refs && refs.length > 0 ? { refs } : {}),
       ...(blocks && blocks.length > 0 ? { blocks } : {}),
@@ -752,6 +758,7 @@ export function ChatStream({
   onSelectThemeFromSlip,
   onOpenAttachment,
   onOpenBoard,
+  onReplyToMessage,
 }: ChatStreamProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -767,6 +774,43 @@ export function ChatStream({
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [lightbox, setLightbox] = useState<LightboxGalleryState | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [messageMenu, setMessageMenu] = useState<{
+    readonly text: string;
+    readonly role: 'user' | 'ailora';
+    readonly messageId: string;
+    readonly x: number;
+    readonly y: number;
+  } | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressStartRef.current = null;
+  };
+
+  useEffect(() => () => clearLongPress(), []);
+
+  useEffect(() => {
+    if (!messageMenu) return;
+    const onPointerDown = (evt: PointerEvent) => {
+      const target = evt.target as HTMLElement | null;
+      if (target?.closest('.message-menu')) return;
+      setMessageMenu(null);
+    };
+    const onKey = (evt: KeyboardEvent) => {
+      if (evt.key === 'Escape') setMessageMenu(null);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [messageMenu]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 5_000);
@@ -830,6 +874,7 @@ export function ChatStream({
   const lastVisibleId = visibleItems.at(-1)?.id ?? '';
 
   const handleScroll = useCallback(() => {
+    setMessageMenu(null);
     const el = scrollRef.current;
     if (!el) return;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
@@ -1561,6 +1606,27 @@ export function ChatStream({
     );
   };
 
+  const openMessageMenu = (msg: MessageRecord, parsed: ParsedDialogueOrSlip, anchor: DOMRect) => {
+    const text = (parsed.text ?? '').trim();
+    if (!text || (msg.role !== 'user' && msg.role !== 'ailora')) return;
+    const width = 168;
+    const height = 100;
+    const x = Math.min(
+      Math.max(8, anchor.left + anchor.width / 2 - width / 2),
+      window.innerWidth - width - 8,
+    );
+    const below = anchor.bottom + 6;
+    const y =
+      below + height <= window.innerHeight - 8 ? below : Math.max(8, anchor.top - height - 6);
+    setMessageMenu({
+      text,
+      role: msg.role,
+      messageId: msg.id,
+      x,
+      y,
+    });
+  };
+
   const renderRow = (msg: MessageRecord, index: number, absoluteTop?: number) => {
     const parsed = parseContentJson(msg.content_json);
     const wrapperStyle: React.CSSProperties =
@@ -1682,7 +1748,54 @@ export function ChatStream({
           data-message-id={msg.id}
           data-highlighted={highlightedMessageId === msg.id ? 'true' : undefined}
         >
-          <div className="bubble-paper">
+          <div
+            className="bubble-paper"
+            onContextMenu={(e) => {
+              const target = e.target as HTMLElement | null;
+              if (target?.closest('a,button')) return;
+              e.preventDefault();
+              openMessageMenu(
+                msg,
+                parsed,
+                (e.currentTarget as HTMLElement).getBoundingClientRect(),
+              );
+            }}
+            onPointerDown={(e) => {
+              if (e.pointerType === 'mouse' && e.button !== 0) return;
+              const target = e.target as HTMLElement | null;
+              if (target?.closest('a,button')) return;
+              const start = { x: e.clientX, y: e.clientY };
+              longPressStartRef.current = start;
+              if (longPressTimerRef.current !== null) {
+                window.clearTimeout(longPressTimerRef.current);
+              }
+              longPressTimerRef.current = window.setTimeout(() => {
+                longPressTimerRef.current = null;
+                openMessageMenu(
+                  msg,
+                  parsed,
+                  (e.currentTarget as HTMLElement).getBoundingClientRect(),
+                );
+              }, 480);
+            }}
+            onPointerMove={(e) => {
+              const start = longPressStartRef.current;
+              if (!start) return;
+              if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8) clearLongPress();
+            }}
+            onPointerUp={clearLongPress}
+            onPointerCancel={clearLongPress}
+          >
+            {parsed.quote ? (
+              <div className="bubble-quote">
+                <span className="bubble-quote-label">
+                  {parsed.quote.role === 'user'
+                    ? copy.composerReplyToMe
+                    : copy.composerReplyToAilora}
+                </span>
+                <span className="bubble-quote-text">{parsed.quote.excerpt}</span>
+              </div>
+            ) : null}
             {refs.length > 0 ? (
               <div className="bubble-refs-strip">
                 {refs.map((ref) => {
@@ -1846,6 +1959,43 @@ export function ChatStream({
           <ArrowDown size={14} aria-hidden="true" />
           <span>{copy.scrollToBottom}</span>
         </button>
+      ) : null}
+
+      {messageMenu ? (
+        <div
+          className="message-menu"
+          role="menu"
+          style={{ left: messageMenu.x, top: messageMenu.y }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className="message-menu-item"
+            onClick={() => {
+              void navigator.clipboard?.writeText(messageMenu.text).catch(() => undefined);
+              setMessageMenu(null);
+            }}
+          >
+            {copy.messageMenuCopy}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="message-menu-item"
+            onClick={() => {
+              onReplyToMessage?.({
+                ...(messageMenu.messageId.startsWith('local_')
+                  ? {}
+                  : { message_id: messageMenu.messageId }),
+                role: messageMenu.role,
+                excerpt: messageMenu.text.slice(0, 180),
+              });
+              setMessageMenu(null);
+            }}
+          >
+            {copy.messageMenuReply}
+          </button>
+        </div>
       ) : null}
 
       {lightbox && activeLightboxItem ? (

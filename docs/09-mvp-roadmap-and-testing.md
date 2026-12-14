@@ -29,10 +29,10 @@
 | MCP StreamableHTTP manager | shipped (HTTP only) | `capabilities/mcp-manager.ts` |
 | Attention triage, quiet hours, `[NO_REPLY]` | shipped | `steward/triage.ts`, `main.ts` |
 | Nightly dreaming + markdown projections | shipped | `steward/dreaming.ts`, `steward/projector.ts`, `steward/housekeeping.ts` |
-| E2E smoke (10/10) + 75 unit tests | shipped | `scripts/e2e-live.mjs`, `**/__tests__` |
+| E2E smoke (12/12) + workspace test suites | shipped | `scripts/e2e-live.mjs`, `**/__tests__` |
 
 ### 1.3 Tests
-- Server: 13 suites / 62 tests (`apps/server/src/__tests__/`).
+- Server: 13 suites / 63 tests (`apps/server/src/__tests__/`).
 - Web: 1 suite / 13 tests (`apps/web/src/__tests__/web.test.tsx`).
 - Packages + broker: 5 suites.
 - E2E: `node scripts/e2e-live.mjs --mode=smoke` (S01–S10, includes mobile `390×844`).
@@ -118,7 +118,7 @@ Ordered by user-visible impact. Each item lists a concrete definition of done.
 ## 5. Verification Pyramid
 
 - **Static & boundary**: `pnpm build && pnpm typecheck && pnpm lint`; `scripts/check-{public-repo,boundaries,foundation}.mjs`.
-- **Unit/contract**: Vitest across server/web/packages/broker (currently 75 tests).
-- **Live E2E**: `node scripts/e2e-live.mjs --mode=smoke` (10/10, zero console/page errors) and `--mode=live` with a real provider.
+- **Unit/contract**: Vitest across server/web/packages/broker (currently 102 tests).
+- **Live E2E**: `node scripts/e2e-live.mjs --mode=smoke` (12/12, zero console/page errors) and `--mode=live` with a real provider.
 - **Deterministic evals**: `evals/promptfooconfig.yaml` (15 gates) before changing prompts/routing/models.
 - **Restore drill**: monthly restore + `PRAGMA integrity_check`.

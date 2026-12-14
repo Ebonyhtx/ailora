@@ -513,6 +513,16 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
       expect(sparkRoute.action).toBe('spark');
       expect(routerLlmCalls).toBe(0);
 
+      const docRoute = await router.routeTurn({
+        threadId: 'thread_main',
+        text: '你写三份MD文件给我，内容随机',
+        hasAttachments: false,
+        traceId: 'tr-rt-doc',
+      });
+      expect(docRoute.stage).toBe('L0_deterministic');
+      expect(docRoute.action).toBe('dispatch');
+      expect(routerLlmCalls).toBe(0);
+
       const sopRoute = await router.routeTurn({
         threadId: 'thread_main',
         text: '帮我跑一下每日晨报',

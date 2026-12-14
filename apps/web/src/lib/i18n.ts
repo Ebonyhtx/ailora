@@ -68,15 +68,16 @@ export interface CopyBundle {
   readonly composerVoice: string;
   readonly composerExpand: string;
   readonly composerCollapse: string;
-  readonly composerLongPasteLabel: string;
-  readonly composerUnwrapSnippet: string;
   readonly composerRemoveRef: string;
-  readonly composerRefFile: string;
-  readonly composerRefBoard: string;
-  readonly composerRefGoal: string;
-  readonly composerRefCommitment: string;
-  readonly composerRefLink: string;
   readonly composerRefSnippet: string;
+  readonly composerReplyToMe: string;
+  readonly composerReplyToAilora: string;
+  readonly composerClearReply: string;
+  readonly composerTokenEdit: string;
+  readonly composerTokenDone: string;
+  readonly composerTokenCancel: string;
+  readonly messageMenuCopy: string;
+  readonly messageMenuReply: string;
   readonly scrollToBottom: string;
   readonly voiceUnsupported: string;
   readonly memoryHonesty: string;
@@ -96,8 +97,6 @@ export interface CopyBundle {
   readonly watchTitle: string;
   readonly watchCompletedTitle: string;
   readonly watchEmptyHint: string;
-  readonly watchNewGoalPlaceholder: string;
-  readonly watchNewGoalCta: string;
   readonly watchStarterHeading: string;
   readonly watchStarterSeedPrefix: string;
   readonly watchStarterSeedGeneral: string;
@@ -192,15 +191,16 @@ const ZH: CopyBundle = {
   composerVoice: '语音输入',
   composerExpand: '展开输入区',
   composerCollapse: '收拢输入区',
-  composerLongPasteLabel: '长段摘录',
-  composerUnwrapSnippet: '摊开为正文',
   composerRemoveRef: '移去这条引用',
-  composerRefFile: '文件',
-  composerRefBoard: '应用',
-  composerRefGoal: '关注',
-  composerRefCommitment: '约定',
-  composerRefLink: '网页',
-  composerRefSnippet: '文字块',
+  composerRefSnippet: '摘录',
+  composerReplyToMe: '回复我',
+  composerReplyToAilora: '回复 Ailora',
+  composerClearReply: '取消回复',
+  composerTokenEdit: '改一改这段摘录',
+  composerTokenDone: '改好了',
+  composerTokenCancel: '不改了',
+  messageMenuCopy: '复制',
+  messageMenuReply: '回复',
   scrollToBottom: '回到最新',
   voiceUnsupported: '当前浏览器暂不支持本地语音识别。',
   memoryHonesty: '删掉一段对话，不会抹掉我记住的事',
@@ -220,8 +220,6 @@ const ZH: CopyBundle = {
   watchTitle: '关注',
   watchCompletedTitle: '已完成',
   watchEmptyHint: '眼下还没有挂起的长期关注，挑一个方向聊聊吧。',
-  watchNewGoalPlaceholder: '新建一个关注，比如「健康与作息」…',
-  watchNewGoalCta: '新建关注',
   watchStarterHeading: '想让我替你关注什么',
   watchStarterSeedPrefix: '我想让你帮我关注',
   watchStarterSeedGeneral: '我想让你帮我关注：',
@@ -332,15 +330,16 @@ const EN: CopyBundle = {
   composerVoice: 'Voice Input',
   composerExpand: 'Expand input',
   composerCollapse: 'Compact input',
-  composerLongPasteLabel: 'Long passage',
-  composerUnwrapSnippet: 'Unwrap into text',
   composerRemoveRef: 'Remove block',
-  composerRefFile: 'File',
-  composerRefBoard: 'App',
-  composerRefGoal: 'Watch',
-  composerRefCommitment: 'Routine',
-  composerRefLink: 'Link',
   composerRefSnippet: 'Snippet',
+  composerReplyToMe: 'Replying to me',
+  composerReplyToAilora: 'Replying to Ailora',
+  composerClearReply: 'Cancel reply',
+  composerTokenEdit: 'Edit this passage',
+  composerTokenDone: 'Done',
+  composerTokenCancel: 'Cancel',
+  messageMenuCopy: 'Copy',
+  messageMenuReply: 'Reply',
   scrollToBottom: 'Back to latest',
   voiceUnsupported: 'Speech input is not enabled in this browser.',
   memoryHonesty: 'Deleting a conversation never erases what I remember.',
@@ -360,8 +359,6 @@ const EN: CopyBundle = {
   watchTitle: 'Watch',
   watchCompletedTitle: 'Completed',
   watchEmptyHint: 'Nothing active in Watch yet. Pick a focus area below to begin.',
-  watchNewGoalPlaceholder: 'Start a new watch, e.g. "Health & routine"…',
-  watchNewGoalCta: 'Start watch',
   watchStarterHeading: 'What shall I keep watch on',
   watchStarterSeedPrefix: 'I would like you to help keep watch on ',
   watchStarterSeedGeneral: 'I would like you to help keep watch on: ',

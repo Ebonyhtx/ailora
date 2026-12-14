@@ -30,6 +30,7 @@ import type {
   LocaleCode,
   McpServerRecord,
   MessageAttachmentRef,
+  MessageQuote,
   MessageRecord,
   ModelConfigState,
   PairingInvitePayload,
@@ -119,6 +120,54 @@ function inferLocaleFromBrowser(): LocaleCode {
     return 'en-US';
   }
   return 'zh-CN';
+}
+
+const GENERIC_UPLOAD_NAME_RE =
+  /^(?:image|img|blob|photo|screenshot|paste|clipboard|untitled|file)(?:[ _-]?\d+)?\.(?:png|jpe?g|webp|gif|bmp|avif)$/i;
+
+function buildUploadTitle(file: File, locale: LocaleCode, used: Set<string>): string {
+  const raw = (file.name || '').trim();
+  const isGeneric = !raw || GENERIC_UPLOAD_NAME_RE.test(raw) || /^blob$/i.test(raw);
+  const seqSuffix = (seq: number) => (locale === 'en-US' ? ` (${seq})` : `（${seq}）`);
+
+  if (!isGeneric) {
+    if (!used.has(raw)) {
+      used.add(raw);
+      return raw;
+    }
+    const dot = raw.lastIndexOf('.');
+    const stem = dot > 0 ? raw.slice(0, dot) : raw;
+    const ext = dot > 0 ? raw.slice(dot) : '';
+    let seq = 2;
+    let candidate = `${stem}${seqSuffix(seq)}${ext}`;
+    while (used.has(candidate)) {
+      seq += 1;
+      candidate = `${stem}${seqSuffix(seq)}${ext}`;
+    }
+    used.add(candidate);
+    return candidate;
+  }
+
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  const isImage = file.type.startsWith('image/');
+  const base =
+    locale === 'en-US'
+      ? `${isImage ? 'Image' : 'File'} · ${now.toLocaleDateString('en-US', {
+          month: 'short',
+          day: 'numeric',
+        })} ${hh}:${mm}`
+      : `${isImage ? '图片' : '文件'} · ${now.getMonth() + 1}月${now.getDate()}日 ${hh}:${mm}`;
+
+  let title = base;
+  let seq = 2;
+  while (used.has(title)) {
+    title = `${base}${seqSuffix(seq)}`;
+    seq += 1;
+  }
+  used.add(title);
+  return title;
 }
 
 function isWithinQuietHours(startHHMM: string, endHHMM: string, timeZone: string): boolean {
@@ -318,6 +367,7 @@ export function App() {
   const [composerText, setComposerText] = useState('');
   const [stagedAttachments, setStagedAttachments] = useState<MessageAttachmentRef[]>([]);
   const [stagedRefs, setStagedRefs] = useState<ComposerContextRef[]>([]);
+  const [replyQuote, setReplyQuote] = useState<MessageQuote | null>(null);
   const [composerTyping, setComposerTyping] = useState(false);
   const [activeSends, setActiveSends] = useState(0);
   const [recording, setRecording] = useState(false);
@@ -1136,8 +1186,8 @@ export function App() {
   // Idempotent Whisper seeding (never duplicates prefix across repeated clicks,
   // and cleanly swaps an unedited prior whisper prefix instead of stitching two prompts)
   const seedComposerIdempotent = useCallback(
-    (prefix: string) => {
-      if (workspaceView !== 'dialogue' && !splitDocked) {
+    (prefix: string, options?: { readonly skipViewSwitch?: boolean }) => {
+      if (!options?.skipViewSwitch && workspaceView !== 'dialogue' && !splitDocked) {
         runCalmViewTransition(() => setWorkspaceView('dialogue'));
       }
       const trimmed = prefix.trim();
@@ -1199,6 +1249,7 @@ export function App() {
       const text = raw.trim();
       const attachmentsToSend = explicitText === undefined ? stagedAttachments : [];
       const refsToSend = explicitText === undefined ? stagedRefs : [];
+      const quoteToSend = explicitText === undefined ? replyQuote : null;
       if (!text && attachmentsToSend.length === 0 && refsToSend.length === 0) return;
 
       const targetThreadId = threadIdOverride ?? activeThreadId;
@@ -1208,6 +1259,7 @@ export function App() {
         setComposerText('');
         setStagedAttachments([]);
         setStagedRefs([]);
+        setReplyQuote(null);
       }
       setComposerTyping(false);
       let threadSendSet = activeSendMutationsByThreadRef.current.get(targetThreadId);
@@ -1224,6 +1276,7 @@ export function App() {
         role: 'user',
         content_json: JSON.stringify({
           text,
+          ...(quoteToSend ? { quote: quoteToSend } : {}),
           ...(attachmentsToSend.length > 0 ? { attachments: attachmentsToSend } : {}),
           ...(refsToSend.length > 0 ? { refs: refsToSend } : {}),
         }),
@@ -1268,6 +1321,7 @@ export function App() {
         text,
         ...(attachmentRefs ? { attachments: attachmentRefs } : {}),
         ...(refsToSend.length > 0 ? { refs: refsToSend } : {}),
+        ...(quoteToSend ? { quote: quoteToSend } : {}),
         content_json: optimistic.content_json,
         created_at: optimistic.created_at,
       });
@@ -1281,6 +1335,7 @@ export function App() {
           text,
           ...(attachmentRefs ? { attachments: attachmentRefs } : {}),
           ...(refsToSend.length > 0 ? { refs: refsToSend } : {}),
+          ...(quoteToSend ? { quote: quoteToSend } : {}),
           client_mutation_id: mutationId,
         });
         removePendingSendMirror(mutationId);
@@ -1348,6 +1403,7 @@ export function App() {
       composerText,
       loadMessagesForThread,
       locale,
+      replyQuote,
       showTransientNote,
       stagedAttachments,
       stagedRefs,
@@ -1406,11 +1462,14 @@ export function App() {
     }
   }, [copy.voiceUnsupported, locale, recording, showTransientNote]);
 
-  // Upload file directly into Collection (from Collection screen) or stage as chat attachment
+  // Clipboard images arrive as "image.png"; give every upload a calm, unique name
+  // instead of letting several Collection items share one indistinguishable title.
   const handleUploadFile = useCallback(
     async (file: File) => {
       try {
-        const item = await ailoraApi.uploadLibraryFile(file, undefined, 'library');
+        const used = new Set(libraryItems.map((item) => item.title));
+        const title = buildUploadTitle(file, locale, used);
+        const item = await ailoraApi.uploadLibraryFile(file, title, 'library');
         setLibraryItems((prev) => [item, ...prev.filter((x) => x.id !== item.id)]);
         showTransientNote(
           locale === 'en-US' ? `Added: ${item.title}` : `已收进收藏：${item.title}`,
@@ -1419,15 +1478,17 @@ export function App() {
         showTransientNote(formatLocalizedError(err, locale));
       }
     },
-    [locale, showTransientNote],
+    [libraryItems, locale, showTransientNote],
   );
 
   const handleStageChatFiles = useCallback(
     async (fileList: FileList | readonly File[]) => {
       const files = Array.from(fileList).slice(0, 6);
+      const used = new Set(libraryItems.map((item) => item.title));
       for (const file of files) {
         try {
-          const item = await ailoraApi.uploadLibraryFile(file, undefined, 'chat');
+          const title = buildUploadTitle(file, locale, used);
+          const item = await ailoraApi.uploadLibraryFile(file, title, 'chat');
           setLibraryItems((prev) => [item, ...prev.filter((x) => x.id !== item.id)]);
           setStagedAttachments((prev) => [
             ...prev.filter((a) => a.library_item_id !== item.id),
@@ -1444,7 +1505,7 @@ export function App() {
         }
       }
     },
-    [locale, showTransientNote],
+    [libraryItems, locale, showTransientNote],
   );
 
   // Thread / branch management
@@ -1470,16 +1531,37 @@ export function App() {
   }, [activeThreadId, handleSelectThread]);
 
   const handleSelectWatchStarter = useCallback(
-    (categoryId: string, categoryLabel: string) => {
+    async (categoryId: string, categoryLabel: string) => {
       const prefix =
         categoryId === 'other'
           ? copy.watchStarterSeedGeneral
           : locale === 'en-US'
             ? `${copy.watchStarterSeedPrefix}"${categoryLabel}": `
             : `${copy.watchStarterSeedPrefix}「${categoryLabel}」：`;
-      seedComposerIdempotent(prefix);
+      // A starter opens a fresh branch so the user and Ailora can settle what this
+      // 关注 item should actually track before it is written down.
+      let branchSelected = false;
+      try {
+        const created = await ailoraApi.createBranchThread({
+          parent_thread_id: activeThreadId,
+        });
+        const list = await ailoraApi.listThreads(true);
+        setThreads(list.items);
+        handleSelectThread(created.id);
+        branchSelected = true;
+      } catch {
+        // If branch creation is unavailable, seed the current conversation instead.
+      }
+      seedComposerIdempotent(prefix, { skipViewSwitch: branchSelected });
     },
-    [copy.watchStarterSeedGeneral, copy.watchStarterSeedPrefix, locale, seedComposerIdempotent],
+    [
+      activeThreadId,
+      copy.watchStarterSeedGeneral,
+      copy.watchStarterSeedPrefix,
+      handleSelectThread,
+      locale,
+      seedComposerIdempotent,
+    ],
   );
 
   const handleRenameBranch = useCallback(async (threadId: string, title: string) => {
@@ -1674,14 +1756,18 @@ export function App() {
         const lineCount = seed.split(/\r?\n/).length;
         const isLongCite = seed.length >= 600 || lineCount >= 10;
         if (isLongCite) {
-          // Long quotations become a removable snippet block instead of flooding the composer.
+          // Long quotations become an in-composer token; delete removes the whole quote.
+          const firstLine =
+            seed
+              .split(/\r?\n/)
+              .map((line) => line.trim())
+              .find(Boolean) ?? '';
           setStagedRefs((prev) => [
             ...prev.slice(-7),
             {
               id: `snippet:${Date.now()}:cite`,
               kind: 'snippet',
-              title: `${copy.composerRefSnippet} · ${seed.length}${locale === 'en-US' ? ' chars' : ' 字'}`,
-              subtitle: locale === 'en-US' ? `${lineCount} lines` : `${lineCount} 行`,
+              title: firstLine.slice(0, 40) || copy.composerRefSnippet,
               content: seed.slice(0, 30_000),
             },
           ]);
@@ -2021,6 +2107,10 @@ export function App() {
                   setActiveBoardId(boardId);
                   runCalmViewTransition(() => setWorkspaceView('collection'));
                 }}
+                onReplyToMessage={(quote) => {
+                  setReplyQuote(quote);
+                  window.requestAnimationFrame(() => composerRef.current?.focus());
+                }}
               />
 
               <ComposerDock
@@ -2048,42 +2138,30 @@ export function App() {
                   }
                 }}
                 onRemoveRef={(refId) => setStagedRefs((prev) => prev.filter((r) => r.id !== refId))}
-                onUnwrapSnippetRef={(ref) => {
-                  if (ref.content) {
-                    setComposerText((prev) =>
-                      prev.trim() ? `${prev.trimEnd()}\n${ref.content}` : (ref.content ?? ''),
-                    );
-                  }
-                  setStagedRefs((prev) => prev.filter((r) => r.id !== ref.id));
+                onUpdateSnippetRef={(refId, content) => {
+                  setStagedRefs((prev) =>
+                    prev.map((ref) => (ref.id === refId ? { ...ref, content } : ref)),
+                  );
                 }}
                 onAddSnippetRef={(pastedText) => {
-                  const charCount = pastedText.length;
-                  const lineCount = pastedText.split(/\r?\n/).length;
-                  const refId = `snippet:${Date.now()}:${charCount}`;
+                  const firstLine =
+                    pastedText
+                      .split(/\r?\n/)
+                      .map((line) => line.trim())
+                      .find(Boolean) ?? '';
+                  const refId = `snippet:${Date.now()}`;
                   setStagedRefs((prev) => [
                     ...prev.slice(-7),
                     {
                       id: refId,
                       kind: 'snippet',
-                      title: `${copy.composerLongPasteLabel} · ${charCount}${locale === 'en-US' ? ' chars' : ' 字'}`,
-                      subtitle: locale === 'en-US' ? `${lineCount} lines` : `${lineCount} 行`,
+                      title: firstLine.slice(0, 40) || copy.composerRefSnippet,
                       content: pastedText.slice(0, 30_000),
                     },
                   ]);
                 }}
-                onAddLinkRef={(url) => {
-                  let host = url;
-                  try {
-                    host = new URL(url).hostname.replace(/^www\./i, '');
-                  } catch {
-                    // keep raw string
-                  }
-                  const refId = `link:${url}`;
-                  setStagedRefs((prev) => [
-                    ...prev.filter((r) => r.id !== refId).slice(-7),
-                    { id: refId, kind: 'link', title: host, subtitle: url, content: url },
-                  ]);
-                }}
+                replyQuote={replyQuote}
+                onClearReplyQuote={() => setReplyQuote(null)}
                 onStageFiles={handleStageChatFiles}
                 onRemoveAttachment={(libId) =>
                   setStagedAttachments((prev) => prev.filter((x) => x.library_item_id !== libId))
