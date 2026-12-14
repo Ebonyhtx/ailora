@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — Documentation Onboarding Truth Pass
+- Added `docs/00-START-HERE.md` (first-hour reading order, concept/code map, gates), `docs/16-product-glossary.md` (authoritative names + forbidden legacy labels), and `docs/17-implementation-status.md` (shipped/partial/planned ledger with the coding-toolchain gap analysis).
+- Corrected overclaims in architecture, data, security, performance, operations, and lifecycle docs: encrypted backups/recovery kit, `claims_vec`/Receipt Mode, MCP PKCE/elicitation, skill vetting, browser download quarantine, `/healthz` metrics, and the admin drain endpoint are now marked partial/planned.
+- Added `P2-9 · Professional Coding Agent Loop` to `docs/09`: sandbox image unification, persistent tool transcript, acceptance/test loop, repo map, structured git/diff/patch, resume/idempotency, and complete deliverables.
+
 ### Added — Message Time Awareness & Read-Only Recall
 - **Fixed local timestamps in model history**: every earlier user/Ailora turn is prefixed with `[YYYY-MM-DD HH:mm]` in the user's time zone, so Ailora can answer “when did I send that?” without UI timestamps or guessed times.
 - **Quote provenance**: reply quotes resolve `message_id` against the durable `messages` ledger and carry `created_at` + `local_time` into the prompt.

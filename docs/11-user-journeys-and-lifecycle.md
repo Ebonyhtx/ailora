@@ -42,10 +42,9 @@ Every step ships with sensible defaults and a clear skip/continue path—users n
 - Later on phone (native App / mobile PWA), the user sees the **Attention Ember** dot, taps the Capsule, reads the plain-language summary (*What · Impact · Cost*, script collapsed behind `查看脚本`), completes **OS Biometric step-up (`FaceID / TouchID` on Mobile App)** for `risk_tier = 'high'`, and taps `本次允许`.
 - Execution finishes safely via Host Egress (`idempotency_key` guarded); the ephemeral `ApprovalCard` **dissolves cleanly out of the chat stream** (archiving into the **`请示`** ledger) as Ailora replies in pure prose.
 
-### 2.4 Evening Correction & Receipt Mode
-- User notices a slight mistake in a reply's assumption and taps the quiet `凭据` chip under Ailora's bubble.
-- **Receipt Drawer** displays exact cited `claims` with `source_quote`, read URLs, and Run cost/steps.
-- User says *"不是周六，是周日，改过来"* (or edits inline) → Steward writes a new version linked via `supersedes_claim_id` + `claim_versions` (`actor = 'user'`).
+### 2.4 Evening Correction & Receipt Mode (planned)
+- Target: user notices a slight mistake in a reply's assumption and taps a quiet `凭据` chip under Ailora's bubble; a **Receipt Drawer** shows exact cited `claims` with `source_quote`, read URLs, and Run cost/steps.
+- **Not shipped yet**: there is no per-message receipt chip or `cited_claim_ids[]` ledger. Today the user corrects by chatting (“不是周六，是周日，改过来”); Steward writes a new version linked via `supersedes_claim_id` + `claim_versions` (`actor = 'user'`).
 
 ---
 

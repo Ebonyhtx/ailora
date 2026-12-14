@@ -44,7 +44,7 @@
   ┌──────────────────────────────────────────────────────────────────────────┐
   │ 4 · CAPABILITIES (`src/capabilities/`)                                   │
   │  - Host connectors: email / github / http-fetch / search                 │
-  │  - MCP: StreamableHTTP via host egress (PKCE/manifest/elicitation)       │
+  │  - MCP: StreamableHTTP via host egress (PKCE wiring planned)             │
   │  - Sandbox broker (`--network=none`, read-only, cap-drop=ALL)            │
   │  - Lazy Playwright sidecar (`ailora-browser`, 5m idle shutdown)          │
   └───────────────┬──────────────────────────────────────────────────────────┘
@@ -115,7 +115,7 @@
 
 ### 3.5 Capabilities (`src/capabilities/`)
 - **Host connectors**: typed adapters gated by `approval/` and `vault/` egress.
-- **MCP**: pinned `StreamableHTTPClientTransport` through host egress with manifest digest, OAuth 2.1 + PKCE S256, RFC 8707 resource indicators, and approval-gated elicitation. `stdio_sandbox` runners remain planned.
+- **MCP**: pinned `StreamableHTTPClientTransport` through host egress. Manifest-digest, OAuth 2.1 + PKCE S256, RFC 8707 resource-indicator, and approval-gated elicitation helpers exist, but the live OAuth/elicitation flow is **not wired yet** (P2-6). `stdio_sandbox` runners remain planned.
 - **Untrusted compute**: `sandbox-broker` only (`--network=none`, `--read-only`, `--cap-drop=ALL`, `tasks/<run-id>/` mount). Core never mounts `/var/run/docker.sock`.
 - **Browser**: lazy `ailora-browser` CDP sidecar; read-only inspection today, interactive takeover planned.
 

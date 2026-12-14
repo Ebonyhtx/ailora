@@ -35,12 +35,12 @@ $AILORA_DATA_DIR/
 
 ## 2. Single Authoritative Source + 1-Way Markdown Projection
 
-1. **SQLite `ailora.db` Is the Sole Transactional Authority**: Multi-table writes (`claims`, `claim_versions`, `claims_fts`, `claims_vec`, `sparks`, `event_log`) execute atomically inside `BEGIN IMMEDIATE ... COMMIT`.
+1. **SQLite `ailora.db` Is the Sole Transactional Authority**: Multi-table writes (`claims`, `claim_versions`, `claims_fts`, `sparks`, `event_log`) execute atomically inside `BEGIN IMMEDIATE ... COMMIT`. `claims_vec` joins this transaction only after P2-4 installs `sqlite-vec`.
 2. **Markdown Files Are Deterministic 1-Way Projections**: After claim transactions commit, the Memory Projector writes atomic Markdown exports (`temp → fsync → rename`) so humans can inspect, search, or archive plain `.md` files effortlessly.
-3. **Note Drops via `memory/inbox/*.md`**: Users wishing to dump raw notes via filesystem can drop `.md` files into `inbox/`; Steward ingests them into `claims` (`source_uri = "memory/inbox/..."`) and moves processed files cleanly.
+3. **Note Drops via `memory/inbox/*.md` (planned)**: The inbox ingestion path is not implemented yet (P2-5). Today users edit the three identity Markdown files through `PUT /api/identity/files/:name`, which reconciles into claims immediately.
 4. **Delete Chat ≠ Forget Memory**:
    - Deleting a conversation thread removes thread messages without erasing distilled `claims`.
-   - Executing `"忘掉这个"` atomically marks the claim `forgotten`, deletes its rows from `claims_fts` and `claims_vec`, regenerates Markdown projections, emits an `event_log` tombstone, and records an immutable row in `audit_logs`.
+   - Executing `"忘掉这个"` atomically marks the claim `forgotten`, deletes its rows from `claims_fts`, regenerates Markdown projections, emits an `event_log` tombstone, and records an immutable row in `audit_logs`. (`claims_vec` cleanup joins this path after P2-4.)
 
 ---
 
@@ -53,7 +53,7 @@ $AILORA_DATA_DIR/
 - **Memory & Versioning**: `claims` (with bi-temporal `valid_at` / `invalid_at` validity intervals + `idx_claims_validity`), `claim_versions`, `claims_fts` (`FTS5`, live recall). `claims_vec` is **schema-planned only**: `sqlite-vec` is not installed yet, so `ModelGateway.embed()` has no production caller and recall runs on FTS5 BM25 + salience (see `docs/09` P2-4).
 - **Durable Orchestration, Safety & Registry**: `runs` (with `idempotency_key UNIQUE`, `trace_id`, `timeout_ms`, `durability`), `run_steps`, `run_checkpoints`, `run_context`, `run_incidents`, `approvals` (DB `CHECK (NOT (risk_tier = 'high' AND scope = 'always'))` + `biometric_verified`), `routines`, `goals`, `config_snapshots` (pre-mutation hashes/contents for Tier 1–2 rollback), `mcp_servers` (pinned `manifest_sha256` + egress allowlists).
 - **Three-File Identity & User-Grown Apps**: `identity_docs` (authoritative storage for human-facing `IDENTITY.md`, `SOUL.md`, `MEMORY.md`, surfaced as `性格` → `自述` / `心性` / `记忆`) and `boards` (custom **`应用`** entries pinnable to the ribbon, linkable to `library_items`, soft-deletable into the 30-day `回收站`), plus `config_snapshots` and `mcp_servers`.
-- **Steward Bidirectional Reconciliation**: Rather than surfacing dozens of granular database claim rows or rollback widgets to end users, `steward/` continuously distills SQLite `claims` and prose reflections into `SOUL.md` & `MEMORY.md`, and atomically reconciles any user edit saved via `PUT /api/identity/files/:name` back into `claims`, `claim_versions`, `claims_fts`, `claims_vec`, and `event_log` inside `BEGIN IMMEDIATE`.
+- **Steward Bidirectional Reconciliation**: Rather than surfacing dozens of granular database claim rows or rollback widgets to end users, `steward/` continuously distills SQLite `claims` and prose reflections into `SOUL.md` & `MEMORY.md`, and atomically reconciles any user edit saved via `PUT /api/identity/files/:name` back into `claims`, `claim_versions`, `claims_fts`, and `event_log` inside `BEGIN IMMEDIATE`.
 - **Deliverables, Billing, Audit & Sync**: `library_items`, `model_usage` (**written exclusively by `ModelGateway`**), `audit_logs` (**strictly append-only**, protected by `BEFORE UPDATE`/`BEFORE DELETE` SQLite abort triggers), `event_log` (monotonic `seq` cursor).
 
 ---
@@ -64,18 +64,18 @@ $AILORA_DATA_DIR/
 | :--- | :--- | :--- | :--- |
 | **Core** | Identity, stable preferences, personal rules | Pinned inside **cacheable prefix** (~4k token cap) | LRU + lowest `salience` demoted to Archival |
 | **Recall** | Complete conversation messages + `thread_summaries` | Lazy FTS5 + date cursor + rolling compaction summary | Retained until user deletes thread |
-| **Archival** | Long-tail verified claims (`claims`) | Dynamic suffix via hybrid `0.7 * cosine + 0.3 * bm25 + recency` | Unlimited; superseded claims stay linked (`supersedes_claim_id`) |
+| **Archival** | Long-tail verified claims (`claims`) | Dynamic suffix via FTS5 `bm25 + salience + recency` today; `0.7 * cosine + 0.3 * bm25 + recency` is the P2-4 target | Unlimited; superseded claims stay linked (`supersedes_claim_id`) |
 
 - **Two-Stage Commit, Sleep-Time Consolidation & Isolated Reflections**: Post-turn extractor drafts claims quietly → cheap verifier checks conflicts & quote provenance → verified facts enter `active`, uncertain ones stay `pending`; during idle downtime, **Sleep-Time Compute** consolidation & nightly Dreaming update `valid_at` / `invalid_at` intervals (marking superseded facts non-destructively via `supersedes_claim_id` so chronological queries stay intact) and write speculative reflections strictly to `memory/reflections/` (`inferred = true`), followed by `PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;` maintenance.
-- **Compact Vector Tracking**: Default `768d` vectors stored in `claims_vec`; switching embedding models reads `system_meta.embedding_model` and schedules a clean background re-index rather than mixing incompatible dimensions.
-- **Receipt Provenance & Rollback**: Every reply stores `cited_claim_ids[]` so **Receipt Mode** shows exact quotes on tap; `claim_versions` enables `"恢复到某天记忆"` cleanly.
+- **Compact Vector Tracking (planned)**: `claims_vec` is commented out in the schema. When P2-4 installs `sqlite-vec`, default `768d` vectors will be tracked via `system_meta.embedding_model`, with a clean background re-index on model changes rather than mixing incompatible dimensions.
+- **Receipt Provenance & Rollback (partial)**: `claim_versions` exists and powers history rollback. Per-reply `cited_claim_ids[]` and the `GET /api/messages/:id/receipt` endpoint are **not implemented**; the UI must not promise exact-quote receipt mode yet.
 
 ---
 
-## 5. Backup & Zero-Knowledge Encryption
+## 5. Backup: shipped ZIP export vs. planned encryption
 
-> **Litestream v0.5+ Compatibility**: Litestream v0.5.1+ removed client-side `age:` YAML encryption (`age encryption is not currently supported` hard-exits). Backup uses two complementary layers:
+> **Honest status (2026-12-14)**: Ailora ships a **selective, unencrypted `.zip`** (`POST /api/backup/export`, `format: "ailora-zip"`, `schema_version: "2.0"`). It contains `manifest.json`, `snapshot.json`, `files/...`, and `snapshot/ailora-backup.sqlite`. There is no client-side encrypted archive and no 24-word recovery kit yet; both remain P2-8.
 
-1. **Continuous WAL Replication (Litestream v0.5+)**: Tails `ailora.db` WAL into LTX frames every `10s–30s` (`24h` snapshots, `30d` retention) to S3/R2/B2/MinIO/SFTP enforcing **SSE-S3 / SSE-KMS / SSE-C** (zero secrets in `ailora.db`).
-2. **Daily Client-Side Encrypted Archive**: Consistent `VACUUM INTO` snapshot + `memory/` + `config/` + `library/` + signed `manifest.json` (schema version, SHA-256 digests, timestamp) compressed via `zstd` and encrypted client-side with AES-256-GCM / `age` recovery key (optional `vault.enc` inclusion behind explicit confirmation).
-3. **Monthly Automated Restore Drill**: Executes `litestream restore` into `/tmp`, verifies `PRAGMA integrity_check` and row counts, and logs status to `audit_logs`.
+1. **Selective ZIP export/restore (shipped)**: Users choose messages, collection files, boards, personal vault, and settings; restore supports `dry_run=true` and writes atomically. This is the supported manual backup path.
+2. **Continuous WAL replication (deployment template)**: `deploy/litestream.yml` + `deploy/compose.yaml` provide an opt-in Litestream v0.5 sidecar for S3/R2/B2/MinIO/SFTP with SSE-S3/SSE-KMS/SSE-C. Litestream v0.5.1+ rejects client-side `age:` YAML encryption, so replication relies on server-side encryption and bucket access control.
+3. **Encrypted archive + automated restore drill (planned)**: AES-256-GCM client-side archive, offline recovery key, and monthly `litestream restore` integrity drill are design targets, not shipped behavior. `docs/14` documents the manual drill that operators can run today.

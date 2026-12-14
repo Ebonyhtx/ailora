@@ -27,10 +27,7 @@
 
 ## 2. Zero-Loss Upgrade Procedure
 
-1. **Drain Active Orchestrator Runs** (grace period up to 60s so active capability steps hit `run_checkpoints`):
-   ```sh
-   curl -X POST http://127.0.0.1:8080/internal/admin/drain -H "X-Ailora-Broker-Token: $AILORA_BROKER_SECRET"
-   ```
+1. **Drain Active Orchestrator Runs**: The documented `POST /internal/admin/drain` endpoint is **not shipped yet** (P2-8). Today, stop the core container with a grace period (`docker compose stop -t 60 ailora-core`) so active steps reach `run_checkpoints`, then take the snapshot below. Runs resume from checkpoints with `idempotency_key` deduplication after restart.
 2. **Create Consistent Pre-Upgrade Snapshot & Flush WAL**:
    ```sh
    sqlite3 /var/lib/ailora-data/data/ailora.db "PRAGMA wal_checkpoint(TRUNCATE); VACUUM INTO '/tmp/ailora-pre-upgrade.db';"

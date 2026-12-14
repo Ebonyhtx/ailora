@@ -51,6 +51,6 @@ Paired clients race LAN mDNS (`300ms`) before transparently falling back to publ
 
 ## 4. Operations, Health & Zero-Loss Upgrades
 
-- **`GET /healthz`**: Reports `brain` (SQLite WAL check), `litestream_lag_sec` (`warn > 300s`), `disk_usage_pct` (`warn >= 80%`, `crit >= 90%`), and `active_runs`.
+- **`GET /healthz`**: Returns `{ ok, brain, journal_mode, active_runs }`. `litestream_lag_sec`, `disk_usage_pct`, and warn/crit thresholds are **planned** operational metrics, not in the shipped endpoint yet.
 - **Disk Quota Guardrails**: `>= 80%` purges `cache/` and expired `tasks/` (>7d); `>= 90%` pauses non-critical Steward indexing while keeping chat & approvals live.
-- **Drain-Snapshot-Restart Upgrade**: `POST /internal/admin/drain` waits up to `60s` for active steps to hit `run_checkpoints` → `VACUUM INTO` snapshot + Litestream flush → container restart → Orchestrator resumes interrupted Runs cleanly via `idempotency_key` (v1.1 upgrades to Caddy blue-green swap).
+- **Drain-Snapshot-Restart Upgrade (manual today)**: `POST /internal/admin/drain` is planned (P2-8). Use `docker compose stop -t 60 ailora-core` to let active steps reach `run_checkpoints`, then `VACUUM INTO` a snapshot, restart the container, and let the Orchestrator resume interrupted Runs via `idempotency_key`.

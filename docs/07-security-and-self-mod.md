@@ -47,7 +47,7 @@
 - **Typed `BoardBridge` Protocol**: Read-only state is injected solely via declared `data_bindings` (`docs/schemas/board.schema.json`). Any mutating Board action (`propose_goal`, `update_board_state`, `request_approval`) emits a `postMessage` envelope validated by host `zod` schemas and routed through `approval/` before mutating Brain state.
 
 ### 2.3 Vault & Host-Side Surrogate Egress (`src/vault/`)
-- **Physical Isolation**: `vault/vault.enc` (AES-256-GCM + Argon2id) never touches `ailora.db`, Markdown exports, logs, or sandbox containers. Initial onboarding emits a one-time printable **Master Key Recovery Kit** (24-word recovery mnemonic) so users never lock themselves out of encrypted backups.
+- **Physical Isolation**: `vault/vault.enc` (AES-256-GCM + Argon2id) never touches `ailora.db`, Markdown exports, logs, or sandbox containers. **There is no 24-word Master Key Recovery Kit yet**: operators must store `AILORA_MASTER_KEY` (or the local `vault/.local-seal.key`) offline. Encrypted backups and a recovery kit remain P2-8.
 - **Surrogate Handles**: Models and sandboxes see only handles (`cred://github-personal`).
 - **Host Egress Gateway**: Sandbox compute runs with `--network=none`. Authenticated HTTP/MCP calls route through trusted Host Connectors / Egress RPC, which verifies allowlists + `approval/` 4-tuple + `credential_scope`, decrypts secrets in host memory, injects credentials outbound, strips auth headers from responses/logs, and returns sanitized payloads.
 
@@ -64,13 +64,13 @@
 ### 2.4 Hardened Sandbox Execution (`sandbox-broker`)
 - `ailora-core` runs non-root in `distroless` and NEVER mounts `/var/run/docker.sock`.
 - `sandbox-broker` enforces immutable flags (`--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, `--read-only`, `--network=none`, CPU/RAM/PID limits, `tasks/<run-id>/:/workspace:rw` only).
-- **MCP Containment**: Untrusted local MCP stdio servers spawn inside `sandbox-broker`; remote MCP endpoints route through Host Egress with pinned manifest hashes, **OAuth 2.1 + PKCE (`S256`) + RFC 9728 / RFC 8707 Resource Indicators** (Confused Deputy prevention), `approval/`-gated server `elicitation`, and advisory-only server tool hints (`mcp.schema.json`).
-- **`SKILL.md` Least-Privilege & Static Vetting (`docs/schemas/skill.schema.json`)**: Inspired by OpenClaw / ClawHub ecosystem audits, every installed skill MUST declare explicit `allowed_tools` (bare `*` wildcards forbidden), explicit `egress_domains`, and a pinned `sha256`, passing pre-install static inspection (`vetting_status = 'verified'`) before entering active execution.
+- **MCP Containment (partial)**: Remote MCP endpoints currently use pinned `StreamableHTTPClientTransport` through Host Egress. Manifest-digest, OAuth 2.1 + PKCE (`S256`), RFC 9728 / RFC 8707 resource-indicator, and `approval/`-gated elicitation **helpers exist but are not yet wired into the live path** (P2-6). Local `stdio_sandbox` MCP servers are designed but not shipped.
+- **`SKILL.md` Least-Privilege & Static Vetting (planned)**: `docs/schemas/skill.schema.json` and `vetSkillBundle` define the contract (explicit `allowed_tools`, no bare `*`, explicit `egress_domains`, pinned `sha256`, `vetting_status = 'verified'`). The catalog does **not** call vetting on load yet (P2-6); do not treat installed skills as statically vetted until that lands.
 
 #### 2.4.1 `ailora-browser` Ephemeral Contexts, Semantic DOM Extraction & Download Quarantine (`ADR-0014`)
 - **Zero Personal Profile Exposure**: Autonomous runs use fresh ephemeral `BrowserContext` instances with zero inherited cookies, bookmarks, or credential autofill—neutralizing the Browser-Use "Lethal Trifecta".
 - **Semantic DOM Stripping**: Extractor removes `display:none`, `visibility:hidden`, zero-opacity elements, comments, and inline scripts before returning visible text and interactive coordinates wrapped inside `<external_data source="..." trust="untrusted">`.
-- **Download Quarantine Pipeline**: Downloads route strictly into non-executable `tasks/<run-id>/quarantine/` and MUST pass MIME/size checks and sandboxed flat-text/image inspection inside `sandbox-broker` (`--network=none`) prior to model access.
+- **Download Quarantine Pipeline (designed, not wired)**: The target is `tasks/<run-id>/quarantine/` with MIME/size checks and sandboxed flat-text/image inspection before model access. Today the browser tool returns page text only; binary download quarantine is not implemented (P2-7).
 
 #### 2.4.2 Detached Ed25519 Signed Registry & Anti-Rollback (`ADR-0014`)
 - Optional remote catalog refreshes for curated `SKILL.md` / Board packs verify a detached 64-byte **Ed25519** `.sig` over raw index bytes *before* `JSON.parse`, persist monotonic `(catalog_id, revision, index_sha256)` pins to block rollback attacks, and enforce immutable package `sha256` / SRI digests.

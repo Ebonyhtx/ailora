@@ -32,10 +32,10 @@
 | E2E smoke (12/12) + workspace test suites | shipped | `scripts/e2e-live.mjs`, `**/__tests__` |
 
 ### 1.3 Tests
-- Server: 13 suites / 63 tests (`apps/server/src/__tests__/`).
-- Web: 1 suite / 13 tests (`apps/web/src/__tests__/web.test.tsx`).
+- Server: 14 suites / 67 tests (`apps/server/src/__tests__/`).
+- Web: 1 suite / 14 tests (`apps/web/src/__tests__/web.test.tsx`).
 - Packages + broker: 5 suites.
-- E2E: `node scripts/e2e-live.mjs --mode=smoke` (S01–S10, includes mobile `390×844`).
+- E2E: `node scripts/e2e-live.mjs --mode=smoke` (S01–S12, includes mobile `390×844`).
 
 ---
 
@@ -91,6 +91,24 @@ Ordered by user-visible impact. Each item lists a concrete definition of done.
 1. Implement `POST /internal/admin/drain` (stop accepting, flush WAL, exit).
 2. Make selective backup encryption match the documented promise (or update the docs to the shipped `.zip` format and add encryption as the next task).
 3. Wire Litestream WAL replication hooks; keep the 30-day trash purge in housekeeping.
+
+### P2-9 · Professional Coding Agent Loop
+This is the shortest path from “can edit files” to “can deliver verified code”. It reuses the five-layer runtime; no new execution plane is required.
+
+1. **Fix the shell contract first**: stop hard-coding `alpine:3.20` in `worker/builtin-tools.ts`; request the broker's configured sandbox image (default `ghcr.io/ebonyhtx/ailora-sandbox:latest`) and add a broker integration test that actually runs `node --version` in the sandbox.
+2. **Persist tool context across rounds**: project `run_steps` (tool name, sanitized input, bounded output, exit code) back into the next round's `messages` instead of only pushing assistant text. Define one canonical schema so resume and subagents see the same transcript.
+3. **Close the verification loop**: after `finish` (or before accepting it), run the project's declared checks (`test`/`typecheck`/`lint`) inside the sandbox; feed failures back for at most one reopen, then fail closed with a plain-language missing-criterion summary. Wire this through `WatchObserver.inspectAcceptance`.
+4. **Repo context without a vector DB**: build a bounded repo map (paths, languages, package scripts, test files, exported symbols) and inject it once as a cacheable prefix; refresh on file mtime change. Do not add an external indexer.
+5. **Add structured code operations**: `git_status` / `git_diff` (read-only), `apply_patch` with a unified diff parser, and optional LSP diagnostics for TypeScript/JavaScript. All remain `approval/`-gated when they mutate.
+6. **Harden resume/idempotency**: persist read hashes and loop position; attach a deterministic `idempotency_key` to every side-effecting tool so a restart never repeats a write or external send.
+7. **Deliverable completeness**: publish every file produced by the run, not the first candidate; include board previews even without an `entry_library_item_id`; return the same `content_blocks` shape for Direct Turn and durable runs.
+
+**Architecture decisions to settle before implementation**:
+- **Acceptance semantics**: is `inspectAcceptance` a hard gate for every run, or only for runs with explicit acceptance criteria? Recommended: hard gate when criteria exist, advisory otherwise.
+- **Tool transcript retention**: store full bounded outputs in `run_steps` (already durable) and project a compact summary to the model, or add a separate `run_tool_messages` table. Recommended: project from `run_steps` first; add a table only if replay needs exact bytes.
+- **Sandbox image ownership**: worker should never choose an image; the broker's allowlist is the single authority.
+
+**Done when**: a run can (a) edit a TypeScript repo, (b) run its test command, (c) see failures in the next round, (d) fix them, (e) attach a diff and all deliverables, and (f) survive a process restart without duplicating side effects.
 
 ---
 

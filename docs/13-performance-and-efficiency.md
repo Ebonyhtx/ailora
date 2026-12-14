@@ -35,9 +35,9 @@ PRAGMA temp_store = MEMORY;
 ```
 - **Nightly Maintenance (`steward/`)**: Runs `PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;` during low-traffic hours so WAL never bloats unboundedly.
 
-### 2.2 Compact Vector Embeddings & Safe Model Migration
-- **Default Dimension**: `768d` float32 (or `512d` Matryoshka / `int8` quantized when storage-constrained) stored in `sqlite-vec` (`claims_vec`)—cutting memory & index footprint by **50–75%** vs `1536d`/`3072d` with negligible personal-recall loss.
-- **Zero Silent Vector Corruption**: `system_meta` records `embedding_model` and `embedding_dim`. Changing embedding providers triggers a background re-embed Run rather than comparing incompatible vector spaces.
+### 2.2 Compact Vector Embeddings & Safe Model Migration (planned)
+- **Default Dimension (P2-4 target)**: `768d` float32 (or `512d` Matryoshka / `int8` quantized when storage-constrained) stored in `sqlite-vec` (`claims_vec`), cutting memory/index footprint by 50–75% vs `1536d`/`3072d`. **Not shipped yet**: `sqlite-vec` is not installed, so recall runs on FTS5 BM25 + salience and `embed()` has no production caller.
+- **Zero Silent Vector Corruption**: `system_meta` already records `embedding_model` and `embedding_dim`; when vectors land, changing embedding providers must trigger a background re-embed Run rather than comparing incompatible vector spaces.
 
 ---
 

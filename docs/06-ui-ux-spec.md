@@ -54,7 +54,8 @@
 - A **reply quote** opened from a message's long-press menu appears as one compact quote block at the top of the pill (label + excerpt + dismiss), never as a floating strip above the input.
 - Long pastes (`>= 600` chars or `>= 10` lines) and long Collection citations become compact one-line tokens **inside the pill**; only the opening words are shown, clicking opens an in-place editor, and removing the token removes the whole passage.
 - Attachments and images are thumbnails inside the pill; clicking an image opens a large preview. Plain links are never converted into chips—they auto-link in the message stream.
-- Messages expose `复制` / `回复` only through a long-press (or right-click) menu; there is no persistent per-bubble copy button.
+- Messages expose `复制` / `回复` only through a long-press (or right-click) menu; there is no persistent per-bubble copy button. Long-press is touch/pen only—mouse drag selection across bubbles is never intercepted. The menu anchors under the clicked bubble, highlights that bubble, closes on scroll, and stays inside the viewport.
+- **Zero per-bubble timestamps**: timestamps stay out of the dialogue surface. The model receives a fixed `[YYYY-MM-DD HH:mm]` local-time prefix for earlier turns plus read-only `recall_messages`; “back to latest” follows the measured `--ailora-composer-height`, never a hard-coded offset.
 - Mobile keeps `>= 44px` targets, safe-area padding, and zero tab bar.
 
 ---

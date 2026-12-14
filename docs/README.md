@@ -13,6 +13,7 @@ This directory (`docs/`) is the **sole authoritative engineering & product desig
 
 | File | Scope | Summary |
 | :--- | :--- | :--- |
+| [`00-START-HERE.md`](00-START-HERE.md) | **Onboarding Map** | First-hour reading order, concept map, code map, gates, and five survival rules |
 | [`01-product-vision.md`](01-product-vision.md) | Vision & Design Philosophy | Mission (*"收住注意力，替你干活"*), 4 core tenets, anti-clone identity, boundaries |
 | [`02-architecture.md`](02-architecture.md) | Five-Layer Durable Runtime | `interaction` + `orchestrator` + `worker` + `watch` + `capabilities` + `steward` + `approval`/`vault`/`llm` |
 | [`03-protocols-and-contracts.md`](03-protocols-and-contracts.md) | Typed Contracts & Sync | Zod domain commands, run state machine, HTTP/WSS stream, `event_log` + outbox |
@@ -22,16 +23,18 @@ This directory (`docs/`) is the **sole authoritative engineering & product desig
 | [`06-ui-ux-spec.md`](06-ui-ux-spec.md) | **Literary Companion UI/UX (v9.0)** | Top-center companion, bookmark ribbon, overlay panel (`足迹`/`请示`/`性格`), composer blocks, deliverable cards |
 | [`07-security-and-self-mod.md`](07-security-and-self-mod.md) | Security & Evolution | Prompt-injection defense, surrogate egress, sandbox broker, safe declarative/skill evolution |
 | [`08-networking-and-deployment.md`](08-networking-and-deployment.md) | Connectivity & Ops | Cloud/LAN/tunnel routing, QR mutual pairing, 2C/2G compose, drain/recovery |
-| [`09-mvp-roadmap-and-testing.md`](09-mvp-roadmap-and-testing.md) | **Current State & Next Phases** | Shipped inventory, P2-1…P2-8 backend tasks with file anchors, Phase 3 clients, acceptance gates |
+| [`09-mvp-roadmap-and-testing.md`](09-mvp-roadmap-and-testing.md) | **Current State & Next Phases** | Shipped inventory, P2-1…P2-9 backend tasks with file anchors, Phase 3 clients, acceptance gates |
 | [`10-engineering-standards.md`](10-engineering-standards.md) | Engineering Discipline | TS strictness, boundary linting, `AiloraError` taxonomy, secret-redacting logs, CI gates |
 | [`11-user-journeys-and-lifecycle.md`](11-user-journeys-and-lifecycle.md) | Lifecycle & Resilience | Day-0 onboarding, daily loop, offline outbox, degradation matrix, privacy exit |
 | [`12-cross-platform-ux-matrix.md`](12-cross-platform-ux-matrix.md) | Multi-Platform UX | Web (shipped) + Desktop/Mobile (v1.1), shortcuts, i18n |
 | [`13-performance-and-efficiency.md`](13-performance-and-efficiency.md) | Efficiency & Budgets | 2C/2G RAM allocation, SQLite pragmas, compact vectors, CWV budgets |
 | [`14-operations-and-runbooks.md`](14-operations-and-runbooks.md) | Ops & Runbooks | Production bootstrap, drain/upgrade, restore drill, incident playbooks |
 | [`15-landscape-and-architecture-benchmarks.md`](15-landscape-and-architecture-benchmarks.md) | OSS Benchmarks | Lessons from Letta, Zep/Graphiti, LangGraph, DBOS, OpenClaw, OpenHands, MCP, AG-UI, local voice, Cosign/SLSA |
+| [`16-product-glossary.md`](16-product-glossary.md) | **Product Glossary** | Authoritative names for 对话/约定/关注/足迹/收藏/请示/性格/应用; forbidden legacy labels |
+| [`17-implementation-status.md`](17-implementation-status.md) | **Shipped/Partial/Planned Ledger** | Honest runtime matrix, coding-toolchain assessment, and unshipped claims |
 | [`ailora-landing.html`](ailora-landing.html) | Product Landing Showcase | Editorial literary landing with Character-as-Mark and ambient video loops |
 | [`ailora-architecture-overview.html`](ailora-architecture-overview.html) | Visual Overview | Self-contained architecture explorer, security cards, filterable ADR table |
 | [`prototype/ailora-ui-v4-preview.html`](prototype/ailora-ui-v4-preview.html) | Historical Prototype | Early 4-platform / 4-theme preview; labels superseded by `docs/06` |
 | [`../evals/promptfooconfig.yaml`](../evals/promptfooconfig.yaml) | Golden Eval Baseline | 15 deterministic Promptfoo behavioral & security red-team gates |
 | [`../deploy/docker/Dockerfile.core`](../deploy/docker/Dockerfile.core) | Container Templates | Distroless core/broker + `--network=none` sandbox images |
-| [`adr/ADR-INDEX.md`](adr/ADR-INDEX.md) | Decision Records | Indexed ADRs (`0001`–`0019`) |
+| [`adr/ADR-INDEX.md`](adr/ADR-INDEX.md) | Decision Records | Indexed ADRs (`0001`–`0020`) |
