@@ -6,6 +6,7 @@ import { buildPrefixStablePrompt, type ModelCapabilities } from '../llm/index.js
 import {
   loadCharacterState,
   readProactivePreferences,
+  sanitizeIdentityDocContent,
   type IdentityDocRow,
   type MemorySteward,
 } from '../steward/index.js';
@@ -390,7 +391,10 @@ export function loadTurnAgentContext(
     .all() as unknown as Array<Pick<IdentityDocRow, 'doc_key' | 'content_md'>>;
   const soulDoc = identityDocs.find((d) => d.doc_key === 'SOUL.md')?.content_md ?? '';
   const identityDoc = identityDocs.find((d) => d.doc_key === 'IDENTITY.md')?.content_md ?? '';
-  const userDoc = identityDocs.find((d) => d.doc_key === 'USER.md')?.content_md ?? '';
+  const userDoc = sanitizeIdentityDocContent(
+    'USER.md',
+    identityDocs.find((d) => d.doc_key === 'USER.md')?.content_md ?? '',
+  );
   const memoryDoc = identityDocs.find((d) => d.doc_key === 'MEMORY.md')?.content_md ?? '';
 
   const coreClaims = db

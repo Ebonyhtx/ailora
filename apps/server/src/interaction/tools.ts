@@ -66,7 +66,7 @@ function inferDelegatedTaskKind(input: {
   if (/(?:头像|立绘|虚拟形象|avatar\s*(?:pack|gallery|redesign))/i.test(goal)) return 'avatar_pack';
   if (
     input.deliverables?.some((d) => d.kind === 'app' || d.path_hint?.endsWith('.html')) ||
-    /(?:(?:创建|做|写|生成|制作|开发|搭|建)一个?(?:应用|小应用|微应用|网页应用|交互应用)|交互(?:网页|应用)|计算器|网页应用|html\s*app|interactive\s*app|(?:修改|更新|优化|调整).{0,12}应用|\bapp\b)/i.test(
+    /(?:(?:创建|做|写|生成|制作|开发|搭|建)\s*(?:[一二两三四五六七八九十0-9]+\s*个)?\s*(?:(?:彼此独立|相互独立|独立|轻快|小巧|小)的?)*\s*(?:应用|小应用|微应用|网页应用|交互应用)|交互(?:网页|应用)|计算器|网页应用|html\s*app|interactive\s*app|(?:修改|更新|优化|调整).{0,12}应用|\bapp\b)/i.test(
       goal,
     )
   ) {
@@ -749,7 +749,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     delegate_worker: tool({
       description:
-        'Hand off one self-contained Task: writing documents, building an explicitly requested app, research, code changes, or any multi-step work that needs files, commands, or browsing. The brief must stand alone because the Task does not inherit this conversation. `acceptance_criteria` are checks only — never ask the worker to add word counts, self-scores, or process notes to the deliverable. Never claim work was done unless this tool was actually called.',
+        'Hand off one self-contained Task: writing documents, building an explicitly requested app, research, code changes, or any multi-step work that needs files, commands, or browsing. One call creates one Task and at most one interactive app: when the user asks for two or more separate apps, call this tool once per app (separate self-contained briefs and titles) instead of packing several apps into one goal. The brief must stand alone because the Task does not inherit this conversation. `acceptance_criteria` are checks only — never ask the worker to add word counts, self-scores, or process notes to the deliverable. Never claim work was done unless this tool was actually called.',
       inputSchema: DelegateWorkerInputSchema,
       execute: async (input) => {
         const nowIso = new Date().toISOString();
@@ -1212,7 +1212,9 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
       }),
       execute: async ({ run_id, action, instruction }) => {
         const target = run_id
-          ? (ctx.db.prepare('SELECT * FROM runs WHERE id = ?').get(run_id) as RunRow | undefined)
+          ? (ctx.db
+              .prepare('SELECT * FROM runs WHERE id = ? AND thread_id = ?')
+              .get(run_id, ctx.threadId) as RunRow | undefined)
           : (ctx.db
               .prepare(
                 `SELECT * FROM runs
@@ -1290,27 +1292,28 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                 .prepare(
                   `SELECT id, title, status, worker_adapter, worker_id, worker_label, worker_role,
                           plan_version, acceptance_status, summary_md, updated_at
-                   FROM runs WHERE id = ?`,
+                   FROM runs WHERE id = ? AND thread_id = ?`,
                 )
-                .all(run_id)
+                .all(run_id, ctx.threadId)
             : ctx.db
                 .prepare(
                   `SELECT id, title, status, worker_adapter, worker_id, worker_label, worker_role,
                           plan_version, acceptance_status, summary_md, updated_at
-                   FROM runs ORDER BY updated_at DESC LIMIT 12`,
+                   FROM runs WHERE thread_id = ? ORDER BY updated_at DESC LIMIT 12`,
                 )
-                .all();
-          const steps = run_id
+                .all(ctx.threadId);
+          const visibleRunId = run_id && runs.length > 0 ? run_id : undefined;
+          const steps = visibleRunId
             ? ctx.db
                 .prepare(
                   'SELECT name, capability, status, finished_at FROM run_steps WHERE run_id = ? ORDER BY step_index ASC',
                 )
-                .all(run_id)
+                .all(visibleRunId)
             : [];
           result['runs'] = runs;
           if (steps.length > 0) result['steps'] = steps;
-          if (run_id) {
-            const footprint = projectRunFootprint(ctx.db, run_id);
+          if (visibleRunId) {
+            const footprint = projectRunFootprint(ctx.db, visibleRunId);
             if (footprint) {
               result['plan'] = {
                 has_plan: footprint.has_plan,
@@ -1483,9 +1486,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           ? trashedItems.find((i) => i.id === item_id)
           : !targetBoard && q
             ? trashedItems.find((i) => i.title.toLowerCase().includes(q))
-            : !targetBoard && !q
-              ? trashedItems[0]
-              : undefined;
+            : undefined;
 
         const nowIso = new Date().toISOString();
         if (targetBoard) {

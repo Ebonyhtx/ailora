@@ -102,7 +102,7 @@ Wave 3 后 Ailora 已形成**编程闭环**：读后写与 stale 拒写、显式
 | 逐条回执（Receipt Mode） | **shipped（API）/ partial（UI）** | `messages.cited_claim_ids_json` 记录实际召回的 claim IDs；`GET /api/messages/:id/receipt` 返回引用 claims、source quote/uri 与 provenance；未新增专门 UI 页面。 |
 | MCP OAuth/PKCE/elicitation | **shipped（OAuth/PKCE/digest/stdio 无状态）/ partial（elicitation 宿主回调）** | `startOAuth`/`completeOAuth` 接入 live 路径并把 token 存 vault；elicitation `deny` 直接拒绝，`approval_gated` 通过注入的决策回调，默认未接 UI 回调时 fail-closed decline。 |
 | `stdio_sandbox` MCP | **shipped（无状态）** | 经 `sandbox-broker` `stdin_text` 执行 `initialize`/`tools/list`/`tools/call` 一次性 JSON-RPC；有状态 stdio 服务器暂不支持（显式报错）。 |
-| SKILL 静态 vetting | **shipped（加载 re-vetting）/ partial（sandbox 试跑）** | 自定义技能保存写 manifest + sha256；目录扫描与 `read_skill` 每次重新 `vetSkillBundle`，篡改/缺 manifest 立即隔离并审计；系统技能只读。sandbox 试跑/canary 仍不在主路径。 |
+| SKILL 静态 vetting | **shipped（加载 re-vetting）/ partial（sandbox 试跑）** | 自定义技能保存写 manifest + sha256；目录扫描与 `read({ path: "skill:<slug>" })` 每次重新 `vetSkillBundle`，篡改/缺 manifest 立即隔离并审计；系统技能只读。sandbox 试跑/canary 仍不在主路径。 |
 | 浏览器下载隔离 | **shipped** | `PlaywrightCdpBrowserEngine` 下载经 MIME/扩展名/大小校验写入 `tasks/<run-id>/quarantine/`；浏览器页面文本包装为不可信数据并限长。 |
 | 主动打扰日预算 | **shipped（Wave 4）** | Run 完成/失败与 SOP 投递经 Handoff + `AttentionGate` 统一执行焦点/静默/预算/去重/过期；显式用户提醒豁免。 |
 | `POST /internal/admin/drain` | **shipped** | loopback socket 校验（含 `x-forwarded-for` 拒绝）、checkpoint WAL、拒绝新写并触发停服；另有认证 `POST /api/system/drain`、`GET /api/system/drain`、`POST /api/system/resume`。 |

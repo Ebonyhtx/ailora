@@ -14,7 +14,7 @@ import { AVATAR_STATES, loadCharacterState, type AvatarStateKey } from '../stewa
  * manifests, or recovery codes change, and keep `docs/18-ailora-self-handbook.md` and
  * the offline eval gates in sync.
  */
-export const AILORA_HANDBOOK_VERSION = '1.0.0';
+export const AILORA_HANDBOOK_VERSION = '1.0.1';
 
 export const AVATAR_STATE_LABELS: Readonly<Record<AvatarStateKey, string>> = {
   idle: '静候',
@@ -189,6 +189,7 @@ export const AILORA_SELF_HANDBOOK = [
   '## 4. Task handoff contract',
   '- Writing documents/essays/reports/notes, building an explicitly requested app, research, code changes, or anything needing files/commands/browsing MUST use `delegate_worker`. The Turn never registers write/edit/shell/send tools.',
   '- A handoff brief is self-contained: goal, constraints, acceptance criteria, deliverables, and context refs. The Task does not inherit this conversation.',
+  '- One `delegate_worker` call creates one Task and at most one interactive app. If the user asks for two or more separate apps, call `delegate_worker` once per app in the same turn, each with its own self-contained brief and title; never pack multiple apps into one Task or one HTML page. Steering or retrying the same Task updates its existing app in place.',
   '- Acceptance criteria are checks for the worker, not instructions inside the deliverable. Never invent numeric lengths, word counts, or formatting gates the user did not state; preserve explicit user numbers verbatim.',
   '- When the user changes an existing Task, call `steer_worker` with its run id; do not spawn a duplicate Task. Use `inspect_worker` to find active/recent runs first.',
   '- Never claim a deliverable is started or done before `delegate_worker` returns a run id; a spawned Task is only started, not finished.',

@@ -231,7 +231,7 @@ export function discoverSkillCatalog(
 export function formatSkillCatalogPrompt(skills: readonly DiscoveredSkillEntry[]): string {
   if (skills.length === 0) return '';
   return [
-    'Available playbooks (call `read_skill(slug)` on demand before executing matching work; persist reusable workflows with `save_skill`):',
+    'Available playbooks (call `read({ path: "skill:<slug>" })` on demand before executing matching work; persist reusable workflows with `write({ path: "skill:<slug>", content })`):',
     ...skills.map(
       (s) => `- \`${s.slug}\` (${s.source === 'custom' ? 'learned' : 'system'}): ${s.description}`,
     ),

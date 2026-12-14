@@ -106,18 +106,32 @@ export const CORE_WORKER_TOOL_CONTRACTS: Readonly<Record<string, ToolContractMet
     idempotent: false,
     resultBudget: DEFAULT_TOOL_RESULT_BUDGET,
   },
-  read_skill: {
-    name: 'read_skill',
+  git_status: {
+    name: 'git_status',
     mutating: false,
     requiresApproval: false,
     idempotent: true,
     resultBudget: DEFAULT_TOOL_RESULT_BUDGET,
   },
-  save_skill: {
-    name: 'save_skill',
-    mutating: true,
+  git_diff: {
+    name: 'git_diff',
+    mutating: false,
     requiresApproval: false,
     idempotent: true,
+    resultBudget: DEFAULT_TOOL_RESULT_BUDGET,
+  },
+  apply_patch: {
+    name: 'apply_patch',
+    mutating: true,
+    requiresApproval: false,
+    idempotent: false,
+    resultBudget: DEFAULT_TOOL_RESULT_BUDGET,
+  },
+  update_plan: {
+    name: 'update_plan',
+    mutating: true,
+    requiresApproval: false,
+    idempotent: false,
     resultBudget: DEFAULT_TOOL_RESULT_BUDGET,
   },
   finish: {

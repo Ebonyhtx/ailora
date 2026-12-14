@@ -568,7 +568,7 @@ function looksLikeAvatarIntent(spec: WorkerTaskSpec): boolean {
 
 /**
  * Peer-equal Built-in General Agent (`worker_adapter = 'builtin'`) equipped with
- * 12 universal core tools, checkpointed ReAct execution, mid-flight steer injection,
+ * 17 universal core tools, checkpointed ReAct execution, mid-flight steer injection,
  * and integrated domain playbooks for interactive micro-apps & companion avatars.
  */
 export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
@@ -621,7 +621,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       return this.executeInteractiveAppPipeline(spec, ctx);
     }
 
-    // 4. General Autonomous ReAct Worker over 12 core tools
+    // 4. General Autonomous ReAct Worker over 17 core tools
     return this.executeGeneralReActLoop(spec, ctx);
   }
 

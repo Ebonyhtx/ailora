@@ -26,6 +26,7 @@ import {
   type TierCatalog,
 } from '../llm/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
+import { AILORA_SELF_HANDBOOK } from '../interaction/self-handbook.js';
 
 function createTempVault(masterKey = 'test-vault-master-key-1234') {
   const dir = mkdtempSync(join(tmpdir(), 'ailora-llm-vault-'));
@@ -64,6 +65,38 @@ describe('apps/server LLM prefix cache & OTel privacy adapter', () => {
     });
 
     expect(turn1.prefixSha256).toBe(turn2.prefixSha256);
+    expect(turn1.dynamicSuffix).not.toBe(turn2.dynamicSuffix);
+  });
+
+  it('keeps the static self-handbook in the prefix while generated self-manifest stays in the suffix', () => {
+    const base = {
+      systemContract: AILORA_SELF_HANDBOOK,
+      characterPersona: 'Ailora desk companion',
+      toolSchemasJson: '{"tools":["present_media","delegate_worker"]}',
+      pinnedCoreMemory: 'User prefers quiet mornings.',
+    };
+    const turn1 = buildPrefixStablePrompt({
+      ...base,
+      localDate: '2026-12-15',
+      focusMode: 'life',
+      activeRunDelta: '<self_manifest handbook_version="1.0.1">avatar_mode=preset</self_manifest>',
+      archivalClaims: ['Claim A'],
+    });
+    const turn2 = buildPrefixStablePrompt({
+      ...base,
+      localDate: '2026-12-16',
+      focusMode: 'work',
+      activeRunDelta:
+        '<self_manifest handbook_version="1.0.1">avatar_mode=custom_file</self_manifest>\napps: [b_1] 静心清单',
+      archivalClaims: ['Claim B', 'Claim C'],
+    });
+
+    expect(turn1.prefixSha256).toBe(turn2.prefixSha256);
+    expect(turn1.immutablePrefix).toContain(AILORA_SELF_HANDBOOK);
+    expect(turn1.immutablePrefix).not.toContain('avatar_mode=');
+    expect(turn1.immutablePrefix).not.toContain('<self_manifest handbook_version');
+    expect(turn1.dynamicSuffix).toContain('<self_manifest');
+    expect(turn2.dynamicSuffix).toContain('avatar_mode=custom_file');
     expect(turn1.dynamicSuffix).not.toBe(turn2.dynamicSuffix);
   });
 

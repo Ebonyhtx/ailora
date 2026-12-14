@@ -213,7 +213,7 @@ function baseEntries(db: DatabaseSync, policyStore: PolicyStore): CatalogEntry[]
       }),
       docs_md: `# Skill ${row.name}\n\nSlug: \`${row.slug}\` (${row.source}).\n\n${row.description}`,
       tool_schema: null,
-      actions: ['read_skill'],
+      actions: ['read'],
     });
   }
 

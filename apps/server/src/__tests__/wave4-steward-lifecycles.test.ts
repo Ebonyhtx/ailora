@@ -429,6 +429,56 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
     }
   });
 
+  it('projects USER.md as clean second-person prose without topic tags or source comments', () => {
+    const h = createHarness();
+    try {
+      h.steward.upsertClaim({
+        topic: 'preference',
+        tier: 'archival',
+        text: '用户希望由Ailora决定三个相互独立的轻快短篇选题，文章只给用户自己看。',
+        sourceQuote: '你定三个短篇选题，文章只给我自己看',
+        sourceUri: 'messages/msg_pref_1',
+        salience: 0.8,
+      });
+      h.steward.upsertClaim({
+        topic: 'person',
+        tier: 'core',
+        text: '林墨：一起做木工的朋友，住在杭州',
+        sourceQuote: '林墨是我做木工的朋友',
+        sourceUri: 'messages/msg_person_1',
+        salience: 0.7,
+      });
+      const docs = h.projector.syncThreeIdentityDocs();
+      const user = docs.find((d) => d.doc_key === 'USER.md')!;
+      expect(user.content_md).toContain(
+        '- 你希望由Ailora决定三个相互独立的轻快短篇选题，文章只给你自己看。',
+      );
+      expect(user.content_md).not.toContain('[preference]');
+      expect(user.content_md).not.toContain('<!--');
+      expect(user.content_md).not.toContain('clm_');
+      expect(user.content_md).not.toContain('用户');
+      const prefStart = user.content_md.indexOf('## 偏好与相处习惯');
+      const relStart = user.content_md.indexOf('## 重要的人与关系');
+      expect(prefStart).toBeGreaterThan(-1);
+      expect(relStart).toBeGreaterThan(prefStart);
+      expect(user.content_md.slice(prefStart, relStart)).not.toContain('林墨');
+      expect(user.content_md.slice(relStart)).toContain('- 林墨：一起做木工的朋友，住在杭州。');
+
+      // Legacy steward rows are cleaned on read for display/prompt safety.
+      h.db
+        .prepare(
+          "UPDATE identity_docs SET content_md = ?, last_edited_by = 'user' WHERE doc_key = 'USER.md'",
+        )
+        .run('# 关于你\n\n- [preference] 用户喜欢安静。 <!-- inferred; source:clm_legacy -->\n');
+      const read = h.projector.getIdentityDocs().find((d) => d.doc_key === 'USER.md')!;
+      expect(read.content_md).toContain('- 你喜欢安静。');
+      expect(read.content_md).not.toContain('[preference]');
+      expect(read.content_md).not.toContain('<!--');
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it('supports four standing docs, USER.md user edits with undo, daily notes, CJK relation pages and versioned ALIGNMENT.md', async () => {
     const h = createHarness();
     try {

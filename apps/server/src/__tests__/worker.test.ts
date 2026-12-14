@@ -938,4 +938,87 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       h.cleanup();
     }
   });
+
+  it('keeps worker file tools inside the current task workspace with read-only library access', async () => {
+    const h = setupWorkerHarness();
+    try {
+      const otherTaskDir = join(h.dir, 'tasks/run_other');
+      const memoryDir = join(h.dir, 'memory');
+      const libraryDir = join(h.dir, 'library');
+      const ownWorkspace = join(h.dir, `tasks/${h.runId}`);
+      mkdirSync(otherTaskDir, { recursive: true });
+      mkdirSync(memoryDir, { recursive: true });
+      mkdirSync(libraryDir, { recursive: true });
+      mkdirSync(ownWorkspace, { recursive: true });
+      writeFileSync(join(otherTaskDir, 'secret.md'), 'other run secret', 'utf8');
+      writeFileSync(join(memoryDir, 'USER.md'), 'private user memory', 'utf8');
+      writeFileSync(join(libraryDir, 'ref.md'), '# Reference\n\nallowed reading', 'utf8');
+
+      const { tools } = createBuiltinWorkerTools(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_scope_files',
+          title: 'Workspace Boundary Test',
+          intent: 'Stay inside the task workspace',
+          mode: 'react',
+          adapter: 'builtin',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 4,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+        },
+      );
+      type Exec = (input: unknown) => Promise<unknown>;
+      const exec = (t: { execute?: unknown }, input: unknown) => (t.execute as Exec)(input);
+
+      const otherRead = (await exec(tools.read!, { path: 'tasks/run_other/secret.md' })) as {
+        ok: boolean;
+      };
+      expect(otherRead.ok).toBe(false);
+      const memoryRead = (await exec(tools.read!, { path: 'memory/USER.md' })) as {
+        ok: boolean;
+      };
+      expect(memoryRead.ok).toBe(false);
+      const libraryRead = (await exec(tools.read!, { path: 'library/ref.md' })) as {
+        ok: boolean;
+        content?: string;
+      };
+      expect(libraryRead.ok).toBe(true);
+      expect(libraryRead.content).toContain('allowed reading');
+
+      for (const path of [
+        'library/hack.md',
+        'memory/USER.md',
+        'tasks/run_other/hack.md',
+        '../escape.md',
+      ]) {
+        const denied = (await exec(tools.write!, { path, content: 'nope' })) as { ok: boolean };
+        expect(denied.ok).toBe(false);
+      }
+      expect(existsSync(join(libraryDir, 'hack.md'))).toBe(false);
+      expect(existsSync(join(otherTaskDir, 'hack.md'))).toBe(false);
+      expect(existsSync(join(h.dir, 'escape.md'))).toBe(false);
+      expect(readFileSync(join(memoryDir, 'USER.md'), 'utf8')).toBe('private user memory');
+
+      const ownWrite = (await exec(tools.write!, {
+        path: 'own.md',
+        content: '# Own file',
+      })) as { ok: boolean };
+      expect(ownWrite.ok).toBe(true);
+      expect(existsSync(join(ownWorkspace, 'own.md'))).toBe(true);
+    } finally {
+      h.cleanup();
+    }
+  });
 });

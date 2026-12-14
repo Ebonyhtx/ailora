@@ -271,20 +271,49 @@ export function resolveWorkerFile(
   dataDir: string,
   workspaceSubdir: string,
   rawPath: string,
+  options: { readonly access?: 'read' | 'write' } = {},
 ): { readonly absPath: string; readonly relPosix: string } {
+  const access = options.access ?? 'read';
+  const workspaceRoot = resolveSafeDataPath(dataDir, workspaceSubdir);
+  const requireInWorkspace = (
+    candidate: { readonly absPath: string; readonly relPosix: string },
+    message: string,
+  ) => {
+    const rel = relative(workspaceRoot.absPath, candidate.absPath).replace(/\\/g, '/');
+    if (!rel || rel.startsWith('..') || rel.split('/').includes('..')) {
+      throw new AiloraError('ERR_AUTH_FORBIDDEN', message);
+    }
+    return candidate;
+  };
   const trimmed = rawPath.replace(/\\/g, '/').replace(/^\/+/, '');
   if (!trimmed || trimmed === '.') {
-    return resolveSafeDataPath(dataDir, workspaceSubdir);
+    return workspaceRoot;
   }
-  if (
-    trimmed.startsWith('tasks/') ||
-    trimmed.startsWith('library/') ||
-    trimmed.startsWith('memory/') ||
-    trimmed.startsWith('notes/')
-  ) {
+  if (trimmed.startsWith('tasks/')) {
+    return requireInWorkspace(
+      resolveSafeDataPath(dataDir, trimmed),
+      'Worker file access is limited to the current task workspace (cross-task paths are forbidden).',
+    );
+  }
+  if (trimmed.startsWith('library/')) {
+    if (access === 'write') {
+      throw new AiloraError(
+        'ERR_AUTH_FORBIDDEN',
+        'Worker writes are limited to the current task workspace; publish deliverables through finish or publish_to_collection.',
+      );
+    }
     return resolveSafeDataPath(dataDir, trimmed);
   }
-  return resolveSafeDataPath(dataDir, `${workspaceSubdir}/${trimmed}`);
+  if (trimmed.startsWith('memory/') || trimmed.startsWith('notes/')) {
+    throw new AiloraError(
+      'ERR_AUTH_FORBIDDEN',
+      'Worker file tools cannot access memory/ or notes/ directly; use the task workspace or read-only library.',
+    );
+  }
+  return requireInWorkspace(
+    resolveSafeDataPath(dataDir, `${workspaceSubdir}/${trimmed}`),
+    'Worker file path escapes the current task workspace.',
+  );
 }
 
 function atomicWriteUtf8(absPath: string, content: string, sharedWorkspaceRoot?: string): void {
@@ -876,7 +905,14 @@ export function createBuiltinWorkerTools(
           };
         }
         const sid = startStep(`正在读取 ${path}`, 'worker.read', `目标路径：\`${path}\``, { path });
-        const resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, path);
+        let resolved: ReturnType<typeof resolveWorkerFile>;
+        try {
+          resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, path);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'Path is not allowed.';
+          endStep(sid, `读取 ${path} 被拒绝`, 'worker.read', false, message, { path }, { path });
+          return { ok: false, error: message };
+        }
         if (!existsSync(resolved.absPath) || !statSync(resolved.absPath).isFile()) {
           endStep(
             sid,
@@ -997,7 +1033,14 @@ export function createBuiltinWorkerTools(
           );
           return { ok: true, path: `skill:${slug}`, saved: true };
         }
-        const resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, path);
+        let resolved: ReturnType<typeof resolveWorkerFile>;
+        try {
+          resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, path, {
+            access: 'write',
+          });
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : 'Path is not allowed.' };
+        }
         const newHash = sha256Hex(content);
         const idemKey = toolIdemKey('write', idempotency_key, {
           path: resolved.relPosix,
@@ -1149,7 +1192,14 @@ export function createBuiltinWorkerTools(
           .max(24),
       }),
       execute: async ({ path, expected_hash, fuzzy = false, idempotency_key, hunks }) => {
-        const resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, path);
+        let resolved: ReturnType<typeof resolveWorkerFile>;
+        try {
+          resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, path, {
+            access: 'write',
+          });
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : 'Path is not allowed.' };
+        }
         const idemKey = toolIdemKey('edit', idempotency_key, {
           path: resolved.relPosix,
           ...(expected_hash ? { expected_hash } : {}),

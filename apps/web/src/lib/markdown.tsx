@@ -105,7 +105,7 @@ const TABLE_SEP_RE = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
  * Pure React literary Markdown renderer (XSS-free: zero innerHTML) for serif dialogue bubbles & reading sheets.
  */
 export function renderLiteraryMarkdown(markdown: string): ReactNode {
-  const normalized = markdown.replace(/\r\n?/g, '\n');
+  const normalized = markdown.replace(/\r\n?/g, '\n').replace(/<!--[\s\S]*?-->/g, '');
   const lines = normalized.split('\n');
   const blocks: ReactNode[] = [];
   let i = 0;

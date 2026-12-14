@@ -2460,6 +2460,16 @@ describe('Ailora v9.0 Web App', () => {
     expect(link).toBeTruthy();
     expect(link?.getAttribute('href')).toBe('https://ui.shadcn.com/');
     expect(link?.getAttribute('target')).toBe('_blank');
+    cleanup();
+
+    // Metadata/HTML comments must never surface inside user-facing manuscripts or replies.
+    const commented = render(
+      <div>{renderLiteraryMarkdown('你希望安静。 <!-- inferred; source:clm_hidden -->')}</div>,
+    );
+    expect(commented.container.textContent).toContain('你希望安静。');
+    expect(commented.container.textContent).not.toContain('inferred');
+    expect(commented.container.textContent).not.toContain('clm_hidden');
+    cleanup();
 
     // 2. ComposerDock converts >=600 char paste to snippet block & detects inline URL preview
     const onAddSnippetRef = vi.fn();

@@ -70,6 +70,27 @@ function toolCallStream(toolName: string, input: unknown): StreamChunkList {
   ];
 }
 
+function multiToolCallStream(
+  calls: readonly { readonly id: string; readonly toolName: string; readonly input: unknown }[],
+): StreamChunkList {
+  return [
+    ...calls.map((call) => ({
+      type: 'tool-call',
+      toolCallId: call.id,
+      toolName: call.toolName,
+      input: JSON.stringify(call.input),
+    })),
+    {
+      type: 'finish',
+      finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
+      usage: {
+        inputTokens: { total: 30, noCache: 30, cacheRead: 0, cacheWrite: 0 },
+        outputTokens: { total: 10, text: 10, reasoning: 0 },
+      },
+    },
+  ];
+}
+
 function createAgentTestCtx(options: {
   readonly streams: readonly StreamChunkList[];
   readonly generates?: readonly string[];
@@ -251,6 +272,198 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       expect(meta.intent).toContain('Acceptance criteria:');
       expect(meta.intent).toContain('Deliverables:');
       expect(meta.intent).toContain('春.md');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('delegates three requested apps to three separate interactive-app Tasks', async () => {
+    const apps = [
+      { title: '读书清单', goal: '创建一个应用「读书清单」：可以添加、勾选和删除想读的书。' },
+      { title: '饮水记录', goal: '创建一个应用「饮水记录」：记录每天喝了几杯水。' },
+      { title: '番茄钟', goal: '创建一个应用「番茄钟」：25 分钟专注计时器，可暂停和重置。' },
+    ] as const;
+    const ctx = createAgentTestCtx({
+      streams: [
+        multiToolCallStream(
+          apps.map((app, index) => ({
+            id: `tc_app_${index}`,
+            toolName: 'delegate_worker',
+            input: {
+              goal: app.goal,
+              acceptance_criteria: [`打开后标题是「${app.title}」`, '核心操作可交互'],
+              deliverables: [{ kind: 'app', description: app.title }],
+            },
+          })),
+        ),
+        textStream('好，三个应用我分别安排下去了，做好会各自放到桌前。'),
+      ],
+    });
+    try {
+      const outcome = await ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '帮我创建三个应用：读书清单、饮水记录和番茄钟。',
+      });
+      expect(outcome.kind).toBe('direct_reply');
+      const runs = ctx.db.prepare('SELECT * FROM runs ORDER BY rowid').all() as Array<{
+        id: string;
+        title: string;
+        status: string;
+      }>;
+      expect(runs).toHaveLength(3);
+      expect(new Set(runs.map((run) => run.id)).size).toBe(3);
+      const goals: string[] = [];
+      for (const [index, run] of runs.entries()) {
+        expect(run.status).toBe('queued');
+        const metaRow = ctx.db
+          .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+          .get(run.id) as { value_json: string };
+        const meta = JSON.parse(metaRow.value_json) as {
+          task_kind: string;
+          delegate: { goal: string; deliverables: Array<{ kind: string }> };
+        };
+        expect(meta.task_kind).toBe('interactive_app');
+        expect(meta.delegate.goal).toBe(apps[index]!.goal);
+        expect(meta.delegate.deliverables).toEqual([
+          { kind: 'app', description: apps[index]!.title },
+        ]);
+        goals.push(meta.delegate.goal);
+        expect(run.title.length).toBeGreaterThan(0);
+      }
+      expect(new Set(goals).size).toBe(3);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('detects multi-app wording in delegated task kind inference', async () => {
+    const ctx = createAgentTestCtx({ streams: [] });
+    try {
+      const tools = createInteractionAgentTools({
+        db: ctx.db,
+        runStore: new RunStore(ctx.db),
+        threadId: 'thread_main',
+        traceId: 'tr_multi_app_kind',
+        dataDir: ctx.dir,
+        flushEvents: () => undefined,
+      });
+      const delegate = tools.delegate_worker as unknown as {
+        execute: (
+          input: Record<string, unknown>,
+          options: Record<string, unknown>,
+        ) => Promise<{ ok: boolean; run_id: string }>;
+      };
+      const res = await delegate.execute(
+        { goal: '创建三个相互独立的轻快应用之一：静心清单。' },
+        { toolCallId: 'tc_multi_kind', messages: [] },
+      );
+      expect(res.ok).toBe(true);
+      const metaRow = ctx.db
+        .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+        .get(res.run_id) as { value_json: string };
+      expect((JSON.parse(metaRow.value_json) as { task_kind: string }).task_kind).toBe(
+        'interactive_app',
+      );
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('scopes worker steering/inspection to the current thread and requires explicit trash targets', async () => {
+    const ctx = createAgentTestCtx({ streams: [] });
+    try {
+      const store = new RunStore(ctx.db);
+      const baseRun = {
+        schema_version: '1.0' as const,
+        trace_id: 'tr_scope',
+        acceptance_criteria: [],
+        mode: 'react' as const,
+        credential_scope: [],
+        constraints: {
+          max_rounds: 4,
+          max_cost_usd: 1,
+          timeout_ms: 60_000,
+          durability: 'async' as const,
+        },
+        input_refs: [],
+      };
+      const nowIso = new Date().toISOString();
+      ctx.db
+        .prepare(
+          `INSERT INTO threads (id, kind, title, created_at, updated_at)
+           VALUES ('thread_other', 'branch', '另一条支线', ?, ?)`,
+        )
+        .run(nowIso, nowIso);
+      const other = store.spawnRun({
+        ...baseRun,
+        idempotency_key: 'scope_other',
+        thread_id: 'thread_other',
+        session_key: 'ailora:web:thread_other',
+        title: 'Other thread task',
+        intent: 'other thread work',
+      });
+      const own = store.spawnRun({
+        ...baseRun,
+        idempotency_key: 'scope_own',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: 'Own thread task',
+        intent: 'own thread work',
+      });
+      ctx.db
+        .prepare(
+          `INSERT INTO library_items
+             (id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, deleted_at, created_at)
+           VALUES (?, NULL, ?, 'file', 'text/plain', 'h', 'library/old.txt', 1, '[]', ?, ?)`,
+        )
+        .run('lib_trash_explicit', '旧稿', nowIso, nowIso);
+
+      const tools = createInteractionAgentTools({
+        db: ctx.db,
+        runStore: store,
+        threadId: 'thread_main',
+        traceId: 'tr_scope_tools',
+        dataDir: ctx.dir,
+        flushEvents: () => undefined,
+      });
+      type Exec = (
+        input: Record<string, unknown>,
+        options: unknown,
+      ) => Promise<Record<string, unknown>>;
+      const exec = (name: string, input: Record<string, unknown>) =>
+        (tools[name] as unknown as { execute: Exec }).execute(input, {});
+
+      const deniedSteer = await exec('steer_worker', {
+        run_id: other.run.id,
+        action: 'cancel',
+      });
+      expect(deniedSteer['ok']).toBe(false);
+      const deniedInspect = await exec('inspect_worker', {
+        scope: 'runs',
+        run_id: other.run.id,
+      });
+      expect(deniedInspect['runs']).toEqual([]);
+      expect(deniedInspect['steps']).toBeUndefined();
+      const ownInspect = await exec('inspect_worker', { scope: 'runs' });
+      expect((ownInspect['runs'] as Array<{ id: string }>).map((run) => run.id)).toEqual([
+        own.run.id,
+      ]);
+
+      const ambiguousRestore = await exec('manage_collection_trash', { action: 'restore' });
+      expect(ambiguousRestore['ok']).toBe(false);
+      const stillTrashed = ctx.db
+        .prepare('SELECT deleted_at FROM library_items WHERE id = ?')
+        .get('lib_trash_explicit') as { deleted_at: string | null };
+      expect(stillTrashed.deleted_at).not.toBeNull();
+      const explicitRestore = await exec('manage_collection_trash', {
+        action: 'restore',
+        query: '旧稿',
+      });
+      expect(explicitRestore['ok']).toBe(true);
+      const restored = ctx.db
+        .prepare('SELECT deleted_at FROM library_items WHERE id = ?')
+        .get('lib_trash_explicit') as { deleted_at: string | null };
+      expect(restored.deleted_at).toBeNull();
     } finally {
       ctx.cleanup();
     }

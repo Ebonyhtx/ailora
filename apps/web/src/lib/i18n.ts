@@ -198,7 +198,7 @@ const ZH: CopyBundle = {
     'SOUL.md':
       '关于这份手稿。它写着我与你相处时的分寸、脾气与原则。它不是死板的设定，会随着日子慢慢长出新的默契，你随时都能提笔修改。',
     'USER.md':
-      '关于这份手稿。它记着你是什么样的人、你的偏好与相处习惯。由我们日常相处慢慢留意，推断的部分会轻轻标注；你不点头，我不会擅自改动。',
+      '关于这份手稿。它记着你是什么样的人、你的偏好与相处习惯。由我们日常相处慢慢留意，推断的部分会轻轻标注，你随时都能提笔改写。',
     'MEMORY.md':
       '关于这份手稿。这里收着关于你、关于你的生活里真正值得长久记住的事。夜间整理时我会替你顺理一遍；凡是你想添上的，或者想划去的，随时直说便是。',
   },
@@ -355,7 +355,7 @@ const EN: CopyBundle = {
     'SOUL.md':
       'About this note. It captures temperament, tone, and principles for how we work and stay present together.',
     'USER.md':
-      'About this note. It holds who you are, your preferences, and how we stay in step; inferred details are marked and only change with your nod.',
+      'About this note. It holds who you are, your preferences, and how we stay in step; inferred details are marked, and you can edit them anytime.',
     'MEMORY.md':
       'About this note. Durable facts, preferences, and ongoing commitments kept tidy across quiet nightly passes.',
   },

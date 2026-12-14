@@ -102,6 +102,45 @@ function formatClaimEvidence(claim: ClaimRow): string {
 }
 
 /**
+ * Turns an internal memory claim into warm second-person prose for USER.md. The stored
+ * claim keeps its verbatim provenance in SQLite; the user-facing manuscript must never
+ * expose topic tags, claim ids, or HTML metadata comments.
+ */
+export function toSecondPersonUserDocText(raw: string): string {
+  return raw
+    .replace(/[ \t]*<!--[\s\S]*?-->[ \t]*/g, ' ')
+    .replace(/^\s*\[(?:preference|fact|person|group|rule|project)\]\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/用户(?!界面|体验|端)/g, '你');
+}
+
+function formatUserDocBullet(raw: string): string {
+  const text = toSecondPersonUserDocText(raw);
+  if (!text) return '';
+  return `- ${text}${/[。.!！？?）)】》」』]$/u.test(text) ? '' : '。'}`;
+}
+
+/**
+ * Defensive read-side cleanup for legacy steward-generated USER.md rows that still carry
+ * `[topic]` labels, source HTML comments, or third-person phrasing. New projections are
+ * already written clean; this keeps stale databases and agent prompts free of plumbing.
+ */
+export function sanitizeIdentityDocContent(docKey: IdentityDocKey, contentMd: string): string {
+  if (docKey !== 'USER.md') return contentMd;
+  const withoutComments = contentMd.replace(/[ \t]*<!--[\s\S]*?-->[ \t]*/g, '');
+  return withoutComments
+    .split(/\r?\n/)
+    .map((line) => {
+      const trimmed = line.trimEnd();
+      const legacy = /^- \[\s*(?:preference|person|group)\s*\]\s*(.*)$/i.exec(trimmed.trim());
+      if (!legacy) return trimmed;
+      return formatUserDocBullet(legacy[1] ?? '');
+    })
+    .join('\n');
+}
+
+/**
  * Handles 1-way atomic Markdown projections (`memory/*.md`), isolated `memory/reflections/*.md`,
  * daily timeline notes, people/group relation pages, and bidirectional 4-file reconciliation
  * (`IDENTITY.md`, `SOUL.md`, `USER.md`, `MEMORY.md`) (`docs/04` & ADR-0022).
@@ -116,9 +155,13 @@ export class IdentityAndMarkdownProjector {
     const rows = this.db
       .prepare('SELECT * FROM identity_docs')
       .all() as unknown as IdentityDocRow[];
-    return [...rows].sort(
-      (a, b) => IDENTITY_DOC_ORDER.indexOf(a.doc_key) - IDENTITY_DOC_ORDER.indexOf(b.doc_key),
-    );
+    return [...rows]
+      .sort((a, b) => IDENTITY_DOC_ORDER.indexOf(a.doc_key) - IDENTITY_DOC_ORDER.indexOf(b.doc_key))
+      .map((row) =>
+        row.doc_key === 'USER.md'
+          ? { ...row, content_md: sanitizeIdentityDocContent(row.doc_key, row.content_md) }
+          : row,
+      );
   }
 
   /**
@@ -394,13 +437,18 @@ export class IdentityAndMarkdownProjector {
          ORDER BY salience DESC, updated_at DESC LIMIT 24`,
       )
       .all() as unknown as ClaimRow[];
-    const profileLines = profileClaims.map(
-      (c) => `- [${c.topic}] ${c.text} <!-- inferred; source:${c.source_uri ?? c.id} -->`,
-    );
+    const profilePreferenceLines = profileClaims
+      .filter((c) => c.topic === 'preference')
+      .map((c) => formatUserDocBullet(c.text))
+      .filter(Boolean);
+    const profileRelationLines = profileClaims
+      .filter((c) => c.topic === 'person' || c.topic === 'group')
+      .map((c) => formatUserDocBullet(c.text))
+      .filter(Boolean);
     const userMd = [
       '# 关于你',
       '',
-      '_这份手稿记着你是什么样的人、我们怎么相处。你可以随时提笔修改，我只会在你点头后才改它。_',
+      '_这份手稿记着你是什么样的人、我们怎么相处。你可以随时提笔修改，我也会把相处中了解到的轻轻记在这里。_',
       '',
       '## 你的样子',
       '',
@@ -410,13 +458,15 @@ export class IdentityAndMarkdownProjector {
       '',
       '## 偏好与相处习惯',
       '',
-      ...(profileLines.length > 0
-        ? ['_以下由日常对话推断，仅供参考，可直接改动：_', '', ...profileLines]
-        : ['- （暂无推断；你说过的话我会先问过再记下）']),
+      ...(profilePreferenceLines.length > 0
+        ? ['_以下由日常对话推断，仅供参考，可直接改动：_', '', ...profilePreferenceLines]
+        : ['- （暂无推断；相处中慢慢了解，你也可以直接告诉我）']),
       '',
       '## 重要的人与关系',
       '',
-      '- （在你提起时慢慢补上；不主动打听，也不拿来闲聊）',
+      ...(profileRelationLines.length > 0
+        ? ['_相处中慢慢留意到的，仅供参考，可直接改动：_', '', ...profileRelationLines]
+        : ['- （在你提起时慢慢补上；不主动打听，也不拿来闲聊）']),
       '',
     ].join('\n');
 

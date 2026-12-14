@@ -7,6 +7,8 @@
 
 ## 1. First-Time Production Bootstrap
 
+**One-command path (recommended)**: run `./deploy/bootstrap.sh`. It generates `AILORA_MASTER_KEY` and `AILORA_BROKER_SECRET` into a gitignored `.env` when missing, prepares the data directories, and starts the default stack — `ailora-core` **plus `sandbox-broker` together**. The sandbox is infrastructure, not a Settings switch: core never touches the Docker socket, and `sandbox-broker` is the only service allowed to spawn isolated `--network=none` jobs.
+
 1. **Prepare Host Data Directory & Permissions**:
    ```sh
    mkdir -p /var/lib/ailora-data/{data,vault,memory/reflections,memory/inbox,config/skills,library,tasks,cache,logs}
