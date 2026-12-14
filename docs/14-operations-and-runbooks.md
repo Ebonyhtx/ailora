@@ -15,13 +15,13 @@
 2. **Generate High-Entropy Secrets (`.env` — never commit)**:
    - `AILORA_MASTER_KEY`: `openssl rand -base64 32` (KEK input for `vault/vault.enc`).
    - `AILORA_BROKER_SECRET`: `openssl rand -hex 32` (constant-time internal RPC secret shared solely by `ailora-core` and `sandbox-broker`).
-   - `AILORA_BACKUP_PASSPHRASE`: Optional recovery key passphrase for portable `ailora-archive-v1.tar.zst.enc` archives.
+   - `AILORA_BACKUP_PASSPHRASE`: Reserved for the planned encrypted `ailora-archive-v1.tar.zst.enc` archive (`docs/09` P2-8). The current `.zip` export does **not** use it and is not encrypted.
 3. **Verify First Boot & Health**:
    ```sh
    docker compose -f deploy/compose.yaml up -d
    curl -fsS http://127.0.0.1:8080/healthz
    ```
-   Confirm `brain: "ok"` before pairing your first device. Print or store the 24-word **Master Key Recovery Kit** offline.
+   Confirm `brain: "ok"` before pairing your first device. Store `AILORA_MASTER_KEY` (or the local `vault/.local-seal.key`) offline—there is no 24-word mnemonic recovery kit yet.
 
 ---
 
@@ -89,4 +89,4 @@ Confirm output prints `ok` for `PRAGMA integrity_check`, zero orphaned foreign k
 
 ### 4.6 Sandbox Broker or Lazy Browser Recovery
 - Check `sandbox-broker` logs (`docker compose -f deploy/compose.yaml logs --tail=100 sandbox-broker`) and prune dangling stopped sandbox containers (`docker ps -a --filter label=ailora.sandbox=true`).
-- For `ailora-browser` CDP freezes, stop the lazy sidecar container; Plane 3 (`capabilities/`) will re-spawn a clean Chromium container on next demand.
+- For `ailora-browser` CDP freezes, stop the lazy sidecar container; `capabilities/` will re-spawn a clean Chromium container on next demand.

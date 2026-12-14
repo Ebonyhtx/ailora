@@ -109,8 +109,8 @@ export interface InterruptSpec {
 1. **Atomic Persistence**: Every state transition executes inside `BEGIN IMMEDIATE` alongside `run_checkpoints` and `event_log` inserts.
 2. **Circuit Breaker**: Reopening an incident `(run_id, category, fingerprint)` **3 times** transitions the Run to `escalated` and informs the user concisely.
 3. **Card Resolution & Expiry (Ephemeral Chat Slips → Request Ledger)**:
-   - Deciding an `ApprovalCard` or `ChoiceCard` (single-select, multi-select, or theme confirmation) emits `card.updated` (`state = 'resolved'`), **smoothly dismisses the slip from the main conversation stream**, and leaves only Ailora & User dialogue bubbles in `#chatScroll`. Resolved approvals persist in **`Ailora 的请求`** inside Left Companion Folio (`requestLedger`).
-   - If TTL expires, `approval.status = 'expired'` removes the stale slip from the active main conversation stream and files it under **`Ailora 的请求`** (`已过期`); clicking an expired item in `Ailora 的请求` triggers `POST /api/cards/:id/interact`, waking Ailora to explain and cleanly issue a fresh pending slip into chat—never executing stale grants.
+   - Deciding an `ApprovalCard` or `ChoiceCard` (single-select, multi-select, or theme confirmation) emits `card.updated` (`state = 'resolved'`), **smoothly dismisses the slip from the main conversation stream**, and leaves only Ailora & User dialogue bubbles in `#chatScroll`. Resolved approvals persist in the **`请示`** ledger inside the Left Companion Panel (`requestLedger`).
+   - If TTL expires, `approval.status = 'expired'` removes the stale slip from the active main conversation stream and files it under **`请示`** (`已过期`); clicking an expired item there triggers `POST /api/cards/:id/interact`, waking Ailora to explain and cleanly issue a fresh pending slip into chat—never executing stale grants.
 
 ---
 
@@ -129,7 +129,7 @@ Authentication is enforced according to client surface trust boundaries (never p
 | **Pairing, Tickets & Devices** | `POST /api/pairing/invites` · `POST /api/pairing/redeem`<br>`POST /api/ws-ticket`<br>`GET /api/devices` · `DELETE /api/devices/:id` | Server persists only `SHA-256(device_token)`; `ws-ticket` issues single-use 30s WebSocket upgrade ticket |
 | **Threads, Sparks & Chat** | `GET /api/threads` · `POST /api/threads` (`kind='branch'`) · `PATCH /api/threads/:id` · `DELETE /api/threads/:id`<br>`GET /api/threads/:id/messages` · `POST /api/threads/:id/messages`<br>`POST /api/threads/:id/stop`<br>`GET /api/sparks` · `POST /api/sparks` · `PATCH /api/sparks/:id` | Main thread cannot be deleted; branches anchor to optional `parent_message_id`; `client_mutation_id` enforces Outbox idempotency; `/stop` explicitly halts active Direct Turn streams |
 | **Approvals & Cards** | `POST /api/approvals/:id/decide`<br>`POST /api/cards/:id/interact` | Out-of-band approval gateway; expired card clicks re-trigger dialogue |
-| **Receipts, Home, Boards & Mind** | `GET /api/messages/:id/receipt`<br>`GET /api/runs` · `GET /api/runs/:id` · `POST /api/runs/:id/stop`<br>`GET /api/goals` · `PATCH /api/goals/:id`<br>`GET /api/boards` · `POST /api/boards` · `PATCH /api/boards/:id` · `DELETE /api/boards/:id`<br>`GET /api/library` · `GET /api/library/:id/content` · `DELETE /api/library/:id`<br>`GET /api/fs/tree` · `GET /api/fs/file` | `/boards` manages user-grown Top Studio Ribbon Custom Boards (`pinned_to_rail`, `sort_order`, `archived_to_home_at` into `Ailora 的家`); `/runs/:id` powers `足迹` step inspection; `/runs/:id/stop` explicitly cancels a Run (never triggered by socket drop) |
+| **Runs, Home, Boards & Mind** | `GET /api/runs` · `GET /api/runs/:id` · `POST /api/runs/:id/stop`<br>`GET /api/goals` · `PATCH /api/goals/:id`<br>`GET /api/boards` · `POST /api/boards` · `PATCH /api/boards/:id` · `DELETE /api/boards/:id` · `POST /api/boards/:id/restore`<br>`GET /api/library` · `GET /api/library/:id/raw` · `GET /api/library/:id/preview` · `GET /api/library/trash` · `POST /api/library/:id/restore` · `POST /api/library/trash/empty` · `DELETE /api/library/:id` (soft; `?permanent=true` for hard delete)<br>`GET /api/fs/tree` · `GET /api/fs/read` · `GET /api/fs/raw` | `/boards` manages custom apps pinned to the ribbon (`pinned_to_rail`, `sort_order`) and archived into **`收藏`**; soft-deleted boards/library items enter the 30-day **`回收站`**; `/runs/:id` powers `足迹` step inspection; `/runs/:id/stop` explicitly cancels a Run (never triggered by socket drop). The historical `GET /api/messages/:id/receipt` endpoint is **not implemented**; receipt-mode provenance is tracked as a P2 item in `docs/09`. |
 | **Memory, Identity Docs & Search** | `GET /api/identity/files` · `PUT /api/identity/files/:name`<br>`GET /api/memory/claims` · `PATCH /api/memory/claims/:id` · `DELETE /api/memory/claims/:id`<br>`POST /api/memory/rollback`<br>`GET /api/search?q=...` | `/identity/files` serves `IDENTITY.md`, `SOUL.md`, `MEMORY.md` (`PUT` invokes `steward/` reconciler into `claims`); backend claims retain provenance & rollback |
 | **Settings & Backup** | `GET /api/settings` · `PATCH /api/settings`<br>`GET /api/usage/summary`<br>`POST /api/backup/export` · `POST /api/backup/restore` | Validates DTCG tokens + WCAG AA contrast before persistence |
 | **Delta Sync** | `GET /api/sync/events?since_seq=N` | Replays `event_log` deltas (`410 SyncCursorExpired` if >30d) |
@@ -167,9 +167,11 @@ All internal broker calls originate solely from `apps/server/src/capabilities/` 
 
 ---
 
-## 5. Encrypted Backup Archive Manifest (`ailora-archive-v1.tar.zst.enc`)
+## 5. Backup Archive Manifest (current `.zip`; encrypted `.tar.zst.enc` planned)
 
-Portable client-side encrypted archives embed a top-level signed `manifest.json` verified prior to restore:
+> **Security status (honest)**: the shipped exporter (`interaction/backup.ts`, `POST /api/backup/export`) produces a **selective, unencrypted `.zip`** (`format: "ailora-zip"`, `schema_version: "2.0"`) containing `manifest.json`, `snapshot.json`, `files/...`, and `snapshot/ailora-backup.sqlite`. The client-side encrypted `ailora-archive-v1.tar.zst.enc` + 24-word recovery kit described below is **not implemented yet**; it is tracked as P2-8 in [`docs/09`](09-mvp-roadmap-and-testing.md). Do not describe backups as encrypted until that lands.
+
+Portable archives embed a top-level signed `manifest.json` verified prior to restore:
 ```json
 {
   "format_version": "1.0",

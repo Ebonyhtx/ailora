@@ -1,48 +1,124 @@
 # 09 · Roadmap, Acceptance Criteria & Eval Strategy
 
-> **Document Status**: Authoritative v3.1 (2026-12-11)
+> **Document Status**: Authoritative v9.0 (2026-12-14)  
+> **Audience**: engineers and coding agents continuing `apps/server` (backend handoff) and later `apps/web`.  
+> **Rule**: every item cites the file/module that must change. New architecture changes start with an ADR.
 
 ---
 
-## 1. Phased Delivery Plan
+## 1. Current State (shipped and verified)
 
-### Phase 1 · MVP (v1.0) — *"Daily-Usable Single Brain + PWA"*
-- **Core Kernel (`apps/server`)**: Interaction Plane (Gateway/Presence/WSS + Fast Path + Attention Capsule + Prefix-Stable `composeState`), Durable Orchestrator (SOP/DAG + bounded ReAct + Checkpointer `async/exit/sync` + Cron Scheduler + deterministic Watchdogs), Isolated Capabilities (Email/GitHub/RSS/Fetch connectors + `mcp/` client + `sandbox-broker` + lazy `ailora-browser` read/summarize), Steward (Post-turn claims/Sparks/compaction + basic Dreaming GC + Focus-Aware Attention Triage), Approval Gateway (4-tuple + out-of-band confirm), Vault (`vault.enc` + host egress), `ModelGateway` (`@ai-sdk/*` + `model_usage`).
-- **Data & Sync**: `node:sqlite` + `sqlite-vec` + FTS5, 1-way Markdown projection + `memory/inbox/`, `event_log` monotonic cursor sync, Litestream v0.5+ SSE replication + 1-click encrypted export/restore.
-- **3 Core MVP SOPs**: Morning/Evening Digest (`sop.digest.daily`), Weekly Review (`sop.review.weekly`), Library Artifact Triage (`sop.library.triage`).
-- **Web App & PWA (`apps/web`)**: Installable mobile-first PWA delivering Ailora's original UI/UX (Attention Capsule, Thought Sparks, Card Resolution Compression, Unified Right Focus Drawer, Interactive Artifacts, Focus Atmospheres, Receipt Mode, IndexedDB Outbox, Memory Topics, QR Pairing, Models/Usage, Backup/Restore).
-- **Deployment**: [`deploy/compose.yaml`](../deploy/compose.yaml) (`caddy`, `ailora-core` distroless, `sandbox-broker`, lazy `ailora-browser`, optional `litestream` / `cloudflared`); Apache-2.0 `LICENSE`.
+### 1.1 Workspaces & Migrations
+- `apps/server`, `apps/web`, `packages/{core,design-tokens,model-option-map,protocol}`, `services/sandbox-broker`.
+- Migrations: `0001_initial.sql`, `0002_five_layer_runtime.sql`, `0003_footprint_step_details.sql`, `0004_trash_and_runtime_evolution.sql` (both `src/db/migrations/` and `docs/schemas/`).
 
-### Phase 2 · v1.1 — *"Native Clients, Forking & Advanced Sandboxing"*
-- Native Mobile (`apps/mobile`: Expo CNG + Uniwind + `LegendList` + `expo-sqlite` + `expo-secure-store`)
-- Native Desktop (`apps/desktop`: Tauri 2 thin wrapper + OS tray attention beacon + signed updater)
-- Run time-travel & checkpoint **forking** (`parent_run_id`, `forked_from_checkpoint_id`)
-- Watchdog Milestone LLM Verifier + Steward Monthly Memory Audit
-- External CLI/ACP Workers + Live interactive Browser takeover + Chrome Extension companion
-- Optional `gVisor` (`runsc`) sandbox profile + Tier-3 sandboxed scripts
-- OpenTelemetry GenAI traces → optional self-hosted Langfuse + Caddy blue-green upgrades
+### 1.2 Runtime capabilities that are live
+| Area | Status | Anchor |
+| :--- | :--- | :--- |
+| Interaction gateway, cookie auth, QR pairing, WSS replay | shipped | `interaction/app.ts`, `interaction/auth.ts`, `interaction/ws-hub.ts` |
+| Direct turn + durable handoff (`hasNonChatExecution`) | shipped | `interaction/router.ts` |
+| HybridRouter `L0/L1/L2` + `ConcurrentRunPool` | shipped | `orchestrator/hybrid-router.ts`, `interaction/router.ts` |
+| Run engine, SOP/DAG, scheduler, checkpointer, watchdog | shipped | `orchestrator/` |
+| Worker runtime + 12 tools + read-before-modify guards | shipped | `worker/builtin-tools.ts`, `worker/builtin-agent.ts` |
+| External adapters (codex / claude_code / acp / http_agent) | shipped | `worker/external-adapters.ts` |
+| Deliverable publish + inline cards (single-deliverable heuristic) | shipped | `worker/builtin-agent.ts`, `orchestrator/built-in-sops.ts`, `web/src/components/ChatStream.tsx` |
+| 30-day trash + restore + nightly purge | shipped | `interaction/app.ts`, `interaction/library-fs.ts`, `steward/housekeeping.ts`, migration `0004` |
+| UTF-16 stream hygiene + auto-linked bubbles | shipped | `llm/text-hygiene.ts`, `web/src/lib/markdown.tsx` |
+| Composer reference blocks (links / snippets / files / media) | shipped | `web/src/components/ComposerDock.tsx` |
+| On-demand `SKILL.md` catalog | shipped | `worker/skill-catalog.ts` |
+| MCP StreamableHTTP manager | shipped (HTTP only) | `capabilities/mcp-manager.ts` |
+| Attention triage, quiet hours, `[NO_REPLY]` | shipped | `steward/triage.ts`, `main.ts` |
+| Nightly dreaming + markdown projections | shipped | `steward/dreaming.ts`, `steward/projector.ts`, `steward/housekeeping.ts` |
+| E2E smoke (10/10) + 75 unit tests | shipped | `scripts/e2e-live.mjs`, `**/__tests__` |
 
-### Phase 3 · v1.2+ — *"Voice, Spaces & Trusted Extensions"*
-- On-device Push-to-Talk Voice (`SpeechAnalyzer` / `createOnDeviceSpeechRecognizer` — zero silent cloud fallback; optional self-hosted `whisper.cpp` + `Piper`)
-- **Spaces** (project-scoped threads, sparks, goals, runs, and library items)
-- Signed Plugin Registry Verification Pipeline (`PRIVACY.md`, domain allowlists, pinned hashes)
-
----
-
-## 2. MVP Acceptance Criteria (Go/No-Go)
-
-1. **Cold Boot & QR Pairing**: Fresh 2C/2G VPS starts in `<30s`; `/healthz` reports healthy; phone PWA pairs cleanly via 6-step QR + 6-digit SAS verification.
-2. **Attention-Preserving Flow**: Casual Q&A & Thought Sparks finish inline (`0` Track rows); long tasks run asynchronously; unresolved approvals stay accessible in the top Attention Capsule and fold into 1-line Resolution Receipts once decided.
-3. **Zero-Bypass Security**: Prompt-injected emails/webpages/MCP results cannot trigger unapproved mutating actions or leak `cred://...` secrets; clicking expired approval cards wakes Ailora instead of executing.
-4. **Focus Mode & Pull Continuity**: Scheduled Digest runs in background; opening PWA on any device syncs via `event_log` cursor and respects active Focus Mode suppression rules.
-5. **Disaster Recovery**: Export encrypted bundle → wipe volume → restore → all threads, sparks, memory provenance quotes, goals, and library items intact; monthly `litestream restore` drill passes `PRAGMA integrity_check`.
+### 1.3 Tests
+- Server: 13 suites / 62 tests (`apps/server/src/__tests__/`).
+- Web: 1 suite / 13 tests (`apps/web/src/__tests__/web.test.tsx`).
+- Packages + broker: 5 suites.
+- E2E: `node scripts/e2e-live.mjs --mode=smoke` (S01–S10, includes mobile `390×844`).
 
 ---
 
-## 3. Verification Pyramid
+## 2. Phase 2 · Backend Completion (next)
 
-- **Static & Boundary Gate**: `tsc --noEmit` + ESLint (`eslint-plugin-boundaries`) enforcing strict plane isolation (`interaction` ↛ `capabilities`, shared packages zero JSX).
-- **Contract & State Machine Tests (Vitest)**: Zod schemas, invalid Run transitions, 4-tuple Approval matching, `ModelGateway` error routing, DTCG contrast validation.
-- **Security & Crash Integration Tests (Vitest)**: Prompt injection fixtures, Vault log/DB leak scanner, `--network=none` sandbox verification, `idempotency_key` crash-resume, `event_log` replay.
-- **Deterministic Agent Evals (Promptfoo)**: 15–30 YAML golden cases using deterministic assertions only (routing accuracy, Sparks triage, approval triggers, memory citations, latency ceilings).
-- **Monthly Restore Drill**: Automated `litestream restore` + `PRAGMA integrity_check` job.
+Ordered by user-visible impact. Each item lists a concrete definition of done.
+
+### P2-1 · Deliverable & Artifact Handoff Hardening
+1. Attach **all** files produced by a run, not just `candidates[0]`:
+   - `worker/builtin-agent.ts` (`ensureCollectionDeliverablePublished`) → collect every written path matching document/media extensions; publish each; dedupe by `source_run_id`.
+   - `orchestrator/built-in-sops.ts` (`postRunReplyToThread`) → attach `boards` even when `entry_library_item_id` is null; include `WorkerRunResult.artifacts` from external adapters.
+2. Direct Turn tool executions (`interaction/router.ts`) must attach the same `content_blocks` / attachments as durable runs.
+3. Add regression tests: multi-file run → N cards; board without library item → preview card.
+
+**Done when**: a run writing `a.md` + `b.html` + `c.png` renders three clickable cards, and E2E S03/S08 still pass.
+
+### P2-2 · Acceptance Verifier & Delivery Integrity
+1. Wire `WatchObserver.inspectAcceptance(runId, traceId)` into run completion (`main.ts` / `orchestrator/built-in-sops.ts`) before transitioning to `completed`.
+2. Failed acceptance → reopen once with the verifier's reasons injected into the next round; then fail closed with a plain-language summary.
+3. Enforce `max_proactive_per_day` / `interrupts_today` in `main.ts` routine handoff (currently only quiet hours are checked).
+
+**Done when**: a deliberately incomplete run reopens at most once and surfaces the missing criterion; a 4th proactive message in a day is suppressed.
+
+### P2-3 · Stale-Read Guard Completion
+1. `worker/builtin-tools.ts`: add `overwrite?: boolean` and `expected_hash?: string` to `write`; let `edit` accept a valid `expected_hash` even without `priorHash`.
+2. Persist read hashes across suspension/resume in `run_context` (or a `run_read_hashes` table) instead of the in-memory `Map`.
+3. Keep `interaction/workspace-tools.ts` and worker tools behaviorally identical.
+
+**Done when**: resume-after-suspend still rejects stale edits; a create-only write refuses to clobber an unread file.
+
+### P2-4 · Semantic Recall
+1. Install `sqlite-vec` and load it in `db/sqlite.ts` (`allowExtension: true`); create `claims_vec` per ADR.
+2. Use `ModelGateway.embed()` in claim writes and in `steward.recallClaims` (`vectorSimilarityById`).
+3. Fall back to FTS5 BM25 + salience when embeddings are unavailable; never fail the turn.
+
+**Done when**: recall uses `0.7 vec + 0.3 FTS5` and a DB without the extension still boots.
+
+### P2-5 · Memory Completeness
+1. `steward/projector.ts`: slugify non-ASCII names deterministically (hash suffix) so Chinese people pages never collide; add project/relation pages.
+2. Implement `memory/inbox/*.md` ingestion with provenance and duplicate detection.
+3. Close the loop: dreaming reflections (`memory/reflections/*.md`) may propose skill/playbook updates, but only through explicit approval and vetting.
+
+### P2-6 · Connections & Skills Security
+1. `capabilities/mcp-manager.ts`: support `stdio_sandbox` servers via `sandbox-broker`; wire `verifyMcpManifestDigest`, `buildOAuthPkceChallenge`, and `evaluateMcpElicitation` into the live path.
+2. `worker/skill-catalog.ts`: call `vetSkillBundle` on save **and** load; reject bundles without pinned `sha256` or with bare `*` tool grants.
+3. Add approval-gated elicitation tests.
+
+### P2-7 · Browser Isolation & Downloads
+1. Replace the in-process `playwright-core` launch in `worker/builtin-tools.ts` with `SandboxBrokerClient.acquireBrowser()` / `releaseBrowser()`.
+2. Use `extractSemanticDom` and route downloads through `capabilities/quarantine.ts`.
+
+### P2-8 · Ops & Backup
+1. Implement `POST /internal/admin/drain` (stop accepting, flush WAL, exit).
+2. Make selective backup encryption match the documented promise (or update the docs to the shipped `.zip` format and add encryption as the next task).
+3. Wire Litestream WAL replication hooks; keep the 30-day trash purge in housekeeping.
+
+---
+
+## 3. Phase 3 · Frontend & Multi-Platform (after backend P2)
+
+1. **Web polish**: deliverable card variants (code diff, table, slides), composer block editing, empty states, and accessibility audit.
+2. **Desktop (`apps/desktop`, v1.1)**: Tauri 2 wrapper, tray attention beacon, signed updater, `⌥Space` Quick-Whisper.
+3. **Mobile (`apps/mobile`, v1.1)**: Expo CNG + Uniwind, `LegendList`, `expo-sqlite` outbox, biometric high-risk approvals.
+4. **Voice**: local-first opt-in pipeline; zero silent cloud fallback.
+5. **Spaces**: project-scoped threads/sparks/goals/library.
+
+---
+
+## 4. Acceptance Gates (Go/No-Go)
+
+1. **Boot**: fresh 2C/2G host starts `<30s`; `/healthz` healthy; QR pairing works.
+2. **Attention discipline**: plain Q&A and sparks create `0` durable runs; non-chat execution creates exactly one run + one `轨迹` entry; unresolved approvals live in `请示`.
+3. **Security**: prompt-injected content cannot trigger unapproved mutations or leak `cred://` secrets; expired approvals fail closed.
+4. **Delivery**: every finished run that produced files shows clickable deliverable cards; reopened runs never exceed `max_reopens = 3`.
+5. **Memory**: conversation deletion never deletes memory; the UI keeps the honesty copy; inferred reflections stay isolated.
+6. **Recovery**: export → wipe → restore preserves threads, claims, goals, library items; `PRAGMA integrity_check` passes.
+
+---
+
+## 5. Verification Pyramid
+
+- **Static & boundary**: `pnpm build && pnpm typecheck && pnpm lint`; `scripts/check-{public-repo,boundaries,foundation}.mjs`.
+- **Unit/contract**: Vitest across server/web/packages/broker (currently 75 tests).
+- **Live E2E**: `node scripts/e2e-live.mjs --mode=smoke` (10/10, zero console/page errors) and `--mode=live` with a real provider.
+- **Deterministic evals**: `evals/promptfooconfig.yaml` (15 gates) before changing prompts/routing/models.
+- **Restore drill**: monthly restore + `PRAGMA integrity_check`.

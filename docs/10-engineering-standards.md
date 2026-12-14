@@ -13,12 +13,14 @@
    - Zero `any` without an explicit `// justification: ...` comment.
    - Zero swallowed `catch {}` blocks—errors must be logged with structured context or mapped into a typed `AiloraError`.
    - Zero scattered `process.env` reads—validate environment variables once at boot using `zod` inside `apps/server/src/config/env.ts`.
-3. **Unidirectional Plane Boundaries (Enforced by `eslint-plugin-boundaries`)**:
+3. **Unidirectional Layer Boundaries (Enforced by `eslint-plugin-boundaries`)**:
    - `packages/protocol` & `packages/design-tokens` → depend on zero workspace packages.
    - `packages/core` → depends only on `packages/protocol` & `packages/design-tokens` (**zero React/DOM/RN UI imports**).
    - `apps/server`:
      - `interaction/` → calls `orchestrator/` commands and reads `db/` views; **MUST NOT** import `capabilities/` or `vault/` decryption.
-     - `orchestrator/` → invokes `capabilities/`, `approval/`, `llm/`; **MUST NOT** import `interaction/` socket/UI internals.
+     - `orchestrator/` → invokes `worker/`, `watch/`, `capabilities/`, `approval/`, `llm/`; **MUST NOT** import `interaction/` socket/UI internals.
+     - `worker/` → invokes `capabilities/`, `approval/`, `llm/`; **MUST NOT** post directly to clients.
+     - `watch/` → read-only over `db/`, `llm/`, `config/`, `protocol/`; **MUST NOT** mutate runs or message users.
      - `steward/` → reads `db/` + `llm/`, writes atomically via `db/`; **MUST NOT** push directly to clients bypassing `interaction/` triage hooks.
      - `approval/` & `vault/` → foundational enforcers; **MUST NOT** depend on `interaction/`, `orchestrator/`, or `steward/`.
 
@@ -41,7 +43,7 @@
 ## 3. SQLite Transaction & Migration Rules
 
 1. **Forward-Only Immutable Migrations**: Shipped SQL files under `apps/server/src/db/migrations/` are **never edited after merge**; schema fixes require a new numbered forward migration. Startup enforces `PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;`.
-2. **Atomic Multi-Table Writes**: Every state mutation touching `>1` table (including `claims` + `claim_versions` + `claims_fts` + `claims_vec` + `event_log`) MUST execute inside `BEGIN IMMEDIATE ... COMMIT`.
+2. **Atomic Multi-Table Writes**: Every state mutation touching `>1` table (including `claims` + `claim_versions` + `claims_fts` + `event_log`, plus `claims_vec` once P2-4 lands) MUST execute inside `BEGIN IMMEDIATE ... COMMIT`.
 3. **Checkpoint Deserialization & Filter Hardening (LangGraph / DBOS Lessons)**:
    - Checkpoint payloads in `run_checkpoints.state_json` MUST parse strictly via `JSON.parse` + `zod` schemas while rejecting prototype-pollution keys (`__proto__`, `constructor`, `prototype`)—never `eval` or arbitrary class revival (`CVE-2026-28277`).
    - All `claims` / `messages` / `runs` metadata queries MUST use Drizzle or `node:sqlite` bound parameters; string-interpolated filter expressions are banned (`CVE-2025-67644`).

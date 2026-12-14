@@ -30,7 +30,7 @@
     "verify": "node scripts/check-public-repo.mjs && node scripts/check-boundaries.mjs && node scripts/check-foundation.mjs",
     "e2e:live": "node scripts/e2e-live.mjs --mode=live",
     "e2e:smoke": "node scripts/e2e-live.mjs --mode=smoke",
-    "eval": "echo \"Promptfoo deterministic golden eval suite will run here once apps/server is scaffolded.\""
+    "eval": "npx -y promptfoo@latest eval -c evals/promptfooconfig.yaml"
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",

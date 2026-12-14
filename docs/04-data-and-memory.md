@@ -1,8 +1,8 @@
 # 04 · Data Model, Memory System & Backup Architecture
 
-> **Document Status**: Authoritative v4.1 (2026-12-12)  
-> **Database Engine**: Single WAL-mode SQLite database (`data/ailora.db`) via Node.js **`node:sqlite`** + **`sqlite-vec`** + **FTS5** + **`drizzle-orm/node-sqlite`**.  
-> **Concrete DDL Reference**: [`docs/schemas/0001_initial.sql`](schemas/0001_initial.sql) · **Tuning & Budgets**: [`docs/13-performance-and-efficiency.md`](13-performance-and-efficiency.md).
+> **Document Status**: Authoritative v9.0 (2026-12-14)  
+> **Database Engine**: Single WAL-mode SQLite database (`data/ailora.db`) via Node.js **`node:sqlite`** + **FTS5** (live). **`sqlite-vec`** semantic recall and **`drizzle-orm/node-sqlite`** are planned (`docs/09` P2-4), not yet installed.  
+> **Concrete DDL Reference**: [`docs/schemas/0001_initial.sql`](schemas/0001_initial.sql) … [`0004_trash_and_runtime_evolution.sql`](schemas/0004_trash_and_runtime_evolution.sql) · **Tuning & Budgets**: [`docs/13-performance-and-efficiency.md`](13-performance-and-efficiency.md).
 
 ---
 
@@ -50,9 +50,9 @@ $AILORA_DATA_DIR/
 - **Attention & Quick Capture**:
   - `sparks`: Rapid un-derailing captures (`id`, `content`, `source_thread_id`, `source_message_id`, `status: 'captured' | 'triaged' | 'promoted_goal' | 'archived'`, `linked_goal_id`, `created_at`).
   - `attention_queue`: Triage-scored surfacing items (`id`, `kind: 'approval' | 'digest' | 'spark_review' | 'run_alert'`, `ref_id`, `urgency`, `actionability`, `surface_target: 'capsule' | 'digest' | 'goals' | 'archive'`, `min_focus_mode`, `resolved_at`, `expires_at`).
-- **Memory & Versioning**: `claims` (with bi-temporal `valid_at` / `invalid_at` validity intervals + `idx_claims_validity`), `claim_versions`, `claims_fts` (`FTS5`), `claims_vec` (`vec0` registered on connection init).
+- **Memory & Versioning**: `claims` (with bi-temporal `valid_at` / `invalid_at` validity intervals + `idx_claims_validity`), `claim_versions`, `claims_fts` (`FTS5`, live recall). `claims_vec` is **schema-planned only**: `sqlite-vec` is not installed yet, so `ModelGateway.embed()` has no production caller and recall runs on FTS5 BM25 + salience (see `docs/09` P2-4).
 - **Durable Orchestration, Safety & Registry**: `runs` (with `idempotency_key UNIQUE`, `trace_id`, `timeout_ms`, `durability`), `run_steps`, `run_checkpoints`, `run_context`, `run_incidents`, `approvals` (DB `CHECK (NOT (risk_tier = 'high' AND scope = 'always'))` + `biometric_verified`), `routines`, `goals`, `config_snapshots` (pre-mutation hashes/contents for Tier 1–2 rollback), `mcp_servers` (pinned `manifest_sha256` + egress allowlists).
-- **Three-File Identity & User-Grown Boards**: `identity_docs` (authoritative storage for human-facing `IDENTITY.md`, `SOUL.md`, `MEMORY.md`) and `boards` (custom Top Studio Ribbon `画板` entries linkable to `library_items` or archivable cleanly into `Ailora 的家`), plus `config_snapshots` and `mcp_servers`.
+- **Three-File Identity & User-Grown Apps**: `identity_docs` (authoritative storage for human-facing `IDENTITY.md`, `SOUL.md`, `MEMORY.md`, surfaced as `性格` → `自述` / `心性` / `记忆`) and `boards` (custom **`应用`** entries pinnable to the ribbon, linkable to `library_items`, soft-deletable into the 30-day `回收站`), plus `config_snapshots` and `mcp_servers`.
 - **Steward Bidirectional Reconciliation**: Rather than surfacing dozens of granular database claim rows or rollback widgets to end users, `steward/` continuously distills SQLite `claims` and prose reflections into `SOUL.md` & `MEMORY.md`, and atomically reconciles any user edit saved via `PUT /api/identity/files/:name` back into `claims`, `claim_versions`, `claims_fts`, `claims_vec`, and `event_log` inside `BEGIN IMMEDIATE`.
 - **Deliverables, Billing, Audit & Sync**: `library_items`, `model_usage` (**written exclusively by `ModelGateway`**), `audit_logs` (**strictly append-only**, protected by `BEFORE UPDATE`/`BEFORE DELETE` SQLite abort triggers), `event_log` (monotonic `seq` cursor).
 

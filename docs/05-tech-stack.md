@@ -10,7 +10,7 @@
 | Layer / Concern | Selected Stack | Rejected Alternatives | Why Optimal for Ailora |
 | :--- | :--- | :--- | :--- |
 | **Runtime & Language** | **Node.js 24 LTS / 26 Active LTS**, strict ESM TypeScript | Python core, Bun | Native `node:sqlite`, single language across Brain + Web + Mobile, rich AI/MCP/Playwright ecosystem |
-| **Database & Vectors** | Built-in **`node:sqlite`** (`DatabaseSync`, `allowExtension: true`) + **`sqlite-vec`** + **FTS5** + **`drizzle-orm/node-sqlite`** | `better-sqlite3` (`node-gyp` breakage), Postgres, Qdrant/Pinecone | Zero C++ compiler toolchain for core SQLite; single portable file with hybrid vector + BM25 search |
+| **Database & Vectors** | Built-in **`node:sqlite`** (`DatabaseSync`, `allowExtension: true`) + **FTS5** (live); **`sqlite-vec`** + **`drizzle-orm/node-sqlite`** planned (`docs/09` P2-4) | `better-sqlite3` (`node-gyp` breakage), Postgres, Qdrant/Pinecone | Zero C++ compiler toolchain for core SQLite; single portable file with BM25 search today, hybrid vector recall once P2-4 lands |
 | **HTTP, WS & Validation** | **Hono** (`@hono/node-server`) + **`ws`** (`@hono/node-ws`) + `streamSSE` + **`zod`** + **`pino`** | NestJS, Express | Minimal RAM footprint, clean SSE/WS streaming, end-to-end Zod type safety, redacted JSON logs |
 | **Model Gateway** | **`ai` (Vercel AI SDK Core)** + `@ai-sdk/openai` / `@ai-sdk/anthropic` / `@ai-sdk/google` / `@ai-sdk/openai-compatible` | **LiteLLM** (CVE history & Python bloat), custom raw SSE parsers | Zero external proxy attack surface; battle-tested streaming/tools/prompt-caching + sole `model_usage` ledger |
 | **Tool Protocol** | **`@modelcontextprotocol/sdk`** (`StdioClientTransport` + `StreamableHTTPClientTransport`) | Proprietary plugin RPC from scratch | Instant compatibility with MCP ecosystem, strictly confined inside `sandbox-broker` + `approval/` |
@@ -35,19 +35,23 @@ ailora/
 ├── packages/
 │   ├── protocol/               # Zod schemas, Commands, HTTP/WSS frames, Error taxonomy
 │   ├── design-tokens/          # W3C DTCG 2025.10 theme.tokens.json + contrast validator + compilers
+│   ├── model-option-map/       # Bundled provider/model catalog + cascading option map (NO JSX)
 │   ├── core/                   # Platform-agnostic client engine: WS/event_log cursor sync,
 │   │                           #   Outbox queue abstraction, streaming buffer (NO JSX)
 │   └── config/                 # Shared eslint/vitest helpers
 ├── apps/
 │   ├── server/                 # Single-Brain Core (ailora-core):
-│   │                           #   src/interaction/   Gateway, auth, pairing, presence, chat, capsule, composeState
-│   │                           #   src/orchestrator/  Durable Run engine, SOP/DAG, scheduler, checkpointer, watchdog
+│   │                           #   src/interaction/   Gateway, auth, pairing, presence, chat, composer, composeState
+│   │                           #   src/orchestrator/  Durable Run engine, SOP/DAG, HybridRouter, ConcurrentRunPool, watchdog
+│   │                           #   src/worker/        Peer agent runtime, 12 universal tools, skill catalog, external adapters
+│   │                           #   src/watch/         Read-only acceptance inspection + footprint/goal projection
 │   │                           #   src/capabilities/  Host connectors, MCP client, sandbox-broker RPC, lazy browser CDP
 │   │                           #   src/steward/       Post-turn claims/sparks, Dreaming, Attention Triage, nightly GC
 │   │                           #   src/approval/      4-tuple Policy Gate & out-of-band confirm
 │   │                           #   src/vault/         AES-256-GCM vault & Host Egress credential injector
 │   │                           #   src/llm/           ModelGateway (ai-sdk adapters + cache metrics + model_usage)
-│   │                           #   src/db/            node:sqlite + sqlite-vec loader, Drizzle schema, SQL migrations
+│   │                           #   src/db/            node:sqlite + FTS5 + SQL migrations
+│   │                           #                      (sqlite-vec loader + Drizzle schema planned, P2-4)
 │   ├── web/                    # MVP Web SPA + Installable Mobile-First PWA
 │   ├── mobile/                 # [v1.1] Expo React Native app
 │   └── desktop/                # [v1.1] Tauri 2 thin shell

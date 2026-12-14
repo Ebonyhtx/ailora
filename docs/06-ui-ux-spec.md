@@ -1,34 +1,72 @@
-# 06 · Ailora Product UI/UX Design Constitution (v8.0 「素笺案头 · 开卷双翼」)
+# 06 · Ailora Product UI/UX Design Constitution (v9.0 「素笺案头 · 开卷双翼」)
 
-> **Document Status**: Authoritative v8.0 (2026-12-12)  
-> **Design Identity**: **Quiet Folio & Open-Book Desk** (*Ailora 原创「素笺案头 · 开卷双翼」人文伴侣空间 × 案头小像 × 瞬态交互条子 × 移动端原生雕琢*)  
-> **Interactive Multi-Platform Preview**: [`docs/prototype/ailora-ui-v4-preview.html`](prototype/ailora-ui-v4-preview.html) · **Cross-Platform Matrix**: [`12-cross-platform-ux-matrix.md`](12-cross-platform-ux-matrix.md)
+> **Document Status**: Authoritative v9.0 (2026-12-14)  
+> **Design Identity**: **Quiet Folio & Top-Center Companion** (*素笺案头 × 顶部同居小像 × 瞬态交互条子 × 原生移动端*)  
+> **DOM Authority**: The rendered DOM guarded by [`apps/web/src/__tests__/web.test.tsx`](../apps/web/src/__tests__/web.test.tsx) and [`scripts/e2e-live.mjs`](../scripts/e2e-live.mjs) is the final source of truth. This document describes it; it never overrides it.  
+> **Cross-Platform Matrix**: [`12-cross-platform-ux-matrix.md`](12-cross-platform-ux-matrix.md) · **Craft Tokens**: [`../DESIGN.md`](../DESIGN.md) · **Historical Explorer**: [`prototype/ailora-ui-v4-preview.html`](prototype/ailora-ui-v4-preview.html) (labels superseded; style reference only)
 
 ---
 
-## 1. Core Design Philosophy (Immersive Literary Dialogue × Native Ergonomics)
+## 1. Core Design Philosophy
 
-1. **Immersive Zero-Clutter Dialogue & Ephemeral Slips (沉浸素笺流：去头像、去时间戳、卡片用完即隐)**  
-   - `#chatScroll` renders **ONLY** Ailora messages, User messages, and currently active interactive slips (single-select `choice`, multi-select `multi`, pending `approval`, live `theme`).
-   - **Zero** per-message avatars, **zero** bubble copy chips, and **zero** per-message timestamps clutter the conversation stream.
-   - **Auto-Dismissing Slips**: Once a single-select option is picked, a multi-select checklist is confirmed, a theme switch is decided, or an approval is decided/expired, the slip dissolves smoothly (`opacity` + `translateY`) out of `#chatScroll`; approval history and expired items move cleanly into **`Ailora 的请求`** ledger (`Companion Folio → 请求`) so the main stream returns cleanly to pure Ailora & User bubbles.
-2. **Rich Humanistic Serif Craft (通篇衬线与案头印记)**  
-   Atop each conversation sits a delicate vermilion hairline chapter stamp (`<span class="seal-chop">笺</span>`, serif date, and seasonal marginalia). Both Ailora (ivory cotton paper + delicate pine marginalia tick) and the User (warm sumi charcoal) converse in calm serif prose (`var(--serif)`), complemented by subtle Chinese book numerals (`〇一 / 〇二`) across `惦记`, `Ailora 的家`, and `画板`.
+1. **Immersive Zero-Clutter Dialogue & Ephemeral Slips (沉浸素笺流)**  
+   - `#chatScroll` renders **ONLY** Ailora bubbles, user bubbles, the seal-chop chapter block, and currently active interactive slips.
+   - **Zero** per-message avatars, **zero** bubble copy chips, **zero** per-message timestamps.
+   - Once a single-select choice, a multi-select confirmation, a theme pick, or an approval is resolved or expires, the slip dissolves (`opacity` + `translateY`) and is archived into the **`请示`** ledger inside the Left Companion Panel.
+2. **Rich Humanistic Serif Craft**  
+   A vermilion `笺` seal, a serif date line, and seasonal marginalia crown the conversation. Both voices speak in calm serif prose (`var(--font-serif)`) on cotton paper; Chinese book numerals (`〇一 / 〇二`) appear across `足迹` and `收藏`.
 3. **Character-as-Mark & Static-First + Optional Loop Video (`ADR-0015`)**  
-   - **Unified Brand & Persona Mark**: Ailora's primary mark (`24px` header / `72px` landing / `512px` App Icon) and default companion portrait share one crisp high-contrast sumi-ink portrait inside a warm ivory rounded squircle.
-   - **Dual-Layer Media Delivery**: Quiet idle chrome stays feather-light static (`poster_image`, zero wasted decode). Enabling **Live Video Companion** (or expanding Companion Folio / active states) smoothly plays short muted **loop videos** (`<= 4s` per state: `idle` / `listening` / `thinking` / `working` / `wait` / `quiet` / `done`) inside the rounded gallery matte—pausing automatically on hidden tabs or `prefers-reduced-motion: reduce`.
-   - **Wide Web & Desktop (`>= 980px`, Home idle)**: A framed living squircle portrait (`84px × 84px`, `#deskPortrait`) rests in the quiet left desk margin—clearly visible while writing without entering message bubbles—complete with living state captions (`安生在侧` / `等你点个头` / `正在查着`) and hover edit-pen cue pre-filling `"把虚拟形象改成 "`. It fades gracefully whenever a Wing or sub-page opens.
-   - **Compact Web (`<= 979px`), Mobile & Side-Panel**: The portrait docks cleanly as a `36px × 36px` framed thumbnail inside the top-left `Ailora` anchor.
-4. **Borderless Top Margin, Dual Open-Book Wings & Custom「画板」(`千人千面`)**  
-   Top Floating Studio Ribbon holds `对话/旁聊`, `惦记`, `Ailora 的家`, peer custom `画板`, and `＋` (`"帮我加一个画板，用来 "`). Clicking left portrait/signature opens **Left Companion Folio** (`足迹` live spinning steps + `Ailora 的请求` ledger + 3-file `IDENTITY/SOUL/MEMORY.md`); clicking `开卷对照` opens **Right Open-Book Spread** side-by-side. HTML Boards isolate in `<iframe sandbox="allow-scripts">` via Zod `BoardBridge`.
-5. **Four Paper-and-Ink Themes (`DESIGN.md`), Self-Hosted Variable Fonts & GPU Motion**  
-   Four WCAG-AA themes (`cotton-paper`, `celadon-mist`, `midnight-study`, `ink-slate`) + `system` live as DTCG canonical tokens inside [`packages/design-tokens/theme.tokens.json`](../packages/design-tokens/theme.tokens.json) (`>= 44×44px` hit targets, `2.6%–3.2%` grain, self-hosted `@fontsource-variable/*` typography, View Transitions only when `prefers-reduced-motion` is not set). Animate strictly `transform` and `opacity` (`150ms / 300ms / 480ms`, `linear(...)` spring with fallback); local-first Voice (`Silero VAD + Moonshine/Whisper.cpp + Kokoro-82M`).
+   - One monochrome sumi-ink portrait is at once app icon, brand mark, and default companion face.
+   - Idle chrome stays static (`poster_image`, zero decode cost). Active companionship (or an opened panel) may play short muted loop video (`<= 4s` per state: `idle` / `listening` / `working` / `wait` / `quiet` / `done`), pausing on hidden tabs or `prefers-reduced-motion: reduce`.
+   - The portrait lives at the **top center** (`#topCompanionTrigger`, `116px`; `82px` at `<= 640px`)—never in the left column.
+4. **Top-Center Companion, Unfolding Ribbon & Overlay Panel**  
+   - **Click 1** unfolds the pure-icon bookmark ribbon `nav.bookmark-ribbon`.
+   - **Click 2** opens the floating **Left Companion Panel** as an overlay that never squeezes or pushes the dialogue pane.
+   - The panel and workspaces are mutually exclusive; only one reading surface is visible at a time.
+5. **Deliverable Cards, Not Bare Text**  
+   - When a run produces a document, board, table, or media artifact, the reply ends with a clickable **`.deliverable-doc-card`** (title, excerpt, format badge, size, `查看` / `预览` action) in addition to the prose summary.
+   - The composer surfaces staged references as first-class chips—links, snippets (`>= 600` chars or `>= 10` lines), files, images, video crops, and workspace citations—never as flattened text.
+6. **Four Paper-and-Ink Themes, Self-Hosted Fonts & GPU Motion**  
+   Four WCAG-AA themes (`cotton-paper`, `celadon-mist`, `midnight-study`, `ink-slate`) + `system` live as DTCG tokens in [`packages/design-tokens/theme.tokens.json`](../packages/design-tokens/theme.tokens.json). `>= 44×44px` hit targets, `2.6%–3.2%` paper grain, self-hosted `@fontsource-variable/*` typography, `transform`/`opacity`-only motion (`150ms / 300ms / 480ms`), and View Transitions only when reduced motion is not requested.
 
 ---
 
-## 2. Four-Platform Native Polish
+## 2. Information Architecture (Shipped)
 
-- **Web (`网页版`)**: Full-bleed cotton-paper canvas; left-margin Living Desk Portrait + Top Floating Studio Ribbon + asymmetric Left Companion Folio & Right Reading Spread.
-- **Desktop (`桌面版 · Tauri 2`)**: Frameless titlebar + OS Menu Bar portrait/status + `⌥Space` Quick-Whisper.
-- **Mobile (`手机 App · Expo`)**: Bespoke thumb-first ergonomics — zero bottom tab bar on Home; translucent top bar with framed `36px` Living Portrait, `Ailora` + whisper status, and `翻找` / `书案目录` icons; full-width ephemeral slips with `46px` thumb buttons; compact horizontal Folio header + labeled segmented tabs (`足迹` / `请求` / `身份`); bottom-sheet scroll compensation in half-detent; grouped right-slide `书案目录` drawer; `1-tap ‹` back navigation on sub-pages; FaceID on high-risk approvals.
-- **Browser Side-Panel (`伴随侧栏`)**: `390px` docked companion mirroring Mobile ergonomics + 1-click webpage snippet quoting (`带进 Ailora 聊聊`).
+### 2.1 Top-Center Living Companion
+- Centered floating portrait trigger `#topCompanionTrigger` (`116px`; `82px` at `<= 640px`), with a soft paper halo and the companion name beneath it.
+- **Click 1 — Bookmark Ribbon (`nav.bookmark-ribbon`)**: pure icons for `对话`, `关注`, `收藏`, pinned custom apps, and `＋`; the `对话` icon opens an `.anchored-popover` branch switcher (`主线`, existing branches, `开启新支线`, `已归档支线`); a fold chevron collapses the ribbon.
+- **Click 2 — Left Companion Panel (`.companion-panel`)**: non-pushing overlay (`86dvh` bottom sheet at `<= 767px`) holding:
+  - a `192px` portrait (`152px` on mobile) with `.companion-edit-pen` whispering `"请把虚拟形象改成 "`;
+  - **`足迹`**: `约定` (commitments with cadence/next-run) on top + dated tracks below;
+  - **`请示`**: the approval/expired-request ledger;
+  - **`性格`**: three literary cards `自述` / `心性` / `记忆` backed by `IDENTITY.md` / `SOUL.md` / `MEMORY.md`.
+- **Top-Right Corner**: exactly **two** icons—`翻找` (search) and `设置` (settings).
+
+### 2.2 Workspaces
+- **`关注`** (`WatchWorkspace`): borderless 追踪 list with `···` overflow (`带去对话` / `标为已完成`), stacked starters, and detail dialog with enable switch, permission mode, run history, and inline delete confirmation.
+- **`收藏`** (`CollectionWorkspace`): media and document library, filters, desktop `并排对照` / `展开全屏`, `设备文件` tree, and a **30-day `回收站`** (restore / permanent delete / empty). Deleting a file or app is always soft-delete into the trash.
+- **`应用`** (`应用` / custom HTML): saved custom apps and HTML boards. They run strictly in a null-origin `<iframe sandbox="allow-scripts">`; the `BoardBridge` contract is Zod-validated and origin-checked.
+- **Settings** (`dialog.ailora-dialog-settings`): six tabs `外观` / `模型` / `分寸` / `凭据` / `用量` / `备份`, fixed geometry across tabs. The model studio is a 3-tier auto-saving editor (`日常与主谈` / `深度与创作` / `轻快与后台`) with per-tier thinking intensity; secrets are write-only (`已加密保存（不可查看明文）`).
+
+### 2.3 Composer
+- `#ailoraComposer` is a serif textarea inside `.composer-pill`, with attach / expand / voice / send controls.
+- Above it, `.composer-refs-strip` renders structured chips for `引用`/`链接`/`长文片段`/`附件`; each chip can preview or be removed without touching the prose.
+- Long pastes (>= 600 chars or >= 10 lines) are staged as snippet chips instead of flooding the textarea.
+- Mobile keeps `>= 44px` targets, safe-area padding, and zero tab bar.
+
+---
+
+## 3. Motion, Voice & Accessibility
+
+- Animate strictly `transform` and `opacity`; ambient loops and View Transitions require `@media (prefers-reduced-motion: no-preference)`.
+- Voice is local-first and explicit opt-in; no silent cloud audio fallback, and no `端侧语音` badge copy on screen.
+- All icons carry `aria-label`; focus rings use `2px solid var(--ailora-accent-seal)`; dialogs are real `<dialog>` elements with `closedby="any"`.
+
+---
+
+## 4. Retired Labels (Never Render)
+
+`端侧语音`, `书案目录`, `开卷对照`, `旁聊`, `深专注`, `Ailora 要做的事`, `行迹记录`, `Ailora 的家`, `惦记`, `Ailora 的请求`, `本地加密保险箱（Vault）`, `身份`, `画板`.
+
+If a future feature needs one of these concepts, give it a new literary name and add it to this section and to the `web.test.tsx` banned-label assertion in the same PR.

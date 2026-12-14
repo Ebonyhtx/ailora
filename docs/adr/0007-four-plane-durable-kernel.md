@@ -1,7 +1,8 @@
 # ADR 0007: 4-Plane Durable Execution Kernel Over 5-Layer Agent Chaining
 
-- **Status**: Accepted
+- **Status**: Superseded by [ADR-0017](0017-unified-five-layer-runtime.md)
 - **Date**: 2026-12-11
+- **Superseded**: 2026-12-13 — the shipped runtime is five layers (`interaction` / `orchestrator` / `worker` / `watch` / `capabilities` / `steward`) with cross-cutting enforcers. This record is retained for history.
 
 ## Context
 Early drafts modeled Ailora as five separate agent-like layers (`CHAT`, `ROUTER`, `WORKER`, `WATCH`, `ATTENTION`) passing messages among LLM actors—including an LLM `WATCH` polling workers and `ATTENTION` overlapping with `ROUTER` on cron scheduling. That pattern multiplies latency, wastes tokens, and complicates state recovery.

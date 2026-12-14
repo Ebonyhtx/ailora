@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Trash, Worker Handoff, Skills, Composer Blocks & Deliverable Cards (`ADR-0019`)
+- **30-day recycle bin** for Collection files and custom apps: `boards.deleted_at`, `GET /api/library/trash`, restore/permanent-delete/empty endpoints, and nightly purge in housekeeping.
+- **UTF-8/UTF-16 stream hygiene** (`llm/text-hygiene.ts`) plus auto-linked dialogue URLs across all themes.
+- **Structured Composer blocks** (`ComposerDock`): links, long snippets, files, media, and workspace citations stage as removable chips above an expandable writing area.
+- **Inline deliverable cards**: finished runs attach clickable document/app previews (`.deliverable-doc-card`) instead of bare text.
+- **Read-before-modify guards** in worker `write`/`edit` with stale-hash rejection, and `finish.deliverable_paths` publishing into the Collection.
+- **On-demand `SKILL.md` catalog** (`worker/skill-catalog.ts`) and MCP `StreamableHTTP` runtime manager.
+- **Five-layer runtime wiring**: `HybridRouter` + `ConcurrentRunPool`, `WatchObserver` completion reconciliation, quiet-hours/`[NO_REPLY]` handoff, and nightly Markdown projections.
+
+### Changed — Documentation & Design Constitution Synced to Shipped Code
+- Rewrote `AGENTS.md` §2 to the **five-layer + cross-cutting** model (11 boundary elements; `worker/` and `watch/` are first-class) and corrected the Direct Turn rule.
+- Rewrote `docs/02`, `docs/06` (v9.0), `docs/09`, and `docs/12` to match the shipped top-center companion, `足迹` / `请示` / `性格`, `关注` / `收藏` / `应用`, and the six-tab settings surface.
+- Recorded honest implementation status for `sqlite-vec` / Drizzle, encrypted backups, receipt mode, and the admin drain endpoint; removed fictional recovery-kit claims.
+- Marked `ADR-0007` as superseded by `ADR-0017`; refreshed `docs/README`, `README.md`, `README.en.md`, and the historical prototype banner.
+
+### Fixed
+- Restored missing `mkdirSync` / `writeFileSync` imports in `worker.test.ts`.
+- Aligned the reasoning-map textarea to exactly six 18px lines (`126px`) so no clipped half-line appears at the bottom.
+- Verified mobile `390×844` bottom edge is pixel-clean (no stray glyph rows).
+
 ## [0.3.0] - 2026-12-12
 
 ### Added — Character-as-Mark, Loop Video Pipeline & Literary Landing Showcase (`ADR-0015`)

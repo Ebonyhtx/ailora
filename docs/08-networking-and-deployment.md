@@ -35,7 +35,7 @@ Paired clients race LAN mDNS (`300ms`) before transparently falling back to publ
 | Service | Image / Profile | Role & Resource Hygiene |
 | :--- | :--- | :--- |
 | **`caddy`** | `caddy:2-alpine` (default) | Single TLS ingress, disables buffering on `/ws` and SSE |
-| **`ailora-core`** | Debian distroless non-root (default) | Brain (all 4 planes + Approval/Vault/ModelGateway) + static Web PWA (`~100–150MB` RSS) |
+| **`ailora-core`** | Debian distroless non-root (default) | Brain (all five layers + Approval/Vault/ModelGateway) + static Web PWA (`~100–150MB` RSS) |
 | **`sandbox-broker`** | Minimal hardened broker (default) | Sole service permitted constrained Docker socket access; spawns `--network=none` `ailora-sandbox` jobs |
 | **`ailora-browser`** | `mcr.microsoft.com/playwright` (lazy/on-demand) | Isolated Chromium CDP sidecar; starts lazily and sleeps after 5m idle (`0 MB` idle RAM) |
 | **`litestream`** | `litestream/litestream:v0.5` (`--profile backup`) | Continuous WAL→LTX sync (`deploy/litestream.yml`) to S3/R2/B2/MinIO with SSE |

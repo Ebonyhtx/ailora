@@ -9,42 +9,53 @@
 
 1. **`docs/` and this `AGENTS.md` are the single authoritative public source of truth.**
 2. **Public vs. Private Docs Separation**: Public repository docs live strictly in `docs/`. Internal ideation notes, design discussions, visual production prompts, and legacy exploration archives belong in `private-docs/` (gitignored, local-only, and enforced by `node scripts/check-public-repo.mjs`)—NEVER reference or commit `private-docs/` files, third-party inspiration origins, asset generation origins, or internal dev chatter inside tracked files.
-3. **UI/UX Authority**: **Ailora's UI/UX architecture is governed exclusively by [`docs/06-ui-ux-spec.md`](docs/06-ui-ux-spec.md)** (v8.0「素笺案头 · 开卷双翼」) and [`docs/12-cross-platform-ux-matrix.md`](docs/12-cross-platform-ux-matrix.md), previewed at [`docs/prototype/ailora-ui-v4-preview.html`](docs/prototype/ailora-ui-v4-preview.html).
-4. Any change to plane boundaries, wire contracts, DB schemas, security rules, or top-level dependencies MUST begin with an ADR in `docs/adr/`.
+3. **UI/UX Authority**: **Ailora's UI/UX architecture is governed exclusively by [`docs/06-ui-ux-spec.md`](docs/06-ui-ux-spec.md)** (v9.0「素笺案头 · 开卷双翼」) and [`docs/12-cross-platform-ux-matrix.md`](docs/12-cross-platform-ux-matrix.md). [`docs/prototype/ailora-ui-v4-preview.html`](docs/prototype/ailora-ui-v4-preview.html) is a **historical visual explorer only**—its labels are superseded wherever they conflict with the live DOM guarded by `apps/web/src/__tests__/web.test.tsx` and `scripts/e2e-live.mjs`.
+4. Any change to layer boundaries, wire contracts, DB schemas, security rules, or top-level dependencies MUST begin with an ADR in `docs/adr/`.
 
 ---
 
-## 2. Hard Architectural Invariants (4-Plane + 2-Enforcer Kernel)
+## 2. Hard Architectural Invariants (5-Layer Runtime + Cross-Cutting Enforcers)
 
-`apps/server` MUST enforce unidirectional/contract boundaries via `eslint-plugin-boundaries` (`eslint.config.mjs`) and TypeScript project references:
+`apps/server` MUST enforce unidirectional/contract boundaries via `eslint-plugin-boundaries` (`eslint.config.mjs`) and TypeScript project references. The runtime is **five layers + cross-cutting enforcers**; the historical “4-Plane” model is superseded by `docs/adr/0017-unified-five-layer-runtime.md`.
 
 ```text
-  interaction (gateway + chat + capsule) ──► orchestrator (runs + scheduler + watchdog)
+  interaction (gateway + chat + composer) ──► orchestrator (runs + scheduler + watchdog)
          ▲                                          │
          │                                          ▼
-  steward (async memory + triage + gc)        capabilities (connectors + mcp + sandbox + browser)
+  steward (async memory + triage + gc)        worker (peer agent runtime + tools + skills)
          │                                          │
-         └──────────────► Cross-cutting: approval (policy gate) + vault (secrets)
+         └──────────────► capabilities (connectors + mcp + sandbox + browser)
+                    │
+  Cross-cutting: approval (policy gate) + vault (secrets) + llm (ModelGateway) + db + config + protocol
 ```
 
-### Plane Rules
-1. **Interaction Plane (`interaction/`: Gateway + Companion Chat)**:
+`eslint.config.mjs` defines **11 server elements**: `server-config`, `server-db`, `server-llm`, `server-vault`, `server-approval`, `server-capabilities`, `server-worker`, `server-watch`, `server-orchestrator`, `server-steward`, `server-interaction`; shared packages are `packages/{core,protocol,design-tokens,model-option-map}`.
+
+### Layer Rules
+1. **Interaction Layer (`interaction/`: Gateway + Companion Chat)**:
    - Sole user-facing conversational voice. NEVER blocks on long-running work.
-   - **Direct Turn (Fast Path)**: Simple Q&A, Thought Spark captures, and direct memory reads finish inline without creating `runs` or adding `轨迹` (Track) noise.
-   - **Durable Handoff**: Long, multi-step, scheduled, or approval-gated requests spawn a Run in `orchestrator/` and yield immediately.
+   - **Direct Turn**: Simple Q&A, Thought Spark captures, and direct memory reads finish inline without creating `runs`.
+   - **Non-Chat Execution & Durable Handoff**: Any turn that performs non-chat execution (`hasNonChatExecution`—file writes, search, tools, scheduling) MUST spawn a Run in `orchestrator/`, record the `轨迹` entry, and yield immediately; long, multi-step, scheduled, or approval-gated requests always hand off.
    - **Prefix-Stable Context Assembly**: Keep system persona, tool schemas, and pinned core memory as an immutable prefix to maximize LLM prompt caching.
    - MUST NOT import `capabilities/` sandbox drivers, MCP subprocess managers, Playwright internals, or raw `vault/` decryption APIs.
 2. **Durable Orchestrator (`orchestrator/`)**:
    - Owns the SQLite-backed Run State Machine, SOP/DAG engine, bounded ReAct loop runner, persistent Cron/Interval Scheduler, step Checkpointer, and deterministic Watchdogs.
+   - Owns `HybridRouter` (`L0 -> L1 -> L2`) and `ConcurrentRunPool` for parallel split runs.
    - Every Run MUST enforce `max_rounds`, `max_cost_usd`, `timeout_ms`, and incident circuit breaker (`max_reopens = 3`).
    - Watchdogs are **strictly read-only** over `run_checkpoints`, `model_usage`, and workspace outputs—never mutating LLM prompts or contacting the user directly.
-3. **Isolated Capabilities (`capabilities/`)**:
+3. **Peer Worker Layer (`worker/`)**:
+   - Owns the built-in peer agent runtime: 12 universal tools (`read`/`write`/`edit`/`bash`/`glob`/`grep`/`list`/`fetch`/`browser`/`spawn`/`finish`/`board`), external adapters (`codex`, `claude_code`, `acp`, `http_agent`), and the on-demand `SKILL.md` catalog.
+   - `write`/`edit` MUST enforce **read-before-modify** (existing files require a prior fresh `read`; stale hashes block the write) and publish deliverables into the Collection via `publish_to_collection` / `finish.deliverable_paths`.
+   - Background worker runs MUST NOT message the user directly; results pass through `interaction/` handoff and Attention Triage.
+4. **Read-Only Watch Layer (`watch/`)**:
+   - Live observation only: acceptance inspection, footprint/step projection, and goal progress. `server-watch` may import only `db`, `llm`, `config`, and `protocol`; it must never mutate runs or prompt the user.
+5. **Isolated Capabilities (`capabilities/`)**:
    - **Host Connectors** (Email, GitHub, HTTP/Fetch, Search) execute typed adapters gated by `approval/` and `vault/` egress.
    - **MCP Servers** (`@modelcontextprotocol/sdk`) run either pinned inside `sandbox-broker` (`StdioClientTransport`) or over stateless `StreamableHTTPClientTransport` through Host Egress (`OAuth 2.1 + PKCE S256 + RFC 8707`, `approval/`-gated elicitation)—never unconditionally trusted.
    - **Untrusted Compute** MUST execute via `sandbox-broker` (`--network=none`, `--read-only`, `--cap-drop=ALL`, workspace-only mount `tasks/<run-id>/`). `ailora-core` MUST NEVER mount `/var/run/docker.sock`.
    - **Playwright Browser (`ailora-browser`)** runs as an isolated CDP sidecar with **lazy startup + 5m idle shutdown**.
    - Every side-effecting capability step MUST accept and enforce a deterministic `idempotency_key`.
-4. **Memory & Attention Steward (`steward/`)**:
+6. **Memory & Attention Steward (`steward/`)**:
    - Strictly background asynchronous worker (post-turn claim/spark extraction, nightly Dreaming consolidation, **Attention Triage scoring & anti-interruption budgeting**, nightly disk/cache GC).
    - NEVER acts as a second persona and NEVER sends unprompted messages directly to clients (outputs pass through Attention Triage respecting active **Focus Mode** → `interaction/`).
    - MUST isolate inferred reflections (`memory/reflections/*.md`, tagged `inferred`) from verified factual claims.
@@ -74,7 +85,7 @@
 
 ### 4.1 Locked Stack
 - **Runtime**: TypeScript (strict ESM) on **Node.js 24 LTS / 26 Active LTS**.
-- **Database**: Built-in **`node:sqlite`** (`DatabaseSync`, `allowExtension: true`) + **`sqlite-vec`** + **FTS5** + **`drizzle-orm/node-sqlite`**.
+- **Database**: Built-in **`node:sqlite`** (`DatabaseSync`, `allowExtension: true`) + **FTS5** (live). **`sqlite-vec`** semantic recall and **`drizzle-orm/node-sqlite`** are *planned but not yet installed* (`docs/09` Phase 2); until then recall runs on FTS5 BM25 + salience fallback. Do not add an ORM or external vector store without updating that ADR/roadmap entry.
 - **HTTP/Realtime**: **`hono`** + `@hono/node-server` + `ws` (`@hono/node-ws`) + `streamSSE`, validated with **`zod`** at every boundary.
 - **Model Gateway**: `apps/server/src/llm/` built over **`ai` (Vercel AI SDK Core)** + `@ai-sdk/openai` / `@ai-sdk/anthropic` / `@ai-sdk/google` / `@ai-sdk/openai-compatible`. **`ModelGateway` is the sole write authority for `model_usage`.**
 - **Tool Standard**: **`@modelcontextprotocol/sdk`** for pinned MCP servers behind `sandbox-broker` + `approval/`.
@@ -98,13 +109,15 @@
 
 ## 5. Ailora UI/UX & Engineering Quality Guardrails
 
-1. **Pure Literary Chat, Main-Screen Living Portrait & Ephemeral Slips**: `#chatScroll` shows **ONLY** clean serif conversation bubbles (**zero avatars in bubbles, zero bubble copy buttons, zero per-message timestamps**) + vermilion seal-chop chapter stamp; interactive single-select, multi-select, theme, and approval slips **smoothly dismiss upon decision or expiry** (archiving approvals/expired entries into **`Ailora 的请求`** ledger inside Left Companion Folio) so dialogue immersion never breaks. On wide Web/Desktop, show the framed **Living Desk Portrait (`#deskPortrait`)** in the quiet left desk margin (and framed `36px` header portrait on compact/Mobile viewports). Keep Whisper-Seeded icons (portrait edit-pen → `"把虚拟形象改成 "`; Ribbon `＋` → `"帮我加一个画板，用来 "`), and NEVER expose backend jargon (`Fast Path`, `Outbox`, `Prompt Cache`, `SQLite`, `Durable Run`), raw claim rows, cluttered multi-column side rails, or inline avatar grids.
-2. **3-File Identity & Local-First Voice Guardrail**: Backend `steward/` reconciles all memories silently and presents ONLY `IDENTITY.md`, `SOUL.md` (with prose user impression), and `MEMORY.md` inside the Left Companion Folio; stream granularity (`思考过程 / 工具调用 / 执行细节`) stays hidden by default unless requested; Voice MUST remain **local-first / explicit opt-in with zero silent cloud audio fallback**.
-3. **Asymmetric Open-Book Dual Wings, Bespoke Mobile & Sandboxed Boards (`千人千面`)**: Use Top Floating Studio Ribbon (`对话` + `旁聊` popover / `惦记` / `Ailora 的家` / peer-level custom `画板` icons / `＋`) + Top-Right (`开卷对照` / `搜索` / `设置`) + mutually exclusive GPU-slid Dual Wings: **Left Companion Folio** (`Ailora` portrait [`idle`/`listening`/`working`/`wait`/`quiet`/`done`] + `足迹` [`Ailora 要做的事` and live spinning active steps in modal] + `Ailora 的请求` ledger + 3-file `身份`) & **Right Open-Book Spread** (`惦记` / `文档` / `画板` + `引用到对话`); Mobile adapts cleanly with zero-tab-bar Home, framed header portrait, half/tall Bottom Companion Sheets (scroll-cleared bottom padding + horizontal Folio header + labeled tabs), grouped right-slide `书案目录`, and `‹` sub-page back navigation; custom HTML `画板` run strictly inside null-origin `<iframe sandbox="allow-scripts">` via Zod-validated `BoardBridge`.
+1. **Pure Literary Chat, Top-Center Living Companion & Ephemeral Slips**: `#chatScroll` shows **ONLY** clean serif conversation bubbles (**zero avatars in bubbles, zero bubble copy buttons, zero per-message timestamps**) + vermilion seal-chop chapter stamp; interactive single-select, multi-select, theme, and approval slips **smoothly dismiss upon decision or expiry** (archiving approvals/expired entries into the **`请示`** ledger inside the Left Companion Panel) so dialogue immersion never breaks. The companion portrait is the **Top-Center Living Companion `#topCompanionTrigger`** (`116px`; `82px` at `<= 640px`) that unfolds the bookmark ribbon on first click and the overlay panel on second click—there is **no left-margin `#deskPortrait`**. Keep Whisper-Seeded icons (portrait edit-pen → `"请把虚拟形象改成 "`; Ribbon `＋` → `"我要创建一个应用关于 "`), and NEVER expose backend jargon (`Fast Path`, `Outbox`, `Prompt Cache`, `SQLite`, `Durable Run`), raw claim rows, cluttered multi-column side rails, or inline avatar grids.
+2. **3-File Identity & Local-First Voice Guardrail**: Backend `steward/` reconciles all memories silently and presents ONLY `IDENTITY.md`, `SOUL.md` (with prose user impression), and `MEMORY.md`; the Left Companion Panel exposes them as the **`性格`** tab with three literary cards (`自述` / `心性` / `记忆`). Stream granularity (`思考过程 / 工具调用 / 执行细节`) stays hidden by default unless requested; Voice MUST remain **local-first / explicit opt-in with zero silent cloud audio fallback**.
+3. **Top-Center Ribbon, Overlay Companion Panel & Sandboxed Apps (`千人千面`)**: Chrome is strictly: **Top-Center Living Companion** → click 1 unfolds pure-icon `nav.bookmark-ribbon` (`对话` branch popover `主线`/支线/`开启新支线`/`已归档支线`, `关注`, `收藏`, pinned custom apps, `＋`); click 2 opens the non-pushing floating **Left Companion Panel** (`.companion-panel`, tabs **`足迹`** / **`请示`** / **`性格`**, `足迹` = `约定` on top + dated tracks). **Top-Right** holds exactly **two** icons: **`翻找`** (search) and **`设置`** (settings). Workspaces are **`关注`** (goals/trackers), **`收藏`** (library + 30-day `回收站` + `设备文件` + desktop `并排对照` / `展开全屏`), and **`应用`** (custom HTML apps). Settings is a six-tab dialog: `外观` / `模型` / `分寸` / `凭据` / `用量` / `备份`, with the 3-tier model studio (`日常与主谈` / `深度与创作` / `轻快与后台`, per-tier thinking intensity, auto-save, masked keys). Custom HTML apps run strictly inside a null-origin `<iframe sandbox="allow-scripts">` via the Zod-validated `BoardBridge`. **Never render or reintroduce the retired labels** `端侧语音`, `书案目录`, `开卷对照`, `旁聊`, `深专注`, `Ailora 要做的事`, `行迹记录`, `Ailora 的家`, `惦记`, `Ailora 的请求`, `本地加密保险箱（Vault）`, `身份`, `画板`; the rendered DOM guarded by `web.test.tsx` and `e2e-live.mjs` is authoritative.
 4. **Cotton Paper Craft & GPU Motion ([`DESIGN.md`](DESIGN.md))**: Four paper-and-ink DTCG themes (`cotton-paper`, `celadon-mist`, `midnight-study`, `ink-slate` + `system`) with self-hosted `@fontsource-variable/*` typography, borderless tonal layering, organic paper grain (`2.6%–3.2%`), `>= 44×44px` hit targets, and `transform`/`opacity`-only motion (`150ms / 300ms / 480ms`, `linear()` spring with fallback, ambient loops & View Transitions gated by `@media (prefers-reduced-motion: no-preference)`).
 5. **Memory Honesty**: UI must clearly state `"删掉一段对话，不会抹掉我记住的事"` (or `"删除对话 ≠ 删除记忆"`) and surface exact original quotes on demand.
 6. **TypeScript Strictness**: `"strict": true`, `"noUncheckedIndexedAccess": true`, `"exactOptionalPropertyTypes": true`, zero unjustified `any`, zero unhandled promise rejections.
 7. **SQLite Atomicity**: Forward-only immutable SQL migrations; all multi-table mutations (including `event_log` emission) MUST execute inside `BEGIN IMMEDIATE ... COMMIT`.
 8. **Mandatory Verification Gates** (every PR / release):
-   - `node scripts/check-public-repo.mjs`, `node scripts/check-boundaries.mjs`, and `node scripts/check-foundation.mjs` pass cleanly (plus `pnpm typecheck`, `pnpm lint` with `eslint-plugin-boundaries`, and `pnpm test` once `apps/` packages are scaffolded).
-   - Promptfoo deterministic golden eval suite passes before changing default prompts/routing/models.
+   - `pnpm build && pnpm typecheck && pnpm lint && pnpm test` pass cleanly.
+   - `node scripts/check-public-repo.mjs`, `node scripts/check-boundaries.mjs`, and `node scripts/check-foundation.mjs` pass cleanly.
+   - `node scripts/e2e-live.mjs --mode=smoke` passes 10/10 scenarios with zero console/page errors before release.
+   - Promptfoo deterministic golden eval suite (`evals/promptfooconfig.yaml`) passes before changing default prompts/routing/models.

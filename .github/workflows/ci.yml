@@ -60,10 +60,11 @@ jobs:
       - name: Foundation contracts, SQLite DDL & prototype gate (check-foundation)
         run: node scripts/check-foundation.mjs
 
-      - name: Workspace Code Gates (Active once apps/packages are scaffolded)
+      - name: Workspace Code Gates (build / typecheck / lint / test)
         run: |
           if [ -d "apps/server" ] || [ -d "packages/protocol" ]; then
             pnpm install --frozen-lockfile
+            pnpm build
             pnpm typecheck
             pnpm lint
             pnpm test

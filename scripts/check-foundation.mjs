@@ -115,11 +115,27 @@ function verifySqliteDdl() {
     }
   }
 
+  const ddl4Path = join(ROOT, 'docs/schemas/0004_trash_and_runtime_evolution.sql');
+  const ddl4 = readFileSync(ddl4Path, 'utf8');
+  const serverMigration4Path = join(
+    ROOT,
+    'apps/server/src/db/migrations/0004_trash_and_runtime_evolution.sql',
+  );
+  if (existsSync(serverMigration4Path)) {
+    const serverDdl4 = readFileSync(serverMigration4Path, 'utf8');
+    if (serverDdl4 !== ddl4) {
+      throw new Error(
+        'Schema drift: apps/server/src/db/migrations/0004_trash_and_runtime_evolution.sql differs from docs/schemas/0004_trash_and_runtime_evolution.sql',
+      );
+    }
+  }
+
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec(ddl);
   db.exec(ddl2);
   db.exec(ddl3);
+  db.exec(ddl4);
 
   const tables = db
     .prepare("SELECT name FROM sqlite_master WHERE type='table'")
@@ -229,8 +245,7 @@ function verifyHtmlPages() {
 
   const proto = readFileSync(join(ROOT, 'docs/prototype/ailora-ui-v4-preview.html'), 'utf8');
   for (const needle of [
-    '#deskPortrait',
-    'Ailora 的请求',
+    '历史预览',
     'cotton-paper',
     'celadon-mist',
     'midnight-study',
@@ -239,11 +254,11 @@ function verifyHtmlPages() {
     'prefers-reduced-motion',
   ]) {
     if (!proto.includes(needle)) {
-      throw new Error(`UI prototype missing required v8.1 invariant/token: ${needle}`);
+      throw new Error(`UI prototype missing required v9.0 invariant/token: ${needle}`);
     }
   }
   console.log(
-    `[foundation] OK: HTML inline JS syntax & v8.1 UI invariants verified across ${pages.length} interactive HTML files.`,
+    `[foundation] OK: HTML inline JS syntax & v9.0 UI invariants verified across ${pages.length} interactive HTML files.`,
   );
 }
 

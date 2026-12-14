@@ -9,8 +9,8 @@ Portable design rules for UI and multi-platform preview work in this repository.
 Ailora is an intimate, serene literary companion space—NOT an engineering debugger or dashboard.
 
 - **Cotton Paper Restraint**: Tactile borderless tonal layering across four curated paper-and-ink themes + `system`.
-- **Conversational Purity**: Main stream (`#chatScroll`) renders **zero** per-message avatars, **zero** bubble copy buttons, and **zero** timestamps; interactive single-select, multi-select, theme, and approval slips dissolve upon decision or expiry (`Ailora 的请求` archives approvals).
-- **Brand Mark (`Character-as-Mark`) & Main-Screen Living Portrait (`ADR-0015`)**: Brand identity merges the app icon (`素墨伴侣徽章`, a high-contrast monochrome sumi-ink character lockup with a delicate vermilion touch) and Ailora's default companion persona. Quiet idle chrome displays crisp static ink-line art (`#deskPortrait`, `84×84px` wide margin; `36px` compact/Mobile anchor), with opt-in muted loop video inside the rounded gallery frame when working or conversing.
+- **Conversational Purity**: Main stream (`#chatScroll`) renders **zero** per-message avatars, **zero** bubble copy buttons, and **zero** timestamps; interactive single-select, multi-select, theme, and approval slips dissolve upon decision or expiry (the **`请示`** ledger archives approvals).
+- **Brand Mark (`Character-as-Mark`) & Top-Center Living Companion (`ADR-0015`)**: Brand identity merges the app icon (`素墨伴侣徽章`, a high-contrast monochrome sumi-ink character lockup with a delicate vermilion touch) and Ailora's default companion persona. Quiet idle chrome displays crisp static ink-line art in the **Top-Center Living Companion** (`#topCompanionTrigger`: `116px` on desktop, `82px` at `<= 640px`; click 1 unfolds the bookmark ribbon, click 2 opens the overlay Left Companion Panel). There is no left-margin `#deskPortrait`.
 
 ---
 
@@ -48,4 +48,14 @@ Runtime Web/Desktop/PWA bundles package fonts via `@fontsource-variable/*` (zero
 - **GPU-Only Composited Motion**: Animate **strictly** `transform` and `opacity` (`150ms` micro, `300ms` transitions, `480ms` dual-wing drawer slides using `linear(...)` spring after `cubic-bezier` fallback). Never animate `width`, `height`, `top`, `left`, or `margin`.
 - **Reduced Motion**: Wrap all ambient animations (Living Portrait gentle breathing, waiting seal halo pulse) inside `@media (prefers-reduced-motion: no-preference)`.
 - **Touch & Click Comfort**: Interactive hit targets MUST be at least `44×44px` (`dimension.touchTargetMin`) with clear `:focus-visible` outlines and `aria-label` attributes.
-- **Whisper-Seeded Guidance**: Prefer subtle, unobtrusive icons that prefill the composer (`"把虚拟形象改成 "`, `"帮我加一个画板，用来 "`) over instructional paragraphs or inline onboarding banners.
+- **Whisper-Seeded Guidance**: Prefer subtle, unobtrusive icons that prefill the composer (`"请把虚拟形象改成 "`, `"我要创建一个应用关于 "`) over instructional paragraphs or inline onboarding banners.
+
+---
+
+## 5. Rendered-DOM Authority & Retired Labels
+
+When a design document conflicts with the shipped UI, the DOM guarded by `apps/web/src/__tests__/web.test.tsx` and `scripts/e2e-live.mjs` wins; update the document—never relax the test.
+
+**Never render these retired labels**: `端侧语音`, `书案目录`, `开卷对照`, `旁聊`, `深专注`, `Ailora 要做的事`, `行迹记录`, `Ailora 的家`, `惦记`, `Ailora 的请求`, `本地加密保险箱（Vault）`, `身份`, `画板`.
+
+**Current vocabulary**: `对话`（支线 popover）/ `关注` / `收藏` / `应用` / `翻找` / `设置`; Left Companion Panel tabs `足迹` / `请示` / `性格`（`自述` / `心性` / `记忆`）; Settings tabs `外观` / `模型` / `分寸` / `凭据` / `用量` / `备份`.

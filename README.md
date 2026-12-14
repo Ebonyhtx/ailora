@@ -21,7 +21,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-496b5b.svg?style=flat" alt="License" /></a>
     <a href="https://github.com/Ebonyhtx/ailora/actions/workflows/ci.yml"><img src="https://github.com/Ebonyhtx/ailora/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <a href="SECURITY.md"><img src="https://img.shields.io/badge/Security-Policy-c45a3b.svg?style=flat" alt="Security Policy" /></a>
-    <img src="https://img.shields.io/badge/Stage-Foundation%20%26%20Spec-776e64.svg?style=flat" alt="Stage" />
+    <img src="https://img.shields.io/badge/Stage-v0.2.0%20%C2%B7%20Working%20Kernel-776e64.svg?style=flat" alt="Stage" />
   </p>
 </div>
 
@@ -30,7 +30,7 @@
 大多数 AI 软件把人困在按钮海、状态灯和工程日志里；**Ailora** 想做成桌边一位懂分寸的伙伴——所有琐碎的巡检、归档与后台长任务都在台面之下静默推进，主画面只留给你写信般的对话、一格安静的小像，以及仅在真正需要你拍板时才递出的那一张纸条。
 
 <div align="center">
-  <img src="docs/assets/ailora-showcase.png" alt="Ailora 素笺案头主界面：纯衬线对话、左侧伴侣小像与即决即隐的确认纸条" width="94%" />
+  <img src="docs/assets/ailora-showcase.png" alt="Ailora 素笺案头主界面：纯衬线对话、顶部伴侣小像与即决即隐的确认纸条" width="94%" />
 </div>
 
 ---
@@ -56,7 +56,7 @@
       <ul>
         <li><strong>纯衬线写信感</strong>：对话流去掉头像刷屏、时间戳与复制悬浮条；单选、多选与授权纸条选妥或过期后自动隐去，不打断交谈沉浸感。</li>
         <li><strong>删掉对话 ≠ 抹掉记忆</strong>：记忆梳理与去重由后台管家静默收口，手边只留三份可随时翻改的手稿（<code>IDENTITY.md</code> · <code>SOUL.md</code> · <code>MEMORY.md</code>），并可按原句溯源。</li>
-        <li><strong>随聊生长的私人「画板」</strong>：行程表、阅读清单或个人看板都能直接从对话里长成沙箱隔离的画板，展开在右翼开卷对照。</li>
+        <li><strong>随聊生长的私人「应用」</strong>：行程表、阅读清单或个人看板都能直接从对话里长成沙箱隔离的应用，收进「收藏」随时展开；删掉的文件与应用在 30 天回收站里随时找回。</li>
         <li><strong>先过闸门再动手</strong>：花钱、对外发信与不可逆操作必须经过独立带外确认，凭证始终与模型和沙箱隔离。</li>
       </ul>
     </td>
@@ -65,18 +65,25 @@
 
 ---
 
-## 本地浏览原型与架构入口
+## 运行、验证与架构入口
 
-当前仓库处于 **Foundation & Architecture 定型阶段**（应用业务源码尚未开工）。用浏览器直接打开以下页面即可本地体验完整设计：
-
-- **产品展示页**：[`docs/ailora-landing.html`](docs/ailora-landing.html)（含亮暗纸墨徽标切换与四端简介）
-- **四端交互原型**：[`docs/prototype/ailora-ui-v4-preview.html`](docs/prototype/ailora-ui-v4-preview.html)（支持网页 / 桌面 / 手机 / 浏览器侧栏形态与四套纸墨主题预览）
-- **工程宪法与设计系统**：[`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/README.md`](docs/README.md)（架构文档 `01`–`15`、SQLite DDL、Schema 与 ADR `0001`–`0015`）
+当前仓库已进入 **v0.2.0 · Working Kernel**：`apps/server` 五层运行时、`apps/web` 对话桌面与 30 天回收站均已可运行，`apps/mobile` / `apps/desktop` 为 v1.1 规划。
 
 ```bash
-pnpm run verify                                         # 校验公开仓安全脱敏、分层边界与全部地基规格
-node scripts/import-companion-media.mjs "<assets-dir>"  # 从导出目录自动优化导入伴侣图标与循环视频
+pnpm install
+pnpm build          # 构建全部 workspace
+pnpm typecheck      # TypeScript 严格检查
+pnpm lint           # ESLint + Prettier
+pnpm test           # Vitest（server 62 + web 13 + packages/broker）
+pnpm run verify     # 公开仓脱敏、分层边界与地基规格
+pnpm e2e:smoke      # Playwright 10 场景实机验收（含 390×844 移动端）
 ```
+
+设计入口：
+
+- **产品展示页**：[`docs/ailora-landing.html`](docs/ailora-landing.html)（含亮暗纸墨徽标切换与四端简介）
+- **历史交互原型**：[`docs/prototype/ailora-ui-v4-preview.html`](docs/prototype/ailora-ui-v4-preview.html)（早期四端/四主题预览；文案以 [`docs/06-ui-ux-spec.md`](docs/06-ui-ux-spec.md) 为准）
+- **工程宪法与设计系统**：[`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/README.md`](docs/README.md)（架构文档 `01`–`15`、SQLite DDL `0001`–`0004`、Schema 与 ADR `0001`–`0019`）
 
 ## 参与贡献与许可
 
