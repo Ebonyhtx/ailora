@@ -10,6 +10,7 @@ import {
   type MemorySteward,
 } from '../steward/index.js';
 import { resolveSafeDataPath } from './library-fs.js';
+import { stripReplyTimestamps } from './reply-hygiene.js';
 
 export interface MessageAttachmentRef {
   readonly library_item_id: string;
@@ -445,7 +446,8 @@ export function loadTurnAgentContext(
       attachments?: MessageAttachmentRef[];
       refs?: ComposerContextRef[];
     }>(row.content_json);
-    const txt = (parsed.text ?? '').trim();
+    const rawText = parsed.text ?? '';
+    const txt = (row.role === 'ailora' ? stripReplyTimestamps(rawText) : rawText).trim();
     const refsList = Array.isArray(parsed.refs) ? parsed.refs : undefined;
     if (
       !txt &&

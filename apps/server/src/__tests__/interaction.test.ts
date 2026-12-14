@@ -1391,7 +1391,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         insert.run(
           'm_hist_ailora',
           'ailora',
-          JSON.stringify({ text: '好，提纲已经摆在案头。' }),
+          JSON.stringify({ text: '[2026-03-01 09:31] 好，提纲已经摆在案头。' }),
           '2026-03-01T01:31:00.000Z',
         );
       });
