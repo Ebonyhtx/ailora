@@ -33,6 +33,56 @@ const CODE_MESSAGES_EN: Record<string, string> = {
   ERR_VAULT_LOCKED: 'Credential vault is currently locked.',
 };
 
+function localizeProviderMessage(raw: string, isEn: boolean): string | null {
+  const text = raw.trim();
+  if (!text) return null;
+  if (
+    /authentication fail|invalid api[_\s-]?key|api[_\s-]?key.*(?:invalid|expired)|invalid x-api-key|incorrect api key|authentication_error|unauthorized|\b401\b/i.test(
+      text,
+    )
+  ) {
+    return isEn
+      ? 'Model API key verification failed. Please check the key and try again.'
+      : '模型密钥验证未通过，请检查密钥是否填写正确';
+  }
+  if (
+    /insufficient[_\s-]?balance|insufficient[_\s-]?quota|payment required|billing|余额不足|欠费/i.test(
+      text,
+    )
+  ) {
+    return isEn
+      ? 'The model account has insufficient balance or quota.'
+      : '模型账户余额不足或额度已用尽，请检查服务商账户';
+  }
+  if (/rate[_\s-]?limit|too many requests|overloaded|\b(429|503|529)\b/i.test(text)) {
+    return isEn
+      ? 'Model rate limit reached or service busy. Please retry shortly.'
+      : '模型请求过于频繁或服务繁忙，请稍后再试';
+  }
+  if (
+    /invalid model|model.*not.*found|model_not_found|unsupported model|does not exist|unknown model|invalid.*endpoint/i.test(
+      text,
+    )
+  ) {
+    return isEn
+      ? 'Invalid model name or endpoint. Check the configuration.'
+      : '模型名称或接口地址无效，请检查配置';
+  }
+  if (/timeout|timed out|aborted|\b(408|504)\b/i.test(text)) {
+    return isEn ? 'Model request timed out. Please retry shortly.' : '模型响应超时，请稍后再试';
+  }
+  if (
+    /failed to fetch|networkerror|load failed|network request|econnrefused|enotfound|eai_again|fetch failed|socket hang up/i.test(
+      text,
+    )
+  ) {
+    return isEn
+      ? 'Network connection interrupted. Please try again.'
+      : '连接暂时不稳定，请稍后再试';
+  }
+  return null;
+}
+
 export function formatLocalizedError(err: unknown, locale: LocaleCode): string {
   const isEn = locale === 'en-US';
   if (err instanceof ApiRequestError) {
@@ -72,11 +122,8 @@ export function formatLocalizedError(err: unknown, locale: LocaleCode): string {
   }
 
   const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
-  if (/failed to fetch|networkerror|load failed|network request/i.test(raw)) {
-    return isEn
-      ? 'Network connection interrupted. Please try again.'
-      : '连接暂时不稳定，请稍后再试';
-  }
+  const providerMsg = localizeProviderMessage(raw, isEn);
+  if (providerMsg) return providerMsg;
   if (!isEn && /\p{Script=Han}/u.test(raw)) {
     return raw;
   }

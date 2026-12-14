@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Model connection test error visibility (`apps/web/src/lib/errors.ts`)**: `formatLocalizedError` now maps upstream provider errors (invalid API key/401, insufficient balance/quota, rate limit/overload, invalid model/endpoint, timeout, network failure) into actionable localized messages instead of discarding English provider text behind the generic “操作未能完成，请稍后再试” fallback. Added `apps/web/src/__tests__/errors.test.ts` (4 tests); web suite is now 2 suites / 22 tests.
+
 ### Added — Architecture Reform Wave 5: Browser Matrix, Hardening & Release (ADR-0023)
 - **Migration `0008_wave5_hardening.sql`** (`docs/schemas/0008_wave5_hardening.sql`): adds `browser_sessions`, `browser_session_events`, `browser_bridge_tokens`, `browser_tab_grants`, `connector_policies`, `approval_preapprovals`, `mcp_oauth_sessions` (including `token_endpoint`), `messages.cited_claim_ids_json`, rebuilds `interaction_cards` for `browser_session` (with `reminder`), and backfills `USER.md` + historical `runs.worker_label`.
 - **BrowserBroker (`orchestrator/browser-broker.ts`, `orchestrator/browser-bridge.ts`, `capabilities/browser-provider.ts`)**: one action contract (`navigate/snapshot/click/type/scroll/screenshot/takeover/handback/close`) across persisted sessions; `PlaywrightCdpBrowserEngine` connects over CDP to the lazy `ailora-browser` sidecar (never embeds Chromium); SSRF/allowlist navigation checks (including final URL after redirects); CAPTCHA/login pause + user takeover/handback; 429 hard stop that agent or user takeover cannot bypass; download quarantine (`tasks/<run-id>/quarantine/`, MIME/extension/20MB validation); screenshots under `tasks/<run-id>/browser/`; close records `run_steps` evidence; boot marks unfinished sessions `closed/restart`.

@@ -114,7 +114,7 @@ Wave 3 后 Ailora 已形成**编程闭环**：读后写与 stale 拒写、显式
 ```text
 pnpm build / typecheck / lint / test        全绿
 server: 19 suites / 111 tests
-web:    1 suite / 18 tests
+web:    2 suites / 22 tests
 packages + broker: core 4 tests; broker 2 suites / 4 tests (3 pass + 1 Docker-gated node --version integration test skipped without daemon)
 pnpm verify: public-repo / adr-index / boundaries / foundation 全绿
 E2E smoke: 12/12, 0 console/page errors

@@ -44,7 +44,7 @@
 
 ### 1.3 Tests
 - Server: 19 suites / 111 tests (`apps/server/src/__tests__/`, including `wave5-browser-hardening.test.ts` with 10 tests).
-- Web: 1 suite / 18 tests (`apps/web/src/__tests__/web.test.tsx`).
+- Web: 2 suites / 22 tests (`apps/web/src/__tests__/web.test.tsx` 18 + `errors.test.ts` 4).
 - Packages + broker: core 4 tests; broker 2 suites / 4 tests (3 pass + 1 Docker-gated `node --version` integration test skipped when no daemon/image).
 - E2E: `node scripts/e2e-live.mjs --mode=smoke` (S01–S12, includes mobile `390×844`).
 
@@ -169,7 +169,7 @@ The architecture reform is tracked by [`ADR-0021`](adr/0021-one-agent-core-turn-
 ## 5. Verification Pyramid
 
 - **Static & boundary**: `pnpm build && pnpm typecheck && pnpm lint`; `scripts/check-{public-repo,boundaries,foundation}.mjs`.
-- **Unit/contract**: Vitest across server/web/packages/broker (currently server 111 + web 18 + core 4 + broker 3 passing + 1 Docker-gated skipped).
+- **Unit/contract**: Vitest across server/web/packages/broker (currently server 111 + web 22 + core 4 + broker 3 passing + 1 Docker-gated skipped).
 - **Live E2E**: `node scripts/e2e-live.mjs --mode=smoke` (12/12, zero console/page errors) and `--mode=live` with a real provider.
 - **Deterministic evals**: `evals/promptfooconfig.yaml` (15 gates) before changing prompts/routing/models.
 - **Restore drill**: monthly restore + `PRAGMA integrity_check`.

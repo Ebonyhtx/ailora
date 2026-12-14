@@ -75,7 +75,7 @@ pnpm install
 pnpm build          # Build all workspace targets
 pnpm typecheck      # Strict TypeScript
 pnpm lint           # ESLint + Prettier
-pnpm test           # Vitest (server 111 + web 18 + packages/broker)
+pnpm test           # Vitest (server 111 + web 22 + packages/broker)
 pnpm run verify     # Public-repo hygiene, boundary, schema, and UI checks
 pnpm e2e:smoke      # Playwright 12-scenario live acceptance (incl. 390×844 mobile)
 ```
