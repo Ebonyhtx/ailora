@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import {
   AlertCircle,
   Check,
+  ChevronDown,
   ChevronRight,
   Clock,
   FileDiff,
@@ -9,9 +10,11 @@ import {
   ShieldAlert,
   X,
 } from 'lucide-react';
+import type { InteractionQuestion } from '@ailora/protocol';
 import type { CopyBundle } from '../lib/i18n.js';
 import { handleDialogBackdropDismiss } from '../lib/motion.js';
 import type { LocaleCode, RequestDetailPayload, RequestEntry } from '../lib/types.js';
+import { SoftScrollArea } from './SoftScroll.js';
 
 export interface RequestDetailDialogProps {
   readonly open: boolean;
@@ -27,51 +30,198 @@ export interface RequestDetailDialogProps {
     ((proposalId: string, decision: 'approve' | 'reject') => Promise<void>) | undefined;
 }
 
-function parseSelectedValues(answers: unknown, questionId: string): string[] {
-  const collect = (raw: unknown): string[] => {
-    if (raw === null || raw === undefined) return [];
-    if (typeof raw === 'string') return [raw];
-    if (typeof raw === 'number' || typeof raw === 'boolean') return [String(raw)];
-    if (Array.isArray(raw)) return raw.flatMap(collect);
-    if (typeof raw === 'object') {
-      const obj = raw as Record<string, unknown>;
-      const out: string[] = [];
-      for (const key of ['value', 'id', 'label', 'selected', 'answer']) {
-        if (obj[key] !== undefined) out.push(...collect(obj[key]));
-      }
-      return out;
-    }
-    return [];
-  };
-  if (answers && typeof answers === 'object' && !Array.isArray(answers)) {
-    const map = answers as Record<string, unknown>;
-    const direct = map[questionId];
-    if (direct !== undefined) return collect(direct);
-    const byAnswer = map['answers'];
-    if (byAnswer && typeof byAnswer === 'object' && !Array.isArray(byAnswer)) {
-      const nested = (byAnswer as Record<string, unknown>)[questionId];
-      if (nested !== undefined) return collect(nested);
-    }
-    const keys = Object.keys(map);
-    if (keys.length === 1 && map[keys[0]!] !== undefined) return collect(map[keys[0]!]);
-  }
-  return collect(answers);
+const ANSWER_KEY_LABELS: Record<string, string> = {
+  new_name: '名字',
+  name: '名字',
+  nickname: '称呼',
+  topic: '主题',
+  genre: '类型',
+  purpose: '用途',
+  length: '篇幅',
+  theme: '笺色',
+  title: '题目',
+  prompt: '想说的话',
+};
+
+function scalarText(raw: unknown): string | null {
+  if (typeof raw === 'string') return raw.trim() ? raw.trim() : null;
+  if (typeof raw === 'number') return String(raw);
+  if (typeof raw === 'boolean') return raw ? '是' : '否';
+  return null;
 }
 
-function formatDate(iso: string | null | undefined, locale: LocaleCode, timezone: string): string {
-  if (!iso) return '—';
+function collectAnswerValues(raw: unknown): string[] {
+  const scalar = scalarText(raw);
+  if (scalar !== null) return [scalar];
+  if (Array.isArray(raw)) return raw.flatMap(collectAnswerValues);
+  if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    for (const key of [
+      'selected_label',
+      'label',
+      'selected_value',
+      'value',
+      'answer',
+      'answers',
+      'selected',
+      'id',
+    ]) {
+      const val = obj[key];
+      if (val === undefined || val === null || val === '') continue;
+      const found = collectAnswerValues(val);
+      if (found.length > 0) return found;
+    }
+    return Object.values(obj).flatMap(collectAnswerValues);
+  }
+  return [];
+}
+
+function rawAnswerForQuestion(
+  answers: unknown,
+  questionId: string,
+  singleQuestion: boolean,
+): unknown {
+  if (!answers || typeof answers !== 'object' || Array.isArray(answers)) return answers;
+  const map = answers as Record<string, unknown>;
+  if (map[questionId] !== undefined) return map[questionId];
+  const nested = map['answers'];
+  if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+    const nestedMap = nested as Record<string, unknown>;
+    if (nestedMap[questionId] !== undefined) return nestedMap[questionId];
+  }
+  if (singleQuestion) {
+    const keys = Object.keys(map).filter(
+      (k) => k !== 'selected_value' && k !== 'selected_label' && k !== 'answers',
+    );
+    if (keys.length === 1) return map[keys[0]!];
+  }
+  return undefined;
+}
+
+function humanizeAnswers(
+  answers: unknown,
+  selectedLabel?: unknown,
+  selectedValue?: unknown,
+): string[] {
+  if (typeof selectedLabel === 'string' && selectedLabel.trim()) return [selectedLabel.trim()];
+  if (typeof selectedValue === 'string' && selectedValue.trim() && !answers) {
+    return [selectedValue.trim()];
+  }
+  if (!answers || typeof answers !== 'object' || Array.isArray(answers)) {
+    return collectAnswerValues(answers);
+  }
+  const obj = answers as Record<string, unknown>;
+  if (typeof obj['selected_label'] === 'string' && obj['selected_label'].trim()) {
+    return [obj['selected_label'].trim()];
+  }
+  if (typeof obj['selected_value'] === 'string' && obj['selected_value'].trim()) {
+    return [obj['selected_value'].trim()];
+  }
+  const entries = Object.entries(obj).filter(
+    ([, value]) => value !== null && value !== undefined && value !== '',
+  );
+  if (entries.length === 0) return [];
+  if (entries.length === 1) {
+    const [key, value] = entries[0]!;
+    const text = collectAnswerValues(value).join('、');
+    if (!text) return [];
+    const label = ANSWER_KEY_LABELS[key];
+    return [label ? `${label}：${text}` : text];
+  }
+  return entries
+    .map(([key, value]) => {
+      const text = collectAnswerValues(value).join('、');
+      if (!text) return '';
+      const label = ANSWER_KEY_LABELS[key] ?? key.replace(/_/g, ' ');
+      return `${label}：${text}`;
+    })
+    .filter((line) => line.length > 0);
+}
+
+function resolveQuestionAnswer(
+  q: InteractionQuestion,
+  answers: unknown,
+  singleQuestion: boolean,
+  selectedLabel?: unknown,
+  selectedValue?: unknown,
+): { readonly values: string[]; readonly display: string[]; readonly raw: unknown } {
+  const raw = rawAnswerForQuestion(answers, q.id, singleQuestion);
+  const values = collectAnswerValues(raw);
+  if (values.length === 0 && singleQuestion && typeof selectedValue === 'string') {
+    values.push(selectedValue);
+  }
+  const optionLabel = new Map((q.options ?? []).map((opt) => [opt.id, opt.label] as const));
+  const display = values.map((value) => optionLabel.get(value) ?? value);
+  if (display.length === 0 && singleQuestion && typeof selectedLabel === 'string') {
+    display.push(selectedLabel);
+  }
+  return { values, display, raw };
+}
+
+function formatMoment(
+  iso: string | null | undefined,
+  locale: LocaleCode,
+  timezone: string,
+): string {
+  if (!iso) return '';
   try {
-    return new Intl.DateTimeFormat(locale, {
-      year: 'numeric',
+    const date = new Date(iso);
+    const sameYear = date.getFullYear() === new Date().getFullYear();
+    return new Intl.DateTimeFormat(locale === 'en-US' ? 'en-US' : 'zh-CN', {
+      ...(sameYear ? {} : { year: 'numeric' }),
       month: 'short',
       day: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
+      hour12: false,
       timeZone: timezone || undefined,
-    }).format(new Date(iso));
+    }).format(date);
   } catch {
     return iso;
   }
+}
+
+function connectorLabel(connector: string, isEn: boolean): string {
+  const key = connector.trim().toLowerCase();
+  const zh: Record<string, string> = {
+    http: '网页',
+    email: '邮件',
+    browser: '浏览器',
+    fs: '本地文件',
+    file: '本地文件',
+    sandbox: '命令',
+    search: '搜索',
+    github: 'GitHub',
+    mcp: '外部工具',
+  };
+  const en: Record<string, string> = {
+    http: 'web',
+    email: 'email',
+    browser: 'browser',
+    fs: 'local files',
+    file: 'local files',
+    sandbox: 'command',
+    search: 'search',
+    github: 'GitHub',
+    mcp: 'external tool',
+  };
+  return (isEn ? en[key] : zh[key]) ?? connector;
+}
+
+function diffLines(
+  diff: string,
+): Array<{ readonly kind: 'add' | 'del' | 'meta' | 'ctx'; readonly text: string }> {
+  return diff
+    .split(/\r?\n/)
+    .filter((line) => line.length > 0)
+    .map((line) => {
+      if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@')) {
+        return { kind: 'meta' as const, text: line };
+      }
+      if (line.startsWith('+')) return { kind: 'add' as const, text: line.slice(1) };
+      if (line.startsWith('-')) return { kind: 'del' as const, text: line.slice(1) };
+      return { kind: 'ctx' as const, text: line };
+    });
 }
 
 export function RequestDetailDialog({
@@ -106,31 +256,60 @@ export function RequestDetailDialog({
 
   const statusTone = (status: RequestEntry['status']) => {
     if (status === 'approved' || status === 'answered') {
-      return {
-        bg: 'rgba(61, 116, 87, 0.14)',
-        fg: 'var(--ailora-accent-sage)',
-      };
+      return { bg: 'rgba(61, 116, 87, 0.14)', fg: 'var(--ailora-accent-sage)' };
     }
     if (status === 'denied' || status === 'rejected' || status === 'stale') {
-      return {
-        bg: 'rgba(179, 69, 59, 0.14)',
-        fg: 'var(--ailora-accent-danger)',
-      };
+      return { bg: 'rgba(179, 69, 59, 0.14)', fg: 'var(--ailora-accent-danger)' };
     }
     if (status === 'pending') {
-      return {
-        bg: 'rgba(176, 116, 40, 0.15)',
-        fg: 'var(--ailora-accent-amber)',
-      };
+      return { bg: 'rgba(176, 116, 40, 0.15)', fg: 'var(--ailora-accent-amber)' };
     }
-    return {
-      bg: 'var(--ailora-surface-subtle)',
-      fg: 'var(--ailora-text-muted)',
-    };
+    return { bg: 'var(--ailora-surface-subtle)', fg: 'var(--ailora-text-muted)' };
   };
 
   const dialogProps: Record<string, unknown> = { closedby: 'any' };
   const tone = detail ? statusTone(detail.status) : null;
+
+  const timeline = detail
+    ? (() => {
+        const sent = formatMoment(detail.created_at, locale, timezone);
+        if (detail.status === 'pending') {
+          return detail.expires_at
+            ? isEn
+              ? `Sent ${sent} · you can answer until ${formatMoment(detail.expires_at, locale, timezone)}`
+              : `${sent} 递出 · ${formatMoment(detail.expires_at, locale, timezone)} 前都可以回应`
+            : isEn
+              ? `Sent ${sent}`
+              : `${sent} 递出`;
+        }
+        if (detail.decided_at) {
+          return isEn
+            ? `Sent ${sent} · settled ${formatMoment(detail.decided_at, locale, timezone)}`
+            : `${sent} 递出 · ${formatMoment(detail.decided_at, locale, timezone)} 有了着落`;
+        }
+        if (detail.status === 'expired' && detail.expires_at) {
+          return isEn
+            ? `Sent ${sent} · expired ${formatMoment(detail.expires_at, locale, timezone)}`
+            : `${sent} 递出 · ${formatMoment(detail.expires_at, locale, timezone)} 过了期限`;
+        }
+        return isEn ? `Sent ${sent}` : `${sent} 递出`;
+      })()
+    : '';
+
+  const standaloneAnswers = detail
+    ? humanizeAnswers(detail.answers, detail.selected_label, detail.selected_value)
+    : [];
+
+  const approvalScopeLabel = (scope: string): string => {
+    if (scope === 'once') return isEn ? 'This once' : '仅这一次';
+    if (scope === 'run') return isEn ? 'This task' : '这件事';
+    return isEn ? 'Ongoing' : '长期许可';
+  };
+  const approvalRiskLabel = (risk: string): string => {
+    if (risk === 'high') return isEn ? 'Important' : '要紧';
+    if (risk === 'medium') return isEn ? 'Moderate' : '适中';
+    return isEn ? 'Light' : '轻';
+  };
 
   return (
     <dialog
@@ -180,7 +359,10 @@ export function RequestDetailDialog({
           </button>
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 ailora-scroll space-y-5">
+        <SoftScrollArea
+          shellClassName="request-detail-scroll-shell"
+          className="request-detail-scroll px-6 py-5 space-y-5"
+        >
           {loading && !detail ? (
             <div
               className="py-10 flex flex-col items-center gap-2 text-xs"
@@ -193,243 +375,169 @@ export function RequestDetailDialog({
 
           {detail ? (
             <>
-              <div
-                className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px]"
-                style={{ color: 'var(--ailora-text-muted)' }}
-              >
-                <span className="inline-flex items-center gap-1">
-                  <Clock size={11} aria-hidden="true" />
-                  {isEn ? 'Asked ' : '递出 '}
-                  {formatDate(detail.created_at, locale, timezone)}
-                </span>
-                {detail.decided_at ? (
-                  <span>
-                    {isEn ? 'Decided ' : '定于 '}
-                    {formatDate(detail.decided_at, locale, timezone)}
-                  </span>
-                ) : null}
-                {detail.expires_at ? (
-                  <span>
-                    {isEn ? 'Expires ' : '有效至 '}
-                    {formatDate(detail.expires_at, locale, timezone)}
-                  </span>
-                ) : null}
+              <div className="request-timeline">
+                <Clock size={12} aria-hidden="true" />
+                <span>{timeline}</span>
               </div>
 
               {detail.questions.length > 0 ? (
                 <section className="space-y-3">
                   {detail.questions.map((q) => {
-                    const selectedValues = parseSelectedValues(detail.answers, q.id);
-                    const labelMatches = (label: string, id: string) =>
-                      selectedValues.some(
-                        (v) => v === id || v === label || (typeof v === 'string' && v.includes(id)),
-                      );
-                    const singleLabel = detail.selected_label;
-                    const singleValue = detail.selected_value;
+                    const singleQuestion = detail.questions.length === 1;
+                    const { values, display } = resolveQuestionAnswer(
+                      q,
+                      detail.answers,
+                      singleQuestion,
+                      detail.selected_label,
+                      detail.selected_value,
+                    );
+                    const answered = display.length > 0;
+                    const options = q.options ?? [];
+                    const chosenMatches = (label: string, id: string) =>
+                      values.some((v) => v === id || v === label);
+                    const isChoice = q.kind !== 'text' && options.length > 0;
                     return (
-                      <div
-                        key={q.id}
-                        className="rounded-2xl px-4 py-3.5 space-y-2.5"
-                        style={{
-                          background: 'var(--ailora-surface-elevated)',
-                          border: '1px solid var(--ailora-border-subtle)',
-                        }}
-                      >
-                        <div className="ailora-serif text-sm font-medium leading-relaxed">
-                          {q.prompt}
-                        </div>
-                        {q.options && q.options.length > 0 ? (
-                          <ul className="space-y-1.5 list-none p-0 m-0">
-                            {q.options.map((opt) => {
-                              const chosen =
-                                labelMatches(opt.label, opt.id) ||
-                                singleValue === opt.id ||
-                                singleLabel === opt.label;
-                              return (
-                                <li
-                                  key={opt.id}
-                                  data-selected={chosen ? 'true' : 'false'}
-                                  className="flex items-start gap-2 rounded-xl px-3 py-2 text-xs"
-                                  style={{
-                                    background: chosen
-                                      ? 'rgba(61, 116, 87, 0.1)'
-                                      : 'var(--ailora-surface-paper)',
-                                    border: chosen
-                                      ? '1px solid rgba(61, 116, 87, 0.28)'
-                                      : '1px solid var(--ailora-border-subtle)',
-                                  }}
-                                >
-                                  <span className="mt-0.5 shrink-0" aria-hidden="true">
-                                    {chosen ? (
-                                      <Check
-                                        size={12}
-                                        strokeWidth={2.5}
-                                        style={{ color: 'var(--ailora-accent-sage)' }}
-                                      />
-                                    ) : (
-                                      <span
-                                        className="inline-block h-3 w-3 rounded-full"
-                                        style={{
-                                          border: '1px solid var(--ailora-border-strong)',
-                                        }}
-                                      />
-                                    )}
-                                  </span>
-                                  <span className="min-w-0 flex-1 leading-snug">
-                                    <span className={chosen ? 'font-medium' : ''}>{opt.label}</span>
-                                    {opt.meta ? (
-                                      <span
-                                        className="block mt-0.5 text-[11px]"
-                                        style={{ color: 'var(--ailora-text-muted)' }}
-                                      >
-                                        {opt.meta}
+                      <div key={q.id} className="request-sheet">
+                        <div className="ailora-serif request-question-prompt">{q.prompt}</div>
+                        {answered ? (
+                          <div className="request-answer">
+                            <span className="request-answer-mark" aria-hidden="true">
+                              <Check size={12} strokeWidth={2.5} />
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span className="request-answer-caption">
+                                {q.kind === 'text'
+                                  ? isEn
+                                    ? 'You wrote'
+                                    : '你写的是'
+                                  : isEn
+                                    ? 'You chose'
+                                    : '你选的是'}
+                              </span>
+                              <span className="request-answer-text">
+                                {display.join(isEn ? ', ' : '、')}
+                              </span>
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="request-empty-answer">
+                            {isEn ? 'No answer was left here.' : '这里没有留下回答'}
+                          </div>
+                        )}
+                        {isChoice && options.length > 0 ? (
+                          answered ? (
+                            <details className="request-fold">
+                              <summary>
+                                {isEn ? 'See the other options' : '看看当时还有哪些可选'}
+                                <ChevronDown size={12} aria-hidden="true" />
+                              </summary>
+                              <ul className="request-option-list">
+                                {options.map((opt) => {
+                                  const chosen = chosenMatches(opt.label, opt.id);
+                                  return (
+                                    <li
+                                      key={opt.id}
+                                      data-selected={chosen ? 'true' : 'false'}
+                                      className="request-option"
+                                    >
+                                      <span className="request-option-dot" aria-hidden="true">
+                                        {chosen ? <Check size={10} strokeWidth={2.6} /> : null}
                                       </span>
+                                      <span className="min-w-0 flex-1">
+                                        <span className={chosen ? 'font-medium' : ''}>
+                                          {opt.label}
+                                        </span>
+                                        {opt.meta ? (
+                                          <span className="request-option-meta">{opt.meta}</span>
+                                        ) : null}
+                                      </span>
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            </details>
+                          ) : (
+                            <ul className="request-option-list">
+                              {options.map((opt) => (
+                                <li key={opt.id} data-selected="false" className="request-option">
+                                  <span className="request-option-dot" aria-hidden="true" />
+                                  <span className="min-w-0 flex-1">
+                                    <span>{opt.label}</span>
+                                    {opt.meta ? (
+                                      <span className="request-option-meta">{opt.meta}</span>
                                     ) : null}
                                   </span>
                                 </li>
-                              );
-                            })}
-                          </ul>
-                        ) : (
-                          <div
-                            className="rounded-xl px-3 py-2 text-xs leading-relaxed"
-                            style={{
-                              background: 'var(--ailora-surface-paper)',
-                              border: '1px solid var(--ailora-border-subtle)',
-                            }}
-                          >
-                            {selectedValues.length > 0 ? (
-                              selectedValues.join(isEn ? ', ' : '、')
-                            ) : (
-                              <span style={{ color: 'var(--ailora-text-muted)' }}>
-                                {isEn ? 'No answer recorded.' : '没有留下回答'}
-                              </span>
-                            )}
-                          </div>
-                        )}
+                              ))}
+                            </ul>
+                          )
+                        ) : null}
                       </div>
                     );
                   })}
-                  {detail.questions.every((q) => !q.options || q.options.length === 0) &&
-                  detail.answers ? (
-                    <div className="text-xs" style={{ color: 'var(--ailora-text-secondary)' }}>
-                      {typeof detail.answers === 'string'
-                        ? detail.answers
-                        : JSON.stringify(detail.answers)}
-                    </div>
-                  ) : null}
+                </section>
+              ) : standaloneAnswers.length > 0 ? (
+                <section className="request-sheet">
+                  <div className="request-section-label">
+                    {isEn ? 'What you left' : '你留下的回答'}
+                  </div>
+                  <div className="request-answer-text">
+                    {standaloneAnswers.join(isEn ? '; ' : '；')}
+                  </div>
                 </section>
               ) : detail.answers ? (
-                <section
-                  className="rounded-2xl px-4 py-3.5 text-xs leading-relaxed"
-                  style={{
-                    background: 'var(--ailora-surface-elevated)',
-                    border: '1px solid var(--ailora-border-subtle)',
-                    color: 'var(--ailora-text-primary)',
-                  }}
-                >
-                  {typeof detail.answers === 'string'
-                    ? detail.answers
-                    : Array.isArray(detail.answers)
-                      ? detail.answers.map(String).join(isEn ? ', ' : '、')
-                      : JSON.stringify(detail.answers)}
+                <section className="request-sheet">
+                  <div className="request-empty-answer">
+                    {isEn ? 'No readable answer was recorded.' : '这里没有留下可读的回答'}
+                  </div>
                 </section>
               ) : null}
 
               {detail.approval ? (
-                <section
-                  className="rounded-2xl px-4 py-3.5 space-y-3"
-                  style={{
-                    background: 'var(--ailora-surface-elevated)',
-                    border: '1px solid var(--ailora-border-subtle)',
-                  }}
-                >
-                  <div className="flex items-center gap-2 text-xs font-medium">
+                <section className="request-sheet space-y-3">
+                  <div className="flex items-center gap-2 request-section-label">
                     <ShieldAlert
-                      size={14}
+                      size={13}
                       aria-hidden="true"
                       style={{ color: 'var(--ailora-accent-amber)' }}
                     />
-                    <span>{isEn ? 'Approval details' : '许可详情'}</span>
+                    <span>{isEn ? 'What this allowed' : '这张请示允许的事'}</span>
                   </div>
-                  <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2.5 m-0 text-xs">
-                    <div>
-                      <dt className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
-                        {isEn ? 'Scope' : '范围'}
-                      </dt>
-                      <dd className="m-0 mt-0.5">
-                        {detail.approval.scope === 'once'
-                          ? isEn
-                            ? 'This once'
-                            : '仅这一次'
-                          : detail.approval.scope === 'run'
-                            ? isEn
-                              ? 'This task'
-                              : '这件事'
-                            : isEn
-                              ? 'Ongoing'
-                              : '长期许可'}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
-                        {isEn ? 'Care level' : '轻重'}
-                      </dt>
-                      <dd className="m-0 mt-0.5">
-                        {detail.approval.risk_tier === 'high'
-                          ? isEn
-                            ? 'High'
-                            : '要紧'
-                          : detail.approval.risk_tier === 'medium'
-                            ? isEn
-                              ? 'Medium'
-                              : '适中'
-                            : isEn
-                              ? 'Low'
-                              : '轻'}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
-                        {isEn ? 'Channel' : '经由'}
-                      </dt>
-                      <dd className="m-0 mt-0.5 break-words">{detail.approval.connector}</dd>
-                    </div>
-                    <div>
-                      <dt className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
-                        {isEn ? 'Destination' : '去处'}
-                      </dt>
-                      <dd className="m-0 mt-0.5 break-words">{detail.approval.destination}</dd>
-                    </div>
-                  </dl>
-                  <div className="text-xs leading-relaxed">{detail.approval.impact_summary}</div>
+                  <div className="request-route">
+                    <span className="request-chip">
+                      {approvalScopeLabel(detail.approval.scope)}
+                    </span>
+                    <span className="request-chip">
+                      {approvalRiskLabel(detail.approval.risk_tier)}
+                    </span>
+                    <span className="request-route-text">
+                      {isEn ? 'via' : '经由'} {connectorLabel(detail.approval.connector, isEn)}
+                      {detail.approval.destination
+                        ? ` · ${isEn ? 'to' : '去向'} ${detail.approval.destination}`
+                        : ''}
+                    </span>
+                  </div>
+                  {detail.approval.impact_summary &&
+                  detail.approval.impact_summary !== detail.title ? (
+                    <p className="request-body-text">{detail.approval.impact_summary}</p>
+                  ) : null}
                   {detail.approval.script_preview ? (
-                    <pre
-                      className="m-0 rounded-xl p-3 text-[11px] leading-relaxed overflow-x-auto"
-                      style={{
-                        background: 'var(--ailora-surface-paper)',
-                        border: '1px solid var(--ailora-border-subtle)',
-                        whiteSpace: 'pre-wrap',
-                        wordBreak: 'break-word',
-                      }}
-                    >
-                      {detail.approval.script_preview}
-                    </pre>
+                    <details className="request-fold">
+                      <summary>
+                        {isEn ? 'See the exact action' : '看看具体要做什么'}
+                        <ChevronDown size={12} aria-hidden="true" />
+                      </summary>
+                      <pre className="request-code">{detail.approval.script_preview}</pre>
+                    </details>
                   ) : null}
                 </section>
               ) : null}
 
               {detail.proposal ? (
-                <section
-                  className="rounded-2xl px-4 py-3.5 space-y-3"
-                  style={{
-                    background: 'var(--ailora-surface-elevated)',
-                    border: '1px solid var(--ailora-border-subtle)',
-                  }}
-                >
-                  <div className="flex items-center gap-2 text-xs font-medium">
+                <section className="request-sheet space-y-3">
+                  <div className="flex items-center gap-2 request-section-label">
                     <FileDiff
-                      size={14}
+                      size={13}
                       aria-hidden="true"
                       style={{ color: 'var(--ailora-accent-indigo)' }}
                     />
@@ -448,19 +556,24 @@ export function RequestDetailDialog({
                     </span>
                   </div>
                   {detail.proposal.reason_md ? (
-                    <p className="m-0 text-xs leading-relaxed">{detail.proposal.reason_md}</p>
+                    <p className="request-body-text">{detail.proposal.reason_md}</p>
                   ) : null}
-                  <pre
-                    className="m-0 rounded-xl p-3 text-[11px] leading-relaxed overflow-x-auto"
-                    style={{
-                      background: 'var(--ailora-surface-paper)',
-                      border: '1px solid var(--ailora-border-subtle)',
-                      whiteSpace: 'pre-wrap',
-                      wordBreak: 'break-word',
-                    }}
-                  >
-                    {detail.proposal.diff_md}
-                  </pre>
+                  <div className="request-diff" aria-label={isEn ? 'Proposed changes' : '改动预览'}>
+                    {diffLines(detail.proposal.diff_md).map((line, idx) => (
+                      <div key={`diff-${idx}`} className="request-diff-line" data-kind={line.kind}>
+                        <span className="request-diff-sign" aria-hidden="true">
+                          {line.kind === 'add'
+                            ? '+'
+                            : line.kind === 'del'
+                              ? '−'
+                              : line.kind === 'meta'
+                                ? ''
+                                : ' '}
+                        </span>
+                        <span className="min-w-0 flex-1">{line.text}</span>
+                      </div>
+                    ))}
+                  </div>
                   {detail.proposal.status === 'pending' && onDecideProposal ? (
                     <div className="flex items-center gap-2">
                       <button
@@ -470,11 +583,7 @@ export function RequestDetailDialog({
                             () => undefined,
                           )
                         }
-                        className="rounded-xl px-4 py-2 text-xs font-medium border-0 cursor-pointer"
-                        style={{
-                          background: 'var(--ailora-accent-seal)',
-                          color: 'var(--ailora-accent-seal-ink)',
-                        }}
+                        className="slip-btn slip-btn-primary"
                       >
                         {isEn ? 'Approve change' : '同意修改'}
                       </button>
@@ -485,18 +594,13 @@ export function RequestDetailDialog({
                             () => undefined,
                           )
                         }
-                        className="rounded-xl px-4 py-2 text-xs border cursor-pointer"
-                        style={{
-                          background: 'transparent',
-                          borderColor: 'var(--ailora-border-general, var(--ailora-border-subtle))',
-                          color: 'var(--ailora-text-secondary)',
-                        }}
+                        className="slip-btn slip-btn-secondary"
                       >
                         {isEn ? 'Keep as is' : '暂不改动'}
                       </button>
                     </div>
                   ) : (
-                    <div className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
+                    <div className="request-empty-answer">
                       {statusLabel(detail.proposal.status as RequestEntry['status'])}
                     </div>
                   )}
@@ -507,23 +611,13 @@ export function RequestDetailDialog({
                 <button
                   type="button"
                   onClick={() => onOpenRun(detail.run!.id)}
-                  className="w-full flex items-center justify-between gap-3 rounded-2xl px-4 py-3 text-left border-0 cursor-pointer"
-                  style={{
-                    background: 'var(--ailora-surface-elevated)',
-                    border: '1px solid var(--ailora-border-subtle)',
-                    color: 'var(--ailora-text-primary)',
-                  }}
+                  className="request-link-row"
                 >
                   <span className="min-w-0">
-                    <span
-                      className="block text-[11px]"
-                      style={{ color: 'var(--ailora-text-muted)' }}
-                    >
+                    <span className="request-link-label">
                       {isEn ? 'Linked task' : '关联的事情'}
                     </span>
-                    <span className="block truncate text-xs font-medium mt-0.5">
-                      {detail.run.title}
-                    </span>
+                    <span className="request-link-title">{detail.run.title}</span>
                   </span>
                   <ChevronRight size={14} aria-hidden="true" />
                 </button>
@@ -539,32 +633,25 @@ export function RequestDetailDialog({
                     onClose();
                     onJumpToThread(detail.thread_id, detail.message_id);
                   }}
-                  className="w-full rounded-xl px-4 py-2.5 text-xs font-medium border-0 cursor-pointer"
-                  style={{
-                    background: 'var(--ailora-surface-subtle)',
-                    color: 'var(--ailora-text-secondary)',
-                  }}
+                  className="request-back-btn"
                 >
                   {isEn ? 'Back to dialogue' : '回到对话里回应'}
                 </button>
               ) : null}
 
               {detail.status !== 'pending' ? (
-                <div
-                  className="flex items-start gap-2 text-[11px] leading-relaxed"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  <AlertCircle size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
+                <div className="request-settled-note">
+                  <AlertCircle size={12} aria-hidden="true" />
                   <span>
                     {isEn
-                      ? 'This request has settled; the slip left the dialogue and its record stays here.'
-                      : '这张请示已经有了着落，案上的卡片已收回，记录留在请示册里。'}
+                      ? 'Settled — the slip left the dialogue and the record stays here.'
+                      : '已经落定，案上的卡片收回，记录留在这里。'}
                   </span>
                 </div>
               ) : null}
             </>
           ) : null}
-        </div>
+        </SoftScrollArea>
       </div>
     </dialog>
   );

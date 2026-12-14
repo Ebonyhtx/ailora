@@ -124,10 +124,18 @@ export function applyWorkerPlanUpdate(
 
   return withImmediateTx(db, () => {
     let version = runRow.plan_version;
+    const existingBefore = listRunPlanSteps(db, params.runId);
     if (params.input.steps !== undefined) {
+      if (existingBefore.length > 0) {
+        throw new Error(
+          'A plan already exists for this run; keep the checklist and use complete_current/advance_to instead of replacing steps',
+        );
+      }
+      if (params.input.complete_current || params.input.advance_to !== undefined) {
+        throw new Error('Create the plan first; then advance one step at a time');
+      }
       version += 1;
       const steps = sanitizeSteps(params.input.steps);
-      db.prepare('DELETE FROM run_plan_steps WHERE run_id = ?').run(params.runId);
       const insert = db.prepare(
         `INSERT INTO run_plan_steps (
            id, run_id, worker_id, parent_step_id, seq, title, summary, status,
@@ -155,11 +163,8 @@ export function applyWorkerPlanUpdate(
              updated_at = ?
          WHERE id = ?`,
       ).run(version, params.workerId ?? null, params.workerLabel ?? null, nowIso, params.runId);
-    } else {
-      const existing = listRunPlanSteps(db, params.runId);
-      if (existing.length === 0) {
-        throw new Error('No plan exists yet; pass steps[] before advancing');
-      }
+    } else if (existingBefore.length === 0) {
+      throw new Error('No plan exists yet; pass steps[] before advancing');
     }
 
     let steps = listRunPlanSteps(db, params.runId);
@@ -175,6 +180,15 @@ export function applyWorkerPlanUpdate(
        WHERE id = ? AND status = 'pending'`,
     );
 
+    if (params.input.steps !== undefined) {
+      // A fresh plan starts on its first step immediately.
+      const first = steps[0];
+      if (first && first.status === 'pending') {
+        markRunning.run(nowIso, nowIso, first.id);
+        steps = listRunPlanSteps(db, params.runId);
+      }
+    }
+
     if (params.input.complete_current && current) {
       markDone.run(nowIso, nowIso, current.id);
       steps = listRunPlanSteps(db, params.runId);
@@ -188,25 +202,35 @@ export function applyWorkerPlanUpdate(
       if (target.status === 'failed' || target.status === 'done') {
         throw new Error(`Plan step "${target.title}" is already ${target.status}`);
       }
-      for (const step of steps) {
-        if (step.id !== target.id && step.status === 'running') {
-          markDone.run(nowIso, nowIso, step.id);
-        }
-      }
-      if (target.status === 'pending') {
-        markRunning.run(nowIso, nowIso, target.id);
-      } else if (target.status === 'blocked') {
-        db.prepare("UPDATE run_plan_steps SET status = 'running', updated_at = ? WHERE id = ?").run(
-          nowIso,
-          target.id,
+      if (target.status !== 'running') {
+        let firstOpen = steps.find(
+          (s) => s.status === 'pending' || s.status === 'running' || s.status === 'blocked',
         );
-      }
-      steps = listRunPlanSteps(db, params.runId);
-    } else if (params.input.steps !== undefined && !params.input.complete_current) {
-      // A fresh plan starts on its first step unless the model explicitly completed it.
-      const first = steps[0];
-      if (first && first.status === 'pending') {
-        markRunning.run(nowIso, nowIso, first.id);
+        if (
+          firstOpen &&
+          firstOpen.id !== target.id &&
+          firstOpen.status === 'running' &&
+          target.seq === firstOpen.seq + 1
+        ) {
+          // Advancing directly to the next step implies the running step is finished.
+          markDone.run(nowIso, nowIso, firstOpen.id);
+          steps = listRunPlanSteps(db, params.runId);
+          firstOpen = steps.find(
+            (s) => s.status === 'pending' || s.status === 'running' || s.status === 'blocked',
+          );
+        }
+        if (!firstOpen || firstOpen.id !== target.id) {
+          throw new Error(
+            `Advance in order: finish "${firstOpen?.title ?? 'the current step'}" before moving to "${target.title}"`,
+          );
+        }
+        if (target.status === 'pending') {
+          markRunning.run(nowIso, nowIso, target.id);
+        } else if (target.status === 'blocked') {
+          db.prepare(
+            "UPDATE run_plan_steps SET status = 'running', updated_at = ? WHERE id = ?",
+          ).run(nowIso, target.id);
+        }
         steps = listRunPlanSteps(db, params.runId);
       }
     }
@@ -252,15 +276,39 @@ export function finalizeRunPlanInTx(
      SET status = ?, finished_at = COALESCE(finished_at, ?), updated_at = ?
      WHERE run_id = ? AND status IN ('running', 'blocked')`,
   ).run(runningStatus, nowIso, nowIso, runId);
-  if (outcome === 'failed') {
-    // Failed runs may be reopened by the orchestrator; keep unstarted steps pending.
-    return;
-  }
   db.prepare(
     `UPDATE run_plan_steps
      SET status = 'skipped', finished_at = COALESCE(finished_at, ?), updated_at = ?
      WHERE run_id = ? AND status = 'pending'`,
   ).run(nowIso, nowIso, runId);
+}
+
+/**
+ * Acceptance reopen: keep the original checklist and reopen its last completed step so
+ * the retry continues the same plan instead of proposing a replacement checklist.
+ */
+export function reopenLastPlanStepForAcceptance(
+  db: DatabaseSync,
+  runId: string,
+  nowIso = new Date().toISOString(),
+): void {
+  withImmediateTx(db, () => {
+    const steps = listRunPlanSteps(db, runId);
+    const lastDone = [...steps].reverse().find((s) => s.status === 'done');
+    if (!lastDone) return;
+    db.prepare(
+      `UPDATE run_plan_steps
+       SET status = 'running', finished_at = NULL, updated_at = ?
+       WHERE id = ?`,
+    ).run(nowIso, lastDone.id);
+    appendEventLog(db, {
+      eventType: 'run.updated',
+      entityType: 'run',
+      entityId: runId,
+      payload: { run_id: runId, plan_reopened_step: lastDone.id },
+      createdAt: nowIso,
+    });
+  });
 }
 
 export function finalizeRunPlan(

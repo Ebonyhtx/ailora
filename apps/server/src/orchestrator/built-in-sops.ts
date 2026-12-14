@@ -13,7 +13,12 @@ import {
 import type { ApprovalGate } from '../approval/index.js';
 import type { HostHttpConnector, SandboxBrokerClient } from '../capabilities/index.js';
 import { resolveSafeDataPath } from '../config/workspace-fs.js';
-import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+import {
+  appendAuditLog,
+  appendEventLog,
+  reopenLastPlanStepForAcceptance,
+  withImmediateTx,
+} from '../db/index.js';
 import type { ModelGateway } from '../llm/index.js';
 import {
   BuiltinGeneralWorkerAdapter,
@@ -190,6 +195,23 @@ export async function generateBoardHtmlWithGateway(params: {
 }): Promise<string> {
   const outcome = await generateBoardHtmlDetailed(params);
   return outcome.html;
+}
+
+function sanitizeAcceptanceReasonForUser(raw: string): string {
+  const cleaned = raw
+    .replace(/["“”']?failed_steps["“”']?\s*[:：]\s*\d+[^。；;]*[。；;]?/gi, '')
+    .replace(/["“”']?failed_plan_steps["“”']?\s*[:：]\s*\d+[^。；;]*[。；;]?/gi, '')
+    .replace(/未能通过验收[：:]\s*/g, '')
+    .replace(/验收/g, '检查')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '成品还没达到约定的要求';
+  return cleaned;
+}
+
+function buildNaturalFailureSummary(title: string, reasonRaw: string): string {
+  const reason = sanitizeAcceptanceReasonForUser(reasonRaw).replace(/[。.!！?？]+$/u, '');
+  return `这次没能把「${title}」收好。${reason}。我先停在这里，等你说一声，再接着把它办妥。`;
 }
 
 export interface BuiltInRunWorkerOptions {
@@ -992,7 +1014,14 @@ export class BuiltInRunWorker {
 
       // Hard acceptance gate for runs with explicit criteria (advisory when criteria are empty).
       while (res.status === 'completed' && criteria.length > 0) {
-        const acceptance = await this.watchObserver.inspectAcceptance(run.id, run.trace_id);
+        const deliverableExcerpts = this.collectAcceptanceDeliverableExcerpts(
+          run.id,
+          workspaceSubdir,
+          res.artifacts,
+        );
+        const acceptance = await this.watchObserver.inspectAcceptance(run.id, run.trace_id, {
+          deliverableExcerpts,
+        });
         if (acceptance.passed) {
           if (!res.acceptancePassed) {
             res = { ...res, acceptancePassed: true };
@@ -1002,6 +1031,7 @@ export class BuiltInRunWorker {
         if (!reopenUsed) {
           reopenUsed = true;
           const feedbackNow = new Date().toISOString();
+          reopenLastPlanStepForAcceptance(this.db, run.id, feedbackNow);
           withImmediateTx(this.db, () => {
             this.db
               .prepare(
@@ -1046,7 +1076,7 @@ export class BuiltInRunWorker {
           }
           continue;
         }
-        const plainSummary = `未能通过验收：${acceptance.note}`;
+        const plainSummary = buildNaturalFailureSummary(run.title, acceptance.note);
         res = {
           ...res,
           status: 'failed',
@@ -1132,6 +1162,7 @@ export class BuiltInRunWorker {
             run.id,
             failedDecision.overrideSummary ?? effectiveSummary,
             nowIso,
+            { includeDeliverables: false },
           );
         }
       }
@@ -1148,6 +1179,90 @@ export class BuiltInRunWorker {
       });
     }
     this.onEventsFlushed?.();
+  }
+
+  private collectAcceptanceDeliverableExcerpts(
+    runId: string,
+    workspaceSubdir: string,
+    artifacts: readonly {
+      readonly path: string;
+      readonly title: string;
+      readonly artifactKind: string;
+      readonly mimeType: string;
+      readonly libraryItemId?: string | undefined;
+    }[],
+  ): Array<{ readonly title: string; readonly text: string }> {
+    const out: Array<{ readonly title: string; readonly text: string }> = [];
+    let totalChars = 0;
+    const textLike = (mime: string, title: string) =>
+      mime.startsWith('text/') ||
+      mime.includes('json') ||
+      mime.includes('markdown') ||
+      /\.(?:md|markdown|txt|csv|json|html?)$/i.test(title);
+    const pushExcerpt = (title: string, raw: string) => {
+      if (out.length >= 4 || totalChars >= 14_000) return;
+      const text = raw.trim();
+      if (!text) return;
+      const room = Math.min(6_000, 14_000 - totalChars);
+      const clipped = text.slice(0, room);
+      out.push({ title, text: clipped });
+      totalChars += clipped.length;
+    };
+    const readStorage = (storagePath: string): string | null => {
+      try {
+        const resolved = resolveSafeDataPath(this.dataDir, storagePath);
+        if (!existsSync(resolved.absPath) || !statSync(resolved.absPath).isFile()) return null;
+        if (statSync(resolved.absPath).size > 300_000) return null;
+        return readFileSync(resolved.absPath, 'utf8');
+      } catch {
+        return null;
+      }
+    };
+
+    for (const artifact of artifacts) {
+      if (!textLike(artifact.mimeType, artifact.title)) continue;
+      if (artifact.libraryItemId) {
+        const row = this.db
+          .prepare(
+            'SELECT title, storage_path FROM library_items WHERE id = ? AND deleted_at IS NULL',
+          )
+          .get(artifact.libraryItemId) as { title: string; storage_path: string } | undefined;
+        const text = row ? readStorage(row.storage_path) : null;
+        if (text) pushExcerpt(row?.title ?? artifact.title, text);
+        continue;
+      }
+      const rel = artifact.path.replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!rel) continue;
+      const storageRel =
+        rel.startsWith('tasks/') || rel.startsWith('library/') ? rel : `${workspaceSubdir}/${rel}`;
+      const text = readStorage(storageRel);
+      if (text) pushExcerpt(artifact.title, text);
+    }
+
+    if (out.length === 0) {
+      const rows = this.db
+        .prepare(
+          `WITH RECURSIVE run_tree(id) AS (
+             SELECT ?
+             UNION ALL
+             SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
+           )
+           SELECT li.title, li.mime_type, li.storage_path
+           FROM library_items li
+           WHERE li.source_run_id IN (SELECT id FROM run_tree) AND li.deleted_at IS NULL
+           ORDER BY li.created_at DESC LIMIT 6`,
+        )
+        .all(runId) as Array<{ title: string; mime_type: string; storage_path: string }>;
+      const seenTitles = new Set<string>();
+      for (const row of rows) {
+        if (!textLike(row.mime_type, row.title)) continue;
+        if (seenTitles.has(row.title)) continue;
+        seenTitles.add(row.title);
+        const text = readStorage(row.storage_path);
+        if (text) pushExcerpt(row.title, text);
+      }
+    }
+    return out;
   }
 
   private publishUnpublishedArtifacts(
@@ -1192,21 +1307,22 @@ export class BuiltInRunWorker {
     runId: string,
     text: string,
     nowIso = new Date().toISOString(),
+    options: { readonly includeDeliverables?: boolean | undefined } = {},
   ): void {
-    const msgId = `msg_${randomUUID()}`;
-    const libRows = this.db
+    const includeDeliverables = options.includeDeliverables !== false;
+    const libRowsAll = this.db
       .prepare(
         `WITH RECURSIVE run_tree(id) AS (
            SELECT ?
            UNION ALL
            SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
          )
-         SELECT li.id, li.title, li.artifact_kind, li.mime_type, li.bytes,
+         SELECT li.id, li.title, li.artifact_kind, li.mime_type, li.bytes, li.created_at,
                 r.worker_label AS worker_label
          FROM library_items li
          JOIN runs r ON r.id = li.source_run_id
          WHERE li.source_run_id IN (SELECT id FROM run_tree) AND li.deleted_at IS NULL
-         ORDER BY li.created_at ASC`,
+         ORDER BY li.created_at DESC`,
       )
       .all(runId) as Array<{
       id: string;
@@ -1214,32 +1330,47 @@ export class BuiltInRunWorker {
       artifact_kind: string;
       mime_type: string;
       bytes: number;
+      created_at: string;
       worker_label: string | null;
     }>;
-    const boardRows = this.db
-      .prepare(
-        `WITH RECURSIVE run_tree(id) AS (
-           SELECT ?
-           UNION ALL
-           SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
-         )
-         SELECT b.id, b.slug, b.title, b.entry_library_item_id, b.config_json
-         FROM boards b
-         LEFT JOIN library_items li ON li.id = b.entry_library_item_id
-         WHERE b.deleted_at IS NULL
-           AND (
-             (li.deleted_at IS NULL AND li.source_run_id IN (SELECT id FROM run_tree))
-             OR json_extract(b.config_json, '$.source_run_id') IN (SELECT id FROM run_tree)
-           )
-         ORDER BY b.updated_at ASC`,
-      )
-      .all(runId) as Array<{
-      id: string;
-      slug: string;
-      title: string;
-      entry_library_item_id: string | null;
-      config_json: string;
-    }>;
+    // Reopened attempts may publish another copy of the same file. Deliver only the newest
+    // version per title/worker so the chat card list matches the final result.
+    const seenDeliverables = new Set<string>();
+    const libRows = [...libRowsAll]
+      .filter((row) => {
+        const key = `${row.worker_label ?? ''}::${row.title}`;
+        if (seenDeliverables.has(key)) return false;
+        seenDeliverables.add(key);
+        return true;
+      })
+      .sort((a, b) => a.created_at.localeCompare(b.created_at));
+
+    const boardRows = includeDeliverables
+      ? (this.db
+          .prepare(
+            `WITH RECURSIVE run_tree(id) AS (
+               SELECT ?
+               UNION ALL
+               SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
+             )
+             SELECT b.id, b.slug, b.title, b.entry_library_item_id, b.config_json
+             FROM boards b
+             LEFT JOIN library_items li ON li.id = b.entry_library_item_id
+             WHERE b.deleted_at IS NULL
+               AND (
+                 (li.deleted_at IS NULL AND li.source_run_id IN (SELECT id FROM run_tree))
+                 OR json_extract(b.config_json, '$.source_run_id') IN (SELECT id FROM run_tree)
+               )
+             ORDER BY b.updated_at ASC`,
+          )
+          .all(runId) as Array<{
+          id: string;
+          slug: string;
+          title: string;
+          entry_library_item_id: string | null;
+          config_json: string;
+        }>)
+      : [];
 
     const boardEntryLibIds = new Set(
       boardRows
@@ -1264,63 +1395,88 @@ export class BuiltInRunWorker {
         ...(summary ? { summary } : {}),
       };
     });
-    const attachments = libRows
-      .filter((li) => !boardEntryLibIds.has(li.id))
-      .map((li) => ({
-        library_item_id: li.id,
-        title: li.title,
-        mime_type: li.mime_type,
-        artifact_kind: li.artifact_kind,
-        bytes: li.bytes,
-      }));
+    const deliveryRows = includeDeliverables
+      ? libRows.filter((li) => !boardEntryLibIds.has(li.id))
+      : [];
+    const attachments = deliveryRows.map((li) => ({
+      library_item_id: li.id,
+      title: li.title,
+      mime_type: li.mime_type,
+      artifact_kind: li.artifact_kind,
+      bytes: li.bytes,
+    }));
     const deliveryGroup =
       attachments.length > 0
         ? {
             type: 'delivery_group' as const,
             group_id: `dg_${runId}`,
             run_id: runId,
-            items: attachments.map((att) => ({
-              library_item_id: att.library_item_id,
-              title: att.title,
-              kind: att.artifact_kind,
-              mime_type: att.mime_type,
-              bytes: att.bytes,
-              ...(typeof libRows.find((li) => li.id === att.library_item_id)?.worker_label ===
-              'string'
-                ? {
-                    worker_label: libRows.find((li) => li.id === att.library_item_id)!
-                      .worker_label as string,
-                  }
-                : {}),
+            items: deliveryRows.map((li) => ({
+              library_item_id: li.id,
+              title: li.title,
+              kind: li.artifact_kind,
+              mime_type: li.mime_type,
+              bytes: li.bytes,
+              ...(typeof li.worker_label === 'string' ? { worker_label: li.worker_label } : {}),
             })),
           }
         : null;
     const blocks = [...boardBlocks, ...(deliveryGroup ? [deliveryGroup] : [])];
-    const contentPayload = {
-      text,
-      ...(attachments.length > 0 ? { attachments } : {}),
-      ...(blocks.length > 0 ? { blocks } : {}),
-    };
-
-    withImmediateTx(this.db, () => {
-      this.db
-        .prepare(
-          `INSERT INTO messages (
-             id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at
-           ) VALUES (?, ?, 'ailora', ?, NULL, ?, 1, ?)`,
-        )
-        .run(msgId, threadId, JSON.stringify(contentPayload), runId, nowIso);
-      this.db
-        .prepare('INSERT INTO messages_fts (message_id, thread_id, body_text) VALUES (?, ?, ?)')
-        .run(msgId, threadId, text);
-      this.db.prepare('UPDATE threads SET updated_at = ? WHERE id = ?').run(nowIso, threadId);
-      appendEventLog(this.db, {
-        eventType: 'message.created',
-        entityType: 'message',
-        entityId: msgId,
-        payload: { message_id: msgId, thread_id: threadId, role: 'ailora', run_id: runId },
-        createdAt: nowIso,
+    const trimmedText = text.trim();
+    const outgoing: Array<{
+      readonly text: string;
+      readonly attachments?: typeof attachments | undefined;
+      readonly blocks?: typeof blocks | undefined;
+      readonly ftsText: string;
+    }> = [];
+    if (trimmedText) {
+      outgoing.push({ text: trimmedText, ftsText: trimmedText });
+    }
+    if (includeDeliverables && blocks.length > 0) {
+      outgoing.push({
+        text: '',
+        ...(attachments.length > 0 ? { attachments } : {}),
+        blocks,
+        ftsText: attachments.map((a) => a.title).join(' '),
       });
+    }
+    if (outgoing.length === 0 && trimmedText) {
+      outgoing.push({ text: trimmedText, ftsText: trimmedText });
+    }
+    if (outgoing.length === 0) return;
+
+    const baseMs = Date.parse(nowIso) || Date.now();
+    withImmediateTx(this.db, () => {
+      outgoing.forEach((item, index) => {
+        const msgId = `msg_${randomUUID()}`;
+        const createdAt = new Date(baseMs + index).toISOString();
+        const contentPayload = {
+          text: item.text,
+          ...(item.attachments ? { attachments: item.attachments } : {}),
+          ...(item.blocks ? { blocks: item.blocks } : {}),
+        };
+        this.db
+          .prepare(
+            `INSERT INTO messages (
+               id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at
+             ) VALUES (?, ?, 'ailora', ?, NULL, ?, 1, ?)`,
+          )
+          .run(msgId, threadId, JSON.stringify(contentPayload), runId, createdAt);
+        this.db
+          .prepare('INSERT INTO messages_fts (message_id, thread_id, body_text) VALUES (?, ?, ?)')
+          .run(msgId, threadId, item.ftsText);
+        appendEventLog(this.db, {
+          eventType: 'message.created',
+          entityType: 'message',
+          entityId: msgId,
+          payload: { message_id: msgId, thread_id: threadId, role: 'ailora', run_id: runId },
+          createdAt,
+        });
+      });
+      const lastCreatedAt = new Date(baseMs + outgoing.length - 1).toISOString();
+      this.db
+        .prepare('UPDATE threads SET updated_at = ? WHERE id = ?')
+        .run(lastCreatedAt, threadId);
     });
   }
 }

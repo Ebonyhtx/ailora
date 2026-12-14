@@ -8,6 +8,7 @@ import {
   applyWorkerPlanUpdate,
   listRunPlanSteps,
   openAiloraDatabase,
+  reopenLastPlanStepForAcceptance,
   runMigrations,
   withImmediateTx,
 } from '../db/index.js';
@@ -373,6 +374,7 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
         .all(run.id) as Array<{ content_json: string }>;
       expect(rows.length).toBeGreaterThanOrEqual(1);
       const payload = JSON.parse(rows[0]!.content_json) as {
+        text?: string;
         blocks?: Array<{
           type: string;
           items?: Array<{ library_item_id: string; kind: string; worker_label?: string }>;
@@ -386,6 +388,21 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
       expect(group?.items?.[0]?.worker_label).toBe('Ailora');
       // Legacy attachments mirror the same items for older clients.
       expect(payload.attachments).toHaveLength(3);
+      // Prose reply and delivery group are separate chat bubbles.
+      expect(rows).toHaveLength(2);
+      const textOnly = rows
+        .map(
+          (row) =>
+            JSON.parse(row.content_json) as {
+              text?: string;
+              blocks?: unknown[];
+              attachments?: unknown[];
+            },
+        )
+        .find((p) => p.blocks === undefined);
+      expect(textOnly?.text).toBe('三份文档都写好了。');
+      expect(textOnly?.attachments).toBeUndefined();
+      expect(payload.text).toBe('');
 
       publishCount = 10;
       const run10 = spawnBasicRun(runStore, { key: 'wave2:delivery10', title: '写十份文档' });
@@ -400,6 +417,106 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
       };
       const group10 = payload10.blocks?.find((b) => b.type === 'delivery_group');
       expect(group10?.items).toHaveLength(10);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('keeps one stable checklist across retries, rejects skip/replace, and finalizes pending steps on failure', () => {
+    const h = createHarness();
+    try {
+      const runStore = new RunStore(h.db);
+      const run = spawnBasicRun(runStore, { key: 'wave2:stable-plan' });
+      applyWorkerPlanUpdate(h.db, {
+        runId: run.id,
+        input: { steps: [{ title: '起稿' }, { title: '润色' }, { title: '装进收藏' }] },
+      });
+      expect(() =>
+        applyWorkerPlanUpdate(h.db, {
+          runId: run.id,
+          input: { steps: [{ title: '新计划' }] },
+        }),
+      ).toThrow(/already exists/);
+      expect(() =>
+        applyWorkerPlanUpdate(h.db, {
+          runId: run.id,
+          input: { advance_to: '3' },
+        }),
+      ).toThrow(/Advance in order/);
+      applyWorkerPlanUpdate(h.db, { runId: run.id, input: { advance_to: '2' } });
+      let steps = listRunPlanSteps(h.db, run.id);
+      expect(steps.map((s) => s.status)).toEqual(['done', 'running', 'pending']);
+
+      applyWorkerPlanUpdate(h.db, { runId: run.id, input: { complete_current: true } });
+      reopenLastPlanStepForAcceptance(h.db, run.id);
+      steps = listRunPlanSteps(h.db, run.id);
+      expect(steps.map((s) => s.status)).toEqual(['done', 'running', 'pending']);
+
+      runStore.transitionRun(run.id, 'running');
+      runStore.transitionRun(run.id, 'failed', { reason: 'boom' });
+      steps = listRunPlanSteps(h.db, run.id);
+      expect(steps.map((s) => s.status)).toEqual(['done', 'failed', 'skipped']);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('deduplicates reopened deliverables and delivers only the latest copy per title', async () => {
+    const h = createHarness();
+    try {
+      const runStore = new RunStore(h.db);
+      const registry = new WorkerRegistry();
+      const adapter: WorkerAdapter = {
+        kind: 'builtin',
+        label: 'Reopen Worker',
+        isAvailable: () => true,
+        execute: async (spec, ctx) => {
+          ctx.deskBridge?.publishLibraryItem({
+            runId: spec.runId,
+            title: '灯亮着的时候.md',
+            artifactKind: 'markdown',
+            mimeType: 'text/markdown',
+            bytes: Buffer.from('# 旧稿\n', 'utf8'),
+          });
+          await new Promise((resolve) => setTimeout(resolve, 8));
+          ctx.deskBridge?.publishLibraryItem({
+            runId: spec.runId,
+            title: '灯亮着的时候.md',
+            artifactKind: 'markdown',
+            mimeType: 'text/markdown',
+            bytes: Buffer.from('# 新稿\n', 'utf8'),
+          });
+          ctx.deskBridge?.flushEvents();
+          return {
+            status: 'completed',
+            summary: '写好了。',
+            artifacts: [],
+            acceptancePassed: true,
+          };
+        },
+      };
+      registry.register(adapter);
+      const worker = new BuiltInRunWorker(h.db, runStore, h.gateway, undefined, {
+        dataDir: h.dir,
+        workerRegistry: registry,
+      });
+      const run = spawnBasicRun(runStore, { key: 'wave2:dedupe-delivery', title: '写一篇文章' });
+      await worker.drainQueuedRuns(3);
+      const rows = h.db
+        .prepare(
+          "SELECT content_json FROM messages WHERE role = 'ailora' AND run_id = ? ORDER BY created_at ASC",
+        )
+        .all(run.id) as Array<{ content_json: string }>;
+      expect(rows).toHaveLength(2);
+      const delivery = JSON.parse(rows[1]!.content_json) as {
+        blocks?: Array<{
+          type: string;
+          items?: Array<{ title: string; bytes: number }>;
+        }>;
+      };
+      const group = delivery.blocks?.find((b) => b.type === 'delivery_group');
+      expect(group?.items).toHaveLength(1);
+      expect(group?.items?.[0]?.bytes).toBe(Buffer.byteLength('# 新稿\n', 'utf8'));
     } finally {
       h.cleanup();
     }

@@ -108,6 +108,22 @@ import type { RealtimeWsHub, WsSendSink } from './ws-hub.js';
 
 export const SESSION_COOKIE_NAME = 'ailora_session';
 
+function friendlyConnectorLabel(connector: string): string {
+  const key = connector.trim().toLowerCase();
+  const labels: Record<string, string> = {
+    http: '网页',
+    email: '邮件',
+    browser: '浏览器',
+    fs: '本地文件',
+    file: '本地文件',
+    sandbox: '命令',
+    search: '搜索',
+    github: 'GitHub',
+    mcp: '外部工具',
+  };
+  return labels[key] ?? connector;
+}
+
 type HonoEnv = {
   Variables: {
     session: AuthenticatedSession;
@@ -1052,7 +1068,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         id: a.id,
         source_kind: 'approval',
         title: a.impact_summary,
-        subtitle: `${a.connector} · ${a.destination}`,
+        subtitle: `${friendlyConnectorLabel(a.connector)} · ${a.destination}`,
         status: effectiveStatus,
         thread_id: a.thread_id ?? 'thread_main',
         message_id: a.card_message_id,
@@ -1255,7 +1271,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         id,
         source_kind: 'approval',
         title: String(approval['impact_summary'] ?? '需要确认'),
-        subtitle: `${String(approval['connector'] ?? '')} · ${String(approval['destination'] ?? '')}`,
+        subtitle: `${friendlyConnectorLabel(String(approval['connector'] ?? ''))} · ${String(approval['destination'] ?? '')}`,
         status,
         thread_id: threadId ?? 'thread_main',
         message_id: String(approval['card_message_id'] ?? ''),

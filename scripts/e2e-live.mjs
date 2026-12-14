@@ -1441,6 +1441,39 @@ async function main() {
         .first();
       await hoverReplyBtn.waitFor({ state: 'visible', timeout: 4_000 });
       await page.waitForTimeout(180);
+      const userActionPlacement = await lastUserRow.evaluate((row) => {
+        const paper = row.querySelector('.bubble-paper')?.getBoundingClientRect();
+        const actions = row.querySelector('.bubble-actions')?.getBoundingClientRect();
+        return {
+          paperLeft: paper?.left ?? 0,
+          actionsRight: actions?.right ?? 0,
+        };
+      });
+      if (userActionPlacement.actionsRight > userActionPlacement.paperLeft + 1) {
+        throw new Error(
+          `User hover actions must sit outside the left of the bubble (actionsRight=${userActionPlacement.actionsRight}, paperLeft=${userActionPlacement.paperLeft})`,
+        );
+      }
+      const lastAiloraRow = page.locator('.bubble-row[data-role="ailora"]').last();
+      if ((await lastAiloraRow.count()) > 0) {
+        await lastAiloraRow.hover();
+        await page.waitForTimeout(180);
+        const ailoraPlacement = await lastAiloraRow.evaluate((row) => {
+          const paper = row.querySelector('.bubble-paper')?.getBoundingClientRect();
+          const actions = row.querySelector('.bubble-actions')?.getBoundingClientRect();
+          return {
+            paperRight: paper?.right ?? 0,
+            actionsLeft: actions?.left ?? 0,
+          };
+        });
+        if (ailoraPlacement.actionsLeft < ailoraPlacement.paperRight - 1) {
+          throw new Error(
+            `Ailora hover actions must sit outside the right of the bubble (actionsLeft=${ailoraPlacement.actionsLeft}, paperRight=${ailoraPlacement.paperRight})`,
+          );
+        }
+        await lastUserRow.hover();
+        await page.waitForTimeout(180);
+      }
       await page.evaluate(() => {
         const rows = document.querySelectorAll('.bubble-row[data-role="user"] .bubble-paper');
         const target = rows[rows.length - 1];

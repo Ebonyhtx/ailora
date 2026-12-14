@@ -1,5 +1,7 @@
 # ADR-0026 — Conversational Presence, Recall-Only Timestamps & Unified Slip Cards
 
+> Follow-up: [ADR-0027](0027-delivery-plan-voice-and-ui-refinement.md) extends the slip-card scroll body with soft-scroll cues and separates delivery bubbles.
+
 - **Status**: Accepted
 - **Date**: 2026-12-14
 - **Domain**: Interaction / LLM Prompt Assembly / Web UI

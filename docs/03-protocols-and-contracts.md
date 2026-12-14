@@ -34,7 +34,7 @@ export interface SpawnRunCommand {
 }
 ```
 
-Worker plan tool (`update_plan`): `{ steps?: Array<{ title, summary?, acceptance_criterion? }>, advance_to?: string, complete_current?: boolean }`. `advance_to` accepts the step id, 1-based index, or a unique title. Only Orchestrator/plan-store transitions set terminal statuses.
+Worker plan tool (`update_plan`): `{ steps?: Array<{ title, summary?, acceptance_criterion? }>, advance_to?: string, complete_current?: boolean }`. `steps` creates the checklist exactly once (3–7 user-facing outcome steps); resubmitting a replacement list is rejected. `advance_to` accepts the step id, 1-based index, or a unique title and must move in order—advancing directly to the next step implies completing the running one, while skipping pending steps is rejected. Acceptance reopen keeps the same checklist and reopens its last done step; terminal failure finalizes running/blocked steps as `failed` and pending steps as `skipped`. Only Orchestrator/plan-store transitions set terminal statuses.
 
 Assistant message content blocks include **`delivery_group`**:
 ```typescript
@@ -54,16 +54,18 @@ Assistant message content blocks include **`delivery_group`**:
 }
 ```
 
+Prose and deliverables are written as **separate assistant messages**: a completed run posts the prose closing note in one bubble and the `delivery_group` / `board_preview` blocks in a separate delivery bubble (the delivery bubble stands alone when there is no prose). Reopened attempts keep only the newest item per `(worker_label, title)`. Failed runs post one natural-language failure note without deliverable cards (ADR-0027).
+
 Worker tool contracts (canonical names registered in `worker/builtin-tools.ts`, ADR-0024):
 - Workspace files: `read(path, start_line?, end_line?)`, `write(path, content, artifact_title?, publish_to_collection?, expected_hash?, overwrite?, idempotency_key?)`, `edit(path, hunks[], expected_hash?, fuzzy?=false, idempotency_key?)`, `apply_patch(patch, dry_run?=false, expected_hashes?, idempotency_key?)`, `glob(pattern, scope)`, `grep(query, is_regex, scope)`.
 - Structured git: `git_status()` (read-only), `git_diff(path?, staged?=false, context_lines?=3)` (read-only); `apply_patch` accepts unified diffs (`---`/`+++`/`@@`) with workspace-relative paths only, read-hash guards, atomic multi-file write + rollback.
 - Execution/web: `shell(command, timeout_sec, approval_id?, idempotency_key?)` (requests the shared `DEFAULT_SANDBOX_IMAGE` unless `AILORA_SANDBOX_IMAGE` overrides server config; the broker allowlist validates it), `web_fetch`, `web_search`, `browser`, `mcp_call(server_name, tool_name, args, approval_id?, idempotency_key?)`.
-- Coordination: `spawn_subagent(title, intent, acceptance_criteria?, idempotency_key?)`, `update_plan(steps?, advance_to?, complete_current?)`, `ask_user(title?, questions[], idempotency_key?)`, `finish(summary, deliverable_paths? (max 24), publish_board?)`.
+- Coordination: `spawn_subagent(title, intent, acceptance_criteria?, idempotency_key?)`, `update_plan(steps?, advance_to?, complete_current?)`, `ask_user(title?, questions[], idempotency_key?)`, `finish(summary, deliverable_paths? (max 24), publish_board?)`. The shared Turn/Task prompt also includes `AILORA_WORKING_CHARTER` from `@ailora/protocol` (serve real intent, deliver only the requested output with no meta counts/self-reviews, smallest sufficient form, verify then stop); `finish.summary` is a short natural note, never a report.
 - `edit` defaults to exact/line-level matching (Tier 2 tolerates trailing whitespace only); Tier 3 indentation-normalized and Tier 4 anchored matching require `fuzzy: true`, and the result includes `fuzzy_used` + unified `diff` preview.
 - Side-effecting tools accept optional `idempotency_key`; otherwise a deterministic key is derived from run + tool + canonical arguments (plus `worker_workspace_version` for `shell`). Successful results cache under `run_context.tool_idem:<key>` and replay with `idempotent_replay: true`.
 - Durable worker context keys (`run_context`): `worker_read_hashes` (path → SHA-256), `worker_loop_state` (`{round, step_index, updated_at}`), `worker_workspace_version` (`{version}`), `acceptance_result` (`{mode, passed, checks_run, checks[], note, recorded_at}`), `acceptance_feedback` (`{note, failed_checks?, attempt, recorded_at}`), `tool_idem:<key>`.
 - Cross-round transcript: `worker/run-state.ts` projects `run_steps` into a bounded `<tool_transcript>` message (`tool`, sanitized `input`, bounded `output`, optional `output_ref`); large outputs are spilled to `tasks/<run-id>/tool-outputs/`.
-- Acceptance gate: `BuiltInRunWorker` calls `WatchObserver.inspectAcceptance` after a completed attempt when `acceptance_criteria` is non-empty. Failure writes `acceptance_feedback`, records a checkpoint with `next_step='reopen'`, re-executes once; a second failure transitions to `failed` with `ERR_ACCEPTANCE_FAILED` and a plain-language summary.
+- Acceptance gate: `BuiltInRunWorker` calls `WatchObserver.inspectAcceptance(runId, traceId, { deliverableExcerpts })` after a completed attempt when `acceptance_criteria` is non-empty. The orchestrator passes bounded excerpts of the actual deliverable files so semantic review reads the finished work rather than only the closing note; recovered approval-gated tool failures do not fail the task, and internal field names (such as `failed_steps`) never enter stored/user-facing summaries. Failure writes `acceptance_feedback`, reopens the last plan step, records a checkpoint with `next_step='reopen'`, and re-executes the same plan once; a second failure transitions to `failed` with `ERR_ACCEPTANCE_FAILED` and a natural plain-language note.
 
 ### 1.2 Step Execution & Interrupt Contract (`Capabilities → Orchestrator`)
 ```typescript

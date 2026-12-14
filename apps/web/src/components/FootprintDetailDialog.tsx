@@ -43,21 +43,56 @@ type PlanStepVisualStatus = ProjectedPlanStep['status'];
 function planStatusLabel(status: PlanStepVisualStatus, locale: LocaleCode): string {
   const zh: Record<PlanStepVisualStatus, string> = {
     pending: '待开始',
-    running: '进行中',
-    done: '已完成',
-    blocked: '等你确认',
-    failed: '未完成',
-    skipped: '已略过',
+    running: '正在做',
+    done: '已做好',
+    blocked: '等你点头',
+    failed: '没做成',
+    skipped: '略过',
   };
   const en: Record<PlanStepVisualStatus, string> = {
-    pending: 'Pending',
-    running: 'In progress',
+    pending: 'Not started',
+    running: 'Working',
     done: 'Done',
     blocked: 'Waiting',
-    failed: 'Failed',
+    failed: 'Not done',
     skipped: 'Skipped',
   };
   return locale === 'en-US' ? en[status] : zh[status];
+}
+
+function planStepFallback(status: PlanStepVisualStatus, isEn: boolean): string {
+  switch (status) {
+    case 'running':
+      return isEn ? 'This step is happening now.' : '正在做这一步。';
+    case 'done':
+      return isEn ? 'This step is finished.' : '这一步已经做好了。';
+    case 'failed':
+      return isEn ? 'This step did not finish.' : '这一步没能做成。';
+    case 'blocked':
+      return isEn ? 'This step is waiting for your word.' : '这一步在等你点头。';
+    case 'skipped':
+      return isEn ? 'This step was skipped.' : '这一步略过了。';
+    default:
+      return isEn ? 'This step has not started yet.' : '还没开始这一步。';
+  }
+}
+
+function isInternalEvidence(ev: ProjectedEvidence): boolean {
+  const ref = `${ev.name} ${ev.output_ref ?? ''}`;
+  if (/\bRESULT\.md\b/i.test(ref)) return true;
+  return (
+    ev.capability === 'worker.start' ||
+    ev.capability === 'worker.complete' ||
+    ev.capability === 'worker.finish'
+  );
+}
+
+function cleanEvidenceDetail(detail: string): string {
+  return detail.replace(/\/tasks\/run_[^/\s`)]+\//g, '');
+}
+
+function cleanEvidenceName(name: string): string {
+  return name.replace(/[（(]需请示[）)]/g, '').trim();
 }
 
 function PlanStepIcon({ status }: { readonly status: PlanStepVisualStatus }) {
@@ -224,20 +259,27 @@ function EvidenceRow({
   const [expanded, setExpanded] = useState(false);
   const isEn = locale === 'en-US';
   const owner = evidence.worker_label || displayName;
-  const detail = (evidence.detail_md ?? '').trim();
+  const detail = cleanEvidenceDetail((evidence.detail_md ?? '').trim());
+  const displayNameText = cleanEvidenceName(evidence.name);
+  const needsApproval =
+    evidence.approval_state === 'pending' || detail.includes('需要确认授权后才可运行');
   const ok = evidence.status === 'succeeded';
   const running = evidence.status === 'running';
-  const statusLabel = running
+  const statusLabel = needsApproval
     ? isEn
-      ? 'Working'
-      : '进行中'
-    : evidence.status === 'failed' || evidence.status === 'interrupted'
+      ? 'Waiting for you'
+      : '等你点头'
+    : running
       ? isEn
-        ? 'Failed'
-        : '未成'
-      : isEn
-        ? 'Done'
-        : '已办';
+        ? 'Working'
+        : '正在做'
+      : evidence.status === 'failed' || evidence.status === 'interrupted'
+        ? isEn
+          ? 'Not done'
+          : '没做成'
+        : isEn
+          ? 'Done'
+          : '已做好';
 
   return (
     <div
@@ -272,13 +314,15 @@ function EvidenceRow({
           ) : (
             <AlertCircle
               size={12}
-              style={{ color: 'var(--ailora-accent-danger)' }}
+              style={{
+                color: needsApproval ? 'var(--ailora-accent-amber)' : 'var(--ailora-accent-danger)',
+              }}
               aria-hidden="true"
             />
           )}
         </span>
         <span className="min-w-0 flex-1 space-y-0.5">
-          <span className="block leading-snug font-medium break-words">{evidence.name}</span>
+          <span className="block leading-snug font-medium break-words">{displayNameText}</span>
           <span
             className="block text-[11px] leading-snug"
             style={{ color: 'var(--ailora-text-muted)' }}
@@ -540,12 +584,17 @@ export function FootprintDetailDialog({
           ? 'Summary'
           : '摘要';
 
+  const selectedPlanEvidence = selectedPlanStep
+    ? selectedPlanStep.evidence.filter((ev) => !isInternalEvidence(ev))
+    : [];
   const rightMarkdown = selectedPlanStep
-    ? (selectedPlanStep.summary ?? '').trim() || summaryBody
+    ? (selectedPlanStep.summary ?? '').trim() || planStepFallback(selectedPlanStep.status, isEn)
     : selectedRawStep && selectedRawStep.capability !== 'worker.complete'
-      ? (selectedRawStep.detail_md && selectedRawStep.detail_md.trim()) || selectedRawStep.name
+      ? (selectedRawStep.detail_md && cleanEvidenceDetail(selectedRawStep.detail_md.trim())) ||
+        cleanEvidenceName(selectedRawStep.name)
       : selectedEvidence
-        ? (selectedEvidence.detail_md ?? '').trim() || selectedEvidence.name
+        ? cleanEvidenceDetail((selectedEvidence.detail_md ?? '').trim()) ||
+          cleanEvidenceName(selectedEvidence.name)
         : summaryBody;
 
   const workerGroups = useMemo(() => {
@@ -597,18 +646,18 @@ export function FootprintDetailDialog({
   const renderPlanEntryButton = (entry: SelectedEntry & { readonly kind: 'plan' }) => {
     const step = entry.step;
     const isSelected = selectedKey === entry.key;
-    const evidenceCount = step.evidence.length;
+    const evidenceCount = step.evidence.filter((ev) => !isInternalEvidence(ev)).length;
     return (
-      <li key={entry.key}>
+      <li key={entry.key} className="footprint-plan-item" data-status={step.status}>
         <button
           type="button"
           onClick={() => setSelectedKey(entry.key)}
           aria-current={isSelected ? 'step' : undefined}
-          className="w-full flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs border-0 cursor-pointer transition-colors"
+          data-selected={isSelected ? 'true' : 'false'}
+          data-status={step.status}
+          className="footprint-plan-btn w-full flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs border-0 cursor-pointer transition-colors"
           style={{
-            background: isSelected ? 'var(--ailora-surface-paper)' : 'transparent',
             color: 'var(--ailora-text-primary)',
-            boxShadow: isSelected ? '0 1px 3px rgba(0, 0, 0, 0.06)' : 'none',
           }}
         >
           <PlanStepIcon status={step.status} />
@@ -719,7 +768,7 @@ export function FootprintDetailDialog({
                   >
                     {isEn
                       ? `${footprint.plan.done} / ${footprint.plan.total} steps`
-                      : `已办 ${footprint.plan.done}/${footprint.plan.total} 步`}
+                      : `已做好 ${footprint.plan.done}/${footprint.plan.total} 步`}
                   </span>
                 ) : null}
                 <span className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
@@ -989,7 +1038,7 @@ export function FootprintDetailDialog({
                         color: 'var(--ailora-text-secondary)',
                       }}
                     >
-                      {isEn ? 'Criterion: ' : '完成标准：'}
+                      {isEn ? 'Done when: ' : '做到怎样：'}
                       {selectedPlanStep.acceptance_criterion}
                     </span>
                   ) : null}
@@ -1010,10 +1059,10 @@ export function FootprintDetailDialog({
                     style={{ color: 'var(--ailora-text-muted)' }}
                   >
                     {isEn
-                      ? `Records (${selectedPlanStep.evidence.length})`
-                      : `过程记录（${selectedPlanStep.evidence.length}）`}
+                      ? `Records (${selectedPlanEvidence.length})`
+                      : `过程记录（${selectedPlanEvidence.length}）`}
                   </div>
-                  {selectedPlanStep.evidence.length === 0 ? (
+                  {selectedPlanEvidence.length === 0 ? (
                     <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
                       {isEn
                         ? 'No detailed records for this step yet.'
@@ -1021,7 +1070,7 @@ export function FootprintDetailDialog({
                     </div>
                   ) : (
                     <div className="space-y-2">
-                      {selectedPlanStep.evidence.map((ev) => (
+                      {selectedPlanEvidence.map((ev) => (
                         <EvidenceRow
                           key={ev.id}
                           evidence={ev}

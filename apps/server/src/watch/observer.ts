@@ -20,6 +20,23 @@ export interface WatchFindingRow {
   readonly resolved_at: string | null;
 }
 
+export interface AcceptanceDeliverableExcerpt {
+  readonly title: string;
+  readonly text: string;
+}
+
+export interface AcceptanceInspectOptions {
+  readonly deliverableExcerpts?: readonly AcceptanceDeliverableExcerpt[] | undefined;
+}
+
+function sanitizeAcceptanceReason(raw: string): string {
+  return raw
+    .replace(/["“”']?failed_steps["“”']?\s*[:：]\s*\d+[^。；;]*[。；;]?/gi, '')
+    .replace(/["“”']?failed_plan_steps["“”']?\s*[:：]\s*\d+[^。；;]*[。；;]?/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export interface WatchObserverOptions {
   readonly stallThresholdMs?: number | undefined;
   readonly maxConsecutiveDuplicateSteps?: number | undefined;
@@ -196,6 +213,7 @@ export class WatchObserver {
   async inspectAcceptance(
     runId: string,
     traceId: string,
+    options: AcceptanceInspectOptions = {},
   ): Promise<{ readonly passed: boolean; readonly note: string }> {
     const run = this.db
       .prepare(
@@ -236,10 +254,14 @@ export class WatchObserver {
       return { passed: false, note: `Circuit breaker open (${reopens}/${this.maxReopens}).` };
     }
 
-    // Deterministic check first: verify non-empty summary and no failed terminal steps
-    const failedSteps = (
+    // Deterministic check first: a completed run needs a summary and no failed plan step.
+    // Recovered tool hiccups (for example an approval-gated shell call the worker worked around)
+    // are execution evidence, not terminal task failures.
+    const failedPlanSteps = (
       this.db
-        .prepare("SELECT COUNT(*) AS cnt FROM run_steps WHERE run_id = ? AND status = 'failed'")
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM run_plan_steps WHERE run_id = ? AND status = 'failed'",
+        )
         .get(runId) as { cnt: number }
     ).cnt;
     const hasSummary = Boolean(run.summary_md && run.summary_md.trim().length > 0);
@@ -251,7 +273,7 @@ export class WatchObserver {
         severity: 'warn',
         fingerprint: `missing_summary:${reopens}`,
         summary: `Completed run "${run.title}" is missing summary_md deliverable.`,
-        details: { failed_steps: failedSteps },
+        details: { failed_plan_steps: failedPlanSteps },
         signalLane: 'normal',
         signalType: 'watch.acceptance_failed',
       });
@@ -316,6 +338,7 @@ export class WatchObserver {
       }
     }
 
+    const deliverableExcerpts = options.deliverableExcerpts ?? [];
     if (
       criteria.length > 0 &&
       hasSummary &&
@@ -323,6 +346,13 @@ export class WatchObserver {
       this.gateway.isScenarioReady('watch')
     ) {
       try {
+        const criteriaBlock = criteria.map((c, i) => `${i + 1}. ${c}`).join('\n');
+        const deliverablesBlock =
+          deliverableExcerpts.length > 0
+            ? deliverableExcerpts
+                .map((d) => `--- ${d.title} ---\n${d.text.slice(0, 8_000)}`)
+                .join('\n\n')
+            : '(not attached)';
         const evalRes = await this.gateway.generateText({
           tier: 'fast_cheap',
           scenario: 'watch',
@@ -330,40 +360,51 @@ export class WatchObserver {
           layer: 'watch',
           traceId,
           runId,
-          cacheKey: 'ailora:watch:accept:v1',
+          cacheKey: 'ailora:watch:accept:v2',
           disableReasoning: true,
-          maxOutputTokens: 128,
+          maxOutputTokens: 180,
           system:
-            'Evaluate strictly whether the run summary satisfies every acceptance criterion. Reply ONLY JSON: {"passed":boolean,"reason":string}.',
-          prompt: JSON.stringify({
-            title: run.title,
-            criteria,
-            summary: run.summary_md,
-            failed_steps: failedSteps,
-          }),
+            'Judge whether the finished deliverables satisfy every acceptance criterion. Base the verdict on the actual deliverable text when provided, not on self-reported counts or process notes. Ignore recovered tool hiccups. Reply ONLY compact JSON: {"passed":boolean,"reason":string}. Write the reason in plain language without field names or code notation.',
+          prompt: [
+            `Task: ${run.title}`,
+            '',
+            'Acceptance criteria:',
+            criteriaBlock,
+            '',
+            'Finished deliverables:',
+            deliverablesBlock,
+            '',
+            'Worker closing note:',
+            run.summary_md ?? '',
+          ].join('\n'),
         });
         const cleanJson = evalRes.text.replace(/^```(?:json)?\s*|\s*```$/gi, '').trim();
         const verdict = JSON.parse(cleanJson) as { passed?: boolean; reason?: string };
         if (verdict.passed === false) {
+          const reason =
+            sanitizeAcceptanceReason(verdict.reason ?? '') || '成品还没有达到约定的要求';
           this.recordFindingOnce({
             runId,
             threadId: run.thread_id,
             concern: 'acceptance',
             severity: 'warn',
             fingerprint: `llm_reject:${reopens}`,
-            summary: verdict.reason || 'Acceptance criteria not satisfied.',
+            summary: reason,
             details: { criteria },
             signalLane: 'normal',
             signalType: 'watch.acceptance_failed',
           });
-          return { passed: false, note: verdict.reason ?? 'Acceptance criteria rejected.' };
+          return { passed: false, note: reason };
         }
       } catch {
         // Fallback silently to deterministic result if model is offline
       }
     }
 
-    return { passed: failedSteps === 0, note: failedSteps === 0 ? 'OK' : 'Has failed steps' };
+    return {
+      passed: failedPlanSteps === 0,
+      note: failedPlanSteps === 0 ? 'OK' : '尚有未完成的步骤',
+    };
   }
 
   listFindingsForRun(runId: string): readonly WatchFindingRow[] {

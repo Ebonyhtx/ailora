@@ -917,8 +917,16 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       expect(callsByRun.get(failRun.id)).toBe(2);
       expect(failRow.status).toBe('failed');
       expect(failRow.acceptance_status).toBe('failed');
-      expect(failRow.summary_md).toContain('未能通过验收');
+      expect(failRow.summary_md).toContain('这次没能把');
       expect(failRow.summary_md).toContain('检查未通过');
+      expect(failRow.summary_md).not.toContain('failed_steps');
+      const failedChatRows = h.db
+        .prepare(
+          "SELECT content_json FROM messages WHERE role = 'ailora' AND run_id = ? ORDER BY created_at ASC",
+        )
+        .all(failRun.id) as Array<{ content_json: string }>;
+      expect(failedChatRows).toHaveLength(1);
+      expect(JSON.parse(failedChatRows[0]!.content_json).blocks).toBeUndefined();
 
       // 3. No acceptance criteria -> advisory only, never blocks or reopens.
       const advisoryRun = h.spawnRun({ key: 'w3:advisory', criteria: [] });

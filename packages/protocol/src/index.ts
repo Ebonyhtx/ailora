@@ -6,5 +6,6 @@ export * from './sync.js';
 export * from './broker.js';
 export * from './runtime-v2.js';
 export * from './agent.js';
+export * from './conduct.js';
 export * from './browser.js';
 export * from './hardening.js';

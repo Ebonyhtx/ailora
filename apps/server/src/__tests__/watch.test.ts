@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
+import type { ModelGateway } from '../llm/index.js';
 import { RunStore } from '../orchestrator/index.js';
 import { WatchObserver } from '../watch/index.js';
 
@@ -159,6 +160,73 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
       });
       const okAcc = await observer.inspectAcceptance(cleanRun.id, 'tr-acc-2');
       expect(okAcc.passed).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('ignores recovered tool hiccups and gives the acceptance judge actual deliverable text instead of internal fields', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const run = store.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'watch-deliverable',
+        trace_id: 'tr-watch-deliverable',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '中文随笔散文',
+        intent: '写一篇文章',
+        acceptance_criteria: ['完整随笔散文，字数在 650–800 字之间'],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 3, max_cost_usd: 1.0, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+      }).run;
+      store.transitionRun(run.id, 'running');
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO run_steps (
+             id, run_id, step_index, name, capability, idempotency_key, status,
+             detail_md, started_at, finished_at
+           ) VALUES ('step_shell_fail', ?, 0, '运行命令(需请示)', 'worker.shell', 'wk_shell',
+             'failed', '需要确认授权后才可运行本条本地命令。', ?, ?)`,
+        ).run(run.id, '2026-12-14T15:39:15.000Z', '2026-12-14T15:39:15.001Z');
+        db.prepare('UPDATE runs SET summary_md = ? WHERE id = ?').run(
+          '文章写好了，放在收藏里。',
+          run.id,
+        );
+      });
+      store.transitionRun(run.id, 'completed');
+
+      // Deterministic fallback: an earlier approval-gated shell failure does not fail the task.
+      const deterministic = await new WatchObserver(db).inspectAcceptance(run.id, 'tr-det');
+      expect(deterministic.passed).toBe(true);
+
+      let capturedPrompt = '';
+      const fakeGateway = {
+        isScenarioReady: () => true,
+        generateText: async (opts: { prompt?: string }) => {
+          capturedPrompt = opts.prompt ?? '';
+          return {
+            text: '{"passed":false,"reason":"成品结尾仓促，\\"failed_steps\\":2 存在未通过步骤"}',
+          };
+        },
+      } as unknown as ModelGateway;
+      const judge = new WatchObserver(db, { gateway: fakeGateway });
+      const verdict = await judge.inspectAcceptance(run.id, 'tr-judge', {
+        deliverableExcerpts: [
+          {
+            title: '灯亮着的时候.md',
+            text: '夜里十一点多，台灯还亮着。圈椅子上的茶渍干成一小片地图。',
+          },
+        ],
+      });
+      expect(capturedPrompt).toContain('夜里十一点多，台灯还亮着');
+      expect(capturedPrompt).not.toContain('failed_steps');
+      expect(verdict.passed).toBe(false);
+      expect(verdict.note).not.toContain('failed_steps');
     } finally {
       db.close();
     }

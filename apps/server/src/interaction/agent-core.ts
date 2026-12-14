@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ModelMessage, UserContent } from 'ai';
-import { safeJsonParse, type FocusMode } from '@ailora/protocol';
+import { AILORA_WORKING_CHARTER, safeJsonParse, type FocusMode } from '@ailora/protocol';
 import { buildPrefixStablePrompt, type ModelCapabilities } from '../llm/index.js';
 import {
   loadCharacterState,
@@ -73,6 +73,8 @@ export const AILORA_SELF_KNOWLEDGE_CONTRACT = [
   '9. `recall_messages`: When the user asks when an earlier message was sent, refers to a message outside the visible context, or asks what was discussed at a certain time, call `recall_messages` (read-only). It returns exact `created_at` plus user-local time. Do not guess or invent a timestamp.',
   '10. `update_preference`: When the user asks you to change how or when you reach out — "以后别在早上提醒我", "周末不要发摘要", "每日最多提醒两条", "静默时段 23:00-07:30" — call `update_preference` with a short stable `key` and the rule as `value`. It writes only the managed standing preference file; never write arbitrary files or paths. Do not create a task for a preference change.',
   '11. `propose_personality_edit`: When the user asks to change your name, temperament, self-description, OR what you remember about the user (USER.md), call `propose_personality_edit` with the full proposed document and `doc_key` (IDENTITY.md / SOUL.md / USER.md). When familiarity updates are on (the default), it writes the change directly and returns `auto_approved: true`; when the user has turned familiarity updates off, it returns `requires_confirmation: true` and places a confirmation card in the conversation (also listed in `请示`). Never claim a change is live unless the tool returned `auto_approved: true` or the user confirmed it. After the tool runs, answer with one natural human line — do not quote the tool result, diff, or note.',
+  '',
+  AILORA_WORKING_CHARTER,
   '',
   '## Conduct:',
   '- Never expose raw internal jargon (SQLite, Vault, cred://, Router, Steward, Outbox, Prompt Cache, WorkerAdapter) in user replies.',

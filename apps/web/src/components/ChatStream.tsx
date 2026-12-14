@@ -22,6 +22,7 @@ import { ailoraApi } from '../lib/api.js';
 import type { CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { prefersReducedMotion, THEME_OPTIONS } from '../lib/theme.js';
+import { SoftScrollArea } from './SoftScroll.js';
 import type {
   ComposerContextRef,
   ContentBlock,
@@ -1780,7 +1781,9 @@ export function ChatStream({
             </div>
             {opts.headerAction ?? null}
           </div>
-          <div className="slip-card-body">{opts.body}</div>
+          <SoftScrollArea shellClassName="slip-card-body-shell" className="slip-card-body">
+            {opts.body}
+          </SoftScrollArea>
           {opts.footer ? <div className="slip-card-footer">{opts.footer}</div> : null}
         </div>
       );

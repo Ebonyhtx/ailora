@@ -2710,7 +2710,9 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
     expect(within(dialog).getAllByText('子智能体·校对').length).toBeGreaterThanOrEqual(1);
     expect(within(dialog).getAllByText('核对三份文稿错别字').length).toBeGreaterThanOrEqual(1);
     expect(within(dialog).getByText(/正文完整并保存/)).toBeTruthy();
-    expect(within(dialog).getByText(/已办 1\/5 步/)).toBeTruthy();
+    expect(within(dialog).getByText(/已做好 1\/5 步/)).toBeTruthy();
+    expect(within(dialog).getAllByText('正在做').length).toBeGreaterThanOrEqual(1);
+    expect(within(dialog).queryByText('未完成')).toBeNull();
     // Evidence collapses by default and expands on click.
     expect(within(dialog).queryByText('正文已写入《春.md》并收进收藏。')).toBeNull();
     fireEvent.click(within(dialog).getByText('写入《春.md》').closest('button')!);
@@ -2807,7 +2809,37 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
     expect(options).toHaveLength(2);
     expect(options[0]?.getAttribute('data-selected')).toBe('true');
     expect(options[1]?.getAttribute('data-selected')).toBe('false');
+    expect(within(qDialog).getByText(/递出/)).toBeTruthy();
+    expect(within(qDialog).getByText(/有了着落/)).toBeTruthy();
+    expect(within(qDialog).queryByText(/定于/)).toBeNull();
+    expect(within(qDialog).queryByText(/有效至/)).toBeNull();
+    expect(within(qDialog).getByText(/你选的是/)).toBeTruthy();
+    expect(
+      within(qDialog).getByText('暖黄纸灯', { selector: '.request-answer-text' }),
+    ).toBeTruthy();
     expect(within(qDialog).getByText('关联的事情')).toBeTruthy();
+    cleanup();
+
+    const legacyAnswerRender = render(
+      <RequestDetailDialog
+        open
+        detail={{
+          ...baseDetail,
+          id: 'msg_legacy_answer',
+          questions: [],
+          answers: { new_name: '小萝' },
+          source_kind: 'card',
+        }}
+        loading={false}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        copy={copy}
+        onClose={() => undefined}
+      />,
+    );
+    const legacyDialog = legacyAnswerRender.container.querySelector('dialog') as HTMLDialogElement;
+    expect(within(legacyDialog).getByText('名字：小萝')).toBeTruthy();
+    expect(legacyDialog.textContent ?? '').not.toContain('{"new_name"');
     cleanup();
 
     const onDecideProposal = vi.fn(async () => undefined);

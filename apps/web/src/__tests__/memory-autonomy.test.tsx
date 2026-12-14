@@ -118,6 +118,7 @@ describe('memory autonomy settings and proposal slips', () => {
     expect(slip.classList.contains('slip-card')).toBe(true);
     expect(slip.querySelector('.slip-card-header')).toBeTruthy();
     expect(slip.querySelector('.slip-card-body')).toBeTruthy();
+    expect(slip.querySelector('.slip-card-body-shell .soft-scroll')).toBeTruthy();
     expect(slip.querySelector('.slip-card-footer')).toBeTruthy();
     expect(within(slip).getByText('关于「关于你」的一处修改')).toBeTruthy();
     expect(within(slip).getByText('看看改动')).toBeTruthy();

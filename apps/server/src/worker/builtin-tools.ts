@@ -2258,7 +2258,7 @@ export function createBuiltinWorkerTools(
 
     update_plan: tool({
       description:
-        'Publish or advance the user-facing checklist for this task. Call once near the start with a short ordered `steps` list (3-7 concrete outcomes), then call with `complete_current: true` and/or `advance_to` as work progresses. The checklist is shown in the user Footprint panel; it is not a substitute for actually doing the work.',
+        'Publish or advance the user-facing checklist for this task. Call exactly once near the start with a short ordered `steps` list (3-7 concrete user-facing outcomes; never internal cleanup like RESULT.md). Afterwards advance one step at a time with `complete_current: true` and/or `advance_to` as each outcome actually lands; never submit a replacement steps list. The checklist is shown in Footprint and is not a substitute for doing the work.',
       inputSchema: z.object({
         steps: z
           .array(
@@ -2355,9 +2355,15 @@ export function createBuiltinWorkerTools(
 
     finish: tool({
       description:
-        'Finalize task deliverables, write RESULT.md, run acceptance self-check, and mark the run ready to conclude.',
+        'Finalize task deliverables, run acceptance self-check, and mark the run ready to conclude. `summary` is a short natural note to the user (one or two sentences about what is ready and where) — never a report, word count, test summary, or process narration. Deliverable files must contain only the finished content the user asked for.',
       inputSchema: z.object({
-        summary: z.string().min(1).max(2000),
+        summary: z
+          .string()
+          .min(1)
+          .max(2000)
+          .describe(
+            'One or two natural sentences for the user about what is ready; no word counts, internal bookkeeping, or engineering report.',
+          ),
         deliverable_paths: z.array(z.string().min(1)).max(24).optional(),
         publish_board: z
           .object({
