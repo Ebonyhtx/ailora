@@ -13,6 +13,8 @@ import type {
   DeviceRecord,
   HousekeepingReport,
   LocaleCode,
+  McpInspectPayload,
+  McpServerRecord,
   ModelConfigState,
   ModelStudioConfig,
   PairingInvitePayload,
@@ -56,6 +58,7 @@ export interface SettingsDialogProps {
   readonly catalog?: BundledCatalogPayload | null | undefined;
   readonly vaultCredentials?: VaultCredentialsPayload | null | undefined;
   readonly personalVault?: PersonalVaultPayload | null | undefined;
+  readonly mcpServers?: readonly McpServerRecord[] | undefined;
   readonly backupPreview?: BackupPreviewPayload | null | undefined;
   readonly approvalPolicy?: ApprovalPolicyState | null | undefined;
   readonly approvals?: readonly ApprovalItem[] | undefined;
@@ -121,6 +124,17 @@ export interface SettingsDialogProps {
       ) => Promise<PersonalVaultItem>)
     | undefined;
   readonly onDeletePersonalVaultItem?: ((id: string) => Promise<void>) | undefined;
+  readonly onCreateMcpServer?:
+    | ((input: {
+        name: string;
+        transport: 'stdio_sandbox' | 'streamable_http';
+        endpoint_or_cmd: string;
+        allowlist?: readonly string[] | undefined;
+      }) => Promise<McpServerRecord>)
+    | undefined;
+  readonly onToggleMcpServer?: ((id: string, enabled: boolean) => Promise<void>) | undefined;
+  readonly onDeleteMcpServer?: ((id: string) => Promise<void>) | undefined;
+  readonly onInspectMcpServer?: ((id: string) => Promise<McpInspectPayload>) | undefined;
   readonly onPatchApprovalPolicy?:
     | ((patch: {
         web_fetch?: 'auto' | 'ask' | undefined;
@@ -168,6 +182,7 @@ export function SettingsDialog({
   providersState = null,
   catalog = null,
   personalVault = null,
+  mcpServers = [],
   backupPreview = null,
   approvalPolicy = null,
   approvals = [],
@@ -189,6 +204,10 @@ export function SettingsDialog({
   onCreatePersonalVaultItem,
   onUpdatePersonalVaultItem,
   onDeletePersonalVaultItem,
+  onCreateMcpServer,
+  onToggleMcpServer,
+  onDeleteMcpServer,
+  onInspectMcpServer,
   onPatchApprovalPolicy,
   onRevokeApproval,
   onRunHousekeeping,
@@ -346,11 +365,16 @@ export function SettingsDialog({
           approvalPolicy={approvalPolicy}
           approvals={approvals}
           personalVault={personalVault}
+          mcpServers={mcpServers}
           onPatchApprovalPolicy={onPatchApprovalPolicy}
           onRevokeApproval={onRevokeApproval}
           onCreatePersonalVaultItem={onCreatePersonalVaultItem}
           onUpdatePersonalVaultItem={onUpdatePersonalVaultItem}
           onDeletePersonalVaultItem={onDeletePersonalVaultItem}
+          onCreateMcpServer={onCreateMcpServer}
+          onToggleMcpServer={onToggleMcpServer}
+          onDeleteMcpServer={onDeleteMcpServer}
+          onInspectMcpServer={onInspectMcpServer}
           onNotify={handleNotify}
         />,
       )}

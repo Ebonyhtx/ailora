@@ -1262,6 +1262,7 @@ async function main() {
         await navRibbon.locator('button[aria-label="对话"], button[aria-label="Dialogue"]').click();
         const branchPopover = page.locator('.anchored-popover');
         await branchPopover.waitFor({ state: 'visible', timeout: 3_000 });
+        await page.waitForTimeout(240);
         const popoverBox = await branchPopover.boundingBox();
         if (!popoverBox || popoverBox.height < 80) {
           throw new Error(

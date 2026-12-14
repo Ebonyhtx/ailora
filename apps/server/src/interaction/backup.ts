@@ -156,7 +156,9 @@ export function computeBackupPreview(db: DatabaseSync, dataDir: string): BackupP
     .get() as { cnt: number; bytes: number };
 
   const boardsAgg = db
-    .prepare('SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(config_json)), 0) AS bytes FROM boards')
+    .prepare(
+      'SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(config_json)), 0) AS bytes FROM boards WHERE deleted_at IS NULL',
+    )
     .get() as { cnt: number; bytes: number };
 
   const routinesCnt = (db.prepare('SELECT COUNT(*) AS cnt FROM routines').get() as { cnt: number })
@@ -265,7 +267,9 @@ export function buildScopedSnapshot(
 
   if (scopeSet.has('boards_apps')) {
     snapshot.boards_apps = {
-      boards: db.prepare('SELECT * FROM boards').all() as Array<Record<string, unknown>>,
+      boards: db.prepare('SELECT * FROM boards WHERE deleted_at IS NULL').all() as Array<
+        Record<string, unknown>
+      >,
     };
   }
 

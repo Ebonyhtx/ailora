@@ -12,6 +12,7 @@ import type {
   WorkerTaskSpec,
 } from './adapter.js';
 import { createBuiltinWorkerTools, resolveWorkerFile } from './builtin-tools.js';
+import { discoverSkillCatalog, formatSkillCatalogPrompt } from './skill-catalog.js';
 import { executeAvatarPackSkill } from './skills/avatar-pack.js';
 import {
   generateBoardHtmlDetailed,
@@ -31,6 +32,7 @@ const BUILTIN_WORKER_SYSTEM_PREFIX = [
   '3. If steering notes arrive mid-execution, adapt your next steps cleanly without discarding valid prior progress.',
   '4. For writing/saving Markdown essays, documents, or tables into Collection (收藏), call `write(path="<Title>.md", content=..., artifact_title="<Title>.md", publish_to_collection=true)` directly (do NOT invoke `shell` just to write text files) and immediately conclude with `finish(summary=..., deliverable_paths=["<Title>.md"])`.',
   '5. Always write user-facing `finish` summaries in the user language (warm, concise Chinese for Chinese tasks); never emit raw English internal planning prose ("Now let me...", "Shell/node execution is blocked...") as the final summary.',
+  '6. If a scheduled background monitor (`Watch`/periodic check) finds NO meaningful change worth interrupting the user about, finish with exact prefix `[NO_REPLY]` so Ailora keeps chat calm and quiet.',
 ].join('\n');
 
 interface ExistingBoardRow {
@@ -73,7 +75,7 @@ function findExistingBoardForTask(
   }
   for (const cand of candidates) {
     const row = db
-      .prepare('SELECT id, title, config_json FROM boards WHERE id = ?')
+      .prepare('SELECT id, title, config_json FROM boards WHERE id = ? AND deleted_at IS NULL')
       .get(cand) as unknown as ExistingBoardRow | undefined;
     if (row) return row;
   }
@@ -86,7 +88,9 @@ function findExistingBoardForTask(
   if (!isEditIntent) return undefined;
 
   const rows = db
-    .prepare('SELECT id, title, config_json FROM boards ORDER BY updated_at DESC LIMIT 20')
+    .prepare(
+      'SELECT id, title, config_json FROM boards WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 20',
+    )
     .all() as unknown as ExistingBoardRow[];
   if (rows.length === 0) return undefined;
 
@@ -139,15 +143,16 @@ function ensureCollectionDeliverablePublished(
   if (!ctx.deskBridge) return;
   if (state.deliverables.some((d) => Boolean(d.libraryItemId))) return;
   const hay = `${spec.title} ${spec.intent} ${spec.acceptanceCriteria.join(' ')}`;
-  if (
-    !/(?:保存到收藏|存入收藏|收进收藏|归档到收藏|放进收藏|保存到资料库|直接保存|collection|library)/i.test(
+  const taskKind =
+    typeof spec.metadata?.['task_kind'] === 'string' ? spec.metadata['task_kind'] : undefined;
+  const allowAnyDocFile =
+    taskKind === 'document' ||
+    /(?:保存到收藏|存入收藏|收进收藏|归档到收藏|放进收藏|保存到资料库|直接保存|collection|library|撰写|写一篇|报告|文档|整理成|markdown|\.md)/i.test(
       hay,
-    )
-  ) {
-    return;
-  }
+    );
   const candidates = [...state.writtenPaths]
     .filter((p) => !/\/result\.md$/i.test(p))
+    .filter((p) => allowAnyDocFile || /\.(?:md|pdf|docx|xlsx|pptx|csv)$/i.test(p))
     .map((p) => ({
       relPosix: p,
       score:
@@ -865,6 +870,11 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
         });
       }
 
+      const skillCatalogSection = formatSkillCatalogPrompt(discoverSkillCatalog(ctx.dataDir));
+      const effectiveSystemPrompt = skillCatalogSection
+        ? `${BUILTIN_WORKER_SYSTEM_PREFIX}\n\n${skillCatalogSection}`
+        : BUILTIN_WORKER_SYSTEM_PREFIX;
+
       const gen = await ctx.gateway.generateText({
         tier: ctx.gateway.isTierReady('deep') ? 'deep' : 'balanced',
         scenario: 'creation',
@@ -872,7 +882,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
         traceId: spec.traceId,
         runId: spec.runId,
         cacheKey: `ailora:worker:${spec.runId}:v1`,
-        system: BUILTIN_WORKER_SYSTEM_PREFIX,
+        system: effectiveSystemPrompt,
         messages,
         tools,
         maxSteps: 6,

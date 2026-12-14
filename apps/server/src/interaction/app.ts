@@ -6,6 +6,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -107,6 +108,17 @@ export interface CreateInteractionAppDeps {
   readonly dataDir?: string | undefined;
   readonly staticDir?: string | undefined;
   readonly scheduler?: RoutineScheduler | undefined;
+  readonly mcpInspect?:
+    | ((serverId: string) => Promise<{
+        readonly server_id: string;
+        readonly name: string;
+        readonly tools: ReadonlyArray<{
+          readonly name: string;
+          readonly description?: string | undefined;
+          readonly risk_tier: string;
+        }>;
+      }>)
+    | undefined;
   readonly onRunSpawned?: (() => void) | undefined;
 }
 
@@ -141,6 +153,20 @@ const CreateThreadSchema = z
   })
   .strict();
 
+const ComposerContextRefSchema = z
+  .object({
+    id: z.string().min(1).max(128),
+    kind: z.enum(['library', 'board', 'goal', 'commitment', 'file', 'snippet', 'link']),
+    title: z.string().min(1).max(200),
+    subtitle: z.string().max(240).optional(),
+    content: z.string().max(32_000).optional(),
+    url: z.string().max(2048).optional(),
+    library_item_id: z.string().max(128).optional(),
+    board_id: z.string().max(128).optional(),
+    path: z.string().max(400).optional(),
+  })
+  .strict();
+
 const PostMessageSchema = z
   .object({
     text: z.string().max(32_000).default(''),
@@ -148,6 +174,7 @@ const PostMessageSchema = z
       .array(z.object({ library_item_id: z.string().min(1).max(128) }).strict())
       .max(8)
       .optional(),
+    refs: z.array(ComposerContextRefSchema).max(12).optional(),
     client_mutation_id: z.string().min(8).max(128).optional(),
     force_durable_run: z.boolean().optional(),
     delivery_intent: DeliveryIntentSchema.optional(),
@@ -248,6 +275,7 @@ const GoalPatchSchema = z
   .object({
     title: z.string().min(1).max(160).optional(),
     subtitle: z.string().max(400).nullable().optional(),
+    notes_md: z.string().max(32_000).nullable().optional(),
     status: z.enum(['active', 'done', 'archived']).optional(),
     routine_id: z.string().min(1).nullable().optional(),
   })
@@ -815,6 +843,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       threadId: c.req.param('id'),
       text: body.text,
       attachments: body.attachments,
+      refs: body.refs,
       clientMutationId: body.client_mutation_id,
       traceId: c.get('traceId'),
       forceDurableRun: body.force_durable_run,
@@ -1340,6 +1369,11 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           .prepare('UPDATE goals SET subtitle = ?, updated_at = ? WHERE id = ?')
           .run(body.subtitle, nowIso, id);
       }
+      if (body.notes_md !== undefined) {
+        deps.db
+          .prepare('UPDATE goals SET notes_md = ?, updated_at = ? WHERE id = ?')
+          .run(body.notes_md, nowIso, id);
+      }
       if (body.status !== undefined) {
         deps.db
           .prepare('UPDATE goals SET status = ?, updated_at = ? WHERE id = ?')
@@ -1419,7 +1453,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
   app.get('/api/boards', (c) => {
     const rows = deps.db
-      .prepare('SELECT * FROM boards ORDER BY pinned_to_rail DESC, sort_order ASC, created_at ASC')
+      .prepare(
+        'SELECT * FROM boards WHERE deleted_at IS NULL ORDER BY pinned_to_rail DESC, sort_order ASC, created_at ASC',
+      )
       .all();
     return c.json({ items: rows });
   });
@@ -1467,7 +1503,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const nowIso = new Date().toISOString();
     withImmediateTx(deps.db, () => {
       const row = deps.db
-        .prepare('SELECT id, entry_library_item_id, config_json FROM boards WHERE id = ?')
+        .prepare(
+          'SELECT id, entry_library_item_id, config_json FROM boards WHERE id = ? AND deleted_at IS NULL',
+        )
         .get(id) as
         { id: string; entry_library_item_id: string | null; config_json: string } | undefined;
       if (!row) throw new AiloraError('ERR_NOT_FOUND', `Board "${id}" not found`);
@@ -1580,48 +1618,80 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     });
     deps.wsHub.flushPendingEvents();
     const rows = deps.db
-      .prepare('SELECT * FROM boards ORDER BY pinned_to_rail DESC, sort_order ASC, created_at ASC')
+      .prepare(
+        'SELECT * FROM boards WHERE deleted_at IS NULL ORDER BY pinned_to_rail DESC, sort_order ASC, created_at ASC',
+      )
       .all();
     return c.json({ items: rows });
   });
 
   app.delete('/api/boards/:id', (c) => {
     const id = c.req.param('id');
+    const permanent = c.req.query('permanent') === 'true';
     const nowIso = new Date().toISOString();
     let entryLibId: string | null = null;
     const deletedLibIds: string[] = [];
+    const purgePaths: string[] = [];
 
     withImmediateTx(deps.db, () => {
       const row = deps.db
-        .prepare('SELECT id, entry_library_item_id FROM boards WHERE id = ?')
-        .get(id) as { id: string; entry_library_item_id: string | null } | undefined;
-      if (!row) throw new AiloraError('ERR_NOT_FOUND', `Board "${id}" not found`);
+        .prepare('SELECT id, entry_library_item_id, deleted_at FROM boards WHERE id = ?')
+        .get(id) as
+        { id: string; entry_library_item_id: string | null; deleted_at: string | null } | undefined;
+      if (!row || (!permanent && row.deleted_at !== null)) {
+        throw new AiloraError('ERR_NOT_FOUND', `Board "${id}" not found`);
+      }
       entryLibId = row.entry_library_item_id;
 
       const boardHtmlPath = `library/${id}.html`;
       const linkedRows = deps.db
         .prepare(
-          `SELECT id FROM library_items
-           WHERE deleted_at IS NULL AND (id = ? OR storage_path = ?)`,
+          `SELECT id, storage_path FROM library_items
+           WHERE id = ? OR storage_path = ?`,
         )
-        .all(row.entry_library_item_id ?? '', boardHtmlPath) as Array<{ id: string }>;
+        .all(row.entry_library_item_id ?? '', boardHtmlPath) as Array<{
+        id: string;
+        storage_path: string;
+      }>;
 
-      deps.db.prepare('DELETE FROM boards WHERE id = ?').run(id);
-
-      for (const libRow of linkedRows) {
-        const libDel = deps.db
-          .prepare('UPDATE library_items SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL')
-          .run(nowIso, libRow.id);
-        if (libDel.changes > 0) {
-          deletedLibIds.push(libRow.id);
-          appendEventLog(deps.db, {
-            eventType: 'library.updated',
-            entityType: 'library_item',
-            entityId: libRow.id,
-            payload: { id: libRow.id },
-            isTombstone: true,
-            createdAt: nowIso,
-          });
+      if (permanent) {
+        deps.db.prepare('DELETE FROM boards WHERE id = ?').run(id);
+        for (const libRow of linkedRows) {
+          const libDel = deps.db.prepare('DELETE FROM library_items WHERE id = ?').run(libRow.id);
+          if (libDel.changes > 0) {
+            deletedLibIds.push(libRow.id);
+            if (libRow.storage_path) purgePaths.push(libRow.storage_path);
+            appendEventLog(deps.db, {
+              eventType: 'library.updated',
+              entityType: 'library_item',
+              entityId: libRow.id,
+              payload: { id: libRow.id, permanent: true },
+              isTombstone: true,
+              createdAt: nowIso,
+            });
+          }
+        }
+      } else {
+        deps.db
+          .prepare(
+            'UPDATE boards SET deleted_at = ?, pinned_to_rail = 0, updated_at = ? WHERE id = ?',
+          )
+          .run(nowIso, nowIso, id);
+        for (const libRow of linkedRows) {
+          const libDel = deps.db
+            .prepare('UPDATE library_items SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL')
+            .run(nowIso, libRow.id);
+          if (libDel.changes > 0) {
+            deletedLibIds.push(libRow.id);
+            appendEventLog(deps.db, {
+              eventType: 'library.updated',
+              entityType: 'library_item',
+              entityId: libRow.id,
+              payload: { id: libRow.id },
+              isTombstone: true,
+              createdAt: nowIso,
+            });
+          }
         }
       }
 
@@ -1629,16 +1699,77 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         eventType: 'board.updated',
         entityType: 'board',
         entityId: id,
-        payload: { board_id: id },
+        payload: { board_id: id, permanent },
         isTombstone: true,
+        createdAt: nowIso,
+      });
+    });
+
+    for (const relPath of purgePaths) {
+      try {
+        const safe = resolveSafeDataPath(workspaceDataDir, relPath);
+        if (existsSync(safe.absPath) && statSync(safe.absPath).isFile()) {
+          unlinkSync(safe.absPath);
+        }
+      } catch {
+        // Ignore transient cleanup failure
+      }
+    }
+
+    deps.wsHub.flushPendingEvents();
+    return c.json({
+      ok: true,
+      permanent,
+      trashed: !permanent,
+      deleted_library_item_id: entryLibId,
+      deleted_library_item_ids: deletedLibIds,
+    });
+  });
+
+  app.post('/api/boards/:id/restore', (c) => {
+    const id = c.req.param('id');
+    const nowIso = new Date().toISOString();
+    withImmediateTx(deps.db, () => {
+      const row = deps.db
+        .prepare('SELECT id, entry_library_item_id, deleted_at FROM boards WHERE id = ?')
+        .get(id) as
+        { id: string; entry_library_item_id: string | null; deleted_at: string | null } | undefined;
+      if (!row) throw new AiloraError('ERR_NOT_FOUND', `Board "${id}" not found`);
+
+      deps.db
+        .prepare('UPDATE boards SET deleted_at = NULL, updated_at = ? WHERE id = ?')
+        .run(nowIso, id);
+
+      const boardHtmlPath = `library/${id}.html`;
+      const linkedRows = deps.db
+        .prepare(
+          `SELECT id FROM library_items
+           WHERE deleted_at IS NOT NULL AND (id = ? OR storage_path = ?)`,
+        )
+        .all(row.entry_library_item_id ?? '', boardHtmlPath) as Array<{ id: string }>;
+      for (const libRow of linkedRows) {
+        deps.db.prepare('UPDATE library_items SET deleted_at = NULL WHERE id = ?').run(libRow.id);
+        appendEventLog(deps.db, {
+          eventType: 'library.updated',
+          entityType: 'library_item',
+          entityId: libRow.id,
+          payload: { id: libRow.id, restored: true },
+          createdAt: nowIso,
+        });
+      }
+
+      appendEventLog(deps.db, {
+        eventType: 'board.updated',
+        entityType: 'board',
+        entityId: id,
+        payload: { board_id: id, restored: true },
         createdAt: nowIso,
       });
     });
     deps.wsHub.flushPendingEvents();
     return c.json({
       ok: true,
-      deleted_library_item_id: entryLibId,
-      deleted_library_item_ids: deletedLibIds,
+      board: deps.db.prepare('SELECT * FROM boards WHERE id = ?').get(id),
     });
   });
 
@@ -1649,6 +1780,119 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       )
       .all();
     return c.json({ items: rows });
+  });
+
+  app.get('/api/library/trash', (c) => {
+    const retentionDays = 30;
+    const nowMs = Date.now();
+    const retentionMs = retentionDays * 24 * 60 * 60 * 1000;
+
+    const libRows = deps.db
+      .prepare(
+        'SELECT * FROM library_items WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT 100',
+      )
+      .all() as Array<Record<string, unknown> & { id: string; deleted_at: string }>;
+    const boardRows = deps.db
+      .prepare(
+        'SELECT * FROM boards WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT 100',
+      )
+      .all() as Array<
+      Record<string, unknown> & {
+        id: string;
+        deleted_at: string;
+        entry_library_item_id: string | null;
+      }
+    >;
+
+    const boardByLibId = new Map<string, (typeof boardRows)[number]>();
+    for (const b of boardRows) {
+      if (b.entry_library_item_id) boardByLibId.set(b.entry_library_item_id, b);
+    }
+
+    const withRetention = <T extends { deleted_at: string }>(row: T) => {
+      const deletedMs = Date.parse(row.deleted_at) || nowMs;
+      const expiresAtMs = deletedMs + retentionMs;
+      const daysRemaining = Math.max(0, Math.ceil((expiresAtMs - nowMs) / (24 * 60 * 60 * 1000)));
+      return {
+        ...row,
+        expires_at: new Date(expiresAtMs).toISOString(),
+        days_remaining: daysRemaining,
+      };
+    };
+
+    const linkedLibIds = new Set(
+      boardRows.map((b) => b.entry_library_item_id).filter((id): id is string => Boolean(id)),
+    );
+    const items = libRows
+      .filter((row) => !linkedLibIds.has(row.id) && !boardByLibId.has(row.id))
+      .map(withRetention);
+    const boards = boardRows.map(withRetention);
+
+    return c.json({
+      retention_days: retentionDays,
+      total_count: items.length + boards.length,
+      items,
+      boards,
+    });
+  });
+
+  app.post('/api/library/trash/empty', (c) => {
+    const nowIso = new Date().toISOString();
+    const purgePaths: string[] = [];
+    let purgedCount = 0;
+
+    withImmediateTx(deps.db, () => {
+      const libRows = deps.db
+        .prepare('SELECT id, storage_path FROM library_items WHERE deleted_at IS NOT NULL')
+        .all() as Array<{ id: string; storage_path: string }>;
+      const boardRows = deps.db
+        .prepare('SELECT id FROM boards WHERE deleted_at IS NOT NULL')
+        .all() as Array<{ id: string }>;
+
+      if (boardRows.length > 0) {
+        deps.db.prepare('DELETE FROM boards WHERE deleted_at IS NOT NULL').run();
+      }
+      if (libRows.length > 0) {
+        deps.db.prepare('DELETE FROM library_items WHERE deleted_at IS NOT NULL').run();
+      }
+
+      for (const lr of libRows) {
+        if (lr.storage_path) purgePaths.push(lr.storage_path);
+        appendEventLog(deps.db, {
+          eventType: 'library.updated',
+          entityType: 'library_item',
+          entityId: lr.id,
+          payload: { id: lr.id, purged: true },
+          isTombstone: true,
+          createdAt: nowIso,
+        });
+      }
+      for (const br of boardRows) {
+        appendEventLog(deps.db, {
+          eventType: 'board.updated',
+          entityType: 'board',
+          entityId: br.id,
+          payload: { board_id: br.id, purged: true },
+          isTombstone: true,
+          createdAt: nowIso,
+        });
+      }
+      purgedCount = libRows.length + boardRows.length;
+    });
+
+    for (const relPath of purgePaths) {
+      try {
+        const safe = resolveSafeDataPath(workspaceDataDir, relPath);
+        if (existsSync(safe.absPath) && statSync(safe.absPath).isFile()) {
+          unlinkSync(safe.absPath);
+        }
+      } catch {
+        // Ignore transient cleanup failure
+      }
+    }
+
+    deps.wsHub.flushPendingEvents();
+    return c.json({ ok: true, purged: purgedCount });
   });
 
   app.post('/api/library/upload', async (c) => {
@@ -1775,7 +2019,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
     // Fallback for deliverables created by SOP runs where content lives in a board or assistant message
     const board = deps.db
-      .prepare('SELECT config_json FROM boards WHERE entry_library_item_id = ?')
+      .prepare(
+        'SELECT config_json FROM boards WHERE entry_library_item_id = ? AND deleted_at IS NULL',
+      )
       .get(id) as { config_json: string } | undefined;
     if (board) {
       try {
@@ -1888,41 +2134,128 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
   app.delete('/api/library/:id', (c) => {
     const id = c.req.param('id');
+    const permanent = c.req.query('permanent') === 'true';
     const nowIso = new Date().toISOString();
+    let purgePath: string | null = null;
     withImmediateTx(deps.db, () => {
-      const res = deps.db
-        .prepare('UPDATE library_items SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL')
-        .run(nowIso, id);
-      if (res.changes === 0) {
+      const existing = deps.db
+        .prepare('SELECT id, storage_path, deleted_at FROM library_items WHERE id = ?')
+        .get(id) as { id: string; storage_path: string; deleted_at: string | null } | undefined;
+      if (!existing || (!permanent && existing.deleted_at !== null)) {
         throw new AiloraError('ERR_NOT_FOUND', `Collection item "${id}" not found`);
       }
+
       const linkedBoards = deps.db
         .prepare('SELECT id FROM boards WHERE entry_library_item_id = ?')
         .all(id) as Array<{ id: string }>;
-      if (linkedBoards.length > 0) {
-        deps.db.prepare('DELETE FROM boards WHERE entry_library_item_id = ?').run(id);
-        for (const brd of linkedBoards) {
-          appendEventLog(deps.db, {
-            eventType: 'board.updated',
-            entityType: 'board',
-            entityId: brd.id,
-            payload: { board_id: brd.id },
-            isTombstone: true,
-            createdAt: nowIso,
-          });
+
+      if (permanent) {
+        purgePath = existing.storage_path;
+        if (linkedBoards.length > 0) {
+          deps.db.prepare('DELETE FROM boards WHERE entry_library_item_id = ?').run(id);
+          for (const brd of linkedBoards) {
+            appendEventLog(deps.db, {
+              eventType: 'board.updated',
+              entityType: 'board',
+              entityId: brd.id,
+              payload: { board_id: brd.id, permanent: true },
+              isTombstone: true,
+              createdAt: nowIso,
+            });
+          }
+        }
+        deps.db.prepare('DELETE FROM library_items WHERE id = ?').run(id);
+      } else {
+        deps.db
+          .prepare('UPDATE library_items SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL')
+          .run(nowIso, id);
+        if (linkedBoards.length > 0) {
+          deps.db
+            .prepare(
+              'UPDATE boards SET deleted_at = ?, pinned_to_rail = 0, updated_at = ? WHERE entry_library_item_id = ? AND deleted_at IS NULL',
+            )
+            .run(nowIso, nowIso, id);
+          for (const brd of linkedBoards) {
+            appendEventLog(deps.db, {
+              eventType: 'board.updated',
+              entityType: 'board',
+              entityId: brd.id,
+              payload: { board_id: brd.id },
+              isTombstone: true,
+              createdAt: nowIso,
+            });
+          }
         }
       }
       appendEventLog(deps.db, {
         eventType: 'library.updated',
         entityType: 'library_item',
         entityId: id,
-        payload: { id },
+        payload: { id, permanent },
         isTombstone: true,
         createdAt: nowIso,
       });
     });
+
+    if (purgePath) {
+      try {
+        const safe = resolveSafeDataPath(workspaceDataDir, purgePath);
+        if (existsSync(safe.absPath) && statSync(safe.absPath).isFile()) {
+          unlinkSync(safe.absPath);
+        }
+      } catch {
+        // Ignore transient cleanup failure
+      }
+    }
+
     deps.wsHub.flushPendingEvents();
-    return c.json({ ok: true });
+    return c.json({ ok: true, permanent, trashed: !permanent });
+  });
+
+  app.post('/api/library/:id/restore', (c) => {
+    const id = c.req.param('id');
+    const nowIso = new Date().toISOString();
+    withImmediateTx(deps.db, () => {
+      const existing = deps.db.prepare('SELECT id FROM library_items WHERE id = ?').get(id) as
+        { id: string } | undefined;
+      if (!existing) {
+        throw new AiloraError('ERR_NOT_FOUND', `Collection item "${id}" not found`);
+      }
+      deps.db.prepare('UPDATE library_items SET deleted_at = NULL WHERE id = ?').run(id);
+
+      const linkedBoards = deps.db
+        .prepare('SELECT id FROM boards WHERE entry_library_item_id = ? AND deleted_at IS NOT NULL')
+        .all(id) as Array<{ id: string }>;
+      if (linkedBoards.length > 0) {
+        deps.db
+          .prepare(
+            'UPDATE boards SET deleted_at = NULL, updated_at = ? WHERE entry_library_item_id = ? AND deleted_at IS NOT NULL',
+          )
+          .run(nowIso, id);
+        for (const brd of linkedBoards) {
+          appendEventLog(deps.db, {
+            eventType: 'board.updated',
+            entityType: 'board',
+            entityId: brd.id,
+            payload: { board_id: brd.id, restored: true },
+            createdAt: nowIso,
+          });
+        }
+      }
+
+      appendEventLog(deps.db, {
+        eventType: 'library.updated',
+        entityType: 'library_item',
+        entityId: id,
+        payload: { id, restored: true },
+        createdAt: nowIso,
+      });
+    });
+    deps.wsHub.flushPendingEvents();
+    return c.json({
+      ok: true,
+      item: deps.db.prepare('SELECT * FROM library_items WHERE id = ?').get(id),
+    });
   });
 
   app.post('/api/library/:id/promote-board', (c) => {
@@ -1950,7 +2283,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
     const nowIso = new Date().toISOString();
     const existingBoard = deps.db
-      .prepare('SELECT id FROM boards WHERE entry_library_item_id = ?')
+      .prepare('SELECT id FROM boards WHERE entry_library_item_id = ? AND deleted_at IS NULL')
       .get(id) as { id: string } | undefined;
 
     if (existingBoard) {
@@ -2473,6 +2806,171 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       throw new AiloraError('ERR_NOT_FOUND', `Credential handle "${handle}" not found`);
     }
     return c.json({ ok: true, ...deps.gateway.getVaultStatus() });
+  });
+
+  type RawMcpRow = {
+    id: string;
+    name: string;
+    transport: string;
+    endpoint_or_cmd: string;
+    manifest_sha256: string;
+    allowlist_json: string;
+    tool_policies_json: string;
+    enabled: number;
+    created_at: string;
+    updated_at: string;
+  };
+  const formatMcpRow = (r: RawMcpRow) => {
+    const policies = safeJsonParse<Record<string, unknown>>(r.tool_policies_json);
+    return {
+      ...r,
+      enabled: r.enabled === 1,
+      allowlist: safeJsonParse<string[]>(r.allowlist_json),
+      auth_mode: typeof policies['auth_mode'] === 'string' ? policies['auth_mode'] : undefined,
+      policies,
+    };
+  };
+
+  app.get('/api/mcp-servers', (c) => {
+    const rows = deps.db
+      .prepare('SELECT * FROM mcp_servers ORDER BY created_at DESC')
+      .all() as RawMcpRow[];
+    return c.json({
+      items: rows.map(formatMcpRow),
+    });
+  });
+
+  app.post('/api/mcp-servers', async (c) => {
+    const body = await parseJsonRequest(
+      c,
+      z
+        .object({
+          name: z.string().min(1).max(80),
+          transport: z.enum(['streamable_http', 'stdio_sandbox']).default('streamable_http'),
+          endpoint_or_cmd: z.string().min(1).max(1024),
+          allowlist: z.array(z.string().min(1).max(200)).max(24).optional(),
+          auth_mode: z.enum(['none', 'surrogate_header', 'oauth2_pkce']).default('none'),
+          credential_handle: CredentialHandleSchema.optional(),
+          default_risk_tier: z.enum(['low', 'medium', 'high']).default('medium'),
+          manifest_sha256: z
+            .string()
+            .regex(/^[a-f0-9]{64}$/)
+            .optional(),
+        })
+        .strict(),
+    );
+
+    let derivedHosts = body.allowlist ?? [];
+    if (body.transport === 'streamable_http') {
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(body.endpoint_or_cmd);
+      } catch {
+        throw new AiloraError('ERR_VALIDATION', 'Invalid MCP HTTP endpoint URL');
+      }
+      if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+        throw new AiloraError('ERR_VALIDATION', 'MCP HTTP endpoint must use http or https');
+      }
+      if (derivedHosts.length === 0) {
+        derivedHosts = [parsedUrl.hostname.toLowerCase()];
+      }
+    }
+
+    const id = `mcp_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const nowIso = new Date().toISOString();
+    const manifestHash =
+      body.manifest_sha256 ??
+      createHash('sha256')
+        .update(`${body.transport}:${body.endpoint_or_cmd}`, 'utf8')
+        .digest('hex');
+    const policiesJson = JSON.stringify({
+      auth_mode: body.auth_mode,
+      default_risk_tier: body.default_risk_tier,
+      ...(body.credential_handle ? { credential_handles: [body.credential_handle] } : {}),
+    });
+
+    withImmediateTx(deps.db, () => {
+      deps.db
+        .prepare(
+          `INSERT INTO mcp_servers (
+             id, name, transport, endpoint_or_cmd, manifest_sha256,
+             allowlist_json, tool_policies_json, enabled, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+        )
+        .run(
+          id,
+          body.name.trim(),
+          body.transport,
+          body.endpoint_or_cmd.trim(),
+          manifestHash,
+          JSON.stringify(derivedHosts),
+          policiesJson,
+          nowIso,
+          nowIso,
+        );
+      appendAuditLog(deps.db, {
+        actor: c.get('session')?.deviceId ?? 'user',
+        plane: 'capabilities',
+        action: 'mcp.server.added',
+        targetRef: id,
+        metadata: { name: body.name.trim(), transport: body.transport },
+        timestamp: nowIso,
+      });
+    });
+
+    const created = deps.db.prepare('SELECT * FROM mcp_servers WHERE id = ?').get(id) as RawMcpRow;
+    return c.json(formatMcpRow(created), 201);
+  });
+
+  app.patch('/api/mcp-servers/:id', async (c) => {
+    const id = c.req.param('id');
+    const body = await parseJsonRequest(
+      c,
+      z
+        .object({
+          enabled: z.boolean().optional(),
+          name: z.string().min(1).max(80).optional(),
+          allowlist: z.array(z.string().min(1).max(200)).max(24).optional(),
+        })
+        .strict(),
+    );
+    const nowIso = new Date().toISOString();
+    withImmediateTx(deps.db, () => {
+      const existing = deps.db
+        .prepare('SELECT id, name, enabled, allowlist_json FROM mcp_servers WHERE id = ?')
+        .get(id) as
+        { id: string; name: string; enabled: number; allowlist_json: string } | undefined;
+      if (!existing) throw new AiloraError('ERR_NOT_FOUND', `MCP server "${id}" not found`);
+      deps.db
+        .prepare(
+          'UPDATE mcp_servers SET enabled = ?, name = ?, allowlist_json = ?, updated_at = ? WHERE id = ?',
+        )
+        .run(
+          body.enabled !== undefined ? (body.enabled ? 1 : 0) : existing.enabled,
+          body.name?.trim() ?? existing.name,
+          body.allowlist ? JSON.stringify(body.allowlist) : existing.allowlist_json,
+          nowIso,
+          id,
+        );
+    });
+    const updated = deps.db.prepare('SELECT * FROM mcp_servers WHERE id = ?').get(id) as RawMcpRow;
+    return c.json(formatMcpRow(updated));
+  });
+
+  app.delete('/api/mcp-servers/:id', (c) => {
+    const id = c.req.param('id');
+    const res = deps.db.prepare('DELETE FROM mcp_servers WHERE id = ?').run(id);
+    if (res.changes === 0) throw new AiloraError('ERR_NOT_FOUND', `MCP server "${id}" not found`);
+    return c.json({ ok: true, id });
+  });
+
+  app.post('/api/mcp-servers/:id/inspect', async (c) => {
+    const id = c.req.param('id');
+    if (!deps.mcpInspect) {
+      throw new AiloraError('ERR_INTERNAL', 'MCP runtime inspection is unavailable');
+    }
+    const result = await deps.mcpInspect(id);
+    return c.json(result);
   });
 
   app.put('/api/models/catalog', async (c) => {
@@ -3120,7 +3618,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       messages: deps.db.prepare('SELECT * FROM messages').all(),
       sparks: deps.db.prepare('SELECT * FROM sparks').all(),
       goals: deps.db.prepare('SELECT * FROM goals').all(),
-      boards: deps.db.prepare('SELECT * FROM boards').all(),
+      boards: deps.db.prepare('SELECT * FROM boards WHERE deleted_at IS NULL').all(),
       library_items: libraryWithContent,
       claims: deps.db.prepare('SELECT * FROM claims').all(),
       identity_docs: deps.db.prepare('SELECT * FROM identity_docs').all(),

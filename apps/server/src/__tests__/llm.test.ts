@@ -9,6 +9,7 @@ import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.
 import {
   ModelGateway,
   OtelGenAiAdapter,
+  StreamUtf16Buffer,
   applyProviderCacheHints,
   buildPrefixStablePrompt,
   buildProviderOptionsForRoute,
@@ -18,7 +19,9 @@ import {
   inferModelCapabilities,
   normalizeAssistantReasoningParts,
   resolveApiProtocol,
+  safeSliceUtf8Bytes,
   sanitizeMessagesForCrossProtocolSwitch,
+  sanitizeModelText,
   synthesizeProvidersV2FromStudio,
   type TierCatalog,
 } from '../llm/index.js';
@@ -810,5 +813,23 @@ describe('apps/server Gateway protocols, capability matrix, caching & scenario r
       tv.cleanup();
       db.close();
     }
+  });
+
+  it('scrubs U+FFFD replacement runes, buffers UTF-16 surrogates across stream chunks, and slices UTF-8 on codepoint boundaries', () => {
+    expect(sanitizeModelText('那个端口上开着的东\uFFFD西就值得确认一下')).toBe(
+      '那个端口上开着的东西就值得确认一下',
+    );
+    expect(sanitizeModelText('这是测试 \\uFFFD 字符串: \uFFFD', true)).toContain('\uFFFD');
+
+    const buf = new StreamUtf16Buffer();
+    const part1 = buf.push('Hello \uD83D');
+    expect(part1).toBe('Hello ');
+    const part2 = buf.push('\uDE00 东\uFFFD西');
+    const tail = buf.flush();
+    expect(`${part1}${part2}${tail}`).toBe('Hello 😀 东西');
+
+    const sliced = safeSliceUtf8Bytes(Buffer.from('你好世界', 'utf8'), 7);
+    expect(sliced).toBe('你好');
+    expect(sliced).not.toContain('\uFFFD');
   });
 });

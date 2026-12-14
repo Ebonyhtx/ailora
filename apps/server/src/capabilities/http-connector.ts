@@ -8,6 +8,21 @@ import {
   type TransportFetchFn,
 } from '../vault/index.js';
 
+function sliceUtf8Boundary(buf: Buffer, maxBytes: number): string {
+  if (maxBytes <= 0) return '';
+  if (buf.length <= maxBytes) return buf.toString('utf8');
+  let end = maxBytes;
+  let backed = 0;
+  while (end > 0 && backed < 3 && (buf[end]! & 0xc0) === 0x80) {
+    end -= 1;
+    backed += 1;
+  }
+  return buf
+    .subarray(0, end)
+    .toString('utf8')
+    .replace(/\uFFFD+$/g, '');
+}
+
 const SENSITIVE_RESPONSE_HEADERS = new Set([
   'set-cookie',
   'authorization',
@@ -126,7 +141,7 @@ export class HostHttpConnector {
     const rawText = await response.text();
     const rawBuf = Buffer.from(rawText, 'utf8');
     const truncated = rawBuf.length > maxBytes;
-    const boundedText = truncated ? rawBuf.subarray(0, maxBytes).toString('utf8') : rawText;
+    const boundedText = truncated ? sliceUtf8Boundary(rawBuf, maxBytes) : rawText;
     const redactedBody = this.options.redactor.redactString(boundedText);
 
     const sanitizedHeaders: Record<string, string> = {};

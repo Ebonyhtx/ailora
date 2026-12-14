@@ -95,12 +95,28 @@ export interface SparkRecord {
   readonly updated_at: string;
 }
 
+export type ComposerContextRefKind =
+  'library' | 'board' | 'goal' | 'commitment' | 'file' | 'snippet' | 'link';
+
+export interface ComposerContextRef {
+  readonly id: string;
+  readonly kind: ComposerContextRefKind;
+  readonly title: string;
+  readonly subtitle?: string | undefined;
+  readonly content?: string | undefined;
+  readonly url?: string | undefined;
+  readonly library_item_id?: string | undefined;
+  readonly board_id?: string | undefined;
+  readonly path?: string | undefined;
+}
+
 export interface GoalRecord {
   readonly id: string;
   readonly kind: 'tracker' | 'goal';
   readonly parent_id: string | null;
   readonly title: string;
   readonly subtitle: string | null;
+  readonly notes_md?: string | null | undefined;
   readonly status: 'active' | 'done' | 'archived';
   readonly updated_at: string;
 }
@@ -271,6 +287,47 @@ export interface LibraryItemRecord {
   readonly bytes: number;
   readonly tags_json?: string | undefined;
   readonly created_at: string;
+}
+
+export interface TrashLibraryItemRecord extends LibraryItemRecord {
+  readonly deleted_at: string;
+  readonly days_remaining: number;
+}
+
+export interface TrashBoardRecord extends BoardRecord {
+  readonly deleted_at: string;
+  readonly days_remaining: number;
+}
+
+export interface TrashListPayload {
+  readonly library_items: readonly TrashLibraryItemRecord[];
+  readonly boards: readonly TrashBoardRecord[];
+  readonly retention_days: number;
+}
+
+export interface McpToolInfo {
+  readonly name: string;
+  readonly description?: string | undefined;
+  readonly risk_tier: string;
+}
+
+export interface McpServerRecord {
+  readonly id: string;
+  readonly name: string;
+  readonly transport: 'stdio_sandbox' | 'streamable_http';
+  readonly endpoint_or_cmd: string;
+  readonly manifest_sha256: string;
+  readonly allowlist: readonly string[];
+  readonly auth_mode?: string | undefined;
+  readonly enabled: boolean;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+export interface McpInspectPayload {
+  readonly server_id: string;
+  readonly name: string;
+  readonly tools: readonly McpToolInfo[];
 }
 
 export type OfficePreviewPayload =

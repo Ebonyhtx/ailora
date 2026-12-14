@@ -21,6 +21,7 @@ import {
   generateBoardHtmlDetailed,
   sanitizeBoardHtml,
   type WorkerDeskBridge,
+  type WorkerMcpBridge,
   type WorkerSteerMessage,
 } from '../worker/index.js';
 import type { RunRow, RunStore } from './checkpointer.js';
@@ -193,9 +194,16 @@ export interface BuiltInRunWorkerOptions {
   readonly approvalGate?: ApprovalGate | undefined;
   readonly httpConnector?: HostHttpConnector | undefined;
   readonly sandboxClient?: SandboxBrokerClient | null | undefined;
+  readonly mcpManager?: WorkerMcpBridge | undefined;
   readonly deskBridge?: WorkerDeskBridge | undefined;
   readonly workerRegistry?: WorkerRegistry | undefined;
   readonly maxConcurrency?: number | undefined;
+  readonly onBeforePostRunReply?:
+    | ((ctx: { readonly run: RunRow; readonly summary: string; readonly isRoutine: boolean }) => {
+        readonly deliverToChat: boolean;
+        readonly overrideSummary?: string | undefined;
+      })
+    | undefined;
 }
 
 export function createSqliteFallbackDeskBridge(
@@ -210,7 +218,7 @@ export function createSqliteFallbackDeskBridge(
       const existing = input.boardId
         ? (db
             .prepare(
-              'SELECT id, slug, title, entry_library_item_id, config_json FROM boards WHERE id = ?',
+              'SELECT id, slug, title, entry_library_item_id, config_json FROM boards WHERE id = ? AND deleted_at IS NULL',
             )
             .get(input.boardId) as
             | {
@@ -840,6 +848,7 @@ export class BuiltInRunWorker {
             } as unknown as ApprovalGate),
           httpConnector: this.options?.httpConnector,
           sandboxClient: this.options?.sandboxClient ?? undefined,
+          mcpManager: this.options?.mcpManager,
           deskBridge: this.deskBridge,
           abortSignal,
           drainSteers: () => {
@@ -908,20 +917,45 @@ export class BuiltInRunWorker {
     }
 
     const isChildRun = Boolean(latestRun.parent_run_id);
+    const isRoutineRun = Boolean(run.idempotency_key?.startsWith('routine:'));
+    const isNoReplySilent = /^\s*\[NO_REPLY\]/i.test(res.summary);
+    const effectiveSummary = isNoReplySilent ? '本次巡检未见新变化，已静默记入足迹。' : res.summary;
+
     if (res.status === 'completed') {
+      if (effectiveSummary !== res.summary) {
+        withImmediateTx(this.db, () => {
+          this.db
+            .prepare('UPDATE runs SET summary_md = ?, updated_at = ? WHERE id = ?')
+            .run(effectiveSummary, nowIso, run.id);
+        });
+      }
       this.store.transitionRun(run.id, 'completed', {
         currentRound: 1,
         reason: 'worker_completed',
       });
-      if (!isChildRun) {
-        this.postRunReplyToThread(run.thread_id, run.id, res.summary, nowIso);
+      if (!isChildRun && !isNoReplySilent) {
+        const handoffDecision = this.options?.onBeforePostRunReply
+          ? this.options.onBeforePostRunReply({
+              run,
+              summary: effectiveSummary,
+              isRoutine: isRoutineRun,
+            })
+          : { deliverToChat: true };
+        if (handoffDecision.deliverToChat) {
+          this.postRunReplyToThread(
+            run.thread_id,
+            run.id,
+            handoffDecision.overrideSummary ?? effectiveSummary,
+            nowIso,
+          );
+        }
       }
     } else if (res.status === 'cancelled') {
       this.store.transitionRun(run.id, 'cancelled', { reason: 'worker_cancelled' });
     } else {
       this.store.transitionRun(run.id, 'failed', { reason: res.errorMessage ?? 'worker_failed' });
       if (!isChildRun) {
-        this.postRunReplyToThread(run.thread_id, run.id, res.summary, nowIso);
+        this.postRunReplyToThread(run.thread_id, run.id, effectiveSummary, nowIso);
       }
     }
     if (isChildRun && latestRun.parent_run_id) {
@@ -945,6 +979,72 @@ export class BuiltInRunWorker {
     nowIso = new Date().toISOString(),
   ): void {
     const msgId = `msg_${randomUUID()}`;
+    const libRows = this.db
+      .prepare(
+        `SELECT id, title, artifact_kind, mime_type, bytes
+         FROM library_items
+         WHERE source_run_id = ? AND deleted_at IS NULL
+         ORDER BY created_at ASC`,
+      )
+      .all(runId) as Array<{
+      id: string;
+      title: string;
+      artifact_kind: string;
+      mime_type: string;
+      bytes: number;
+    }>;
+    const boardRows = this.db
+      .prepare(
+        `SELECT b.id, b.title, b.entry_library_item_id, b.config_json
+         FROM boards b
+         JOIN library_items li ON li.id = b.entry_library_item_id
+         WHERE li.source_run_id = ? AND b.deleted_at IS NULL AND li.deleted_at IS NULL
+         ORDER BY b.created_at ASC`,
+      )
+      .all(runId) as Array<{
+      id: string;
+      title: string;
+      entry_library_item_id: string | null;
+      config_json: string;
+    }>;
+
+    const boardEntryLibIds = new Set(
+      boardRows
+        .map((b) => b.entry_library_item_id)
+        .filter((v): v is string => typeof v === 'string' && v.length > 0),
+    );
+    const blocks = boardRows.map((b) => {
+      let summary: string | undefined;
+      try {
+        const cfg = JSON.parse(b.config_json) as Record<string, unknown>;
+        if (typeof cfg['summary'] === 'string' && cfg['summary'].trim()) {
+          summary = cfg['summary'].trim();
+        }
+      } catch {
+        // ignore malformed config_json
+      }
+      return {
+        type: 'board_preview',
+        board_id: b.id,
+        title: b.title,
+        ...(summary ? { summary } : {}),
+      };
+    });
+    const attachments = libRows
+      .filter((li) => !boardEntryLibIds.has(li.id))
+      .map((li) => ({
+        library_item_id: li.id,
+        title: li.title,
+        mime_type: li.mime_type,
+        artifact_kind: li.artifact_kind,
+        bytes: li.bytes,
+      }));
+    const contentPayload = {
+      text,
+      ...(attachments.length > 0 ? { attachments } : {}),
+      ...(blocks.length > 0 ? { blocks } : {}),
+    };
+
     withImmediateTx(this.db, () => {
       this.db
         .prepare(
@@ -952,7 +1052,7 @@ export class BuiltInRunWorker {
              id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at
            ) VALUES (?, ?, 'ailora', ?, NULL, ?, 1, ?)`,
         )
-        .run(msgId, threadId, JSON.stringify({ text }), runId, nowIso);
+        .run(msgId, threadId, JSON.stringify(contentPayload), runId, nowIso);
       this.db
         .prepare('INSERT INTO messages_fts (message_id, thread_id, body_text) VALUES (?, ?, ?)')
         .run(msgId, threadId, text);

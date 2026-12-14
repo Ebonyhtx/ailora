@@ -1,6 +1,6 @@
-import { existsSync, readdirSync, rmSync, statSync, statfsSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync, statSync, statfsSync, unlinkSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
-import { join } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { appendAuditLog, withImmediateTx } from '../db/index.js';
 import type { ClaimRow } from './claims.js';
 
@@ -25,6 +25,8 @@ export interface HousekeepingReport {
   readonly demotedCoreClaims: number;
   readonly cleanedStreams: number;
   readonly cleanedInvites: number;
+  readonly purgedTrashItems: number;
+  readonly scrubbedLegacyMessages: number;
   readonly deletedTaskDirs: number;
   readonly deletedLogFiles: number;
   readonly clearedCacheEntries: number;
@@ -89,14 +91,17 @@ export function runNightlyHousekeeping(input: {
   readonly dataDir: string;
   readonly nowMs?: number | undefined;
   readonly taskTtlMs?: number | undefined;
+  readonly trashRetentionMs?: number | undefined;
   readonly maxCoreClaims?: number | undefined;
   readonly diskUsedRatioFn?: StatFsRatioFn | undefined;
 }): HousekeepingReport {
   const nowMs = input.nowMs ?? Date.now();
   const nowIso = new Date(nowMs).toISOString();
   const taskTtlMs = input.taskTtlMs ?? 7 * 24 * 60 * 60 * 1000;
+  const trashRetentionMs = input.trashRetentionMs ?? 30 * 24 * 60 * 60 * 1000;
   const maxCoreClaims = Math.max(10, input.maxCoreClaims ?? 35);
   const staleCutoffIso = new Date(nowMs - taskTtlMs).toISOString();
+  const trashCutoffIso = new Date(nowMs - trashRetentionMs).toISOString();
   const stuckStreamCutoffIso = new Date(nowMs - 10 * 60 * 1000).toISOString();
   const staleInviteCutoffIso = new Date(nowMs - 24 * 60 * 60 * 1000).toISOString();
 
@@ -251,6 +256,34 @@ export function runNightlyHousekeeping(input: {
       )
       .run(nowIso, stuckStreamCutoffIso);
 
+    // Scrub stray single relay replacement chars (`U+FFFD`) between intact characters in stored messages
+    let scrubbedLegacyMessages = 0;
+    const brokenMsgRows = input.db
+      .prepare(
+        `SELECT id, content_json FROM messages WHERE role = 'ailora' AND instr(content_json, char(65533)) > 0`,
+      )
+      .all() as Array<{ id: string; content_json: string }>;
+    for (const msg of brokenMsgRows) {
+      const cleaned = msg.content_json.replace(
+        /([\u4e00-\u9fffA-Za-z0-9])\uFFFD([\u4e00-\u9fffA-Za-z0-9])/g,
+        '$1$2',
+      );
+      if (cleaned !== msg.content_json) {
+        input.db.prepare('UPDATE messages SET content_json = ? WHERE id = ?').run(cleaned, msg.id);
+        scrubbedLegacyMessages += 1;
+        try {
+          const parsed = JSON.parse(cleaned) as { text?: string };
+          if (typeof parsed.text === 'string') {
+            input.db
+              .prepare('UPDATE messages_fts SET body_text = ? WHERE message_id = ?')
+              .run(parsed.text, msg.id);
+          }
+        } catch {
+          // Ignore malformed message JSON cleanly
+        }
+      }
+    }
+
     // Expire overdue pending invites and prune old expired/revoked pairing records (>24h)
     const inviteExpireRes = input.db
       .prepare(
@@ -266,6 +299,28 @@ export function runNightlyHousekeeping(input: {
       )
       .run(staleInviteCutoffIso);
 
+    // Purge 30-day expired Trash entries (`library_items` + `boards`) inside the same immediate tx
+    const expiredTrashItems = input.db
+      .prepare(
+        'SELECT id, storage_path FROM library_items WHERE deleted_at IS NOT NULL AND deleted_at <= ?',
+      )
+      .all(trashCutoffIso) as Array<{ id: string; storage_path: string }>;
+    const expiredTrashBoards = input.db
+      .prepare('SELECT id FROM boards WHERE deleted_at IS NOT NULL AND deleted_at <= ?')
+      .all(trashCutoffIso) as Array<{ id: string }>;
+
+    if (expiredTrashBoards.length > 0) {
+      input.db
+        .prepare('DELETE FROM boards WHERE deleted_at IS NOT NULL AND deleted_at <= ?')
+        .run(trashCutoffIso);
+    }
+    if (expiredTrashItems.length > 0) {
+      input.db
+        .prepare('DELETE FROM library_items WHERE deleted_at IS NOT NULL AND deleted_at <= ?')
+        .run(trashCutoffIso);
+    }
+    const purgedTrashItems = expiredTrashItems.length + expiredTrashBoards.length;
+
     appendAuditLog(input.db, {
       actor: 'system:housekeeper',
       plane: 'steward',
@@ -278,6 +333,7 @@ export function runNightlyHousekeeping(input: {
         demoted_core: demotedCoreClaims,
         cleaned_streams: Number(streamRes.changes),
         cleaned_invites: Number(inviteExpireRes.changes) + Number(inviteDeleteRes.changes),
+        purged_trash_items: purgedTrashItems,
       },
       timestamp: nowIso,
     });
@@ -290,8 +346,29 @@ export function runNightlyHousekeeping(input: {
       demotedCoreClaims,
       cleanedStreams: Number(streamRes.changes),
       cleanedInvites: Number(inviteExpireRes.changes) + Number(inviteDeleteRes.changes),
+      purgedTrashItems,
+      scrubbedLegacyMessages,
+      expiredTrashStoragePaths: expiredTrashItems.map((row) => row.storage_path),
     };
   });
+
+  // Unlink expired trashed disk artifacts strictly inside `$DATA_DIR/library/`
+  const libRoot = resolve(input.dataDir, 'library');
+  for (const relPath of dbStats.expiredTrashStoragePaths) {
+    if (!relPath) continue;
+    try {
+      const candidate = resolve(input.dataDir, relPath.replace(/^\/+/, ''));
+      if (
+        candidate.startsWith(libRoot + sep) &&
+        existsSync(candidate) &&
+        statSync(candidate).isFile()
+      ) {
+        unlinkSync(candidate);
+      }
+    } catch {
+      // Ignore transient unlink failures cleanly
+    }
+  }
 
   // WAL truncate & query planner optimization outside transaction (`docs/13` Section 2)
   input.db.exec('PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;');
@@ -356,6 +433,8 @@ export function runNightlyHousekeeping(input: {
     demotedCoreClaims: dbStats.demotedCoreClaims,
     cleanedStreams: dbStats.cleanedStreams,
     cleanedInvites: dbStats.cleanedInvites,
+    purgedTrashItems: dbStats.purgedTrashItems,
+    scrubbedLegacyMessages: dbStats.scrubbedLegacyMessages,
     deletedTaskDirs,
     deletedLogFiles,
     clearedCacheEntries,

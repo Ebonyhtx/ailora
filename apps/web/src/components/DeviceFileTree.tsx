@@ -13,7 +13,7 @@ import {
 import { ailoraApi } from '../lib/api.js';
 import type { CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
-import type { FsEntryRecord, FsFilePreview } from '../lib/types.js';
+import type { ComposerContextRef, FsEntryRecord, FsFilePreview } from '../lib/types.js';
 
 function formatBytesHuman(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -23,7 +23,7 @@ function formatBytesHuman(bytes: number): string {
 
 export interface DeviceFileTreeProps {
   readonly copy: CopyBundle;
-  readonly onCiteFile: (text: string) => void;
+  readonly onCiteFile: (ref: string | ComposerContextRef) => void;
 }
 
 export function DeviceFileTree({ copy, onCiteFile }: DeviceFileTreeProps) {
@@ -253,7 +253,18 @@ export function DeviceFileTree({ copy, onCiteFile }: DeviceFileTreeProps) {
                   ) : null}
                   <button
                     type="button"
-                    onClick={() => onCiteFile(`> 设备文件 \`${preview.path}\`：\n`)}
+                    onClick={() =>
+                      onCiteFile({
+                        id: `file:${preview.path}`,
+                        kind: 'file',
+                        title: preview.name,
+                        subtitle: preview.path,
+                        path: preview.path,
+                        ...(preview.kind === 'text' && preview.content
+                          ? { content: preview.content.slice(0, 8000) }
+                          : {}),
+                      })
+                    }
                     className="inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs border-0 cursor-pointer"
                     style={{
                       background: 'var(--ailora-surface-subtle)',
@@ -276,7 +287,11 @@ export function DeviceFileTree({ copy, onCiteFile }: DeviceFileTreeProps) {
                 preview.mime_type.startsWith('video/') &&
                 preview.raw_url ? (
                 <div className="collection-stage p-2">
-                  <video src={preview.raw_url} controls className="w-full rounded-xl" />
+                  <video
+                    src={preview.raw_url}
+                    controls
+                    className="block mx-auto max-w-full max-h-[58dvh] rounded-xl"
+                  />
                 </div>
               ) : isMarkdownPreview && !rawCodeMode ? (
                 <div className="ailora-serif text-[15.5px] leading-[1.8]">

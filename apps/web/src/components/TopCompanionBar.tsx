@@ -556,8 +556,8 @@ export function TopCompanionBar({
                 onClick={() => void handleCreateBranch()}
                 className="w-full flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium border-0 cursor-pointer transition-opacity disabled:opacity-50"
                 style={{
-                  background: 'var(--ailora-accent-seal)',
-                  color: 'var(--ailora-accent-seal-ink)',
+                  background: 'var(--ailora-accent-ink)',
+                  color: 'var(--ailora-user-bubble-ink)',
                 }}
               >
                 <Plus size={14} aria-hidden="true" />

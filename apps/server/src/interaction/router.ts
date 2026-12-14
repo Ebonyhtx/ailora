@@ -17,7 +17,7 @@ import {
   type ModelCapabilities,
   type ModelGateway,
 } from '../llm/index.js';
-import type { RunRow, RunStore } from '../orchestrator/index.js';
+import { HybridRouter, type RunRow, type RunStore } from '../orchestrator/index.js';
 import {
   ThreadCompactor,
   loadCharacterState,
@@ -38,6 +38,18 @@ export interface MessageAttachmentRef {
   readonly bytes: number;
 }
 
+export interface ComposerContextRef {
+  readonly id: string;
+  readonly kind: 'library' | 'board' | 'goal' | 'commitment' | 'file' | 'snippet' | 'link';
+  readonly title: string;
+  readonly subtitle?: string | undefined;
+  readonly content?: string | undefined;
+  readonly url?: string | undefined;
+  readonly library_item_id?: string | undefined;
+  readonly board_id?: string | undefined;
+  readonly path?: string | undefined;
+}
+
 export interface MessageRow {
   readonly id: string;
   readonly thread_id: string;
@@ -53,6 +65,7 @@ export interface HandleTurnInput {
   readonly threadId: string;
   readonly text: string;
   readonly attachments?: readonly { readonly library_item_id: string }[] | undefined;
+  readonly refs?: readonly ComposerContextRef[] | undefined;
   readonly clientMutationId?: string | undefined;
   readonly traceId?: string | undefined;
   readonly forceDurableRun?: boolean | undefined;
@@ -85,6 +98,7 @@ const AILORA_SELF_KNOWLEDGE_CONTRACT = [
   '5. `present_question`: Show ONE calm structured slip (1-4 mixed `single_select`, `multi_select`, `text`, or `theme` questions) appearing cleanly right below your reply. Always provide >=2 concrete options for choice questions and avoid redundant slips.',
   '6. `dispatch_worker`: Hand off real multi-step deliverables ONLY — use `task_kind="document"` for Collection articles/essays/reports/notes (saves `.md` ONLY into Collection, never builds HTML apps or boards), `task_kind="interactive_app"` ONLY when the user explicitly requests an interactive webpage/tool/calculator/widget/board (`画板`/`应用`), `task_kind="research"`, or `task_kind="avatar_pack"`.',
   '7. `steer_worker` & `inspect_worker`: Pass live mid-flight updates/cancellations to running tasks, or inspect active/recent runs, Watch goals, Commitments, and Collection items read-only.',
+  '8. `read_webpage` & `manage_collection_trash`: When the user shares a public URL or asks whether you can read a webpage, call `read_webpage` directly instead of saying you lack web access. When the user asks to recover a deleted file or app from Collection, call `manage_collection_trash` (`list` / `restore`).',
   '',
   '## Conduct:',
   '- Never expose raw internal jargon (SQLite, Vault, cred://, Router, Steward, Outbox, Prompt Cache, WorkerAdapter) in user replies.',
@@ -199,25 +213,6 @@ function isConversationalStopIntent(text: string): boolean {
   );
 }
 
-function classifyTurnMode(
-  text: string,
-  forceDurable?: boolean,
-): 'spark' | 'durable_run' | 'direct' {
-  if (forceDurable) return 'durable_run';
-  const trimmed = text.trim();
-  if (/^(?:\/spark\s+|记一下[:：\s]*)/i.test(trimmed)) {
-    return 'spark';
-  }
-  if (
-    /^(?:\/run\s+|我要创建一个应用(?:关于)?|创建一个应用|帮我(?:在后台|自动|调研并整理|加一个?画板|建一个?画板|新建画板|创建画板|加一个?应用|建一个?应用)|Help me create (?:a board|an app))/i.test(
-      trimmed,
-    )
-  ) {
-    return 'durable_run';
-  }
-  return 'direct';
-}
-
 function formatUserLocalTime(
   timezoneRaw: string | undefined,
   localeRaw: string | undefined,
@@ -286,20 +281,42 @@ function resolveAttachmentMetaList(
   return results;
 }
 
+function buildContextRefsTextBlock(refs: readonly ComposerContextRef[] | undefined): string {
+  if (!refs || refs.length === 0) return '';
+  return refs
+    .map((ref) => {
+      const attrs = [
+        `kind="${ref.kind}"`,
+        `title="${ref.title.replace(/["\r\n]/g, ' ').slice(0, 120)}"`,
+        ...(ref.subtitle ? [`meta="${ref.subtitle.replace(/["\r\n]/g, ' ').slice(0, 140)}"`] : []),
+        ...(ref.url ? [`url="${ref.url.replace(/["\r\n]/g, '')}"`] : []),
+        ...(ref.path ? [`path="${ref.path.replace(/["\r\n]/g, '')}"`] : []),
+        ...(ref.library_item_id ? [`library_item_id="${ref.library_item_id}"`] : []),
+        ...(ref.board_id ? [`board_id="${ref.board_id}"`] : []),
+      ].join(' ');
+      const body = ref.content ? `\n${ref.content.slice(0, 16_000)}\n` : '';
+      return `<attached_context_ref ${attrs}>${body}</attached_context_ref>`;
+    })
+    .join('\n');
+}
+
 function buildUserContentParts(
   db: DatabaseSync,
   dataDir: string,
   text: string,
   attachments: readonly MessageAttachmentRef[] | undefined,
   capabilities?: Required<ModelCapabilities> | undefined,
+  refs?: readonly ComposerContextRef[] | undefined,
 ): string | UserContent {
+  const refsPrefix = buildContextRefsTextBlock(refs);
+  const fullText = [refsPrefix, text].filter(Boolean).join('\n\n');
   if (!attachments || attachments.length === 0) {
-    return text;
+    return fullText;
   }
 
   const parts: Exclude<UserContent, string> = [];
-  if (text.trim()) {
-    parts.push({ type: 'text', text });
+  if (fullText.trim()) {
+    parts.push({ type: 'text', text: fullText });
   }
 
   for (const att of attachments) {
@@ -379,7 +396,7 @@ function buildUserContentParts(
     }
   }
 
-  return parts.length > 0 ? parts : text;
+  return parts.length > 0 ? parts : fullText;
 }
 
 function buildLiveWorkspaceSnapshot(db: DatabaseSync): string {
@@ -399,7 +416,9 @@ function buildLiveWorkspaceSnapshot(db: DatabaseSync): string {
     )
     .all() as Array<{ id: string; title: string; cron_expr: string }>;
   const boards = db
-    .prepare('SELECT id, title, pinned_to_rail FROM boards ORDER BY updated_at DESC LIMIT 15')
+    .prepare(
+      'SELECT id, title, pinned_to_rail FROM boards WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 15',
+    )
     .all() as Array<{ id: string; title: string; pinned_to_rail: number }>;
   const libItems = db
     .prepare(
@@ -538,15 +557,35 @@ function loadPrefixContextFromDb(
   const historyTextLines: string[] = [];
 
   for (const row of historyRows) {
-    const parsed = safeJsonParse<{ text?: string; attachments?: MessageAttachmentRef[] }>(
-      row.content_json,
-    );
+    const parsed = safeJsonParse<{
+      text?: string;
+      attachments?: MessageAttachmentRef[];
+      refs?: ComposerContextRef[];
+    }>(row.content_json);
     const txt = (parsed.text ?? '').trim();
-    if (!txt && (!parsed.attachments || parsed.attachments.length === 0)) continue;
+    const refsList = Array.isArray(parsed.refs) ? parsed.refs : undefined;
+    if (
+      !txt &&
+      (!parsed.attachments || parsed.attachments.length === 0) &&
+      (!refsList || refsList.length === 0)
+    ) {
+      continue;
+    }
 
-    historyTextLines.push(`${row.role === 'user' ? 'User' : 'Ailora'}: ${txt}`);
+    const refSummary =
+      refsList && refsList.length > 0
+        ? `${refsList.map((r) => `[引用:${r.title}]`).join(' ')} `
+        : '';
+    historyTextLines.push(`${row.role === 'user' ? 'User' : 'Ailora'}: ${refSummary}${txt}`);
     if (row.role === 'user') {
-      const content = buildUserContentParts(db, dataDir, txt, parsed.attachments, capabilities);
+      const content = buildUserContentParts(
+        db,
+        dataDir,
+        txt,
+        parsed.attachments,
+        capabilities,
+        refsList,
+      );
       modelMessages.push({ role: 'user', content });
     } else {
       modelMessages.push({ role: 'assistant', content: txt });
@@ -556,6 +595,12 @@ function loadPrefixContextFromDb(
   const localTimeStr = formatUserLocalTime(userState?.timezone, userState?.locale);
   const workspaceSnapshot = buildLiveWorkspaceSnapshot(db);
   const recalled = steward.recallClaims({ query, limit: 6 }).map((item) => item.claim.text);
+  const alignRow = db
+    .prepare("SELECT value FROM system_meta WHERE key = 'alignment_synthesis_v1'")
+    .get() as { value: string } | undefined;
+  const alignNote = alignRow?.value?.trim()
+    ? `\n\n## Alignment Notes (Inferred)\n${alignRow.value.trim()}`
+    : '';
 
   const pinnedCoreMemory = memoryDoc.trim()
     ? memoryDoc.trim().slice(0, 6000)
@@ -563,7 +608,8 @@ function loadPrefixContextFromDb(
 
   const promptParts = buildPrefixStablePrompt({
     systemContract: AILORA_SELF_KNOWLEDGE_CONTRACT,
-    characterPersona: `${identityDoc}\n${soulDoc}`.trim() || 'Ailora quiet desk companion.',
+    characterPersona:
+      `${identityDoc}\n${soulDoc}${alignNote}`.trim() || 'Ailora quiet desk companion.',
     toolSchemasJson,
     pinnedCoreMemory,
     threadSummary: summaryRow?.summary_md,
@@ -609,6 +655,8 @@ export class DualModeTurnRouter {
   private readonly threadTurnLocks = new Map<string, Promise<void>>();
   private runtimeDataDir: string;
   private runtimeProjector?: IdentityAndMarkdownProjector | undefined;
+  private capabilityBridge?: CapabilityBridge | undefined;
+  private readonly hybridRouter: HybridRouter;
   private readonly compactor: ThreadCompactor;
   private donePresenceTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -628,7 +676,8 @@ export class DualModeTurnRouter {
   ) {
     this.runtimeDataDir = options?.dataDir ?? mkdtempSync(join(tmpdir(), 'ailora-router-data-'));
     this.runtimeProjector = options?.projector;
-    void options?.capabilityBridge;
+    this.capabilityBridge = options?.capabilityBridge;
+    this.hybridRouter = new HybridRouter(gateway);
     this.compactor = options?.compactor ?? new ThreadCompactor(db, gateway);
   }
 
@@ -639,7 +688,7 @@ export class DualModeTurnRouter {
   }): void {
     if (ctx.dataDir) this.runtimeDataDir = ctx.dataDir;
     if (ctx.projector) this.runtimeProjector = ctx.projector;
-    void ctx.capabilityBridge;
+    if (ctx.capabilityBridge) this.capabilityBridge = ctx.capabilityBridge;
   }
 
   getActiveStreamSnapshot(threadId: string): {
@@ -686,8 +735,9 @@ export class DualModeTurnRouter {
   async handleUserTurn(input: HandleTurnInput): Promise<HandleTurnOutcome> {
     const cleanText = input.text.trim();
     const resolvedAttachments = resolveAttachmentMetaList(this.db, input.attachments);
-    if (!cleanText && resolvedAttachments.length === 0) {
-      throw new AiloraError('ERR_VALIDATION', 'Message text or attachment is required');
+    const resolvedRefs = Array.isArray(input.refs) ? input.refs.slice(0, 12) : [];
+    if (!cleanText && resolvedAttachments.length === 0 && resolvedRefs.length === 0) {
+      throw new AiloraError('ERR_VALIDATION', 'Message text, reference, or attachment is required');
     }
 
     const threadRow = this.db
@@ -713,7 +763,11 @@ export class DualModeTurnRouter {
     const userCreatedAt = new Date().toISOString();
     const traceId = input.traceId ?? `tr_${randomUUID()}`;
     const displayFallbackText =
-      cleanText || resolvedAttachments.map((a) => `[${a.title}]`).join(' ');
+      cleanText ||
+      [
+        ...resolvedRefs.map((r) => `[${r.title}]`),
+        ...resolvedAttachments.map((a) => `[${a.title}]`),
+      ].join(' ');
 
     const userMsg = this.insertMessage(
       input.threadId,
@@ -721,6 +775,7 @@ export class DualModeTurnRouter {
       {
         text: cleanText,
         ...(resolvedAttachments.length > 0 ? { attachments: resolvedAttachments } : {}),
+        ...(resolvedRefs.length > 0 ? { refs: resolvedRefs } : {}),
       },
       {
         clientMutationId: input.clientMutationId,
@@ -835,9 +890,21 @@ export class DualModeTurnRouter {
       }
     }
 
-    const mode = classifyTurnMode(cleanText, input.forceDurableRun);
+    const routeDecision = input.forceDurableRun
+      ? {
+          stage: 'L0_deterministic' as const,
+          action: 'dispatch' as const,
+          adapter: 'builtin' as const,
+        }
+      : await this.hybridRouter.routeTurn({
+          threadId: input.threadId,
+          text: displayFallbackText,
+          hasAttachments: resolvedAttachments.length > 0 || resolvedRefs.length > 0,
+          activeRunId: activeRuns[0]?.id,
+          traceId,
+        });
 
-    if (mode === 'spark') {
+    if (routeDecision.action === 'spark') {
       const sparkText =
         cleanText.replace(/^(?:\/spark\s+|记一下[:：\s]*)/i, '').trim() || displayFallbackText;
       const replyIso = nextCausalIso(userCreatedAt);
@@ -863,12 +930,18 @@ export class DualModeTurnRouter {
       };
     }
 
-    if (mode === 'durable_run') {
+    if (routeDecision.action === 'dispatch' || routeDecision.action === 'parallel_split') {
       const isBoardIntent =
         /^(?:我要创建一个应用|创建一个应用|帮我(?:加|建|做|新建|创建)一个?(?:画板|应用)|Help me create (?:a board|an app))/i.test(
           cleanText,
         );
-      const cleanIntent = cleanText.replace(/^\/run\s+/i, '');
+      const cleanIntent = (cleanText || displayFallbackText).replace(/^\/run\s+/i, '');
+      const fullIntent =
+        routeDecision.action === 'parallel_split' && routeDecision.subtasks?.length
+          ? `${cleanIntent}\n\nParallel tracks (execute via spawn_subagent and synthesize):\n${routeDecision.subtasks
+              .map((st, idx) => `${idx + 1}. ${st.title}: ${st.intent}`)
+              .join('\n')}`
+          : cleanIntent;
       const replyIso = nextCausalIso(userCreatedAt);
       const spawned = this.runStore.spawnRun(
         {
@@ -877,12 +950,13 @@ export class DualModeTurnRouter {
           trace_id: traceId,
           thread_id: input.threadId,
           session_key: `ailora:web:${input.threadId}`,
-          title: isBoardIntent
-            ? `新建应用 · ${cleanIntent.slice(0, 24)}`
-            : cleanIntent.slice(0, 64),
-          intent: cleanIntent,
-          acceptance_criteria: [],
-          mode: 'react',
+          title:
+            routeDecision.title?.trim() ||
+            (isBoardIntent ? `新建应用 · ${cleanIntent.slice(0, 24)}` : cleanIntent.slice(0, 64)),
+          intent: fullIntent,
+          acceptance_criteria: [...(routeDecision.acceptanceCriteria ?? [])],
+          mode: routeDecision.sopId ? 'sop' : 'react',
+          ...(routeDecision.sopId ? { sop_id: routeDecision.sopId } : {}),
           credential_scope: [],
           constraints: {
             max_rounds: 12,
@@ -895,13 +969,39 @@ export class DualModeTurnRouter {
         replyIso,
       );
 
+      withImmediateTx(this.db, () => {
+        if (routeDecision.adapter !== 'builtin') {
+          this.db
+            .prepare('UPDATE runs SET worker_adapter = ?, updated_at = ? WHERE id = ?')
+            .run(routeDecision.adapter, replyIso, spawned.run.id);
+        }
+        this.db
+          .prepare(
+            `INSERT INTO run_context (run_id, key, value_json, updated_at)
+             VALUES (?, 'task_meta', ?, ?)
+             ON CONFLICT(run_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+          )
+          .run(
+            spawned.run.id,
+            JSON.stringify({
+              task_kind: isBoardIntent ? 'interactive_app' : 'general',
+              route_stage: routeDecision.stage,
+              intent: fullIntent,
+              ...(routeDecision.subtasks ? { subtasks: routeDecision.subtasks } : {}),
+            }),
+            replyIso,
+          );
+      });
+
       const replyMsg = this.insertMessage(
         input.threadId,
         'ailora',
         {
           text: isBoardIntent
             ? '好，我这就去台下把应用做好，稍候放上书签栏。'
-            : '好，这件事我已记下，安安静静在台下替你推进。',
+            : routeDecision.action === 'parallel_split'
+              ? '好，这几路事情我已分别安排在台下同时推进，有进展随时记在足迹里。'
+              : '好，这件事我已记下，安安静静在台下替你推进。',
         },
         { runId: spawned.run.id, nowIso: replyIso },
       );
@@ -990,6 +1090,7 @@ export class DualModeTurnRouter {
       threadId: input.threadId,
       traceId,
       flushEvents: () => this.wsHub?.flushPendingEvents(),
+      capabilityBridge: this.capabilityBridge,
       onRunSpawned: this.onRunSpawned,
       deferCardPersistence: true,
       onDeferredCard: (card) => {
@@ -1026,6 +1127,7 @@ export class DualModeTurnRouter {
       cleanText,
       resolvedAttachments,
       routeMeta.inferred.capabilities,
+      resolvedRefs,
     );
     const context = loadPrefixContextFromDb(
       this.db,

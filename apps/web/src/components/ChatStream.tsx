@@ -21,6 +21,7 @@ import type { CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { prefersReducedMotion, THEME_OPTIONS } from '../lib/theme.js';
 import type {
+  ComposerContextRef,
   ContentBlock,
   EphemeralSlipPayload,
   InteractionQuestion,
@@ -61,6 +62,7 @@ export interface ChatStreamProps {
 interface ParsedDialogueOrSlip {
   readonly text?: string | undefined;
   readonly attachments?: readonly MessageAttachmentRef[] | undefined;
+  readonly refs?: readonly ComposerContextRef[] | undefined;
   readonly blocks?: readonly ContentBlock[] | undefined;
   readonly slip?: EphemeralSlipPayload | undefined;
 }
@@ -199,6 +201,7 @@ function InlineStreamFileCard({
     );
   }
 
+  const isDocCard = Boolean(libraryItemId && kind === 'doc');
   const canInlinePreview = Boolean(
     libraryItemId && (kind === 'table' || kind === 'slides' || kind === 'doc'),
   );
@@ -213,6 +216,61 @@ function InlineStreamFileCard({
         : kind === 'video'
           ? Film
           : FileText;
+
+  useEffect(() => {
+    if (!isDocCard || !libraryItemId || summary || (bytes !== undefined && bytes > 512_000)) {
+      return;
+    }
+    if (typeof ailoraApi?.getLibraryPreview !== 'function') return;
+    let active = true;
+    void ailoraApi
+      .getLibraryPreview(libraryItemId)
+      .then((res) => {
+        if (active && res) setPreview(res);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [bytes, isDocCard, libraryItemId, summary]);
+
+  const docExcerpt = useMemo(() => {
+    if (!preview) return { heading: undefined, body: undefined };
+    if (preview.kind === 'text') {
+      const lines = preview.text
+        .slice(0, 1400)
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l.length > 0 && !/^[-*_]{3,}$/.test(l) && !l.startsWith('```'));
+      let heading: string | undefined;
+      const bodyParts: string[] = [];
+      for (const line of lines) {
+        if (!heading && /^#{1,3}\s+/.test(line)) {
+          heading = line.replace(/^#{1,3}\s+/, '').trim();
+          continue;
+        }
+        const cleaned = line
+          .replace(/^#+\s+/, '')
+          .replace(/^>\s?/, '')
+          .replace(/\*\*([^*]+)\*\*/g, '$1')
+          .replace(/`([^`]+)`/g, '$1')
+          .trim();
+        if (cleaned) bodyParts.push(cleaned);
+        if (bodyParts.join(' ').length >= 160) break;
+      }
+      return {
+        heading,
+        body: bodyParts.join(' ').slice(0, 160) || undefined,
+      };
+    }
+    if (preview.kind === 'document') {
+      return {
+        heading: undefined,
+        body: preview.paragraphs.slice(0, 2).join(' ').slice(0, 160) || undefined,
+      };
+    }
+    return { heading: undefined, body: undefined };
+  }, [preview]);
 
   const handleToggleInlinePreview = async () => {
     if (expanded) {
@@ -232,6 +290,129 @@ function InlineStreamFileCard({
       }
     }
   };
+
+  const openItemFull = () => {
+    if (libraryItemId && onOpenAttachment) {
+      onOpenAttachment(libraryItemId);
+    } else if (rawSrc) {
+      window.open(rawSrc, '_blank', 'noopener,noreferrer');
+    }
+  };
+
+  if (isDocCard) {
+    const displayTitle =
+      docExcerpt.heading || title.replace(/\.(?:md|markdown|txt|docx?|html?)$/i, '') || title;
+    const excerptLine =
+      docExcerpt.body || summary || (isEn ? 'Open document in Collection' : '点击卡片阅读全文');
+    return (
+      <div className="w-full max-w-[420px] space-y-2">
+        <div className="deliverable-doc-card">
+          <button
+            type="button"
+            onClick={openItemFull}
+            className="w-full border-0 bg-transparent px-3.5 pt-3 pb-2.5 text-left cursor-pointer"
+          >
+            <div className="ailora-serif text-[13.5px] font-medium leading-snug text-[var(--ailora-text-primary)] line-clamp-1">
+              {displayTitle}
+            </div>
+            <div className="mt-1 text-[11.5px] leading-relaxed text-[var(--ailora-text-secondary)] line-clamp-2">
+              {excerptLine}
+            </div>
+          </button>
+          <div
+            className="px-3.5 py-2 flex items-center justify-between gap-2 text-[11px]"
+            style={{
+              background: 'var(--ailora-surface-elevated)',
+              borderTop: '1px solid var(--ailora-border-subtle)',
+            }}
+          >
+            <button
+              type="button"
+              onClick={openItemFull}
+              className="flex items-center gap-2 min-w-0 flex-1 border-0 bg-transparent p-0 text-left cursor-pointer"
+            >
+              <span
+                className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium tracking-wide"
+                style={{
+                  background: 'var(--ailora-surface-subtle)',
+                  color: 'var(--ailora-accent-indigo)',
+                }}
+              >
+                {extBadge}
+              </span>
+              <span className="truncate font-medium text-[var(--ailora-text-primary)]">
+                {title}
+              </span>
+              {bytes !== undefined ? (
+                <span className="shrink-0 text-[10.5px] text-[var(--ailora-text-muted)]">
+                  {formatCompactBytes(bytes)}
+                </span>
+              ) : null}
+            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              {canInlinePreview ? (
+                <button
+                  type="button"
+                  onClick={() => void handleToggleInlinePreview()}
+                  className="inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[10.5px] border-0 cursor-pointer"
+                  style={{
+                    background: 'var(--ailora-surface-subtle)',
+                    color: 'var(--ailora-text-secondary)',
+                  }}
+                >
+                  <span>{expanded ? (isEn ? 'Hide' : '收起') : isEn ? 'Quick' : '展开'}</span>
+                  {expanded ? (
+                    <ChevronUp size={11} aria-hidden="true" />
+                  ) : (
+                    <ChevronDown size={11} aria-hidden="true" />
+                  )}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                aria-label={isEn ? `Open ${title}` : `打开 ${title}`}
+                onClick={openItemFull}
+                className="border-0 bg-transparent p-1 cursor-pointer inline-flex items-center text-[var(--ailora-text-muted)] hover:text-[var(--ailora-text-primary)]"
+              >
+                <ExternalLink size={12} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        </div>
+        {expanded ? (
+          <div
+            className="rounded-2xl p-3 text-xs"
+            style={{
+              background: 'var(--ailora-surface-paper)',
+              border: '1px solid var(--ailora-border-subtle)',
+            }}
+          >
+            {loadingPreview ? (
+              <div className="py-4 text-center" style={{ color: 'var(--ailora-text-muted)' }}>
+                {isEn ? 'Loading preview…' : '正在展开内容…'}
+              </div>
+            ) : preview?.kind === 'document' ? (
+              <div className="space-y-1.5 max-h-52 overflow-y-auto ailora-scroll leading-relaxed text-[var(--ailora-text-primary)]">
+                {preview.paragraphs.slice(0, 8).map((p, pi) => (
+                  <p key={pi} className="m-0">
+                    {p}
+                  </p>
+                ))}
+              </div>
+            ) : preview?.kind === 'text' ? (
+              <div className="max-h-52 overflow-y-auto ailora-scroll">
+                {renderLiteraryMarkdown(preview.text.slice(0, 1800))}
+              </div>
+            ) : (
+              <div className="py-2 text-center" style={{ color: 'var(--ailora-text-muted)' }}>
+                {isEn ? 'Click card to inspect full document.' : '点击卡片即可全屏阅读。'}
+              </div>
+            )}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
 
   return (
     <div className="w-full max-w-[460px] space-y-2">
@@ -405,10 +586,12 @@ function parseContentJson(raw: string): ParsedDialogueOrSlip {
     const attachments = Array.isArray(obj.attachments)
       ? (obj.attachments as MessageAttachmentRef[])
       : undefined;
+    const refs = Array.isArray(obj.refs) ? (obj.refs as ComposerContextRef[]) : undefined;
     const blocks = Array.isArray(obj.blocks) ? (obj.blocks as ContentBlock[]) : undefined;
     return {
       text: typeof obj.text === 'string' ? obj.text : String(obj.content ?? ''),
       ...(attachments && attachments.length > 0 ? { attachments } : {}),
+      ...(refs && refs.length > 0 ? { refs } : {}),
       ...(blocks && blocks.length > 0 ? { blocks } : {}),
     };
   } catch {
@@ -934,22 +1117,46 @@ export function ChatStream({
             key={`blk-${idx}`}
             type="button"
             onClick={() => onOpenBoard?.(block.board_id)}
-            className="content-block-file-pill"
+            className="deliverable-doc-card"
           >
-            <LayoutGrid
-              size={15}
-              aria-hidden="true"
-              style={{ color: 'var(--ailora-accent-seal)' }}
-            />
-            <span className="min-w-0 flex-1 text-left">
-              <span className="block ailora-serif text-sm font-medium truncate text-[var(--ailora-text-primary)]">
+            <span className="block px-3.5 pt-3 pb-2.5 w-full">
+              <span className="block ailora-serif text-[13.5px] font-medium truncate text-[var(--ailora-text-primary)]">
                 {block.title}
               </span>
-              {block.summary ? (
-                <span className="block text-xs truncate text-[var(--ailora-text-secondary)]">
-                  {block.summary}
+              <span className="block mt-1 text-[11.5px] leading-relaxed line-clamp-2 text-[var(--ailora-text-secondary)]">
+                {block.summary ||
+                  (locale === 'en-US'
+                    ? 'Interactive app ready in your Collection.'
+                    : '可交互应用画板，点击打开使用')}
+              </span>
+            </span>
+            <span
+              className="w-full px-3.5 py-2 flex items-center justify-between gap-2 text-[11px]"
+              style={{
+                background: 'var(--ailora-surface-elevated)',
+                borderTop: '1px solid var(--ailora-border-subtle)',
+              }}
+            >
+              <span className="inline-flex items-center gap-2 min-w-0">
+                <span
+                  className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium inline-flex items-center gap-1"
+                  style={{
+                    background: 'var(--ailora-surface-subtle)',
+                    color: 'var(--ailora-accent-seal)',
+                  }}
+                >
+                  <LayoutGrid size={10} aria-hidden="true" />
+                  <span>{locale === 'en-US' ? 'APP' : '画板'}</span>
                 </span>
-              ) : null}
+                <span className="truncate font-medium text-[var(--ailora-text-primary)]">
+                  {block.title}
+                </span>
+              </span>
+              <ExternalLink
+                size={12}
+                aria-hidden="true"
+                className="shrink-0 text-[var(--ailora-text-muted)]"
+              />
             </span>
           </button>
         );
@@ -1457,6 +1664,7 @@ export function ChatStream({
     }
 
     const attachments = parsed.attachments ?? [];
+    const refs = parsed.refs ?? [];
     const blocks = parsed.blocks ?? [];
 
     /* Pure serif dialogue bubble: zero per-message avatars, copy buttons, or timestamps */
@@ -1475,6 +1683,48 @@ export function ChatStream({
           data-highlighted={highlightedMessageId === msg.id ? 'true' : undefined}
         >
           <div className="bubble-paper">
+            {refs.length > 0 ? (
+              <div className="bubble-refs-strip">
+                {refs.map((ref) => {
+                  const canOpen = Boolean(ref.library_item_id || ref.board_id || ref.url);
+                  if (ref.url && !ref.library_item_id && !ref.board_id) {
+                    return (
+                      <a
+                        key={ref.id}
+                        href={ref.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="bubble-ref-chip"
+                      >
+                        <span className="truncate font-medium">{ref.title}</span>
+                        {ref.subtitle ? (
+                          <span className="truncate max-w-[140px] opacity-75">
+                            · {ref.subtitle}
+                          </span>
+                        ) : null}
+                      </a>
+                    );
+                  }
+                  return (
+                    <button
+                      key={ref.id}
+                      type="button"
+                      disabled={!canOpen}
+                      className="bubble-ref-chip"
+                      onClick={() => {
+                        if (ref.library_item_id) onOpenAttachment?.(ref.library_item_id);
+                        else if (ref.board_id) onOpenBoard?.(ref.board_id);
+                      }}
+                    >
+                      <span className="truncate font-medium">{ref.title}</span>
+                      {ref.subtitle ? (
+                        <span className="truncate max-w-[140px] opacity-75">· {ref.subtitle}</span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
             {attachments.length > 0 ? (
               <div
                 className={

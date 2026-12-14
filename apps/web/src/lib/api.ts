@@ -213,6 +213,7 @@ export const ailoraApi = {
     input: {
       text: string;
       attachments?: ReadonlyArray<{ readonly library_item_id: string }> | undefined;
+      refs?: ReadonlyArray<import('./types.js').ComposerContextRef> | undefined;
       client_mutation_id?: string | undefined;
       force_durable_run?: boolean | undefined;
       delivery_intent?: DeliveryIntent | undefined;
@@ -286,6 +287,7 @@ export const ailoraApi = {
     input: {
       title?: string | undefined;
       subtitle?: string | null | undefined;
+      notes_md?: string | null | undefined;
       status?: 'active' | 'done' | 'archived' | undefined;
       routine_id?: string | null | undefined;
     },
@@ -416,12 +418,24 @@ export const ailoraApi = {
     });
   },
 
-  deleteBoard(id: string): Promise<{
+  deleteBoard(
+    id: string,
+    options?: { permanent?: boolean | undefined },
+  ): Promise<{
     ok: boolean;
+    trashed?: boolean | undefined;
     deleted_library_item_id?: string | null | undefined;
     deleted_library_item_ids?: readonly string[] | undefined;
   }> {
-    return requestJson(`/api/boards/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const qs = options?.permanent ? '?permanent=true' : '';
+    return requestJson(`/api/boards/${encodeURIComponent(id)}${qs}`, { method: 'DELETE' });
+  },
+
+  restoreBoard(id: string): Promise<BoardRecord> {
+    return requestJson(`/api/boards/${encodeURIComponent(id)}/restore`, {
+      method: 'POST',
+      body: '{}',
+    });
   },
 
   promoteLibraryItemToBoard(id: string): Promise<BoardRecord> {
@@ -489,8 +503,34 @@ export const ailoraApi = {
     });
   },
 
-  deleteLibraryItem(id: string): Promise<{ ok: boolean }> {
-    return requestJson(`/api/library/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  deleteLibraryItem(
+    id: string,
+    options?: { permanent?: boolean | undefined },
+  ): Promise<{ ok: boolean; trashed?: boolean | undefined }> {
+    const qs = options?.permanent ? '?permanent=true' : '';
+    return requestJson(`/api/library/${encodeURIComponent(id)}${qs}`, { method: 'DELETE' });
+  },
+
+  listLibraryTrash(): Promise<import('./types.js').TrashListPayload> {
+    return requestJson('/api/library/trash');
+  },
+
+  restoreLibraryItem(id: string): Promise<LibraryItemRecord> {
+    return requestJson(`/api/library/${encodeURIComponent(id)}/restore`, {
+      method: 'POST',
+      body: '{}',
+    });
+  },
+
+  emptyLibraryTrash(): Promise<{
+    ok: boolean;
+    deleted_library_count: number;
+    deleted_board_count: number;
+  }> {
+    return requestJson('/api/library/trash/empty', {
+      method: 'POST',
+      body: '{}',
+    });
   },
 
   listFsTree(path = '/'): Promise<{
@@ -732,6 +772,51 @@ export const ailoraApi = {
   deletePersonalVaultItem(id: string): Promise<{ ok: boolean; id: string }> {
     return requestJson(`/api/personal-vault/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+    });
+  },
+
+  listMcpServers(): Promise<{ items: import('./types.js').McpServerRecord[] }> {
+    return requestJson('/api/mcp-servers');
+  },
+
+  createMcpServer(input: {
+    name: string;
+    transport: 'stdio_sandbox' | 'streamable_http';
+    endpoint_or_cmd: string;
+    allowlist?: readonly string[] | undefined;
+    credential_handle?: string | undefined;
+    auth_mode?: string | undefined;
+  }): Promise<import('./types.js').McpServerRecord> {
+    return requestJson('/api/mcp-servers', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  patchMcpServer(
+    id: string,
+    input: {
+      name?: string | undefined;
+      enabled?: boolean | undefined;
+      allowlist?: readonly string[] | undefined;
+    },
+  ): Promise<import('./types.js').McpServerRecord> {
+    return requestJson(`/api/mcp-servers/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+  },
+
+  deleteMcpServer(id: string): Promise<{ ok: boolean; id: string }> {
+    return requestJson(`/api/mcp-servers/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  inspectMcpServer(id: string): Promise<import('./types.js').McpInspectPayload> {
+    return requestJson(`/api/mcp-servers/${encodeURIComponent(id)}/inspect`, {
+      method: 'POST',
+      body: '{}',
     });
   },
 

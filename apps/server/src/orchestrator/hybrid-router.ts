@@ -140,7 +140,12 @@ export class HybridRouter {
     }
 
     // L0 Fast-path: reserve L2 planner strictly for ambiguous multi-step/parallel action requests
+    // Simple single-URL checks ("https://... 这个网页你能访问吗") remain direct so CHAT reads them directly.
+    const isSimpleUrlCheck =
+      /^[\s\S]*https?:\/\/[^\s]+[\s\S]{0,36}$/i.test(trimmed) &&
+      !/(?:编写|开发|同时|分别|并行|构建|生成应用|计算器|build|parallel)/i.test(trimmed);
     const needsL2Planner =
+      !isSimpleUrlCheck &&
       trimmed.length > 42 &&
       !/(?:^请问|^聊聊|^你好|^早|^晚安|^谢谢)/.test(trimmed) &&
       /(?:编写|开发|爬虫|抓取|计算器|网页|调研并|分析并|同时|分别|并行|修改代码|脚本|refactor|build|script|implement)/i.test(

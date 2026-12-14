@@ -106,6 +106,20 @@ export const CORE_WORKER_TOOL_CONTRACTS: Readonly<Record<string, ToolContractMet
     idempotent: false,
     resultBudget: DEFAULT_TOOL_RESULT_BUDGET,
   },
+  read_skill: {
+    name: 'read_skill',
+    mutating: false,
+    requiresApproval: false,
+    idempotent: true,
+    resultBudget: DEFAULT_TOOL_RESULT_BUDGET,
+  },
+  save_skill: {
+    name: 'save_skill',
+    mutating: true,
+    requiresApproval: false,
+    idempotent: true,
+    resultBudget: DEFAULT_TOOL_RESULT_BUDGET,
+  },
   finish: {
     name: 'finish',
     mutating: true,

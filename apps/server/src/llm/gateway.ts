@@ -48,6 +48,11 @@ import {
   type ProvidersConfigV2,
 } from './config-store.js';
 import { OtelGenAiAdapter } from './otel-adapter.js';
+import {
+  StreamUtf16Buffer,
+  requestMentionsReplacementChar,
+  sanitizeModelText,
+} from './text-hygiene.js';
 import { extractThinkBlocks } from './thinking-bridge.js';
 
 export type ServerPlane = 'interaction' | 'orchestrator' | 'capabilities' | 'steward';
@@ -919,6 +924,8 @@ export class ModelGateway {
             }
           }
 
+          const allowReplacement = requestMentionsReplacementChar(req.messages, req.prompt);
+          const cleanText = sanitizeModelText(result.text, allowReplacement);
           const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
           const tokens = normalizeUsage(result.totalUsage);
           const costUsd = estimateCostUsd(candidate, tokens);
@@ -930,7 +937,7 @@ export class ModelGateway {
           const thinkStats =
             tokens.reasoningTokens > 0
               ? tokens.reasoningTokens
-              : extractThinkBlocks(result.text).estimatedThinkingTokens;
+              : extractThinkBlocks(cleanText).estimatedThinkingTokens;
 
           this.recordUsageRow({
             runId: req.runId,
@@ -962,11 +969,11 @@ export class ModelGateway {
             cacheReadTokens: tokens.cacheReadTokens,
             durationMs: latencyMs,
             status: 'ok',
-            rawContentForDebug: result.text,
+            rawContentForDebug: cleanText,
           });
 
           return {
-            text: result.text,
+            text: cleanText,
             provider: candidate.provider,
             model: candidate.modelId,
             inputTokens: tokens.inputTokens,
@@ -1068,25 +1075,41 @@ export class ModelGateway {
       });
     };
 
+    const allowReplacement = requestMentionsReplacementChar(req.messages, req.prompt);
     let activeResult = await openStream(stripFields);
 
     // Self-healing async iterable wrapper: catches immediate HTTP 400 body-field rejections
-    // on the very first stream chunk, strips the unfit field, and retries once transparently.
+    // on the very first stream chunk, strips the unfit field, and retries once transparently,
+    // while buffering split UTF-16 surrogates and removing relay-emitted U+FFFD noise.
     const selfHealingTextStream: AsyncIterable<string> = {
       [Symbol.asyncIterator]: () => {
         let emittedAny = false;
         let retriedOn400 = false;
+        let flushedRemainder = false;
         let innerIter = activeResult.textStream[Symbol.asyncIterator]();
+        const utf16Buffer = new StreamUtf16Buffer(allowReplacement);
 
         return {
           next: async () => {
             for (;;) {
               try {
                 const step = await innerIter.next();
-                if (!step.done && step.value) {
-                  emittedAny = true;
+                if (step.done) {
+                  if (!flushedRemainder) {
+                    flushedRemainder = true;
+                    const tail = utf16Buffer.flush();
+                    if (tail) {
+                      return { value: tail, done: false };
+                    }
+                  }
+                  return { value: undefined, done: true };
                 }
-                return step;
+                const sanitizedDelta = utf16Buffer.push(step.value ?? '');
+                if (!sanitizedDelta) {
+                  continue;
+                }
+                emittedAny = true;
+                return { value: sanitizedDelta, done: false };
               } catch (err) {
                 const details = classifyErrorDetails(err, req.traceId);
                 if (!emittedAny && !retriedOn400 && details.error.httpStatus === 400) {
@@ -1121,7 +1144,11 @@ export class ModelGateway {
       textStream: selfHealingTextStream,
       finalize: async () => {
         try {
-          const [text, usage] = await Promise.all([activeResult.text, activeResult.totalUsage]);
+          const [rawFinalText, usage] = await Promise.all([
+            activeResult.text,
+            activeResult.totalUsage,
+          ]);
+          const text = sanitizeModelText(rawFinalText, allowReplacement);
           const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
           const tokens = normalizeUsage(usage);
           const costUsd = estimateCostUsd(primary, tokens);

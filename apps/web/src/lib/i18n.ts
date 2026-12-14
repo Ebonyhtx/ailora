@@ -66,6 +66,17 @@ export interface CopyBundle {
   readonly composerAttach: string;
   readonly composerAttachChat: string;
   readonly composerVoice: string;
+  readonly composerExpand: string;
+  readonly composerCollapse: string;
+  readonly composerLongPasteLabel: string;
+  readonly composerUnwrapSnippet: string;
+  readonly composerRemoveRef: string;
+  readonly composerRefFile: string;
+  readonly composerRefBoard: string;
+  readonly composerRefGoal: string;
+  readonly composerRefCommitment: string;
+  readonly composerRefLink: string;
+  readonly composerRefSnippet: string;
   readonly scrollToBottom: string;
   readonly voiceUnsupported: string;
   readonly memoryHonesty: string;
@@ -93,6 +104,16 @@ export interface CopyBundle {
   readonly collectionTitle: string;
   readonly collectionUpload: string;
   readonly collectionDeviceFiles: string;
+  readonly collectionTrashBtn: string;
+  readonly collectionTrashTitle: string;
+  readonly collectionTrashHint: string;
+  readonly collectionTrashEmpty: string;
+  readonly collectionRestoreBtn: string;
+  readonly collectionDeleteForeverBtn: string;
+  readonly collectionEmptyTrashBtn: string;
+  readonly collectionMovedToTrash: string;
+  readonly collectionUndoBtn: string;
+  readonly collectionTrashRestored: string;
   readonly searchPlaceholder: string;
   readonly searchClaimsHeading: string;
   readonly searchMessagesHeading: string;
@@ -167,6 +188,17 @@ const ZH: CopyBundle = {
   composerAttach: '添加附件',
   composerAttachChat: '发送图片或文件',
   composerVoice: '语音输入',
+  composerExpand: '展开输入区',
+  composerCollapse: '收拢输入区',
+  composerLongPasteLabel: '长段摘录',
+  composerUnwrapSnippet: '摊开为正文',
+  composerRemoveRef: '移去这条引用',
+  composerRefFile: '文件',
+  composerRefBoard: '应用',
+  composerRefGoal: '关注',
+  composerRefCommitment: '约定',
+  composerRefLink: '网页',
+  composerRefSnippet: '文字块',
   scrollToBottom: '回到最新',
   voiceUnsupported: '当前浏览器暂不支持本地语音识别。',
   memoryHonesty: '删掉一段对话，不会抹掉我记住的事',
@@ -202,6 +234,16 @@ const ZH: CopyBundle = {
   collectionTitle: '收藏',
   collectionUpload: '上传文件',
   collectionDeviceFiles: '设备文件',
+  collectionTrashBtn: '回收站',
+  collectionTrashTitle: '回收站',
+  collectionTrashHint: '移到这里的文件与应用会安静保存 30 天，到期后才彻底清理。',
+  collectionTrashEmpty: '回收站里空空的，没有被暂搁的东西。',
+  collectionRestoreBtn: '放回收藏',
+  collectionDeleteForeverBtn: '彻底删掉',
+  collectionEmptyTrashBtn: '清空回收站',
+  collectionMovedToTrash: '已移入回收站，30 天内可随时找回。',
+  collectionUndoBtn: '撤回',
+  collectionTrashRestored: '已放回收藏。',
   searchPlaceholder: '在记忆与旧信里翻找…',
   searchClaimsHeading: '记住的事',
   searchMessagesHeading: '过往对谈',
@@ -284,6 +326,17 @@ const EN: CopyBundle = {
   composerAttach: 'Attach file',
   composerAttachChat: 'Attach image or file',
   composerVoice: 'Voice Input',
+  composerExpand: 'Expand input',
+  composerCollapse: 'Compact input',
+  composerLongPasteLabel: 'Long passage',
+  composerUnwrapSnippet: 'Unwrap into text',
+  composerRemoveRef: 'Remove block',
+  composerRefFile: 'File',
+  composerRefBoard: 'App',
+  composerRefGoal: 'Watch',
+  composerRefCommitment: 'Routine',
+  composerRefLink: 'Link',
+  composerRefSnippet: 'Snippet',
   scrollToBottom: 'Back to latest',
   voiceUnsupported: 'Speech input is not enabled in this browser.',
   memoryHonesty: 'Deleting a conversation never erases what I remember.',
@@ -319,6 +372,17 @@ const EN: CopyBundle = {
   collectionTitle: 'Collection',
   collectionUpload: 'Upload',
   collectionDeviceFiles: 'Device Files',
+  collectionTrashBtn: 'Trash',
+  collectionTrashTitle: 'Trash',
+  collectionTrashHint:
+    'Items and apps moved here rest safely for 30 days before permanent removal.',
+  collectionTrashEmpty: 'Trash is empty.',
+  collectionRestoreBtn: 'Restore',
+  collectionDeleteForeverBtn: 'Delete Forever',
+  collectionEmptyTrashBtn: 'Empty Trash',
+  collectionMovedToTrash: 'Moved to Trash for 30 days.',
+  collectionUndoBtn: 'Undo',
+  collectionTrashRestored: 'Restored to Collection.',
   searchPlaceholder: 'Search memories and past letters…',
   searchClaimsHeading: 'Remembered Facts',
   searchMessagesHeading: 'Past Conversations',

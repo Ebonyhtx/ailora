@@ -1,9 +1,41 @@
 import type { ReactNode } from 'react';
 
+function trimTrailingUrlPunctuation(rawUrl: string): {
+  readonly url: string;
+  readonly trailing: string;
+} {
+  let url = rawUrl;
+  let trailing = '';
+  while (url.length > 0) {
+    const ch = url.slice(-1);
+    if (/[.,;:!?'"`）］】》」』、，。；：！？]/.test(ch)) {
+      trailing = ch + trailing;
+      url = url.slice(0, -1);
+      continue;
+    }
+    if (ch === ')' || ch === ']') {
+      const openChar = ch === ')' ? '(' : '[';
+      let openCount = 0;
+      let closeCount = 0;
+      for (const c of url) {
+        if (c === openChar) openCount += 1;
+        else if (c === ch) closeCount += 1;
+      }
+      if (closeCount > openCount) {
+        trailing = ch + trailing;
+        url = url.slice(0, -1);
+        continue;
+      }
+    }
+    break;
+  }
+  return { url, trailing };
+}
+
 function renderInline(text: string, keyPrefix: string): ReactNode[] {
   const nodes: ReactNode[] = [];
   const tokenPattern =
-    /(\*\*[^*]+\*\*|\*[^*]+\*|(?<!\w)_[^_\n]+_(?!\w)|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g;
+    /(\*\*[^*]+\*\*|\*[^*]+\*|(?<!\w)_[^_\n]+_(?!\w)|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|https?:\/\/[^\s<>"'`\u3000-\u303F\uFF00-\uFFEF\u4e00-\u9fff]+)/g;
   let lastIdx = 0;
   let match: RegExpExecArray | null;
   let idx = 0;
@@ -35,6 +67,20 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
             {linkMatch[1]}
           </a>,
         );
+      } else {
+        nodes.push(token);
+      }
+    } else if (/^https?:\/\//i.test(token)) {
+      const { url, trailing } = trimTrailingUrlPunctuation(token);
+      if (url.length > 'https://'.length) {
+        nodes.push(
+          <a key={key} href={url} target="_blank" rel="noopener noreferrer">
+            {url}
+          </a>,
+        );
+        if (trailing) {
+          nodes.push(trailing);
+        }
       } else {
         nodes.push(token);
       }

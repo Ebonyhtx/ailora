@@ -2,10 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App } from '../App.js';
 import { CollectionWorkspace } from '../components/CollectionWorkspace.js';
+import { ComposerDock } from '../components/ComposerDock.js';
 import { CompanionVisual } from '../components/PortraitFrame.js';
 import { WatchWorkspace } from '../components/WatchWorkspace.js';
 import { buildSandboxedBoardDocument } from '../lib/board-bridge.js';
 import { getCopy } from '../lib/i18n.js';
+import { renderLiteraryMarkdown } from '../lib/markdown.js';
+import type { ComposerContextRef } from '../lib/types.js';
 import { AiloraWsMultiplexer } from '../lib/ws-multiplexer.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -2077,5 +2080,109 @@ describe('Ailora v9.0 Web App', () => {
     expect(screen.getByText('睡眠、饮水与散步节奏')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /健康与作息/ }));
     expect(onSelect).toHaveBeenCalledWith('health', '健康与作息');
+  });
+
+  it('auto-links standalone URLs in bubbles, converts long pastes into Composer blocks, and manages Collection Recycle Bin', () => {
+    // 1. Standalone URL hyperlink in markdown without leaking trailing punctuation
+    const mdNode = renderLiteraryMarkdown('https://ui.shadcn.com/，这个网页你能访问吗？');
+    const mdView = render(<div>{mdNode}</div>);
+    const link = mdView.container.querySelector('a') as HTMLAnchorElement | null;
+    expect(link).toBeTruthy();
+    expect(link?.getAttribute('href')).toBe('https://ui.shadcn.com/');
+    expect(link?.getAttribute('target')).toBe('_blank');
+
+    // 2. ComposerDock converts >=600 char paste to snippet block & detects inline URL preview
+    const onAddSnippetRef = vi.fn();
+    const stagedRefs: ComposerContextRef[] = [
+      {
+        id: 'lib:lib_ref_1',
+        kind: 'library',
+        title: 'notes.md',
+        subtitle: '2.1 KB',
+        library_item_id: 'lib_ref_1',
+      },
+    ];
+    const composerRender = render(
+      <ComposerDock
+        composerRef={{ current: null }}
+        uploadInputRef={{ current: null }}
+        copy={getCopy('zh-CN')}
+        locale="zh-CN"
+        value="看看 https://ui.shadcn.com/"
+        stagedRefs={stagedRefs}
+        stagedAttachments={[]}
+        transientNote={null}
+        recording={false}
+        onChangeText={() => undefined}
+        onTypingChange={() => undefined}
+        onRemoveRef={() => undefined}
+        onUnwrapSnippetRef={() => undefined}
+        onAddSnippetRef={onAddSnippetRef}
+        onStageFiles={() => undefined}
+        onRemoveAttachment={() => undefined}
+        onToggleVoice={() => undefined}
+        onSend={() => undefined}
+        onKeyDown={() => undefined}
+      />,
+    );
+    expect(within(composerRender.container).getByText('notes.md')).toBeTruthy();
+    expect(within(composerRender.container).getByText('ui.shadcn.com')).toBeTruthy();
+    const ta = composerRender.container.querySelector('#ailoraComposer') as HTMLTextAreaElement;
+    fireEvent.paste(ta, {
+      clipboardData: {
+        files: [],
+        getData: () => 'A'.repeat(650),
+      },
+    });
+    expect(onAddSnippetRef).toHaveBeenCalledTimes(1);
+
+    // 3. CollectionWorkspace Recycle Bin shows 30-day trashed entries & triggers Restore
+    const onRestoreBoard = vi.fn(async () => undefined);
+    const colRender = render(
+      <CollectionWorkspace
+        copy={getCopy('zh-CN')}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        resolvedTheme="cotton-paper"
+        docked={false}
+        boards={[]}
+        libraryItems={[]}
+        selectedBoardId={null}
+        onSelectBoard={() => undefined}
+        onToggleDock={() => undefined}
+        onCiteToChat={() => undefined}
+        onUploadFile={async () => undefined}
+        onUpdateLibraryItem={async () => undefined}
+        onDeleteLibraryItem={async () => undefined}
+        onPatchBoard={async () => undefined}
+        onReorderBoards={async () => undefined}
+        onDeleteBoard={async () => undefined}
+        trash={{
+          retention_days: 30,
+          boards: [
+            {
+              id: 'brd_trash_1',
+              slug: 'trash-board',
+              title: '旧日画板',
+              icon: 'layout-grid',
+              kind: 'html_app',
+              pinned_to_rail: 0,
+              sort_order: 1,
+              config_json: '{}',
+              archived_to_home_at: null,
+              updated_at: '2026-12-12T08:00:00.000Z',
+              deleted_at: '2026-12-13T08:00:00.000Z',
+              days_remaining: 29,
+            },
+          ],
+          library_items: [],
+        }}
+        onRestoreBoard={onRestoreBoard}
+      />,
+    );
+    fireEvent.click(within(colRender.container).getByRole('button', { name: /回收站/ }));
+    expect(within(colRender.container).getByText('旧日画板')).toBeTruthy();
+    fireEvent.click(within(colRender.container).getByRole('button', { name: '放回收藏' }));
+    expect(onRestoreBoard).toHaveBeenCalledWith('brd_trash_1');
   });
 });

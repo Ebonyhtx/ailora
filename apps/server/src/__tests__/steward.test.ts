@@ -704,4 +704,70 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       rmSync(dataDir, { recursive: true, force: true });
     }
   });
+
+  it('purges 30-day expired trash items/boards, scrubs legacy U+FFFD messages, and writes REM alignment synthesis', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const dataDir = mkdtempSync(join(tmpdir(), 'ailora-trash-rem-'));
+    try {
+      runMigrations(db);
+      mkdirSync(join(dataDir, 'library'), { recursive: true });
+      writeFileSync(join(dataDir, 'library', 'old_trash.txt'), 'old payload', 'utf8');
+      writeFileSync(join(dataDir, 'library', 'recent_trash.txt'), 'recent payload', 'utf8');
+
+      const oldIso = new Date(Date.now() - 32 * 24 * 60 * 60 * 1000).toISOString();
+      const recentIso = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO library_items (id, title, artifact_kind, mime_type, storage_path, content_hash, bytes, tags_json, created_at, deleted_at)
+           VALUES
+             ('lib_old', 'old.txt', 'file', 'text/plain', 'library/old_trash.txt', 'h1', 11, '[]', ?, ?),
+             ('lib_new', 'recent.txt', 'file', 'text/plain', 'library/recent_trash.txt', 'h2', 14, '[]', ?, ?)`,
+        ).run(oldIso, oldIso, recentIso, recentIso);
+
+        db.prepare(
+          `INSERT INTO boards (id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id, config_json, created_at, updated_at, deleted_at)
+           VALUES ('brd_old', 'old-app', '旧画板', 'layout-grid', 'html_app', 0, 1, NULL, '{}', ?, ?, ?)`,
+        ).run(oldIso, oldIso, oldIso);
+
+        db.prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, unread, created_at)
+           VALUES ('msg_legacy_fffd', 'thread_main', 'ailora', ?, 0, ?)`,
+        ).run(JSON.stringify({ text: '端口上的东\uFFFD西要查一下' }), recentIso);
+      });
+
+      const steward = new MemorySteward(db);
+      steward.upsertClaim({
+        topic: 'preference',
+        tier: 'core',
+        text: '用户偏爱素笺纸墨与安静阅读排版',
+        sourceQuote: '我喜欢素笺纸墨这样安静的阅读排版',
+        salience: 0.9,
+      });
+
+      const hk = runNightlyHousekeeping({ db, dataDir });
+      expect(hk.purgedTrashItems).toBeGreaterThanOrEqual(2);
+      expect(hk.scrubbedLegacyMessages).toBe(1);
+      expect(existsSync(join(dataDir, 'library', 'old_trash.txt'))).toBe(false);
+      expect(existsSync(join(dataDir, 'library', 'recent_trash.txt'))).toBe(true);
+      expect(db.prepare('SELECT id FROM boards WHERE id = ?').get('brd_old')).toBeUndefined();
+
+      const cleanedMsg = db
+        .prepare('SELECT content_json FROM messages WHERE id = ?')
+        .get('msg_legacy_fffd') as { content_json: string };
+      expect(JSON.parse(cleanedMsg.content_json).text).toBe('端口上的东西要查一下');
+
+      const rem = await runMemoryDreaming({ db, dataDir, mode: 'rem' });
+      expect(rem.status).toBe('completed');
+      expect(rem.alignmentWritten).toBe(true);
+      expect(existsSync(join(dataDir, 'memory', 'reflections', 'alignment.md'))).toBe(true);
+      const meta = db
+        .prepare("SELECT value FROM system_meta WHERE key = 'alignment_synthesis_v1'")
+        .get() as { value: string } | undefined;
+      expect(meta?.value).toBeTruthy();
+    } finally {
+      db.close();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
 });

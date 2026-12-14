@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, FileText, Film, Mic, MicOff, Plus, X } from 'lucide-react';
 import type { EventLogEntry, PresenceState } from '@ailora/protocol';
 import type { ThemeId, ThemePreference } from '@ailora/design-tokens';
 import { ailoraApi, ApiRequestError } from './lib/api.js';
@@ -23,11 +22,13 @@ import type {
   BundledCatalogPayload,
   CharacterAvatarConfig,
   CompanionTab,
+  ComposerContextRef,
   DeviceRecord,
   GoalRecord,
   IdentityDocRecord,
   LibraryItemRecord,
   LocaleCode,
+  McpServerRecord,
   MessageAttachmentRef,
   MessageRecord,
   ModelConfigState,
@@ -42,6 +43,7 @@ import type {
   RunDetailPayload,
   RunRecord,
   ThreadRecord,
+  TrashListPayload,
   UiPrefs,
   UsageBreakdownPayload,
   UsageRange,
@@ -53,6 +55,7 @@ import { AiloraWsMultiplexer, type WsConnectionStatus } from './lib/ws-multiplex
 import { ChatStream } from './components/ChatStream.js';
 import { CollectionWorkspace } from './components/CollectionWorkspace.js';
 import { CompanionPanel } from './components/CompanionPanel.js';
+import { ComposerDock } from './components/ComposerDock.js';
 import {
   CommitmentDetailDialog,
   FootprintDetailDialog,
@@ -148,6 +151,7 @@ interface PendingSendMirror {
   readonly thread_id: string;
   readonly text: string;
   readonly attachments?: readonly { readonly library_item_id: string }[] | undefined;
+  readonly refs?: readonly ComposerContextRef[] | undefined;
   readonly content_json: string;
   readonly created_at: string;
 }
@@ -286,6 +290,8 @@ export function App() {
   const [goals, setGoals] = useState<GoalRecord[]>([]);
   const [boards, setBoards] = useState<BoardRecord[]>([]);
   const [libraryItems, setLibraryItems] = useState<LibraryItemRecord[]>([]);
+  const [libraryTrash, setLibraryTrash] = useState<TrashListPayload | null>(null);
+  const [mcpServers, setMcpServers] = useState<McpServerRecord[]>([]);
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
   const [latestInvite, setLatestInvite] = useState<PairingInvitePayload | null>(null);
   const [modelConfig, setModelConfig] = useState<ModelConfigState | null>(null);
@@ -311,10 +317,15 @@ export function App() {
   // Composer & transient notices
   const [composerText, setComposerText] = useState('');
   const [stagedAttachments, setStagedAttachments] = useState<MessageAttachmentRef[]>([]);
+  const [stagedRefs, setStagedRefs] = useState<ComposerContextRef[]>([]);
   const [composerTyping, setComposerTyping] = useState(false);
   const [activeSends, setActiveSends] = useState(0);
   const [recording, setRecording] = useState(false);
   const [transientNote, setTransientNote] = useState<string | null>(null);
+  const [transientAction, setTransientAction] = useState<{
+    readonly label: string;
+    readonly onAction: () => void;
+  } | null>(null);
   const [wsStatus, setWsStatus] = useState<WsConnectionStatus>('disconnected');
 
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
@@ -349,16 +360,27 @@ export function App() {
     inspectRunIdRef.current = inspectRunDetail?.run.id ?? null;
   }, [inspectRunDetail]);
 
-  const showTransientNote = useCallback((text: string) => {
-    setTransientNote(text);
-    if (noteTimerRef.current !== null) {
-      window.clearTimeout(noteTimerRef.current);
-    }
-    noteTimerRef.current = window.setTimeout(() => {
-      setTransientNote(null);
-      noteTimerRef.current = null;
-    }, 2800);
-  }, []);
+  const showTransientNote = useCallback(
+    (
+      text: string,
+      action?: { readonly label: string; readonly onAction: () => void } | undefined,
+    ) => {
+      setTransientNote(text);
+      setTransientAction(action ?? null);
+      if (noteTimerRef.current !== null) {
+        window.clearTimeout(noteTimerRef.current);
+      }
+      noteTimerRef.current = window.setTimeout(
+        () => {
+          setTransientNote(null);
+          setTransientAction(null);
+          noteTimerRef.current = null;
+        },
+        action ? 5200 : 2800,
+      );
+    },
+    [],
+  );
 
   const scheduleCoalescedRefresh = useCallback((key: string, fn: () => void, delayMs = 80) => {
     const existing = refreshTimersRef.current.get(key);
@@ -537,6 +559,7 @@ export function App() {
                   ...(mir.attachments && mir.attachments.length > 0
                     ? { attachments: mir.attachments }
                     : {}),
+                  ...(mir.refs && mir.refs.length > 0 ? { refs: mir.refs } : {}),
                   client_mutation_id: mir.client_mutation_id,
                 })
                 .then(() => {
@@ -607,6 +630,7 @@ export function App() {
           goalsRes,
           boardsRes,
           libraryRes,
+          trashRes,
           docsRes,
           devicesRes,
           modelRes,
@@ -621,6 +645,7 @@ export function App() {
           ailoraApi.listGoals(),
           ailoraApi.listBoards(),
           ailoraApi.listLibrary(),
+          ailoraApi.listLibraryTrash(),
           ailoraApi.listIdentityDocs(),
           ailoraApi.listDevices(),
           ailoraApi.getModelConfig(),
@@ -682,6 +707,9 @@ export function App() {
         if (goalsRes.status === 'fulfilled') setGoals(goalsRes.value.items);
         if (boardsRes.status === 'fulfilled') setBoards(boardsRes.value.items);
         if (libraryRes.status === 'fulfilled') setLibraryItems(libraryRes.value.items);
+        if (trashRes.status === 'fulfilled' && Array.isArray(trashRes.value?.boards)) {
+          setLibraryTrash(trashRes.value);
+        }
         if (docsRes.status === 'fulfilled') setIdentityDocs(docsRes.value.items);
         if (devicesRes.status === 'fulfilled') setDevices(devicesRes.value.items);
         if (modelRes.status === 'fulfilled') setModelConfig(modelRes.value);
@@ -836,12 +864,20 @@ export function App() {
             .listBoards()
             .then((r) => setBoards(r.items))
             .catch(() => undefined);
+          void ailoraApi
+            .listLibraryTrash()
+            .then((tr) => setLibraryTrash(tr))
+            .catch(() => undefined);
         });
       } else if (t === 'library.updated') {
         scheduleCoalescedRefresh('library', () => {
           void ailoraApi
             .listLibrary()
             .then((r) => setLibraryItems(r.items))
+            .catch(() => undefined);
+          void ailoraApi
+            .listLibraryTrash()
+            .then((tr) => setLibraryTrash(tr))
             .catch(() => undefined);
         });
       } else if (t === 'identity.updated') {
@@ -1156,13 +1192,14 @@ export function App() {
     runCalmViewTransition(() => setCompanionPanelOpen(true));
   }, [ribbonOpen, workspaceView]);
 
-  // Send message (with optional staged chat attachments) to active or explicit thread
+  // Send message (with optional staged chat attachments & reference blocks) to active or explicit thread
   const sendMessageText = useCallback(
     async (explicitText?: string, threadIdOverride?: string) => {
       const raw = explicitText ?? composerText;
       const text = raw.trim();
       const attachmentsToSend = explicitText === undefined ? stagedAttachments : [];
-      if (!text && attachmentsToSend.length === 0) return;
+      const refsToSend = explicitText === undefined ? stagedRefs : [];
+      if (!text && attachmentsToSend.length === 0 && refsToSend.length === 0) return;
 
       const targetThreadId = threadIdOverride ?? activeThreadId;
       const mutationId = createMutationId();
@@ -1170,6 +1207,7 @@ export function App() {
       if (explicitText === undefined) {
         setComposerText('');
         setStagedAttachments([]);
+        setStagedRefs([]);
       }
       setComposerTyping(false);
       let threadSendSet = activeSendMutationsByThreadRef.current.get(targetThreadId);
@@ -1187,6 +1225,7 @@ export function App() {
         content_json: JSON.stringify({
           text,
           ...(attachmentsToSend.length > 0 ? { attachments: attachmentsToSend } : {}),
+          ...(refsToSend.length > 0 ? { refs: refsToSend } : {}),
         }),
         client_mutation_id: mutationId,
         run_id: null,
@@ -1228,6 +1267,7 @@ export function App() {
         thread_id: targetThreadId,
         text,
         ...(attachmentRefs ? { attachments: attachmentRefs } : {}),
+        ...(refsToSend.length > 0 ? { refs: refsToSend } : {}),
         content_json: optimistic.content_json,
         created_at: optimistic.created_at,
       });
@@ -1240,6 +1280,7 @@ export function App() {
         await ailoraApi.postMessage(targetThreadId, {
           text,
           ...(attachmentRefs ? { attachments: attachmentRefs } : {}),
+          ...(refsToSend.length > 0 ? { refs: refsToSend } : {}),
           client_mutation_id: mutationId,
         });
         removePendingSendMirror(mutationId);
@@ -1309,15 +1350,9 @@ export function App() {
       locale,
       showTransientNote,
       stagedAttachments,
+      stagedRefs,
     ],
   );
-
-  useEffect(() => {
-    const el = composerRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(148, Math.max(40, el.scrollHeight))}px`;
-  }, [composerText]);
 
   const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -1629,13 +1664,17 @@ export function App() {
     [loadMessagesForThread, locale, showTransientNote, threads],
   );
 
-  // Cite item from Watch or Collection directly into Composer (never auto-sends)
+  // Cite structured block or seed text from Watch / Collection directly into Composer (never auto-sends)
   const handleCiteToChat = useCallback(
-    (seedText: string) => {
+    (seed: string | ComposerContextRef) => {
       if (workspaceView !== 'dialogue' && !splitDocked) {
         runCalmViewTransition(() => setWorkspaceView('dialogue'));
       }
-      setComposerText((prev) => (prev.trim() ? `${prev.trimEnd()}\n${seedText}` : seedText));
+      if (typeof seed === 'string') {
+        setComposerText((prev) => (prev.trim() ? `${prev.trimEnd()}\n${seed}` : seed));
+      } else {
+        setStagedRefs((prev) => [...prev.filter((r) => r.id !== seed.id).slice(-7), seed]);
+      }
       window.requestAnimationFrame(() => {
         const el = composerRef.current;
         if (!el) return;
@@ -1848,6 +1887,12 @@ export function App() {
             .then((pv) => setPersonalVault(pv))
             .catch(() => undefined);
           void ailoraApi
+            .listMcpServers()
+            .then((ms) => {
+              if (Array.isArray(ms?.items)) setMcpServers(ms.items);
+            })
+            .catch(() => undefined);
+          void ailoraApi
             .previewBackup()
             .then((bp) => setBackupPreview(bp))
             .catch(() => undefined);
@@ -1962,158 +2007,62 @@ export function App() {
                 }}
               />
 
-              <div className="composer-dock">
-                {transientNote ? (
-                  <div
-                    role="status"
-                    className="mb-2 mx-auto w-fit rounded-full px-3.5 py-1 text-xs"
-                    style={{
-                      background: 'var(--ailora-surface-elevated)',
-                      border: '1px solid var(--ailora-border-subtle)',
-                      color: 'var(--ailora-text-secondary)',
-                    }}
-                  >
-                    {transientNote}
-                  </div>
-                ) : null}
-
-                {stagedAttachments.length > 0 ? (
-                  <div className="mb-2 flex flex-wrap gap-2 px-1">
-                    {stagedAttachments.map((att) => {
-                      const isImg = att.mime_type.startsWith('image/');
-                      const isVid = att.mime_type.startsWith('video/');
-                      return (
-                        <div
-                          key={att.library_item_id}
-                          className="inline-flex items-center gap-2 rounded-xl px-2.5 py-1.5 text-xs"
-                          style={{
-                            background: 'var(--ailora-surface-elevated)',
-                            border: '1px solid var(--ailora-border-strong)',
-                            color: 'var(--ailora-text-primary)',
-                          }}
-                        >
-                          {isImg ? (
-                            <img
-                              src={`/api/library/${encodeURIComponent(att.library_item_id)}/raw`}
-                              alt={att.title}
-                              className="h-6 w-6 rounded-md object-cover shrink-0"
-                            />
-                          ) : isVid ? (
-                            <Film size={13} aria-hidden="true" />
-                          ) : (
-                            <FileText size={13} aria-hidden="true" />
-                          )}
-                          <span className="truncate max-w-[140px]">{att.title}</span>
-                          <button
-                            type="button"
-                            aria-label={copy.closeLabel}
-                            onClick={() =>
-                              setStagedAttachments((prev) =>
-                                prev.filter((x) => x.library_item_id !== att.library_item_id),
-                              )
-                            }
-                            className="border-0 bg-transparent p-0.5 cursor-pointer flex items-center"
-                            style={{ color: 'var(--ailora-text-muted)' }}
-                          >
-                            <X size={12} aria-hidden="true" />
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : null}
-
-                <div className="composer-pill">
-                  <input
-                    ref={uploadInputRef}
-                    type="file"
-                    multiple
-                    className="hidden"
-                    onChange={(e) => {
-                      const files = e.target.files;
-                      if (files && files.length > 0) void handleStageChatFiles(files);
-                      e.target.value = '';
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="icon-btn shrink-0"
-                    data-tooltip={copy.composerAttachChat}
-                    aria-label={copy.composerAttachChat}
-                    onClick={() => uploadInputRef.current?.click()}
-                  >
-                    <Plus size={18} aria-hidden="true" />
-                  </button>
-
-                  <textarea
-                    id="ailoraComposer"
-                    ref={composerRef}
-                    rows={1}
-                    value={composerText}
-                    onChange={(e) => {
-                      setComposerText(e.target.value);
-                      setComposerTyping(e.target.value.trim().length > 0);
-                      if (typingTimerRef.current !== null) {
-                        window.clearTimeout(typingTimerRef.current);
-                      }
-                      typingTimerRef.current = window.setTimeout(() => {
-                        setComposerTyping(false);
-                        typingTimerRef.current = null;
-                      }, 2200);
-                    }}
-                    onPaste={(e) => {
-                      const files = e.clipboardData?.files;
-                      if (files && files.length > 0) {
-                        e.preventDefault();
-                        void handleStageChatFiles(files);
-                      }
-                    }}
-                    onKeyDown={handleComposerKeyDown}
-                    placeholder={copy.composerPlaceholder}
-                    className="composer-textarea"
-                  />
-
-                  <button
-                    type="button"
-                    className={`icon-btn shrink-0 ${recording ? 'is-active' : ''}`}
-                    data-tooltip={copy.composerVoice}
-                    aria-label={copy.composerVoice}
-                    aria-pressed={recording}
-                    onClick={handleToggleVoice}
-                  >
-                    {recording ? (
-                      <MicOff
-                        size={17}
-                        aria-hidden="true"
-                        style={{ color: 'var(--ailora-accent-seal)' }}
-                      />
-                    ) : (
-                      <Mic size={17} aria-hidden="true" />
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    className="icon-btn shrink-0"
-                    data-tooltip={copy.composerSend}
-                    aria-label={copy.composerSend}
-                    disabled={!composerText.trim() && stagedAttachments.length === 0}
-                    onClick={() => void sendMessageText()}
-                    style={{
-                      background:
-                        composerText.trim() || stagedAttachments.length > 0
-                          ? 'var(--ailora-accent-seal)'
-                          : 'transparent',
-                      color:
-                        composerText.trim() || stagedAttachments.length > 0
-                          ? 'var(--ailora-accent-seal-ink)'
-                          : 'var(--ailora-text-muted)',
-                    }}
-                  >
-                    <ArrowUp size={17} aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
+              <ComposerDock
+                composerRef={composerRef}
+                uploadInputRef={uploadInputRef}
+                copy={copy}
+                locale={locale}
+                value={composerText}
+                stagedRefs={stagedRefs}
+                stagedAttachments={stagedAttachments}
+                transientNote={transientNote}
+                transientAction={transientAction}
+                recording={recording}
+                onChangeText={setComposerText}
+                onTypingChange={(typing) => {
+                  setComposerTyping(typing);
+                  if (typingTimerRef.current !== null) {
+                    window.clearTimeout(typingTimerRef.current);
+                  }
+                  if (typing) {
+                    typingTimerRef.current = window.setTimeout(() => {
+                      setComposerTyping(false);
+                      typingTimerRef.current = null;
+                    }, 2200);
+                  }
+                }}
+                onRemoveRef={(refId) => setStagedRefs((prev) => prev.filter((r) => r.id !== refId))}
+                onUnwrapSnippetRef={(ref) => {
+                  if (ref.content) {
+                    setComposerText((prev) =>
+                      prev.trim() ? `${prev.trimEnd()}\n${ref.content}` : (ref.content ?? ''),
+                    );
+                  }
+                  setStagedRefs((prev) => prev.filter((r) => r.id !== ref.id));
+                }}
+                onAddSnippetRef={(pastedText) => {
+                  const charCount = pastedText.length;
+                  const lineCount = pastedText.split(/\r?\n/).length;
+                  const refId = `snippet:${Date.now()}:${charCount}`;
+                  setStagedRefs((prev) => [
+                    ...prev.slice(-7),
+                    {
+                      id: refId,
+                      kind: 'snippet',
+                      title: `${copy.composerLongPasteLabel} · ${charCount}${locale === 'en-US' ? ' chars' : ' 字'}`,
+                      subtitle: locale === 'en-US' ? `${lineCount} lines` : `${lineCount} 行`,
+                      content: pastedText.slice(0, 30_000),
+                    },
+                  ]);
+                }}
+                onStageFiles={handleStageChatFiles}
+                onRemoveAttachment={(libId) =>
+                  setStagedAttachments((prev) => prev.filter((x) => x.library_item_id !== libId))
+                }
+                onToggleVoice={handleToggleVoice}
+                onSend={() => void sendMessageText()}
+                onKeyDown={handleComposerKeyDown}
+              />
             </div>
           </main>
         ) : null}
@@ -2168,6 +2117,7 @@ export function App() {
             allowDockSplit={isDesktopViewport}
             boards={boards}
             libraryItems={libraryItems}
+            trash={libraryTrash}
             selectedBoardId={activeBoardId}
             selectedItemId={selectedLibraryItemId}
             onSelectBoard={setActiveBoardId}
@@ -2180,6 +2130,47 @@ export function App() {
               )
             }
             onUploadFile={handleUploadFile}
+            onLoadTrash={async () => {
+              const tr = await ailoraApi.listLibraryTrash();
+              setLibraryTrash(tr);
+            }}
+            onRestoreLibraryItem={async (id) => {
+              const restored = await ailoraApi.restoreLibraryItem(id);
+              setLibraryItems((prev) => [restored, ...prev.filter((x) => x.id !== restored.id)]);
+              const [tr, br] = await Promise.all([
+                ailoraApi.listLibraryTrash(),
+                ailoraApi.listBoards(),
+              ]);
+              setLibraryTrash(tr);
+              setBoards(br.items);
+              showTransientNote(copy.collectionTrashRestored);
+            }}
+            onRestoreBoard={async (id) => {
+              const restored = await ailoraApi.restoreBoard(id);
+              setBoards((prev) => [restored, ...prev.filter((b) => b.id !== restored.id)]);
+              const [tr, lib] = await Promise.all([
+                ailoraApi.listLibraryTrash(),
+                ailoraApi.listLibrary(),
+              ]);
+              setLibraryTrash(tr);
+              setLibraryItems(lib.items);
+              showTransientNote(copy.collectionTrashRestored);
+            }}
+            onPermanentDeleteLibraryItem={async (id) => {
+              await ailoraApi.deleteLibraryItem(id, { permanent: true });
+              const tr = await ailoraApi.listLibraryTrash();
+              setLibraryTrash(tr);
+            }}
+            onPermanentDeleteBoard={async (id) => {
+              await ailoraApi.deleteBoard(id, { permanent: true });
+              const tr = await ailoraApi.listLibraryTrash();
+              setLibraryTrash(tr);
+            }}
+            onEmptyTrash={async () => {
+              await ailoraApi.emptyLibraryTrash();
+              const tr = await ailoraApi.listLibraryTrash();
+              setLibraryTrash(tr);
+            }}
             onUpdateLibraryItem={async (id, input) => {
               const updated = await ailoraApi.updateLibraryItem(id, input);
               setLibraryItems((prev) => prev.map((x) => (x.id === id ? updated : x)));
@@ -2195,6 +2186,31 @@ export function App() {
                 if (activeBoardId && removedBoardIds.has(activeBoardId)) setActiveBoardId(null);
               }
               if (selectedLibraryItemId === id) setSelectedLibraryItemId(null);
+              void ailoraApi
+                .listLibraryTrash()
+                .then((tr) => setLibraryTrash(tr))
+                .catch(() => undefined);
+              showTransientNote(copy.collectionMovedToTrash, {
+                label: copy.collectionUndoBtn,
+                onAction: () => {
+                  void ailoraApi
+                    .restoreLibraryItem(id)
+                    .then(async (restored) => {
+                      setLibraryItems((prev) => [
+                        restored,
+                        ...prev.filter((x) => x.id !== restored.id),
+                      ]);
+                      const [tr, br] = await Promise.all([
+                        ailoraApi.listLibraryTrash(),
+                        ailoraApi.listBoards(),
+                      ]);
+                      setLibraryTrash(tr);
+                      setBoards(br.items);
+                      showTransientNote(copy.collectionTrashRestored);
+                    })
+                    .catch(() => undefined);
+                },
+              });
             }}
             onPatchBoard={async (id, input) => {
               const updated = await ailoraApi.patchBoard(id, input);
@@ -2225,6 +2241,28 @@ export function App() {
                 }
               }
               if (activeBoardId === id) setActiveBoardId(null);
+              void ailoraApi
+                .listLibraryTrash()
+                .then((tr) => setLibraryTrash(tr))
+                .catch(() => undefined);
+              showTransientNote(copy.collectionMovedToTrash, {
+                label: copy.collectionUndoBtn,
+                onAction: () => {
+                  void ailoraApi
+                    .restoreBoard(id)
+                    .then(async (restored) => {
+                      setBoards((prev) => [restored, ...prev.filter((b) => b.id !== restored.id)]);
+                      const [tr, lib] = await Promise.all([
+                        ailoraApi.listLibraryTrash(),
+                        ailoraApi.listLibrary(),
+                      ]);
+                      setLibraryTrash(tr);
+                      setLibraryItems(lib.items);
+                      showTransientNote(copy.collectionTrashRestored);
+                    })
+                    .catch(() => undefined);
+                },
+              });
             }}
             onPromoteLibraryToBoard={async (itemId) => {
               const board = await ailoraApi.promoteLibraryItemToBoard(itemId);
@@ -2285,6 +2323,7 @@ export function App() {
         catalog={bundledCatalog}
         vaultCredentials={vaultCredentials}
         personalVault={personalVault}
+        mcpServers={mcpServers}
         backupPreview={backupPreview}
         approvalPolicy={approvalPolicy}
         approvals={approvalsList}
@@ -2385,6 +2424,21 @@ export function App() {
           const nextPv = await ailoraApi.listPersonalVault().catch(() => null);
           if (nextPv) setPersonalVault(nextPv);
         }}
+        onCreateMcpServer={async (input) => {
+          const created = await ailoraApi.createMcpServer(input);
+          const list = await ailoraApi.listMcpServers().catch(() => null);
+          if (list) setMcpServers(list.items);
+          return created;
+        }}
+        onToggleMcpServer={async (id, enabled) => {
+          const updated = await ailoraApi.patchMcpServer(id, { enabled });
+          setMcpServers((prev) => prev.map((s) => (s.id === id ? updated : s)));
+        }}
+        onDeleteMcpServer={async (id) => {
+          await ailoraApi.deleteMcpServer(id);
+          setMcpServers((prev) => prev.filter((s) => s.id !== id));
+        }}
+        onInspectMcpServer={(id) => ailoraApi.inspectMcpServer(id)}
         onPatchApprovalPolicy={async (patch) => {
           const next = await ailoraApi.patchApprovalPolicy(patch);
           setApprovalPolicy(next);
@@ -2462,6 +2516,9 @@ export function App() {
           setGoals([]);
           setBoards([]);
           setLibraryItems([]);
+          setLibraryTrash(null);
+          setStagedRefs([]);
+          setStagedAttachments([]);
           setUsageBreakdown(null);
           setInspectRunDetail(null);
           setInspectRoutineDetail(null);

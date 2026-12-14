@@ -6,6 +6,7 @@ import {
   EyeOff,
   Globe,
   Lock,
+  Plug,
   Plus,
   ShieldCheck,
   Trash2,
@@ -15,6 +16,8 @@ import type {
   ApprovalItem,
   ApprovalPolicyState,
   LocaleCode,
+  McpInspectPayload,
+  McpServerRecord,
   PersonalVaultItem,
   PersonalVaultPayload,
 } from '../../lib/types.js';
@@ -24,6 +27,7 @@ export interface SecuritySectionProps {
   readonly approvalPolicy?: ApprovalPolicyState | null | undefined;
   readonly approvals?: readonly ApprovalItem[] | undefined;
   readonly personalVault?: PersonalVaultPayload | null | undefined;
+  readonly mcpServers?: readonly McpServerRecord[] | undefined;
   readonly onPatchApprovalPolicy?:
     | ((patch: {
         web_fetch?: 'auto' | 'ask' | undefined;
@@ -54,6 +58,17 @@ export interface SecuritySectionProps {
       ) => Promise<PersonalVaultItem>)
     | undefined;
   readonly onDeletePersonalVaultItem?: ((id: string) => Promise<void>) | undefined;
+  readonly onCreateMcpServer?:
+    | ((input: {
+        name: string;
+        transport: 'stdio_sandbox' | 'streamable_http';
+        endpoint_or_cmd: string;
+        allowlist?: readonly string[] | undefined;
+      }) => Promise<McpServerRecord>)
+    | undefined;
+  readonly onToggleMcpServer?: ((id: string, enabled: boolean) => Promise<void>) | undefined;
+  readonly onDeleteMcpServer?: ((id: string) => Promise<void>) | undefined;
+  readonly onInspectMcpServer?: ((id: string) => Promise<McpInspectPayload>) | undefined;
   readonly onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
 
@@ -64,15 +79,28 @@ export function SecuritySection({
   approvalPolicy,
   approvals = [],
   personalVault,
+  mcpServers = [],
   onPatchApprovalPolicy,
   onRevokeApproval,
   onCreatePersonalVaultItem,
   onUpdatePersonalVaultItem,
   onDeletePersonalVaultItem,
+  onCreateMcpServer,
+  onToggleMcpServer,
+  onDeleteMcpServer,
+  onInspectMcpServer,
   onNotify,
 }: SecuritySectionProps) {
   const isEn = locale === 'en-US';
   const [vaultView, setVaultView] = useState<VaultViewMode>('list');
+  const [mcpAddOpen, setMcpAddOpen] = useState(false);
+  const [mcpName, setMcpName] = useState('');
+  const [mcpTransport, setMcpTransport] = useState<'streamable_http' | 'stdio_sandbox'>(
+    'streamable_http',
+  );
+  const [mcpEndpoint, setMcpEndpoint] = useState('');
+  const [mcpInspectResult, setMcpInspectResult] = useState<McpInspectPayload | null>(null);
+  const [mcpSaving, setMcpSaving] = useState(false);
   const [siteUrlInput, setSiteUrlInput] = useState('');
   const [nameInput, setNameInput] = useState('');
   const [usernameInput, setUsernameInput] = useState('');
@@ -574,6 +602,206 @@ export function SecuritySection({
           </form>
         )}
       </section>
+
+      {/* Compact External Tool Extensions */}
+      {onCreateMcpServer ? (
+        <section
+          className="rounded-2xl p-4 space-y-3"
+          style={{ background: 'var(--ailora-surface-elevated)' }}
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2 text-sm font-medium">
+                <Plug size={15} />
+                <span>{isEn ? 'External Tool Extensions' : '外部工具拓展'}</span>
+              </div>
+              <p
+                className="text-xs mt-1 leading-relaxed"
+                style={{ color: 'var(--ailora-text-muted)' }}
+              >
+                {isEn
+                  ? 'Connect external tool services so background tasks can reach external capabilities safely.'
+                  : '连接外部工具服务，让后台任务按你设定的边界替你办更多事。'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMcpAddOpen((v) => !v)}
+              className="ailora-hit inline-flex items-center gap-1 rounded-xl px-3.5 text-xs font-medium border-0 cursor-pointer shrink-0"
+              style={{
+                background: 'var(--ailora-surface-paper)',
+                color: 'var(--ailora-text-primary)',
+              }}
+            >
+              <Plus size={13} />
+              <span>{mcpAddOpen ? (isEn ? 'Cancel' : '收起') : isEn ? 'Connect' : '接入'}</span>
+            </button>
+          </div>
+
+          {mcpAddOpen ? (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!mcpName.trim() || !mcpEndpoint.trim()) return;
+                setMcpSaving(true);
+                try {
+                  await onCreateMcpServer({
+                    name: mcpName.trim(),
+                    transport: mcpTransport,
+                    endpoint_or_cmd: mcpEndpoint.trim(),
+                  });
+                  setMcpName('');
+                  setMcpEndpoint('');
+                  setMcpAddOpen(false);
+                  onNotify(isEn ? 'Tool extension added.' : '外部工具已接入。', 'info');
+                } catch (err) {
+                  onNotify(formatLocalizedError(err, locale), 'error');
+                } finally {
+                  setMcpSaving(false);
+                }
+              }}
+              className="space-y-2.5 text-xs rounded-xl p-3"
+              style={{ background: 'var(--ailora-surface-paper)' }}
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  required
+                  value={mcpName}
+                  onChange={(e) => setMcpName(e.target.value)}
+                  placeholder={isEn ? 'Extension name' : '工具名称'}
+                  className="ailora-field px-3 py-2 text-xs"
+                />
+                <select
+                  value={mcpTransport}
+                  onChange={(e) =>
+                    setMcpTransport(e.target.value as 'streamable_http' | 'stdio_sandbox')
+                  }
+                  className="ailora-select px-3 py-2 text-xs"
+                >
+                  <option value="streamable_http">HTTPS (Streamable HTTP)</option>
+                  <option value="stdio_sandbox">Sandbox Stdio</option>
+                </select>
+              </div>
+              <input
+                type="text"
+                required
+                value={mcpEndpoint}
+                onChange={(e) => setMcpEndpoint(e.target.value)}
+                placeholder={
+                  mcpTransport === 'streamable_http'
+                    ? 'https://mcp.example.com/sse'
+                    : 'npx @modelcontextprotocol/server-example'
+                }
+                className="ailora-field w-full px-3 py-2 text-xs"
+              />
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={mcpSaving}
+                  className="ailora-hit rounded-xl px-4 text-xs font-medium border-0 cursor-pointer disabled:opacity-50"
+                  style={{
+                    background: 'var(--ailora-accent-ink)',
+                    color: 'var(--ailora-accent-seal-ink)',
+                  }}
+                >
+                  {mcpSaving ? (isEn ? 'Saving...' : '保存中…') : isEn ? 'Save' : '保存'}
+                </button>
+              </div>
+            </form>
+          ) : null}
+
+          {mcpServers.length > 0 ? (
+            <ul className="space-y-1.5 list-none p-0 m-0">
+              {mcpServers.map((srv) => (
+                <li
+                  key={srv.id}
+                  className="rounded-xl px-3.5 py-2.5 text-xs space-y-1.5"
+                  style={{ background: 'var(--ailora-surface-paper)' }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">{srv.name}</div>
+                      <div
+                        className="text-[11px] truncate mt-0.5"
+                        style={{ color: 'var(--ailora-text-muted)' }}
+                      >
+                        {srv.endpoint_or_cmd}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {onInspectMcpServer ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void onInspectMcpServer(srv.id)
+                              .then((res) => {
+                                setMcpInspectResult(res);
+                                onNotify(
+                                  isEn
+                                    ? `Found ${res.tools.length} tool(s).`
+                                    : `已探明 ${res.tools.length} 项工具。`,
+                                  'info',
+                                );
+                              })
+                              .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'));
+                          }}
+                          className="rounded-lg px-2.5 py-1 text-[11px] border-0 cursor-pointer"
+                          style={{
+                            background: 'var(--ailora-surface-subtle)',
+                            color: 'var(--ailora-text-secondary)',
+                          }}
+                        >
+                          {isEn ? 'Inspect' : '探测'}
+                        </button>
+                      ) : null}
+                      {onToggleMcpServer ? (
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={srv.enabled}
+                          aria-label={srv.name}
+                          onClick={() => void onToggleMcpServer(srv.id, !srv.enabled)}
+                          className="ailora-switch"
+                        >
+                          <span className="ailora-switch-thumb" />
+                        </button>
+                      ) : null}
+                      {onDeleteMcpServer ? (
+                        <button
+                          type="button"
+                          aria-label={isEn ? 'Remove extension' : '移除工具'}
+                          onClick={() => void onDeleteMcpServer(srv.id)}
+                          className="rounded-lg p-1.5 border-0 bg-transparent cursor-pointer"
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                  {mcpInspectResult && mcpInspectResult.server_id === srv.id ? (
+                    <div
+                      className="flex flex-wrap gap-1 pt-1"
+                      style={{ color: 'var(--ailora-text-secondary)' }}
+                    >
+                      {mcpInspectResult.tools.map((tl) => (
+                        <span
+                          key={tl.name}
+                          className="rounded px-1.5 py-0.5 text-[10px]"
+                          style={{ background: 'var(--ailora-surface-subtle)' }}
+                        >
+                          {tl.name}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </section>
+      ) : null}
     </div>
   );
 }

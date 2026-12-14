@@ -11,6 +11,7 @@ import {
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import { RoutineScheduler, type RunRow, type RunStore } from '../orchestrator/index.js';
 import { AVATAR_STATES, loadCharacterState, type AvatarStateKey } from '../steward/index.js';
+import type { CapabilityBridge } from './workspace-tools.js';
 
 export interface DeferredTurnCard {
   readonly cardId: string;
@@ -28,6 +29,7 @@ export interface InteractionToolsContext {
   readonly threadId: string;
   readonly traceId: string;
   readonly flushEvents: () => void;
+  readonly capabilityBridge?: CapabilityBridge | undefined;
   readonly onRunSpawned?: (() => void) | undefined;
   readonly onBlocksEmitted?: ((blocks: readonly ContentBlock[]) => void) | undefined;
   readonly onToolExecuted?:
@@ -643,7 +645,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             .all();
           result['boards'] = ctx.db
             .prepare(
-              'SELECT id, title, slug, pinned_to_rail FROM boards ORDER BY updated_at DESC LIMIT 15',
+              'SELECT id, title, slug, pinned_to_rail FROM boards WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 15',
             )
             .all();
           result['collection'] = ctx.db
@@ -653,6 +655,195 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             .all();
         }
         return { ok: true, ...result };
+      },
+    }),
+
+    read_webpage: tool({
+      description:
+        'Read a public http(s) webpage URL cleanly on the desk with SSRF guard and untrusted provenance delimiters when the user shares a link or asks if you can visit a page.',
+      inputSchema: z.object({
+        url: z.string().url(),
+        max_chars: z.number().int().min(500).max(24_000).default(10_000),
+      }),
+      execute: async ({ url, max_chars }) => {
+        if (!ctx.capabilityBridge?.fetchWebPage) {
+          return {
+            ok: false,
+            error:
+              'Direct webpage reader unavailable; use dispatch_worker(task_kind="research") instead.',
+          };
+        }
+        const policyRow = ctx.db
+          .prepare("SELECT value FROM system_meta WHERE key = 'approval_policy_v1'")
+          .get() as { value: string } | undefined;
+        let webPolicy = 'auto';
+        if (policyRow) {
+          try {
+            const parsed = JSON.parse(policyRow.value) as { web_fetch?: string };
+            if (parsed.web_fetch === 'ask') webPolicy = 'ask';
+          } catch {
+            webPolicy = 'auto';
+          }
+        }
+        if (webPolicy === 'ask') {
+          return {
+            ok: false,
+            requires_confirmation: true,
+            error:
+              'User policy requires asking before reading webpages automatically. Ask briefly in prose or via present_question before fetching.',
+          };
+        }
+
+        const fetched = await ctx.capabilityBridge.fetchWebPage({
+          url,
+          traceId: ctx.traceId,
+          maxChars: max_chars,
+        });
+        ctx.onToolExecuted?.({
+          name: 'read_webpage',
+          summary: fetched.ok ? `已翻阅网页：${fetched.title || url}` : `网页访问受阻：${url}`,
+          ok: fetched.ok,
+        });
+        if (!fetched.ok) {
+          return {
+            ok: false,
+            status: fetched.status,
+            error: fetched.error ?? `HTTP ${fetched.status ?? 'error'}`,
+          };
+        }
+        return {
+          ok: true,
+          status: fetched.status,
+          final_url: fetched.finalUrl ?? url,
+          title: fetched.title ?? url,
+          truncated: Boolean(fetched.truncated),
+          content: fetched.content ?? '',
+        };
+      },
+    }),
+
+    manage_collection_trash: tool({
+      description:
+        'List or restore accidentally deleted files, documents, or HTML apps from the 30-day Collection Recycle Bin (`回收站`).',
+      inputSchema: z.object({
+        action: z.enum(['list', 'restore']).default('list'),
+        query: z.string().max(120).optional(),
+        item_id: z.string().max(128).optional(),
+        board_id: z.string().max(128).optional(),
+      }),
+      execute: async ({ action, query, item_id, board_id }) => {
+        const trashedItems = ctx.db
+          .prepare(
+            'SELECT id, title, artifact_kind, mime_type, deleted_at FROM library_items WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT 50',
+          )
+          .all() as Array<{
+          id: string;
+          title: string;
+          artifact_kind: string;
+          mime_type: string;
+          deleted_at: string;
+        }>;
+        const trashedBoards = ctx.db
+          .prepare(
+            'SELECT id, title, entry_library_item_id, deleted_at FROM boards WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT 50',
+          )
+          .all() as Array<{
+          id: string;
+          title: string;
+          entry_library_item_id: string | null;
+          deleted_at: string;
+        }>;
+
+        if (action === 'list') {
+          const q = query?.trim().toLowerCase();
+          return {
+            ok: true,
+            items: q ? trashedItems.filter((i) => i.title.toLowerCase().includes(q)) : trashedItems,
+            apps: q
+              ? trashedBoards.filter((b) => b.title.toLowerCase().includes(q))
+              : trashedBoards,
+          };
+        }
+
+        const q = query?.trim().toLowerCase();
+        const targetBoard = board_id
+          ? trashedBoards.find((b) => b.id === board_id)
+          : q
+            ? trashedBoards.find((b) => b.title.toLowerCase().includes(q))
+            : undefined;
+        const targetItem = item_id
+          ? trashedItems.find((i) => i.id === item_id)
+          : !targetBoard && q
+            ? trashedItems.find((i) => i.title.toLowerCase().includes(q))
+            : !targetBoard && !q
+              ? trashedItems[0]
+              : undefined;
+
+        const nowIso = new Date().toISOString();
+        if (targetBoard) {
+          withImmediateTx(ctx.db, () => {
+            ctx.db
+              .prepare('UPDATE boards SET deleted_at = NULL, updated_at = ? WHERE id = ?')
+              .run(nowIso, targetBoard.id);
+            if (targetBoard.entry_library_item_id) {
+              ctx.db
+                .prepare('UPDATE library_items SET deleted_at = NULL WHERE id = ?')
+                .run(targetBoard.entry_library_item_id);
+              appendEventLog(ctx.db, {
+                eventType: 'library.updated',
+                entityType: 'library_item',
+                entityId: targetBoard.entry_library_item_id,
+                payload: { id: targetBoard.entry_library_item_id, restored: true },
+                createdAt: nowIso,
+              });
+            }
+            appendEventLog(ctx.db, {
+              eventType: 'board.updated',
+              entityType: 'board',
+              entityId: targetBoard.id,
+              payload: { board_id: targetBoard.id, restored: true },
+              createdAt: nowIso,
+            });
+          });
+          ctx.onDeskStateChanged?.();
+          ctx.flushEvents();
+          ctx.onToolExecuted?.({
+            name: 'manage_collection_trash',
+            summary: `已从回收站找回应用：${targetBoard.title}`,
+            ok: true,
+          });
+          return { ok: true, restored_kind: 'app', id: targetBoard.id, title: targetBoard.title };
+        }
+
+        if (targetItem) {
+          withImmediateTx(ctx.db, () => {
+            ctx.db
+              .prepare('UPDATE library_items SET deleted_at = NULL WHERE id = ?')
+              .run(targetItem.id);
+            ctx.db
+              .prepare(
+                'UPDATE boards SET deleted_at = NULL, updated_at = ? WHERE entry_library_item_id = ? AND deleted_at IS NOT NULL',
+              )
+              .run(nowIso, targetItem.id);
+            appendEventLog(ctx.db, {
+              eventType: 'library.updated',
+              entityType: 'library_item',
+              entityId: targetItem.id,
+              payload: { id: targetItem.id, restored: true },
+              createdAt: nowIso,
+            });
+          });
+          ctx.onDeskStateChanged?.();
+          ctx.flushEvents();
+          ctx.onToolExecuted?.({
+            name: 'manage_collection_trash',
+            summary: `已从回收站找回：${targetItem.title}`,
+            ok: true,
+          });
+          return { ok: true, restored_kind: 'item', id: targetItem.id, title: targetItem.title };
+        }
+
+        return { ok: false, error: '在回收站里没找到匹配的条目。' };
       },
     }),
 

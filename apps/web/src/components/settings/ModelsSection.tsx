@@ -801,7 +801,7 @@ export function ModelsSection({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       {/* Header action + silent auto-save indicator */}
       <div className="flex items-center justify-between gap-3">
         <div>
@@ -910,7 +910,7 @@ export function ModelsSection({
         <div className="grid grid-cols-1 md:grid-cols-[196px_1fr] gap-3">
           {/* Left Provider List */}
           <div
-            className="rounded-2xl p-2 space-y-1 min-h-[210px] max-h-[340px] overflow-y-auto ailora-panel-scroll"
+            className="rounded-2xl p-2 space-y-1 min-h-[168px] max-h-[280px] overflow-y-auto ailora-panel-scroll"
             style={{ background: 'var(--ailora-surface-subtle)' }}
           >
             {draft.providers.map((prv) => {
@@ -960,7 +960,7 @@ export function ModelsSection({
           {/* Right Selected Provider Detail */}
           {selectedProvider ? (
             <div
-              className="rounded-2xl p-3.5 space-y-3"
+              className="rounded-2xl p-3 space-y-2"
               style={{ background: 'var(--ailora-surface-elevated)' }}
             >
               <div className="flex items-center justify-between gap-2">
@@ -1006,7 +1006,7 @@ export function ModelsSection({
                 </div>
               </div>
 
-              <div className="space-y-2.5 text-xs">
+              <div className="space-y-2 text-xs">
                 <label className="block space-y-1">
                   <span style={{ color: 'var(--ailora-text-secondary)' }}>
                     {isEn ? 'API Protocol' : '接口协议'}
@@ -1026,7 +1026,7 @@ export function ModelsSection({
                         providerKind: mappedKind,
                       }));
                     }}
-                    className="ailora-select w-full px-3 py-2 text-xs"
+                    className="ailora-select w-full px-3 py-1.5 text-xs"
                   >
                     {PROTOCOL_CHOICES.map((c) => (
                       <option key={c.value} value={c.value}>
@@ -1064,7 +1064,7 @@ export function ModelsSection({
                           ? 'https://generativelanguage.googleapis.com/v1beta'
                           : 'https://api.openai.com/v1')
                     }
-                    className="ailora-field w-full px-3 py-2 text-xs"
+                    className="ailora-field w-full px-3 py-1.5 text-xs"
                   />
                 </label>
 
@@ -1097,13 +1097,13 @@ export function ModelsSection({
                             ? 'Paste API key (sealed on save, never shown again)'
                             : '粘贴 API Key（保存后加密封存，不再显示明文）'
                         }
-                        className="ailora-field flex-1 min-w-0 px-3 py-2 text-xs"
+                        className="ailora-field flex-1 min-w-0 px-3 py-1.5 text-xs"
                       />
                       <button
                         type="button"
                         disabled={!keyDraftInput.trim()}
                         onClick={() => void commitApiKey()}
-                        className="rounded-xl px-3 py-2 text-xs font-medium border-0 cursor-pointer shrink-0 disabled:opacity-45"
+                        className="rounded-xl px-3 py-1.5 text-xs font-medium border-0 cursor-pointer shrink-0 disabled:opacity-45"
                         style={{
                           background: 'var(--ailora-accent-ink)',
                           color: 'var(--ailora-accent-seal-ink)',
@@ -1118,7 +1118,7 @@ export function ModelsSection({
                             setKeyDraftInput('');
                             setReplacingKeyForId(null);
                           }}
-                          className="rounded-xl px-2.5 py-2 text-xs border-0 cursor-pointer shrink-0"
+                          className="rounded-xl px-2.5 py-1.5 text-xs border-0 cursor-pointer shrink-0"
                           style={{
                             background: 'var(--ailora-surface-paper)',
                             color: 'var(--ailora-text-secondary)',
@@ -1130,7 +1130,7 @@ export function ModelsSection({
                     </div>
                   ) : (
                     <div
-                      className="rounded-xl px-3 py-2 flex items-center justify-between gap-2"
+                      className="rounded-xl px-3 py-1.5 flex items-center justify-between gap-2"
                       style={{
                         background: 'var(--ailora-surface-paper)',
                         border: '1px solid var(--ailora-border-subtle)',
@@ -1175,23 +1175,62 @@ export function ModelsSection({
               </div>
 
               {/* Models under this provider */}
-              <div className="space-y-2 pt-1">
-                <div className="flex items-center justify-between text-xs">
+              <div className="space-y-1.5 pt-0.5">
+                <div className="flex items-center justify-between text-xs gap-2">
                   <span style={{ color: 'var(--ailora-text-secondary)' }}>
                     {isEn ? 'Models' : '已配模型'}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setEditingModel('new')}
-                    className="rounded-lg px-2.5 py-1 text-[11px] border-0 cursor-pointer inline-flex items-center gap-1"
-                    style={{
-                      background: 'var(--ailora-surface-paper)',
-                      color: 'var(--ailora-text-primary)',
-                    }}
-                  >
-                    <Plus size={12} />
-                    <span>{isEn ? 'Add Model' : '添加模型'}</span>
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={testingProvider || selectedProvider.models.length === 0}
+                      onClick={() => {
+                        const targetModel = selectedProvider.models[0];
+                        if (!targetModel) return;
+                        setTestingProvider(true);
+                        void onTestModel({
+                          provider: selectedProvider.providerKind,
+                          api_protocol: selectedProvider.apiProtocol,
+                          model_id: targetModel.modelId,
+                          credential_handle: selectedProvider.credentialHandle,
+                          ...(keyDraftInput.trim() ? { api_key: keyDraftInput.trim() } : {}),
+                          ...(baseUrlDraft.trim() ? { base_url: baseUrlDraft.trim() } : {}),
+                          allow_private_host: selectedProvider.allowPrivateHost,
+                          reasoning_effort: targetModel.reasoningEffort,
+                        })
+                          .then((r) =>
+                            onNotify(
+                              r.ok
+                                ? `${targetModel.modelId} ${isEn ? 'OK' : '连通正常'} (${r.latency_ms ?? 0}ms)`
+                                : formatLocalizedError(r.message, locale),
+                              r.ok ? 'info' : 'error',
+                            ),
+                          )
+                          .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'))
+                          .finally(() => setTestingProvider(false));
+                      }}
+                      className="rounded-lg px-2.5 py-1 text-[11px] border-0 cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
+                      style={{
+                        background: 'var(--ailora-surface-paper)',
+                        color: 'var(--ailora-text-secondary)',
+                      }}
+                    >
+                      {testingProvider ? <Loader2 size={11} className="animate-spin" /> : null}
+                      <span>{isEn ? 'Test Provider' : '测试连通'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingModel('new')}
+                      className="rounded-lg px-2.5 py-1 text-[11px] border-0 cursor-pointer inline-flex items-center gap-1"
+                      style={{
+                        background: 'var(--ailora-surface-paper)',
+                        color: 'var(--ailora-text-primary)',
+                      }}
+                    >
+                      <Plus size={12} />
+                      <span>{isEn ? 'Add Model' : '添加模型'}</span>
+                    </button>
+                  </div>
                 </div>
 
                 {selectedProvider.models.length === 0 ? (
@@ -1323,45 +1362,7 @@ export function ModelsSection({
                   </ul>
                 )}
 
-                <div className="flex justify-end pt-1">
-                  <button
-                    type="button"
-                    disabled={testingProvider || selectedProvider.models.length === 0}
-                    onClick={() => {
-                      const targetModel = selectedProvider.models[0];
-                      if (!targetModel) return;
-                      setTestingProvider(true);
-                      void onTestModel({
-                        provider: selectedProvider.providerKind,
-                        api_protocol: selectedProvider.apiProtocol,
-                        model_id: targetModel.modelId,
-                        credential_handle: selectedProvider.credentialHandle,
-                        ...(keyDraftInput.trim() ? { api_key: keyDraftInput.trim() } : {}),
-                        ...(baseUrlDraft.trim() ? { base_url: baseUrlDraft.trim() } : {}),
-                        allow_private_host: selectedProvider.allowPrivateHost,
-                        reasoning_effort: targetModel.reasoningEffort,
-                      })
-                        .then((r) =>
-                          onNotify(
-                            r.ok
-                              ? `${targetModel.modelId} ${isEn ? 'OK' : '连通正常'} (${r.latency_ms ?? 0}ms)`
-                              : formatLocalizedError(r.message, locale),
-                            r.ok ? 'info' : 'error',
-                          ),
-                        )
-                        .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'))
-                        .finally(() => setTestingProvider(false));
-                    }}
-                    className="rounded-xl px-3 py-1.5 text-xs border-0 cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50"
-                    style={{
-                      background: 'var(--ailora-surface-paper)',
-                      color: 'var(--ailora-text-primary)',
-                    }}
-                  >
-                    {testingProvider ? <Loader2 size={12} className="animate-spin" /> : null}
-                    <span>{isEn ? 'Test Provider' : '测试连通'}</span>
-                  </button>
-                </div>
+                <div className="hidden" />
               </div>
             </div>
           ) : null}
@@ -1371,7 +1372,7 @@ export function ModelsSection({
       {/* Simple 3-Tier Scheduling with Per-Tier Thinking Intensity */}
       {allModelRefs.length > 0 ? (
         <section
-          className="rounded-2xl p-4 space-y-3"
+          className="rounded-2xl p-3 space-y-2"
           style={{ background: 'var(--ailora-surface-elevated)' }}
         >
           <div className="space-y-0.5">
@@ -1385,7 +1386,7 @@ export function ModelsSection({
             </p>
           </div>
 
-          <div className="space-y-2.5 text-xs">
+          <div className="space-y-2 text-xs">
             {(
               [
                 {
@@ -1427,24 +1428,21 @@ export function ModelsSection({
               return (
                 <div
                   key={row.tier}
-                  className="rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                  className="rounded-xl p-3 space-y-2"
                   style={{ background: 'var(--ailora-surface-paper)' }}
                 >
-                  <div className="min-w-0 sm:max-w-[44%]">
-                    <div className="font-medium text-xs">{row.title}</div>
-                    <div
-                      className="text-[11px] mt-0.5 leading-snug"
-                      style={{ color: 'var(--ailora-text-muted)' }}
-                    >
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                    <span className="font-medium text-xs">{row.title}</span>
+                    <span className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
                       {row.desc}
-                    </div>
+                    </span>
                   </div>
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 sm:flex-1 sm:justify-end">
+                  <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_148px] gap-2 items-center">
                     <select
                       aria-label={row.title}
                       value={row.value}
                       onChange={(e) => updateTierAssignment(row.tier, e.target.value)}
-                      className="ailora-select px-2.5 py-1.5 text-xs min-w-0 sm:min-w-[185px] sm:max-w-[260px] flex-1"
+                      className="ailora-select w-full min-w-0 px-2.5 py-1.5 text-xs"
                     >
                       <option value="">{row.emptyLabel}</option>
                       {chatModelRefs.map((m) => (
@@ -1461,7 +1459,7 @@ export function ModelsSection({
                         onChange={(e) =>
                           updateTierReasoning(row.tier, e.target.value as ReasoningEffort)
                         }
-                        className="ailora-select px-2.5 py-1.5 text-xs sm:w-[138px] shrink-0"
+                        className="ailora-select w-full px-2.5 py-1.5 text-xs"
                       >
                         <option value="default">
                           {row.tier === 'lightweight'
@@ -1480,7 +1478,7 @@ export function ModelsSection({
                       </select>
                     ) : (
                       <span
-                        className="rounded-xl px-2.5 py-1.5 text-[11px] shrink-0 text-center"
+                        className="rounded-xl px-2.5 py-1.5 text-[11px] text-center"
                         style={{
                           background: 'var(--ailora-surface-elevated)',
                           color: 'var(--ailora-text-muted)',

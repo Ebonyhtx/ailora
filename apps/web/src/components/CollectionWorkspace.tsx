@@ -34,6 +34,7 @@ import {
   Play,
   Presentation,
   Quote,
+  RotateCcw,
   Smartphone,
   Sparkles,
   Trash2,
@@ -50,9 +51,11 @@ import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import type {
   BoardConfig,
   BoardRecord,
+  ComposerContextRef,
   LibraryItemRecord,
   LocaleCode,
   OfficePreviewPayload,
+  TrashListPayload,
 } from '../lib/types.js';
 import { DeviceFileTree } from './DeviceFileTree.js';
 
@@ -70,7 +73,7 @@ export interface CollectionWorkspaceProps {
   readonly onSelectBoard: (boardId: string | null) => void;
   readonly onSelectItem?: ((itemId: string | null) => void) | undefined;
   readonly onToggleDock: () => void;
-  readonly onCiteToChat: (text: string) => void;
+  readonly onCiteToChat: (seed: string | ComposerContextRef) => void;
   readonly onEditAppInChat?: ((boardTitle: string) => void) | undefined;
   readonly onUploadFile: (file: File) => Promise<void>;
   readonly onUpdateLibraryItem: (
@@ -92,6 +95,13 @@ export interface CollectionWorkspaceProps {
   readonly onReorderBoards: (orderedIds: readonly string[]) => Promise<void>;
   readonly onDeleteBoard: (id: string) => Promise<void>;
   readonly onPromoteLibraryToBoard?: ((itemId: string) => Promise<void>) | undefined;
+  readonly trash?: TrashListPayload | null | undefined;
+  readonly onLoadTrash?: (() => Promise<void>) | undefined;
+  readonly onRestoreLibraryItem?: ((id: string) => Promise<void>) | undefined;
+  readonly onRestoreBoard?: ((id: string) => Promise<void>) | undefined;
+  readonly onPermanentDeleteLibraryItem?: ((id: string) => Promise<void>) | undefined;
+  readonly onPermanentDeleteBoard?: ((id: string) => Promise<void>) | undefined;
+  readonly onEmptyTrash?: (() => Promise<void>) | undefined;
 }
 
 type CategoryFilter = 'all' | 'apps' | 'docs' | 'images' | 'videos' | 'files';
@@ -239,11 +249,21 @@ export function CollectionWorkspace({
   onReorderBoards,
   onDeleteBoard,
   onPromoteLibraryToBoard,
+  trash = null,
+  onLoadTrash,
+  onRestoreLibraryItem,
+  onRestoreBoard,
+  onPermanentDeleteLibraryItem,
+  onPermanentDeleteBoard,
+  onEmptyTrash,
 }: CollectionWorkspaceProps) {
   const isEn = locale === 'en-US';
   const [filter, setFilter] = useState<CategoryFilter>('all');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [viewingFilesTree, setViewingFilesTree] = useState(false);
+  const [viewingTrash, setViewingTrash] = useState(false);
+  const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
+  const [trashBusyId, setTrashBusyId] = useState<string | null>(null);
   const [internalSelectedItemId, setInternalSelectedItemId] = useState<string | null>(null);
   const selectedItemId =
     externalSelectedItemId !== undefined ? externalSelectedItemId : internalSelectedItemId;
@@ -355,12 +375,16 @@ export function CollectionWorkspace({
   useEffect(() => {
     if (selectedBoardId) {
       setViewingFilesTree(false);
+      setViewingTrash(false);
       setSelectedItemId(null);
       setRenamingDetail(false);
     }
   }, [selectedBoardId]);
 
   useEffect(() => {
+    if (activeItem) {
+      setViewingTrash(false);
+    }
     setRenamingDetail(false);
   }, [activeItem?.id]);
 
@@ -594,7 +618,8 @@ export function CollectionWorkspace({
   });
   const filteredBoards = filter === 'all' || filter === 'apps' ? boards : [];
 
-  const isViewingDetail = Boolean(activeBoard || activeItem || viewingFilesTree);
+  const trashCount = (trash?.boards?.length ?? 0) + (trash?.library_items?.length ?? 0);
+  const isViewingDetail = Boolean(activeBoard || activeItem || viewingFilesTree || viewingTrash);
   const docDirty = rawText !== savedRawText;
   const docCharCount = useMemo(() => rawText.replace(/\s/g, '').length, [rawText]);
   const docLineCount = useMemo(() => (rawText ? rawText.split(/\r\n|\r|\n/).length : 1), [rawText]);
@@ -603,9 +628,11 @@ export function CollectionWorkspace({
     ? activeBoard.title
     : activeItem
       ? formatDisplayTitle(activeItem.title, isEn, activeItem.mime_type)
-      : viewingFilesTree
-        ? copy.collectionDeviceFiles
-        : copy.collectionTitle;
+      : viewingTrash
+        ? copy.collectionTrashTitle
+        : viewingFilesTree
+          ? copy.collectionDeviceFiles
+          : copy.collectionTitle;
 
   const activeHeaderSubtitle = activeBoard
     ? (() => {
@@ -628,7 +655,9 @@ export function CollectionWorkspace({
               : ' · 来自对话'
             : ''
         }`
-      : null;
+      : viewingTrash
+        ? copy.collectionTrashHint
+        : null;
 
   return (
     <section
@@ -693,6 +722,8 @@ export function CollectionWorkspace({
                   onSelectBoard(null);
                   setSelectedItemId(null);
                   setViewingFilesTree(false);
+                  setViewingTrash(false);
+                  setConfirmEmptyTrash(false);
                   if (docked) onToggleDock();
                 }}
                 aria-label={copy.backLabel}
@@ -798,6 +829,7 @@ export function CollectionWorkspace({
                   onClick={() => {
                     onSelectBoard(null);
                     setSelectedItemId(null);
+                    setViewingTrash(false);
                     setViewingFilesTree(true);
                   }}
                   className="rounded-full px-3.5 py-1.5 text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors"
@@ -810,7 +842,87 @@ export function CollectionWorkspace({
                   <FolderTree size={13} aria-hidden="true" />
                   <span>{copy.collectionDeviceFiles}</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectBoard(null);
+                    setSelectedItemId(null);
+                    setViewingFilesTree(false);
+                    setConfirmEmptyTrash(false);
+                    setViewingTrash(true);
+                    void onLoadTrash?.();
+                  }}
+                  className="rounded-full px-3.5 py-1.5 text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                  style={{
+                    background: 'var(--ailora-surface-elevated)',
+                    border: '1px solid var(--ailora-border-subtle)',
+                    color: 'var(--ailora-text-primary)',
+                  }}
+                >
+                  <Trash2 size={13} aria-hidden="true" />
+                  <span>{copy.collectionTrashBtn}</span>
+                  {trashCount > 0 ? (
+                    <span
+                      className="rounded-full px-1.5 py-0.5 text-[10px] tabular-nums"
+                      style={{
+                        background: 'var(--ailora-surface-subtle)',
+                        color: 'var(--ailora-text-secondary)',
+                      }}
+                    >
+                      {trashCount}
+                    </span>
+                  ) : null}
+                </button>
               </>
+            ) : viewingTrash ? (
+              trashCount > 0 && onEmptyTrash ? (
+                confirmEmptyTrash ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmEmptyTrash(false)}
+                      className="rounded-full px-3 py-1.5 text-xs border-0 cursor-pointer"
+                      style={{
+                        background: 'var(--ailora-surface-subtle)',
+                        color: 'var(--ailora-text-secondary)',
+                      }}
+                    >
+                      {isEn ? 'Cancel' : '取消'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={trashBusyId === 'empty'}
+                      onClick={() => {
+                        setTrashBusyId('empty');
+                        void onEmptyTrash()
+                          .then(() => setConfirmEmptyTrash(false))
+                          .finally(() => setTrashBusyId(null));
+                      }}
+                      className="rounded-full px-3.5 py-1.5 text-xs font-medium border-0 cursor-pointer disabled:opacity-50"
+                      style={{
+                        background: 'var(--ailora-accent-danger)',
+                        color: '#ffffff',
+                      }}
+                    >
+                      {isEn ? 'Confirm Empty' : '确认清空'}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmEmptyTrash(true)}
+                    className="rounded-full px-3.5 py-1.5 text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                    style={{
+                      background: 'var(--ailora-surface-elevated)',
+                      border: '1px solid var(--ailora-border-subtle)',
+                      color: 'var(--ailora-accent-danger)',
+                    }}
+                  >
+                    <Trash2 size={13} aria-hidden="true" />
+                    <span>{copy.collectionEmptyTrashBtn}</span>
+                  </button>
+                )
+              ) : null
             ) : activeBoard && activeBoardCfg ? (
               <>
                 {onEditAppInChat ? (
@@ -830,7 +942,18 @@ export function CollectionWorkspace({
                 ) : null}
                 <button
                   type="button"
-                  onClick={() => onCiteToChat(`> 关于应用「${activeBoard.title}」：\n`)}
+                  onClick={() =>
+                    onCiteToChat({
+                      id: `board:${activeBoard.id}`,
+                      kind: 'board',
+                      title: activeBoard.title,
+                      subtitle: isEn ? 'App' : '应用',
+                      board_id: activeBoard.id,
+                      ...(activeBoard.entry_library_item_id
+                        ? { library_item_id: activeBoard.entry_library_item_id }
+                        : {}),
+                    })
+                  }
                   className="rounded-full px-3 py-1.5 text-xs inline-flex items-center gap-1.5 border-0 cursor-pointer"
                   style={{
                     background: 'var(--ailora-surface-subtle)',
@@ -1131,7 +1254,16 @@ export function CollectionWorkspace({
 
                 <button
                   type="button"
-                  onClick={() => onCiteToChat(`> 参照「${activeItem.title}」：\n`)}
+                  onClick={() =>
+                    onCiteToChat({
+                      id: `lib:${activeItem.id}`,
+                      kind: 'library',
+                      title: formatDisplayTitle(activeItem.title, isEn, activeItem.mime_type),
+                      subtitle: formatBytesHuman(activeItem.bytes),
+                      library_item_id: activeItem.id,
+                      ...(rawText ? { content: rawText.slice(0, 8000) } : {}),
+                    })
+                  }
                   className="rounded-full px-3 py-1.5 text-xs inline-flex items-center gap-1.5 border-0 cursor-pointer"
                   style={{
                     background: 'var(--ailora-surface-subtle)',
@@ -1186,8 +1318,175 @@ export function CollectionWorkspace({
           </div>
         </header>
 
-        {/* Device Linux-style File Tree View */}
-        {viewingFilesTree ? (
+        {/* Recycle Bin (30-day retention) */}
+        {viewingTrash ? (
+          trashCount === 0 ? (
+            <div
+              className="py-14 text-center text-xs ailora-serif rounded-3xl"
+              style={{
+                color: 'var(--ailora-text-muted)',
+                background: 'var(--ailora-surface-paper)',
+                border: '1px dashed var(--ailora-border-subtle)',
+              }}
+            >
+              {copy.collectionTrashEmpty}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
+              {(trash?.boards ?? []).map((tb) => {
+                const daysText = isEn
+                  ? `${tb.days_remaining}d left`
+                  : `保留 ${tb.days_remaining} 天`;
+                const busy = trashBusyId === tb.id;
+                return (
+                  <div
+                    key={tb.id}
+                    className="rounded-2xl p-4 space-y-3"
+                    style={{
+                      background: 'var(--ailora-surface-paper)',
+                      border: '1px solid var(--ailora-border-subtle)',
+                    }}
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="ailora-serif text-sm font-medium truncate">
+                          {tb.title}
+                        </span>
+                        <span
+                          className="rounded-full px-2 py-0.5 text-[10px] shrink-0"
+                          style={{
+                            background: 'var(--ailora-surface-subtle)',
+                            color: 'var(--ailora-accent-seal)',
+                          }}
+                        >
+                          {isEn ? 'App' : '应用'}
+                        </span>
+                      </div>
+                      <div
+                        className="text-[11px] tabular-nums"
+                        style={{ color: 'var(--ailora-text-muted)' }}
+                      >
+                        {daysText} · {formatDeskDate(tb.deleted_at, locale, timezone)}
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={busy || !onRestoreBoard}
+                        onClick={() => {
+                          if (!onRestoreBoard) return;
+                          setTrashBusyId(tb.id);
+                          void onRestoreBoard(tb.id).finally(() => setTrashBusyId(null));
+                        }}
+                        className="rounded-full px-3 py-1.5 text-xs font-medium inline-flex items-center gap-1 border-0 cursor-pointer disabled:opacity-50"
+                        style={{
+                          background: 'var(--ailora-surface-elevated)',
+                          color: 'var(--ailora-text-primary)',
+                        }}
+                      >
+                        <RotateCcw size={12} aria-hidden="true" />
+                        <span>{copy.collectionRestoreBtn}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || !onPermanentDeleteBoard}
+                        onClick={() => {
+                          if (!onPermanentDeleteBoard) return;
+                          setTrashBusyId(tb.id);
+                          void onPermanentDeleteBoard(tb.id).finally(() => setTrashBusyId(null));
+                        }}
+                        className="rounded-full px-3 py-1.5 text-xs border-0 cursor-pointer disabled:opacity-50"
+                        style={{
+                          background: 'transparent',
+                          color: 'var(--ailora-accent-danger)',
+                        }}
+                      >
+                        {copy.collectionDeleteForeverBtn}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {(trash?.library_items ?? []).map((ti) => {
+                const daysText = isEn
+                  ? `${ti.days_remaining}d left`
+                  : `保留 ${ti.days_remaining} 天`;
+                const busy = trashBusyId === ti.id;
+                return (
+                  <div
+                    key={ti.id}
+                    className="rounded-2xl p-4 space-y-3"
+                    style={{
+                      background: 'var(--ailora-surface-paper)',
+                      border: '1px solid var(--ailora-border-subtle)',
+                    }}
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="ailora-serif text-sm font-medium truncate">
+                          {formatDisplayTitle(ti.title, isEn, ti.mime_type)}
+                        </span>
+                        <span
+                          className="rounded-full px-2 py-0.5 text-[10px] shrink-0"
+                          style={{
+                            background: 'var(--ailora-surface-subtle)',
+                            color: 'var(--ailora-text-secondary)',
+                          }}
+                        >
+                          {formatBytesHuman(ti.bytes)}
+                        </span>
+                      </div>
+                      <div
+                        className="text-[11px] tabular-nums"
+                        style={{ color: 'var(--ailora-text-muted)' }}
+                      >
+                        {daysText} · {formatDeskDate(ti.deleted_at, locale, timezone)}
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={busy || !onRestoreLibraryItem}
+                        onClick={() => {
+                          if (!onRestoreLibraryItem) return;
+                          setTrashBusyId(ti.id);
+                          void onRestoreLibraryItem(ti.id).finally(() => setTrashBusyId(null));
+                        }}
+                        className="rounded-full px-3 py-1.5 text-xs font-medium inline-flex items-center gap-1 border-0 cursor-pointer disabled:opacity-50"
+                        style={{
+                          background: 'var(--ailora-surface-elevated)',
+                          color: 'var(--ailora-text-primary)',
+                        }}
+                      >
+                        <RotateCcw size={12} aria-hidden="true" />
+                        <span>{copy.collectionRestoreBtn}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || !onPermanentDeleteLibraryItem}
+                        onClick={() => {
+                          if (!onPermanentDeleteLibraryItem) return;
+                          setTrashBusyId(ti.id);
+                          void onPermanentDeleteLibraryItem(ti.id).finally(() =>
+                            setTrashBusyId(null),
+                          );
+                        }}
+                        className="rounded-full px-3 py-1.5 text-xs border-0 cursor-pointer disabled:opacity-50"
+                        style={{
+                          background: 'transparent',
+                          color: 'var(--ailora-accent-danger)',
+                        }}
+                      >
+                        {copy.collectionDeleteForeverBtn}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )
+        ) : viewingFilesTree ? (
           <DeviceFileTree copy={copy} onCiteFile={onCiteToChat} />
         ) : activeBoard && activeBoardCfg ? (
           /* Sandboxed App Fullscreen / Split-Docked Viewer */
@@ -1371,9 +1670,14 @@ export function CollectionWorkspace({
                     <button
                       type="button"
                       onClick={() =>
-                        onCiteToChat(
-                          `> 图片区域「${activeItem.title}」(${Math.round(regionBox.x)}%,${Math.round(regionBox.y)}% – ${Math.round(regionBox.x + regionBox.w)}%,${Math.round(regionBox.y + regionBox.h)}%)：\n`,
-                        )
+                        onCiteToChat({
+                          id: `lib-crop:${activeItem.id}:${Math.round(regionBox.x)}-${Math.round(regionBox.y)}`,
+                          kind: 'library',
+                          title: formatDisplayTitle(activeItem.title, isEn, activeItem.mime_type),
+                          subtitle: `${Math.round(regionBox.x)}%,${Math.round(regionBox.y)}% – ${Math.round(regionBox.x + regionBox.w)}%,${Math.round(regionBox.y + regionBox.h)}%`,
+                          library_item_id: activeItem.id,
+                          content: `Selected image region on "${activeItem.title}": x=${Math.round(regionBox.x)}%..${Math.round(regionBox.x + regionBox.w)}%, y=${Math.round(regionBox.y)}%..${Math.round(regionBox.y + regionBox.h)}%`,
+                        })
                       }
                       className="rounded-full px-3.5 py-1.5 text-xs font-medium border-0 cursor-pointer"
                       style={{
@@ -1415,7 +1719,7 @@ export function CollectionWorkspace({
                     }
                   }}
                   onPause={() => setPlayingClipRange(false)}
-                  className="block w-full max-h-[58dvh] rounded-2xl"
+                  className="block mx-auto max-w-full max-h-[58dvh] rounded-2xl"
                   style={{ background: 'var(--ailora-surface-paper)' }}
                 />
               </div>
@@ -1504,9 +1808,14 @@ export function CollectionWorkspace({
                 <button
                   type="button"
                   onClick={() =>
-                    onCiteToChat(
-                      `> 视频片段「${activeItem.title}」(${formatSeconds(videoStartSec)} – ${formatSeconds(videoEndSec)})：\n`,
-                    )
+                    onCiteToChat({
+                      id: `lib-clip:${activeItem.id}:${Math.round(videoStartSec)}-${Math.round(videoEndSec)}`,
+                      kind: 'library',
+                      title: formatDisplayTitle(activeItem.title, isEn, activeItem.mime_type),
+                      subtitle: `${formatSeconds(videoStartSec)} – ${formatSeconds(videoEndSec)}`,
+                      library_item_id: activeItem.id,
+                      content: `Referenced video clip of "${activeItem.title}": ${formatSeconds(videoStartSec)} to ${formatSeconds(videoEndSec)}`,
+                    })
                   }
                   className="rounded-full px-4 py-1.5 font-medium border-0 cursor-pointer shrink-0 transition-transform active:scale-[0.98]"
                   style={{

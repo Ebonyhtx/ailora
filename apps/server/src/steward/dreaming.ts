@@ -17,6 +17,7 @@ export interface DreamRunResult {
   readonly prunedCount: number;
   readonly reflectionsWritten: number;
   readonly reflectionPath?: string | undefined;
+  readonly alignmentWritten?: boolean | undefined;
 }
 
 function writeAtomicReflection(filePath: string, content: string): void {
@@ -61,6 +62,7 @@ export async function runMemoryDreaming(input: {
   let prunedCount = 0;
   let reflectionsWritten = 0;
   let reflectionPath: string | undefined;
+  let alignmentWritten = false;
 
   try {
     const activeClaims = input.db
@@ -187,6 +189,67 @@ export async function runMemoryDreaming(input: {
       writeAtomicReflection(target, content);
       reflectionPath = target;
       reflectionsWritten = 1;
+
+      // Alignment synthesis (`alignment.md` + bounded system_meta cache) guiding companion conduct cleanly
+      let alignmentSummary = [
+        ...sample
+          .filter((c) => c.topic === 'preference' || c.topic === 'rule')
+          .slice(0, 4)
+          .map((c) => `- ${c.text}`),
+      ].join('\n');
+      if (input.gateway && input.gateway.isScenarioReady('steward')) {
+        try {
+          const alignGen = await input.gateway.generateText({
+            tier: 'fast_cheap',
+            scenario: 'steward',
+            plane: 'steward',
+            layer: 'attention',
+            cacheKey: 'ailora:attention:alignment:v1',
+            traceId: input.traceId ?? `tr_align_${runId}`,
+            disableReasoning: true,
+            maxOutputTokens: 280,
+            system: [
+              'Write a concise private relational alignment note (<= 380 chars) in Markdown bullets describing how to converse warmly and helpfully with this user:',
+              'style, pacing, boundaries, and current focus.',
+              'Base ONLY on provided verified claims. Never address the user directly or fabricate facts.',
+            ].join(' '),
+            prompt: sourceBullets,
+          });
+          const alignClean = alignGen.text
+            .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '')
+            .trim()
+            .slice(0, 600);
+          if (alignClean.length >= 16) {
+            alignmentSummary = alignClean;
+          }
+        } catch {
+          // Keep deterministic preference bullets on gateway error
+        }
+      }
+      if (alignmentSummary.trim()) {
+        const alignTarget = join(input.dataDir, 'memory', 'reflections', 'alignment.md');
+        const alignDoc = [
+          '<!-- provenance: inferred -->',
+          '---',
+          'inferred: true',
+          `updated_at: ${nowIso}`,
+          '---',
+          '',
+          alignmentSummary.trim(),
+          '',
+        ].join('\n');
+        writeAtomicReflection(alignTarget, alignDoc);
+        withImmediateTx(input.db, () => {
+          input.db
+            .prepare(
+              `INSERT INTO system_meta (key, value, updated_at)
+               VALUES ('alignment_synthesis_v1', ?, ?)
+               ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+            )
+            .run(alignmentSummary.trim(), nowIso);
+        });
+        alignmentWritten = true;
+      }
     }
 
     const finishedIso = new Date().toISOString();
@@ -238,6 +301,7 @@ export async function runMemoryDreaming(input: {
       prunedCount,
       reflectionsWritten,
       ...(reflectionPath ? { reflectionPath } : {}),
+      ...(alignmentWritten ? { alignmentWritten } : {}),
     };
   } catch (err) {
     const finishedIso = new Date().toISOString();

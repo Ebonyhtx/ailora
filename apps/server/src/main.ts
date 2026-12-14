@@ -9,6 +9,7 @@ import { SealedVault, SecretRedactor } from './vault/index.js';
 import { ApprovalGate } from './approval/index.js';
 import {
   HostHttpConnector,
+  McpRuntimeManager,
   SandboxBrokerClient,
   wrapUntrustedExternalContent,
 } from './capabilities/index.js';
@@ -26,6 +27,7 @@ import {
   IdentityAndMarkdownProjector,
   MemorySteward,
   applyCustomAvatarPack,
+  isIsoInQuietHours,
   restoreDefaultCompanionAvatar,
   runMemoryDreaming,
   runNightlyHousekeeping,
@@ -144,6 +146,11 @@ export function startAiloraServer(
     logger.warn({ err }, 'housekeeping.startup_failed');
   }
   projector.syncThreeIdentityDocs();
+  try {
+    projector.exportMarkdownFiles(config.dataDir);
+  } catch (err) {
+    logger.warn({ err }, 'projector.startup_export_failed');
+  }
 
   const auth = new AuthAndPairingService(db);
   const wsHub = new RealtimeWsHub(db);
@@ -154,6 +161,16 @@ export function startAiloraServer(
     setImmediate(() => {
       void runWorker
         ?.drainQueuedRuns(3)
+        .then((drained) => {
+          if (drained > 0) {
+            try {
+              triage.reconcileRunCompletion();
+              wsHub.flushPendingEvents();
+            } catch (err) {
+              logger.warn({ err }, 'triage.reconcile_failed');
+            }
+          }
+        })
         .catch((err) => logger.warn({ err }, 'run_worker.drain_failed'));
     });
   };
@@ -161,6 +178,12 @@ export function startAiloraServer(
   const httpConnector = new HostHttpConnector({
     vault,
     redactor,
+    approvalGate,
+    allowPrivateHosts: config.allowPrivateEgressHosts,
+  });
+  const mcpManager = new McpRuntimeManager({
+    db,
+    vault,
     approvalGate,
     allowPrivateHosts: config.allowPrivateEgressHosts,
   });
@@ -264,8 +287,59 @@ export function startAiloraServer(
       approvalGate,
       httpConnector,
       sandboxClient,
+      mcpManager,
       deskBridge: workerDeskBridge,
       workerRegistry,
+      onBeforePostRunReply: ({ run, summary, isRoutine }) => {
+        if (!isRoutine) {
+          return { deliverToChat: true };
+        }
+        try {
+          const prefsRow = db
+            .prepare("SELECT value FROM system_meta WHERE key = 'ui_prefs_v1'")
+            .get() as { value: string } | undefined;
+          const userState = db.prepare('SELECT timezone FROM user_state WHERE id = 1').get() as
+            { timezone?: string } | undefined;
+          const prefs = prefsRow ? (JSON.parse(prefsRow.value) as Record<string, unknown>) : {};
+          const proactiveEnabled =
+            prefs['proactive_reminders_enabled'] === undefined
+              ? true
+              : Boolean(prefs['proactive_reminders_enabled']);
+          if (!proactiveEnabled) {
+            triage.evaluateAndEnqueue({
+              kind: 'digest',
+              refId: run.id,
+              title: run.title || summary.slice(0, 60),
+              urgency: 0.35,
+              actionability: 0.4,
+            });
+            return { deliverToChat: false };
+          }
+          const quietEnabled = Boolean(prefs['quiet_hours_enabled']);
+          const quietStart =
+            typeof prefs['quiet_hours_start'] === 'string' ? prefs['quiet_hours_start'] : '23:00';
+          const quietEnd =
+            typeof prefs['quiet_hours_end'] === 'string' ? prefs['quiet_hours_end'] : '07:30';
+          const tz = userState?.timezone ?? 'Asia/Shanghai';
+          if (
+            quietEnabled &&
+            run.sop_id !== 'sop.reminder.deliver' &&
+            isIsoInQuietHours(new Date().toISOString(), quietStart, quietEnd, tz)
+          ) {
+            triage.evaluateAndEnqueue({
+              kind: 'digest',
+              refId: run.id,
+              title: run.title || summary.slice(0, 60),
+              urgency: 0.4,
+              actionability: 0.5,
+            });
+            return { deliverToChat: false };
+          }
+        } catch (err) {
+          logger.warn({ err }, 'run_worker.handoff_gate_failed');
+        }
+        return { deliverToChat: true };
+      },
     },
   );
 
@@ -382,6 +456,7 @@ export function startAiloraServer(
     dataDir: config.dataDir,
     staticDir: resolvedStaticDir,
     scheduler,
+    mcpInspect: (serverId) => mcpManager.listServerTools(serverId),
     onRunSpawned: triggerRunDrain,
   });
 
@@ -424,21 +499,38 @@ export function startAiloraServer(
     async () => {
       try {
         const report = runNightlyHousekeeping({ db, dataDir: config.dataDir });
+        const todayDate = new Date().toISOString().slice(0, 10);
+        const lastRemRow = db
+          .prepare("SELECT value FROM system_meta WHERE key = 'last_rem_dream_date'")
+          .get() as { value: string } | undefined;
+        const shouldRunRem = !lastRemRow || lastRemRow.value !== todayDate;
         const dream = await runMemoryDreaming({
           db,
           dataDir: config.dataDir,
           gateway,
-          mode: 'light',
+          mode: shouldRunRem ? 'rem' : 'light',
         });
+        if (shouldRunRem && dream.status === 'completed') {
+          withImmediateTx(db, () => {
+            db.prepare(
+              `INSERT INTO system_meta (key, value, updated_at)
+               VALUES ('last_rem_dream_date', ?, ?)
+               ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+            ).run(todayDate, new Date().toISOString());
+          });
+        }
         if (
           report.expiredClaims > 0 ||
           report.prunedNoiseClaims > 0 ||
           report.deduplicatedClaims > 0 ||
           report.demotedCoreClaims > 0 ||
+          report.scrubbedLegacyMessages > 0 ||
           dream.prunedCount > 0 ||
-          dream.promotedCount > 0
+          dream.promotedCount > 0 ||
+          dream.alignmentWritten
         ) {
           projector.syncThreeIdentityDocs();
+          projector.exportMarkdownFiles(config.dataDir);
           wsHub.flushPendingEvents();
         }
         logger.info({ report, dream }, 'steward.housekeeping.completed');

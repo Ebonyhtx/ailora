@@ -18,6 +18,7 @@ import { InteractionQuestionSchema } from '@ailora/protocol';
 import { guessMimeType, isBlockedFsPath, resolveSafeDataPath } from '../config/workspace-fs.js';
 import { appendAuditLog, withImmediateTx } from '../db/index.js';
 import type { WorkerDeliverable, WorkerExecutionContext, WorkerTaskSpec } from './adapter.js';
+import { readSkillFullText, saveCustomSkillPlaybook } from './skill-catalog.js';
 import { spillLargeToolOutput } from './tool-contracts.js';
 import { sanitizeBoardHtml, verifyInteractiveAppHtml } from './skills/interactive-app.js';
 
@@ -394,6 +395,31 @@ export function createBuiltinWorkerTools(
         end_line: z.number().int().min(1).optional(),
       }),
       execute: async ({ path, start_line, end_line }) => {
+        if (path.trim().toLowerCase().startsWith('skill:')) {
+          const slug = path.trim().slice('skill:'.length).trim();
+          const skillRes = readSkillFullText(ctx.dataDir, slug);
+          if (!skillRes.ok || !skillRes.content || !skillRes.entry) {
+            return { ok: false, error: skillRes.error ?? `Skill "${slug}" not found.` };
+          }
+          const sSid = startStep(
+            `查阅方法：${skillRes.entry.name}`,
+            'worker.read',
+            `读取 \`skill:${slug}\``,
+          );
+          endStep(
+            sSid,
+            `查阅方法：${skillRes.entry.name}`,
+            'worker.read',
+            true,
+            `已载入 \`${slug}\` 指引。`,
+          );
+          return {
+            ok: true,
+            path: `skill:${slug}`,
+            source: skillRes.entry.source,
+            content: skillRes.content,
+          };
+        }
         const sid = startStep(`正在读取 ${path}`, 'worker.read', `目标路径：\`${path}\``, { path });
         const resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, path);
         if (!existsSync(resolved.absPath) || !statSync(resolved.absPath).isFile()) {
@@ -476,10 +502,70 @@ export function createBuiltinWorkerTools(
         publish_to_collection: z.boolean().optional(),
       }),
       execute: async ({ path, content, artifact_title, publish_to_collection }) => {
+        if (path.trim().toLowerCase().startsWith('skill:')) {
+          const slug = path.trim().slice('skill:'.length).trim();
+          const saved = saveCustomSkillPlaybook({
+            dataDir: ctx.dataDir,
+            slug,
+            name: artifact_title ?? slug,
+            description: (artifact_title ?? slug).slice(0, 140),
+            instructionsMd: content,
+          });
+          if (!saved.ok) {
+            return { ok: false, error: saved.error ?? 'Failed to save skill playbook.' };
+          }
+          const sSid = startStep(
+            `沉淀工作手则：${slug}`,
+            'worker.write',
+            `已保存至 \`custom-skills/${slug}/SKILL.md\``,
+          );
+          endStep(
+            sSid,
+            `沉淀工作手则：${slug}`,
+            'worker.write',
+            true,
+            `已存入自定工作手则 \`${slug}\`。`,
+          );
+          return { ok: true, path: `skill:${slug}`, saved: true };
+        }
         const sid = startStep(`正在写入 ${path}`, 'worker.write', `正在写入 \`${path}\`…`, {
           path,
         });
         const resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, path);
+        if (existsSync(resolved.absPath) && statSync(resolved.absPath).isFile()) {
+          const priorHash = state.readHashes.get(resolved.relPosix);
+          const diskHash = sha256Hex(readFileSync(resolved.absPath, 'utf8'));
+          if (!priorHash) {
+            endStep(
+              sid,
+              `写入 ${path}`,
+              'worker.write',
+              false,
+              `安全防误写：请先用 \`read\` 读取 \`${resolved.relPosix}\` 最新内容，再决定覆写。`,
+              { path, unread: true },
+              { path, unread: true },
+            );
+            return {
+              ok: false,
+              error: `Read-before-overwrite guard: "${resolved.relPosix}" already exists. Read it with \`read\` first before overwriting.`,
+            };
+          }
+          if (priorHash !== diskHash) {
+            endStep(
+              sid,
+              `写入 ${path}`,
+              'worker.write',
+              false,
+              `文件内容已更新（与上次读取不一致），请先重新 \`read\` 最新版再写入。`,
+              { path, stale: true },
+              { path, stale: true },
+            );
+            return {
+              ok: false,
+              error: `Stale-read guard: "${resolved.relPosix}" changed on disk since you last read it. Re-read the latest file before overwriting.`,
+            };
+          }
+        }
         atomicWriteUtf8(resolved.absPath, content);
         const newHash = sha256Hex(content);
         state.readHashes.set(resolved.relPosix, newHash);
@@ -573,7 +659,23 @@ export function createBuiltinWorkerTools(
         }
         const originalText = readFileSync(resolved.absPath, 'utf8');
         const actualHash = sha256Hex(originalText);
-        if (expected_hash && expected_hash !== actualHash) {
+        const priorHash = state.readHashes.get(resolved.relPosix);
+        if (!priorHash) {
+          endStep(
+            sid,
+            `编辑 ${path}`,
+            'worker.edit',
+            false,
+            `安全防误写：请先用 \`read\` 查看 \`${resolved.relPosix}\` 最新内容，再执行局部修订。`,
+            { path, unread: true },
+            { path, unread: true },
+          );
+          return {
+            ok: false,
+            error: `Read-before-edit guard: "${resolved.relPosix}" has not been read in this task yet. Read the latest file first.`,
+          };
+        }
+        if (priorHash !== actualHash || (expected_hash && expected_hash !== actualHash)) {
           endStep(
             sid,
             `编辑 ${path}`,

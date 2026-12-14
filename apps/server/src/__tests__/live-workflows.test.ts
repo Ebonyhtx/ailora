@@ -1237,6 +1237,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         'dispatch_worker',
         'steer_worker',
         'inspect_worker',
+        'read_webpage',
+        'manage_collection_trash',
         'manage_watch',
         'manage_commitment',
       ]);

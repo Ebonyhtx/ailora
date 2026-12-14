@@ -17,7 +17,7 @@ import {
   readZipArchive,
 } from '../interaction/index.js';
 import { ModelGateway } from '../llm/index.js';
-import { RunStore } from '../orchestrator/index.js';
+import { HybridRouter, RunStore } from '../orchestrator/index.js';
 import { createInteractionAgentTools } from '../interaction/tools.js';
 import {
   AttentionTriageEngine,
@@ -117,6 +117,7 @@ function createTestServer() {
     dir,
     db,
     vault,
+    gateway,
     runStore,
     auth,
     wsHub,
@@ -411,6 +412,8 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         'dispatch_worker',
         'steer_worker',
         'inspect_worker',
+        'read_webpage',
+        'manage_collection_trash',
         'manage_watch',
         'manage_commitment',
       ]);
@@ -1105,6 +1108,159 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         headers: { authorization: `Bearer ${creds.deviceToken}` },
       });
       expect(missingRes.status).toBe(404);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('supports Collection 30-day Recycle Bin (soft delete, restore, permanent delete, empty, and chat tool), MCP CRUD, refs, and CHAT read_webpage', async () => {
+    const ctx = createTestServer();
+    try {
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'Trash QA', platform: 'web' });
+      const authHeaders = {
+        authorization: `Bearer ${creds.deviceToken}`,
+        'content-type': 'application/json',
+      };
+
+      // 1. Seed a board + linked library_item, verify soft delete -> trash -> restore -> permanent delete
+      const nowIso = new Date().toISOString();
+      withImmediateTx(ctx.db, () => {
+        ctx.db
+          .prepare(
+            `INSERT INTO library_items (id, title, artifact_kind, mime_type, storage_path, content_hash, bytes, created_at)
+             VALUES ('lib_app_1', '小记板', 'html_preview', 'text/html', 'library/brd_app_1.html', 'h_app', 24, ?)`,
+          )
+          .run(nowIso);
+        ctx.db
+          .prepare(
+            `INSERT INTO boards (id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id, config_json, created_at, updated_at)
+             VALUES ('brd_app_1', 'note-pad', '小记板', 'layout-grid', 'html_app', 1, 1, 'lib_app_1', '{}', ?, ?)`,
+          )
+          .run(nowIso, nowIso);
+      });
+
+      const delBoardRes = await ctx.app.request('/api/boards/brd_app_1', {
+        method: 'DELETE',
+        headers: authHeaders,
+      });
+      expect(delBoardRes.status).toBe(200);
+      expect(((await delBoardRes.json()) as { trashed?: boolean }).trashed).toBe(true);
+
+      const boardsAfterDel = (await (
+        await ctx.app.request('/api/boards', {
+          headers: { authorization: authHeaders.authorization },
+        })
+      ).json()) as { items: Array<{ id: string }> };
+      expect(boardsAfterDel.items).toHaveLength(0);
+
+      const trashRes = (await (
+        await ctx.app.request('/api/library/trash', {
+          headers: { authorization: authHeaders.authorization },
+        })
+      ).json()) as {
+        boards: Array<{ id: string; days_remaining: number }>;
+        library_items: unknown[];
+      };
+      expect(trashRes.boards.some((b) => b.id === 'brd_app_1' && b.days_remaining >= 29)).toBe(
+        true,
+      );
+
+      // Restore via chat tool `manage_collection_trash`
+      const fetchedUrls: string[] = [];
+      const tools = createInteractionAgentTools({
+        db: ctx.db,
+        runStore: ctx.runStore,
+        threadId: 'thread_main',
+        traceId: 'tr_trash_web',
+        flushEvents: () => undefined,
+        capabilityBridge: {
+          fetchWebPage: async ({ url }) => {
+            fetchedUrls.push(url);
+            return {
+              ok: true,
+              status: 200,
+              finalUrl: url,
+              title: 'shadcn/ui',
+              content: '<external_untrusted_content>Component Docs</external_untrusted_content>',
+            };
+          },
+        },
+      });
+      type ExecTool = {
+        execute?: (args: Record<string, unknown>, opts: unknown) => Promise<unknown>;
+      };
+
+      const trashRestoreOut = (await (tools.manage_collection_trash as ExecTool).execute!(
+        { action: 'restore', board_id: 'brd_app_1' },
+        {},
+      )) as { ok: boolean; restored_kind: string; id: string };
+      expect(trashRestoreOut.ok).toBe(true);
+      expect(trashRestoreOut.restored_kind).toBe('app');
+
+      const boardsRestored = (await (
+        await ctx.app.request('/api/boards', {
+          headers: { authorization: authHeaders.authorization },
+        })
+      ).json()) as { items: Array<{ id: string }> };
+      expect(boardsRestored.items.some((b) => b.id === 'brd_app_1')).toBe(true);
+
+      // Permanent delete
+      const permDelRes = await ctx.app.request('/api/boards/brd_app_1?permanent=true', {
+        method: 'DELETE',
+        headers: authHeaders,
+      });
+      expect(permDelRes.status).toBe(200);
+      expect(((await permDelRes.json()) as { trashed?: boolean }).trashed).toBe(false);
+
+      // 2. HybridRouter routes single-URL direct questions to direct path so CHAT can use read_webpage
+      const hybridRouter = new HybridRouter(ctx.gateway);
+      const decision = await hybridRouter.routeTurn({
+        threadId: 'thread_main',
+        text: 'https://ui.shadcn.com/ 这个网页你能访问吗',
+        hasAttachments: false,
+        traceId: 'tr_url_direct',
+      });
+      expect(decision.action).toBe('direct');
+
+      const pageOut = (await (tools.read_webpage as ExecTool).execute!(
+        { url: 'https://ui.shadcn.com/' },
+        {},
+      )) as { ok: boolean; title: string };
+      expect(pageOut.ok).toBe(true);
+      expect(fetchedUrls).toEqual(['https://ui.shadcn.com/']);
+
+      // 3. MCP servers CRUD + structured message refs persistence
+      const mcpCreate = await ctx.app.request('/api/mcp-servers', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          name: 'Docs MCP',
+          transport: 'streamable_http',
+          endpoint_or_cmd: 'https://mcp.example.com/sse',
+        }),
+      });
+      expect(mcpCreate.status).toBe(201);
+      const createdMcp = (await mcpCreate.json()) as { id: string; enabled: boolean };
+      expect(createdMcp.enabled).toBe(true);
+
+      const postWithRef = await ctx.app.request('/api/threads/thread_main/messages', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          text: '请看这段引用',
+          refs: [
+            {
+              id: 'snippet:1',
+              kind: 'snippet',
+              title: '长段摘录 · 640 字',
+              content: '示例内容',
+            },
+          ],
+        }),
+      });
+      expect(postWithRef.status).toBe(201);
+      const msgJson = (await postWithRef.json()) as { userMessage: { content_json: string } };
+      expect(JSON.parse(msgJson.userMessage.content_json).refs).toHaveLength(1);
     } finally {
       ctx.cleanup();
     }

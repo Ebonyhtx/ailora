@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockLanguageModelV4 } from 'ai/test';
@@ -656,6 +656,78 @@ describe('M1 Peer Worker Runtime & 12 Universal Core Tools', () => {
       })) as { ok: boolean };
       expect(cleanRes.ok).toBe(true);
       expect(publishedBoards).toBe(0);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('enforces read-before-modify and stale-read safety guards on existing files', async () => {
+    const h = setupWorkerHarness();
+    try {
+      const targetAbs = join(h.dir, `tasks/${h.runId}/existing-notes.md`);
+      mkdirSync(join(h.dir, `tasks/${h.runId}`), { recursive: true });
+      writeFileSync(targetAbs, '# Notes\n\ninitial line\n', 'utf8');
+
+      const { tools } = createBuiltinWorkerTools(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_guard',
+          title: 'Safe Edit Test',
+          intent: 'Edit existing notes safely',
+          mode: 'react',
+          adapter: 'builtin',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 4,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+        },
+      );
+      type Exec = (input: unknown) => Promise<unknown>;
+      const exec = (t: { execute?: unknown }, input: unknown) => (t.execute as Exec)(input);
+
+      const unreadEdit = (await exec(tools.edit!, {
+        path: 'existing-notes.md',
+        hunks: [{ target: 'initial line', replacement: 'edited line' }],
+      })) as { ok: boolean; error?: string };
+      expect(unreadEdit.ok).toBe(false);
+      expect(unreadEdit.error).toContain('Read-before-edit');
+
+      const unreadWrite = (await exec(tools.write!, {
+        path: 'existing-notes.md',
+        content: '# Notes\n\nblind overwrite\n',
+      })) as { ok: boolean; error?: string };
+      expect(unreadWrite.ok).toBe(false);
+      expect(unreadWrite.error).toContain('Read-before-overwrite');
+
+      await exec(tools.read!, { path: 'existing-notes.md' });
+
+      // Simulate out-of-band file change after read -> stale-read guard rejects
+      writeFileSync(targetAbs, '# Notes\n\nexternal update\n', 'utf8');
+      const staleEdit = (await exec(tools.edit!, {
+        path: 'existing-notes.md',
+        hunks: [{ target: 'initial line', replacement: 'edited line' }],
+      })) as { ok: boolean; error?: string };
+      expect(staleEdit.ok).toBe(false);
+      expect(staleEdit.error).toContain('mismatch');
+
+      // Re-reading latest file allows clean edit
+      await exec(tools.read!, { path: 'existing-notes.md' });
+      const freshEdit = (await exec(tools.edit!, {
+        path: 'existing-notes.md',
+        hunks: [{ target: 'external update', replacement: 'verified update' }],
+      })) as { ok: boolean };
+      expect(freshEdit.ok).toBe(true);
     } finally {
       h.cleanup();
     }

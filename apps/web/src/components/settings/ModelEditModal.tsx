@@ -423,7 +423,7 @@ export function ModelEditModal({
       className="ailora-dialog ailora-modal m-auto rounded-3xl p-0 shadow-2xl overflow-hidden"
       style={{
         width: 'min(560px, calc(100vw - 32px))',
-        maxHeight: '86dvh',
+        maxHeight: '92dvh',
         background: 'var(--ailora-surface-paper)',
         border: '1px solid var(--ailora-border-strong)',
         color: 'var(--ailora-text-primary)',
@@ -442,10 +442,10 @@ export function ModelEditModal({
         backdropPressedRef.current = false;
       }}
     >
-      <div className="flex flex-col max-h-[86dvh] min-h-0">
+      <div className="flex flex-col max-h-[90dvh] min-h-0">
         {/* Modal Header */}
         <div
-          className="flex items-center justify-between px-6 py-4 shrink-0"
+          className="flex items-center justify-between px-6 py-3.5 shrink-0"
           style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
         >
           <h3 id={headingId} className="ailora-serif text-base font-semibold m-0">
@@ -469,7 +469,7 @@ export function ModelEditModal({
         </div>
 
         {/* Scrollable Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto ailora-panel-scroll px-6 pt-4 pb-6 space-y-3.5 text-xs">
+        <div className="flex-1 min-h-0 overflow-y-auto ailora-panel-scroll px-6 pt-3.5 pb-6 space-y-3 text-xs">
           {/* Smart Config Switch */}
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
@@ -611,7 +611,7 @@ export function ModelEditModal({
             </button>
 
             {advancedOpen ? (
-              <div className="space-y-4 pl-1">
+              <div className="space-y-3 pl-1">
                 {/* Input Modalities */}
                 <div className="space-y-1.5">
                   <div style={{ color: 'var(--ailora-text-secondary)' }}>
@@ -827,7 +827,7 @@ export function ModelEditModal({
                     {isEn ? 'Reasoning Parameter Mapping' : '推理参数映射'}
                   </span>
                   <textarea
-                    rows={4}
+                    rows={6}
                     disabled={isLockedBySmart}
                     value={reasoningParamMap}
                     onChange={(e) => {
@@ -835,7 +835,7 @@ export function ModelEditModal({
                       setReasoningParamMap(e.target.value);
                     }}
                     spellCheck={false}
-                    className="ailora-field w-full min-h-[96px] resize-y px-3.5 py-2.5 text-[11px] font-mono leading-relaxed disabled:opacity-75"
+                    className="ailora-field ailora-panel-scroll h-[126px] min-h-[126px] w-full resize-y px-3.5 py-2 text-[11px] font-mono leading-[18px] disabled:opacity-75"
                   />
                 </label>
               </div>

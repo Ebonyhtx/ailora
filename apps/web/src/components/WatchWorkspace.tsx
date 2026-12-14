@@ -24,8 +24,14 @@ import {
 } from 'lucide-react';
 import { ailoraApi } from '../lib/api.js';
 import { formatCommitmentCadence, formatCommitmentNextRun, type CopyBundle } from '../lib/i18n.js';
+import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { handleDialogBackdropDismiss } from '../lib/motion.js';
-import type { GoalDetailPayload, GoalRecord, LocaleCode } from '../lib/types.js';
+import type {
+  ComposerContextRef,
+  GoalDetailPayload,
+  GoalRecord,
+  LocaleCode,
+} from '../lib/types.js';
 
 export interface WatchWorkspaceProps {
   readonly copy: CopyBundle;
@@ -35,7 +41,7 @@ export interface WatchWorkspaceProps {
   readonly allowDockSplit?: boolean | undefined;
   readonly goals: readonly GoalRecord[];
   readonly onToggleDock: () => void;
-  readonly onDiscussInChat: (seedText: string) => void;
+  readonly onDiscussInChat: (seedText: string | ComposerContextRef) => void;
   readonly onSelectStarterCategory: (categoryId: string, categoryLabel: string) => void;
   readonly onCreateGoal: (input: {
     title: string;
@@ -425,11 +431,15 @@ export function WatchWorkspace({
                                 role="menuitem"
                                 onClick={() => {
                                   setOpenMenuId(null);
-                                  onDiscussInChat(
-                                    isEn
-                                      ? `Let us review "${goal.title}": `
-                                      : `我们来聊聊「${goal.title}」的进展：`,
-                                  );
+                                  onDiscussInChat({
+                                    id: `goal:${goal.id}`,
+                                    kind: 'goal',
+                                    title: goal.title,
+                                    ...(goal.subtitle ? { subtitle: goal.subtitle } : {}),
+                                    ...(goal.notes_md
+                                      ? { content: goal.notes_md.slice(0, 4000) }
+                                      : {}),
+                                  });
                                 }}
                                 className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
                                 style={{ color: 'var(--ailora-text-primary)' }}
@@ -662,12 +672,15 @@ export function WatchWorkspace({
                 <button
                   type="button"
                   onClick={() => {
+                    const g = detailData.goal;
                     setDetailGoalId(null);
-                    onDiscussInChat(
-                      isEn
-                        ? `Let us focus on "${detailData.goal.title}": `
-                        : `关于关注中的「${detailData.goal.title}」，我们继续聊聊：`,
-                    );
+                    onDiscussInChat({
+                      id: `goal:${g.id}`,
+                      kind: 'goal',
+                      title: g.title,
+                      ...(g.subtitle ? { subtitle: g.subtitle } : {}),
+                      ...(g.notes_md ? { content: g.notes_md.slice(0, 4000) } : {}),
+                    });
                   }}
                   className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium border cursor-pointer"
                   style={{
@@ -691,6 +704,26 @@ export function WatchWorkspace({
             </header>
 
             <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 ailora-scroll space-y-5">
+              {detailData.goal.notes_md && detailData.goal.notes_md.trim() ? (
+                <section
+                  className="rounded-2xl p-4 text-[13.5px] leading-relaxed"
+                  style={{
+                    background: 'var(--ailora-surface-elevated)',
+                    border: '1px solid var(--ailora-border-subtle)',
+                  }}
+                >
+                  <div
+                    className="text-[11px] font-medium mb-2"
+                    style={{ color: 'var(--ailora-text-muted)' }}
+                  >
+                    {isEn ? 'Ongoing Notes' : '关注札记'}
+                  </div>
+                  <div className="ailora-md">
+                    {renderLiteraryMarkdown(detailData.goal.notes_md)}
+                  </div>
+                </section>
+              ) : null}
+
               {/* Subgoals */}
               <section className="space-y-2">
                 <div className="text-xs font-medium" style={{ color: 'var(--ailora-text-muted)' }}>
