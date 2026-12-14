@@ -2259,10 +2259,30 @@ describe('Ailora v9.0 Web App', () => {
       unread: 0,
       created_at: '2026-12-14T08:00:00.000Z',
     };
+    const snippetMessage = {
+      id: 'msg_2',
+      thread_id: 'thread_main',
+      role: 'user' as const,
+      content_json: JSON.stringify({
+        text: '看这段',
+        refs: [
+          {
+            id: 'snippet:s1',
+            kind: 'snippet',
+            title: '摘录',
+            content: '这是一段很长的摘录内容，用来确认发送后仍以引文块呈现。',
+          },
+        ],
+      }),
+      client_mutation_id: null,
+      run_id: null,
+      unread: 0,
+      created_at: '2026-12-14T08:01:00.000Z',
+    };
     const chatRender = render(
       <ChatStream
         threadId="thread_main"
-        messages={[message]}
+        messages={[message, snippetMessage]}
         streamingText={null}
         copy={copy}
         locale="zh-CN"
@@ -2277,6 +2297,9 @@ describe('Ailora v9.0 Web App', () => {
     expect(chatRender.container.querySelector('.bubble-quote')?.textContent).toContain(
       '周六有空吗',
     );
+    expect(
+      chatRender.container.querySelector('.bubble-refs-strip .bubble-quote')?.textContent,
+    ).toContain('这是一段很长的摘录内容');
     fireEvent.contextMenu(chatRender.container.querySelector('.bubble-paper')!, {
       clientX: 200,
       clientY: 200,

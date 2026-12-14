@@ -1799,6 +1799,17 @@ export function ChatStream({
             {refs.length > 0 ? (
               <div className="bubble-refs-strip">
                 {refs.map((ref) => {
+                  if (ref.kind === 'snippet') {
+                    const excerpt = (ref.content ?? ref.title).replace(/\s+/g, ' ').trim();
+                    return (
+                      <div key={ref.id} className="bubble-quote w-full">
+                        <span className="bubble-quote-label">{copy.composerRefSnippet}</span>
+                        <span className="bubble-quote-text">
+                          {excerpt.length > 240 ? `${excerpt.slice(0, 240)}…` : excerpt}
+                        </span>
+                      </div>
+                    );
+                  }
                   const canOpen = Boolean(ref.library_item_id || ref.board_id || ref.url);
                   if (ref.url && !ref.library_item_id && !ref.board_id) {
                     return (
