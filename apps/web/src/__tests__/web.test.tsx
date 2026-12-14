@@ -53,6 +53,7 @@ function makeDefaultApiFixtures() {
         quiet_hours_end: '00:00',
         proactive_reminders_enabled: true,
         max_proactive_per_day: 3,
+        auto_approve_personality_edits: false,
       },
     },
     character: {

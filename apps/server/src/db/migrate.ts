@@ -134,6 +134,12 @@ export function runMigrations(
            VALUES ('schema_version', '0008', ?)
            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
         ).run(appliedAt);
+      } else if (version === '0009') {
+        db.prepare(
+          `INSERT INTO system_meta (key, value, updated_at)
+           VALUES ('schema_version', '0009', ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+        ).run(appliedAt);
       }
     });
 

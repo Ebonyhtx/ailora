@@ -285,6 +285,7 @@ export function App() {
     quiet_hours_end: '07:30',
     proactive_reminders_enabled: true,
     max_proactive_per_day: 3,
+    auto_approve_personality_edits: false,
   }));
   const [userState, setUserState] = useState<UserStateRecord>({
     focus_mode: 'life',
@@ -1732,6 +1733,27 @@ export function App() {
     [handleSelectTheme],
   );
 
+  const handleDecideProposalSlip = useCallback(
+    async (messageId: string, proposalId: string, decision: 'approve' | 'reject') => {
+      setMessages((prev) => prev.filter((m) => m.id !== messageId));
+      setPresence((prev) => (prev === 'wait' ? 'idle' : prev));
+      try {
+        await ailoraApi.decidePersonalityProposal(proposalId, decision);
+        const [reqRes, docsRes] = await Promise.all([
+          ailoraApi.listRequests().catch(() => null),
+          ailoraApi.listIdentityDocs().catch(() => null),
+        ]);
+        if (reqRes) setRequests(reqRes.items);
+        if (docsRes) setIdentityDocs(docsRes.items);
+        await loadMessagesForThread(activeThreadIdRef.current, { clearStreamOnSettled: true });
+      } catch (err) {
+        showTransientNote(formatLocalizedError(err, locale));
+        await loadMessagesForThread(activeThreadIdRef.current, { clearStreamOnSettled: true });
+      }
+    },
+    [loadMessagesForThread, locale, showTransientNote],
+  );
+
   const handleInspectRequest = useCallback(
     (requestId: string) => {
       setInspectRequestLoading(true);
@@ -2195,6 +2217,7 @@ export function App() {
                 }
                 onApproveSlip={handleApproveSlip}
                 onSelectThemeFromSlip={handleSelectThemeFromSlip}
+                onDecideProposalSlip={handleDecideProposalSlip}
                 onOpenAttachment={(libraryItemId) => {
                   setActiveBoardId(null);
                   setSelectedLibraryItemId(libraryItemId);
@@ -2813,6 +2836,7 @@ export function App() {
           if (detailRes) setInspectRequestDetail(detailRes);
           if (reqRes) setRequests(reqRes.items);
           if (docsRes) setIdentityDocs(docsRes.items);
+          await loadMessagesForThread(activeThreadIdRef.current, { clearStreamOnSettled: true });
         }}
       />
 

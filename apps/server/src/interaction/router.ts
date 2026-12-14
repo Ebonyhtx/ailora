@@ -736,6 +736,7 @@ export class DualModeTurnRouter {
         dataDir: this.runtimeDataDir,
         flushEvents: () => this.wsHub?.flushPendingEvents(),
         capabilityBridge: this.capabilityBridge,
+        projector: this.runtimeProjector,
         onRunSpawned: this.onRunSpawned,
         deferCardPersistence: true,
         onDeferredCard: (card) => {

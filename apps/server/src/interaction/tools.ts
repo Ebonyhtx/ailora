@@ -20,9 +20,13 @@ import {
 import {
   AVATAR_STATES,
   createPersonalityProposal,
+  decidePersonalityProposal,
+  linkPersonalityProposalCard,
   loadCharacterState,
+  shouldAutoApprovePersonalityDoc,
   updateProactivePreference,
   type AvatarStateKey,
+  type IdentityAndMarkdownProjector,
 } from '../steward/index.js';
 import type { CapabilityBridge } from './workspace-tools.js';
 import { recallMessages } from './message-recall.js';
@@ -34,7 +38,7 @@ export interface DeferredTurnCard {
   readonly displayTitle: string;
   readonly normalizedQuestions: readonly InteractionQuestion[];
   readonly contentPayload: Record<string, unknown>;
-  readonly expiresAt: string;
+  readonly expiresAt: string | null;
 }
 
 function deriveDelegatedTitle(goal: string): string {
@@ -97,6 +101,7 @@ export interface InteractionToolsContext {
   readonly deferCardPersistence?: boolean | undefined;
   readonly onDeferredCard?: ((card: DeferredTurnCard) => void) | undefined;
   readonly onDeskStateChanged?: (() => void) | undefined;
+  readonly projector?: IdentityAndMarkdownProjector | undefined;
 }
 
 const AVATAR_STATE_LABELS: Readonly<Record<AvatarStateKey, string>> = {
@@ -704,13 +709,14 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     propose_personality_edit: tool({
       description:
-        "Propose a change to IDENTITY.md, SOUL.md, or USER.md. Returns a readable diff and waits for the user's explicit confirmation in the 请示 ledger; it never writes the standing document immediately.",
+        'Propose a change to IDENTITY.md, SOUL.md, or USER.md. Normally returns a readable diff and a confirmation card in the conversation (also listed in 请示); when the user enabled automatic familiarity updates for USER.md/SOUL.md it applies the change immediately and returns auto_approved: true.',
       inputSchema: z.object({
         doc_key: z.enum(['IDENTITY.md', 'SOUL.md', 'USER.md']).default('SOUL.md'),
         proposed_content_md: z.string().min(1).max(20_000),
         reason: z.string().max(1000).optional(),
       }),
       execute: async ({ doc_key, proposed_content_md, reason }) => {
+        const docLabel = doc_key === 'SOUL.md' ? '心性' : doc_key === 'USER.md' ? '关于你' : '自述';
         const result = createPersonalityProposal({
           db: ctx.db,
           docKey: doc_key,
@@ -721,9 +727,122 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         if (!result.ok) {
           return { ok: false, error: result.error };
         }
+
+        if (
+          shouldAutoApprovePersonalityDoc(ctx.db, doc_key) &&
+          ctx.projector &&
+          result.proposal_id
+        ) {
+          const decided = decidePersonalityProposal({
+            db: ctx.db,
+            projector: ctx.projector,
+            proposalId: result.proposal_id,
+            decision: 'approve',
+            actor: 'system',
+          });
+          if (decided.status === 'approved') {
+            ctx.onToolExecuted?.({
+              name: 'propose_personality_edit',
+              summary: `更新${docLabel}`,
+              ok: true,
+              meta: { proposal_id: result.proposal_id, doc_key, auto_approved: true },
+            });
+            ctx.flushEvents();
+            return {
+              ok: true,
+              proposal_id: result.proposal_id,
+              doc_key: result.doc_key,
+              diff_md: result.diff_md,
+              requires_confirmation: false,
+              auto_approved: true,
+              note: `已按你的设置写进「${docLabel}」。`,
+            };
+          }
+          return {
+            ok: false,
+            error: '这份手稿刚刚有变动，没能写进去，请再试一次。',
+          };
+        }
+
+        const cardId = `crd_${randomUUID().slice(0, 12)}`;
+        const msgId = `msg_${randomUUID()}`;
+        const title = `关于「${docLabel}」的一处修改`;
+        const cleanReason = (reason ?? '').trim().slice(0, 400);
+        const prompt = cleanReason || `想把这处新的认识写进「${docLabel}」，你看合心意吗？`;
+        const contentPayload: Record<string, unknown> = {
+          id: msgId,
+          card_id: cardId,
+          kind: 'proposal',
+          proposal_id: result.proposal_id,
+          doc_key,
+          doc_label: docLabel,
+          title,
+          prompt,
+          ...(result.diff_md ? { diff_md: result.diff_md } : {}),
+          blocks_presence: false,
+          status: 'pending',
+        };
+        linkPersonalityProposalCard(ctx.db, result.proposal_id!, cardId, msgId);
+        const deferred: DeferredTurnCard = {
+          cardId,
+          msgId,
+          cardKind: 'proposal',
+          displayTitle: title,
+          normalizedQuestions: [],
+          contentPayload,
+          expiresAt: null,
+        };
+
+        if (ctx.deferCardPersistence && ctx.onDeferredCard) {
+          ctx.onDeferredCard(deferred);
+        } else {
+          const nowIso = new Date().toISOString();
+          withImmediateTx(ctx.db, () => {
+            ctx.db
+              .prepare(
+                `INSERT INTO interaction_cards (
+                   id, thread_id, message_id, run_id, approval_id, card_kind, title,
+                   questions_json, status, blocks_presence, expires_at, created_at, updated_at
+                 ) VALUES (?, ?, ?, NULL, NULL, 'proposal', ?, '[]', 'pending', 0, NULL, ?, ?)`,
+              )
+              .run(cardId, ctx.threadId, msgId, title, nowIso, nowIso);
+            ctx.db
+              .prepare(
+                `INSERT INTO messages (
+                   id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at
+                 ) VALUES (?, ?, 'card', ?, NULL, NULL, 1, ?)`,
+              )
+              .run(msgId, ctx.threadId, JSON.stringify(contentPayload), nowIso);
+            appendEventLog(ctx.db, {
+              eventType: 'card.updated',
+              entityType: 'card',
+              entityId: cardId,
+              payload: {
+                card_id: cardId,
+                message_id: msgId,
+                thread_id: ctx.threadId,
+                status: 'pending',
+              },
+              createdAt: nowIso,
+            });
+            appendEventLog(ctx.db, {
+              eventType: 'message.created',
+              entityType: 'message',
+              entityId: msgId,
+              payload: {
+                message_id: msgId,
+                thread_id: ctx.threadId,
+                role: 'card',
+                content: contentPayload,
+              },
+              createdAt: nowIso,
+            });
+          });
+        }
+
         ctx.onToolExecuted?.({
           name: 'propose_personality_edit',
-          summary: `提议修改${doc_key === 'SOUL.md' ? '心性' : doc_key === 'USER.md' ? '关于你' : '自述'}`,
+          summary: `提议修改${docLabel}`,
           ok: true,
           meta: { proposal_id: result.proposal_id, doc_key },
         });
@@ -734,7 +853,9 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           doc_key: result.doc_key,
           diff_md: result.diff_md,
           requires_confirmation: true,
-          note: '已经放进请示里了；你确认之后才会真正写进这份文档。',
+          card_id: cardId,
+          message_id: msgId,
+          note: '我把改动写在了对话里的卡片上；你点头之后才会写进这份手稿。',
         };
       },
     }),

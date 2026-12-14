@@ -17,8 +17,10 @@
 | **收藏** | Collection / `library_items` | 用户主动收下的资源库：文件、图片、文档、网页、应用。含 30 天**回收站**。 | 不是系统临时目录；不是自动收集的所有生成物。 |
 | **回收站** | trash / `deleted_at` | 收藏内 30 天软删除区。恢复应用时保持删除前的 PIN 状态。到期自动永久删除；到期前 3 天通过 `请示` 的提醒卡提示恢复或不再提醒。 | 不是永久删除；不是版本历史；不是无限保留。 |
 | **应用** | board / `boards` | 用户的自定义 HTML 应用，可钉在书签 ribbon。运行在 null-origin sandbox iframe，经 `BoardBridge` 通信。 | 不是普通网页书签；不是后端插件。 |
-| **请示** | approval / card ledger | 需要用户定夺的耐久记录：审批、单选/多选/主题/表单卡片，以及待定的人格修改提议。卡片决定或过期后从消息流消失；每条记录都可点开详情（问题/选项/回答、决定时间、过期时间、审批范围与轻重、关联事情）。审批决定只来自带外已认证端点；选择卡回答走卡片回答端点。 | 不是聊天里的“你同意吗”文本；不是模型可自行填写的表单；不是通知；不是已决策卡片继续留在消息流。 |
+| **请示** | approval / card ledger | 需要用户定夺的耐久记录：审批、单选/多选/主题/表单卡片、`proposal` 修改条子，以及待定的人格修改提议。条子决定或过期后从消息流消失；每条记录都可点开详情（问题/选项/回答、决定时间、过期时间、审批范围与轻重、关联事情）。审批决定只来自带外已认证端点；选择卡回答走卡片回答端点；修改提议只走带外决定端点。 | 不是聊天里的“你同意吗”文本；不是模型可自行填写的表单；不是通知；不是已决策卡片继续留在消息流。 |
 | **性格** | identity / `identity_docs` | 伴侣面板中的文学卡片，四张：`自述`（IDENTITY.md）、`心性`（SOUL.md）、`关于你`（USER.md）、`记忆`（MEMORY.md）；用户可改且可撤销。 | 不是 claims 数据库的原始行；不是设置项清单。 |
+| **修改条子** | `proposal` card slip | 对话流里关于「自述／心性／关于你」的一处修改提议：显示标题、缘由与可展开的改动预览，`写进去吧` 同意、`先不改` 保留原样；决定或过期后自然消散，账本留存记录。 | 不是聊天文本里的口头同意；不是表单卡；不是审批卡。 |
+| **让 Ailora 慢慢熟悉你** | `auto_approve_personality_edits` | `分寸` 中的开关（默认关）。开启后，Ailora 在相处中了解到的「关于你」和「心性」修改会直接写入对应手稿，不再逐次叠卡片；「自述」仍需确认；不影响「记忆」、`MEMORY.md` 与普通记忆捕获。点击开关先弹出简洁的确认浮层，二次确认后才生效。 | 不是记忆总开关；不是审批豁免；不改变“自述”的手动确认；不静默覆盖用户手改历史。 |
 
 ---
 
@@ -44,7 +46,7 @@ These names are reserved by [`ADR-0021`](adr/0021-one-agent-core-turn-task.md), 
 | **计划 / 步骤** | Task 的待办清单与当前状态（pending/running/done/failed/blocked/skipped），过程记录在展开层，旧 Run 回退执行记录。 | shipped (Wave 2): `run_plan_steps` + `update_plan`；不是原始工具调用日志。 |
 | **活会话卡片** | 浏览器任务在消息流里的实时卡片；可关闭但会话继续，只有“停止”才结束。 | shipped (Wave 5): `browser_session` card + `browser_sessions`；不是问题/审批卡。 |
 | **浏览** | 窄屏（`<=640px`）伴侣面板里与 `足迹` / `请示` / `性格` 平级的浏览器入口，查看活跃/历史会话并可看截图、接管、交回、停止。 | shipped (Wave 5) 于 PWA 窄屏；桌面 Web 不新增常驻入口；原生 `apps/mobile` 仍 v1.1 planned。 |
-| **关于你** | `性格` 中 `USER.md` 对应的用户画像卡；推断内容带标注，用户可编辑，Ailora 只能提案修改。 | shipped (Wave 4)。 |
+| **关于你** | `性格` 中 `USER.md` 对应的用户画像卡；推断内容带标注，用户可编辑，Ailora 只能提案修改（除非用户开启「让 Ailora 慢慢熟悉你」）。 | shipped (Wave 4)；自动熟悉度与对话内修改条子见 ADR-0025。 |
 
 ---
 
@@ -61,7 +63,7 @@ These names are reserved by [`ADR-0021`](adr/0021-one-agent-core-turn-task.md), 
 | **Repo Map** | 有界、按 mtime 刷新的工作区索引（路径/语言、package scripts、测试文件、导出符号），作为稳定 system prefix 注入；不引入外部索引器或向量库。 |
 | **CHAT 原语** | 对话层允许调用的少量工具：呈现问题/媒体、`delegate_worker`、改向/查看 worker、读取网页、回忆消息、收藏回收站、关注、约定、偏好更新、人格提议。 |
 | **delegate_worker** | 唯一的任务交办入口：模型给出自包含的 goal/constraints/acceptance_criteria/deliverables/context_refs，创建恰好一个 Task 后立即返回。 |
-| **inline_memory** | 白名单内的受控记忆编辑：`update_preference` 写 `memory/PROACTIVE_PREFERENCES.md`；`propose_personality_edit` 只生成带 diff 的待确认提案（带外端点决定后才写入 `SOUL.md`/`IDENTITY.md`/`USER.md`）。 |
+| **inline_memory** | 白名单内的受控记忆编辑：`update_preference` 写 `memory/PROACTIVE_PREFERENCES.md`；`propose_personality_edit` 生成带 diff 的提案与对话内修改条子（带外端点决定后才写入 `SOUL.md`/`IDENTITY.md`/`USER.md`）；开启「让 Ailora 慢慢熟悉你」后仅 `USER.md`/`SOUL.md` 由系统自动批准（`identity.proposal.auto_approved`）。 |
 | **回合后校验** | 回复若声称完成但没有对应的成功工具调用，则被拒绝并重试一次，仍无证据时改为明确说明尚未执行。 |
 | **Worker** | 真正执行文件、命令、检索、浏览器、MCP 的 peer agent 运行时（规范工具名以 `worker/builtin-tools.ts` 为准）；不得直接给用户发消息。 |
 | **Capability** | 受审批与 vault 约束的外部能力：连接器、MCP、sandbox、browser。 |

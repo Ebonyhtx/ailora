@@ -286,6 +286,7 @@ const SettingsPatchSchema = z
       .optional(),
     proactive_reminders_enabled: z.boolean().optional(),
     max_proactive_per_day: z.number().int().min(0).max(999).optional(),
+    auto_approve_personality_edits: z.boolean().optional(),
   })
   .strict();
 
@@ -390,6 +391,7 @@ const UiPrefsSchema = z
       .default('07:30'),
     proactive_reminders_enabled: z.boolean().default(true),
     max_proactive_per_day: z.number().int().min(0).max(999).default(3),
+    auto_approve_personality_edits: z.boolean().default(false),
   })
   .strict();
 
@@ -1064,6 +1066,8 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
     for (const sc of structuredCards) {
       if (sc.approval_id && approvalRows.some((a) => a.id === sc.approval_id)) continue;
+      // Personality proposal cards are represented by the richer proposal entry below.
+      if (sc.card_kind === 'proposal') continue;
       const effectiveStatus =
         sc.status === 'pending' && sc.expires_at && Date.parse(sc.expires_at) <= nowMs
           ? 'expired'
@@ -1131,7 +1135,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const proposalRows = deps.db
       .prepare(
         `SELECT p.id, p.thread_id, p.run_id, p.doc_key, p.reason_md, p.status,
-                p.decided_at, p.created_at, t.title AS thread_title
+                p.decided_at, p.created_at, p.card_id, p.card_message_id, t.title AS thread_title
          FROM personality_proposals p
          LEFT JOIN threads t ON t.id = p.thread_id
          ORDER BY p.created_at DESC
@@ -1146,6 +1150,8 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       status: 'pending' | 'approved' | 'rejected' | 'stale';
       decided_at: string | null;
       created_at: string;
+      card_id?: string | null | undefined;
+      card_message_id?: string | null | undefined;
       thread_title: string | null;
     }>;
 
@@ -1162,7 +1168,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         subtitle: reasonFirstLine || `提议修改 ${p.doc_key}`,
         status: p.status,
         thread_id: p.thread_id ?? 'thread_main',
-        message_id: '',
+        message_id: p.card_message_id ?? '',
         expires_at: null,
         decided_at: p.decided_at,
         is_jumpable: p.status === 'pending' && Boolean(p.thread_id),
@@ -1279,15 +1285,20 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       });
     }
 
-    // 2. Personality proposal
-    const proposal = deps.db.prepare('SELECT * FROM personality_proposals WHERE id = ?').get(id) as
-      Record<string, unknown> | undefined;
+    // 2. Personality proposal (by proposal id, card id, or card message id)
+    const proposal = deps.db
+      .prepare(
+        `SELECT * FROM personality_proposals
+         WHERE id = ? OR card_id = ? OR card_message_id = ? LIMIT 1`,
+      )
+      .get(id, id, id) as Record<string, unknown> | undefined;
     if (proposal) {
       const docKey = String(proposal['doc_key'] ?? 'SOUL.md');
       const docLabel = docKey === 'SOUL.md' ? '心性' : docKey === 'USER.md' ? '关于你' : '自述';
       const reason = String(proposal['reason_md'] ?? '').trim();
       return c.json({
-        id,
+        id: String(proposal['id']),
+        card_id: (proposal['card_id'] as string | null) ?? undefined,
         source_kind: 'proposal',
         proposal_kind: 'personality',
         doc_key: docKey,
@@ -1295,7 +1306,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         subtitle: reason.split(/\n/)[0]?.trim() || `提议修改 ${docKey}`,
         status: String(proposal['status'] ?? 'pending'),
         thread_id: (proposal['thread_id'] as string | null) ?? 'thread_main',
-        message_id: '',
+        message_id: (proposal['card_message_id'] as string | null) ?? '',
         expires_at: null,
         created_at: String(proposal['created_at'] ?? ''),
         decided_at: (proposal['decided_at'] as string | null) ?? null,
@@ -1543,6 +1554,17 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         'ERR_VALIDATION',
         'Approval requests must be resolved through /api/approvals/:id/decide',
       );
+    }
+    if (cardRow?.card_kind === 'proposal') {
+      const linkedProposal = deps.db
+        .prepare('SELECT id FROM personality_proposals WHERE card_id = ? OR card_message_id = ?')
+        .get(cardRow.id, targetMessageId) as { id: string } | undefined;
+      if (linkedProposal) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Proposal cards must be decided through /api/identity/proposals/${linkedProposal.id}/decide`,
+        );
+      }
     }
 
     const nowIso = new Date().toISOString();
@@ -3188,13 +3210,15 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const rows = status
       ? (deps.db
           .prepare(
-            `SELECT id, doc_key, reason_md, status, decided_at, created_at, updated_at
+            `SELECT id, doc_key, reason_md, status, decided_at, card_id, card_message_id,
+                    created_at, updated_at
              FROM personality_proposals WHERE status = ? ORDER BY created_at DESC LIMIT 100`,
           )
           .all(status) as unknown[])
       : (deps.db
           .prepare(
-            `SELECT id, doc_key, reason_md, status, decided_at, created_at, updated_at
+            `SELECT id, doc_key, reason_md, status, decided_at, card_id, card_message_id,
+                    created_at, updated_at
              FROM personality_proposals ORDER BY created_at DESC LIMIT 100`,
           )
           .all() as unknown[]);
@@ -3523,6 +3547,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       ...(body.max_proactive_per_day !== undefined
         ? { max_proactive_per_day: body.max_proactive_per_day }
         : {}),
+      ...(body.auto_approve_personality_edits !== undefined
+        ? { auto_approve_personality_edits: body.auto_approve_personality_edits }
+        : {}),
     });
 
     withImmediateTx(deps.db, () => {
@@ -3560,7 +3587,8 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         body.quiet_hours_start !== undefined ||
         body.quiet_hours_end !== undefined ||
         body.proactive_reminders_enabled !== undefined ||
-        body.max_proactive_per_day !== undefined
+        body.max_proactive_per_day !== undefined ||
+        body.auto_approve_personality_edits !== undefined
       ) {
         deps.db
           .prepare(

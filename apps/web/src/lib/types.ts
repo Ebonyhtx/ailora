@@ -34,11 +34,22 @@ export interface SlipOption {
 
 export interface EphemeralSlipPayload {
   readonly kind:
-    'choice' | 'multi' | 'theme' | 'approval' | 'question' | 'form' | 'browser_session';
+    | 'choice'
+    | 'multi'
+    | 'theme'
+    | 'approval'
+    | 'question'
+    | 'form'
+    | 'browser_session'
+    | 'proposal';
   readonly id: string;
   readonly card_id?: string | undefined;
   readonly title?: string | undefined;
   readonly prompt?: string | undefined;
+  readonly proposal_id?: string | undefined;
+  readonly doc_key?: 'IDENTITY.md' | 'SOUL.md' | 'USER.md' | undefined;
+  readonly doc_label?: string | undefined;
+  readonly diff_md?: string | undefined;
   readonly options?: readonly SlipOption[] | undefined;
   readonly questions?: readonly InteractionQuestion[] | undefined;
   readonly blocks_presence?: boolean | undefined;
@@ -65,6 +76,8 @@ export interface EphemeralSlipPayload {
     | 'dismissed'
     | 'live'
     | 'ended'
+    | 'rejected'
+    | 'stale'
     | undefined;
 }
 
@@ -708,6 +721,7 @@ export interface UiPrefs {
   readonly quiet_hours_end: string;
   readonly proactive_reminders_enabled: boolean;
   readonly max_proactive_per_day: number;
+  readonly auto_approve_personality_edits: boolean;
 }
 
 export interface ModelRouteConfig {

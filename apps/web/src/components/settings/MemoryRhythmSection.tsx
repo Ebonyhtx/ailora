@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Loader2, Sparkles } from 'lucide-react';
 import { formatLocalizedError } from '../../lib/errors.js';
 import type { CopyBundle } from '../../lib/i18n.js';
+import { handleDialogBackdropDismiss } from '../../lib/motion.js';
 import type { HousekeepingReport, LocaleCode, UiPrefs } from '../../lib/types.js';
 
 export interface MemoryRhythmSectionProps {
@@ -14,6 +15,10 @@ export interface MemoryRhythmSectionProps {
   readonly onRunHousekeeping?: (() => Promise<HousekeepingReport>) | undefined;
   readonly onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
+
+type PendingToggle =
+  | { readonly kind: 'familiar'; readonly nextValue: boolean }
+  | { readonly kind: 'memoryPause'; readonly nextValue: boolean };
 
 export function MemoryRhythmSection({
   copy,
@@ -28,10 +33,78 @@ export function MemoryRhythmSection({
   const isEn = locale === 'en-US';
   const [limitDraft, setLimitDraft] = useState(String(uiPrefs.max_proactive_per_day));
   const [tidying, setTidying] = useState(false);
+  const [pendingToggle, setPendingToggle] = useState<PendingToggle | null>(null);
+  const confirmDialogRef = useRef<HTMLDialogElement | null>(null);
 
   useEffect(() => {
     setLimitDraft(String(uiPrefs.max_proactive_per_day));
   }, [uiPrefs.max_proactive_per_day]);
+
+  useEffect(() => {
+    const el = confirmDialogRef.current;
+    if (!el) return;
+    if (pendingToggle && !el.open) {
+      if (typeof el.showModal === 'function') {
+        el.showModal();
+      } else {
+        el.setAttribute('open', '');
+      }
+    } else if (!pendingToggle && el.open) {
+      if (typeof el.close === 'function') {
+        el.close();
+      } else {
+        el.removeAttribute('open');
+      }
+    }
+  }, [pendingToggle]);
+
+  const confirmCopy = (() => {
+    if (!pendingToggle) return null;
+    if (pendingToggle.kind === 'familiar') {
+      if (pendingToggle.nextValue) {
+        return {
+          title: isEn ? 'Let Ailora get to know you' : '让 Ailora 慢慢熟悉你',
+          body: isEn
+            ? 'Once on, what she learns about you in daily company is written straight into “About You” and “Temperament” without a card each time. “Memory” and “Self” keep updating as usual.'
+            : '开启后，相处中慢慢了解到的你，会直接写进「关于你」和「心性」，不再每次都递卡片询问。「记忆」和「自述」的更新照常进行，不受影响。',
+          confirmLabel: isEn ? 'Turn on' : '确认开启',
+        };
+      }
+      return {
+        title: isEn ? 'Turn off getting to know you?' : '先关掉「慢慢熟悉你」？',
+        body: isEn
+          ? 'Once off, changes to “About You” or “Temperament” come back as a card in the conversation and wait for your nod. What is already written stays as it is.'
+          : '关闭后，想改动「关于你」或「心性」时，Ailora 会重新在消息里递上卡片，等你点头之后再写。已经写下的内容都会原样留着。',
+        confirmLabel: isEn ? 'Turn off' : '确认关闭',
+      };
+    }
+    if (pendingToggle.nextValue) {
+      return {
+        title: isEn ? 'Pause recording new details?' : '暂缓记下新的日常细节？',
+        body: isEn
+          ? 'Once on, Ailora stops recording new daily details for now. What she already remembers, and the words in “About You” and “Temperament”, stay untouched.'
+          : '开启后，Ailora 会先停下记下新的日常细节；已经记住的事，以及「关于你」「心性」里的内容都会原样留着。',
+        confirmLabel: isEn ? 'Turn on' : '确认开启',
+      };
+    }
+    return {
+      title: isEn ? 'Resume recording new details?' : '恢复记下新的日常细节？',
+      body: isEn
+        ? 'Once off, Ailora starts noting new daily details again. Deleting a conversation still never erases what she remembers.'
+        : '关闭后，Ailora 会重新在相处里记下新的日常细节；删除一段对话，仍然不会抹掉我已经记住的事。',
+      confirmLabel: isEn ? 'Turn off' : '确认关闭',
+    };
+  })();
+
+  const confirmPendingToggle = () => {
+    if (!pendingToggle) return;
+    if (pendingToggle.kind === 'familiar') {
+      onPatchUiPrefs({ auto_approve_personality_edits: pendingToggle.nextValue });
+    } else {
+      onToggleMemoryPaused(pendingToggle.nextValue);
+    }
+    setPendingToggle(null);
+  };
 
   const commitProactiveLimit = (raw: string) => {
     const parsed = Number.parseInt(raw, 10);
@@ -44,6 +117,40 @@ export function MemoryRhythmSection({
 
   return (
     <div className="space-y-4">
+      <section
+        className="rounded-2xl p-4 flex items-center justify-between gap-4"
+        style={{ background: 'var(--ailora-surface-elevated)' }}
+      >
+        <div>
+          <div className="text-sm font-medium">
+            {isEn ? 'Let Ailora get to know you' : '让 Ailora 慢慢熟悉你'}
+          </div>
+          <div
+            className="text-xs mt-1 leading-relaxed"
+            style={{ color: 'var(--ailora-text-muted)' }}
+          >
+            {isEn
+              ? 'What she learns about you can go into “About You” and “Temperament” without asking each time.'
+              : '相处里慢慢了解到的你，会悄悄写进「关于你」和「心性」，不用每次都先来问一声。'}
+          </div>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={uiPrefs.auto_approve_personality_edits}
+          aria-label={isEn ? 'Let Ailora get to know you' : '让 Ailora 慢慢熟悉你'}
+          onClick={() =>
+            setPendingToggle({
+              kind: 'familiar',
+              nextValue: !uiPrefs.auto_approve_personality_edits,
+            })
+          }
+          className="ailora-switch"
+        >
+          <span className="ailora-switch-thumb" />
+        </button>
+      </section>
+
       <section
         className="rounded-2xl p-4 flex items-center justify-between gap-4"
         style={{ background: 'var(--ailora-surface-elevated)' }}
@@ -64,7 +171,12 @@ export function MemoryRhythmSection({
           role="switch"
           aria-checked={memoryPaused}
           aria-label={copy.memoryPauseTitle}
-          onClick={() => onToggleMemoryPaused(!memoryPaused)}
+          onClick={() =>
+            setPendingToggle({
+              kind: 'memoryPause',
+              nextValue: !memoryPaused,
+            })
+          }
           className="ailora-switch"
         >
           <span className="ailora-switch-thumb" />
@@ -227,6 +339,56 @@ export function MemoryRhythmSection({
           </button>
         </section>
       ) : null}
+
+      <dialog
+        ref={confirmDialogRef}
+        className="ailora-dialog ailora-dialog-switch-confirm"
+        aria-label={confirmCopy?.title ?? ''}
+        onCancel={(e) => {
+          e.preventDefault();
+          setPendingToggle(null);
+        }}
+        onClick={(e) =>
+          handleDialogBackdropDismiss(confirmDialogRef.current, e, () => setPendingToggle(null))
+        }
+      >
+        {confirmCopy ? (
+          <div className="p-5 sm:p-6">
+            <h3 className="ailora-serif text-lg font-medium m-0">{confirmCopy.title}</h3>
+            <p
+              className="mt-2.5 mb-5 text-sm leading-relaxed"
+              style={{ color: 'var(--ailora-text-secondary)' }}
+            >
+              {confirmCopy.body}
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                className="ailora-hit rounded-xl px-4 text-sm cursor-pointer"
+                style={{
+                  background: 'transparent',
+                  border: '1px solid var(--ailora-border-subtle)',
+                  color: 'var(--ailora-text-secondary)',
+                }}
+                onClick={() => setPendingToggle(null)}
+              >
+                {isEn ? 'Cancel' : '取消'}
+              </button>
+              <button
+                type="button"
+                className="ailora-hit rounded-xl px-4 text-sm font-medium border-0 cursor-pointer"
+                style={{
+                  background: 'var(--ailora-accent-seal)',
+                  color: 'var(--ailora-accent-seal-ink)',
+                }}
+                onClick={confirmPendingToggle}
+              >
+                {confirmCopy.confirmLabel}
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </dialog>
     </div>
   );
 }

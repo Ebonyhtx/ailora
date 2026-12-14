@@ -248,10 +248,96 @@ export interface PersonalityProposalRow {
   readonly decided_at: string | null;
   readonly created_at: string;
   readonly updated_at: string;
+  readonly card_id?: string | null | undefined;
+  readonly card_message_id?: string | null | undefined;
 }
 
 function isProposalDocKey(value: string): value is PersonalityProposalDocument {
   return (PERSONALITY_PROPOSAL_DOCUMENTS as readonly string[]).includes(value);
+}
+
+/**
+ * The opt-in familiarity preference only governs proposals that touch USER.md / SOUL.md.
+ * IDENTITY.md and MEMORY.md keep their existing paths.
+ */
+export function isPersonalityAutoApproveEnabled(db: DatabaseSync): boolean {
+  try {
+    const row = db.prepare("SELECT value FROM system_meta WHERE key = 'ui_prefs_v1'").get() as
+      { value: string } | undefined;
+    if (!row) return false;
+    const parsed = JSON.parse(row.value) as Record<string, unknown>;
+    return parsed['auto_approve_personality_edits'] === true;
+  } catch {
+    return false;
+  }
+}
+
+export function shouldAutoApprovePersonalityDoc(db: DatabaseSync, docKey: string): boolean {
+  return (docKey === 'USER.md' || docKey === 'SOUL.md') && isPersonalityAutoApproveEnabled(db);
+}
+
+export function linkPersonalityProposalCard(
+  db: DatabaseSync,
+  proposalId: string,
+  cardId: string,
+  cardMessageId: string,
+): void {
+  db.prepare(
+    'UPDATE personality_proposals SET card_id = ?, card_message_id = ?, updated_at = ? WHERE id = ?',
+  ).run(cardId, cardMessageId, new Date().toISOString(), proposalId);
+}
+
+function resolveLinkedProposalCard(
+  db: DatabaseSync,
+  proposal: PersonalityProposalRow,
+  cardStatus: 'answered' | 'expired',
+  decision: 'approve' | 'reject' | null,
+  nowIso: string,
+): void {
+  if (!proposal.card_id && !proposal.card_message_id) return;
+  const card = db
+    .prepare(
+      `SELECT id, message_id FROM interaction_cards
+       WHERE id = ? OR message_id = ? LIMIT 1`,
+    )
+    .get(proposal.card_id ?? '', proposal.card_message_id ?? '') as
+    { id: string; message_id: string } | undefined;
+  if (!card) return;
+  db.prepare(
+    `UPDATE interaction_cards
+     SET status = ?, resolved_at = COALESCE(resolved_at, ?), updated_at = ?
+     WHERE id = ?`,
+  ).run(cardStatus, nowIso, nowIso, card.id);
+  const msgRow = db
+    .prepare('SELECT content_json FROM messages WHERE id = ?')
+    .get(card.message_id) as { content_json: string } | undefined;
+  if (msgRow) {
+    try {
+      const obj = JSON.parse(msgRow.content_json) as Record<string, unknown>;
+      obj['status'] = cardStatus;
+      obj['resolved_at'] = nowIso;
+      if (decision) obj['selected_value'] = decision;
+      db.prepare('UPDATE messages SET content_json = ? WHERE id = ?').run(
+        JSON.stringify(obj),
+        card.message_id,
+      );
+    } catch {
+      // Ignore malformed legacy content
+    }
+  }
+  appendEventLog(db, {
+    eventType: 'card.updated',
+    entityType: 'card',
+    entityId: card.id,
+    payload: {
+      card_id: card.id,
+      message_id: card.message_id,
+      thread_id: proposal.thread_id,
+      status: cardStatus,
+      decision,
+    },
+    createdAt: nowIso,
+  });
 }
 
 /**
@@ -359,6 +445,7 @@ export function decidePersonalityProposal(params: {
   readonly projector: IdentityAndMarkdownProjector;
   readonly proposalId: string;
   readonly decision: 'approve' | 'reject';
+  readonly actor?: 'user' | 'system' | undefined;
   readonly nowIso?: string | undefined;
 }): {
   readonly ok: boolean;
@@ -366,6 +453,7 @@ export function decidePersonalityProposal(params: {
   readonly doc?: IdentityDocRow | undefined;
 } {
   const nowIso = params.nowIso ?? new Date().toISOString();
+  const actor = params.actor ?? 'user';
   const proposal = getPersonalityProposal(params.db, params.proposalId);
   if (!proposal) return { ok: false, status: 'missing' };
   if (proposal.status !== 'pending') return { ok: false, status: 'already_decided' };
@@ -380,13 +468,14 @@ export function decidePersonalityProposal(params: {
         )
         .run(nowIso, nowIso, proposal.id);
       appendAuditLog(params.db, {
-        actor: 'user',
+        actor,
         plane: 'interaction',
         action: 'identity.proposal.rejected',
         targetRef: proposal.id,
         metadata: { doc_key: proposal.doc_key },
         timestamp: nowIso,
       });
+      resolveLinkedProposalCard(params.db, proposal, 'answered', 'reject', nowIso);
       appendEventLog(params.db, {
         eventType: 'identity.updated',
         entityType: 'identity_proposal',
@@ -418,6 +507,7 @@ export function decidePersonalityProposal(params: {
         metadata: { doc_key: proposal.doc_key },
         timestamp: nowIso,
       });
+      resolveLinkedProposalCard(params.db, proposal, 'expired', null, nowIso);
     });
     return { ok: false, status: 'stale' };
   }
@@ -436,13 +526,14 @@ export function decidePersonalityProposal(params: {
       )
       .run(nowIso, nowIso, proposal.id);
     appendAuditLog(params.db, {
-      actor: 'user',
+      actor,
       plane: 'interaction',
-      action: 'identity.proposal.approved',
+      action: actor === 'system' ? 'identity.proposal.auto_approved' : 'identity.proposal.approved',
       targetRef: proposal.id,
       metadata: { doc_key: proposal.doc_key, sha256: reconciled.doc.sha256 },
       timestamp: nowIso,
     });
+    resolveLinkedProposalCard(params.db, proposal, 'answered', 'approve', nowIso);
     appendEventLog(params.db, {
       eventType: 'identity.updated',
       entityType: 'identity_proposal',

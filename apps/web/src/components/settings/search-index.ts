@@ -69,11 +69,15 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   },
   {
     tab: 'memory',
-    labelZh: '记忆暂停、静谧时段与主动提醒分寸',
+    labelZh: '慢慢熟悉、记忆暂停、静谧时段与主动提醒分寸',
     labelEn: 'Memory pause, quiet hours & proactive reminders',
     keywords: [
       '记忆',
       '分寸',
+      '熟悉',
+      '关于你',
+      '心性',
+      '手稿',
       '暂停',
       '静谧',
       '夜间',

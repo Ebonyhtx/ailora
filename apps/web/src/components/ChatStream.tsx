@@ -58,6 +58,11 @@ export interface ChatStreamProps {
     scope: 'once' | 'run',
   ) => void;
   readonly onSelectThemeFromSlip: (messageId: string, themeId: ThemeId) => void;
+  readonly onDecideProposalSlip?: (
+    messageId: string,
+    proposalId: string,
+    decision: 'approve' | 'reject',
+  ) => void | Promise<void>;
   readonly onOpenAttachment?: ((libraryItemId: string) => void) | undefined;
   readonly onOpenBoard?: ((boardId: string) => void) | undefined;
   readonly onReplyToMessage?: ((quote: MessageQuote) => void) | undefined;
@@ -783,6 +788,7 @@ export function ChatStream({
   onResolveChoice,
   onApproveSlip,
   onSelectThemeFromSlip,
+  onDecideProposalSlip,
   onOpenAttachment,
   onOpenBoard,
   onReplyToMessage,
@@ -900,7 +906,11 @@ export function ChatStream({
         if (!slip) return false;
         if (slip.status && slip.status !== 'pending') return false;
         if (slip.expires_at && Date.parse(slip.expires_at) <= nowMs) return false;
-        if (slip.kind !== 'approval' && normalizeSlipQuestions(slip, locale).length === 0) {
+        if (
+          slip.kind !== 'approval' &&
+          slip.kind !== 'proposal' &&
+          normalizeSlipQuestions(slip, locale).length === 0
+        ) {
           return false;
         }
       }
@@ -1846,6 +1856,96 @@ export function ChatStream({
                     </button>
                   </>
                 ) : null}
+              </div>
+            </div>
+          </div>
+        );
+      }
+      if (slip.kind === 'proposal' && slip.proposal_id) {
+        const digestLines = (slip.diff_md ?? '')
+          .split('\n')
+          .filter((line) => line.startsWith('+') || line.startsWith('-'))
+          .filter((line) => !line.startsWith('+++') && !line.startsWith('---'))
+          .slice(0, 8);
+        return (
+          <div
+            key={msg.id}
+            data-index={index}
+            data-message-id={msg.id}
+            ref={absoluteTop === undefined ? undefined : rowVirtualizer.measureElement}
+            style={wrapperStyle}
+          >
+            <div
+              className="ephemeral-slip"
+              data-slip-kind="proposal"
+              style={
+                highlightedMessageId === msg.id
+                  ? { boxShadow: '0 0 0 2.5px var(--ailora-accent-seal)' }
+                  : undefined
+              }
+            >
+              <div className="ailora-serif mb-2 text-base font-medium">
+                {slip.title ||
+                  (locale === 'en-US'
+                    ? 'A small change to your manuscripts'
+                    : '手稿里的一处小改动')}
+              </div>
+              {slip.prompt ? (
+                <p className="mb-3 text-sm" style={{ color: 'var(--ailora-text-secondary)' }}>
+                  {slip.prompt}
+                </p>
+              ) : null}
+              {digestLines.length > 0 ? (
+                <details className="mb-3 text-xs">
+                  <summary
+                    className="cursor-pointer select-none"
+                    style={{ color: 'var(--ailora-text-muted)' }}
+                  >
+                    {locale === 'en-US' ? 'See the change' : '看看改动'}
+                  </summary>
+                  <pre
+                    className="mt-2 mb-0 rounded-xl p-2.5 text-[11px] leading-relaxed overflow-x-auto"
+                    style={{
+                      background: 'var(--ailora-surface-paper)',
+                      border: '1px solid var(--ailora-border-subtle)',
+                      whiteSpace: 'pre-wrap',
+                      wordBreak: 'break-word',
+                    }}
+                  >
+                    {digestLines.join('\n')}
+                  </pre>
+                </details>
+              ) : null}
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  className="ailora-hit rounded-xl px-4 py-2 text-sm font-medium cursor-pointer border-0"
+                  style={{
+                    background: 'var(--ailora-accent-seal)',
+                    color: 'var(--ailora-accent-seal-ink)',
+                  }}
+                  onClick={() => {
+                    dismissSoon(msg.id);
+                    void onDecideProposalSlip?.(msg.id, slip.proposal_id!, 'approve');
+                  }}
+                >
+                  {locale === 'en-US' ? 'Write it in' : '写进去吧'}
+                </button>
+                <button
+                  type="button"
+                  className="ailora-hit rounded-xl px-4 py-2 text-sm cursor-pointer"
+                  style={{
+                    background: 'transparent',
+                    color: 'var(--ailora-text-secondary)',
+                    border: '1px solid var(--ailora-border-subtle)',
+                  }}
+                  onClick={() => {
+                    dismissSoon(msg.id);
+                    void onDecideProposalSlip?.(msg.id, slip.proposal_id!, 'reject');
+                  }}
+                >
+                  {locale === 'en-US' ? 'Keep as is' : '先不改'}
+                </button>
               </div>
             </div>
           </div>

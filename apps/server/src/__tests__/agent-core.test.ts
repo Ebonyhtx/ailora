@@ -363,15 +363,58 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       expect(outcome.kind).toBe('direct_reply');
       const proposal = ctx.db
         .prepare("SELECT * FROM personality_proposals WHERE status = 'pending'")
-        .get() as { id: string; diff_md: string };
+        .get() as {
+        id: string;
+        diff_md: string;
+        card_id: string;
+        card_message_id: string;
+      };
       expect(proposal).toBeTruthy();
       expect(proposal.diff_md).toContain('```diff');
+      expect(proposal.card_id).toMatch(/^crd_/);
+      expect(proposal.card_message_id).toMatch(/^msg_/);
+      const cardRow = ctx.db
+        .prepare('SELECT * FROM interaction_cards WHERE id = ?')
+        .get(proposal.card_id) as { card_kind: string; status: string; message_id: string };
+      expect(cardRow.card_kind).toBe('proposal');
+      expect(cardRow.status).toBe('pending');
+      expect(cardRow.message_id).toBe(proposal.card_message_id);
+      const cardMsg = ctx.db
+        .prepare('SELECT role, content_json FROM messages WHERE id = ?')
+        .get(proposal.card_message_id) as { role: string; content_json: string };
+      expect(cardMsg.role).toBe('card');
+      const cardPayload = JSON.parse(cardMsg.content_json) as {
+        kind: string;
+        proposal_id: string;
+        doc_key: string;
+      };
+      expect(cardPayload.kind).toBe('proposal');
+      expect(cardPayload.proposal_id).toBe(proposal.id);
+      expect(cardPayload.doc_key).toBe('SOUL.md');
+
       const soulBefore = ctx.db
         .prepare("SELECT content_md FROM identity_docs WHERE doc_key = 'SOUL.md'")
         .get() as { content_md: string };
       expect(soulBefore.content_md).not.toContain('更愿意先问一句');
 
       const headers = await getAuthHeaders(ctx.app);
+      const requestsRes = await ctx.app.request('/api/requests', { headers });
+      const requestsJson = (await requestsRes.json()) as {
+        items: Array<{ id: string; source_kind: string; message_id?: string; card_kind?: string }>;
+      };
+      const proposalEntries = requestsJson.items.filter((i) => i.source_kind === 'proposal');
+      expect(proposalEntries).toHaveLength(1);
+      expect(proposalEntries[0]?.id).toBe(proposal.id);
+      expect(proposalEntries[0]?.message_id).toBe(proposal.card_message_id);
+      expect(requestsJson.items.some((i) => i.card_kind === 'proposal')).toBe(false);
+
+      const resolveRes = await ctx.app.request(`/api/cards/${proposal.card_message_id}/resolve`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ status: 'approved' }),
+      });
+      expect(resolveRes.status).toBe(400);
+
       const decideRes = await ctx.app.request(`/api/identity/proposals/${proposal.id}/decide`, {
         method: 'POST',
         headers,
@@ -386,6 +429,104 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         .prepare('SELECT status FROM personality_proposals WHERE id = ?')
         .get(proposal.id) as { status: string };
       expect(decided.status).toBe('approved');
+      const cardAfter = ctx.db
+        .prepare('SELECT status FROM interaction_cards WHERE id = ?')
+        .get(proposal.card_id) as { status: string };
+      expect(cardAfter.status).toBe('answered');
+      const cardMsgAfter = ctx.db
+        .prepare('SELECT content_json FROM messages WHERE id = ?')
+        .get(proposal.card_message_id) as { content_json: string };
+      expect(JSON.parse(cardMsgAfter.content_json).status).toBe('answered');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('auto-approves USER.md/SOUL.md proposals only when the familiarity setting is on, while IDENTITY.md still asks', async () => {
+    const ctx = createAgentTestCtx({
+      streams: [
+        toolCallStream('propose_personality_edit', {
+          doc_key: 'USER.md',
+          proposed_content_md: '# 关于你\n\n## 你的样子\n\n- 称呼：cake\n',
+          reason: '用户第一次告诉我称呼是 cake，想记进关于你的手稿里。',
+        }),
+        textStream('好，我记下了，以后就这样叫你。'),
+        toolCallStream('propose_personality_edit', {
+          doc_key: 'IDENTITY.md',
+          proposed_content_md: '# 自述\n\n- 称呼：Ailora\n- 气息：多了一点茶香\n',
+          reason: '用户想让我换一句气息描述',
+        }),
+        textStream('这句气息的改动我写在卡片上了，等你点头。'),
+      ],
+    });
+    try {
+      const headers = await getAuthHeaders(ctx.app);
+      const patchRes = await ctx.app.request('/api/settings', {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ auto_approve_personality_edits: true }),
+      });
+      expect(patchRes.status).toBe(200);
+      const patched = (await patchRes.json()) as {
+        ui_prefs: { auto_approve_personality_edits: boolean };
+      };
+      expect(patched.ui_prefs.auto_approve_personality_edits).toBe(true);
+      const pausedBefore = ctx.db
+        .prepare('SELECT memory_paused FROM user_state WHERE id = 1')
+        .get() as { memory_paused: number };
+      expect(pausedBefore.memory_paused).toBe(0);
+
+      const first = await ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '我叫 cake，以后这样叫我吧。',
+      });
+      expect(first.kind).toBe('direct_reply');
+      const userDoc = ctx.db
+        .prepare("SELECT content_md, last_edited_by FROM identity_docs WHERE doc_key = 'USER.md'")
+        .get() as { content_md: string; last_edited_by: string };
+      expect(userDoc.content_md).toContain('称呼：cake');
+      expect(userDoc.last_edited_by).toBe('user');
+      const autoProposal = ctx.db
+        .prepare("SELECT status, card_id FROM personality_proposals WHERE doc_key = 'USER.md'")
+        .get() as { status: string; card_id: string | null };
+      expect(autoProposal.status).toBe('approved');
+      expect(autoProposal.card_id).toBeNull();
+      const autoAudit = ctx.db
+        .prepare(
+          "SELECT action, actor FROM audit_logs WHERE action = 'identity.proposal.auto_approved'",
+        )
+        .all() as Array<{ action: string; actor: string }>;
+      expect(autoAudit).toHaveLength(1);
+      expect(autoAudit[0]?.actor).toBe('system');
+      const cardsAfterAuto = ctx.db
+        .prepare("SELECT COUNT(*) AS cnt FROM interaction_cards WHERE card_kind = 'proposal'")
+        .get() as { cnt: number };
+      expect(cardsAfterAuto.cnt).toBe(0);
+
+      const second = await ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '把你的气息描述改一改。',
+      });
+      expect(second.kind).toBe('direct_reply');
+      const identityProposal = ctx.db
+        .prepare("SELECT status, card_id FROM personality_proposals WHERE doc_key = 'IDENTITY.md'")
+        .get() as { status: string; card_id: string | null };
+      expect(identityProposal.status).toBe('pending');
+      expect(identityProposal.card_id).toMatch(/^crd_/);
+      const cardsAfterIdentity = ctx.db
+        .prepare("SELECT COUNT(*) AS cnt FROM interaction_cards WHERE card_kind = 'proposal'")
+        .get() as { cnt: number };
+      expect(cardsAfterIdentity.cnt).toBe(1);
+
+      // MEMORY.md stays on its existing automatic update path regardless of the setting.
+      ctx.projector.reconcileUserEdit(
+        'MEMORY.md',
+        '# 记忆\n\n## 已知事实\n\n- 她喜欢清晨的乌龙茶\n',
+      );
+      const memoryDoc = ctx.db
+        .prepare("SELECT content_md FROM identity_docs WHERE doc_key = 'MEMORY.md'")
+        .get() as { content_md: string };
+      expect(memoryDoc.content_md).toContain('清晨的乌龙茶');
     } finally {
       ctx.cleanup();
     }

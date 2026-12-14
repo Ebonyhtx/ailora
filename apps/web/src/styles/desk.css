@@ -2262,6 +2262,11 @@ dialog.ailora-dialog::backdrop {
   max-height: min(640px, 86dvh);
 }
 
+.ailora-dialog.ailora-dialog-switch-confirm {
+  width: min(420px, calc(100vw - 24px));
+  max-height: min(520px, 84dvh);
+}
+
 /* Quiet editorial callout inside Self / Soul / Memory document view */
 .editorial-callout {
   margin: 0 0 24px;
