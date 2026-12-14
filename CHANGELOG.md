@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Message Time Awareness & Read-Only Recall
+- **Fixed local timestamps in model history**: every earlier user/Ailora turn is prefixed with `[YYYY-MM-DD HH:mm]` in the user's time zone, so Ailora can answer “when did I send that?” without UI timestamps or guessed times.
+- **Quote provenance**: reply quotes resolve `message_id` against the durable `messages` ledger and carry `created_at` + `local_time` into the prompt.
+- **`recall_messages` CHAT primitive**: read-only lookup by exact id, keyword, or time range, scoped to the current branch by default; never mutates or deletes history.
+- **Compaction keeps time**: LLM and extractive thread summaries retain the covered range and per-turn UTC timestamps.
+
+### Fixed
+- **Collection trash restore preserves pin state**: soft-deleting a linked app no longer zeroes `pinned_to_rail`, so restoring a previously pinned app returns it to the ribbon.
+- **Back-to-latest button** now tracks the real composer height via `--ailora-composer-height` instead of a hard-coded 78px offset.
+- **Message context menu** anchors to the clicked bubble, highlights the target, dims the rest, closes on scroll, and no longer opens from mouse long-press (mouse drag selection across bubbles is left intact).
+
 ### Added — Trash, Worker Handoff, Skills, Composer Blocks & Deliverable Cards (`ADR-0019`)
 - **30-day recycle bin** for Collection files and custom apps: `boards.deleted_at`, `GET /api/library/trash`, restore/permanent-delete/empty endpoints, and nightly purge in housekeeping.
 - **UTF-8/UTF-16 stream hygiene** (`llm/text-hygiene.ts`) plus auto-linked dialogue URLs across all themes.

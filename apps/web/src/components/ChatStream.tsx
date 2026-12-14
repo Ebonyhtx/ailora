@@ -1746,10 +1746,12 @@ export function ChatStream({
           className="bubble-row"
           data-role={msg.role === 'user' ? 'user' : 'ailora'}
           data-message-id={msg.id}
+          data-menu-active={messageMenu?.messageId === msg.id ? 'true' : undefined}
           data-highlighted={highlightedMessageId === msg.id ? 'true' : undefined}
         >
           <div
             className="bubble-paper"
+            data-menu-target={messageMenu?.messageId === msg.id ? 'true' : undefined}
             onContextMenu={(e) => {
               const target = e.target as HTMLElement | null;
               if (target?.closest('a,button')) return;
@@ -1761,7 +1763,9 @@ export function ChatStream({
               );
             }}
             onPointerDown={(e) => {
-              if (e.pointerType === 'mouse' && e.button !== 0) return;
+              // Mouse devices use right-click; long-press is reserved for touch/pen only,
+              // so dragging across bubbles stays a normal text selection.
+              if (e.pointerType === 'mouse') return;
               const target = e.target as HTMLElement | null;
               if (target?.closest('a,button')) return;
               const start = { x: e.clientX, y: e.clientY };
@@ -1899,6 +1903,7 @@ export function ChatStream({
         ref={scrollRef}
         onScroll={handleScroll}
         className="chat-scroll"
+        data-menu-open={messageMenu ? 'true' : undefined}
         role="log"
         aria-live="polite"
         aria-label={copy.ribbonDialogue}

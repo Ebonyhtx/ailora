@@ -55,7 +55,11 @@ function extractReadableText(contentJson: string): string {
 
 function buildExtractiveFallbackSummary(
   priorSummary: string,
-  entries: readonly { readonly role: 'user' | 'ailora'; readonly text: string }[],
+  entries: readonly {
+    readonly role: 'user' | 'ailora';
+    readonly text: string;
+    readonly createdAt: string;
+  }[],
 ): string {
   const lines: string[] = [];
   if (priorSummary.trim()) {
@@ -66,11 +70,19 @@ function buildExtractiveFallbackSummary(
     lines.push('### 对话前情提要');
   }
   const sampled = entries.slice(-16);
+  const first = sampled[0];
+  const last = sampled.at(-1);
+  if (first && last) {
+    const fmt = (iso: string) => `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+    lines.push(`覆盖时间：${fmt(first.createdAt)} ~ ${fmt(last.createdAt)}`);
+    lines.push('');
+  }
   for (const item of sampled) {
     const label = item.role === 'user' ? '用户' : 'Ailora';
     const snippet = item.text.length > 180 ? `${item.text.slice(0, 180)}…` : item.text;
+    const when = `${item.createdAt.slice(0, 10)} ${item.createdAt.slice(11, 16)} UTC`;
     if (snippet) {
-      lines.push(`- ${label}：${snippet}`);
+      lines.push(`- [${when}] ${label}：${snippet}`);
     }
   }
   return lines.join('\n').trim().slice(0, 3600);
@@ -183,11 +195,18 @@ export class ThreadCompactor {
     }
 
     const normalizedSpan = spanToCompact
-      .map((r) => ({ role: r.role, text: extractReadableText(r.content_json) }))
+      .map((r) => ({
+        role: r.role,
+        text: extractReadableText(r.content_json),
+        createdAt: r.created_at,
+      }))
       .filter((r) => r.text.length > 0);
 
     const fullTranscript = normalizedSpan
-      .map((item) => `${item.role === 'user' ? 'User' : 'Ailora'}: ${item.text.slice(0, 1200)}`)
+      .map(
+        (item) =>
+          `[${item.createdAt.slice(0, 10)} ${item.createdAt.slice(11, 16)} UTC] ${item.role === 'user' ? 'User' : 'Ailora'}: ${item.text.slice(0, 1200)}`,
+      )
       .join('\n')
       .slice(0, 28_000);
 
@@ -214,6 +233,7 @@ export class ThreadCompactor {
             system: [
               'You are consolidating earlier turns of a personal dialogue into a concise, accurate continuity note in Markdown.',
               'Preserve decisions, user preferences, active watch items, named documents/apps, constraints, and unresolved questions.',
+              'Keep concrete dates and times for events, commitments, and decisions; state the covered time range (UTC) when known.',
               'Merge with any prior summary smoothly without inventing facts or repeating pleasantries.',
             ].join(' '),
             prompt: `${priorMd ? `Prior summary:\n${priorMd}\n\n` : ''}Newer turns to fold in:\n${slicedTranscript}`,

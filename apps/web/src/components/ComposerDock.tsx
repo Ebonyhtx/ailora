@@ -114,6 +114,7 @@ export function ComposerDock({
   const [imagePreview, setImagePreview] = useState<{ url: string; title: string } | null>(null);
   const [refPreview, setRefPreview] = useState<ComposerContextRef | null>(null);
   const previewDialogRef = useRef<HTMLDialogElement | null>(null);
+  const dockRef = useRef<HTMLDivElement | null>(null);
 
   const lineBreaks = useMemo(() => (value.match(/\n/g) ?? []).length, [value]);
   const showExpandToggle = expanded || value.length >= 90 || lineBreaks >= 2;
@@ -140,6 +141,25 @@ export function ComposerDock({
       el.close();
     }
   }, [imagePreview, refPreview]);
+
+  useEffect(() => {
+    const el = dockRef.current;
+    if (!el) return;
+    const publishHeight = () => {
+      const height = Math.round(el.getBoundingClientRect().height);
+      document.documentElement.style.setProperty('--ailora-composer-height', `${height}px`);
+    };
+    publishHeight();
+    const observer =
+      typeof ResizeObserver === 'function' ? new ResizeObserver(publishHeight) : null;
+    observer?.observe(el);
+    window.addEventListener('resize', publishHeight);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', publishHeight);
+      document.documentElement.style.removeProperty('--ailora-composer-height');
+    };
+  }, []);
 
   const handleTokenClick = (ref: ComposerContextRef) => {
     if (ref.kind === 'snippet') {
@@ -182,7 +202,7 @@ export function ComposerDock({
   };
 
   return (
-    <div className="composer-dock">
+    <div ref={dockRef} className="composer-dock">
       {transientNote ? (
         <div
           role="status"

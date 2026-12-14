@@ -12,6 +12,7 @@ import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js'
 import { RoutineScheduler, type RunRow, type RunStore } from '../orchestrator/index.js';
 import { AVATAR_STATES, loadCharacterState, type AvatarStateKey } from '../steward/index.js';
 import type { CapabilityBridge } from './workspace-tools.js';
+import { recallMessages } from './message-recall.js';
 
 export interface DeferredTurnCard {
   readonly cardId: string;
@@ -724,6 +725,34 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           truncated: Boolean(fetched.truncated),
           content: fetched.content ?? '',
         };
+      },
+    }),
+
+    recall_messages: tool({
+      description:
+        'Read-only recall of earlier dialogue messages when the user asks when something was said, refers to an old message outside the visible context, or asks what was discussed at a time. Returns exact created_at plus the user-local time. Defaults to the current branch; use scope="all" only when the user explicitly asks to search every branch.',
+      inputSchema: z.object({
+        query: z.string().min(1).max(200).optional(),
+        message_id: z.string().min(1).max(128).optional(),
+        after: z.string().datetime({ offset: true }).optional(),
+        before: z.string().datetime({ offset: true }).optional(),
+        limit: z.number().int().min(1).max(12).default(6),
+        scope: z.enum(['thread', 'all']).default('thread'),
+      }),
+      execute: async ({ query, message_id, after, before, limit, scope }) => {
+        const timeZone = resolveUserTimezone();
+        const messages = recallMessages({
+          db: ctx.db,
+          threadId: ctx.threadId,
+          timeZone,
+          ...(query ? { query } : {}),
+          ...(message_id ? { messageId: message_id } : {}),
+          ...(after ? { after } : {}),
+          ...(before ? { before } : {}),
+          limit,
+          scope,
+        });
+        return { ok: true, time_zone: timeZone, count: messages.length, messages };
       },
     }),
 

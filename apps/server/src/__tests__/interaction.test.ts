@@ -413,6 +413,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         'steer_worker',
         'inspect_worker',
         'read_webpage',
+        'recall_messages',
         'manage_collection_trash',
         'manage_watch',
         'manage_commitment',
@@ -1306,6 +1307,153 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(storedMsg.quote).toEqual({ role: 'ailora', excerpt: '周六有空吗' });
     } finally {
       ctx.cleanup();
+    }
+  });
+
+  it('keeps a pinned app pinned when its collection entry is trashed and restored', async () => {
+    const ctx = createTestServer();
+    try {
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'Pinned restore QA', platform: 'web' });
+      const authHeaders = {
+        authorization: `Bearer ${creds.deviceToken}`,
+        'content-type': 'application/json',
+      };
+      const nowIso = new Date().toISOString();
+      withImmediateTx(ctx.db, () => {
+        ctx.db
+          .prepare(
+            `INSERT INTO library_items (id, title, artifact_kind, mime_type, storage_path, content_hash, bytes, created_at)
+             VALUES ('lib_pinned', '案头便笺', 'html_preview', 'text/html', 'library/brd_pinned.html', 'h_pin', 24, ?)`,
+          )
+          .run(nowIso);
+        ctx.db
+          .prepare(
+            `INSERT INTO boards (id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id, config_json, created_at, updated_at)
+             VALUES ('brd_pinned', 'desk-note', '案头便笺', 'layout-grid', 'html_app', 1, 1, 'lib_pinned', '{}', ?, ?)`,
+          )
+          .run(nowIso, nowIso);
+      });
+
+      const delRes = await ctx.app.request('/api/library/lib_pinned', {
+        method: 'DELETE',
+        headers: authHeaders,
+      });
+      expect(delRes.status).toBe(200);
+      const trashedBoard = ctx.db
+        .prepare('SELECT deleted_at, pinned_to_rail FROM boards WHERE id = ?')
+        .get('brd_pinned') as { deleted_at: string | null; pinned_to_rail: number };
+      expect(trashedBoard.deleted_at).not.toBeNull();
+      expect(trashedBoard.pinned_to_rail).toBe(1);
+
+      const restoreRes = await ctx.app.request('/api/library/lib_pinned/restore', {
+        method: 'POST',
+        headers: authHeaders,
+      });
+      expect(restoreRes.status).toBe(200);
+      const restoredBoard = ctx.db
+        .prepare('SELECT deleted_at, pinned_to_rail FROM boards WHERE id = ?')
+        .get('brd_pinned') as { deleted_at: string | null; pinned_to_rail: number };
+      expect(restoredBoard.deleted_at).toBeNull();
+      expect(restoredBoard.pinned_to_rail).toBe(1);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('gives the model fixed history timestamps and resolves reply-quote time from the durable ledger', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-msg-time-'));
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    runMigrations(db);
+    const vault = new SealedVault(join(dir, 'vault.enc'), new SecretRedactor());
+    vault.create('message-time-master-key');
+    vault.setSecret('cred://openai', 'sk-test-key');
+    let capturedPrompt = '';
+
+    try {
+      db.prepare("UPDATE user_state SET timezone = 'Asia/Shanghai' WHERE id = 1").run();
+      const insert = db.prepare(
+        `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+         VALUES (?, 'thread_main', ?, ?, ?)`,
+      );
+      withImmediateTx(db, () => {
+        insert.run(
+          'm_hist_user',
+          'user',
+          JSON.stringify({ text: '帮我把今天的稿子定下来。' }),
+          '2026-03-01T01:30:00.000Z',
+        );
+        insert.run(
+          'm_hist_ailora',
+          'ailora',
+          JSON.stringify({ text: '好，提纲已经摆在案头。' }),
+          '2026-03-01T01:31:00.000Z',
+        );
+      });
+
+      const gateway = new ModelGateway({
+        db,
+        vault,
+        catalog: {
+          balanced: [
+            {
+              provider: 'openai',
+              modelId: 'chat-mock',
+              credentialHandle: 'cred://openai',
+              inputCostPer1M: 0.5,
+              outputCostPer1M: 1,
+            },
+          ],
+        },
+        resolveLanguageModel: () =>
+          new MockLanguageModelV4({
+            doStream: async (options) => {
+              capturedPrompt = JSON.stringify(options.prompt);
+              return {
+                stream: simulateReadableStream({
+                  chunks: [
+                    { type: 'text-start', id: 'm_time' },
+                    { type: 'text-delta', id: 'm_time', delta: '是三月一日上午发的。' },
+                    { type: 'text-end', id: 'm_time' },
+                    {
+                      type: 'finish',
+                      finishReason: { unified: 'stop', raw: 'stop' },
+                      usage: {
+                        inputTokens: { total: 80, noCache: 80, cacheRead: 0, cacheWrite: 0 },
+                        outputTokens: { total: 12, text: 12, reasoning: 0 },
+                      },
+                    },
+                  ],
+                }),
+              };
+            },
+          }),
+      });
+      const router = new DualModeTurnRouter(
+        db,
+        new RunStore(db),
+        new MemorySteward(db, gateway),
+        gateway,
+        new RealtimeWsHub(db),
+      );
+
+      const turn = await router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '我上一条是什么时候发的？',
+        quote: { message_id: 'm_hist_user', role: 'user', excerpt: '帮我把今天的稿子定下来。' },
+      });
+      expect(turn.kind).toBe('direct_reply');
+
+      // Both earlier turns keep an absolute local time in the model-facing history.
+      expect(capturedPrompt).toContain('[2026-03-01 09:30]');
+      expect(capturedPrompt).toContain('[2026-03-01 09:31]');
+      // The replied-to message carries its ledger id, UTC instant and local time.
+      expect(capturedPrompt).toContain('message_id=\\"m_hist_user\\"');
+      expect(capturedPrompt).toContain('created_at=\\"2026-03-01T01:30:00.000Z\\"');
+      expect(capturedPrompt).toContain('local_time=\\"2026-03-01 09:30\\"');
+      expect(capturedPrompt).toContain('我上一条是什么时候发的？');
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

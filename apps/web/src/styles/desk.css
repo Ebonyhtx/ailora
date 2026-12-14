@@ -843,7 +843,7 @@ select {
 .scroll-to-bottom-btn {
   position: absolute;
   right: 16px;
-  bottom: 78px;
+  bottom: calc(var(--ailora-composer-height, 78px) + 10px);
   z-index: 24;
   display: inline-flex;
   align-items: center;
@@ -1166,6 +1166,20 @@ select {
   background: rgba(255, 255, 255, 0.14);
   border-color: rgba(255, 255, 255, 0.22);
   color: var(--ailora-user-bubble-ink);
+}
+
+.bubble-paper[data-menu-target='true'] {
+  box-shadow:
+    0 0 0 2px var(--ailora-accent-seal),
+    0 10px 26px rgba(38, 34, 29, 0.08);
+}
+#chatScroll[data-menu-open='true'] .bubble-row[data-role='user'],
+#chatScroll[data-menu-open='true'] .bubble-row[data-role='ailora'] {
+  opacity: 0.55;
+  transition: opacity 150ms ease;
+}
+#chatScroll[data-menu-open='true'] .bubble-row[data-menu-active='true'] {
+  opacity: 1;
 }
 
 .bubble-quote {

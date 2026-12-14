@@ -282,6 +282,7 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
 
       expect(estimateTextTokens('你好 world')).toBeGreaterThan(2);
 
+      let capturedCompactPrompt = '';
       const gateway = new ModelGateway({
         db,
         vault,
@@ -298,20 +299,23 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
         },
         resolveLanguageModel: () =>
           new MockLanguageModelV4({
-            doGenerate: async () => ({
-              content: [
-                {
-                  type: 'text',
-                  text: '### 对话摘要\n- 确认保留全部历史消息\n- 茶席日程已对齐',
+            doGenerate: async (options) => {
+              capturedCompactPrompt = JSON.stringify(options.prompt);
+              return {
+                content: [
+                  {
+                    type: 'text',
+                    text: '### 对话摘要\n- 确认保留全部历史消息\n- 茶席日程已对齐',
+                  },
+                ],
+                finishReason: { unified: 'stop', raw: 'stop' },
+                usage: {
+                  inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 },
+                  outputTokens: { total: 30, text: 30, reasoning: 0 },
                 },
-              ],
-              finishReason: { unified: 'stop', raw: 'stop' },
-              usage: {
-                inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 },
-                outputTokens: { total: 30, text: 30, reasoning: 0 },
-              },
-              warnings: [],
-            }),
+                warnings: [],
+              };
+            },
           }),
       });
 
@@ -331,6 +335,8 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       expect(res1.compacted).toBe(true);
       expect(res1.compactedMessageCount).toBe(10);
       expect(res1.upToMessageId).toBe('m_c_10');
+      // The LLM sees each folded turn's absolute UTC time, not a bare role transcript.
+      expect(capturedCompactPrompt).toContain('[2026-12-12 10:01 UTC]');
 
       const totalMessages = (
         db.prepare(`SELECT COUNT(*) AS c FROM messages WHERE thread_id = 'thread_main'`).get() as {
@@ -370,6 +376,9 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       expect(summaries).toHaveLength(2);
       expect(summaries[1]?.summary_md).toContain('确认保留全部历史消息');
       expect(summaries[1]?.summary_md).toContain('后续补充内容');
+      // Extractive fallback keeps the covered time range plus per-turn dates.
+      expect(summaries[1]?.summary_md).toContain('覆盖时间');
+      expect(summaries[1]?.summary_md).toContain('2026-12-12');
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });

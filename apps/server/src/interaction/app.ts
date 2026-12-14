@@ -2181,7 +2181,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         if (linkedBoards.length > 0) {
           deps.db
             .prepare(
-              'UPDATE boards SET deleted_at = ?, pinned_to_rail = 0, updated_at = ? WHERE entry_library_item_id = ? AND deleted_at IS NULL',
+              'UPDATE boards SET deleted_at = ?, updated_at = ? WHERE entry_library_item_id = ? AND deleted_at IS NULL',
             )
             .run(nowIso, nowIso, id);
           for (const brd of linkedBoards) {

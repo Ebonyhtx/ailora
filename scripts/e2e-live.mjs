@@ -1396,8 +1396,21 @@ async function main() {
 
       const bubble = page.locator('.bubble-row[data-role="user"] .bubble-paper').last();
       await bubble.waitFor({ state: 'visible', timeout: 8_000 });
+      const bubbleBox = await bubble.boundingBox();
+      if (bubbleBox) {
+        await page.mouse.move(bubbleBox.x + bubbleBox.width / 2, bubbleBox.y + 12);
+        await page.mouse.down();
+        await page.waitForTimeout(620);
+        await page.mouse.up();
+        if ((await page.locator('.message-menu').count()) > 0) {
+          throw new Error('Mouse long-press must not open the touch message menu');
+        }
+      }
       await bubble.click({ button: 'right' });
       await page.waitForTimeout(220);
+      if ((await bubble.getAttribute('data-menu-target')) !== 'true') {
+        throw new Error('Right-clicked bubble was not highlighted as the menu target');
+      }
       const menu = page.locator('.message-menu');
       if ((await menu.count()) === 0) {
         throw new Error('Right-click on a message did not open the copy/reply menu');
