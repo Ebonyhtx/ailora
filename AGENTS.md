@@ -57,7 +57,7 @@
    - **Host Connectors** (Email, GitHub, HTTP/Fetch, Search) execute typed adapters gated by `approval/` and `vault/` egress.
    - **MCP Servers** (`@modelcontextprotocol/sdk`) run either pinned inside `sandbox-broker` (`StdioClientTransport`) or over stateless `StreamableHTTPClientTransport` through Host Egress (`OAuth 2.1 + PKCE S256 + RFC 8707`, `approval/`-gated elicitation)—never unconditionally trusted.
    - **Untrusted Compute** MUST execute via `sandbox-broker` (`--network=none`, `--read-only`, `--cap-drop=ALL`, workspace-only mount `tasks/<run-id>/`) using the shared `DEFAULT_SANDBOX_IMAGE` contract; the broker allowlist remains the sole image authority. `ailora-core` MUST NEVER mount `/var/run/docker.sock`.
-   - **Playwright Browser (`ailora-browser`)** runs as an isolated CDP sidecar with **lazy startup + 5m idle shutdown**.
+   - **Playwright Browser (`ailora-browser`)** runs as an isolated CDP sidecar with **lazy startup + 5m idle shutdown**. Interactive browser sessions go through `orchestrator/browser-broker.ts` (one action contract across managed CDP, MV3 extension tabs, and the narrow-screen PWA viewer) with persisted `browser_sessions`, takeover/CAPTCHA pauses, 429 hard stops, payment pre-approval + fresh once confirmation, and downloads quarantined under `tasks/<run-id>/quarantine/`. The unpacked MV3 artifact lives in `extensions/ailora-browser/`.
    - Every side-effecting capability step MUST accept and enforce a deterministic `idempotency_key`.
 6. **Memory & Attention Steward (`steward/`)**:
    - Strictly background asynchronous worker (post-turn claim/spark extraction, nightly Dreaming consolidation, **Attention Gate scoring / quiet hours / daily interruption budget / dedupe / feedback debt**, durable Handoff Envelopes, skill vetting/quality lifecycle, controlled evolution proposals, nightly dry-run-capable anti-entropy GC, recycle-bin expiry reminders).
@@ -72,7 +72,7 @@
    - Emails, scraped web pages, RSS feeds, notifications, and third-party files MUST enter prompts inside explicit untrusted delimiters with immutable `source_uri` provenance.
    - Any external content triggering a state-mutating action MUST pass through `approval/`.
 2. **Out-of-Band Approval Gateway (`approval/`)**:
-   - Agents propose capability requests; only `approval/` grants tuples `{ connector, destination, use_case, scope, expires_at, granted_by }`.
+   - Agents propose capability requests; only `approval/` grants tuples `{ connector, destination, use_case, scope, expires_at, granted_by }`. Connector Allow/Ask/Deny policies default to `ask`; `deny` blocks HTTP/browser; `allow` never bypasses payment/messaging approval. Payment pre-approvals are range-bound (<=15m TTL) and still require a fresh per-action `once` approval at execution.
    - Decisions MUST originate from authenticated out-of-band endpoints (`POST /api/approvals/:id/decide`), NEVER parsed from chat text or tool outputs.
    - **Fail-closed**: Offline/unreachable clients or expired approvals suspend (`awaiting_approval`) or expire cleanly—never auto-approve.
    - Payments, purchases, irreversible deletes, and external messaging/email sends ALWAYS require explicit approval (payments are strictly `once` per-action; never `always`).

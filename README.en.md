@@ -55,9 +55,10 @@ Your app icon, dark/light brand marks, and top-center companion share one unifie
     <td>
       <ul>
         <li><strong>Pure Serif Correspondence</strong>: Zero repeating bubble avatars, timestamps, or persistent copy chrome; desktop hover reveals quiet copy/reply actions while native right-click stays intact; choice and approval slips dissolve cleanly once resolved or expired, leaving durable records in the request ledger.</li>
-        <li><strong>Memory That Respects You</strong>: Background housekeeping stays unseen while preserving three plain Markdown manuscripts (<code>IDENTITY.md</code> · <code>SOUL.md</code> · <code>MEMORY.md</code>) and verifiable source quotes.</li>
+        <li><strong>Memory That Respects You</strong>: Background housekeeping stays unseen while preserving four plain Markdown manuscripts (<code>IDENTITY.md</code> · <code>SOUL.md</code> · <code>USER.md</code> · <code>MEMORY.md</code>) and verifiable source quotes.</li>
         <li><strong>Personal Sandboxed Apps</strong>: Turn itineraries, reading trails, or checklists into calm isolated apps shaped directly in conversation and kept in the Collection, with a 30-day recycle bin.</li>
-        <li><strong>Fail-Closed Sovereignty</strong>: Payments, outbound messages, and destructive actions always require out-of-band confirmation, with real credentials isolated from models and sandboxes.</li>
+        <li><strong>Browser With Boundaries</strong>: Managed Chromium sessions, a per-tab Chrome/Edge MV3 extension bridge, and the narrow-screen mobile web `浏览` tab share one browser contract; CAPTCHA/login pages pause for takeover, 429 is a hard stop, and downloads stay in quarantine.</li>
+        <li><strong>Fail-Closed Sovereignty</strong>: Payments, outbound messages, and destructive actions always require out-of-band confirmation, with real credentials isolated from models and sandboxes; purchases also require a merchant/amount pre-approval plus a fresh once confirmation at checkout.</li>
       </ul>
     </td>
   </tr>
@@ -74,7 +75,7 @@ pnpm install
 pnpm build          # Build all workspace targets
 pnpm typecheck      # Strict TypeScript
 pnpm lint           # ESLint + Prettier
-pnpm test           # Vitest (server 101 + web 18 + packages/broker)
+pnpm test           # Vitest (server 111 + web 18 + packages/broker)
 pnpm run verify     # Public-repo hygiene, boundary, schema, and UI checks
 pnpm e2e:smoke      # Playwright 12-scenario live acceptance (incl. 390×844 mobile)
 ```
@@ -83,7 +84,7 @@ Design entry points:
 
 - **Product Landing Page**: [`docs/ailora-landing.html`](docs/ailora-landing.html) (light/dark mark switcher + editorial summary)
 - **Historical Prototype**: [`docs/prototype/ailora-ui-v4-preview.html`](docs/prototype/ailora-ui-v4-preview.html) (early 4-surface preview; labels superseded by [`docs/06-ui-ux-spec.md`](docs/06-ui-ux-spec.md))
-- **Constitution & Design System**: [`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/README.md`](docs/README.md) (full `01`–`17` specs, SQLite DDL `0001`–`0007`, JSON Schemas, and ADRs `0001`–`0024`)
+- **Constitution & Design System**: [`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/README.md`](docs/README.md) (full `01`–`17` specs, SQLite DDL `0001`–`0008`, JSON Schemas, and ADRs `0001`–`0024`)
 
 ## Contributing & License
 

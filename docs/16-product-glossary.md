@@ -28,22 +28,22 @@
 | :--- | :--- | :--- |
 | **伴侣 / 顶部居中伴侣** | `#topCompanionTrigger` | 页面顶部居中的形象入口。第一次点击展开书签 ribbon，第二次打开浮层伴侣面板。 |
 | **书签 ribbon** | `nav.bookmark-ribbon` | 纯图标导航：`对话`（含支线）、`关注`、`收藏`、已钉应用、`＋`。 |
-| **伴侣面板** | `.companion-panel` | 非推挤浮层，三个 tab：`足迹` / `请示` / `性格`。 |
+| **伴侣面板** | `.companion-panel` | 非推挤浮层，三个 tab：`足迹` / `请示` / `性格`；仅在 `<=640px` 窄屏追加 `浏览` tab（桌面不新增常驻入口）。 |
 | **翻找** | search | 右上角两个图标之一，打开检索。 |
 | **设置** | settings | 右上角两个图标之一，六页：`外观` / `模型` / `分寸` / `凭据` / `用量` / `备份`。 |
 | **输入框 / 案头输入** | `.composer-pill` | 对话输入区。引用、长文、文件、图片都以**框内 token** 存在，不另起悬浮块。 |
 | **交付卡片** | `.deliverable-doc-card` | Run 完成后贴在回复里的可点击产物卡片。 |
 
-### 2.1 Target-only terms (accepted, not shipped)
+### 2.1 Wave 2–5 shipped terms
 
-These names are reserved by [`ADR-0021`](adr/0021-one-agent-core-turn-task.md), [`ADR-0022`](adr/0022-attention-gate-handoff-and-steward-lifecycles.md), and [`ADR-0023`](adr/0023-browser-matrix.md). Wave 2 (2026-12-14) shipped 交付组 and 计划/步骤; the remaining rows stay target-only until their wave lands.
+These names are reserved by [`ADR-0021`](adr/0021-one-agent-core-turn-task.md), [`ADR-0022`](adr/0022-attention-gate-handoff-and-steward-lifecycles.md), and [`ADR-0023`](adr/0023-browser-matrix.md); all rows below are now shipped in the web app (with native mobile/desktop entries still v1.1 planned).
 
 | 术语 | 定义 | 备注 |
 | :--- | :--- | :--- |
 | **交付组** | 一条回复下的一组独立产物卡片；1 份完整、2–3 份并列、4+ 份折叠为“还有 N 份 · 查看全部”浮层；多 worker 时分组显示。 | shipped (Wave 2): `delivery_group` content block；不是每份文件一个气泡。 |
 | **计划 / 步骤** | Task 的待办清单与当前状态（pending/running/done/failed/blocked/skipped），过程记录在展开层，旧 Run 回退执行记录。 | shipped (Wave 2): `run_plan_steps` + `update_plan`；不是原始工具调用日志。 |
-| **活会话卡片** | 浏览器任务在消息流里的实时卡片；可关闭但会话继续，只有“停止”才结束。 | 不是问题/审批卡。 |
-| **浏览** | 手机端与 `足迹` / `请示` / `性格` 平级的浏览器入口；仅手机有。 | Web 不新增常驻入口。 |
+| **活会话卡片** | 浏览器任务在消息流里的实时卡片；可关闭但会话继续，只有“停止”才结束。 | shipped (Wave 5): `browser_session` card + `browser_sessions`；不是问题/审批卡。 |
+| **浏览** | 窄屏（`<=640px`）伴侣面板里与 `足迹` / `请示` / `性格` 平级的浏览器入口，查看活跃/历史会话并可看截图、接管、交回、停止。 | shipped (Wave 5) 于 PWA 窄屏；桌面 Web 不新增常驻入口；原生 `apps/mobile` 仍 v1.1 planned。 |
 | **关于你** | `性格` 中 `USER.md` 对应的用户画像卡；推断内容带标注，用户可编辑，Ailora 只能提案修改。 | shipped (Wave 4)。 |
 
 ---
@@ -73,6 +73,9 @@ These names are reserved by [`ADR-0021`](adr/0021-one-agent-core-turn-task.md), 
 | **审批门（Approval Gate）** | 唯一能授予 `{connector, destination, use_case, scope, expires_at, granted_by}` 的组件；fail-closed。 |
 | **Vault** | 密钥保险库；模型与沙箱只看到 `cred://<alias>` 代理句柄。 |
 | **ModelGateway** | 唯一模型调用入口，也是 `model_usage` 的唯一写者。 |
+| **BrowserBroker** | 统一浏览器动作层：受管 CDP 会话、扩展标签页、窄屏查看与本地桥接共用 `navigate/snapshot/click/type/scroll/screenshot/takeover/handback/close` 契约；会话状态持久化在 `browser_sessions`。 |
+| **连接器策略** | 每个 connector 的 `allow / ask / deny` 档位（默认 `ask`）；`deny` 直接阻断，`allow` 仍保留支付/外发等高风险审批。 |
+| **范围预批准** | `approval_preapprovals`：绑定商家/金额上限/用途与短 TTL；支付在执行时仍必须叠加一次新鲜的 `once` 审批。 |
 
 ---
 
@@ -108,6 +111,6 @@ These names are reserved by [`ADR-0021`](adr/0021-one-agent-core-turn-task.md), 
 ## 6. 文案纪律
 
 1. **不暴露后端术语**：`Fast Path`、`Outbox`、`Prompt Cache`、`SQLite`、`Durable Run`、`embedding`、`token` 等不得出现在用户对话文案里。
-2. **不承诺未实现的能力**：备份加密、逐条回执、语义向量召回、MCP OAuth 等未接线功能，只能用“计划/暂未支持”表述。
+2. **不承诺未实现的能力**：加密备份 envelope、逐条回执 API、MCP OAuth/PKCE 与无状态 stdio 已上线；仍未实现的能力（语义向量召回、24 词恢复包、原生移动/桌面端实时浏览器流与 WebView、MCP elicitation 审批 UI、有状态 stdio MCP、商店签名扩展）只能用“计划/暂未支持”表述。
 3. **记忆诚实**：涉及删除对话时，必须说明“删掉一段对话，不会抹掉我记住的事”（或同义句）。
 4. **一次只用一个名字**：同一概念在 UI、API、文档中使用同一个词；不要用“目标/追踪/关注”随机替换。

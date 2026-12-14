@@ -1,5 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { InteractionCardKind, InteractionQuestion, WorkerAdapterKind } from '@ailora/protocol';
+import type {
+  BrowserToolBridge,
+  InteractionCardKind,
+  InteractionQuestion,
+  WorkerAdapterKind,
+} from '@ailora/protocol';
 import type { ApprovalGate } from '../approval/index.js';
 import type { HostHttpConnector, SandboxBrokerClient } from '../capabilities/index.js';
 import type { ModelGateway } from '../llm/index.js';
@@ -105,6 +110,7 @@ export interface WorkerExecutionContext {
   readonly httpConnector?: HostHttpConnector | undefined;
   readonly sandboxClient?: SandboxBrokerClient | undefined;
   readonly mcpManager?: WorkerMcpBridge | undefined;
+  readonly browserBroker?: BrowserToolBridge | undefined;
   readonly deskBridge?: WorkerDeskBridge | undefined;
   readonly sandboxImage?: string | undefined;
   readonly workerId?: string | undefined;

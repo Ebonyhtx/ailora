@@ -1,0 +1,313 @@
+import { readFileSync, statSync } from 'node:fs';
+import { AiloraError, type BrowserDownload, type BrowserSnapshot } from '@ailora/protocol';
+import { guessMimeType } from '../config/workspace-fs.js';
+import { extractSemanticDom, saveQuarantinedDownload } from './quarantine.js';
+
+type PlaywrightPage = {
+  goto(
+    url: string,
+    options?: { readonly waitUntil?: string; readonly timeout?: number },
+  ): Promise<{ readonly status: () => number } | null>;
+  url(): string;
+  title(): Promise<string>;
+  content(): Promise<string>;
+  innerText(selector?: string): Promise<string>;
+  locator(selector: string): {
+    count(): Promise<number>;
+    click(options?: { readonly timeout?: number }): Promise<void>;
+    fill(value: string): Promise<void>;
+    type(value: string): Promise<void>;
+  };
+  keyboard: { press(key: string): Promise<void>; insertText(text: string): Promise<void> };
+  mouse: { wheel(deltaX: number, deltaY: number): Promise<void> };
+  evaluate<R>(fn: () => R): Promise<R>;
+  screenshot(options?: { readonly type?: 'png' | 'jpeg' }): Promise<Buffer>;
+  on(event: 'download', listener: (download: PlaywrightDownload) => void): void;
+  setDefaultTimeout(timeout: number): void;
+};
+
+type PlaywrightDownload = {
+  suggestedFilename(): string;
+  path(): Promise<string | null>;
+  cancel(): Promise<void>;
+};
+
+type PlaywrightContext = {
+  newPage(): Promise<PlaywrightPage>;
+  close(): Promise<void>;
+};
+
+type PlaywrightBrowser = {
+  newContext(options?: Record<string, unknown>): Promise<PlaywrightContext>;
+  close(): Promise<void>;
+};
+
+export interface BrowserNavigateResult {
+  readonly url: string;
+  readonly title: string;
+  readonly status: number;
+  readonly snapshot: BrowserSnapshot;
+}
+
+/**
+ * Low-level managed browser engine contract used by the orchestrator BrowserBroker.
+ * Production uses `PlaywrightCdpBrowserEngine` connected to the isolated `ailora-browser`
+ * sidecar; tests can inject a deterministic fake implementing this interface.
+ */
+export interface ManagedBrowserEngine {
+  open(input: {
+    readonly sessionId: string;
+    readonly runId: string;
+    readonly dataDir: string;
+    readonly cdpUrl: string;
+    readonly profileKey?: string | undefined;
+    readonly allowedDomains?: readonly string[] | undefined;
+    readonly onDownload?: ((download: BrowserDownload) => void) | undefined;
+  }): Promise<void>;
+  navigate(sessionId: string, url: string): Promise<BrowserNavigateResult>;
+  snapshot(sessionId: string): Promise<BrowserSnapshot>;
+  click(sessionId: string, selector: string): Promise<BrowserSnapshot>;
+  type(sessionId: string, text: string, selector?: string): Promise<BrowserSnapshot>;
+  scroll(sessionId: string, direction: 'up' | 'down' | 'top' | 'bottom'): Promise<BrowserSnapshot>;
+  screenshot(sessionId: string): Promise<{ readonly data: Buffer; readonly mimeType: string }>;
+  handback(sessionId: string): Promise<BrowserSnapshot>;
+  close(sessionId: string): Promise<void>;
+}
+
+interface ActivePageSession {
+  readonly browser: PlaywrightBrowser;
+  readonly context: PlaywrightContext;
+  readonly page: PlaywrightPage;
+  readonly runId: string;
+  readonly dataDir: string;
+  readonly onDownload?: ((download: BrowserDownload) => void) | undefined;
+}
+
+const LOGIN_PATH_RE = /(?:^|\/)(?:login|signin|sign-in|auth|sso|account\/login)(?:\/|$|\?)/i;
+const PAYMENT_URL_RE = /(?:^|\/)(?:checkout|payment|pay|billing|order\/confirm|cart)(?:\/|$|\?)/i;
+const PAYMENT_TEXT_RE =
+  /(?:place\s+order|pay\s+now|complete\s+purchase|buy\s+now|确认支付|立即支付|去结算|提交订单|付款)/i;
+const CAPTCHA_SELECTOR =
+  'iframe[src*="captcha" i], .captcha, #captcha, [data-captcha], [class*="captcha" i], [id*="captcha" i]';
+
+function extractPaymentAmountUsd(text: string): number | undefined {
+  const usd = /(?:\$|USD\s*)(\d+(?:,\d{3})*(?:\.\d{1,2})?)/i.exec(text);
+  if (usd?.[1]) {
+    const value = Number(usd[1].replaceAll(',', ''));
+    if (Number.isFinite(value) && value >= 0) return value;
+  }
+  return undefined;
+}
+
+/**
+ * Playwright + Chromium CDP engine bound to the isolated browser sidecar.
+ * Core never launches Chromium in-process; CDP is only reachable over the loopback/internal
+ * network, and all downloads are validated into per-run quarantine.
+ */
+export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
+  private readonly sessions = new Map<string, ActivePageSession>();
+
+  async open(input: {
+    readonly sessionId: string;
+    readonly runId: string;
+    readonly dataDir: string;
+    readonly cdpUrl: string;
+    readonly profileKey?: string | undefined;
+    readonly allowedDomains?: readonly string[] | undefined;
+    readonly onDownload?: ((download: BrowserDownload) => void) | undefined;
+  }): Promise<void> {
+    if (!input.cdpUrl) {
+      throw new AiloraError(
+        'ERR_SANDBOX_BROKER_UNAVAILABLE',
+        'Managed browser sidecar CDP URL is not configured',
+      );
+    }
+    const pw = await import('playwright-core');
+    const browser = (await pw.chromium.connectOverCDP(
+      input.cdpUrl,
+    )) as unknown as PlaywrightBrowser;
+    let context: PlaywrightContext | null = null;
+    try {
+      context = await browser.newContext({
+        acceptDownloads: true,
+        viewport: { width: 1280, height: 800 },
+      });
+      const page = await context.newPage();
+      page.setDefaultTimeout(15_000);
+      page.on('download', (download) => {
+        void this.handleDownload(input.sessionId, download);
+      });
+      this.sessions.set(input.sessionId, {
+        browser,
+        context,
+        page,
+        runId: input.runId,
+        dataDir: input.dataDir,
+        ...(input.onDownload ? { onDownload: input.onDownload } : {}),
+      });
+    } catch (err) {
+      await context?.close().catch(() => undefined);
+      await browser.close().catch(() => undefined);
+      throw err;
+    }
+  }
+
+  private requireSession(sessionId: string): ActivePageSession {
+    const active = this.sessions.get(sessionId);
+    if (!active) {
+      throw new AiloraError('ERR_NOT_FOUND', `Managed browser session "${sessionId}" is not open`);
+    }
+    return active;
+  }
+
+  private async handleDownload(sessionId: string, download: PlaywrightDownload): Promise<void> {
+    const active = this.sessions.get(sessionId);
+    if (!active) {
+      await download.cancel().catch(() => undefined);
+      return;
+    }
+    try {
+      const localPath = await download.path();
+      if (!localPath) throw new Error('download path unavailable');
+      const st = statSync(localPath);
+      const filename = download.suggestedFilename() || 'download.bin';
+      const mimeType = guessMimeType(filename);
+      const content = readFileSync(localPath);
+      if (st.size !== content.length) throw new Error('download size mismatch');
+      const saved = saveQuarantinedDownload({
+        dataDir: active.dataDir,
+        runId: active.runId,
+        filename,
+        mimeType,
+        content,
+      });
+      active.onDownload?.(saved);
+    } catch {
+      await download.cancel().catch(() => undefined);
+    }
+  }
+
+  async navigate(sessionId: string, url: string): Promise<BrowserNavigateResult> {
+    const active = this.requireSession(sessionId);
+    const response = await active.page.goto(url, {
+      waitUntil: 'domcontentloaded',
+      timeout: 20_000,
+    });
+    const status = response?.status() ?? 200;
+    if (status === 429) {
+      throw new AiloraError(
+        'ERR_CONNECTOR_RATE_LIMITED',
+        `Browser hard-stopped on HTTP 429 at ${active.page.url()}; no retry/bypass is permitted`,
+        { retryable: false, httpStatus: 429, details: { status, hard_stop: true } },
+      );
+    }
+    const snapshot = await this.snapshot(sessionId);
+    return {
+      url: snapshot.url,
+      title: snapshot.title,
+      status,
+      snapshot,
+    };
+  }
+
+  async snapshot(sessionId: string): Promise<BrowserSnapshot> {
+    const active = this.requireSession(sessionId);
+    const page = active.page;
+    const url = page.url();
+    const title = await page.title();
+    const html = await page.content();
+    const text = extractSemanticDom(html, url);
+    const visibleText = (await page.innerText('body').catch(() => '')) || '';
+    const passwordInputs = await page
+      .locator('input[type="password"]')
+      .count()
+      .catch(() => 0);
+    const captchaCount = await page
+      .locator(CAPTCHA_SELECTOR)
+      .count()
+      .catch(() => 0);
+    const looksLikePayment =
+      PAYMENT_URL_RE.test(url) ||
+      PAYMENT_TEXT_RE.test(visibleText.slice(0, 12_000)) ||
+      PAYMENT_TEXT_RE.test(title);
+    const host = (() => {
+      try {
+        return new URL(url).hostname;
+      } catch {
+        return '';
+      }
+    })();
+    const paymentMerchant = looksLikePayment ? title.trim().slice(0, 120) || host : undefined;
+    const paymentAmountUsd = looksLikePayment
+      ? extractPaymentAmountUsd(`${title} ${visibleText.slice(0, 4000)}`)
+      : undefined;
+    return {
+      url,
+      title,
+      text,
+      is_login_page:
+        LOGIN_PATH_RE.test(url) ||
+        passwordInputs > 0 ||
+        /(?:sign in|log in|登录|登入)/i.test(title),
+      has_captcha:
+        captchaCount > 0 ||
+        /captcha|verify you are human|验证码|安全验证|人机验证/i.test(
+          `${title} ${visibleText.slice(0, 2000)}`,
+        ),
+      looks_like_payment: looksLikePayment,
+      ...(paymentMerchant ? { payment_merchant: paymentMerchant } : {}),
+      ...(paymentAmountUsd !== undefined ? { payment_amount_usd: paymentAmountUsd } : {}),
+    };
+  }
+
+  async click(sessionId: string, selector: string): Promise<BrowserSnapshot> {
+    const active = this.requireSession(sessionId);
+    await active.page.locator(selector).click({ timeout: 10_000 });
+    return this.snapshot(sessionId);
+  }
+
+  async type(sessionId: string, text: string, selector?: string): Promise<BrowserSnapshot> {
+    const active = this.requireSession(sessionId);
+    if (selector) {
+      const locator = active.page.locator(selector);
+      await locator.fill(text);
+    } else {
+      await active.page.keyboard.insertText(text);
+    }
+    return this.snapshot(sessionId);
+  }
+
+  async scroll(
+    sessionId: string,
+    direction: 'up' | 'down' | 'top' | 'bottom',
+  ): Promise<BrowserSnapshot> {
+    const active = this.requireSession(sessionId);
+    if (direction === 'top' || direction === 'bottom') {
+      await active.page.keyboard.press(direction === 'top' ? 'Home' : 'End');
+    } else {
+      await active.page.mouse.wheel(0, direction === 'down' ? 600 : -600);
+    }
+    return this.snapshot(sessionId);
+  }
+
+  async screenshot(
+    sessionId: string,
+  ): Promise<{ readonly data: Buffer; readonly mimeType: string }> {
+    const active = this.requireSession(sessionId);
+    const data = await active.page.screenshot({ type: 'png' });
+    return { data, mimeType: 'image/png' };
+  }
+
+  async handback(sessionId: string): Promise<BrowserSnapshot> {
+    // On handback the agent re-reads the page state rather than trusting cached snapshot.
+    return this.snapshot(sessionId);
+  }
+
+  async close(sessionId: string): Promise<void> {
+    const active = this.sessions.get(sessionId);
+    if (!active) return;
+    this.sessions.delete(sessionId);
+    await active.context.close().catch(() => undefined);
+    await active.browser.close().catch(() => undefined);
+  }
+}

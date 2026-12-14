@@ -990,7 +990,11 @@ export class DualModeTurnRouter {
           text: replyText || fallbackToolSummary || (wasAborted ? '（已暂停回复）' : ''),
           ...(emittedBlocks.length > 0 ? { blocks: emittedBlocks } : {}),
         },
-        { nowIso: doneIso, runId: resolvedDirectRunId },
+        {
+          nowIso: doneIso,
+          runId: resolvedDirectRunId,
+          citedClaimIds: context.recalledClaimIds,
+        },
       );
 
       // Persist turn-emitted interactive cards strictly AFTER Ailora's prose reply
@@ -1230,6 +1234,7 @@ export class DualModeTurnRouter {
       readonly clientMutationId?: string | undefined;
       readonly runId?: string | undefined;
       readonly nowIso?: string | undefined;
+      readonly citedClaimIds?: readonly string[] | undefined;
     } = {},
   ): MessageRow {
     const id = `msg_${randomUUID()}`;
@@ -1240,8 +1245,9 @@ export class DualModeTurnRouter {
       this.db
         .prepare(
           `INSERT INTO messages (
-             id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
+             id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at,
+             cited_claim_ids_json
+           ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
         )
         .run(
           id,
@@ -1251,6 +1257,7 @@ export class DualModeTurnRouter {
           options.clientMutationId ?? null,
           options.runId ?? null,
           nowIso,
+          JSON.stringify(options.citedClaimIds ?? []),
         );
 
       if (bodyText) {

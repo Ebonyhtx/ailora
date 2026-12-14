@@ -34,6 +34,7 @@ PRAGMA mmap_size = 67108864;     -- 64 MB memory-mapped reads
 PRAGMA temp_store = MEMORY;
 ```
 - **Nightly Maintenance (`steward/`)**: Runs `PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;` during low-traffic hours so WAL never bloats unboundedly.
+- **Wave 5 resource safeguards**: browser snapshots are wrapped as untrusted data and capped at 12,000 chars; extension bridge dispatches time out at 20s; browser leases come from `sandbox-broker` (5m idle reap); downloads are capped at 20 MB and quarantined per run; `POST /api/system/drain` and `/internal/admin/drain` checkpoint WAL before shutdown; encrypted backups derive keys with scrypt N=16384,r=8,p=1 (max 64MB memory) and zero the derived key buffer.
 
 ### 2.2 Compact Vector Embeddings & Safe Model Migration (planned)
 - **Default Dimension (P2-4 target)**: `768d` float32 (or `512d` Matryoshka / `int8` quantized when storage-constrained) stored in `sqlite-vec` (`claims_vec`), cutting memory/index footprint by 50–75% vs `1536d`/`3072d`. **Not shipped yet**: `sqlite-vec` is not installed, so recall runs on FTS5 BM25 + salience and `embed()` has no production caller.

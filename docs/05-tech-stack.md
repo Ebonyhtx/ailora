@@ -18,9 +18,9 @@
 | **Web UI & PWA (MVP)** | **Vite + React + TypeScript + Tailwind CSS v4 + shadcn/ui + Motion + `streamdown` + `@tanstack/react-virtual` + `@tanstack/react-query` + `zustand` + PWA Manifest/SW** (`HttpOnly` cookie session + lazy Shiki/Mermaid Artifact chunks) | Next.js SSR, React Native Web shared JSX, `localStorage` bearer tokens | Small initial bundle (`<=200KB` gzip), jitter-free streaming markdown, XSS-resistant cookies, IndexedDB Outbox + installable mobile PWA |
 | **Mobile UI (v1.1)** | **Expo (CNG, SDK 56/57+) + Uniwind (Tailwind v4) + `react-native-reusables` + `@legendapp/list` + `react-native-reanimated` + `expo-sqlite` + `expo-secure-store` + `expo-local-authentication`** | React Native Web, NativeWind+Uniwind hybrid, `AsyncStorage`, `FlatList` | Native keyboard/gesture ergonomics, bottom-anchored `LegendList`, CSS-first Tailwind v4 via `Uniwind`, biometric step-up for high-risk approvals |
 | **Desktop Shell (v1.1)** | **Tauri 2** wrapping `apps/web` Vite bundle + OS Tray Indicator | Electron (250MB+ installer bloat) | Tiny native footprint, OS tray attention badge, mandatory signed updates |
-| **Browser Engine** | **Two-tier**: `fetch`/search API fast path + **`ailora-browser`** (Playwright Chromium CDP sidecar with **lazy startup + 5m idle reap**) | Bundling Chromium in core; keeping Chromium permanently warm | Keeps core distroless tiny and avoids burning 400–700MB RAM when idle on 2C/2G hosts |
+| **Browser Engine** | **`BrowserBroker` + `ailora-browser`** (Playwright Chromium CDP sidecar with **lazy startup + 5m idle reap**), unpacked Chrome/Edge MV3 extension bridge, and narrow-screen PWA viewer; four providers share one action contract | Bundling Chromium in core; keeping Chromium permanently warm | Keeps core distroless tiny, avoids burning 400–700MB RAM when idle on 2C/2G hosts, and lets a user-granted desktop tab work through the same session contract |
 | **Compute Sandbox** | **`sandbox-broker` + hardened `ailora-sandbox`** (`--network=none`, `--read-only`, `--cap-drop=ALL`), optional **gVisor (`runsc`)** in v1.1 | Mounting `/var/run/docker.sock` in core; Firecracker (requires KVM) | Zero root-socket leak into Brain; works on standard VPS without nested virtualization |
-| **Replication & Backup** | **Litestream v0.5+** sidecar (`S3 SSE`) + daily client-side encrypted tarball | PowerSync, ElectricSQL, Automerge/Yjs CRDT, Litestream `age:` block | Native to single SQLite file; compatible with v0.5+ LTX format |
+| **Replication & Backup** | **Litestream v0.5+** sidecar (`S3 SSE`) + selective ZIP export wrapped in `ailora-enc-v1` (scrypt + AES-256-GCM) when encryption is requested; 24-word recovery kit planned | PowerSync, ElectricSQL, Automerge/Yjs CRDT, Litestream `age:` block | Native to single SQLite file; compatible with v0.5+ LTX format; passphrases stay out of the database/logs |
 | **Typography & Tokens** | Self-hosted `@fontsource-variable/*` (**Newsreader**, **Noto Serif SC**, **Inter**, **JetBrains Mono**) + **W3C DTCG 2025.10** tokens (`DESIGN.md`) | Runtime Google Fonts CDN calls; hardcoded hex colors | Zero third-party font beacons; offline-first desktop/PWA parity & guaranteed CJK monospace fallback |
 | **Local Voice (v1.1 Opt-In)** | **Silero VAD** (gate) + **Moonshine / Whisper.cpp** (ASR) + **Kokoro-82M** (TTS) via ONNX Runtime WebGPU / CoreML / NNAPI | Silent cloud STT/TTS fallback; continuously loaded heavy models | Strict privacy (zero audio leaves device by default); `<= 350 MB` opt-in cache unloaded after 5m idle ([`ADR-0014`](adr/0014-resumable-streams-local-voice-browser-quarantine-and-supply-chain.md)) |
 
@@ -55,6 +55,8 @@ ailora/
 │   ├── web/                    # MVP Web SPA + Installable Mobile-First PWA
 │   ├── mobile/                 # [v1.1] Expo React Native app
 │   └── desktop/                # [v1.1] Tauri 2 thin shell
+├── extensions/
+│   └── ailora-browser/         # Unpacked Chrome/Edge MV3 Side Panel bridge (hashed pairing token + per-tab grant)
 ├── services/
 │   └── sandbox-broker/         # Minimal privileged container spawner enforcing hardcoded isolation flags
 └── deploy/

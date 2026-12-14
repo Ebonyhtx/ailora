@@ -1,0 +1,336 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import {
+  AiloraError,
+  BrowserBridgeClientFrameSchema,
+  BrowserBridgePairResponseSchema,
+  type BrowserActionName,
+  type BrowserBridgePairResponse,
+  type BrowserBridgeServerFrame,
+} from '@ailora/protocol';
+import { appendAuditLog, withImmediateTx } from '../db/index.js';
+
+const PAIRING_TTL_MS = 24 * 60 * 60 * 1000;
+
+interface BridgeTokenRow {
+  id: string;
+  label: string;
+  token_hash: string;
+  expires_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+}
+
+interface TabGrantRow {
+  id: string;
+  token_id: string;
+  tab_id: string;
+  origin: string;
+  title: string;
+  granted_at: string;
+  revoked_at: string | null;
+}
+
+interface PendingRequest {
+  resolve(value: Record<string, unknown>): void;
+  reject(err: Error): void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+interface BridgeConnection {
+  tokenId: string;
+  send(frame: BrowserBridgeServerFrame): void;
+  pending: Map<string, PendingRequest>;
+}
+
+function sha256Hex(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+/**
+ * Local/remote extension bridge transport (`ADR-0023`): pairing tokens are hashed at rest,
+ * tabs are granted explicitly one at a time, and every dispatched action is acknowledged
+ * by `request_id` with a bounded timeout. No cookie export or all-tabs control exists here.
+ */
+export class BrowserExtensionBridge {
+  private readonly connections = new Map<string, BridgeConnection>();
+
+  constructor(private readonly db: DatabaseSync) {}
+
+  createPairingToken(
+    label: string,
+    actor = 'user',
+    nowMs = Date.now(),
+    ttlMs = PAIRING_TTL_MS,
+  ): BrowserBridgePairResponse {
+    const cleanLabel = label.trim().slice(0, 80) || 'Browser Extension';
+    const rawToken = `brg_${randomBytes(24).toString('base64url')}`;
+    const id = `btok_${randomUUID().slice(0, 12)}`;
+    const nowIso = new Date(nowMs).toISOString();
+    const expiresAt = new Date(
+      nowMs + Math.min(Math.max(ttlMs, 60_000), PAIRING_TTL_MS),
+    ).toISOString();
+    withImmediateTx(this.db, () => {
+      this.db
+        .prepare(
+          `INSERT INTO browser_bridge_tokens (id, label, token_hash, expires_at, last_used_at, revoked_at, created_at)
+           VALUES (?, ?, ?, ?, NULL, NULL, ?)`,
+        )
+        .run(id, cleanLabel, sha256Hex(rawToken), expiresAt, nowIso);
+      appendAuditLog(this.db, {
+        actor,
+        plane: 'orchestrator',
+        action: 'browser.bridge.token.created',
+        targetRef: id,
+        metadata: { label: cleanLabel, expires_at: expiresAt },
+        timestamp: nowIso,
+      });
+    });
+    return BrowserBridgePairResponseSchema.parse({
+      id,
+      label: cleanLabel,
+      token: rawToken,
+      expires_at: expiresAt,
+      ws_path: '/browser-bridge',
+    });
+  }
+
+  verifyToken(rawToken: string, nowMs = Date.now()): string | null {
+    if (!rawToken) return null;
+    const row = this.db
+      .prepare('SELECT * FROM browser_bridge_tokens WHERE token_hash = ?')
+      .get(sha256Hex(rawToken)) as BridgeTokenRow | undefined;
+    if (!row || row.revoked_at || Date.parse(row.expires_at) <= nowMs) return null;
+    const nowIso = new Date(nowMs).toISOString();
+    this.db
+      .prepare('UPDATE browser_bridge_tokens SET last_used_at = ? WHERE id = ?')
+      .run(nowIso, row.id);
+    return row.id;
+  }
+
+  revokeToken(tokenId: string, actor = 'user', nowMs = Date.now()): void {
+    const nowIso = new Date(nowMs).toISOString();
+    withImmediateTx(this.db, () => {
+      this.db
+        .prepare(
+          'UPDATE browser_bridge_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?',
+        )
+        .run(nowIso, tokenId);
+      this.db
+        .prepare(
+          'UPDATE browser_tab_grants SET revoked_at = COALESCE(revoked_at, ?) WHERE token_id = ?',
+        )
+        .run(nowIso, tokenId);
+      appendAuditLog(this.db, {
+        actor,
+        plane: 'orchestrator',
+        action: 'browser.bridge.token.revoked',
+        targetRef: tokenId,
+        metadata: {},
+        timestamp: nowIso,
+      });
+    });
+    this.detachConnection(tokenId);
+  }
+
+  grantTab(
+    tokenId: string,
+    input: { readonly tabId: string; readonly origin: string; readonly title?: string | undefined },
+    nowIso = new Date().toISOString(),
+  ): {
+    readonly id: string;
+    readonly tabId: string;
+    readonly origin: string;
+    readonly title: string;
+  } {
+    let originUrl: URL;
+    try {
+      originUrl = new URL(input.origin);
+    } catch {
+      throw new AiloraError('ERR_VALIDATION', `Invalid tab origin "${input.origin}"`);
+    }
+    if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') {
+      throw new AiloraError('ERR_VALIDATION', 'Only http/https tabs can be granted to Ailora');
+    }
+    const id = `btab_${randomUUID().slice(0, 12)}`;
+    const title = (input.title ?? originUrl.hostname).slice(0, 200);
+    return withImmediateTx(this.db, () => {
+      this.db
+        .prepare(
+          `INSERT INTO browser_tab_grants (id, token_id, tab_id, origin, title, granted_at, revoked_at)
+           VALUES (?, ?, ?, ?, ?, ?, NULL)`,
+        )
+        .run(id, tokenId, input.tabId, originUrl.origin, title, nowIso);
+      appendAuditLog(this.db, {
+        actor: `extension:${tokenId}`,
+        plane: 'orchestrator',
+        action: 'browser.bridge.tab.granted',
+        targetRef: id,
+        metadata: { tab_id: input.tabId, origin: originUrl.origin },
+        timestamp: nowIso,
+      });
+      return { id, tabId: input.tabId, origin: originUrl.origin, title };
+    });
+  }
+
+  revokeTab(tokenId: string, tabId: string, nowIso = new Date().toISOString()): void {
+    withImmediateTx(this.db, () => {
+      this.db
+        .prepare(
+          `UPDATE browser_tab_grants SET revoked_at = COALESCE(revoked_at, ?)
+           WHERE token_id = ? AND tab_id = ? AND revoked_at IS NULL`,
+        )
+        .run(nowIso, tokenId, tabId);
+      appendAuditLog(this.db, {
+        actor: `extension:${tokenId}`,
+        plane: 'orchestrator',
+        action: 'browser.bridge.tab.revoked',
+        targetRef: tabId,
+        metadata: {},
+        timestamp: nowIso,
+      });
+    });
+  }
+
+  listActiveGrants(tokenId?: string): readonly TabGrantRow[] {
+    const nowIso = new Date().toISOString();
+    if (tokenId) {
+      return this.db
+        .prepare(
+          `SELECT g.* FROM browser_tab_grants g
+           JOIN browser_bridge_tokens t ON t.id = g.token_id
+           WHERE g.token_id = ? AND g.revoked_at IS NULL AND t.revoked_at IS NULL AND t.expires_at > ?
+           ORDER BY g.granted_at DESC`,
+        )
+        .all(tokenId, nowIso) as unknown as TabGrantRow[];
+    }
+    return this.db
+      .prepare(
+        `SELECT g.* FROM browser_tab_grants g
+         JOIN browser_bridge_tokens t ON t.id = g.token_id
+         WHERE g.revoked_at IS NULL AND t.revoked_at IS NULL AND t.expires_at > ?
+         ORDER BY g.granted_at DESC`,
+      )
+      .all(nowIso) as unknown as TabGrantRow[];
+  }
+
+  attachConnection(tokenId: string, send: (frame: BrowserBridgeServerFrame) => void): void {
+    const previous = this.connections.get(tokenId);
+    if (previous) this.rejectAll(previous, 'Extension reconnected');
+    const connection: BridgeConnection = { tokenId, send, pending: new Map() };
+    this.connections.set(tokenId, connection);
+    send({ type: 'hello_ack', token_id: tokenId, ws_path: '/browser-bridge' });
+  }
+
+  detachConnection(tokenId: string): void {
+    const connection = this.connections.get(tokenId);
+    if (!connection) return;
+    this.rejectAll(connection, 'Extension disconnected');
+    this.connections.delete(tokenId);
+  }
+
+  isConnected(tokenId: string): boolean {
+    return this.connections.has(tokenId);
+  }
+
+  handleClientFrame(tokenId: string, rawFrame: unknown): void {
+    const parsed = BrowserBridgeClientFrameSchema.safeParse(rawFrame);
+    if (!parsed.success) return;
+    const frame = parsed.data;
+    if (frame.type === 'action_result') {
+      const connection = this.connections.get(tokenId);
+      const pending = connection?.pending.get(frame.request_id);
+      if (!pending) return;
+      clearTimeout(pending.timer);
+      connection?.pending.delete(frame.request_id);
+      if (frame.ok) {
+        pending.resolve(frame.result ?? {});
+      } else {
+        pending.reject(
+          new AiloraError(
+            frame.error?.includes('429')
+              ? 'ERR_CONNECTOR_RATE_LIMITED'
+              : 'ERR_BROWSER_BRIDGE_UNAVAILABLE',
+            frame.error || 'Browser extension action failed',
+            { retryable: false },
+          ),
+        );
+      }
+      return;
+    }
+    if (frame.type === 'grant_tab') {
+      this.grantTab(tokenId, {
+        tabId: frame.tab_id,
+        origin: frame.origin,
+        ...(frame.title ? { title: frame.title } : {}),
+      });
+      return;
+    }
+    if (frame.type === 'revoke_tab') {
+      this.revokeTab(tokenId, frame.tab_id);
+      return;
+    }
+    if (frame.type === 'heartbeat') {
+      const connection = this.connections.get(tokenId);
+      connection?.send({ type: 'pong', ts: frame.ts ?? Date.now() });
+    }
+  }
+
+  async dispatchAction(input: {
+    readonly tabId: string;
+    readonly action: BrowserActionName;
+    readonly url?: string | undefined;
+    readonly selector?: string | undefined;
+    readonly text?: string | undefined;
+    readonly direction?: 'up' | 'down' | 'top' | 'bottom' | undefined;
+    readonly timeoutMs?: number | undefined;
+  }): Promise<Record<string, unknown>> {
+    const grant = this.listActiveGrants().find((g) => g.tab_id === input.tabId);
+    if (!grant) {
+      throw new AiloraError(
+        'ERR_BROWSER_BRIDGE_UNAVAILABLE',
+        `No active extension tab grant for tab "${input.tabId}"`,
+      );
+    }
+    const connection = this.connections.get(grant.token_id);
+    if (!connection) {
+      throw new AiloraError(
+        'ERR_BROWSER_BRIDGE_UNAVAILABLE',
+        `Browser extension for tab "${input.tabId}" is not connected`,
+      );
+    }
+    const requestId = `breq_${randomUUID().slice(0, 12)}`;
+    const timeoutMs = input.timeoutMs ?? 20_000;
+    return new Promise<Record<string, unknown>>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        connection.pending.delete(requestId);
+        reject(
+          new AiloraError(
+            'ERR_BROWSER_BRIDGE_UNAVAILABLE',
+            `Browser extension action "${input.action}" timed out`,
+          ),
+        );
+      }, timeoutMs);
+      connection.pending.set(requestId, { resolve, reject, timer });
+      connection.send({
+        type: 'action',
+        request_id: requestId,
+        action: input.action,
+        tab_id: input.tabId,
+        ...(input.url ? { url: input.url } : {}),
+        ...(input.selector ? { selector: input.selector } : {}),
+        ...(input.text ? { text: input.text } : {}),
+        ...(input.direction ? { direction: input.direction } : {}),
+      });
+    });
+  }
+
+  private rejectAll(connection: BridgeConnection, message: string): void {
+    for (const pending of connection.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(new AiloraError('ERR_BROWSER_BRIDGE_UNAVAILABLE', message));
+    }
+    connection.pending.clear();
+  }
+}

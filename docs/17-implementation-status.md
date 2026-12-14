@@ -9,29 +9,29 @@
 
 | 层/底座 | 状态 | 一句话 |
 | :--- | :--- | :--- |
-| `interaction/` | shipped | 对话、One Agent Core（Turn profile / `delegate_worker` / 回合后校验 / inline memory，ADR-0021 Wave 1）、消息/收藏/备份 HTTP、WSS 回放、会话鉴权；Wave 2 增加 `GET /api/requests/:id` 与 `/api/runs` 计划/worker 投影；Wave 4 增加 `USER.md` 编辑/历史/撤销、inbox 确认、claim explain、alignment、Attention 反馈与 Day-0 reset 预览。 |
-| `orchestrator/` | shipped | Run 状态机、计划状态机（`run_plan_steps`）、worker 归属、`delivery_group` 交付组、SOP/DAG、调度、checkpointer、watchdog、ConcurrentRunPool；Wave 3 增加硬/建议验收门（有 `acceptance_criteria` 时经 `WatchObserver.inspectAcceptance` 判定，失败最多 reopen 一次后 fail-closed；`acceptance_result` / `acceptance_feedback` 落 `run_context`）。 |
-| `worker/` | shipped | 规范工具集（`read`/`write`/`edit`/`apply_patch`/`git_status`/`git_diff`/`glob`/`grep`/`shell`/`web_fetch`/`web_search`/`browser`/`mcp_call`/`spawn_subagent`/`update_plan`/`ask_user`/`finish`）、外部 adapter、SKILL 目录；Wave 3 增加持久化 read hash / loop 位置 / 工具幂等、跨轮 `run_steps` 工具转录、`package.json` test/typecheck/lint 沙箱检查、mtime 缓存 repo map、统一 `DEFAULT_SANDBOX_IMAGE` 与 fuzzy 显式启用 + diff 预览。 |
+| `interaction/` | shipped | 对话、One Agent Core（Turn profile / `delegate_worker` / 回合后校验 / inline memory，ADR-0021 Wave 1）、消息/收藏/备份 HTTP、WSS 回放、会话鉴权；Wave 2 增加 `GET /api/requests/:id` 与 `/api/runs` 计划/worker 投影；Wave 4 增加 `USER.md` 编辑/历史/撤销、inbox 确认、claim explain、alignment、Attention 反馈与 Day-0 reset 预览；Wave 5 增加 browser session live cards/API、connector policy、pre-approval、capability catalog、receipt、encrypted backup、drain/resume。 |
+| `orchestrator/` | shipped | Run 状态机、计划状态机（`run_plan_steps`）、worker 归属、`delivery_group` 交付组、SOP/DAG、调度、checkpointer、watchdog、ConcurrentRunPool；Wave 3 增加硬/建议验收门；Wave 5 增加 `BrowserBroker`（会话状态机/接管/审批/429 硬停/付费确认/下载隔离/卡片/Footprint）、`BrowserExtensionBridge` 与 capability catalog。 |
+| `worker/` | shipped | 规范工具集（`read`/`write`/`edit`/`apply_patch`/`git_status`/`git_diff`/`glob`/`grep`/`shell`/`web_fetch`/`web_search`/`browser`/`mcp_call`/`spawn_subagent`/`update_plan`/`ask_user`/`finish`）、外部 adapter、SKILL 目录；Wave 3 增加持久化 read hash / loop / 幂等、工具转录、沙箱检查、repo map、fuzzy diff；Wave 5 `browser` 工具改走 `BrowserToolBridge`（真实页面会话、截图、接管/交回）并对自定义 skill 在每次加载时重新 vetting/隔离。 |
 | `watch/` | shipped | 只读观察、计划/证据/worker 投影（`plan-projection.ts`）；`inspectAcceptance` 已接入 run 完成前，并读取 worker 持久化的 `acceptance_result` 作确定性判定。 |
-| `capabilities/` | shipped（安全接线 partial） | Host connectors、MCP StreamableHTTP、sandbox-broker、lazy browser；PKCE/elicitation/stdio 沙箱未接线。 |
+| `capabilities/` | shipped（另有诚实边界） | Host connectors（含 connector policy 与 429 硬停）、MCP StreamableHTTP + OAuth 2.1 PKCE/RFC 8707 + elicitation 策略 + 无状态 `stdio_sandbox` JSON-RPC（经 sandbox stdin）、sandbox-broker、受管浏览器 CDP 引擎（下载进 quarantine）。MCP `approval_gated` 的宿主交互决策回调尚未接 UI，默认 fail-closed decline；有状态 stdio MCP 暂不支持。 |
 | `steward/` | shipped | claims、压缩、dreaming、projector、triage、housekeeping；Wave 1 增加 `standing-docs.ts`；Wave 4 增加独立 `attention-gate.ts`、`handoff.ts`、`retention.ts`、`skill-steward.ts`、`evolution.ts`、`jobs.ts`，四文件投影与每日笔记/关系页/对齐文件/记忆 inbox/claim 血缘。 |
-| `approval/` `vault/` `llm/` `db/` `config/` `protocol/` | shipped | 审批 fail-closed、密钥隔离、ModelGateway、SQLite/FTS5、Zod 契约；Wave 2 增加 `delivery_group` 内容块与 SpawnRunCommand worker 字段。 |
-| `apps/web/` | shipped | v9.0 文学化对话、顶部伴侣、ribbon、伴侣面板、收藏/关注/应用、六页设置；Wave 2 增加计划清单足迹（证据展开/多 worker/旧 Run 回退）、交付组折叠与浮层、请示详情、桌面悬浮复制/回复（原生右键保留）；Wave 4 增加 `性格` 四张卡（自述/心性/关于你/记忆）、手稿撤销与 reset 清点预览。 |
+| `approval/` `vault/` `llm/` `db/` `config/` `protocol/` | shipped | 审批 fail-closed、密钥隔离、ModelGateway、SQLite/FTS5、Zod 契约；Wave 2 增加 `delivery_group` 内容块与 SpawnRunCommand worker 字段；Wave 5 增加 connector Allow/Ask/Deny、范围绑定 pre-approval、浏览器/硬停错误码、加密备份 envelope 与 browser/capability/receipt/drain Zod 契约。 |
+| `apps/web/` | shipped | v9.0 文学化对话、顶部伴侣、ribbon、伴侣面板、收藏/关注/应用、六页设置；Wave 2 增加计划清单足迹、交付组、请示详情、桌面悬浮复制/回复；Wave 4 增加 `性格` 四张卡与 reset 预览；Wave 5 增加消息流活会话卡片、会话详情对话框（截图/接管/交回/停止）与 `<=640px` 窄屏专属 `浏览` tab（桌面不新增入口）。 |
 
 ### 1.1 Architecture reform waves (ADR-0021/0022/0023/0024)
 
-The reform ships wave by wave; Waves 1–4 have shipped and Wave 5 remains an **accepted target, not shipped behavior**.
+The reform ships wave by wave; Waves 1–5 have shipped. Native `apps/mobile`/`apps/desktop` (v1.1) and a few explicitly listed boundaries remain planned.
 
 | Wave | Status | Shipped anchor / notes |
 | :--- | :--- | :--- |
 | **Wave 1** — One Agent Core, Turn/Task contracts, `delegate_worker`, post-turn validator, inline memory | **shipped (2026-12-14)** | `interaction/agent-core.ts`, `interaction/tool-metadata.ts`, `interaction/turn-validator.ts`, `interaction/turn-control.ts`, `steward/standing-docs.ts`; migration `0005_agent_core.sql` (`personality_proposals`, `run_steers`); model stream frames accept `replace` for corrected replies. Semantic L0 / SOP phrase routing removed; `/spark`, `/stop`, `/run` remain explicit controls; `AILORA_LEGACY_SEMANTIC_ROUTER=1` is a temporary rollback flag. |
 | **Wave 2** — `run_plan_steps`, worker identity, delivery groups, plan checklist UI, `请示` detail, desktop hover actions | **shipped (2026-12-14)** | migration `0006_plan_and_delivery.sql`; `db/plan-store.ts`; `worker` `update_plan`; `watch/plan-projection.ts`; `built-in-sops.ts` `delivery_group` + recursive run-tree deliverables; `GET /api/requests/:id`; `ChatStream.tsx` hover actions + delivery group overlay; `FootprintDetailDialog.tsx` plan checklist/evidence/legacy fallback; `RequestDetailDialog.tsx`. Desktop right-click stays native; touch/pen long-press menu retained. `run_steers` remains scaffolded; `router_signals` remains the active durable steering transport. |
 | **Wave 3** — Test/acceptance loop, tool transcript, read-hash persistence, repo map, git/diff/patch | **shipped (2026-12-14)** | ADR-0024; shared `DEFAULT_SANDBOX_IMAGE` in `@ailora/protocol` + `AILORA_SANDBOX_IMAGE` config; broker uid `10001:10001`; `worker/run-state.ts` (`worker_read_hashes`, `worker_loop_state`, `worker_workspace_version`, `acceptance_result`, `acceptance_feedback`, `tool_idem:*`), `worker/run-state.ts` `buildToolTranscript` projection (`run_steps` bounded `<tool_transcript>`), `worker/repo-map.ts` mtime cache, `worker/acceptance.ts` sandbox checks, `git_status`/`git_diff`/`apply_patch`, explicit `fuzzy` edit opt-in with diff, hard/advisory acceptance gate with one reopen + fail-closed, delivery dedupe/boards-without-library-item/external artifacts. Optional LSP diagnostics not wired (see §2.2). |
-| **Wave 4** — `USER.md` four-file memory, Attention Gate, Steward lifecycles, Day-0 reset, recycle-bin reminder | **shipped (2026-12-14)** | migration `0007_steward_lifecycles.sql` (`USER.md` identity/proposal checks, reminder cards, attention dedupe/feedback columns, `run_handoffs`, `skill_registry`, `steward_jobs`, `evolution_proposals`); standalone `steward/attention-gate.ts` (budget/quiet/focus/dedupe/cooldown/expiry/feedback debt, `PROACTIVE_PREFERENCES.md` overrides); `steward/handoff.ts` durable envelopes with main-Agent freshness/novelty and one-shot delivery; four-file projector with undo/history, daily timeline notes, CJK-safe people/groups pages, versioned `ALIGNMENT.md`, inbox candidates, claim explain/lineage; `SkillSteward` vetting/quarantine/read-only system skills; `runNightlyHousekeeping` dry-run, 30-day log retention, 80%/90% disk policy, entropy metrics, leased/idempotent jobs; `EvolutionSteward` proposal/eval/canary/rollback; recycle-bin reminders in `请示`; Day-0 reset preview + default vault/trash wipe. Wave 5 adds Handoff freshness/approval/browser hardening. |
-| **Wave 5** — BrowserBroker matrix (sidecar, extension, mobile takeover, WSL bridge), handoff hardening, security & release | planned (Wave 5) | in-process `playwright-core` browser tool; current run completion + Handoff path; MCP PKCE/elicitation, skill load vetting, download quarantine, encrypted backup, Receipt Mode, drain. |
+| **Wave 4** — `USER.md` four-file memory, Attention Gate, Steward lifecycles, Day-0 reset, recycle-bin reminder | **shipped (2026-12-14)** | migration `0007_steward_lifecycles.sql` (`USER.md` identity/proposal checks, reminder cards, attention dedupe/feedback columns, `run_handoffs`, `skill_registry`, `steward_jobs`, `evolution_proposals`); standalone `steward/attention-gate.ts`; `steward/handoff.ts`; four-file projector/undo/history/daily/CJK/ALIGNMENT/inbox/lineage; `SkillSteward`; housekeeping dry-run/80%/90%/30d/entropy/leases; `EvolutionSteward`; recycle-bin reminders; Day-0 reset preview + default vault/trash wipe. |
+| **Wave 5** — BrowserBroker matrix, live cards, connector/purchase hardening, MCP/skill/encryption/receipt/drain | **shipped (2026-12-14)** | migration `0008_wave5_hardening.sql` (`browser_sessions`, `browser_session_events`, `browser_bridge_tokens`, `browser_tab_grants`, `connector_policies`, `approval_preapprovals`, `mcp_oauth_sessions`, `messages.cited_claim_ids_json`, `browser_session` card kind, USER/worker label backfills); `orchestrator/browser-broker.ts` + `browser-bridge.ts` + `capabilities/browser-provider.ts` + `extensions/ailora-browser/`（解压加载 MV3，未上架商店）；`interaction/browser-cards.ts` + web live card/dialog + 窄屏 `浏览` tab；`approval/policy.ts` + `preapproval.ts`；`capabilities/mcp-manager.ts` live OAuth PKCE/RFC 8707/elicitation policy/stateless stdio JSON-RPC；skill 加载重新 vetting；scrypt+AES-256-GCM 加密备份；Receipt Mode API；drain/resume；capability catalog。 |
 | Public sharing / public links | out of scope | no sharing feature; local-only artifacts. |
 
-**Rule**: do not change shipped statements above to “shipped” until the corresponding wave lands and its tests/E2E pass. The ADRs are the target; this table is the current truth.
+**Rule**: shipped statements above are backed by tests/gates in §4; any remaining boundary is listed explicitly in §2.5 and §3. The ADRs remain the design contract.
 
 ---
 
@@ -78,6 +78,18 @@ Wave 3 后 Ailora 已形成**编程闭环**：读后写与 stale 拒写、显式
 | 受控自进化 | `steward/evolution.ts` | 从失败 Run/重复工具错误生成 proposal；确定性评估→canary/rejected；低风险可激活并可 rollback，高风险需用户批准；不改内核/审批/vault/auth/audit。 |
 | Day-0 Reset | `interaction/app.ts`、`apps/web` | `GET /api/system/reset/preview` 清点；默认清除消息/支线/文件/任务/计划/记忆/手稿/回收站/未决请示/自定义技能/私密凭据；保留 append-only `audit_logs` 并只追加一条不含内容的重置审计；主对话不可删、支线可删不变。 |
 
+### 2.5 Wave 5 浏览器矩阵与安全硬化（shipped + 诚实边界）
+
+| 能力 | 锚点 | 实际行为 |
+| :--- | :--- | :--- |
+| BrowserBroker | `orchestrator/browser-broker.ts`、`capabilities/browser-provider.ts` | 统一动作契约 `navigate/snapshot/click/type/scroll/screenshot/takeover/handback/close`；持久化 `browser_sessions` 与事件；重启把未结束会话标为 `closed/restart`；`PlaywrightCdpBrowserEngine` 通过 CDP 连接受管 sidecar（不内嵌 Chromium）；SSRF/allowlist 导航校验与最终 URL 复核；429 硬停不可由 agent 或用户 takeover 绕过；CAPTCHA/登录暂停等待接管；关闭写入 `run_steps` 证据。 |
+| 下载与截图隔离 | `capabilities/quarantine.ts`、`browser-provider.ts`、`browser-broker.ts` | 下载经 MIME/可执行扩展名/20MB 校验写入 `tasks/<run-id>/quarantine/`；截图存 `tasks/<run-id>/browser/`，API 只读安全路径。页面文本始终 `<external_data trust="untrusted">` 包裹并限 12k 字符。 |
+| 审批与策略硬化 | `approval/policy.ts`、`approval/preapproval.ts`、`http-connector.ts` | Connector 默认 `ask`，支持 `allow/ask/deny`；`deny` 阻断 HTTP/browser；支付/购买必须范围绑定（merchant/amount/currency/scopes）+ 15 分钟 TTL pre-approval + 执行时新鲜 `once` 审批（>15 分钟拒绝）；429 / Cloudflare challenge 为不可重试硬停。 |
+| 扩展桥与 WSL | `orchestrator/browser-bridge.ts`、`extensions/ailora-browser/` | 配对 token 仅存 SHA-256、24h TTL、可撤销；按 tab 授权（仅 http/https）；WS `/browser-bridge` 首帧 `hello` 认证，`request_id` 有界超时；MV3 扩展含 Side Panel、可见指示条、`tabs/scripting/sidePanel/storage` 权限（`debugger` 仅 optional，未使用）。**边界**：未上架 Chrome/Edge 商店，未做真实浏览器端 E2E。 |
+| 移动端浏览 | `apps/web` `CompanionPanel` / `BrowserSessionDialog` | `<=640px` 窄屏伴侣面板增加 `浏览` tab，列出活跃/历史会话，打开详情可看截图、接管/交回/停止；桌面不新增入口。**边界**：`mobile-viewer` 复用受管会话；原生 `apps/mobile` 远程实时流/WebRTC 与设备内 WebView 仍是 v1.1 planned。 |
+| MCP / Skill / 恢复 / 回执 / Drain | `capabilities/mcp-manager.ts`、`worker/skill-catalog.ts`、`interaction/backup.ts`、`interaction/app.ts` | MCP manifest digest 实时校验；HTTP OAuth 2.1 PKCE S256 + RFC 8707 `resource`（start/callback 路由、一次性 state、token 存 vault `cred://mcp-oauth-<id>`）；elicitation 策略 `deny` 直接拒绝、`approval_gated` 交由宿主回调决策（未注入回调时 fail-closed decline）；`stdio_sandbox` 仅支持无状态一次性 JSON-RPC（经 broker `stdin_text`）。自定义技能每次加载重新 vetting/隔离。备份 `format:'encrypted'` 产出 scrypt(N=16384,r=8,p=1)+AES-256-GCM `ailora-enc-v1` envelope，支持解密恢复；无 24 词恢复包。Receipt API 返回 `messages.cited_claim_ids_json` 实际召回 claim 与 provenance（UI 未新增回执页）。`POST /api/system/drain`/`resume` 与 loopback-only `/internal/admin/drain` 拒绝非 GET/HEAD 写请求并 checkpoint WAL，触发 `onDrain` 停止服务。 |
+| 能力目录 | `orchestrator/capability-catalog.ts`、`GET /api/capabilities[/:id]` | 列表只返回轻量描述与当前连接器策略；详情按需返回 `docs_md`、`tool_schema` 与 actions。 |
+
 ---
 
 ## 3. 已上线但常被误传为“已完成”的项
@@ -85,14 +97,14 @@ Wave 3 后 Ailora 已形成**编程闭环**：读后写与 stale 拒写、显式
 | 项 | 真实状态 | 说明 |
 | :--- | :--- | :--- |
 | 语义向量召回 | **未上线** | `sqlite-vec` 未安装，`claims_vec` 在 schema 中是注释；recall 走 FTS5 BM25 + salience。 |
-| 加密备份 / 恢复套件 | **未上线** | 当前是选择性、未加密 `.zip`；没有 24 词恢复包。`AILORA_BACKUP_PASSPHRASE` 仅为未来预留。 |
-| 逐条回执（Receipt Mode） | **未上线** | 没有 `cited_claim_ids[]`，也没有 `GET /api/messages/:id/receipt`。 |
-| MCP OAuth/PKCE/elicitation | **partial** | manifest/PKCE/elicitation 辅助函数存在，live OAuth 流程未接线。 |
-| `stdio_sandbox` MCP | **未上线** | 只有 StreamableHTTP。 |
-| SKILL 静态 vetting | **partial** | 自定义技能保存/审计已强制 manifest sha256、显式工具授权与危险模式隔离，系统技能只读；sandbox 试跑/技能 canary 与完整第三方 bundle 加载 vetting 留待 Wave 5。 |
-| 浏览器下载隔离 | **未上线** | 只有页面文本抓取；quarantine 管线是设计。 |
+| 加密备份 / 恢复套件 | **shipped（加密 envelope）/ partial（恢复包）** | `format:"encrypted"` 产出 `ailora-enc-v1`（scrypt + AES-256-GCM + AAD）并支持 `format:"encrypted"` 恢复；旧 `.zip` 仍可用；**没有** 24 词恢复包与客户端 `.tar.zst.enc` 归档。`AILORA_BACKUP_PASSPHRASE` 已用于加密导出/恢复（未写入日志/数据库）。 |
+| 逐条回执（Receipt Mode） | **shipped（API）/ partial（UI）** | `messages.cited_claim_ids_json` 记录实际召回的 claim IDs；`GET /api/messages/:id/receipt` 返回引用 claims、source quote/uri 与 provenance；未新增专门 UI 页面。 |
+| MCP OAuth/PKCE/elicitation | **shipped（OAuth/PKCE/digest/stdio 无状态）/ partial（elicitation 宿主回调）** | `startOAuth`/`completeOAuth` 接入 live 路径并把 token 存 vault；elicitation `deny` 直接拒绝，`approval_gated` 通过注入的决策回调，默认未接 UI 回调时 fail-closed decline。 |
+| `stdio_sandbox` MCP | **shipped（无状态）** | 经 `sandbox-broker` `stdin_text` 执行 `initialize`/`tools/list`/`tools/call` 一次性 JSON-RPC；有状态 stdio 服务器暂不支持（显式报错）。 |
+| SKILL 静态 vetting | **shipped（加载 re-vetting）/ partial（sandbox 试跑）** | 自定义技能保存写 manifest + sha256；目录扫描与 `read_skill` 每次重新 `vetSkillBundle`，篡改/缺 manifest 立即隔离并审计；系统技能只读。sandbox 试跑/canary 仍不在主路径。 |
+| 浏览器下载隔离 | **shipped** | `PlaywrightCdpBrowserEngine` 下载经 MIME/扩展名/大小校验写入 `tasks/<run-id>/quarantine/`；浏览器页面文本包装为不可信数据并限长。 |
 | 主动打扰日预算 | **shipped（Wave 4）** | Run 完成/失败与 SOP 投递经 Handoff + `AttentionGate` 统一执行焦点/静默/预算/去重/过期；显式用户提醒豁免。 |
-| `POST /internal/admin/drain` | **未上线** | 用手动 `docker compose stop -t 60` 代替。 |
+| `POST /internal/admin/drain` | **shipped** | loopback socket 校验（含 `x-forwarded-for` 拒绝）、checkpoint WAL、拒绝新写并触发停服；另有认证 `POST /api/system/drain`、`GET /api/system/drain`、`POST /api/system/resume`。 |
 | 云语音回退 | **明确禁止** | 语音本地优先，零静默云端回退。 |
 
 ---
@@ -101,9 +113,10 @@ Wave 3 后 Ailora 已形成**编程闭环**：读后写与 stale 拒写、显式
 
 ```text
 pnpm build / typecheck / lint / test        全绿
-server: 18 suites / 101 tests
+server: 19 suites / 111 tests
 web:    1 suite / 18 tests
-packages + broker: broker 2 suites / 4 tests (3 pass + 1 Docker-gated node --version integration test skipped without daemon)
+packages + broker: core 4 tests; broker 2 suites / 4 tests (3 pass + 1 Docker-gated node --version integration test skipped without daemon)
+pnpm verify: public-repo / adr-index / boundaries / foundation 全绿
 E2E smoke: 12/12, 0 console/page errors
 ```
 

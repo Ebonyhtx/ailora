@@ -354,6 +354,7 @@ export interface TurnAgentContext {
   readonly modelMessages: ModelMessage[];
   readonly historyTextLines: string[];
   readonly prefixSha256: string;
+  readonly recalledClaimIds: readonly string[];
 }
 
 /**
@@ -504,7 +505,9 @@ export function loadTurnAgentContext(
 
   const localTimeStr = formatUserLocalTime(userState?.timezone, userState?.locale);
   const workspaceSnapshot = buildLiveWorkspaceSnapshot(db);
-  const recalled = steward.recallClaims({ query, limit: 6 }).map((item) => item.claim.text);
+  const recalledItems = steward.recallClaims({ query, limit: 6 });
+  const recalled = recalledItems.map((item) => item.claim.text);
+  const recalledClaimIds = recalledItems.map((item) => item.claim.id);
   const alignRow = db
     .prepare("SELECT value FROM system_meta WHERE key = 'alignment_synthesis_v1'")
     .get() as { value: string } | undefined;
@@ -558,5 +561,6 @@ export function loadTurnAgentContext(
     modelMessages,
     historyTextLines,
     prefixSha256: promptParts.prefixSha256,
+    recalledClaimIds,
   };
 }

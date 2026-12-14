@@ -41,6 +41,10 @@ export const BrokerExecRequestSchema = z
     cpus: z.number().min(0.25).max(2.0).default(1.0),
     pids_limit: z.number().int().min(16).max(256).default(64),
     workspace_subdir: WorkspaceSubdirSchema,
+    stdin_text: z
+      .string()
+      .max(512 * 1024)
+      .optional(),
   })
   .strict();
 

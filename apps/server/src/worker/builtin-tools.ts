@@ -14,7 +14,12 @@ import type { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
-import { DEFAULT_SANDBOX_IMAGE, InteractionQuestionSchema } from '@ailora/protocol';
+import {
+  AiloraError,
+  DEFAULT_SANDBOX_IMAGE,
+  InteractionQuestionSchema,
+  type BrowserActionName,
+} from '@ailora/protocol';
 import { guessMimeType, isBlockedFsPath, resolveSafeDataPath } from '../config/workspace-fs.js';
 import { appendAuditLog, applyWorkerPlanUpdate, withImmediateTx } from '../db/index.js';
 import type { WorkerDeliverable, WorkerExecutionContext, WorkerTaskSpec } from './adapter.js';
@@ -1919,13 +1924,41 @@ export function createBuiltinWorkerTools(
 
     browser: tool({
       description:
-        'Open a public URL or verify a generated local HTML deliverable in a lazy headless Chromium browser.',
+        'Browse public web pages through the managed BrowserBroker (navigate/snapshot/click/type/scroll/screenshot/takeover/handback/close), open the live session card, or verify a local HTML deliverable.',
       inputSchema: z.object({
-        action: z.enum(['inspect_url', 'smoke_test_html']),
+        action: z.enum([
+          'inspect_url',
+          'smoke_test_html',
+          'navigate',
+          'snapshot',
+          'click',
+          'type',
+          'scroll',
+          'screenshot',
+          'takeover',
+          'handback',
+          'close',
+        ]),
         url: z.string().url().optional(),
         html_path: z.string().optional(),
+        session_id: z.string().optional(),
+        selector: z.string().max(500).optional(),
+        text: z.string().max(4000).optional(),
+        direction: z.enum(['up', 'down', 'top', 'bottom']).optional(),
+        approval_id: z.string().optional(),
+        preapproval_id: z.string().optional(),
       }),
-      execute: async ({ action, url, html_path }) => {
+      execute: async ({
+        action,
+        url,
+        html_path,
+        session_id,
+        selector,
+        text,
+        direction,
+        approval_id,
+        preapproval_id,
+      }) => {
         if (action === 'smoke_test_html' && html_path) {
           const sid = startStep(
             `正在测试网页 ${html_path}`,
@@ -1958,50 +1991,134 @@ export function createBuiltinWorkerTools(
           );
           return verified;
         }
-        if (action === 'inspect_url' && url) {
-          if (isPrivateOrLocalHostname(url)) {
-            return { ok: false, error: 'Browser inspection of private/local URLs is blocked.' };
-          }
-          const sid = startStep(`正在浏览网页 ${url}`, 'worker.browser', `打开：${url}`);
-          try {
-            const pw = await import('playwright-core');
-            const browser = await pw.chromium.launch({ headless: true });
-            try {
-              const page = await browser.newPage();
-              await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15_000 });
-              const title = await page.title();
-              const text = (await page.locator('body').innerText()).slice(0, 8_000);
-              endStep(
-                sid,
-                `浏览网页：${title || url}`,
-                'worker.browser',
-                true,
-                `已查看页面 **${title || url}**（${url}）。\n\n${text.slice(0, 1000)}`,
-                { url, title },
-                { url },
-              );
-              return { ok: true, title, text };
-            } finally {
-              await browser.close();
-            }
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : 'Headless browser unavailable.';
+        if (!ctx.browserBroker) {
+          return { ok: false, error: 'Browser runtime is not attached in this worker.' };
+        }
+        const isInspect = action === 'inspect_url';
+        const brokerActionRaw = isInspect ? 'snapshot' : action;
+        const brokerActions: readonly BrowserActionName[] = [
+          'navigate',
+          'snapshot',
+          'click',
+          'type',
+          'scroll',
+          'screenshot',
+          'takeover',
+          'handback',
+          'close',
+        ];
+        if (!brokerActions.includes(brokerActionRaw as BrowserActionName)) {
+          return { ok: false, error: `Unsupported browser action "${action}".` };
+        }
+        const brokerAction = brokerActionRaw as BrowserActionName;
+        if (!session_id && !url) {
+          return { ok: false, error: 'A browser session_id or url is required.' };
+        }
+        if (!session_id && url && isPrivateOrLocalHostname(url)) {
+          return { ok: false, error: 'Browser access to private/local URLs is blocked.' };
+        }
+        const sid = startStep(
+          `正在浏览网页 ${url ?? session_id ?? ''}`,
+          'worker.browser',
+          url ? `打开：${url}` : `动作：${action}`,
+        );
+        try {
+          let targetSessionId = session_id;
+          if (!targetSessionId) {
+            const opened = await ctx.browserBroker.openSession({
+              runId: spec.runId,
+              threadId: spec.threadId,
+              ...(url ? { url } : {}),
+            });
+            targetSessionId = opened.id;
+            const snap = await ctx.browserBroker.performAction({
+              session_id: targetSessionId,
+              action: 'snapshot',
+            });
+            const ok = snap.ok && !snap.needs_takeover;
             endStep(
               sid,
-              `浏览网页 ${url}`,
+              `浏览网页：${snap.title || url || opened.id}`,
               'worker.browser',
-              false,
-              `浏览器检查失败：${msg}`,
-              { url },
-              { url },
+              ok,
+              snap.ok
+                ? `已打开 **${snap.title || snap.url}**（会话 \`${targetSessionId}\`，状态 \`${snap.session.state}\`）。\n\n${(snap.text ?? '').slice(0, 1000)}`
+                : `浏览器操作需要处理：${snap.error ?? snap.reason ?? snap.session.state}`,
+              { url: snap.url ?? url, title: snap.title, session_id: targetSessionId },
+              { url, action },
             );
             return {
-              ok: false,
-              error: msg,
+              ok: snap.ok,
+              session_id: targetSessionId,
+              state: snap.session.state,
+              url: snap.url,
+              title: snap.title,
+              text: snap.text,
+              ...(snap.needs_takeover ? { needs_takeover: true, reason: snap.reason } : {}),
+              ...(snap.error ? { error: snap.error } : {}),
             };
           }
+          const res = await ctx.browserBroker.performAction({
+            session_id: targetSessionId,
+            action: brokerAction,
+            ...(url ? { url } : {}),
+            ...(selector ? { selector } : {}),
+            ...(text ? { text } : {}),
+            ...(direction ? { direction } : {}),
+            ...(approval_id ? { approval_id } : {}),
+            ...(preapproval_id ? { preapproval_id } : {}),
+          });
+          const ok = res.ok && !res.needs_takeover && !res.hard_stop;
+          endStep(
+            sid,
+            `浏览网页：${res.title || res.session.title || res.session.site || targetSessionId}`,
+            'worker.browser',
+            ok,
+            res.ok
+              ? `浏览器动作 **${action}** 完成（状态 \`${res.session.state}\`，${res.url ?? res.session.url}）。\n\n${(res.text ?? '').slice(0, 1000)}`
+              : `浏览器动作 ${action} 未完成：${res.error ?? res.reason ?? res.session.state}`,
+            {
+              session_id: targetSessionId,
+              state: res.session.state,
+              url: res.url,
+              title: res.title,
+              hard_stop: res.hard_stop === true,
+            },
+            { session_id: targetSessionId, action },
+          );
+          return {
+            ok: res.ok,
+            session_id: targetSessionId,
+            state: res.session.state,
+            url: res.url,
+            title: res.title,
+            text: res.text,
+            ...(res.screenshot_path ? { screenshot_path: res.screenshot_path } : {}),
+            ...(res.needs_takeover ? { needs_takeover: true, reason: res.reason } : {}),
+            ...(res.hard_stop ? { hard_stop: true, reason: 'rate_limited' } : {}),
+            ...(res.error ? { error: res.error } : {}),
+          };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Browser action failed.';
+          const code = err instanceof AiloraError ? err.code : undefined;
+          endStep(
+            sid,
+            `浏览网页 ${url ?? session_id ?? ''}`,
+            'worker.browser',
+            false,
+            `浏览器操作失败：${msg}`,
+            { session_id, action, code },
+            { url, action },
+          );
+          return {
+            ok: false,
+            error: msg,
+            session_id,
+            ...(code === 'ERR_APPROVAL_REQUIRED' ? { needs_approval: true } : {}),
+            ...(code === 'ERR_BROWSER_TAKEOVER_REQUIRED' ? { needs_takeover: true } : {}),
+            ...(code === 'ERR_CONNECTOR_RATE_LIMITED' ? { hard_stop: true } : {}),
+          };
         }
-        return { ok: false, error: 'Invalid browser action or missing target.' };
       },
     }),
 

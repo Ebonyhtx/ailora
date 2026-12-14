@@ -32,6 +32,18 @@ export interface CopyBundle {
   readonly companionTabTracks: string;
   readonly companionTabRequests: string;
   readonly companionTabPersonality: string;
+  readonly companionTabBrowser: string;
+  readonly browserBrowsing: string;
+  readonly browserWaiting: string;
+  readonly browserPaused: string;
+  readonly browserEnded: string;
+  readonly browserView: string;
+  readonly browserTakeover: string;
+  readonly browserHandback: string;
+  readonly browserStop: string;
+  readonly browserDismiss: string;
+  readonly browserEmpty: string;
+  readonly browserDialogTitle: string;
   readonly companionCommitments: string;
   readonly companionShowAllCommitments: string;
   readonly companionCollapseCommitments: string;
@@ -157,6 +169,18 @@ const ZH: CopyBundle = {
   companionTabTracks: '足迹',
   companionTabRequests: '请示',
   companionTabPersonality: '性格',
+  companionTabBrowser: '浏览',
+  browserBrowsing: '浏览中',
+  browserWaiting: '等你接手',
+  browserPaused: '已暂停',
+  browserEnded: '已结束',
+  browserView: '查看',
+  browserTakeover: '接管',
+  browserHandback: '交回',
+  browserStop: '停止',
+  browserDismiss: '收起',
+  browserEmpty: '暂无浏览会话',
+  browserDialogTitle: '浏览会话',
   companionCommitments: '约定',
   companionShowAllCommitments: '查看所有约定',
   companionCollapseCommitments: '收起约定',
@@ -302,6 +326,18 @@ const EN: CopyBundle = {
   companionTabTracks: 'Tracks',
   companionTabRequests: 'Requests',
   companionTabPersonality: 'Nature',
+  companionTabBrowser: 'Browse',
+  browserBrowsing: 'Browsing',
+  browserWaiting: 'Waiting for you',
+  browserPaused: 'Paused',
+  browserEnded: 'Ended',
+  browserView: 'View',
+  browserTakeover: 'Take over',
+  browserHandback: 'Hand back',
+  browserStop: 'Stop',
+  browserDismiss: 'Dismiss',
+  browserEmpty: 'No browser sessions yet',
+  browserDialogTitle: 'Browser session',
   companionCommitments: 'Routines',
   companionShowAllCommitments: 'View all routines',
   companionCollapseCommitments: 'Collapse',

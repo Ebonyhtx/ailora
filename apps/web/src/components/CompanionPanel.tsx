@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Compass,
   Footprints,
   Loader2,
   Pencil,
@@ -20,6 +21,7 @@ import {
   type CopyBundle,
 } from '../lib/i18n.js';
 import type {
+  BrowserSessionRecord,
   CharacterAvatarConfig,
   CompanionTab,
   IdentityDocRecord,
@@ -46,6 +48,8 @@ export interface CompanionPanelProps {
   readonly runs: readonly RunRecord[];
   readonly requests: readonly RequestEntry[];
   readonly identityDocs: readonly IdentityDocRecord[];
+  readonly showBrowserTab?: boolean | undefined;
+  readonly browserSessions?: readonly BrowserSessionRecord[] | undefined;
   readonly onChangeTab: (tab: CompanionTab) => void;
   readonly onClose: () => void;
   readonly onWhisperEditPortrait: () => void;
@@ -53,6 +57,7 @@ export interface CompanionPanelProps {
   readonly onInspectRun: (runId: string) => void;
   readonly onInspectRoutine?: ((routineId: string) => void) | undefined;
   readonly onInspectRequest: (requestId: string) => void;
+  readonly onInspectBrowserSession?: ((sessionId: string) => void) | undefined;
   readonly onOpenIdentityDoc: (docKey: IdentityDocRecord['doc_key']) => void;
 }
 
@@ -109,6 +114,8 @@ export function CompanionPanel({
   runs,
   requests,
   identityDocs,
+  showBrowserTab = false,
+  browserSessions = [],
   onChangeTab,
   onClose,
   onWhisperEditPortrait,
@@ -116,10 +123,36 @@ export function CompanionPanel({
   onInspectRun,
   onInspectRoutine,
   onInspectRequest,
+  onInspectBrowserSession,
   onOpenIdentityDoc,
 }: CompanionPanelProps) {
   const [showAllCommitments, setShowAllCommitments] = useState(false);
   const [collapsedDays, setCollapsedDays] = useState<Record<string, boolean>>({});
+
+  const sortedBrowserSessions = useMemo(
+    () => [...browserSessions].sort((a, b) => b.updated_at.localeCompare(a.updated_at)),
+    [browserSessions],
+  );
+  const browserStateLabel = (session: BrowserSessionRecord): string => {
+    if (session.state === 'closed') return copy.browserEnded;
+    if (session.state === 'user_takeover') return copy.browserWaiting;
+    if (session.state === 'paused') {
+      return session.pause_reason === 'rate_limited' ? copy.browserPaused : copy.browserWaiting;
+    }
+    return copy.browserBrowsing;
+  };
+  const panelTabs: Array<{
+    readonly key: CompanionTab;
+    readonly label: string;
+    readonly Icon: typeof Footprints;
+  }> = [
+    { key: 'tracks', label: copy.companionTabTracks, Icon: Footprints },
+    { key: 'requests', label: copy.companionTabRequests, Icon: Bell },
+    { key: 'personality', label: copy.companionTabPersonality, Icon: Sparkles },
+  ];
+  if (showBrowserTab) {
+    panelTabs.push({ key: 'browser', label: copy.companionTabBrowser, Icon: Compass });
+  }
 
   const orderedRoutines = useMemo(
     () =>
@@ -217,20 +250,18 @@ export function CompanionPanel({
         ) : null}
       </div>
 
-      {/* 3 Equal Pure-Icon Tabs: Tracks (足迹) / Requests (请示) / Personality (性格) */}
+      {/* Pure-Icon Tabs: Tracks (足迹) / Requests (请示) / Personality (性格) + mobile-only Browse (浏览) */}
       <div
         role="tablist"
         aria-label="Companion sections"
-        className="grid grid-cols-3 gap-1.5 px-5 pb-3"
+        className={
+          showBrowserTab
+            ? 'grid grid-cols-4 gap-1.5 px-5 pb-3'
+            : 'grid grid-cols-3 gap-1.5 px-5 pb-3'
+        }
         style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
       >
-        {(
-          [
-            ['tracks', copy.companionTabTracks, Footprints],
-            ['requests', copy.companionTabRequests, Bell],
-            ['personality', copy.companionTabPersonality, Sparkles],
-          ] as const
-        ).map(([tabKey, tooltip, Icon]) => (
+        {panelTabs.map(({ key: tabKey, label: tooltip, Icon }) => (
           <button
             key={tabKey}
             type="button"
@@ -570,6 +601,52 @@ export function CompanionPanel({
                 </button>
               );
             })}
+          </section>
+        ) : null}
+
+        {activeTab === 'browser' && showBrowserTab ? (
+          <section className="space-y-2">
+            <div className="text-xs font-medium px-1" style={{ color: 'var(--ailora-text-muted)' }}>
+              {copy.browserDialogTitle}
+            </div>
+            {sortedBrowserSessions.length === 0 ? (
+              <div className="text-xs px-1" style={{ color: 'var(--ailora-text-muted)' }}>
+                {copy.browserEmpty}
+              </div>
+            ) : (
+              <ul className="space-y-1.5 list-none p-0 m-0">
+                {sortedBrowserSessions.map((session) => (
+                  <li key={session.id}>
+                    <button
+                      type="button"
+                      onClick={() => onInspectBrowserSession?.(session.id)}
+                      className="w-full text-left flex items-start gap-2.5 rounded-xl px-3 py-2.5 text-xs border-0 cursor-pointer transition-colors"
+                      style={{
+                        background: 'var(--ailora-surface-elevated)',
+                        opacity: session.state === 'closed' ? 0.62 : 1,
+                      }}
+                    >
+                      <Compass
+                        size={14}
+                        aria-hidden="true"
+                        style={{ color: 'var(--ailora-accent-seal)', marginTop: 2 }}
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-medium">
+                          {session.title || session.site || session.url}
+                        </span>
+                        <span
+                          className="block truncate mt-0.5"
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                        >
+                          {session.site || session.url} · {browserStateLabel(session)}
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
           </section>
         ) : null}
       </div>

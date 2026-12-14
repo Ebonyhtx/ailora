@@ -28,14 +28,22 @@ import {
 import {
   AiloraError,
   ApprovalDecisionInputSchema,
+  ApprovalPreapprovalCreateSchema,
   BoardManifestSchema,
+  BrowserActionRequestSchema,
+  BrowserBridgeHelloSchema,
+  BrowserProviderSchema,
+  ConnectorPolicyUpsertSchema,
   CredentialHandleSchema,
   CursorPageQuerySchema,
   DeliveryIntentSchema,
   FocusModeSchema,
+  McpOAuthStartSchema,
+  MessageReceiptSchema,
   safeJsonParse,
+  type McpOAuthStartResponse,
 } from '@ailora/protocol';
-import type { ApprovalGate } from '../approval/index.js';
+import { ConnectorPolicyStore, PreapprovalStore, type ApprovalGate } from '../approval/index.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import {
   ApiProtocolSchema,
@@ -48,8 +56,11 @@ import {
 import {
   BUILT_IN_SOPS,
   RoutineScheduler,
+  getCapabilityDetail,
+  listCapabilities,
   parseRoutineConfig,
   projectRunFootprint,
+  type BrowserBroker,
   type RunStore,
 } from '../orchestrator/index.js';
 import {
@@ -74,7 +85,10 @@ import type { AuthAndPairingService, AuthenticatedSession } from './auth.js';
 import {
   BACKUP_SCOPES,
   BackupScopeSchema,
+  EncryptedBackupEnvelopeSchema,
   computeBackupPreview,
+  decryptBackupEnvelope,
+  encryptBackupBuffer,
   exportBackupZip,
   parseBackupScopeList,
   planAndRestoreBackup,
@@ -118,6 +132,10 @@ export interface CreateInteractionAppDeps {
   readonly dataDir?: string | undefined;
   readonly staticDir?: string | undefined;
   readonly scheduler?: RoutineScheduler | undefined;
+  readonly browserBroker?: BrowserBroker | undefined;
+  readonly connectorPolicy?: ConnectorPolicyStore | undefined;
+  readonly preapprovalStore?: PreapprovalStore | undefined;
+  readonly onDrain?: (() => void) | undefined;
   readonly mcpInspect?:
     | ((serverId: string) => Promise<{
         readonly server_id: string;
@@ -127,6 +145,19 @@ export interface CreateInteractionAppDeps {
           readonly description?: string | undefined;
           readonly risk_tier: string;
         }>;
+      }>)
+    | undefined;
+  readonly mcpOAuthStart?:
+    ((serverId: string, redirectUri: string) => Promise<McpOAuthStartResponse>) | undefined;
+  readonly mcpOAuthComplete?:
+    | ((
+        serverId: string,
+        input: { readonly state: string; readonly code: string },
+      ) => Promise<{
+        readonly ok: true;
+        readonly server_id: string;
+        readonly token_handle: string;
+        readonly expires_in: number | null;
       }>)
     | undefined;
   readonly onRunSpawned?: (() => void) | undefined;
@@ -460,6 +491,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     ? resolve(deps.dataDir)
     : mkdtempSync(join(tmpdir(), 'ailora-app-data-'));
   mkdirSync(workspaceDataDir, { recursive: true });
+  const connectorPolicy = deps.connectorPolicy ?? new ConnectorPolicyStore(deps.db);
+  const preapprovalStore = deps.preapprovalStore ?? new PreapprovalStore(deps.db);
+  let draining = false;
   deps.router.setRuntimeContext({ dataDir: workspaceDataDir, projector: deps.projector });
   const app = new Hono<HonoEnv>();
   const { upgradeWebSocket, injectWebSocket } = createNodeWebSocket({ app });
@@ -610,6 +644,20 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       allowedOrigins: deps.allowedOrigins,
     });
     c.set('session', session);
+    if (
+      draining &&
+      c.req.method !== 'GET' &&
+      c.req.method !== 'HEAD' &&
+      c.req.path !== '/api/system/resume' &&
+      c.req.path !== '/api/system/drain'
+    ) {
+      const err = new AiloraError(
+        'ERR_CONFLICT',
+        'Ailora is draining; no new work is being accepted',
+        { httpStatus: 503, retryable: false },
+      );
+      return c.json(err.toEnvelope(c.get('traceId') ?? `tr_${randomUUID()}`), 503);
+    }
     await next();
   });
 
@@ -1582,6 +1630,324 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       status: cardTableStatus,
       ...(reminderResult ? { reminder: reminderResult } : {}),
     });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Wave 5 — Browser matrix, connector policies, pre-approvals, capabilities & receipts
+  // ---------------------------------------------------------------------------
+  app.get('/api/browser/sessions', (c) => {
+    if (!deps.browserBroker) return c.json({ items: [] });
+    const activeRaw = c.req.query('active');
+    const activeOnly = activeRaw === '1' || activeRaw === 'true';
+    return c.json({ items: deps.browserBroker.listSessions(activeOnly) });
+  });
+
+  app.post('/api/browser/sessions', async (c) => {
+    if (!deps.browserBroker) {
+      throw new AiloraError('ERR_BROWSER_BRIDGE_UNAVAILABLE', 'BrowserBroker is not attached');
+    }
+    const body = await parseJsonRequest(
+      c,
+      z
+        .object({
+          run_id: z.string().min(1).max(128),
+          thread_id: z.string().min(1).max(128).optional(),
+          provider: BrowserProviderSchema.default('server-headless'),
+          url: z.string().url().optional(),
+          allowed_domains: z.array(z.string().min(1).max(160)).max(24).optional(),
+          profile_key: z.string().min(1).max(120).optional(),
+          tab_id: z.string().min(1).max(128).optional(),
+        })
+        .strict(),
+    );
+    const runRow = deps.db
+      .prepare('SELECT id, thread_id FROM runs WHERE id = ?')
+      .get(body.run_id) as { id: string; thread_id: string } | undefined;
+    if (!runRow) throw new AiloraError('ERR_NOT_FOUND', `Run "${body.run_id}" not found`);
+    const session = await deps.browserBroker.openSession({
+      runId: runRow.id,
+      threadId: body.thread_id ?? runRow.thread_id,
+      provider: body.provider,
+      ...(body.url ? { url: body.url } : {}),
+      ...(body.allowed_domains ? { allowedDomains: body.allowed_domains } : {}),
+      ...(body.profile_key ? { profileKey: body.profile_key } : {}),
+      ...(body.tab_id ? { tabId: body.tab_id } : {}),
+    });
+    deps.wsHub.flushPendingEvents();
+    return c.json({ session }, 201);
+  });
+
+  app.get('/api/browser/sessions/:id', (c) => {
+    if (!deps.browserBroker) throw new AiloraError('ERR_NOT_FOUND', 'Browser session not found');
+    const session = deps.browserBroker.getSession(c.req.param('id'));
+    if (!session) throw new AiloraError('ERR_NOT_FOUND', 'Browser session not found');
+    return c.json({
+      session,
+      events: deps.browserBroker.listEvents(session.id),
+    });
+  });
+
+  app.get('/api/browser/sessions/:id/events', (c) => {
+    if (!deps.browserBroker) throw new AiloraError('ERR_NOT_FOUND', 'Browser session not found');
+    const limitRaw = Number.parseInt(c.req.query('limit') ?? '100', 10);
+    return c.json({
+      items: deps.browserBroker.listEvents(
+        c.req.param('id'),
+        Number.isFinite(limitRaw) ? limitRaw : 100,
+      ),
+    });
+  });
+
+  app.post('/api/browser/sessions/:id/actions', async (c) => {
+    if (!deps.browserBroker) {
+      throw new AiloraError('ERR_BROWSER_BRIDGE_UNAVAILABLE', 'BrowserBroker is not attached');
+    }
+    const rawBody = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const parsed = BrowserActionRequestSchema.parse({
+      ...rawBody,
+      session_id: c.req.param('id'),
+    });
+    const result = await deps.browserBroker.performAction({ ...parsed, actor: 'user' });
+    deps.wsHub.flushPendingEvents();
+    return c.json(result, result.hard_stop ? 429 : 200);
+  });
+
+  for (const controlAction of ['takeover', 'handback'] as const) {
+    app.post(`/api/browser/sessions/:id/${controlAction}`, async (c) => {
+      if (!deps.browserBroker) {
+        throw new AiloraError('ERR_BROWSER_BRIDGE_UNAVAILABLE', 'BrowserBroker is not attached');
+      }
+      const result = await deps.browserBroker.performAction({
+        session_id: c.req.param('id'),
+        action: controlAction,
+        actor: 'user',
+      });
+      deps.wsHub.flushPendingEvents();
+      return c.json(result);
+    });
+  }
+
+  app.post('/api/browser/sessions/:id/stop', async (c) => {
+    if (!deps.browserBroker) {
+      throw new AiloraError('ERR_BROWSER_BRIDGE_UNAVAILABLE', 'BrowserBroker is not attached');
+    }
+    const session = await deps.browserBroker.closeSession(
+      c.req.param('id'),
+      'user_stopped',
+      'user',
+    );
+    deps.wsHub.flushPendingEvents();
+    return c.json({ session });
+  });
+
+  app.get('/api/browser/sessions/:id/screenshot', (c) => {
+    if (!deps.browserBroker) throw new AiloraError('ERR_NOT_FOUND', 'Screenshot not found');
+    const session = deps.browserBroker.getSession(c.req.param('id'));
+    if (!session?.last_screenshot_path) {
+      throw new AiloraError('ERR_NOT_FOUND', 'Screenshot not found');
+    }
+    const abs = resolve(workspaceDataDir, session.last_screenshot_path);
+    if (!abs.startsWith(`${workspaceDataDir}${sep}`) || !existsSync(abs)) {
+      throw new AiloraError('ERR_NOT_FOUND', 'Screenshot not found');
+    }
+    return new Response(new Uint8Array(readFileSync(abs)), {
+      status: 200,
+      headers: { 'content-type': 'image/png', 'cache-control': 'no-store' },
+    });
+  });
+
+  app.post('/api/browser/bridge/pair', async (c) => {
+    if (!deps.browserBroker) {
+      throw new AiloraError('ERR_BROWSER_BRIDGE_UNAVAILABLE', 'BrowserBridge is not attached');
+    }
+    const rawBody = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const label = typeof rawBody['label'] === 'string' ? rawBody['label'] : 'Browser Extension';
+    const session = c.get('session');
+    const pairing = deps.browserBroker.bridge.createPairingToken(label, session.deviceId);
+    return c.json(pairing, 201);
+  });
+
+  app.get('/api/browser/bridge/status', (c) => {
+    if (!deps.browserBroker) return c.json({ grants: [] });
+    return c.json({ grants: deps.browserBroker.bridge.listActiveGrants() });
+  });
+
+  app.post('/api/browser/bridge/tokens/:id/revoke', (c) => {
+    if (!deps.browserBroker) {
+      throw new AiloraError('ERR_BROWSER_BRIDGE_UNAVAILABLE', 'BrowserBridge is not attached');
+    }
+    deps.browserBroker.bridge.revokeToken(c.req.param('id'), c.get('session').deviceId);
+    return c.json({ ok: true });
+  });
+
+  app.get('/api/connector-policies', (c) => c.json({ items: connectorPolicy.list() }));
+
+  app.put('/api/connector-policies/:connector', async (c) => {
+    const body = await parseJsonRequest(c, ConnectorPolicyUpsertSchema);
+    const updated = connectorPolicy.set(c.req.param('connector'), body, c.get('session').deviceId);
+    deps.wsHub.flushPendingEvents();
+    return c.json(updated);
+  });
+
+  app.get('/api/preapprovals', (c) => c.json({ items: preapprovalStore.list() }));
+
+  app.post('/api/preapprovals', async (c) => {
+    const body = await parseJsonRequest(c, ApprovalPreapprovalCreateSchema);
+    const created = preapprovalStore.create(body, c.get('session').deviceId);
+    deps.wsHub.flushPendingEvents();
+    return c.json(created, 201);
+  });
+
+  app.post('/api/preapprovals/:id/revoke', (c) => {
+    const updated = preapprovalStore.revoke(c.req.param('id'), c.get('session').deviceId);
+    deps.wsHub.flushPendingEvents();
+    return c.json(updated);
+  });
+
+  app.get('/api/capabilities', (c) => {
+    return c.json({ items: listCapabilities(deps.db, connectorPolicy) });
+  });
+
+  app.get('/api/capabilities/:id', (c) => {
+    const detail = getCapabilityDetail(deps.db, connectorPolicy, c.req.param('id'));
+    if (!detail) throw new AiloraError('ERR_NOT_FOUND', 'Capability not found');
+    return c.json(detail);
+  });
+
+  app.get('/api/messages/:id/receipt', (c) => {
+    const row = deps.db
+      .prepare(
+        'SELECT id, thread_id, role, content_json, run_id, created_at, cited_claim_ids_json FROM messages WHERE id = ?',
+      )
+      .get(c.req.param('id')) as
+      | {
+          id: string;
+          thread_id: string;
+          role: string;
+          content_json: string;
+          run_id: string | null;
+          created_at: string;
+          cited_claim_ids_json: string;
+        }
+      | undefined;
+    if (!row) throw new AiloraError('ERR_NOT_FOUND', `Message "${c.req.param('id')}" not found`);
+    const parsedContent = safeJsonParse<{
+      text?: string;
+      attachments?: Array<Record<string, unknown>>;
+      refs?: Array<{ url?: string }>;
+    }>(row.content_json);
+    let citedIds: string[] = [];
+    try {
+      const rawIds = JSON.parse(row.cited_claim_ids_json) as unknown;
+      if (Array.isArray(rawIds)) citedIds = rawIds.map((v) => String(v));
+    } catch {
+      citedIds = [];
+    }
+    let claimRows: Array<Record<string, unknown>> = [];
+    if (citedIds.length > 0) {
+      const placeholders = citedIds.map(() => '?').join(', ');
+      claimRows = deps.db
+        .prepare(
+          `SELECT id, topic, text, source_quote, source_uri, source_message_id, status, version
+           FROM claims WHERE id IN (${placeholders})`,
+        )
+        .all(...citedIds) as Array<Record<string, unknown>>;
+    }
+    const runRow = row.run_id
+      ? (deps.db.prepare('SELECT id, status FROM runs WHERE id = ?').get(row.run_id) as
+          { id: string; status: string } | undefined)
+      : undefined;
+    const stepsCount = row.run_id
+      ? (
+          deps.db
+            .prepare('SELECT COUNT(*) AS cnt FROM run_steps WHERE run_id = ?')
+            .get(row.run_id) as { cnt: number }
+        ).cnt
+      : 0;
+    const approvalRows = row.run_id
+      ? (deps.db
+          .prepare('SELECT id FROM approvals WHERE run_id = ? ORDER BY created_at ASC')
+          .all(row.run_id) as Array<{ id: string }>)
+      : [];
+    const sources = new Set<string>();
+    for (const claim of claimRows) {
+      if (typeof claim['source_uri'] === 'string' && claim['source_uri']) {
+        sources.add(claim['source_uri']);
+      }
+    }
+    for (const ref of parsedContent.refs ?? []) {
+      if (typeof ref.url === 'string' && ref.url) sources.add(ref.url);
+    }
+    return c.json(
+      MessageReceiptSchema.parse({
+        message_id: row.id,
+        thread_id: row.thread_id,
+        role: row.role,
+        created_at: row.created_at,
+        text: parsedContent.text ?? '',
+        cited_claim_ids: citedIds,
+        cited_claims: claimRows.map((claim) => ({
+          claim_id: String(claim['id']),
+          topic: String(claim['topic'] ?? 'fact'),
+          text: String(claim['text'] ?? ''),
+          source_quote: String(claim['source_quote'] ?? ''),
+          source_uri: (claim['source_uri'] as string | null) ?? null,
+          source_message_id: (claim['source_message_id'] as string | null) ?? null,
+          status: String(claim['status'] ?? 'active'),
+          version: Number(claim['version'] ?? 1),
+        })),
+        provenance: {
+          run_id: row.run_id,
+          run_status: runRow?.status ?? null,
+          steps_total: stepsCount,
+          sources: [...sources].slice(0, 40),
+          attachments: parsedContent.attachments ?? [],
+          approval_ids: approvalRows.map((a) => a.id),
+        },
+        note: '逐条回执展示生成这条回复时实际召回的已确认记忆及其来源；外部网页内容始终按不可信数据处理。',
+      }),
+    );
+  });
+
+  app.post('/api/system/drain', (c) => {
+    draining = true;
+    let checkpointed = false;
+    try {
+      deps.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      checkpointed = true;
+    } catch {
+      checkpointed = false;
+    }
+    const activeRuns = (
+      deps.db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM runs WHERE status IN ('queued', 'running', 'awaiting_approval')",
+        )
+        .get() as { cnt: number }
+    ).cnt;
+    setImmediate(() => deps.onDrain?.());
+    return c.json({
+      draining: true,
+      checkpointed,
+      active_runs: activeRuns,
+      note: 'No new work is accepted; WAL checkpoint flushed.',
+    });
+  });
+
+  app.get('/api/system/drain', (c) => {
+    const activeRuns = (
+      deps.db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM runs WHERE status IN ('queued', 'running', 'awaiting_approval')",
+        )
+        .get() as { cnt: number }
+    ).cnt;
+    return c.json({ draining, active_runs: activeRuns });
+  });
+
+  app.post('/api/system/resume', (c) => {
+    draining = false;
+    return c.json({ draining: false, note: 'Ailora resumed accepting new work.' });
   });
 
   app.get('/api/runs', (c) => {
@@ -3461,8 +3827,24 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           name: z.string().min(1).max(80),
           transport: z.enum(['streamable_http', 'stdio_sandbox']).default('streamable_http'),
           endpoint_or_cmd: z.string().min(1).max(1024),
+          protocol_version: z
+            .string()
+            .regex(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/)
+            .optional(),
+          stateless: z.boolean().default(true),
+          args: z.array(z.string().min(1).max(240)).max(32).optional(),
           allowlist: z.array(z.string().min(1).max(200)).max(24).optional(),
           auth_mode: z.enum(['none', 'surrogate_header', 'oauth2_pkce']).default('none'),
+          oauth: z
+            .object({
+              resource_indicator: z.string().url(),
+              protected_resource_metadata_url: z.string().url().optional(),
+              scopes: z.array(z.string().min(1).max(120)).max(32),
+              pkce_s256: z.literal(true),
+            })
+            .strict()
+            .optional(),
+          elicitation_policy: z.enum(['deny', 'approval_gated']).default('approval_gated'),
           credential_handle: CredentialHandleSchema.optional(),
           default_risk_tier: z.enum(['low', 'medium', 'high']).default('medium'),
           manifest_sha256: z
@@ -3472,6 +3854,15 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         })
         .strict(),
     );
+    if (body.auth_mode === 'oauth2_pkce' && !body.oauth) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'oauth configuration with pkce_s256=true is required for oauth2_pkce mode',
+      );
+    }
+    if (body.auth_mode === 'oauth2_pkce' && body.transport !== 'streamable_http') {
+      throw new AiloraError('ERR_VALIDATION', 'OAuth 2.1 PKCE is supported for HTTP MCP servers');
+    }
 
     let derivedHosts = body.allowlist ?? [];
     if (body.transport === 'streamable_http') {
@@ -3499,6 +3890,11 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const policiesJson = JSON.stringify({
       auth_mode: body.auth_mode,
       default_risk_tier: body.default_risk_tier,
+      elicitation_policy: body.elicitation_policy,
+      stateless: body.stateless,
+      ...(body.protocol_version ? { protocol_version: body.protocol_version } : {}),
+      ...(body.args && body.args.length > 0 ? { args: body.args } : {}),
+      ...(body.oauth ? { oauth: body.oauth } : {}),
       ...(body.credential_handle ? { credential_handles: [body.credential_handle] } : {}),
     });
 
@@ -3583,6 +3979,40 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       throw new AiloraError('ERR_INTERNAL', 'MCP runtime inspection is unavailable');
     }
     const result = await deps.mcpInspect(id);
+    return c.json(result);
+  });
+
+  app.post('/api/mcp-servers/:id/oauth/start', async (c) => {
+    if (!deps.mcpOAuthStart) {
+      throw new AiloraError('ERR_INTERNAL', 'MCP OAuth runtime is unavailable');
+    }
+    const body = await parseJsonRequest(c, McpOAuthStartSchema);
+    const result = await deps.mcpOAuthStart(c.req.param('id'), body.redirect_uri);
+    return c.json(result);
+  });
+
+  app.post('/api/mcp-servers/:id/oauth/callback', async (c) => {
+    if (!deps.mcpOAuthComplete) {
+      throw new AiloraError('ERR_INTERNAL', 'MCP OAuth runtime is unavailable');
+    }
+    const body = await parseJsonRequest(
+      c,
+      z
+        .object({
+          state: z.string().min(8).max(256),
+          code: z.string().min(1).max(4096),
+        })
+        .strict(),
+    );
+    const result = await deps.mcpOAuthComplete(c.req.param('id'), body);
+    appendAuditLog(deps.db, {
+      actor: c.get('session')?.deviceId ?? 'user',
+      plane: 'capabilities',
+      action: 'mcp.oauth.completed',
+      targetRef: c.req.param('id'),
+      metadata: { token_handle: result.token_handle, expires_in: result.expires_in },
+      timestamp: new Date().toISOString(),
+    });
     return c.json(result);
   });
 
@@ -4169,12 +4599,32 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const parsedReq = z
       .object({
         scopes: z.array(BackupScopeSchema).min(1).max(BACKUP_SCOPES.length).optional(),
-        format: z.enum(['zip', 'json']).default('zip'),
+        format: z.enum(['zip', 'json', 'encrypted']).default('zip'),
+        encrypt: z.boolean().optional(),
+        passphrase: z.string().min(8).max(256).optional(),
       })
       .strict()
       .parse(rawBody);
 
     const scopes = parseBackupScopeList(parsedReq.scopes);
+    const encryptedRequested = parsedReq.format === 'encrypted' || parsedReq.encrypt === true;
+    if (encryptedRequested) {
+      const passphrase = parsedReq.passphrase ?? process.env.AILORA_BACKUP_PASSPHRASE ?? '';
+      if (passphrase.length < 8) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          'Encrypted backup requires a passphrase (min 8 chars) or AILORA_BACKUP_PASSPHRASE',
+        );
+      }
+      const zipResult = exportBackupZip(deps.db, workspaceDataDir, scopes);
+      const envelope = encryptBackupBuffer(zipResult.buffer, passphrase);
+      return c.json({
+        schema_version: '2.0',
+        format: 'ailora-enc-v1',
+        filename: zipResult.filename.replace(/\.zip$/, '.enc.json'),
+        envelope,
+      });
+    }
     if (parsedReq.format === 'json') {
       const zipResult = exportBackupZip(deps.db, workspaceDataDir, scopes);
       return c.json({
@@ -4280,8 +4730,11 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       c,
       z
         .object({
-          format: z.enum(['zip', 'json']).optional(),
+          format: z.enum(['zip', 'json', 'encrypted']).optional(),
           zip_b64: z.string().min(16).max(60_000_000).optional(),
+          envelope: EncryptedBackupEnvelopeSchema.optional(),
+          encrypted_b64: z.string().min(16).max(90_000_000).optional(),
+          passphrase: z.string().min(1).max(256).optional(),
           scopes: z.array(BackupScopeSchema).optional(),
           dry_run: z.boolean().optional(),
           schema_version: z.literal('1.0').optional(),
@@ -4290,6 +4743,36 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         .passthrough(),
     );
     const isDryRun = dryRunQuery || Boolean(body.dry_run);
+    if (body.format === 'encrypted' || body.envelope || typeof body.encrypted_b64 === 'string') {
+      let envelopeRaw: unknown = body.envelope;
+      if (!envelopeRaw && typeof body.encrypted_b64 === 'string') {
+        try {
+          const parsed = JSON.parse(
+            Buffer.from(body.encrypted_b64, 'base64').toString('utf8'),
+          ) as unknown;
+          envelopeRaw =
+            parsed && typeof parsed === 'object' && !Array.isArray(parsed) && 'envelope' in parsed
+              ? (parsed as { envelope: unknown }).envelope
+              : parsed;
+        } catch {
+          throw new AiloraError('ERR_VALIDATION', 'encrypted_b64 must contain a JSON envelope');
+        }
+      }
+      const passphrase = body.passphrase ?? process.env.AILORA_BACKUP_PASSPHRASE ?? '';
+      const zipBuffer = decryptBackupEnvelope(envelopeRaw, passphrase);
+      const result = planAndRestoreBackup(
+        deps.db,
+        workspaceDataDir,
+        {
+          format: 'zip',
+          zipBuffer,
+          ...(body.scopes ? { scopes: body.scopes } : {}),
+        },
+        isDryRun,
+      );
+      if (!isDryRun) deps.wsHub.flushPendingEvents();
+      return c.json(result);
+    }
     if (body.format === 'zip' || typeof body.zip_b64 === 'string') {
       if (!body.zip_b64) {
         throw new AiloraError('ERR_VALIDATION', 'zip_b64 is required for ZIP restore');
@@ -4655,6 +5138,127 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       };
     }),
   );
+
+  // Chrome/Edge MV3 extension bridge: pairing token is verified inside the first `hello` frame.
+  app.get(
+    '/browser-bridge',
+    upgradeWebSocket(() => {
+      let tokenId: string | null = null;
+      const detach = () => {
+        if (tokenId && deps.browserBroker) {
+          deps.browserBroker.bridge.detachConnection(tokenId);
+        }
+      };
+      return {
+        onMessage(evt, ws) {
+          if (!deps.browserBroker) {
+            ws.send(
+              JSON.stringify({
+                type: 'error',
+                code: 'ERR_BROWSER_BRIDGE_UNAVAILABLE',
+                message: 'Browser bridge is not attached',
+              }),
+            );
+            return;
+          }
+          let raw: unknown;
+          try {
+            raw = JSON.parse(typeof evt.data === 'string' ? evt.data : String(evt.data));
+          } catch {
+            return;
+          }
+          if (!tokenId) {
+            const hello = BrowserBridgeHelloSchema.safeParse(raw);
+            if (!hello.success) {
+              ws.send(
+                JSON.stringify({
+                  type: 'error',
+                  code: 'ERR_AUTH_UNAUTHENTICATED',
+                  message: 'Send a hello frame with pairing token first',
+                }),
+              );
+              return;
+            }
+            const verified = deps.browserBroker.bridge.verifyToken(hello.data.token);
+            if (!verified) {
+              ws.send(
+                JSON.stringify({
+                  type: 'error',
+                  code: 'ERR_AUTH_UNAUTHENTICATED',
+                  message: 'Invalid or expired pairing token',
+                }),
+              );
+              ws.close(1008, 'Unauthorized');
+              return;
+            }
+            tokenId = verified;
+            deps.browserBroker.bridge.attachConnection(tokenId, (frame) => {
+              ws.send(JSON.stringify(frame));
+            });
+            return;
+          }
+          deps.browserBroker.bridge.handleClientFrame(tokenId, raw);
+        },
+        onClose: detach,
+        onError: detach,
+      };
+    }),
+  );
+
+  // Internal loopback-only drain hook (`POST /internal/admin/drain`) — stops accepting work & flushes WAL.
+  app.post('/internal/admin/drain', (c) => {
+    const incoming = (
+      c.env as
+        | { readonly incoming?: { readonly socket?: { readonly remoteAddress?: string } } }
+        | undefined
+    )?.incoming;
+    let loopback: boolean;
+    if (incoming?.socket) {
+      const rawAddr = incoming.socket.remoteAddress ?? '';
+      const addr = rawAddr.startsWith('::ffff:') ? rawAddr.slice(7) : rawAddr;
+      loopback = !c.req.header('x-forwarded-for') && (addr === '127.0.0.1' || addr === '::1');
+    } else {
+      // In-process app.request() tests have no Node socket; require an explicit loopback Host
+      // and still reject forwarded headers. Live server requests always use the socket branch.
+      const hostHeader = (
+        c.req.header('host') ??
+        (() => {
+          try {
+            return new URL(c.req.url).host;
+          } catch {
+            return '';
+          }
+        })()
+      ).toLowerCase();
+      const hostname = hostHeader.startsWith('[')
+        ? hostHeader.slice(0, hostHeader.indexOf(']') + 1)
+        : (hostHeader.split(':')[0] ?? '');
+      loopback =
+        !c.req.header('x-forwarded-for') &&
+        (hostname === 'localhost' ||
+          hostname === '127.0.0.1' ||
+          hostname === '[::1]' ||
+          hostname === '::1');
+    }
+    if (!loopback) {
+      return c.json(
+        new AiloraError('ERR_AUTH_FORBIDDEN', 'Internal drain is loopback-only').toEnvelope(
+          `tr_${randomUUID()}`,
+        ),
+        403,
+      );
+    }
+    draining = true;
+    let checkpointed = false;
+    try {
+      deps.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      checkpointed = true;
+    } catch {
+      checkpointed = false;
+    }
+    setImmediate(() => deps.onDrain?.());
+    return c.json({ draining: true, checkpointed, note: 'Internal drain accepted.' });
+  });
 
   if (deps.staticDir && existsSync(deps.staticDir)) {
     const rootDir = resolve(deps.staticDir);

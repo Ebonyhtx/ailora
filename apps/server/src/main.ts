@@ -6,7 +6,7 @@ import { serve } from '@hono/node-server';
 import { loadServerConfig, type ServerConfig } from './config/env.js';
 import { appendEventLog, openAiloraDatabase, runMigrations, withImmediateTx } from './db/index.js';
 import { SealedVault, SecretRedactor } from './vault/index.js';
-import { ApprovalGate } from './approval/index.js';
+import { ApprovalGate, ConnectorPolicyStore, PreapprovalStore } from './approval/index.js';
 import {
   HostHttpConnector,
   McpRuntimeManager,
@@ -15,6 +15,7 @@ import {
 } from './capabilities/index.js';
 import { ModelGateway, type TierCatalog } from './llm/index.js';
 import {
+  BrowserBroker,
   BuiltInRunWorker,
   RoutineScheduler,
   RunStore,
@@ -41,6 +42,7 @@ import {
   DualModeTurnRouter,
   RealtimeWsHub,
   createAiloraLogger,
+  createBrowserCardCallbacks,
   createInteractionApp,
   type CapabilityBridge,
 } from './interaction/index.js';
@@ -182,16 +184,13 @@ export function startAiloraServer(
     });
   };
 
+  const connectorPolicy = new ConnectorPolicyStore(db);
+  const preapprovalStore = new PreapprovalStore(db);
   const httpConnector = new HostHttpConnector({
     vault,
     redactor,
     approvalGate,
-    allowPrivateHosts: config.allowPrivateEgressHosts,
-  });
-  const mcpManager = new McpRuntimeManager({
-    db,
-    vault,
-    approvalGate,
+    connectorPolicy,
     allowPrivateHosts: config.allowPrivateEgressHosts,
   });
   const sandboxClient =
@@ -202,6 +201,32 @@ export function startAiloraServer(
           approvalGate,
         })
       : null;
+  const mcpManager = new McpRuntimeManager({
+    db,
+    vault,
+    approvalGate,
+    allowPrivateHosts: config.allowPrivateEgressHosts,
+    ...(sandboxClient ? { sandboxClient } : {}),
+  });
+
+  const browserBroker = new BrowserBroker({
+    db,
+    dataDir: config.dataDir,
+    approvalGate,
+    preapprovalStore,
+    connectorPolicy,
+    ...(sandboxClient ? { sandboxClient } : {}),
+    ...(config.browserCdpUrl ? { cdpUrl: config.browserCdpUrl } : {}),
+    liveCards: createBrowserCardCallbacks(db, () => wsHub.flushPendingEvents()),
+  });
+  try {
+    const bootIso = new Date().toISOString();
+    db.prepare(
+      "UPDATE browser_sessions SET state = 'closed', pause_reason = NULL, ended_at = ?, end_reason = 'restart', updated_at = ? WHERE state != 'closed'",
+    ).run(bootIso, bootIso);
+  } catch (err) {
+    logger.warn({ err }, 'browser.startup_recovery_failed');
+  }
 
   const workerRegistry = new WorkerRegistry();
   workerRegistry.register(new BuiltinGeneralWorkerAdapter());
@@ -296,6 +321,7 @@ export function startAiloraServer(
       sandboxClient,
       sandboxImage: config.sandboxImage,
       mcpManager,
+      browserBroker,
       deskBridge: workerDeskBridge,
       watchObserver,
       workerRegistry,
@@ -426,6 +452,7 @@ export function startAiloraServer(
   ].filter((p): p is string => Boolean(p));
   const resolvedStaticDir = staticCandidates.find((dir) => existsSync(join(dir, 'index.html')));
 
+  let runtimeHandle: BrainRuntimeHandle | null = null;
   const { app, injectWebSocket } = createInteractionApp({
     db,
     auth,
@@ -442,8 +469,18 @@ export function startAiloraServer(
     dataDir: config.dataDir,
     staticDir: resolvedStaticDir,
     scheduler,
+    browserBroker,
+    connectorPolicy,
+    preapprovalStore,
     mcpInspect: (serverId) => mcpManager.listServerTools(serverId),
+    mcpOAuthStart: (serverId, redirectUri) => mcpManager.startOAuth(serverId, redirectUri),
+    mcpOAuthComplete: (serverId, input) => mcpManager.completeOAuth(serverId, input),
     onRunSpawned: triggerRunDrain,
+    onDrain: () => {
+      setImmediate(() => {
+        void runtimeHandle?.stop();
+      });
+    },
   });
 
   const server = serve({
@@ -539,7 +576,7 @@ export function startAiloraServer(
     'ailora.core.listening',
   );
 
-  return {
+  runtimeHandle = {
     host: config.host,
     port: config.port,
     async stop() {
@@ -547,12 +584,20 @@ export function startAiloraServer(
       clearInterval(routineInterval);
       clearInterval(maintenanceInterval);
       clearInterval(housekeepingInterval);
+      await Promise.all(
+        browserBroker
+          .listSessions(true)
+          .map((session) =>
+            browserBroker.closeSession(session.id, 'shutdown', 'system').catch(() => undefined),
+          ),
+      );
       await new Promise<void>((resolve) => server.close(() => resolve()));
       vault.lock();
       redactor.clearSecrets();
       db.close();
     },
   };
+  return runtimeHandle;
 }
 
 // Execute server entrypoint directly only when launched as CLI process (skip during library imports).

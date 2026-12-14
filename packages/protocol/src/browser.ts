@@ -1,0 +1,228 @@
+import { z } from 'zod';
+
+export const BrowserProviderSchema = z.enum([
+  'server-headless',
+  'extension-tab',
+  'mobile-viewer',
+  'local-headed',
+]);
+export type BrowserProvider = z.infer<typeof BrowserProviderSchema>;
+
+export const BrowserSessionStateSchema = z.enum([
+  'starting',
+  'agent_control',
+  'user_takeover',
+  'paused',
+  'closed',
+]);
+export type BrowserSessionState = z.infer<typeof BrowserSessionStateSchema>;
+
+export const BrowserActionNameSchema = z.enum([
+  'navigate',
+  'snapshot',
+  'click',
+  'type',
+  'scroll',
+  'screenshot',
+  'takeover',
+  'handback',
+  'close',
+]);
+export type BrowserActionName = z.infer<typeof BrowserActionNameSchema>;
+
+export const BrowserActionRequestSchema = z
+  .object({
+    session_id: z.string().min(1).max(128),
+    action: BrowserActionNameSchema,
+    url: z.string().url().optional(),
+    selector: z.string().min(1).max(500).optional(),
+    text: z.string().max(4000).optional(),
+    direction: z.enum(['up', 'down', 'top', 'bottom']).optional(),
+    approval_id: z.string().min(1).max(128).optional(),
+    preapproval_id: z.string().min(1).max(128).optional(),
+    idempotency_key: z.string().min(1).max(128).optional(),
+  })
+  .strict();
+export type BrowserActionRequest = z.infer<typeof BrowserActionRequestSchema>;
+
+export const BrowserSnapshotSchema = z
+  .object({
+    url: z.string(),
+    title: z.string(),
+    text: z.string(),
+    is_login_page: z.boolean().default(false),
+    has_captcha: z.boolean().default(false),
+    looks_like_payment: z.boolean().default(false),
+    payment_merchant: z.string().max(160).optional(),
+    payment_amount_usd: z.number().nonnegative().optional(),
+  })
+  .strict();
+export type BrowserSnapshot = z.infer<typeof BrowserSnapshotSchema>;
+
+export const BrowserDownloadSchema = z
+  .object({
+    filename: z.string().min(1).max(240),
+    mime_type: z.string().min(1).max(120),
+    bytes: z.number().int().nonnegative(),
+    quarantine_path: z.string().min(1),
+  })
+  .strict();
+export type BrowserDownload = z.infer<typeof BrowserDownloadSchema>;
+
+export const BrowserSessionRecordSchema = z
+  .object({
+    id: z.string().min(1).max(128),
+    run_id: z.string().nullable(),
+    thread_id: z.string().nullable(),
+    provider: BrowserProviderSchema,
+    state: BrowserSessionStateSchema,
+    pause_reason: z.string().nullable(),
+    url: z.string(),
+    title: z.string(),
+    site: z.string(),
+    allowed_domains: z.array(z.string()),
+    profile_key: z.string().nullable(),
+    control_actor: z.enum(['agent', 'user']),
+    tab_id: z.string().nullable(),
+    card_id: z.string().nullable(),
+    card_message_id: z.string().nullable(),
+    last_screenshot_path: z.string().nullable(),
+    created_at: z.string(),
+    last_activity_at: z.string(),
+    ended_at: z.string().nullable(),
+    end_reason: z.string().nullable(),
+    updated_at: z.string(),
+  })
+  .strict();
+export type BrowserSessionRecord = z.infer<typeof BrowserSessionRecordSchema>;
+
+export interface BrowserActionResult {
+  readonly ok: boolean;
+  readonly session: BrowserSessionRecord;
+  readonly url?: string | undefined;
+  readonly title?: string | undefined;
+  readonly text?: string | undefined;
+  readonly screenshot_b64?: string | undefined;
+  readonly screenshot_path?: string | undefined;
+  readonly needs_takeover?: boolean | undefined;
+  readonly needs_approval?: boolean | undefined;
+  readonly reason?: string | undefined;
+  readonly error?: string | undefined;
+  readonly downloads?: readonly BrowserDownload[] | undefined;
+  readonly hard_stop?: boolean | undefined;
+}
+
+export interface BrowserSessionOpenInput {
+  readonly runId: string;
+  readonly threadId?: string | undefined;
+  readonly provider?: BrowserProvider | undefined;
+  readonly allowedDomains?: readonly string[] | undefined;
+  readonly profileKey?: string | undefined;
+  readonly tabId?: string | undefined;
+  readonly url?: string | undefined;
+}
+
+/**
+ * Structural bridge injected into the Worker runtime; implemented by the orchestrator's
+ * `BrowserBroker` so the worker layer never imports orchestrator internals.
+ */
+export interface BrowserToolBridge {
+  openSession(input: BrowserSessionOpenInput): Promise<BrowserSessionRecord>;
+  performAction(
+    input: BrowserActionRequest & { readonly actor?: 'agent' | 'user' | undefined },
+  ): Promise<BrowserActionResult>;
+  closeSession(sessionId: string, reason?: string): Promise<BrowserSessionRecord>;
+}
+
+export const BrowserBridgePairResponseSchema = z
+  .object({
+    id: z.string(),
+    label: z.string(),
+    token: z.string(),
+    expires_at: z.string(),
+    ws_path: z.literal('/browser-bridge'),
+  })
+  .strict();
+export type BrowserBridgePairResponse = z.infer<typeof BrowserBridgePairResponseSchema>;
+
+export const BrowserBridgeHelloSchema = z
+  .object({
+    type: z.literal('hello'),
+    token: z.string().min(16).max(256),
+    extension_version: z.string().max(40).optional(),
+  })
+  .strict();
+
+export const BrowserBridgeGrantTabSchema = z
+  .object({
+    type: z.literal('grant_tab'),
+    tab_id: z.string().min(1).max(128),
+    origin: z.string().min(1).max(512),
+    title: z.string().max(300).optional(),
+  })
+  .strict();
+
+export const BrowserBridgeRevokeTabSchema = z
+  .object({
+    type: z.literal('revoke_tab'),
+    tab_id: z.string().min(1).max(128),
+  })
+  .strict();
+
+export const BrowserBridgeClientFrameSchema = z.discriminatedUnion('type', [
+  BrowserBridgeHelloSchema,
+  BrowserBridgeGrantTabSchema,
+  BrowserBridgeRevokeTabSchema,
+  z
+    .object({
+      type: z.literal('action_result'),
+      request_id: z.string().min(1).max(128),
+      ok: z.boolean(),
+      result: z.record(z.unknown()).optional(),
+      error: z.string().max(500).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('heartbeat'),
+      ts: z.number().int().positive().optional(),
+    })
+    .strict(),
+]);
+export type BrowserBridgeClientFrame = z.infer<typeof BrowserBridgeClientFrameSchema>;
+
+export const BrowserBridgeServerFrameSchema = z.discriminatedUnion('type', [
+  z
+    .object({
+      type: z.literal('hello_ack'),
+      token_id: z.string().min(1),
+      ws_path: z.literal('/browser-bridge'),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('action'),
+      request_id: z.string().min(1).max(128),
+      action: BrowserActionNameSchema,
+      tab_id: z.string().min(1).max(128),
+      url: z.string().optional(),
+      selector: z.string().optional(),
+      text: z.string().optional(),
+      direction: z.enum(['up', 'down', 'top', 'bottom']).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('error'),
+      code: z.string().min(1),
+      message: z.string().min(1).max(500),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('pong'),
+      ts: z.number().int().positive(),
+    })
+    .strict(),
+]);
+export type BrowserBridgeServerFrame = z.infer<typeof BrowserBridgeServerFrameSchema>;

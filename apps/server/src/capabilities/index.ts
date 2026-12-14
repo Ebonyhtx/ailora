@@ -4,3 +4,4 @@ export * from './mcp-client.js';
 export * from './mcp-manager.js';
 export * from './skills.js';
 export * from './quarantine.js';
+export * from './browser-provider.js';

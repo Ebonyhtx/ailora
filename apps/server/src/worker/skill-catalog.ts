@@ -11,6 +11,7 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { vetSkillBundle } from '../capabilities/skills.js';
 import { appendAuditLog, withImmediateTx } from '../db/index.js';
 
 export interface DiscoveredSkillEntry {
@@ -139,10 +140,66 @@ function readSkillStatusMap(db: DatabaseSync | undefined): Map<string, string> {
   }
 }
 
+function verifyCustomSkillOnLoad(entry: DiscoveredSkillEntry): {
+  readonly ok: boolean;
+  readonly reason?: string | undefined;
+} {
+  if (entry.source !== 'custom') return { ok: true };
+  const manifestPath = join(dirname(entry.filePath), 'manifest.json');
+  if (!existsSync(manifestPath)) {
+    return { ok: false, reason: 'manifest_missing' };
+  }
+  try {
+    const rawManifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as unknown;
+    const rawText = readFileSync(entry.filePath, 'utf8');
+    const report = vetSkillBundle(rawManifest, rawText);
+    if (report.vettingStatus !== 'verified') {
+      return { ok: false, reason: report.findings.join('; ') || 'vetting_failed' };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      reason: err instanceof Error ? `manifest_invalid: ${err.message}` : 'manifest_invalid',
+    };
+  }
+}
+
+function quarantineSkillOnLoadFailure(
+  slug: string,
+  reason: string,
+  db?: DatabaseSync | undefined,
+): void {
+  if (!db) return;
+  try {
+    const nowIso = new Date().toISOString();
+    const res = db
+      .prepare(
+        `UPDATE skill_registry SET status = 'quarantined', quarantine_reason = ?, updated_at = ?
+         WHERE slug = ? AND status != 'quarantined'`,
+      )
+      .run(`load_vetting_failed:${reason}`.slice(0, 300), nowIso, slug);
+    if (res.changes > 0) {
+      appendAuditLog(db, {
+        actor: 'system:skill-load',
+        plane: 'capabilities',
+        action: 'skill.quarantined_on_load',
+        targetRef: slug,
+        metadata: { reason: reason.slice(0, 240) },
+        timestamp: nowIso,
+      });
+    }
+  } catch {
+    // Load vetting failure must still hide the skill even if registry update is unavailable.
+  }
+}
+
 /**
  * Discovers system playbooks and user-persisted workspace `custom-skills/<slug>/SKILL.md`
- * for lightweight directory indexing (`目录常驻、全文按需`). When a database handle is
- * supplied, skill_registry status filters out quarantined/deprecated skills.
+ * for lightweight directory indexing (`目录常驻、全文按需`). Custom bundles are re-vetted
+ * against pinned `manifest.json` (sha256, explicit tools, dangerous patterns) on every load;
+ * tampered bundles are quarantined and excluded. When a database handle is supplied,
+ * skill_registry status also filters out quarantined/deprecated/candidate skills.
  */
 export function discoverSkillCatalog(
   dataDir: string,
@@ -158,7 +215,15 @@ export function discoverSkillCatalog(
   return [...bySlug.values()]
     .filter((entry) => {
       const status = statuses.get(entry.slug);
-      return status === undefined || status === 'active';
+      if (status !== undefined && status !== 'active') return false;
+      if (entry.source === 'custom') {
+        const verified = verifyCustomSkillOnLoad(entry);
+        if (!verified.ok) {
+          quarantineSkillOnLoadFailure(entry.slug, verified.reason ?? 'vetting_failed', db);
+          return false;
+        }
+      }
+      return true;
     })
     .sort((a, b) => a.slug.localeCompare(b.slug));
 }
@@ -193,7 +258,24 @@ export function readSkillFullText(
   }
   const entry = discoverSkillCatalog(dataDir, db).find((s) => s.slug === slug);
   if (!entry || !existsSync(entry.filePath)) {
+    const manifestPath = join(dataDir, 'workspace', 'custom-skills', slug, 'manifest.json');
+    if (existsSync(manifestPath) && db) {
+      const statusAfter = readSkillStatusMap(db).get(slug);
+      if (statusAfter === 'quarantined') {
+        return { ok: false, error: `Skill "${slug}" is isolated (quarantined).` };
+      }
+    }
     return { ok: false, error: `Skill "${slug}" not found.` };
+  }
+  if (entry.source === 'custom') {
+    const verified = verifyCustomSkillOnLoad(entry);
+    if (!verified.ok) {
+      quarantineSkillOnLoadFailure(slug, verified.reason ?? 'vetting_failed', db);
+      return {
+        ok: false,
+        error: `Skill "${slug}" failed load vetting (${verified.reason ?? 'vetting_failed'}).`,
+      };
+    }
   }
   return {
     ok: true,

@@ -45,9 +45,9 @@
   ┌──────────────────────────────────────────────────────────────────────────┐
   │ 4 · CAPABILITIES (`src/capabilities/`)                                   │
   │  - Host connectors: email / github / http-fetch / search                 │
-  │  - MCP: StreamableHTTP via host egress (PKCE wiring planned)             │
+  │  - MCP: StreamableHTTP OAuth 2.1 PKCE + stateless stdio_sandbox          │
   │  - Sandbox broker (`--network=none`, read-only, cap-drop=ALL)            │
-  │  - Lazy Playwright sidecar (`ailora-browser`, 5m idle shutdown)          │
+  │  - BrowserBroker + lazy CDP sidecar / MV3 extension / narrow PWA viewer  │
   └───────────────┬──────────────────────────────────────────────────────────┘
                   │
   ┌───────────────┴──────────────────────────────────────────────────────────┐
@@ -115,7 +115,7 @@
 - **Transcript & durable state**: each outer round projects new `run_steps` into a bounded `<tool_transcript>` message (tool name, sanitized input, bounded output, `output_ref`). `worker_loop_state`, `worker_workspace_version`, `acceptance_result`, `acceptance_feedback` and `tool_idem:*` live in `run_context`; workspace mutations bump the version and side-effecting tools carry deterministic idempotency keys.
 - **Repo map**: `repo-map.ts` builds a bounded mtime-cached prefix (paths/languages, package scripts, test files, exported symbols) with no vector DB; stale entries refresh when file mtimes change.
 - **Sandbox & acceptance**: `shell` and declared `package.json` checks (`test`/`typecheck`/`lint`) run through the broker with the shared `DEFAULT_SANDBOX_IMAGE`; checks record `worker.acceptance` evidence rows and persist `acceptance_result`. Checks are hard-gated only for runs with explicit `acceptance_criteria`.
-- **Skills**: `skill-catalog.ts` indexes bundled and `workspace/custom-skills/` `SKILL.md` bundles in a compact prefix and exposes `read_skill` on demand.
+- **Skills**: `skill-catalog.ts` indexes bundled and `workspace/custom-skills/` `SKILL.md` bundles in a compact prefix and exposes `read_skill` on demand. Every custom bundle is re-vetted on load (`manifest.json` must exist and pass pinned sha256 + dangerous-pattern checks); tampered bundles are quarantined in `skill_registry` and hidden from catalog/read.
 - **Deliverables**: `finish.deliverable_paths` (up to 24) / `publish_to_collection` publish files into `library_items`; auto-publish covers all candidate files (max 24), deduped by `(source_run_id, content_hash)`; the reply carries board previews and one `delivery_group` block.
 
 ### 3.4 Watch (`src/watch/`)
@@ -124,9 +124,10 @@
 
 ### 3.5 Capabilities (`src/capabilities/`)
 - **Host connectors**: typed adapters gated by `approval/` and `vault/` egress.
-- **MCP**: pinned `StreamableHTTPClientTransport` through host egress. Manifest-digest, OAuth 2.1 + PKCE S256, RFC 8707 resource-indicator, and approval-gated elicitation helpers exist, but the live OAuth/elicitation flow is **not wired yet** (P2-6). `stdio_sandbox` runners remain planned.
+- **MCP**: pinned `StreamableHTTPClientTransport` through host egress. Manifest digest is verified on every live operation; OAuth 2.1 PKCE S256 + RFC 8707 `resource` is wired through `POST /api/mcp-servers/:id/oauth/start` and `/oauth/callback` (single-use `mcp_oauth_sessions`, token stored in vault as `cred://mcp-oauth-<id>`). Elicitation honors `deny` (decline) and `approval_gated` via an injected host decision callback (default fail-closed decline when no callback is supplied; no elicitation approval UI yet). Stateless `stdio_sandbox` servers run one-shot `initialize`/`tools/list`/`tools/call` JSON-RPC through `sandbox-broker` `stdin_text`; stateful stdio servers are rejected.
 - **Untrusted compute**: `sandbox-broker` only (`--network=none`, `--read-only`, `--cap-drop=ALL`, `--user=10001:10001`, `tasks/<run-id>/` mount) with the shared `DEFAULT_SANDBOX_IMAGE` contract (server `AILORA_SANDBOX_IMAGE` defaults to the same value; broker allowlist is the sole authority). Core never mounts `/var/run/docker.sock`.
-- **Browser**: lazy `ailora-browser` CDP sidecar; read-only inspection today, interactive takeover planned.
+- **Browser (Wave 5, ADR-0023)**: `orchestrator/browser-broker.ts` owns one action contract across providers and persists `browser_sessions`; `capabilities/browser-provider.ts` connects Playwright over CDP to the lazy `ailora-browser` sidecar (core never embeds Chromium), validates downloads into `tasks/<run-id>/quarantine/`, and wraps page text as untrusted data (bounded to 12k chars). `orchestrator/browser-bridge.ts` serves `/browser-bridge` for the unpacked Chrome/Edge MV3 extension in `extensions/ailora-browser/` with hashed pairing tokens and per-tab grants. Narrow-viewport (`<=640px`) web clients get a `浏览` tab + `BrowserSessionDialog`; native `apps/mobile`/`apps/desktop` remain v1.1 planned.
+- **Connector policy & pre-approvals**: `approval/policy.ts` stores Allow/Ask/Deny per connector (default `ask`; `deny` blocks HTTP/browser). `approval/preapproval.ts` binds purchases to merchant/amount/use-case with <=15m TTL; checkout still requires a fresh `once` approval at execution time. HTTP 429 / challenge and browser 429 are non-retryable hard stops.
 
 ### 3.6 Steward (`src/steward/`)
 - Post-turn claim/spark extraction with `source_message_id` + `source_quote` provenance.
@@ -151,6 +152,9 @@
 ## 5. Known Gaps (tracked in `docs/09`)
 
 - `sqlite-vec` / Drizzle are not installed; recall uses FTS5 BM25 + salience.
-- Acceptance verifier, proactive daily budget on routine delivery, and checkpoint forking are implemented as modules but not fully wired into the live path.
-- MCP `stdio_sandbox` runners, PKCE wiring, and skill vetting at catalog load are pending.
-- Generated artifact auto-attachment covers the common single-deliverable path; multi-file and direct-turn inline blocks still need work.
+- Native `apps/mobile` and `apps/desktop` do not exist yet (v1.1). Mobile browser support today is the narrow-screen PWA `浏览` tab + screenshot/state dialog, not native remote streaming/WebRTC or an on-device WebView; `mobile-viewer` reuses the managed engine.
+- The Chrome/Edge MV3 extension is an unpacked artifact (`extensions/ailora-browser/`) with unit/bridge tests only: not store-packaged, and `debugger` permission is optional/unused.
+- MCP `approval_gated` elicitation has the policy + SDK handler but no UI/approval decision callback wired in `main.ts`, so it fails closed with decline; stateful `stdio_sandbox` servers are unsupported.
+- Encrypted backup ships an `ailora-enc-v1` scrypt+AES-256-GCM envelope, but there is no 24-word recovery kit or client-side `.tar.zst.enc` archive; Litestream replication remains a deployment template.
+- Dreaming-to-skill proposal loop and sandbox trial runs of custom skills are not wired.
+- Optional LSP diagnostics remain unwired (see `docs/17` §2.2).

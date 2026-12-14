@@ -15,6 +15,8 @@ import type {
   BackupRestoreResult,
   BackupScope,
   BoardRecord,
+  BrowserSessionEventRecord,
+  BrowserSessionRecord,
   BuiltInSopId,
   BuiltInSopSummary,
   BundledCatalogPayload,
@@ -314,6 +316,32 @@ export const ailoraApi = {
 
   listRequests(): Promise<{ items: RequestEntry[] }> {
     return requestJson('/api/requests');
+  },
+
+  listBrowserSessions(activeOnly = false): Promise<{ items: BrowserSessionRecord[] }> {
+    return requestJson(`/api/browser/sessions${activeOnly ? '?active=1' : ''}`);
+  },
+
+  getBrowserSession(id: string): Promise<{
+    session: BrowserSessionRecord;
+    events: BrowserSessionEventRecord[];
+  }> {
+    return requestJson(`/api/browser/sessions/${encodeURIComponent(id)}`);
+  },
+
+  browserSessionControl(
+    id: string,
+    action: 'takeover' | 'handback',
+  ): Promise<{ ok: boolean; session: BrowserSessionRecord }> {
+    return requestJson(`/api/browser/sessions/${encodeURIComponent(id)}/${action}`, {
+      method: 'POST',
+    });
+  },
+
+  stopBrowserSession(id: string): Promise<{ session: BrowserSessionRecord }> {
+    return requestJson(`/api/browser/sessions/${encodeURIComponent(id)}/stop`, {
+      method: 'POST',
+    });
   },
 
   getRequestDetail(id: string): Promise<RequestDetailPayload> {

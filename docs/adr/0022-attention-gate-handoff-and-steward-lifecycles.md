@@ -1,10 +1,10 @@
 # ADR-0022: Attention Gate, Handoff & Steward Lifecycles
 
-- **Status**: Accepted (Wave 4 shipped 2026-12-14; Handoff freshness/approval/security hardening continues in Wave 5)
+- **Status**: Accepted (Wave 4 shipped 2026-12-14; Wave 5 Handoff/approval/browser hardening shipped 2026-12-14)
 - **Date**: 2026-12-14
 - **Domain**: Interaction / Steward / Orchestrator / Memory
 - **Amends**: ADR-0012 (3-file identity, when the memory migration lands), ADR-0017 (attention/steward role), ADR-0019 (trash/housekeeping).
-- **Supersession note**: Wave 4 (2026-12-14) shipped the four-file identity (`USER.md` via migration `0007`), standalone Attention Gate, durable `run_handoffs`, skill/hygiene/evolution stewards, Day-0 reset, and recycle-bin reminders. Handoff freshness/approval/security hardening continues in Wave 5.
+- **Supersession note**: Wave 4 (2026-12-14) shipped the four-file identity (`USER.md` via migration `0007`), standalone Attention Gate, durable `run_handoffs`, skill/hygiene/evolution stewards, Day-0 reset, and recycle-bin reminders. Wave 5 (2026-12-14) added approval/connector policy, range pre-approvals, browser sessions, encrypted backup envelope, Receipt API and drain/resume. Native `apps/mobile`/`apps/desktop` remain v1.1 planned.
 
 ## Context
 

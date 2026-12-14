@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Ailora Browser Bridge</title>
+    <link rel="stylesheet" href="sidepanel.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Ailora</h1>
+        <p class="muted">只在你明确授权的标签页里工作</p>
+      </header>
+      <section class="card">
+        <label for="bridgeUrl">本机连接地址</label>
+        <input id="bridgeUrl" type="url" placeholder="ws://127.0.0.1:8080/browser-bridge" />
+        <label for="pairingToken">配对令牌（由 Ailora 一次性生成）</label>
+        <input id="pairingToken" type="password" autocomplete="off" placeholder="brg_..." />
+        <div class="row">
+          <button id="save">保存</button>
+          <button id="connect" class="primary">连接</button>
+          <button id="disconnect">断开</button>
+        </div>
+        <p id="status" class="status" role="status"></p>
+      </section>
+      <section class="card">
+        <h2>当前标签页</h2>
+        <p id="tabInfo" class="muted">正在读取当前标签页…</p>
+        <div class="row">
+          <button id="grant" class="primary">让 Ailora 使用此标签页</button>
+          <button id="revoke">收回此标签页</button>
+        </div>
+        <p class="muted small">
+          授权仅作用于当前标签页与站点；不会导出 Cookie，也不会读取其他标签页。任务结束可在
+          Ailora 中停止，或在此收回授权。
+        </p>
+      </section>
+    </main>
+    <script type="module" src="sidepanel.js"></script>
+  </body>
+</html>

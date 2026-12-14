@@ -79,6 +79,7 @@ export function buildHardenedDockerArgs(
 
   const dockerArgs: string[] = [
     'run',
+    ...(req.stdin_text !== undefined ? ['-i'] : []),
     '--rm',
     '--init',
     '--network=none',

@@ -1,7 +1,7 @@
 # 12 · Cross-Platform UX Matrix, Shortcuts & Localization
 
 > **Document Status**: Authoritative v9.0 (2026-12-14)  
-> **Shipped Today**: `apps/web` (responsive Web/PWA incl. `390×844` mobile viewport) is the only live client. `apps/desktop` (Tauri 2) and `apps/mobile` (Expo) are **v1.1 planned**; entries below define their required behavior, not current code.  
+> **Shipped Today**: `apps/web` (responsive Web/PWA incl. `390×844` mobile viewport and a `<=640px` only `浏览` tab with screenshot/takeover dialog) plus the unpacked Chrome/Edge MV3 extension artifact `extensions/ailora-browser/` are live. `apps/desktop` (Tauri 2) and `apps/mobile` (Expo) are **v1.1 planned**; their matrix cells define required behavior, not current code.  
 > **Core Rule**: **One literary companion soul (素笺案头 · 开卷双翼), four bespoke platform forms**—pure zero-avatar / zero-copy / zero-timestamp serif dialogue, a top-center companion, ephemeral auto-dismissing slips, and native-grade mobile ergonomics.
 
 ---
@@ -14,16 +14,17 @@ Every Ailora surface shares:
 2. **Character-as-Mark & Zero Bubble Avatars (`ADR-0015`)**: zero avatars, zero persistent copy chips, zero timestamps inside `#chatScroll`. Desktop fine-pointer bubbles reveal a hover `复制` / `回复` action bar that hides during text selection and never hijacks native right-click; touch/pen keep the long-press menu. The companion portrait is the **Top-Center Living Companion** (`#topCompanionTrigger`: `116px` desktop, `82px` at `<= 640px`; static at rest, opt-in muted loop video while active). There is no left-margin `#deskPortrait`.
 3. **Ephemeral Interactive Slips**: choices, multi-selects, theme picks, and approvals dissolve on decision or TTL expiry, leaving only a durable record in the **`请示`** ledger; every entry opens a clean detail view.
 4. **Humanistic Lexicon & Whisper Seeds**: `.chapter-block` seal chop; `对话` (branch popover), `关注`, `收藏`, `应用`, `翻找`, `设置`; Left Companion Panel tabs `足迹` / `请示` / `性格` (`自述` / `心性` / `记忆`); seeds `"请把虚拟形象改成 "` and `"我要创建一个应用关于 "`; synchronized via monotonic `event_log` + local Outbox.
-5. **Deliverable-First Replies**: every finished run surfaces one `delivery_group` block (1 full card / 2–3 independent cards / 4+ first three + `还有 N 份 · 查看全部` overlay; two-column desktop, single-column mobile) with clickable `.deliverable-doc-card` items, table/slides previews, and media alongside the prose summary.
+5. **Live Browser Session Card**: a browser task posts a `browser_session` card in the message stream (site / state / `查看` / `接管` / `停止`). Dismissing hides the card only; the session continues until `停止`. On narrow web viewports (`<=640px`) active/history sessions also live in the `浏览` tab; desktop adds no persistent browser entry.
+6. **Deliverable-First Replies**: every finished run surfaces one `delivery_group` block (1 full card / 2–3 independent cards / 4+ first three + `还有 N 份 · 查看全部` overlay; two-column desktop, single-column mobile) with clickable `.deliverable-doc-card` items, table/slides previews, and media alongside the prose summary.
 
 ---
 
 ## 2. Platform Ergonomics Matrix
 
-| Dimension | 1. Web Browser / PWA (`网页版`, shipped) | 2. Desktop App (`桌面版 · Tauri 2`, v1.1) | 3. Mobile Native (`手机 App · Expo`, v1.1) | 4. Browser Side-Panel (`伴随侧栏`, planned) |
+| Dimension | 1. Web Browser / PWA (`网页版`, shipped) | 2. Desktop App (`桌面版 · Tauri 2`, v1.1) | 3. Mobile Native (`手机 App · Expo`, v1.1) | 4. Browser Side-Panel (`伴随侧栏`, unpacked MV3 extension shipped; store packaging v1.1) |
 | :--- | :--- | :--- | :--- | :--- |
 | **Primary Chrome** | Cotton-paper canvas; **top-center** Living Companion + pure-icon bookmark ribbon; top-right exactly `翻找` + `设置` | Frameless titlebar + OS tray portrait/status + the same web ribbon/panel | Zero bottom tab bar on Home; translucent header with `82px` framed portrait + `Ailora`/status; `翻找` + `设置` | `390px` docked companion mirroring the mobile header and typography |
-| **Companion Panel** | Overlay `.companion-panel` (never pushes dialogue); `足迹` / `请示` / `性格` | Identical overlay + persistent window bounds | Half/tall frosted bottom sheet (`86dvh`), horizontal header + labeled tabs, full bottom scroll clearance | Same bottom sheet + 1-click webpage quote (`带进 Ailora 聊聊`) |
+| **Companion Panel** | Overlay `.companion-panel` (never pushes dialogue); `足迹` / `请示` / `性格`; at `<=640px` only, a fourth `浏览` tab lists browser sessions and opens the clean session dialog (screenshot / 接管 / 交回 / 停止) | Identical overlay + persistent window bounds | Half/tall frosted bottom sheet (`86dvh`), horizontal header + labeled tabs, full bottom scroll clearance | Same bottom sheet + 1-click webpage quote (`带进 Ailora 聊聊`) |
 | **Workspaces** | `关注` / `收藏` (30-day `回收站`, `设备文件`, `并排对照`) / `应用` | Same + native file drop | Full-screen sub-pages with `‹` back navigation | Compact collection/search surface |
 | **Bubbles & Slips** | Serif bubbles (**no avatars/copy chrome/timestamps**); desktop hover copy/reply bar + native right-click; ephemeral vermilion slips | Same as web | Thumb-spaced serif bubbles + long-press copy/reply menu; full-width slips with `46px` buttons | Compact serif bubbles + quote slip |
 | **Voice & Quick Entry** | Local-first opt-in voice in the composer + attach | OS-wide Quick-Whisper (`⌥Space` / `Alt+Space`) | Local-first push/tap voice + haptics | Local-first voice + selection quote |

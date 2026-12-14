@@ -11,7 +11,7 @@ export type { ContentBlock, DeliveryIntent, InteractionQuestion, WorkerAdapterKi
 
 export type LocaleCode = 'zh-CN' | 'en-US';
 export type WorkspaceView = 'dialogue' | 'watch' | 'collection';
-export type CompanionTab = 'tracks' | 'requests' | 'personality';
+export type CompanionTab = 'tracks' | 'requests' | 'personality' | 'browser';
 export type ThreadViewFilter = 'active' | 'archived';
 
 export interface ThreadRecord {
@@ -33,7 +33,8 @@ export interface SlipOption {
 }
 
 export interface EphemeralSlipPayload {
-  readonly kind: 'choice' | 'multi' | 'theme' | 'approval' | 'question' | 'form';
+  readonly kind:
+    'choice' | 'multi' | 'theme' | 'approval' | 'question' | 'form' | 'browser_session';
   readonly id: string;
   readonly card_id?: string | undefined;
   readonly title?: string | undefined;
@@ -47,6 +48,13 @@ export interface EphemeralSlipPayload {
   readonly risk_tier?: 'low' | 'medium' | 'high' | undefined;
   readonly scope?: 'once' | 'run' | 'always' | undefined;
   readonly expires_at?: string | undefined;
+  readonly session_id?: string | undefined;
+  readonly site?: string | undefined;
+  readonly url?: string | undefined;
+  readonly provider?: string | undefined;
+  readonly card_state?: 'browsing' | 'waiting_for_you' | 'paused' | 'ended' | undefined;
+  readonly pause_reason?: string | null | undefined;
+  readonly run_id?: string | null | undefined;
   readonly status?:
     | 'pending'
     | 'approved'
@@ -55,7 +63,47 @@ export interface EphemeralSlipPayload {
     | 'resolved'
     | 'answered'
     | 'dismissed'
+    | 'live'
+    | 'ended'
     | undefined;
+}
+
+export type BrowserProviderKind =
+  'server-headless' | 'extension-tab' | 'mobile-viewer' | 'local-headed';
+
+export interface BrowserSessionRecord {
+  readonly id: string;
+  readonly run_id: string | null;
+  readonly thread_id: string | null;
+  readonly provider: BrowserProviderKind;
+  readonly state: 'starting' | 'agent_control' | 'user_takeover' | 'paused' | 'closed';
+  readonly pause_reason: string | null;
+  readonly url: string;
+  readonly title: string;
+  readonly site: string;
+  readonly allowed_domains: readonly string[];
+  readonly profile_key: string | null;
+  readonly control_actor: 'agent' | 'user';
+  readonly tab_id: string | null;
+  readonly card_id: string | null;
+  readonly card_message_id: string | null;
+  readonly last_screenshot_path: string | null;
+  readonly created_at: string;
+  readonly last_activity_at: string;
+  readonly ended_at: string | null;
+  readonly end_reason: string | null;
+  readonly updated_at: string;
+}
+
+export interface BrowserSessionEventRecord {
+  readonly id: string;
+  readonly session_id: string;
+  readonly actor: 'agent' | 'user' | 'system';
+  readonly action: string;
+  readonly url: string | null;
+  readonly ok: number;
+  readonly detail_json: string;
+  readonly created_at: string;
 }
 
 export interface MessageAttachmentRef {

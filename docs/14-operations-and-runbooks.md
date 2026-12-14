@@ -15,7 +15,7 @@
 2. **Generate High-Entropy Secrets (`.env` — never commit)**:
    - `AILORA_MASTER_KEY`: `openssl rand -base64 32` (KEK input for `vault/vault.enc`).
    - `AILORA_BROKER_SECRET`: `openssl rand -hex 32` (constant-time internal RPC secret shared solely by `ailora-core` and `sandbox-broker`).
-   - `AILORA_BACKUP_PASSPHRASE`: Reserved for the planned encrypted `ailora-archive-v1.tar.zst.enc` archive (`docs/09` P2-8). The current `.zip` export does **not** use it and is not encrypted.
+   - `AILORA_BACKUP_PASSPHRASE`: Optional passphrase (min 8 chars) for `POST /api/backup/export` with `format:"encrypted"` and matching restore requests (a per-request passphrase overrides it). The default `.zip` export remains unencrypted; the encrypted envelope is `ailora-enc-v1` (scrypt + AES-256-GCM) and there is still no 24-word recovery kit.
 3. **Verify First Boot & Health**:
    ```sh
    docker compose -f deploy/compose.yaml up -d
@@ -27,7 +27,11 @@
 
 ## 2. Zero-Loss Upgrade Procedure
 
-1. **Drain Active Orchestrator Runs**: The documented `POST /internal/admin/drain` endpoint is **not shipped yet** (P2-8). Today, stop the core container with a grace period (`docker compose stop -t 60 ailora-core`) so active steps reach `run_checkpoints`, then take the snapshot below. Runs resume from checkpoints with `idempotency_key` deduplication after restart.
+1. **Drain Active Orchestrator Runs**: Call the loopback-only hook from the host/container network namespace (non-loopback Host or `X-Forwarded-For` is rejected):
+   ```sh
+   curl -fsS -X POST http://127.0.0.1:8080/internal/admin/drain
+   ```
+   Authenticated clients can use `POST /api/system/drain` (returns `draining`, `checkpointed`, `active_runs`), inspect `GET /api/system/drain`, and undo with `POST /api/system/resume`. While draining, non-GET/HEAD `/api/*` writes return `503 ERR_CONFLICT`, WAL is checkpointed with TRUNCATE, and `onDrain` triggers graceful shutdown; active browser sessions are closed with reason `shutdown`. If the endpoint is unavailable, fall back to `docker compose stop -t 60 ailora-core`. Runs resume from checkpoints with `idempotency_key` deduplication after restart.
 2. **Create Consistent Pre-Upgrade Snapshot & Flush WAL**:
    ```sh
    sqlite3 /var/lib/ailora-data/data/ailora.db "PRAGMA wal_checkpoint(TRUNCATE); VACUUM INTO '/tmp/ailora-pre-upgrade.db';"
@@ -86,4 +90,5 @@ Confirm output prints `ok` for `PRAGMA integrity_check`, zero orphaned foreign k
 
 ### 4.6 Sandbox Broker or Lazy Browser Recovery
 - Check `sandbox-broker` logs (`docker compose -f deploy/compose.yaml logs --tail=100 sandbox-broker`) and prune dangling stopped sandbox containers (`docker ps -a --filter label=ailora.sandbox=true`).
-- For `ailora-browser` CDP freezes, stop the lazy sidecar container; `capabilities/` will re-spawn a clean Chromium container on next demand.
+- For `ailora-browser` CDP freezes, stop the lazy sidecar container; the broker re-spawns a clean Chromium container on next demand. On core restart, any `browser_sessions` rows still open are marked `closed` with `end_reason = restart` so the UI never shows phantom live sessions.
+- For the Chrome/Edge extension bridge, create a fresh pairing token (`POST /api/browser/bridge/pair`), update the Side Panel URL/token, grant only the intended tab, and revoke stale tokens (`POST /api/browser/bridge/tokens/:id/revoke`). Tokens are stored hashed and expire after 24h.

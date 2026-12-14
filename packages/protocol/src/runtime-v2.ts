@@ -172,7 +172,14 @@ export const InteractionQuestionSchema = z
 
 export type InteractionQuestion = z.infer<typeof InteractionQuestionSchema>;
 
-export const InteractionCardKindSchema = z.enum(['question', 'form', 'approval', 'theme']);
+export const InteractionCardKindSchema = z.enum([
+  'question',
+  'form',
+  'approval',
+  'theme',
+  'reminder',
+  'browser_session',
+]);
 export type InteractionCardKind = z.infer<typeof InteractionCardKindSchema>;
 
 export const InteractionCardStatusSchema = z.enum(['pending', 'answered', 'dismissed', 'expired']);

@@ -6,6 +6,7 @@ import {
   BoardManifestSchema,
   DEFAULT_SANDBOX_IMAGE,
   SopSpecSchema,
+  type BrowserToolBridge,
   type SopSpec,
   type WorkerAdapterKind,
 } from '@ailora/protocol';
@@ -198,6 +199,7 @@ export interface BuiltInRunWorkerOptions {
   readonly sandboxClient?: SandboxBrokerClient | null | undefined;
   readonly sandboxImage?: string | undefined;
   readonly mcpManager?: WorkerMcpBridge | undefined;
+  readonly browserBroker?: BrowserToolBridge | undefined;
   readonly deskBridge?: WorkerDeskBridge | undefined;
   readonly workerRegistry?: WorkerRegistry | undefined;
   readonly watchObserver?: Pick<WatchObserver, 'inspectAcceptance'> | undefined;
@@ -902,6 +904,7 @@ export class BuiltInRunWorker {
       sandboxClient: this.options?.sandboxClient ?? undefined,
       sandboxImage: this.options?.sandboxImage ?? DEFAULT_SANDBOX_IMAGE,
       mcpManager: this.options?.mcpManager,
+      browserBroker: this.options?.browserBroker,
       deskBridge: this.deskBridge,
       workerId: run.worker_id ?? run.id,
       abortSignal,

@@ -10,7 +10,7 @@
 
 ### 1.1 Workspaces & Migrations
 - `apps/server`, `apps/web`, `packages/{core,design-tokens,model-option-map,protocol}`, `services/sandbox-broker`.
-- Migrations: `0001_initial.sql`, `0002_five_layer_runtime.sql`, `0003_footprint_step_details.sql`, `0004_trash_and_runtime_evolution.sql`, `0005_agent_core.sql`, `0006_plan_and_delivery.sql`, `0007_steward_lifecycles.sql` (both `src/db/migrations/` and `docs/schemas/`).
+- Migrations: `0001_initial.sql`, `0002_five_layer_runtime.sql`, `0003_footprint_step_details.sql`, `0004_trash_and_runtime_evolution.sql`, `0005_agent_core.sql`, `0006_plan_and_delivery.sql`, `0007_steward_lifecycles.sql`, `0008_wave5_hardening.sql` (both `src/db/migrations/` and `docs/schemas/`).
 
 ### 1.2 Runtime capabilities that are live
 | Area | Status | Anchor |
@@ -36,12 +36,16 @@
 | Four-file memory v2, daily notes/people/groups, alignment, inbox, claim explain | shipped | `steward/projector.ts`, `steward/claims.ts`, `steward/dreaming.ts`, `apps/web` |
 | Skill lifecycle, evolution proposals, anti-entropy dry-run/leases, recycle-bin reminders | shipped | `steward/skill-steward.ts`, `steward/evolution.ts`, `steward/housekeeping.ts`, `steward/retention.ts`, `steward/jobs.ts` |
 | Nightly dreaming + markdown projections | shipped | `steward/dreaming.ts`, `steward/projector.ts`, `steward/housekeeping.ts` |
+| BrowserBroker matrix, live session cards, narrow-screen `浏览`, extension bridge (`extensions/ailora-browser/`) | shipped (Wave 5; native apps v1.1) | `orchestrator/browser-broker.ts`, `orchestrator/browser-bridge.ts`, `capabilities/browser-provider.ts`, `interaction/browser-cards.ts`, `apps/web/src/components/ChatStream.tsx`, `BrowserSessionDialog.tsx`, `CompanionPanel.tsx` |
+| Connector Allow/Ask/Deny, range pre-approvals + fresh payment confirmation, 429 hard stops, download quarantine | shipped (Wave 5) | `approval/policy.ts`, `approval/preapproval.ts`, `capabilities/http-connector.ts`, `capabilities/quarantine.ts` |
+| MCP OAuth 2.1 PKCE/RFC 8707, manifest digest, elicitation policy, stateless `stdio_sandbox`, skill load re-vetting | shipped (Wave 5; elicitation UI callback partial) | `capabilities/mcp-manager.ts`, `worker/skill-catalog.ts`, `services/sandbox-broker/src/*` |
+| Encrypted backup envelope, Receipt API, capability catalog, drain/resume | shipped (Wave 5; recovery kit planned) | `interaction/backup.ts`, `interaction/app.ts`, `orchestrator/capability-catalog.ts` |
 | E2E smoke (12/12) + workspace test suites | shipped | `scripts/e2e-live.mjs`, `**/__tests__` |
 
 ### 1.3 Tests
-- Server: 18 suites / 101 tests (`apps/server/src/__tests__/`).
+- Server: 19 suites / 111 tests (`apps/server/src/__tests__/`, including `wave5-browser-hardening.test.ts` with 10 tests).
 - Web: 1 suite / 18 tests (`apps/web/src/__tests__/web.test.tsx`).
-- Packages + broker: broker 2 suites / 4 tests (3 pass + 1 Docker-gated `node --version` integration test skipped when no daemon/image).
+- Packages + broker: core 4 tests; broker 2 suites / 4 tests (3 pass + 1 Docker-gated `node --version` integration test skipped when no daemon/image).
 - E2E: `node scripts/e2e-live.mjs --mode=smoke` (S01–S12, includes mobile `390×844`).
 
 ---
@@ -93,19 +97,21 @@ Ordered by user-visible impact. Each item lists a concrete definition of done.
 3. Dreaming reflections stay `inferred` and isolated; proposing skill/playbook updates still requires explicit approval/vetting (future).
 
 ### P2-6 · Connections & Skills Security
-> **Status (2026-12-14)**: skill save/audit path shipped in Wave 4; MCP OAuth/PKCE/elicitation and `stdio_sandbox` remain Wave 5.
-1. `capabilities/mcp-manager.ts`: support `stdio_sandbox` servers via `sandbox-broker`; wire `verifyMcpManifestDigest`, `buildOAuthPkceChallenge`, and `evaluateMcpElicitation` into the live path. **(planned — Wave 5)**
-2. Custom skill save writes pinned `manifest.json` with `sha256`, explicit `allowed_tools` (no `*`), static unsafe-pattern vetting; catalog/read filter quarantined/deprecated skills; `SkillSteward` audit/quality isolation; system skills read-only. **(shipped — Wave 4)**
-3. Add approval-gated elicitation tests. **(planned — Wave 5)**
+> **Status (2026-12-14)**: shipped in Wave 5 except the host UI callback for `approval_gated` MCP elicitation (currently fail-closed decline when no callback is injected) and sandbox trial runs of custom skills.
+1. `capabilities/mcp-manager.ts`: support stateless `stdio_sandbox` servers via `sandbox-broker` `stdin_text`; wire `verifyMcpManifestDigest`, live OAuth 2.1 PKCE S256 + RFC 8707 `resource` (`POST /api/mcp-servers/:id/oauth/start` + `/oauth/callback`, token in vault), and `evaluateMcpElicitation` policy into the live path. **(shipped — Wave 5; stateful stdio rejected)**
+2. Custom skill save writes pinned `manifest.json` with `sha256`, explicit `allowed_tools` (no `*`), static unsafe-pattern vetting; catalog/read re-vet on every load and quarantine tampered bundles; `SkillSteward` audit/quality isolation; system skills read-only. **(shipped — Wave 4 save/audit, Wave 5 load re-vetting)**
+3. Add elicitation policy tests (`deny` vs `approval_gated` evaluation + fail-closed default). **(shipped — Wave 5)**
 
 ### P2-7 · Browser Isolation & Downloads
-1. Replace the in-process `playwright-core` launch in `worker/builtin-tools.ts` with `SandboxBrokerClient.acquireBrowser()` / `releaseBrowser()`.
-2. Use `extractSemanticDom` and route downloads through `capabilities/quarantine.ts`.
+> **Status (2026-12-14)**: shipped in Wave 5 via BrowserBroker + CDP engine + quarantine; native mobile/desktop streaming and store-packaged extension remain v1.1 boundaries (see `docs/17` §2.5).
+1. Move browser tool execution behind `BrowserBroker` / `SandboxBrokerClient.acquireBrowser()` / `releaseBrowser()`; core never launches Chromium in-process. **(shipped)**
+2. Use `extractSemanticDom`/untrusted wrapping with a 12k cap and route downloads through `capabilities/quarantine.ts`; live session card, takeover/CAPTCHA pauses, 429 hard stops, connector policy/pre-approvals. **(shipped)**
 
 ### P2-8 · Ops & Backup
-1. Implement `POST /internal/admin/drain` (stop accepting, flush WAL, exit).
-2. Make selective backup encryption match the documented promise (or update the docs to the shipped `.zip` format and add encryption as the next task).
-3. Wire Litestream WAL replication hooks; keep the 30-day trash purge in housekeeping.
+> **Status (2026-12-14)**: drain/resume and encrypted `ailora-enc-v1` backup envelope shipped; 24-word recovery kit and automated restore drill remain planned.
+1. Implement `POST /internal/admin/drain` (loopback socket check, reject forwarded headers, stop accepting writes, flush WAL, trigger shutdown) plus authenticated `/api/system/drain`/`resume`. **(shipped)**
+2. Selective backup encryption: `format:"encrypted"` wraps the selective ZIP in scrypt + AES-256-GCM (`ailora-enc-v1`) with passphrase from request/`AILORA_BACKUP_PASSPHRASE`; restore accepts encrypted envelopes; legacy `.zip` remains available. **(shipped; recovery kit planned)**
+3. Wire Litestream WAL replication hooks; keep the 30-day trash purge in housekeeping. **(deployment template + housekeeping shipped; automated drill planned)**
 
 ### P2-9 · Professional Coding Agent Loop
 > **Status (2026-12-14)**: shipped as Wave 3 (ADR-0024). Items 1–7 below are implemented and covered by `apps/server/src/__tests__/wave3-coding-loop.test.ts` + broker image tests; optional LSP diagnostics remain explicitly not wired (tracked in `docs/17` §2.2).
@@ -133,7 +139,7 @@ The architecture reform is tracked by [`ADR-0021`](adr/0021-one-agent-core-turn-
 2. **Wave 2 — Plan, footprint & delivery** — **shipped (2026-12-14)**: migration `0006_plan_and_delivery.sql` (`run_plan_steps`; `runs.worker_id/worker_label/worker_role/plan_version/acceptance_status`; `run_steps.plan_step_id/worker_id/tool_name/approval_state/output_ref`), `db/plan-store.ts` + worker `update_plan` respecting Orchestrator-owned statuses, read-only WATCH projection (`watch/plan-projection.ts`, awaiting-approval running step → `blocked`, legacy `has_plan=false`), plan checklist Footprint with expandable evidence and worker groups, one-message `delivery_group` block (1 full / 2–3 independent / 4+ first three + `还有 N 份 · 查看全部` overlay; two-column desktop, single-column mobile; worker grouping), `请示` detail endpoint + dialog (approval/card/proposal), desktop bubble hover copy/reply with selection-hide and preserved native right-click (touch/pen long-press kept). `run_steers` remains scaffolded; `router_signals` remains the active durable steering transport.
 3. **Wave 3 — Coding quality loop** — **shipped (2026-12-14)**: ADR-0024; shared `DEFAULT_SANDBOX_IMAGE` + `AILORA_SANDBOX_IMAGE`; `worker/run-state.ts` durable read hash/loop state/workspace version/tool idempotency; `run_steps` bounded `<tool_transcript>`; `worker/repo-map.ts` mtime prefix cache; `worker/acceptance.ts` sandbox `test`/`typecheck`/`lint` checks wired through `WatchObserver.inspectAcceptance` with one reopen then fail-closed; `git_status`/`git_diff`/`apply_patch`; explicit fuzzy edit opt-in with diff; delivery dedupe + board-without-library-item + external artifacts. Optional LSP diagnostics deferred.
 4. **Wave 4 — Attention Gate & Steward** — **shipped (2026-12-14)**: migration `0007_steward_lifecycles.sql`; standalone `AttentionGate` (focus/quiet/daily budget/dedupe/cooldown/expiry/feedback debt, `PROACTIVE_PREFERENCES.md` overrides), durable `HandoffStore` (freshness/novelty/main-Agent decision + one-shot delivery), four-file memory (`USER.md` edit/undo/history), daily notes/CJK people-groups/versioned `ALIGNMENT.md`, inbox candidates + claim lineage/explain + near-duplicate merge, `SkillSteward` vetting/quarantine/system-read-only, dry-run/lease/idempotent hygiene with 80%/90% disk policy + entropy metrics, `EvolutionSteward` proposal/eval/canary/rollback, Day-0 reset preview default vault/trash wipe, recycle-bin reminders in `请示`; no new settings UI.
-5. **Wave 5 — Browser matrix & hardening** (planned): managed Chromium sidecar, Chrome/Edge MV3 extension, mobile remote viewer + on-device WebView, WSL extension bridge, live session card + mobile-only `浏览` entry, takeover/CAPTCHA/purchase rules, download quarantine, security red team.
+5. **Wave 5 — Browser matrix & hardening** — **shipped (2026-12-14)**: BrowserBroker + CDP provider + download quarantine + live cards + narrow-screen `浏览` tab/dialog; unpacked Chrome/Edge MV3 extension + `/browser-bridge` WSL bridge; connector Allow/Ask/Deny + pre-approvals + fresh payment confirmation + 429 hard stops; MCP OAuth PKCE/RFC 8707/elicitation policy + stateless `stdio_sandbox`; skill load re-vetting; encrypted backup envelope; Receipt API; capability catalog; drain/resume; 10 new Wave 5 tests. Honest boundaries: native `apps/mobile`/`apps/desktop` streaming/WebView, store-packaged extension, MCP elicitation approval UI callback, and 24-word recovery kit remain v1.1/planned.
 
 **No public sharing**: Ailora artifacts remain local-only in this reform; public links/sharing would require a separate ADR.
 
@@ -163,7 +169,7 @@ The architecture reform is tracked by [`ADR-0021`](adr/0021-one-agent-core-turn-
 ## 5. Verification Pyramid
 
 - **Static & boundary**: `pnpm build && pnpm typecheck && pnpm lint`; `scripts/check-{public-repo,boundaries,foundation}.mjs`.
-- **Unit/contract**: Vitest across server/web/packages/broker (currently 115 tests).
+- **Unit/contract**: Vitest across server/web/packages/broker (currently server 111 + web 18 + core 4 + broker 3 passing + 1 Docker-gated skipped).
 - **Live E2E**: `node scripts/e2e-live.mjs --mode=smoke` (12/12, zero console/page errors) and `--mode=live` with a real provider.
 - **Deterministic evals**: `evals/promptfooconfig.yaml` (15 gates) before changing prompts/routing/models.
 - **Restore drill**: monthly restore + `PRAGMA integrity_check`.

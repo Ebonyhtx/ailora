@@ -1,0 +1,94 @@
+:root {
+  color-scheme: light;
+  font-family:
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
+}
+
+body {
+  margin: 0;
+  background: #f6f1e7;
+  color: #1c1917;
+}
+
+main {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+}
+
+header h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.muted {
+  color: #6b6258;
+}
+
+.small {
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.card {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid #e2d9c9;
+  border-radius: 12px;
+  background: #fffdf8;
+}
+
+.card h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+label {
+  font-size: 13px;
+  color: #4a433b;
+}
+
+input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid #d7cbb8;
+  border-radius: 8px;
+  background: #fff;
+  font: inherit;
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+button {
+  padding: 8px 12px;
+  border: 1px solid #d7cbb8;
+  border-radius: 8px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+button.primary {
+  border-color: #b54a32;
+  background: #b54a32;
+  color: #fff8f0;
+}
+
+.status {
+  min-height: 18px;
+  margin: 0;
+  font-size: 13px;
+  color: #7a4b32;
+}

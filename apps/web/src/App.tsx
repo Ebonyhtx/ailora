@@ -19,6 +19,7 @@ import type {
   ApprovalPolicyState,
   BackupPreviewPayload,
   BoardRecord,
+  BrowserSessionRecord,
   BundledCatalogPayload,
   CharacterAvatarConfig,
   CompanionTab,
@@ -54,6 +55,7 @@ import type {
   WorkspaceView,
 } from './lib/types.js';
 import { AiloraWsMultiplexer, type WsConnectionStatus } from './lib/ws-multiplexer.js';
+import { BrowserSessionDialog } from './components/BrowserSessionDialog.js';
 import { ChatStream } from './components/ChatStream.js';
 import { CollectionWorkspace } from './components/CollectionWorkspace.js';
 import { CompanionPanel } from './components/CompanionPanel.js';
@@ -318,6 +320,10 @@ export function App() {
     if (typeof window === 'undefined') return true;
     return window.innerWidth >= 1024;
   });
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.innerWidth <= 640;
+  });
   const [activeBoardId, setActiveBoardId] = useState<string | null>(null);
   const [selectedLibraryItemId, setSelectedLibraryItemId] = useState<string | null>(null);
 
@@ -337,6 +343,7 @@ export function App() {
   const [runs, setRuns] = useState<RunRecord[]>([]);
   const [routines, setRoutines] = useState<RoutineRecord[]>([]);
   const [requests, setRequests] = useState<RequestEntry[]>([]);
+  const [browserSessions, setBrowserSessions] = useState<BrowserSessionRecord[]>([]);
   const [identityDocs, setIdentityDocs] = useState<IdentityDocRecord[]>([]);
   const [goals, setGoals] = useState<GoalRecord[]>([]);
   const [boards, setBoards] = useState<BoardRecord[]>([]);
@@ -368,6 +375,10 @@ export function App() {
   const [inspectRoutineDetail, setInspectRoutineDetail] = useState<RoutineDetailPayload | null>(
     null,
   );
+  const [inspectBrowserSession, setInspectBrowserSession] = useState<BrowserSessionRecord | null>(
+    null,
+  );
+  const [browserSessionBusy, setBrowserSessionBusy] = useState(false);
 
   // Composer & transient notices
   const [composerText, setComposerText] = useState('');
@@ -473,6 +484,7 @@ export function App() {
     const updateViewport = () => {
       const desktop = window.innerWidth >= 1024;
       setIsDesktopViewport(desktop);
+      setIsMobileViewport(window.innerWidth <= 640);
       if (!desktop) {
         setSplitDocked(false);
       }
@@ -772,6 +784,8 @@ export function App() {
         if (eventsRes.status === 'fulfilled') {
           sinceSeqRef.current = eventsRes.value.next_seq;
         }
+        const browserRes = await ailoraApi.listBrowserSessions().catch(() => null);
+        if (browserRes) setBrowserSessions(browserRes.items);
 
         await loadMessagesForThread(resolvedThreadId);
       } finally {
@@ -900,6 +914,18 @@ export function App() {
             void loadMessagesForThread(activeThreadIdRef.current);
           });
         }
+      } else if (t === 'browser.session.updated') {
+        scheduleCoalescedRefresh('browserSessions', () => {
+          void ailoraApi
+            .listBrowserSessions()
+            .then((r) => {
+              setBrowserSessions(r.items);
+              setInspectBrowserSession((prev) =>
+                prev ? (r.items.find((item) => item.id === prev.id) ?? prev) : prev,
+              );
+            })
+            .catch(() => undefined);
+        });
       } else if (t === 'goal.updated') {
         scheduleCoalescedRefresh('goals', () => {
           void ailoraApi
@@ -1730,6 +1756,51 @@ export function App() {
     [locale, showTransientNote],
   );
 
+  const refreshBrowserSessions = useCallback(async () => {
+    const result = await ailoraApi.listBrowserSessions().catch(() => null);
+    if (!result) return;
+    setBrowserSessions(result.items);
+    setInspectBrowserSession((prev) =>
+      prev ? (result.items.find((item) => item.id === prev.id) ?? prev) : prev,
+    );
+  }, []);
+
+  const handleInspectBrowserSession = useCallback((sessionId: string) => {
+    void ailoraApi
+      .getBrowserSession(sessionId)
+      .then((detail) => setInspectBrowserSession(detail.session))
+      .catch(() => undefined);
+  }, []);
+
+  const handleBrowserSessionAction = useCallback(
+    async (sessionId: string, action: 'takeover' | 'handback' | 'stop') => {
+      setBrowserSessionBusy(true);
+      try {
+        if (action === 'stop') {
+          await ailoraApi.stopBrowserSession(sessionId);
+        } else {
+          await ailoraApi.browserSessionControl(sessionId, action);
+        }
+        const detail = await ailoraApi.getBrowserSession(sessionId).catch(() => null);
+        if (detail) {
+          setInspectBrowserSession((prev) => (prev?.id === sessionId ? detail.session : prev));
+          setBrowserSessions((prev) =>
+            prev.map((item) => (item.id === sessionId ? detail.session : item)),
+          );
+        }
+        await Promise.all([
+          refreshBrowserSessions(),
+          loadMessagesForThread(activeThreadIdRef.current),
+        ]);
+      } catch (err) {
+        showTransientNote(formatLocalizedError(err, locale));
+      } finally {
+        setBrowserSessionBusy(false);
+      }
+    },
+    [loadMessagesForThread, locale, refreshBrowserSessions, showTransientNote],
+  );
+
   // Jump from CompanionPanel Requests tab -> dialogue message
   const handleJumpToRequestMessage = useCallback(
     (threadId: string, messageId: string) => {
@@ -2050,6 +2121,8 @@ export function App() {
         runs={runs}
         requests={requests}
         identityDocs={identityDocs}
+        showBrowserTab={isMobileViewport}
+        browserSessions={browserSessions}
         onChangeTab={setCompanionTab}
         onClose={() =>
           runCalmViewTransition(() => {
@@ -2075,6 +2148,7 @@ export function App() {
             .catch(() => undefined);
         }}
         onInspectRequest={handleInspectRequest}
+        onInspectBrowserSession={handleInspectBrowserSession}
         onOpenIdentityDoc={(docKey) => setOpenDocKey(docKey)}
       />
 
@@ -2137,6 +2211,10 @@ export function App() {
                 onReplyToMessage={(quote) => {
                   setReplyQuote(quote);
                   window.requestAnimationFrame(() => composerRef.current?.focus());
+                }}
+                onInspectBrowserSession={handleInspectBrowserSession}
+                onBrowserSessionAction={(sessionId, action) => {
+                  void handleBrowserSessionAction(sessionId, action);
                 }}
               />
 
@@ -2665,6 +2743,8 @@ export function App() {
           setInspectRequestDetail(null);
           setInspectRequestLoading(false);
           setInspectRoutineDetail(null);
+          setInspectBrowserSession(null);
+          setBrowserSessions([]);
           setActiveBoardId(null);
           setSelectedLibraryItemId(null);
           setWorkspaceView('dialogue');
@@ -2736,6 +2816,17 @@ export function App() {
           if (detailRes) setInspectRequestDetail(detailRes);
           if (reqRes) setRequests(reqRes.items);
           if (docsRes) setIdentityDocs(docsRes.items);
+        }}
+      />
+
+      {/* Browser Session Detail Floating Modal */}
+      <BrowserSessionDialog
+        session={inspectBrowserSession}
+        copy={copy}
+        busy={browserSessionBusy}
+        onClose={() => setInspectBrowserSession(null)}
+        onAction={(sessionId, action) => {
+          void handleBrowserSessionAction(sessionId, action);
         }}
       />
 

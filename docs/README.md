@@ -18,12 +18,12 @@ This directory (`docs/`) is the **sole authoritative engineering & product desig
 | [`02-architecture.md`](02-architecture.md) | Five-Layer Durable Runtime | `interaction` + `orchestrator` + `worker` + `watch` + `capabilities` + `steward` + `approval`/`vault`/`llm` |
 | [`03-protocols-and-contracts.md`](03-protocols-and-contracts.md) | Typed Contracts & Sync | Zod domain commands, run state machine, HTTP/WSS stream, `event_log` + outbox |
 | [`04-data-and-memory.md`](04-data-and-memory.md) | Data, Memory & Backups | SQLite single source of truth, claims, sparks, attention queue, dreaming, trash |
-| [`schemas/`](schemas/) | Concrete SQLite DDL & Schemas | `0001_initial.sql` … `0007_steward_lifecycles.sql` + JSON Schemas (`character`/`mcp`/`skill`/`sop`/`board`) |
+| [`schemas/`](schemas/) | Concrete SQLite DDL & Schemas | `0001_initial.sql` … `0008_wave5_hardening.sql` + JSON Schemas (`character`/`mcp`/`skill`/`sop`/`board`) |
 | [`05-tech-stack.md`](05-tech-stack.md) | Tech Stack & Monorepo | Node 24/26, `node:sqlite` + FTS5 (live), `sqlite-vec`/Drizzle (planned), Hono, AI SDK, MCP, PWA/Expo/Tauri |
-| [`06-ui-ux-spec.md`](06-ui-ux-spec.md) | **Literary Companion UI/UX (v9.0)** | Top-center companion, bookmark ribbon, overlay panel (`足迹`/`请示`/`性格`), composer blocks, deliverable cards |
+| [`06-ui-ux-spec.md`](06-ui-ux-spec.md) | **Literary Companion UI/UX (v9.0)** | Top-center companion, bookmark ribbon, overlay panel (`足迹`/`请示`/`性格`; narrow-screen `浏览`), live browser session cards, composer blocks, deliverable cards |
 | [`07-security-and-self-mod.md`](07-security-and-self-mod.md) | Security & Evolution | Prompt-injection defense, surrogate egress, sandbox broker, safe declarative/skill evolution |
 | [`08-networking-and-deployment.md`](08-networking-and-deployment.md) | Connectivity & Ops | Cloud/LAN/tunnel routing, QR mutual pairing, 2C/2G compose, drain/recovery |
-| [`09-mvp-roadmap-and-testing.md`](09-mvp-roadmap-and-testing.md) | **Current State & Next Phases** | Shipped inventory, P2-1…P2-9 backend tasks with file anchors, Phase 3 clients, acceptance gates |
+| [`09-mvp-roadmap-and-testing.md`](09-mvp-roadmap-and-testing.md) | **Current State & Next Phases** | Shipped inventory, P2-1…P2-10 status with file anchors, Phase 3 clients, acceptance gates |
 | [`10-engineering-standards.md`](10-engineering-standards.md) | Engineering Discipline | TS strictness, boundary linting, `AiloraError` taxonomy, secret-redacting logs, CI gates |
 | [`11-user-journeys-and-lifecycle.md`](11-user-journeys-and-lifecycle.md) | Lifecycle & Resilience | Day-0 onboarding, daily loop, offline outbox, degradation matrix, privacy exit |
 | [`12-cross-platform-ux-matrix.md`](12-cross-platform-ux-matrix.md) | Multi-Platform UX | Web (shipped) + Desktop/Mobile (v1.1), shortcuts, i18n |

@@ -28,7 +28,7 @@ Ailora 是一个**本地优先、单用户、有长期记忆与审美人格的�
 | 2 | 本页 + [`16-product-glossary.md`](16-product-glossary.md) | 产品概念与禁用标签。先能正确复述“约定 / 关注 / 足迹 / 收藏 / 请示”。 |
 | 3 | [`02-architecture.md`](02-architecture.md) | 五层运行时 + 横切底座；一次对话如何变成 direct reply 或 durable Run。 |
 | 4 | [`17-implementation-status.md`](17-implementation-status.md) | 哪些已上线、哪些只是模块、哪些是路线图。**以这里为准，不要相信旧文档的完成时态。** |
-| 5 | [`09-mvp-roadmap-and-testing.md`](09-mvp-roadmap-and-testing.md) | 当前施工顺序 P2-1…P2-9 与验收标准。 |
+| 5 | [`09-mvp-roadmap-and-testing.md`](09-mvp-roadmap-and-testing.md) | 当前施工顺序 P2-1…P2-10、已发货状态与验收标准。 |
 | 6 | 按任务读 | UI 改 [`06-ui-ux-spec.md`](06-ui-ux-spec.md) + [`../DESIGN.md`](../DESIGN.md)；数据改 [`04-data-and-memory.md`](04-data-and-memory.md)；安全改 [`07-security-and-self-mod.md`](07-security-and-self-mod.md)。 |
 
 ---
@@ -101,7 +101,7 @@ node scripts/e2e-live.mjs --mode=smoke   # 12/12，0 console/page errors
 - Node 24 LTS（仓库锁定 `.nvmrc`），pnpm 10。
 - 数据库是 `node:sqlite` + FTS5；没有 Postgres/Redis/外部向量库。
 - `pnpm dev` 起开发服务；E2E 会自起隔离实例，不需要手工造数据。
-- 当前测试基线：server 18 suites / 101 tests，web 18 tests，packages+broker 5 suites（其中 broker 2 suites / 4 tests：3 pass + 1 个需本机 Docker daemon 的 `node --version` 集成测试，缺环境时 skip），E2E 12/12。
+- 当前测试基线：server 19 suites / 111 tests（含 Wave 5 `wave5-browser-hardening.test.ts` 10 tests），web 18 tests，core 4 tests，broker 2 suites / 4 tests（3 pass + 1 个需本机 Docker daemon 的 `node --version` 集成测试，缺环境时 skip），`pnpm verify` 全绿，E2E 12/12。
 
 ---
 

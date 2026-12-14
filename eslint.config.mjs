@@ -42,6 +42,15 @@ export default tseslint.config(
     },
   },
   {
+    files: ['extensions/**/*.js'],
+    languageOptions: {
+      globals: {
+        ...globals.browser,
+        chrome: 'readonly',
+      },
+    },
+  },
+  {
     files: ['apps/web/src/**/*.{ts,tsx}', 'apps/web/public/theme-init.js'],
     languageOptions: {
       globals: {

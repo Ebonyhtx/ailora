@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import {
   AiloraError,
   McpServerEntrySchema,
@@ -128,11 +129,26 @@ function hostnameMatchesAllowlist(hostname: string, allowlist: readonly string[]
   });
 }
 
+export interface McpElicitationDecision {
+  readonly action: 'accept' | 'decline' | 'cancel';
+  readonly content?: Record<string, unknown> | undefined;
+}
+
+export function mcpOAuthTokenHandle(entryId: string): string {
+  return `cred://mcp-oauth-${entryId}`;
+}
+
 export interface CreateMcpTransportOptions {
   readonly vault?: SealedVault | undefined;
   readonly allowPrivateHosts?: readonly string[] | undefined;
   readonly dnsLookup?: DnsLookupFn | undefined;
   readonly transportFetch?: TransportFetchFn | undefined;
+  readonly elicitationHandler?:
+    | ((input: {
+        readonly serverId: string;
+        readonly message: string;
+      }) => McpElicitationDecision | Promise<McpElicitationDecision>)
+    | undefined;
 }
 
 /**
@@ -191,6 +207,11 @@ export async function createPinnedMcpHttpClient(
       }
       const token = options.vault.getSecret(entry.credential_handles[0]);
       headers.set('authorization', `Bearer ${token}`);
+    } else if (entry.auth_mode === 'oauth2_pkce' && options.vault) {
+      const handle = mcpOAuthTokenHandle(entry.id);
+      if (options.vault.listHandles().includes(handle)) {
+        headers.set('authorization', `Bearer ${options.vault.getSecret(handle)}`);
+      }
     }
 
     const { response } = await fetchWithSsrfGuard(targetUrl, {
@@ -209,7 +230,25 @@ export async function createPinnedMcpHttpClient(
     fetch: guardedFetch,
   });
 
-  const client = new Client({ name: 'ailora-core', version: '0.2.0' }, { capabilities: {} });
+  const client = new Client(
+    { name: 'ailora-core', version: '0.2.0' },
+    { capabilities: options.elicitationHandler ? { elicitation: {} } : {} },
+  );
+  if (options.elicitationHandler) {
+    const handler = options.elicitationHandler;
+    client.setRequestHandler(ElicitRequestSchema, async (request) => {
+      const params = request.params as { message?: unknown };
+      const message =
+        typeof params.message === 'string' && params.message.trim()
+          ? params.message.slice(0, 2000)
+          : 'MCP server requested additional input';
+      const decision = await handler({ serverId: entry.id, message });
+      if (decision.action === 'accept') {
+        return { action: 'accept' as const, content: decision.content ?? {} };
+      }
+      return { action: decision.action };
+    });
+  }
 
   return { client, transport, entry };
 }

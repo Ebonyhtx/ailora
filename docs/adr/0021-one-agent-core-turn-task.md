@@ -1,6 +1,6 @@
 # ADR-0021: One Agent Core with Turn/Task Execution Contracts
 
-- **Status**: Accepted (Waves 1–4 shipped 2026-12-14; Wave 5 pending)
+- **Status**: Accepted (Waves 1–5 shipped 2026-12-14)
 - **Date**: 2026-12-14
 - **Domain**: Interaction / Orchestrator / Worker / Protocol
 - **Amends**: ADR-0017 (interaction/router/worker relationship). Shipped behavior remains authoritative; Waves 1–4 landed 2026-12-14: Wave 1 (One Agent Core, `delegate_worker`, validator, inline memory), Wave 2 (`run_plan_steps`/worker identity, WATCH projection, `delivery_group`, plan Footprint, `请示` detail, desktop hover actions), Wave 3 (unified sandbox image, tool transcript, acceptance gate, structured code ops) and Wave 4 (Attention Gate, `run_handoffs`, memory v2 four-file identity, steward lifecycles, Day-0 reset). Steering inbox `run_steers` remains scaffolded while `router_signals` carries active steering.

@@ -1,5 +1,5 @@
 import { AiloraError, CredentialHandleSchema } from '@ailora/protocol';
-import type { ApprovalGate } from '../approval/index.js';
+import type { ApprovalGate, ConnectorPolicyStore } from '../approval/index.js';
 import {
   fetchWithSsrfGuard,
   type DnsLookupFn,
@@ -49,6 +49,7 @@ export interface HttpConnectorOptions {
   readonly vault: SealedVault;
   readonly redactor: SecretRedactor;
   readonly approvalGate: ApprovalGate;
+  readonly connectorPolicy?: ConnectorPolicyStore | undefined;
   readonly allowPrivateHosts?: readonly string[] | undefined;
   readonly dnsLookup?: DnsLookupFn | undefined;
   readonly transport?: TransportFetchFn | undefined;
@@ -96,6 +97,8 @@ export class HostHttpConnector {
       });
     }
 
+    this.options.connectorPolicy?.assertNotDenied('http');
+
     const requiresApproval = MUTATING_METHODS.has(method) || req.credentialHandle !== undefined;
     if (requiresApproval) {
       if (!req.approvalId) {
@@ -136,6 +139,26 @@ export class HostHttpConnector {
         ...(req.abortSignal !== undefined ? { signal: req.abortSignal } : {}),
       },
     });
+
+    if (
+      response.status === 429 ||
+      response.headers.get('cf-mitigated')?.toLowerCase() === 'challenge'
+    ) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new AiloraError(
+        'ERR_CONNECTOR_RATE_LIMITED',
+        `HTTP connector hard-stopped on ${response.status} from ${finalTarget.url.hostname}; no retry/bypass is permitted`,
+        {
+          retryable: false,
+          httpStatus: 429,
+          details: {
+            status: response.status,
+            final_url: finalTarget.url.toString(),
+            hard_stop: true,
+          },
+        },
+      );
+    }
 
     const maxBytes = req.maxBytes ?? 512 * 1024;
     const rawText = await response.text();

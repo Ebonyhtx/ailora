@@ -42,9 +42,9 @@ Every step ships with sensible defaults and a clear skip/continue path—users n
 - Later on phone (native App / mobile PWA), the user sees the **Attention Ember** dot, taps the Capsule, reads the plain-language summary (*What · Impact · Cost*, script collapsed behind `查看脚本`), completes **OS Biometric step-up (`FaceID / TouchID` on Mobile App)** for `risk_tier = 'high'`, and taps `本次允许`.
 - Execution finishes safely via Host Egress (`idempotency_key` guarded); the ephemeral `ApprovalCard` **dissolves cleanly out of the chat stream** (archiving into the **`请示`** ledger) as Ailora replies in pure prose.
 
-### 2.4 Evening Correction & Receipt Mode (planned)
-- Target: user notices a slight mistake in a reply's assumption and taps a quiet `凭据` chip under Ailora's bubble; a **Receipt Drawer** shows exact cited `claims` with `source_quote`, read URLs, and Run cost/steps.
-- **Not shipped yet**: there is no per-message receipt chip or `cited_claim_ids[]` ledger. Today the user corrects by chatting (“不是周六，是周日，改过来”); Steward writes a new version linked via `supersedes_claim_id` + `claim_versions` (`actor = 'user'`).
+### 2.4 Evening Correction & Receipt Mode (API shipped; no dedicated UI page yet)
+- User notices a slight mistake in a reply's assumption and corrects it in chat (“不是周六，是周日，改过来”); Steward writes a new version linked via `supersedes_claim_id` + `claim_versions` (`actor = 'user'`).
+- **Shipped backend**: replies persist `messages.cited_claim_ids_json` from actually recalled claims; `GET /api/messages/:id/receipt` returns cited claims (`source_quote`, `source_uri`, status/version) plus provenance (run, steps, sources, attachments, approval ids). The UI does not render a per-message receipt chip or drawer yet; add one only with product approval, keeping the literary bubble surface clean.
 
 ---
 
@@ -65,7 +65,7 @@ Every step ships with sensible defaults and a clear skip/continue path—users n
 | **Sandbox / Browser Sidecar Down** | Companion chat, Memory, Host Connectors (Email/RSS/GitHub), SOPs not needing container/CDP | Sandbox/browser steps mark `retryable` or ask user if fallback to lightweight fetch is desired |
 
 - **Overnight Expired Approval**: An unapproved card past TTL expires cleanly out of the active main stream and archives inside **`请示`** (`已过期`); clicking that expired ledger entry triggers `card.expired_interaction` to wake Ailora and issue a fresh `approval_id` card—never silently executing stale grants.
-- **Full Disaster Recovery**: Restore from the shipped `.zip` backup (unencrypted today), or from `litestream restore`, then run `PRAGMA integrity_check`; the orchestrator resumes active `running` Runs from the latest `run_checkpoints`. Encrypted `ailora-archive-v1.tar.zst.enc` archives are planned in `docs/09` P2-8.
+- **Full Disaster Recovery**: Restore from the selective `.zip` backup or an `ailora-enc-v1` encrypted envelope (`format:"encrypted"`, scrypt + AES-256-GCM; passphrase never stored), or from `litestream restore`, then run `PRAGMA integrity_check`; the orchestrator resumes active `running` Runs from the latest `run_checkpoints`. A 24-word recovery kit and `ailora-archive-v1.tar.zst.enc` remain planned (`docs/09` P2-8). Use `POST /internal/admin/drain` (or authenticated `/api/system/drain`) before snapshots when available.
 
 ---
 

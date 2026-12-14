@@ -13,6 +13,7 @@
    - `#chatScroll` renders **ONLY** Ailora bubbles, user bubbles, the seal-chop chapter block, and currently active interactive slips.
    - **Zero** per-message avatars, **zero** persistent copy chips, **zero** per-message timestamps. Desktop fine-pointer bubbles reveal a quiet hover action bar (`复制` / `回复`) that hides while a text selection is active and never intercepts native right-click; touch/pen keep the long-press menu.
    - Once a single-select choice, a multi-select confirmation, a theme pick, or an approval is resolved or expires, the slip dissolves (`opacity` + `translateY`) and leaves only its durable record in the **`请示`** ledger inside the Left Companion Panel. Every ledger entry—approval, card, or pending personality proposal—opens a clean detail view (question/options/answers, decided time, expiry, approval scope/risk, linked task).
+   - **Live browser session card** (`kind = browser_session`): a quiet card in the message stream showing site, state (`正在浏览` / `等你接手` / `已暂停`), and `查看` / `接管` or `交回` / `停止` / `收起`. Dismissing it only hides the slip locally; the session keeps running until explicit `停止`. When the session ends the card collapses to `已结束` and its evidence stays in `足迹`. It is a live-session surface, not an approval/question card.
 2. **Rich Humanistic Serif Craft**  
    A vermilion `笺` seal, a serif date line, and seasonal marginalia crown the conversation. Both voices speak in calm serif prose (`var(--font-serif)`) on cotton paper; Chinese book numerals (`〇一 / 〇二`) appear across `足迹` and `收藏`.
 3. **Character-as-Mark & Static-First + Optional Loop Video (`ADR-0015`)**  
@@ -42,6 +43,7 @@
   - **`足迹`**: `约定` (active scheduled tasks with cadence/next-run; a fired one-shot leaves immediately) on top + dated run tracks below. Runs with a plan show progress (`done/total · current step`). The detail dialog renders the **plan checklist** (`run_plan_steps` statuses: 待开始 / 进行中 / 已完成 / 等你确认 / 未完成 / 已略过) with expandable evidence records and per-worker groups (`worker_label`); old runs without a plan fall back to **`执行记录`**.
   - **`请示`**: the durable request ledger (approvals, answered/expired cards, pending personality proposals); every row is clickable and opens the detail dialog. Pending proposals can be approved or kept as-is from the detail view through the authenticated decision endpoint;
   - **`性格`**: four literary cards `自述` / `心性` / `关于你` / `记忆` backed by `IDENTITY.md` / `SOUL.md` / `USER.md` / `MEMORY.md`; user edits show “已留存” with an undo action, and Ailora’s changes arrive only as diffed proposals in `请示`.
+  - **`浏览`** (narrow viewport `<= 640px` only): a fourth tab beside `足迹` / `请示` / `性格` listing active/history browser sessions; selecting one opens the clean session dialog (status, screenshot, 接管 / 交回 / 停止). Desktop keeps the three tabs and adds no persistent browser entry; the browser extension Side Panel is the desktop companion for extension-tab sessions.
 - **Top-Right Corner**: exactly **two** icons—`翻找` (search) and `设置` (settings).
 
 ### 2.2 Workspaces

@@ -21,6 +21,7 @@ export interface SandboxProcessRunner {
     readonly timeoutMs: number;
     readonly maxOutputBytes: number;
     readonly signal: AbortSignal;
+    readonly stdinText?: string | undefined;
   }): Promise<{
     readonly exitCode: number | null;
     readonly timedOut: boolean;
@@ -45,6 +46,7 @@ export class DockerCliRunner implements SandboxProcessRunner {
     readonly timeoutMs: number;
     readonly maxOutputBytes: number;
     readonly signal: AbortSignal;
+    readonly stdinText?: string | undefined;
   }): Promise<{
     readonly exitCode: number | null;
     readonly timedOut: boolean;
@@ -55,8 +57,12 @@ export class DockerCliRunner implements SandboxProcessRunner {
   }> {
     return new Promise((resolve, reject) => {
       const child = spawn('docker', [...input.dockerArgs], {
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: [input.stdinText !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       });
+      if (input.stdinText !== undefined && child.stdin) {
+        child.stdin.on('error', () => undefined);
+        child.stdin.end(input.stdinText, 'utf8');
+      }
 
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
@@ -206,6 +212,7 @@ export class SandboxBrokerRuntime {
         timeoutMs: request.timeout_ms,
         maxOutputBytes: MAX_SANDBOX_OUTPUT_BYTES,
         signal: abortController.signal,
+        ...(request.stdin_text !== undefined ? { stdinText: request.stdin_text } : {}),
       });
 
       return {

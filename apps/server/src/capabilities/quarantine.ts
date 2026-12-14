@@ -1,4 +1,5 @@
-import { extname, resolve, sep } from 'node:path';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, extname, resolve, sep } from 'node:path';
 import { AiloraError } from '@ailora/protocol';
 import { wrapUntrustedExternalContent } from './http-connector.js';
 
@@ -122,4 +123,36 @@ export function validateQuarantinedArtifact(input: {
       `Quarantined download size ${input.bytesSize} exceeds ${MAX_QUARANTINE_BYTES} byte limit`,
     );
   }
+}
+
+/**
+ * Validates and writes a browser download into the per-run quarantine folder.
+ * Returns the path relative to `dataDir` so it can be shown in Footprint evidence safely.
+ */
+export function saveQuarantinedDownload(input: {
+  readonly dataDir: string;
+  readonly runId: string;
+  readonly filename: string;
+  readonly mimeType: string;
+  readonly content: Buffer;
+}): {
+  readonly filename: string;
+  readonly mime_type: string;
+  readonly bytes: number;
+  readonly quarantine_path: string;
+} {
+  validateQuarantinedArtifact({
+    filename: input.filename,
+    mimeType: input.mimeType,
+    bytesSize: input.content.length,
+  });
+  const fullPath = resolveQuarantinedDownloadPath(input.dataDir, input.runId, input.filename);
+  mkdirSync(dirname(fullPath), { recursive: true });
+  writeFileSync(fullPath, input.content);
+  return {
+    filename: input.filename,
+    mime_type: input.mimeType.split(';')[0]!.trim().toLowerCase(),
+    bytes: input.content.length,
+    quarantine_path: `tasks/${input.runId}/quarantine/${input.filename}`,
+  };
 }

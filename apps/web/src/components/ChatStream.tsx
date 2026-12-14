@@ -61,6 +61,9 @@ export interface ChatStreamProps {
   readonly onOpenAttachment?: ((libraryItemId: string) => void) | undefined;
   readonly onOpenBoard?: ((boardId: string) => void) | undefined;
   readonly onReplyToMessage?: ((quote: MessageQuote) => void) | undefined;
+  readonly onInspectBrowserSession?: ((sessionId: string) => void) | undefined;
+  readonly onBrowserSessionAction?:
+    ((sessionId: string, action: 'takeover' | 'handback' | 'stop') => void) | undefined;
 }
 
 interface ParsedDialogueOrSlip {
@@ -783,6 +786,8 @@ export function ChatStream({
   onOpenAttachment,
   onOpenBoard,
   onReplyToMessage,
+  onInspectBrowserSession,
+  onBrowserSessionAction,
 }: ChatStreamProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -1740,6 +1745,112 @@ export function ChatStream({
 
     if (msg.role === 'card' && parsed.slip) {
       const slip = parsed.slip;
+      if (slip.kind === 'browser_session') {
+        if (slip.status === 'ended' || dismissedIds.has(msg.id)) {
+          return <div key={msg.id} data-message-id={msg.id} style={{ display: 'none' }} />;
+        }
+        const sessionId = slip.session_id;
+        const cardStateLabel =
+          slip.card_state === 'waiting_for_you'
+            ? copy.browserWaiting
+            : slip.card_state === 'paused'
+              ? copy.browserPaused
+              : slip.card_state === 'ended'
+                ? copy.browserEnded
+                : copy.browserBrowsing;
+        return (
+          <div
+            key={msg.id}
+            data-index={index}
+            data-message-id={msg.id}
+            ref={absoluteTop === undefined ? undefined : rowVirtualizer.measureElement}
+            style={wrapperStyle}
+          >
+            <div className="ephemeral-slip browser-session-slip" data-slip-kind="browser_session">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="ailora-serif text-base font-medium truncate">
+                    {slip.title || slip.site || copy.browserDialogTitle}
+                  </div>
+                  <div
+                    className="mt-1 text-xs truncate"
+                    style={{ color: 'var(--ailora-text-muted)' }}
+                  >
+                    {slip.site || slip.url} · {cardStateLabel}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="icon-btn min-w-[32px] min-h-[32px]"
+                  aria-label={copy.browserDismiss}
+                  data-tooltip={copy.browserDismiss}
+                  onClick={() => dismissSoon(msg.id)}
+                >
+                  <X size={14} aria-hidden="true" />
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pt-3">
+                {sessionId ? (
+                  <>
+                    <button
+                      type="button"
+                      className="ailora-hit rounded-xl px-3.5 py-1.5 text-xs font-medium cursor-pointer"
+                      style={{
+                        background: 'var(--ailora-surface-paper)',
+                        border: '1px solid var(--ailora-border-strong)',
+                        color: 'var(--ailora-text-primary)',
+                      }}
+                      onClick={() => onInspectBrowserSession?.(sessionId)}
+                    >
+                      {copy.browserView}
+                    </button>
+                    {slip.card_state === 'waiting_for_you' ? (
+                      <button
+                        type="button"
+                        className="ailora-hit rounded-xl px-3.5 py-1.5 text-xs font-medium cursor-pointer border-0"
+                        style={{
+                          background: 'var(--ailora-accent-seal)',
+                          color: 'var(--ailora-accent-seal-ink)',
+                        }}
+                        onClick={() => onBrowserSessionAction?.(sessionId, 'handback')}
+                      >
+                        {copy.browserHandback}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="ailora-hit rounded-xl px-3.5 py-1.5 text-xs font-medium cursor-pointer border-0"
+                        style={{
+                          background: 'var(--ailora-accent-seal)',
+                          color: 'var(--ailora-accent-seal-ink)',
+                        }}
+                        onClick={() => onBrowserSessionAction?.(sessionId, 'takeover')}
+                      >
+                        {copy.browserTakeover}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="ailora-hit rounded-xl px-3.5 py-1.5 text-xs cursor-pointer"
+                      style={{
+                        background: 'transparent',
+                        border: '1px solid var(--ailora-border-subtle)',
+                        color: 'var(--ailora-text-secondary)',
+                      }}
+                      onClick={() => {
+                        dismissSoon(msg.id);
+                        onBrowserSessionAction?.(sessionId, 'stop');
+                      }}
+                    >
+                      {copy.browserStop}
+                    </button>
+                  </>
+                ) : null}
+              </div>
+            </div>
+          </div>
+        );
+      }
       const questions = normalizeSlipQuestions(slip, locale);
       const showSinglePromptBelowTitle =
         Boolean(slip.prompt) && (questions.length <= 1 || slip.kind === 'approval');

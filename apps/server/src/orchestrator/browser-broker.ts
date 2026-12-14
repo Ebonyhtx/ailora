@@ -1,0 +1,1163 @@
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import {
+  AiloraError,
+  BrowserActionRequestSchema,
+  BrowserSessionRecordSchema,
+  type BrowserActionRequest,
+  type BrowserActionResult,
+  type BrowserProvider,
+  type BrowserSessionOpenInput,
+  type BrowserSessionRecord,
+  type BrowserSnapshot,
+  type BrowserToolBridge,
+} from '@ailora/protocol';
+import {
+  PreapprovalStore,
+  type ApprovalGate,
+  type ConnectorPolicyStore,
+} from '../approval/index.js';
+import {
+  PlaywrightCdpBrowserEngine,
+  type ManagedBrowserEngine,
+  wrapUntrustedExternalContent,
+} from '../capabilities/index.js';
+import type { SandboxBrokerClient } from '../capabilities/index.js';
+import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+import { BrowserExtensionBridge } from './browser-bridge.js';
+
+interface BrowserSessionRow {
+  id: string;
+  run_id: string | null;
+  thread_id: string | null;
+  provider: BrowserProvider;
+  state: BrowserSessionRecord['state'];
+  pause_reason: string | null;
+  url: string;
+  title: string;
+  site: string;
+  allowed_domains_json: string;
+  profile_key: string | null;
+  control_actor: 'agent' | 'user';
+  tab_id: string | null;
+  card_id: string | null;
+  card_message_id: string | null;
+  last_screenshot_path: string | null;
+  last_snapshot_json: string;
+  last_action_json: string;
+  created_at: string;
+  last_activity_at: string;
+  ended_at: string | null;
+  end_reason: string | null;
+  updated_at: string;
+}
+
+export interface BrowserLiveCardCallbacks {
+  create(input: { readonly session: BrowserSessionRecord; readonly threadId: string }): {
+    readonly cardId: string;
+    readonly messageId: string;
+  };
+  update(input: {
+    readonly session: BrowserSessionRecord;
+    readonly cardId: string | null;
+    readonly messageId: string | null;
+  }): void;
+}
+
+export interface BrowserBrokerOptions {
+  readonly db: DatabaseSync;
+  readonly dataDir: string;
+  readonly approvalGate: ApprovalGate;
+  readonly preapprovalStore?: PreapprovalStore | undefined;
+  readonly connectorPolicy: ConnectorPolicyStore;
+  readonly managedEngine?: ManagedBrowserEngine | undefined;
+  readonly sandboxClient?: SandboxBrokerClient | undefined;
+  readonly cdpUrl?: string | undefined;
+  readonly bridge?: BrowserExtensionBridge | undefined;
+  readonly liveCards?: BrowserLiveCardCallbacks | undefined;
+  readonly defaultProvider?: BrowserProvider | undefined;
+  readonly now?: (() => number) | undefined;
+}
+
+const PRIVATE_HOST_RE =
+  /^(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|169\.254\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|\[?::1\]?|.*\.local)$/i;
+
+function parseStringArray(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.map((v) => String(v)) : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseSnapshot(raw: string): BrowserSnapshot | null {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const obj = parsed as Record<string, unknown>;
+    if (typeof obj['url'] !== 'string' || typeof obj['title'] !== 'string') return null;
+    return {
+      url: obj['url'],
+      title: obj['title'],
+      text: typeof obj['text'] === 'string' ? obj['text'] : '',
+      is_login_page: obj['is_login_page'] === true,
+      has_captcha: obj['has_captcha'] === true,
+      looks_like_payment: obj['looks_like_payment'] === true,
+      ...(typeof obj['payment_merchant'] === 'string'
+        ? { payment_merchant: obj['payment_merchant'] }
+        : {}),
+      ...(typeof obj['payment_amount_usd'] === 'number'
+        ? { payment_amount_usd: obj['payment_amount_usd'] }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function rowToSession(row: BrowserSessionRow): BrowserSessionRecord {
+  return BrowserSessionRecordSchema.parse({
+    id: row.id,
+    run_id: row.run_id,
+    thread_id: row.thread_id,
+    provider: row.provider,
+    state: row.state,
+    pause_reason: row.pause_reason,
+    url: row.url,
+    title: row.title,
+    site: row.site,
+    allowed_domains: parseStringArray(row.allowed_domains_json),
+    profile_key: row.profile_key,
+    control_actor: row.control_actor,
+    tab_id: row.tab_id,
+    card_id: row.card_id,
+    card_message_id: row.card_message_id,
+    last_screenshot_path: row.last_screenshot_path,
+    created_at: row.created_at,
+    last_activity_at: row.last_activity_at,
+    ended_at: row.ended_at,
+    end_reason: row.end_reason,
+    updated_at: row.updated_at,
+  });
+}
+
+function siteFromUrl(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+export function isPrivateOrLocalUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return true;
+    const host = u.hostname.toLowerCase();
+    return PRIVATE_HOST_RE.test(host) || host.endsWith('.internal') || host.endsWith('.localhost');
+  } catch {
+    return true;
+  }
+}
+
+function hostMatchesAllowedDomains(host: string, allowed: readonly string[]): boolean {
+  if (allowed.length === 0) return true;
+  const cleanHost = host.toLowerCase();
+  return allowed.some((raw) => {
+    const domain = raw.toLowerCase().trim();
+    return cleanDomainMatches(cleanHost, domain);
+  });
+}
+
+function cleanDomainMatches(host: string, domain: string): boolean {
+  return host === domain || host.endsWith(`.${domain}`);
+}
+
+const MAX_SNAPSHOT_TEXT_CHARS = 12_000;
+
+function ensureUntrustedText(snapshot: BrowserSnapshot): BrowserSnapshot {
+  const inner = snapshot.text.startsWith('<external_data')
+    ? snapshot.text
+        .replace(/^<external_data\b[^>]*>\r?\n?/, '')
+        .replace(/\r?\n?<\/external_data>(?:_escaped)?$/, '')
+    : snapshot.text;
+  const bounded =
+    inner.length > MAX_SNAPSHOT_TEXT_CHARS ? inner.slice(0, MAX_SNAPSHOT_TEXT_CHARS) : inner;
+  return { ...snapshot, text: wrapUntrustedExternalContent(snapshot.url, bounded) };
+}
+
+/**
+ * One BrowserBroker for every surface (`ADR-0023`): managed Chromium sidecar, desktop MV3
+ * extension tabs, mobile remote viewing/takeover, and local/WSL bridge. Sessions own a
+ * persisted lease, the takeover state machine, download quarantine, 429 hard stops, and
+ * purchase pre-approval/fresh-confirmation checks.
+ */
+export class BrowserBroker implements BrowserToolBridge {
+  private readonly engine: ManagedBrowserEngine;
+  readonly bridge: BrowserExtensionBridge;
+  private readonly preapprovalStore: PreapprovalStore;
+
+  constructor(private readonly options: BrowserBrokerOptions) {
+    this.engine = options.managedEngine ?? new PlaywrightCdpBrowserEngine();
+    this.bridge = options.bridge ?? new BrowserExtensionBridge(options.db);
+    this.preapprovalStore = options.preapprovalStore ?? new PreapprovalStore(options.db);
+  }
+
+  private nowMs(): number {
+    return this.options.now?.() ?? Date.now();
+  }
+
+  private getRow(sessionId: string): BrowserSessionRow | null {
+    const row = this.options.db
+      .prepare('SELECT * FROM browser_sessions WHERE id = ?')
+      .get(sessionId) as BrowserSessionRow | undefined;
+    return row ?? null;
+  }
+
+  private requireRow(sessionId: string): BrowserSessionRow {
+    const row = this.getRow(sessionId);
+    if (!row) throw new AiloraError('ERR_NOT_FOUND', `Browser session "${sessionId}" not found`);
+    return row;
+  }
+
+  getSession(sessionId: string): BrowserSessionRecord | null {
+    const row = this.getRow(sessionId);
+    return row ? rowToSession(row) : null;
+  }
+
+  listSessions(activeOnly = false): readonly BrowserSessionRecord[] {
+    const rows = (activeOnly
+      ? this.options.db
+          .prepare(
+            "SELECT * FROM browser_sessions WHERE state != 'closed' ORDER BY updated_at DESC",
+          )
+          .all()
+      : this.options.db
+          .prepare('SELECT * FROM browser_sessions ORDER BY updated_at DESC LIMIT 200')
+          .all()) as unknown as BrowserSessionRow[];
+    return rows.map(rowToSession);
+  }
+
+  listEvents(sessionId: string, limit = 100): readonly Record<string, unknown>[] {
+    this.requireRow(sessionId);
+    return this.options.db
+      .prepare(
+        `SELECT * FROM browser_session_events WHERE session_id = ?
+         ORDER BY rowid DESC LIMIT ?`,
+      )
+      .all(sessionId, Math.min(Math.max(limit, 1), 500)) as unknown as Record<string, unknown>[];
+  }
+
+  private recordEvent(
+    sessionId: string,
+    actor: 'agent' | 'user' | 'system',
+    action: string,
+    url: string | null,
+    ok: boolean,
+    detail: Record<string, unknown>,
+    nowIso: string,
+  ): void {
+    this.options.db
+      .prepare(
+        `INSERT INTO browser_session_events (id, session_id, actor, action, url, ok, detail_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        `bev_${randomUUID().slice(0, 12)}`,
+        sessionId,
+        actor,
+        action,
+        url,
+        ok ? 1 : 0,
+        JSON.stringify(detail),
+        nowIso,
+      );
+  }
+
+  private emitUpdate(
+    row: BrowserSessionRow,
+    action: string,
+    detail: Record<string, unknown> = {},
+    nowIso = new Date(this.nowMs()).toISOString(),
+  ): BrowserSessionRecord {
+    const session = rowToSession(row);
+    appendEventLog(this.options.db, {
+      eventType: 'browser.session.updated',
+      entityType: 'browser_session',
+      entityId: session.id,
+      payload: {
+        session_id: session.id,
+        run_id: session.run_id,
+        thread_id: session.thread_id,
+        provider: session.provider,
+        state: session.state,
+        pause_reason: session.pause_reason,
+        url: session.url,
+        title: session.title,
+        site: session.site,
+        card_id: session.card_id,
+        card_message_id: session.card_message_id,
+        action,
+        ...detail,
+      },
+      createdAt: nowIso,
+    });
+    this.options.liveCards?.update({
+      session,
+      cardId: session.card_id,
+      messageId: session.card_message_id,
+    });
+    return session;
+  }
+
+  private updateSessionRow(
+    sessionId: string,
+    fields: Partial<{
+      state: BrowserSessionRecord['state'];
+      pause_reason: string | null;
+      url: string;
+      title: string;
+      site: string;
+      control_actor: 'agent' | 'user';
+      card_id: string | null;
+      card_message_id: string | null;
+      last_screenshot_path: string | null;
+      last_snapshot_json: string;
+      last_action_json: string;
+      lease_owner: string | null;
+      ended_at: string | null;
+      end_reason: string | null;
+    }>,
+    nowIso: string,
+  ): BrowserSessionRow {
+    const sets: string[] = ['last_activity_at = ?', 'updated_at = ?'];
+    const values: Array<string | number | null> = [nowIso, nowIso];
+    for (const [key, value] of Object.entries(fields)) {
+      sets.push(`${key} = ?`);
+      values.push(value ?? null);
+    }
+    values.push(sessionId);
+    withImmediateTx(this.options.db, () => {
+      this.options.db
+        .prepare(`UPDATE browser_sessions SET ${sets.join(', ')} WHERE id = ?`)
+        .run(...values);
+    });
+    return this.requireRow(sessionId);
+  }
+
+  async openSession(input: BrowserSessionOpenInput): Promise<BrowserSessionRecord> {
+    const policy = this.options.connectorPolicy.assertNotDenied('browser');
+    const provider: BrowserProvider =
+      input.provider ?? this.options.defaultProvider ?? 'server-headless';
+    const nowMs = this.nowMs();
+    const nowIso = new Date(nowMs).toISOString();
+    const tabId = input.tabId ?? null;
+    let origin = '';
+    if (provider === 'extension-tab') {
+      if (!tabId) {
+        throw new AiloraError('ERR_VALIDATION', 'extension-tab sessions require a granted tab_id');
+      }
+      const grant = this.bridge.listActiveGrants().find((g) => g.tab_id === tabId);
+      if (!grant) {
+        throw new AiloraError(
+          'ERR_BROWSER_BRIDGE_UNAVAILABLE',
+          `Tab "${tabId}" has not been granted by the browser extension`,
+        );
+      }
+      origin = grant.origin;
+    }
+    const allowedDomains = [...(input.allowedDomains ?? [])];
+    if (provider === 'extension-tab' && origin) {
+      const host = siteFromUrl(origin);
+      if (host && !allowedDomains.includes(host)) allowedDomains.push(host);
+    }
+    const sessionId = `brs_${randomUUID().slice(0, 12)}`;
+    const leaseOwner = `browser:${sessionId}`;
+    this.options.db
+      .prepare(
+        `INSERT INTO browser_sessions (
+           id, run_id, thread_id, provider, state, pause_reason, url, title, site,
+           allowed_domains_json, profile_key, control_actor, tab_id, lease_owner, card_id, card_message_id,
+           last_screenshot_path, last_snapshot_json, last_action_json,
+           created_at, last_activity_at, ended_at, end_reason, updated_at
+         ) VALUES (?, ?, ?, ?, 'starting', NULL, 'about:blank', ?, ?, ?, ?, 'agent', ?, ?, NULL, NULL, NULL, '{}', '{}', ?, ?, NULL, NULL, ?)`,
+      )
+      .run(
+        sessionId,
+        input.runId,
+        input.threadId ?? null,
+        provider,
+        provider === 'extension-tab' ? origin : '',
+        provider === 'extension-tab' ? siteFromUrl(origin) : '',
+        JSON.stringify(allowedDomains),
+        input.profileKey ?? null,
+        tabId,
+        leaseOwner,
+        nowIso,
+        nowIso,
+        nowIso,
+      );
+    this.recordEvent(sessionId, 'system', 'open', null, true, { provider }, nowIso);
+
+    try {
+      if (provider !== 'extension-tab') {
+        if (this.options.sandboxClient) {
+          await this.options.sandboxClient.acquireBrowser(leaseOwner);
+        }
+        await this.engine.open({
+          sessionId,
+          runId: input.runId,
+          dataDir: this.options.dataDir,
+          cdpUrl: this.options.cdpUrl ?? '',
+          ...(input.profileKey ? { profileKey: input.profileKey } : {}),
+          ...(allowedDomains.length > 0 ? { allowedDomains } : {}),
+          onDownload: (download) => {
+            const dlIso = new Date(this.nowMs()).toISOString();
+            this.recordEvent(
+              sessionId,
+              'agent',
+              'download',
+              this.getRow(sessionId)?.url ?? null,
+              true,
+              { ...download },
+              dlIso,
+            );
+          },
+        });
+      }
+      let row = this.updateSessionRow(
+        sessionId,
+        {
+          state: 'agent_control',
+          ...(provider === 'extension-tab' ? { title: origin, site: siteFromUrl(origin) } : {}),
+        },
+        nowIso,
+      );
+      if (input.threadId && this.options.liveCards) {
+        const created = this.options.liveCards.create({
+          session: rowToSession(row),
+          threadId: input.threadId,
+        });
+        row = this.updateSessionRow(
+          sessionId,
+          { card_id: created.cardId, card_message_id: created.messageId },
+          nowIso,
+        );
+      }
+      const session = this.emitUpdate(row, 'open', { provider, policy }, nowIso);
+      if (input.url) {
+        const navResult = await this.performAction({
+          session_id: sessionId,
+          action: 'navigate',
+          url: input.url,
+        });
+        return navResult.session;
+      }
+      return session;
+    } catch (err) {
+      const failIso = new Date(this.nowMs()).toISOString();
+      const reason = err instanceof Error ? err.message.slice(0, 240) : 'open failed';
+      this.updateSessionRow(
+        sessionId,
+        {
+          state: 'closed',
+          lease_owner: null,
+          ended_at: failIso,
+          end_reason: 'open_failed',
+          last_action_json: JSON.stringify({ error: reason }),
+        },
+        failIso,
+      );
+      this.recordEvent(sessionId, 'system', 'open_failed', null, false, { error: reason }, failIso);
+      if (provider !== 'extension-tab') {
+        await this.engine.close(sessionId).catch(() => undefined);
+        if (this.options.sandboxClient) {
+          await this.options.sandboxClient.releaseBrowser(leaseOwner).catch(() => undefined);
+        }
+      }
+      throw err;
+    }
+  }
+
+  private assertUrlAllowed(session: BrowserSessionRow, rawUrl: string): string {
+    if (isPrivateOrLocalUrl(rawUrl)) {
+      throw new AiloraError(
+        'ERR_SSRF_BLOCKED',
+        'Browser navigation to private/local URLs is blocked',
+      );
+    }
+    const url = new URL(rawUrl);
+    const host = url.hostname.toLowerCase();
+    const allowed = parseStringArray(session.allowed_domains_json);
+    if (!hostMatchesAllowedDomains(host, allowed)) {
+      throw new AiloraError(
+        'ERR_SSRF_BLOCKED',
+        `Browser navigation to "${host}" is outside allowed_domains`,
+        { details: { allowed_domains: allowed } },
+      );
+    }
+    return url.toString();
+  }
+
+  private applySnapshot(
+    sessionId: string,
+    snapshot: BrowserSnapshot,
+    nowIso: string,
+  ): { row: BrowserSessionRow; pausedReason: string | null } {
+    if (snapshot.url && snapshot.url !== 'about:blank' && isPrivateOrLocalUrl(snapshot.url)) {
+      throw new AiloraError(
+        'ERR_SSRF_BLOCKED',
+        'Browser snapshot URL resolved to a private/local address',
+        { details: { url: snapshot.url } },
+      );
+    }
+    const safeSnapshot = ensureUntrustedText(snapshot);
+    const row = this.requireRow(sessionId);
+    let pauseReason: string | null = null;
+    let state = row.state;
+    if (safeSnapshot.has_captcha) {
+      state = 'paused';
+      pauseReason = 'captcha';
+    } else if (safeSnapshot.is_login_page) {
+      state = 'paused';
+      pauseReason = 'login';
+    }
+    const updated = this.updateSessionRow(
+      sessionId,
+      {
+        state,
+        pause_reason: pauseReason,
+        url: safeSnapshot.url,
+        title: safeSnapshot.title,
+        site: siteFromUrl(safeSnapshot.url) || row.site,
+        last_snapshot_json: JSON.stringify(safeSnapshot),
+      },
+      nowIso,
+    );
+    return { row: updated, pausedReason: pauseReason };
+  }
+
+  private async verifyActionApproval(
+    session: BrowserSessionRow,
+    input: BrowserActionRequest,
+    action: 'click' | 'type',
+    policy: 'allow' | 'ask' | 'deny',
+    actor: 'agent' | 'user',
+  ): Promise<void> {
+    const snapshot = parseSnapshot(session.last_snapshot_json);
+    const paymentIntent =
+      snapshot?.looks_like_payment === true || this.looksLikePaymentUrl(session.url);
+    const runId = session.run_id ?? 'browser';
+    if (paymentIntent) {
+      const merchant = snapshot?.payment_merchant ?? siteFromUrl(session.url) ?? session.site;
+      const destination = session.site || siteFromUrl(session.url);
+      const pre = this.preapprovalStore.assertPaymentPreapproval({
+        connector: 'browser',
+        destination,
+        use_case: 'browser_purchase',
+        merchant,
+        ...(snapshot?.payment_amount_usd !== undefined
+          ? { amountUsd: snapshot.payment_amount_usd }
+          : {}),
+        ...(input.preapproval_id ? { preapprovalId: input.preapproval_id } : {}),
+        nowMs: this.nowMs(),
+      });
+      if (!input.approval_id) {
+        throw new AiloraError(
+          'ERR_APPROVAL_REQUIRED',
+          'Fresh once payment confirmation is required at checkout',
+          {
+            details: {
+              fresh_payment_confirmation_required: true,
+              preapproval_id: pre.preapproval.id,
+              use_case: 'browser_purchase',
+              merchant,
+            },
+          },
+        );
+      }
+      const approval = this.options.approvalGate.getById(input.approval_id);
+      if (!approval) {
+        throw new AiloraError('ERR_APPROVAL_REQUIRED', 'Payment approval not found');
+      }
+      if (approval.scope !== 'once') {
+        throw new AiloraError(
+          'ERR_APPROVAL_HIGH_RISK_SCOPE',
+          'Payments require a fresh once confirmation only',
+        );
+      }
+      const decidedAt = Date.parse(approval.decided_at ?? approval.created_at);
+      if (!Number.isFinite(decidedAt) || this.nowMs() - decidedAt > 15 * 60 * 1000) {
+        throw new AiloraError(
+          'ERR_APPROVAL_EXPIRED',
+          'Payment confirmation must be fresh (within 15 minutes)',
+        );
+      }
+      this.options.approvalGate.verifyAndConsumeGrant(input.approval_id, {
+        connector: 'browser',
+        destination,
+        use_case: 'browser_purchase',
+        run_id: runId,
+        actor: 'orchestrator:browser-broker',
+      });
+      return;
+    }
+
+    if (policy === 'ask' && actor === 'agent') {
+      if (!input.approval_id) {
+        throw new AiloraError(
+          'ERR_APPROVAL_REQUIRED',
+          `Browser action "${action}" requires approval under connector policy "ask"`,
+          { details: { connector: 'browser', destination: session.site, action } },
+        );
+      }
+      this.options.approvalGate.verifyAndConsumeGrant(input.approval_id, {
+        connector: 'browser',
+        destination: session.site,
+        use_case: `browser_${action}`,
+        run_id: runId,
+        actor: 'orchestrator:browser-broker',
+      });
+    }
+  }
+
+  private looksLikePaymentUrl(rawUrl: string): boolean {
+    try {
+      return /(?:^|\/)(?:checkout|payment|pay|billing|order\/confirm|cart)(?:\/|$|\?)/i.test(
+        new URL(rawUrl).pathname,
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private saveScreenshot(session: BrowserSessionRow, data: Buffer, nowIso: string): string {
+    const runSegment = (session.run_id ?? 'browser').replace(/[^a-zA-Z0-9_-]/g, '');
+    const relPath = `tasks/${runSegment}/browser/${session.id}.png`;
+    const fullPath = join(
+      this.options.dataDir,
+      'tasks',
+      runSegment,
+      'browser',
+      `${session.id}.png`,
+    );
+    mkdirSync(join(this.options.dataDir, 'tasks', runSegment, 'browser'), { recursive: true });
+    writeFileSync(fullPath, data);
+    this.updateSessionRow(session.id, { last_screenshot_path: relPath }, nowIso);
+    return relPath;
+  }
+
+  private async performManagedAction(
+    session: BrowserSessionRow,
+    input: BrowserActionRequest,
+    nowIso: string,
+  ): Promise<{
+    result: BrowserActionResult;
+    pauseReason?: string | null;
+  }> {
+    const sessionId = session.id;
+    let snapshot: BrowserSnapshot | null = null;
+    let extra: Partial<BrowserActionResult> = {};
+    switch (input.action) {
+      case 'navigate': {
+        if (!input.url) throw new AiloraError('ERR_VALIDATION', 'navigate requires url');
+        const safeUrl = this.assertUrlAllowed(session, input.url);
+        try {
+          const nav = await this.engine.navigate(sessionId, safeUrl);
+          if (nav.url && nav.url !== 'about:blank') {
+            this.assertUrlAllowed(session, nav.url);
+          }
+          snapshot = nav.snapshot;
+          extra = { url: nav.url, title: nav.title };
+        } catch (err) {
+          if (err instanceof AiloraError && err.code === 'ERR_SSRF_BLOCKED') {
+            const blocked = this.updateSessionRow(
+              sessionId,
+              { state: 'paused', pause_reason: 'navigation_blocked' },
+              nowIso,
+            );
+            this.recordEvent(
+              sessionId,
+              'agent',
+              'navigate',
+              safeUrl,
+              false,
+              { blocked: true, error: err.message },
+              nowIso,
+            );
+            const updated = this.emitUpdate(
+              blocked,
+              'navigation_blocked',
+              { pause_reason: 'navigation_blocked' },
+              nowIso,
+            );
+            return {
+              result: {
+                ok: false,
+                session: updated,
+                needs_takeover: true,
+                reason: 'navigation_blocked',
+                error: err.message,
+              },
+              pauseReason: 'navigation_blocked',
+            };
+          }
+          if (err instanceof AiloraError && err.code === 'ERR_CONNECTOR_RATE_LIMITED') {
+            const stopped = this.updateSessionRow(
+              sessionId,
+              { state: 'paused', pause_reason: 'rate_limited' },
+              nowIso,
+            );
+            this.recordEvent(
+              sessionId,
+              'agent',
+              'navigate',
+              safeUrl,
+              false,
+              { hard_stop: true, reason: 'rate_limited' },
+              nowIso,
+            );
+            const updated = this.emitUpdate(stopped, 'rate_limited', { hard_stop: true }, nowIso);
+            return {
+              result: {
+                ok: false,
+                session: updated,
+                hard_stop: true,
+                reason: 'rate_limited',
+                error: err.message,
+              },
+              pauseReason: 'rate_limited',
+            };
+          }
+          throw err;
+        }
+        break;
+      }
+      case 'snapshot':
+        snapshot = await this.engine.snapshot(sessionId);
+        break;
+      case 'click': {
+        if (!input.selector) throw new AiloraError('ERR_VALIDATION', 'click requires selector');
+        snapshot = await this.engine.click(sessionId, input.selector);
+        break;
+      }
+      case 'type':
+        snapshot = await this.engine.type(sessionId, input.text ?? '', input.selector);
+        break;
+      case 'scroll':
+        snapshot = await this.engine.scroll(sessionId, input.direction ?? 'down');
+        break;
+      case 'screenshot': {
+        const shot = await this.engine.screenshot(sessionId);
+        const relPath = this.saveScreenshot(session, shot.data, nowIso);
+        const current = this.requireRow(sessionId);
+        const updated = this.emitUpdate(
+          current,
+          'screenshot',
+          { screenshot_path: relPath },
+          nowIso,
+        );
+        return {
+          result: {
+            ok: true,
+            session: updated,
+            screenshot_path: relPath,
+            screenshot_b64: shot.data.toString('base64'),
+          },
+        };
+      }
+      default:
+        throw new AiloraError('ERR_VALIDATION', `Unsupported browser action "${input.action}"`);
+    }
+
+    const applied = this.applySnapshot(sessionId, snapshot, nowIso);
+    const updated = this.emitUpdate(
+      applied.row,
+      input.action,
+      {
+        ...(extra.url ? { url: extra.url } : {}),
+        ...(applied.pausedReason ? { pause_reason: applied.pausedReason } : {}),
+      },
+      nowIso,
+    );
+    const safeSnapshot = parseSnapshot(applied.row.last_snapshot_json) ?? snapshot;
+    return {
+      result: {
+        ok: true,
+        session: updated,
+        url: safeSnapshot.url,
+        title: safeSnapshot.title,
+        text: safeSnapshot.text,
+        ...(applied.pausedReason ? { needs_takeover: true, reason: applied.pausedReason } : {}),
+      },
+      pauseReason: applied.pausedReason,
+    };
+  }
+
+  private recordFootprint(session: BrowserSessionRow, reason: string, nowIso: string): void {
+    if (!session.run_id) return;
+    const runRow = this.options.db
+      .prepare('SELECT id FROM runs WHERE id = ?')
+      .get(session.run_id) as { id: string } | undefined;
+    if (!runRow) return;
+    const maxRow = this.options.db
+      .prepare('SELECT COALESCE(MAX(step_index), -1) AS max_idx FROM run_steps WHERE run_id = ?')
+      .get(session.run_id) as { max_idx: number };
+    const events = this.options.db
+      .prepare('SELECT COUNT(*) AS cnt FROM browser_session_events WHERE session_id = ?')
+      .get(session.id) as { cnt: number };
+    const detail = [
+      `结束了网页会话 **${session.title || session.url}**（${session.site || session.url}）。`,
+      session.last_screenshot_path ? `最近截图：\`${session.last_screenshot_path}\`` : '',
+      `操作记录 ${events.cnt} 条 · 结束原因：${reason}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    try {
+      this.options.db
+        .prepare(
+          `INSERT OR IGNORE INTO run_steps (
+             id, run_id, step_index, name, capability, status, idempotency_key,
+             started_at, finished_at, detail_md, meta_json, tool_name
+           ) VALUES (?, ?, ?, ?, 'worker.browser', 'succeeded', ?, ?, ?, ?, ?, 'browser')`,
+        )
+        .run(
+          `rstep_${randomUUID().slice(0, 12)}`,
+          session.run_id,
+          maxRow.max_idx + 1,
+          `浏览结束：${session.title || session.site || '网页会话'}`,
+          `browser_close:${session.id}`,
+          session.created_at,
+          nowIso,
+          detail,
+          JSON.stringify({
+            session_id: session.id,
+            url: session.url,
+            site: session.site,
+            end_reason: reason,
+          }),
+        );
+    } catch {
+      // Footprint projection is best-effort; session close must still succeed.
+    }
+  }
+
+  async closeSession(
+    sessionId: string,
+    reason = 'user_stopped',
+    actor: 'agent' | 'user' | 'system' = 'user',
+  ): Promise<BrowserSessionRecord> {
+    const row = this.requireRow(sessionId);
+    if (row.state === 'closed') return rowToSession(row);
+    const nowIso = new Date(this.nowMs()).toISOString();
+    try {
+      if (row.provider !== 'extension-tab') {
+        await this.engine.close(sessionId);
+        if (this.options.sandboxClient) {
+          await this.options.sandboxClient
+            .releaseBrowser(`browser:${sessionId}`)
+            .catch(() => undefined);
+        }
+      }
+    } catch {
+      // Still mark session closed and release lease idempotently.
+    }
+    const closed = this.updateSessionRow(
+      sessionId,
+      {
+        state: 'closed',
+        pause_reason: null,
+        control_actor: 'agent',
+        lease_owner: null,
+        ended_at: nowIso,
+        end_reason: reason,
+      },
+      nowIso,
+    );
+    this.recordEvent(sessionId, actor, 'close', closed.url, true, { reason }, nowIso);
+    this.recordFootprint(closed, reason, nowIso);
+    appendAuditLog(this.options.db, {
+      actor: `browser:${actor}`,
+      plane: 'orchestrator',
+      action: 'browser.session.closed',
+      targetRef: sessionId,
+      metadata: { run_id: closed.run_id, reason, site: closed.site },
+      timestamp: nowIso,
+    });
+    const session = this.emitUpdate(closed, 'close', { reason }, nowIso);
+    return session;
+  }
+
+  async performAction(
+    rawInput: BrowserActionRequest & { readonly actor?: 'agent' | 'user' | undefined },
+  ): Promise<BrowserActionResult> {
+    const { actor: rawActor, ...actionInput } = rawInput;
+    const parsed = BrowserActionRequestSchema.safeParse(actionInput);
+    if (!parsed.success) {
+      throw new AiloraError('ERR_VALIDATION', 'Invalid browser action payload', {
+        details: { issues: parsed.error.issues },
+      });
+    }
+    const input = parsed.data;
+    const actor = rawActor ?? 'agent';
+    const row = this.requireRow(input.session_id);
+    const nowMs = this.nowMs();
+    const nowIso = new Date(nowMs).toISOString();
+    if (input.action === 'close') {
+      const session = await this.closeSession(input.session_id, 'closed_by_action', actor);
+      return { ok: true, session };
+    }
+    if (row.state === 'closed') {
+      throw new AiloraError('ERR_CONFLICT', `Browser session "${row.id}" is already closed`);
+    }
+    if (row.pause_reason === 'rate_limited') {
+      throw new AiloraError(
+        'ERR_CONNECTOR_RATE_LIMITED',
+        'Browser session is hard-stopped after rate limiting; close it instead of bypassing',
+        { retryable: false, httpStatus: 429 },
+      );
+    }
+    if (input.action === 'takeover') {
+      const updated = this.updateSessionRow(
+        row.id,
+        { state: 'user_takeover', control_actor: 'user' },
+        nowIso,
+      );
+      this.recordEvent(row.id, actor, 'takeover', updated.url, true, {}, nowIso);
+      const session = this.emitUpdate(updated, 'takeover', {}, nowIso);
+      return { ok: true, session, needs_takeover: true };
+    }
+    if (input.action === 'handback') {
+      if (row.pause_reason === 'rate_limited') {
+        throw new AiloraError(
+          'ERR_CONNECTOR_RATE_LIMITED',
+          'Browser session is hard-stopped after rate limiting; close it instead of bypassing',
+          { retryable: false, httpStatus: 429 },
+        );
+      }
+      if (row.provider === 'extension-tab') {
+        const result = await this.bridge.dispatchAction({
+          tabId: row.tab_id ?? '',
+          action: 'snapshot',
+        });
+        const snapshot = this.snapshotFromBridgeResult(row, result);
+        const applied = this.applySnapshot(row.id, snapshot, nowIso);
+        if (applied.pausedReason) {
+          this.recordEvent(
+            row.id,
+            'user',
+            'handback',
+            snapshot.url,
+            false,
+            { reason: applied.pausedReason },
+            nowIso,
+          );
+          const session = this.emitUpdate(
+            applied.row,
+            'handback',
+            { pause_reason: applied.pausedReason },
+            nowIso,
+          );
+          return {
+            ok: false,
+            session,
+            needs_takeover: true,
+            reason: applied.pausedReason,
+            error: 'Page still needs user takeover after handback',
+          };
+        }
+        const ready = this.updateSessionRow(
+          row.id,
+          { state: 'agent_control', control_actor: 'agent', pause_reason: null },
+          nowIso,
+        );
+        this.recordEvent(row.id, 'user', 'handback', snapshot.url, true, {}, nowIso);
+        const session = this.emitUpdate(ready, 'handback', {}, nowIso);
+        const safe = parseSnapshot(ready.last_snapshot_json) ?? snapshot;
+        return { ok: true, session, url: safe.url, title: safe.title, text: safe.text };
+      }
+      const snapshot = await this.engine.handback(row.id);
+      const applied = this.applySnapshot(row.id, snapshot, nowIso);
+      if (applied.pausedReason) {
+        this.recordEvent(
+          row.id,
+          'user',
+          'handback',
+          snapshot.url,
+          false,
+          { reason: applied.pausedReason },
+          nowIso,
+        );
+        const session = this.emitUpdate(
+          applied.row,
+          'handback',
+          { pause_reason: applied.pausedReason },
+          nowIso,
+        );
+        return {
+          ok: false,
+          session,
+          needs_takeover: true,
+          reason: applied.pausedReason,
+          error: 'Page still needs user takeover after handback',
+        };
+      }
+      const ready = this.updateSessionRow(
+        row.id,
+        { state: 'agent_control', control_actor: 'agent', pause_reason: null },
+        nowIso,
+      );
+      this.recordEvent(row.id, 'user', 'handback', snapshot.url, true, {}, nowIso);
+      const session = this.emitUpdate(ready, 'handback', {}, nowIso);
+      const safe = parseSnapshot(ready.last_snapshot_json) ?? snapshot;
+      return { ok: true, session, url: safe.url, title: safe.title, text: safe.text };
+    }
+
+    const policy = this.options.connectorPolicy.assertNotDenied('browser');
+    if (actor === 'agent' && row.state === 'user_takeover') {
+      throw new AiloraError(
+        'ERR_BROWSER_TAKEOVER_REQUIRED',
+        'The user currently controls this browser session; wait for handback',
+      );
+    }
+    if (row.state === 'paused') {
+      if (row.pause_reason === 'rate_limited') {
+        throw new AiloraError(
+          'ERR_CONNECTOR_RATE_LIMITED',
+          'Browser session is hard-stopped after rate limiting; no retry/bypass is permitted',
+          { retryable: false, httpStatus: 429 },
+        );
+      }
+      throw new AiloraError(
+        'ERR_BROWSER_TAKEOVER_REQUIRED',
+        `Browser session is waiting for user takeover (${row.pause_reason ?? 'intervention'})`,
+      );
+    }
+    if (input.action === 'navigate') {
+      if (!input.url) throw new AiloraError('ERR_VALIDATION', 'navigate requires url');
+      this.assertUrlAllowed(row, input.url);
+    }
+    if (input.action === 'click' || input.action === 'type') {
+      await this.verifyActionApproval(row, input, input.action, policy, actor);
+    }
+    if (row.provider === 'extension-tab') {
+      const result = await this.runExtensionAction(row, input, nowIso);
+      return result;
+    }
+    const { result } = await this.performManagedAction(row, input, nowIso);
+    this.recordEvent(
+      row.id,
+      actor,
+      input.action,
+      result.session.url,
+      result.ok,
+      result.error ? { error: result.error } : {},
+      nowIso,
+    );
+    return result;
+  }
+
+  private snapshotFromBridgeResult(
+    session: BrowserSessionRow,
+    raw: Record<string, unknown>,
+  ): BrowserSnapshot {
+    return {
+      url: typeof raw['url'] === 'string' && raw['url'] ? raw['url'] : session.url,
+      title: typeof raw['title'] === 'string' ? raw['title'] : session.title,
+      text:
+        typeof raw['text'] === 'string'
+          ? wrapUntrustedExternalContent(
+              typeof raw['url'] === 'string' ? raw['url'] : session.url,
+              raw['text'].slice(0, 12_000),
+            )
+          : '',
+      is_login_page: raw['is_login_page'] === true,
+      has_captcha: raw['has_captcha'] === true,
+      looks_like_payment: raw['looks_like_payment'] === true,
+      ...(typeof raw['payment_merchant'] === 'string'
+        ? { payment_merchant: raw['payment_merchant'] }
+        : {}),
+      ...(typeof raw['payment_amount_usd'] === 'number'
+        ? { payment_amount_usd: raw['payment_amount_usd'] }
+        : {}),
+    };
+  }
+
+  private async runExtensionAction(
+    session: BrowserSessionRow,
+    input: BrowserActionRequest,
+    nowIso: string,
+  ): Promise<BrowserActionResult> {
+    let raw: Record<string, unknown>;
+    try {
+      raw = await this.bridge.dispatchAction({
+        tabId: session.tab_id ?? '',
+        action: input.action,
+        ...(input.url ? { url: input.url } : {}),
+        ...(input.selector ? { selector: input.selector } : {}),
+        ...(input.text ? { text: input.text } : {}),
+        ...(input.direction ? { direction: input.direction } : {}),
+      });
+    } catch (err) {
+      if (err instanceof AiloraError && err.code === 'ERR_CONNECTOR_RATE_LIMITED') {
+        const stopped = this.updateSessionRow(
+          session.id,
+          { state: 'paused', pause_reason: 'rate_limited' },
+          nowIso,
+        );
+        this.recordEvent(
+          session.id,
+          'agent',
+          input.action,
+          session.url,
+          false,
+          { hard_stop: true },
+          nowIso,
+        );
+        const updated = this.emitUpdate(stopped, 'rate_limited', { hard_stop: true }, nowIso);
+        return {
+          ok: false,
+          session: updated,
+          hard_stop: true,
+          reason: 'rate_limited',
+          error: err.message,
+        };
+      }
+      throw err;
+    }
+    if (input.action === 'screenshot' && typeof raw['screenshot_b64'] === 'string') {
+      const data = Buffer.from(raw['screenshot_b64'], 'base64');
+      const relPath = this.saveScreenshot(session, data, nowIso);
+      const current = this.requireRow(session.id);
+      const updated = this.emitUpdate(current, 'screenshot', { screenshot_path: relPath }, nowIso);
+      this.recordEvent(session.id, 'agent', 'screenshot', current.url, true, {}, nowIso);
+      return {
+        ok: true,
+        session: updated,
+        screenshot_path: relPath,
+        screenshot_b64: raw['screenshot_b64'],
+      };
+    }
+    const snapshot = this.snapshotFromBridgeResult(session, raw);
+    const applied = this.applySnapshot(session.id, snapshot, nowIso);
+    const updated = this.emitUpdate(
+      applied.row,
+      input.action,
+      applied.pausedReason ? { pause_reason: applied.pausedReason } : {},
+      nowIso,
+    );
+    this.recordEvent(session.id, 'agent', input.action, snapshot.url, true, {}, nowIso);
+    const safe = parseSnapshot(applied.row.last_snapshot_json) ?? snapshot;
+    return {
+      ok: true,
+      session: updated,
+      url: safe.url,
+      title: safe.title,
+      text: safe.text,
+      ...(applied.pausedReason ? { needs_takeover: true, reason: applied.pausedReason } : {}),
+    };
+  }
+}

@@ -47,5 +47,5 @@ Rather than imitating noisy multi-panel chat wrappers or heavy agent dashboards,
 | **Single Companion Persona** | One Ailora identity (`character.json`) across all surfaces. | Background orchestration and stewardship never pose as separate bots; zero multi-bot contact lists. |
 | **Apache-2.0, No CLA** | Apache-2.0 in root from Day 1, zero CLA friction. | Permissive adoption + explicit patent grant for contributors and self-hosters. |
 | **Human Sovereignty on Irreversible Risk** | Payments, external emails/messages, destructive deletes, and repo writes require explicit approval. | Capabilities propose; an out-of-band Approval Gateway authorizes execution. |
-| **Zero Telemetry & Data Ownership** | No analytics beacons; full single-bundle encrypted export & restore. | Your life history stays strictly between your devices and your Brain. |
+| **Zero Telemetry & Data Ownership** | No analytics beacons; selective ZIP export/restore with optional `ailora-enc-v1` scrypt + AES-256-GCM encryption (24-word recovery kit planned). | Your life history stays strictly between your devices and your Brain. |
 | **Attention Accounting** | Pull-based delivery + active interruption budgeting (`Attention Triage`). | Measures and actively minimizes how often Ailora taps you on the shoulder. |
