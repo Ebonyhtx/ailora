@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -822,8 +823,36 @@ export function ChatStream({
     readonly x: number;
     readonly y: number;
   } | null>(null);
+  const [bubbleActionFeedback, setBubbleActionFeedback] = useState<{
+    readonly id: string;
+    readonly kind: 'copy' | 'reply';
+  } | null>(null);
+  const bubbleActionTimerRef = useRef<number | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  const markBubbleAction = (id: string, kind: 'copy' | 'reply') => {
+    if (bubbleActionTimerRef.current !== null) {
+      window.clearTimeout(bubbleActionTimerRef.current);
+    }
+    setBubbleActionFeedback({ id, kind });
+    bubbleActionTimerRef.current = window.setTimeout(
+      () => {
+        bubbleActionTimerRef.current = null;
+        setBubbleActionFeedback(null);
+      },
+      kind === 'copy' ? 1300 : 650,
+    );
+  };
+
+  useEffect(
+    () => () => {
+      if (bubbleActionTimerRef.current !== null) {
+        window.clearTimeout(bubbleActionTimerRef.current);
+      }
+    },
+    [],
+  );
 
   const clearLongPress = () => {
     if (longPressTimerRef.current !== null) {
@@ -2194,17 +2223,32 @@ export function ChatStream({
                 <button
                   type="button"
                   className="bubble-action-btn"
+                  data-feedback={
+                    bubbleActionFeedback?.id === msg.id && bubbleActionFeedback.kind === 'copy'
+                      ? 'confirmed'
+                      : undefined
+                  }
                   aria-label={copy.messageMenuCopy}
                   title={copy.messageMenuCopy}
                   onClick={() => {
                     void navigator.clipboard?.writeText(bubbleText).catch(() => undefined);
+                    markBubbleAction(msg.id, 'copy');
                   }}
                 >
-                  <Copy size={13} aria-hidden="true" />
+                  {bubbleActionFeedback?.id === msg.id && bubbleActionFeedback.kind === 'copy' ? (
+                    <Check size={13} aria-hidden="true" />
+                  ) : (
+                    <Copy size={13} aria-hidden="true" />
+                  )}
                 </button>
                 <button
                   type="button"
                   className="bubble-action-btn"
+                  data-feedback={
+                    bubbleActionFeedback?.id === msg.id && bubbleActionFeedback.kind === 'reply'
+                      ? 'pressed'
+                      : undefined
+                  }
                   aria-label={copy.messageMenuReply}
                   title={copy.messageMenuReply}
                   onClick={() => {
@@ -2213,6 +2257,7 @@ export function ChatStream({
                       role: msg.role === 'user' ? 'user' : 'ailora',
                       excerpt: bubbleText.slice(0, 180),
                     });
+                    markBubbleAction(msg.id, 'reply');
                   }}
                 >
                   <Reply size={13} aria-hidden="true" />

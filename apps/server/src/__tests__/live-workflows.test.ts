@@ -353,6 +353,23 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         }),
       });
       expect(prefPatch.status).toBe(200);
+      const prefGet = await ctx.app.request('/api/settings', { headers: ctx.headers });
+      expect(prefGet.status).toBe(200);
+      const prefState = (await prefGet.json()) as {
+        ui_prefs: { font_scale: string; quiet_hours_start: string; max_proactive_per_day: number };
+        runtime: { sandbox_ready: boolean };
+      };
+      expect(prefState.ui_prefs.font_scale).toBe('large');
+      expect(prefState.ui_prefs.quiet_hours_start).toBe('22:30');
+      expect(prefState.ui_prefs.max_proactive_per_day).toBe(6);
+      expect(prefState.runtime.sandbox_ready).toBe(false);
+
+      const legacyPolicyPatch = await ctx.app.request('/api/approval-policy', {
+        method: 'PATCH',
+        headers: ctx.headers,
+        body: JSON.stringify({ workspace_write: 'ask', sandbox_exec: 'allow' }),
+      });
+      expect(legacyPolicyPatch.status).toBe(400);
 
       const brAutoRes = await ctx.app.request('/api/threads', {
         method: 'POST',
@@ -1317,12 +1334,11 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       const policyPatchRes = await ctx.app.request('/api/approval-policy', {
         method: 'PATCH',
         headers: ctx.headers,
-        body: JSON.stringify({ web_fetch: 'ask', sandbox_exec: 'allow' }),
+        body: JSON.stringify({ web_fetch: 'ask' }),
       });
       expect(policyPatchRes.status).toBe(200);
       const patchedPolicy = (await policyPatchRes.json()) as Record<string, string>;
       expect(patchedPolicy.web_fetch).toBe('ask');
-      expect(patchedPolicy.sandbox_exec).toBe('allow');
       expect(patchedPolicy.external_message).toBe('always_ask');
       expect(patchedPolicy.payment_and_delete).toBe('always_once');
 

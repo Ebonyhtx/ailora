@@ -43,7 +43,13 @@ import {
   safeJsonParse,
   type McpOAuthStartResponse,
 } from '@ailora/protocol';
-import { ConnectorPolicyStore, PreapprovalStore, type ApprovalGate } from '../approval/index.js';
+import {
+  ConnectorPolicyStore,
+  PreapprovalStore,
+  loadApprovalPolicy,
+  type ApprovalGate,
+  type ApprovalPolicyState,
+} from '../approval/index.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import {
   ApiProtocolSchema,
@@ -151,6 +157,7 @@ export interface CreateInteractionAppDeps {
   readonly browserBroker?: BrowserBroker | undefined;
   readonly connectorPolicy?: ConnectorPolicyStore | undefined;
   readonly preapprovalStore?: PreapprovalStore | undefined;
+  readonly sandboxReady?: boolean | undefined;
   readonly onDrain?: (() => void) | undefined;
   readonly mcpInspect?:
     | ((serverId: string) => Promise<{
@@ -309,8 +316,6 @@ const SettingsPatchSchema = z
 const ApprovalPolicyPatchSchema = z
   .object({
     web_fetch: z.enum(['auto', 'ask']).optional(),
-    workspace_write: z.enum(['auto', 'ask']).optional(),
-    sandbox_exec: z.enum(['ask', 'allow']).optional(),
     external_message: z.literal('always_ask').optional(),
     payment_and_delete: z.literal('always_once').optional(),
   })
@@ -430,36 +435,6 @@ const PersonalVaultUpdateSchema = z
     notes: z.string().max(500).nullable().optional(),
   })
   .strict();
-
-interface ApprovalPolicyState {
-  readonly web_fetch: 'auto' | 'ask';
-  readonly workspace_write: 'auto' | 'ask';
-  readonly sandbox_exec: 'ask' | 'allow';
-  readonly external_message: 'always_ask';
-  readonly payment_and_delete: 'always_once';
-}
-
-const DEFAULT_APPROVAL_POLICY: ApprovalPolicyState = {
-  web_fetch: 'auto',
-  workspace_write: 'auto',
-  sandbox_exec: 'ask',
-  external_message: 'always_ask',
-  payment_and_delete: 'always_once',
-};
-
-function loadApprovalPolicy(db: DatabaseSync): ApprovalPolicyState {
-  const row = db.prepare("SELECT value FROM system_meta WHERE key = 'approval_policy_v1'").get() as
-    { value: string } | undefined;
-  if (!row) return DEFAULT_APPROVAL_POLICY;
-  const parsed = safeJsonParse<Partial<ApprovalPolicyState>>(row.value);
-  return {
-    web_fetch: parsed.web_fetch === 'ask' ? 'ask' : 'auto',
-    workspace_write: parsed.workspace_write === 'ask' ? 'ask' : 'auto',
-    sandbox_exec: parsed.sandbox_exec === 'allow' ? 'allow' : 'ask',
-    external_message: 'always_ask',
-    payment_and_delete: 'always_once',
-  };
-}
 
 const RollbackBodySchema = z
   .object({
@@ -1494,8 +1469,6 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const cur = loadApprovalPolicy(deps.db);
     const next: ApprovalPolicyState = {
       web_fetch: body.web_fetch ?? cur.web_fetch,
-      workspace_write: body.workspace_write ?? cur.workspace_write,
-      sandbox_exec: body.sandbox_exec ?? cur.sandbox_exec,
       external_message: 'always_ask',
       payment_and_delete: 'always_once',
     };
@@ -3505,6 +3478,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       user_state: state,
       theme_id: themeMeta?.value ?? 'cotton-paper',
       ui_prefs: uiPrefs,
+      runtime: {
+        sandbox_ready: deps.sandboxReady === true,
+      },
     });
   });
 

@@ -10,7 +10,6 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
@@ -21,6 +20,7 @@ import {
   type BrowserActionName,
 } from '@ailora/protocol';
 import { guessMimeType, isBlockedFsPath, resolveSafeDataPath } from '../config/workspace-fs.js';
+import { isWebFetchAllowed } from '../approval/index.js';
 import { appendAuditLog, applyWorkerPlanUpdate, withImmediateTx } from '../db/index.js';
 import type { WorkerDeliverable, WorkerExecutionContext, WorkerTaskSpec } from './adapter.js';
 import {
@@ -326,18 +326,6 @@ function walkSafeFiles(rootDir: string, startSubdir: string, limit = 400): strin
     visit(base.absPath, base.relPosix.replace(/^\//, ''));
   }
   return results;
-}
-
-function isSandboxShellAllowed(db: DatabaseSync): boolean {
-  const row = db.prepare("SELECT value FROM system_meta WHERE key = 'approval_policy_v1'").get() as
-    { value: string } | undefined;
-  if (!row) return false;
-  try {
-    const parsed = JSON.parse(row.value) as { sandbox_exec?: string };
-    return parsed.sandbox_exec === 'allow';
-  } catch {
-    return false;
-  }
 }
 
 function buildScrubbedEnv(): Record<string, string> {
@@ -1696,7 +1684,7 @@ export function createBuiltinWorkerTools(
 
     shell: tool({
       description:
-        'Execute a non-interactive shell command inside the isolated task workspace via sandbox-broker or approved local sandbox.',
+        'Execute a non-interactive shell command inside the isolated task workspace via sandbox-broker. Reports unavailable when no isolated sandbox is attached.',
       inputSchema: z.object({
         command: z.string().min(1).max(4000),
         timeout_sec: z.number().int().min(1).max(120).default(30),
@@ -1711,17 +1699,16 @@ export function createBuiltinWorkerTools(
         });
         const replayed = cachedIdempotentResult(idemKey);
         if (replayed) return replayed;
-        const policyAllowed = isSandboxShellAllowed(ctx.db);
-        if (!ctx.sandboxClient && !policyAllowed && !approval_id) {
-          // Shell is simply not a capability of this desk unless a sandbox broker or explicit
-          // approval policy is configured. Do not record a failed step for an unavailable
-          // tool: models may otherwise turn a harmless "can I run Python?" probe into a
-          // terminal acceptance failure. File tools + read.stats cover text/count checks.
+        if (!ctx.sandboxClient) {
+          // Untrusted compute runs only in the isolated sandbox-broker. Do not record a failed
+          // step for an unavailable tool: models may otherwise turn a harmless "can I run
+          // Python?" probe into a terminal acceptance failure. File tools + read.stats cover
+          // text/count checks.
           return {
             ok: false,
             unavailable: true,
             error:
-              'Local shell is not enabled on this desk. Continue with read/write/edit/glob/grep directly; read returns chars, cjk_chars, lines, and paragraphs stats. Do not retry shell for text inspection or word counting.',
+              'No isolated sandbox is attached on this desk. Continue with read/write/edit/glob/grep directly; read returns chars, cjk_chars, lines, and paragraphs stats. Do not retry shell for text inspection or word counting.',
           };
         }
         const sid = startStep(
@@ -1730,134 +1717,57 @@ export function createBuiltinWorkerTools(
           `\`\`\`sh\n${command.slice(0, 300)}\n\`\`\``,
           { command },
         );
-        if (ctx.sandboxClient) {
-          try {
-            const job = await ctx.sandboxClient.execJob(
-              {
-                job_id: `job_${randomUUID().slice(0, 12)}`,
-                run_id: spec.runId,
-                image: ctx.sandboxImage ?? DEFAULT_SANDBOX_IMAGE,
-                command: ['/bin/sh', '-lc', command],
-                env_safe: {},
-                timeout_ms: timeout_sec * 1000,
-                memory_mb: 512,
-                cpus: 1,
-                pids_limit: 64,
-                workspace_subdir: spec.workspaceSubdir,
-              },
-              approval_id
-                ? { approvalId: approval_id, useCase: 'worker_shell_exec', actor: 'worker:builtin' }
-                : undefined,
-            );
-            const combined = [job.stdout, job.stderr].filter(Boolean).join('\n');
-            const budgeted = spillLargeToolOutput({
-              dataDir: ctx.dataDir,
-              runId: spec.runId,
-              toolName: 'shell',
-              content: combined,
-            });
-            const ok = job.exit_code === 0 && !job.timed_out && !job.oom_killed;
-            endStep(
-              sid,
-              `运行命令`,
-              'worker.shell',
-              ok,
-              `退出码：${job.exit_code}\n\n\`\`\`\n${budgeted.text.slice(0, 1600)}\n\`\`\``,
-              { command, exitCode: job.exit_code },
-              { command },
-            );
-            const result = {
-              ok,
-              exit_code: job.exit_code,
-              output: budgeted.text,
-              ...(budgeted.spillRelPath ? { spill_path: budgeted.spillRelPath } : {}),
-            };
-            if (ok) rememberIdempotentResult(idemKey, 'shell', result);
-            return result;
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : 'Sandbox exec failed';
-            endStep(
-              sid,
-              `运行命令`,
-              'worker.shell',
-              false,
-              `执行异常：${msg}`,
-              { command },
-              { command },
-            );
-            return { ok: false, error: msg };
-          }
-        }
-
-        if (!policyAllowed) {
-          if (!approval_id) {
-            endStep(
-              sid,
-              `运行命令未执行`,
-              'worker.shell',
-              false,
-              `本机命令执行未开启。`,
-              { command, unavailable: true },
-              { command },
-            );
-            return {
-              ok: false,
-              unavailable: true,
-              error:
-                'Local shell is not enabled on this desk. Continue with read/write/edit/glob/grep directly; read returns text statistics.',
-            };
-          }
-          ctx.approvalGate.verifyAndConsumeGrant(approval_id, {
-            connector: 'sandbox',
-            destination: spec.workspaceSubdir,
-            use_case: 'worker_shell_exec',
-            run_id: spec.runId,
-            actor: 'worker:builtin',
-          });
-        }
-
         try {
-          const isWin = process.platform === 'win32';
-          const shellBin = isWin ? 'cmd.exe' : '/bin/sh';
-          const shellArgs = isWin ? ['/d', '/c', command] : ['-lc', command];
-          const res = await execFileAsync(shellBin, shellArgs, {
-            cwd: workspaceDir,
-            timeout: timeout_sec * 1000,
-            maxBuffer: 2 * 1024 * 1024,
-            env: buildScrubbedEnv(),
-          });
-          const combined = [res.stdout, res.stderr].filter(Boolean).join('\n');
+          const job = await ctx.sandboxClient.execJob(
+            {
+              job_id: `job_${randomUUID().slice(0, 12)}`,
+              run_id: spec.runId,
+              image: ctx.sandboxImage ?? DEFAULT_SANDBOX_IMAGE,
+              command: ['/bin/sh', '-lc', command],
+              env_safe: {},
+              timeout_ms: timeout_sec * 1000,
+              memory_mb: 512,
+              cpus: 1,
+              pids_limit: 64,
+              workspace_subdir: spec.workspaceSubdir,
+            },
+            approval_id
+              ? { approvalId: approval_id, useCase: 'worker_shell_exec', actor: 'worker:builtin' }
+              : undefined,
+          );
+          const combined = [job.stdout, job.stderr].filter(Boolean).join('\n');
           const budgeted = spillLargeToolOutput({
             dataDir: ctx.dataDir,
             runId: spec.runId,
             toolName: 'shell',
             content: combined,
           });
+          const ok = job.exit_code === 0 && !job.timed_out && !job.oom_killed;
           endStep(
             sid,
             `运行命令`,
             'worker.shell',
-            true,
-            `命令已完成（exit 0）。\n\n\`\`\`\n${budgeted.text.slice(0, 1600)}\n\`\`\``,
-            { command, exitCode: 0 },
+            ok,
+            `退出码：${job.exit_code}\n\n\`\`\`\n${budgeted.text.slice(0, 1600)}\n\`\`\``,
+            { command, exitCode: job.exit_code },
             { command },
           );
           const result = {
-            ok: true,
-            exit_code: 0,
+            ok,
+            exit_code: job.exit_code,
             output: budgeted.text,
             ...(budgeted.spillRelPath ? { spill_path: budgeted.spillRelPath } : {}),
           };
-          rememberIdempotentResult(idemKey, 'shell', result);
+          if (ok) rememberIdempotentResult(idemKey, 'shell', result);
           return result;
         } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Command execution failed';
+          const msg = err instanceof Error ? err.message : 'Sandbox exec failed';
           endStep(
             sid,
             `运行命令`,
             'worker.shell',
             false,
-            `命令执行出错：${msg}`,
+            `执行异常：${msg}`,
             { command },
             { command },
           );
@@ -1873,6 +1783,14 @@ export function createBuiltinWorkerTools(
         max_chars: z.number().int().min(500).max(50_000).default(12_000),
       }),
       execute: async ({ url, max_chars }) => {
+        if (!isWebFetchAllowed(ctx.db)) {
+          return {
+            ok: false,
+            requires_confirmation: true,
+            error:
+              'Automatic web reading is turned off in Settings. Continue with the user-provided materials, or ask the user to turn on web reading in Settings.',
+          };
+        }
         if (!ctx.httpConnector) {
           return { ok: false, error: 'HTTP egress connector unavailable.' };
         }
@@ -1923,6 +1841,14 @@ export function createBuiltinWorkerTools(
         limit: z.number().int().min(1).max(10).default(5),
       }),
       execute: async ({ query, limit }) => {
+        if (!isWebFetchAllowed(ctx.db)) {
+          return {
+            ok: false,
+            requires_confirmation: true,
+            error:
+              'Automatic web search is turned off in Settings. Continue with the user-provided materials, or ask the user to turn on web reading in Settings.',
+          };
+        }
         if (!ctx.httpConnector) {
           return { ok: false, error: 'Web search connector unavailable.' };
         }

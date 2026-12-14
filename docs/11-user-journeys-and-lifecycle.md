@@ -17,7 +17,7 @@ Every step ships with sensible defaults and a clear skip/continue path—users n
    - Brain runs an instant live validation check, encrypts the key into `vault/vault.enc` (AES-256-GCM + Argon2id), and registers a `cred://...` surrogate handle. The master key comes from `AILORA_MASTER_KEY` in production; local development auto-generates `vault/.local-seal.key` (mode `0600`). There is **no 24-word mnemonic recovery kit yet**—operators must store `AILORA_MASTER_KEY` offline.
    - Raw secrets never enter `ailora.db`.
 3. **Optional Device Pairing (QR + 6-Digit SAS)**:
-   - Surfaces a single-use QR invite (60s–180s TTL) to link a phone browser/PWA or mobile app via 6-digit visual SAS confirmation—cleanly skippable for later via `Settings → 设备`.
+   - Surfaces a single-use QR invite (60s–180s TTL) to link a phone browser/PWA or mobile app via 6-digit visual SAS confirmation—cleanly skippable for later via `设置 → 设备与备份`.
 4. **First Calm Conversation**:
    - Lands straight on the clean Home stream (`idle` Ailora Avatar).
    - Zero forced modal walkthroughs or tooltip tours—just one optional clickable starter offer (*"要不要先建一个早晚报或记住你的作息偏好？"*).
@@ -62,7 +62,7 @@ Every step ships with sensible defaults and a clear skip/continue path—users n
 | :--- | :--- | :--- |
 | **Client Offline** | Reading cached history/Library, composing messages/Sparks, queuing card actions into Outbox | Remote runs wait on Brain; subtle header pill (`离线 · 已存入待发队列`), zero blocking modals |
 | **All LLM Providers Down / Quota Hit** | Fast search, Memory Topic browsing/editing, Spark capture, Library, deterministic Cron rules | LLM turns & agentic steps queue cleanly; Ailora reports which provider failed (`ERR_LLM_AUTH` vs transient `429/5xx`) with calm Settings shortcut |
-| **Sandbox / Browser Sidecar Down** | Companion chat, Memory, Host Connectors (Email/RSS/GitHub), SOPs not needing container/CDP | Sandbox/browser steps mark `retryable` or ask user if fallback to lightweight fetch is desired |
+| **Sandbox / Browser Sidecar Down** | Companion chat, Memory, Host Connectors (Email/RSS/GitHub), file tools, SOPs not needing container/CDP | `shell` reports `{ok:false, unavailable:true}` immediately without a failed step or approval card (no host shell fallback); browser steps mark `retryable` or ask user if fallback to lightweight fetch is desired |
 
 - **Overnight Expired Approval**: An unapproved card past TTL expires cleanly out of the active main stream and archives inside **`请示`** (`已过期`); clicking that expired ledger entry triggers `card.expired_interaction` to wake Ailora and issue a fresh `approval_id` card—never silently executing stale grants.
 - **Full Disaster Recovery**: Restore from the selective `.zip` backup or an `ailora-enc-v1` encrypted envelope (`format:"encrypted"`, scrypt + AES-256-GCM; passphrase never stored), or from `litestream restore`, then run `PRAGMA integrity_check`; the orchestrator resumes active `running` Runs from the latest `run_checkpoints`. A 24-word recovery kit and `ailora-archive-v1.tar.zst.enc` remain planned (`docs/09` P2-8). Use `POST /internal/admin/drain` (or authenticated `/api/system/drain`) before snapshots when available.
@@ -71,6 +71,6 @@ Every step ships with sensible defaults and a clear skip/continue path—users n
 
 ## 5. Journey 5 · Privacy Exit & Clean Uninstall
 
-- **Open Data Exit**: Export human-readable Markdown (`memory/`), structured JSON history, and `library/` ZIP anytime via `Settings → 数据与备份` (never locked inside proprietary blobs).
+- **Open Data Exit**: Export human-readable Markdown (`memory/`), structured JSON history, and `library/` ZIP anytime via `设置 → 设备与备份` (never locked inside proprietary blobs).
 - **Selective Forget & Revoke**: Revoke individual paired devices (`DELETE /api/devices/:id`), pause memory capture (`memory_paused = 1`), or atomically forget claims (`忘掉这条` across SQLite, FTS5, `sqlite-vec`, and Markdown).
 - **Clean Wipe**: Stop `deploy/compose.yaml`, delete `$AILORA_DATA_DIR`, and optionally purge remote S3 Litestream replicas—zero vendor cloud residue.

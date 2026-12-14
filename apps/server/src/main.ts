@@ -472,6 +472,7 @@ export function startAiloraServer(
     browserBroker,
     connectorPolicy,
     preapprovalStore,
+    sandboxReady: Boolean(sandboxClient),
     mcpInspect: (serverId) => mcpManager.listServerTools(serverId),
     mcpOAuthStart: (serverId, redirectUri) => mcpManager.startOAuth(serverId, redirectUri),
     mcpOAuthComplete: (serverId, input) => mcpManager.completeOAuth(serverId, input),

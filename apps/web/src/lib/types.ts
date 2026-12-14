@@ -828,10 +828,12 @@ export interface VaultCredentialsPayload {
 
 export interface ApprovalPolicyState {
   readonly web_fetch: 'auto' | 'ask';
-  readonly workspace_write: 'auto' | 'ask';
-  readonly sandbox_exec: 'ask' | 'allow';
   readonly external_message: 'always_ask';
   readonly payment_and_delete: 'always_once';
+}
+
+export interface SettingsRuntimeState {
+  readonly sandbox_ready: boolean;
 }
 
 export interface UsagePlaneBreakdownItem {

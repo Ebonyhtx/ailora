@@ -54,7 +54,7 @@ describe('memory autonomy settings and proposal slips', () => {
     expect(familiarSwitch.getAttribute('aria-checked')).toBe('true');
     fireEvent.click(familiarSwitch);
     expect(onPatchUiPrefs).not.toHaveBeenCalled();
-    expect(screen.getByText(/关闭后，想改动「关于你」「心性」或「自述」时/)).toBeTruthy();
+    expect(screen.getByText(/关闭后，改动「关于你」「心性」或「自述」前会先递卡片/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
     expect(onPatchUiPrefs).not.toHaveBeenCalled();
 
@@ -65,7 +65,7 @@ describe('memory autonomy settings and proposal slips', () => {
     const pauseSwitch = screen.getByRole('switch', { name: '暂缓记下新的日常细节' });
     fireEvent.click(pauseSwitch);
     expect(onToggleMemoryPaused).not.toHaveBeenCalled();
-    expect(screen.getByText(/会先停下记下新的日常细节/)).toBeTruthy();
+    expect(screen.getByText(/开启后，新的日常细节先不记录/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '确认开启' }));
     expect(onToggleMemoryPaused).toHaveBeenCalledWith(true);
 

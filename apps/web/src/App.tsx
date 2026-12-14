@@ -356,6 +356,7 @@ export function App() {
   const [modelConfig, setModelConfig] = useState<ModelConfigState | null>(null);
   const [vaultCredentials, setVaultCredentials] = useState<VaultCredentialsPayload | null>(null);
   const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicyState | null>(null);
+  const [sandboxReady, setSandboxReady] = useState(false);
   const [approvalsList, setApprovalsList] = useState<ApprovalItem[]>([]);
   const [usageBreakdown, setUsageBreakdown] = useState<UsageBreakdownPayload | null>(null);
   const [usageRange, setUsageRange] = useState<UsageRange>('30d');
@@ -737,6 +738,9 @@ export function App() {
           if (settingsRes.value.ui_prefs) {
             setUiPrefs(settingsRes.value.ui_prefs);
           }
+          if (settingsRes.value.runtime) {
+            setSandboxReady(Boolean(settingsRes.value.runtime.sandbox_ready));
+          }
           try {
             if (
               !window.localStorage.getItem(THEME_PREF_STORAGE_KEY) &&
@@ -996,6 +1000,7 @@ export function App() {
             .then((s) => {
               if (s?.user_state) setUserState(s.user_state);
               if (s?.ui_prefs) setUiPrefs(s.ui_prefs);
+              if (s?.runtime) setSandboxReady(Boolean(s.runtime.sandbox_ready));
             })
             .catch(() => undefined);
           void ailoraApi
@@ -2086,6 +2091,12 @@ export function App() {
             .then((p) => setApprovalPolicy(p))
             .catch(() => undefined);
           void ailoraApi
+            .getSettings()
+            .then((s) => {
+              if (s?.runtime) setSandboxReady(Boolean(s.runtime.sandbox_ready));
+            })
+            .catch(() => undefined);
+          void ailoraApi
             .listApprovals()
             .then((a) => setApprovalsList(a.items))
             .catch(() => undefined);
@@ -2564,6 +2575,7 @@ export function App() {
         mcpServers={mcpServers}
         backupPreview={backupPreview}
         approvalPolicy={approvalPolicy}
+        sandboxReady={sandboxReady}
         approvals={approvalsList}
         usageBreakdown={usageBreakdown}
         usageRange={usageRange}
@@ -2576,27 +2588,52 @@ export function App() {
           if (docs) setIdentityDocs(docs.items);
         }}
         onSelectTheme={handleSelectTheme}
-        onSelectLocale={(loc) => {
-          setUserState((prev) => ({ ...prev, locale: loc }));
-          void ailoraApi.patchSettings({ locale: loc }).catch(() => undefined);
+        onSelectLocale={async (loc) => {
+          const prev = userState.locale;
+          setUserState((cur) => ({ ...cur, locale: loc }));
+          try {
+            await ailoraApi.patchSettings({ locale: loc });
+          } catch (err) {
+            setUserState((cur) => ({ ...cur, locale: prev }));
+            throw err;
+          }
         }}
-        onPatchUiPrefs={(patch) => {
-          setUiPrefs((prev) => ({ ...prev, ...patch }));
-          void ailoraApi.patchSettings(patch).catch(() => undefined);
+        onPatchUiPrefs={async (patch) => {
+          const prev = uiPrefs;
+          setUiPrefs((cur) => ({ ...cur, ...patch }));
+          try {
+            const res = await ailoraApi.patchSettings(patch);
+            if (res.ui_prefs) setUiPrefs(res.ui_prefs);
+          } catch (err) {
+            setUiPrefs(prev);
+            throw err;
+          }
         }}
-        onToggleLiveVideo={(enabled) => {
+        onToggleLiveVideo={async (enabled) => {
+          const prev = liveVideoEnabled;
           setLiveVideoEnabled(enabled);
-          void ailoraApi
-            .patchCharacter({ video_companion_enabled: enabled })
-            .catch(() => undefined);
+          try {
+            const updated = await ailoraApi.patchCharacter({ video_companion_enabled: enabled });
+            setLiveVideoEnabled(Boolean(updated.character.avatar?.video_companion_enabled));
+            setAvatarConfig(updated.character.avatar);
+          } catch (err) {
+            setLiveVideoEnabled(prev);
+            throw err;
+          }
         }}
         onRestoreDefaultAvatar={async () => {
           const updated = await ailoraApi.patchCharacter({ restore_default_avatar: true });
           setAvatarConfig(updated.character.avatar);
         }}
-        onToggleMemoryPaused={(paused) => {
-          setUserState((prev) => ({ ...prev, memory_paused: paused ? 1 : 0 }));
-          void ailoraApi.patchSettings({ memory_paused: paused }).catch(() => undefined);
+        onToggleMemoryPaused={async (paused) => {
+          const prev = userState.memory_paused;
+          setUserState((cur) => ({ ...cur, memory_paused: paused ? 1 : 0 }));
+          try {
+            await ailoraApi.patchSettings({ memory_paused: paused });
+          } catch (err) {
+            setUserState((cur) => ({ ...cur, memory_paused: prev }));
+            throw err;
+          }
         }}
         onCreateInvite={async () => {
           const invite = await ailoraApi.createPairingInvite(300);

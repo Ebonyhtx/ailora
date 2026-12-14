@@ -58,4 +58,4 @@ When a design document conflicts with the shipped UI, the DOM guarded by `apps/w
 
 **Never render these retired labels**: `端侧语音`, `书案目录`, `开卷对照`, `旁聊`, `深专注`, `Ailora 要做的事`, `行迹记录`, `Ailora 的家`, `惦记`, `Ailora 的请求`, `本地加密保险箱（Vault）`, `身份`, `画板`.
 
-**Current vocabulary**: `对话`（支线 popover）/ `关注` / `收藏` / `应用` / `翻找` / `设置`; Left Companion Panel tabs `足迹` / `请示` / `性格`（`自述` / `心性` / `记忆`）; Settings tabs `外观` / `模型` / `分寸` / `凭据` / `用量` / `备份`.
+**Current vocabulary**: `对话`（支线 popover）/ `关注` / `收藏` / `应用` / `翻找` / `设置`; Left Companion Panel tabs `足迹` / `请示` / `性格`（`自述` / `心性` / `记忆`）; Settings tabs `外观` / `模型` / `分寸` / `权限与凭据` / `用量` / `设备与备份` (quiet two-column editorial layout, effect-first copy, second confirmation for behavior switches, ADR-0029). Desktop bubble hover actions confirm clicks quietly (copy → sage check 1.3s, reply → seal press 0.65s).

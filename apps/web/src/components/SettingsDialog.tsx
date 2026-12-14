@@ -61,17 +61,18 @@ export interface SettingsDialogProps {
   readonly mcpServers?: readonly McpServerRecord[] | undefined;
   readonly backupPreview?: BackupPreviewPayload | null | undefined;
   readonly approvalPolicy?: ApprovalPolicyState | null | undefined;
+  readonly sandboxReady?: boolean | undefined;
   readonly approvals?: readonly ApprovalItem[] | undefined;
   readonly usageBreakdown?: UsageBreakdownPayload | null | undefined;
   readonly usageRange?: UsageRange | undefined;
   readonly onClose: () => void;
   readonly onSaveDisplayName: (name: string) => Promise<void>;
   readonly onSelectTheme: (pref: ThemePreference) => void;
-  readonly onSelectLocale: (locale: LocaleCode) => void;
-  readonly onPatchUiPrefs: (patch: Partial<UiPrefs>) => void;
-  readonly onToggleLiveVideo: (enabled: boolean) => void;
+  readonly onSelectLocale: (locale: LocaleCode) => Promise<void>;
+  readonly onPatchUiPrefs: (patch: Partial<UiPrefs>) => Promise<void>;
+  readonly onToggleLiveVideo: (enabled: boolean) => Promise<void>;
   readonly onRestoreDefaultAvatar?: (() => Promise<void>) | undefined;
-  readonly onToggleMemoryPaused: (paused: boolean) => void;
+  readonly onToggleMemoryPaused: (paused: boolean) => Promise<void>;
   readonly onCreateInvite: () => Promise<void>;
   readonly onRevokeDevice: (id: string) => Promise<void>;
   readonly onSaveProvidersV2?:
@@ -136,12 +137,7 @@ export interface SettingsDialogProps {
   readonly onDeleteMcpServer?: ((id: string) => Promise<void>) | undefined;
   readonly onInspectMcpServer?: ((id: string) => Promise<McpInspectPayload>) | undefined;
   readonly onPatchApprovalPolicy?:
-    | ((patch: {
-        web_fetch?: 'auto' | 'ask' | undefined;
-        workspace_write?: 'auto' | 'ask' | undefined;
-        sandbox_exec?: 'ask' | 'allow' | undefined;
-      }) => Promise<void>)
-    | undefined;
+    ((patch: { web_fetch?: 'auto' | 'ask' | undefined }) => Promise<void>) | undefined;
   readonly onRevokeApproval?: ((id: string) => Promise<void>) | undefined;
   readonly onRunHousekeeping?: (() => Promise<HousekeepingReport>) | undefined;
   readonly onChangeUsageRange?: ((range: UsageRange) => Promise<void>) | undefined;
@@ -187,6 +183,7 @@ export function SettingsDialog({
   mcpServers = [],
   backupPreview = null,
   approvalPolicy = null,
+  sandboxReady = false,
   approvals = [],
   usageBreakdown = null,
   usageRange = '30d',
@@ -366,6 +363,7 @@ export function SettingsDialog({
         <SecuritySection
           locale={locale}
           approvalPolicy={approvalPolicy}
+          sandboxReady={sandboxReady}
           approvals={approvals}
           personalVault={personalVault}
           mcpServers={mcpServers}

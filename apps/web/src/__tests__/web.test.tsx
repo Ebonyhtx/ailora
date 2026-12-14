@@ -46,6 +46,7 @@ function makeDefaultApiFixtures() {
         interrupts_today: 0,
       },
       theme_id: 'cotton-paper',
+      runtime: { sandbox_ready: false },
       ui_prefs: {
         font_scale: 'comfortable',
         quiet_hours_enabled: true,
@@ -787,7 +788,7 @@ describe('Ailora v9.0 Web App', () => {
     fireEvent.click(within(settingsDlg).getByRole('tab', { name: '分寸' }));
     expect(within(settingsDlg).getByText('夜间静谧时段')).toBeTruthy();
 
-    fireEvent.click(within(settingsDlg).getByRole('tab', { name: '备份' }));
+    fireEvent.click(within(settingsDlg).getByRole('tab', { name: '设备与备份' }));
     expect(within(settingsDlg).getByRole('button', { name: /扫码配对新设备/ })).toBeTruthy();
     fireEvent.click(within(settingsDlg).getByRole('button', { name: /扫码配对新设备/ }));
     await waitFor(() => {
@@ -1013,8 +1014,6 @@ describe('Ailora v9.0 Web App', () => {
       if (url === '/api/approval-policy') {
         return jsonResponse({
           web_fetch: 'auto',
-          workspace_write: 'auto',
-          sandbox_exec: 'ask',
           external_message: 'always_ask',
           payment_and_delete: 'always_once',
         });
@@ -1202,7 +1201,7 @@ describe('Ailora v9.0 Web App', () => {
     expect(within(dlg).getByText('现在轻整理')).toBeTruthy();
 
     // Security & isolated Safe Storage list + sub-view (never shows cred://custom model key)
-    fireEvent.click(within(dlg).getByRole('tab', { name: '凭据' }));
+    fireEvent.click(within(dlg).getByRole('tab', { name: '权限与凭据' }));
     await waitFor(() => {
       expect(within(dlg).getByText('安全存储')).toBeTruthy();
       expect(within(dlg).getByText('My GitHub Account')).toBeTruthy();
@@ -1221,7 +1220,7 @@ describe('Ailora v9.0 Web App', () => {
     });
 
     // Devices, selective .zip scopes & Day-0 reset
-    fireEvent.click(within(dlg).getByRole('tab', { name: '备份' }));
+    fireEvent.click(within(dlg).getByRole('tab', { name: '设备与备份' }));
     expect(within(dlg).getByText('选择性备份 (.zip) 与恢复')).toBeTruthy();
     expect(within(dlg).getByText('重置为初见状态')).toBeTruthy();
     fireEvent.click(within(dlg).getByRole('button', { name: '准备重置…' }));
@@ -1403,8 +1402,6 @@ describe('Ailora v9.0 Web App', () => {
       if (url === '/api/approval-policy') {
         return jsonResponse({
           web_fetch: 'auto',
-          workspace_write: 'auto',
-          sandbox_exec: 'ask',
           external_message: 'always_ask',
           payment_and_delete: 'always_once',
         });

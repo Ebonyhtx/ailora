@@ -79,13 +79,8 @@ export function UsageSection({
   const maxLayerTokens = Math.max(1, ...layers.map((l) => l.input_tokens + l.output_tokens));
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between gap-2 flex-wrap">
-        <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-          {isEn
-            ? 'Estimated consumption & cache savings'
-            : '只列出关键数字，一眼看清开销与缓存省下多少'}
-        </span>
+    <div className="settings-pane">
+      <div className="flex items-center justify-end gap-2 flex-wrap">
         {onChangeUsageRange ? (
           <div className="flex gap-1.5">
             {(

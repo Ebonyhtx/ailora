@@ -10,6 +10,7 @@ import {
   MAX_TASK_NESTING_DEPTH,
   WORKER_ADAPTER_LABELS,
 } from '@ailora/protocol';
+import { isWebFetchAllowed } from '../approval/index.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import {
   RoutineScheduler,
@@ -1021,24 +1022,12 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               'Direct webpage reader unavailable; use delegate_worker with a research goal instead.',
           };
         }
-        const policyRow = ctx.db
-          .prepare("SELECT value FROM system_meta WHERE key = 'approval_policy_v1'")
-          .get() as { value: string } | undefined;
-        let webPolicy = 'auto';
-        if (policyRow) {
-          try {
-            const parsed = JSON.parse(policyRow.value) as { web_fetch?: string };
-            if (parsed.web_fetch === 'ask') webPolicy = 'ask';
-          } catch {
-            webPolicy = 'auto';
-          }
-        }
-        if (webPolicy === 'ask') {
+        if (!isWebFetchAllowed(ctx.db)) {
           return {
             ok: false,
             requires_confirmation: true,
             error:
-              'User policy requires asking before reading webpages automatically. Ask briefly in prose or via present_question before fetching.',
+              'Automatic web reading is turned off in Settings. Continue with what the user provided, or ask the user to turn on web reading in Settings.',
           };
         }
 

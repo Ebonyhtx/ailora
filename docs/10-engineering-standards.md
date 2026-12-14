@@ -34,7 +34,7 @@
 | `ERR_APPROVAL_*` | Missing / Expired / Mismatched 4-Tuple | No | Suspend Run & surface/re-issue Approval Card |
 | `ERR_VAULT_*` | Locked Vault / Missing Handle | No | Guide user to unlock Vault or bind credential |
 | `ERR_LLM_RATE_LIMIT` / `ERR_LLM_TIMEOUT` | Transient Model Gateway error | Yes (Fallback) | Silent backoff & fallback switch |
-| `ERR_LLM_AUTH` / `ERR_LLM_INVALID` | Invalid key or model config | No | Halt chain immediately; calm shortcut to Settings → Models |
+| `ERR_LLM_AUTH` / `ERR_LLM_INVALID` | Invalid key or model config | No | Halt chain immediately; calm shortcut to 设置 → 模型 |
 | `ERR_SANDBOX_*` | Container OOM / timeout / broker fault | Bounded (`<=3`) | Escalate concisely with retry button |
 | `ERR_SYNC_CURSOR_EXPIRED` | Client `since_seq` older than 30d | No (Resync) | Transparent snapshot resync |
 

@@ -389,8 +389,6 @@ export const ailoraApi = {
 
   patchApprovalPolicy(patch: {
     web_fetch?: 'auto' | 'ask' | undefined;
-    workspace_write?: 'auto' | 'ask' | undefined;
-    sandbox_exec?: 'ask' | 'allow' | undefined;
   }): Promise<ApprovalPolicyState> {
     return requestJson('/api/approval-policy', {
       method: 'PATCH',
@@ -617,7 +615,12 @@ export const ailoraApi = {
     return requestJson(`/api/search?${qs.toString()}`);
   },
 
-  getSettings(): Promise<{ user_state: UserStateRecord; theme_id: string; ui_prefs?: UiPrefs }> {
+  getSettings(): Promise<{
+    user_state: UserStateRecord;
+    theme_id: string;
+    ui_prefs?: UiPrefs;
+    runtime?: { sandbox_ready: boolean };
+  }> {
     return requestJson('/api/settings');
   },
 

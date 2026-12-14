@@ -9,6 +9,42 @@ import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js'
 
 const CONNECTOR_RE = /^[a-z0-9][a-z0-9:_.-]{1,79}$/;
 
+/**
+ * User-facing capability boundaries that actually drive runtime tools.
+ * `external_message` and `payment_and_delete` are non-negotiable safety red lines.
+ */
+export interface ApprovalPolicyState {
+  readonly web_fetch: 'auto' | 'ask';
+  readonly external_message: 'always_ask';
+  readonly payment_and_delete: 'always_once';
+}
+
+export const DEFAULT_APPROVAL_POLICY: ApprovalPolicyState = {
+  web_fetch: 'auto',
+  external_message: 'always_ask',
+  payment_and_delete: 'always_once',
+};
+
+export function loadApprovalPolicy(db: DatabaseSync): ApprovalPolicyState {
+  const row = db.prepare("SELECT value FROM system_meta WHERE key = 'approval_policy_v1'").get() as
+    { value: string } | undefined;
+  if (!row) return DEFAULT_APPROVAL_POLICY;
+  try {
+    const parsed = JSON.parse(row.value) as { web_fetch?: string };
+    return {
+      web_fetch: parsed.web_fetch === 'ask' ? 'ask' : 'auto',
+      external_message: 'always_ask',
+      payment_and_delete: 'always_once',
+    };
+  } catch {
+    return DEFAULT_APPROVAL_POLICY;
+  }
+}
+
+export function isWebFetchAllowed(db: DatabaseSync): boolean {
+  return loadApprovalPolicy(db).web_fetch === 'auto';
+}
+
 interface ConnectorPolicyRow {
   connector: string;
   mode: ConnectorPolicyMode;

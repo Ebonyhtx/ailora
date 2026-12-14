@@ -52,7 +52,7 @@ const SCOPE_META: ReadonlyArray<{
   { scope: 'conversations', zh: '对话与分支记录', en: 'Conversations & Branches' },
   { scope: 'memories', zh: '自述、心性与记忆', en: 'Identity & Memories' },
   { scope: 'library_files', zh: '收藏文档与附件原件', en: 'Collection Files & Media' },
-  { scope: 'boards_apps', zh: '自定义画板与应用', en: 'Custom Boards & Apps' },
+  { scope: 'boards_apps', zh: '自定义应用', en: 'Custom Apps' },
   { scope: 'routines', zh: '关注约定与计划', en: 'Routines & Schedules' },
   { scope: 'settings', zh: '主题与使用分寸偏好', en: 'Themes & Preferences' },
 ];
@@ -172,9 +172,9 @@ export function DeviceDataSection({
   };
 
   return (
-    <div className="space-y-5">
+    <div className="settings-pane">
       {/* Devices & QR Pairing */}
-      <section className="space-y-2.5">
+      <section className="settings-card space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="text-xs font-medium" style={{ color: 'var(--ailora-text-secondary)' }}>
             {copy.devicesTitle}
@@ -277,18 +277,15 @@ export function DeviceDataSection({
       </section>
 
       {/* Selective .zip Backup & Dry-Run Restore */}
-      <section
-        className="rounded-2xl p-4 space-y-3"
-        style={{ background: 'var(--ailora-surface-elevated)' }}
-      >
+      <section className="settings-card space-y-3">
         <div className="flex items-center gap-2 text-sm font-medium">
           <Archive size={15} />
           <span>{isEn ? 'Selective .zip Backup & Restore' : '选择性备份 (.zip) 与恢复'}</span>
         </div>
         <p className="text-xs leading-relaxed" style={{ color: 'var(--ailora-text-muted)' }}>
           {isEn
-            ? 'Choose what to pack into a portable .zip archive. Saved secrets and keys are excluded cleanly.'
-            : '勾上想打包带走的内容（大附件可按需跳过）。个人凭据与模型密钥明文永远不会随包导出。'}
+            ? 'Choose what to pack into a portable .zip archive. Model keys and saved secrets stay out.'
+            : '勾选想打包带走的内容；模型密钥与私密凭据不会进备份包。'}
         </p>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
@@ -447,13 +444,7 @@ export function DeviceDataSection({
 
       {/* True Day-0 Reset */}
       {onSystemReset ? (
-        <section
-          className="rounded-2xl p-4 space-y-2.5"
-          style={{
-            background: 'var(--ailora-surface-elevated)',
-            border: '1px solid var(--ailora-border-subtle)',
-          }}
-        >
+        <section className="settings-card space-y-2.5">
           <div className="flex items-center justify-between gap-3">
             <div>
               <div className="text-sm font-medium" style={{ color: 'var(--ailora-accent-danger)' }}>
@@ -461,8 +452,8 @@ export function DeviceDataSection({
               </div>
               <div className="text-xs mt-0.5" style={{ color: 'var(--ailora-text-muted)' }}>
                 {isEn
-                  ? 'Return to Day 0: clears chats, files, runs, memory, identity notes, apps, recycle bin, pending requests, and by default private credentials. Export a backup first.'
-                  : '回到初次打开的状态：清空对话、文件、任务、记忆、手账、应用、回收站与未决请示；默认连同私密凭据一并清除。不可撤销，动手前记得先导出一份备份。'}
+                  ? 'Clear chats, files, runs, memories, notes, apps, recycle bin, and pending requests back to a fresh start. Private credentials are cleared too unless kept. This cannot be undone.'
+                  : '清空对话、文件、任务、记忆、手稿、应用、回收站与未决请示，回到初次打开的样子。默认连私密凭据一起清除；不可撤销，请先备份。'}
               </div>
             </div>
             <button

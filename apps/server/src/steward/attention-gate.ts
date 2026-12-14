@@ -388,7 +388,7 @@ function loadUiPrefs(db: DatabaseSync): UiPrefs {
   const row = db.prepare("SELECT value FROM system_meta WHERE key = 'ui_prefs_v1'").get() as
     { value: string } | undefined;
   const defaults: UiPrefs = {
-    quiet_hours_enabled: false,
+    quiet_hours_enabled: true,
     quiet_hours_start: '23:00',
     quiet_hours_end: '07:30',
     proactive_reminders_enabled: true,
@@ -397,7 +397,8 @@ function loadUiPrefs(db: DatabaseSync): UiPrefs {
   try {
     const parsed = JSON.parse(row.value) as Record<string, unknown>;
     return {
-      quiet_hours_enabled: Boolean(parsed['quiet_hours_enabled']),
+      quiet_hours_enabled:
+        parsed['quiet_hours_enabled'] === undefined ? true : Boolean(parsed['quiet_hours_enabled']),
       quiet_hours_start:
         typeof parsed['quiet_hours_start'] === 'string' ? parsed['quiet_hours_start'] : '23:00',
       quiet_hours_end:

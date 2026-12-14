@@ -1,6 +1,6 @@
 # ADR-0028 · Living Plans, Working Charter v2, Quiet Hover Actions, Shell Root-Cause Fix & Runtime-Contract Eval Baseline
 
-- **Status**: Accepted (2026-12-15)
+- **Status**: Accepted (2026-12-15; shell clause amended by ADR-0029)
 - **Domains**: Interaction / Worker / Watch / Orchestrator / Protocol / Web UI / Testing
 - **Related**: ADR-0021, ADR-0022, ADR-0024, ADR-0026, ADR-0027
 - **Schema changes**: None (no migration required)
@@ -20,7 +20,7 @@ Field review of ADR-0027 surfaced five follow-up defects:
 ### 1. Fix the shell failure at its source
 
 - `read` returns whole-file deterministic `stats` (`chars`, `non_whitespace_chars`, `cjk_chars`, `words`, `lines`, `paragraphs`) so writing/editing tasks can verify length and paragraphs without shell scripts.
-- When no sandbox broker exists and local shell is not enabled, `shell` returns `{ ok: false, unavailable: true }` immediately **without** creating a `run_steps` row or a failed step. Approval fail-closed semantics are unchanged: no command runs without a broker or explicit grant.
+- When no sandbox broker exists, `shell` returns `{ ok: false, unavailable: true }` immediately **without** creating a `run_steps` row or a failed step. Approval fail-closed semantics are unchanged: no command runs without a broker. (ADR-0029 removes the earlier host local-shell fallback entirely; `shell` now executes only through `sandbox-broker`.)
 - The Worker prompt forbids invoking `shell` for text inspection, character counting, formatting, or runtime probing, and tells the model to use `read.stats` after an unavailable result. The main-agent brief clarifies that `acceptance_criteria` are checks only and must never ask the worker to append word counts, self-scores, or process notes to the deliverable. Deliverable schema descriptions carry the same boundary.
 
 ### 2. Plans are living checklists

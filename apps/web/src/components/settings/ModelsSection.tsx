@@ -839,8 +839,8 @@ export function ModelsSection({
           </div>
           <p className="text-xs mt-0.5 m-0" style={{ color: 'var(--ailora-text-muted)' }}>
             {isEn
-              ? 'Changes save automatically; model limits and thinking modes match when typed.'
-              : '改动即刻生效；填好密钥与模型名后，规格与思考方式会自动匹配。'}
+              ? 'Changes save automatically; model limits and thinking modes match as you type.'
+              : '改动自动保存；填好密钥与模型名后，规格与思考方式会自动匹配。'}
           </p>
         </div>
         <button
@@ -1384,8 +1384,8 @@ export function ModelsSection({
             </h4>
             <p className="text-[11px] m-0" style={{ color: 'var(--ailora-text-muted)' }}>
               {isEn
-                ? 'Choose which model and thinking depth each level of work should use.'
-                : '按事的轻重选好三档默认模型，并可单独调节每一档的思考深度。'}
+                ? 'Pick the model and thinking depth for each kind of work.'
+                : '按事情轻重，选好每档的模型与思考深度。'}
             </p>
           </div>
 

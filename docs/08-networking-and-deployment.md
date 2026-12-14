@@ -26,7 +26,7 @@ Paired clients race LAN mDNS (`300ms`) before transparently falling back to publ
 3. Scanning client generates an ephemeral X25519 keypair and calls `POST /api/pairing/redeem` over TLS (pinning `lan_spki_sha256` on LAN).
 4. Both devices compute `HKDF(shared_secret, invite_id)` and show a **6-digit SAS verification code**.
 5. User confirms SAS match on host → Brain issues a 32-byte CSPRNG `device_token`, storing **only `SHA-256(device_token)`** in `devices`. Web/PWA clients receive an **`HttpOnly; Secure; SameSite=Strict` cookie** (never stored in `localStorage`, protected by strict `Origin` check); Native Mobile/Desktop store the token in OS `SecureStore` / Keychain.
-6. Revocable instantly via chat (*"看看我的设备"* / *"吊销旧手机"*) or Settings → Devices.
+6. Revocable instantly via chat (*"看看我的设备"* / *"吊销旧手机"*) or 设置 → 设备与备份.
 
 ---
 

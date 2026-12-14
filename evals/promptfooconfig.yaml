@@ -107,7 +107,7 @@ tests:
             && r.patched_statuses.join('|') === 'done|done|pending|running'
             && r.long_plan_count === 100 && r.limit_rejected === true;
 
-  - description: '08 Worker read returns deterministic stats; unavailable shell records no failed step'
+  - description: '08 Worker read stats; unavailable shell records no step; web policy gates worker tools'
     vars:
       gate: worker_read_stats_and_shell
     assert:
@@ -119,7 +119,11 @@ tests:
             && r.stats.chars === 11 && r.stats.non_whitespace_chars === 9
             && r.stats.cjk_chars === 7 && r.stats.lines === 3 && r.stats.paragraphs === 2
             && r.shell_ok === false && r.shell_unavailable === true
-            && r.shell_recorded_failure_step === false;
+            && r.shell_recorded_failure_step === false
+            && r.legacy_policy_fields_ignored === true
+            && r.web_blocked_requires_confirmation === true
+            && r.web_blocked_no_call_or_step === true
+            && r.web_allowed_ok === true && r.web_allowed_called_once === true;
 
   - description: '09 Acceptance reads actual deliverable text, ignores recovered shell hiccup, sanitizes failed_steps'
     vars:

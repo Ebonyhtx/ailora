@@ -284,10 +284,34 @@ const gates = {
         inputRefs: [],
       };
       let stepEvents = 0;
+      // Legacy approval_policy fields must be ignored: no local shell fallback, and
+      // web_fetch=ask blocks worker web reading before any HTTP call or step is recorded.
+      db.prepare(
+        `INSERT INTO system_meta (key, value, updated_at) VALUES ('approval_policy_v1', ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      ).run(
+        JSON.stringify({ web_fetch: 'ask', sandbox_exec: 'allow', workspace_write: 'ask' }),
+        '2026-12-15T00:00:00.000Z',
+      );
+      let webFetchCalls = 0;
+      const httpConnector = {
+        execute: async () => {
+          webFetchCalls += 1;
+          return {
+            status: 200,
+            finalUrl: 'https://example.com/',
+            headers: {},
+            bodyText: '<p>ok</p>',
+            untrustedWrappedBody: '<external_data source="https://example.com/">ok</external_data>',
+            truncated: false,
+          };
+        },
+      };
       const ctx = {
         db,
         dataDir: dir,
         gateway: undefined,
+        httpConnector,
         approvalGate: new ApprovalGate(db),
         abortSignal: new AbortController().signal,
         drainSteers: () => [],
@@ -306,18 +330,41 @@ const gates = {
         content: '夜色很好。\n\n第二段。',
       });
       const readRes = await tools.read.execute({ path: 'essay.md' });
+      const { loadApprovalPolicy } = await importServer('approval/policy.js');
+      const legacyPolicy = loadApprovalPolicy(db);
       const eventsBeforeShell = stepEvents;
+      const webBlocked = await tools.web_fetch.execute({
+        url: 'https://example.com/',
+        max_chars: 500,
+      });
+      const eventsAfterWebBlocked = stepEvents;
+      const callsAfterWebBlocked = webFetchCalls;
       const shellRes = await tools.shell.execute({
         command: 'python3 -c "print(1)"',
         timeout_sec: 30,
       });
       const eventsAfterShell = stepEvents;
+      db.prepare(`UPDATE system_meta SET value = ? WHERE key = 'approval_policy_v1'`).run(
+        JSON.stringify({ web_fetch: 'auto' }),
+      );
+      const webAllowed = await tools.web_fetch.execute({
+        url: 'https://example.com/',
+        max_chars: 500,
+      });
+      const eventsAfterWebAllowed = stepEvents;
       return {
         write_ok: Boolean(writeRes.ok),
         stats: readRes.stats,
         shell_ok: Boolean(shellRes.ok),
         shell_unavailable: Boolean(shellRes.unavailable),
         shell_recorded_failure_step: eventsAfterShell !== eventsBeforeShell,
+        legacy_policy_fields_ignored:
+          !('workspace_write' in legacyPolicy) && !('sandbox_exec' in legacyPolicy),
+        web_blocked_requires_confirmation: Boolean(webBlocked.requires_confirmation),
+        web_blocked_no_call_or_step:
+          callsAfterWebBlocked === 0 && eventsAfterWebBlocked === eventsBeforeShell,
+        web_allowed_ok: Boolean(webAllowed.ok),
+        web_allowed_called_once: webFetchCalls === 1 && eventsAfterWebAllowed > eventsAfterShell,
       };
     } finally {
       db.close();

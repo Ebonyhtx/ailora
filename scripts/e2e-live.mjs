@@ -1134,6 +1134,15 @@ async function main() {
         await settingsDialog.getByRole('tab', { name: /凭据|Security/ }).click();
         await settingsDialog.getByText('安全存储').waitFor({ state: 'visible' });
         await assertSameSettingsSize('security');
+        await settingsDialog.getByText('隔离运行').waitFor({ state: 'visible' });
+        const webToggle = settingsDialog.getByRole('switch', {
+          name: /自动读网页|Automatic web reading/,
+        });
+        await webToggle.click();
+        await settingsDialog
+          .getByText(/关闭自动读网页|Turn off automatic web reading/)
+          .waitFor({ state: 'visible' });
+        await settingsDialog.getByRole('button', { name: /^取消$|^Cancel$/ }).click();
         await settingsDialog.getByRole('button', { name: /^添加$|^Add$/ }).click();
         await settingsDialog.locator('input[aria-label="网站地址"]').fill('https://example.com');
         await settingsDialog.locator('input[aria-label="凭据名称"]').fill('Demo Service');
@@ -1508,7 +1517,18 @@ async function main() {
       await lastUserPaper.hover();
       await page.waitForTimeout(340);
       await page.screenshot({ path: join(screenshotsDir, 'S11-03-bubble-actions.png') });
+      const hoverCopyBtn = lastUserRow.locator('.bubble-actions button[aria-label="复制"]').first();
+      await hoverCopyBtn.click();
+      const copyFeedback = await hoverCopyBtn.getAttribute('data-feedback');
+      if (copyFeedback !== 'confirmed') {
+        throw new Error(`Copy action missing click feedback (data-feedback=${copyFeedback})`);
+      }
+      await page.waitForTimeout(150);
       await hoverReplyBtn.click();
+      const replyFeedback = await hoverReplyBtn.getAttribute('data-feedback');
+      if (replyFeedback !== 'pressed') {
+        throw new Error(`Reply action missing click feedback (data-feedback=${replyFeedback})`);
+      }
       await page.waitForTimeout(220);
       if ((await page.locator('.composer-pill .composer-quote').count()) === 0) {
         throw new Error('Hover reply action did not seed the in-composer quote block');
