@@ -43,6 +43,7 @@ import {
   safeJsonParse,
   type McpOAuthStartResponse,
 } from '@ailora/protocol';
+import { lookupModelPrice } from '@ailora/model-option-map';
 import {
   ConnectorPolicyStore,
   PreapprovalStore,
@@ -475,6 +476,54 @@ function countActiveDevices(db: DatabaseSync): number {
 /**
  * Builds the Interaction Plane Hono HTTP & WebSocket application (`docs/03` Section 3).
  */
+function startOfLocalDayIso(nowMs: number, timeZone: string): string {
+  try {
+    const dateParts = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(nowMs));
+    const [yearStr, monthStr, dayStr] = dateParts.split('-');
+    const year = Number.parseInt(yearStr ?? '', 10);
+    const month = Number.parseInt(monthStr ?? '', 10);
+    const day = Number.parseInt(dayStr ?? '', 10);
+    if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) {
+      return `${new Date(nowMs).toISOString().slice(0, 10)}T00:00:00.000Z`;
+    }
+    const offsetFormatter = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+    const offsetAt = (utcMs: number): number => {
+      const parts = offsetFormatter.formatToParts(new Date(utcMs));
+      const pick = (type: string) =>
+        Number.parseInt(parts.find((part) => part.type === type)?.value ?? '0', 10);
+      const asUtc = Date.UTC(
+        pick('year'),
+        pick('month') - 1,
+        pick('day'),
+        pick('hour'),
+        pick('minute'),
+        pick('second'),
+      );
+      return asUtc - Math.floor(utcMs / 1000) * 1000;
+    };
+    let guess = Date.UTC(year, month - 1, day, 0, 0, 0);
+    guess -= offsetAt(guess);
+    guess -= offsetAt(guess);
+    return new Date(guess).toISOString();
+  } catch {
+    return `${new Date(nowMs).toISOString().slice(0, 10)}T00:00:00.000Z`;
+  }
+}
+
 export function createInteractionApp(deps: CreateInteractionAppDeps): {
   readonly app: Hono<HonoEnv>;
   readonly injectWebSocket: NodeWebSocket['injectWebSocket'];
@@ -4086,6 +4135,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     }
 
     const baseUrl = body.base_url?.trim() ? body.base_url.trim() : undefined;
+    const catalogPrice = lookupModelPrice({
+      provider: body.provider,
+      model: body.model_id.trim(),
+    });
     const candidate = {
       provider: body.provider,
       modelId: body.model_id.trim(),
@@ -4094,8 +4147,11 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       ...(body.allow_private_host ? { allowPrivateHost: true } : {}),
       ...(body.api_protocol !== undefined ? { apiProtocol: body.api_protocol } : {}),
       ...(body.reasoning_effort !== undefined ? { reasoningEffort: body.reasoning_effort } : {}),
-      inputCostPer1M: 1.0,
-      outputCostPer1M: 4.0,
+      inputCostPer1M: catalogPrice.status === 'priced' ? (catalogPrice.inputPer1M ?? 0) : 0,
+      outputCostPer1M: catalogPrice.status === 'priced' ? (catalogPrice.outputPer1M ?? 0) : 0,
+      ...(catalogPrice.status === 'priced' && catalogPrice.cacheReadPer1M !== undefined
+        ? { cacheReadCostPer1M: catalogPrice.cacheReadPer1M }
+        : {}),
     };
     const nextCatalog = {
       ...deps.gateway.getCatalog(),
@@ -5047,20 +5103,21 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   app.get('/api/usage/summary', (c) => {
     const since = c.req.query('since');
     const range = c.req.query('range');
+    const tzRow = deps.db.prepare('SELECT timezone FROM user_state WHERE id = 1').get() as
+      { timezone: string } | undefined;
+    const userTimeZone = tzRow?.timezone || 'UTC';
     let resolvedSince = since;
     if (!resolvedSince && range && range !== 'all') {
       const now = Date.now();
       if (range === 'today') {
-        resolvedSince = `${new Date(now).toISOString().slice(0, 10)}T00:00:00.000Z`;
+        resolvedSince = startOfLocalDayIso(now, userTimeZone);
       } else if (range === '7d') {
         resolvedSince = new Date(now - 7 * 24 * 60 * 60 * 1000).toISOString();
       } else if (range === '30d') {
         resolvedSince = new Date(now - 30 * 24 * 60 * 60 * 1000).toISOString();
       }
     }
-    const tzRow = deps.db.prepare('SELECT timezone FROM user_state WHERE id = 1').get() as
-      { timezone: string } | undefined;
-    const breakdown = deps.gateway.getUsageBreakdown(resolvedSince, tzRow?.timezone);
+    const breakdown = deps.gateway.getUsageBreakdown(resolvedSince, userTimeZone);
     return c.json({
       range: range ?? (resolvedSince ? 'custom' : 'all'),
       items: breakdown.by_model,

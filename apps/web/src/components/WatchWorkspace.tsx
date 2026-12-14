@@ -1,27 +1,29 @@
-import { useEffect, useRef, useState } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState } from 'react';
 import {
   BookOpen,
   Briefcase,
-  CalendarClock,
+  CalendarDot as CalendarClock,
   Check,
-  CheckCircle2,
-  ChevronRight,
+  CheckCircle as CheckCircle2,
+  CaretRight as ChevronRight,
   Clock,
-  HeartPulse,
+  Heartbeat as HeartPulse,
   ListPlus,
-  Maximize2,
-  MessageCircle,
-  MoreHorizontal,
-  PanelRight,
-  Pencil,
+  CornersOut as Maximize2,
+  ChatCircle as MessageCircle,
+  DotsThree as MoreHorizontal,
+  SidebarSimple as PanelRight,
+  PencilSimple as Pencil,
   Plus,
-  RotateCcw,
-  Sparkles,
-  Trash2,
+  ArrowCounterClockwise as RotateCcw,
+  Sparkle as Sparkles,
+  Trash as Trash2,
   Users,
   Wallet,
-  X,
-} from 'lucide-react';
+  X } from '@phosphor-icons/react';
 import { ailoraApi } from '../lib/api.js';
 import { formatCommitmentCadence, formatCommitmentNextRun, type CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
@@ -363,7 +365,7 @@ export function WatchWorkspace({
                             color: '#ffffff',
                           }}
                         >
-                          {isDone ? <Check size={12} strokeWidth={2.5} aria-hidden="true" /> : null}
+                          {isDone ? <Check size={12} weight="bold" aria-hidden="true" /> : null}
                         </button>
 
                         {/* Clean Borderless Clickable Title + One-Line Summary */}

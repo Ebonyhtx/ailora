@@ -1,16 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
 import {
-  CalendarClock,
-  ChevronDown,
-  ChevronRight,
+  useEffect,
+  useRef,
+  useState } from 'react';
+import {
+  CalendarDot as CalendarClock,
+  CaretDown as ChevronDown,
+  CaretRight as ChevronRight,
   Clock,
-  Loader2,
+  CircleNotch as Loader2,
   Play,
   ShieldCheck,
-  Sparkles,
-  Trash2,
-  X,
-} from 'lucide-react';
+  Sparkle as Sparkles,
+  Trash as Trash2,
+  X } from '@phosphor-icons/react';
 import {
   formatCommitmentCadence,
   formatCommitmentNextRun,

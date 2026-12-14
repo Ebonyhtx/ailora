@@ -1,15 +1,16 @@
-import { useState } from 'react';
+import {
+  useState } from 'react';
 import {
   ArrowLeft,
-  ChevronRight,
+  CaretRight as ChevronRight,
   Eye,
-  EyeOff,
+  EyeSlash as EyeOff,
   Globe,
   Plug,
   Plus,
   ShieldCheck,
-  Trash2,
-} from 'lucide-react';
+  Trash as Trash2 } from '@phosphor-icons/react';
+import { Select } from '../ui/Select.js';
 import { formatLocalizedError } from '../../lib/errors.js';
 import type {
   ApprovalItem,
@@ -615,19 +616,26 @@ export function SecuritySection({
                     className="ailora-field"
                   />
                 </label>
-                <label className="settings-field">
+                <div className="settings-field">
                   <span>{isEn ? 'Connection' : '接入方式'}</span>
-                  <select
+                  <Select
                     value={mcpTransport}
-                    onChange={(e) =>
-                      setMcpTransport(e.target.value as 'streamable_http' | 'stdio_sandbox')
+                    onChange={(next) =>
+                      setMcpTransport(next as 'streamable_http' | 'stdio_sandbox')
                     }
-                    className="ailora-select"
-                  >
-                    <option value="streamable_http">{isEn ? 'HTTPS service' : 'HTTPS 服务'}</option>
-                    <option value="stdio_sandbox">{isEn ? 'Isolated process' : '隔离进程'}</option>
-                  </select>
-                </label>
+                    ariaLabel={isEn ? 'Connection' : '接入方式'}
+                    options={[
+                      {
+                        value: 'streamable_http',
+                        label: isEn ? 'HTTPS service' : 'HTTPS 服务',
+                      },
+                      {
+                        value: 'stdio_sandbox',
+                        label: isEn ? 'Isolated process' : '隔离进程',
+                      },
+                    ]}
+                  />
+                </div>
                 <label className="settings-field settings-field-wide">
                   <span>{isEn ? 'Address' : '地址或命令'}</span>
                   <input

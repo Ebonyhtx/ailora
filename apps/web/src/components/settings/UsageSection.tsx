@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useMemo, useState, type CSSProperties } from 'react';
+import { LazyMotion, domAnimation, m, useReducedMotion, type MotionStyle } from 'motion/react';
 import type { LocaleCode, UsageBreakdownPayload, UsageRange } from '../../lib/types.js';
 
 export interface UsageSectionProps {
@@ -16,10 +17,68 @@ const LAYER_LABELS: Record<string, { zh: string; en: string }> = {
   attention: { zh: '记忆整理', en: 'Memory' },
 };
 
-function formatCompactNum(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return String(n);
+const CHART_WIDTH = 640;
+const CHART_HEIGHT = 208;
+const PLOT_LEFT = 50;
+const PLOT_RIGHT = 12;
+const PLOT_TOP = 16;
+const PLOT_BOTTOM = 28;
+
+function formatCompactTokens(value: number, locale: LocaleCode): string {
+  if (!Number.isFinite(value) || value <= 0) return '0';
+  try {
+    return new Intl.NumberFormat(locale, {
+      notation: 'compact',
+      maximumFractionDigits: 1,
+    }).format(value);
+  } catch {
+    return String(Math.round(value));
+  }
+}
+
+function formatCostUsd(value: number, locale: LocaleCode): string {
+  const abs = Math.abs(value);
+  const digits = abs === 0 ? 2 : abs < 0.01 ? 4 : abs < 1 ? 3 : 2;
+  try {
+    return new Intl.NumberFormat(locale, {
+      style: 'currency',
+      currency: 'USD',
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    }).format(value);
+  } catch {
+    return `$${value.toFixed(digits)}`;
+  }
+}
+
+function formatCatalogDate(dateStr: string | undefined, locale: LocaleCode): string {
+  if (!dateStr) return '';
+  const date = new Date(`${dateStr}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return dateStr;
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      timeZone: 'UTC',
+    }).format(date);
+  } catch {
+    return dateStr;
+  }
+}
+
+function formatDayLabel(dateStr: string, locale: LocaleCode): string {
+  const date = new Date(`${dateStr}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return dateStr;
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      month: 'numeric',
+      day: 'numeric',
+      timeZone: 'UTC',
+    }).format(date);
+  } catch {
+    return dateStr.slice(5);
+  }
 }
 
 export function UsageSection({
@@ -29,60 +88,154 @@ export function UsageSection({
   onChangeUsageRange,
 }: UsageSectionProps) {
   const isEn = locale === 'en-US';
+  const reduceMotion = useReducedMotion();
   const [showInputSeries, setShowInputSeries] = useState(true);
   const [showOutputSeries, setShowOutputSeries] = useState(true);
   const [showCacheSeries, setShowCacheSeries] = useState(true);
+  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
+
   const totals = usageBreakdown?.totals;
   const daily = usageBreakdown?.daily ?? [];
   const layers = usageBreakdown?.by_layer ?? [];
-  const models = Array.from(
-    (usageBreakdown?.by_model ?? [])
-      .reduce<
-        Map<
-          string,
-          {
-            provider: string;
-            model: string;
-            calls: number;
-            inputTokens: number;
-            outputTokens: number;
-            cacheReadTokens: number;
-            costUsd: number;
-          }
-        >
-      >((acc, item) => {
-        const key = `${item.provider}:${item.model}`;
-        const prev = acc.get(key);
-        if (prev) {
-          prev.calls += item.calls;
-          prev.inputTokens += item.inputTokens;
-          prev.outputTokens += item.outputTokens;
-          prev.cacheReadTokens += item.cacheReadTokens ?? 0;
-          prev.costUsd += item.costUsd;
-        } else {
-          acc.set(key, {
-            provider: item.provider,
-            model: item.model,
-            calls: item.calls,
-            inputTokens: item.inputTokens,
-            outputTokens: item.outputTokens,
-            cacheReadTokens: item.cacheReadTokens ?? 0,
-            costUsd: item.costUsd,
-          });
-        }
-        return acc;
-      }, new Map())
-      .values(),
-  ).sort((a, b) => b.inputTokens + b.outputTokens - (a.inputTokens + a.outputTokens));
+  const catalogUpdatedAt = formatCatalogDate(totals?.pricing_catalog_updated_at, locale);
+  const unpricedCalls = totals?.unpriced_calls ?? 0;
+  const unpricedTokens = totals?.unpriced_tokens ?? 0;
+  const pricedTokens = totals?.priced_tokens ?? 0;
+  const totalTokens = pricedTokens + unpricedTokens;
+  const hasAnyUsage = (totals?.calls ?? 0) > 0;
+  const fullyUnpriced = hasAnyUsage && pricedTokens === 0 && unpricedCalls > 0;
 
-  const maxDailyTokens = Math.max(1, ...daily.map((d) => d.input_tokens + d.output_tokens));
-  const maxLayerTokens = Math.max(1, ...layers.map((l) => l.input_tokens + l.output_tokens));
+  const models = useMemo(
+    () =>
+      Array.from(
+        (usageBreakdown?.by_model ?? [])
+          .reduce<
+            Map<
+              string,
+              {
+                provider: string;
+                model: string;
+                calls: number;
+                inputTokens: number;
+                outputTokens: number;
+                cacheReadTokens: number;
+                costUsd: number;
+                priced: boolean;
+                pricingStatus?: 'priced' | 'free' | 'unknown' | undefined;
+              }
+            >
+          >((acc, item) => {
+            const key = `${item.provider}:${item.model}`;
+            const prev = acc.get(key);
+            const nextPriced = item.priced !== false;
+            if (prev) {
+              prev.calls += item.calls;
+              prev.inputTokens += item.inputTokens;
+              prev.outputTokens += item.outputTokens;
+              prev.cacheReadTokens += item.cacheReadTokens ?? 0;
+              prev.costUsd += item.costUsd;
+              prev.priced = prev.priced && nextPriced;
+              if (!nextPriced) prev.pricingStatus = 'unknown';
+            } else {
+              acc.set(key, {
+                provider: item.provider,
+                model: item.model,
+                calls: item.calls,
+                inputTokens: item.inputTokens,
+                outputTokens: item.outputTokens,
+                cacheReadTokens: item.cacheReadTokens ?? 0,
+                costUsd: item.costUsd,
+                priced: nextPriced,
+                pricingStatus: item.pricingStatus,
+              });
+            }
+            return acc;
+          }, new Map())
+          .values(),
+      ).sort(
+        (a, b) => b.costUsd - a.costUsd || b.inputTokens + b.outputTokens - (a.inputTokens + a.outputTokens),
+      ),
+    [usageBreakdown?.by_model],
+  );
+
+  const visibleDaily = daily.map((day) => {
+    const input = showInputSeries ? day.input_tokens : 0;
+    const output = showOutputSeries ? day.output_tokens : 0;
+    const cache = showCacheSeries ? day.cache_read_tokens : 0;
+    return {
+      ...day,
+      visibleInput: input,
+      visibleOutput: output,
+      visibleCache: cache,
+      visibleTotal: input + output + cache,
+    };
+  });
+  const maxDailyTokens = Math.max(1, ...visibleDaily.map((day) => day.visibleTotal));
+  const maxLayerTokens = Math.max(
+    1,
+    ...layers.map((layer) => layer.input_tokens + layer.output_tokens),
+  );
+
+  const plotWidth = CHART_WIDTH - PLOT_LEFT - PLOT_RIGHT;
+  const plotHeight = CHART_HEIGHT - PLOT_TOP - PLOT_BOTTOM;
+  const slotWidth = daily.length > 0 ? plotWidth / daily.length : plotWidth;
+  const barWidth = Math.max(6, Math.min(28, slotWidth * 0.56));
+  const labelStride = Math.max(1, Math.ceil(daily.length / 6));
+  const chartKey = `${usageRange}:${daily[0]?.date ?? ''}:${daily.at(-1)?.date ?? ''}:${daily.length}`;
+  const hoveredDay =
+    hoveredIndex !== null && hoveredIndex >= 0 && hoveredIndex < visibleDaily.length
+      ? visibleDaily[hoveredIndex]
+      : null;
+
+  const seriesMeta = [
+    {
+      key: 'input',
+      zh: '输入',
+      en: 'Input',
+      active: showInputSeries,
+      toggle: () => setShowInputSeries((value) => !value),
+      color: 'var(--ailora-chart-input)',
+    },
+    {
+      key: 'output',
+      zh: '输出',
+      en: 'Output',
+      active: showOutputSeries,
+      toggle: () => setShowOutputSeries((value) => !value),
+      color: 'var(--ailora-chart-output)',
+    },
+    {
+      key: 'cache',
+      zh: '缓存命中',
+      en: 'Cache Hit',
+      active: showCacheSeries,
+      toggle: () => setShowCacheSeries((value) => !value),
+      color: 'var(--ailora-chart-cache)',
+    },
+  ] as const;
+
+  const costDisplay = fullyUnpriced ? '—' : formatCostUsd(totals?.cost_usd ?? 0, locale);
 
   return (
-    <div className="settings-pane">
-      <div className="flex items-center justify-end gap-2 flex-wrap">
+    <LazyMotion features={domAnimation}>
+      <div className="settings-pane usage-pane">
+      <div className="usage-head">
+        <div className="usage-head-copy">
+          <div className="usage-head-title">{isEn ? 'Usage Overview' : '用量概览'}</div>
+          {catalogUpdatedAt ? (
+            <div className="usage-head-note">
+              {isEn
+                ? `Estimated from official list prices · updated ${catalogUpdatedAt}`
+                : `按官方公开价估算 · 更新于 ${catalogUpdatedAt}`}
+            </div>
+          ) : null}
+        </div>
         {onChangeUsageRange ? (
-          <div className="flex gap-1.5">
+          <div
+            className="settings-segmented usage-range"
+            role="group"
+            aria-label={isEn ? 'Usage range' : '统计范围'}
+          >
             {(
               [
                 { id: 'today', zh: '今日', en: 'Today' },
@@ -90,275 +243,291 @@ export function UsageSection({
                 { id: '30d', zh: '近 30 天', en: '30d' },
                 { id: 'all', zh: '全部', en: 'All' },
               ] as const
-            ).map((r) => (
-              <button
-                key={r.id}
-                type="button"
-                onClick={() => void onChangeUsageRange(r.id)}
-                className="rounded-xl px-2.5 py-1 text-[11px] border-0 cursor-pointer"
-                style={{
-                  background:
-                    usageRange === r.id
-                      ? 'var(--ailora-accent-ink)'
-                      : 'var(--ailora-surface-elevated)',
-                  color:
-                    usageRange === r.id
-                      ? 'var(--ailora-accent-seal-ink)'
-                      : 'var(--ailora-text-primary)',
-                }}
-              >
-                {isEn ? r.en : r.zh}
-              </button>
-            ))}
+            ).map((range) => {
+              const active = usageRange === range.id;
+              return (
+                <button
+                  key={range.id}
+                  type="button"
+                  aria-pressed={active}
+                  data-active={active}
+                  onClick={() => void onChangeUsageRange(range.id)}
+                  className="settings-seg"
+                >
+                  {isEn ? range.en : range.zh}
+                </button>
+              );
+            })}
           </div>
         ) : null}
       </div>
 
-      {/* 4 Summary Metric Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-        <div className="rounded-2xl p-3" style={{ background: 'var(--ailora-surface-elevated)' }}>
-          <div className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
-            {isEn ? 'Turns / Calls' : '总对话与调用'}
+      <div className="usage-metrics">
+        <article className="usage-metric">
+          <div className="usage-metric-label">{isEn ? 'Turns / Calls' : '总对话与调用'}</div>
+          <div className="usage-metric-value">
+            {new Intl.NumberFormat(locale).format(totals?.calls ?? 0)}
           </div>
-          <div className="ailora-serif text-lg font-semibold mt-0.5 tabular-nums">
-            {totals?.calls ?? 0}
+        </article>
+        <article className="usage-metric">
+          <div className="usage-metric-label">{isEn ? 'Total Tokens' : '累计读写量'}</div>
+          <div className="usage-metric-value">
+            {formatCompactTokens(
+              (totals?.input_tokens ?? 0) + (totals?.output_tokens ?? 0),
+              locale,
+            )}
           </div>
-        </div>
-        <div className="rounded-2xl p-3" style={{ background: 'var(--ailora-surface-elevated)' }}>
-          <div className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
-            {isEn ? 'Total Tokens' : '累计读写量'}
-          </div>
-          <div className="ailora-serif text-lg font-semibold mt-0.5 tabular-nums">
-            {formatCompactNum((totals?.input_tokens ?? 0) + (totals?.output_tokens ?? 0))}
-          </div>
-        </div>
-        <div className="rounded-2xl p-3" style={{ background: 'var(--ailora-surface-elevated)' }}>
-          <div className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
-            {isEn ? 'Cache Reuse' : '缓存命中率'}
-          </div>
-          <div
-            className="ailora-serif text-lg font-semibold mt-0.5 tabular-nums"
-            style={{ color: 'var(--ailora-accent-sage)' }}
-          >
+        </article>
+        <article className="usage-metric">
+          <div className="usage-metric-label">{isEn ? 'Cache Reuse' : '缓存命中率'}</div>
+          <div className="usage-metric-value usage-metric-value-sage">
             {Math.round((totals?.cache_hit_rate ?? 0) * 100)}%
           </div>
-        </div>
-        <div className="rounded-2xl p-3" style={{ background: 'var(--ailora-surface-elevated)' }}>
-          <div className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
-            {isEn ? 'Estimated Cost' : '估算费用'}
-          </div>
-          <div className="ailora-serif text-lg font-semibold mt-0.5 tabular-nums">
-            ${(totals?.cost_usd ?? 0).toFixed(4)}
-          </div>
-        </div>
+        </article>
+        <article className="usage-metric">
+          <div className="usage-metric-label">{isEn ? 'Estimated Cost' : '估算费用'}</div>
+          <div className="usage-metric-value usage-metric-value-cost">{costDisplay}</div>
+          {unpricedCalls > 0 ? (
+            <div className="usage-metric-hint">
+              {isEn
+                ? `${unpricedCalls} call${unpricedCalls === 1 ? '' : 's'} not in price list`
+                : `${unpricedCalls} 次调用未收录价格`}
+            </div>
+          ) : null}
+        </article>
       </div>
 
-      {/* Pure Cotton-Paper SVG Daily Trend Chart with Interactive Legend */}
-      <section
-        className="rounded-2xl p-4 space-y-2.5"
-        style={{ background: 'var(--ailora-surface-elevated)' }}
-      >
-        <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span style={{ color: 'var(--ailora-text-secondary)' }}>
-              {isEn ? 'Daily Trend' : '每日用量走势'}
-            </span>
-            <div className="inline-flex items-center gap-1.5">
-              {(
-                [
-                  {
-                    key: 'input',
-                    zh: '输入',
-                    en: 'Input',
-                    active: showInputSeries,
-                    toggle: () => setShowInputSeries((v) => !v),
-                    color: 'var(--ailora-accent-seal)',
-                  },
-                  {
-                    key: 'output',
-                    zh: '输出',
-                    en: 'Output',
-                    active: showOutputSeries,
-                    toggle: () => setShowOutputSeries((v) => !v),
-                    color: 'var(--ailora-accent-indigo)',
-                  },
-                  {
-                    key: 'cache',
-                    zh: '缓存命中',
-                    en: 'Cache Hit',
-                    active: showCacheSeries,
-                    toggle: () => setShowCacheSeries((v) => !v),
-                    color: '#b87638',
-                  },
-                ] as const
-              ).map((leg) => (
+      <section className="usage-panel">
+        <div className="usage-panel-head">
+          <div className="usage-series-wrap">
+            <span className="usage-panel-title">{isEn ? 'Daily Trend' : '每日用量走势'}</span>
+            <div className="usage-legend" role="group" aria-label={isEn ? 'Series' : '数据系列'}>
+              {seriesMeta.map((series) => (
                 <button
-                  key={leg.key}
+                  key={series.key}
                   type="button"
-                  aria-pressed={leg.active}
-                  onClick={leg.toggle}
-                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] border cursor-pointer"
-                  style={{
-                    borderColor: 'var(--ailora-border-subtle)',
-                    background: 'var(--ailora-surface-paper)',
-                    color: leg.active ? 'var(--ailora-text-primary)' : 'var(--ailora-text-muted)',
-                    opacity: leg.active ? 1 : 0.48,
-                  }}
+                  aria-pressed={series.active}
+                  data-active={series.active}
+                  onClick={series.toggle}
+                  className="usage-legend-btn"
                 >
-                  <span className="w-2 h-2 rounded-full" style={{ background: leg.color }} />
-                  <span>{isEn ? leg.en : leg.zh}</span>
+                  <span
+                    className="usage-legend-dot"
+                    style={{ background: series.color }}
+                    aria-hidden="true"
+                  />
+                  <span>{isEn ? series.en : series.zh}</span>
                 </button>
               ))}
             </div>
           </div>
           {daily.length > 0 ? (
-            <span className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
-              {daily[0]?.date} ~ {daily.at(-1)?.date}
+            <span className="usage-panel-range">
+              {formatDayLabel(daily[0]?.date ?? '', locale)} –{' '}
+              {formatDayLabel(daily.at(-1)?.date ?? '', locale)}
             </span>
           ) : null}
         </div>
+
         {daily.length === 0 ? (
-          <div className="text-xs py-4 text-center" style={{ color: 'var(--ailora-text-muted)' }}>
+          <div className="usage-empty">
             {isEn
               ? 'No activity recorded in this window yet.'
               : '这段时间还静悄悄的，没有用量记录。'}
           </div>
         ) : (
-          <svg
-            role="img"
-            aria-label={isEn ? 'Daily usage bar chart' : '每日用量柱状图'}
-            viewBox={`0 0 ${Math.max(272, daily.length * 28 + 34)} 96`}
-            className="w-full h-24 overflow-visible"
-          >
-            {(
-              [
-                { gy: 18, label: formatCompactNum(maxDailyTokens) },
-                { gy: 46, label: formatCompactNum(Math.round(maxDailyTokens / 2)) },
-                { gy: 74, label: '0' },
-              ] as const
-            ).map(({ gy, label }) => (
-              <g key={gy}>
-                <text
-                  x={28}
-                  y={gy + 3}
-                  textAnchor="end"
-                  fontSize="7.5"
-                  fill="var(--ailora-text-muted)"
-                >
-                  {label}
-                </text>
-                <line
-                  x1={34}
-                  y1={gy}
-                  x2={Math.max(272, daily.length * 28 + 34)}
-                  y2={gy}
-                  stroke="var(--ailora-border-subtle)"
-                  strokeDasharray="2 3"
-                  strokeWidth={0.75}
-                />
-              </g>
-            ))}
-            {daily.map((d, idx) => {
-              const inTok = showInputSeries ? d.input_tokens : 0;
-              const outTok = showOutputSeries ? d.output_tokens : 0;
-              const totalTok = inTok + outTok;
-              const inH = inTok > 0 ? Math.max(2, Math.round((inTok / maxDailyTokens) * 68)) : 0;
-              const outH = outTok > 0 ? Math.max(2, Math.round((outTok / maxDailyTokens) * 68)) : 0;
-              const cacheH =
-                showCacheSeries && d.cache_read_tokens > 0
-                  ? Math.max(2, Math.round((d.cache_read_tokens / maxDailyTokens) * 68))
-                  : 0;
-              const x = idx * 28 + 40;
-              return (
-                <g key={d.date}>
-                  {inH > 0 ? (
-                    <rect
-                      x={x}
-                      y={74 - inH}
-                      width={16}
-                      height={inH}
-                      rx={3}
-                      fill="var(--ailora-accent-seal)"
-                      opacity={0.76}
-                    >
-                      <title>
-                        {`${d.date}: ${formatCompactNum(totalTok)} tok ($${d.cost_usd.toFixed(4)})`}
-                      </title>
-                    </rect>
-                  ) : null}
-                  {outH > 0 ? (
-                    <rect
-                      x={x}
-                      y={74 - inH - outH}
-                      width={16}
-                      height={outH}
-                      rx={3}
-                      fill="var(--ailora-accent-indigo)"
-                      opacity={0.82}
+          <div className="usage-chart-wrap" key={chartKey}>
+            <svg
+              role="img"
+              aria-label={isEn ? 'Daily usage stacked bar chart' : '每日用量堆叠柱状图'}
+              viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
+              className="usage-chart"
+            >
+              {[0, 0.5, 1].map((ratio) => {
+                const y = PLOT_TOP + plotHeight * (1 - ratio);
+                return (
+                  <g key={ratio}>
+                    <line
+                      x1={PLOT_LEFT}
+                      y1={y}
+                      x2={CHART_WIDTH - PLOT_RIGHT}
+                      y2={y}
+                      stroke="var(--ailora-border-subtle)"
+                      strokeWidth={ratio === 0 ? 1 : 0.75}
+                      strokeDasharray={ratio === 0 ? undefined : '2 4'}
                     />
-                  ) : null}
-                  {cacheH > 0 ? (
-                    <rect
-                      x={x}
-                      y={74 - Math.min(68, cacheH)}
-                      width={16}
-                      height={Math.min(68, cacheH)}
-                      rx={3}
-                      fill="#b87638"
-                      opacity={0.88}
-                    />
-                  ) : null}
-                  {idx % Math.max(1, Math.ceil(daily.length / 6)) === 0 ? (
                     <text
-                      x={x + 8}
-                      y={90}
-                      textAnchor="middle"
-                      fontSize="8"
-                      fill="var(--ailora-text-muted)"
+                      x={PLOT_LEFT - 8}
+                      y={y + 3.5}
+                      textAnchor="end"
+                      className="usage-chart-axis-label"
                     >
-                      {d.date.slice(5)}
+                      {formatCompactTokens(Math.round(maxDailyTokens * ratio), locale)}
                     </text>
-                  ) : null}
-                </g>
-              );
-            })}
-          </svg>
+                  </g>
+                );
+              })}
+
+              {visibleDaily.map((day, index) => {
+                const x = PLOT_LEFT + index * slotWidth + (slotWidth - barWidth) / 2;
+                const inputHeight =
+                  day.visibleInput > 0
+                    ? Math.max(2, (day.visibleInput / maxDailyTokens) * plotHeight)
+                    : 0;
+                const outputHeight =
+                  day.visibleOutput > 0
+                    ? Math.max(2, (day.visibleOutput / maxDailyTokens) * plotHeight)
+                    : 0;
+                const cacheHeight =
+                  day.visibleCache > 0
+                    ? Math.max(2, (day.visibleCache / maxDailyTokens) * plotHeight)
+                    : 0;
+                const baseY = PLOT_TOP + plotHeight;
+                const inputY = baseY - inputHeight;
+                const outputY = inputY - outputHeight;
+                const cacheY = outputY - cacheHeight;
+                const showLabel = index % labelStride === 0 || index === visibleDaily.length - 1;
+                const isHovered = hoveredIndex === index;
+                return (
+                  <g
+                    key={day.date}
+                    tabIndex={0}
+                    className="usage-chart-bar-group"
+                    onMouseEnter={() => setHoveredIndex(index)}
+                    onMouseLeave={() => setHoveredIndex(null)}
+                    onFocus={() => setHoveredIndex(index)}
+                    onBlur={() => setHoveredIndex(null)}
+                    aria-label={`${day.date}: ${formatCompactTokens(day.input_tokens + day.output_tokens, locale)} tokens, ${formatCostUsd(day.cost_usd, locale)}`}
+                  >
+                    <rect
+                      x={x - 2}
+                      y={PLOT_TOP}
+                      width={barWidth + 4}
+                      height={plotHeight}
+                      rx={6}
+                      fill="var(--ailora-surface-subtle)"
+                      opacity={isHovered ? 0.55 : 0}
+                      className="usage-chart-hover-band"
+                    />
+                    {inputHeight > 0 ? (
+                      <m.rect
+                        x={x}
+                        y={inputY}
+                        width={barWidth}
+                        height={inputHeight}
+                        rx={3}
+                        fill="var(--ailora-chart-input)"
+                        className="usage-bar-segment"
+                        style={{ transformBox: 'fill-box', transformOrigin: 'bottom' }}
+                        initial={reduceMotion ? false : { scaleY: 0, opacity: 0.35 }}
+                        animate={{ scaleY: 1, opacity: 1 }}
+                        transition={{ duration: 0.36, ease: [0.16, 1, 0.3, 1], delay: index * 0.016 }}
+                      />
+                    ) : null}
+                    {outputHeight > 0 ? (
+                      <m.rect
+                        x={x}
+                        y={outputY}
+                        width={barWidth}
+                        height={outputHeight}
+                        rx={3}
+                        fill="var(--ailora-chart-output)"
+                        className="usage-bar-segment"
+                        initial={reduceMotion ? false : { scaleY: 0, opacity: 0.35 }}
+                        animate={{ scaleY: 1, opacity: 1 }}
+                        transition={{ duration: 0.36, ease: [0.16, 1, 0.3, 1], delay: index * 0.016 + 0.02 }}
+                      />
+                    ) : null}
+                    {cacheHeight > 0 ? (
+                      <m.rect
+                        x={x}
+                        y={cacheY}
+                        width={barWidth}
+                        height={cacheHeight}
+                        rx={3}
+                        fill="var(--ailora-chart-cache)"
+                        className="usage-bar-segment"
+                        initial={reduceMotion ? false : { scaleY: 0, opacity: 0.35 }}
+                        animate={{ scaleY: 1, opacity: 1 }}
+                        transition={{ duration: 0.36, ease: [0.16, 1, 0.3, 1], delay: index * 0.016 + 0.04 }}
+                      />
+                    ) : null}
+                    {showLabel ? (
+                      <text
+                        x={x + barWidth / 2}
+                        y={CHART_HEIGHT - 8}
+                        textAnchor="middle"
+                        className="usage-chart-axis-label"
+                      >
+                        {formatDayLabel(day.date, locale)}
+                      </text>
+                    ) : null}
+                  </g>
+                );
+              })}
+            </svg>
+
+            {hoveredDay ? (
+              <m.div
+                className="usage-chart-tooltip"
+                initial={reduceMotion ? false : { opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
+                style={
+                  {
+                    left: `${(((PLOT_LEFT + (hoveredIndex ?? 0) * slotWidth + slotWidth / 2) / CHART_WIDTH) * 100).toFixed(2)}%`,
+                  } as MotionStyle
+                }
+                role="status"
+              >
+                <div className="usage-tooltip-date">
+                  {formatDayLabel(hoveredDay.date, locale)}
+                </div>
+                <div className="usage-tooltip-row">
+                  <span>{isEn ? 'Input' : '输入'}</span>
+                  <span>{formatCompactTokens(hoveredDay.input_tokens, locale)}</span>
+                </div>
+                <div className="usage-tooltip-row">
+                  <span>{isEn ? 'Output' : '输出'}</span>
+                  <span>{formatCompactTokens(hoveredDay.output_tokens, locale)}</span>
+                </div>
+                <div className="usage-tooltip-row">
+                  <span>{isEn ? 'Cache' : '缓存'}</span>
+                  <span>{formatCompactTokens(hoveredDay.cache_read_tokens, locale)}</span>
+                </div>
+                <div className="usage-tooltip-row usage-tooltip-cost">
+                  <span>{isEn ? 'Estimate' : '估算'}</span>
+                  <span>{formatCostUsd(hoveredDay.cost_usd, locale)}</span>
+                </div>
+              </m.div>
+            ) : null}
+          </div>
         )}
       </section>
 
-      {/* 5-Layer Proportional Breakdown */}
       {layers.length > 0 ? (
-        <section
-          className="rounded-2xl p-4 space-y-2.5"
-          style={{ background: 'var(--ailora-surface-elevated)' }}
-        >
-          <div className="text-xs font-medium" style={{ color: 'var(--ailora-text-secondary)' }}>
-            {isEn ? 'Breakdown by Role' : '各处耗费分布'}
-          </div>
-          <div className="space-y-2">
+        <section className="usage-panel">
+          <div className="usage-panel-title">{isEn ? 'Breakdown by Role' : '各处耗费分布'}</div>
+          <div className="usage-layer-list">
             {layers.map((item) => {
               const tok = item.input_tokens + item.output_tokens;
-              const pct = Math.max(4, Math.round((tok / maxLayerTokens) * 100));
+              const ratio = Math.max(0.04, tok / maxLayerTokens);
               const labelObj = LAYER_LABELS[item.layer] ?? { zh: item.layer, en: item.layer };
               return (
-                <div key={item.layer} className="space-y-1 text-xs">
-                  <div className="flex items-center justify-between gap-2">
+                <div key={item.layer} className="usage-layer-row">
+                  <div className="usage-layer-head">
                     <span>{isEn ? labelObj.en : labelObj.zh}</span>
-                    <span className="tabular-nums" style={{ color: 'var(--ailora-text-muted)' }}>
-                      {item.calls} {isEn ? 'calls' : '次'} · {formatCompactNum(tok)} · $
-                      {item.cost_usd.toFixed(4)}
+                    <span className="usage-layer-meta tabular-nums">
+                      {item.calls} {isEn ? 'calls' : '次'} · {formatCompactTokens(tok, locale)} ·{' '}
+                      {formatCostUsd(item.cost_usd, locale)}
                     </span>
                   </div>
-                  <div
-                    className="h-1.5 rounded-full overflow-hidden"
-                    style={{ background: 'var(--ailora-surface-paper)' }}
-                  >
-                    <div
-                      className="h-full rounded-full"
-                      style={{
-                        width: `${pct}%`,
-                        background: 'var(--ailora-accent-seal)',
-                      }}
+                  <div className="usage-layer-track">
+                    <m.div
+                      className="usage-layer-fill"
+                      initial={reduceMotion ? false : { scaleX: 0 }}
+                      animate={{ scaleX: ratio }}
+                      transition={{ duration: 0.36, ease: [0.16, 1, 0.3, 1] }}
                     />
                   </div>
                 </div>
@@ -368,35 +537,47 @@ export function UsageSection({
         </section>
       ) : null}
 
-      {/* Per-Model Summary */}
       {models.length > 0 ? (
-        <section
-          className="rounded-2xl p-4 space-y-2"
-          style={{ background: 'var(--ailora-surface-elevated)' }}
-        >
-          <div className="text-xs font-medium" style={{ color: 'var(--ailora-text-secondary)' }}>
-            {isEn ? 'By Model' : '按模型明细'}
-          </div>
-          <ul className="space-y-1.5 list-none p-0 m-0 text-xs">
-            {models.slice(0, 8).map((m, i) => (
-              <li
-                key={`${m.provider}:${m.model}:${i}`}
-                className="flex items-center justify-between gap-2 rounded-xl px-3 py-2"
-                style={{ background: 'var(--ailora-surface-paper)' }}
-              >
-                <span className="truncate font-medium">{m.model}</span>
-                <span
-                  className="tabular-nums shrink-0"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  {m.calls} · {formatCompactNum(m.inputTokens + m.outputTokens)} · $
-                  {m.costUsd.toFixed(4)}
-                </span>
-              </li>
-            ))}
+        <section className="usage-panel">
+          <div className="usage-panel-title">{isEn ? 'By Model' : '按模型明细'}</div>
+          <ul className="usage-model-list">
+            {models.slice(0, 8).map((model) => {
+              const unpriced = !model.priced;
+              return (
+                <li key={`${model.provider}:${model.model}`} className="usage-model-row">
+                  <span className="usage-model-name" title={model.model}>
+                    {model.model}
+                  </span>
+                  <span className="usage-model-meta tabular-nums">
+                    {model.calls} · {formatCompactTokens(model.inputTokens + model.outputTokens, locale)}
+                    {unpriced ? (
+                      <span className="usage-model-unpriced">
+                        {isEn ? 'Price not listed' : '未收录价格'}
+                      </span>
+                    ) : (
+                      <> · {formatCostUsd(model.costUsd, locale)}</>
+                    )}
+                  </span>
+                </li>
+              );
+            })}
           </ul>
+          {unpricedTokens > 0 ? (
+            <p className="usage-footnote">
+              {isEn
+                ? 'Some calls use models outside the built-in official price list; those calls are excluded from the estimate.'
+                : '部分调用使用了未收录官方价格的模型，这部分未计入估算金额。'}
+            </p>
+          ) : null}
         </section>
       ) : null}
-    </div>
+
+      {totalTokens === 0 && hasAnyUsage ? (
+        <div className="usage-empty">
+          {isEn ? 'No token detail recorded for these calls.' : '这些调用没有记录 Token 明细。'}
+        </div>
+      ) : null}
+      </div>
+    </LazyMotion>
   );
 }

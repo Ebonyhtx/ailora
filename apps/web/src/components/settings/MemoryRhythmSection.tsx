@@ -1,5 +1,10 @@
-import { useEffect, useState } from 'react';
-import { Loader2, Sparkles } from 'lucide-react';
+import {
+  useEffect,
+  useState } from 'react';
+import { CircleNotch as Loader2,
+  Sparkle as Sparkles } from '@phosphor-icons/react';
+import { NumberField } from '../ui/NumberField.js';
+import { TimeField } from '../ui/TimeField.js';
 import { formatLocalizedError } from '../../lib/errors.js';
 import type { CopyBundle } from '../../lib/i18n.js';
 import type { HousekeepingReport, LocaleCode, UiPrefs } from '../../lib/types.js';
@@ -216,33 +221,27 @@ export function MemoryRhythmSection({
 
           {uiPrefs.quiet_hours_enabled ? (
             <div className="settings-subrow">
-              <label className="settings-time-field">
+              <span className="settings-time-field">
                 <span>{isEn ? 'From' : '开始'}</span>
-                <input
-                  type="time"
+                <TimeField
                   value={uiPrefs.quiet_hours_start}
-                  onChange={(e) => {
-                    if (e.target.value) {
-                      void applyPrefs('quiet-start', { quiet_hours_start: e.target.value });
-                    }
+                  onChange={(next) => {
+                    void applyPrefs('quiet-start', { quiet_hours_start: next });
                   }}
-                  className="ailora-field settings-time-input"
+                  ariaLabel={isEn ? 'Quiet hours start' : '夜间静谧开始时间'}
                 />
-              </label>
+              </span>
               <span className="settings-range-dash">—</span>
-              <label className="settings-time-field">
+              <span className="settings-time-field">
                 <span>{isEn ? 'To' : '结束'}</span>
-                <input
-                  type="time"
+                <TimeField
                   value={uiPrefs.quiet_hours_end}
-                  onChange={(e) => {
-                    if (e.target.value) {
-                      void applyPrefs('quiet-end', { quiet_hours_end: e.target.value });
-                    }
+                  onChange={(next) => {
+                    void applyPrefs('quiet-end', { quiet_hours_end: next });
                   }}
-                  className="ailora-field settings-time-input"
+                  ariaLabel={isEn ? 'Quiet hours end' : '夜间静谧结束时间'}
                 />
-              </label>
+              </span>
             </div>
           ) : null}
 
@@ -276,27 +275,21 @@ export function MemoryRhythmSection({
 
           {uiPrefs.proactive_reminders_enabled ? (
             <div className="settings-subrow">
-              <label className="settings-limit-field">
+              <span className="settings-limit-field">
                 <span>{isEn ? 'Up to' : '每天最多'}</span>
-                <input
-                  type="number"
+                <NumberField
+                  value={limitDraft}
+                  onChange={setLimitDraft}
+                  onBlur={() => commitProactiveLimit(limitDraft)}
                   min={0}
                   max={999}
-                  value={limitDraft}
-                  onChange={(e) => setLimitDraft(e.target.value)}
-                  onBlur={() => commitProactiveLimit(limitDraft)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                      e.currentTarget.blur();
-                    }
-                  }}
-                  aria-label={isEn ? 'Daily proactive limit' : '每日最多主动提醒次数'}
-                  className="ailora-field settings-limit-input"
+                  ariaLabel={isEn ? 'Daily proactive limit' : '每日最多主动提醒次数'}
+                  width="124px"
                 />
                 <span style={{ color: 'var(--ailora-text-muted)' }}>
                   {isEn ? 'times a day' : '次 / 天'}
                 </span>
-              </label>
+              </span>
             </div>
           ) : null}
         </div>

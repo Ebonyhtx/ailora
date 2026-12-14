@@ -1,22 +1,27 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState } from 'react';
 import {
   ArrowDown,
   Check,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  ChevronUp,
+  CaretDown as ChevronDown,
+  CaretLeft as ChevronLeft,
+  CaretRight as ChevronRight,
+  CaretUp as ChevronUp,
   Copy,
-  ExternalLink,
-  FileSpreadsheet,
+  ArrowSquareOut as ExternalLink,
+  FileXls as FileSpreadsheet,
   FileText,
-  Film,
-  LayoutGrid,
-  Presentation,
-  Reply,
-  Volume2,
-  X,
-} from 'lucide-react';
+  FilmStrip as Film,
+  SquaresFour as LayoutGrid,
+  PresentationChart as Presentation,
+  ArrowBendUpLeft as Reply,
+  SpeakerHigh as Volume2,
+  X } from '@phosphor-icons/react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ThemeId } from '@ailora/design-tokens';
 import { ailoraApi } from '../lib/api.js';

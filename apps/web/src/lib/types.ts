@@ -813,6 +813,8 @@ export interface UsageSummaryItem {
   readonly outputTokens: number;
   readonly cacheReadTokens?: number | undefined;
   readonly costUsd: number;
+  readonly priced?: boolean | undefined;
+  readonly pricingStatus?: 'priced' | 'free' | 'unknown' | undefined;
 }
 
 export interface VaultCredentialItem {
@@ -876,6 +878,10 @@ export interface UsageBreakdownPayload {
     readonly thinking_tokens?: number | undefined;
     readonly cache_hit_rate: number;
     readonly cost_usd: number;
+    readonly priced_tokens?: number | undefined;
+    readonly unpriced_tokens?: number | undefined;
+    readonly unpriced_calls?: number | undefined;
+    readonly pricing_catalog_updated_at?: string | undefined;
   };
   readonly by_plane: readonly UsagePlaneBreakdownItem[];
   readonly by_layer?: readonly UsageLayerBreakdownItem[] | undefined;

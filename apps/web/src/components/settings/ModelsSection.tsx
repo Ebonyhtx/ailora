@@ -1,6 +1,22 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState } from 'react';
 import { BUNDLED_CATALOG } from '@ailora/model-option-map';
-import { Check, Loader2, Lock, Pencil, Plus, Search, Sparkles, Trash2, X } from 'lucide-react';
+import { Check,
+  CircleNotch as Loader2,
+  Lock,
+  PencilSimple as Pencil,
+  Plus,
+  MagnifyingGlass as Search,
+  Sparkle as Sparkles,
+  Trash as Trash2,
+  X } from '@phosphor-icons/react';
+import { ScrollArea } from '../ui/ScrollArea.js';
+import { Select } from '../ui/Select.js';
 import { formatLocalizedError } from '../../lib/errors.js';
 import type {
   ApiProtocol,
@@ -848,8 +864,8 @@ export function ModelsSection({
           onClick={() => setPickerOpen(true)}
           className="ailora-hit inline-flex items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium border-0 cursor-pointer shrink-0"
           style={{
-            background: 'var(--ailora-accent-ink)',
-            color: 'var(--ailora-accent-seal-ink)',
+            background: 'var(--ailora-action-bg)',
+            color: 'var(--ailora-action-ink)',
           }}
         >
           <Plus size={14} />
@@ -894,8 +910,8 @@ export function ModelsSection({
               onClick={() => setPickerOpen(true)}
               className="ailora-hit inline-flex items-center gap-1.5 rounded-xl px-4 text-xs font-medium border-0 cursor-pointer"
               style={{
-                background: 'var(--ailora-accent-ink)',
-                color: 'var(--ailora-accent-seal-ink)',
+                background: 'var(--ailora-action-bg)',
+                color: 'var(--ailora-action-ink)',
               }}
             >
               <Plus size={14} />
@@ -919,9 +935,10 @@ export function ModelsSection({
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-[196px_1fr] gap-3">
           {/* Left Provider List */}
-          <div
-            className="rounded-2xl p-2 space-y-1 min-h-[168px] max-h-[280px] overflow-y-auto ailora-panel-scroll"
+          <ScrollArea
+            className="rounded-2xl min-h-[168px] max-h-[280px]"
             style={{ background: 'var(--ailora-surface-subtle)' }}
+            viewportClassName="p-2 space-y-1"
           >
             {draft.providers.map((prv) => {
               const active = selectedProvider?.id === prv.id;
@@ -965,7 +982,7 @@ export function ModelsSection({
                 </button>
               );
             })}
-          </div>
+          </ScrollArea>
 
           {/* Right Selected Provider Detail */}
           {selectedProvider ? (
@@ -1017,14 +1034,14 @@ export function ModelsSection({
               </div>
 
               <div className="space-y-2 text-xs">
-                <label className="block space-y-1">
+                <div className="block space-y-1">
                   <span style={{ color: 'var(--ailora-text-secondary)' }}>
                     {isEn ? 'API Protocol' : '接口协议'}
                   </span>
-                  <select
+                  <Select
                     value={selectedProvider.apiProtocol}
-                    onChange={(e) => {
-                      const nextProto = e.target.value as ApiProtocol;
+                    onChange={(nextProtoValue) => {
+                      const nextProto = nextProtoValue as ApiProtocol;
                       const mappedKind =
                         selectedProvider.providerKind === 'openai_compatible'
                           ? 'openai_compatible'
@@ -1036,15 +1053,14 @@ export function ModelsSection({
                         providerKind: mappedKind,
                       }));
                     }}
-                    className="ailora-select w-full px-3 py-1.5 text-xs"
-                  >
-                    {PROTOCOL_CHOICES.map((c) => (
-                      <option key={c.value} value={c.value}>
-                        {isEn ? c.labelEn : c.labelZh}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    ariaLabel={isEn ? 'API Protocol' : '接口协议'}
+                    options={PROTOCOL_CHOICES.map((c) => ({
+                      value: c.value,
+                      label: isEn ? c.labelEn : c.labelZh,
+                    }))}
+                    className="text-xs"
+                  />
+                </div>
 
                 <label className="block space-y-1">
                   <span style={{ color: 'var(--ailora-text-secondary)' }}>
@@ -1115,8 +1131,8 @@ export function ModelsSection({
                         onClick={() => void commitApiKey()}
                         className="rounded-xl px-3 py-1.5 text-xs font-medium border-0 cursor-pointer shrink-0 disabled:opacity-45"
                         style={{
-                          background: 'var(--ailora-accent-ink)',
-                          color: 'var(--ailora-accent-seal-ink)',
+                          background: 'var(--ailora-action-bg)',
+                          color: 'var(--ailora-action-ink)',
                         }}
                       >
                         {isEn ? 'Seal Key' : '存入密钥'}
@@ -1441,44 +1457,44 @@ export function ModelsSection({
                     </span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_148px] gap-2 items-center">
-                    <select
-                      aria-label={row.title}
+                    <Select
+                      ariaLabel={row.title}
                       value={row.value}
-                      onChange={(e) => updateTierAssignment(row.tier, e.target.value)}
-                      className="ailora-select w-full min-w-0 px-2.5 py-1.5 text-xs"
-                    >
-                      <option value="">{row.emptyLabel}</option>
-                      {chatModelRefs.map((m) => (
-                        <option key={m.canonicalRef} value={m.canonicalRef}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(nextValue) => updateTierAssignment(row.tier, nextValue)}
+                      options={[
+                        { value: '', label: row.emptyLabel },
+                        ...chatModelRefs.map((m) => ({
+                          value: m.canonicalRef,
+                          label: m.label,
+                        })),
+                      ]}
+                    />
 
                     {supportedLevels.length > 0 ? (
-                      <select
-                        aria-label={`${row.title}${isEn ? ' Thinking Intensity' : '思考强度'}`}
+                      <Select
+                        ariaLabel={`${row.title}${isEn ? ' Thinking Intensity' : '思考强度'}`}
                         value={selectReasoningValue}
-                        onChange={(e) =>
-                          updateTierReasoning(row.tier, e.target.value as ReasoningEffort)
+                        onChange={(nextValue) =>
+                          updateTierReasoning(row.tier, nextValue as ReasoningEffort)
                         }
-                        className="ailora-select w-full px-2.5 py-1.5 text-xs"
-                      >
-                        <option value="default">
-                          {row.tier === 'lightweight'
-                            ? isEn
-                              ? 'Auto · Economy'
-                              : '自动省流'
-                            : isEn
-                              ? 'Model Default'
-                              : '跟随模型默认'}
-                        </option>
-                        {supportedLevels.map((lvl) => (
-                          <option key={lvl} value={lvl}>
-                            {formatReasoningLabel(lvl, isEn)}
-                          </option>
-                        ))}
-                      </select>
+                        options={[
+                          {
+                            value: 'default',
+                            label:
+                              row.tier === 'lightweight'
+                                ? isEn
+                                  ? 'Auto · Economy'
+                                  : '自动省流'
+                                : isEn
+                                  ? 'Model Default'
+                                  : '跟随模型默认',
+                          },
+                          ...supportedLevels.map((lvl) => ({
+                            value: lvl,
+                            label: formatReasoningLabel(lvl, isEn),
+                          })),
+                        ]}
+                      />
                     ) : (
                       <span
                         className="rounded-xl px-2.5 py-1.5 text-[11px] text-center"
@@ -1578,8 +1594,8 @@ export function ModelsSection({
                   <span
                     className="w-8 h-8 rounded-xl inline-flex items-center justify-center shrink-0"
                     style={{
-                      background: 'var(--ailora-accent-ink)',
-                      color: 'var(--ailora-accent-seal-ink)',
+                      background: 'var(--ailora-action-bg)',
+                      color: 'var(--ailora-action-ink)',
                     }}
                   >
                     <Plus size={15} />
@@ -1601,7 +1617,7 @@ export function ModelsSection({
               </button>
             </div>
 
-            <div className="flex-1 min-h-0 overflow-y-auto ailora-panel-scroll px-6 pb-6 pt-2 space-y-4">
+            <ScrollArea className="flex-1 min-h-0" viewportClassName="px-6 pb-6 pt-2 space-y-4">
               {TEMPLATE_GROUPS.map((grp) => {
                 const items = templates.filter((t) => {
                   const inferredGroup =
@@ -1651,7 +1667,7 @@ export function ModelsSection({
                   </div>
                 );
               })}
-            </div>
+            </ScrollArea>
           </div>
         </dialog>
       ) : null}

@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react';
-import { BarChart3, Cpu, Laptop, Palette, Search, ShieldCheck, Sparkles, X } from 'lucide-react';
+import { ChartBar, Cpu, Laptop, MagnifyingGlass, Palette, ShieldCheck, Sparkle, X } from '@phosphor-icons/react';
 import type { CopyBundle } from '../../lib/i18n.js';
 import type { LocaleCode } from '../../lib/types.js';
+import { ScrollArea } from '../ui/ScrollArea.js';
 import { filterSettingsTabs, type SettingsTabId } from './search-index.js';
 
 export interface SettingsShellProps {
@@ -41,43 +42,43 @@ export function SettingsShell({
     readonly id: SettingsTabId;
     readonly label: string;
     readonly caption: string;
-    readonly icon: ReactNode;
+    readonly icon: typeof Palette;
   }> = [
     {
       id: 'appearance',
       label: isEn ? 'Appearance' : '外观',
       caption: isEn ? 'Portrait, paper & language' : '称呼、纸墨与语言',
-      icon: <Palette size={16} />,
+      icon: Palette,
     },
     {
       id: 'models',
       label: isEn ? 'Models' : '模型',
       caption: isEn ? 'Providers & three tiers' : '提供方与三档分工',
-      icon: <Cpu size={16} />,
+      icon: Cpu,
     },
     {
       id: 'memory',
       label: isEn ? 'Rhythm' : '分寸',
       caption: isEn ? 'Memory, quiet & care' : '记忆、安静与关照',
-      icon: <Sparkles size={16} />,
+      icon: Sparkle,
     },
     {
       id: 'security',
       label: isEn ? 'Access & Security' : '权限与凭据',
       caption: isEn ? 'Web, sandbox & secrets' : '联网、运行与凭据',
-      icon: <ShieldCheck size={16} />,
+      icon: ShieldCheck,
     },
     {
       id: 'usage',
       label: isEn ? 'Usage' : '用量',
       caption: isEn ? 'Tokens & estimated cost' : '用量与花费',
-      icon: <BarChart3 size={16} />,
+      icon: ChartBar,
     },
     {
       id: 'devices',
       label: isEn ? 'Devices & Backup' : '设备与备份',
       caption: isEn ? 'Pairing, backup & reset' : '配对、备份与重置',
-      icon: <Laptop size={16} />,
+      icon: Laptop,
     },
   ];
 
@@ -113,7 +114,7 @@ export function SettingsShell({
           </div>
 
           <label className="settings-search">
-            <Search size={13} aria-hidden="true" className="settings-search-icon" />
+            <MagnifyingGlass size={15} aria-hidden="true" className="settings-search-icon" />
             <input
               type="search"
               value={searchQuery}
@@ -155,7 +156,7 @@ export function SettingsShell({
                     className="settings-tab"
                   >
                     <span className="settings-tab-icon" aria-hidden="true">
-                      {t.icon}
+                      <t.icon size={18} weight={active ? 'fill' : 'regular'} />
                     </span>
                     <span className="settings-tab-copy">
                       <span className="settings-tab-label">{t.label}</span>
@@ -181,7 +182,7 @@ export function SettingsShell({
               aria-label={copy.closeLabel}
               className="settings-close-btn"
             >
-              <X size={18} />
+              <X size={19} weight="regular" />
             </button>
           </header>
 
@@ -196,7 +197,13 @@ export function SettingsShell({
             </div>
           ) : null}
 
-          <div className="settings-body ailora-panel-scroll">{children}</div>
+          <ScrollArea
+            className="settings-body-scroll"
+            viewportClassName="settings-body"
+            aria-label={activeMeta?.label ?? (isEn ? 'Settings content' : '设置内容')}
+          >
+            {children}
+          </ScrollArea>
         </div>
       </div>
     </dialog>

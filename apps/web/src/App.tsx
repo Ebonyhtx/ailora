@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { EventLogEntry, PresenceState } from '@ailora/protocol';
 import type { ThemeId, ThemePreference } from '@ailora/design-tokens';
 import { ailoraApi, ApiRequestError } from './lib/api.js';
@@ -65,12 +65,15 @@ import {
   FootprintDetailDialog,
   RequestDetailDialog,
   SearchDialog,
-  SettingsDialog,
 } from './components/Dialogs.js';
 import { EditorialDocView } from './components/EditorialDocView.js';
 import { OnboardingHero } from './components/OnboardingHero.js';
 import { TopCompanionBar } from './components/TopCompanionBar.js';
 import { WatchWorkspace } from './components/WatchWorkspace.js';
+
+const SettingsDialog = lazy(() =>
+  import('./components/SettingsDialog.js').then((module) => ({ default: module.SettingsDialog })),
+);
 
 interface SpeechRecognitionAlternativeLike {
   readonly transcript: string;
@@ -2554,264 +2557,268 @@ export function App() {
       />
 
       {/* Quiet Settings Modal */}
-      <SettingsDialog
-        open={settingsOpen}
-        copy={copy}
-        displayName={displayName}
-        themePref={themePref}
-        locale={locale}
-        uiPrefs={uiPrefs}
-        liveVideoEnabled={liveVideoEnabled}
-        isCustomAvatar={avatarConfig?.kind === 'custom_file'}
-        memoryPaused={Boolean(userState.memory_paused)}
-        devices={devices}
-        currentDeviceId={currentDeviceId}
-        latestInvite={latestInvite}
-        modelConfig={modelConfig}
-        providersState={providersState}
-        catalog={bundledCatalog}
-        vaultCredentials={vaultCredentials}
-        personalVault={personalVault}
-        mcpServers={mcpServers}
-        backupPreview={backupPreview}
-        approvalPolicy={approvalPolicy}
-        sandboxReady={sandboxReady}
-        approvals={approvalsList}
-        usageBreakdown={usageBreakdown}
-        usageRange={usageRange}
-        onClose={() => setSettingsOpen(false)}
-        onSaveDisplayName={async (name) => {
-          const updated = await ailoraApi.patchCharacter({ display_name: name });
-          setDisplayName(updated.character.display_name || name);
-          setAvatarConfig(updated.character.avatar);
-          const docs = await ailoraApi.listIdentityDocs().catch(() => null);
-          if (docs) setIdentityDocs(docs.items);
-        }}
-        onSelectTheme={handleSelectTheme}
-        onSelectLocale={async (loc) => {
-          const prev = userState.locale;
-          setUserState((cur) => ({ ...cur, locale: loc }));
-          try {
-            await ailoraApi.patchSettings({ locale: loc });
-          } catch (err) {
-            setUserState((cur) => ({ ...cur, locale: prev }));
-            throw err;
-          }
-        }}
-        onPatchUiPrefs={async (patch) => {
-          const prev = uiPrefs;
-          setUiPrefs((cur) => ({ ...cur, ...patch }));
-          try {
-            const res = await ailoraApi.patchSettings(patch);
-            if (res.ui_prefs) setUiPrefs(res.ui_prefs);
-          } catch (err) {
-            setUiPrefs(prev);
-            throw err;
-          }
-        }}
-        onToggleLiveVideo={async (enabled) => {
-          const prev = liveVideoEnabled;
-          setLiveVideoEnabled(enabled);
-          try {
-            const updated = await ailoraApi.patchCharacter({ video_companion_enabled: enabled });
-            setLiveVideoEnabled(Boolean(updated.character.avatar?.video_companion_enabled));
+      {settingsOpen ? (
+        <Suspense fallback={null}>
+        <SettingsDialog
+          open={settingsOpen}
+          copy={copy}
+          displayName={displayName}
+          themePref={themePref}
+          locale={locale}
+          uiPrefs={uiPrefs}
+          liveVideoEnabled={liveVideoEnabled}
+          isCustomAvatar={avatarConfig?.kind === 'custom_file'}
+          memoryPaused={Boolean(userState.memory_paused)}
+          devices={devices}
+          currentDeviceId={currentDeviceId}
+          latestInvite={latestInvite}
+          modelConfig={modelConfig}
+          providersState={providersState}
+          catalog={bundledCatalog}
+          vaultCredentials={vaultCredentials}
+          personalVault={personalVault}
+          mcpServers={mcpServers}
+          backupPreview={backupPreview}
+          approvalPolicy={approvalPolicy}
+          sandboxReady={sandboxReady}
+          approvals={approvalsList}
+          usageBreakdown={usageBreakdown}
+          usageRange={usageRange}
+          onClose={() => setSettingsOpen(false)}
+          onSaveDisplayName={async (name) => {
+            const updated = await ailoraApi.patchCharacter({ display_name: name });
+            setDisplayName(updated.character.display_name || name);
             setAvatarConfig(updated.character.avatar);
-          } catch (err) {
-            setLiveVideoEnabled(prev);
-            throw err;
-          }
-        }}
-        onRestoreDefaultAvatar={async () => {
-          const updated = await ailoraApi.patchCharacter({ restore_default_avatar: true });
-          setAvatarConfig(updated.character.avatar);
-        }}
-        onToggleMemoryPaused={async (paused) => {
-          const prev = userState.memory_paused;
-          setUserState((cur) => ({ ...cur, memory_paused: paused ? 1 : 0 }));
-          try {
-            await ailoraApi.patchSettings({ memory_paused: paused });
-          } catch (err) {
-            setUserState((cur) => ({ ...cur, memory_paused: prev }));
-            throw err;
-          }
-        }}
-        onCreateInvite={async () => {
-          const invite = await ailoraApi.createPairingInvite(300);
-          setLatestInvite(invite);
-        }}
-        onRevokeDevice={async (id) => {
-          await ailoraApi.revokeDevice(id);
-          const res = await ailoraApi.listDevices();
-          setDevices(res.items);
-        }}
-        onSaveProvidersV2={async (payload) => {
-          const res = await ailoraApi.saveProvidersV2(payload);
-          setProvidersState({
-            providers_v2: res.providers_v2,
-            configured_handles: res.configured_handles,
-            vault_unlocked: true,
-          });
-          setModelConfig((prev) => ({
-            vault_unlocked: prev?.vault_unlocked ?? true,
-            configured_handles: res.configured_handles,
-            catalog: prev?.catalog ?? {},
-            studio: res.studio,
-          }));
-        }}
-        onSaveModelStudio={async (payload) => {
-          const res = await ailoraApi.saveModelStudio(payload);
-          setModelConfig({
-            vault_unlocked: res.vault_unlocked,
-            configured_handles: res.configured_handles,
-            catalog: res.catalog,
-            studio: res.studio,
-          });
-          void ailoraApi
-            .getVaultCredentials()
-            .then((v) => setVaultCredentials(v))
-            .catch(() => undefined);
-        }}
-        onTestModel={(draft) => ailoraApi.testModelConnection(draft)}
-        onSaveCredential={async (handle, secret) => {
-          await ailoraApi.saveCredential(handle, secret);
-          const v = await ailoraApi.getVaultCredentials();
-          setVaultCredentials(v);
-        }}
-        onDeleteCredential={async (alias) => {
-          await ailoraApi.deleteCredential(alias);
-          const v = await ailoraApi.getVaultCredentials();
-          setVaultCredentials(v);
-        }}
-        onCreatePersonalVaultItem={async (input) => {
-          const res = await ailoraApi.createPersonalVaultItem(input);
-          const nextPv = await ailoraApi.listPersonalVault().catch(() => null);
-          if (nextPv) setPersonalVault(nextPv);
-          return res.item;
-        }}
-        onUpdatePersonalVaultItem={async (id, input) => {
-          const res = await ailoraApi.updatePersonalVaultItem(id, input);
-          const nextPv = await ailoraApi.listPersonalVault().catch(() => null);
-          if (nextPv) setPersonalVault(nextPv);
-          return res.item;
-        }}
-        onDeletePersonalVaultItem={async (id) => {
-          await ailoraApi.deletePersonalVaultItem(id);
-          const nextPv = await ailoraApi.listPersonalVault().catch(() => null);
-          if (nextPv) setPersonalVault(nextPv);
-        }}
-        onCreateMcpServer={async (input) => {
-          const created = await ailoraApi.createMcpServer(input);
-          const list = await ailoraApi.listMcpServers().catch(() => null);
-          if (list) setMcpServers(list.items);
-          return created;
-        }}
-        onToggleMcpServer={async (id, enabled) => {
-          const updated = await ailoraApi.patchMcpServer(id, { enabled });
-          setMcpServers((prev) => prev.map((s) => (s.id === id ? updated : s)));
-        }}
-        onDeleteMcpServer={async (id) => {
-          await ailoraApi.deleteMcpServer(id);
-          setMcpServers((prev) => prev.filter((s) => s.id !== id));
-        }}
-        onInspectMcpServer={(id) => ailoraApi.inspectMcpServer(id)}
-        onPatchApprovalPolicy={async (patch) => {
-          const next = await ailoraApi.patchApprovalPolicy(patch);
-          setApprovalPolicy(next);
-        }}
-        onRevokeApproval={async (id) => {
-          await ailoraApi.revokeApproval(id);
-          const [aRes, rRes] = await Promise.all([
-            ailoraApi.listApprovals(),
-            ailoraApi.listRequests(),
-          ]);
-          setApprovalsList(aRes.items);
-          setRequests(rRes.items);
-        }}
-        onRunHousekeeping={async () => {
-          const res = await ailoraApi.runHousekeeping();
-          const docs = await ailoraApi.listIdentityDocs().catch(() => null);
-          if (docs) setIdentityDocs(docs.items);
-          return res.report;
-        }}
-        onChangeUsageRange={async (nextRange) => {
-          setUsageRange(nextRange);
-          const u = await ailoraApi.getUsageBreakdown(nextRange);
-          setUsageBreakdown(u);
-        }}
-        onExportBackup={async () => {
-          const bundle = await ailoraApi.exportBackup();
-          const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
-          const url = URL.createObjectURL(blob);
-          const anchor = document.createElement('a');
-          anchor.href = url;
-          anchor.download = `ailora-backup-${new Date().toISOString().slice(0, 10)}.json`;
-          anchor.click();
-          URL.revokeObjectURL(url);
-        }}
-        onExportBackupZip={async (scopes) => {
-          const { blob, filename } = await ailoraApi.exportBackupZip(scopes);
-          const url = URL.createObjectURL(blob);
-          const anchor = document.createElement('a');
-          anchor.href = url;
-          anchor.download = filename;
-          anchor.click();
-          URL.revokeObjectURL(url);
-        }}
-        onRestoreBackup={async (bundle) => {
-          await ailoraApi.restoreBackup(bundle);
-          await hydrateDeskData();
-        }}
-        onRestoreBackupArchive={async (input) => {
-          const res = await ailoraApi.restoreBackupArchive(input);
-          if (!input.dryRun) {
+            const docs = await ailoraApi.listIdentityDocs().catch(() => null);
+            if (docs) setIdentityDocs(docs.items);
+          }}
+          onSelectTheme={handleSelectTheme}
+          onSelectLocale={async (loc) => {
+            const prev = userState.locale;
+            setUserState((cur) => ({ ...cur, locale: loc }));
+            try {
+              await ailoraApi.patchSettings({ locale: loc });
+            } catch (err) {
+              setUserState((cur) => ({ ...cur, locale: prev }));
+              throw err;
+            }
+          }}
+          onPatchUiPrefs={async (patch) => {
+            const prev = uiPrefs;
+            setUiPrefs((cur) => ({ ...cur, ...patch }));
+            try {
+              const res = await ailoraApi.patchSettings(patch);
+              if (res.ui_prefs) setUiPrefs(res.ui_prefs);
+            } catch (err) {
+              setUiPrefs(prev);
+              throw err;
+            }
+          }}
+          onToggleLiveVideo={async (enabled) => {
+            const prev = liveVideoEnabled;
+            setLiveVideoEnabled(enabled);
+            try {
+              const updated = await ailoraApi.patchCharacter({ video_companion_enabled: enabled });
+              setLiveVideoEnabled(Boolean(updated.character.avatar?.video_companion_enabled));
+              setAvatarConfig(updated.character.avatar);
+            } catch (err) {
+              setLiveVideoEnabled(prev);
+              throw err;
+            }
+          }}
+          onRestoreDefaultAvatar={async () => {
+            const updated = await ailoraApi.patchCharacter({ restore_default_avatar: true });
+            setAvatarConfig(updated.character.avatar);
+          }}
+          onToggleMemoryPaused={async (paused) => {
+            const prev = userState.memory_paused;
+            setUserState((cur) => ({ ...cur, memory_paused: paused ? 1 : 0 }));
+            try {
+              await ailoraApi.patchSettings({ memory_paused: paused });
+            } catch (err) {
+              setUserState((cur) => ({ ...cur, memory_paused: prev }));
+              throw err;
+            }
+          }}
+          onCreateInvite={async () => {
+            const invite = await ailoraApi.createPairingInvite(300);
+            setLatestInvite(invite);
+          }}
+          onRevokeDevice={async (id) => {
+            await ailoraApi.revokeDevice(id);
+            const res = await ailoraApi.listDevices();
+            setDevices(res.items);
+          }}
+          onSaveProvidersV2={async (payload) => {
+            const res = await ailoraApi.saveProvidersV2(payload);
+            setProvidersState({
+              providers_v2: res.providers_v2,
+              configured_handles: res.configured_handles,
+              vault_unlocked: true,
+            });
+            setModelConfig((prev) => ({
+              vault_unlocked: prev?.vault_unlocked ?? true,
+              configured_handles: res.configured_handles,
+              catalog: prev?.catalog ?? {},
+              studio: res.studio,
+            }));
+          }}
+          onSaveModelStudio={async (payload) => {
+            const res = await ailoraApi.saveModelStudio(payload);
+            setModelConfig({
+              vault_unlocked: res.vault_unlocked,
+              configured_handles: res.configured_handles,
+              catalog: res.catalog,
+              studio: res.studio,
+            });
+            void ailoraApi
+              .getVaultCredentials()
+              .then((v) => setVaultCredentials(v))
+              .catch(() => undefined);
+          }}
+          onTestModel={(draft) => ailoraApi.testModelConnection(draft)}
+          onSaveCredential={async (handle, secret) => {
+            await ailoraApi.saveCredential(handle, secret);
+            const v = await ailoraApi.getVaultCredentials();
+            setVaultCredentials(v);
+          }}
+          onDeleteCredential={async (alias) => {
+            await ailoraApi.deleteCredential(alias);
+            const v = await ailoraApi.getVaultCredentials();
+            setVaultCredentials(v);
+          }}
+          onCreatePersonalVaultItem={async (input) => {
+            const res = await ailoraApi.createPersonalVaultItem(input);
+            const nextPv = await ailoraApi.listPersonalVault().catch(() => null);
+            if (nextPv) setPersonalVault(nextPv);
+            return res.item;
+          }}
+          onUpdatePersonalVaultItem={async (id, input) => {
+            const res = await ailoraApi.updatePersonalVaultItem(id, input);
+            const nextPv = await ailoraApi.listPersonalVault().catch(() => null);
+            if (nextPv) setPersonalVault(nextPv);
+            return res.item;
+          }}
+          onDeletePersonalVaultItem={async (id) => {
+            await ailoraApi.deletePersonalVaultItem(id);
+            const nextPv = await ailoraApi.listPersonalVault().catch(() => null);
+            if (nextPv) setPersonalVault(nextPv);
+          }}
+          onCreateMcpServer={async (input) => {
+            const created = await ailoraApi.createMcpServer(input);
+            const list = await ailoraApi.listMcpServers().catch(() => null);
+            if (list) setMcpServers(list.items);
+            return created;
+          }}
+          onToggleMcpServer={async (id, enabled) => {
+            const updated = await ailoraApi.patchMcpServer(id, { enabled });
+            setMcpServers((prev) => prev.map((s) => (s.id === id ? updated : s)));
+          }}
+          onDeleteMcpServer={async (id) => {
+            await ailoraApi.deleteMcpServer(id);
+            setMcpServers((prev) => prev.filter((s) => s.id !== id));
+          }}
+          onInspectMcpServer={(id) => ailoraApi.inspectMcpServer(id)}
+          onPatchApprovalPolicy={async (patch) => {
+            const next = await ailoraApi.patchApprovalPolicy(patch);
+            setApprovalPolicy(next);
+          }}
+          onRevokeApproval={async (id) => {
+            await ailoraApi.revokeApproval(id);
+            const [aRes, rRes] = await Promise.all([
+              ailoraApi.listApprovals(),
+              ailoraApi.listRequests(),
+            ]);
+            setApprovalsList(aRes.items);
+            setRequests(rRes.items);
+          }}
+          onRunHousekeeping={async () => {
+            const res = await ailoraApi.runHousekeeping();
+            const docs = await ailoraApi.listIdentityDocs().catch(() => null);
+            if (docs) setIdentityDocs(docs.items);
+            return res.report;
+          }}
+          onChangeUsageRange={async (nextRange) => {
+            setUsageRange(nextRange);
+            const u = await ailoraApi.getUsageBreakdown(nextRange);
+            setUsageBreakdown(u);
+          }}
+          onExportBackup={async () => {
+            const bundle = await ailoraApi.exportBackup();
+            const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const anchor = document.createElement('a');
+            anchor.href = url;
+            anchor.download = `ailora-backup-${new Date().toISOString().slice(0, 10)}.json`;
+            anchor.click();
+            URL.revokeObjectURL(url);
+          }}
+          onExportBackupZip={async (scopes) => {
+            const { blob, filename } = await ailoraApi.exportBackupZip(scopes);
+            const url = URL.createObjectURL(blob);
+            const anchor = document.createElement('a');
+            anchor.href = url;
+            anchor.download = filename;
+            anchor.click();
+            URL.revokeObjectURL(url);
+          }}
+          onRestoreBackup={async (bundle) => {
+            await ailoraApi.restoreBackup(bundle);
             await hydrateDeskData();
-            const bp = await ailoraApi.previewBackup().catch(() => null);
-            if (bp) setBackupPreview(bp);
-          }
-          return res;
-        }}
-        onPreviewReset={() => ailoraApi.previewSystemReset()}
-        onSystemReset={async (input) => {
-          await ailoraApi.systemReset(input);
-          try {
-            window.sessionStorage.removeItem(PENDING_SENDS_STORAGE_KEY);
-            window.localStorage.removeItem(SPLIT_LEFT_STORAGE_KEY);
-            window.localStorage.removeItem(THEME_PREF_STORAGE_KEY);
-            window.localStorage.removeItem(FONT_SCALE_STORAGE_KEY);
-          } catch {
-            // ignore
-          }
-          setThemePref('cotton-paper');
-          applyClientTheme('cotton-paper');
-          applyFontScale('comfortable');
-          setMessages([]);
-          setStreamingByThread({});
-          setRuns([]);
-          setRoutines([]);
-          setRequests([]);
-          setGoals([]);
-          setBoards([]);
-          setLibraryItems([]);
-          setLibraryTrash(null);
-          setStagedRefs([]);
-          setStagedAttachments([]);
-          setUsageBreakdown(null);
-          setInspectRunDetail(null);
-          setInspectRequestDetail(null);
-          setInspectRequestLoading(false);
-          setInspectRoutineDetail(null);
-          setInspectBrowserSession(null);
-          setBrowserSessions([]);
-          setActiveBoardId(null);
-          setSelectedLibraryItemId(null);
-          setWorkspaceView('dialogue');
-          setSplitDocked(false);
-          setCompanionPanelOpen(false);
-          setActiveThreadId('thread_main');
-          setSettingsOpen(false);
-          await hydrateDeskData('thread_main');
-        }}
-      />
+          }}
+          onRestoreBackupArchive={async (input) => {
+            const res = await ailoraApi.restoreBackupArchive(input);
+            if (!input.dryRun) {
+              await hydrateDeskData();
+              const bp = await ailoraApi.previewBackup().catch(() => null);
+              if (bp) setBackupPreview(bp);
+            }
+            return res;
+          }}
+          onPreviewReset={() => ailoraApi.previewSystemReset()}
+          onSystemReset={async (input) => {
+            await ailoraApi.systemReset(input);
+            try {
+              window.sessionStorage.removeItem(PENDING_SENDS_STORAGE_KEY);
+              window.localStorage.removeItem(SPLIT_LEFT_STORAGE_KEY);
+              window.localStorage.removeItem(THEME_PREF_STORAGE_KEY);
+              window.localStorage.removeItem(FONT_SCALE_STORAGE_KEY);
+            } catch {
+              // ignore
+            }
+            setThemePref('cotton-paper');
+            applyClientTheme('cotton-paper');
+            applyFontScale('comfortable');
+            setMessages([]);
+            setStreamingByThread({});
+            setRuns([]);
+            setRoutines([]);
+            setRequests([]);
+            setGoals([]);
+            setBoards([]);
+            setLibraryItems([]);
+            setLibraryTrash(null);
+            setStagedRefs([]);
+            setStagedAttachments([]);
+            setUsageBreakdown(null);
+            setInspectRunDetail(null);
+            setInspectRequestDetail(null);
+            setInspectRequestLoading(false);
+            setInspectRoutineDetail(null);
+            setInspectBrowserSession(null);
+            setBrowserSessions([]);
+            setActiveBoardId(null);
+            setSelectedLibraryItemId(null);
+            setWorkspaceView('dialogue');
+            setSplitDocked(false);
+            setCompanionPanelOpen(false);
+            setActiveThreadId('thread_main');
+            setSettingsOpen(false);
+            await hydrateDeskData('thread_main');
+          }}
+        />
+        </Suspense>
+      ) : null}
 
       {/* Footprint Floating Detail Modal */}
       <FootprintDetailDialog

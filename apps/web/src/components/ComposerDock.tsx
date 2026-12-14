@@ -1,22 +1,26 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { KeyboardEvent, RefObject } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState } from 'react';
+import type { KeyboardEvent,
+  RefObject } from 'react';
 import {
   AlignLeft,
   ArrowUp,
   Clock,
   FileText,
-  Film,
+  FilmStrip as Film,
   FolderOpen,
-  LayoutGrid,
-  Link2,
-  Maximize2,
-  Mic,
-  MicOff,
-  Minimize2,
+  SquaresFour as LayoutGrid,
+  LinkSimple as Link2,
+  CornersOut as Maximize2,
+  Microphone as Mic,
+  MicrophoneSlash as MicOff,
+  CornersIn as Minimize2,
   Plus,
   Target,
-  X,
-} from 'lucide-react';
+  X } from '@phosphor-icons/react';
 import type { CopyBundle } from '../lib/i18n.js';
 import type {
   ComposerContextRef,

@@ -12,6 +12,7 @@ import {
 import {
   BUNDLED_CATALOG,
   compileProviderRequestOptions,
+  estimateCatalogCostUsd,
   findProviderTemplate,
   resolveModelMeta,
   type ExplicitReasoningLevel,
@@ -259,6 +260,22 @@ export interface TokenCostInput {
 }
 
 export function estimateCostUsd(route: ModelRouteCandidate, usage: TokenCostInput): number {
+  const hasConfiguredPrice =
+    route.inputCostPer1M > 0 ||
+    route.outputCostPer1M > 0 ||
+    (route.cacheReadCostPer1M ?? 0) > 0;
+  if (!hasConfiguredPrice) {
+    const fallback = estimateCatalogCostUsd({
+      provider: route.provider,
+      model: route.modelId,
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      cacheReadTokens: usage.cacheReadTokens,
+    });
+    if (fallback.status === 'priced') {
+      return fallback.costUsd;
+    }
+  }
   const nonCachedInput = Math.max(0, usage.inputTokens - usage.cacheReadTokens);
   const cacheRate = route.cacheReadCostPer1M ?? route.inputCostPer1M * 0.25;
   const cost =

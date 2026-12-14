@@ -1,11 +1,24 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState } from 'react';
 import {
   BUNDLED_CATALOG,
   resolveModelMeta,
   type BundledCatalogData,
   type ModelCatalogEntry,
-} from '@ailora/model-option-map';
-import { Check, ChevronDown, ChevronRight, Loader2, Lock, Plus, X } from 'lucide-react';
+  } from '@ailora/model-option-map';
+import { Check,
+  CaretDown as ChevronDown,
+  CaretRight as ChevronRight,
+  CircleNotch as Loader2,
+  Lock,
+  Plus,
+  X } from '@phosphor-icons/react';
+import { NumberField } from '../ui/NumberField.js';
+import { ScrollArea } from '../ui/ScrollArea.js';
 import { formatLocalizedError } from '../../lib/errors.js';
 import type {
   ApiProtocol,
@@ -469,7 +482,10 @@ export function ModelEditModal({
         </div>
 
         {/* Scrollable Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto ailora-panel-scroll px-6 pt-3.5 pb-6 space-y-3 text-xs">
+        <ScrollArea
+          className="flex-1 min-h-0"
+          viewportClassName="px-6 pt-3.5 pb-6 space-y-3 text-xs"
+        >
           {/* Smart Config Switch */}
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
@@ -562,41 +578,45 @@ export function ModelEditModal({
             ) : null}
           </label>
 
-          <label className="block space-y-1.5">
+          <div className="block space-y-1.5">
             <span style={{ color: 'var(--ailora-text-secondary)' }}>
               {isEn ? 'Context Window' : '上下文窗口'}
             </span>
-            <input
-              type="number"
+            <NumberField
               min={1024}
               max={4_000_000}
+              step={1000}
               disabled={isLockedBySmart}
               value={contextWindow}
-              onChange={(e) => {
+              onChange={(next) => {
                 markManualEdit();
-                setContextWindow(e.target.value);
+                setContextWindow(next);
               }}
-              className="ailora-field w-full px-3.5 py-2.5 text-xs tabular-nums disabled:opacity-70"
+              ariaLabel={isEn ? 'Context Window' : '上下文窗口'}
+              width="100%"
+              inputClassName="flex-1"
             />
-          </label>
+          </div>
 
-          <label className="block space-y-1.5">
+          <div className="block space-y-1.5">
             <span style={{ color: 'var(--ailora-text-secondary)' }}>
               {isEn ? 'Max Output Tokens' : '最大输出 Token'}
             </span>
-            <input
-              type="number"
+            <NumberField
               min={128}
               max={4_000_000}
+              step={1000}
               disabled={isLockedBySmart}
               value={maxOutputTokens}
-              onChange={(e) => {
+              onChange={(next) => {
                 markManualEdit();
-                setMaxOutputTokens(e.target.value);
+                setMaxOutputTokens(next);
               }}
-              className="ailora-field w-full px-3.5 py-2.5 text-xs tabular-nums disabled:opacity-70"
+              ariaLabel={isEn ? 'Max Output Tokens' : '最大输出 Token'}
+              width="100%"
+              inputClassName="flex-1"
             />
-          </label>
+          </div>
 
           {/* Collapsible Advanced Configuration */}
           <div className="space-y-3 pt-1">
@@ -857,7 +877,7 @@ export function ModelEditModal({
               {testBanner.msg}
             </div>
           ) : null}
-        </div>
+        </ScrollArea>
 
         {/* Footer */}
         <div
@@ -969,8 +989,8 @@ export function ModelEditModal({
               }}
               className="ailora-hit rounded-xl px-4 text-xs font-medium border-0 cursor-pointer disabled:opacity-50"
               style={{
-                background: 'var(--ailora-accent-ink)',
-                color: 'var(--ailora-accent-seal-ink)',
+                background: 'var(--ailora-action-bg)',
+                color: 'var(--ailora-action-ink)',
               }}
             >
               {isEn ? 'Save' : '保存'}

@@ -1,15 +1,16 @@
-import { useEffect, useRef } from 'react';
 import {
-  AlertCircle,
+  useEffect,
+  useRef } from 'react';
+import {
+  WarningCircle as AlertCircle,
   Check,
-  ChevronDown,
-  ChevronRight,
+  CaretDown as ChevronDown,
+  CaretRight as ChevronRight,
   Clock,
-  FileDiff,
-  Loader2,
-  ShieldAlert,
-  X,
-} from 'lucide-react';
+  GitDiff as FileDiff,
+  CircleNotch as Loader2,
+  ShieldWarning as ShieldAlert,
+  X } from '@phosphor-icons/react';
 import type { InteractionQuestion } from '@ailora/protocol';
 import type { CopyBundle } from '../lib/i18n.js';
 import { handleDialogBackdropDismiss } from '../lib/motion.js';
@@ -402,7 +403,7 @@ export function RequestDetailDialog({
                         {answered ? (
                           <div className="request-answer">
                             <span className="request-answer-mark" aria-hidden="true">
-                              <Check size={12} strokeWidth={2.5} />
+                              <Check size={12} weight="bold" />
                             </span>
                             <span className="min-w-0 flex-1">
                               <span className="request-answer-caption">
@@ -441,7 +442,7 @@ export function RequestDetailDialog({
                                       className="request-option"
                                     >
                                       <span className="request-option-dot" aria-hidden="true">
-                                        {chosen ? <Check size={10} strokeWidth={2.6} /> : null}
+                                        {chosen ? <Check size={10} weight="bold" /> : null}
                                       </span>
                                       <span className="min-w-0 flex-1">
                                         <span className={chosen ? 'font-medium' : ''}>

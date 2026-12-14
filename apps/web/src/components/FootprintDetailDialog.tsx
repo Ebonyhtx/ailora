@@ -1,17 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle,
+  useEffect,
+  useMemo,
+  useRef,
+  useState } from 'react';
+import {
+  WarningCircle as AlertCircle,
   Check,
-  ChevronDown,
-  ChevronRight,
-  CircleSlash,
+  CaretDown as ChevronDown,
+  CaretRight as ChevronRight,
+  Prohibit as CircleSlash,
   FileText,
-  LayoutGrid,
-  Loader2,
+  SquaresFour as LayoutGrid,
+  CircleNotch as Loader2,
   Minus,
   Square,
-  X,
-} from 'lucide-react';
+  X } from '@phosphor-icons/react';
 import { formatDeskDate, type CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { handleDialogBackdropDismiss } from '../lib/motion.js';
@@ -161,7 +164,7 @@ function PlanStepIcon({ status }: { readonly status: PlanStepVisualStatus }) {
         color: 'var(--ailora-surface-paper)',
       }}
     >
-      <Check size={11} strokeWidth={2.5} aria-hidden="true" />
+      <Check size={11} weight="bold" aria-hidden="true" />
     </span>
   );
 }
@@ -229,7 +232,7 @@ function StepTimelineIcon({
           color: 'var(--ailora-surface-paper)',
         }}
       >
-        <Check size={11} strokeWidth={2.5} aria-hidden="true" />
+        <Check size={11} weight="bold" aria-hidden="true" />
       </span>
     );
   }
@@ -242,7 +245,7 @@ function StepTimelineIcon({
         color: 'var(--ailora-text-secondary)',
       }}
     >
-      <Check size={10} strokeWidth={2.2} aria-hidden="true" />
+      <Check size={10} weight="bold" aria-hidden="true" />
     </span>
   );
 }
@@ -306,8 +309,7 @@ function EvidenceRow({
             />
           ) : ok ? (
             <Check
-              size={12}
-              strokeWidth={2.4}
+              size={12} weight="bold"
               style={{ color: 'var(--ailora-accent-sage)' }}
               aria-hidden="true"
             />
@@ -707,8 +709,7 @@ export function FootprintDetailDialog({
               />
             ) : ok ? (
               <Check
-                size={12}
-                strokeWidth={2.4}
+                size={12} weight="bold"
                 style={{ color: 'var(--ailora-accent-sage)' }}
                 aria-hidden="true"
               />

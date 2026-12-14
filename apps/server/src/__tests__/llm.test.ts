@@ -921,3 +921,44 @@ describe('apps/server ModelGateway Anthropic prompt standardization', () => {
     }
   });
 });
+
+describe('apps/server usage pricing fallback & breakdown', () => {
+  it('prices zero-cost usage rows from the built-in catalog and marks unknown models', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const nowIso = new Date().toISOString();
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO model_usage (id, run_id, plane, provider, model, input_tokens, output_tokens, cache_read_tokens, latency_ms, cost_usd, created_at)
+           VALUES ('use_1', NULL, 'interaction', 'openai', 'gpt-5.4', 1000, 100, 200, 20, 0, ?)`,
+        ).run(nowIso);
+        db.prepare(
+          `INSERT INTO model_usage (id, run_id, plane, provider, model, input_tokens, output_tokens, cache_read_tokens, latency_ms, cost_usd, created_at)
+           VALUES ('use_2', NULL, 'capabilities', 'acme', 'mystery-model-9', 500, 50, 0, 20, 0, ?)`,
+        ).run(nowIso);
+      });
+      const gateway = new ModelGateway({
+        db,
+        vault: { getSecret: () => 'unused' } as unknown as SealedVault,
+        catalog: { balanced: [] },
+      });
+      const report = gateway.getUsageBreakdown(undefined, 'UTC');
+      expect(report.totals.calls).toBe(2);
+      expect(report.totals.priced_tokens).toBe(1100);
+      expect(report.totals.unpriced_tokens).toBe(550);
+      expect(report.totals.unpriced_calls).toBe(1);
+      // 800 uncached * 2.5/1M + 200 cached * 0.25/1M + 100 output * 15/1M
+      expect(report.totals.cost_usd).toBeCloseTo(0.00355, 6);
+      const pricedRow = report.by_model.find((m) => m.model === 'gpt-5.4');
+      const unknownRow = report.by_model.find((m) => m.model === 'mystery-model-9');
+      expect(pricedRow?.priced).toBe(true);
+      expect(pricedRow?.pricingStatus).toBe('priced');
+      expect(unknownRow?.priced).toBe(false);
+      expect(unknownRow?.pricingStatus).toBe('unknown');
+      expect(report.totals.pricing_catalog_updated_at).toBeTruthy();
+    } finally {
+      db.close();
+    }
+  });
+});

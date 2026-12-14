@@ -29,12 +29,46 @@ describe('@ailora/design-tokens palette & themes', () => {
       String(DESIGN_TOKENS.texture.paperGrainOpacityLight),
     );
     expect(lightVars['--ailora-font-serif']).toContain('"Newsreader Variable"');
+    expect(lightVars['--ailora-font-sans']).toContain('Noto Sans SC Variable');
+    expect(lightVars['--ailora-surface-elevated']).toBe('#fffdf8');
+    expect(lightVars['--ailora-text-secondary']).toBe('#544d44');
+    expect(lightVars['--ailora-accent-seal']).toBe('#b84e30');
+    expect(lightVars['--ailora-action-bg']).toBeTruthy();
+    expect(lightVars['--ailora-selection-bg']).toBeTruthy();
+    expect(lightVars['--ailora-scrollbar-thumb']).toBeTruthy();
 
     const darkVars = toCssVariables('ink-slate');
     expect(darkVars['--ailora-bg']).toBe('#101417');
     expect(darkVars['--ailora-grain-opacity']).toBe(
       String(DESIGN_TOKENS.texture.paperGrainOpacityDark),
     );
+  });
+
+  it('defines the full semantic token set and distinct previews on all 4 themes', () => {
+    const themes = THEME_IDS.map((id) => getThemeColors(id));
+    for (const palette of themes) {
+      for (const key of [
+        'elevated',
+        'surfaceSubtle',
+        'ribbon',
+        'meBubbleInk',
+        'textSecondary',
+        'textMuted',
+        'accentSeal',
+        'accentSealInk',
+        'accentInk',
+        'accentAmber',
+        'borderSubtle',
+        'borderStrong',
+        'scrollbarThumb',
+      ] as const) {
+        expect(palette[key], `missing token ${key}`).toMatch(/^#|rgba\(/);
+      }
+      expect(palette.elevated).not.toBe(palette.bg);
+      expect(palette.accentSeal).not.toBe(palette.accentInk);
+    }
+    const signatures = new Set(themes.map((p) => `${p.bg}:${p.panel}:${p.accentSeal}:${p.ink}`));
+    expect(signatures.size).toBe(THEME_IDS.length);
   });
 
   it('passes WCAG 2.1 AA contrast checks on all 4 built-in themes', () => {

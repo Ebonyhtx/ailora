@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useState, type CSSProperties } from 'react';
 import type { ThemePreference } from '@ailora/design-tokens';
-import { Check, RotateCcw } from 'lucide-react';
+import { Check,
+  ArrowCounterClockwise as RotateCcw } from '@phosphor-icons/react';
 import { formatLocalizedError } from '../../lib/errors.js';
 import type { CopyBundle } from '../../lib/i18n.js';
-import { THEME_OPTIONS } from '../../lib/theme.js';
+import { THEME_OPTIONS, type ThemeOptionMeta, type ThemePreviewPalette } from '../../lib/theme.js';
 import type { FontScale, LocaleCode, UiPrefs } from '../../lib/types.js';
 
 export interface AppearanceSectionProps {
@@ -22,6 +23,57 @@ export interface AppearanceSectionProps {
   readonly isCustomAvatar: boolean;
   readonly onRestoreDefaultAvatar?: (() => Promise<void>) | undefined;
   readonly onNotify: (msg: string, tone?: 'info' | 'error') => void;
+}
+
+
+function PreviewSheet({ palette }: { readonly palette: ThemePreviewPalette }) {
+  return (
+    <span className="settings-theme-preview-sheet" style={{ background: palette.paper }}>
+      <span className="settings-theme-preview-lines" aria-hidden="true">
+        <i style={{ background: palette.ink, width: '76%' }} />
+        <i style={{ background: palette.muted, width: '54%' }} />
+      </span>
+      <span className="settings-theme-preview-dots" aria-hidden="true">
+        <i style={{ background: palette.seal }} />
+        <i style={{ background: palette.accent }} />
+        <i style={{ background: palette.success }} />
+      </span>
+    </span>
+  );
+}
+
+function ThemePreview({ option }: { readonly option: ThemeOptionMeta }) {
+  if (option.preview) {
+    return (
+      <span
+        className="settings-theme-preview"
+        style={{ background: option.preview.canvas } as CSSProperties}
+        aria-hidden="true"
+      >
+        <PreviewSheet palette={option.preview} />
+      </span>
+    );
+  }
+  return (
+    <span className="settings-theme-preview settings-theme-preview-split" aria-hidden="true">
+      {option.lightPreview ? (
+        <span
+          className="settings-theme-preview-half"
+          style={{ background: option.lightPreview.canvas }}
+        >
+          <PreviewSheet palette={option.lightPreview} />
+        </span>
+      ) : null}
+      {option.darkPreview ? (
+        <span
+          className="settings-theme-preview-half"
+          style={{ background: option.darkPreview.canvas }}
+        >
+          <PreviewSheet palette={option.darkPreview} />
+        </span>
+      ) : null}
+    </span>
+  );
 }
 
 export function AppearanceSection({
@@ -113,11 +165,7 @@ export function AppearanceSection({
                 className="settings-theme-card"
                 data-active={active}
               >
-                <span
-                  className="settings-theme-swatch"
-                  style={{ background: opt.dotColor }}
-                  aria-hidden="true"
-                />
+                <ThemePreview option={opt} />
                 <span className="settings-theme-label">{isEn ? opt.labelEn : opt.labelZh}</span>
                 {active ? (
                   <Check size={13} className="settings-theme-check" aria-hidden="true" />

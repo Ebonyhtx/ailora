@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import {
+  useEffect,
+  useRef,
+  useState } from 'react';
+import { X } from '@phosphor-icons/react';
 import { type CopyBundle } from '../lib/i18n.js';
 import { handleDialogBackdropDismiss } from '../lib/motion.js';
 import type { SearchResultPayload } from '../lib/types.js';
 
-export { SettingsDialog } from './SettingsDialog.js';
 export { FootprintDetailDialog } from './FootprintDetailDialog.js';
 export { CommitmentDetailDialog } from './CommitmentDetailDialog.js';
 export { RequestDetailDialog } from './RequestDetailDialog.js';

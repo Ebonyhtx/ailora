@@ -24,27 +24,99 @@
         "$value": "#282420",
         "$description": "Warm sumi turtleneck charcoal user bubble"
       },
-      "ink": { "$value": "#26221d", "$description": "Warm sumi primary ink (WCAG AA)" },
-      "muted": { "$value": "#776e64", "$description": "Secondary labels & calm metadata" },
-      "faint": { "$value": "#a0968a", "$description": "Whisper chapter marks & subtle hints" },
+      "ink": {
+        "$value": "#26221d",
+        "$description": "Warm sumi primary ink (WCAG AA)"
+      },
+      "muted": {
+        "$value": "#776e64",
+        "$description": "Secondary labels & calm metadata"
+      },
+      "faint": {
+        "$value": "#a0968a",
+        "$description": "Whisper chapter marks & subtle hints"
+      },
       "line": {
         "$value": "rgba(38, 34, 29, 0.08)",
         "$description": "Whisper hairline used sparingly"
       },
-      "accent": { "$value": "#496b5b", "$description": "Pine celadon calm interactive accent" },
-      "accentSoft": { "$value": "#e8efe9", "$description": "Soft pine celadon tint" },
+      "accent": {
+        "$value": "#496b5b",
+        "$description": "Pine celadon calm interactive accent"
+      },
+      "accentSoft": {
+        "$value": "#e8efe9",
+        "$description": "Soft pine celadon tint"
+      },
       "coral": {
         "$value": "#c45a3b",
         "$description": "Vermilion seal accent reserved for Send CTA, signature dot halo & primary approvals"
       },
-      "coralDeep": { "$value": "#a8462b", "$description": "Vermilion seal pressed state" },
-      "coralSoft": { "$value": "#f7ebe6", "$description": "Soft vermilion paper wash" },
-      "success": { "$value": "#3d7457", "$description": "Confirmed moss green" },
-      "danger": { "$value": "#b3453b", "$description": "Gentle vermilion decline tone" }
+      "coralDeep": {
+        "$value": "#a8462b",
+        "$description": "Vermilion seal pressed state"
+      },
+      "coralSoft": {
+        "$value": "#f7ebe6",
+        "$description": "Soft vermilion paper wash"
+      },
+      "success": {
+        "$value": "#3d7457",
+        "$description": "Confirmed moss green"
+      },
+      "danger": {
+        "$value": "#b3453b",
+        "$description": "Gentle vermilion decline tone"
+      },
+      "elevated": {
+        "$value": "#ffffff"
+      },
+      "surfaceSubtle": {
+        "$value": "#e7dfd0"
+      },
+      "ribbon": {
+        "$value": "rgba(250, 247, 240, 0.92)"
+      },
+      "meBubbleInk": {
+        "$value": "#faf7f0"
+      },
+      "textSecondary": {
+        "$value": "#544d44"
+      },
+      "textMuted": {
+        "$value": "#7c7267"
+      },
+      "accentSeal": {
+        "$value": "#b84e30"
+      },
+      "accentSealInk": {
+        "$value": "#ffffff"
+      },
+      "accentInk": {
+        "$value": "#282420"
+      },
+      "accentAmber": {
+        "$value": "#b07428"
+      },
+      "borderSubtle": {
+        "$value": "rgba(38, 34, 29, 0.085)"
+      },
+      "borderStrong": {
+        "$value": "rgba(38, 34, 29, 0.18)"
+      },
+      "scrollbarThumb": {
+        "$value": "rgba(98, 91, 82, 0.24)"
+      }
     },
     "dark": {
-      "bg": { "$value": "#141210", "$description": "Default midnight-study obsidian linen canvas" },
-      "chatBg": { "$value": "#141210", "$description": "Seamless midnight conversation canvas" },
+      "bg": {
+        "$value": "#141210",
+        "$description": "Default midnight-study obsidian linen canvas"
+      },
+      "chatBg": {
+        "$value": "#141210",
+        "$description": "Seamless midnight conversation canvas"
+      },
       "panel": {
         "$value": "#221e1a",
         "$description": "Elevated dark letter paper & Ailora bubble surface"
@@ -57,93 +129,450 @@
         "$value": "#363029",
         "$description": "Warm sumi charcoal user bubble in dark mode"
       },
-      "ink": { "$value": "#ede6da", "$description": "Soft warm ivory ink" },
-      "muted": { "$value": "#a1988c", "$description": "Secondary dark-mode text" },
-      "faint": { "$value": "#6f685f", "$description": "Whisper chapter marks & hints" },
-      "line": { "$value": "rgba(237, 230, 218, 0.09)", "$description": "Whisper dark hairline" },
-      "accent": { "$value": "#7fa893", "$description": "Calm dark-mode pine celadon accent" },
-      "accentSoft": { "$value": "#1d2b24", "$description": "Dark celadon soft tint" },
+      "ink": {
+        "$value": "#ede6da",
+        "$description": "Soft warm ivory ink"
+      },
+      "muted": {
+        "$value": "#a1988c",
+        "$description": "Secondary dark-mode text"
+      },
+      "faint": {
+        "$value": "#6f685f",
+        "$description": "Whisper chapter marks & hints"
+      },
+      "line": {
+        "$value": "rgba(237, 230, 218, 0.09)",
+        "$description": "Whisper dark hairline"
+      },
+      "accent": {
+        "$value": "#7fa893",
+        "$description": "Calm dark-mode pine celadon accent"
+      },
+      "accentSoft": {
+        "$value": "#1d2b24",
+        "$description": "Dark celadon soft tint"
+      },
       "coral": {
         "$value": "#df7a5b",
         "$description": "Dark-mode vermilion seal reserved for Send CTA, waiting halo & primary approvals"
       },
-      "coralDeep": { "$value": "#ec9377", "$description": "Dark vermilion hover/pressed state" },
-      "coralSoft": { "$value": "#30201a", "$description": "Dark vermilion soft tint" },
-      "success": { "$value": "#67b98e", "$description": "Dark confirmed moss green" },
-      "danger": { "$value": "#e47970", "$description": "Dark decline tone" }
+      "coralDeep": {
+        "$value": "#ec9377",
+        "$description": "Dark vermilion hover/pressed state"
+      },
+      "coralSoft": {
+        "$value": "#30201a",
+        "$description": "Dark vermilion soft tint"
+      },
+      "success": {
+        "$value": "#67b98e",
+        "$description": "Dark confirmed moss green"
+      },
+      "danger": {
+        "$value": "#e47970",
+        "$description": "Dark decline tone"
+      },
+      "elevated": {
+        "$value": "#29241f"
+      },
+      "surfaceSubtle": {
+        "$value": "#352f28"
+      },
+      "ribbon": {
+        "$value": "rgba(30, 27, 23, 0.92)"
+      },
+      "meBubbleInk": {
+        "$value": "#f5efe4"
+      },
+      "textSecondary": {
+        "$value": "#c5bbb0"
+      },
+      "textMuted": {
+        "$value": "#9a9085"
+      },
+      "accentSeal": {
+        "$value": "#e07d5f"
+      },
+      "accentSealInk": {
+        "$value": "#191411"
+      },
+      "accentInk": {
+        "$value": "#efe7da"
+      },
+      "accentAmber": {
+        "$value": "#d8a85c"
+      },
+      "borderSubtle": {
+        "$value": "rgba(237, 230, 218, 0.10)"
+      },
+      "borderStrong": {
+        "$value": "rgba(237, 230, 218, 0.22)"
+      },
+      "scrollbarThumb": {
+        "$value": "rgba(197, 187, 176, 0.26)"
+      }
     },
     "themes": {
       "cotton-paper": {
-        "bg": { "$value": "#f3eee3", "$description": "Warm cotton paper study canvas" },
-        "chatBg": { "$value": "#f3eee3" },
-        "panel": { "$value": "#faf7f0" },
-        "panelSubtle": { "$value": "#eae3d5" },
-        "meBubble": { "$value": "#282420" },
-        "ink": { "$value": "#26221d" },
-        "muted": { "$value": "#776e64" },
-        "faint": { "$value": "#a0968a" },
-        "line": { "$value": "rgba(38, 34, 29, 0.085)" },
-        "accent": { "$value": "#496b5b" },
-        "accentSoft": { "$value": "#e8efe9" },
-        "coral": { "$value": "#c45a3b" },
-        "coralDeep": { "$value": "#a8462b" },
-        "coralSoft": { "$value": "#f7ebe6" },
-        "success": { "$value": "#3d7457" },
-        "danger": { "$value": "#b3453b" }
+        "bg": {
+          "$value": "#f3eee3",
+          "$description": "Warm cotton paper study canvas"
+        },
+        "chatBg": {
+          "$value": "#f3eee3"
+        },
+        "panel": {
+          "$value": "#faf7f0"
+        },
+        "panelSubtle": {
+          "$value": "#eae3d5"
+        },
+        "meBubble": {
+          "$value": "#282420"
+        },
+        "ink": {
+          "$value": "#26221d"
+        },
+        "muted": {
+          "$value": "#776e64"
+        },
+        "faint": {
+          "$value": "#a0968a"
+        },
+        "line": {
+          "$value": "rgba(38, 34, 29, 0.085)"
+        },
+        "accent": {
+          "$value": "#496b5b"
+        },
+        "accentSoft": {
+          "$value": "#e8efe9"
+        },
+        "coral": {
+          "$value": "#c45a3b"
+        },
+        "coralDeep": {
+          "$value": "#a8462b"
+        },
+        "coralSoft": {
+          "$value": "#f7ebe6"
+        },
+        "success": {
+          "$value": "#3d7457"
+        },
+        "danger": {
+          "$value": "#b3453b"
+        },
+        "elevated": {
+          "$value": "#fffdf8"
+        },
+        "surfaceSubtle": {
+          "$value": "#e7dfd0"
+        },
+        "ribbon": {
+          "$value": "rgba(250, 247, 240, 0.92)"
+        },
+        "meBubbleInk": {
+          "$value": "#faf7f0"
+        },
+        "textSecondary": {
+          "$value": "#544d44"
+        },
+        "textMuted": {
+          "$value": "#7c7267"
+        },
+        "accentSeal": {
+          "$value": "#b84e30"
+        },
+        "accentSealInk": {
+          "$value": "#ffffff"
+        },
+        "accentInk": {
+          "$value": "#282420"
+        },
+        "accentAmber": {
+          "$value": "#a66a22"
+        },
+        "borderSubtle": {
+          "$value": "rgba(38, 34, 29, 0.085)"
+        },
+        "borderStrong": {
+          "$value": "rgba(38, 34, 29, 0.18)"
+        },
+        "scrollbarThumb": {
+          "$value": "rgba(98, 91, 82, 0.24)"
+        }
       },
       "celadon-mist": {
-        "bg": { "$value": "#eef3ef", "$description": "Cool mineral celadon mist paper canvas" },
-        "chatBg": { "$value": "#eef3ef" },
-        "panel": { "$value": "#f7faf8" },
-        "panelSubtle": { "$value": "#e2ebe5" },
-        "meBubble": { "$value": "#26312d" },
-        "ink": { "$value": "#1f2825" },
-        "muted": { "$value": "#606d67" },
-        "faint": { "$value": "#8b9892" },
-        "line": { "$value": "rgba(31, 40, 37, 0.09)" },
-        "accent": { "$value": "#3f6d63" },
-        "accentSoft": { "$value": "#dcebe6" },
-        "coral": { "$value": "#ba5841" },
-        "coralDeep": { "$value": "#9d4531" },
-        "coralSoft": { "$value": "#f5e9e6" },
-        "success": { "$value": "#356e55" },
-        "danger": { "$value": "#b0473d" }
+        "bg": {
+          "$value": "#eef3ef",
+          "$description": "Cool mineral celadon mist paper canvas"
+        },
+        "chatBg": {
+          "$value": "#eef3ef"
+        },
+        "panel": {
+          "$value": "#f7faf8"
+        },
+        "panelSubtle": {
+          "$value": "#e2ebe5"
+        },
+        "meBubble": {
+          "$value": "#26312d"
+        },
+        "ink": {
+          "$value": "#1f2825"
+        },
+        "muted": {
+          "$value": "#606d67"
+        },
+        "faint": {
+          "$value": "#8b9892"
+        },
+        "line": {
+          "$value": "rgba(31, 40, 37, 0.09)"
+        },
+        "accent": {
+          "$value": "#3f6d63"
+        },
+        "accentSoft": {
+          "$value": "#dcebe6"
+        },
+        "coral": {
+          "$value": "#ba5841"
+        },
+        "coralDeep": {
+          "$value": "#9d4531"
+        },
+        "coralSoft": {
+          "$value": "#f5e9e6"
+        },
+        "success": {
+          "$value": "#356e55"
+        },
+        "danger": {
+          "$value": "#b0473d"
+        },
+        "elevated": {
+          "$value": "#ffffff"
+        },
+        "surfaceSubtle": {
+          "$value": "#dce7e0"
+        },
+        "ribbon": {
+          "$value": "rgba(247, 250, 248, 0.92)"
+        },
+        "meBubbleInk": {
+          "$value": "#f7faf8"
+        },
+        "textSecondary": {
+          "$value": "#47544f"
+        },
+        "textMuted": {
+          "$value": "#687771"
+        },
+        "accentSeal": {
+          "$value": "#b2503a"
+        },
+        "accentSealInk": {
+          "$value": "#ffffff"
+        },
+        "accentInk": {
+          "$value": "#26312d"
+        },
+        "accentAmber": {
+          "$value": "#94691f"
+        },
+        "borderSubtle": {
+          "$value": "rgba(31, 40, 37, 0.09)"
+        },
+        "borderStrong": {
+          "$value": "rgba(31, 40, 37, 0.19)"
+        },
+        "scrollbarThumb": {
+          "$value": "rgba(71, 84, 79, 0.24)"
+        }
       },
       "midnight-study": {
-        "bg": { "$value": "#141210", "$description": "Warm obsidian linen midnight study canvas" },
-        "chatBg": { "$value": "#141210" },
-        "panel": { "$value": "#221e1a" },
-        "panelSubtle": { "$value": "#1e1b18" },
-        "meBubble": { "$value": "#363029" },
-        "ink": { "$value": "#ede6da" },
-        "muted": { "$value": "#a1988c" },
-        "faint": { "$value": "#6f685f" },
-        "line": { "$value": "rgba(237, 230, 218, 0.09)" },
-        "accent": { "$value": "#7fa893" },
-        "accentSoft": { "$value": "#1d2b24" },
-        "coral": { "$value": "#df7a5b" },
-        "coralDeep": { "$value": "#ec9377" },
-        "coralSoft": { "$value": "#30201a" },
-        "success": { "$value": "#67b98e" },
-        "danger": { "$value": "#e47970" }
+        "bg": {
+          "$value": "#141210",
+          "$description": "Warm obsidian linen midnight study canvas"
+        },
+        "chatBg": {
+          "$value": "#141210"
+        },
+        "panel": {
+          "$value": "#221e1a"
+        },
+        "panelSubtle": {
+          "$value": "#1e1b18"
+        },
+        "meBubble": {
+          "$value": "#363029"
+        },
+        "ink": {
+          "$value": "#ede6da"
+        },
+        "muted": {
+          "$value": "#a1988c"
+        },
+        "faint": {
+          "$value": "#6f685f"
+        },
+        "line": {
+          "$value": "rgba(237, 230, 218, 0.09)"
+        },
+        "accent": {
+          "$value": "#7fa893"
+        },
+        "accentSoft": {
+          "$value": "#1d2b24"
+        },
+        "coral": {
+          "$value": "#df7a5b"
+        },
+        "coralDeep": {
+          "$value": "#ec9377"
+        },
+        "coralSoft": {
+          "$value": "#30201a"
+        },
+        "success": {
+          "$value": "#67b98e"
+        },
+        "danger": {
+          "$value": "#e47970"
+        },
+        "elevated": {
+          "$value": "#29241f"
+        },
+        "surfaceSubtle": {
+          "$value": "#352f28"
+        },
+        "ribbon": {
+          "$value": "rgba(30, 27, 23, 0.92)"
+        },
+        "meBubbleInk": {
+          "$value": "#f5efe4"
+        },
+        "textSecondary": {
+          "$value": "#c5bbb0"
+        },
+        "textMuted": {
+          "$value": "#9a9085"
+        },
+        "accentSeal": {
+          "$value": "#e07d5f"
+        },
+        "accentSealInk": {
+          "$value": "#191411"
+        },
+        "accentInk": {
+          "$value": "#efe7da"
+        },
+        "accentAmber": {
+          "$value": "#d8a85c"
+        },
+        "borderSubtle": {
+          "$value": "rgba(237, 230, 218, 0.10)"
+        },
+        "borderStrong": {
+          "$value": "rgba(237, 230, 218, 0.22)"
+        },
+        "scrollbarThumb": {
+          "$value": "rgba(197, 187, 176, 0.26)"
+        }
       },
       "ink-slate": {
-        "bg": { "$value": "#101417", "$description": "Cool slate obsidian evening canvas" },
-        "chatBg": { "$value": "#101417" },
-        "panel": { "$value": "#181e23" },
-        "panelSubtle": { "$value": "#20282e" },
-        "meBubble": { "$value": "#28333c" },
-        "ink": { "$value": "#e3e9ed" },
-        "muted": { "$value": "#96a2aa" },
-        "faint": { "$value": "#636f78" },
-        "line": { "$value": "rgba(227, 233, 237, 0.095)" },
-        "accent": { "$value": "#7bb0a6" },
-        "accentSoft": { "$value": "#172b28" },
-        "coral": { "$value": "#d97a63" },
-        "coralDeep": { "$value": "#ea9681" },
-        "coralSoft": { "$value": "#2d1e1b" },
-        "success": { "$value": "#62b891" },
-        "danger": { "$value": "#e07972" }
+        "bg": {
+          "$value": "#101417",
+          "$description": "Cool slate obsidian evening canvas"
+        },
+        "chatBg": {
+          "$value": "#101417"
+        },
+        "panel": {
+          "$value": "#181e23"
+        },
+        "panelSubtle": {
+          "$value": "#20282e"
+        },
+        "meBubble": {
+          "$value": "#28333c"
+        },
+        "ink": {
+          "$value": "#e3e9ed"
+        },
+        "muted": {
+          "$value": "#96a2aa"
+        },
+        "faint": {
+          "$value": "#636f78"
+        },
+        "line": {
+          "$value": "rgba(227, 233, 237, 0.095)"
+        },
+        "accent": {
+          "$value": "#7bb0a6"
+        },
+        "accentSoft": {
+          "$value": "#172b28"
+        },
+        "coral": {
+          "$value": "#d97a63"
+        },
+        "coralDeep": {
+          "$value": "#ea9681"
+        },
+        "coralSoft": {
+          "$value": "#2d1e1b"
+        },
+        "success": {
+          "$value": "#62b891"
+        },
+        "danger": {
+          "$value": "#e07972"
+        },
+        "elevated": {
+          "$value": "#212930"
+        },
+        "surfaceSubtle": {
+          "$value": "#2c3740"
+        },
+        "ribbon": {
+          "$value": "rgba(23, 29, 34, 0.92)"
+        },
+        "meBubbleInk": {
+          "$value": "#eef3f7"
+        },
+        "textSecondary": {
+          "$value": "#bcc8d0"
+        },
+        "textMuted": {
+          "$value": "#8f9da6"
+        },
+        "accentSeal": {
+          "$value": "#dc7d65"
+        },
+        "accentSealInk": {
+          "$value": "#121619"
+        },
+        "accentInk": {
+          "$value": "#e6eef3"
+        },
+        "accentAmber": {
+          "$value": "#d2a45a"
+        },
+        "borderSubtle": {
+          "$value": "rgba(227, 233, 237, 0.10)"
+        },
+        "borderStrong": {
+          "$value": "rgba(227, 233, 237, 0.22)"
+        },
+        "scrollbarThumb": {
+          "$value": "rgba(188, 200, 208, 0.26)"
+        }
       }
     }
   },
@@ -164,6 +593,8 @@
     "sans": {
       "$value": [
         "Inter Variable",
+        "Noto Sans SC Variable",
+        "Noto Sans SC",
         "-apple-system",
         "PingFang SC",
         "Hiragino Sans GB",
@@ -178,6 +609,7 @@
         "ui-monospace",
         "SFMono-Regular",
         "Consolas",
+        "Noto Sans SC Variable",
         "PingFang SC",
         "Microsoft YaHei",
         "monospace"
@@ -187,11 +619,26 @@
   },
   "dimension": {
     "$type": "dimension",
-    "chatMaxWidth": { "$value": "660px", "$description": "Generous quiet reading measure" },
-    "touchTargetMin": { "$value": "44px", "$description": "Accessible minimum click/touch target" },
-    "radiusCard": { "$value": "20px", "$description": "Tactile paper card & bubble radius" },
-    "radiusMedium": { "$value": "14px", "$description": "Nested row & sheet radius" },
-    "radiusSmall": { "$value": "10px", "$description": "Subtle chip radius" },
+    "chatMaxWidth": {
+      "$value": "660px",
+      "$description": "Generous quiet reading measure"
+    },
+    "touchTargetMin": {
+      "$value": "44px",
+      "$description": "Accessible minimum click/touch target"
+    },
+    "radiusCard": {
+      "$value": "20px",
+      "$description": "Tactile paper card & bubble radius"
+    },
+    "radiusMedium": {
+      "$value": "14px",
+      "$description": "Nested row & sheet radius"
+    },
+    "radiusSmall": {
+      "$value": "10px",
+      "$description": "Subtle chip radius"
+    },
     "radiusPill": {
       "$value": "999px",
       "$description": "Compose pill, studio ribbon & frosted toggles"
@@ -199,9 +646,18 @@
   },
   "duration": {
     "$type": "duration",
-    "micro": { "$value": "150ms", "$description": "Hover, press, micro-state feedback" },
-    "transition": { "$value": "300ms", "$description": "View switch, card transitions" },
-    "panel": { "$value": "480ms", "$description": "GPU-only spring open-book dual-wing slide" }
+    "micro": {
+      "$value": "150ms",
+      "$description": "Hover, press, micro-state feedback"
+    },
+    "transition": {
+      "$value": "300ms",
+      "$description": "View switch, card transitions"
+    },
+    "panel": {
+      "$value": "480ms",
+      "$description": "GPU-only spring open-book dual-wing slide"
+    }
   },
   "texture": {
     "$type": "number",

@@ -1,15 +1,16 @@
-import { useEffect, useState } from 'react';
+import {
+  useEffect,
+  useState } from 'react';
 import {
   ArrowLeft,
   Check,
-  ChevronRight,
+  CaretRight as ChevronRight,
   Copy,
-  FileCode2,
+  FileCode as FileCode2,
   FileText,
   Folder,
   Image,
-  Quote,
-} from 'lucide-react';
+  Quotes as Quote } from '@phosphor-icons/react';
 import { ailoraApi } from '../lib/api.js';
 import type { CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';

@@ -765,11 +765,14 @@ describe('Ailora v9.0 Web App', () => {
 
     // Open Settings -> Appearance, Models (multi-profile + scenario assignment), Memory & Rhythm, Devices
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
-    const settingsDlg = await waitFor(() => {
-      const dlg = document.querySelector('dialog[open]');
-      expect(dlg).toBeTruthy();
-      return dlg as HTMLDialogElement;
-    });
+    const settingsDlg = await waitFor(
+      () => {
+        const dlg = document.querySelector('dialog[open]');
+        expect(dlg).toBeTruthy();
+        return dlg as HTMLDialogElement;
+      },
+      { timeout: 5000 },
+    );
     expect(within(settingsDlg).getAllByRole('switch').length).toBe(1);
     fireEvent.click(within(settingsDlg).getByRole('button', { name: /宽大/ }));
     expect(document.documentElement.dataset.fontScale).toBe('large');
@@ -1030,6 +1033,10 @@ describe('Ailora v9.0 Web App', () => {
             cache_read_tokens: 600,
             cache_hit_rate: 0.5,
             cost_usd: 0.0123,
+            priced_tokens: 1200,
+            unpriced_tokens: 480,
+            unpriced_calls: 1,
+            pricing_catalog_updated_at: '2026-12-15',
           },
           by_plane: [
             {
@@ -1062,7 +1069,20 @@ describe('Ailora v9.0 Web App', () => {
               cost_usd: 0.0123,
             },
           ],
-          by_model: [],
+          by_model: [
+            {
+              plane: 'capabilities',
+              provider: 'acme',
+              model: 'mystery-model-9',
+              calls: 1,
+              inputTokens: 480,
+              outputTokens: 0,
+              cacheReadTokens: 0,
+              costUsd: 0,
+              priced: false,
+              pricingStatus: 'unknown',
+            },
+          ],
         });
       }
       if (url === '/api/settings/catalog') {
@@ -1157,9 +1177,29 @@ describe('Ailora v9.0 Web App', () => {
     expect(document.querySelector('.chat-flow-list')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
-    const dlg = document.querySelector('dialog.ailora-dialog-settings') as HTMLElement;
-    expect(dlg).toBeTruthy();
+    const dlg = await waitFor(() => {
+      const el = document.querySelector('dialog.ailora-dialog-settings') as HTMLElement | null;
+      expect(el).toBeTruthy();
+      return el as HTMLElement;
+    });
     expect(within(dlg).queryByText('所在时区')).toBeNull();
+
+    // Appearance previews reflect real paper palettes instead of black blocks.
+    const themePreviews = dlg.querySelectorAll('.settings-theme-preview');
+    expect(themePreviews.length).toBe(5);
+    const previewBackgrounds = new Set(
+      [...themePreviews].map((el) => (el as HTMLElement).style.background),
+    );
+    expect(previewBackgrounds.size).toBeGreaterThanOrEqual(4);
+    for (const bg of previewBackgrounds) {
+      expect(bg).not.toMatch(/rgb\(0,\s*0,\s*0\)|#000/);
+    }
+    // Selected tab icon uses accent seal tone, never a black fill block.
+    const activeTab = within(dlg).getByRole('tab', { selected: true });
+    expect(activeTab.className).not.toContain('accent-ink');
+    expect(dlg.querySelectorAll('select')).toHaveLength(0);
+    expect(dlg.querySelectorAll('input[type="checkbox"]:not([aria-hidden="true"])')).toHaveLength(0);
+    expect(dlg.querySelectorAll('input[type="number"]')).toHaveLength(0);
 
     // Settings keyword search filters sidebar tabs
     const searchInput = within(dlg).getByRole('searchbox', { name: '搜索设置项' });
@@ -1189,13 +1229,17 @@ describe('Ailora v9.0 Web App', () => {
     expect(within(dlg).getByText('官方直连')).toBeTruthy();
     fireEvent.click(within(dlg).getByRole('button', { name: '关闭' }));
 
-    // Memory & Rhythm: native time input + free 0..999 proactive limit + single pause copy
+    // Memory & Rhythm: Ailora time field + free 0..999 proactive limit + single pause copy
     fireEvent.click(within(dlg).getByRole('tab', { name: '分寸' }));
     expect(within(dlg).getByText('夜间静谧时段')).toBeTruthy();
-    expect(dlg.querySelectorAll('input[type="time"]')).toHaveLength(2);
-    const proactiveInput = within(dlg).getByRole('spinbutton', {
-      name: '每日最多主动提醒次数',
-    }) as HTMLInputElement;
+    expect(dlg.querySelectorAll('input[type="time"]')).toHaveLength(0);
+    const quietStart = within(dlg).getByLabelText('夜间静谧开始时间') as HTMLInputElement;
+    const quietEnd = within(dlg).getByLabelText('夜间静谧结束时间') as HTMLInputElement;
+    expect(quietStart.value).toBe('00:00');
+    expect(quietEnd.value).toBe('00:00');
+    const proactiveInput = within(dlg).getByLabelText(
+      '每日最多主动提醒次数',
+    ) as HTMLInputElement;
     fireEvent.change(proactiveInput, { target: { value: '25' } });
     expect(proactiveInput.value).toBe('25');
     expect(within(dlg).getByText('现在轻整理')).toBeTruthy();
@@ -1217,7 +1261,23 @@ describe('Ailora v9.0 Web App', () => {
       expect(within(dlg).getByText('50%')).toBeTruthy();
       expect(within(dlg).getByText('陪伴对话')).toBeTruthy();
       expect(dlg.querySelector('svg[role="img"]')).toBeTruthy();
+      expect(within(dlg).getByText('未收录价格')).toBeTruthy();
+      expect(within(dlg).getByText(/1 次调用未收录价格/)).toBeTruthy();
     });
+    // Usage range uses themed segmented buttons, not native controls.
+    const rangeButton = within(dlg).getByRole('button', { name: /近 30 天/ });
+    expect(rangeButton.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(within(dlg).getByRole('button', { name: '近 7 天' }));
+    await waitFor(() => {
+      expect(within(dlg).getByRole('button', { name: '近 7 天' }).getAttribute('aria-pressed')).toBe(
+        'true',
+      );
+    });
+    expect(
+      dlg.querySelectorAll(
+        'select,input[type="checkbox"]:not([aria-hidden="true"]),input[type="number"],input[type="time"]',
+      ),
+    ).toHaveLength(0);
 
     // Devices, selective .zip scopes & Day-0 reset
     fireEvent.click(within(dlg).getByRole('tab', { name: '设备与备份' }));

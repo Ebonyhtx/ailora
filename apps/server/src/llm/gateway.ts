@@ -12,6 +12,7 @@ import {
   type ToolSet,
 } from 'ai';
 import { AiloraError, CredentialHandleSchema } from '@ailora/protocol';
+import { estimateCatalogCostUsd, PRICING_CATALOG_CHECKED_AT } from '@ailora/model-option-map';
 import { appendAuditLog, withImmediateTx } from '../db/index.js';
 import { validateOutboundUrl, type SealedVault, type SecretRedactor } from '../vault/index.js';
 import {
@@ -148,6 +149,8 @@ export interface UsageSummaryRow {
   readonly outputTokens: number;
   readonly cacheReadTokens: number;
   readonly costUsd: number;
+  readonly priced?: boolean | undefined;
+  readonly pricingStatus?: 'priced' | 'free' | 'unknown' | undefined;
 }
 
 export interface UsageBreakdownReport {
@@ -160,6 +163,10 @@ export interface UsageBreakdownReport {
     readonly thinking_tokens: number;
     readonly cache_hit_rate: number;
     readonly cost_usd: number;
+    readonly priced_tokens: number;
+    readonly unpriced_tokens: number;
+    readonly unpriced_calls: number;
+    readonly pricing_catalog_updated_at: string;
   };
   readonly by_plane: readonly {
     readonly plane: ServerPlane;
@@ -1388,7 +1395,6 @@ export class ModelGateway {
       created_at: string;
     }>;
 
-    const byModel = this.getUsageSummary(sinceIso);
     const planeMap = new Map<
       ServerPlane,
       {
@@ -1420,6 +1426,21 @@ export class ModelGateway {
         cost_usd: number;
       }
     >();
+    const modelMap = new Map<
+      string,
+      {
+        plane: ServerPlane;
+        provider: string;
+        model: string;
+        calls: number;
+        inputTokens: number;
+        outputTokens: number;
+        cacheReadTokens: number;
+        costUsd: number;
+        priced: boolean;
+        pricingStatus: 'priced' | 'free' | 'unknown';
+      }
+    >();
 
     let calls = 0;
     let inputTokens = 0;
@@ -1430,15 +1451,41 @@ export class ModelGateway {
     let cacheKnownInputTokens = 0;
     let cacheKnownReadTokens = 0;
     let costUsd = 0;
+    let pricedTokens = 0;
+    let unpricedTokens = 0;
+    let unpricedCalls = 0;
 
     for (const row of rawRows) {
+      const rowTokens = Math.max(0, row.input_tokens) + Math.max(0, row.output_tokens);
+      let effectiveCost = row.cost_usd > 0 ? row.cost_usd : 0;
+      let pricingStatus: 'priced' | 'free' | 'unknown' = row.cost_usd > 0 ? 'priced' : 'unknown';
+      if (row.cost_usd <= 0) {
+        const estimate = estimateCatalogCostUsd({
+          provider: row.provider,
+          model: row.model,
+          inputTokens: row.input_tokens,
+          outputTokens: row.output_tokens,
+          cacheReadTokens: row.cache_read_tokens,
+          timestamp: row.created_at,
+        });
+        effectiveCost = estimate.costUsd;
+        pricingStatus = estimate.status;
+      }
+      const rowPriced = pricingStatus !== 'unknown';
+      if (rowPriced) {
+        pricedTokens += rowTokens;
+      } else {
+        unpricedTokens += rowTokens;
+        unpricedCalls += 1;
+      }
+
       calls += 1;
       inputTokens += row.input_tokens;
       outputTokens += row.output_tokens;
       cacheReadTokens += row.cache_read_tokens;
       cacheWriteTokens += row.cache_write_tokens;
       thinkingTokens += row.thinking_tokens;
-      costUsd += row.cost_usd;
+      costUsd += effectiveCost;
 
       // Strictly exclude cache_status='unknown' from cache_hit_rate denominator
       if (row.cache_status === 'hit' || row.cache_status === 'miss') {
@@ -1457,7 +1504,7 @@ export class ModelGateway {
       pCur.input_tokens += row.input_tokens;
       pCur.output_tokens += row.output_tokens;
       pCur.cache_read_tokens += row.cache_read_tokens;
-      pCur.cost_usd += row.cost_usd;
+      pCur.cost_usd += effectiveCost;
       planeMap.set(row.plane, pCur);
 
       const lCur = layerMap.get(row.layer) ?? {
@@ -1473,7 +1520,7 @@ export class ModelGateway {
       lCur.output_tokens += row.output_tokens;
       lCur.cache_read_tokens += row.cache_read_tokens;
       lCur.thinking_tokens += row.thinking_tokens;
-      lCur.cost_usd += row.cost_usd;
+      lCur.cost_usd += effectiveCost;
       layerMap.set(row.layer, lCur);
 
       const dayKey = formatLocalDay(row.created_at, timeZone);
@@ -1488,8 +1535,34 @@ export class ModelGateway {
       dCur.input_tokens += row.input_tokens;
       dCur.output_tokens += row.output_tokens;
       dCur.cache_read_tokens += row.cache_read_tokens;
-      dCur.cost_usd += row.cost_usd;
+      dCur.cost_usd += effectiveCost;
       dailyMap.set(dayKey, dCur);
+
+      const modelKey = `${row.plane}:${row.provider}:${row.model}`;
+      const mCur = modelMap.get(modelKey) ?? {
+        plane: row.plane,
+        provider: row.provider,
+        model: row.model,
+        calls: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        costUsd: 0,
+        priced: true,
+        pricingStatus: 'priced',
+      };
+      mCur.calls += 1;
+      mCur.inputTokens += row.input_tokens;
+      mCur.outputTokens += row.output_tokens;
+      mCur.cacheReadTokens += row.cache_read_tokens;
+      mCur.costUsd += effectiveCost;
+      if (!rowPriced) {
+        mCur.priced = false;
+        mCur.pricingStatus = 'unknown';
+      } else if (mCur.pricingStatus !== 'unknown') {
+        mCur.pricingStatus = pricingStatus === 'free' ? 'free' : 'priced';
+      }
+      modelMap.set(modelKey, mCur);
     }
 
     const byPlane = [...planeMap.entries()]
@@ -1526,6 +1599,25 @@ export class ModelGateway {
       }))
       .sort((a, b) => a.date.localeCompare(b.date));
 
+    const byModel = [...modelMap.values()]
+      .map((m) => ({
+        plane: m.plane,
+        provider: m.provider,
+        model: m.model,
+        calls: m.calls,
+        inputTokens: m.inputTokens,
+        outputTokens: m.outputTokens,
+        cacheReadTokens: m.cacheReadTokens,
+        costUsd: Math.round(m.costUsd * 1_000_000) / 1_000_000,
+        priced: m.priced,
+        pricingStatus: m.pricingStatus,
+      }))
+      .sort(
+        (a, b) =>
+          b.costUsd - a.costUsd ||
+          b.inputTokens + b.outputTokens - (a.inputTokens + a.outputTokens),
+      );
+
     return {
       totals: {
         calls,
@@ -1539,6 +1631,10 @@ export class ModelGateway {
             ? Math.round((cacheKnownReadTokens / cacheKnownInputTokens) * 1000) / 1000
             : 0,
         cost_usd: Math.round(costUsd * 1_000_000) / 1_000_000,
+        priced_tokens: pricedTokens,
+        unpriced_tokens: unpricedTokens,
+        unpriced_calls: unpricedCalls,
+        pricing_catalog_updated_at: PRICING_CATALOG_CHECKED_AT,
       },
       by_plane: byPlane,
       by_layer: byLayer,

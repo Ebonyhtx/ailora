@@ -1,5 +1,11 @@
-import { useEffect, useRef } from 'react';
-import { Compass, Hand, Play, Square, X } from 'lucide-react';
+import {
+  useEffect,
+  useRef } from 'react';
+import { Compass,
+  Hand,
+  Play,
+  Square,
+  X } from '@phosphor-icons/react';
 import type { CopyBundle } from '../lib/i18n.js';
 import type { BrowserSessionRecord } from '../lib/types.js';
 

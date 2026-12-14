@@ -1,6 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
-import { Archive, Check, Copy, Loader2, QrCode } from 'lucide-react';
+import {
+  useEffect,
+  useRef,
+  useState } from 'react';
+import { Archive,
+  Check,
+  Copy,
+  CircleNotch as Loader2,
+  QrCode } from '@phosphor-icons/react';
 import QRCode from 'qrcode';
+import { Checkbox } from '../ui/Checkbox.js';
 import { formatLocalizedError } from '../../lib/errors.js';
 import type { CopyBundle } from '../../lib/i18n.js';
 import type {
@@ -184,8 +192,8 @@ export function DeviceDataSection({
             onClick={() => void onCreateInvite()}
             className="ailora-hit inline-flex items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium border-0 cursor-pointer"
             style={{
-              background: 'var(--ailora-accent-ink)',
-              color: 'var(--ailora-accent-seal-ink)',
+              background: 'var(--ailora-action-bg)',
+              color: 'var(--ailora-action-ink)',
             }}
           >
             <QrCode size={14} />
@@ -301,10 +309,10 @@ export function DeviceDataSection({
                 style={{ background: 'var(--ailora-surface-paper)' }}
               >
                 <span className="inline-flex items-center gap-2 min-w-0">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={checked}
                     onChange={() => toggleScope(item.scope)}
+                    ariaLabel={isEn ? item.en : item.zh}
                   />
                   <span className="truncate">{isEn ? item.en : item.zh}</span>
                 </span>
@@ -328,8 +336,8 @@ export function DeviceDataSection({
             onClick={() => void triggerExport()}
             className="ailora-hit inline-flex items-center gap-1.5 rounded-xl px-4 text-xs font-medium border-0 cursor-pointer disabled:opacity-50"
             style={{
-              background: 'var(--ailora-accent-ink)',
-              color: 'var(--ailora-accent-seal-ink)',
+              background: 'var(--ailora-action-bg)',
+              color: 'var(--ailora-action-ink)',
             }}
           >
             {exporting ? <Loader2 size={13} className="animate-spin" /> : null}
@@ -420,8 +428,8 @@ export function DeviceDataSection({
                 }}
                 className="rounded-xl px-3 py-1.5 text-xs font-medium border-0 cursor-pointer"
                 style={{
-                  background: 'var(--ailora-accent-ink)',
-                  color: 'var(--ailora-accent-seal-ink)',
+                  background: 'var(--ailora-action-bg)',
+                  color: 'var(--ailora-action-ink)',
                 }}
               >
                 {isEn ? 'Confirm Restore' : '确认写入并恢复'}
@@ -501,18 +509,18 @@ export function DeviceDataSection({
               ) : null}
               <div className="flex flex-wrap items-center gap-3">
                 <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={resetKeepModels}
-                    onChange={(e) => setResetKeepModels(e.target.checked)}
+                    onChange={setResetKeepModels}
+                    ariaLabel={isEn ? 'Keep model setup & keys' : '保留已配置好的模型与密钥'}
                   />
                   <span>{isEn ? 'Keep model setup & keys' : '保留已配置好的模型与密钥'}</span>
                 </label>
                 <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={resetKeepVault}
-                    onChange={(e) => setResetKeepVault(e.target.checked)}
+                    onChange={setResetKeepVault}
+                    ariaLabel={isEn ? 'Keep personal credentials' : '保留私密凭据与账号密码'}
                   />
                   <span>{isEn ? 'Keep personal credentials' : '保留私密凭据与账号密码'}</span>
                 </label>

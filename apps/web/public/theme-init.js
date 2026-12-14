@@ -14,14 +14,14 @@
         : 'cotton-paper';
     var polarity = valid === 'midnight-study' || valid === 'ink-slate' ? 'dark' : 'light';
     var surfaces = {
-      'cotton-paper': '#f5f2eb',
-      'celadon-mist': '#f0f4f2',
-      'midnight-study': '#161614',
-      'ink-slate': '#13161a',
+      'cotton-paper': '#f3eee3',
+      'celadon-mist': '#eef3ef',
+      'midnight-study': '#141210',
+      'ink-slate': '#101417',
     };
     document.documentElement.dataset.theme = valid;
     document.documentElement.dataset.themePref = pref;
-    document.documentElement.style.backgroundColor = surfaces[valid] || '#f5f2eb';
+    document.documentElement.style.backgroundColor = surfaces[valid] || '#f3eee3';
     var colorMeta = document.querySelector('meta[name="color-scheme"]');
     if (colorMeta) {
       colorMeta.setAttribute('content', polarity);

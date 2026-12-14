@@ -1,17 +1,18 @@
-import { useMemo, useState } from 'react';
+import {
+  useMemo,
+  useState } from 'react';
 import {
   Bell,
-  CalendarClock,
-  ChevronDown,
-  ChevronRight,
+  CalendarDot as CalendarClock,
+  CaretDown as ChevronDown,
+  CaretRight as ChevronRight,
   Clock,
   Compass,
   Footprints,
-  Loader2,
-  Pencil,
-  Sparkles,
-  X,
-} from 'lucide-react';
+  CircleNotch as Loader2,
+  PencilSimple as Pencil,
+  Sparkle as Sparkles,
+  X } from '@phosphor-icons/react';
 import type { PresenceState } from '@ailora/protocol';
 import {
   formatCommitmentCadence,

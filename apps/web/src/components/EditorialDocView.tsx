@@ -1,15 +1,17 @@
-import { useEffect, useRef, useState } from 'react';
 import {
-  Bold,
+  useEffect,
+  useRef,
+  useState } from 'react';
+import {
+  TextB as Bold,
   Check,
-  Heading1,
-  Heading2,
-  Heading3,
-  Italic,
+  TextHOne as Heading1,
+  TextHTwo as Heading2,
+  TextHThree as Heading3,
+  TextItalic as Italic,
   List,
-  ListOrdered,
-  X,
-} from 'lucide-react';
+  ListNumbers as ListOrdered,
+  X } from '@phosphor-icons/react';
 import type { CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { handleDialogBackdropDismiss } from '../lib/motion.js';

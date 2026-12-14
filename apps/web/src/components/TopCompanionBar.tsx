@@ -1,28 +1,30 @@
-import { useEffect, useRef, useState } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState } from 'react';
 import {
   Archive,
-  ArchiveRestore,
-  Bookmark,
+  ArrowUUpLeft as ArchiveRestore,
+  BookmarkSimple as Bookmark,
   BookOpen,
   Calculator,
-  CalendarDays,
+  CalendarBlank as CalendarDays,
   Check,
   CheckSquare,
-  ChevronUp,
+  CaretUp as ChevronUp,
   Compass,
-  LayoutGrid,
-  MessageCircle,
-  Pencil,
-  Pin,
-  PinOff,
+  SquaresFour as LayoutGrid,
+  ChatCircle as MessageCircle,
+  PencilSimple as Pencil,
+  PushPin as Pin,
+  PushPinSlash as PinOff,
   Plus,
-  Presentation,
-  Search,
-  Settings,
-  Smartphone,
-  Sparkles,
-  Trash2,
-} from 'lucide-react';
+  PresentationChart as Presentation,
+  MagnifyingGlass as Search,
+  GearSix as Settings,
+  DeviceMobile as Smartphone,
+  Sparkle as Sparkles,
+  Trash as Trash2 } from '@phosphor-icons/react';
 import type { PresenceState } from '@ailora/protocol';
 import type { CopyBundle } from '../lib/i18n.js';
 import type {
