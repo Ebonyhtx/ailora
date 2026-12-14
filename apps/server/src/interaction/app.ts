@@ -1736,8 +1736,11 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         { id: string; entry_library_item_id: string | null; deleted_at: string | null } | undefined;
       if (!row) throw new AiloraError('ERR_NOT_FOUND', `Board "${id}" not found`);
 
+      // Deleting unpins from the ribbon; restoring puts the app back where the user expects it.
       deps.db
-        .prepare('UPDATE boards SET deleted_at = NULL, updated_at = ? WHERE id = ?')
+        .prepare(
+          'UPDATE boards SET deleted_at = NULL, pinned_to_rail = 1, updated_at = ? WHERE id = ?',
+        )
         .run(nowIso, id);
 
       const boardHtmlPath = `library/${id}.html`;

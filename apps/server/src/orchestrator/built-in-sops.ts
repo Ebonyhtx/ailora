@@ -995,7 +995,7 @@ export class BuiltInRunWorker {
     }>;
     const boardRows = this.db
       .prepare(
-        `SELECT b.id, b.title, b.entry_library_item_id, b.config_json
+        `SELECT b.id, b.slug, b.title, b.entry_library_item_id, b.config_json
          FROM boards b
          JOIN library_items li ON li.id = b.entry_library_item_id
          WHERE li.source_run_id = ? AND b.deleted_at IS NULL AND li.deleted_at IS NULL
@@ -1003,6 +1003,7 @@ export class BuiltInRunWorker {
       )
       .all(runId) as Array<{
       id: string;
+      slug: string;
       title: string;
       entry_library_item_id: string | null;
       config_json: string;
@@ -1026,6 +1027,7 @@ export class BuiltInRunWorker {
       return {
         type: 'board_preview',
         board_id: b.id,
+        slug: b.slug,
         title: b.title,
         ...(summary ? { summary } : {}),
       };

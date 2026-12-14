@@ -955,12 +955,18 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(cardIdx).toBeGreaterThan(replyIdx);
 
       // 2. manage_watch & manage_commitment populate real goals & @once sop.reminder routines cleanly
+      const toolEvents: Array<{
+        name: string;
+        ok: boolean;
+        meta?: Readonly<Record<string, unknown>> | undefined;
+      }> = [];
       const tools = createInteractionAgentTools({
         db,
         runStore,
         threadId: 'thread_main',
         traceId: 'tr_desk_tools',
         flushEvents: () => undefined,
+        onToolExecuted: (info) => toolEvents.push(info),
       });
       type ExecTool = {
         execute?: (args: Record<string, unknown>, opts: unknown) => Promise<unknown>;
@@ -982,6 +988,23 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       )) as { ok: boolean; routine_id: string; cron_expr: string };
       expect(commitOut.ok).toBe(true);
       expect(commitOut.cron_expr).toBe('@once');
+
+      // A plain one-shot reminder (no explicit goal) must still appear in Watch (关注).
+      const standaloneOut = (await (tools.manage_commitment as ExecTool).execute!(
+        { action: 'create_once', title: '十分钟后起身', delay_minutes: 10 },
+        {},
+      )) as { ok: boolean; routine_id: string; goal_id: string | null };
+      expect(standaloneOut.ok).toBe(true);
+      expect(standaloneOut.goal_id).toBeTruthy();
+      const standaloneGoal = db
+        .prepare('SELECT kind, title, routine_id FROM goals WHERE id = ?')
+        .get(standaloneOut.goal_id!) as { kind: string; title: string; routine_id: string };
+      expect(standaloneGoal.kind).toBe('tracker');
+      expect(standaloneGoal.routine_id).toBe(standaloneOut.routine_id);
+      // The router uses this marker to keep one-shot reminders out of long-term memory.
+      expect(
+        toolEvents.some((e) => e.name === 'manage_commitment' && e.meta?.['one_shot'] === true),
+      ).toBe(true);
 
       const goalRow = db
         .prepare('SELECT title, routine_id, status FROM goals WHERE id = ?')

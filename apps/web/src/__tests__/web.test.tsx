@@ -2118,6 +2118,7 @@ describe('Ailora v9.0 Web App', () => {
         onRemoveRef={() => undefined}
         onUnwrapSnippetRef={() => undefined}
         onAddSnippetRef={onAddSnippetRef}
+        onAddLinkRef={() => undefined}
         onStageFiles={() => undefined}
         onRemoveAttachment={() => undefined}
         onToggleVoice={() => undefined}

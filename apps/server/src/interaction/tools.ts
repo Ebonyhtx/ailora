@@ -33,7 +33,12 @@ export interface InteractionToolsContext {
   readonly onRunSpawned?: (() => void) | undefined;
   readonly onBlocksEmitted?: ((blocks: readonly ContentBlock[]) => void) | undefined;
   readonly onToolExecuted?:
-    | ((info: { readonly name: string; readonly summary: string; readonly ok: boolean }) => void)
+    | ((info: {
+        readonly name: string;
+        readonly summary: string;
+        readonly ok: boolean;
+        readonly meta?: Readonly<Record<string, unknown>> | undefined;
+      }) => void)
     | undefined;
   readonly deferCardPersistence?: boolean | undefined;
   readonly onDeferredCard?: ((card: DeferredTurnCard) => void) | undefined;
@@ -1112,7 +1117,9 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             },
           });
 
-          const linkedGoalId = ensureTrackerGoal(created.id, resolvedKind === 'agent');
+          // Every commitment (one-shot reminder included) becomes a tracked item in Watch
+          // (关注) so "remind me in five minutes" never leaves the user wondering where it went.
+          const linkedGoalId = ensureTrackerGoal(created.id, true);
           if (linkedGoalId && linkedGoalId !== goal_id) {
             withImmediateTx(ctx.db, () => {
               const cfg = JSON.parse(created.config_json) as Record<string, unknown>;
@@ -1127,6 +1134,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             name: 'manage_commitment',
             summary: `立下定时约定：${cleanTitle}`,
             ok: true,
+            meta: { one_shot: true },
           });
           ctx.onDeskStateChanged?.();
           ctx.flushEvents();

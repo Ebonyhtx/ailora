@@ -1671,7 +1671,23 @@ export function App() {
         runCalmViewTransition(() => setWorkspaceView('dialogue'));
       }
       if (typeof seed === 'string') {
-        setComposerText((prev) => (prev.trim() ? `${prev.trimEnd()}\n${seed}` : seed));
+        const lineCount = seed.split(/\r?\n/).length;
+        const isLongCite = seed.length >= 600 || lineCount >= 10;
+        if (isLongCite) {
+          // Long quotations become a removable snippet block instead of flooding the composer.
+          setStagedRefs((prev) => [
+            ...prev.slice(-7),
+            {
+              id: `snippet:${Date.now()}:cite`,
+              kind: 'snippet',
+              title: `${copy.composerRefSnippet} · ${seed.length}${locale === 'en-US' ? ' chars' : ' 字'}`,
+              subtitle: locale === 'en-US' ? `${lineCount} lines` : `${lineCount} 行`,
+              content: seed.slice(0, 30_000),
+            },
+          ]);
+        } else {
+          setComposerText((prev) => (prev.trim() ? `${prev.trimEnd()}\n${seed}` : seed));
+        }
       } else {
         setStagedRefs((prev) => [...prev.filter((r) => r.id !== seed.id).slice(-7), seed]);
       }
@@ -1683,7 +1699,7 @@ export function App() {
         el.setSelectionRange(len, len);
       });
     },
-    [splitDocked, workspaceView],
+    [copy, locale, splitDocked, workspaceView],
   );
 
   // Pinned boards on top Bookmark Ribbon
@@ -2053,6 +2069,19 @@ export function App() {
                       subtitle: locale === 'en-US' ? `${lineCount} lines` : `${lineCount} 行`,
                       content: pastedText.slice(0, 30_000),
                     },
+                  ]);
+                }}
+                onAddLinkRef={(url) => {
+                  let host = url;
+                  try {
+                    host = new URL(url).hostname.replace(/^www\./i, '');
+                  } catch {
+                    // keep raw string
+                  }
+                  const refId = `link:${url}`;
+                  setStagedRefs((prev) => [
+                    ...prev.filter((r) => r.id !== refId).slice(-7),
+                    { id: refId, kind: 'link', title: host, subtitle: url, content: url },
                   ]);
                 }}
                 onStageFiles={handleStageChatFiles}
@@ -2588,9 +2617,7 @@ export function App() {
           setInspectRoutineDetail(detail);
           setRoutines(list.routines);
         }}
-        onEditInChat={(title) => {
-          const seed =
-            locale === 'en-US' ? `Update my commitment "${title}": ` : `帮我调整约定「${title}」：`;
+        onEditInChat={(seed) => {
           seedComposerIdempotent(seed);
         }}
         onTriggerNow={async (routineId) => {

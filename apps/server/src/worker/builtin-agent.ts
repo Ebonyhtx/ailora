@@ -132,7 +132,7 @@ function extractBoardHtmlFromConfig(configJson: string): string | undefined {
   }
 }
 
-function ensureCollectionDeliverablePublished(
+export function ensureCollectionDeliverablePublished(
   spec: WorkerTaskSpec,
   ctx: WorkerExecutionContext,
   state: {
@@ -162,47 +162,54 @@ function ensureCollectionDeliverablePublished(
     }))
     .sort((a, b) => b.score - a.score);
 
-  const chosen = candidates[0];
-  if (!chosen) return;
-  const resolved = resolveWorkerFile(
-    ctx.dataDir,
-    spec.workspaceSubdir,
-    chosen.relPosix.replace(/^\//, ''),
-  );
-  if (!existsSync(resolved.absPath)) return;
-  const bytes = readFileSync(resolved.absPath);
-  const mime = guessMimeType(resolved.absPath);
-  const artifactKind: WorkerDeliverable['artifactKind'] = mime.includes('html')
-    ? 'html_preview'
-    : mime.includes('markdown') || resolved.absPath.endsWith('.md')
-      ? 'markdown'
-      : 'file';
+  // Publish every plausible deliverable (not just the top-scored one) so a run that
+  // produced `a.md` + `b.html` + `c.png` yields three clickable cards. Bounded to keep
+  // the reply readable; explicitly published files are left untouched.
+  const MAX_AUTO_DELIVERABLES = 6;
+  const chosenList = candidates.slice(0, MAX_AUTO_DELIVERABLES);
+  if (chosenList.length === 0) return;
   const quotedTitle = hay.match(/[《「]([^》」]{1,80})[》」]/)?.[1]?.trim();
-  const baseFilename = resolved.absPath.split(/[\\/]/).at(-1) ?? spec.title;
-  const title =
-    quotedTitle && artifactKind === 'markdown'
-      ? quotedTitle.endsWith('.md')
-        ? quotedTitle
-        : `${quotedTitle}.md`
-      : baseFilename;
 
-  const pub = ctx.deskBridge.publishLibraryItem({
-    runId: spec.runId,
-    title,
-    artifactKind,
-    mimeType: mime,
-    bytes,
-    tags: ['worker_deliverable'],
-  });
+  for (const chosen of chosenList) {
+    const resolved = resolveWorkerFile(
+      ctx.dataDir,
+      spec.workspaceSubdir,
+      chosen.relPosix.replace(/^\//, ''),
+    );
+    if (!existsSync(resolved.absPath)) continue;
+    const bytes = readFileSync(resolved.absPath);
+    const mime = guessMimeType(resolved.absPath);
+    const artifactKind: WorkerDeliverable['artifactKind'] = mime.includes('html')
+      ? 'html_preview'
+      : mime.includes('markdown') || resolved.absPath.endsWith('.md')
+        ? 'markdown'
+        : 'file';
+    const baseFilename = resolved.absPath.split(/[\\/]/).at(-1) ?? spec.title;
+    const title =
+      quotedTitle && artifactKind === 'markdown'
+        ? quotedTitle.endsWith('.md')
+          ? quotedTitle
+          : `${quotedTitle}.md`
+        : baseFilename;
+
+    const pub = ctx.deskBridge.publishLibraryItem({
+      runId: spec.runId,
+      title,
+      artifactKind,
+      mimeType: mime,
+      bytes,
+      tags: ['worker_deliverable'],
+    });
+    state.deliverables.push({
+      path: pub.storagePath,
+      title,
+      artifactKind,
+      mimeType: mime,
+      bytes: bytes.byteLength,
+      libraryItemId: pub.libraryItemId,
+    });
+  }
   ctx.deskBridge.flushEvents();
-  state.deliverables.push({
-    path: pub.storagePath,
-    title,
-    artifactKind,
-    mimeType: mime,
-    bytes: bytes.byteLength,
-    libraryItemId: pub.libraryItemId,
-  });
 }
 
 function sanitizeWorkerSummary(

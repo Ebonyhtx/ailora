@@ -102,6 +102,8 @@ export function WatchWorkspace({
   const [renameText, setRenameText] = useState('');
   const [quickSubgoalParentId, setQuickSubgoalParentId] = useState<string | null>(null);
   const [quickSubgoalTitle, setQuickSubgoalTitle] = useState('');
+  const [newGoalTitle, setNewGoalTitle] = useState('');
+  const [creatingGoal, setCreatingGoal] = useState(false);
 
   const [detailGoalId, setDetailGoalId] = useState<string | null>(null);
   const [detailData, setDetailData] = useState<GoalDetailPayload | null>(null);
@@ -167,6 +169,19 @@ export function WatchWorkspace({
       window.removeEventListener('keydown', onKey);
     };
   }, [openMenuId]);
+
+  const handleCreateTopGoal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = newGoalTitle.trim();
+    if (!title || creatingGoal) return;
+    setCreatingGoal(true);
+    try {
+      await onCreateGoal({ title });
+      setNewGoalTitle('');
+    } finally {
+      setCreatingGoal(false);
+    }
+  };
 
   const handleAddSubgoal = async (parentId: string, titleRaw: string) => {
     const title = titleRaw.trim();
@@ -576,6 +591,28 @@ export function WatchWorkspace({
         {/* Conversational Starter Rows (clean stacked vertical list with trailing chevron) */}
         {!showCompleted ? (
           <div className="pt-2 space-y-2">
+            <form onSubmit={(e) => void handleCreateTopGoal(e)} className="px-1">
+              <div className="flex items-center gap-2">
+                <input
+                  value={newGoalTitle}
+                  onChange={(e) => setNewGoalTitle(e.target.value)}
+                  placeholder={copy.watchNewGoalPlaceholder}
+                  aria-label={copy.watchNewGoalCta}
+                  className="ailora-field flex-1 min-w-0 px-3 py-2 text-sm"
+                />
+                <button
+                  type="submit"
+                  disabled={!newGoalTitle.trim() || creatingGoal}
+                  className="min-h-[40px] shrink-0 rounded-full px-4 text-xs font-medium border-0 cursor-pointer disabled:opacity-45"
+                  style={{
+                    background: 'var(--ailora-accent-seal)',
+                    color: 'var(--ailora-accent-seal-ink)',
+                  }}
+                >
+                  {creatingGoal ? '…' : copy.watchNewGoalCta}
+                </button>
+              </div>
+            </form>
             <h2
               className="text-xs font-medium m-0 px-1 tracking-[0.02em]"
               style={{ color: 'var(--ailora-text-muted)' }}

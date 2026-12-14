@@ -765,7 +765,11 @@ export function ModelEditModal({
                                 aria-label={`Remove ${lvl}`}
                                 onClick={() => {
                                   markManualEdit();
-                                  setReasoningLevels((prev) => prev.filter((x) => x !== lvl));
+                                  const nextLevels = reasoningLevels.filter((x) => x !== lvl);
+                                  setReasoningLevels(nextLevels);
+                                  if (reasoningEffort === lvl) {
+                                    setReasoningEffort(nextLevels[0] ?? 'default');
+                                  }
                                 }}
                                 className="border-0 bg-transparent p-0 ml-0.5 cursor-pointer"
                                 style={{ color: 'var(--ailora-text-muted)' }}

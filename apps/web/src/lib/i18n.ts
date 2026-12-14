@@ -96,6 +96,8 @@ export interface CopyBundle {
   readonly watchTitle: string;
   readonly watchCompletedTitle: string;
   readonly watchEmptyHint: string;
+  readonly watchNewGoalPlaceholder: string;
+  readonly watchNewGoalCta: string;
   readonly watchStarterHeading: string;
   readonly watchStarterSeedPrefix: string;
   readonly watchStarterSeedGeneral: string;
@@ -203,7 +205,7 @@ const ZH: CopyBundle = {
   voiceUnsupported: '当前浏览器暂不支持本地语音识别。',
   memoryHonesty: '删掉一段对话，不会抹掉我记住的事',
   chapterSeal: '笺',
-  pendingSync: '同步中',
+  pendingSync: '待送达',
   composingStatus: '凝思落笔中…',
   closeLabel: '收合',
   backLabel: '返回',
@@ -218,6 +220,8 @@ const ZH: CopyBundle = {
   watchTitle: '关注',
   watchCompletedTitle: '已完成',
   watchEmptyHint: '眼下还没有挂起的长期关注，挑一个方向聊聊吧。',
+  watchNewGoalPlaceholder: '新建一个关注，比如「健康与作息」…',
+  watchNewGoalCta: '新建关注',
   watchStarterHeading: '想让我替你关注什么',
   watchStarterSeedPrefix: '我想让你帮我关注',
   watchStarterSeedGeneral: '我想让你帮我关注：',
@@ -341,7 +345,7 @@ const EN: CopyBundle = {
   voiceUnsupported: 'Speech input is not enabled in this browser.',
   memoryHonesty: 'Deleting a conversation never erases what I remember.',
   chapterSeal: '笺',
-  pendingSync: 'Syncing',
+  pendingSync: 'Queued',
   composingStatus: 'Composing…',
   closeLabel: 'Close',
   backLabel: 'Back',
@@ -356,6 +360,8 @@ const EN: CopyBundle = {
   watchTitle: 'Watch',
   watchCompletedTitle: 'Completed',
   watchEmptyHint: 'Nothing active in Watch yet. Pick a focus area below to begin.',
+  watchNewGoalPlaceholder: 'Start a new watch, e.g. "Health & routine"…',
+  watchNewGoalCta: 'Start watch',
   watchStarterHeading: 'What shall I keep watch on',
   watchStarterSeedPrefix: 'I would like you to help keep watch on ',
   watchStarterSeedGeneral: 'I would like you to help keep watch on: ',

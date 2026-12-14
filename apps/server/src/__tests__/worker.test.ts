@@ -17,6 +17,7 @@ import {
   containsCspBlockedEval,
   createBuiltinWorkerTools,
   createDefaultExternalAdapters,
+  ensureCollectionDeliverablePublished,
   spillLargeToolOutput,
 } from '../worker/index.js';
 
@@ -526,6 +527,59 @@ describe('M1 Peer Worker Runtime & 12 Universal Core Tools', () => {
       expect(wOut.published_library_item_id).toBeTruthy();
       expect(publishedItems).toHaveLength(1);
       expect(state.deliverables.some((d) => Boolean(d.libraryItemId))).toBe(true);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('auto-publishes every produced deliverable into Collection, not just the first', async () => {
+    const h = setupWorkerHarness();
+    try {
+      const bridge = createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined);
+      const workspace = join(h.dir, `tasks/${h.runId}`);
+      mkdirSync(workspace, { recursive: true });
+      writeFileSync(join(workspace, 'essay.md'), '# 茶烟\n\n一盏淡茶。', 'utf8');
+      writeFileSync(join(workspace, 'deck.html'), '<html><body>deck</body></html>', 'utf8');
+      writeFileSync(join(workspace, 'data.csv'), 'day,water\n1,8', 'utf8');
+
+      const state = {
+        deliverables: [] as Array<{
+          path: string;
+          title: string;
+          artifactKind: string;
+          mimeType: string;
+          bytes: number;
+          libraryItemId?: string;
+        }>,
+        writtenPaths: new Set(['essay.md', 'deck.html', 'data.csv']),
+      };
+
+      ensureCollectionDeliverablePublished(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_multi_deliverable',
+          title: '多文件交付',
+          intent: '写一份文档并附上表格与网页',
+          mode: 'react',
+          adapter: 'builtin',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 4,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+        },
+        { dataDir: h.dir, deskBridge: bridge } as never,
+        state as never,
+      );
+
+      const published = state.deliverables.filter((d) => Boolean(d.libraryItemId));
+      expect(published).toHaveLength(3);
+      const rows = h.db
+        .prepare('SELECT title FROM library_items WHERE source_run_id = ? ORDER BY created_at ASC')
+        .all(h.runId) as Array<{ title: string }>;
+      expect(rows.map((r) => r.title).sort()).toEqual(['data.csv', 'deck.html', 'essay.md']);
     } finally {
       h.cleanup();
     }

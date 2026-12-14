@@ -377,9 +377,14 @@ export function ModelsSection({
   useEffect(() => {
     setNameInputDraft(selectedProvider?.name ?? '');
     setBaseUrlDraft(selectedProvider?.baseUrl ?? '');
+  }, [selectedProvider?.id, selectedProvider?.name, selectedProvider?.baseUrl]);
+
+  // Only switching providers clears a half-typed key draft; renaming or editing the
+  // Base URL must never wipe a key the user just pasted.
+  useEffect(() => {
     setKeyDraftInput('');
     setReplacingKeyForId(null);
-  }, [selectedProvider?.id, selectedProvider?.name, selectedProvider?.baseUrl]);
+  }, [selectedProvider?.id]);
 
   useEffect(() => {
     const el = pickerDialogRef.current;
@@ -654,6 +659,11 @@ export function ModelsSection({
         quick: scrub(cur.assignments.quick),
       },
     };
+    // With no model left, stale per-tier reasoning intensities must not survive into
+    // the next provider the user adds.
+    if (nextPrimary === null) {
+      delete (nextDraft as { scenarioReasoning?: unknown }).scenarioReasoning;
+    }
     setKeyDraftInput('');
     setReplacingKeyForId(null);
     setKeyFieldNonce((n) => n + 1);
@@ -1256,19 +1266,12 @@ export function ModelsSection({
                         baseUrl: selectedProvider.baseUrl,
                         catalogModels: catalogModelsList,
                       });
-                      const effectiveCtx =
-                        m.smartConfig !== false && meta.matchedEntryId
-                          ? meta.contextWindow
-                          : (m.contextWindow ?? meta.contextWindow);
+                      // Saved per-model values win; catalog meta is only the fallback. This keeps
+                      // the list badge in sync with manual edits made inside the edit modal.
+                      const effectiveCtx = m.contextWindow ?? meta.contextWindow;
                       const ctxK = Math.round(effectiveCtx / 1024);
-                      const caps =
-                        m.smartConfig !== false && meta.matchedEntryId
-                          ? meta.capabilities
-                          : (m.capabilities ?? meta.capabilities);
-                      const levels =
-                        m.smartConfig !== false && meta.matchedEntryId
-                          ? meta.reasoningLevels
-                          : (m.reasoningLevels ?? meta.reasoningLevels);
+                      const caps = m.capabilities ?? meta.capabilities;
+                      const levels = m.reasoningLevels ?? meta.reasoningLevels;
                       return (
                         <li
                           key={m.id}

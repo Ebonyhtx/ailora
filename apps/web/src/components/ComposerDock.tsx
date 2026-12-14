@@ -48,6 +48,7 @@ export interface ComposerDockProps {
   readonly onRemoveRef: (id: string) => void;
   readonly onUnwrapSnippetRef: (ref: ComposerContextRef) => void;
   readonly onAddSnippetRef: (pastedText: string) => void;
+  readonly onAddLinkRef: (url: string) => void;
   readonly onStageFiles: (files: FileList | readonly File[]) => void;
   readonly onRemoveAttachment: (libraryItemId: string) => void;
   readonly onToggleVoice: () => void;
@@ -121,7 +122,7 @@ function labelForRefKind(kind: ComposerContextRefKind, copy: CopyBundle): string
 function isLongPasteText(text: string): boolean {
   if (text.length >= 600) return true;
   const lineCount = text.split(/\r?\n/).length;
-  return lineCount >= 10 && text.length >= 200;
+  return lineCount >= 10;
 }
 
 export function ComposerDock({
@@ -140,6 +141,7 @@ export function ComposerDock({
   onRemoveRef,
   onUnwrapSnippetRef,
   onAddSnippetRef,
+  onAddLinkRef,
   onStageFiles,
   onRemoveAttachment,
   onToggleVoice,
@@ -344,12 +346,9 @@ export function ComposerDock({
               // keep raw string
             }
             return (
-              <a
+              <div
                 key={url}
-                href={url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="composer-ref-chip no-underline"
+                className="composer-ref-chip"
                 style={{ color: 'var(--ailora-text-secondary)' }}
               >
                 <Link2
@@ -358,8 +357,25 @@ export function ComposerDock({
                   className="shrink-0"
                   style={{ color: 'var(--ailora-accent-seal)' }}
                 />
-                <span className="truncate max-w-[180px]">{host}</span>
-              </a>
+                <a
+                  href={url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="truncate max-w-[180px] no-underline"
+                  style={{ color: 'var(--ailora-text-secondary)' }}
+                >
+                  {host}
+                </a>
+                <button
+                  type="button"
+                  aria-label={isEn ? `Pin ${host} as a reference` : `将 ${host} 存为引用`}
+                  onClick={() => onAddLinkRef(url)}
+                  className="border-0 bg-transparent p-1 cursor-pointer flex items-center opacity-70 hover:opacity-100"
+                  style={{ color: 'var(--ailora-text-secondary)' }}
+                >
+                  <Plus size={12} aria-hidden="true" />
+                </button>
+              </div>
             );
           })}
         </div>

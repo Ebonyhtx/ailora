@@ -647,7 +647,28 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
       expect(disabledAfter.last_status).toBe('completed');
 
       // Draining worker runs sop.reminder directly into thread_main with ZERO extra library files
+      expect(
+        (db.prepare('SELECT COUNT(*) AS cnt FROM library_items').get() as { cnt: number }).cnt,
+      ).toBe(0);
       const worker = new BuiltInRunWorker(db, store, gateway, undefined, { dataDir: dir });
+      const spawnedRunId = ticks[0]?.spawnedRun?.id;
+      expect(spawnedRunId).toBeTruthy();
+      // A deliverable published for this run must ride on the reply as an attachment card.
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO library_items (
+             id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at
+           ) VALUES (?, ?, ?, 'markdown', 'text/markdown; charset=utf-8', ?, ?, ?, '[]', ?)`,
+        ).run(
+          'lib_reminder_probe',
+          spawnedRunId!,
+          '喝水提醒.md',
+          'a'.repeat(64),
+          'library/lib_reminder_probe.md',
+          18,
+          new Date().toISOString(),
+        );
+      });
       const drained = await worker.drainQueuedRuns(2);
       expect(drained).toBe(1);
 
@@ -658,8 +679,11 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
         .all() as Array<{ content_json: string }>;
       expect(reminderMsgs.some((m) => m.content_json.includes('五分钟喝水提醒'))).toBe(true);
       expect(
-        (db.prepare('SELECT COUNT(*) AS cnt FROM library_items').get() as { cnt: number }).cnt,
-      ).toBe(0);
+        reminderMsgs.some(
+          (m) =>
+            m.content_json.includes('attachments') && m.content_json.includes('lib_reminder_probe'),
+        ),
+      ).toBe(true);
 
       // HybridRouter keeps reminder phrasing on direct turn so CHAT invokes manage_commitment directly
       const hRouter = new HybridRouter(gateway);

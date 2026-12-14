@@ -29,7 +29,7 @@ export interface CommitmentDetailDialogProps {
   readonly onClose: () => void;
   readonly onToggleEnabled: (routineId: string, enabled: boolean) => Promise<void>;
   readonly onChangePermission: (routineId: string, permissionMode: 'auto' | 'ask') => Promise<void>;
-  readonly onEditInChat: (title: string) => void;
+  readonly onEditInChat: (seed: string) => void;
   readonly onTriggerNow: (routineId: string) => Promise<void>;
   readonly onDelete: (routineId: string) => Promise<void>;
   readonly onInspectRun: (runId: string) => void;
@@ -154,7 +154,7 @@ export function CommitmentDetailDialog({
                   <CalendarClock size={12} aria-hidden="true" />
                 )}
                 <span>
-                  {nextRunLabel} · {cadenceLabel}
+                  {isEn ? `Next ${nextRunLabel}` : `下次 ${nextRunLabel}`} · {cadenceLabel}
                 </span>
               </div>
             </div>
@@ -368,7 +368,12 @@ export function CommitmentDetailDialog({
               type="button"
               onClick={() => {
                 onClose();
-                onEditInChat(routine.title);
+                // Seed the composer with the current shape of the commitment so the user
+                // edits what is actually scheduled instead of retyping it from scratch.
+                const seed = isEn
+                  ? `Adjust my commitment "${routine.title}" (${cadenceLabel}, next: ${nextRunLabel}): `
+                  : `帮我调整约定「${routine.title}」（${cadenceLabel}，下次：${nextRunLabel}）：`;
+                onEditInChat(seed);
               }}
               className="w-full min-h-[44px] rounded-full text-sm font-medium inline-flex items-center justify-center gap-2 border-0 cursor-pointer"
               style={{
