@@ -1149,59 +1149,73 @@ select {
 .bubble-actions {
   position: absolute;
   top: 50%;
-  left: calc(100% + 8px);
+  left: calc(100% + 7px);
   right: auto;
   z-index: 2;
   display: none;
   align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 999px;
-  border: 1px solid var(--ailora-border-strong);
-  background: var(--ailora-surface-ribbon);
-  backdrop-filter: blur(14px);
-  box-shadow: 0 6px 18px rgba(28, 24, 20, 0.12);
+  gap: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   opacity: 0;
-  transform: translate(-4px, -50%);
+  transform: translate(-3px, -50%);
   pointer-events: none;
   transition:
-    opacity 150ms ease-out,
-    transform 150ms ease-out;
+    opacity 120ms ease-out,
+    transform 120ms ease-out;
 }
 .bubble-row[data-role='user'] .bubble-actions {
   left: auto;
-  right: calc(100% + 8px);
-  transform: translate(4px, -50%);
+  right: calc(100% + 7px);
+  transform: translate(3px, -50%);
+}
+/* Invisible bridge across the side gap so moving from bubble to icon never drops hover. */
+.bubble-actions::before {
+  content: '';
+  position: absolute;
+  top: -10px;
+  bottom: -10px;
+  left: -13px;
+  width: 14px;
+}
+.bubble-row[data-role='user'] .bubble-actions::before {
+  left: auto;
+  right: -13px;
 }
 .bubble-action-btn {
   position: relative;
-  width: 30px;
-  height: 30px;
+  width: 26px;
+  height: 26px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: var(--ailora-text-secondary);
+  color: var(--ailora-text-muted);
+  opacity: 0.72;
   cursor: pointer;
   transition:
-    background-color 150ms ease-out,
-    color 150ms ease-out;
+    opacity 140ms ease-out,
+    color 140ms ease-out;
 }
 .bubble-action-btn::after {
   content: '';
   position: absolute;
-  inset: -7px;
+  inset: -9px;
 }
 .bubble-action-btn:hover {
-  background: var(--ailora-surface-subtle);
+  background: transparent;
   color: var(--ailora-text-primary);
+  opacity: 1;
 }
 .bubble-action-btn:focus-visible {
   outline: 2px solid var(--ailora-accent-seal);
   outline-offset: 1px;
   color: var(--ailora-text-primary);
+  opacity: 1;
 }
 @media (hover: hover) and (pointer: fine) {
   .bubble-row {
@@ -1214,13 +1228,16 @@ select {
   .bubble-actions {
     display: flex;
   }
-  .bubble-row[data-role='ailora']:hover .bubble-actions,
-  .bubble-row[data-role='ailora']:focus-within .bubble-actions,
-  .bubble-row[data-role='user']:hover .bubble-actions,
-  .bubble-row[data-role='user']:focus-within .bubble-actions {
+  /* Reveal only when the pointer is on the bubble itself (not blank row space), after a
+     short settle delay so sweeping the cursor across the stream leaves no trail of icons. */
+  .bubble-row[data-role='ailora'] .bubble-wrap:hover .bubble-actions,
+  .bubble-row[data-role='user'] .bubble-wrap:hover .bubble-actions,
+  .bubble-row[data-role='ailora'] .bubble-wrap:focus-within .bubble-actions,
+  .bubble-row[data-role='user'] .bubble-wrap:focus-within .bubble-actions {
     opacity: 1;
     transform: translate(0, -50%);
     pointer-events: auto;
+    transition-delay: 180ms;
   }
 }
 .chat-scroll[data-selection-active='true'] .bubble-actions {

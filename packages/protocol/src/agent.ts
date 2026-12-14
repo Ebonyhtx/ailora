@@ -58,7 +58,13 @@ export type PersonalityProposalDocument = (typeof PERSONALITY_PROPOSAL_DOCUMENTS
 export const DelegateDeliverableSchema = z
   .object({
     kind: z.enum(['file', 'app', 'report', 'patch']),
-    description: z.string().min(1).max(300),
+    description: z
+      .string()
+      .min(1)
+      .max(300)
+      .describe(
+        'The finished artifact the user will receive. Describe only the requested content, never meta additions such as word-count lines, self-reviews, or process notes.',
+      ),
     path_hint: z.string().min(1).max(240).optional(),
   })
   .strict();

@@ -1435,12 +1435,20 @@ async function main() {
       }
 
       // Hover action bar hides while a text selection is active, then reveals on hover.
-      await lastUserRow.hover();
+      const lastUserPaper = lastUserRow.locator('.bubble-paper').last();
+      await lastUserPaper.hover();
       const hoverReplyBtn = lastUserRow
         .locator('.bubble-actions button[aria-label="回复"]')
         .first();
       await hoverReplyBtn.waitFor({ state: 'visible', timeout: 4_000 });
-      await page.waitForTimeout(180);
+      await page.waitForTimeout(340);
+      const userActionOpacity = await lastUserRow
+        .locator('.bubble-actions')
+        .first()
+        .evaluate((el) => getComputedStyle(el).opacity);
+      if (Number(userActionOpacity) < 0.9) {
+        throw new Error(`User hover actions did not quietly reveal (opacity=${userActionOpacity})`);
+      }
       const userActionPlacement = await lastUserRow.evaluate((row) => {
         const paper = row.querySelector('.bubble-paper')?.getBoundingClientRect();
         const actions = row.querySelector('.bubble-actions')?.getBoundingClientRect();
@@ -1456,8 +1464,8 @@ async function main() {
       }
       const lastAiloraRow = page.locator('.bubble-row[data-role="ailora"]').last();
       if ((await lastAiloraRow.count()) > 0) {
-        await lastAiloraRow.hover();
-        await page.waitForTimeout(180);
+        await lastAiloraRow.locator('.bubble-paper').last().hover();
+        await page.waitForTimeout(340);
         const ailoraPlacement = await lastAiloraRow.evaluate((row) => {
           const paper = row.querySelector('.bubble-paper')?.getBoundingClientRect();
           const actions = row.querySelector('.bubble-actions')?.getBoundingClientRect();
@@ -1471,8 +1479,8 @@ async function main() {
             `Ailora hover actions must sit outside the right of the bubble (actionsLeft=${ailoraPlacement.actionsLeft}, paperRight=${ailoraPlacement.paperRight})`,
           );
         }
-        await lastUserRow.hover();
-        await page.waitForTimeout(180);
+        await lastUserPaper.hover();
+        await page.waitForTimeout(340);
       }
       await page.evaluate(() => {
         const rows = document.querySelectorAll('.bubble-row[data-role="user"] .bubble-paper');
@@ -1497,8 +1505,8 @@ async function main() {
         window.getSelection()?.removeAllRanges();
         document.dispatchEvent(new Event('selectionchange'));
       });
-      await lastUserRow.hover();
-      await page.waitForTimeout(180);
+      await lastUserPaper.hover();
+      await page.waitForTimeout(340);
       await page.screenshot({ path: join(screenshotsDir, 'S11-03-bubble-actions.png') });
       await hoverReplyBtn.click();
       await page.waitForTimeout(220);

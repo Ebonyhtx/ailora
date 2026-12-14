@@ -1,6 +1,8 @@
 # ADR-0027 · Delivery Bubbles, Stable Planned Work, Shared Working Charter & Reading-Surface Refinements
 
-- **Status**: Accepted (2026-12-15)
+> Follow-up: [ADR-0028](0028-living-plans-charter-v2-and-runtime-eval.md) supersedes the one-shot checklist restriction, revises the shared charter, quiets desktop hover actions, fixes the unavailable-shell root cause, and rebuilds the Promptfoo eval baseline for ADR-0021+.
+
+- **Status**: Accepted (2026-12-15; plan/charter/hover details amended by ADR-0028)
 - **Domains**: Interaction / Orchestrator / Worker / Watch / Protocol / Web UI
 - **Related**: ADR-0021, ADR-0022, ADR-0024, ADR-0026
 - **Schema changes**: None (no migration required)
@@ -30,22 +32,17 @@ When there is no prose, the delivery bubble stands alone. Reopened attempts may 
 
 `WatchObserver.inspectAcceptance(runId, traceId, { deliverableExcerpts })` receives bounded excerpts of the actual deliverable files from the orchestrator. The semantic check reads those excerpts plus the closing note and criteria; it ignores recovered tool hiccups (`worker.shell` approval-gated failures that the worker worked around) and fails deterministically only when the closing summary is missing or a **plan step** is failed. Verdict reasons are sanitized before storage or display; internal keys such as `failed_steps` never reach user-facing text. User-facing failure summaries are phrased in Ailora's voice and keep technical detail in findings/events.
 
-### 3. One stable checklist per run
+### 3. Living checklist per run (amended by ADR-0028)
 
-- `update_plan` creates the checklist exactly once, with 3–7 user-facing outcome steps; later calls may only use `complete_current` / `advance_to`.
-- Replacing an existing checklist is rejected. Advancing must move in order; advancing directly to the next step implies completing the running one, and skipping over pending steps is rejected.
-- An acceptance reopen keeps the same checklist and reopens its last done step (`reopenLastPlanStepForAcceptance`) so the retry continues the same plan.
+- `update_plan` creates the checklist near the start with user-facing outcome steps (3–7 for simple work, up to 100 for complex/long projects) and keeps it living: full-list revision preserving ids, `add_steps`, `update_steps`, `remove_steps`, status updates, `complete_current`, and `advance_to` (which may jump to or reopen any step). At most one step is running; focusing another closes the previous running step as done.
+- Evidence remains linked to preserved step ids; removed plan steps leave the append-only `run_steps` ledger untouched.
+- An acceptance reopen keeps the current checklist and reopens its last done step (`reopenLastPlanStepForAcceptance`) so the retry continues from real progress.
 - Terminal failure finalizes `running`/`blocked` steps as `failed` and unstarted `pending` steps as `skipped` (no dangling “待开始” after a run settles).
 - Footprint renders the checklist as a connected todo rail with labels `待开始 / 正在做 / 已做好 / 等你点头 / 没做成 / 略过`, hides internal bookkeeping evidence (`RESULT.md`, `worker.start/complete/finish`), and shows approval-gated tool attempts as amber “等你点头” rather than red failures.
 
-### 4. One shared working charter
+### 4. One shared working charter (revised by ADR-0028)
 
-`@ailora/protocol` exports `AILORA_WORKING_CHARTER`, a compact four-line charter shared by the conversational Turn contract and the built-in Worker prefix:
-
-- serve the real intent directly and completely, asking only when truly blocked;
-- the output is only the output — deliverables carry no word counts, self-scores, process notes, acceptance commentary, or internal bookkeeping;
-- prefer the smallest sufficient form;
-- finish like a craftsman: inspect the actual result once, fix real defects, leave unrelated things untouched, and stop.
+`@ailora/protocol` exports `AILORA_WORKING_CHARTER`: seven compact, domain-agnostic principles shared by the conversational Turn contract and the built-in Worker prefix (real goal; output-only delivery; living plan; verify with the right instrument; smallest sufficient change; externalized state for long/scheduled work; truthful reporting). See ADR-0028 §3 for the exact rules and evidence basis.
 
 Worker tool descriptions reinforce that `finish.summary` is a short natural note (not a report) and that deliverable files contain only the finished content.
 
@@ -53,7 +50,7 @@ Worker tool descriptions reinforce that `finish.summary` is a short natural note
 
 - **Request detail**: fixed-height dialog (`height: min(720px, 86dvh)`) with an internal quiet scroll area; long forms scroll reliably. The three ambiguous timestamp chips become one sentence timeline (`… 递出`, `… 前都可以回应`, `… 有了着落`, or `… 过了期限`). Questions show the chosen answer first with options folded under “看看当时还有哪些可选”; legacy answer objects render as readable text (`名字：小萝`, never raw JSON). Approvals show plain route chips and fold the exact action; proposal diffs render as readable add/remove lines.
 - **Soft scroll**: shared `SoftScrollArea` hides native scrollbars and renders only a wordless, gently animated edge chevron when more content exists above/below (hidden under reduced motion). Used by slip card bodies and request detail.
-- **Desktop bubble actions**: hover/focus `复制` / `回复` buttons sit **outside** the bubble — to the right for Ailora, to the left for the user — vertically centered, never overlapping text; 44px hit area, selection hides them, native right-click and touch long-press are unchanged.
+- **Desktop bubble actions**: initially a bordered hover pill outside the matching bubble side; ADR-0028 replaces the visual treatment with borderless muted ghost icons that reveal only on bubble hover/focus after a 180ms settle delay (no row-wide hover trigger), still outside the bubble with a 44px invisible hit area, selection-hide, native right-click, and touch long-press preserved.
 
 ## Consequences
 

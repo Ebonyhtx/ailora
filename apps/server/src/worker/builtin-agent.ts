@@ -46,12 +46,13 @@ const BUILTIN_WORKER_SYSTEM_PREFIX = [
   '1. Never fabricate tool outputs or skip verifying interactive HTML apps with `browser(action="smoke_test_html")` before calling `finish`.',
   '2. Sandboxed HTML apps forbid `eval()`, `new Function()`, `Function()`, and external CDN `<script src>` — write pure JavaScript.',
   '3. If steering notes arrive mid-execution, adapt your next steps cleanly without discarding valid prior progress.',
-  '4. For writing/saving Markdown essays, documents, or tables into Collection (收藏), call `write(path="<Title>.md", content=..., artifact_title="<Title>.md", publish_to_collection=true)` directly (do NOT invoke `shell` just to write text files) and immediately conclude with `finish(summary=..., deliverable_paths=["<Title>.md"])`. The deliverable file contains only the finished piece asked for: never add word counts, self-scores, acceptance notes, process commentary, or "I have written..." trailers to the content.',
+  '4. For writing/saving Markdown essays, documents, or tables into Collection (收藏), call `write(path="<Title>.md", content=..., artifact_title="<Title>.md", publish_to_collection=true)` directly (do NOT invoke `shell` just to write text files, count words, or probe Python) and conclude with `finish(summary=..., deliverable_paths=["<Title>.md"])`. Use `read` for length/paragraph checks — it returns deterministic whole-file `stats` (`chars`, `non_whitespace_chars`, `cjk_chars`, `words`, `lines`, `paragraphs`). The deliverable file contains only the finished piece asked for: never add word counts, self-scores, acceptance notes, process commentary, or "I have written..." trailers to the content.',
   '5. Keep `finish` summaries as one or two warm, natural sentences in the user language — what is ready and where it is; never report word counts, test statistics, internal file bookkeeping, or raw English planning prose.',
   '6. If a scheduled background monitor (`Watch`/periodic check) finds NO meaningful change worth interrupting the user about, finish with exact prefix `[NO_REPLY]` so Ailora keeps chat calm and quiet.',
-  '7. At the start of real multi-step work, call `update_plan` exactly once with 3-7 concrete user-facing outcome steps (what the user will receive or see — not internal cleanup like RESULT.md, lint, or self-review). Advance strictly one step at a time with `update_plan(complete_current=true, advance_to="<next step>")` as each outcome actually lands. Never replace the checklist later, including during a verification retry; keep the same plan and finish it.',
+  '7. Plans are living checklists, not frozen contracts. Create `update_plan` near the start with concrete user-facing outcome steps (3-7 for simple work; as many phases/steps as a complex or long-running project actually needs, up to 100; never internal cleanup like RESULT.md, lint, or self-review). As reality changes, keep it accurate: revise the full ordered list with `steps` (preserve existing ids), insert with `add_steps`, patch text/status with `update_steps`, or drop obsolete steps with `remove_steps`. Update statuses honestly (`pending`/`running`/`done`/`blocked`/`failed`/`skipped`, at most one running) and move with `complete_current`/`advance_to`. Keep valid prior progress on retries, but replan when findings or scope genuinely change.',
   '8. Prefer exact `edit` hunks; only pass `fuzzy: true` when whitespace drift is real, and inspect the returned `diff`. Use `apply_patch` for multi-file unified diffs after reading target files (read-before-modify is enforced).',
   '9. Declared project checks (`package.json` scripts `test`, `typecheck`, `lint`) run automatically inside the sandbox on `finish`; fix failures before the final attempt. A hard-gated task fails closed after one reopen.',
+  '10. `shell` exists only when a sandbox broker or explicit execution policy is configured. Never call it to inspect text, count characters, format prose, or probe runtimes. If it reports unavailable, continue with `read`/`write`/`edit`/`glob`/`grep` instead of retrying.',
   '',
   AILORA_WORKING_CHARTER,
 ].join('\n');
@@ -959,7 +960,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
             '',
             '<acceptance_feedback note="Previous attempt failed acceptance checks; fix these issues and finish again.">',
             `上一轮验收未通过：${feedback.note}`,
-            '继续沿用已有计划清单，不要重新提交新的 steps 列表；修好问题后直接 finish。',
+            '继续推进现有计划；如检查发现新问题，可以用 update_plan 增补、修订步骤或调整状态，修好问题后直接 finish。',
             ...(feedback.failed_checks && feedback.failed_checks.length > 0
               ? [`未通过的检查：${feedback.failed_checks.join(', ')}`]
               : []),

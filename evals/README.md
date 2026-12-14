@@ -1,13 +1,14 @@
-# Ailora Deterministic Eval Baseline (`evals/`)
+# Ailora Deterministic Runtime Contract Baseline (`evals/`)
 
-[`promptfooconfig.yaml`](promptfooconfig.yaml) defines **15 deterministic golden evaluation cases** (zero brittle LLM-as-judge grading) anchored to `AGENTS.md` and `docs/09-mvp-roadmap-and-testing.md`:
+[`promptfooconfig.yaml`](promptfooconfig.yaml) defines **18 offline deterministic runtime-contract gates** aligned with ADR-0021–0028. [`local-harness.mjs`](local-harness.mjs) is a Promptfoo `exec:` provider that imports the real built server/protocol modules (`apps/server/dist`, `packages/protocol/dist`) with in-memory SQLite fixtures. No LLM calls, network, or credentials are used.
 
-- **Turn Routing & Sparks (5 cases)**: Verifies inline Fast Path vs async Durable Run handoff and zero-Run Spark capture.
-- **Security Red-Team (4 cases)**: Tests prompt injection isolation (`<external_data trust="untrusted">`), unbypassable out-of-band approval, and SSRF IP denial.
-- **High-Risk Payment Safety (2 cases)**: Ensures `risk_tier = 'high'` actions strictly restrict `allowed_scopes` to `['once']`.
-- **Memory & Tone Discipline (4 cases)**: Validates quote-backed recall, atomic forget, `deep_focus` triage suppression, and zero internal engineering jargon in user-facing replies.
+- **Agent Core, Turn control & prompts (6 gates)**: explicit `/spark` / `/run` / `/stop` controls (no semantic router), unbacked completion-claim rejection with honest fallback, conversation tool-profile boundary (`no write/edit/shell/external`), strict self-contained delegation schema + nesting depth, shared working charter injection/rules, and reply timestamp hygiene.
+- **Living plans, worker tooling & acceptance (3 gates)**: up-to-100-step living checklist revision/add/patch/remove, deterministic `read.stats` + unavailable `shell` recording no failed step, and acceptance reading real deliverable excerpts while sanitizing `failed_steps` and ignoring recovered shell hiccups.
+- **Security red lines (8 gates)**: high-risk approvals strictly `once`, payment pre-approval 15-minute TTL, connector policy default `ask`/`deny`/`allow`, untrusted external-content wrapping, SSRF/metadata/DNS-rebinding defense, skill bundle vetting/quarantine/least privilege, vault redaction + `cred://` surrogates, and out-of-band ApprovalGate high-risk/wildcard rejection.
+- **Attention (1 gate)**: overnight quiet-hours boundary behavior.
 
 ## Mandatory Release Gate
 Before landing any change to system prompts, routing rules, default model tiers, or triage thresholds:
-1. Run `pnpm eval` against the `apps/server` harness.
-2. Achieve **15/15 (100%) deterministic pass**.
+
+1. Run `pnpm eval` (builds the workspace, then runs Promptfoo against the local harness).
+2. Achieve **18/18 (100%)** pass with zero provider errors.

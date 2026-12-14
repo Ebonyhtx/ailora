@@ -4,6 +4,17 @@ import { appendEventLog, withImmediateTx } from './tx.js';
 
 export type PlanStepStatus = 'pending' | 'running' | 'done' | 'failed' | 'blocked' | 'skipped';
 
+const PLAN_STEP_STATUSES: ReadonlySet<string> = new Set<PlanStepStatus>([
+  'pending',
+  'running',
+  'done',
+  'failed',
+  'blocked',
+  'skipped',
+]);
+
+export const MAX_PLAN_STEPS = 100;
+
 export interface RunPlanStepRow {
   readonly id: string;
   readonly run_id: string;
@@ -21,13 +32,43 @@ export interface RunPlanStepRow {
 }
 
 export interface PlanStepProposal {
+  readonly id?: string | undefined;
   readonly title: string;
   readonly summary?: string | undefined;
   readonly acceptance_criterion?: string | undefined;
+  readonly status?: PlanStepStatus | undefined;
+}
+
+export interface PlanStepAddition {
+  readonly title: string;
+  readonly summary?: string | undefined;
+  readonly acceptance_criterion?: string | undefined;
+  /** Optional step id, 1-based index, or unique title to insert directly after. */
+  readonly after?: string | undefined;
+}
+
+export interface PlanStepPatch {
+  /** Step id, 1-based index, or unique title. */
+  readonly step: string;
+  readonly title?: string | undefined;
+  readonly summary?: string | undefined;
+  readonly acceptance_criterion?: string | undefined;
+  readonly status?: PlanStepStatus | undefined;
 }
 
 export interface WorkerPlanUpdateInput {
+  /**
+   * Full ordered checklist (create or revise). Existing steps are matched by `id` or exact
+   * title so their status and evidence link survive; unreferenced steps are removed.
+   * Each step may also carry an explicit status.
+   */
   readonly steps?: readonly PlanStepProposal[] | undefined;
+  /** Incrementally append / insert steps without resending the whole plan. */
+  readonly add_steps?: readonly PlanStepAddition[] | undefined;
+  /** Patch step text or status in place. */
+  readonly update_steps?: readonly PlanStepPatch[] | undefined;
+  /** Remove steps by id, 1-based index, or unique title. */
+  readonly remove_steps?: readonly string[] | undefined;
   readonly advance_to?: string | undefined;
   readonly complete_current?: boolean | undefined;
 }
@@ -74,30 +115,63 @@ function resolvePlanTarget(
   return partial.length === 1 ? (partial[0] ?? null) : null;
 }
 
+function sanitizeStepTitle(value: string): string {
+  const title = value.trim().slice(0, 160);
+  if (!title) throw new Error('Plan step title must not be empty');
+  return title;
+}
+
+function sanitizeSummary(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const summary = value.trim().slice(0, 1000);
+  return summary ? summary : undefined;
+}
+
+function sanitizeCriterion(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const criterion = value.trim().slice(0, 500);
+  return criterion ? criterion : undefined;
+}
+
+function assertPlanStepStatus(value: unknown): PlanStepStatus {
+  if (typeof value !== 'string' || !PLAN_STEP_STATUSES.has(value)) {
+    throw new Error(`Invalid plan step status "${String(value)}"`);
+  }
+  return value as PlanStepStatus;
+}
+
 function sanitizeSteps(steps: readonly PlanStepProposal[]): PlanStepProposal[] {
   if (steps.length === 0) {
     throw new Error('Plan must contain at least one step');
   }
-  if (steps.length > 20) {
-    throw new Error('Plan may contain at most 20 steps');
+  if (steps.length > MAX_PLAN_STEPS) {
+    throw new Error(`Plan may contain at most ${MAX_PLAN_STEPS} steps`);
   }
-  return steps.map((step) => {
-    const title = step.title.trim().slice(0, 120);
-    if (!title) throw new Error('Plan step title must not be empty');
+  const sanitized = steps.map((step) => {
+    const title = sanitizeStepTitle(step.title);
+    const summary = sanitizeSummary(step.summary);
+    const acceptanceCriterion = sanitizeCriterion(step.acceptance_criterion);
+    const status = step.status !== undefined ? assertPlanStepStatus(step.status) : undefined;
     return {
+      ...(step.id?.trim() ? { id: step.id.trim() } : {}),
       title,
-      ...(step.summary?.trim() ? { summary: step.summary.trim().slice(0, 1000) } : {}),
-      ...(step.acceptance_criterion?.trim()
-        ? { acceptance_criterion: step.acceptance_criterion.trim().slice(0, 500) }
-        : {}),
+      ...(summary !== undefined ? { summary } : {}),
+      ...(acceptanceCriterion !== undefined ? { acceptance_criterion: acceptanceCriterion } : {}),
+      ...(status !== undefined ? { status } : {}),
     };
   });
+  const runningCount = sanitized.filter((step) => step.status === 'running').length;
+  if (runningCount > 1) {
+    throw new Error('Plan may have at most one running step at a time');
+  }
+  return sanitized;
 }
 
 /**
- * Applies a `update_plan` proposal from a worker. The model may propose step titles and
- * move the current pointer; it never sets arbitrary terminal statuses. Orchestrator-owned
- * transitions are done here so every status change is auditable and consistent.
+ * Applies a `update_plan` proposal from a worker. A plan is a living checklist: workers
+ * can revise the full list, add / patch / remove steps, reopen finished work, and move
+ * the active pointer as reality changes (including long-horizon projects up to 100 steps).
+ * Status/timestamp writes stay centralized here so every transition is auditable.
  */
 export function applyWorkerPlanUpdate(
   db: DatabaseSync,
@@ -124,74 +198,338 @@ export function applyWorkerPlanUpdate(
 
   return withImmediateTx(db, () => {
     let version = runRow.plan_version;
+    const workerId = params.workerId ?? runRow.worker_id ?? params.runId;
     const existingBefore = listRunPlanSteps(db, params.runId);
-    if (params.input.steps !== undefined) {
-      if (existingBefore.length > 0) {
-        throw new Error(
-          'A plan already exists for this run; keep the checklist and use complete_current/advance_to instead of replacing steps',
-        );
-      }
-      if (params.input.complete_current || params.input.advance_to !== undefined) {
-        throw new Error('Create the plan first; then advance one step at a time');
-      }
-      version += 1;
-      const steps = sanitizeSteps(params.input.steps);
-      const insert = db.prepare(
+
+    const insertStep = (
+      id: string,
+      seq: number,
+      proposal: {
+        readonly title: string;
+        readonly summary?: string | undefined;
+        readonly acceptance_criterion?: string | undefined;
+        readonly status?: PlanStepStatus | undefined;
+      },
+    ): void => {
+      const status = proposal.status ?? 'pending';
+      const startedAt = status === 'pending' ? null : nowIso;
+      const finishedAt =
+        status === 'done' || status === 'failed' || status === 'skipped' ? nowIso : null;
+      db.prepare(
         `INSERT INTO run_plan_steps (
            id, run_id, worker_id, parent_step_id, seq, title, summary, status,
            acceptance_criterion, evidence_json, started_at, finished_at, updated_at
-         ) VALUES (?, ?, ?, NULL, ?, ?, ?, 'pending', ?, '[]', NULL, NULL, ?)`,
+         ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, '[]', ?, ?, ?)`,
+      ).run(
+        id,
+        params.runId,
+        workerId,
+        seq,
+        proposal.title,
+        proposal.summary ?? null,
+        status,
+        proposal.acceptance_criterion ?? null,
+        startedAt,
+        finishedAt,
+        nowIso,
       );
-      const workerId = params.workerId ?? runRow.worker_id ?? params.runId;
-      steps.forEach((step, index) => {
-        insert.run(
-          `ps_${randomUUID().slice(0, 12)}`,
-          params.runId,
-          workerId,
-          index,
-          step.title,
-          step.summary ?? null,
-          step.acceptance_criterion ?? null,
-          nowIso,
-        );
-      });
-      db.prepare(
-        `UPDATE runs
-         SET plan_version = ?,
-             worker_id = COALESCE(worker_id, ?),
-             worker_label = COALESCE(worker_label, ?),
-             updated_at = ?
-         WHERE id = ?`,
-      ).run(version, params.workerId ?? null, params.workerLabel ?? null, nowIso, params.runId);
-    } else if (existingBefore.length === 0) {
-      throw new Error('No plan exists yet; pass steps[] before advancing');
-    }
+    };
 
-    let steps = listRunPlanSteps(db, params.runId);
-    const current = steps.find((s) => s.status === 'running');
-    const markDone = db.prepare(
-      `UPDATE run_plan_steps
-       SET status = 'done', finished_at = ?, updated_at = ?
-       WHERE id = ? AND status IN ('running', 'blocked')`,
-    );
-    const markRunning = db.prepare(
-      `UPDATE run_plan_steps
-       SET status = 'running', started_at = COALESCE(started_at, ?), updated_at = ?
-       WHERE id = ? AND status = 'pending'`,
-    );
+    const reorderSteps = (orderedIds: readonly string[]): void => {
+      const updateSeq = db.prepare(
+        'UPDATE run_plan_steps SET seq = ?, updated_at = ? WHERE id = ? AND run_id = ?',
+      );
+      orderedIds.forEach((id, index) => {
+        updateSeq.run(index, nowIso, id, params.runId);
+      });
+    };
+
+    const setStepStatus = (stepId: string, status: PlanStepStatus): void => {
+      if (status === 'running') {
+        // Only one active step at a time; switching focus closes the previously running
+        // step as done instead of silently leaving two active pointers.
+        db.prepare(
+          `UPDATE run_plan_steps
+           SET status = 'done', finished_at = COALESCE(finished_at, ?), updated_at = ?
+           WHERE run_id = ? AND status = 'running' AND id <> ?`,
+        ).run(nowIso, nowIso, params.runId, stepId);
+        db.prepare(
+          `UPDATE run_plan_steps
+           SET status = 'running', started_at = COALESCE(started_at, ?),
+               finished_at = NULL, updated_at = ?
+           WHERE id = ? AND run_id = ?`,
+        ).run(nowIso, nowIso, stepId, params.runId);
+        return;
+      }
+      if (status === 'done' || status === 'failed') {
+        db.prepare(
+          `UPDATE run_plan_steps
+           SET status = ?, started_at = COALESCE(started_at, ?),
+               finished_at = COALESCE(finished_at, ?), updated_at = ?
+           WHERE id = ? AND run_id = ?`,
+        ).run(status, nowIso, nowIso, nowIso, stepId, params.runId);
+        return;
+      }
+      if (status === 'skipped') {
+        db.prepare(
+          `UPDATE run_plan_steps
+           SET status = 'skipped', finished_at = COALESCE(finished_at, ?), updated_at = ?
+           WHERE id = ? AND run_id = ?`,
+        ).run(nowIso, nowIso, stepId, params.runId);
+        return;
+      }
+      if (status === 'blocked') {
+        db.prepare(
+          `UPDATE run_plan_steps
+           SET status = 'blocked', started_at = COALESCE(started_at, ?),
+               finished_at = NULL, updated_at = ?
+           WHERE id = ? AND run_id = ?`,
+        ).run(nowIso, nowIso, stepId, params.runId);
+        return;
+      }
+      db.prepare(
+        `UPDATE run_plan_steps
+         SET status = 'pending', started_at = NULL, finished_at = NULL, updated_at = ?
+         WHERE id = ? AND run_id = ?`,
+      ).run(nowIso, stepId, params.runId);
+    };
 
     if (params.input.steps !== undefined) {
-      // A fresh plan starts on its first step immediately.
-      const first = steps[0];
-      if (first && first.status === 'pending') {
-        markRunning.run(nowIso, nowIso, first.id);
-        steps = listRunPlanSteps(db, params.runId);
+      const proposals = sanitizeSteps(params.input.steps);
+      if (existingBefore.length === 0) {
+        const usedTitles = new Set<string>();
+        proposals.forEach((proposal, index) => {
+          const id = proposal.id ?? `ps_${randomUUID().slice(0, 12)}`;
+          if (usedTitles.has(proposal.title)) {
+            throw new Error(`Duplicate plan step title "${proposal.title}"`);
+          }
+          usedTitles.add(proposal.title);
+          insertStep(id, index, proposal);
+        });
+        version += 1;
+        // A fresh plan starts on its first step unless an explicit running step was supplied.
+        if (!proposals.some((step) => step.status === 'running')) {
+          const first = listRunPlanSteps(db, params.runId)[0];
+          if (first && first.status === 'pending') {
+            db.prepare(
+              `UPDATE run_plan_steps
+               SET status = 'running', started_at = ?, updated_at = ?
+               WHERE id = ? AND run_id = ?`,
+            ).run(nowIso, nowIso, first.id, params.runId);
+          }
+        }
+      } else {
+        const existingById = new Map(existingBefore.map((step) => [step.id, step]));
+        const matchedIds = new Set<string>();
+        const usedTitles = new Set<string>();
+        const resolved: Array<{
+          readonly id: string;
+          readonly existing: RunPlanStepRow | undefined;
+          readonly proposal: PlanStepProposal;
+        }> = [];
+        for (const proposal of proposals) {
+          let existing: RunPlanStepRow | undefined;
+          if (proposal.id) {
+            existing = existingById.get(proposal.id);
+            if (!existing) {
+              throw new Error(`Plan step id "${proposal.id}" does not exist in this run`);
+            }
+            if (matchedIds.has(existing.id)) {
+              throw new Error(`Plan step id "${proposal.id}" is listed more than once`);
+            }
+            matchedIds.add(existing.id);
+          } else {
+            const sameTitle = existingBefore.filter(
+              (step) => !matchedIds.has(step.id) && step.title === proposal.title,
+            );
+            if (sameTitle.length === 1) {
+              existing = sameTitle[0];
+              matchedIds.add(existing!.id);
+            } else if (sameTitle.length > 1) {
+              throw new Error(
+                `Multiple existing steps are titled "${proposal.title}"; pass explicit step ids`,
+              );
+            }
+          }
+          const titleKey = existing?.id ?? proposal.title;
+          if (usedTitles.has(titleKey)) {
+            throw new Error(`Duplicate plan step title "${proposal.title}"`);
+          }
+          usedTitles.add(titleKey);
+          resolved.push({
+            id: existing?.id ?? `ps_${randomUUID().slice(0, 12)}`,
+            existing,
+            proposal,
+          });
+        }
+
+        // Unreferenced steps are removed from the visible checklist; evidence rows stay in
+        // run_steps as historical ledger entries.
+        for (const old of existingBefore) {
+          if (!matchedIds.has(old.id)) {
+            db.prepare('DELETE FROM run_plan_steps WHERE id = ? AND run_id = ?').run(
+              old.id,
+              params.runId,
+            );
+          }
+        }
+
+        const orderedIds: string[] = [];
+        for (const item of resolved) {
+          const { id, existing, proposal } = item;
+          if (existing) {
+            db.prepare(
+              `UPDATE run_plan_steps
+               SET seq = ?, title = ?,
+                   summary = CASE WHEN ? THEN ? ELSE summary END,
+                   acceptance_criterion = CASE WHEN ? THEN ? ELSE acceptance_criterion END,
+                   updated_at = ?
+               WHERE id = ? AND run_id = ?`,
+            ).run(
+              orderedIds.length,
+              proposal.title,
+              proposal.summary !== undefined ? 1 : 0,
+              proposal.summary ?? null,
+              proposal.acceptance_criterion !== undefined ? 1 : 0,
+              proposal.acceptance_criterion ?? null,
+              nowIso,
+              id,
+              params.runId,
+            );
+            if (proposal.status !== undefined) {
+              setStepStatus(id, proposal.status);
+            }
+          } else {
+            insertStep(id, orderedIds.length, proposal);
+          }
+          orderedIds.push(id);
+        }
+        reorderSteps(orderedIds);
+        version += 1;
+      }
+    } else if (existingBefore.length === 0) {
+      if (params.input.add_steps === undefined) {
+        throw new Error('No plan exists yet; pass steps[] or add_steps[] first');
       }
     }
 
-    if (params.input.complete_current && current) {
-      markDone.run(nowIso, nowIso, current.id);
-      steps = listRunPlanSteps(db, params.runId);
+    if (params.input.add_steps !== undefined) {
+      const additions = params.input.add_steps.map((step) => ({
+        title: sanitizeStepTitle(step.title),
+        ...(sanitizeSummary(step.summary) !== undefined
+          ? { summary: sanitizeSummary(step.summary) }
+          : {}),
+        ...(sanitizeCriterion(step.acceptance_criterion) !== undefined
+          ? { acceptance_criterion: sanitizeCriterion(step.acceptance_criterion) }
+          : {}),
+        ...(step.after !== undefined ? { after: step.after } : {}),
+      }));
+      let current = listRunPlanSteps(db, params.runId);
+      if (current.length === 0 && additions.length > 0) {
+        additions.forEach((step, index) => {
+          insertStep(`ps_${randomUUID().slice(0, 12)}`, index, step);
+        });
+        const first = listRunPlanSteps(db, params.runId)[0];
+        if (first) {
+          db.prepare(
+            `UPDATE run_plan_steps SET status = 'running', started_at = ?, updated_at = ?
+             WHERE id = ? AND run_id = ?`,
+          ).run(nowIso, nowIso, first.id, params.runId);
+        }
+        version += 1;
+      } else {
+        const orderedIds = current.map((step) => step.id);
+        for (const addition of additions) {
+          if (orderedIds.length >= MAX_PLAN_STEPS) {
+            throw new Error(`Plan may contain at most ${MAX_PLAN_STEPS} steps`);
+          }
+          let insertAt = orderedIds.length;
+          if (addition.after !== undefined) {
+            current = listRunPlanSteps(db, params.runId);
+            const target = resolvePlanTarget(current, addition.after);
+            if (!target) {
+              throw new Error(`Plan step "${addition.after}" was not found or is ambiguous`);
+            }
+            const targetIndex = orderedIds.indexOf(target.id);
+            if (targetIndex >= 0) insertAt = targetIndex + 1;
+          }
+          const id = `ps_${randomUUID().slice(0, 12)}`;
+          insertStep(id, orderedIds.length, addition);
+          orderedIds.splice(insertAt, 0, id);
+          reorderSteps(orderedIds);
+        }
+        version += 1;
+      }
+    }
+
+    if (params.input.update_steps !== undefined) {
+      if (listRunPlanSteps(db, params.runId).length === 0) {
+        throw new Error('No plan exists yet; pass steps[] or add_steps[] first');
+      }
+      for (const patch of params.input.update_steps) {
+        const current = listRunPlanSteps(db, params.runId);
+        const target = resolvePlanTarget(current, patch.step);
+        if (!target) {
+          throw new Error(`Plan step "${patch.step}" was not found or is ambiguous`);
+        }
+        const nextTitle = patch.title !== undefined ? sanitizeStepTitle(patch.title) : target.title;
+        const summary = sanitizeSummary(patch.summary);
+        const criterion = sanitizeCriterion(patch.acceptance_criterion);
+        db.prepare(
+          `UPDATE run_plan_steps
+           SET title = ?,
+               summary = CASE WHEN ? THEN ? ELSE summary END,
+               acceptance_criterion = CASE WHEN ? THEN ? ELSE acceptance_criterion END,
+               updated_at = ?
+           WHERE id = ? AND run_id = ?`,
+        ).run(
+          nextTitle,
+          patch.summary !== undefined ? 1 : 0,
+          summary ?? null,
+          patch.acceptance_criterion !== undefined ? 1 : 0,
+          criterion ?? null,
+          nowIso,
+          target.id,
+          params.runId,
+        );
+        if (patch.status !== undefined) {
+          setStepStatus(target.id, assertPlanStepStatus(patch.status));
+        }
+      }
+      version += 1;
+    }
+
+    if (params.input.remove_steps !== undefined) {
+      if (listRunPlanSteps(db, params.runId).length === 0) {
+        throw new Error('No plan exists yet; pass steps[] or add_steps[] first');
+      }
+      const removed = new Set<string>();
+      for (const ref of params.input.remove_steps) {
+        const current = listRunPlanSteps(db, params.runId).filter((s) => !removed.has(s.id));
+        const target = resolvePlanTarget(current, ref);
+        if (!target) {
+          throw new Error(`Plan step "${ref}" was not found or is ambiguous`);
+        }
+        removed.add(target.id);
+      }
+      const remaining = listRunPlanSteps(db, params.runId).filter((s) => !removed.has(s.id));
+      if (remaining.length === 0) {
+        throw new Error('Plan must keep at least one step; revise steps[] instead of removing all');
+      }
+      for (const id of removed) {
+        db.prepare('DELETE FROM run_plan_steps WHERE id = ? AND run_id = ?').run(id, params.runId);
+      }
+      reorderSteps(remaining.map((step) => step.id));
+      version += 1;
+    }
+
+    let steps = listRunPlanSteps(db, params.runId);
+    if (params.input.complete_current) {
+      const current = steps.find((s) => s.status === 'running');
+      if (current) {
+        setStepStatus(current.id, 'done');
+        steps = listRunPlanSteps(db, params.runId);
+      }
     }
 
     if (params.input.advance_to !== undefined) {
@@ -199,43 +537,39 @@ export function applyWorkerPlanUpdate(
       if (!target) {
         throw new Error(`Plan step "${params.input.advance_to}" was not found or is ambiguous`);
       }
-      if (target.status === 'failed' || target.status === 'done') {
-        throw new Error(`Plan step "${target.title}" is already ${target.status}`);
-      }
       if (target.status !== 'running') {
-        let firstOpen = steps.find(
-          (s) => s.status === 'pending' || s.status === 'running' || s.status === 'blocked',
-        );
-        if (
-          firstOpen &&
-          firstOpen.id !== target.id &&
-          firstOpen.status === 'running' &&
-          target.seq === firstOpen.seq + 1
-        ) {
-          // Advancing directly to the next step implies the running step is finished.
-          markDone.run(nowIso, nowIso, firstOpen.id);
-          steps = listRunPlanSteps(db, params.runId);
-          firstOpen = steps.find(
-            (s) => s.status === 'pending' || s.status === 'running' || s.status === 'blocked',
-          );
-        }
-        if (!firstOpen || firstOpen.id !== target.id) {
-          throw new Error(
-            `Advance in order: finish "${firstOpen?.title ?? 'the current step'}" before moving to "${target.title}"`,
-          );
-        }
-        if (target.status === 'pending') {
-          markRunning.run(nowIso, nowIso, target.id);
-        } else if (target.status === 'blocked') {
-          db.prepare(
-            "UPDATE run_plan_steps SET status = 'running', updated_at = ? WHERE id = ?",
-          ).run(nowIso, target.id);
-        }
+        setStepStatus(target.id, 'running');
+        steps = listRunPlanSteps(db, params.runId);
+        version += 1;
+      }
+    }
+
+    if (steps.length === 0) {
+      throw new Error('Plan must contain at least one step');
+    }
+
+    // If an initial plan was created via add_steps, or a plan was revised, ensure one
+    // active pointer exists whenever a not-yet-finished plan has pending work.
+    if (
+      existingBefore.length === 0 &&
+      !steps.some((s) => s.status === 'running') &&
+      !steps.some((s) => s.status === 'done' || s.status === 'failed')
+    ) {
+      const firstPending = steps.find((s) => s.status === 'pending');
+      if (firstPending) {
+        setStepStatus(firstPending.id, 'running');
         steps = listRunPlanSteps(db, params.runId);
       }
     }
 
-    db.prepare('UPDATE runs SET updated_at = ? WHERE id = ?').run(nowIso, params.runId);
+    db.prepare(
+      `UPDATE runs
+       SET plan_version = ?,
+           worker_id = COALESCE(worker_id, ?),
+           worker_label = COALESCE(worker_label, ?),
+           updated_at = ?
+       WHERE id = ?`,
+    ).run(version, params.workerId ?? null, params.workerLabel ?? null, nowIso, params.runId);
     appendEventLog(db, {
       eventType: 'run.updated',
       entityType: 'run',
@@ -244,6 +578,7 @@ export function applyWorkerPlanUpdate(
         run_id: params.runId,
         plan_version: version,
         plan_steps: steps.length,
+        plan_active_step_id: steps.find((s) => s.status === 'running')?.id ?? null,
       },
       createdAt: nowIso,
     });
@@ -284,8 +619,8 @@ export function finalizeRunPlanInTx(
 }
 
 /**
- * Acceptance reopen: keep the original checklist and reopen its last completed step so
- * the retry continues the same plan instead of proposing a replacement checklist.
+ * Acceptance reopen: reopen the last completed step while keeping any revised checklist
+ * and evidence links intact so the retry continues from real progress.
  */
 export function reopenLastPlanStepForAcceptance(
   db: DatabaseSync,

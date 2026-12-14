@@ -220,6 +220,40 @@ export function applyFuzzyPatchHunk(
   return { ok: false, error: 'Patch target did not match any block in file.' };
 }
 
+export interface WorkspaceTextStats {
+  readonly chars: number;
+  readonly non_whitespace_chars: number;
+  readonly cjk_chars: number;
+  readonly words: number;
+  readonly lines: number;
+  readonly paragraphs: number;
+}
+
+/**
+ * Deterministic text statistics returned by `read` so writing/editing tasks can check
+ * length, paragraphs, or CJK counts without invoking a shell just to run a script.
+ */
+export function computeWorkspaceTextStats(rawText: string): WorkspaceTextStats {
+  const chars = [...rawText].length;
+  const nonWhitespace = rawText.replace(/\s+/gu, '');
+  const cjk = rawText.match(/\p{Script=Han}/gu) ?? [];
+  const words = rawText.match(/[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*/gu) ?? [];
+  const paragraphs = rawText.trim()
+    ? rawText
+        .trim()
+        .split(/\n\s*\n/u)
+        .filter((block) => block.trim().length > 0).length
+    : 0;
+  return {
+    chars,
+    non_whitespace_chars: [...nonWhitespace].length,
+    cjk_chars: cjk.length,
+    words: words.length,
+    lines: rawText.split(/\r?\n/u).length,
+    paragraphs,
+  };
+}
+
 export function resolveWorkerFile(
   dataDir: string,
   workspaceSubdir: string,
@@ -748,7 +782,8 @@ export function createBuiltinWorkerTools(
 
   const tools: ToolSet = {
     read: tool({
-      description: 'Read a file inside task workspace or library with optional 1-based line range.',
+      description:
+        'Read a file inside task workspace or library with optional 1-based line range. Returns deterministic whole-file `stats` (chars, non_whitespace_chars, cjk_chars, words, lines, paragraphs) so length/paragraph checks never require shell scripts.',
       inputSchema: z.object({
         path: z.string().min(1),
         start_line: z.number().int().min(1).optional(),
@@ -845,6 +880,7 @@ export function createBuiltinWorkerTools(
           ok: true,
           path: resolved.relPosix,
           total_lines: allLines.length,
+          stats: computeWorkspaceTextStats(rawText),
           content_hash: hash,
           spilled: budgeted.spilled,
           ...(budgeted.spillRelPath ? { spill_path: budgeted.spillRelPath } : {}),
@@ -1675,6 +1711,19 @@ export function createBuiltinWorkerTools(
         });
         const replayed = cachedIdempotentResult(idemKey);
         if (replayed) return replayed;
+        const policyAllowed = isSandboxShellAllowed(ctx.db);
+        if (!ctx.sandboxClient && !policyAllowed && !approval_id) {
+          // Shell is simply not a capability of this desk unless a sandbox broker or explicit
+          // approval policy is configured. Do not record a failed step for an unavailable
+          // tool: models may otherwise turn a harmless "can I run Python?" probe into a
+          // terminal acceptance failure. File tools + read.stats cover text/count checks.
+          return {
+            ok: false,
+            unavailable: true,
+            error:
+              'Local shell is not enabled on this desk. Continue with read/write/edit/glob/grep directly; read returns chars, cjk_chars, lines, and paragraphs stats. Do not retry shell for text inspection or word counting.',
+          };
+        }
         const sid = startStep(
           '正在运行命令',
           'worker.shell',
@@ -1740,22 +1789,22 @@ export function createBuiltinWorkerTools(
           }
         }
 
-        const policyAllowed = isSandboxShellAllowed(ctx.db);
         if (!policyAllowed) {
           if (!approval_id) {
             endStep(
               sid,
-              `运行命令(需请示)`,
+              `运行命令未执行`,
               'worker.shell',
               false,
-              `需要确认授权后才可运行本条本地命令。`,
-              { command },
+              `本机命令执行未开启。`,
+              { command, unavailable: true },
               { command },
             );
             return {
               ok: false,
+              unavailable: true,
               error:
-                'Shell execution requires explicit approval or configuring AILORA_SANDBOX_BROKER_URL.',
+                'Local shell is not enabled on this desk. Continue with read/write/edit/glob/grep directly; read returns text statistics.',
             };
           }
           ctx.approvalGate.verifyAndConsumeGrant(approval_id, {
@@ -2258,23 +2307,62 @@ export function createBuiltinWorkerTools(
 
     update_plan: tool({
       description:
-        'Publish or advance the user-facing checklist for this task. Call exactly once near the start with a short ordered `steps` list (3-7 concrete user-facing outcomes; never internal cleanup like RESULT.md). Afterwards advance one step at a time with `complete_current: true` and/or `advance_to` as each outcome actually lands; never submit a replacement steps list. The checklist is shown in Footprint and is not a substitute for doing the work.',
+        'Maintain the user-facing todo checklist for this task, shown in Footprint. Create it near the start with concrete outcome steps (3-7 for simple work; as many phases/steps as needed for complex or long-running projects, up to 100), then keep it living as reality changes: revise the full ordered list with `steps` (preserve existing `id`s when possible), insert with `add_steps` (`after` accepts a step id/index/title), patch title/summary/status with `update_steps`, or drop obsolete steps with `remove_steps`. Use `complete_current` / `advance_to` while working; statuses support pending, running, done, blocked, failed, skipped (at most one running step). Never put internal cleanup like RESULT.md or self-review in the plan; step titles describe what the user will receive.',
       inputSchema: z.object({
         steps: z
           .array(
             z.object({
-              title: z.string().min(1).max(120),
-              summary: z.string().max(500).optional(),
-              acceptance_criterion: z.string().max(300).optional(),
+              id: z.string().min(1).max(80).optional(),
+              title: z.string().min(1).max(160),
+              summary: z.string().max(1000).optional(),
+              acceptance_criterion: z.string().max(500).optional(),
+              status: z
+                .enum(['pending', 'running', 'done', 'failed', 'blocked', 'skipped'])
+                .optional(),
             }),
           )
           .min(1)
-          .max(20)
+          .max(100)
           .optional(),
-        advance_to: z.string().min(1).max(120).optional(),
+        add_steps: z
+          .array(
+            z.object({
+              title: z.string().min(1).max(160),
+              summary: z.string().max(1000).optional(),
+              acceptance_criterion: z.string().max(500).optional(),
+              after: z.string().min(1).max(160).optional(),
+            }),
+          )
+          .min(1)
+          .max(100)
+          .optional(),
+        update_steps: z
+          .array(
+            z.object({
+              step: z.string().min(1).max(160),
+              title: z.string().min(1).max(160).optional(),
+              summary: z.string().max(1000).optional(),
+              acceptance_criterion: z.string().max(500).optional(),
+              status: z
+                .enum(['pending', 'running', 'done', 'failed', 'blocked', 'skipped'])
+                .optional(),
+            }),
+          )
+          .min(1)
+          .max(100)
+          .optional(),
+        remove_steps: z.array(z.string().min(1).max(160)).min(1).max(100).optional(),
+        advance_to: z.string().min(1).max(160).optional(),
         complete_current: z.boolean().optional(),
       }),
-      execute: async ({ steps, advance_to, complete_current }) => {
+      execute: async ({
+        steps,
+        add_steps,
+        update_steps,
+        remove_steps,
+        advance_to,
+        complete_current,
+      }) => {
         try {
           const res = applyWorkerPlanUpdate(ctx.db, {
             runId: spec.runId,
@@ -2283,14 +2371,42 @@ export function createBuiltinWorkerTools(
               ...(steps !== undefined
                 ? {
                     steps: steps.map((step) => ({
+                      ...(step.id ? { id: step.id } : {}),
                       title: step.title,
-                      ...(step.summary ? { summary: step.summary } : {}),
-                      ...(step.acceptance_criterion
+                      ...(step.summary !== undefined ? { summary: step.summary } : {}),
+                      ...(step.acceptance_criterion !== undefined
                         ? { acceptance_criterion: step.acceptance_criterion }
                         : {}),
+                      ...(step.status !== undefined ? { status: step.status } : {}),
                     })),
                   }
                 : {}),
+              ...(add_steps !== undefined
+                ? {
+                    add_steps: add_steps.map((step) => ({
+                      title: step.title,
+                      ...(step.summary !== undefined ? { summary: step.summary } : {}),
+                      ...(step.acceptance_criterion !== undefined
+                        ? { acceptance_criterion: step.acceptance_criterion }
+                        : {}),
+                      ...(step.after !== undefined ? { after: step.after } : {}),
+                    })),
+                  }
+                : {}),
+              ...(update_steps !== undefined
+                ? {
+                    update_steps: update_steps.map((step) => ({
+                      step: step.step,
+                      ...(step.title !== undefined ? { title: step.title } : {}),
+                      ...(step.summary !== undefined ? { summary: step.summary } : {}),
+                      ...(step.acceptance_criterion !== undefined
+                        ? { acceptance_criterion: step.acceptance_criterion }
+                        : {}),
+                      ...(step.status !== undefined ? { status: step.status } : {}),
+                    })),
+                  }
+                : {}),
+              ...(remove_steps !== undefined ? { remove_steps } : {}),
               ...(advance_to !== undefined ? { advance_to } : {}),
               ...(complete_current !== undefined ? { complete_current } : {}),
             },
@@ -2303,6 +2419,7 @@ export function createBuiltinWorkerTools(
               id: s.id,
               seq: s.seq + 1,
               title: s.title,
+              summary: s.summary,
               status: s.status,
             })),
           };

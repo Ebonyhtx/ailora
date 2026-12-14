@@ -26,7 +26,7 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    files: ['scripts/**/*.mjs', 'eslint.config.mjs', 'cloudflare.config.ts'],
+    files: ['scripts/**/*.mjs', 'evals/**/*.mjs', 'eslint.config.mjs', 'cloudflare.config.ts'],
     languageOptions: {
       globals: {
         ...globals.node,

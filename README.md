@@ -54,7 +54,7 @@
     </td>
     <td>
       <ul>
-        <li><strong>纯衬线写信感</strong>：对话流没有头像刷屏与逐条时间戳；桌面悬浮才出现复制与回复操作条，右键保留浏览器原生菜单；单选、多选与授权纸条选妥或过期后自动隐去，只在请示册留下可点开细读的记录。</li>
+        <li><strong>纯衬线写信感</strong>：对话流没有头像刷屏与逐条时间戳；桌面只在气泡本体轻声悬浮出复制与回复图标（延迟淡入、无边框无底色），右键保留浏览器原生菜单；单选、多选与授权纸条选妥或过期后自动隐去，只在请示册留下可点开细读的记录。</li>
         <li><strong>删掉对话 ≠ 抹掉记忆</strong>：记忆梳理与去重由后台管家静默收口，手边只留四份可随时翻改的手稿（<code>IDENTITY.md</code> · <code>SOUL.md</code> · <code>USER.md</code> · <code>MEMORY.md</code>），并可按原句溯源。</li>
         <li><strong>随聊生长的私人「应用」</strong>：行程表、阅读清单或个人看板都能直接从对话里长成沙箱隔离的应用，收进「收藏」随时展开；删掉的文件与应用在 30 天回收站里随时找回。</li>
         <li><strong>浏览也守分寸</strong>：受管 Chromium 会话、按标签页授权的 Chrome/Edge 扩展桥与窄屏手机「浏览」共用一套浏览器内核；验证码与登录页会停下来交还你接管，429 直接硬停，下载只进入隔离区。</li>
@@ -76,6 +76,7 @@ pnpm build          # 构建全部 workspace
 pnpm typecheck      # TypeScript 严格检查
 pnpm lint           # ESLint + Prettier
 pnpm test           # Vitest（server 117 + web 24 + packages/broker）
+pnpm eval           # Promptfoo 18 项离线运行时契约门禁
 pnpm run verify     # 公开仓脱敏、分层边界与地基规格
 pnpm e2e:smoke      # Playwright 12 场景实机验收（含 390×844 移动端）
 ```
@@ -84,7 +85,7 @@ pnpm e2e:smoke      # Playwright 12 场景实机验收（含 390×844 移动端�
 
 - **产品展示页**：[`docs/ailora-landing.html`](docs/ailora-landing.html)（含亮暗纸墨徽标切换与四端简介）
 - **历史交互原型**：[`docs/prototype/ailora-ui-v4-preview.html`](docs/prototype/ailora-ui-v4-preview.html)（早期四端/四主题预览；文案以 [`docs/06-ui-ux-spec.md`](docs/06-ui-ux-spec.md) 为准）
-- **工程宪法与设计系统**：[`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/README.md`](docs/README.md)（架构文档 `01`–`17`、SQLite DDL `0001`–`0010`、Schema 与 ADR `0001`–`0027`）
+- **工程宪法与设计系统**：[`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/README.md`](docs/README.md)（架构文档 `01`–`17`、SQLite DDL `0001`–`0010`、Schema 与 ADR `0001`–`0028`）
 
 ## 参与贡献与许可
 

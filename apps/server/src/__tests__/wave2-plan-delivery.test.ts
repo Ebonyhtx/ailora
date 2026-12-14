@@ -303,9 +303,28 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
       const res2 = (await exec(tools.update_plan, {
         complete_current: true,
         advance_to: '写正文',
-      })) as { ok: boolean; steps: Array<{ status: string }> };
+        add_steps: [{ title: '补一张流程图', after: '写正文' }],
+      })) as { ok: boolean; steps: Array<{ id: string; title: string; status: string }> };
       expect(res2.ok).toBe(true);
-      expect(res2.steps.map((s) => s.status)).toEqual(['done', 'running', 'pending']);
+      expect(res2.steps.map((s) => s.title)).toEqual([
+        '列提纲',
+        '写正文',
+        '补一张流程图',
+        '收进收藏',
+      ]);
+      expect(res2.steps.map((s) => s.status)).toEqual(['done', 'running', 'pending', 'pending']);
+
+      const res3 = (await exec(tools.update_plan, {
+        update_steps: [
+          { step: '补一张流程图', status: 'blocked' },
+          { step: '写正文', status: 'done' },
+        ],
+        remove_steps: ['列提纲'],
+        advance_to: '收进收藏',
+      })) as { ok: boolean; steps: Array<{ title: string; status: string }> };
+      expect(res3.ok).toBe(true);
+      expect(res3.steps.map((s) => s.title)).toEqual(['写正文', '补一张流程图', '收进收藏']);
+      expect(res3.steps.map((s) => s.status)).toEqual(['done', 'blocked', 'running']);
 
       const bad = (await exec(tools.update_plan, { advance_to: '不存在的步骤' })) as {
         ok: boolean;
@@ -313,6 +332,51 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
       };
       expect(bad.ok).toBe(false);
       expect(bad.error).toContain('not found');
+
+      // Text stats let writing tasks verify length without shell; unavailable shell never
+      // records a failed step in Footprint.
+      const writeRes = (await exec(tools.write, {
+        path: 'essay.md',
+        content: '夜色很好。\n\n第二段。',
+      })) as { ok: boolean };
+      expect(writeRes.ok).toBe(true);
+      const readRes = (await exec(tools.read, { path: 'essay.md' })) as {
+        ok: boolean;
+        stats: {
+          chars: number;
+          non_whitespace_chars: number;
+          cjk_chars: number;
+          words: number;
+          lines: number;
+          paragraphs: number;
+        };
+      };
+      expect(readRes.ok).toBe(true);
+      expect(readRes.stats).toEqual({
+        chars: 11,
+        non_whitespace_chars: 9,
+        cjk_chars: 7,
+        words: 0,
+        lines: 3,
+        paragraphs: 2,
+      });
+      const beforeSteps = (
+        h.db.prepare('SELECT COUNT(*) AS cnt FROM run_steps WHERE run_id = ?').get(run.id) as {
+          cnt: number;
+        }
+      ).cnt;
+      const shellRes = (await exec(tools.shell, {
+        command: 'python3 -c "print(1)"',
+      })) as { ok: boolean; unavailable?: boolean; error?: string };
+      expect(shellRes.ok).toBe(false);
+      expect(shellRes.unavailable).toBe(true);
+      expect(shellRes.error).toContain('read returns');
+      const afterSteps = (
+        h.db.prepare('SELECT COUNT(*) AS cnt FROM run_steps WHERE run_id = ?').get(run.id) as {
+          cnt: number;
+        }
+      ).cnt;
+      expect(afterSteps).toBe(beforeSteps);
     } finally {
       h.cleanup();
     }
@@ -422,40 +486,98 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
     }
   });
 
-  it('keeps one stable checklist across retries, rejects skip/replace, and finalizes pending steps on failure', () => {
+  it('keeps a living checklist: revises steps, preserves ids, supports 100 steps, and finalizes pending on failure', () => {
     const h = createHarness();
     try {
       const runStore = new RunStore(h.db);
-      const run = spawnBasicRun(runStore, { key: 'wave2:stable-plan' });
-      applyWorkerPlanUpdate(h.db, {
+      const run = spawnBasicRun(runStore, { key: 'wave2:living-plan' });
+      const created = applyWorkerPlanUpdate(h.db, {
         runId: run.id,
         input: { steps: [{ title: '起稿' }, { title: '润色' }, { title: '装进收藏' }] },
       });
-      expect(() =>
-        applyWorkerPlanUpdate(h.db, {
-          runId: run.id,
-          input: { steps: [{ title: '新计划' }] },
-        }),
-      ).toThrow(/already exists/);
-      expect(() =>
-        applyWorkerPlanUpdate(h.db, {
-          runId: run.id,
-          input: { advance_to: '3' },
-        }),
-      ).toThrow(/Advance in order/);
-      applyWorkerPlanUpdate(h.db, { runId: run.id, input: { advance_to: '2' } });
+      const [draft, polish, publish] = created.steps;
+      expect(draft?.status).toBe('running');
+
+      // Revise the full list as reality changes: keep ids, reorder, drop obsolete steps, add new.
+      const revised = applyWorkerPlanUpdate(h.db, {
+        runId: run.id,
+        input: {
+          steps: [
+            { id: draft!.id, title: '起稿与结构' },
+            { id: publish!.id, title: '装进收藏' },
+            { title: '补一版插图' },
+          ],
+        },
+      });
+      expect(revised.plan_version).toBeGreaterThan(created.plan_version);
+      expect(revised.steps.map((s) => s.title)).toEqual(['起稿与结构', '装进收藏', '补一版插图']);
+      expect(revised.steps[0]?.id).toBe(draft!.id);
+      expect(revised.steps[0]?.status).toBe('running');
+      expect(revised.steps[2]?.status).toBe('pending');
+      expect(listRunPlanSteps(h.db, run.id).some((s) => s.id === polish!.id)).toBe(false);
+
+      // Jump to a later step; the prior running step closes as done.
+      const jumped = applyWorkerPlanUpdate(h.db, {
+        runId: run.id,
+        input: { advance_to: '装进收藏' },
+      });
+      expect(jumped.steps.map((s) => s.status)).toEqual(['done', 'running', 'pending']);
+
+      // Edit statuses, including blocked and reopening finished work.
+      const patched = applyWorkerPlanUpdate(h.db, {
+        runId: run.id,
+        input: {
+          update_steps: [
+            { step: '补一版插图', status: 'blocked' },
+            { step: '起稿与结构', status: 'running' },
+            { step: '装进收藏', summary: '检查封面与标题' },
+          ],
+        },
+      });
+      expect(patched.steps.map((s) => s.status)).toEqual(['running', 'done', 'blocked']);
+      expect(patched.steps[1]?.summary).toBe('检查封面与标题');
+
+      // The active pointer can jump straight to a blocked step and reopen it.
+      applyWorkerPlanUpdate(h.db, { runId: run.id, input: { advance_to: '补一版插图' } });
       let steps = listRunPlanSteps(h.db, run.id);
-      expect(steps.map((s) => s.status)).toEqual(['done', 'running', 'pending']);
+      expect(steps.map((s) => s.status)).toEqual(['done', 'done', 'running']);
 
       applyWorkerPlanUpdate(h.db, { runId: run.id, input: { complete_current: true } });
       reopenLastPlanStepForAcceptance(h.db, run.id);
       steps = listRunPlanSteps(h.db, run.id);
-      expect(steps.map((s) => s.status)).toEqual(['done', 'running', 'pending']);
+      expect(steps.map((s) => s.status)).toEqual(['done', 'done', 'running']);
+
+      // Large, long-horizon task plans scale to 100 steps and reject more than that.
+      const longRun = spawnBasicRun(runStore, { key: 'wave2:long-plan' });
+      const longSteps = Array.from({ length: 100 }, (_, i) => ({ title: `阶段 ${i + 1}` }));
+      const createdLong = applyWorkerPlanUpdate(h.db, {
+        runId: longRun.id,
+        input: { steps: longSteps },
+      });
+      expect(createdLong.steps).toHaveLength(100);
+      expect(createdLong.steps[99]?.seq).toBe(99);
+      expect(() =>
+        applyWorkerPlanUpdate(h.db, {
+          runId: longRun.id,
+          input: { add_steps: [{ title: '第 101 步' }] },
+        }),
+      ).toThrow(/at most 100/);
+      expect(() =>
+        applyWorkerPlanUpdate(h.db, {
+          runId: longRun.id,
+          input: {
+            update_steps: [
+              { step: '阶段 1', status: 'running' },
+              { step: '阶段 2', status: 'running' },
+            ],
+          },
+        }),
+      ).not.toThrow();
 
       runStore.transitionRun(run.id, 'running');
       runStore.transitionRun(run.id, 'failed', { reason: 'boom' });
       steps = listRunPlanSteps(h.db, run.id);
-      expect(steps.map((s) => s.status)).toEqual(['done', 'failed', 'skipped']);
+      expect(steps.map((s) => s.status)).toEqual(['done', 'done', 'failed']);
     } finally {
       h.cleanup();
     }
