@@ -1,8 +1,5 @@
-import {
-  useEffect,
-  useState } from 'react';
-import { CircleNotch as Loader2,
-  Sparkle as Sparkles } from '@phosphor-icons/react';
+import { useEffect, useState } from 'react';
+import { CircleNotch as Loader2, Sparkle as Sparkles } from '@phosphor-icons/react';
 import { NumberField } from '../ui/NumberField.js';
 import { TimeField } from '../ui/TimeField.js';
 import { formatLocalizedError } from '../../lib/errors.js';

@@ -1,7 +1,4 @@
-import {
-  useEffect,
-  useRef,
-  useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Archive,
   ArrowUUpLeft as ArchiveRestore,
@@ -24,7 +21,8 @@ import {
   GearSix as Settings,
   DeviceMobile as Smartphone,
   Sparkle as Sparkles,
-  Trash as Trash2 } from '@phosphor-icons/react';
+  Trash as Trash2,
+} from '@phosphor-icons/react';
 import type { PresenceState } from '@ailora/protocol';
 import type { CopyBundle } from '../lib/i18n.js';
 import type {

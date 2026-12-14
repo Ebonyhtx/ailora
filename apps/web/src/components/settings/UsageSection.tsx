@@ -1,4 +1,4 @@
-import { useMemo, useState, type CSSProperties } from 'react';
+import { useMemo, useState } from 'react';
 import { LazyMotion, domAnimation, m, useReducedMotion, type MotionStyle } from 'motion/react';
 import type { LocaleCode, UsageBreakdownPayload, UsageRange } from '../../lib/types.js';
 
@@ -153,7 +153,9 @@ export function UsageSection({
           }, new Map())
           .values(),
       ).sort(
-        (a, b) => b.costUsd - a.costUsd || b.inputTokens + b.outputTokens - (a.inputTokens + a.outputTokens),
+        (a, b) =>
+          b.costUsd - a.costUsd ||
+          b.inputTokens + b.outputTokens - (a.inputTokens + a.outputTokens),
       ),
     [usageBreakdown?.by_model],
   );
@@ -219,364 +221,377 @@ export function UsageSection({
   return (
     <LazyMotion features={domAnimation}>
       <div className="settings-pane usage-pane">
-      <div className="usage-head">
-        <div className="usage-head-copy">
-          <div className="usage-head-title">{isEn ? 'Usage Overview' : '用量概览'}</div>
-          {catalogUpdatedAt ? (
-            <div className="usage-head-note">
-              {isEn
-                ? `Estimated from official list prices · updated ${catalogUpdatedAt}`
-                : `按官方公开价估算 · 更新于 ${catalogUpdatedAt}`}
-            </div>
-          ) : null}
-        </div>
-        {onChangeUsageRange ? (
-          <div
-            className="settings-segmented usage-range"
-            role="group"
-            aria-label={isEn ? 'Usage range' : '统计范围'}
-          >
-            {(
-              [
-                { id: 'today', zh: '今日', en: 'Today' },
-                { id: '7d', zh: '近 7 天', en: '7d' },
-                { id: '30d', zh: '近 30 天', en: '30d' },
-                { id: 'all', zh: '全部', en: 'All' },
-              ] as const
-            ).map((range) => {
-              const active = usageRange === range.id;
-              return (
-                <button
-                  key={range.id}
-                  type="button"
-                  aria-pressed={active}
-                  data-active={active}
-                  onClick={() => void onChangeUsageRange(range.id)}
-                  className="settings-seg"
-                >
-                  {isEn ? range.en : range.zh}
-                </button>
-              );
-            })}
-          </div>
-        ) : null}
-      </div>
-
-      <div className="usage-metrics">
-        <article className="usage-metric">
-          <div className="usage-metric-label">{isEn ? 'Turns / Calls' : '总对话与调用'}</div>
-          <div className="usage-metric-value">
-            {new Intl.NumberFormat(locale).format(totals?.calls ?? 0)}
-          </div>
-        </article>
-        <article className="usage-metric">
-          <div className="usage-metric-label">{isEn ? 'Total Tokens' : '累计读写量'}</div>
-          <div className="usage-metric-value">
-            {formatCompactTokens(
-              (totals?.input_tokens ?? 0) + (totals?.output_tokens ?? 0),
-              locale,
-            )}
-          </div>
-        </article>
-        <article className="usage-metric">
-          <div className="usage-metric-label">{isEn ? 'Cache Reuse' : '缓存命中率'}</div>
-          <div className="usage-metric-value usage-metric-value-sage">
-            {Math.round((totals?.cache_hit_rate ?? 0) * 100)}%
-          </div>
-        </article>
-        <article className="usage-metric">
-          <div className="usage-metric-label">{isEn ? 'Estimated Cost' : '估算费用'}</div>
-          <div className="usage-metric-value usage-metric-value-cost">{costDisplay}</div>
-          {unpricedCalls > 0 ? (
-            <div className="usage-metric-hint">
-              {isEn
-                ? `${unpricedCalls} call${unpricedCalls === 1 ? '' : 's'} not in price list`
-                : `${unpricedCalls} 次调用未收录价格`}
-            </div>
-          ) : null}
-        </article>
-      </div>
-
-      <section className="usage-panel">
-        <div className="usage-panel-head">
-          <div className="usage-series-wrap">
-            <span className="usage-panel-title">{isEn ? 'Daily Trend' : '每日用量走势'}</span>
-            <div className="usage-legend" role="group" aria-label={isEn ? 'Series' : '数据系列'}>
-              {seriesMeta.map((series) => (
-                <button
-                  key={series.key}
-                  type="button"
-                  aria-pressed={series.active}
-                  data-active={series.active}
-                  onClick={series.toggle}
-                  className="usage-legend-btn"
-                >
-                  <span
-                    className="usage-legend-dot"
-                    style={{ background: series.color }}
-                    aria-hidden="true"
-                  />
-                  <span>{isEn ? series.en : series.zh}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-          {daily.length > 0 ? (
-            <span className="usage-panel-range">
-              {formatDayLabel(daily[0]?.date ?? '', locale)} –{' '}
-              {formatDayLabel(daily.at(-1)?.date ?? '', locale)}
-            </span>
-          ) : null}
-        </div>
-
-        {daily.length === 0 ? (
-          <div className="usage-empty">
-            {isEn
-              ? 'No activity recorded in this window yet.'
-              : '这段时间还静悄悄的，没有用量记录。'}
-          </div>
-        ) : (
-          <div className="usage-chart-wrap" key={chartKey}>
-            <svg
-              role="img"
-              aria-label={isEn ? 'Daily usage stacked bar chart' : '每日用量堆叠柱状图'}
-              viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
-              className="usage-chart"
-            >
-              {[0, 0.5, 1].map((ratio) => {
-                const y = PLOT_TOP + plotHeight * (1 - ratio);
-                return (
-                  <g key={ratio}>
-                    <line
-                      x1={PLOT_LEFT}
-                      y1={y}
-                      x2={CHART_WIDTH - PLOT_RIGHT}
-                      y2={y}
-                      stroke="var(--ailora-border-subtle)"
-                      strokeWidth={ratio === 0 ? 1 : 0.75}
-                      strokeDasharray={ratio === 0 ? undefined : '2 4'}
-                    />
-                    <text
-                      x={PLOT_LEFT - 8}
-                      y={y + 3.5}
-                      textAnchor="end"
-                      className="usage-chart-axis-label"
-                    >
-                      {formatCompactTokens(Math.round(maxDailyTokens * ratio), locale)}
-                    </text>
-                  </g>
-                );
-              })}
-
-              {visibleDaily.map((day, index) => {
-                const x = PLOT_LEFT + index * slotWidth + (slotWidth - barWidth) / 2;
-                const inputHeight =
-                  day.visibleInput > 0
-                    ? Math.max(2, (day.visibleInput / maxDailyTokens) * plotHeight)
-                    : 0;
-                const outputHeight =
-                  day.visibleOutput > 0
-                    ? Math.max(2, (day.visibleOutput / maxDailyTokens) * plotHeight)
-                    : 0;
-                const cacheHeight =
-                  day.visibleCache > 0
-                    ? Math.max(2, (day.visibleCache / maxDailyTokens) * plotHeight)
-                    : 0;
-                const baseY = PLOT_TOP + plotHeight;
-                const inputY = baseY - inputHeight;
-                const outputY = inputY - outputHeight;
-                const cacheY = outputY - cacheHeight;
-                const showLabel = index % labelStride === 0 || index === visibleDaily.length - 1;
-                const isHovered = hoveredIndex === index;
-                return (
-                  <g
-                    key={day.date}
-                    tabIndex={0}
-                    className="usage-chart-bar-group"
-                    onMouseEnter={() => setHoveredIndex(index)}
-                    onMouseLeave={() => setHoveredIndex(null)}
-                    onFocus={() => setHoveredIndex(index)}
-                    onBlur={() => setHoveredIndex(null)}
-                    aria-label={`${day.date}: ${formatCompactTokens(day.input_tokens + day.output_tokens, locale)} tokens, ${formatCostUsd(day.cost_usd, locale)}`}
-                  >
-                    <rect
-                      x={x - 2}
-                      y={PLOT_TOP}
-                      width={barWidth + 4}
-                      height={plotHeight}
-                      rx={6}
-                      fill="var(--ailora-surface-subtle)"
-                      opacity={isHovered ? 0.55 : 0}
-                      className="usage-chart-hover-band"
-                    />
-                    {inputHeight > 0 ? (
-                      <m.rect
-                        x={x}
-                        y={inputY}
-                        width={barWidth}
-                        height={inputHeight}
-                        rx={3}
-                        fill="var(--ailora-chart-input)"
-                        className="usage-bar-segment"
-                        style={{ transformBox: 'fill-box', transformOrigin: 'bottom' }}
-                        initial={reduceMotion ? false : { scaleY: 0, opacity: 0.35 }}
-                        animate={{ scaleY: 1, opacity: 1 }}
-                        transition={{ duration: 0.36, ease: [0.16, 1, 0.3, 1], delay: index * 0.016 }}
-                      />
-                    ) : null}
-                    {outputHeight > 0 ? (
-                      <m.rect
-                        x={x}
-                        y={outputY}
-                        width={barWidth}
-                        height={outputHeight}
-                        rx={3}
-                        fill="var(--ailora-chart-output)"
-                        className="usage-bar-segment"
-                        initial={reduceMotion ? false : { scaleY: 0, opacity: 0.35 }}
-                        animate={{ scaleY: 1, opacity: 1 }}
-                        transition={{ duration: 0.36, ease: [0.16, 1, 0.3, 1], delay: index * 0.016 + 0.02 }}
-                      />
-                    ) : null}
-                    {cacheHeight > 0 ? (
-                      <m.rect
-                        x={x}
-                        y={cacheY}
-                        width={barWidth}
-                        height={cacheHeight}
-                        rx={3}
-                        fill="var(--ailora-chart-cache)"
-                        className="usage-bar-segment"
-                        initial={reduceMotion ? false : { scaleY: 0, opacity: 0.35 }}
-                        animate={{ scaleY: 1, opacity: 1 }}
-                        transition={{ duration: 0.36, ease: [0.16, 1, 0.3, 1], delay: index * 0.016 + 0.04 }}
-                      />
-                    ) : null}
-                    {showLabel ? (
-                      <text
-                        x={x + barWidth / 2}
-                        y={CHART_HEIGHT - 8}
-                        textAnchor="middle"
-                        className="usage-chart-axis-label"
-                      >
-                        {formatDayLabel(day.date, locale)}
-                      </text>
-                    ) : null}
-                  </g>
-                );
-              })}
-            </svg>
-
-            {hoveredDay ? (
-              <m.div
-                className="usage-chart-tooltip"
-                initial={reduceMotion ? false : { opacity: 0, y: 4 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
-                style={
-                  {
-                    left: `${(((PLOT_LEFT + (hoveredIndex ?? 0) * slotWidth + slotWidth / 2) / CHART_WIDTH) * 100).toFixed(2)}%`,
-                  } as MotionStyle
-                }
-                role="status"
-              >
-                <div className="usage-tooltip-date">
-                  {formatDayLabel(hoveredDay.date, locale)}
-                </div>
-                <div className="usage-tooltip-row">
-                  <span>{isEn ? 'Input' : '输入'}</span>
-                  <span>{formatCompactTokens(hoveredDay.input_tokens, locale)}</span>
-                </div>
-                <div className="usage-tooltip-row">
-                  <span>{isEn ? 'Output' : '输出'}</span>
-                  <span>{formatCompactTokens(hoveredDay.output_tokens, locale)}</span>
-                </div>
-                <div className="usage-tooltip-row">
-                  <span>{isEn ? 'Cache' : '缓存'}</span>
-                  <span>{formatCompactTokens(hoveredDay.cache_read_tokens, locale)}</span>
-                </div>
-                <div className="usage-tooltip-row usage-tooltip-cost">
-                  <span>{isEn ? 'Estimate' : '估算'}</span>
-                  <span>{formatCostUsd(hoveredDay.cost_usd, locale)}</span>
-                </div>
-              </m.div>
+        <div className="usage-head">
+          <div className="usage-head-copy">
+            <div className="usage-head-title">{isEn ? 'Usage Overview' : '用量概览'}</div>
+            {catalogUpdatedAt ? (
+              <div className="usage-head-note">
+                {isEn
+                  ? `Estimated from official list prices · updated ${catalogUpdatedAt}`
+                  : `按官方公开价估算 · 更新于 ${catalogUpdatedAt}`}
+              </div>
             ) : null}
           </div>
-        )}
-      </section>
-
-      {layers.length > 0 ? (
-        <section className="usage-panel">
-          <div className="usage-panel-title">{isEn ? 'Breakdown by Role' : '各处耗费分布'}</div>
-          <div className="usage-layer-list">
-            {layers.map((item) => {
-              const tok = item.input_tokens + item.output_tokens;
-              const ratio = Math.max(0.04, tok / maxLayerTokens);
-              const labelObj = LAYER_LABELS[item.layer] ?? { zh: item.layer, en: item.layer };
-              return (
-                <div key={item.layer} className="usage-layer-row">
-                  <div className="usage-layer-head">
-                    <span>{isEn ? labelObj.en : labelObj.zh}</span>
-                    <span className="usage-layer-meta tabular-nums">
-                      {item.calls} {isEn ? 'calls' : '次'} · {formatCompactTokens(tok, locale)} ·{' '}
-                      {formatCostUsd(item.cost_usd, locale)}
-                    </span>
-                  </div>
-                  <div className="usage-layer-track">
-                    <m.div
-                      className="usage-layer-fill"
-                      initial={reduceMotion ? false : { scaleX: 0 }}
-                      animate={{ scaleX: ratio }}
-                      transition={{ duration: 0.36, ease: [0.16, 1, 0.3, 1] }}
-                    />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      ) : null}
-
-      {models.length > 0 ? (
-        <section className="usage-panel">
-          <div className="usage-panel-title">{isEn ? 'By Model' : '按模型明细'}</div>
-          <ul className="usage-model-list">
-            {models.slice(0, 8).map((model) => {
-              const unpriced = !model.priced;
-              return (
-                <li key={`${model.provider}:${model.model}`} className="usage-model-row">
-                  <span className="usage-model-name" title={model.model}>
-                    {model.model}
-                  </span>
-                  <span className="usage-model-meta tabular-nums">
-                    {model.calls} · {formatCompactTokens(model.inputTokens + model.outputTokens, locale)}
-                    {unpriced ? (
-                      <span className="usage-model-unpriced">
-                        {isEn ? 'Price not listed' : '未收录价格'}
-                      </span>
-                    ) : (
-                      <> · {formatCostUsd(model.costUsd, locale)}</>
-                    )}
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-          {unpricedTokens > 0 ? (
-            <p className="usage-footnote">
-              {isEn
-                ? 'Some calls use models outside the built-in official price list; those calls are excluded from the estimate.'
-                : '部分调用使用了未收录官方价格的模型，这部分未计入估算金额。'}
-            </p>
+          {onChangeUsageRange ? (
+            <div
+              className="settings-segmented usage-range"
+              role="group"
+              aria-label={isEn ? 'Usage range' : '统计范围'}
+            >
+              {(
+                [
+                  { id: 'today', zh: '今日', en: 'Today' },
+                  { id: '7d', zh: '近 7 天', en: '7d' },
+                  { id: '30d', zh: '近 30 天', en: '30d' },
+                  { id: 'all', zh: '全部', en: 'All' },
+                ] as const
+              ).map((range) => {
+                const active = usageRange === range.id;
+                return (
+                  <button
+                    key={range.id}
+                    type="button"
+                    aria-pressed={active}
+                    data-active={active}
+                    onClick={() => void onChangeUsageRange(range.id)}
+                    className="settings-seg"
+                  >
+                    {isEn ? range.en : range.zh}
+                  </button>
+                );
+              })}
+            </div>
           ) : null}
-        </section>
-      ) : null}
-
-      {totalTokens === 0 && hasAnyUsage ? (
-        <div className="usage-empty">
-          {isEn ? 'No token detail recorded for these calls.' : '这些调用没有记录 Token 明细。'}
         </div>
-      ) : null}
+
+        <div className="usage-metrics">
+          <article className="usage-metric">
+            <div className="usage-metric-label">{isEn ? 'Turns / Calls' : '总对话与调用'}</div>
+            <div className="usage-metric-value">
+              {new Intl.NumberFormat(locale).format(totals?.calls ?? 0)}
+            </div>
+          </article>
+          <article className="usage-metric">
+            <div className="usage-metric-label">{isEn ? 'Total Tokens' : '累计读写量'}</div>
+            <div className="usage-metric-value">
+              {formatCompactTokens(
+                (totals?.input_tokens ?? 0) + (totals?.output_tokens ?? 0),
+                locale,
+              )}
+            </div>
+          </article>
+          <article className="usage-metric">
+            <div className="usage-metric-label">{isEn ? 'Cache Reuse' : '缓存命中率'}</div>
+            <div className="usage-metric-value usage-metric-value-sage">
+              {Math.round((totals?.cache_hit_rate ?? 0) * 100)}%
+            </div>
+          </article>
+          <article className="usage-metric">
+            <div className="usage-metric-label">{isEn ? 'Estimated Cost' : '估算费用'}</div>
+            <div className="usage-metric-value usage-metric-value-cost">{costDisplay}</div>
+            {unpricedCalls > 0 ? (
+              <div className="usage-metric-hint">
+                {isEn
+                  ? `${unpricedCalls} call${unpricedCalls === 1 ? '' : 's'} not in price list`
+                  : `${unpricedCalls} 次调用未收录价格`}
+              </div>
+            ) : null}
+          </article>
+        </div>
+
+        <section className="usage-panel">
+          <div className="usage-panel-head">
+            <div className="usage-series-wrap">
+              <span className="usage-panel-title">{isEn ? 'Daily Trend' : '每日用量走势'}</span>
+              <div className="usage-legend" role="group" aria-label={isEn ? 'Series' : '数据系列'}>
+                {seriesMeta.map((series) => (
+                  <button
+                    key={series.key}
+                    type="button"
+                    aria-pressed={series.active}
+                    data-active={series.active}
+                    onClick={series.toggle}
+                    className="usage-legend-btn"
+                  >
+                    <span
+                      className="usage-legend-dot"
+                      style={{ background: series.color }}
+                      aria-hidden="true"
+                    />
+                    <span>{isEn ? series.en : series.zh}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+            {daily.length > 0 ? (
+              <span className="usage-panel-range">
+                {formatDayLabel(daily[0]?.date ?? '', locale)} –{' '}
+                {formatDayLabel(daily.at(-1)?.date ?? '', locale)}
+              </span>
+            ) : null}
+          </div>
+
+          {daily.length === 0 ? (
+            <div className="usage-empty">
+              {isEn
+                ? 'No activity recorded in this window yet.'
+                : '这段时间还静悄悄的，没有用量记录。'}
+            </div>
+          ) : (
+            <div className="usage-chart-wrap" key={chartKey}>
+              <svg
+                role="img"
+                aria-label={isEn ? 'Daily usage stacked bar chart' : '每日用量堆叠柱状图'}
+                viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
+                className="usage-chart"
+              >
+                {[0, 0.5, 1].map((ratio) => {
+                  const y = PLOT_TOP + plotHeight * (1 - ratio);
+                  return (
+                    <g key={ratio}>
+                      <line
+                        x1={PLOT_LEFT}
+                        y1={y}
+                        x2={CHART_WIDTH - PLOT_RIGHT}
+                        y2={y}
+                        stroke="var(--ailora-border-subtle)"
+                        strokeWidth={ratio === 0 ? 1 : 0.75}
+                        strokeDasharray={ratio === 0 ? undefined : '2 4'}
+                      />
+                      <text
+                        x={PLOT_LEFT - 8}
+                        y={y + 3.5}
+                        textAnchor="end"
+                        className="usage-chart-axis-label"
+                      >
+                        {formatCompactTokens(Math.round(maxDailyTokens * ratio), locale)}
+                      </text>
+                    </g>
+                  );
+                })}
+
+                {visibleDaily.map((day, index) => {
+                  const x = PLOT_LEFT + index * slotWidth + (slotWidth - barWidth) / 2;
+                  const inputHeight =
+                    day.visibleInput > 0
+                      ? Math.max(2, (day.visibleInput / maxDailyTokens) * plotHeight)
+                      : 0;
+                  const outputHeight =
+                    day.visibleOutput > 0
+                      ? Math.max(2, (day.visibleOutput / maxDailyTokens) * plotHeight)
+                      : 0;
+                  const cacheHeight =
+                    day.visibleCache > 0
+                      ? Math.max(2, (day.visibleCache / maxDailyTokens) * plotHeight)
+                      : 0;
+                  const baseY = PLOT_TOP + plotHeight;
+                  const inputY = baseY - inputHeight;
+                  const outputY = inputY - outputHeight;
+                  const cacheY = outputY - cacheHeight;
+                  const showLabel = index % labelStride === 0 || index === visibleDaily.length - 1;
+                  const isHovered = hoveredIndex === index;
+                  return (
+                    <g
+                      key={day.date}
+                      tabIndex={0}
+                      className="usage-chart-bar-group"
+                      onMouseEnter={() => setHoveredIndex(index)}
+                      onMouseLeave={() => setHoveredIndex(null)}
+                      onFocus={() => setHoveredIndex(index)}
+                      onBlur={() => setHoveredIndex(null)}
+                      aria-label={`${day.date}: ${formatCompactTokens(day.input_tokens + day.output_tokens, locale)} tokens, ${formatCostUsd(day.cost_usd, locale)}`}
+                    >
+                      <rect
+                        x={x - 2}
+                        y={PLOT_TOP}
+                        width={barWidth + 4}
+                        height={plotHeight}
+                        rx={6}
+                        fill="var(--ailora-surface-subtle)"
+                        opacity={isHovered ? 0.55 : 0}
+                        className="usage-chart-hover-band"
+                      />
+                      {inputHeight > 0 ? (
+                        <m.rect
+                          x={x}
+                          y={inputY}
+                          width={barWidth}
+                          height={inputHeight}
+                          rx={3}
+                          fill="var(--ailora-chart-input)"
+                          className="usage-bar-segment"
+                          style={{ transformBox: 'fill-box', transformOrigin: 'bottom' }}
+                          initial={reduceMotion ? false : { scaleY: 0, opacity: 0.35 }}
+                          animate={{ scaleY: 1, opacity: 1 }}
+                          transition={{
+                            duration: 0.36,
+                            ease: [0.16, 1, 0.3, 1],
+                            delay: index * 0.016,
+                          }}
+                        />
+                      ) : null}
+                      {outputHeight > 0 ? (
+                        <m.rect
+                          x={x}
+                          y={outputY}
+                          width={barWidth}
+                          height={outputHeight}
+                          rx={3}
+                          fill="var(--ailora-chart-output)"
+                          className="usage-bar-segment"
+                          initial={reduceMotion ? false : { scaleY: 0, opacity: 0.35 }}
+                          animate={{ scaleY: 1, opacity: 1 }}
+                          transition={{
+                            duration: 0.36,
+                            ease: [0.16, 1, 0.3, 1],
+                            delay: index * 0.016 + 0.02,
+                          }}
+                        />
+                      ) : null}
+                      {cacheHeight > 0 ? (
+                        <m.rect
+                          x={x}
+                          y={cacheY}
+                          width={barWidth}
+                          height={cacheHeight}
+                          rx={3}
+                          fill="var(--ailora-chart-cache)"
+                          className="usage-bar-segment"
+                          initial={reduceMotion ? false : { scaleY: 0, opacity: 0.35 }}
+                          animate={{ scaleY: 1, opacity: 1 }}
+                          transition={{
+                            duration: 0.36,
+                            ease: [0.16, 1, 0.3, 1],
+                            delay: index * 0.016 + 0.04,
+                          }}
+                        />
+                      ) : null}
+                      {showLabel ? (
+                        <text
+                          x={x + barWidth / 2}
+                          y={CHART_HEIGHT - 8}
+                          textAnchor="middle"
+                          className="usage-chart-axis-label"
+                        >
+                          {formatDayLabel(day.date, locale)}
+                        </text>
+                      ) : null}
+                    </g>
+                  );
+                })}
+              </svg>
+
+              {hoveredDay ? (
+                <m.div
+                  className="usage-chart-tooltip"
+                  initial={reduceMotion ? false : { opacity: 0, y: 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
+                  style={
+                    {
+                      left: `${(((PLOT_LEFT + (hoveredIndex ?? 0) * slotWidth + slotWidth / 2) / CHART_WIDTH) * 100).toFixed(2)}%`,
+                    } as MotionStyle
+                  }
+                  role="status"
+                >
+                  <div className="usage-tooltip-date">
+                    {formatDayLabel(hoveredDay.date, locale)}
+                  </div>
+                  <div className="usage-tooltip-row">
+                    <span>{isEn ? 'Input' : '输入'}</span>
+                    <span>{formatCompactTokens(hoveredDay.input_tokens, locale)}</span>
+                  </div>
+                  <div className="usage-tooltip-row">
+                    <span>{isEn ? 'Output' : '输出'}</span>
+                    <span>{formatCompactTokens(hoveredDay.output_tokens, locale)}</span>
+                  </div>
+                  <div className="usage-tooltip-row">
+                    <span>{isEn ? 'Cache' : '缓存'}</span>
+                    <span>{formatCompactTokens(hoveredDay.cache_read_tokens, locale)}</span>
+                  </div>
+                  <div className="usage-tooltip-row usage-tooltip-cost">
+                    <span>{isEn ? 'Estimate' : '估算'}</span>
+                    <span>{formatCostUsd(hoveredDay.cost_usd, locale)}</span>
+                  </div>
+                </m.div>
+              ) : null}
+            </div>
+          )}
+        </section>
+
+        {layers.length > 0 ? (
+          <section className="usage-panel">
+            <div className="usage-panel-title">{isEn ? 'Breakdown by Role' : '各处耗费分布'}</div>
+            <div className="usage-layer-list">
+              {layers.map((item) => {
+                const tok = item.input_tokens + item.output_tokens;
+                const ratio = Math.max(0.04, tok / maxLayerTokens);
+                const labelObj = LAYER_LABELS[item.layer] ?? { zh: item.layer, en: item.layer };
+                return (
+                  <div key={item.layer} className="usage-layer-row">
+                    <div className="usage-layer-head">
+                      <span>{isEn ? labelObj.en : labelObj.zh}</span>
+                      <span className="usage-layer-meta tabular-nums">
+                        {item.calls} {isEn ? 'calls' : '次'} · {formatCompactTokens(tok, locale)} ·{' '}
+                        {formatCostUsd(item.cost_usd, locale)}
+                      </span>
+                    </div>
+                    <div className="usage-layer-track">
+                      <m.div
+                        className="usage-layer-fill"
+                        initial={reduceMotion ? false : { scaleX: 0 }}
+                        animate={{ scaleX: ratio }}
+                        transition={{ duration: 0.36, ease: [0.16, 1, 0.3, 1] }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        ) : null}
+
+        {models.length > 0 ? (
+          <section className="usage-panel">
+            <div className="usage-panel-title">{isEn ? 'By Model' : '按模型明细'}</div>
+            <ul className="usage-model-list">
+              {models.slice(0, 8).map((model) => {
+                const unpriced = !model.priced;
+                return (
+                  <li key={`${model.provider}:${model.model}`} className="usage-model-row">
+                    <span className="usage-model-name" title={model.model}>
+                      {model.model}
+                    </span>
+                    <span className="usage-model-meta tabular-nums">
+                      {model.calls} ·{' '}
+                      {formatCompactTokens(model.inputTokens + model.outputTokens, locale)}
+                      {unpriced ? (
+                        <span className="usage-model-unpriced">
+                          {isEn ? 'Price not listed' : '未收录价格'}
+                        </span>
+                      ) : (
+                        <> · {formatCostUsd(model.costUsd, locale)}</>
+                      )}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+            {unpricedTokens > 0 ? (
+              <p className="usage-footnote">
+                {isEn
+                  ? 'Some calls use models outside the built-in official price list; those calls are excluded from the estimate.'
+                  : '部分调用使用了未收录官方价格的模型，这部分未计入估算金额。'}
+              </p>
+            ) : null}
+          </section>
+        ) : null}
+
+        {totalTokens === 0 && hasAnyUsage ? (
+          <div className="usage-empty">
+            {isEn ? 'No token detail recorded for these calls.' : '这些调用没有记录 Token 明细。'}
+          </div>
+        ) : null}
       </div>
     </LazyMotion>
   );

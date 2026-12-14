@@ -1,22 +1,19 @@
-import {
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   BUNDLED_CATALOG,
   resolveModelMeta,
   type BundledCatalogData,
   type ModelCatalogEntry,
-  } from '@ailora/model-option-map';
-import { Check,
+} from '@ailora/model-option-map';
+import {
+  Check,
   CaretDown as ChevronDown,
   CaretRight as ChevronRight,
   CircleNotch as Loader2,
   Lock,
   Plus,
-  X } from '@phosphor-icons/react';
+  X,
+} from '@phosphor-icons/react';
 import { NumberField } from '../ui/NumberField.js';
 import { ScrollArea } from '../ui/ScrollArea.js';
 import { formatLocalizedError } from '../../lib/errors.js';

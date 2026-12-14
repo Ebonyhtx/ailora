@@ -1,5 +1,10 @@
 import { AiloraError, CredentialHandleSchema } from '@ailora/protocol';
-import type { ApprovalGate, ConnectorPolicyStore } from '../approval/index.js';
+import {
+  ActionAuthorizer,
+  type ApprovalGate,
+  type ConnectorPolicyStore,
+  type PreapprovalStore,
+} from '../approval/index.js';
 import {
   fetchWithSsrfGuard,
   type DnsLookupFn,
@@ -50,6 +55,7 @@ export interface HttpConnectorOptions {
   readonly redactor: SecretRedactor;
   readonly approvalGate: ApprovalGate;
   readonly connectorPolicy?: ConnectorPolicyStore | undefined;
+  readonly preapprovalStore?: PreapprovalStore | undefined;
   readonly allowPrivateHosts?: readonly string[] | undefined;
   readonly dnsLookup?: DnsLookupFn | undefined;
   readonly transport?: TransportFetchFn | undefined;
@@ -61,6 +67,8 @@ export interface HostHttpRequest {
   readonly runId: string;
   readonly useCase: string;
   readonly approvalId?: string | undefined;
+  readonly routineId?: string | undefined;
+  readonly permissionMode?: 'auto' | 'ask' | undefined;
   readonly credentialHandle?: string | undefined;
   readonly credentialHeader?: string | undefined;
   readonly credentialPrefix?: string | undefined;
@@ -101,17 +109,20 @@ export class HostHttpConnector {
 
     const requiresApproval = MUTATING_METHODS.has(method) || req.credentialHandle !== undefined;
     if (requiresApproval) {
-      if (!req.approvalId) {
-        throw new AiloraError(
-          'ERR_APPROVAL_REQUIRED',
-          `Approval is required for ${method} to ${parsedUrl.hostname} (${req.useCase})`,
-        );
-      }
-      this.options.approvalGate.verifyAndConsumeGrant(req.approvalId, {
+      const authorizer = new ActionAuthorizer({
+        approvalGate: this.options.approvalGate,
+        preapprovalStore: this.options.preapprovalStore,
+      });
+      authorizer.authorize({
         connector: 'http',
         destination: parsedUrl.hostname.toLowerCase(),
         use_case: req.useCase,
         run_id: req.runId,
+        ...(req.approvalId ? { approval_id: req.approvalId } : {}),
+        ...(req.routineId ? { routine_id: req.routineId } : {}),
+        ...(req.permissionMode ? { permission_mode: req.permissionMode } : {}),
+        risk_tier: 'medium',
+        impact_summary: `Send ${method} request to ${parsedUrl.hostname} (${req.useCase})`,
         actor: 'capabilities:http-connector',
       });
     }

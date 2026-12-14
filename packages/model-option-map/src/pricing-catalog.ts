@@ -179,7 +179,15 @@ export const MODEL_PRICE_CATALOG: readonly ModelPriceRule[] = [
     outputPer1M: 0.5,
     cacheReadPer1M: 0.01,
     cacheWritePer1M: 0.125,
-    tiers: [{ minInputTokens: 100_001, inputPer1M: 0.5, outputPer1M: 2.5, cacheReadPer1M: 0.05, cacheWritePer1M: 0.625 }],
+    tiers: [
+      {
+        minInputTokens: 100_001,
+        inputPer1M: 0.5,
+        outputPer1M: 2.5,
+        cacheReadPer1M: 0.05,
+        cacheWritePer1M: 0.625,
+      },
+    ],
     sourceUrl: 'https://platform.claude.com/docs/en/about-claude/pricing',
     checkedAt: '2026-12-15',
   },
@@ -528,7 +536,15 @@ export const MODEL_PRICE_CATALOG: readonly ModelPriceRule[] = [
     outputPer1M: 30,
     cacheReadPer1M: 0.5,
     cacheWritePer1M: 6.25,
-    tiers: [{ minInputTokens: 272001, inputPer1M: 10, outputPer1M: 45, cacheReadPer1M: 1, cacheWritePer1M: 12.5 }],
+    tiers: [
+      {
+        minInputTokens: 272001,
+        inputPer1M: 10,
+        outputPer1M: 45,
+        cacheReadPer1M: 1,
+        cacheWritePer1M: 12.5,
+      },
+    ],
     sourceUrl: 'https://developers.openai.com/api/docs/pricing',
     note: 'gpt-5.6 alias routes to gpt-5.6-sol.',
   }),
@@ -541,7 +557,15 @@ export const MODEL_PRICE_CATALOG: readonly ModelPriceRule[] = [
     outputPer1M: 12,
     cacheReadPer1M: 0.2,
     cacheWritePer1M: 2.5,
-    tiers: [{ minInputTokens: 272001, inputPer1M: 4, outputPer1M: 18, cacheReadPer1M: 0.4, cacheWritePer1M: 5 }],
+    tiers: [
+      {
+        minInputTokens: 272001,
+        inputPer1M: 4,
+        outputPer1M: 18,
+        cacheReadPer1M: 0.4,
+        cacheWritePer1M: 5,
+      },
+    ],
     sourceUrl: 'https://developers.openai.com/api/docs/pricing',
   }),
   p({
@@ -553,7 +577,15 @@ export const MODEL_PRICE_CATALOG: readonly ModelPriceRule[] = [
     outputPer1M: 1.2,
     cacheReadPer1M: 0.02,
     cacheWritePer1M: 0.25,
-    tiers: [{ minInputTokens: 272001, inputPer1M: 0.4, outputPer1M: 1.8, cacheReadPer1M: 0.04, cacheWritePer1M: 0.5 }],
+    tiers: [
+      {
+        minInputTokens: 272001,
+        inputPer1M: 0.4,
+        outputPer1M: 1.8,
+        cacheReadPer1M: 0.04,
+        cacheWritePer1M: 0.5,
+      },
+    ],
     sourceUrl: 'https://developers.openai.com/api/docs/pricing',
   }),
   p({
@@ -565,7 +597,15 @@ export const MODEL_PRICE_CATALOG: readonly ModelPriceRule[] = [
     outputPer1M: 40,
     cacheReadPer1M: 0.4,
     cacheWritePer1M: 10,
-    tiers: [{ minInputTokens: 272001, inputPer1M: 16, outputPer1M: 60, cacheReadPer1M: 0.8, cacheWritePer1M: 20 }],
+    tiers: [
+      {
+        minInputTokens: 272001,
+        inputPer1M: 16,
+        outputPer1M: 60,
+        cacheReadPer1M: 0.8,
+        cacheWritePer1M: 20,
+      },
+    ],
     sourceUrl: 'https://developers.openai.com/api/docs/pricing',
   }),
   p({
@@ -577,7 +617,15 @@ export const MODEL_PRICE_CATALOG: readonly ModelPriceRule[] = [
     outputPer1M: 40,
     cacheReadPer1M: 0.4,
     cacheWritePer1M: 10,
-    tiers: [{ minInputTokens: 272001, inputPer1M: 16, outputPer1M: 60, cacheReadPer1M: 0.8, cacheWritePer1M: 20 }],
+    tiers: [
+      {
+        minInputTokens: 272001,
+        inputPer1M: 16,
+        outputPer1M: 60,
+        cacheReadPer1M: 0.8,
+        cacheWritePer1M: 20,
+      },
+    ],
     sourceUrl: 'https://developers.openai.com/api/docs/pricing',
   }),
   p({
@@ -589,7 +637,15 @@ export const MODEL_PRICE_CATALOG: readonly ModelPriceRule[] = [
     outputPer1M: 50,
     cacheReadPer1M: 1,
     cacheWritePer1M: 12.5,
-    tiers: [{ minInputTokens: 272001, inputPer1M: 20, outputPer1M: 75, cacheReadPer1M: 2, cacheWritePer1M: 25 }],
+    tiers: [
+      {
+        minInputTokens: 272001,
+        inputPer1M: 20,
+        outputPer1M: 75,
+        cacheReadPer1M: 2,
+        cacheWritePer1M: 25,
+      },
+    ],
     sourceUrl: 'https://developers.openai.com/api/docs/pricing',
   }),
   p({
@@ -601,7 +657,15 @@ export const MODEL_PRICE_CATALOG: readonly ModelPriceRule[] = [
     outputPer1M: 10,
     cacheReadPer1M: 0.1,
     cacheWritePer1M: 2.5,
-    tiers: [{ minInputTokens: 272001, inputPer1M: 4, outputPer1M: 15, cacheReadPer1M: 0.2, cacheWritePer1M: 5 }],
+    tiers: [
+      {
+        minInputTokens: 272001,
+        inputPer1M: 4,
+        outputPer1M: 15,
+        cacheReadPer1M: 0.2,
+        cacheWritePer1M: 5,
+      },
+    ],
     sourceUrl: 'https://developers.openai.com/api/docs/pricing',
   }),
   p({
@@ -613,7 +677,15 @@ export const MODEL_PRICE_CATALOG: readonly ModelPriceRule[] = [
     outputPer1M: 10,
     cacheReadPer1M: 0.1,
     cacheWritePer1M: 2.5,
-    tiers: [{ minInputTokens: 272001, inputPer1M: 4, outputPer1M: 15, cacheReadPer1M: 0.2, cacheWritePer1M: 5 }],
+    tiers: [
+      {
+        minInputTokens: 272001,
+        inputPer1M: 4,
+        outputPer1M: 15,
+        cacheReadPer1M: 0.2,
+        cacheWritePer1M: 5,
+      },
+    ],
     sourceUrl: 'https://developers.openai.com/api/docs/pricing',
   }),
   p({
@@ -625,7 +697,15 @@ export const MODEL_PRICE_CATALOG: readonly ModelPriceRule[] = [
     outputPer1M: 10,
     cacheReadPer1M: 0.2,
     cacheWritePer1M: 2.5,
-    tiers: [{ minInputTokens: 272001, inputPer1M: 4, outputPer1M: 15, cacheReadPer1M: 0.4, cacheWritePer1M: 5 }],
+    tiers: [
+      {
+        minInputTokens: 272001,
+        inputPer1M: 4,
+        outputPer1M: 15,
+        cacheReadPer1M: 0.4,
+        cacheWritePer1M: 5,
+      },
+    ],
     sourceUrl: 'https://developers.openai.com/api/docs/pricing',
   }),
   p({
@@ -637,7 +717,15 @@ export const MODEL_PRICE_CATALOG: readonly ModelPriceRule[] = [
     outputPer1M: 5,
     cacheReadPer1M: 0.05,
     cacheWritePer1M: 1.25,
-    tiers: [{ minInputTokens: 272001, inputPer1M: 2, outputPer1M: 7.5, cacheReadPer1M: 0.1, cacheWritePer1M: 2.5 }],
+    tiers: [
+      {
+        minInputTokens: 272001,
+        inputPer1M: 2,
+        outputPer1M: 7.5,
+        cacheReadPer1M: 0.1,
+        cacheWritePer1M: 2.5,
+      },
+    ],
     sourceUrl: 'https://developers.openai.com/api/docs/pricing',
   }),
   p({
@@ -649,7 +737,15 @@ export const MODEL_PRICE_CATALOG: readonly ModelPriceRule[] = [
     outputPer1M: 0.5,
     cacheReadPer1M: 0.01,
     cacheWritePer1M: 0.125,
-    tiers: [{ minInputTokens: 272001, inputPer1M: 0.2, outputPer1M: 0.75, cacheReadPer1M: 0.02, cacheWritePer1M: 0.25 }],
+    tiers: [
+      {
+        minInputTokens: 272001,
+        inputPer1M: 0.2,
+        outputPer1M: 0.75,
+        cacheReadPer1M: 0.02,
+        cacheWritePer1M: 0.25,
+      },
+    ],
     sourceUrl: 'https://developers.openai.com/api/docs/pricing',
   }),
   p({
@@ -1007,7 +1103,10 @@ export const MODEL_PRICE_CATALOG: readonly ModelPriceRule[] = [
     model: 'qwen3.7-flash',
     inputPer1M: 0.03,
     outputPer1M: 0.13,
-    tiers: [{ minInputTokens: 32001, inputPer1M: 0.1, outputPer1M: 0.4 }, { minInputTokens: 256001, inputPer1M: 0.2, outputPer1M: 0.8 }],
+    tiers: [
+      { minInputTokens: 32001, inputPer1M: 0.1, outputPer1M: 0.4 },
+      { minInputTokens: 256001, inputPer1M: 0.2, outputPer1M: 0.8 },
+    ],
     sourceUrl: 'https://www.qwencloud.com/pricing/api?region=ap-southeast-1',
   }),
   p({

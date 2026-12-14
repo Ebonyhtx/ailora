@@ -180,6 +180,7 @@ export const InteractionCardKindSchema = z.enum([
   'reminder',
   'browser_session',
   'proposal',
+  'routine_setup',
 ]);
 export type InteractionCardKind = z.infer<typeof InteractionCardKindSchema>;
 

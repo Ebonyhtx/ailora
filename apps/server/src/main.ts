@@ -191,6 +191,7 @@ export function startAiloraServer(
     redactor,
     approvalGate,
     connectorPolicy,
+    preapprovalStore,
     allowPrivateHosts: config.allowPrivateEgressHosts,
   });
   const sandboxClient =
@@ -205,6 +206,7 @@ export function startAiloraServer(
     db,
     vault,
     approvalGate,
+    preapprovalStore,
     allowPrivateHosts: config.allowPrivateEgressHosts,
     ...(sandboxClient ? { sandboxClient } : {}),
   });
@@ -317,6 +319,7 @@ export function startAiloraServer(
     {
       dataDir: config.dataDir,
       approvalGate,
+      preapprovalStore,
       httpConnector,
       sandboxClient,
       sandboxImage: config.sandboxImage,
@@ -477,6 +480,7 @@ export function startAiloraServer(
     mcpOAuthStart: (serverId, redirectUri) => mcpManager.startOAuth(serverId, redirectUri),
     mcpOAuthComplete: (serverId, input) => mcpManager.completeOAuth(serverId, input),
     onRunSpawned: triggerRunDrain,
+    onApprovalDecided: triggerRunDrain,
     onDrain: () => {
       setImmediate(() => {
         void runtimeHandle?.stop();

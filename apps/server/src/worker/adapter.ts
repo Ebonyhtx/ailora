@@ -1,11 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type {
+  ApprovalScope,
   BrowserToolBridge,
   InteractionCardKind,
   InteractionQuestion,
+  RiskTier,
   WorkerAdapterKind,
 } from '@ailora/protocol';
-import type { ApprovalGate } from '../approval/index.js';
+import type { ActionAuthorizer, ApprovalGate, PreapprovalStore } from '../approval/index.js';
 import type { HostHttpConnector, SandboxBrokerClient } from '../capabilities/index.js';
 import type { ModelGateway } from '../llm/index.js';
 
@@ -19,6 +21,16 @@ export interface WorkerDeliverable {
   readonly isBoard?: boolean | undefined;
   readonly boardId?: string | undefined;
   readonly libraryItemId?: string | undefined;
+}
+
+export interface WorkerApprovalRequest {
+  readonly connector: string;
+  readonly destination: string;
+  readonly use_case: string;
+  readonly impact_summary: string;
+  readonly script_preview?: string | undefined;
+  readonly risk_tier: RiskTier;
+  readonly allowed_scopes: readonly ApprovalScope[];
 }
 
 export interface WorkerSteerMessage {
@@ -89,6 +101,21 @@ export interface WorkerDeskBridge {
     readonly blocksPresence?: boolean | undefined;
   }) => { readonly cardId: string; readonly messageId: string };
 
+  readonly emitApprovalCard: (input: {
+    readonly threadId: string;
+    readonly runId: string;
+    readonly cardMessageId: string;
+    readonly approvalId: string;
+    readonly title: string;
+    readonly prompt: string;
+    readonly connector: string;
+    readonly destination: string;
+    readonly riskTier: RiskTier;
+    readonly expiresAt: string | null;
+    readonly routineId?: string | undefined;
+    readonly allowRemember?: boolean | undefined;
+  }) => void;
+
   readonly flushEvents: () => void;
 }
 
@@ -107,6 +134,19 @@ export interface WorkerExecutionContext {
   readonly dataDir: string;
   readonly gateway: ModelGateway;
   readonly approvalGate: ApprovalGate;
+  readonly actionAuthorizer?: ActionAuthorizer | undefined;
+  readonly preapprovalStore?: PreapprovalStore | undefined;
+  readonly routineId?: string | undefined;
+  readonly permissionMode?: 'auto' | 'ask' | undefined;
+  readonly resumedApprovals?:
+    | readonly {
+        readonly connector: string;
+        readonly destination: string;
+        readonly use_case: string;
+        readonly scope: ApprovalScope;
+      }[]
+    | undefined;
+  readonly onApprovalRequired?: ((request: WorkerApprovalRequest) => void) | undefined;
   readonly httpConnector?: HostHttpConnector | undefined;
   readonly sandboxClient?: SandboxBrokerClient | undefined;
   readonly mcpManager?: WorkerMcpBridge | undefined;
@@ -164,6 +204,12 @@ export interface WorkerRunResult {
   readonly acceptancePassed: boolean;
   readonly errorCode?: string | undefined;
   readonly errorMessage?: string | undefined;
+  readonly interruption?:
+    | {
+        readonly awaiting: 'approval';
+        readonly approval_request: WorkerApprovalRequest;
+      }
+    | undefined;
 }
 
 export interface WorkerAdapter {

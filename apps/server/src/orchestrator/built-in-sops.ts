@@ -10,7 +10,7 @@ import {
   type SopSpec,
   type WorkerAdapterKind,
 } from '@ailora/protocol';
-import type { ApprovalGate } from '../approval/index.js';
+import type { ApprovalGate, PreapprovalStore } from '../approval/index.js';
 import type { HostHttpConnector, SandboxBrokerClient } from '../capabilities/index.js';
 import { resolveSafeDataPath } from '../config/workspace-fs.js';
 import {
@@ -217,6 +217,7 @@ function buildNaturalFailureSummary(title: string, reasonRaw: string): string {
 export interface BuiltInRunWorkerOptions {
   readonly dataDir?: string | undefined;
   readonly approvalGate?: ApprovalGate | undefined;
+  readonly preapprovalStore?: PreapprovalStore | undefined;
   readonly httpConnector?: HostHttpConnector | undefined;
   readonly sandboxClient?: SandboxBrokerClient | null | undefined;
   readonly sandboxImage?: string | undefined;
@@ -472,6 +473,73 @@ export function createSqliteFallbackDeskBridge(
         });
       });
       return { cardId, messageId: msgId };
+    },
+    emitApprovalCard: (input) => {
+      const cardId = `crd_${randomUUID().slice(0, 12)}`;
+      const nowIso = new Date().toISOString();
+      const payload = {
+        id: input.cardMessageId,
+        card_id: cardId,
+        kind: 'approval',
+        card_kind: 'approval',
+        approval_id: input.approvalId,
+        title: input.title,
+        prompt: input.prompt,
+        connector: input.connector,
+        destination: input.destination,
+        risk_tier: input.riskTier,
+        status: 'pending',
+        expires_at: input.expiresAt,
+        ...(input.routineId ? { routine_id: input.routineId } : {}),
+        ...(input.allowRemember ? { allow_remember: true } : {}),
+      };
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO interaction_cards (
+             id, thread_id, message_id, run_id, approval_id, card_kind, title,
+             questions_json, status, blocks_presence, expires_at, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, 'approval', ?, '[]', 'pending', 0, ?, ?, ?)`,
+        ).run(
+          cardId,
+          input.threadId,
+          input.cardMessageId,
+          input.runId,
+          input.approvalId,
+          input.title,
+          input.expiresAt,
+          nowIso,
+          nowIso,
+        );
+        db.prepare(
+          `INSERT INTO messages (
+             id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at
+           ) VALUES (?, ?, 'card', ?, NULL, ?, 1, ?)`,
+        ).run(input.cardMessageId, input.threadId, JSON.stringify(payload), input.runId, nowIso);
+        appendEventLog(db, {
+          eventType: 'card.updated',
+          entityType: 'card',
+          entityId: cardId,
+          payload: {
+            card_id: cardId,
+            message_id: input.cardMessageId,
+            thread_id: input.threadId,
+            approval_id: input.approvalId,
+          },
+          createdAt: nowIso,
+        });
+        appendEventLog(db, {
+          eventType: 'message.created',
+          entityType: 'message',
+          entityId: input.cardMessageId,
+          payload: {
+            message_id: input.cardMessageId,
+            thread_id: input.threadId,
+            role: 'card',
+            content: payload,
+          },
+          createdAt: nowIso,
+        });
+      });
     },
     flushEvents,
   };
@@ -928,6 +996,21 @@ export class BuiltInRunWorker {
       mcpManager: this.options?.mcpManager,
       browserBroker: this.options?.browserBroker,
       deskBridge: this.deskBridge,
+      preapprovalStore: this.options?.preapprovalStore,
+      ...(typeof taskMeta['routine_id'] === 'string' ? { routineId: taskMeta['routine_id'] } : {}),
+      permissionMode: taskMeta['permission_mode'] === 'ask' ? ('ask' as const) : ('auto' as const),
+      resumedApprovals: this.db
+        .prepare(
+          `SELECT connector, destination, use_case, scope FROM approvals
+           WHERE run_id = ? AND status = 'approved'
+           ORDER BY decided_at DESC LIMIT 5`,
+        )
+        .all(run.id) as Array<{
+        connector: string;
+        destination: string;
+        use_case: string;
+        scope: 'once' | 'run' | 'always';
+      }>,
       workerId: run.worker_id ?? run.id,
       abortSignal,
       drainSteers: () => {
@@ -1001,6 +1084,62 @@ export class BuiltInRunWorker {
       persistSummary(res.summary);
       let latestRun = this.store.getRunById(run.id);
       if (!latestRun || latestRun.status !== 'running') {
+        this.onEventsFlushed?.();
+        return;
+      }
+
+      if (res.status === 'interrupted' && res.interruption?.awaiting === 'approval') {
+        const req = res.interruption.approval_request;
+        const gate = this.options?.approvalGate;
+        if (!gate) {
+          this.store.transitionRun(run.id, 'failed', {
+            reason: 'approval_gate_unavailable',
+            acceptanceStatus: 'not_applicable',
+          });
+          this.onEventsFlushed?.();
+          return;
+        }
+        const cardMessageId = `msg_${randomUUID()}`;
+        const created = gate.createPendingApproval({
+          runId: run.id,
+          cardMessageId,
+          connector: req.connector,
+          destination: req.destination,
+          useCase: req.use_case,
+          impactSummary: req.impact_summary,
+          scriptPreview: req.script_preview ?? null,
+          riskTier: req.risk_tier,
+          scope: req.allowed_scopes[0] ?? 'once',
+        });
+        const routineId =
+          typeof taskMeta['routine_id'] === 'string' ? taskMeta['routine_id'] : undefined;
+        this.deskBridge.emitApprovalCard({
+          threadId: run.thread_id,
+          runId: run.id,
+          cardMessageId,
+          approvalId: created.id,
+          title: req.impact_summary,
+          prompt: req.impact_summary,
+          connector: req.connector,
+          destination: req.destination,
+          riskTier: req.risk_tier,
+          expiresAt: created.expires_at,
+          ...(routineId ? { routineId } : {}),
+          allowRemember:
+            Boolean(routineId) &&
+            req.risk_tier !== 'high' &&
+            !/browser_purchase/i.test(req.use_case),
+        });
+        this.store.transitionRun(run.id, 'awaiting_approval', {
+          reason: 'worker_awaiting_approval',
+          currentRound: roundsSeen,
+          nextStep: 'awaiting_approval',
+          checkpointState: {
+            approval_id: created.id,
+            awaiting: 'approval',
+            approval_request: req,
+          },
+        });
         this.onEventsFlushed?.();
         return;
       }

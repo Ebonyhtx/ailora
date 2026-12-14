@@ -1,7 +1,4 @@
-import {
-  useEffect,
-  useRef,
-  useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { X } from '@phosphor-icons/react';
 import { type CopyBundle } from '../lib/i18n.js';
 import { handleDialogBackdropDismiss } from '../lib/motion.js';

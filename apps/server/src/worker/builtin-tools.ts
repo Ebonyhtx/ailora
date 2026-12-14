@@ -20,9 +20,14 @@ import {
   type BrowserActionName,
 } from '@ailora/protocol';
 import { guessMimeType, isBlockedFsPath, resolveSafeDataPath } from '../config/workspace-fs.js';
-import { isWebFetchAllowed } from '../approval/index.js';
+import { ActionAuthorizer, isWebFetchAllowed } from '../approval/index.js';
 import { appendAuditLog, applyWorkerPlanUpdate, withImmediateTx } from '../db/index.js';
-import type { WorkerDeliverable, WorkerExecutionContext, WorkerTaskSpec } from './adapter.js';
+import type {
+  WorkerApprovalRequest,
+  WorkerDeliverable,
+  WorkerExecutionContext,
+  WorkerTaskSpec,
+} from './adapter.js';
 import {
   bumpWorkspaceVersion,
   computeToolIdempotencyKey,
@@ -662,6 +667,7 @@ export interface WorkerToolsSessionState {
   readonly deliverables: WorkerDeliverable[];
   finishSummary: string | null;
   finishAccepted: boolean;
+  pendingApproval: WorkerApprovalRequest | null;
 }
 
 /**
@@ -682,6 +688,55 @@ export function createBuiltinWorkerTools(
     deliverables: [],
     finishSummary: null,
     finishAccepted: false,
+    pendingApproval: null,
+  };
+
+  const authorizer = new ActionAuthorizer({
+    approvalGate: ctx.approvalGate,
+    preapprovalStore: ctx.preapprovalStore,
+  });
+
+  const suspendForApproval = (request: WorkerApprovalRequest): Record<string, unknown> => {
+    if (!state.pendingApproval) state.pendingApproval = request;
+    ctx.onApprovalRequired?.(request);
+    return {
+      ok: false,
+      needs_approval: true,
+      approval_required: true,
+      requires_confirmation: true,
+      error: `Waiting for your confirmation: ${request.impact_summary}`,
+    };
+  };
+
+  const authorizeOrSetApproval = (request: {
+    readonly connector: string;
+    readonly destination: string;
+    readonly use_case: string;
+    readonly impact_summary: string;
+    readonly risk_tier: 'low' | 'medium' | 'high';
+  }): Record<string, unknown> | null => {
+    try {
+      authorizer.authorize({
+        connector: request.connector,
+        destination: request.destination,
+        use_case: request.use_case,
+        run_id: spec.runId,
+        ...(ctx.routineId ? { routine_id: ctx.routineId } : {}),
+        ...(ctx.permissionMode ? { permission_mode: ctx.permissionMode } : {}),
+        risk_tier: request.risk_tier,
+        impact_summary: request.impact_summary,
+        actor: 'worker:builtin',
+      });
+      return null;
+    } catch (err) {
+      if (err instanceof AiloraError && err.code === 'ERR_APPROVAL_REQUIRED') {
+        const approvalRequest = err.details?.['approval_request'];
+        if (approvalRequest && typeof approvalRequest === 'object') {
+          return suspendForApproval(approvalRequest as WorkerApprovalRequest);
+        }
+      }
+      throw err;
+    }
   };
 
   const persistReadHashes = (): void => {
@@ -1784,12 +1839,15 @@ export function createBuiltinWorkerTools(
       }),
       execute: async ({ url, max_chars }) => {
         if (!isWebFetchAllowed(ctx.db)) {
-          return {
-            ok: false,
-            requires_confirmation: true,
-            error:
-              'Automatic web reading is turned off in Settings. Continue with the user-provided materials, or ask the user to turn on web reading in Settings.',
-          };
+          const host = new URL(url).hostname.toLowerCase();
+          const suspended = authorizeOrSetApproval({
+            connector: 'http',
+            destination: host,
+            use_case: 'worker_web_fetch',
+            impact_summary: `Read webpage ${host}`,
+            risk_tier: 'low',
+          });
+          if (suspended) return suspended;
         }
         if (!ctx.httpConnector) {
           return { ok: false, error: 'HTTP egress connector unavailable.' };
@@ -1842,12 +1900,14 @@ export function createBuiltinWorkerTools(
       }),
       execute: async ({ query, limit }) => {
         if (!isWebFetchAllowed(ctx.db)) {
-          return {
-            ok: false,
-            requires_confirmation: true,
-            error:
-              'Automatic web search is turned off in Settings. Continue with the user-provided materials, or ask the user to turn on web reading in Settings.',
-          };
+          const suspended = authorizeOrSetApproval({
+            connector: 'http',
+            destination: 'html.duckduckgo.com',
+            use_case: 'worker_web_search',
+            impact_summary: 'Search public web results',
+            risk_tier: 'low',
+          });
+          if (suspended) return suspended;
         }
         if (!ctx.httpConnector) {
           return { ok: false, error: 'Web search connector unavailable.' };
@@ -2042,6 +2102,8 @@ export function createBuiltinWorkerTools(
             ...(direction ? { direction } : {}),
             ...(approval_id ? { approval_id } : {}),
             ...(preapproval_id ? { preapproval_id } : {}),
+            ...(ctx.routineId ? { routine_id: ctx.routineId } : {}),
+            ...(ctx.permissionMode ? { permission_mode: ctx.permissionMode } : {}),
           });
           const ok = res.ok && !res.needs_takeover && !res.hard_stop;
           endStep(
@@ -2076,15 +2138,22 @@ export function createBuiltinWorkerTools(
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Browser action failed.';
           const code = err instanceof AiloraError ? err.code : undefined;
+          const approvalRequest =
+            err instanceof AiloraError && err.code === 'ERR_APPROVAL_REQUIRED'
+              ? err.details?.['approval_request']
+              : undefined;
           endStep(
             sid,
             `浏览网页 ${url ?? session_id ?? ''}`,
             'worker.browser',
             false,
-            `浏览器操作失败：${msg}`,
+            approvalRequest ? '等待你确认后继续浏览器操作' : `浏览器操作失败：${msg}`,
             { session_id, action, code },
             { url, action },
           );
+          if (approvalRequest && typeof approvalRequest === 'object') {
+            return suspendForApproval(approvalRequest as WorkerApprovalRequest);
+          }
           return {
             ok: false,
             error: msg,
@@ -2135,6 +2204,8 @@ export function createBuiltinWorkerTools(
             arguments: args,
             runId: spec.runId,
             ...(approval_id ? { approvalId: approval_id } : {}),
+            ...(ctx.routineId ? { routineId: ctx.routineId } : {}),
+            ...(ctx.permissionMode ? { permissionMode: ctx.permissionMode } : {}),
           });
           endStep(
             sid,
@@ -2150,15 +2221,22 @@ export function createBuiltinWorkerTools(
           return result;
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'MCP call failed';
+          const approvalRequest =
+            err instanceof AiloraError && err.code === 'ERR_APPROVAL_REQUIRED'
+              ? err.details?.['approval_request']
+              : undefined;
           endStep(
             sid,
             `调用 ${server_name}.${tool_name}`,
             'worker.mcp_call',
             false,
-            `调用异常：${msg}`,
+            approvalRequest ? '等待你确认后继续调用外部工具' : `调用异常：${msg}`,
             { server_name, tool_name },
             { server_name, tool_name },
           );
+          if (approvalRequest && typeof approvalRequest === 'object') {
+            return suspendForApproval(approvalRequest as WorkerApprovalRequest);
+          }
           return { ok: false, error: msg };
         }
       },
@@ -2561,6 +2639,35 @@ export function createBuiltinWorkerTools(
       },
     }),
   };
+
+  if (ctx.onApprovalRequired) {
+    const guarded: Record<string, unknown> = {};
+    for (const [name, entry] of Object.entries(tools)) {
+      const toolEntry = entry as {
+        readonly execute?: (...args: unknown[]) => Promise<unknown>;
+      };
+      if (typeof toolEntry.execute !== 'function') {
+        guarded[name] = entry;
+        continue;
+      }
+      const originalExecute = toolEntry.execute.bind(toolEntry);
+      guarded[name] = {
+        ...toolEntry,
+        execute: async (...args: unknown[]) => {
+          if (state.pendingApproval) {
+            return {
+              ok: false,
+              skipped: true,
+              needs_approval: true,
+              error: 'Waiting for user approval before continuing.',
+            };
+          }
+          return originalExecute(...args);
+        },
+      };
+    }
+    return { tools: guarded as ToolSet, state };
+  }
 
   return { tools, state };
 }

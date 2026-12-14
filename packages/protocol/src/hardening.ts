@@ -34,6 +34,9 @@ export const ApprovalPreapprovalSchema = z
     granted_by_device_id: z.string().nullable(),
     revoked_at: z.string().nullable(),
     created_at: z.string(),
+    routine_id: z.string().min(1).max(128).nullable().optional(),
+    max_actions: z.number().int().positive().nullable().optional(),
+    used_count: z.number().int().nonnegative().optional(),
   })
   .strict();
 export type ApprovalPreapproval = z.infer<typeof ApprovalPreapprovalSchema>;
@@ -48,6 +51,8 @@ export const ApprovalPreapprovalCreateSchema = z
     currency: z.string().min(3).max(8).default('USD'),
     constraints: z.record(z.unknown()).default({}),
     expires_at: z.string().datetime({ offset: true }),
+    routine_id: z.string().min(1).max(128).optional(),
+    max_actions: z.number().int().min(1).max(5000).optional(),
   })
   .strict();
 export type ApprovalPreapprovalCreate = z.infer<typeof ApprovalPreapprovalCreateSchema>;

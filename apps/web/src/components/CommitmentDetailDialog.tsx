@@ -1,7 +1,4 @@
-import {
-  useEffect,
-  useRef,
-  useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   CalendarDot as CalendarClock,
   CaretDown as ChevronDown,
@@ -12,7 +9,8 @@ import {
   ShieldCheck,
   Sparkle as Sparkles,
   Trash as Trash2,
-  X } from '@phosphor-icons/react';
+  X,
+} from '@phosphor-icons/react';
 import {
   formatCommitmentCadence,
   formatCommitmentNextRun,

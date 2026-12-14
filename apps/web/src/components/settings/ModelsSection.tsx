@@ -1,12 +1,7 @@
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { BUNDLED_CATALOG } from '@ailora/model-option-map';
-import { Check,
+import {
+  Check,
   CircleNotch as Loader2,
   Lock,
   PencilSimple as Pencil,
@@ -14,7 +9,8 @@ import { Check,
   MagnifyingGlass as Search,
   Sparkle as Sparkles,
   Trash as Trash2,
-  X } from '@phosphor-icons/react';
+  X,
+} from '@phosphor-icons/react';
 import { ScrollArea } from '../ui/ScrollArea.js';
 import { Select } from '../ui/Select.js';
 import { formatLocalizedError } from '../../lib/errors.js';

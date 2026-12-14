@@ -1,8 +1,4 @@
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
@@ -44,7 +40,8 @@ import {
   Trash as Trash2,
   UploadSimple as Upload,
   MagnifyingGlassPlus as ZoomIn,
-  MagnifyingGlassMinus as ZoomOut } from '@phosphor-icons/react';
+  MagnifyingGlassMinus as ZoomOut,
+} from '@phosphor-icons/react';
 import type { ThemeId } from '@ailora/design-tokens';
 import type { BoardBridgeEnvelope } from '@ailora/protocol';
 import { ailoraApi } from '../lib/api.js';

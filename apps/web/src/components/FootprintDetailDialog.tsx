@@ -1,8 +1,4 @@
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   WarningCircle as AlertCircle,
   Check,
@@ -14,7 +10,8 @@ import {
   CircleNotch as Loader2,
   Minus,
   Square,
-  X } from '@phosphor-icons/react';
+  X,
+} from '@phosphor-icons/react';
 import { formatDeskDate, type CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { handleDialogBackdropDismiss } from '../lib/motion.js';
@@ -309,7 +306,8 @@ function EvidenceRow({
             />
           ) : ok ? (
             <Check
-              size={12} weight="bold"
+              size={12}
+              weight="bold"
               style={{ color: 'var(--ailora-accent-sage)' }}
               aria-hidden="true"
             />
@@ -709,7 +707,8 @@ export function FootprintDetailDialog({
               />
             ) : ok ? (
               <Check
-                size={12} weight="bold"
+                size={12}
+                weight="bold"
                 style={{ color: 'var(--ailora-accent-sage)' }}
                 aria-hidden="true"
               />

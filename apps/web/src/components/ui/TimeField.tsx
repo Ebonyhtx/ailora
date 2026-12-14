@@ -60,7 +60,7 @@ export function TimeField({ value, onChange, ariaLabel, disabled, className }: T
             const [hStr, mStr] = normalized.split(':');
             const total = Number.parseInt(hStr ?? '0', 10) * 60 + Number.parseInt(mStr ?? '0', 10);
             const delta = (event.key === 'ArrowUp' ? 30 : -30) * 2;
-            const nextTotal = ((total + delta) % 1440 + 1440) % 1440;
+            const nextTotal = (((total + delta) % 1440) + 1440) % 1440;
             const next = `${String(Math.floor(nextTotal / 60)).padStart(2, '0')}:${String(nextTotal % 60).padStart(2, '0')}`;
             setDraft(next);
             onChange(next);

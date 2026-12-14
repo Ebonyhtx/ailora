@@ -1,12 +1,5 @@
-import {
-  useEffect,
-  useRef,
-  useState } from 'react';
-import { Archive,
-  Check,
-  Copy,
-  CircleNotch as Loader2,
-  QrCode } from '@phosphor-icons/react';
+import { useEffect, useRef, useState } from 'react';
+import { Archive, Check, Copy, CircleNotch as Loader2, QrCode } from '@phosphor-icons/react';
 import QRCode from 'qrcode';
 import { Checkbox } from '../ui/Checkbox.js';
 import { formatLocalizedError } from '../../lib/errors.js';

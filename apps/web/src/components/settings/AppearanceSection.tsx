@@ -1,7 +1,6 @@
 import { useState, type CSSProperties } from 'react';
 import type { ThemePreference } from '@ailora/design-tokens';
-import { Check,
-  ArrowCounterClockwise as RotateCcw } from '@phosphor-icons/react';
+import { Check, ArrowCounterClockwise as RotateCcw } from '@phosphor-icons/react';
 import { formatLocalizedError } from '../../lib/errors.js';
 import type { CopyBundle } from '../../lib/i18n.js';
 import { THEME_OPTIONS, type ThemeOptionMeta, type ThemePreviewPalette } from '../../lib/theme.js';
@@ -24,7 +23,6 @@ export interface AppearanceSectionProps {
   readonly onRestoreDefaultAvatar?: (() => Promise<void>) | undefined;
   readonly onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
-
 
 function PreviewSheet({ palette }: { readonly palette: ThemePreviewPalette }) {
   return (

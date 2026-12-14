@@ -1,6 +1,4 @@
-import {
-  useMemo,
-  useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Bell,
   CalendarDot as CalendarClock,
@@ -12,7 +10,8 @@ import {
   CircleNotch as Loader2,
   PencilSimple as Pencil,
   Sparkle as Sparkles,
-  X } from '@phosphor-icons/react';
+  X,
+} from '@phosphor-icons/react';
 import type { PresenceState } from '@ailora/protocol';
 import {
   formatCommitmentCadence,

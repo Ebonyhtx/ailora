@@ -1,7 +1,4 @@
-import {
-  useEffect,
-  useRef,
-  useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
   Briefcase,
@@ -23,7 +20,8 @@ import {
   Trash as Trash2,
   Users,
   Wallet,
-  X } from '@phosphor-icons/react';
+  X,
+} from '@phosphor-icons/react';
 import { ailoraApi } from '../lib/api.js';
 import { formatCommitmentCadence, formatCommitmentNextRun, type CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';

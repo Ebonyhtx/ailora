@@ -44,6 +44,7 @@ export const ApprovalDecisionInputSchema = z
     scope: ApprovalScopeSchema.optional(),
     decided_by_device_id: z.string().min(1).max(128),
     biometric_verified: z.boolean().optional(),
+    remember_for_routine: z.boolean().optional(),
   })
   .strict();
 

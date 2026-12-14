@@ -31,8 +31,16 @@
   --ailora-accent-danger: #b3453b;
   --ailora-action-bg: var(--ailora-accent-indigo);
   --ailora-action-ink: var(--ailora-surface-paper);
-  --ailora-action-hover: color-mix(in srgb, var(--ailora-accent-indigo) 86%, var(--ailora-text-primary));
-  --ailora-selection-bg: color-mix(in srgb, var(--ailora-accent-indigo) 14%, var(--ailora-surface-paper));
+  --ailora-action-hover: color-mix(
+    in srgb,
+    var(--ailora-accent-indigo) 86%,
+    var(--ailora-text-primary)
+  );
+  --ailora-selection-bg: color-mix(
+    in srgb,
+    var(--ailora-accent-indigo) 14%,
+    var(--ailora-surface-paper)
+  );
   --ailora-selection-line: color-mix(in srgb, var(--ailora-accent-indigo) 30%, transparent);
   --ailora-chart-input: var(--ailora-accent-seal);
   --ailora-chart-output: var(--ailora-accent-indigo);
@@ -3289,7 +3297,6 @@ dialog.ailora-dialog::backdrop {
 .ailora-data-table tbody tr:hover td {
   background: color-mix(in srgb, var(--ailora-surface-subtle) 55%, transparent);
 }
-
 
 /* Ailora headless form primitives (Base UI) */
 .ailora-select-trigger {

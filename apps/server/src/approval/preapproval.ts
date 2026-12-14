@@ -13,6 +13,8 @@ const MAX_GENERAL_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_PAYMENT_PREAPPROVAL_TTL_MS = 15 * 60 * 1000;
 
 const PAYMENT_USE_CASE_RE = /(?:payment|purchase|checkout|pay\b|buy\b)/i;
+const NON_DELEGABLE_USE_CASE_RE =
+  /(?:payment|purchase|checkout|(?:^|_)(?:pay|buy|drop|post)(?:_|$)|delete|destroy|wipe|truncate|send|email|message|sms|publish|tweet)/i;
 
 interface PreapprovalRow {
   id: string;
@@ -27,6 +29,9 @@ interface PreapprovalRow {
   granted_by_device_id: string | null;
   revoked_at: string | null;
   created_at: string;
+  routine_id: string | null;
+  max_actions: number | null;
+  used_count: number;
 }
 
 function parseConstraints(raw: string): Record<string, unknown> {
@@ -54,6 +59,9 @@ function rowToRecord(row: PreapprovalRow): ApprovalPreapproval {
     granted_by_device_id: row.granted_by_device_id,
     revoked_at: row.revoked_at,
     created_at: row.created_at,
+    routine_id: row.routine_id ?? null,
+    max_actions: row.max_actions ?? null,
+    used_count: row.used_count ?? 0,
   });
 }
 
@@ -63,7 +71,18 @@ export interface PreapprovalMatchRequest {
   readonly use_case: string;
   readonly merchant?: string | undefined;
   readonly amountUsd?: number | undefined;
+  readonly routineId?: string | undefined;
   readonly nowMs?: number | undefined;
+}
+
+export interface ConsumePreapprovalRequest {
+  readonly connector: string;
+  readonly destination: string;
+  readonly use_case: string;
+  readonly runId: string;
+  readonly routineId?: string | undefined;
+  readonly nowMs?: number | undefined;
+  readonly actor?: string | undefined;
 }
 
 /**
@@ -76,6 +95,11 @@ export class PreapprovalStore {
 
   static isPaymentUseCase(useCase: string): boolean {
     return PAYMENT_USE_CASE_RE.test(useCase);
+  }
+
+  /** Safety red lines never auto-execute from a scoped routine pre-approval. */
+  static isNonDelegableUseCase(useCase: string): boolean {
+    return NON_DELEGABLE_USE_CASE_RE.test(useCase);
   }
 
   create(
@@ -99,6 +123,12 @@ export class PreapprovalStore {
     }
     const isPayment = PreapprovalStore.isPaymentUseCase(input.use_case);
     if (isPayment) {
+      if (input.routine_id) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          'Payment pre-approvals cannot be bound to an unattended routine; fresh once confirmation is always required',
+        );
+      }
       if (!input.merchant || !input.max_amount_usd) {
         throw new AiloraError(
           'ERR_VALIDATION',
@@ -115,6 +145,19 @@ export class PreapprovalStore {
       throw new AiloraError('ERR_VALIDATION', 'Pre-approval lifetime cannot exceed 30 days');
     }
 
+    if (input.routine_id && PreapprovalStore.isNonDelegableUseCase(input.use_case)) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'Payments, deletes, and external sends cannot be granted to an unattended routine',
+      );
+    }
+    if (input.routine_id) {
+      const routine = this.db.prepare('SELECT id FROM routines WHERE id = ?').get(input.routine_id);
+      if (!routine) {
+        throw new AiloraError('ERR_NOT_FOUND', `Routine "${input.routine_id}" not found`);
+      }
+    }
+    const maxActions = input.max_actions ?? (input.routine_id ? 200 : null);
     const nowIso = new Date(nowMs).toISOString();
     const id = `pre_${randomUUID()}`;
     return withImmediateTx(this.db, () => {
@@ -122,8 +165,9 @@ export class PreapprovalStore {
         .prepare(
           `INSERT INTO approval_preapprovals (
              id, connector, destination, use_case, merchant, max_amount_usd, currency,
-             constraints_json, expires_at, granted_by_device_id, revoked_at, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+             constraints_json, expires_at, granted_by_device_id, revoked_at, created_at,
+             routine_id, max_actions, used_count
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 0)`,
         )
         .run(
           id,
@@ -137,6 +181,8 @@ export class PreapprovalStore {
           input.expires_at,
           actorDeviceId,
           nowIso,
+          input.routine_id ?? null,
+          maxActions,
         );
       const created = this.db
         .prepare('SELECT * FROM approval_preapprovals WHERE id = ?')
@@ -153,6 +199,8 @@ export class PreapprovalStore {
           merchant: created.merchant,
           max_amount_usd: created.max_amount_usd,
           expires_at: created.expires_at,
+          routine_id: created.routine_id,
+          max_actions: created.max_actions,
         },
         timestamp: nowIso,
       });
@@ -160,7 +208,12 @@ export class PreapprovalStore {
         eventType: 'settings.updated',
         entityType: 'preapproval',
         entityId: id,
-        payload: { preapproval_id: id, connector: created.connector, use_case: created.use_case },
+        payload: {
+          preapproval_id: id,
+          connector: created.connector,
+          use_case: created.use_case,
+          routine_id: created.routine_id,
+        },
         createdAt: nowIso,
       });
       return rowToRecord(created);
@@ -229,6 +282,12 @@ export class PreapprovalStore {
 
     for (const row of rows) {
       if (Date.parse(row.expires_at) <= nowMs) continue;
+      if (request.routineId) {
+        if (row.routine_id !== request.routineId) continue;
+      } else if (row.routine_id !== null) {
+        continue;
+      }
+      if (row.max_actions !== null && row.used_count >= row.max_actions) continue;
       if (
         row.merchant &&
         (!request.merchant ||
@@ -244,6 +303,66 @@ export class PreapprovalStore {
       return rowToRecord(row);
     }
     return null;
+  }
+
+  /**
+   * Atomically consumes one action from a routine-bound, non-payment pre-approval.
+   * Returns null when no matching active grant remains (fail-closed to the approval flow).
+   */
+  consumeForRoutineAction(request: ConsumePreapprovalRequest): ApprovalPreapproval | null {
+    const routineId = request.routineId;
+    if (!routineId) return null;
+    if (PreapprovalStore.isNonDelegableUseCase(request.use_case)) return null;
+    const nowMs = request.nowMs ?? Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const connector = request.connector.trim().toLowerCase();
+    const destination = request.destination.trim();
+    const useCase = request.use_case.trim();
+
+    return withImmediateTx(this.db, () => {
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM approval_preapprovals
+           WHERE connector = ? AND destination = ? AND use_case = ? AND routine_id = ?
+             AND revoked_at IS NULL
+           ORDER BY created_at DESC LIMIT 10`,
+        )
+        .all(connector, destination, useCase, routineId) as unknown as PreapprovalRow[];
+      for (const row of rows) {
+        if (Date.parse(row.expires_at) <= nowMs) continue;
+        if (row.max_actions !== null && row.used_count >= row.max_actions) continue;
+        const res = this.db
+          .prepare(
+            `UPDATE approval_preapprovals
+             SET used_count = used_count + 1
+             WHERE id = ? AND revoked_at IS NULL
+               AND (max_actions IS NULL OR used_count < max_actions)`,
+          )
+          .run(row.id);
+        if (res.changes !== 1) continue;
+        appendAuditLog(this.db, {
+          actor: request.actor ?? 'system:approval-authorizer',
+          plane: 'approval',
+          action: 'preapproval.consumed',
+          targetRef: row.id,
+          metadata: {
+            run_id: request.runId,
+            routine_id: routineId,
+            connector,
+            destination,
+            use_case: useCase,
+            used_count: row.used_count + 1,
+            max_actions: row.max_actions,
+          },
+          timestamp: nowIso,
+        });
+        const updated = this.db
+          .prepare('SELECT * FROM approval_preapprovals WHERE id = ?')
+          .get(row.id) as unknown as PreapprovalRow;
+        return rowToRecord(updated);
+      }
+      return null;
+    });
   }
 
   /**

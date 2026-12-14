@@ -98,6 +98,78 @@ export class ApprovalGate {
     return row ? rowToRecord(row) : null;
   }
 
+  private syncApprovalCardMessage(
+    cardMessageId: string,
+    status: ApprovalStatus,
+    decidedAtIso: string | null,
+  ): void {
+    const row = this.db
+      .prepare("SELECT content_json FROM messages WHERE id = ? AND role = 'card'")
+      .get(cardMessageId) as { content_json: string } | undefined;
+    if (!row) return;
+    try {
+      const parsed = JSON.parse(row.content_json) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+      const obj = parsed as Record<string, unknown>;
+      if (obj['kind'] !== 'approval') return;
+      const next = {
+        ...obj,
+        status,
+        approval_status: status,
+        decided_at: decidedAtIso,
+      };
+      this.db
+        .prepare('UPDATE messages SET content_json = ? WHERE id = ?')
+        .run(JSON.stringify(next), cardMessageId);
+      this.db
+        .prepare(
+          `UPDATE interaction_cards
+           SET status = 'answered', resolved_at = COALESCE(resolved_at, ?), updated_at = ?
+           WHERE message_id = ? AND card_kind = 'approval'`,
+        )
+        .run(decidedAtIso, decidedAtIso, cardMessageId);
+    } catch {
+      // Malformed legacy card payloads are left untouched.
+    }
+  }
+
+  /**
+   * Finds the latest active, unconsumed approved grant for an exact action tuple on a run.
+   * Used when a suspended worker resumes after an out-of-band approval decision.
+   */
+  findActiveApprovalForRun(request: VerifyGrantRequest): ApprovalRecord | null {
+    const nowMs = request.nowMs ?? Date.now();
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM approvals
+         WHERE run_id = ? AND connector = ? AND destination = ? AND use_case = ?
+           AND status = 'approved'
+         ORDER BY decided_at DESC, created_at DESC LIMIT 10`,
+      )
+      .all(
+        request.run_id,
+        request.connector,
+        request.destination,
+        request.use_case,
+      ) as unknown as ApprovalRow[];
+    for (const row of rows) {
+      const record = rowToRecord(row);
+      if (record.expires_at !== null && nowMs >= Date.parse(record.expires_at)) continue;
+      if (record.scope === 'once' && record.consumed_at !== null) continue;
+      if (
+        record.scope === 'run' &&
+        record.connector === request.connector &&
+        record.destination === request.destination &&
+        record.use_case === request.use_case &&
+        record.run_id === request.run_id
+      ) {
+        return record;
+      }
+      if (record.scope === 'once' || record.scope === 'always') return record;
+    }
+    return null;
+  }
+
   private requireRowById(id: string): ApprovalRow {
     const row = this.db.prepare('SELECT * FROM approvals WHERE id = ?').get(id) as
       ApprovalRow | undefined;
@@ -238,6 +310,7 @@ export class ApprovalGate {
           this.db
             .prepare("UPDATE approvals SET status = 'expired', decided_at = ? WHERE id = ?")
             .run(nowIso, approvalId);
+          this.syncApprovalCardMessage(existing.card_message_id, 'expired', nowIso);
 
           appendAuditLog(this.db, {
             actor: input.decided_by_device_id,
@@ -304,6 +377,7 @@ export class ApprovalGate {
             nowIso,
             approvalId,
           );
+        this.syncApprovalCardMessage(existing.card_message_id, nextStatus, nowIso);
 
         appendAuditLog(this.db, {
           actor: input.decided_by_device_id,
@@ -372,6 +446,7 @@ export class ApprovalGate {
         if (record.expires_at !== null && nowMs >= Date.parse(record.expires_at)) {
           if (record.status === 'pending' || record.status === 'approved') {
             this.db.prepare("UPDATE approvals SET status = 'expired' WHERE id = ?").run(approvalId);
+            this.syncApprovalCardMessage(existing.card_message_id, 'expired', nowIso);
             appendAuditLog(this.db, {
               actor: request.actor ?? 'system:capability',
               plane: 'approval',
@@ -495,6 +570,7 @@ export class ApprovalGate {
         this.db
           .prepare("UPDATE approvals SET status = 'expired', decided_at = ? WHERE id = ?")
           .run(nowIso, row.id);
+        this.syncApprovalCardMessage(row.card_message_id, 'expired', nowIso);
         appendAuditLog(this.db, {
           actor: 'system:watchdog',
           plane: 'approval',
@@ -538,6 +614,7 @@ export class ApprovalGate {
              WHERE id = ?`,
           )
           .run(nowIso, nowIso, approvalId);
+        this.syncApprovalCardMessage(existing.card_message_id, 'denied', nowIso);
 
         appendAuditLog(this.db, {
           actor: actorDeviceId,

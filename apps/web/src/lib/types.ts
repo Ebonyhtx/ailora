@@ -43,7 +43,8 @@ export interface EphemeralSlipPayload {
     | 'reminder'
     | 'card'
     | 'browser_session'
-    | 'proposal';
+    | 'proposal'
+    | 'routine_setup';
   readonly id: string;
   readonly card_id?: string | undefined;
   readonly title?: string | undefined;
@@ -58,6 +59,10 @@ export interface EphemeralSlipPayload {
   readonly approval_id?: string | undefined;
   readonly connector?: string | undefined;
   readonly destination?: string | undefined;
+  readonly routine_id?: string | null | undefined;
+  readonly allow_remember?: boolean | undefined;
+  readonly cron_expr?: string | undefined;
+  readonly routine_kind?: string | undefined;
   readonly risk_tier?: 'low' | 'medium' | 'high' | undefined;
   readonly scope?: 'once' | 'run' | 'always' | undefined;
   readonly expires_at?: string | undefined;
@@ -188,6 +193,24 @@ export interface GoalRecord {
   readonly notes_md?: string | null | undefined;
   readonly status: 'active' | 'done' | 'archived';
   readonly updated_at: string;
+}
+
+export interface PreapprovalItem {
+  readonly id: string;
+  readonly connector: string;
+  readonly destination: string;
+  readonly use_case: string;
+  readonly merchant: string | null;
+  readonly max_amount_usd: number | null;
+  readonly currency: string;
+  readonly constraints: Record<string, unknown>;
+  readonly expires_at: string;
+  readonly granted_by_device_id: string | null;
+  readonly revoked_at: string | null;
+  readonly created_at: string;
+  readonly routine_id?: string | null | undefined;
+  readonly max_actions?: number | null | undefined;
+  readonly used_count?: number | undefined;
 }
 
 export interface ApprovalItem {

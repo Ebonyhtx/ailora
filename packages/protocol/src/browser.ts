@@ -41,6 +41,8 @@ export const BrowserActionRequestSchema = z
     approval_id: z.string().min(1).max(128).optional(),
     preapproval_id: z.string().min(1).max(128).optional(),
     idempotency_key: z.string().min(1).max(128).optional(),
+    routine_id: z.string().min(1).max(128).optional(),
+    permission_mode: z.enum(['auto', 'ask']).optional(),
   })
   .strict();
 export type BrowserActionRequest = z.infer<typeof BrowserActionRequestSchema>;

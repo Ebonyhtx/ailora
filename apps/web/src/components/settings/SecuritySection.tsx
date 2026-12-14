@@ -1,5 +1,4 @@
-import {
-  useState } from 'react';
+import { useState } from 'react';
 import {
   ArrowLeft,
   CaretRight as ChevronRight,
@@ -9,7 +8,8 @@ import {
   Plug,
   Plus,
   ShieldCheck,
-  Trash as Trash2 } from '@phosphor-icons/react';
+  Trash as Trash2,
+} from '@phosphor-icons/react';
 import { Select } from '../ui/Select.js';
 import { formatLocalizedError } from '../../lib/errors.js';
 import type {
@@ -20,6 +20,7 @@ import type {
   McpServerRecord,
   PersonalVaultItem,
   PersonalVaultPayload,
+  PreapprovalItem,
 } from '../../lib/types.js';
 import { SettingsConfirmDialog } from './SettingsConfirmDialog.js';
 
@@ -28,11 +29,13 @@ export interface SecuritySectionProps {
   readonly approvalPolicy?: ApprovalPolicyState | null | undefined;
   readonly sandboxReady?: boolean | undefined;
   readonly approvals?: readonly ApprovalItem[] | undefined;
+  readonly preapprovals?: readonly PreapprovalItem[] | undefined;
   readonly personalVault?: PersonalVaultPayload | null | undefined;
   readonly mcpServers?: readonly McpServerRecord[] | undefined;
   readonly onPatchApprovalPolicy?:
     ((patch: { web_fetch?: 'auto' | 'ask' | undefined }) => Promise<void>) | undefined;
   readonly onRevokeApproval?: ((id: string) => Promise<void>) | undefined;
+  readonly onRevokePreapproval?: ((id: string) => Promise<void>) | undefined;
   readonly onCreatePersonalVaultItem?:
     | ((input: {
         name: string;
@@ -91,6 +94,23 @@ const CONNECTOR_LABELS: Readonly<Record<string, { readonly zh: string; readonly 
   search: { zh: '搜索', en: 'Search' },
 };
 
+function describeUseCase(
+  connector: string,
+  destination: string,
+  useCase: string,
+  isEn: boolean,
+): string {
+  const byUseCase = USE_CASE_LABELS[useCase];
+  const byConnector = CONNECTOR_LABELS[connector.toLowerCase()];
+  const label =
+    byUseCase?.[isEn ? 'en' : 'zh'] ??
+    byConnector?.[isEn ? 'en' : 'zh'] ??
+    (isEn ? 'Permission' : '放行');
+  const dest = destination.trim();
+  if (!dest || dest === connector || /^tasks\//.test(dest)) return label;
+  return `${label} · ${dest}`;
+}
+
 function describeGrant(item: ApprovalItem, isEn: boolean): string {
   const byUseCase = USE_CASE_LABELS[item.use_case];
   const byConnector = CONNECTOR_LABELS[item.connector.toLowerCase()];
@@ -108,10 +128,12 @@ export function SecuritySection({
   approvalPolicy,
   sandboxReady = false,
   approvals = [],
+  preapprovals = [],
   personalVault,
   mcpServers = [],
   onPatchApprovalPolicy,
   onRevokeApproval,
+  onRevokePreapproval,
   onCreatePersonalVaultItem,
   onUpdatePersonalVaultItem,
   onDeletePersonalVaultItem,
@@ -143,6 +165,14 @@ export function SecuritySection({
 
   const webEnabled = approvalPolicy?.web_fetch !== 'ask';
   const activeGrants = approvals.filter((a) => a.status === 'approved');
+  const activePreapprovals = preapprovals.filter(
+    (item) =>
+      !item.revoked_at &&
+      Date.parse(item.expires_at) > Date.now() &&
+      (item.max_actions === null ||
+        item.max_actions === undefined ||
+        (item.used_count ?? 0) < item.max_actions),
+  );
   const vaultItems = personalVault?.items ?? [];
 
   const openCreateView = () => {
@@ -331,6 +361,58 @@ export function SecuritySection({
                 </button>
               </li>
             ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {activePreapprovals.length > 0 && onRevokePreapproval ? (
+        <section className="settings-card">
+          <div className="settings-card-head">
+            <div>
+              <div className="settings-eyebrow">{isEn ? 'Automations' : '自动执行'}</div>
+              <h4 className="settings-card-title">
+                {isEn ? 'Scheduled permissions' : '自动执行授权'}
+              </h4>
+            </div>
+          </div>
+          <ul className="settings-list">
+            {activePreapprovals.map((item) => {
+              const usage =
+                item.max_actions != null
+                  ? isEn
+                    ? `${item.used_count ?? 0}/${item.max_actions} used`
+                    : `已用 ${item.used_count ?? 0}/${item.max_actions} 次`
+                  : '';
+              const expires = isEn
+                ? `expires ${item.expires_at.slice(0, 10)}`
+                : `${item.expires_at.slice(0, 10)} 到期`;
+              return (
+                <li key={item.id} className="settings-list-row">
+                  <span className="settings-list-label">
+                    {describeUseCase(item.connector, item.destination, item.use_case, isEn)}
+                    <span className="settings-row-desc" style={{ display: 'block' }}>
+                      {[usage, expires].filter(Boolean).join(' · ')}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void onRevokePreapproval(item.id)
+                        .then(() =>
+                          onNotify(
+                            isEn ? 'Automation permission revoked.' : '已收回自动执行授权。',
+                            'info',
+                          ),
+                        )
+                        .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'));
+                    }}
+                    className="settings-link-danger"
+                  >
+                    {isEn ? 'Revoke' : '收回'}
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         </section>
       ) : null}

@@ -369,6 +369,7 @@ export const ailoraApi = {
       decision: 'approved' | 'denied';
       scope: 'once' | 'run' | 'always';
       biometric_verified?: boolean;
+      remember_for_routine?: boolean;
     },
   ): Promise<ApprovalItem> {
     return requestJson(`/api/approvals/${encodeURIComponent(id)}/decide`, {
@@ -380,6 +381,26 @@ export const ailoraApi = {
   revokeApproval(id: string): Promise<ApprovalItem> {
     return requestJson(`/api/approvals/${encodeURIComponent(id)}/revoke`, {
       method: 'POST',
+    });
+  },
+
+  listPreapprovals(): Promise<{ items: import('./types.js').PreapprovalItem[] }> {
+    return requestJson('/api/preapprovals');
+  },
+
+  revokePreapproval(id: string): Promise<import('./types.js').PreapprovalItem> {
+    return requestJson(`/api/preapprovals/${encodeURIComponent(id)}/revoke`, {
+      method: 'POST',
+    });
+  },
+
+  decideRoutineSetup(
+    cardId: string,
+    decision: 'allow_auto' | 'ask_first' | 'cancel',
+  ): Promise<{ ok: boolean; decision: string; routine_id: string | null }> {
+    return requestJson(`/api/routines/setup/${encodeURIComponent(cardId)}/decide`, {
+      method: 'POST',
+      body: JSON.stringify({ decision }),
     });
   },
 

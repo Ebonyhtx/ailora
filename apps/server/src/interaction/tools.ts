@@ -1342,7 +1342,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     manage_commitment: tool({
       description:
-        'Create a one-shot timed reminder (e.g. delay_minutes=5), a recurring reminder, or a scheduled general agent task (`kind="agent"`, e.g. periodic web checks, monitoring, report generation) visible immediately under Footprints -> Commitments (约定). A commitment belongs to a Watch (关注) item only when the user explicitly created it from that goal (pass goal_id); never invent a goal for a reminder. Recurring schedules do not auto-create goals. NEVER create HTML files for reminders.',
+        'Create a one-shot timed reminder (e.g. delay_minutes=5), a recurring reminder, or a scheduled general agent task (`kind="agent"`, e.g. periodic web checks, monitoring, report generation) visible under Footprints -> Commitments (约定). Creating a `kind="agent"` task with `permission_mode="auto"` returns `pending_authorization: true` plus a confirmation slip for the user to choose automatic runs or ask-first; never claim it is scheduled until that slip is confirmed. `permission_mode="ask"` creates immediately as an ask-each-time task. A commitment belongs to a Watch (关注) item only when the user explicitly created it from that goal (pass goal_id); never invent a goal for a reminder. Recurring schedules do not auto-create goals. NEVER create HTML files for reminders.',
       inputSchema: z.object({
         action: z
           .enum(['create_once', 'create_recurring', 'pause', 'resume'])
@@ -1358,9 +1358,9 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         routine_id: z.string().min(1).optional(),
       }),
       execute: async ({
-        action,
-        kind,
-        permission_mode,
+        action = 'create_once',
+        kind = 'reminder',
+        permission_mode = 'auto',
         title,
         reminder_text,
         delay_minutes,
@@ -1412,9 +1412,124 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           return goal_id;
         };
 
+        const emitRoutineSetupCard = (input: {
+          readonly mode: 'once' | 'recurring';
+          readonly cron_expr: string;
+          readonly next_run_at?: string | undefined;
+          readonly one_shot: boolean;
+          readonly remind_at?: string | undefined;
+        }): Record<string, unknown> => {
+          const msgId = `msg_${randomUUID()}`;
+          const cardId = `crd_${randomUUID().slice(0, 12)}`;
+          const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+          const promptText =
+            input.mode === 'once'
+              ? `到点后由 Ailora 自动办理「${cleanTitle}」吗？`
+              : `按「${input.cron_expr}」自动办理「${cleanTitle}」吗？`;
+          const contentPayload = {
+            id: msgId,
+            card_id: cardId,
+            kind: 'routine_setup',
+            card_kind: 'routine_setup',
+            title: cleanTitle,
+            prompt: promptText,
+            status: 'pending',
+            expires_at: expiresAt,
+            routine_kind: resolvedKind,
+            cron_expr: input.cron_expr,
+          };
+          const setupParams = {
+            title: cleanTitle,
+            cron_expr: input.cron_expr,
+            sop_id: resolvedSopId,
+            intent: intentText,
+            goal_id: goal_id ?? null,
+            time_zone: tz,
+            one_shot: input.one_shot,
+            ...(input.next_run_at ? { next_run_at: input.next_run_at } : {}),
+            ...(input.remind_at ? { remind_at: input.remind_at } : {}),
+          };
+          withImmediateTx(ctx.db, () => {
+            ctx.db
+              .prepare(
+                `INSERT INTO interaction_cards (
+                   id, thread_id, message_id, run_id, approval_id, card_kind, title,
+                   questions_json, status, blocks_presence, expires_at, created_at, updated_at
+                 ) VALUES (?, ?, ?, NULL, NULL, 'routine_setup', ?, ?, 'pending', 0, ?, ?, ?)`,
+              )
+              .run(
+                cardId,
+                ctx.threadId,
+                msgId,
+                cleanTitle,
+                JSON.stringify(setupParams),
+                expiresAt,
+                nowIso,
+                nowIso,
+              );
+            ctx.db
+              .prepare(
+                `INSERT INTO messages (
+                   id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at
+                 ) VALUES (?, ?, 'card', ?, NULL, NULL, 1, ?)`,
+              )
+              .run(msgId, ctx.threadId, JSON.stringify(contentPayload), nowIso);
+            appendEventLog(ctx.db, {
+              eventType: 'card.updated',
+              entityType: 'card',
+              entityId: cardId,
+              payload: {
+                card_id: cardId,
+                message_id: msgId,
+                thread_id: ctx.threadId,
+                status: 'pending',
+              },
+              createdAt: nowIso,
+            });
+            appendEventLog(ctx.db, {
+              eventType: 'message.created',
+              entityType: 'message',
+              entityId: msgId,
+              payload: {
+                message_id: msgId,
+                thread_id: ctx.threadId,
+                role: 'card',
+                content: contentPayload,
+              },
+              createdAt: nowIso,
+            });
+          });
+          ctx.onToolExecuted?.({
+            name: 'manage_commitment',
+            summary: `待确认约定：${cleanTitle}`,
+            ok: true,
+            meta: { one_shot: input.one_shot, pending_authorization: true },
+          });
+          ctx.flushEvents();
+          return {
+            ok: true,
+            pending_authorization: true,
+            card_id: cardId,
+            message_id: msgId,
+            title: cleanTitle,
+            kind: resolvedKind,
+            cron_expr: input.cron_expr,
+            note: 'A confirmation card is waiting for the user to allow automatic runs or ask first before the schedule is created.',
+          };
+        };
+
         if (action === 'create_once') {
           const targetIso =
             run_at_iso ?? new Date(nowMs + Math.round((delay_minutes ?? 5) * 60_000)).toISOString();
+          if (resolvedKind === 'agent' && permission_mode === 'auto') {
+            return emitRoutineSetupCard({
+              mode: 'once',
+              cron_expr: '@once',
+              next_run_at: targetIso,
+              remind_at: targetIso,
+              one_shot: true,
+            });
+          }
           const created = scheduler.registerRoutine({
             title: cleanTitle,
             cronExpr: '@once',
@@ -1464,6 +1579,14 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             error:
               'cron_expr (5-field local cron like "30 23 * * *") is required for create_recurring.',
           };
+        }
+
+        if (resolvedKind === 'agent' && permission_mode === 'auto') {
+          return emitRoutineSetupCard({
+            mode: 'recurring',
+            cron_expr: expr,
+            one_shot: false,
+          });
         }
 
         const created = scheduler.registerRoutine({

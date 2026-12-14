@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { Select as BaseSelect } from '@base-ui/react/select';
 import { CaretDown, Check } from '@phosphor-icons/react';
 
@@ -30,6 +31,11 @@ export function Select({
   className,
   triggerClassName,
 }: SelectProps) {
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const [portalContainer, setPortalContainer] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    setPortalContainer(triggerRef.current?.closest('dialog') ?? null);
+  }, []);
   const hasEmptyOption = options.some((option) => option.value === '');
   const internalValue = value === '' ? EMPTY_VALUE : value;
   const items: Record<string, string> = {};
@@ -49,6 +55,7 @@ export function Select({
       modal={false}
     >
       <BaseSelect.Trigger
+        ref={triggerRef}
         className={`ailora-select-trigger ${triggerClassName ?? ''}`.trim()}
         aria-label={ariaLabel}
       >
@@ -57,7 +64,7 @@ export function Select({
           <CaretDown size={13} weight="bold" aria-hidden="true" />
         </BaseSelect.Icon>
       </BaseSelect.Trigger>
-      <BaseSelect.Portal>
+      <BaseSelect.Portal {...(portalContainer ? { container: portalContainer } : {})}>
         <BaseSelect.Positioner
           sideOffset={6}
           alignItemWithTrigger={false}

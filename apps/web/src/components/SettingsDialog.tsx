@@ -18,6 +18,7 @@ import type {
   ModelConfigState,
   ModelStudioConfig,
   PairingInvitePayload,
+  PreapprovalItem,
   PersonalVaultItem,
   PersonalVaultPayload,
   ProviderKind,
@@ -63,6 +64,7 @@ export interface SettingsDialogProps {
   readonly approvalPolicy?: ApprovalPolicyState | null | undefined;
   readonly sandboxReady?: boolean | undefined;
   readonly approvals?: readonly ApprovalItem[] | undefined;
+  readonly preapprovals?: readonly PreapprovalItem[] | undefined;
   readonly usageBreakdown?: UsageBreakdownPayload | null | undefined;
   readonly usageRange?: UsageRange | undefined;
   readonly onClose: () => void;
@@ -139,6 +141,7 @@ export interface SettingsDialogProps {
   readonly onPatchApprovalPolicy?:
     ((patch: { web_fetch?: 'auto' | 'ask' | undefined }) => Promise<void>) | undefined;
   readonly onRevokeApproval?: ((id: string) => Promise<void>) | undefined;
+  readonly onRevokePreapproval?: ((id: string) => Promise<void>) | undefined;
   readonly onRunHousekeeping?: (() => Promise<HousekeepingReport>) | undefined;
   readonly onChangeUsageRange?: ((range: UsageRange) => Promise<void>) | undefined;
   readonly onExportBackup: () => Promise<void>;
@@ -185,6 +188,7 @@ export function SettingsDialog({
   approvalPolicy = null,
   sandboxReady = false,
   approvals = [],
+  preapprovals = [],
   usageBreakdown = null,
   usageRange = '30d',
   onClose,
@@ -209,6 +213,7 @@ export function SettingsDialog({
   onInspectMcpServer,
   onPatchApprovalPolicy,
   onRevokeApproval,
+  onRevokePreapproval,
   onRunHousekeeping,
   onChangeUsageRange,
   onExportBackup,
@@ -365,10 +370,12 @@ export function SettingsDialog({
           approvalPolicy={approvalPolicy}
           sandboxReady={sandboxReady}
           approvals={approvals}
+          preapprovals={preapprovals}
           personalVault={personalVault}
           mcpServers={mcpServers}
           onPatchApprovalPolicy={onPatchApprovalPolicy}
           onRevokeApproval={onRevokeApproval}
+          onRevokePreapproval={onRevokePreapproval}
           onCreatePersonalVaultItem={onCreatePersonalVaultItem}
           onUpdatePersonalVaultItem={onUpdatePersonalVaultItem}
           onDeletePersonalVaultItem={onDeletePersonalVaultItem}

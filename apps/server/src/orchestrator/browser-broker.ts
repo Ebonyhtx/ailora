@@ -15,6 +15,7 @@ import {
   type BrowserToolBridge,
 } from '@ailora/protocol';
 import {
+  ActionAuthorizer,
   PreapprovalStore,
   type ApprovalGate,
   type ConnectorPolicyStore,
@@ -607,18 +608,21 @@ export class BrowserBroker implements BrowserToolBridge {
     }
 
     if (policy === 'ask' && actor === 'agent') {
-      if (!input.approval_id) {
-        throw new AiloraError(
-          'ERR_APPROVAL_REQUIRED',
-          `Browser action "${action}" requires approval under connector policy "ask"`,
-          { details: { connector: 'browser', destination: session.site, action } },
-        );
-      }
-      this.options.approvalGate.verifyAndConsumeGrant(input.approval_id, {
+      const destination = session.site || siteFromUrl(session.url) || 'browser';
+      const authorizer = new ActionAuthorizer({
+        approvalGate: this.options.approvalGate,
+        preapprovalStore: this.preapprovalStore,
+      });
+      authorizer.authorize({
         connector: 'browser',
-        destination: session.site,
+        destination,
         use_case: `browser_${action}`,
         run_id: runId,
+        ...(input.approval_id ? { approval_id: input.approval_id } : {}),
+        ...(input.routine_id ? { routine_id: input.routine_id } : {}),
+        ...(input.permission_mode ? { permission_mode: input.permission_mode } : {}),
+        risk_tier: 'medium',
+        impact_summary: `Browser action "${action}" on ${destination}`,
         actor: 'orchestrator:browser-broker',
       });
     }

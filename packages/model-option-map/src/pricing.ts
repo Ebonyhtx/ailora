@@ -1,15 +1,7 @@
-import {
-  MODEL_PRICE_CATALOG,
-  PRICING_CATALOG_CHECKED_AT,
-  type ModelPriceRule,
-} from './pricing-catalog.js';
+import { MODEL_PRICE_CATALOG, type ModelPriceRule } from './pricing-catalog.js';
 
 export { MODEL_PRICE_CATALOG, PRICING_CATALOG_CHECKED_AT } from './pricing-catalog.js';
-export type {
-  ModelPricePeakWindow,
-  ModelPriceRule,
-  ModelPriceTier,
-} from './pricing-catalog.js';
+export type { ModelPricePeakWindow, ModelPriceRule, ModelPriceTier } from './pricing-catalog.js';
 
 export type ModelPriceStatus = 'priced' | 'free' | 'unknown';
 
@@ -251,7 +243,11 @@ export function estimateCatalogCostUsd(input: {
   if (lookup.status === 'free') {
     return { status: 'free', costUsd: 0, pricedTokens: totalTokens, totalTokens, lookup };
   }
-  if (lookup.status !== 'priced' || lookup.inputPer1M === undefined || lookup.outputPer1M === undefined) {
+  if (
+    lookup.status !== 'priced' ||
+    lookup.inputPer1M === undefined ||
+    lookup.outputPer1M === undefined
+  ) {
     return { status: 'unknown', costUsd: 0, pricedTokens: 0, totalTokens, lookup };
   }
 

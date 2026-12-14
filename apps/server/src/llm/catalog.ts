@@ -261,9 +261,7 @@ export interface TokenCostInput {
 
 export function estimateCostUsd(route: ModelRouteCandidate, usage: TokenCostInput): number {
   const hasConfiguredPrice =
-    route.inputCostPer1M > 0 ||
-    route.outputCostPer1M > 0 ||
-    (route.cacheReadCostPer1M ?? 0) > 0;
+    route.inputCostPer1M > 0 || route.outputCostPer1M > 0 || (route.cacheReadCostPer1M ?? 0) > 0;
   if (!hasConfiguredPrice) {
     const fallback = estimateCatalogCostUsd({
       provider: route.provider,

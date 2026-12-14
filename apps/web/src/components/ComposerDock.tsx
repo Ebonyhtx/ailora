@@ -1,10 +1,5 @@
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState } from 'react';
-import type { KeyboardEvent,
-  RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { KeyboardEvent, RefObject } from 'react';
 import {
   AlignLeft,
   ArrowUp,
@@ -20,7 +15,8 @@ import {
   CornersIn as Minimize2,
   Plus,
   Target,
-  X } from '@phosphor-icons/react';
+  X,
+} from '@phosphor-icons/react';
 import type { CopyBundle } from '../lib/i18n.js';
 import type {
   ComposerContextRef,

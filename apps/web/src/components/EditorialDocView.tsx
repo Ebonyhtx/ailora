@@ -1,7 +1,4 @@
-import {
-  useEffect,
-  useRef,
-  useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   TextB as Bold,
   Check,
@@ -11,7 +8,8 @@ import {
   TextItalic as Italic,
   List,
   ListNumbers as ListOrdered,
-  X } from '@phosphor-icons/react';
+  X,
+} from '@phosphor-icons/react';
 import type { CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { handleDialogBackdropDismiss } from '../lib/motion.js';

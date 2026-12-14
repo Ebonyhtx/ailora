@@ -1,5 +1,14 @@
 import type { ReactNode } from 'react';
-import { ChartBar, Cpu, Laptop, MagnifyingGlass, Palette, ShieldCheck, Sparkle, X } from '@phosphor-icons/react';
+import {
+  ChartBar,
+  Cpu,
+  Laptop,
+  MagnifyingGlass,
+  Palette,
+  ShieldCheck,
+  Sparkle,
+  X,
+} from '@phosphor-icons/react';
 import type { CopyBundle } from '../../lib/i18n.js';
 import type { LocaleCode } from '../../lib/types.js';
 import { ScrollArea } from '../ui/ScrollArea.js';

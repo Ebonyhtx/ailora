@@ -27,7 +27,6 @@ import {
 } from '@ailora/design-tokens';
 import {
   AiloraError,
-  ApprovalDecisionInputSchema,
   ApprovalPreapprovalCreateSchema,
   BoardManifestSchema,
   BrowserActionRequestSchema,
@@ -185,7 +184,38 @@ export interface CreateInteractionAppDeps {
       }>)
     | undefined;
   readonly onRunSpawned?: (() => void) | undefined;
+  readonly onApprovalDecided?: ((approval: { readonly status: string }) => void) | undefined;
 }
+
+const ApprovalDecideRouteSchema = z
+  .object({
+    decision: z.enum(['approve', 'deny', 'approved', 'denied']),
+    scope: z.enum(['once', 'run', 'always']).optional(),
+    decided_by_device_id: z.string().min(1).max(128).optional(),
+    biometric_verified: z.boolean().optional(),
+    remember_for_routine: z.boolean().optional(),
+  })
+  .strict();
+
+const RoutineSetupDecideSchema = z
+  .object({
+    decision: z.enum(['allow_auto', 'ask_first', 'cancel']),
+  })
+  .strict();
+
+const RoutineSetupParamsSchema = z
+  .object({
+    title: z.string().min(1).max(120),
+    cron_expr: z.string().min(1).max(64),
+    sop_id: z.string().min(1).max(120),
+    intent: z.string().min(1).max(4000),
+    goal_id: z.string().min(1).max(128).nullable(),
+    time_zone: z.string().min(1).max(80),
+    one_shot: z.boolean(),
+    next_run_at: z.string().datetime({ offset: true }).optional(),
+    remind_at: z.string().datetime({ offset: true }).optional(),
+  })
+  .strict();
 
 const InviteCreateSchema = z
   .object({
@@ -1495,8 +1525,117 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   });
 
   app.post('/api/approvals/:id/decide', async (c) => {
-    const body = await parseJsonRequest(c, ApprovalDecisionInputSchema);
-    const updated = deps.approvalGate.decideApproval(c.req.param('id'), body);
+    const body = await parseJsonRequest(c, ApprovalDecideRouteSchema);
+    const approvalId = c.req.param('id');
+    const session = c.get('session');
+    const normalizedDecision =
+      body.decision === 'approve' || body.decision === 'approved' ? 'approve' : 'deny';
+    const actorDeviceId = session?.deviceId ?? body.decided_by_device_id ?? 'user';
+    const before = deps.approvalGate.getById(approvalId);
+    if (!before) throw new AiloraError('ERR_NOT_FOUND', `Approval "${approvalId}" not found`);
+
+    let routineIdForRemember: string | undefined;
+    if (body.remember_for_routine) {
+      if (normalizedDecision !== 'approve') {
+        throw new AiloraError('ERR_VALIDATION', 'remember_for_routine requires an approval');
+      }
+      if (before.risk_tier === 'high') {
+        throw new AiloraError(
+          'ERR_APPROVAL_HIGH_RISK_SCOPE',
+          'High-risk actions always require a fresh once confirmation',
+        );
+      }
+      if (PreapprovalStore.isNonDelegableUseCase(before.use_case)) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          'Payments, deletes, and external sends cannot be granted to an unattended routine',
+        );
+      }
+      if (!before.run_id) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          'remember_for_routine requires a scheduled routine run',
+        );
+      }
+      const approvedRunId = before.run_id;
+      const metaRow = deps.db
+        .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+        .get(approvedRunId) as { value_json: string } | undefined;
+      let routineId: string | undefined;
+      if (metaRow) {
+        try {
+          const meta = JSON.parse(metaRow.value_json) as { routine_id?: unknown };
+          if (typeof meta.routine_id === 'string' && meta.routine_id) routineId = meta.routine_id;
+        } catch {
+          routineId = undefined;
+        }
+      }
+      if (!routineId) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          'remember_for_routine requires a scheduled routine run',
+        );
+      }
+      routineIdForRemember = routineId;
+    }
+
+    const updated = deps.approvalGate.decideApproval(approvalId, {
+      decision: normalizedDecision,
+      ...(body.scope ? { scope: body.scope } : {}),
+      decided_by_device_id: actorDeviceId,
+      ...(body.biometric_verified !== undefined
+        ? { biometric_verified: body.biometric_verified }
+        : {}),
+    });
+
+    if (routineIdForRemember && updated.status === 'approved') {
+      const activeExisting = preapprovalStore
+        .list(false)
+        .some(
+          (item) =>
+            item.routine_id === routineIdForRemember &&
+            item.connector === updated.connector &&
+            item.destination === updated.destination &&
+            item.use_case === updated.use_case &&
+            Date.parse(item.expires_at) > Date.now(),
+        );
+      if (!activeExisting) {
+        preapprovalStore.create(
+          {
+            connector: updated.connector,
+            destination: updated.destination,
+            use_case: updated.use_case,
+            currency: 'USD',
+            constraints: { source_approval_id: updated.id },
+            expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+            routine_id: routineIdForRemember,
+            max_actions: 200,
+          },
+          actorDeviceId,
+        );
+      }
+    }
+
+    if (updated.run_id) {
+      const linkedRun = deps.runStore.getRunById(updated.run_id);
+      if (linkedRun?.status === 'awaiting_approval') {
+        if (updated.status === 'approved') {
+          deps.runStore.transitionRun(linkedRun.id, 'running', {
+            reason: 'approval_approved',
+            leaseOwner: 'resume_pending',
+            leaseExpiresAt: new Date(Date.now() + 120_000).toISOString(),
+            nextStep: 'resume_worker',
+          });
+          deps.onApprovalDecided?.(updated);
+        } else if (updated.status === 'denied') {
+          deps.runStore.transitionRun(linkedRun.id, 'cancelled', {
+            reason: 'approval_denied',
+            acceptanceStatus: 'not_applicable',
+          });
+        }
+      }
+    }
+
     deps.wsHub.flushPendingEvents();
     return c.json(updated);
   });
@@ -4403,6 +4542,123 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   });
 
   const routineScheduler = deps.scheduler ?? new RoutineScheduler(deps.db, deps.runStore);
+
+  app.post('/api/routines/setup/:cardId/decide', async (c) => {
+    const cardId = c.req.param('cardId');
+    const body = await parseJsonRequest(c, RoutineSetupDecideSchema);
+    const card = deps.db
+      .prepare(
+        `SELECT id, thread_id, message_id, title, questions_json, status
+         FROM interaction_cards WHERE id = ? AND card_kind = 'routine_setup'`,
+      )
+      .get(cardId) as
+      | {
+          id: string;
+          thread_id: string;
+          message_id: string;
+          title: string;
+          questions_json: string;
+          status: string;
+        }
+      | undefined;
+    if (!card) throw new AiloraError('ERR_NOT_FOUND', `Routine setup card "${cardId}" not found`);
+    if (card.status !== 'pending') {
+      throw new AiloraError('ERR_CONFLICT', 'This routine setup card was already decided');
+    }
+    let rawParams: unknown;
+    try {
+      rawParams = JSON.parse(card.questions_json);
+    } catch {
+      throw new AiloraError('ERR_VALIDATION', 'Malformed routine setup card payload');
+    }
+    const parsedParams = RoutineSetupParamsSchema.safeParse(rawParams);
+    if (!parsedParams.success) {
+      throw new AiloraError('ERR_VALIDATION', 'Invalid routine setup card payload');
+    }
+    const params = parsedParams.data;
+    const nowIso = new Date().toISOString();
+    let createdRoutineId: string | null = null;
+
+    if (body.decision !== 'cancel') {
+      const permissionMode = body.decision === 'allow_auto' ? 'auto' : 'ask';
+      const created = routineScheduler.registerRoutine({
+        title: params.title,
+        cronExpr: params.cron_expr,
+        sopId: params.sop_id,
+        misfirePolicy: 'run_once',
+        ...(params.next_run_at ? { nextRunAtIso: params.next_run_at } : {}),
+        config: {
+          kind: 'agent',
+          permission_mode: permissionMode,
+          one_shot: params.one_shot,
+          intent: params.intent,
+          target_thread_id: card.thread_id,
+          time_zone: params.time_zone,
+          ...(params.goal_id ? { goal_id: params.goal_id } : {}),
+          ...(params.remind_at ? { remind_at: params.remind_at } : {}),
+        },
+      });
+      createdRoutineId = created.id;
+      if (params.goal_id) {
+        withImmediateTx(deps.db, () => {
+          deps.db
+            .prepare('UPDATE goals SET routine_id = ?, updated_at = ? WHERE id = ?')
+            .run(created.id, nowIso, params.goal_id);
+          appendEventLog(deps.db, {
+            eventType: 'goal.updated',
+            entityType: 'goal',
+            entityId: params.goal_id!,
+            payload: { goal_id: params.goal_id, routine_id: created.id },
+            createdAt: nowIso,
+          });
+        });
+      }
+    }
+
+    withImmediateTx(deps.db, () => {
+      deps.db
+        .prepare(
+          `UPDATE interaction_cards
+           SET status = 'answered', resolved_at = COALESCE(resolved_at, ?), updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(nowIso, nowIso, card.id);
+      const msgRow = deps.db
+        .prepare("SELECT content_json FROM messages WHERE id = ? AND role = 'card'")
+        .get(card.message_id) as { content_json: string } | undefined;
+      if (msgRow) {
+        try {
+          const parsed = JSON.parse(msgRow.content_json) as Record<string, unknown>;
+          deps.db.prepare('UPDATE messages SET content_json = ? WHERE id = ?').run(
+            JSON.stringify({
+              ...parsed,
+              status: 'answered',
+              selected_value: body.decision,
+              decided_at: nowIso,
+            }),
+            card.message_id,
+          );
+        } catch {
+          // Leave malformed legacy card payloads untouched.
+        }
+      }
+      appendEventLog(deps.db, {
+        eventType: 'card.updated',
+        entityType: 'card',
+        entityId: card.id,
+        payload: {
+          card_id: card.id,
+          message_id: card.message_id,
+          thread_id: card.thread_id,
+          status: 'answered',
+          decision: body.decision,
+        },
+        createdAt: nowIso,
+      });
+    });
+    deps.wsHub.flushPendingEvents();
+    return c.json({ ok: true, decision: body.decision, routine_id: createdRoutineId });
+  });
 
   app.get('/api/routines', (c) => {
     const rawRoutines = deps.db

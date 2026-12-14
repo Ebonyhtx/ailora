@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   Check,
@@ -21,7 +15,8 @@ import {
   PresentationChart as Presentation,
   ArrowBendUpLeft as Reply,
   SpeakerHigh as Volume2,
-  X } from '@phosphor-icons/react';
+  X,
+} from '@phosphor-icons/react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ThemeId } from '@ailora/design-tokens';
 import { ailoraApi } from '../lib/api.js';
@@ -63,12 +58,18 @@ export interface ChatStreamProps {
     approvalId: string,
     decision: 'approved' | 'denied',
     scope: 'once' | 'run',
+    options?: { readonly rememberForRoutine?: boolean | undefined },
   ) => void;
   readonly onSelectThemeFromSlip: (messageId: string, themeId: ThemeId) => void;
   readonly onDecideProposalSlip?: (
     messageId: string,
     proposalId: string,
     decision: 'approve' | 'reject',
+  ) => void | Promise<void>;
+  readonly onDecideRoutineSetup?: (
+    messageId: string,
+    cardId: string,
+    decision: 'allow_auto' | 'ask_first' | 'cancel',
   ) => void | Promise<void>;
   readonly onOpenAttachment?: ((libraryItemId: string) => void) | undefined;
   readonly onOpenBoard?: ((boardId: string) => void) | undefined;
@@ -796,6 +797,7 @@ export function ChatStream({
   onApproveSlip,
   onSelectThemeFromSlip,
   onDecideProposalSlip,
+  onDecideRoutineSetup,
   onOpenAttachment,
   onOpenBoard,
   onReplyToMessage,
@@ -944,6 +946,7 @@ export function ChatStream({
         if (
           slip.kind !== 'approval' &&
           slip.kind !== 'proposal' &&
+          slip.kind !== 'routine_setup' &&
           normalizeSlipQuestions(slip, locale).length === 0
         ) {
           return false;
@@ -1960,6 +1963,57 @@ export function ChatStream({
         );
       }
 
+      if (slip.kind === 'routine_setup') {
+        return wrapSlipRow(
+          renderSlip({
+            eyebrow: isEn ? 'Scheduled task' : '约定',
+            title: slip.title || (isEn ? 'A scheduled task' : '一件定时的事'),
+            body: (
+              <p className="slip-lead-text">
+                {slip.prompt ||
+                  (isEn
+                    ? 'Allow this task to run quietly on schedule, or ask first?'
+                    : '要允许它按时自己办，还是每次先问你？')}
+              </p>
+            ),
+            footer: (
+              <>
+                <button
+                  type="button"
+                  className="slip-btn slip-btn-primary"
+                  onClick={() => {
+                    dismissSoon(msg.id);
+                    void onDecideRoutineSetup?.(msg.id, slip.card_id!, 'allow_auto');
+                  }}
+                >
+                  {isEn ? 'Allow and create' : '允许并创建'}
+                </button>
+                <button
+                  type="button"
+                  className="slip-btn slip-btn-secondary"
+                  onClick={() => {
+                    dismissSoon(msg.id);
+                    void onDecideRoutineSetup?.(msg.id, slip.card_id!, 'ask_first');
+                  }}
+                >
+                  {isEn ? 'Create, ask me first' : '只创建，每次先问我'}
+                </button>
+                <button
+                  type="button"
+                  className="slip-btn slip-btn-quiet"
+                  onClick={() => {
+                    dismissSoon(msg.id);
+                    void onDecideRoutineSetup?.(msg.id, slip.card_id!, 'cancel');
+                  }}
+                >
+                  {isEn ? 'Cancel' : '取消'}
+                </button>
+              </>
+            ),
+          }),
+        );
+      }
+
       const questions = normalizeSlipQuestions(slip, locale);
       const isApproval = slip.kind === 'approval' && Boolean(slip.approval_id);
       const showSinglePromptBelowTitle =
@@ -2024,7 +2078,20 @@ export function ChatStream({
                 >
                   {copy.approveOnce}
                 </button>
-                {slip.risk_tier !== 'high' ? (
+                {slip.allow_remember ? (
+                  <button
+                    type="button"
+                    className="slip-btn slip-btn-secondary"
+                    onClick={() => {
+                      dismissSoon(msg.id);
+                      onApproveSlip(msg.id, slip.approval_id!, 'approved', 'run', {
+                        rememberForRoutine: true,
+                      });
+                    }}
+                  >
+                    {isEn ? 'Allow this scope from now on' : '以后同范围都准许'}
+                  </button>
+                ) : slip.risk_tier !== 'high' ? (
                   <button
                     type="button"
                     className="slip-btn slip-btn-secondary"

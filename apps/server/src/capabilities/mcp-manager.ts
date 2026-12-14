@@ -10,7 +10,7 @@ import {
   type InterruptSpec,
   type McpOAuthStartResponse,
 } from '@ailora/protocol';
-import type { ApprovalGate } from '../approval/index.js';
+import { ActionAuthorizer, type ApprovalGate, type PreapprovalStore } from '../approval/index.js';
 import {
   fetchWithSsrfGuard,
   type DnsLookupFn,
@@ -50,6 +50,7 @@ export interface McpRuntimeManagerOptions {
   readonly db: DatabaseSync;
   readonly vault: SealedVault;
   readonly approvalGate: ApprovalGate;
+  readonly preapprovalStore?: PreapprovalStore | undefined;
   readonly allowPrivateHosts?: readonly string[] | undefined;
   readonly sandboxClient?: McpSandboxRunner | undefined;
   readonly transportFetch?: TransportFetchFn | undefined;
@@ -645,6 +646,8 @@ export class McpRuntimeManager {
     readonly arguments: Record<string, unknown>;
     readonly runId: string;
     readonly approvalId?: string | undefined;
+    readonly routineId?: string | undefined;
+    readonly permissionMode?: 'auto' | 'ask' | undefined;
   }): Promise<unknown> {
     const entry = this.loadEntry(input.serverId);
     this.verifyEntryManifest(entry);
@@ -661,17 +664,20 @@ export class McpRuntimeManager {
         );
       }
       if (policy.riskTier === 'high') {
-        if (!input.approvalId) {
-          throw new AiloraError(
-            'ERR_APPROVAL_REQUIRED',
-            `Approval required to call high-risk MCP tool "${entry.name}.${input.toolName}"`,
-          );
-        }
-        this.options.approvalGate.verifyAndConsumeGrant(input.approvalId, {
+        const authorizer = new ActionAuthorizer({
+          approvalGate: this.options.approvalGate,
+          preapprovalStore: this.options.preapprovalStore,
+        });
+        authorizer.authorize({
           connector: `mcp:${entry.id}`,
           destination: entryDestination(entry),
           use_case: input.toolName,
           run_id: input.runId,
+          ...(input.approvalId ? { approval_id: input.approvalId } : {}),
+          ...(input.routineId ? { routine_id: input.routineId } : {}),
+          ...(input.permissionMode ? { permission_mode: input.permissionMode } : {}),
+          risk_tier: 'high',
+          impact_summary: `Call high-risk MCP tool ${entry.name}.${input.toolName}`,
           actor: 'capabilities:mcp-manager',
         });
       }

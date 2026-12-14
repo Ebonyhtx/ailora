@@ -1,6 +1,4 @@
-import {
-  useEffect,
-  useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -10,7 +8,8 @@ import {
   FileText,
   Folder,
   Image,
-  Quotes as Quote } from '@phosphor-icons/react';
+  Quotes as Quote,
+} from '@phosphor-icons/react';
 import { ailoraApi } from '../lib/api.js';
 import type { CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';

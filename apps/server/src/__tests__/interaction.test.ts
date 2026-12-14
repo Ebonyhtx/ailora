@@ -1463,4 +1463,211 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       rmSync(dir, { recursive: true, force: true });
     }
   });
+  it('resumes awaiting_approval runs and remembers routine-scoped pre-approvals from the out-of-band decision endpoint', async () => {
+    const ctx = createTestServer();
+    try {
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'Routine Approver', platform: 'web' });
+      const authHeaders = {
+        authorization: `Bearer ${creds.deviceToken}`,
+        'content-type': 'application/json',
+      };
+      const nowIso = new Date().toISOString();
+      const futureIso = new Date(Date.now() + 60_000).toISOString();
+      ctx.db
+        .prepare(
+          `INSERT INTO routines (id, title, cron_expr, sop_id, config_json, misfire_policy, enabled, next_run_at, created_at)
+           VALUES ('rtn_route', 'Daily read', '@daily', 'sop.agent.task', '{}', 'run_once', 1, ?, ?)`,
+        )
+        .run(futureIso, nowIso);
+      const spawned = ctx.runStore.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'routine:rtn_route:test',
+        trace_id: 'tr_rtn_route',
+        thread_id: 'thread_main',
+        session_key: 'ailora:scheduler:rtn_route',
+        title: 'Daily read',
+        intent: 'Read pages',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 4, max_cost_usd: 0.5, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+      });
+      ctx.runStore.transitionRun(spawned.run.id, 'running', { reason: 'test_start' });
+      ctx.db
+        .prepare(
+          `INSERT OR REPLACE INTO run_context (run_id, key, value_json, updated_at)
+           VALUES (?, 'task_meta', ?, ?)`,
+        )
+        .run(
+          spawned.run.id,
+          JSON.stringify({
+            intent: 'Read pages',
+            routine_id: 'rtn_route',
+            permission_mode: 'auto',
+          }),
+          nowIso,
+        );
+      ctx.runStore.transitionRun(spawned.run.id, 'awaiting_approval', {
+        reason: 'worker_awaiting_approval',
+      });
+      ctx.db
+        .prepare(
+          `INSERT INTO approvals (
+             id, run_id, card_message_id, idempotency_key, connector, destination, use_case,
+             impact_summary, script_preview, scope, risk_tier, biometric_verified, status,
+             expires_at, created_at
+           ) VALUES ('apr_route', ?, 'msg_route_card', NULL, 'http', 'example.com', 'worker_web_fetch',
+             'Read webpage example.com', NULL, 'once', 'low', 0, 'pending', ?, ?)`,
+        )
+        .run(spawned.run.id, futureIso, nowIso);
+
+      const decideRes = await ctx.app.request('/api/approvals/apr_route/decide', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          decision: 'approved',
+          scope: 'run',
+          remember_for_routine: true,
+        }),
+      });
+      expect(decideRes.status).toBe(200);
+      const decided = (await decideRes.json()) as { status: string; granted_by_device_id: string };
+      expect(decided.status).toBe('approved');
+      expect(decided.granted_by_device_id).toBe(creds.deviceId);
+
+      const resumedRun = ctx.runStore.getRunById(spawned.run.id);
+      expect(resumedRun?.status).toBe('running');
+      expect(resumedRun?.lease_owner).toBe('resume_pending');
+
+      const preListRes = await ctx.app.request('/api/preapprovals', { headers: authHeaders });
+      expect(preListRes.status).toBe(200);
+      const preList = (await preListRes.json()) as {
+        items: Array<{
+          id: string;
+          routine_id: string | null;
+          connector: string;
+          destination: string;
+          use_case: string;
+          max_actions: number | null;
+          used_count: number;
+        }>;
+      };
+      const grant = preList.items.find((item) => item.routine_id === 'rtn_route');
+      expect(grant).toBeTruthy();
+      expect(grant?.connector).toBe('http');
+      expect(grant?.destination).toBe('example.com');
+      expect(grant?.use_case).toBe('worker_web_fetch');
+      expect(grant?.max_actions).toBe(200);
+      expect(grant?.used_count).toBe(0);
+
+      const revokeRes = await ctx.app.request(
+        `/api/preapprovals/${encodeURIComponent(grant!.id)}/revoke`,
+        { method: 'POST', headers: authHeaders },
+      );
+      expect(revokeRes.status).toBe(200);
+      const revoked = (await revokeRes.json()) as { revoked_at: string | null };
+      expect(revoked.revoked_at).toBeTruthy();
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('asks via a creation-time card before creating automatic agent routines, while ask-first records direct intent', async () => {
+    const ctx = createTestServer();
+    try {
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'Routine Creator', platform: 'web' });
+      const authHeaders = {
+        authorization: `Bearer ${creds.deviceToken}`,
+        'content-type': 'application/json',
+      };
+      type ExecTool = {
+        execute?: (args: Record<string, unknown>, opts: unknown) => Promise<unknown>;
+      };
+      const tools = createInteractionAgentTools({
+        db: ctx.db,
+        runStore: ctx.runStore,
+        threadId: 'thread_main',
+        traceId: 'tr_routine_card',
+        flushEvents: () => undefined,
+      });
+      const pending = (await (tools.manage_commitment as ExecTool).execute!(
+        {
+          action: 'create_recurring',
+          kind: 'agent',
+          title: '每日晨间简报',
+          cron_expr: '0 8 * * *',
+          reminder_text: '每天早上整理公开新闻要览',
+        },
+        {},
+      )) as { ok: boolean; pending_authorization?: boolean; card_id: string; message_id: string };
+      expect(pending.ok).toBe(true);
+      expect(pending.pending_authorization).toBe(true);
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM routines').get() as { cnt: number }).cnt,
+      ).toBe(0);
+
+      const allowRes = await ctx.app.request(
+        `/api/routines/setup/${encodeURIComponent(pending.card_id)}/decide`,
+        {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ decision: 'allow_auto' }),
+        },
+      );
+      expect(allowRes.status).toBe(200);
+      const allowed = (await allowRes.json()) as { routine_id: string | null };
+      expect(allowed.routine_id).toBeTruthy();
+      const routineRow = ctx.db
+        .prepare('SELECT config_json FROM routines WHERE id = ?')
+        .get(allowed.routine_id!) as { config_json: string };
+      expect(JSON.parse(routineRow.config_json).permission_mode).toBe('auto');
+
+      const repeatRes = await ctx.app.request(
+        `/api/routines/setup/${encodeURIComponent(pending.card_id)}/decide`,
+        {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ decision: 'ask_first' }),
+        },
+      );
+      expect(repeatRes.status).toBe(409);
+
+      const askPending = (await (tools.manage_commitment as ExecTool).execute!(
+        {
+          action: 'create_recurring',
+          kind: 'agent',
+          title: '每周整理',
+          cron_expr: '0 9 * * 1',
+          reminder_text: '每周一整理资料',
+        },
+        {},
+      )) as { card_id: string };
+      const askRes = await ctx.app.request(
+        `/api/routines/setup/${encodeURIComponent(askPending.card_id)}/decide`,
+        {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ decision: 'ask_first' }),
+        },
+      );
+      expect(askRes.status).toBe(200);
+      const asked = (await askRes.json()) as { routine_id: string | null };
+      const askRow = ctx.db
+        .prepare('SELECT config_json FROM routines WHERE id = ?')
+        .get(asked.routine_id!) as { config_json: string };
+      expect(JSON.parse(askRow.config_json).permission_mode).toBe('ask');
+
+      // Reminder routines still create immediately without an extra card.
+      const reminder = (await (tools.manage_commitment as ExecTool).execute!(
+        { action: 'create_once', title: '十分钟后起身', delay_minutes: 10 },
+        {},
+      )) as { ok: boolean; routine_id?: string; pending_authorization?: boolean };
+      expect(reminder.ok).toBe(true);
+      expect(reminder.routine_id).toBeTruthy();
+      expect(reminder.pending_authorization).toBeUndefined();
+    } finally {
+      ctx.cleanup();
+    }
+  });
 });

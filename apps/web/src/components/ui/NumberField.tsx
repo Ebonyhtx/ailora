@@ -44,7 +44,10 @@ export function NumberField({
   };
 
   return (
-    <span className={`ailora-number-field ${className ?? ''}`.trim()} style={width ? { width } : undefined}>
+    <span
+      className={`ailora-number-field ${className ?? ''}`.trim()}
+      style={width ? { width } : undefined}
+    >
       <button
         type="button"
         className="ailora-number-step"

@@ -1055,9 +1055,11 @@ async function main() {
           await settingsDialog
             .getByText('日常与主谈', { exact: true })
             .waitFor({ state: 'visible', timeout: 5_000 });
-          await settingsDialog
-            .locator('select[aria-label="日常与主谈思考强度"]')
-            .selectOption('low');
+          const dialogueReasoningTrigger = settingsDialog.locator(
+            'button[aria-label="日常与主谈思考强度"]',
+          );
+          await dialogueReasoningTrigger.click();
+          await page.getByRole('option', { name: /轻度 \(low\)|Low/ }).click();
           await page.waitForTimeout(250);
 
           await page.reload({ waitUntil: 'domcontentloaded' });
@@ -1066,10 +1068,8 @@ async function main() {
           await settingsDialog
             .getByText('已加密保存（不可查看明文）')
             .waitFor({ state: 'visible' });
-          const persistedReasoning = await settingsDialog
-            .locator('select[aria-label="日常与主谈思考强度"]')
-            .inputValue();
-          if (persistedReasoning !== 'low') {
+          const persistedReasoning = await dialogueReasoningTrigger.innerText();
+          if (!/轻度 \(low\)|Low/.test(persistedReasoning)) {
             throw new Error(
               `Expected persisted dialogue reasoning "low", got "${persistedReasoning}"`,
             );

@@ -967,6 +967,17 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
             '</acceptance_feedback>',
           ]
         : []),
+      ...(ctx.resumedApprovals && ctx.resumedApprovals.length > 0
+        ? [
+            '',
+            '<approval_note>',
+            'The user approved the pending action for this run. Retry the pending tool call now within the approved scope:',
+            ...ctx.resumedApprovals.map(
+              (a) => `- ${a.connector} → ${a.destination} (${a.use_case}, scope ${a.scope})`,
+            ),
+            '</approval_note>',
+          ]
+        : []),
       ...(priorTranscript.text ? ['', priorTranscript.text] : []),
       '',
       'Execute cleanly using the available tools, incorporate any mid-flight steering messages, and conclude by calling `finish`.',
@@ -1051,6 +1062,28 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
 
       if (gen.text.trim()) {
         messages.push({ role: 'assistant', content: gen.text });
+      }
+      if (state.pendingApproval) {
+        const pending = state.pendingApproval;
+        saveLoopState(ctx.db, spec.runId, { round, step_index: stepIndex });
+        recordCheckpointRow(
+          ctx,
+          spec.runId,
+          stepIndex,
+          JSON.stringify({
+            round,
+            awaiting: 'approval',
+            approval_request: pending,
+          }),
+          'awaiting_approval',
+        );
+        return {
+          status: 'interrupted',
+          summary: `任务「${spec.title}」停在这里，等你确认：${pending.impact_summary}`,
+          artifacts: state.deliverables,
+          acceptancePassed: false,
+          interruption: { awaiting: 'approval', approval_request: pending },
+        };
       }
       const projection = buildToolTranscript(ctx.db, spec.runId, {
         afterStepIndex: lastProjectedStepIndex,

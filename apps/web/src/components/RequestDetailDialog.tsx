@@ -1,6 +1,4 @@
-import {
-  useEffect,
-  useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import {
   WarningCircle as AlertCircle,
   Check,
@@ -10,7 +8,8 @@ import {
   GitDiff as FileDiff,
   CircleNotch as Loader2,
   ShieldWarning as ShieldAlert,
-  X } from '@phosphor-icons/react';
+  X,
+} from '@phosphor-icons/react';
 import type { InteractionQuestion } from '@ailora/protocol';
 import type { CopyBundle } from '../lib/i18n.js';
 import { handleDialogBackdropDismiss } from '../lib/motion.js';

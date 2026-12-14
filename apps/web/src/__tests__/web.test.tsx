@@ -982,11 +982,58 @@ describe('Ailora v9.0 Web App', () => {
 
   it('renders 6-tab SettingsDialog without Timezone UI and shows Security, Usage, and Reset flows', async () => {
     const fixtures = makeDefaultApiFixtures();
+    fixtures.messagesByThread.thread_main?.push({
+      id: 'msg_routine_setup',
+      thread_id: 'thread_main',
+      role: 'card',
+      content_json: JSON.stringify({
+        id: 'msg_routine_setup',
+        card_id: 'crd_routine_setup',
+        kind: 'routine_setup',
+        title: '每日晨间简报',
+        prompt: '按「0 8 * * *」自动办理「每日晨间简报」吗？',
+        status: 'pending',
+        expires_at: '2027-01-01T00:00:00.000Z',
+      }),
+      client_mutation_id: null,
+      run_id: null,
+      unread: 0,
+      created_at: '2026-12-12T08:00:00.000Z',
+    });
+    const routineSetupBodies: Array<Record<string, unknown>> = [];
     vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation(() => undefined);
     vi.spyOn(AiloraWsMultiplexer.prototype, 'disconnect').mockImplementation(() => undefined);
 
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.startsWith('/api/routines/setup/') && method === 'POST') {
+        routineSetupBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+        return jsonResponse({ ok: true, decision: 'allow_auto', routine_id: 'rt_new' });
+      }
+      if (url === '/api/preapprovals') {
+        return jsonResponse({
+          items: [
+            {
+              id: 'pre_1',
+              connector: 'http',
+              destination: 'example.com',
+              use_case: 'worker_web_fetch',
+              merchant: null,
+              max_amount_usd: null,
+              currency: 'USD',
+              constraints: {},
+              expires_at: '2027-01-01T00:00:00.000Z',
+              granted_by_device_id: 'dev_1',
+              revoked_at: null,
+              created_at: '2026-12-12T08:00:00.000Z',
+              routine_id: 'rt_1',
+              max_actions: 200,
+              used_count: 2,
+            },
+          ],
+        });
+      }
       if (url === '/api/auth/session') return jsonResponse(fixtures.session);
       if (url === '/api/settings') return jsonResponse(fixtures.settings);
       if (url === '/api/character') return jsonResponse(fixtures.character);
@@ -1176,6 +1223,17 @@ describe('Ailora v9.0 Web App', () => {
     // Flex flow list ensures zero overlap for <=200 bubbles
     expect(document.querySelector('.chat-flow-list')).toBeTruthy();
 
+    // Creation-time routine authorization slip asks before scheduling automatic runs.
+    const allowRoutineButton = await waitFor(() =>
+      screen.getByRole('button', { name: '允许并创建' }),
+    );
+    expect(screen.getByRole('button', { name: '只创建，每次先问我' })).toBeTruthy();
+    fireEvent.click(allowRoutineButton);
+    await waitFor(() => {
+      expect(routineSetupBodies).toHaveLength(1);
+      expect(routineSetupBodies[0]).toMatchObject({ decision: 'allow_auto' });
+    });
+
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
     const dlg = await waitFor(() => {
       const el = document.querySelector('dialog.ailora-dialog-settings') as HTMLElement | null;
@@ -1198,7 +1256,9 @@ describe('Ailora v9.0 Web App', () => {
     const activeTab = within(dlg).getByRole('tab', { selected: true });
     expect(activeTab.className).not.toContain('accent-ink');
     expect(dlg.querySelectorAll('select')).toHaveLength(0);
-    expect(dlg.querySelectorAll('input[type="checkbox"]:not([aria-hidden="true"])')).toHaveLength(0);
+    expect(dlg.querySelectorAll('input[type="checkbox"]:not([aria-hidden="true"])')).toHaveLength(
+      0,
+    );
     expect(dlg.querySelectorAll('input[type="number"]')).toHaveLength(0);
 
     // Settings keyword search filters sidebar tabs
@@ -1237,9 +1297,7 @@ describe('Ailora v9.0 Web App', () => {
     const quietEnd = within(dlg).getByLabelText('夜间静谧结束时间') as HTMLInputElement;
     expect(quietStart.value).toBe('00:00');
     expect(quietEnd.value).toBe('00:00');
-    const proactiveInput = within(dlg).getByLabelText(
-      '每日最多主动提醒次数',
-    ) as HTMLInputElement;
+    const proactiveInput = within(dlg).getByLabelText('每日最多主动提醒次数') as HTMLInputElement;
     fireEvent.change(proactiveInput, { target: { value: '25' } });
     expect(proactiveInput.value).toBe('25');
     expect(within(dlg).getByText('现在轻整理')).toBeTruthy();
@@ -1249,6 +1307,8 @@ describe('Ailora v9.0 Web App', () => {
     await waitFor(() => {
       expect(within(dlg).getByText('安全存储')).toBeTruthy();
       expect(within(dlg).getByText('My GitHub Account')).toBeTruthy();
+      expect(within(dlg).getByText('自动执行授权')).toBeTruthy();
+      expect(within(dlg).getByText(/读取网页 · example\.com/)).toBeTruthy();
     });
     expect(within(dlg).queryByText('cred://custom')).toBeNull();
     fireEvent.click(within(dlg).getByRole('button', { name: '添加' }));
@@ -1269,9 +1329,9 @@ describe('Ailora v9.0 Web App', () => {
     expect(rangeButton.getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(within(dlg).getByRole('button', { name: '近 7 天' }));
     await waitFor(() => {
-      expect(within(dlg).getByRole('button', { name: '近 7 天' }).getAttribute('aria-pressed')).toBe(
-        'true',
-      );
+      expect(
+        within(dlg).getByRole('button', { name: '近 7 天' }).getAttribute('aria-pressed'),
+      ).toBe('true');
     });
     expect(
       dlg.querySelectorAll(
