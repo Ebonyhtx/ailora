@@ -3,6 +3,7 @@
 - **Status**: Accepted (supersedes ADR-0019 decision 3)
 - **Date**: 2026-12-14
 - **Domain**: Interaction / Web UI / Wire Contract
+- **Amendment (2026-12-14, ADR-0021 Wave 2)**: Desktop fine-pointer bubbles now expose a hover/focus `复制` / `回复` action bar (hidden during text selection); the custom right-click menu is retired on desktop so the native browser menu stays available for cross-bubble selection copy, while touch/pen retain the long-press `.message-menu`. In-pill tokens and `<quoted_message>` wire behavior remain unchanged.
 
 ## Context
 

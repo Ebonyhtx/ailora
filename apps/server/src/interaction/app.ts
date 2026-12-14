@@ -48,6 +48,7 @@ import {
   BUILT_IN_SOPS,
   RoutineScheduler,
   parseRoutineConfig,
+  projectRunFootprint,
   type RunStore,
 } from '../orchestrator/index.js';
 import {
@@ -1072,10 +1073,318 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       });
     }
 
+    const proposalRows = deps.db
+      .prepare(
+        `SELECT p.id, p.thread_id, p.run_id, p.doc_key, p.reason_md, p.status,
+                p.decided_at, p.created_at, t.title AS thread_title
+         FROM personality_proposals p
+         LEFT JOIN threads t ON t.id = p.thread_id
+         ORDER BY p.created_at DESC
+         LIMIT 100`,
+      )
+      .all() as Array<{
+      id: string;
+      thread_id: string | null;
+      run_id: string | null;
+      doc_key: 'IDENTITY.md' | 'SOUL.md';
+      reason_md: string;
+      status: 'pending' | 'approved' | 'rejected' | 'stale';
+      decided_at: string | null;
+      created_at: string;
+      thread_title: string | null;
+    }>;
+
+    for (const p of proposalRows) {
+      const docLabel = p.doc_key === 'SOUL.md' ? '心性' : '自述';
+      const reasonFirstLine = p.reason_md.trim().split(/\n/)[0]?.trim() ?? '';
+      unified.push({
+        id: p.id,
+        source_kind: 'proposal',
+        proposal_kind: 'personality',
+        doc_key: p.doc_key,
+        title: `关于「${docLabel}」的一处修改提议`,
+        subtitle: reasonFirstLine || `提议修改 ${p.doc_key}`,
+        status: p.status,
+        thread_id: p.thread_id ?? 'thread_main',
+        message_id: '',
+        expires_at: null,
+        decided_at: p.decided_at,
+        is_jumpable: p.status === 'pending' && Boolean(p.thread_id),
+        created_at: p.created_at,
+      });
+    }
+
     unified.sort((a, b) =>
       String(b['created_at'] ?? '').localeCompare(String(a['created_at'] ?? '')),
     );
     return c.json({ items: unified });
+  });
+
+  app.get('/api/requests/:id', (c) => {
+    const id = c.req.param('id');
+    const nowMs = Date.now();
+    const loadRun = (runId: string | null | undefined) => {
+      if (!runId) return null;
+      const row = deps.db
+        .prepare(
+          `SELECT id, title, status, worker_label, worker_adapter, summary_md, thread_id
+           FROM runs WHERE id = ?`,
+        )
+        .get(runId) as Record<string, unknown> | undefined;
+      return row ?? null;
+    };
+    const loadThread = (threadId: string | null | undefined) => {
+      if (!threadId) return null;
+      const row = deps.db
+        .prepare('SELECT id, title, kind FROM threads WHERE id = ?')
+        .get(threadId) as Record<string, unknown> | undefined;
+      return row ?? null;
+    };
+    const parseJsonObject = (raw: unknown): Record<string, unknown> => {
+      if (typeof raw !== 'string' || !raw.trim()) return {};
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : {};
+      } catch {
+        return {};
+      }
+    };
+    const parseJsonArray = (raw: unknown): unknown[] => {
+      if (typeof raw !== 'string' || !raw.trim()) return [];
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    };
+    const questionPrompt = (q: unknown): string => {
+      if (q && typeof q === 'object' && 'prompt' in q) {
+        const prompt = (q as { prompt?: unknown }).prompt;
+        if (typeof prompt === 'string') return prompt;
+      }
+      return '';
+    };
+
+    // 1. Approval request
+    const approval = deps.db
+      .prepare(
+        `SELECT a.*, m.thread_id, m.content_json AS message_content_json
+         FROM approvals a
+         LEFT JOIN messages m ON m.id = a.card_message_id
+         WHERE a.id = ?`,
+      )
+      .get(id) as Record<string, unknown> | undefined;
+    if (approval) {
+      const rawStatus = String(approval['status'] ?? 'pending');
+      const expiresAt = (approval['expires_at'] as string | null) ?? null;
+      const status =
+        rawStatus === 'pending' && expiresAt && Date.parse(expiresAt) <= nowMs
+          ? 'expired'
+          : rawStatus;
+      const approvalRun = loadRun((approval['run_id'] as string | null) ?? null);
+      const threadId =
+        (approval['thread_id'] as string | null) ??
+        (approvalRun?.['thread_id'] as string | undefined) ??
+        null;
+      return c.json({
+        id,
+        source_kind: 'approval',
+        title: String(approval['impact_summary'] ?? '需要确认'),
+        subtitle: `${String(approval['connector'] ?? '')} · ${String(approval['destination'] ?? '')}`,
+        status,
+        thread_id: threadId ?? 'thread_main',
+        message_id: String(approval['card_message_id'] ?? ''),
+        expires_at: expiresAt,
+        created_at: String(approval['created_at'] ?? ''),
+        decided_at: (approval['decided_at'] as string | null) ?? null,
+        questions: [],
+        answers: null,
+        approval: {
+          id: String(approval['id']),
+          connector: String(approval['connector'] ?? ''),
+          destination: String(approval['destination'] ?? ''),
+          use_case: String(approval['use_case'] ?? ''),
+          impact_summary: String(approval['impact_summary'] ?? ''),
+          script_preview: (approval['script_preview'] as string | null) ?? null,
+          scope: String(approval['scope'] ?? 'once'),
+          risk_tier: String(approval['risk_tier'] ?? 'low'),
+          status,
+          expires_at: expiresAt,
+          decided_at: (approval['decided_at'] as string | null) ?? null,
+          consumed_at: (approval['consumed_at'] as string | null) ?? null,
+          granted_by_device_id: (approval['granted_by_device_id'] as string | null) ?? null,
+        },
+        proposal: null,
+        run: approvalRun,
+        thread: loadThread(threadId),
+      });
+    }
+
+    // 2. Personality proposal
+    const proposal = deps.db.prepare('SELECT * FROM personality_proposals WHERE id = ?').get(id) as
+      Record<string, unknown> | undefined;
+    if (proposal) {
+      const docKey = String(proposal['doc_key'] ?? 'SOUL.md');
+      const docLabel = docKey === 'SOUL.md' ? '心性' : '自述';
+      const reason = String(proposal['reason_md'] ?? '').trim();
+      return c.json({
+        id,
+        source_kind: 'proposal',
+        proposal_kind: 'personality',
+        doc_key: docKey,
+        title: `关于「${docLabel}」的一处修改提议`,
+        subtitle: reason.split(/\n/)[0]?.trim() || `提议修改 ${docKey}`,
+        status: String(proposal['status'] ?? 'pending'),
+        thread_id: (proposal['thread_id'] as string | null) ?? 'thread_main',
+        message_id: '',
+        expires_at: null,
+        created_at: String(proposal['created_at'] ?? ''),
+        decided_at: (proposal['decided_at'] as string | null) ?? null,
+        questions: [],
+        answers: null,
+        approval: null,
+        proposal: {
+          id: String(proposal['id']),
+          doc_key: docKey,
+          base_sha256: String(proposal['base_sha256'] ?? ''),
+          proposed_content_md: String(proposal['proposed_content_md'] ?? ''),
+          diff_md: String(proposal['diff_md'] ?? ''),
+          reason_md: reason,
+          status: String(proposal['status'] ?? 'pending'),
+          decided_at: (proposal['decided_at'] as string | null) ?? null,
+        },
+        run: loadRun((proposal['run_id'] as string | null) ?? null),
+        thread: loadThread((proposal['thread_id'] as string | null) ?? null),
+      });
+    }
+
+    // 3. Structured interaction card (by card id or message id)
+    const card = deps.db
+      .prepare(
+        `SELECT c.*, m.content_json AS message_content_json, m.thread_id AS message_thread_id
+         FROM interaction_cards c
+         LEFT JOIN messages m ON m.id = c.message_id
+         WHERE c.id = ? OR c.message_id = ?
+         LIMIT 1`,
+      )
+      .get(id, id) as Record<string, unknown> | undefined;
+    if (card) {
+      const rawStatus = String(card['status'] ?? 'pending');
+      const expiresAt = (card['expires_at'] as string | null) ?? null;
+      const status =
+        rawStatus === 'pending' && expiresAt && Date.parse(expiresAt) <= nowMs
+          ? 'expired'
+          : rawStatus;
+      const questions = parseJsonArray(card['questions_json']);
+      const msgContent = parseJsonObject(card['message_content_json']);
+      const answersRaw = card['answers_json'] ?? msgContent['answers'];
+      let answers: unknown = null;
+      if (typeof answersRaw === 'string') {
+        try {
+          answers = JSON.parse(answersRaw) as unknown;
+        } catch {
+          answers = null;
+        }
+      } else if (answersRaw && typeof answersRaw === 'object') {
+        answers = answersRaw;
+      }
+      const threadId = String(card['thread_id'] ?? card['message_thread_id'] ?? 'thread_main');
+      const firstPrompt = questionPrompt(questions[0]);
+      return c.json({
+        id: String(card['message_id'] ?? id),
+        card_id: String(card['id']),
+        source_kind: 'card',
+        card_kind: String(card['card_kind'] ?? 'question'),
+        title: String(card['title'] ?? msgContent['title'] ?? (firstPrompt || '轻声确认')),
+        subtitle:
+          typeof msgContent['prompt'] === 'string'
+            ? msgContent['prompt']
+            : questionPrompt(questions[0]),
+        status,
+        thread_id: threadId,
+        message_id: String(card['message_id'] ?? id),
+        expires_at: expiresAt,
+        created_at: String(card['created_at'] ?? ''),
+        decided_at: (card['resolved_at'] as string | null) ?? null,
+        questions,
+        answers,
+        selected_value: msgContent['selected_value'] ?? null,
+        selected_label: msgContent['selected_label'] ?? null,
+        approval: null,
+        proposal: null,
+        run: loadRun((card['run_id'] as string | null) ?? null),
+        thread: loadThread(threadId),
+      });
+    }
+
+    // 4. Legacy card message
+    const msg = deps.db
+      .prepare(
+        'SELECT id, thread_id, role, content_json, run_id, created_at FROM messages WHERE id = ?',
+      )
+      .get(id) as Record<string, unknown> | undefined;
+    if (msg && typeof msg['content_json'] === 'string') {
+      const parsed = parseJsonObject(msg['content_json']);
+      if (msg['role'] === 'card' || parsed['card_id'] || parsed['questions'] || parsed['options']) {
+        const rawStatus = String(parsed['status'] ?? 'pending');
+        const expiresAt = typeof parsed['expires_at'] === 'string' ? parsed['expires_at'] : null;
+        const status =
+          rawStatus === 'pending' && expiresAt && Date.parse(expiresAt) <= nowMs
+            ? 'expired'
+            : rawStatus === 'resolved'
+              ? 'answered'
+              : rawStatus;
+        const questions = Array.isArray(parsed['questions'])
+          ? parsed['questions']
+          : Array.isArray(parsed['options'])
+            ? [
+                {
+                  id: 'q1',
+                  prompt:
+                    (typeof parsed['prompt'] === 'string' && parsed['prompt']) ||
+                    (typeof parsed['title'] === 'string' && parsed['title']) ||
+                    '请确认',
+                  kind: parsed['kind'] === 'multi' ? 'multi_select' : 'single_select',
+                  options: parsed['options'],
+                },
+              ]
+            : [];
+        const answers =
+          parsed['answers'] ??
+          (parsed['selected_value'] !== undefined
+            ? { selected_value: parsed['selected_value'], selected_label: parsed['selected_label'] }
+            : null);
+        const threadId = String(msg['thread_id'] ?? 'thread_main');
+        return c.json({
+          id: String(msg['id']),
+          source_kind: 'card',
+          title:
+            (typeof parsed['title'] === 'string' && parsed['title']) ||
+            (typeof parsed['prompt'] === 'string' && parsed['prompt']) ||
+            '轻声确认',
+          subtitle: typeof parsed['prompt'] === 'string' ? parsed['prompt'] : '',
+          status,
+          thread_id: threadId,
+          message_id: String(msg['id']),
+          expires_at: expiresAt,
+          created_at: String(msg['created_at'] ?? parsed['created_at'] ?? ''),
+          decided_at: (typeof parsed['resolved_at'] === 'string' && parsed['resolved_at']) || null,
+          questions,
+          answers,
+          selected_value: parsed['selected_value'] ?? null,
+          selected_label: parsed['selected_label'] ?? null,
+          approval: null,
+          proposal: null,
+          run: loadRun((msg['run_id'] as string | null) ?? null),
+          thread: loadThread(threadId),
+        });
+      }
+    }
+
+    throw new AiloraError('ERR_NOT_FOUND', `Request "${id}" not found`);
   });
 
   app.post('/api/approvals/:id/decide', async (c) => {
@@ -1241,8 +1550,20 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
          ORDER BY r.created_at DESC
          LIMIT 100`,
       )
-      .all();
-    return c.json({ items: rows });
+      .all() as Array<Record<string, unknown> & { id: string }>;
+    const items = rows.map((row) => {
+      const projection =
+        typeof row['id'] === 'string' ? projectRunFootprint(deps.db, row['id']) : null;
+      return {
+        ...row,
+        has_plan: projection?.has_plan ?? false,
+        plan: projection?.plan ?? null,
+        worker: projection?.worker ?? null,
+        workers: projection?.workers ?? [],
+        acceptance_status: projection?.acceptance_status ?? row['acceptance_status'] ?? 'unknown',
+      };
+    });
+    return c.json({ items });
   });
 
   app.get('/api/runs/:id', (c) => {
@@ -1257,7 +1578,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       'SELECT * FROM run_steps WHERE run_id = ? ORDER BY step_index ASC',
     );
     const childRuns = childRunRows.map((cr, idx) => ({
-      label: `子智能体 ${String(idx + 1).padStart(2, '0')}`,
+      label:
+        (typeof cr['worker_label'] === 'string' && cr['worker_label']) ||
+        `子智能体 ${String(idx + 1).padStart(2, '0')}`,
       run: cr,
       steps: childStepsStmt.all(cr.id),
     }));
@@ -1274,12 +1597,20 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       )
       .all(...relatedIds);
     const checkpoint = deps.runStore.getLatestCheckpoint(run.id);
+    const footprint = projectRunFootprint(deps.db, run.id);
     return c.json({
-      run,
+      run: {
+        ...run,
+        plan_version: footprint?.plan_version ?? run.plan_version ?? 0,
+        acceptance_status: footprint?.acceptance_status ?? 'unknown',
+        worker: footprint?.worker ?? null,
+      },
       steps,
       child_runs: childRuns,
       deliverables,
       latest_checkpoint: checkpoint,
+      footprint,
+      plan_projection: footprint,
     });
   });
 

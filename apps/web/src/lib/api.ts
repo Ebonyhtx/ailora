@@ -41,6 +41,7 @@ import type {
   ProvidersConfigV2,
   ProvidersV2State,
   ReasoningEffort,
+  RequestDetailPayload,
   RequestEntry,
   RoutineDetailPayload,
   RoutineRecord,
@@ -315,6 +316,10 @@ export const ailoraApi = {
     return requestJson('/api/requests');
   },
 
+  getRequestDetail(id: string): Promise<RequestDetailPayload> {
+    return requestJson(`/api/requests/${encodeURIComponent(id)}`);
+  },
+
   resolveCard(
     id: string,
     input: {
@@ -557,6 +562,16 @@ export const ailoraApi = {
     return requestJson(`/api/identity/files/${encodeURIComponent(name)}`, {
       method: 'PUT',
       body: JSON.stringify({ content_md }),
+    });
+  },
+
+  decidePersonalityProposal(
+    id: string,
+    decision: 'approve' | 'reject',
+  ): Promise<{ status: string; proposal?: Record<string, unknown> }> {
+    return requestJson(`/api/identity/proposals/${encodeURIComponent(id)}/decide`, {
+      method: 'POST',
+      body: JSON.stringify({ decision }),
     });
   },
 

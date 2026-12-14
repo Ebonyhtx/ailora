@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { AiloraError, safeJsonParse } from '@ailora/protocol';
+import { AiloraError, WORKER_ADAPTER_LABELS, safeJsonParse } from '@ailora/protocol';
 import { z } from 'zod';
 import { appendEventLog, withImmediateTx } from '../db/index.js';
 import type { RunRow, RunStore } from './checkpointer.js';
@@ -434,6 +434,12 @@ export class RoutineScheduler {
           durability: 'async',
         },
         input_refs: [],
+        worker_label: isAgentTask
+          ? (WORKER_ADAPTER_LABELS[
+              (cfg.worker_adapter as keyof typeof WORKER_ADAPTER_LABELS) ?? 'builtin'
+            ] ?? 'Ailora')
+          : '例行整理',
+        worker_role: isAgentTask ? 'scheduled' : 'sop',
       },
       nowIso,
     );

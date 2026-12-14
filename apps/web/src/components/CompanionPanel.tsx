@@ -52,7 +52,7 @@ export interface CompanionPanelProps {
   readonly onRestoreDefaultAvatar?: (() => void) | undefined;
   readonly onInspectRun: (runId: string) => void;
   readonly onInspectRoutine?: ((routineId: string) => void) | undefined;
-  readonly onJumpToRequestMessage: (threadId: string, messageId: string) => void;
+  readonly onInspectRequest: (requestId: string) => void;
   readonly onOpenIdentityDoc: (docKey: IdentityDocRecord['doc_key']) => void;
 }
 
@@ -115,7 +115,7 @@ export function CompanionPanel({
   onRestoreDefaultAvatar,
   onInspectRun,
   onInspectRoutine,
-  onJumpToRequestMessage,
+  onInspectRequest,
   onOpenIdentityDoc,
 }: CompanionPanelProps) {
   const [showAllCommitments, setShowAllCommitments] = useState(false);
@@ -371,10 +371,19 @@ export function CompanionPanel({
                             const rawSubtitle = isRunning
                               ? run.active_step_name || run.summary_md || ''
                               : run.summary_md || run.active_step_name || '';
-                            const subtitle = rawSubtitle
+                            const fallbackSubtitle = rawSubtitle
                               .replace(/[#*`>_~[\]]/g, ' ')
                               .replace(/\s+/g, ' ')
                               .trim();
+                            const plan = run.plan;
+                            const subtitle =
+                              run.has_plan && plan && plan.total > 0
+                                ? isRunning
+                                  ? `${plan.done}/${plan.total} · ${plan.current_step_title || fallbackSubtitle}`
+                                  : locale === 'en-US'
+                                    ? `${plan.done}/${plan.total} steps done`
+                                    : `已办 ${plan.done}/${plan.total} 步`
+                                : fallbackSubtitle;
                             return (
                               <li key={run.id}>
                                 <button
@@ -442,49 +451,53 @@ export function CompanionPanel({
                 className="py-10 text-center text-xs"
                 style={{ color: 'var(--ailora-text-muted)' }}
               >
-                {locale === 'en-US' ? 'No pending requests right now.' : '眼下没有需要留意的请示'}
+                {locale === 'en-US'
+                  ? 'All quiet — nothing awaits your word.'
+                  : '案头清净，没有待你过目的请示'}
               </div>
             ) : (
               <ul className="space-y-1.5 list-none p-0 m-0">
                 {requests.map((req) => {
-                  const isExpired =
-                    req.status === 'expired' ||
-                    req.status === 'dismissed' ||
-                    req.is_jumpable === false;
-                  const pillBg =
-                    req.status === 'approved' || req.status === 'answered'
-                      ? 'rgba(61, 116, 87, 0.14)'
-                      : req.status === 'denied'
-                        ? 'rgba(179, 69, 59, 0.14)'
-                        : req.status === 'pending'
-                          ? 'rgba(176, 116, 40, 0.15)'
-                          : 'var(--ailora-surface-subtle)';
-                  const pillInk =
-                    req.status === 'approved' || req.status === 'answered'
-                      ? 'var(--ailora-accent-sage)'
-                      : req.status === 'denied'
-                        ? 'var(--ailora-accent-danger)'
-                        : req.status === 'pending'
-                          ? 'var(--ailora-accent-amber)'
-                          : 'var(--ailora-text-muted)';
+                  const isPositive = req.status === 'approved' || req.status === 'answered';
+                  const isNegative =
+                    req.status === 'denied' || req.status === 'rejected' || req.status === 'stale';
+                  const pillBg = isPositive
+                    ? 'rgba(61, 116, 87, 0.14)'
+                    : isNegative
+                      ? 'rgba(179, 69, 59, 0.14)'
+                      : req.status === 'pending'
+                        ? 'rgba(176, 116, 40, 0.15)'
+                        : 'var(--ailora-surface-subtle)';
+                  const pillInk = isPositive
+                    ? 'var(--ailora-accent-sage)'
+                    : isNegative
+                      ? 'var(--ailora-accent-danger)'
+                      : req.status === 'pending'
+                        ? 'var(--ailora-accent-amber)'
+                        : 'var(--ailora-text-muted)';
 
                   return (
                     <li key={req.id}>
                       <button
                         type="button"
-                        disabled={isExpired}
-                        onClick={() => {
-                          if (!isExpired) {
-                            onJumpToRequestMessage(req.thread_id, req.message_id);
-                          }
-                        }}
-                        className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-xs border-0 transition-opacity disabled:opacity-55 disabled:cursor-default cursor-pointer"
+                        onClick={() => onInspectRequest(req.id)}
+                        className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-xs border-0 cursor-pointer transition-colors"
                         style={{
                           background: 'var(--ailora-surface-elevated)',
                           color: 'var(--ailora-text-primary)',
                         }}
                       >
-                        <span className="truncate font-medium min-w-0 flex-1">{req.title}</span>
+                        <span className="min-w-0 flex-1 space-y-0.5">
+                          <span className="block truncate font-medium">{req.title}</span>
+                          {req.subtitle ? (
+                            <span
+                              className="block truncate text-[11px]"
+                              style={{ color: 'var(--ailora-text-muted)' }}
+                            >
+                              {req.subtitle}
+                            </span>
+                          ) : null}
+                        </span>
                         <span className="flex items-center gap-1.5 shrink-0">
                           <span style={{ color: 'var(--ailora-text-muted)', fontSize: '11px' }}>
                             {formatDeskDate(req.created_at, locale, timezone)}
@@ -495,6 +508,11 @@ export function CompanionPanel({
                           >
                             {copy.requestStatus[req.status]}
                           </span>
+                          <ChevronRight
+                            size={13}
+                            aria-hidden="true"
+                            style={{ color: 'var(--ailora-text-muted)' }}
+                          />
                         </span>
                       </button>
                     </li>

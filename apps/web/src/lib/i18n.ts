@@ -57,6 +57,8 @@ export interface CopyBundle {
     readonly expired: string;
     readonly answered: string;
     readonly dismissed: string;
+    readonly rejected: string;
+    readonly stale: string;
   };
   readonly whisperEditPortrait: string;
   readonly whisperCreateApp: string;
@@ -180,6 +182,8 @@ const ZH: CopyBundle = {
     expired: '已过期',
     answered: '已答复',
     dismissed: '已收起',
+    rejected: '已婉拒',
+    stale: '已失效',
   },
   whisperEditPortrait: '请把虚拟形象改成 ',
   whisperCreateApp: '我要创建一个应用关于 ',
@@ -319,6 +323,8 @@ const EN: CopyBundle = {
     expired: 'Expired',
     answered: 'Answered',
     dismissed: 'Dismissed',
+    rejected: 'Declined',
+    stale: 'Outdated',
   },
   whisperEditPortrait: 'Change look to ',
   whisperCreateApp: 'Create an app about ',

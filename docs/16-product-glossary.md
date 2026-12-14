@@ -13,11 +13,11 @@
 | **主线 / 支线** | main / branch (`parent_message_id`) | 主线唯一；支线可从任意消息分叉，拥有独立上下文，但共享长期记忆。 | 支线不是“另一个账号”或“另一个 Agent”。 |
 | **关注** | goal / `goals` | **追踪中的事情**与**长期目标**。例：盯着一个仓库的更新、持续跟进一个项目、完成一个长期目标。详情里可以挂属于它的约定。 | 不是所有定时任务的收件箱；不是提醒历史；不是聊天归档。 |
 | **约定** | routine / `routines` | **定时任务**。支持 cron、固定间隔、一次性（`@once`）。一次性约定触发后从约定消失，历史进足迹。 | 不是关注本身；提醒不会自动创建关注。 |
-| **足迹** | footprint / run steps | 按日期折叠的执行轨迹：约定触发、Run 步骤、交付结果。只读。 | 不是可编辑的待办清单；不是审计日志的完整副本。 |
+| **足迹** | footprint / `run_plan_steps` + `run_steps` | 按日期折叠的执行轨迹：约定触发、计划清单（步骤状态 + 可展开过程记录 + worker 分组）、交付结果；旧 Run 无计划时回退为「执行记录」。只读。 | 不是可编辑的待办清单；不是原始工具调用日志；不是审计日志的完整副本。 |
 | **收藏** | Collection / `library_items` | 用户主动收下的资源库：文件、图片、文档、网页、应用。含 30 天**回收站**。 | 不是系统临时目录；不是自动收集的所有生成物。 |
 | **回收站** | trash / `deleted_at` | 收藏内 30 天软删除区。恢复应用时保持删除前的 PIN 状态。目标行为：到期自动永久删除，并在到期前主动提醒（ADR-0022）。 | 不是永久删除；不是版本历史；不是无限保留。 |
 | **应用** | board / `boards` | 用户的自定义 HTML 应用，可钉在书签 ribbon。运行在 null-origin sandbox iframe，经 `BoardBridge` 通信。 | 不是普通网页书签；不是后端插件。 |
-| **请示** | approval / card ledger | 需要用户定夺的耐久记录：审批、单选/多选/主题/表单卡片。审批决定只来自带外已认证端点；选择卡回答走卡片回答端点。目标：每条记录可点开详情（ADR-0021）。 | 不是聊天里的“你同意吗”文本；不是模型可自行填写的表单；不是通知。 |
+| **请示** | approval / card ledger | 需要用户定夺的耐久记录：审批、单选/多选/主题/表单卡片，以及待定的人格修改提议。卡片决定或过期后从消息流消失；每条记录都可点开详情（问题/选项/回答、决定时间、过期时间、审批范围与轻重、关联事情）。审批决定只来自带外已认证端点；选择卡回答走卡片回答端点。 | 不是聊天里的“你同意吗”文本；不是模型可自行填写的表单；不是通知；不是已决策卡片继续留在消息流。 |
 | **性格** | identity / `identity_docs` | 伴侣面板中的文学卡片。当前三张：`自述`（IDENTITY.md）、`心性`（SOUL.md）、`记忆`（MEMORY.md）。目标（ADR-0022）增加 `关于你`（USER.md），仍只在 `性格` 内。 | 不是 claims 数据库的原始行；不是设置项清单。 |
 
 ---
@@ -36,12 +36,12 @@
 
 ### 2.1 Target-only terms (accepted, not shipped)
 
-These names are reserved by [`ADR-0021`](adr/0021-one-agent-core-turn-task.md), [`ADR-0022`](adr/0022-attention-gate-handoff-and-steward-lifecycles.md), and [`ADR-0023`](adr/0023-browser-matrix.md); do not present them as live UI until the implementation wave lands.
+These names are reserved by [`ADR-0021`](adr/0021-one-agent-core-turn-task.md), [`ADR-0022`](adr/0022-attention-gate-handoff-and-steward-lifecycles.md), and [`ADR-0023`](adr/0023-browser-matrix.md). Wave 2 (2026-12-14) shipped 交付组 and 计划/步骤; the remaining rows stay target-only until their wave lands.
 
 | 术语 | 定义 | 备注 |
 | :--- | :--- | :--- |
-| **交付组** | 一条回复下的一组独立产物卡片；1 份完整、2–3 份并列、4+ 份折叠为“还有 N 份”。 | 不是每份文件一个气泡。 |
-| **计划 / 步骤** | Task 的待办清单与当前状态（pending/running/done/failed/blocked/skipped），技术证据在展开层。 | 不是原始工具调用日志。 |
+| **交付组** | 一条回复下的一组独立产物卡片；1 份完整、2–3 份并列、4+ 份折叠为“还有 N 份 · 查看全部”浮层；多 worker 时分组显示。 | shipped (Wave 2): `delivery_group` content block；不是每份文件一个气泡。 |
+| **计划 / 步骤** | Task 的待办清单与当前状态（pending/running/done/failed/blocked/skipped），过程记录在展开层，旧 Run 回退执行记录。 | shipped (Wave 2): `run_plan_steps` + `update_plan`；不是原始工具调用日志。 |
 | **活会话卡片** | 浏览器任务在消息流里的实时卡片；可关闭但会话继续，只有“停止”才结束。 | 不是问题/审批卡。 |
 | **浏览** | 手机端与 `足迹` / `请示` / `性格` 平级的浏览器入口；仅手机有。 | Web 不新增常驻入口。 |
 | **关于你** | `性格` 中 `USER.md` 对应的用户画像卡（目标四文件模型）。 | 当前仍为三张卡。 |
@@ -77,7 +77,7 @@ These names are reserved by [`ADR-0021`](adr/0021-one-agent-core-turn-task.md), 
 | **消息时间** | 消息在 `messages.created_at` 的绝对时间。UI 不逐条显示；模型历史以 `[YYYY-MM-DD HH:mm]` 前缀看到用户本地时间。 |
 | **引用回复** | 用户对某条旧消息的回复。输入框顶部显示引用条，发送后气泡上方显示引用块；prompt 中以 `<quoted_message>` 携带 `message_id` / `created_at` / `local_time`。 |
 | **只读回忆** | `recall_messages`：按 id、关键词或时间范围读取旧对话；默认只查当前支线，永不修改历史。 |
-| **消息菜单** | 触摸/笔长按或鼠标右键某条气泡出现的 `复制` / `回复` 小菜单；桌面鼠标拖选不触发。 |
+| **消息菜单** | 触摸/笔长按某条气泡出现的 `复制` / `回复` 小菜单；桌面鼠标不触发长按菜单，改为悬浮（或键盘聚焦）操作条，选区激活时隐藏，右键保留浏览器原生菜单。 |
 
 ---
 

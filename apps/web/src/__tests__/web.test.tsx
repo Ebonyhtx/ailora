@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import {
+  cleanup,
+  createEvent,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { App } from '../App.js';
 import { CollectionWorkspace } from '../components/CollectionWorkspace.js';
 import { ChatStream } from '../components/ChatStream.js';
@@ -9,7 +17,10 @@ import { WatchWorkspace } from '../components/WatchWorkspace.js';
 import { buildSandboxedBoardDocument } from '../lib/board-bridge.js';
 import { getCopy } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
-import type { ComposerContextRef } from '../lib/types.js';
+import { FootprintDetailDialog } from '../components/FootprintDetailDialog.js';
+import { RequestDetailDialog } from '../components/RequestDetailDialog.js';
+import { ailoraApi } from '../lib/api.js';
+import type { ComposerContextRef, RunDetailPayload } from '../lib/types.js';
 import { AiloraWsMultiplexer } from '../lib/ws-multiplexer.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -450,6 +461,40 @@ describe('Ailora v9.0 Web App', () => {
         });
       }
       if (url === '/api/requests') return jsonResponse({ items: fixtures.requests });
+      if (url === '/api/requests/req_expired') {
+        return jsonResponse({
+          id: 'req_expired',
+          source_kind: 'approval',
+          title: '旧日定时提醒确认',
+          subtitle: 'reminder · thread_main',
+          status: 'expired',
+          thread_id: 'thread_main',
+          message_id: 'msg_2',
+          expires_at: '2026-12-01T08:00:00.000Z',
+          created_at: '2026-12-01T08:00:00.000Z',
+          decided_at: null,
+          questions: [],
+          answers: null,
+          approval: {
+            id: 'apr_3',
+            connector: 'reminder',
+            destination: 'thread_main',
+            use_case: 'daily_check',
+            impact_summary: '旧日定时提醒确认',
+            script_preview: null,
+            scope: 'once',
+            risk_tier: 'low',
+            status: 'expired',
+            expires_at: '2026-12-01T08:00:00.000Z',
+            decided_at: null,
+            consumed_at: null,
+            granted_by_device_id: null,
+          },
+          proposal: null,
+          run: { id: 'run_1', title: '整理今日笔记', status: 'completed' },
+          thread: { id: 'thread_main', title: 'Ailora', kind: 'main' },
+        });
+      }
       if (url === '/api/routines')
         return jsonResponse({ built_in_sops: [], routines: fixtures.routines });
       if (url === '/api/goals') return jsonResponse({ items: fixtures.goals });
@@ -595,7 +640,15 @@ describe('Ailora v9.0 Web App', () => {
     const expiredBtn = within(panel)
       .getByText('旧日定时提醒确认')
       .closest('button') as HTMLButtonElement;
-    expect(expiredBtn.disabled).toBe(true);
+    expect(expiredBtn.disabled).toBe(false);
+    fireEvent.click(expiredBtn);
+    await waitFor(() => {
+      expect(document.querySelector('dialog[open]')).toBeTruthy();
+      expect(screen.getByText('仅这一次')).toBeTruthy();
+      expect(screen.getByText('关联的事情')).toBeTruthy();
+    });
+    const requestDialog = document.querySelector('dialog[open]') as HTMLDialogElement;
+    fireEvent.click(within(requestDialog).getByRole('button', { name: '收合' }));
 
     // Panel Tab 3 (性格): shows 自述 / 心性 / 记忆, parses _italic_, hides toolbar until Edit
     fireEvent.click(within(panel).getByRole('tab', { name: '性格' }));
@@ -2300,15 +2353,497 @@ describe('Ailora v9.0 Web App', () => {
     expect(
       chatRender.container.querySelector('.bubble-refs-strip .bubble-quote')?.textContent,
     ).toContain('这是一段很长的摘录内容');
-    fireEvent.contextMenu(chatRender.container.querySelector('.bubble-paper')!, {
-      clientX: 200,
-      clientY: 200,
-    });
-    fireEvent.click(within(chatRender.container).getByRole('menuitem', { name: '回复' }));
+    // Desktop right-click is NOT hijacked: the native browser menu stays available for
+    // cross-bubble selection copy, while copy/reply live on the hover action bar.
+    const bubble = chatRender.container.querySelector('.bubble-paper')!;
+    const contextEvent = createEvent.contextMenu(bubble, { clientX: 200, clientY: 200 });
+    fireEvent(bubble, contextEvent);
+    expect(contextEvent.defaultPrevented).toBe(false);
+    const firstRow = chatRender.container.querySelector('[data-message-id="msg_1"]') as HTMLElement;
+    fireEvent.click(within(firstRow).getByRole('button', { name: '回复' }));
     expect(onReplyToMessage).toHaveBeenCalledWith({
       message_id: 'msg_1',
       role: 'user',
       excerpt: '这周六去看展',
     });
+  });
+});
+
+describe('Wave 2 UI — delivery groups, plan checklist footprint & request detail', () => {
+  beforeEach(() => {
+    HTMLDialogElement.prototype.showModal = function showModalStub(this: HTMLDialogElement) {
+      this.setAttribute('open', '');
+    };
+    HTMLDialogElement.prototype.close = function closeStub(this: HTMLDialogElement) {
+      this.removeAttribute('open');
+    };
+    Element.prototype.scrollIntoView = vi.fn();
+    vi.spyOn(ailoraApi, 'getLibraryPreview').mockRejectedValue(new Error('offline'));
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  function deliveryItems(count: number, workerLabel?: string) {
+    return Array.from({ length: count }, (_, idx) => ({
+      library_item_id: `lib_${idx + 1}`,
+      title: `文档${idx + 1}.md`,
+      kind: 'markdown',
+      mime_type: 'text/markdown',
+      bytes: 128 + idx,
+      ...(workerLabel ? { worker_label: workerLabel } : {}),
+    }));
+  }
+
+  function renderDeliveryMessage(items: ReturnType<typeof deliveryItems>) {
+    const copy = getCopy('zh-CN');
+    const message = {
+      id: 'msg_delivery',
+      thread_id: 'thread_main',
+      role: 'ailora' as const,
+      content_json: JSON.stringify({
+        text: '写好了，都放在下面。',
+        // Legacy attachments mirror the same items; UI must not render duplicates.
+        attachments: items.map((it) => ({
+          library_item_id: it.library_item_id,
+          title: it.title,
+          mime_type: it.mime_type ?? 'text/markdown',
+          artifact_kind: it.kind,
+          bytes: it.bytes ?? 0,
+        })),
+        blocks: [
+          {
+            type: 'delivery_group',
+            group_id: 'dg_test',
+            run_id: 'run_1',
+            items,
+          },
+        ],
+      }),
+      client_mutation_id: null,
+      run_id: 'run_1',
+      unread: 0,
+      created_at: '2026-12-14T08:00:00.000Z',
+    };
+    return render(
+      <ChatStream
+        threadId="thread_main"
+        messages={[message]}
+        streamingText={null}
+        copy={copy}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        chapterDate="十二月十四日"
+        onResolveChoice={() => undefined}
+        onApproveSlip={() => undefined}
+        onSelectThemeFromSlip={() => undefined}
+      />,
+    );
+  }
+
+  it('renders 1 full card and 2-3 independent cards without duplicating legacy attachments', () => {
+    const single = renderDeliveryMessage(deliveryItems(1));
+    expect(single.container.querySelectorAll('.deliverable-doc-card')).toHaveLength(1);
+    cleanup();
+
+    const pair = deliveryItems(2, 'Ailora');
+    const two = renderDeliveryMessage(pair);
+    expect(two.container.querySelectorAll('.deliverable-doc-card')).toHaveLength(2);
+    expect(two.container.querySelector('.delivery-group-grid')?.getAttribute('data-count')).toBe(
+      '2',
+    );
+    expect(screen.queryByRole('button', { name: /查看全部/ })).toBeNull();
+    cleanup();
+
+    const three = renderDeliveryMessage(deliveryItems(3));
+    expect(three.container.querySelectorAll('.deliverable-doc-card')).toHaveLength(3);
+    expect(screen.queryByRole('button', { name: /查看全部/ })).toBeNull();
+  });
+
+  it('collapses 4+ deliverables to the first three cards with a “还有 N 份 · 查看全部” overlay and worker groups', () => {
+    const mixed = [
+      ...deliveryItems(2, 'Ailora').map((it, i) => ({ ...it, library_item_id: `a_${i}` })),
+      ...deliveryItems(6, '子智能体·插画').map((it, i) => ({
+        ...it,
+        library_item_id: `b_${i}`,
+      })),
+    ];
+    const rendered = renderDeliveryMessage(mixed);
+    expect(rendered.container.querySelectorAll('.deliverable-doc-card')).toHaveLength(3);
+    const moreBtn = screen.getByRole('button', { name: '还有 5 份 · 查看全部' });
+    fireEvent.click(moreBtn);
+    const overlay = screen.getByRole('dialog', { name: '全部成果' });
+    expect(within(overlay).getAllByText('Ailora').length).toBeGreaterThanOrEqual(1);
+    expect(within(overlay).getAllByText('子智能体·插画').length).toBeGreaterThanOrEqual(1);
+    expect(overlay.querySelectorAll('.deliverable-doc-card')).toHaveLength(8);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: '全部成果' })).toBeNull();
+  });
+
+  it('renders the plan checklist with expandable evidence and worker groups, falling back for old runs', () => {
+    const copy = getCopy('zh-CN');
+    const detail = {
+      run: {
+        id: 'run_plan',
+        thread_id: 'thread_main',
+        title: '三份 Markdown 文档：春、夏、秋',
+        mode: 'react',
+        status: 'running',
+        current_round: 1,
+        max_rounds: 12,
+        created_at: '2026-12-14T08:00:00.000Z',
+        updated_at: '2026-12-14T08:05:00.000Z',
+        completed_at: null,
+      },
+      steps: [],
+      child_runs: [],
+      deliverables: [],
+      footprint: {
+        run_id: 'run_plan',
+        status: 'running',
+        has_plan: true,
+        plan_version: 1,
+        acceptance_status: 'unknown',
+        worker: {
+          id: 'run_plan',
+          label: 'Ailora',
+          role: 'lead',
+          run_id: 'run_plan',
+          status: 'running',
+          title: '三份 Markdown 文档',
+        },
+        plan: {
+          total: 5,
+          done: 1,
+          running: 1,
+          failed: 0,
+          blocked: 0,
+          skipped: 0,
+          pending: 3,
+          current_step_id: 'ps_2',
+          current_step_title: '写完春篇',
+          percent: 20,
+        },
+        steps: [
+          {
+            id: 'ps_1',
+            seq: 0,
+            title: '拟出三份文档的题纲',
+            summary: '确定春夏秋三篇的角度',
+            status: 'done',
+            raw_status: 'done',
+            acceptance_criterion: null,
+            started_at: '2026-12-14T08:00:00.000Z',
+            finished_at: '2026-12-14T08:01:00.000Z',
+            updated_at: '2026-12-14T08:01:00.000Z',
+            worker_id: 'run_plan',
+            evidence: [],
+          },
+          {
+            id: 'ps_2',
+            seq: 1,
+            title: '写完春篇',
+            summary: '写出春篇正文',
+            status: 'running',
+            raw_status: 'running',
+            acceptance_criterion: '正文完整并保存',
+            started_at: '2026-12-14T08:01:00.000Z',
+            finished_at: null,
+            updated_at: '2026-12-14T08:02:00.000Z',
+            worker_id: 'run_plan',
+            evidence: [
+              {
+                id: 'ev_1',
+                step_index: 0,
+                name: '写入《春.md》',
+                capability: 'worker.write',
+                tool_name: 'write',
+                status: 'succeeded',
+                detail_md: '正文已写入《春.md》并收进收藏。',
+                started_at: '2026-12-14T08:01:30.000Z',
+                finished_at: '2026-12-14T08:02:00.000Z',
+                worker_id: 'run_plan',
+                worker_label: 'Ailora',
+                approval_state: null,
+                output_ref: '春.md',
+              },
+            ],
+          },
+          {
+            id: 'ps_3',
+            seq: 2,
+            title: '写完夏篇',
+            summary: null,
+            status: 'pending',
+            raw_status: 'pending',
+            acceptance_criterion: null,
+            started_at: null,
+            finished_at: null,
+            updated_at: '2026-12-14T08:00:00.000Z',
+            worker_id: 'run_plan',
+            evidence: [],
+          },
+          {
+            id: 'ps_4',
+            seq: 3,
+            title: '写完秋篇',
+            summary: null,
+            status: 'pending',
+            raw_status: 'pending',
+            acceptance_criterion: null,
+            started_at: null,
+            finished_at: null,
+            updated_at: '2026-12-14T08:00:00.000Z',
+            worker_id: 'run_plan',
+            evidence: [],
+          },
+          {
+            id: 'ps_5',
+            seq: 4,
+            title: '核对并收进收藏',
+            summary: null,
+            status: 'pending',
+            raw_status: 'pending',
+            acceptance_criterion: null,
+            started_at: null,
+            finished_at: null,
+            updated_at: '2026-12-14T08:00:00.000Z',
+            worker_id: 'run_plan',
+            evidence: [],
+          },
+        ],
+        workers: [
+          {
+            id: 'run_plan',
+            label: 'Ailora',
+            role: 'lead',
+            run_id: 'run_plan',
+            status: 'running',
+            title: '三份文档',
+          },
+          {
+            id: 'child_1',
+            label: '子智能体·校对',
+            role: 'subagent',
+            run_id: 'child_1',
+            status: 'completed',
+            title: '校对',
+          },
+        ],
+        child_runs: [
+          {
+            run_id: 'child_1',
+            title: '校对',
+            status: 'completed',
+            worker: {
+              id: 'child_1',
+              label: '子智能体·校对',
+              role: 'subagent',
+              run_id: 'child_1',
+              status: 'completed',
+              title: '校对',
+            },
+            plan: {
+              total: 1,
+              done: 1,
+              running: 0,
+              failed: 0,
+              blocked: 0,
+              skipped: 0,
+              pending: 0,
+              current_step_id: null,
+              current_step_title: null,
+              percent: 100,
+            },
+            has_plan: true,
+            steps: [
+              {
+                id: 'cps_1',
+                seq: 0,
+                title: '核对三份文稿错别字',
+                summary: '逐字校对',
+                status: 'done',
+                raw_status: 'done',
+                acceptance_criterion: null,
+                started_at: '2026-12-14T08:02:00.000Z',
+                finished_at: '2026-12-14T08:03:00.000Z',
+                updated_at: '2026-12-14T08:03:00.000Z',
+                worker_id: 'child_1',
+                evidence: [],
+              },
+            ],
+            evidence: [],
+          },
+        ],
+        legacy_steps: [],
+      },
+    } as unknown as RunDetailPayload;
+
+    const rendered = render(
+      <FootprintDetailDialog
+        open
+        detail={detail}
+        displayName="Ailora"
+        copy={copy}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        onClose={() => undefined}
+        onStopRun={() => undefined}
+      />,
+    );
+    const dialog = rendered.container.querySelector('dialog') as HTMLDialogElement;
+    for (const title of [
+      '拟出三份文档的题纲',
+      '写完春篇',
+      '写完夏篇',
+      '写完秋篇',
+      '核对并收进收藏',
+    ]) {
+      expect(within(dialog).getAllByText(title).length).toBeGreaterThanOrEqual(1);
+    }
+    expect(within(dialog).getAllByText('子智能体·校对').length).toBeGreaterThanOrEqual(1);
+    expect(within(dialog).getAllByText('核对三份文稿错别字').length).toBeGreaterThanOrEqual(1);
+    expect(within(dialog).getByText(/正文完整并保存/)).toBeTruthy();
+    expect(within(dialog).getByText(/已办 1\/5 步/)).toBeTruthy();
+    // Evidence collapses by default and expands on click.
+    expect(within(dialog).queryByText('正文已写入《春.md》并收进收藏。')).toBeNull();
+    fireEvent.click(within(dialog).getByText('写入《春.md》').closest('button')!);
+    expect(within(dialog).getByText('正文已写入《春.md》并收进收藏。')).toBeTruthy();
+    cleanup();
+
+    const legacyDetail = {
+      run: {
+        ...detail.run,
+        id: 'run_legacy',
+        title: '旧任务',
+        status: 'completed',
+      },
+      steps: [
+        {
+          id: 'old_step_1',
+          run_id: 'run_legacy',
+          step_index: 0,
+          name: '旧的执行步骤',
+          capability: 'worker.write',
+          status: 'succeeded',
+          error_code: null,
+          detail_md: '旧任务的原始记录',
+          started_at: '2026-12-14T08:00:00.000Z',
+          finished_at: '2026-12-14T08:01:00.000Z',
+        },
+      ],
+      child_runs: [],
+      deliverables: [],
+    } as unknown as RunDetailPayload;
+    const legacy = render(
+      <FootprintDetailDialog
+        open
+        detail={legacyDetail}
+        displayName="Ailora"
+        copy={copy}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        onClose={() => undefined}
+        onStopRun={() => undefined}
+      />,
+    );
+    const legacyDialog = legacy.container.querySelector('dialog') as HTMLDialogElement;
+    expect(within(legacyDialog).getByText('执行记录')).toBeTruthy();
+    expect(within(legacyDialog).getByText('旧的执行步骤')).toBeTruthy();
+  });
+
+  it('renders request detail with chosen answers and proposal approve/reject actions', () => {
+    const copy = getCopy('zh-CN');
+    const baseDetail = {
+      id: 'msg_req_card',
+      source_kind: 'card' as const,
+      title: '挑一盏灯',
+      subtitle: '今晚想用哪盏灯？',
+      status: 'answered' as const,
+      thread_id: 'thread_main',
+      message_id: 'msg_req_card',
+      expires_at: null,
+      created_at: '2026-12-14T08:00:00.000Z',
+      decided_at: '2026-12-14T08:05:00.000Z',
+      questions: [
+        {
+          id: 'q1',
+          prompt: '今晚想用哪盏灯？',
+          kind: 'single_select' as const,
+          required: true,
+          options: [
+            { id: 'warm', label: '暖黄纸灯' },
+            { id: 'white', label: '素白台灯' },
+          ],
+        },
+      ],
+      answers: { q1: 'warm' },
+      approval: null,
+      proposal: null,
+      run: { id: 'run_1', title: '整理灯册', status: 'completed' },
+      thread: { id: 'thread_main', title: 'Ailora' },
+    };
+    const qRender = render(
+      <RequestDetailDialog
+        open
+        detail={baseDetail}
+        loading={false}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        copy={copy}
+        onClose={() => undefined}
+        onOpenRun={() => undefined}
+      />,
+    );
+    const qDialog = qRender.container.querySelector('dialog') as HTMLDialogElement;
+    expect(within(qDialog).getAllByText('今晚想用哪盏灯？').length).toBeGreaterThanOrEqual(1);
+    const options = qDialog.querySelectorAll('li[data-selected]');
+    expect(options).toHaveLength(2);
+    expect(options[0]?.getAttribute('data-selected')).toBe('true');
+    expect(options[1]?.getAttribute('data-selected')).toBe('false');
+    expect(within(qDialog).getByText('关联的事情')).toBeTruthy();
+    cleanup();
+
+    const onDecideProposal = vi.fn(async () => undefined);
+    const proposalRender = render(
+      <RequestDetailDialog
+        open
+        detail={{
+          ...baseDetail,
+          id: 'pp_1',
+          source_kind: 'proposal',
+          title: '关于「心性」的一处修改提议',
+          subtitle: '最近聊天里希望我多一点玩笑',
+          status: 'pending',
+          decided_at: null,
+          questions: [],
+          answers: null,
+          proposal: {
+            id: 'pp_1',
+            doc_key: 'SOUL.md',
+            base_sha256: 'abc',
+            proposed_content_md: '# 心性',
+            diff_md: '- 静水流深\n+ 静水流深，偶尔也添一点俏皮。',
+            reason_md: '最近聊天里希望我多一点玩笑',
+            status: 'pending',
+            decided_at: null,
+          },
+        }}
+        loading={false}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        copy={copy}
+        onClose={() => undefined}
+        onDecideProposal={onDecideProposal}
+      />,
+    );
+    const pDialog = proposalRender.container.querySelector('dialog') as HTMLDialogElement;
+    expect(within(pDialog).getByText(/^关于「心性」的修改$/)).toBeTruthy();
+    fireEvent.click(within(pDialog).getByRole('button', { name: '同意修改' }));
+    expect(onDecideProposal).toHaveBeenCalledWith('pp_1', 'approve');
+    fireEvent.click(within(pDialog).getByRole('button', { name: '暂不改动' }));
+    expect(onDecideProposal).toHaveBeenCalledWith('pp_1', 'reject');
   });
 });

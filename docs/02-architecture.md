@@ -98,20 +98,23 @@
   - **Post-turn validator**: a reply that claims completion without a matching successful tool in the same turn is replaced (after one corrective retry) by an honest not-done reply.
 
 ### 3.2 Orchestrator (`src/orchestrator/`)
-- Owns `runs`, `run_steps`, `run_checkpoints`, `run_context`, `run_incidents`, and `routines`.
+- Owns `runs`, `run_plan_steps`, `run_steps`, `run_checkpoints`, `run_context`, `run_incidents`, and `routines`.
+- **Plan state machine (`db/plan-store.ts`)**: `update_plan` proposals replace steps or advance the current pointer; the model never writes arbitrary terminal statuses. Orchestrator transitions finalize plan steps on completion/cancel/failure, and record `runs.acceptance_status`. `run_steps` rows link to `run_plan_steps` via `plan_step_id` with `worker_id` / `tool_name` / `approval_state` / `output_ref`.
+- **Worker attribution**: every Run carries `worker_id`, `worker_label`, and `worker_role` (`lead` / `subagent` / `scheduled` / `sop`); subagents spawned through `spawn_subagent` get their own plan/evidence worker group.
 - **SOP/DAG runner**: typed pipelines (`sop.digest.daily`, `sop.review.weekly`, `sop.library.triage`) with human gates and a bounded-exploration fallback.
 - **Bounded ReAct loop**: `max_rounds`, `max_cost_usd`, `timeout_ms: 60m`.
 - **Watchdogs**: zero-LLM heartbeats, hard timeouts, budget ceilings, incident breaker (`max_reopens = 3`); strictly read-only.
-- **Handoff**: `onBeforePostRunReply` routes worker results back into the originating thread with attachments/deliverables; routine runs respect quiet hours and `[NO_REPLY]`.
+- **Handoff**: `onBeforePostRunReply` routes worker results back into the originating thread with a unified `content_blocks` payload: board previews plus **one `delivery_group` block** aggregating deliverables across the run tree (with `worker_label` per item); legacy `attachments` stay mirrored for older clients. Routine runs respect quiet hours and `[NO_REPLY]`.
 
 ### 3.3 Worker (`src/worker/`)
-- **12 universal tools**: `read`, `write`, `edit`, `bash`, `glob`, `grep`, `list`, `fetch`, `browser`, `spawn`, `finish`, `board`.
+- **Core tools**: the 12 universal tools (`read`, `write`, `edit`, `shell`, `glob`, `grep`, `list`, `web_fetch`, `web_search`, `browser`, `mcp_call`, `spawn_subagent`) plus `update_plan`, `ask_user`, and `finish`.
+- **Plan tool**: `update_plan({ steps?, advance_to?, complete_current? })` publishes/advances the user-facing checklist; steps are stored by `plan-store` with Orchestrator-owned statuses (`pending|running|done|failed|blocked|skipped`).
 - **Safety**: `write` refuses to overwrite an existing file that was not read in this run; `edit` requires a fresh read hash and rejects stale hashes; multi-hunk edits apply atomically or roll back.
 - **Skills**: `skill-catalog.ts` indexes bundled and `workspace/custom-skills/` `SKILL.md` bundles in a compact prefix and exposes `read_skill` on demand.
-- **Deliverables**: `finish.deliverable_paths` / `publish_to_collection` publish files into `library_items`; the reply attaches library items, board previews, and `.deliverable-doc-card` metadata.
+- **Deliverables**: `finish.deliverable_paths` / `publish_to_collection` publish files into `library_items`; the reply carries board previews and one `delivery_group` block.
 
 ### 3.4 Watch (`src/watch/`)
-- Read-only observer: acceptance inspection (`inspectAcceptance`), footprint/step projection, goal progress.
+- Read-only observer: acceptance inspection (`inspectAcceptance`), footprint/step projection (`plan-projection.ts`: projects `run_plan_steps`, evidence links, worker groups, maps `awaiting_approval` running steps to `blocked`, and returns `has_plan: false` for legacy runs), goal progress.
 - May import only `db`, `llm`, `config`, `protocol`; never mutates runs or contacts the user.
 
 ### 3.5 Capabilities (`src/capabilities/`)

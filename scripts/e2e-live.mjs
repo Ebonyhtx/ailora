@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-/* global document, DataTransfer, ClipboardEvent */
+/* global document, window, getComputedStyle, DataTransfer, ClipboardEvent */
 /**
  * Ailora Automated End-to-End Scenario & Visual Verification Harness.
  *
  * Boots an isolated `apps/server/dist/main.js` instance serving `apps/web/dist`,
- * drives Chromium via `playwright-core` through real-user scenarios (S01-S11),
+ * drives Chromium via `playwright-core` through real-user scenarios (S01-S12),
  * checks DOM integrity (bubble non-overlap, mobile overflow, sandboxed iframe),
  * captures screenshots, and writes structured JSON + Markdown reports.
  */
@@ -1406,23 +1406,74 @@ async function main() {
           throw new Error('Mouse long-press must not open the touch message menu');
         }
       }
+      const lastUserRow = page.locator('.bubble-row[data-role="user"]').last();
+      // Desktop right-click must NOT be hijacked: native browser menu stays available for
+      // cross-bubble text selection copy.
+      await page.evaluate(() => {
+        window.__ailoraCtxPrevented = null;
+        const rows = document.querySelectorAll('.bubble-row[data-role="user"] .bubble-paper');
+        const target = rows[rows.length - 1];
+        target?.addEventListener(
+          'contextmenu',
+          (event) => {
+            window.__ailoraCtxPrevented = event.defaultPrevented;
+          },
+          { once: true },
+        );
+      });
       await bubble.click({ button: 'right' });
       await page.waitForTimeout(220);
-      if ((await bubble.getAttribute('data-menu-target')) !== 'true') {
-        throw new Error('Right-clicked bubble was not highlighted as the menu target');
+      const ctxPrevented = await page.evaluate(() => window.__ailoraCtxPrevented);
+      if (ctxPrevented !== false) {
+        throw new Error(`Desktop right-click contextmenu was prevented (${String(ctxPrevented)})`);
       }
-      const menu = page.locator('.message-menu');
-      if ((await menu.count()) === 0) {
-        throw new Error('Right-click on a message did not open the copy/reply menu');
+      if ((await page.locator('.message-menu').count()) > 0) {
+        throw new Error('Desktop right-click must not open the custom touch menu');
       }
-      await page.screenshot({ path: join(screenshotsDir, 'S11-03-message-menu.png') });
-      await menu.getByRole('menuitem', { name: '回复' }).click();
+      if ((await bubble.getAttribute('data-menu-target')) === 'true') {
+        throw new Error('Desktop right-click must not mark a custom menu target');
+      }
+
+      // Hover action bar hides while a text selection is active, then reveals on hover.
+      await lastUserRow.hover();
+      const hoverReplyBtn = lastUserRow
+        .locator('.bubble-actions button[aria-label="回复"]')
+        .first();
+      await hoverReplyBtn.waitFor({ state: 'visible', timeout: 4_000 });
+      await page.waitForTimeout(180);
+      await page.evaluate(() => {
+        const rows = document.querySelectorAll('.bubble-row[data-role="user"] .bubble-paper');
+        const target = rows[rows.length - 1];
+        if (!target) return;
+        const range = document.createRange();
+        range.selectNodeContents(target);
+        const selection = window.getSelection();
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+        document.dispatchEvent(new Event('selectionchange'));
+      });
+      await page.waitForTimeout(140);
+      const hiddenOpacity = await lastUserRow
+        .locator('.bubble-actions')
+        .first()
+        .evaluate((el) => getComputedStyle(el).opacity);
+      if (hiddenOpacity !== '0') {
+        throw new Error(`Hover action bar must hide during selection (opacity=${hiddenOpacity})`);
+      }
+      await page.evaluate(() => {
+        window.getSelection()?.removeAllRanges();
+        document.dispatchEvent(new Event('selectionchange'));
+      });
+      await lastUserRow.hover();
+      await page.waitForTimeout(180);
+      await page.screenshot({ path: join(screenshotsDir, 'S11-03-bubble-actions.png') });
+      await hoverReplyBtn.click();
       await page.waitForTimeout(220);
       if ((await page.locator('.composer-pill .composer-quote').count()) === 0) {
-        throw new Error('Reply menu action did not seed the in-composer quote block');
+        throw new Error('Hover reply action did not seed the in-composer quote block');
       }
       await page.screenshot({ path: join(screenshotsDir, 'S11-04-composer-reply-quote.png') });
-      return { token: true, menu: true, quote: true };
+      return { token: true, nativeContextMenu: true, hoverActions: true, quote: true };
     });
 
     // S12: Collection image naming, no image type icon, viewer fills the reading area

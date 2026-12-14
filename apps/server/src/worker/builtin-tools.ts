@@ -16,7 +16,7 @@ import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 import { InteractionQuestionSchema } from '@ailora/protocol';
 import { guessMimeType, isBlockedFsPath, resolveSafeDataPath } from '../config/workspace-fs.js';
-import { appendAuditLog, withImmediateTx } from '../db/index.js';
+import { appendAuditLog, applyWorkerPlanUpdate, withImmediateTx } from '../db/index.js';
 import type { WorkerDeliverable, WorkerExecutionContext, WorkerTaskSpec } from './adapter.js';
 import { readSkillFullText, saveCustomSkillPlaybook } from './skill-catalog.js';
 import { spillLargeToolOutput } from './tool-contracts.js';
@@ -1330,6 +1330,65 @@ export function createBuiltinWorkerTools(
           background_result: `<background-result status="${child.status}" run_id="${child.runId}" />`,
           run_id: child.runId,
         };
+      },
+    }),
+
+    update_plan: tool({
+      description:
+        'Publish or advance the user-facing checklist for this task. Call once near the start with a short ordered `steps` list (3-7 concrete outcomes), then call with `complete_current: true` and/or `advance_to` as work progresses. The checklist is shown in the user Footprint panel; it is not a substitute for actually doing the work.',
+      inputSchema: z.object({
+        steps: z
+          .array(
+            z.object({
+              title: z.string().min(1).max(120),
+              summary: z.string().max(500).optional(),
+              acceptance_criterion: z.string().max(300).optional(),
+            }),
+          )
+          .min(1)
+          .max(20)
+          .optional(),
+        advance_to: z.string().min(1).max(120).optional(),
+        complete_current: z.boolean().optional(),
+      }),
+      execute: async ({ steps, advance_to, complete_current }) => {
+        try {
+          const res = applyWorkerPlanUpdate(ctx.db, {
+            runId: spec.runId,
+            workerId: ctx.workerId,
+            input: {
+              ...(steps !== undefined
+                ? {
+                    steps: steps.map((step) => ({
+                      title: step.title,
+                      ...(step.summary ? { summary: step.summary } : {}),
+                      ...(step.acceptance_criterion
+                        ? { acceptance_criterion: step.acceptance_criterion }
+                        : {}),
+                    })),
+                  }
+                : {}),
+              ...(advance_to !== undefined ? { advance_to } : {}),
+              ...(complete_current !== undefined ? { complete_current } : {}),
+            },
+          });
+          ctx.deskBridge?.flushEvents();
+          return {
+            ok: true,
+            plan_version: res.plan_version,
+            steps: res.steps.map((s) => ({
+              id: s.id,
+              seq: s.seq + 1,
+              title: s.title,
+              status: s.status,
+            })),
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
       },
     }),
 

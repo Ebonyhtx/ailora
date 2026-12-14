@@ -76,6 +76,9 @@ export const SpawnRunCommandSchema = z
       })
       .strict(),
     input_refs: z.array(z.string().min(1)),
+    worker_id: z.string().min(1).max(120).optional(),
+    worker_label: z.string().min(1).max(120).optional(),
+    worker_role: z.enum(['lead', 'subagent', 'scheduled', 'sop']).optional(),
   })
   .strict()
   .superRefine((val, ctx) => {

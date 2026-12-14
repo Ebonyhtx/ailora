@@ -111,6 +111,29 @@ export const ContentBlockSchema = z.discriminatedUnion('type', [
       snippet: z.string().max(400).optional(),
     })
     .strict(),
+  z
+    .object({
+      type: z.literal('delivery_group'),
+      group_id: z.string().min(1).max(128),
+      run_id: z.string().min(1).max(128),
+      items: z
+        .array(
+          z
+            .object({
+              library_item_id: z.string().min(1).max(128),
+              board_id: z.string().min(1).max(128).optional(),
+              title: z.string().min(1).max(200),
+              kind: z.string().min(1).max(80),
+              mime_type: z.string().max(120).optional(),
+              bytes: z.number().int().nonnegative().optional(),
+              worker_label: z.string().max(120).optional(),
+            })
+            .strict(),
+        )
+        .min(1)
+        .max(100),
+    })
+    .strict(),
 ]);
 
 export type ContentBlock = z.infer<typeof ContentBlockSchema>;
@@ -179,6 +202,14 @@ export const WorkerAdapterKindSchema = z.enum([
   'http_agent',
 ]);
 export type WorkerAdapterKind = z.infer<typeof WorkerAdapterKindSchema>;
+
+export const WORKER_ADAPTER_LABELS: Readonly<Record<WorkerAdapterKind, string>> = {
+  builtin: 'Ailora',
+  codex: 'Codex',
+  claude_code: 'Claude Code',
+  acp: 'ACP Agent',
+  http_agent: 'HTTP Agent',
+};
 
 export const PersonalVaultItemSchema = z
   .object({

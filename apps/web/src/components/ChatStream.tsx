@@ -5,12 +5,14 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Copy,
   ExternalLink,
   FileSpreadsheet,
   FileText,
   Film,
   LayoutGrid,
   Presentation,
+  Reply,
   Volume2,
   X,
 } from 'lucide-react';
@@ -78,6 +80,28 @@ interface LightboxGalleryState {
     readonly caption?: string | undefined;
   }[];
   readonly index: number;
+}
+
+type DeliveryGroupBlock = Extract<ContentBlock, { type: 'delivery_group' }>;
+type DeliveryGroupItem = DeliveryGroupBlock['items'][number];
+
+interface WorkerDeliveryGroup {
+  readonly label: string;
+  readonly items: readonly DeliveryGroupItem[];
+}
+
+function groupDeliveryItemsByWorker(items: readonly DeliveryGroupItem[]): WorkerDeliveryGroup[] {
+  const groups = new Map<string, { label: string; items: DeliveryGroupItem[] }>();
+  for (const item of items) {
+    const key = item.worker_label?.trim() ?? '';
+    const existing = groups.get(key);
+    if (existing) {
+      existing.items.push(item);
+    } else {
+      groups.set(key, { label: key, items: [item] });
+    }
+  }
+  return [...groups.values()];
 }
 
 function classifyAttachmentVisualKind(
@@ -773,6 +797,11 @@ export function ChatStream({
   const [otherDrafts, setOtherDrafts] = useState<Record<string, Record<string, string>>>({});
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [lightbox, setLightbox] = useState<LightboxGalleryState | null>(null);
+  const [deliveryOverlay, setDeliveryOverlay] = useState<{
+    readonly groupId: string;
+    readonly items: readonly DeliveryGroupItem[];
+  } | null>(null);
+  const [selectionActive, setSelectionActive] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [messageMenu, setMessageMenu] = useState<{
     readonly text: string;
@@ -816,6 +845,25 @@ export function ChatStream({
     const id = window.setInterval(() => setNowMs(Date.now()), 5_000);
     return () => window.clearInterval(id);
   }, []);
+
+  useEffect(() => {
+    const onSelectionChange = () => {
+      const sel = window.getSelection();
+      const text = sel && !sel.isCollapsed ? sel.toString().trim() : '';
+      setSelectionActive(Boolean(text));
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => document.removeEventListener('selectionchange', onSelectionChange);
+  }, []);
+
+  useEffect(() => {
+    if (!deliveryOverlay) return;
+    const onKey = (evt: KeyboardEvent) => {
+      if (evt.key === 'Escape') setDeliveryOverlay(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [deliveryOverlay]);
 
   useEffect(() => {
     if (!lightbox) return;
@@ -1154,6 +1202,56 @@ export function ChatStream({
               setLightbox({ items: [{ url: imgUrl, label }], index: 0 })
             }
           />
+        );
+      }
+      case 'delivery_group': {
+        const allItems = block.items;
+        const previewItems = allItems.length > 3 ? allItems.slice(0, 3) : allItems;
+        const previewGroups = groupDeliveryItemsByWorker(previewItems);
+        const showWorkerHeaders = previewGroups.length > 1;
+        const renderCard = (item: DeliveryGroupItem, keySuffix: string) => (
+          <InlineStreamFileCard
+            key={`${item.library_item_id}-${keySuffix}`}
+            title={item.title}
+            mimeType={item.mime_type ?? ''}
+            bytes={item.bytes}
+            libraryItemId={item.library_item_id}
+            locale={locale}
+            onOpenAttachment={onOpenAttachment}
+            onOpenImageLightbox={(imgUrl, label) =>
+              setLightbox({ items: [{ url: imgUrl, label }], index: 0 })
+            }
+          />
+        );
+        return (
+          <div key={`blk-${idx}`} className="delivery-group" data-group-id={block.group_id}>
+            {previewGroups.map((group, groupIdx) => (
+              <section
+                key={`${group.label || 'root'}-${groupIdx}`}
+                className="delivery-group-section"
+              >
+                {showWorkerHeaders ? (
+                  <div className="delivery-group-worker-label">{group.label || 'Ailora'}</div>
+                ) : null}
+                <div className="delivery-group-grid" data-count={group.items.length}>
+                  {group.items.map((item, itemIdx) =>
+                    renderCard(item, `preview-${groupIdx}-${itemIdx}`),
+                  )}
+                </div>
+              </section>
+            ))}
+            {allItems.length > 3 ? (
+              <button
+                type="button"
+                className="delivery-group-more-btn"
+                onClick={() => setDeliveryOverlay({ groupId: block.group_id, items: allItems })}
+              >
+                {locale === 'en-US'
+                  ? `${allItems.length - 3} more · View all`
+                  : `还有 ${allItems.length - 3} 份 · 查看全部`}
+              </button>
+            ) : null}
+          </div>
         );
       }
       case 'board_preview':
@@ -1729,11 +1827,16 @@ export function ChatStream({
       );
     }
 
-    const attachments = parsed.attachments ?? [];
-    const refs = parsed.refs ?? [];
     const blocks = parsed.blocks ?? [];
+    const hasDeliveryGroup = blocks.some((blk) => blk.type === 'delivery_group');
+    // When a delivery_group block is present it is the single canonical renderer for files;
+    // legacy attachments mirror the same items for older clients and must not duplicate here.
+    const attachments = hasDeliveryGroup ? [] : (parsed.attachments ?? []);
+    const refs = parsed.refs ?? [];
+    const bubbleText = (parsed.text ?? '').trim();
+    const canHoverAct = bubbleText.length > 0 && (msg.role === 'user' || msg.role === 'ailora');
 
-    /* Pure serif dialogue bubble: zero per-message avatars, copy buttons, or timestamps */
+    /* Pure serif dialogue bubble: zero per-message avatars or timestamps */
     const rowKey = msg.client_mutation_id || msg.id;
     return (
       <div
@@ -1749,80 +1852,91 @@ export function ChatStream({
           data-menu-active={messageMenu?.messageId === msg.id ? 'true' : undefined}
           data-highlighted={highlightedMessageId === msg.id ? 'true' : undefined}
         >
-          <div
-            className="bubble-paper"
-            data-menu-target={messageMenu?.messageId === msg.id ? 'true' : undefined}
-            onContextMenu={(e) => {
-              const target = e.target as HTMLElement | null;
-              if (target?.closest('a,button')) return;
-              e.preventDefault();
-              openMessageMenu(
-                msg,
-                parsed,
-                (e.currentTarget as HTMLElement).getBoundingClientRect(),
-              );
-            }}
-            onPointerDown={(e) => {
-              // Mouse devices use right-click; long-press is reserved for touch/pen only,
-              // so dragging across bubbles stays a normal text selection.
-              if (e.pointerType === 'mouse') return;
-              const target = e.target as HTMLElement | null;
-              if (target?.closest('a,button')) return;
-              const start = { x: e.clientX, y: e.clientY };
-              longPressStartRef.current = start;
-              if (longPressTimerRef.current !== null) {
-                window.clearTimeout(longPressTimerRef.current);
-              }
-              longPressTimerRef.current = window.setTimeout(() => {
-                longPressTimerRef.current = null;
-                openMessageMenu(
-                  msg,
-                  parsed,
-                  (e.currentTarget as HTMLElement).getBoundingClientRect(),
-                );
-              }, 480);
-            }}
-            onPointerMove={(e) => {
-              const start = longPressStartRef.current;
-              if (!start) return;
-              if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8) clearLongPress();
-            }}
-            onPointerUp={clearLongPress}
-            onPointerCancel={clearLongPress}
-          >
-            {parsed.quote ? (
-              <div className="bubble-quote">
-                <span className="bubble-quote-label">
-                  {parsed.quote.role === 'user'
-                    ? copy.composerReplyToMe
-                    : copy.composerReplyToAilora}
-                </span>
-                <span className="bubble-quote-text">{parsed.quote.excerpt}</span>
-              </div>
-            ) : null}
-            {refs.length > 0 ? (
-              <div className="bubble-refs-strip">
-                {refs.map((ref) => {
-                  if (ref.kind === 'snippet') {
-                    const excerpt = (ref.content ?? ref.title).replace(/\s+/g, ' ').trim();
+          <div className="bubble-wrap">
+            <div
+              className="bubble-paper"
+              data-menu-target={messageMenu?.messageId === msg.id ? 'true' : undefined}
+              onPointerDown={(e) => {
+                // Mouse devices use right-click; long-press is reserved for touch/pen only,
+                // so dragging across bubbles stays a normal text selection.
+                if (e.pointerType === 'mouse') return;
+                const target = e.target as HTMLElement | null;
+                if (target?.closest('a,button')) return;
+                const start = { x: e.clientX, y: e.clientY };
+                longPressStartRef.current = start;
+                if (longPressTimerRef.current !== null) {
+                  window.clearTimeout(longPressTimerRef.current);
+                }
+                longPressTimerRef.current = window.setTimeout(() => {
+                  longPressTimerRef.current = null;
+                  openMessageMenu(
+                    msg,
+                    parsed,
+                    (e.currentTarget as HTMLElement).getBoundingClientRect(),
+                  );
+                }, 480);
+              }}
+              onPointerMove={(e) => {
+                const start = longPressStartRef.current;
+                if (!start) return;
+                if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8) clearLongPress();
+              }}
+              onPointerUp={clearLongPress}
+              onPointerCancel={clearLongPress}
+            >
+              {parsed.quote ? (
+                <div className="bubble-quote">
+                  <span className="bubble-quote-label">
+                    {parsed.quote.role === 'user'
+                      ? copy.composerReplyToMe
+                      : copy.composerReplyToAilora}
+                  </span>
+                  <span className="bubble-quote-text">{parsed.quote.excerpt}</span>
+                </div>
+              ) : null}
+              {refs.length > 0 ? (
+                <div className="bubble-refs-strip">
+                  {refs.map((ref) => {
+                    if (ref.kind === 'snippet') {
+                      const excerpt = (ref.content ?? ref.title).replace(/\s+/g, ' ').trim();
+                      return (
+                        <div key={ref.id} className="bubble-quote w-full">
+                          <span className="bubble-quote-label">{copy.composerRefSnippet}</span>
+                          <span className="bubble-quote-text">
+                            {excerpt.length > 240 ? `${excerpt.slice(0, 240)}…` : excerpt}
+                          </span>
+                        </div>
+                      );
+                    }
+                    const canOpen = Boolean(ref.library_item_id || ref.board_id || ref.url);
+                    if (ref.url && !ref.library_item_id && !ref.board_id) {
+                      return (
+                        <a
+                          key={ref.id}
+                          href={ref.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="bubble-ref-chip"
+                        >
+                          <span className="truncate font-medium">{ref.title}</span>
+                          {ref.subtitle ? (
+                            <span className="truncate max-w-[140px] opacity-75">
+                              · {ref.subtitle}
+                            </span>
+                          ) : null}
+                        </a>
+                      );
+                    }
                     return (
-                      <div key={ref.id} className="bubble-quote w-full">
-                        <span className="bubble-quote-label">{copy.composerRefSnippet}</span>
-                        <span className="bubble-quote-text">
-                          {excerpt.length > 240 ? `${excerpt.slice(0, 240)}…` : excerpt}
-                        </span>
-                      </div>
-                    );
-                  }
-                  const canOpen = Boolean(ref.library_item_id || ref.board_id || ref.url);
-                  if (ref.url && !ref.library_item_id && !ref.board_id) {
-                    return (
-                      <a
+                      <button
                         key={ref.id}
-                        href={ref.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
+                        type="button"
+                        disabled={!canOpen}
                         className="bubble-ref-chip"
+                        onClick={() => {
+                          if (ref.library_item_id) onOpenAttachment?.(ref.library_item_id);
+                          else if (ref.board_id) onOpenBoard?.(ref.board_id);
+                        }}
                       >
                         <span className="truncate font-medium">{ref.title}</span>
                         {ref.subtitle ? (
@@ -1830,57 +1944,70 @@ export function ChatStream({
                             · {ref.subtitle}
                           </span>
                         ) : null}
-                      </a>
+                      </button>
                     );
+                  })}
+                </div>
+              ) : null}
+              {attachments.length > 0 ? (
+                <div
+                  className={
+                    parsed.text || blocks.length > 0
+                      ? 'mb-2.5 flex flex-wrap gap-2'
+                      : 'flex flex-wrap gap-2'
                   }
-                  return (
-                    <button
-                      key={ref.id}
-                      type="button"
-                      disabled={!canOpen}
-                      className="bubble-ref-chip"
-                      onClick={() => {
-                        if (ref.library_item_id) onOpenAttachment?.(ref.library_item_id);
-                        else if (ref.board_id) onOpenBoard?.(ref.board_id);
-                      }}
-                    >
-                      <span className="truncate font-medium">{ref.title}</span>
-                      {ref.subtitle ? (
-                        <span className="truncate max-w-[140px] opacity-75">· {ref.subtitle}</span>
-                      ) : null}
-                    </button>
-                  );
-                })}
-              </div>
-            ) : null}
-            {attachments.length > 0 ? (
-              <div
-                className={
-                  parsed.text || blocks.length > 0
-                    ? 'mb-2.5 flex flex-wrap gap-2'
-                    : 'flex flex-wrap gap-2'
-                }
-              >
-                {attachments.map((att) => (
-                  <InlineStreamFileCard
-                    key={att.library_item_id}
-                    title={att.title}
-                    mimeType={att.mime_type}
-                    bytes={att.bytes}
-                    libraryItemId={att.library_item_id}
-                    locale={locale}
-                    onOpenAttachment={onOpenAttachment}
-                    onOpenImageLightbox={(imgUrl, label) =>
-                      setLightbox({ items: [{ url: imgUrl, label }], index: 0 })
-                    }
-                  />
-                ))}
-              </div>
-            ) : null}
-            {parsed.text ? renderLiteraryMarkdown(parsed.text) : null}
-            {blocks.length > 0 ? (
-              <div className={parsed.text ? 'mt-3 space-y-3' : 'space-y-3'}>
-                {blocks.map((blk, bIdx) => renderContentBlock(blk, bIdx))}
+                >
+                  {attachments.map((att) => (
+                    <InlineStreamFileCard
+                      key={att.library_item_id}
+                      title={att.title}
+                      mimeType={att.mime_type}
+                      bytes={att.bytes}
+                      libraryItemId={att.library_item_id}
+                      locale={locale}
+                      onOpenAttachment={onOpenAttachment}
+                      onOpenImageLightbox={(imgUrl, label) =>
+                        setLightbox({ items: [{ url: imgUrl, label }], index: 0 })
+                      }
+                    />
+                  ))}
+                </div>
+              ) : null}
+              {parsed.text ? renderLiteraryMarkdown(parsed.text) : null}
+              {blocks.length > 0 ? (
+                <div className={parsed.text ? 'mt-3 space-y-3' : 'space-y-3'}>
+                  {blocks.map((blk, bIdx) => renderContentBlock(blk, bIdx))}
+                </div>
+              ) : null}
+            </div>
+            {canHoverAct ? (
+              <div className="bubble-actions" role="group" aria-label={copy.messageMenuCopy}>
+                <button
+                  type="button"
+                  className="bubble-action-btn"
+                  aria-label={copy.messageMenuCopy}
+                  title={copy.messageMenuCopy}
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(bubbleText).catch(() => undefined);
+                  }}
+                >
+                  <Copy size={13} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="bubble-action-btn"
+                  aria-label={copy.messageMenuReply}
+                  title={copy.messageMenuReply}
+                  onClick={() => {
+                    onReplyToMessage?.({
+                      ...(msg.id.startsWith('local_') ? {} : { message_id: msg.id }),
+                      role: msg.role === 'user' ? 'user' : 'ailora',
+                      excerpt: bubbleText.slice(0, 180),
+                    });
+                  }}
+                >
+                  <Reply size={13} aria-hidden="true" />
+                </button>
               </div>
             ) : null}
           </div>
@@ -1904,6 +2031,7 @@ export function ChatStream({
         onScroll={handleScroll}
         className="chat-scroll"
         data-menu-open={messageMenu ? 'true' : undefined}
+        data-selection-active={selectionActive ? 'true' : undefined}
         role="log"
         aria-live="polite"
         aria-label={copy.ribbonDialogue}
@@ -2011,6 +2139,71 @@ export function ChatStream({
           >
             {copy.messageMenuReply}
           </button>
+        </div>
+      ) : null}
+
+      {deliveryOverlay ? (
+        <div
+          className="delivery-group-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label={locale === 'en-US' ? 'All deliverables' : '全部成果'}
+          onClick={() => setDeliveryOverlay(null)}
+        >
+          <div className="delivery-group-overlay-inner" onClick={(e) => e.stopPropagation()}>
+            <div className="delivery-group-overlay-head">
+              <div>
+                <div className="ailora-serif text-base font-medium">
+                  {locale === 'en-US' ? 'All deliverables' : '全部成果'}
+                </div>
+                <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
+                  {locale === 'en-US'
+                    ? `${deliveryOverlay.items.length} items`
+                    : `共 ${deliveryOverlay.items.length} 份`}
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label={copy.closeLabel}
+                onClick={() => setDeliveryOverlay(null)}
+                className="icon-btn min-w-[36px] min-h-[36px]"
+              >
+                <X size={17} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="delivery-group-overlay-list ailora-scroll">
+              {(() => {
+                const groups = groupDeliveryItemsByWorker(deliveryOverlay.items);
+                const showHeaders = groups.length > 1;
+                return groups.map((group, groupIdx) => (
+                  <section
+                    key={`${group.label || 'root'}-${groupIdx}`}
+                    className="delivery-group-section"
+                  >
+                    {showHeaders ? (
+                      <div className="delivery-group-worker-label">{group.label || 'Ailora'}</div>
+                    ) : null}
+                    <div className="delivery-group-grid" data-count={group.items.length}>
+                      {group.items.map((item) => (
+                        <InlineStreamFileCard
+                          key={item.library_item_id}
+                          title={item.title}
+                          mimeType={item.mime_type ?? ''}
+                          bytes={item.bytes}
+                          libraryItemId={item.library_item_id}
+                          locale={locale}
+                          onOpenAttachment={onOpenAttachment}
+                          onOpenImageLightbox={(imgUrl, label) =>
+                            setLightbox({ items: [{ url: imgUrl, label }], index: 0 })
+                          }
+                        />
+                      ))}
+                    </div>
+                  </section>
+                ));
+              })()}
+            </div>
+          </div>
         </div>
       ) : null}
 

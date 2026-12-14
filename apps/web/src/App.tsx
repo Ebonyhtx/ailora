@@ -38,6 +38,7 @@ import type {
   PresetAvatarId,
   ProviderKind,
   ProvidersV2State,
+  RequestDetailPayload,
   RequestEntry,
   RoutineDetailPayload,
   RoutineRecord,
@@ -60,6 +61,7 @@ import { ComposerDock } from './components/ComposerDock.js';
 import {
   CommitmentDetailDialog,
   FootprintDetailDialog,
+  RequestDetailDialog,
   SearchDialog,
   SettingsDialog,
 } from './components/Dialogs.js';
@@ -359,6 +361,10 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [openDocKey, setOpenDocKey] = useState<IdentityDocRecord['doc_key'] | null>(null);
   const [inspectRunDetail, setInspectRunDetail] = useState<RunDetailPayload | null>(null);
+  const [inspectRequestDetail, setInspectRequestDetail] = useState<RequestDetailPayload | null>(
+    null,
+  );
+  const [inspectRequestLoading, setInspectRequestLoading] = useState(false);
   const [inspectRoutineDetail, setInspectRoutineDetail] = useState<RoutineDetailPayload | null>(
     null,
   );
@@ -1703,6 +1709,27 @@ export function App() {
     [handleSelectTheme],
   );
 
+  const handleInspectRequest = useCallback(
+    (requestId: string) => {
+      setInspectRequestLoading(true);
+      setInspectRequestDetail(null);
+      void ailoraApi
+        .getRequestDetail(requestId)
+        .then((detail) => {
+          setInspectRequestDetail(detail);
+        })
+        .catch(() => {
+          showTransientNote(
+            locale === 'en-US' ? 'That request could not be opened.' : '这张请示暂时翻不出来。',
+          );
+        })
+        .finally(() => {
+          setInspectRequestLoading(false);
+        });
+    },
+    [locale, showTransientNote],
+  );
+
   // Jump from CompanionPanel Requests tab -> dialogue message
   const handleJumpToRequestMessage = useCallback(
     (threadId: string, messageId: string) => {
@@ -2047,7 +2074,7 @@ export function App() {
             .then((detail) => setInspectRoutineDetail(detail))
             .catch(() => undefined);
         }}
-        onJumpToRequestMessage={handleJumpToRequestMessage}
+        onInspectRequest={handleInspectRequest}
         onOpenIdentityDoc={(docKey) => setOpenDocKey(docKey)}
       />
 
@@ -2628,6 +2655,8 @@ export function App() {
           setStagedAttachments([]);
           setUsageBreakdown(null);
           setInspectRunDetail(null);
+          setInspectRequestDetail(null);
+          setInspectRequestLoading(false);
           setInspectRoutineDetail(null);
           setActiveBoardId(null);
           setSelectedLibraryItemId(null);
@@ -2666,6 +2695,40 @@ export function App() {
           setSelectedLibraryItemId(null);
           setActiveBoardId(boardId);
           runCalmViewTransition(() => setWorkspaceView('collection'));
+        }}
+      />
+
+      {/* Request Ledger Detail Floating Modal */}
+      <RequestDetailDialog
+        open={inspectRequestDetail !== null || inspectRequestLoading}
+        detail={inspectRequestDetail}
+        loading={inspectRequestLoading}
+        locale={locale}
+        timezone={userState.timezone}
+        copy={copy}
+        onClose={() => {
+          setInspectRequestDetail(null);
+          setInspectRequestLoading(false);
+        }}
+        onJumpToThread={handleJumpToRequestMessage}
+        onOpenRun={(runId) => {
+          setInspectRequestDetail(null);
+          setInspectRequestLoading(false);
+          void ailoraApi
+            .getRunDetails(runId)
+            .then((detail) => setInspectRunDetail(detail))
+            .catch(() => undefined);
+        }}
+        onDecideProposal={async (proposalId, decision) => {
+          await ailoraApi.decidePersonalityProposal(proposalId, decision);
+          const [detailRes, reqRes, docsRes] = await Promise.all([
+            ailoraApi.getRequestDetail(proposalId).catch(() => null),
+            ailoraApi.listRequests().catch(() => null),
+            ailoraApi.listIdentityDocs().catch(() => null),
+          ]);
+          if (detailRes) setInspectRequestDetail(detailRes);
+          if (reqRes) setRequests(reqRes.items);
+          if (docsRes) setIdentityDocs(docsRes.items);
         }}
       />
 

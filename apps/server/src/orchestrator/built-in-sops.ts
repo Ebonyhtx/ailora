@@ -850,6 +850,7 @@ export class BuiltInRunWorker {
           sandboxClient: this.options?.sandboxClient ?? undefined,
           mcpManager: this.options?.mcpManager,
           deskBridge: this.deskBridge,
+          workerId: run.worker_id ?? run.id,
           abortSignal,
           drainSteers: () => {
             const fromCheckpoints = this.drainPendingSteers(run.id);
@@ -878,6 +879,8 @@ export class BuiltInRunWorker {
                 durability: 'async',
               },
               input_refs: [],
+              worker_label: child.title.slice(0, 120) || '子智能体',
+              worker_role: 'subagent',
             });
             withImmediateTx(this.db, () => {
               this.db
@@ -932,6 +935,7 @@ export class BuiltInRunWorker {
       this.store.transitionRun(run.id, 'completed', {
         currentRound: 1,
         reason: 'worker_completed',
+        acceptanceStatus: res.acceptancePassed ? 'passed' : 'failed',
       });
       if (!isChildRun && !isNoReplySilent) {
         const handoffDecision = this.options?.onBeforePostRunReply
@@ -951,9 +955,15 @@ export class BuiltInRunWorker {
         }
       }
     } else if (res.status === 'cancelled') {
-      this.store.transitionRun(run.id, 'cancelled', { reason: 'worker_cancelled' });
+      this.store.transitionRun(run.id, 'cancelled', {
+        reason: 'worker_cancelled',
+        acceptanceStatus: 'not_applicable',
+      });
     } else {
-      this.store.transitionRun(run.id, 'failed', { reason: res.errorMessage ?? 'worker_failed' });
+      this.store.transitionRun(run.id, 'failed', {
+        reason: res.errorMessage ?? 'worker_failed',
+        acceptanceStatus: 'failed',
+      });
       if (!isChildRun) {
         this.postRunReplyToThread(run.thread_id, run.id, effectiveSummary, nowIso);
       }
@@ -981,10 +991,17 @@ export class BuiltInRunWorker {
     const msgId = `msg_${randomUUID()}`;
     const libRows = this.db
       .prepare(
-        `SELECT id, title, artifact_kind, mime_type, bytes
-         FROM library_items
-         WHERE source_run_id = ? AND deleted_at IS NULL
-         ORDER BY created_at ASC`,
+        `WITH RECURSIVE run_tree(id) AS (
+           SELECT ?
+           UNION ALL
+           SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
+         )
+         SELECT li.id, li.title, li.artifact_kind, li.mime_type, li.bytes,
+                r.worker_label AS worker_label
+         FROM library_items li
+         JOIN runs r ON r.id = li.source_run_id
+         WHERE li.source_run_id IN (SELECT id FROM run_tree) AND li.deleted_at IS NULL
+         ORDER BY li.created_at ASC`,
       )
       .all(runId) as Array<{
       id: string;
@@ -992,13 +1009,20 @@ export class BuiltInRunWorker {
       artifact_kind: string;
       mime_type: string;
       bytes: number;
+      worker_label: string | null;
     }>;
     const boardRows = this.db
       .prepare(
-        `SELECT b.id, b.slug, b.title, b.entry_library_item_id, b.config_json
+        `WITH RECURSIVE run_tree(id) AS (
+           SELECT ?
+           UNION ALL
+           SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
+         )
+         SELECT b.id, b.slug, b.title, b.entry_library_item_id, b.config_json
          FROM boards b
          JOIN library_items li ON li.id = b.entry_library_item_id
-         WHERE li.source_run_id = ? AND b.deleted_at IS NULL AND li.deleted_at IS NULL
+         WHERE li.source_run_id IN (SELECT id FROM run_tree)
+           AND b.deleted_at IS NULL AND li.deleted_at IS NULL
          ORDER BY b.created_at ASC`,
       )
       .all(runId) as Array<{
@@ -1014,7 +1038,7 @@ export class BuiltInRunWorker {
         .map((b) => b.entry_library_item_id)
         .filter((v): v is string => typeof v === 'string' && v.length > 0),
     );
-    const blocks = boardRows.map((b) => {
+    const boardBlocks = boardRows.map((b) => {
       let summary: string | undefined;
       try {
         const cfg = JSON.parse(b.config_json) as Record<string, unknown>;
@@ -1025,7 +1049,7 @@ export class BuiltInRunWorker {
         // ignore malformed config_json
       }
       return {
-        type: 'board_preview',
+        type: 'board_preview' as const,
         board_id: b.id,
         slug: b.slug,
         title: b.title,
@@ -1041,6 +1065,29 @@ export class BuiltInRunWorker {
         artifact_kind: li.artifact_kind,
         bytes: li.bytes,
       }));
+    const deliveryGroup =
+      attachments.length > 0
+        ? {
+            type: 'delivery_group' as const,
+            group_id: `dg_${runId}`,
+            run_id: runId,
+            items: attachments.map((att) => ({
+              library_item_id: att.library_item_id,
+              title: att.title,
+              kind: att.artifact_kind,
+              mime_type: att.mime_type,
+              bytes: att.bytes,
+              ...(typeof libRows.find((li) => li.id === att.library_item_id)?.worker_label ===
+              'string'
+                ? {
+                    worker_label: libRows.find((li) => li.id === att.library_item_id)!
+                      .worker_label as string,
+                  }
+                : {}),
+            })),
+          }
+        : null;
+    const blocks = [...boardBlocks, ...(deliveryGroup ? [deliveryGroup] : [])];
     const contentPayload = {
       text,
       ...(attachments.length > 0 ? { attachments } : {}),

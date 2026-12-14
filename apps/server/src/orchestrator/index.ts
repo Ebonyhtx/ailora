@@ -7,3 +7,13 @@ export * from './built-in-sops.js';
 export * from './signal-bus.js';
 export * from './sop-dag.js';
 export * from './pool.js';
+export {
+  projectRunFootprint,
+  projectRunPlanSummary,
+  type ProjectedEvidence,
+  type ProjectedPlanStep,
+  type ProjectedPlanSummary,
+  type ProjectedWorker,
+  type ProjectedChildRun,
+  type RunFootprintProjection,
+} from '../watch/index.js';

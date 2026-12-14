@@ -11,8 +11,8 @@
 
 1. **Immersive Zero-Clutter Dialogue & Ephemeral Slips (沉浸素笺流)**  
    - `#chatScroll` renders **ONLY** Ailora bubbles, user bubbles, the seal-chop chapter block, and currently active interactive slips.
-   - **Zero** per-message avatars, **zero** bubble copy chips, **zero** per-message timestamps.
-   - Once a single-select choice, a multi-select confirmation, a theme pick, or an approval is resolved or expires, the slip dissolves (`opacity` + `translateY`) and is archived into the **`请示`** ledger inside the Left Companion Panel.
+   - **Zero** per-message avatars, **zero** persistent copy chips, **zero** per-message timestamps. Desktop fine-pointer bubbles reveal a quiet hover action bar (`复制` / `回复`) that hides while a text selection is active and never intercepts native right-click; touch/pen keep the long-press menu.
+   - Once a single-select choice, a multi-select confirmation, a theme pick, or an approval is resolved or expires, the slip dissolves (`opacity` + `translateY`) and leaves only its durable record in the **`请示`** ledger inside the Left Companion Panel. Every ledger entry—approval, card, or pending personality proposal—opens a clean detail view (question/options/answers, decided time, expiry, approval scope/risk, linked task).
 2. **Rich Humanistic Serif Craft**  
    A vermilion `笺` seal, a serif date line, and seasonal marginalia crown the conversation. Both voices speak in calm serif prose (`var(--font-serif)`) on cotton paper; Chinese book numerals (`〇一 / 〇二`) appear across `足迹` and `收藏`.
 3. **Character-as-Mark & Static-First + Optional Loop Video (`ADR-0015`)**  
@@ -24,7 +24,8 @@
    - **Click 2** opens the floating **Left Companion Panel** as an overlay that never squeezes or pushes the dialogue pane.
    - The panel and workspaces are mutually exclusive; only one reading surface is visible at a time.
 5. **Deliverable Cards, Not Bare Text**  
-   - When a run produces a document, board, table, or media artifact, the reply ends with a clickable **`.deliverable-doc-card`** (title, excerpt, format badge, size, `查看` / `预览` action) in addition to the prose summary.
+   - When a run produces documents, boards, tables, or media artifacts, one assistant message carries a single **`delivery_group`** block: **1** item renders as one full card; **2–3** items as independent cards in a two-column desktop grid (single-column on mobile); **4+** items show the first three cards plus a `还有 N 份 · 查看全部` button opening a scrollable overlay with every deliverable. Multiple contributing workers are grouped under their `worker_label`. Legacy `attachments` mirror the same items for older clients and are never rendered twice.
+   - Each card is the clickable **`.deliverable-doc-card`** (title, excerpt, format badge, size, `查看` / `预览` action) in addition to the prose summary.
    - The composer keeps long passages and Collection citations as compact tokens **inside** the input frame, never as a floating strip above it. Plain URLs stay plain text and become clickable only in the message stream.
 6. **Four Paper-and-Ink Themes, Self-Hosted Fonts & GPU Motion**  
    Four WCAG-AA themes (`cotton-paper`, `celadon-mist`, `midnight-study`, `ink-slate`) + `system` live as DTCG tokens in [`packages/design-tokens/theme.tokens.json`](../packages/design-tokens/theme.tokens.json). `>= 44×44px` hit targets, `2.6%–3.2%` paper grain, self-hosted `@fontsource-variable/*` typography, `transform`/`opacity`-only motion (`150ms / 300ms / 480ms`), and View Transitions only when reduced motion is not requested.
@@ -38,8 +39,8 @@
 - **Click 1 — Bookmark Ribbon (`nav.bookmark-ribbon`)**: pure icons for `对话`, `关注`, `收藏`, pinned custom apps, and `＋`; the `对话` icon opens an `.anchored-popover` branch switcher (`主线`, existing branches, `开启新支线`, `已归档支线`); a fold chevron collapses the ribbon.
 - **Click 2 — Left Companion Panel (`.companion-panel`)**: non-pushing overlay (`86dvh` bottom sheet at `<= 767px`) holding:
   - a `192px` portrait (`152px` on mobile) with `.companion-edit-pen` whispering `"请把虚拟形象改成 "`;
-  - **`足迹`**: `约定` (active scheduled tasks with cadence/next-run; a fired one-shot leaves immediately) on top + dated run tracks below;
-  - **`请示`**: the approval/expired-request ledger;
+  - **`足迹`**: `约定` (active scheduled tasks with cadence/next-run; a fired one-shot leaves immediately) on top + dated run tracks below. Runs with a plan show progress (`done/total · current step`). The detail dialog renders the **plan checklist** (`run_plan_steps` statuses: 待开始 / 进行中 / 已完成 / 等你确认 / 未完成 / 已略过) with expandable evidence records and per-worker groups (`worker_label`); old runs without a plan fall back to **`执行记录`**.
+  - **`请示`**: the durable request ledger (approvals, answered/expired cards, pending personality proposals); every row is clickable and opens the detail dialog. Pending proposals can be approved or kept as-is from the detail view through the authenticated decision endpoint;
   - **`性格`**: three literary cards `自述` / `心性` / `记忆` backed by `IDENTITY.md` / `SOUL.md` / `MEMORY.md`.
 - **Top-Right Corner**: exactly **two** icons—`翻找` (search) and `设置` (settings).
 
@@ -51,10 +52,10 @@
 
 ### 2.3 Composer
 - `#ailoraComposer` is a serif textarea inside `.composer-pill`, with attach / expand / voice / send controls.
-- A **reply quote** opened from a message's long-press menu appears as one compact quote block at the top of the pill (label + excerpt + dismiss), never as a floating strip above the input.
+- A **reply quote** opened from a message's hover action bar (desktop) or long-press menu (touch/pen) appears as one compact quote block at the top of the pill (label + excerpt + dismiss), never as a floating strip above the input.
 - Long pastes (`>= 600` chars or `>= 10` lines) and long Collection citations become compact one-line tokens **inside the pill**; only the opening words are shown, clicking opens an in-place editor, and removing the token removes the whole passage.
 - Attachments and images are thumbnails inside the pill; clicking an image opens a large preview. Plain links are never converted into chips—they auto-link in the message stream.
-- Messages expose `复制` / `回复` only through a long-press (or right-click) menu; there is no persistent per-bubble copy button. Long-press is touch/pen only—mouse drag selection across bubbles is never intercepted. The menu anchors under the clicked bubble, highlights that bubble, closes on scroll, and stays inside the viewport.
+- **Desktop pointer (`@media (hover: hover) and (pointer: fine)`)**: hovering or keyboard-focusing a bubble reveals a quiet `.bubble-actions` bar with `复制` / `回复`; it hides whenever a text selection is active so cross-bubble selection stays clean, and right-click is never hijacked—the native browser menu remains available for copy. **Touch/pen**: long-press opens `.message-menu` anchored to the bubble (mouse long-press never opens it); it highlights the target bubble, closes on scroll, and stays inside the viewport. There is no persistent per-bubble copy button.
 - **Zero per-bubble timestamps**: timestamps stay out of the dialogue surface. The model receives a fixed `[YYYY-MM-DD HH:mm]` local-time prefix for earlier turns plus read-only `recall_messages`; “back to latest” follows the measured `--ailora-composer-height`, never a hard-coded offset.
 - Mobile keeps `>= 44px` targets, safe-area padding, and zero tab bar.
 

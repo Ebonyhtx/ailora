@@ -9,14 +9,14 @@
 
 | 层/底座 | 状态 | 一句话 |
 | :--- | :--- | :--- |
-| `interaction/` | shipped | 对话、One Agent Core（Turn profile / `delegate_worker` / 回合后校验 / inline memory，ADR-0021 Wave 1）、消息/收藏/备份 HTTP、WSS 回放、会话鉴权。 |
-| `orchestrator/` | shipped（局部 partial） | Run 状态机、SOP/DAG、调度、checkpointer、watchdog、ConcurrentRunPool；验收未接入完成前。 |
-| `worker/` | shipped（编程闭环 partial） | 12 个通用工具、外部 adapter、SKILL 目录；可读写代码，但缺少测试/验收闭环与跨轮工具上下文。 |
-| `watch/` | partial | 只读观察与验收模块存在；`inspectAcceptance` 尚未接入 run 完成前。 |
+| `interaction/` | shipped | 对话、One Agent Core（Turn profile / `delegate_worker` / 回合后校验 / inline memory，ADR-0021 Wave 1）、消息/收藏/备份 HTTP、WSS 回放、会话鉴权；Wave 2 增加 `GET /api/requests/:id` 与 `/api/runs` 计划/worker 投影。 |
+| `orchestrator/` | shipped（局部 partial） | Run 状态机、计划状态机（`run_plan_steps`）、worker 归属、`delivery_group` 交付组、SOP/DAG、调度、checkpointer、watchdog、ConcurrentRunPool；验收自动门禁 not wired yet（Wave 3）。 |
+| `worker/` | shipped（编程闭环 partial） | 12 个通用工具 + `update_plan` + `ask_user` + `finish`、外部 adapter、SKILL 目录；可读写代码，但缺少测试/验收闭环与跨轮工具上下文（Wave 3）。 |
+| `watch/` | shipped（验收门禁 partial） | 只读观察、计划/证据/worker 投影（`plan-projection.ts`）；`inspectAcceptance` 尚未接入 run 完成前。 |
 | `capabilities/` | shipped（安全接线 partial） | Host connectors、MCP StreamableHTTP、sandbox-broker、lazy browser；PKCE/elicitation/stdio 沙箱未接线。 |
 | `steward/` | shipped | claims、压缩、dreaming、projector、triage、housekeeping；Wave 1 增加 `standing-docs.ts`（主动偏好文件与人格修改提案）。 |
-| `approval/` `vault/` `llm/` `db/` `config/` `protocol/` | shipped | 审批 fail-closed、密钥隔离、ModelGateway、SQLite/FTS5、Zod 契约。 |
-| `apps/web/` | shipped | v9.0 文学化对话、顶部伴侣、ribbon、伴侣面板、收藏/关注/应用、六页设置。 |
+| `approval/` `vault/` `llm/` `db/` `config/` `protocol/` | shipped | 审批 fail-closed、密钥隔离、ModelGateway、SQLite/FTS5、Zod 契约；Wave 2 增加 `delivery_group` 内容块与 SpawnRunCommand worker 字段。 |
+| `apps/web/` | shipped | v9.0 文学化对话、顶部伴侣、ribbon、伴侣面板、收藏/关注/应用、六页设置；Wave 2 增加计划清单足迹（证据展开/多 worker/旧 Run 回退）、交付组折叠与浮层、请示详情、桌面悬浮复制/回复（原生右键保留）。 |
 
 ### 1.1 Architecture reform waves (ADR-0021/0022/0023)
 
@@ -25,7 +25,7 @@ The reform ships wave by wave; later waves are still **accepted targets, not shi
 | Wave | Status | Shipped anchor / notes |
 | :--- | :--- | :--- |
 | **Wave 1** — One Agent Core, Turn/Task contracts, `delegate_worker`, post-turn validator, inline memory | **shipped (2026-12-14)** | `interaction/agent-core.ts`, `interaction/tool-metadata.ts`, `interaction/turn-validator.ts`, `interaction/turn-control.ts`, `steward/standing-docs.ts`; migration `0005_agent_core.sql` (`personality_proposals`, `run_steers`); model stream frames accept `replace` for corrected replies. Semantic L0 / SOP phrase routing removed; `/spark`, `/stop`, `/run` remain explicit controls; `AILORA_LEGACY_SEMANTIC_ROUTER=1` is a temporary rollback flag. |
-| **Wave 2** — `run_plan_steps`, worker identity, delivery groups, plan checklist UI, `请示` detail, desktop hover actions | planned (Wave 2) | raw `run_steps` + single-message deliverable blocks; `run_steers` table exists but router signals remain the steering transport. |
+| **Wave 2** — `run_plan_steps`, worker identity, delivery groups, plan checklist UI, `请示` detail, desktop hover actions | **shipped (2026-12-14)** | migration `0006_plan_and_delivery.sql`; `db/plan-store.ts`; `worker` `update_plan`; `watch/plan-projection.ts`; `built-in-sops.ts` `delivery_group` + recursive run-tree deliverables; `GET /api/requests/:id`; `ChatStream.tsx` hover actions + delivery group overlay; `FootprintDetailDialog.tsx` plan checklist/evidence/legacy fallback; `RequestDetailDialog.tsx`. Desktop right-click stays native; touch/pen long-press menu retained. `run_steers` remains scaffolded; `router_signals` remains the active durable steering transport. |
 | **Wave 3** — Test/acceptance loop, tool transcript, read-hash persistence, repo map, git/diff/patch | planned (Wave 3) | partial worker tools; gaps listed in §2. |
 | **Wave 4** — `USER.md` four-file memory, Attention Gate, Steward lifecycles, Day-0 reset, recycle-bin reminder | planned (Wave 4) | three standing files + current `steward/` triage. Note: Wave 1 `update_preference` writes `memory/PROACTIVE_PREFERENCES.md` already. |
 | **Wave 5** — BrowserBroker matrix (sidecar, extension, mobile takeover, WSL bridge), handoff envelope, hardening | planned (Wave 5) | in-process `playwright-core` browser tool; current run completion + triage path. |
@@ -94,8 +94,8 @@ Ailora 已经具备**单文件级**的专业编码基础：读后写、stale 拒
 
 ```text
 pnpm build / typecheck / lint / test        全绿
-server: 14 suites / 67 tests
-web:    1 suite / 14 tests
+server: 16 suites / 81 tests
+web:    1 suite / 18 tests
 packages + broker: 5 suites
 E2E smoke: 12/12, 0 console/page errors
 ```

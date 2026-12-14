@@ -8,9 +8,15 @@ import {
   DelegateWorkerInputSchema,
   InteractionQuestionSchema,
   MAX_TASK_NESTING_DEPTH,
+  WORKER_ADAPTER_LABELS,
 } from '@ailora/protocol';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
-import { RoutineScheduler, type RunRow, type RunStore } from '../orchestrator/index.js';
+import {
+  RoutineScheduler,
+  projectRunFootprint,
+  type RunRow,
+  type RunStore,
+} from '../orchestrator/index.js';
 import {
   AVATAR_STATES,
   createPersonalityProposal,
@@ -572,6 +578,8 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               durability: 'async',
             },
             input_refs: input.context_refs ?? [],
+            worker_label: WORKER_ADAPTER_LABELS[input.worker_profile],
+            worker_role: 'lead',
           },
           nowIso,
         );
@@ -817,12 +825,16 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           const runs = run_id
             ? ctx.db
                 .prepare(
-                  'SELECT id, title, status, worker_adapter, summary_md, updated_at FROM runs WHERE id = ?',
+                  `SELECT id, title, status, worker_adapter, worker_id, worker_label, worker_role,
+                          plan_version, acceptance_status, summary_md, updated_at
+                   FROM runs WHERE id = ?`,
                 )
                 .all(run_id)
             : ctx.db
                 .prepare(
-                  'SELECT id, title, status, worker_adapter, summary_md, updated_at FROM runs ORDER BY updated_at DESC LIMIT 12',
+                  `SELECT id, title, status, worker_adapter, worker_id, worker_label, worker_role,
+                          plan_version, acceptance_status, summary_md, updated_at
+                   FROM runs ORDER BY updated_at DESC LIMIT 12`,
                 )
                 .all();
           const steps = run_id
@@ -834,6 +846,20 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             : [];
           result['runs'] = runs;
           if (steps.length > 0) result['steps'] = steps;
+          if (run_id) {
+            const footprint = projectRunFootprint(ctx.db, run_id);
+            if (footprint) {
+              result['plan'] = {
+                has_plan: footprint.has_plan,
+                plan_version: footprint.plan_version,
+                progress: footprint.plan,
+                worker: footprint.worker,
+                workers: footprint.workers,
+                steps: footprint.steps,
+                child_runs: footprint.child_runs,
+              };
+            }
+          }
         }
         if (scope === 'desk' || scope === 'all') {
           result['goals'] = ctx.db

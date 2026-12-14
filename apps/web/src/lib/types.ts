@@ -144,6 +144,84 @@ export interface ApprovalItem {
   readonly created_at: string;
 }
 
+export interface RunWorker {
+  readonly id: string;
+  readonly label: string;
+  readonly role: string;
+  readonly run_id: string;
+  readonly status: string;
+  readonly title: string;
+}
+
+export interface RunPlanSummary {
+  readonly total: number;
+  readonly done: number;
+  readonly running: number;
+  readonly failed: number;
+  readonly blocked: number;
+  readonly skipped: number;
+  readonly pending: number;
+  readonly current_step_id: string | null;
+  readonly current_step_title: string | null;
+  readonly percent: number;
+}
+
+export interface ProjectedEvidence {
+  readonly id: string;
+  readonly step_index: number;
+  readonly name: string;
+  readonly capability: string;
+  readonly tool_name: string | null;
+  readonly status: string;
+  readonly detail_md: string | null;
+  readonly started_at: string;
+  readonly finished_at: string | null;
+  readonly worker_id: string | null;
+  readonly worker_label: string | null;
+  readonly approval_state: string | null;
+  readonly output_ref: string | null;
+}
+
+export interface ProjectedPlanStep {
+  readonly id: string;
+  readonly seq: number;
+  readonly title: string;
+  readonly summary: string | null;
+  readonly status: 'pending' | 'running' | 'done' | 'failed' | 'blocked' | 'skipped';
+  readonly raw_status: string;
+  readonly acceptance_criterion: string | null;
+  readonly started_at: string | null;
+  readonly finished_at: string | null;
+  readonly updated_at: string;
+  readonly worker_id: string | null;
+  readonly evidence: readonly ProjectedEvidence[];
+}
+
+export interface ProjectedChildRun {
+  readonly run_id: string;
+  readonly title: string;
+  readonly status: string;
+  readonly worker: RunWorker;
+  readonly plan: RunPlanSummary;
+  readonly has_plan: boolean;
+  readonly steps: readonly ProjectedPlanStep[];
+  readonly evidence: readonly ProjectedEvidence[];
+}
+
+export interface RunFootprintProjection {
+  readonly run_id: string;
+  readonly status: string;
+  readonly has_plan: boolean;
+  readonly plan_version: number;
+  readonly acceptance_status: string;
+  readonly worker: RunWorker;
+  readonly plan: RunPlanSummary;
+  readonly steps: readonly ProjectedPlanStep[];
+  readonly workers: readonly RunWorker[];
+  readonly child_runs: readonly ProjectedChildRun[];
+  readonly legacy_steps: readonly ProjectedEvidence[];
+}
+
 export interface RunRecord {
   readonly id: string;
   readonly thread_id: string;
@@ -156,6 +234,15 @@ export interface RunRecord {
   readonly step_count?: number | undefined;
   readonly child_run_count?: number | undefined;
   readonly parent_run_id?: string | null | undefined;
+  readonly worker_id?: string | null | undefined;
+  readonly worker_label?: string | null | undefined;
+  readonly worker_role?: string | null | undefined;
+  readonly plan_version?: number | undefined;
+  readonly acceptance_status?: string | undefined;
+  readonly has_plan?: boolean | undefined;
+  readonly plan?: RunPlanSummary | null | undefined;
+  readonly worker?: RunWorker | null | undefined;
+  readonly workers?: readonly RunWorker[] | undefined;
   readonly status:
     | 'queued'
     | 'running'
@@ -182,6 +269,11 @@ export interface RunStepRecord {
   readonly error_code: string | null;
   readonly detail_md?: string | null | undefined;
   readonly meta_json?: string | null | undefined;
+  readonly plan_step_id?: string | null | undefined;
+  readonly worker_id?: string | null | undefined;
+  readonly tool_name?: string | null | undefined;
+  readonly approval_state?: string | null | undefined;
+  readonly output_ref?: string | null | undefined;
   readonly started_at: string;
   readonly finished_at: string | null;
 }
@@ -206,6 +298,8 @@ export interface RunDetailPayload {
   readonly steps: readonly RunStepRecord[];
   readonly child_runs?: readonly RunChildGroup[] | undefined;
   readonly deliverables?: readonly RunDeliverableLink[] | undefined;
+  readonly footprint?: RunFootprintProjection | null | undefined;
+  readonly plan_projection?: RunFootprintProjection | null | undefined;
   readonly latest_checkpoint?: {
     readonly state_json: string;
     readonly next_step: string | null;
@@ -227,10 +321,13 @@ export interface GoalDetailPayload {
 
 export interface RequestEntry {
   readonly id: string;
-  readonly source_kind: 'approval' | 'card';
+  readonly source_kind: 'approval' | 'card' | 'proposal';
+  readonly proposal_kind?: string | undefined;
+  readonly doc_key?: string | undefined;
   readonly title: string;
   readonly subtitle: string;
-  readonly status: 'pending' | 'approved' | 'denied' | 'expired' | 'answered' | 'dismissed';
+  readonly status:
+    'pending' | 'approved' | 'denied' | 'expired' | 'answered' | 'dismissed' | 'rejected' | 'stale';
   readonly thread_id: string;
   readonly message_id: string;
   readonly approval_id?: string | undefined;
@@ -238,6 +335,65 @@ export interface RequestEntry {
   readonly is_jumpable?: boolean | undefined;
   readonly expires_at: string | null;
   readonly created_at: string;
+  readonly decided_at?: string | null | undefined;
+}
+
+export interface RequestDetailPayload {
+  readonly id: string;
+  readonly card_id?: string | undefined;
+  readonly source_kind: 'approval' | 'card' | 'proposal';
+  readonly proposal_kind?: string | undefined;
+  readonly doc_key?: string | undefined;
+  readonly card_kind?: string | undefined;
+  readonly title: string;
+  readonly subtitle: string;
+  readonly status: RequestEntry['status'];
+  readonly thread_id: string;
+  readonly message_id: string;
+  readonly expires_at: string | null;
+  readonly created_at: string;
+  readonly decided_at: string | null;
+  readonly questions: readonly InteractionQuestion[];
+  readonly answers: unknown;
+  readonly selected_value?: unknown;
+  readonly selected_label?: unknown;
+  readonly approval: {
+    readonly id: string;
+    readonly connector: string;
+    readonly destination: string;
+    readonly use_case: string;
+    readonly impact_summary: string;
+    readonly script_preview: string | null;
+    readonly scope: string;
+    readonly risk_tier: string;
+    readonly status: string;
+    readonly expires_at: string | null;
+    readonly decided_at: string | null;
+    readonly consumed_at: string | null;
+    readonly granted_by_device_id: string | null;
+  } | null;
+  readonly proposal: {
+    readonly id: string;
+    readonly doc_key: string;
+    readonly base_sha256: string;
+    readonly proposed_content_md: string;
+    readonly diff_md: string;
+    readonly reason_md: string;
+    readonly status: string;
+    readonly decided_at: string | null;
+  } | null;
+  readonly run: {
+    readonly id: string;
+    readonly title: string;
+    readonly status: string;
+    readonly worker_label?: string | null | undefined;
+    readonly summary_md?: string | null | undefined;
+  } | null;
+  readonly thread: {
+    readonly id: string;
+    readonly title?: string | undefined;
+    readonly kind?: string | undefined;
+  } | null;
 }
 
 export interface BoardConfig {

@@ -11,10 +11,10 @@
 Every Ailora surface shares:
 
 1. **Four Paper-and-Ink Themes** (`packages/design-tokens/theme.tokens.json`): `cotton-paper` (`素笺暖纸`), `celadon-mist` (`青瓷雾纸`), `midnight-study` (`松烟墨夜`), `ink-slate` (`寒潭玄墨`) + `system`, with self-hosted `@fontsource-variable/*` typography and vermilion accents reserved for the Send CTA, seal chops, and primary approvals.
-2. **Character-as-Mark & Zero Bubble Avatars (`ADR-0015`)**: zero avatars, zero copy chips, zero timestamps inside `#chatScroll`. The companion portrait is the **Top-Center Living Companion** (`#topCompanionTrigger`: `116px` desktop, `82px` at `<= 640px`; static at rest, opt-in muted loop video while active). There is no left-margin `#deskPortrait`.
-3. **Ephemeral Interactive Slips**: choices, multi-selects, theme picks, and approvals dissolve on decision or TTL expiry, archiving into the **`请示`** ledger.
+2. **Character-as-Mark & Zero Bubble Avatars (`ADR-0015`)**: zero avatars, zero persistent copy chips, zero timestamps inside `#chatScroll`. Desktop fine-pointer bubbles reveal a hover `复制` / `回复` action bar that hides during text selection and never hijacks native right-click; touch/pen keep the long-press menu. The companion portrait is the **Top-Center Living Companion** (`#topCompanionTrigger`: `116px` desktop, `82px` at `<= 640px`; static at rest, opt-in muted loop video while active). There is no left-margin `#deskPortrait`.
+3. **Ephemeral Interactive Slips**: choices, multi-selects, theme picks, and approvals dissolve on decision or TTL expiry, leaving only a durable record in the **`请示`** ledger; every entry opens a clean detail view.
 4. **Humanistic Lexicon & Whisper Seeds**: `.chapter-block` seal chop; `对话` (branch popover), `关注`, `收藏`, `应用`, `翻找`, `设置`; Left Companion Panel tabs `足迹` / `请示` / `性格` (`自述` / `心性` / `记忆`); seeds `"请把虚拟形象改成 "` and `"我要创建一个应用关于 "`; synchronized via monotonic `event_log` + local Outbox.
-5. **Deliverable-First Replies**: every finished run surfaces clickable artifact cards (`.deliverable-doc-card`, table/slides previews, media) alongside the prose summary.
+5. **Deliverable-First Replies**: every finished run surfaces one `delivery_group` block (1 full card / 2–3 independent cards / 4+ first three + `还有 N 份 · 查看全部` overlay; two-column desktop, single-column mobile) with clickable `.deliverable-doc-card` items, table/slides previews, and media alongside the prose summary.
 
 ---
 
@@ -25,7 +25,7 @@ Every Ailora surface shares:
 | **Primary Chrome** | Cotton-paper canvas; **top-center** Living Companion + pure-icon bookmark ribbon; top-right exactly `翻找` + `设置` | Frameless titlebar + OS tray portrait/status + the same web ribbon/panel | Zero bottom tab bar on Home; translucent header with `82px` framed portrait + `Ailora`/status; `翻找` + `设置` | `390px` docked companion mirroring the mobile header and typography |
 | **Companion Panel** | Overlay `.companion-panel` (never pushes dialogue); `足迹` / `请示` / `性格` | Identical overlay + persistent window bounds | Half/tall frosted bottom sheet (`86dvh`), horizontal header + labeled tabs, full bottom scroll clearance | Same bottom sheet + 1-click webpage quote (`带进 Ailora 聊聊`) |
 | **Workspaces** | `关注` / `收藏` (30-day `回收站`, `设备文件`, `并排对照`) / `应用` | Same + native file drop | Full-screen sub-pages with `‹` back navigation | Compact collection/search surface |
-| **Bubbles & Slips** | Serif bubbles (**no avatars/copy/timestamps**) + ephemeral vermilion slips | Same | Thumb-spaced serif bubbles + full-width slips with `46px` buttons | Compact serif bubbles + quote slip |
+| **Bubbles & Slips** | Serif bubbles (**no avatars/copy chrome/timestamps**); desktop hover copy/reply bar + native right-click; ephemeral vermilion slips | Same as web | Thumb-spaced serif bubbles + long-press copy/reply menu; full-width slips with `46px` buttons | Compact serif bubbles + quote slip |
 | **Voice & Quick Entry** | Local-first opt-in voice in the composer + attach | OS-wide Quick-Whisper (`⌥Space` / `Alt+Space`) | Local-first push/tap voice + haptics | Local-first voice + selection quote |
 | **High-Risk Approvals** | Plain-language paper slip + explicit confirm | Same | Full-width `48px` buttons + OS FaceID/TouchID (`expo-local-authentication`) | Inline confirm slip |
 | **Auth & Storage** | `HttpOnly; Secure; SameSite=Strict` cookie + Origin/CSRF check + IndexedDB Outbox | OS Keychain + signed auto-updater | `expo-secure-store` + `expo-sqlite` Outbox | Same authenticated session |

@@ -54,7 +54,7 @@ Your app icon, dark/light brand marks, and top-center companion share one unifie
     </td>
     <td>
       <ul>
-        <li><strong>Pure Serif Correspondence</strong>: Zero repeating bubble avatars, timestamps, or copy chrome; choice and approval slips dissolve cleanly once resolved or expired.</li>
+        <li><strong>Pure Serif Correspondence</strong>: Zero repeating bubble avatars, timestamps, or persistent copy chrome; desktop hover reveals quiet copy/reply actions while native right-click stays intact; choice and approval slips dissolve cleanly once resolved or expired, leaving durable records in the request ledger.</li>
         <li><strong>Memory That Respects You</strong>: Background housekeeping stays unseen while preserving three plain Markdown manuscripts (<code>IDENTITY.md</code> · <code>SOUL.md</code> · <code>MEMORY.md</code>) and verifiable source quotes.</li>
         <li><strong>Personal Sandboxed Apps</strong>: Turn itineraries, reading trails, or checklists into calm isolated apps shaped directly in conversation and kept in the Collection, with a 30-day recycle bin.</li>
         <li><strong>Fail-Closed Sovereignty</strong>: Payments, outbound messages, and destructive actions always require out-of-band confirmation, with real credentials isolated from models and sandboxes.</li>
@@ -74,16 +74,16 @@ pnpm install
 pnpm build          # Build all workspace targets
 pnpm typecheck      # Strict TypeScript
 pnpm lint           # ESLint + Prettier
-pnpm test           # Vitest (server 62 + web 13 + packages/broker)
+pnpm test           # Vitest (server 81 + web 18 + packages/broker)
 pnpm run verify     # Public-repo hygiene, boundary, schema, and UI checks
-pnpm e2e:smoke      # Playwright 10-scenario live acceptance (incl. 390×844 mobile)
+pnpm e2e:smoke      # Playwright 12-scenario live acceptance (incl. 390×844 mobile)
 ```
 
 Design entry points:
 
 - **Product Landing Page**: [`docs/ailora-landing.html`](docs/ailora-landing.html) (light/dark mark switcher + editorial summary)
 - **Historical Prototype**: [`docs/prototype/ailora-ui-v4-preview.html`](docs/prototype/ailora-ui-v4-preview.html) (early 4-surface preview; labels superseded by [`docs/06-ui-ux-spec.md`](docs/06-ui-ux-spec.md))
-- **Constitution & Design System**: [`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/README.md`](docs/README.md) (full `01`–`17` specs, SQLite DDL `0001`–`0005`, JSON Schemas, and ADRs `0001`–`0023`)
+- **Constitution & Design System**: [`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/README.md`](docs/README.md) (full `01`–`17` specs, SQLite DDL `0001`–`0006`, JSON Schemas, and ADRs `0001`–`0023`)
 
 ## Contributing & License
 

@@ -7,6 +7,7 @@ import type { SearchResultPayload } from '../lib/types.js';
 export { SettingsDialog } from './SettingsDialog.js';
 export { FootprintDetailDialog } from './FootprintDetailDialog.js';
 export { CommitmentDetailDialog } from './CommitmentDetailDialog.js';
+export { RequestDetailDialog } from './RequestDetailDialog.js';
 
 function useModalDialog(open: boolean, onClose: () => void) {
   const ref = useRef<HTMLDialogElement | null>(null);

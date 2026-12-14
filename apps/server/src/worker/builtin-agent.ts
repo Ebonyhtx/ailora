@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ModelMessage } from 'ai';
 import { guessMimeType } from '../config/workspace-fs.js';
-import { appendEventLog, withImmediateTx } from '../db/index.js';
+import { appendEventLog, getRunningPlanStep, withImmediateTx } from '../db/index.js';
 import type {
   WorkerAdapter,
   WorkerDeliverable,
@@ -25,7 +25,7 @@ const BUILTIN_WORKER_SYSTEM_PREFIX = [
   'Operate methodically inside the assigned workspace (`tasks/<run-id>/`) using your general tools:',
   '- Files & code: `read`, `write`, `edit` (multi-hunk fuzzy patch with preflight), `glob`, `grep`.',
   '- Execution & Web: `shell` (sandboxed), `web_fetch`, `web_search`, `browser` (headless Chromium verification), `mcp_call`.',
-  '- Coordination: `spawn_subagent` (depth <= 2), `ask_user`, and ALWAYS invoke `finish` when all deliverables and acceptance checks succeed.',
+  '- Coordination: `update_plan`, `spawn_subagent` (depth <= 2), `ask_user`, and ALWAYS invoke `finish` when all deliverables and acceptance checks succeed.',
   'Rules:',
   '1. Never fabricate tool outputs or skip verifying interactive HTML apps with `browser(action="smoke_test_html")` before calling `finish`.',
   '2. Sandboxed HTML apps forbid `eval()`, `new Function()`, `Function()`, and external CDN `<script src>` — write pure JavaScript.',
@@ -33,6 +33,7 @@ const BUILTIN_WORKER_SYSTEM_PREFIX = [
   '4. For writing/saving Markdown essays, documents, or tables into Collection (收藏), call `write(path="<Title>.md", content=..., artifact_title="<Title>.md", publish_to_collection=true)` directly (do NOT invoke `shell` just to write text files) and immediately conclude with `finish(summary=..., deliverable_paths=["<Title>.md"])`.',
   '5. Always write user-facing `finish` summaries in the user language (warm, concise Chinese for Chinese tasks); never emit raw English internal planning prose ("Now let me...", "Shell/node execution is blocked...") as the final summary.',
   '6. If a scheduled background monitor (`Watch`/periodic check) finds NO meaningful change worth interrupting the user about, finish with exact prefix `[NO_REPLY]` so Ailora keeps chat calm and quiet.',
+  '7. At the start of real multi-step work, call `update_plan` with 3-7 concrete outcome steps so the user can follow progress in Footprint. As each milestone finishes, call `update_plan(complete_current=true, advance_to="<next step>")` (or pass the next 1-based index). Keep the checklist truthful; never mark steps done before their evidence exists.',
 ].join('\n');
 
 interface ExistingBoardRow {
@@ -288,12 +289,14 @@ function beginWorkerStepRow(
   const stepId = `step_${randomUUID().slice(0, 10)}`;
   const nowIso = new Date().toISOString();
   withImmediateTx(ctx.db, () => {
+    const planStepId = getRunningPlanStep(ctx.db, runId)?.id ?? null;
     ctx.db
       .prepare(
         `INSERT INTO run_steps (
            id, run_id, step_index, name, capability, status, idempotency_key,
-           error_code, detail_md, meta_json, started_at, finished_at
-         ) VALUES (?, ?, ?, ?, ?, 'running', ?, NULL, ?, ?, ?, NULL)`,
+           error_code, detail_md, meta_json, started_at, finished_at,
+           plan_step_id, worker_id, tool_name
+         ) VALUES (?, ?, ?, ?, ?, 'running', ?, NULL, ?, ?, ?, NULL, ?, ?, ?)`,
       )
       .run(
         stepId,
@@ -305,6 +308,9 @@ function beginWorkerStepRow(
         clipDetailMd(detailMd),
         serializeMeta(meta),
         nowIso,
+        planStepId,
+        ctx.workerId ?? runId,
+        capability.slice(0, 80),
       );
     emitRunStepEvent(ctx, runId, nowIso);
   });
@@ -327,14 +333,28 @@ function finishWorkerStepRow(
   const nowIso = new Date().toISOString();
   const detailVal = clipDetailMd(detailMd);
   const metaVal = serializeMeta(meta);
+  const approvalState =
+    typeof meta?.['approval_state'] === 'string' ? meta['approval_state'] : null;
+  const outputRef =
+    typeof meta?.['output_ref'] === 'string'
+      ? meta['output_ref']
+      : typeof meta?.['path'] === 'string'
+        ? meta['path']
+        : null;
   withImmediateTx(ctx.db, () => {
+    const planStepId = getRunningPlanStep(ctx.db, runId)?.id ?? null;
     if (stepId) {
       const res = ctx.db
         .prepare(
           `UPDATE run_steps
            SET name = ?, status = ?, error_code = COALESCE(?, error_code),
                detail_md = COALESCE(?, detail_md), meta_json = COALESCE(?, meta_json),
-               finished_at = ?
+               finished_at = ?,
+               plan_step_id = COALESCE(plan_step_id, ?),
+               worker_id = COALESCE(worker_id, ?),
+               tool_name = COALESCE(tool_name, ?),
+               approval_state = COALESCE(?, approval_state),
+               output_ref = COALESCE(?, output_ref)
            WHERE id = ?`,
         )
         .run(
@@ -344,6 +364,11 @@ function finishWorkerStepRow(
           detailVal,
           metaVal,
           nowIso,
+          planStepId,
+          ctx.workerId ?? runId,
+          capability.slice(0, 80),
+          approvalState,
+          outputRef,
           stepId,
         );
       if (Number(res.changes) > 0) {
@@ -355,8 +380,9 @@ function finishWorkerStepRow(
       .prepare(
         `INSERT INTO run_steps (
            id, run_id, step_index, name, capability, status, idempotency_key,
-           error_code, detail_md, meta_json, started_at, finished_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           error_code, detail_md, meta_json, started_at, finished_at,
+           plan_step_id, worker_id, tool_name, approval_state, output_ref
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         stepId ?? `step_${randomUUID().slice(0, 10)}`,
@@ -371,6 +397,11 @@ function finishWorkerStepRow(
         metaVal,
         nowIso,
         nowIso,
+        planStepId,
+        ctx.workerId ?? runId,
+        capability.slice(0, 80),
+        approvalState,
+        outputRef,
       );
     emitRunStepEvent(ctx, runId, nowIso);
   });

@@ -1,12 +1,27 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Check, FileText, LayoutGrid, Loader2, Square, X } from 'lucide-react';
+import {
+  AlertCircle,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  CircleSlash,
+  FileText,
+  LayoutGrid,
+  Loader2,
+  Minus,
+  Square,
+  X,
+} from 'lucide-react';
 import { formatDeskDate, type CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { handleDialogBackdropDismiss } from '../lib/motion.js';
 import type {
   LocaleCode,
+  ProjectedEvidence,
+  ProjectedPlanStep,
   RunDeliverableLink,
   RunDetailPayload,
+  RunFootprintProjection,
   RunStepRecord,
 } from '../lib/types.js';
 
@@ -21,6 +36,99 @@ export interface FootprintDetailDialogProps {
   readonly onStopRun: (runId: string) => void;
   readonly onOpenLibraryItem?: ((libraryItemId: string) => void) | undefined;
   readonly onOpenBoard?: ((boardId: string) => void) | undefined;
+}
+
+type PlanStepVisualStatus = ProjectedPlanStep['status'];
+
+function planStatusLabel(status: PlanStepVisualStatus, locale: LocaleCode): string {
+  const zh: Record<PlanStepVisualStatus, string> = {
+    pending: '待开始',
+    running: '进行中',
+    done: '已完成',
+    blocked: '等你确认',
+    failed: '未完成',
+    skipped: '已略过',
+  };
+  const en: Record<PlanStepVisualStatus, string> = {
+    pending: 'Pending',
+    running: 'In progress',
+    done: 'Done',
+    blocked: 'Waiting',
+    failed: 'Failed',
+    skipped: 'Skipped',
+  };
+  return locale === 'en-US' ? en[status] : zh[status];
+}
+
+function PlanStepIcon({ status }: { readonly status: PlanStepVisualStatus }) {
+  if (status === 'running') {
+    return (
+      <span
+        className="inline-flex h-5 w-5 items-center justify-center rounded-full shrink-0"
+        style={{
+          background: 'var(--ailora-surface-paper)',
+          border: '1px solid var(--ailora-border-strong)',
+          color: 'var(--ailora-accent-indigo)',
+        }}
+      >
+        <Loader2 size={11} className="animate-spin" aria-hidden="true" />
+      </span>
+    );
+  }
+  if (status === 'failed') {
+    return (
+      <span
+        className="inline-flex h-5 w-5 items-center justify-center rounded-full shrink-0"
+        style={{ background: 'rgba(179, 69, 59, 0.14)', color: 'var(--ailora-accent-danger)' }}
+      >
+        <AlertCircle size={11} aria-hidden="true" />
+      </span>
+    );
+  }
+  if (status === 'blocked') {
+    return (
+      <span
+        className="inline-flex h-5 w-5 items-center justify-center rounded-full shrink-0"
+        style={{ background: 'rgba(176, 116, 40, 0.15)', color: 'var(--ailora-accent-amber)' }}
+      >
+        <AlertCircle size={11} aria-hidden="true" />
+      </span>
+    );
+  }
+  if (status === 'skipped') {
+    return (
+      <span
+        className="inline-flex h-5 w-5 items-center justify-center rounded-full shrink-0"
+        style={{ background: 'var(--ailora-surface-subtle)', color: 'var(--ailora-text-muted)' }}
+      >
+        <CircleSlash size={11} aria-hidden="true" />
+      </span>
+    );
+  }
+  if (status === 'pending') {
+    return (
+      <span
+        className="inline-flex h-5 w-5 items-center justify-center rounded-full shrink-0"
+        style={{ background: 'var(--ailora-surface-paper)' }}
+      >
+        <span
+          className="h-2 w-2 rounded-full"
+          style={{ background: 'var(--ailora-border-strong)' }}
+        />
+      </span>
+    );
+  }
+  return (
+    <span
+      className="inline-flex h-5 w-5 items-center justify-center rounded-full shrink-0"
+      style={{
+        background: 'var(--ailora-text-primary)',
+        color: 'var(--ailora-surface-paper)',
+      }}
+    >
+      <Check size={11} strokeWidth={2.5} aria-hidden="true" />
+    </span>
+  );
 }
 
 function StepTimelineIcon({
@@ -48,10 +156,7 @@ function StepTimelineIcon({
     return (
       <span
         className="inline-flex h-5 w-5 items-center justify-center rounded-full shrink-0"
-        style={{
-          background: 'rgba(179, 69, 59, 0.14)',
-          color: 'var(--ailora-accent-danger)',
-        }}
+        style={{ background: 'rgba(179, 69, 59, 0.14)', color: 'var(--ailora-accent-danger)' }}
       >
         <AlertCircle size={11} aria-hidden="true" />
       </span>
@@ -61,9 +166,7 @@ function StepTimelineIcon({
     return (
       <span
         className="inline-flex h-5 w-5 items-center justify-center rounded-full shrink-0"
-        style={{
-          background: 'var(--ailora-surface-paper)',
-        }}
+        style={{ background: 'var(--ailora-surface-paper)' }}
       >
         <span
           className="h-2 w-2 rounded-full"
@@ -109,6 +212,128 @@ function StepTimelineIcon({
   );
 }
 
+function EvidenceRow({
+  evidence,
+  locale,
+  displayName,
+}: {
+  readonly evidence: ProjectedEvidence;
+  readonly locale: LocaleCode;
+  readonly displayName: string;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const isEn = locale === 'en-US';
+  const owner = evidence.worker_label || displayName;
+  const detail = (evidence.detail_md ?? '').trim();
+  const ok = evidence.status === 'succeeded';
+  const running = evidence.status === 'running';
+  const statusLabel = running
+    ? isEn
+      ? 'Working'
+      : '进行中'
+    : evidence.status === 'failed' || evidence.status === 'interrupted'
+      ? isEn
+        ? 'Failed'
+        : '未成'
+      : isEn
+        ? 'Done'
+        : '已办';
+
+  return (
+    <div
+      className="rounded-xl overflow-hidden"
+      style={{
+        background: 'var(--ailora-surface-elevated)',
+        border: '1px solid var(--ailora-border-subtle)',
+      }}
+    >
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded}
+        className="w-full flex items-start gap-2.5 px-3 py-2.5 text-left text-xs border-0 bg-transparent cursor-pointer"
+        style={{ color: 'var(--ailora-text-primary)' }}
+      >
+        <span className="mt-0.5 shrink-0">
+          {running ? (
+            <Loader2
+              size={12}
+              className="animate-spin"
+              style={{ color: 'var(--ailora-accent-indigo)' }}
+              aria-hidden="true"
+            />
+          ) : ok ? (
+            <Check
+              size={12}
+              strokeWidth={2.4}
+              style={{ color: 'var(--ailora-accent-sage)' }}
+              aria-hidden="true"
+            />
+          ) : (
+            <AlertCircle
+              size={12}
+              style={{ color: 'var(--ailora-accent-danger)' }}
+              aria-hidden="true"
+            />
+          )}
+        </span>
+        <span className="min-w-0 flex-1 space-y-0.5">
+          <span className="block leading-snug font-medium break-words">{evidence.name}</span>
+          <span
+            className="block text-[11px] leading-snug"
+            style={{ color: 'var(--ailora-text-muted)' }}
+          >
+            {owner} · {statusLabel}
+            {evidence.approval_state === 'approved' ? (isEn ? ' · approved' : ' · 已确认') : ''}
+            {evidence.output_ref ? ` · ${evidence.output_ref}` : ''}
+          </span>
+        </span>
+        <span
+          className="shrink-0 mt-0.5"
+          style={{ color: 'var(--ailora-text-muted)' }}
+          aria-hidden="true"
+        >
+          {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        </span>
+      </button>
+      {expanded ? (
+        <div
+          className="px-3 pb-3 pt-0.5 text-xs leading-relaxed ailora-serif"
+          style={{ color: 'var(--ailora-text-primary)' }}
+        >
+          {detail ? (
+            renderLiteraryMarkdown(detail)
+          ) : (
+            <span style={{ color: 'var(--ailora-text-muted)' }}>
+              {isEn ? 'No extra note for this record.' : '这条记录没有留下更多细节。'}
+            </span>
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+type SelectedEntry =
+  | {
+      readonly kind: 'plan';
+      readonly key: string;
+      readonly step: ProjectedPlanStep;
+      readonly workerLabel: string;
+    }
+  | {
+      readonly kind: 'raw';
+      readonly key: string;
+      readonly step: RunStepRecord;
+      readonly workerLabel: string;
+    }
+  | {
+      readonly kind: 'evidence';
+      readonly key: string;
+      readonly evidence: ProjectedEvidence;
+      readonly workerLabel: string;
+    };
+
 export function FootprintDetailDialog({
   open,
   detail,
@@ -122,7 +347,8 @@ export function FootprintDetailDialog({
   onOpenBoard,
 }: FootprintDetailDialogProps) {
   const ref = useRef<HTMLDialogElement | null>(null);
-  const [selectedNodeKey, setSelectedNodeKey] = useState<string>('summary');
+  const [selectedKey, setSelectedKey] = useState<string>('summary');
+  const isEn = locale === 'en-US';
 
   useEffect(() => {
     const el = ref.current;
@@ -138,25 +364,96 @@ export function FootprintDetailDialog({
   const steps = detail?.steps ?? [];
   const childRuns = detail?.child_runs ?? [];
   const deliverables = detail?.deliverables ?? [];
+  const footprint: RunFootprintProjection | null =
+    detail?.footprint ?? detail?.plan_projection ?? null;
+  const hasPlan = Boolean(footprint?.has_plan && footprint.steps.length > 0);
+
+  const entries = useMemo(() => {
+    const list: SelectedEntry[] = [];
+    const rootLabel = footprint?.worker.label || run?.worker?.label || displayName;
+    if (hasPlan && footprint) {
+      for (const step of footprint.steps) {
+        list.push({
+          kind: 'plan',
+          key: `plan:${step.id}`,
+          step,
+          workerLabel: rootLabel,
+        });
+      }
+      for (const child of footprint.child_runs) {
+        const childLabel = child.worker.label || child.title || displayName;
+        if (child.has_plan) {
+          for (const step of child.steps) {
+            list.push({
+              kind: 'plan',
+              key: `cplan:${child.run_id}:${step.id}`,
+              step,
+              workerLabel: childLabel,
+            });
+          }
+        } else {
+          for (const ev of child.evidence) {
+            list.push({
+              kind: 'evidence',
+              key: `cev:${child.run_id}:${ev.id}`,
+              evidence: ev,
+              workerLabel: childLabel,
+            });
+          }
+        }
+      }
+    } else {
+      for (const st of steps) {
+        list.push({
+          kind: 'raw',
+          key: `raw:${st.id}`,
+          step: st,
+          workerLabel: rootLabel,
+        });
+      }
+      for (const child of childRuns) {
+        for (const cs of child.steps) {
+          list.push({
+            kind: 'raw',
+            key: `craw:${child.run.id}:${cs.id}`,
+            step: cs,
+            workerLabel: child.label,
+          });
+        }
+      }
+    }
+    return list;
+  }, [childRuns, displayName, footprint, hasPlan, run?.worker?.label, steps]);
+
+  const entryByKey = useMemo(() => {
+    const map = new Map<string, SelectedEntry>();
+    for (const entry of entries) map.set(entry.key, entry);
+    return map;
+  }, [entries]);
 
   useEffect(() => {
     if (!run) {
-      setSelectedNodeKey('summary');
+      setSelectedKey('summary');
       return;
     }
-    const runningStep = steps.find((s) => s.status === 'running');
-    if (runningStep) {
-      setSelectedNodeKey(runningStep.id);
-      return;
-    }
-    for (const child of childRuns) {
-      const childRunning = child.steps.find((s) => s.status === 'running');
-      if (childRunning) {
-        setSelectedNodeKey(childRunning.id);
+    if (hasPlan) {
+      const current =
+        entries.find((e) => e.kind === 'plan' && e.step.status === 'running') ??
+        entries.find((e) => e.kind === 'plan' && e.step.status === 'blocked') ??
+        entries.find((e) => e.kind === 'plan');
+      if (current) {
+        setSelectedKey(current.key);
         return;
       }
+      setSelectedKey('summary');
+      return;
     }
-    setSelectedNodeKey('summary');
+    const runningEntry = entries.find((e) => e.kind === 'raw' && e.step.status === 'running');
+    if (runningEntry) {
+      setSelectedKey(runningEntry.key);
+      return;
+    }
+    setSelectedKey('summary');
   }, [run?.id]);
 
   const isActive = run ? run.status === 'running' || run.status === 'queued' : false;
@@ -167,32 +464,32 @@ export function FootprintDetailDialog({
     switch (run.status) {
       case 'completed':
         return {
-          label: locale === 'en-US' ? 'Completed' : '已完成',
+          label: isEn ? 'Completed' : '已完成',
           bg: 'rgba(61, 116, 87, 0.13)',
           fg: 'var(--ailora-accent-sage)',
         };
       case 'running':
         return {
-          label: locale === 'en-US' ? 'Working' : '进行中',
+          label: isEn ? 'Working' : '进行中',
           bg: 'rgba(62, 92, 118, 0.13)',
           fg: 'var(--ailora-accent-indigo)',
         };
       case 'queued':
         return {
-          label: locale === 'en-US' ? 'Starting' : '准备中',
+          label: isEn ? 'Starting' : '准备中',
           bg: 'var(--ailora-surface-subtle)',
           fg: 'var(--ailora-text-secondary)',
         };
       case 'awaiting_approval':
         return {
-          label: locale === 'en-US' ? 'Waiting for you' : '等你点个头',
+          label: isEn ? 'Waiting for you' : '等你点个头',
           bg: 'rgba(176, 116, 40, 0.14)',
           fg: 'var(--ailora-accent-amber)',
         };
       case 'paused':
       case 'cancelled':
         return {
-          label: locale === 'en-US' ? 'Paused' : '已停下',
+          label: isEn ? 'Paused' : '已停下',
           bg: 'var(--ailora-surface-subtle)',
           fg: 'var(--ailora-text-muted)',
         };
@@ -200,12 +497,12 @@ export function FootprintDetailDialog({
       case 'escalated':
       default:
         return {
-          label: locale === 'en-US' ? 'Needs attention' : '中途受阻',
+          label: isEn ? 'Needs attention' : '中途受阻',
           bg: 'rgba(179, 69, 59, 0.13)',
           fg: 'var(--ailora-accent-danger)',
         };
     }
-  }, [locale, run]);
+  }, [isEn, run]);
 
   let fallbackSummary = '';
   if (detail?.latest_checkpoint?.state_json) {
@@ -220,40 +517,72 @@ export function FootprintDetailDialog({
     (run?.summary_md && run.summary_md.trim()) ||
     fallbackSummary ||
     (isActive
-      ? locale === 'en-US'
+      ? isEn
         ? `${displayName} is working quietly on this task.`
         : `${displayName} 正在台下稳步办理这件事。`
-      : locale === 'en-US'
+      : isEn
         ? 'Finished calmly.'
         : '这件事已经按约定收尾妥当。');
 
-  const allStepMap = useMemo(() => {
-    const map = new Map<string, { readonly step: RunStepRecord; readonly ownerLabel: string }>();
-    for (const s of steps) {
-      map.set(s.id, { step: s, ownerLabel: displayName });
+  const selectedEntry = selectedKey === 'summary' ? undefined : entryByKey.get(selectedKey);
+
+  const selectedPlanStep = selectedEntry?.kind === 'plan' ? selectedEntry.step : undefined;
+  const selectedRawStep = selectedEntry?.kind === 'raw' ? selectedEntry.step : undefined;
+  const selectedEvidence = selectedEntry?.kind === 'evidence' ? selectedEntry.evidence : undefined;
+
+  const rightTitle = selectedPlanStep
+    ? selectedPlanStep.title
+    : selectedRawStep && selectedRawStep.capability !== 'worker.complete'
+      ? selectedRawStep.name
+      : selectedEvidence
+        ? selectedEvidence.name
+        : isEn
+          ? 'Summary'
+          : '摘要';
+
+  const rightMarkdown = selectedPlanStep
+    ? (selectedPlanStep.summary ?? '').trim() || summaryBody
+    : selectedRawStep && selectedRawStep.capability !== 'worker.complete'
+      ? (selectedRawStep.detail_md && selectedRawStep.detail_md.trim()) || selectedRawStep.name
+      : selectedEvidence
+        ? (selectedEvidence.detail_md ?? '').trim() || selectedEvidence.name
+        : summaryBody;
+
+  const workerGroups = useMemo(() => {
+    if (!hasPlan || !footprint) return [];
+    const groups: Array<{
+      readonly id: string;
+      readonly label: string;
+      readonly active: boolean;
+      readonly entries: readonly SelectedEntry[];
+    }> = [
+      {
+        id: footprint.worker.id,
+        label: footprint.worker.label || displayName,
+        active:
+          footprint.status === 'running' ||
+          footprint.status === 'queued' ||
+          footprint.status === 'awaiting_approval',
+        entries: entries.filter((e) => e.kind === 'plan' && !e.key.startsWith('cplan:')),
+      },
+    ];
+    for (const child of footprint.child_runs) {
+      const childLabel = child.worker.label || child.title || displayName;
+      const childEntries = entries.filter(
+        (e) =>
+          (e.kind === 'plan' && e.key.startsWith(`cplan:${child.run_id}:`)) ||
+          (e.kind === 'evidence' && e.key.startsWith(`cev:${child.run_id}:`)),
+      );
+      if (childEntries.length === 0) continue;
+      groups.push({
+        id: child.run_id,
+        label: childLabel,
+        active: child.status === 'running' || child.status === 'queued',
+        entries: childEntries,
+      });
     }
-    for (const child of childRuns) {
-      for (const cs of child.steps) {
-        map.set(cs.id, { step: cs, ownerLabel: child.label });
-      }
-    }
-    return map;
-  }, [childRuns, displayName, steps]);
-
-  const selectedEntry = selectedNodeKey === 'summary' ? undefined : allStepMap.get(selectedNodeKey);
-
-  const rightTitle =
-    selectedEntry && selectedEntry.step.capability !== 'worker.complete'
-      ? selectedEntry.step.name
-      : locale === 'en-US'
-        ? 'Summary'
-        : '摘要';
-
-  const rightMarkdown =
-    selectedEntry && selectedEntry.step.capability !== 'worker.complete'
-      ? (selectedEntry.step.detail_md && selectedEntry.step.detail_md.trim()) ||
-        selectedEntry.step.name
-      : summaryBody;
+    return groups;
+  }, [displayName, entries, footprint, hasPlan]);
 
   const dialogProps: Record<string, unknown> = { closedby: 'any' };
 
@@ -263,6 +592,91 @@ export function FootprintDetailDialog({
       return;
     }
     onOpenLibraryItem?.(d.id);
+  };
+
+  const renderPlanEntryButton = (entry: SelectedEntry & { readonly kind: 'plan' }) => {
+    const step = entry.step;
+    const isSelected = selectedKey === entry.key;
+    const evidenceCount = step.evidence.length;
+    return (
+      <li key={entry.key}>
+        <button
+          type="button"
+          onClick={() => setSelectedKey(entry.key)}
+          aria-current={isSelected ? 'step' : undefined}
+          className="w-full flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs border-0 cursor-pointer transition-colors"
+          style={{
+            background: isSelected ? 'var(--ailora-surface-paper)' : 'transparent',
+            color: 'var(--ailora-text-primary)',
+            boxShadow: isSelected ? '0 1px 3px rgba(0, 0, 0, 0.06)' : 'none',
+          }}
+        >
+          <PlanStepIcon status={step.status} />
+          <span className="min-w-0 flex-1 leading-snug pt-0.5">
+            <span className={`block break-words ${isSelected ? 'font-medium' : ''}`}>
+              {step.title}
+            </span>
+            <span
+              className="mt-0.5 flex items-center gap-1.5 text-[10.5px]"
+              style={{ color: 'var(--ailora-text-muted)' }}
+            >
+              <span>{planStatusLabel(step.status, locale)}</span>
+              {evidenceCount > 0 ? (
+                <span>· {isEn ? `${evidenceCount} records` : `${evidenceCount} 条记录`}</span>
+              ) : null}
+            </span>
+          </span>
+        </button>
+      </li>
+    );
+  };
+
+  const renderEvidenceEntryButton = (entry: SelectedEntry & { readonly kind: 'evidence' }) => {
+    const ev = entry.evidence;
+    const isSelected = selectedKey === entry.key;
+    const running = ev.status === 'running';
+    const ok = ev.status === 'succeeded';
+    return (
+      <li key={entry.key}>
+        <button
+          type="button"
+          onClick={() => setSelectedKey(entry.key)}
+          className="w-full flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs border-0 cursor-pointer transition-colors"
+          style={{
+            background: isSelected ? 'var(--ailora-surface-paper)' : 'transparent',
+            color: 'var(--ailora-text-primary)',
+            boxShadow: isSelected ? '0 1px 3px rgba(0, 0, 0, 0.06)' : 'none',
+          }}
+        >
+          <span className="mt-1 shrink-0">
+            {running ? (
+              <Loader2
+                size={12}
+                className="animate-spin"
+                style={{ color: 'var(--ailora-accent-indigo)' }}
+                aria-hidden="true"
+              />
+            ) : ok ? (
+              <Check
+                size={12}
+                strokeWidth={2.4}
+                style={{ color: 'var(--ailora-accent-sage)' }}
+                aria-hidden="true"
+              />
+            ) : (
+              <AlertCircle
+                size={12}
+                style={{ color: 'var(--ailora-accent-danger)' }}
+                aria-hidden="true"
+              />
+            )}
+          </span>
+          <span className={`min-w-0 leading-snug pt-0.5 ${isSelected ? 'font-medium' : ''}`}>
+            {ev.name}
+          </span>
+        </button>
+      </li>
+    );
   };
 
   return (
@@ -285,7 +699,7 @@ export function FootprintDetailDialog({
             style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
           >
             <div className="min-w-0 space-y-1.5">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <span
                   className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
                   style={{ background: statusBadge.bg, color: statusBadge.fg }}
@@ -295,6 +709,19 @@ export function FootprintDetailDialog({
                   ) : null}
                   {statusBadge.label}
                 </span>
+                {hasPlan && footprint ? (
+                  <span
+                    className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px]"
+                    style={{
+                      background: 'var(--ailora-surface-subtle)',
+                      color: 'var(--ailora-text-secondary)',
+                    }}
+                  >
+                    {isEn
+                      ? `${footprint.plan.done} / ${footprint.plan.total} steps`
+                      : `已办 ${footprint.plan.done}/${footprint.plan.total} 步`}
+                  </span>
+                ) : null}
                 <span className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
                   {formatDeskDate(run.updated_at, locale, timezone)}
                 </span>
@@ -331,138 +758,202 @@ export function FootprintDetailDialog({
 
           {/* Two-column body */}
           <div className="flex-1 min-h-0 flex flex-col md:flex-row">
-            {/* Left timeline */}
+            {/* Left: plan checklist (new) or raw execution timeline (legacy fallback) */}
             <aside
-              className="w-full md:w-[292px] max-h-[220px] md:max-h-none shrink-0 overflow-y-auto px-4 py-3.5 ailora-scroll border-b md:border-b-0 md:border-r"
+              className="w-full md:w-[292px] max-h-[240px] md:max-h-none shrink-0 overflow-y-auto px-4 py-3.5 ailora-scroll border-b md:border-b-0 md:border-r"
               style={{
                 borderColor: 'var(--ailora-border-subtle)',
                 background: 'var(--ailora-surface-subtle)',
               }}
             >
               <div className="space-y-1">
-                {steps.length === 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => setSelectedNodeKey('summary')}
-                    className="w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs border-0 cursor-pointer"
-                    style={{
-                      background:
-                        selectedNodeKey === 'summary'
-                          ? 'var(--ailora-surface-paper)'
-                          : 'transparent',
-                      color: 'var(--ailora-text-primary)',
-                    }}
-                  >
-                    <StepTimelineIcon
-                      status={isActive ? 'running' : 'succeeded'}
-                      capability="worker.start"
-                    />
-                    <span className="truncate font-medium">
-                      {locale === 'en-US' ? 'Started' : '已开始'}
-                    </span>
-                  </button>
-                ) : (
-                  <div className="relative">
-                    {steps.length > 1 ? (
-                      <div
-                        aria-hidden="true"
-                        className="absolute left-[19px] top-4 bottom-4 w-px"
-                        style={{ background: 'var(--ailora-border-strong)' }}
-                      />
-                    ) : null}
-                    <ul className="relative space-y-1 list-none p-0 m-0">
-                      {steps.map((st) => {
-                        const isCompleteNode = st.capability === 'worker.complete';
-                        const isSelected =
-                          selectedNodeKey === st.id ||
-                          (selectedNodeKey === 'summary' && isCompleteNode);
-                        return (
-                          <li key={st.id}>
-                            <button
-                              type="button"
-                              onClick={() => setSelectedNodeKey(isCompleteNode ? 'summary' : st.id)}
-                              className="w-full flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs border-0 cursor-pointer transition-colors"
-                              style={{
-                                background: isSelected
-                                  ? 'var(--ailora-surface-paper)'
-                                  : 'transparent',
-                                color: 'var(--ailora-text-primary)',
-                                boxShadow: isSelected ? '0 1px 3px rgba(0, 0, 0, 0.06)' : 'none',
-                              }}
-                            >
-                              <StepTimelineIcon status={st.status} capability={st.capability} />
-                              <span
-                                className={`min-w-0 leading-snug pt-0.5 ${
-                                  isSelected ? 'font-medium' : ''
-                                }`}
-                              >
-                                {st.name}
-                              </span>
-                            </button>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </div>
-                )}
-
-                {/* Sub-agent groups */}
-                {childRuns.map((child) => (
-                  <div
-                    key={child.run.id}
-                    className="pt-3 mt-3 space-y-1.5"
-                    style={{ borderTop: '1px solid var(--ailora-border-subtle)' }}
-                  >
-                    <div
-                      className="px-2.5 text-[11px] font-medium flex items-center justify-between gap-2"
-                      style={{ color: 'var(--ailora-text-secondary)' }}
-                    >
-                      <span>{child.label}</span>
-                      {child.run.status === 'running' || child.run.status === 'queued' ? (
-                        <Loader2 size={11} className="animate-spin" aria-hidden="true" />
-                      ) : null}
-                    </div>
-                    <div className="relative">
-                      {child.steps.length > 1 ? (
+                {hasPlan ? (
+                  <>
+                    {workerGroups.map((group) => (
+                      <div key={group.id} className="space-y-1">
                         <div
-                          aria-hidden="true"
-                          className="absolute left-[19px] top-4 bottom-4 w-px"
-                          style={{ background: 'var(--ailora-border-strong)' }}
-                        />
-                      ) : null}
-                      <ul className="relative space-y-1 list-none p-0 m-0">
-                        {child.steps.map((cs) => {
-                          const isSelected = selectedNodeKey === cs.id;
-                          return (
-                            <li key={cs.id}>
-                              <button
-                                type="button"
-                                onClick={() => setSelectedNodeKey(cs.id)}
-                                className="w-full flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs border-0 cursor-pointer transition-colors"
-                                style={{
-                                  background: isSelected
-                                    ? 'var(--ailora-surface-paper)'
-                                    : 'transparent',
-                                  color: 'var(--ailora-text-primary)',
-                                  boxShadow: isSelected ? '0 1px 3px rgba(0, 0, 0, 0.06)' : 'none',
-                                }}
-                              >
-                                <StepTimelineIcon status={cs.status} capability={cs.capability} />
-                                <span
-                                  className={`min-w-0 leading-snug pt-0.5 ${
-                                    isSelected ? 'font-medium' : ''
-                                  }`}
-                                >
-                                  {cs.name}
-                                </span>
-                              </button>
-                            </li>
-                          );
-                        })}
-                      </ul>
+                          className="px-2.5 pt-1.5 text-[11px] font-medium flex items-center justify-between gap-2"
+                          style={{ color: 'var(--ailora-text-secondary)' }}
+                        >
+                          <span className="truncate">{group.label}</span>
+                          {group.active ? (
+                            <Loader2
+                              size={11}
+                              className="animate-spin shrink-0"
+                              aria-hidden="true"
+                            />
+                          ) : null}
+                        </div>
+                        <ul className="space-y-1 list-none p-0 m-0">
+                          {group.entries.map((entry) =>
+                            entry.kind === 'plan'
+                              ? renderPlanEntryButton(entry)
+                              : entry.kind === 'evidence'
+                                ? renderEvidenceEntryButton(entry)
+                                : null,
+                          )}
+                        </ul>
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => setSelectedKey('summary')}
+                      className="w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs border-0 cursor-pointer mt-2"
+                      style={{
+                        background:
+                          selectedKey === 'summary' ? 'var(--ailora-surface-paper)' : 'transparent',
+                        color: 'var(--ailora-text-secondary)',
+                      }}
+                    >
+                      <span
+                        className="inline-flex h-5 w-5 items-center justify-center rounded-full shrink-0"
+                        style={{ background: 'var(--ailora-surface-paper)' }}
+                      >
+                        <Minus size={11} aria-hidden="true" />
+                      </span>
+                      <span>{isEn ? 'Summary' : '整体摘要'}</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <div
+                      className="px-2.5 pb-1 text-[11px] font-medium"
+                      style={{ color: 'var(--ailora-text-muted)' }}
+                    >
+                      {isEn ? 'Execution record' : '执行记录'}
                     </div>
-                  </div>
-                ))}
+                    {steps.length === 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedKey('summary')}
+                        className="w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs border-0 cursor-pointer"
+                        style={{
+                          background:
+                            selectedKey === 'summary'
+                              ? 'var(--ailora-surface-paper)'
+                              : 'transparent',
+                          color: 'var(--ailora-text-primary)',
+                        }}
+                      >
+                        <StepTimelineIcon
+                          status={isActive ? 'running' : 'succeeded'}
+                          capability="worker.start"
+                        />
+                        <span className="truncate font-medium">{isEn ? 'Started' : '已开始'}</span>
+                      </button>
+                    ) : (
+                      <div className="relative">
+                        {steps.length > 1 ? (
+                          <div
+                            aria-hidden="true"
+                            className="absolute left-[19px] top-4 bottom-4 w-px"
+                            style={{ background: 'var(--ailora-border-strong)' }}
+                          />
+                        ) : null}
+                        <ul className="relative space-y-1 list-none p-0 m-0">
+                          {steps.map((st) => {
+                            const isCompleteNode = st.capability === 'worker.complete';
+                            const isSelected =
+                              selectedKey === `raw:${st.id}` ||
+                              (selectedKey === 'summary' && isCompleteNode);
+                            return (
+                              <li key={st.id}>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSelectedKey(isCompleteNode ? 'summary' : `raw:${st.id}`)
+                                  }
+                                  className="w-full flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs border-0 cursor-pointer transition-colors"
+                                  style={{
+                                    background: isSelected
+                                      ? 'var(--ailora-surface-paper)'
+                                      : 'transparent',
+                                    color: 'var(--ailora-text-primary)',
+                                    boxShadow: isSelected
+                                      ? '0 1px 3px rgba(0, 0, 0, 0.06)'
+                                      : 'none',
+                                  }}
+                                >
+                                  <StepTimelineIcon status={st.status} capability={st.capability} />
+                                  <span
+                                    className={`min-w-0 leading-snug pt-0.5 ${
+                                      isSelected ? 'font-medium' : ''
+                                    }`}
+                                  >
+                                    {st.name}
+                                  </span>
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </div>
+                    )}
+
+                    {childRuns.map((child) => (
+                      <div
+                        key={child.run.id}
+                        className="pt-3 mt-3 space-y-1.5"
+                        style={{ borderTop: '1px solid var(--ailora-border-subtle)' }}
+                      >
+                        <div
+                          className="px-2.5 text-[11px] font-medium flex items-center justify-between gap-2"
+                          style={{ color: 'var(--ailora-text-secondary)' }}
+                        >
+                          <span>{child.label}</span>
+                          {child.run.status === 'running' || child.run.status === 'queued' ? (
+                            <Loader2 size={11} className="animate-spin" aria-hidden="true" />
+                          ) : null}
+                        </div>
+                        <div className="relative">
+                          {child.steps.length > 1 ? (
+                            <div
+                              aria-hidden="true"
+                              className="absolute left-[19px] top-4 bottom-4 w-px"
+                              style={{ background: 'var(--ailora-border-strong)' }}
+                            />
+                          ) : null}
+                          <ul className="relative space-y-1 list-none p-0 m-0">
+                            {child.steps.map((cs) => {
+                              const key = `craw:${child.run.id}:${cs.id}`;
+                              const isSelected = selectedKey === key;
+                              return (
+                                <li key={cs.id}>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedKey(key)}
+                                    className="w-full flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs border-0 cursor-pointer transition-colors"
+                                    style={{
+                                      background: isSelected
+                                        ? 'var(--ailora-surface-paper)'
+                                        : 'transparent',
+                                      color: 'var(--ailora-text-primary)',
+                                      boxShadow: isSelected
+                                        ? '0 1px 3px rgba(0, 0, 0, 0.06)'
+                                        : 'none',
+                                    }}
+                                  >
+                                    <StepTimelineIcon
+                                      status={cs.status}
+                                      capability={cs.capability}
+                                    />
+                                    <span
+                                      className={`min-w-0 leading-snug pt-0.5 ${
+                                        isSelected ? 'font-medium' : ''
+                                      }`}
+                                    >
+                                      {cs.name}
+                                    </span>
+                                  </button>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </div>
+                      </div>
+                    ))}
+                  </>
+                )}
               </div>
             </aside>
 
@@ -474,9 +965,36 @@ export function FootprintDetailDialog({
               <div className="flex items-center justify-between gap-2">
                 <h3 className="ailora-serif text-base font-medium m-0">{rightTitle}</h3>
                 <span className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
-                  {selectedEntry ? selectedEntry.ownerLabel : displayName}
+                  {selectedEntry ? selectedEntry.workerLabel : displayName}
                 </span>
               </div>
+
+              {selectedPlanStep ? (
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  <span
+                    className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5"
+                    style={{
+                      background: 'var(--ailora-surface-subtle)',
+                      color: 'var(--ailora-text-secondary)',
+                    }}
+                  >
+                    <PlanStepIcon status={selectedPlanStep.status} />
+                    {planStatusLabel(selectedPlanStep.status, locale)}
+                  </span>
+                  {selectedPlanStep.acceptance_criterion ? (
+                    <span
+                      className="rounded-full px-2 py-0.5"
+                      style={{
+                        background: 'var(--ailora-surface-subtle)',
+                        color: 'var(--ailora-text-secondary)',
+                      }}
+                    >
+                      {isEn ? 'Criterion: ' : '完成标准：'}
+                      {selectedPlanStep.acceptance_criterion}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
 
               <div
                 className="ailora-serif text-sm leading-relaxed space-y-2.5"
@@ -484,6 +1002,47 @@ export function FootprintDetailDialog({
               >
                 {renderLiteraryMarkdown(rightMarkdown)}
               </div>
+
+              {selectedPlanStep ? (
+                <div className="space-y-2 pt-2">
+                  <div
+                    className="text-xs font-medium"
+                    style={{ color: 'var(--ailora-text-muted)' }}
+                  >
+                    {isEn
+                      ? `Records (${selectedPlanStep.evidence.length})`
+                      : `过程记录（${selectedPlanStep.evidence.length}）`}
+                  </div>
+                  {selectedPlanStep.evidence.length === 0 ? (
+                    <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
+                      {isEn
+                        ? 'No detailed records for this step yet.'
+                        : '这一步还没有留下详细记录。'}
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {selectedPlanStep.evidence.map((ev) => (
+                        <EvidenceRow
+                          key={ev.id}
+                          evidence={ev}
+                          locale={locale}
+                          displayName={displayName}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : null}
+
+              {selectedEvidence ? (
+                <div className="space-y-2 pt-2">
+                  <EvidenceRow
+                    evidence={selectedEvidence}
+                    locale={locale}
+                    displayName={displayName}
+                  />
+                </div>
+              ) : null}
 
               {deliverables.length > 0 ? (
                 <div
@@ -494,7 +1053,7 @@ export function FootprintDetailDialog({
                     className="text-xs font-medium"
                     style={{ color: 'var(--ailora-text-muted)' }}
                   >
-                    {locale === 'en-US' ? 'Deliverables' : '产出成果'}
+                    {isEn ? 'Deliverables' : '产出成果'}
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {deliverables.map((d) => (

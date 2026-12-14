@@ -10,7 +10,7 @@
 
 ### 1.1 Workspaces & Migrations
 - `apps/server`, `apps/web`, `packages/{core,design-tokens,model-option-map,protocol}`, `services/sandbox-broker`.
-- Migrations: `0001_initial.sql`, `0002_five_layer_runtime.sql`, `0003_footprint_step_details.sql`, `0004_trash_and_runtime_evolution.sql`, `0005_agent_core.sql` (both `src/db/migrations/` and `docs/schemas/`).
+- Migrations: `0001_initial.sql`, `0002_five_layer_runtime.sql`, `0003_footprint_step_details.sql`, `0004_trash_and_runtime_evolution.sql`, `0005_agent_core.sql`, `0006_plan_and_delivery.sql` (both `src/db/migrations/` and `docs/schemas/`).
 
 ### 1.2 Runtime capabilities that are live
 | Area | Status | Anchor |
@@ -20,9 +20,12 @@
 | One Agent Core (Turn profile, `delegate_worker`, post-turn validator, inline memory, ADR-0021) | shipped (Wave 1) | `interaction/agent-core.ts`, `interaction/tool-metadata.ts`, `interaction/turn-validator.ts`, `interaction/turn-control.ts` |
 | ConcurrentRunPool + RouterSignalBus | shipped | `orchestrator/pool.ts`, `orchestrator/signal-bus.ts` |
 | Run engine, SOP/DAG, scheduler, checkpointer, watchdog | shipped | `orchestrator/` |
-| Worker runtime + 12 tools + read-before-modify guards | shipped | `worker/builtin-tools.ts`, `worker/builtin-agent.ts` |
+| Plan state machine (`run_plan_steps`) + worker attribution + acceptance status | shipped (Wave 2) | `db/plan-store.ts`, `orchestrator/checkpointer.ts`, `orchestrator/built-in-sops.ts` |
+| Worker runtime + core tools + `update_plan` + read-before-modify guards | shipped | `worker/builtin-tools.ts`, `worker/builtin-agent.ts` |
 | External adapters (codex / claude_code / acp / http_agent) | shipped | `worker/external-adapters.ts` |
-| Deliverable publish + inline cards (single-deliverable heuristic) | shipped | `worker/builtin-agent.ts`, `orchestrator/built-in-sops.ts`, `web/src/components/ChatStream.tsx` |
+| Deliverable publish + `delivery_group` (1 / 2–3 / 4+ fold, worker groups) + unified `content_blocks` | shipped (Wave 2) | `orchestrator/built-in-sops.ts`, `web/src/components/ChatStream.tsx`, `packages/protocol/src/runtime-v2.ts` |
+| Plan checklist Footprint + expandable evidence + legacy `执行记录` fallback | shipped (Wave 2) | `watch/plan-projection.ts`, `web/src/components/FootprintDetailDialog.tsx` |
+| `请示` ledger detail view (answers/options/approval scope/linked task/proposals) + desktop bubble hover actions (native right-click preserved) | shipped (Wave 2) | `interaction/app.ts`, `web/src/components/RequestDetailDialog.tsx`, `web/src/components/ChatStream.tsx` |
 | 30-day trash + restore + nightly purge | shipped | `interaction/app.ts`, `interaction/library-fs.ts`, `steward/housekeeping.ts`, migration `0004` |
 | UTF-16 stream hygiene + auto-linked bubbles | shipped | `llm/text-hygiene.ts`, `web/src/lib/markdown.tsx` |
 | Composer reference blocks (links / snippets / files / media) | shipped | `web/src/components/ComposerDock.tsx` |
@@ -33,8 +36,8 @@
 | E2E smoke (12/12) + workspace test suites | shipped | `scripts/e2e-live.mjs`, `**/__tests__` |
 
 ### 1.3 Tests
-- Server: 15 suites / 76 tests (`apps/server/src/__tests__/`).
-- Web: 1 suite / 14 tests (`apps/web/src/__tests__/web.test.tsx`).
+- Server: 16 suites / 81 tests (`apps/server/src/__tests__/`).
+- Web: 1 suite / 18 tests (`apps/web/src/__tests__/web.test.tsx`).
 - Packages + broker: 5 suites.
 - E2E: `node scripts/e2e-live.mjs --mode=smoke` (S01–S12, includes mobile `390×844`).
 
@@ -45,6 +48,8 @@
 Ordered by user-visible impact. Each item lists a concrete definition of done.
 
 ### P2-1 · Deliverable & Artifact Handoff Hardening
+> **Status (2026-12-14)**: Wave 2 shipped multi-file deliverables as one `delivery_group` block across the run tree (1 / 2–3 / 4+ fold, worker groups, legacy attachment mirror, unified `content_blocks`). Any remaining artifact-handoff hardening stays with Wave 3's acceptance loop.
+
 1. Attach **all** files produced by a run, not just `candidates[0]`:
    - `worker/builtin-agent.ts` (`ensureCollectionDeliverablePublished`) → collect every written path matching document/media extensions; publish each; dedupe by `source_run_id`.
    - `orchestrator/built-in-sops.ts` (`postRunReplyToThread`) → attach `boards` even when `entry_library_item_id` is null; include `WorkerRunResult.artifacts` from external adapters.
@@ -115,8 +120,8 @@ This is the shortest path from “can edit files” to “can deliver verified c
 
 The architecture reform is tracked by [`ADR-0021`](adr/0021-one-agent-core-turn-task.md), [`ADR-0022`](adr/0022-attention-gate-handoff-and-steward-lifecycles.md), and [`ADR-0023`](adr/0023-browser-matrix.md). No behavior changes in Wave 0; the shipped five-layer runtime remains authoritative until each wave passes its gates.
 
-1. **Wave 1 — One Agent Core / Turn-Task** — **shipped (2026-12-14)**: shared context/tool registry (`agent-core.ts`, `tool-metadata.ts`), `delegate_worker` contract, `inline_memory` whitelist (`update_preference`, `propose_personality_edit` + out-of-band decision endpoint), post-turn action validator with replacement stream frames, semantic-L0/SOP-phrase routing removal, control fast path (`/spark`, `/stop`, `/run`), temporary rollback flag `AILORA_LEGACY_SEMANTIC_ROUTER=1`, migration `0005_agent_core.sql` (`personality_proposals`, `run_steers`). Turn lane already serializes per-thread streams; `run_steers` table is created but router signals remain the active steering transport until Wave 2 wires it.
-2. **Wave 2 — Plan, footprint & delivery**: `run_plan_steps`, worker identity, Watch projection, plan checklist UI, delivery groups, ephemeral cards archived to `请示` with clickable detail; desktop hover actions.
+1. **Wave 1 — One Agent Core / Turn-Task** — **shipped (2026-12-14)**: shared context/tool registry (`agent-core.ts`, `tool-metadata.ts`), `delegate_worker` contract, `inline_memory` whitelist (`update_preference`, `propose_personality_edit` + out-of-band decision endpoint), post-turn action validator with replacement stream frames, semantic-L0/SOP-phrase routing removal, control fast path (`/spark`, `/stop`, `/run`), temporary rollback flag `AILORA_LEGACY_SEMANTIC_ROUTER=1`, migration `0005_agent_core.sql` (`personality_proposals`, `run_steers`). Turn lane already serializes per-thread streams; `run_steers` is created as a scaffold while `router_signals` remain the active durable steering transport.
+2. **Wave 2 — Plan, footprint & delivery** — **shipped (2026-12-14)**: migration `0006_plan_and_delivery.sql` (`run_plan_steps`; `runs.worker_id/worker_label/worker_role/plan_version/acceptance_status`; `run_steps.plan_step_id/worker_id/tool_name/approval_state/output_ref`), `db/plan-store.ts` + worker `update_plan` respecting Orchestrator-owned statuses, read-only WATCH projection (`watch/plan-projection.ts`, awaiting-approval running step → `blocked`, legacy `has_plan=false`), plan checklist Footprint with expandable evidence and worker groups, one-message `delivery_group` block (1 full / 2–3 independent / 4+ first three + `还有 N 份 · 查看全部` overlay; two-column desktop, single-column mobile; worker grouping), `请示` detail endpoint + dialog (approval/card/proposal), desktop bubble hover copy/reply with selection-hide and preserved native right-click (touch/pen long-press kept). `run_steers` remains scaffolded; `router_signals` remains the active durable steering transport.
 3. **Wave 3 — Coding quality loop**: P2-9 items (sandbox image, tool transcript, acceptance/test loop, read-hash persistence, repo map, git/diff/patch, multi-file delivery).
 4. **Wave 4 — Attention Gate & Steward**: Handoff envelope (main agent decides delivery), memory v2 (`IDENTITY/SOUL/USER/MEMORY`), daily notes/people/preferences/alignment, skill lifecycle, anti-entropy, Day-0 reset, 30-day recycle-bin reminder; no new preference/settings UI.
 5. **Wave 5 — Browser matrix & hardening**: managed Chromium sidecar, Chrome/Edge MV3 extension, mobile remote viewer + on-device WebView, WSL extension bridge, live session card + mobile-only `浏览` entry, takeover/CAPTCHA/purchase rules, download quarantine, security red team.

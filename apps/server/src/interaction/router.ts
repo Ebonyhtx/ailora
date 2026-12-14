@@ -6,6 +6,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { ModelMessage, ToolSet } from 'ai';
 import {
   AiloraError,
+  WORKER_ADAPTER_LABELS,
   type ContentBlock,
   type DeliveryIntent,
   type WorkerAdapterKind,
@@ -585,6 +586,8 @@ export class DualModeTurnRouter {
             durability: 'async',
           },
           input_refs: [],
+          worker_label: WORKER_ADAPTER_LABELS[durableIntent.adapter],
+          worker_role: durableIntent.sopId ? 'sop' : 'lead',
         },
         replyIso,
       );

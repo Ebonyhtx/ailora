@@ -106,6 +106,7 @@ export interface WorkerExecutionContext {
   readonly sandboxClient?: SandboxBrokerClient | undefined;
   readonly mcpManager?: WorkerMcpBridge | undefined;
   readonly deskBridge?: WorkerDeskBridge | undefined;
+  readonly workerId?: string | undefined;
   readonly abortSignal: AbortSignal;
   readonly drainSteers: () => readonly WorkerSteerMessage[];
   readonly onStepProgress?:

@@ -11,7 +11,12 @@ import {
   type SpawnRunCommand,
   type StepExecutionResult,
 } from '@ailora/protocol';
-import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+import {
+  appendAuditLog,
+  appendEventLog,
+  finalizeRunPlanInTx,
+  withImmediateTx,
+} from '../db/index.js';
 
 export interface RunRow {
   readonly id: string;
@@ -36,6 +41,11 @@ export interface RunRow {
   readonly acceptance_criteria_json?: string | undefined;
   readonly dispatch_mode?: string | undefined;
   readonly summary_md?: string | null | undefined;
+  readonly worker_id?: string | null | undefined;
+  readonly worker_label?: string | null | undefined;
+  readonly worker_role?: string | null | undefined;
+  readonly plan_version?: number | undefined;
+  readonly acceptance_status?: string | undefined;
   readonly created_at: string;
   readonly updated_at: string;
   readonly completed_at: string | null;
@@ -52,6 +62,13 @@ export interface RunStepRow {
   readonly error_code: string | null;
   readonly started_at: string;
   readonly finished_at: string | null;
+  readonly detail_md?: string | null | undefined;
+  readonly meta_json?: string | null | undefined;
+  readonly plan_step_id?: string | null | undefined;
+  readonly worker_id?: string | null | undefined;
+  readonly tool_name?: string | null | undefined;
+  readonly approval_state?: string | null | undefined;
+  readonly output_ref?: string | null | undefined;
 }
 
 export interface IncidentRecord {
@@ -118,8 +135,9 @@ export class RunStore {
           `INSERT INTO runs (
              id, thread_id, idempotency_key, trace_id, title, mode, sop_id,
              status, current_round, max_rounds, max_cost_usd, timeout_ms, durability,
-             credential_scope_json, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?)`,
+             credential_scope_json, worker_id, worker_label, worker_role,
+             created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -134,6 +152,9 @@ export class RunStore {
           cmd.constraints.timeout_ms,
           cmd.constraints.durability,
           JSON.stringify(cmd.credential_scope),
+          cmd.worker_id ?? id,
+          cmd.worker_label ?? null,
+          cmd.worker_role ?? 'lead',
           nowIso,
           nowIso,
         );
@@ -200,6 +221,7 @@ export class RunStore {
       readonly checkpointState?: Record<string, unknown> | undefined;
       readonly nextStep?: string | null | undefined;
       readonly reason?: string | undefined;
+      readonly acceptanceStatus?: 'unknown' | 'passed' | 'failed' | 'not_applicable' | undefined;
       readonly nowIso?: string | undefined;
     } = {},
   ): RunRow {
@@ -232,10 +254,26 @@ export class RunStore {
         .prepare(
           `UPDATE runs
            SET status = ?, current_round = ?, lease_owner = ?, lease_expires_at = ?,
-               updated_at = ?, completed_at = COALESCE(?, completed_at)
+               updated_at = ?, completed_at = COALESCE(?, completed_at),
+               acceptance_status = COALESCE(?, acceptance_status)
            WHERE id = ?`,
         )
-        .run(toStatus, nextRound, leaseOwner, leaseExpiresAt, nowIso, completedAt, runId);
+        .run(
+          toStatus,
+          nextRound,
+          leaseOwner,
+          leaseExpiresAt,
+          nowIso,
+          completedAt,
+          options.acceptanceStatus ?? null,
+          runId,
+        );
+
+      if (toStatus === 'completed' || toStatus === 'cancelled' || toStatus === 'escalated') {
+        finalizeRunPlanInTx(this.db, runId, toStatus, nowIso);
+      } else if (toStatus === 'failed') {
+        finalizeRunPlanInTx(this.db, runId, 'failed', nowIso);
+      }
 
       if (options.checkpointState !== undefined) {
         const parentRow = this.db

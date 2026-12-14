@@ -219,6 +219,7 @@ describe('M1 Peer Worker Runtime & 12 Universal Core Tools', () => {
         'browser',
         'mcp_call',
         'spawn_subagent',
+        'update_plan',
         'ask_user',
         'finish',
       ]);
