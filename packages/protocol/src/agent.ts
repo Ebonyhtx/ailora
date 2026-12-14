@@ -46,10 +46,13 @@ export type ToolMetadata = z.infer<typeof ToolMetadataSchema>;
  * from the conversational loop; `SOUL.md` edits always become a proposal that needs an
  * authenticated out-of-band decision.
  */
+export const IDENTITY_DOC_KEYS = ['IDENTITY.md', 'SOUL.md', 'USER.md', 'MEMORY.md'] as const;
+export type IdentityDocumentKey = (typeof IDENTITY_DOC_KEYS)[number];
+
 export const INLINE_MEMORY_DOCUMENTS = ['PROACTIVE_PREFERENCES.md', 'USER.md'] as const;
 export type InlineMemoryDocument = (typeof INLINE_MEMORY_DOCUMENTS)[number];
 
-export const PERSONALITY_PROPOSAL_DOCUMENTS = ['IDENTITY.md', 'SOUL.md'] as const;
+export const PERSONALITY_PROPOSAL_DOCUMENTS = ['IDENTITY.md', 'SOUL.md', 'USER.md'] as const;
 export type PersonalityProposalDocument = (typeof PERSONALITY_PROPOSAL_DOCUMENTS)[number];
 
 export const DelegateDeliverableSchema = z

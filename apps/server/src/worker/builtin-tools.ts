@@ -752,7 +752,7 @@ export function createBuiltinWorkerTools(
       execute: async ({ path, start_line, end_line }) => {
         if (path.trim().toLowerCase().startsWith('skill:')) {
           const slug = path.trim().slice('skill:'.length).trim();
-          const skillRes = readSkillFullText(ctx.dataDir, slug);
+          const skillRes = readSkillFullText(ctx.dataDir, slug, ctx.db);
           if (!skillRes.ok || !skillRes.content || !skillRes.entry) {
             return { ok: false, error: skillRes.error ?? `Skill "${slug}" not found.` };
           }
@@ -877,6 +877,7 @@ export function createBuiltinWorkerTools(
             name: artifact_title ?? slug,
             description: (artifact_title ?? slug).slice(0, 140),
             instructionsMd: content,
+            db: ctx.db,
           });
           if (!saved.ok) {
             return { ok: false, error: saved.error ?? 'Failed to save skill playbook.' };

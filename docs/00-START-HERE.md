@@ -13,7 +13,7 @@ Ailora 是一个**本地优先、单用户、有长期记忆与审美人格的�
 - **对话是主界面**：`#chatScroll` 里只有纯净的衬线对话气泡，没有头像、复制按钮、逐条时间戳。
 - **Ailora 有“案头”而不是“仪表盘”**：顶部居中的伴侣、书签 ribbon、浮层伴侣面板（`足迹` / `请示` / `性格`）构成唯一 chrome。
 - **它真的会干活**：长任务、文件写入、检索、定时事项会派发为 durable Run；结果以交付卡片回到对话，并可沉淀到 `收藏`。
-- **它记得住，但不炫耀记忆**：后台 `steward/` 静默整理 claims，只向用户呈现 `IDENTITY.md` / `SOUL.md` / `MEMORY.md` 三份文学化文档。目标（ADR-0022，尚未发货）会增加 `USER.md` 并在 `性格` 里显示 `关于你`；迁移前仍以三份为准。
+- **它记得住，但不炫耀记忆**：后台 `steward/` 静默整理 claims，只向用户呈现 `IDENTITY.md` / `SOUL.md` / `USER.md` / `MEMORY.md` 四份文学化文档（`性格` 里的 `自述` / `心性` / `关于你` / `记忆`）。
 - **它先请示，再越界**：外部内容、付款、不可逆删除、对外发信都必须经过 `approval/`；密钥只存在于 `vault/`。
 
 一句话：**“收住注意力，替你干活”**。任何 UI 或文案改动，如果让用户更累、更像工程控制台，就是错的。
@@ -50,7 +50,7 @@ interaction/router ── 纯聊天 ──► direct_reply（即时回答，不�
 足迹             = 约定 + 按日期折叠的执行轨迹（只读）
 收藏             = 资源库：文件、图片、文档、应用；30 天回收站
 请示             = 审批台账；决定只能来自带外端点，不能从聊天文本解析
-性格             = IDENTITY.md / SOUL.md / MEMORY.md 三张文学卡片
+性格             = IDENTITY.md / SOUL.md / USER.md / MEMORY.md 四张文学卡片
 应用             = 自定义 HTML 应用，sandbox iframe + BoardBridge
 ```
 
@@ -101,7 +101,7 @@ node scripts/e2e-live.mjs --mode=smoke   # 12/12，0 console/page errors
 - Node 24 LTS（仓库锁定 `.nvmrc`），pnpm 10。
 - 数据库是 `node:sqlite` + FTS5；没有 Postgres/Redis/外部向量库。
 - `pnpm dev` 起开发服务；E2E 会自起隔离实例，不需要手工造数据。
-- 当前测试基线：server 17 suites / 91 tests，web 18 tests，packages+broker 5 suites（其中 broker 2 suites / 4 tests：3 pass + 1 个需本机 Docker daemon 的 `node --version` 集成测试，缺环境时 skip），E2E 12/12。
+- 当前测试基线：server 18 suites / 101 tests，web 18 tests，packages+broker 5 suites（其中 broker 2 suites / 4 tests：3 pass + 1 个需本机 Docker daemon 的 `node --version` 集成测试，缺环境时 skip），E2E 12/12。
 
 ---
 

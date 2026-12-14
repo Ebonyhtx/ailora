@@ -156,6 +156,8 @@ export interface SettingsDialogProps {
         readonly dryRun?: boolean | undefined;
       }) => Promise<BackupRestoreResult>)
     | undefined;
+  readonly onPreviewReset?:
+    (() => Promise<import('../lib/types.js').ResetPreviewPayload>) | undefined;
   readonly onSystemReset?:
     | ((input: {
         confirm: 'RESET';
@@ -216,6 +218,7 @@ export function SettingsDialog({
   onExportBackupZip,
   onRestoreBackup,
   onRestoreBackupArchive,
+  onPreviewReset,
   onSystemReset,
 }: SettingsDialogProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
@@ -404,6 +407,7 @@ export function SettingsDialog({
           onExportBackupZip={onExportBackupZip}
           onRestoreBackup={onRestoreBackup}
           onRestoreBackupArchive={onRestoreBackupArchive}
+          onPreviewReset={onPreviewReset}
           onSystemReset={onSystemReset}
           onNotify={handleNotify}
         />,

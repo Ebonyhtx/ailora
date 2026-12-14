@@ -17,6 +17,22 @@ function defaultDiskUsedRatio(targetPath: string): number {
   }
 }
 
+export interface EntropyMetrics {
+  readonly databaseBytes: number;
+  readonly walBytes: number;
+  readonly libraryBytes: number;
+  readonly tasksBytes: number;
+  readonly memoryBytes: number;
+  readonly logsBytes: number;
+  readonly cacheBytes: number;
+  readonly activeClaims: number;
+  readonly duplicateActiveClaims: number;
+  readonly orphanRuns: number;
+  readonly staleSkills: number;
+  readonly trashItems: number;
+  readonly trashBytes: number;
+}
+
 export interface HousekeepingReport {
   readonly decayedClaims: number;
   readonly expiredClaims: number;
@@ -32,6 +48,9 @@ export interface HousekeepingReport {
   readonly clearedCacheEntries: number;
   readonly diskUsedRatio: number;
   readonly writeProtected: boolean;
+  readonly dryRun: boolean;
+  readonly entropy: EntropyMetrics;
+  readonly trashReminded?: number | undefined;
 }
 
 const NOISE_FRAGMENT_RE = /^(?:先不设提醒|好|好的|收到|谢谢|按等号.*)$/i;
@@ -86,6 +105,94 @@ export function getWorkspaceStorageStats(dataDir: string): WorkspaceStorageStats
   };
 }
 
+function normalizeDedupeText(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .replace(/[\s，。！？、；：,.!?;:'"“”‘’（）()【】-]+/g, '');
+}
+
+function isNearDuplicateKey(a: string, b: string): boolean {
+  if (a === b) return true;
+  const sepA = a.indexOf(':');
+  const sepB = b.indexOf(':');
+  const x = sepA >= 0 ? a.slice(sepA + 1) : a;
+  const y = sepB >= 0 ? b.slice(sepB + 1) : b;
+  if (x.length < 12 || y.length < 12) return false;
+  const longer = x.length >= y.length ? x : y;
+  const shorter = x.length >= y.length ? y : x;
+  if (!longer.includes(shorter)) return false;
+  const remainder = longer.replace(shorter, '');
+  return normalizeDedupeText(remainder).length >= 4;
+}
+
+export function getEntropyMetrics(db: DatabaseSync, dataDir: string): EntropyMetrics {
+  const storage = getWorkspaceStorageStats(dataDir);
+  const dbPath = join(dataDir, 'ailora.db');
+  const walPath = join(dataDir, 'ailora.db-wal');
+  const walBytes = existsSync(walPath) ? statSync(walPath).size : 0;
+  const activeRows = db
+    .prepare(
+      "SELECT topic, text FROM claims WHERE status = 'active' ORDER BY salience DESC, updated_at DESC",
+    )
+    .all() as Array<{ topic: string; text: string }>;
+  const seen = new Set<string>();
+  let duplicateActiveClaims = 0;
+  for (const row of activeRows) {
+    const norm = `${row.topic}:${normalizeDedupeText(row.text)}`;
+    if (seen.has(norm) || [...seen].some((prev) => isNearDuplicateKey(prev, norm))) {
+      duplicateActiveClaims += 1;
+      continue;
+    }
+    seen.add(norm);
+  }
+  const orphanRuns = (
+    db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM runs r
+         WHERE r.status NOT IN ('queued', 'running', 'awaiting_approval', 'paused')
+           AND r.updated_at < ?`,
+      )
+      .get(new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString()) as { cnt: number }
+  ).cnt;
+  let staleSkills = 0;
+  try {
+    staleSkills = (
+      db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM skill_registry WHERE status IN ('quarantined', 'deprecated')",
+        )
+        .get() as { cnt: number }
+    ).cnt;
+  } catch {
+    staleSkills = 0;
+  }
+  const trashItems = (
+    db
+      .prepare(
+        'SELECT (SELECT COUNT(*) FROM library_items WHERE deleted_at IS NOT NULL) + (SELECT COUNT(*) FROM boards WHERE deleted_at IS NOT NULL) AS cnt',
+      )
+      .get() as { cnt: number }
+  ).cnt;
+  const logsBytes = sumDirectoryBytes(join(dataDir, 'logs'));
+  const cacheBytes = sumDirectoryBytes(join(dataDir, 'cache'));
+  return {
+    databaseBytes: existsSync(dbPath) ? statSync(dbPath).size : 0,
+    walBytes,
+    libraryBytes: storage.libraryBytes,
+    tasksBytes: storage.tasksBytes,
+    memoryBytes: storage.memoryBytes,
+    logsBytes,
+    cacheBytes,
+    activeClaims: activeRows.length,
+    duplicateActiveClaims,
+    orphanRuns,
+    staleSkills,
+    trashItems,
+    trashBytes: storage.libraryBytes,
+  };
+}
+
 export function runNightlyHousekeeping(input: {
   readonly db: DatabaseSync;
   readonly dataDir: string;
@@ -94,16 +201,126 @@ export function runNightlyHousekeeping(input: {
   readonly trashRetentionMs?: number | undefined;
   readonly maxCoreClaims?: number | undefined;
   readonly diskUsedRatioFn?: StatFsRatioFn | undefined;
+  readonly dryRun?: boolean | undefined;
+  readonly logsTtlMs?: number | undefined;
 }): HousekeepingReport {
   const nowMs = input.nowMs ?? Date.now();
   const nowIso = new Date(nowMs).toISOString();
+  const dryRun = input.dryRun === true;
   const taskTtlMs = input.taskTtlMs ?? 7 * 24 * 60 * 60 * 1000;
   const trashRetentionMs = input.trashRetentionMs ?? 30 * 24 * 60 * 60 * 1000;
+  const logsTtlMs = input.logsTtlMs ?? 30 * 24 * 60 * 60 * 1000;
   const maxCoreClaims = Math.max(10, input.maxCoreClaims ?? 35);
   const staleCutoffIso = new Date(nowMs - taskTtlMs).toISOString();
   const trashCutoffIso = new Date(nowMs - trashRetentionMs).toISOString();
   const stuckStreamCutoffIso = new Date(nowMs - 10 * 60 * 1000).toISOString();
   const staleInviteCutoffIso = new Date(nowMs - 24 * 60 * 60 * 1000).toISOString();
+  const ratioFn = input.diskUsedRatioFn ?? defaultDiskUsedRatio;
+
+  if (dryRun) {
+    const activeRows = input.db
+      .prepare(
+        "SELECT topic, text FROM claims WHERE status = 'active' ORDER BY salience DESC, updated_at DESC",
+      )
+      .all() as Array<{ topic: string; text: string }>;
+    const seen = new Set<string>();
+    let wouldDedupe = 0;
+    for (const row of activeRows) {
+      const norm = `${row.topic}:${normalizeDedupeText(row.text)}`;
+      if (seen.has(norm) || [...seen].some((prev) => isNearDuplicateKey(prev, norm))) {
+        wouldDedupe += 1;
+        continue;
+      }
+      seen.add(norm);
+    }
+    const expiredClaims = (
+      input.db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM claims WHERE status = 'active' AND invalid_at IS NOT NULL AND invalid_at <= ?",
+        )
+        .get(nowIso) as { cnt: number }
+    ).cnt;
+    const decayedClaims = (
+      input.db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM claims WHERE status = 'active' AND tier = 'archival' AND last_accessed_at < ?",
+        )
+        .get(staleCutoffIso) as { cnt: number }
+    ).cnt;
+    const purgedTrashItems = (
+      input.db
+        .prepare(
+          'SELECT (SELECT COUNT(*) FROM library_items WHERE deleted_at IS NOT NULL AND deleted_at <= ?) + (SELECT COUNT(*) FROM boards WHERE deleted_at IS NOT NULL AND deleted_at <= ?) AS cnt',
+        )
+        .get(trashCutoffIso, trashCutoffIso) as { cnt: number }
+    ).cnt;
+    const diskUsedRatio = ratioFn(input.dataDir);
+    let deletedTaskDirs = 0;
+    const tasksRoot = join(input.dataDir, 'tasks');
+    if (existsSync(tasksRoot)) {
+      const activeRunIds = new Set(
+        (
+          input.db
+            .prepare(
+              "SELECT id FROM runs WHERE status IN ('queued', 'running', 'awaiting_approval', 'paused')",
+            )
+            .all() as Array<{ id: string }>
+        ).map((r) => r.id),
+      );
+      for (const entry of readdirSync(tasksRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory() || activeRunIds.has(entry.name)) continue;
+        if (nowMs - statSync(join(tasksRoot, entry.name)).mtimeMs > taskTtlMs) {
+          deletedTaskDirs += 1;
+        }
+      }
+    }
+    let deletedLogFiles = 0;
+    const logsRoot = join(input.dataDir, 'logs');
+    if (existsSync(logsRoot)) {
+      for (const entry of readdirSync(logsRoot, { withFileTypes: true })) {
+        if (!entry.isFile() || !/^ailora-\d{4}-\d{2}-\d{2}\.jsonl$/i.test(entry.name)) continue;
+        if (nowMs - statSync(join(logsRoot, entry.name)).mtimeMs > logsTtlMs) {
+          deletedLogFiles += 1;
+        }
+      }
+    }
+    let clearedCacheEntries = 0;
+    const cacheRoot = join(input.dataDir, 'cache');
+    if (diskUsedRatio >= 0.8 && existsSync(cacheRoot)) {
+      clearedCacheEntries = readdirSync(cacheRoot, { withFileTypes: true }).length;
+    }
+    return {
+      decayedClaims,
+      expiredClaims,
+      prunedNoiseClaims: 0,
+      deduplicatedClaims: wouldDedupe,
+      demotedCoreClaims: Math.max(0, activeRows.length - maxCoreClaims),
+      cleanedStreams: (
+        input.db
+          .prepare(
+            "SELECT COUNT(*) AS cnt FROM active_streams WHERE status = 'streaming' AND updated_at < ?",
+          )
+          .get(stuckStreamCutoffIso) as { cnt: number }
+      ).cnt,
+      cleanedInvites: (
+        input.db
+          .prepare(
+            "SELECT COUNT(*) AS cnt FROM pairing_invites WHERE status IN ('expired', 'revoked') AND created_at < ?",
+          )
+          .get(staleInviteCutoffIso) as { cnt: number }
+      ).cnt,
+      purgedTrashItems,
+      scrubbedLegacyMessages: 0,
+      deletedTaskDirs,
+      deletedLogFiles,
+      clearedCacheEntries,
+      diskUsedRatio,
+      writeProtected: diskUsedRatio >= 0.9,
+      dryRun: true,
+      entropy: getEntropyMetrics(input.db, input.dataDir),
+      trashReminded: 0,
+    };
+  }
 
   const dbStats = withImmediateTx(input.db, () => {
     const expiredRes = input.db
@@ -203,18 +420,35 @@ export function runNightlyHousekeeping(input: {
         continue;
       }
 
-      const normalized = `${c.topic}:${clean.toLowerCase()}`;
-      const canonicalId = seenByText.get(normalized);
+      const normalized = `${c.topic}:${normalizeDedupeText(clean)}`;
+      let canonicalId = seenByText.get(normalized);
+      if (!canonicalId) {
+        for (const [prevKey, prevId] of seenByText.entries()) {
+          if (!prevKey.startsWith(`${c.topic}:`)) continue;
+          if (isNearDuplicateKey(prevKey, normalized)) {
+            canonicalId = prevId;
+            break;
+          }
+        }
+      }
       if (canonicalId && canonicalId !== c.id) {
         input.db
           .prepare(
             `UPDATE claims
-             SET status = 'superseded', invalid_at = ?, updated_at = ?
+             SET status = 'superseded', invalid_at = ?, supersedes_claim_id = COALESCE(supersedes_claim_id, ?), updated_at = ?
              WHERE id = ?`,
           )
-          .run(nowIso, nowIso, c.id);
+          .run(nowIso, canonicalId, nowIso, c.id);
         input.db.prepare('DELETE FROM claims_fts WHERE claim_id = ?').run(c.id);
         deduplicatedClaims += 1;
+        appendAuditLog(input.db, {
+          actor: 'system:housekeeper',
+          plane: 'steward',
+          action: 'claim.deduplicated',
+          targetRef: c.id,
+          metadata: { canonical_claim_id: canonicalId },
+          timestamp: nowIso,
+        });
       } else if (!canonicalId) {
         seenByText.set(normalized, c.id);
       }
@@ -405,14 +639,13 @@ export function runNightlyHousekeeping(input: {
       if (!entry.isFile() || !/^ailora-\d{4}-\d{2}-\d{2}\.jsonl$/i.test(entry.name)) continue;
       const fullPath = join(logsRoot, entry.name);
       const st = statSync(fullPath);
-      if (nowMs - st.mtimeMs > taskTtlMs) {
+      if (nowMs - st.mtimeMs > logsTtlMs) {
         rmSync(fullPath, { force: true });
         deletedLogFiles += 1;
       }
     }
   }
 
-  const ratioFn = input.diskUsedRatioFn ?? defaultDiskUsedRatio;
   const diskUsedRatio = ratioFn(input.dataDir);
   let clearedCacheEntries = 0;
   if (diskUsedRatio >= 0.8) {
@@ -440,5 +673,7 @@ export function runNightlyHousekeeping(input: {
     clearedCacheEntries,
     diskUsedRatio,
     writeProtected: diskUsedRatio >= 0.9,
+    dryRun: false,
+    entropy: getEntropyMetrics(input.db, input.dataDir),
   };
 }

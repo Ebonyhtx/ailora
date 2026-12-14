@@ -203,7 +203,13 @@ export interface BuiltInRunWorkerOptions {
   readonly watchObserver?: Pick<WatchObserver, 'inspectAcceptance'> | undefined;
   readonly maxConcurrency?: number | undefined;
   readonly onBeforePostRunReply?:
-    | ((ctx: { readonly run: RunRow; readonly summary: string; readonly isRoutine: boolean }) => {
+    | ((ctx: {
+        readonly run: RunRow;
+        readonly summary: string;
+        readonly isRoutine: boolean;
+        readonly status: 'completed' | 'failed';
+        readonly acceptancePassed?: boolean | undefined;
+      }) => {
         readonly deliverToChat: boolean;
         readonly overrideSummary?: string | undefined;
       })
@@ -675,13 +681,6 @@ export class BuiltInRunWorker {
               Buffer.byteLength(md, 'utf8'),
               nowIso,
             );
-          this.db
-            .prepare(
-              `INSERT INTO attention_queue (
-                 id, kind, ref_id, title, urgency, actionability, surface_target, min_focus_mode, created_at
-               ) VALUES (?, 'digest', ?, ?, 0.55, 0.5, 'capsule', 'life', ?)`,
-            )
-            .run(`att_${randomUUID()}`, libId, sopItem.titleZh, nowIso);
           appendEventLog(this.db, {
             eventType: 'library.updated',
             entityType: 'library_item',
@@ -691,7 +690,23 @@ export class BuiltInRunWorker {
           });
         });
 
-        this.postRunReplyToThread(run.thread_id, run.id, md, nowIso);
+        const sopDecision = this.options?.onBeforePostRunReply
+          ? this.options.onBeforePostRunReply({
+              run,
+              summary: md,
+              isRoutine: Boolean(run.idempotency_key?.startsWith('routine:')),
+              status: 'completed',
+              acceptancePassed: true,
+            })
+          : { deliverToChat: true };
+        if (sopDecision.deliverToChat) {
+          this.postRunReplyToThread(
+            run.thread_id,
+            run.id,
+            sopDecision.overrideSummary ?? md,
+            nowIso,
+          );
+        }
         return {
           step_id: step.step_id,
           attempt,
@@ -708,11 +723,23 @@ export class BuiltInRunWorker {
         .prepare('SELECT id FROM messages WHERE run_id = ? AND role = ?')
         .get(run.id, 'ailora');
       if (!hasMsg) {
-        this.postRunReplyToThread(
-          run.thread_id,
-          run.id,
-          '「惦记与文档整理」已悄悄在台下收拢好了。',
-        );
+        const triageSummary = '「惦记与文档整理」已悄悄在台下收拢好了。';
+        const triageDecision = this.options?.onBeforePostRunReply
+          ? this.options.onBeforePostRunReply({
+              run,
+              summary: triageSummary,
+              isRoutine: Boolean(run.idempotency_key?.startsWith('routine:')),
+              status: 'completed',
+              acceptancePassed: true,
+            })
+          : { deliverToChat: true };
+        if (triageDecision.deliverToChat) {
+          this.postRunReplyToThread(
+            run.thread_id,
+            run.id,
+            triageDecision.overrideSummary ?? triageSummary,
+          );
+        }
       }
     }
 
@@ -1063,6 +1090,8 @@ export class BuiltInRunWorker {
               run,
               summary: effectiveSummary,
               isRoutine: isRoutineRun,
+              status: 'completed',
+              acceptancePassed: res.acceptancePassed,
             })
           : { deliverToChat: true };
         if (handoffDecision.deliverToChat) {
@@ -1085,7 +1114,23 @@ export class BuiltInRunWorker {
         acceptanceStatus: 'failed',
       });
       if (!isChildRun) {
-        this.postRunReplyToThread(run.thread_id, run.id, effectiveSummary, nowIso);
+        const failedDecision = this.options?.onBeforePostRunReply
+          ? this.options.onBeforePostRunReply({
+              run,
+              summary: effectiveSummary,
+              isRoutine: isRoutineRun,
+              status: 'failed',
+              acceptancePassed: false,
+            })
+          : { deliverToChat: true };
+        if (failedDecision.deliverToChat) {
+          this.postRunReplyToThread(
+            run.thread_id,
+            run.id,
+            failedDecision.overrideSummary ?? effectiveSummary,
+            nowIso,
+          );
+        }
       }
     }
     if (isChildRun && latestRun.parent_run_id) {

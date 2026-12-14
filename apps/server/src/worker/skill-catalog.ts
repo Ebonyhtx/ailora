@@ -8,8 +8,10 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { appendAuditLog, withImmediateTx } from '../db/index.js';
 
 export interface DiscoveredSkillEntry {
   readonly slug: string;
@@ -124,18 +126,41 @@ function scanSkillDir(
   }
 }
 
+function readSkillStatusMap(db: DatabaseSync | undefined): Map<string, string> {
+  if (!db) return new Map();
+  try {
+    const rows = db.prepare('SELECT slug, status FROM skill_registry').all() as Array<{
+      slug: string;
+      status: string;
+    }>;
+    return new Map(rows.map((r) => [r.slug, r.status]));
+  } catch {
+    return new Map();
+  }
+}
+
 /**
  * Discovers system playbooks and user-persisted workspace `custom-skills/<slug>/SKILL.md`
- * for lightweight directory indexing (`目录常驻、全文按需`).
+ * for lightweight directory indexing (`目录常驻、全文按需`). When a database handle is
+ * supplied, skill_registry status filters out quarantined/deprecated skills.
  */
-export function discoverSkillCatalog(dataDir: string): readonly DiscoveredSkillEntry[] {
+export function discoverSkillCatalog(
+  dataDir: string,
+  db?: DatabaseSync | undefined,
+): readonly DiscoveredSkillEntry[] {
   const bySlug = new Map<string, DiscoveredSkillEntry>();
   for (const sysRoot of resolveSystemSkillsRoots()) {
     scanSkillDir(sysRoot, 'system', bySlug);
   }
   const customRoot = join(dataDir, 'workspace', 'custom-skills');
   scanSkillDir(customRoot, 'custom', bySlug);
-  return [...bySlug.values()].sort((a, b) => a.slug.localeCompare(b.slug));
+  const statuses = readSkillStatusMap(db);
+  return [...bySlug.values()]
+    .filter((entry) => {
+      const status = statuses.get(entry.slug);
+      return status === undefined || status === 'active';
+    })
+    .sort((a, b) => a.slug.localeCompare(b.slug));
 }
 
 export function formatSkillCatalogPrompt(skills: readonly DiscoveredSkillEntry[]): string {
@@ -151,6 +176,7 @@ export function formatSkillCatalogPrompt(skills: readonly DiscoveredSkillEntry[]
 export function readSkillFullText(
   dataDir: string,
   slugRaw: string,
+  db?: DatabaseSync | undefined,
 ): {
   readonly ok: boolean;
   readonly entry?: DiscoveredSkillEntry | undefined;
@@ -161,7 +187,11 @@ export function readSkillFullText(
   if (!SLUG_RE.test(slug)) {
     return { ok: false, error: `Invalid skill slug "${slugRaw}".` };
   }
-  const entry = discoverSkillCatalog(dataDir).find((s) => s.slug === slug);
+  const status = readSkillStatusMap(db).get(slug);
+  if (status === 'quarantined' || status === 'deprecated' || status === 'candidate') {
+    return { ok: false, error: `Skill "${slug}" is isolated (${status}).` };
+  }
+  const entry = discoverSkillCatalog(dataDir, db).find((s) => s.slug === slug);
   if (!entry || !existsSync(entry.filePath)) {
     return { ok: false, error: `Skill "${slug}" not found.` };
   }
@@ -178,6 +208,9 @@ export function saveCustomSkillPlaybook(input: {
   readonly name: string;
   readonly description: string;
   readonly instructionsMd: string;
+  readonly db?: DatabaseSync | undefined;
+  readonly allowedTools?: readonly string[] | undefined;
+  readonly egressDomains?: readonly string[] | undefined;
 }): {
   readonly ok: boolean;
   readonly slug?: string | undefined;
@@ -228,10 +261,85 @@ export function saveCustomSkillPlaybook(input: {
     '',
   ].join('\n');
 
+  const allowedTools = (input.allowedTools ?? ['read']).map((t) => t.trim()).filter(Boolean);
+  if (
+    allowedTools.length === 0 ||
+    allowedTools.some((t) => t === '*' || t.length < 2 || !/^[a-zA-Z0-9._:/()-]+$/.test(t))
+  ) {
+    return {
+      ok: false,
+      error: 'allowed_tools must list explicit tool scopes (no bare "*" wildcard).',
+    };
+  }
+  const egressDomains = (input.egressDomains ?? [])
+    .map((d) => d.trim().toLowerCase())
+    .filter(Boolean);
+  if (egressDomains.some((d) => d === '*' || !/^(?:[a-z0-9-]+\.)+[a-z]{2,}$/.test(d))) {
+    return { ok: false, error: 'egress_domains must contain explicit hostname suffixes only.' };
+  }
+
   mkdirSync(targetDir, { recursive: true });
   const targetFile = join(targetDir, 'SKILL.md');
   const tmpFile = `${targetFile}.${randomUUID().slice(0, 8)}.tmp`;
   writeFileSync(tmpFile, fullMd, 'utf8');
   renameSync(tmpFile, targetFile);
+
+  const sha256 = createHash('sha256').update(fullMd, 'utf8').digest('hex');
+  const manifest = {
+    schema_version: '1.0',
+    name: slug,
+    description: (safeDesc.length >= 4 ? safeDesc : `${safeName} playbook`).slice(0, 400),
+    version: '1.0',
+    author: 'user',
+    sha256,
+    allowed_tools: allowedTools,
+    egress_domains: egressDomains,
+    vetting_status: 'verified',
+    vetted_at: nowIso,
+  };
+  const manifestPath = join(targetDir, 'manifest.json');
+  const manifestTmp = `${manifestPath}.${randomUUID().slice(0, 8)}.tmp`;
+  writeFileSync(manifestTmp, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+  renameSync(manifestTmp, manifestPath);
+
+  if (input.db) {
+    withImmediateTx(input.db, () => {
+      const existing = input
+        .db!.prepare('SELECT source FROM skill_registry WHERE slug = ?')
+        .get(slug) as { source: string } | undefined;
+      if (existing?.source === 'system') return;
+      input
+        .db!.prepare(
+          `INSERT INTO skill_registry (
+             slug, name, description, source, status, manifest_sha256,
+             allowed_tools_json, egress_domains_json, version, score, created_at, updated_at
+           ) VALUES (?, ?, ?, 'user', 'active', ?, ?, ?, '1.0', 1.0, ?, ?)
+           ON CONFLICT(slug) DO UPDATE SET
+             name = excluded.name, description = excluded.description,
+             status = 'active', manifest_sha256 = excluded.manifest_sha256,
+             allowed_tools_json = excluded.allowed_tools_json,
+             egress_domains_json = excluded.egress_domains_json,
+             quarantine_reason = NULL, updated_at = excluded.updated_at`,
+        )
+        .run(
+          slug,
+          safeName,
+          manifest.description,
+          sha256,
+          JSON.stringify(allowedTools),
+          JSON.stringify(egressDomains),
+          nowIso,
+          nowIso,
+        );
+      appendAuditLog(input.db!, {
+        actor: 'user',
+        plane: 'capabilities',
+        action: 'skill.saved',
+        targetRef: slug,
+        metadata: { manifest_sha256: sha256 },
+        timestamp: nowIso,
+      });
+    });
+  }
   return { ok: true, slug };
 }

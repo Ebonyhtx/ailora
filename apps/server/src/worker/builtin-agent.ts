@@ -1019,7 +1019,9 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
           workspaceSubdir: spec.workspaceSubdir,
         }),
       );
-      const skillCatalogSection = formatSkillCatalogPrompt(discoverSkillCatalog(ctx.dataDir));
+      const skillCatalogSection = formatSkillCatalogPrompt(
+        discoverSkillCatalog(ctx.dataDir, ctx.db),
+      );
       const effectiveSystemPrompt = [
         BUILTIN_WORKER_SYSTEM_PREFIX,
         repoMapSection,

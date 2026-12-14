@@ -525,7 +525,7 @@ export function CompanionPanel({
 
         {activeTab === 'personality' ? (
           <section className="space-y-2.5">
-            {(['IDENTITY.md', 'SOUL.md', 'MEMORY.md'] as const).map((docKey) => {
+            {(['IDENTITY.md', 'SOUL.md', 'USER.md', 'MEMORY.md'] as const).map((docKey) => {
               const doc = identityDocs.find((d) => d.doc_key === docKey);
               const excerpt = doc ? stripDocExcerpt(doc.content_md) : '';
               return (
@@ -553,7 +553,9 @@ export function CompanionPanel({
                             ? 'var(--ailora-accent-seal)'
                             : docKey === 'SOUL.md'
                               ? 'var(--ailora-accent-indigo)'
-                              : 'var(--ailora-accent-sage)',
+                              : docKey === 'USER.md'
+                                ? 'var(--ailora-accent-amber)'
+                                : 'var(--ailora-accent-sage)',
                       }}
                     />
                   </div>

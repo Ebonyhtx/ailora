@@ -24,10 +24,13 @@ import {
 } from './orchestrator/index.js';
 import {
   AttentionTriageEngine,
+  EvolutionSteward,
+  HandoffStore,
   IdentityAndMarkdownProjector,
   MemorySteward,
+  SkillSteward,
   applyCustomAvatarPack,
-  isIsoInQuietHours,
+  createTrashExpiryReminders,
   restoreDefaultCompanionAvatar,
   runMemoryDreaming,
   runNightlyHousekeeping,
@@ -139,13 +142,16 @@ export function startAiloraServer(
   const runStore = new RunStore(db);
   const steward = new MemorySteward(db, gateway);
   const projector = new IdentityAndMarkdownProjector(db, steward);
-  const triage = new AttentionTriageEngine(db);
+  const triage = new AttentionTriageEngine(db, { dataDir: config.dataDir });
+  const handoffStore = new HandoffStore(db);
+  const skillSteward = new SkillSteward(db);
+  const evolutionSteward = new EvolutionSteward(db);
   try {
     runNightlyHousekeeping({ db, dataDir: config.dataDir });
   } catch (err) {
     logger.warn({ err }, 'housekeeping.startup_failed');
   }
-  projector.syncThreeIdentityDocs();
+  projector.syncIdentityDocs();
   try {
     projector.exportMarkdownFiles(config.dataDir);
   } catch (err) {
@@ -293,55 +299,31 @@ export function startAiloraServer(
       deskBridge: workerDeskBridge,
       watchObserver,
       workerRegistry,
-      onBeforePostRunReply: ({ run, summary, isRoutine }) => {
-        if (!isRoutine) {
-          return { deliverToChat: true };
-        }
+      onBeforePostRunReply: ({ run, summary, isRoutine, status, acceptancePassed }) => {
         try {
-          const prefsRow = db
-            .prepare("SELECT value FROM system_meta WHERE key = 'ui_prefs_v1'")
-            .get() as { value: string } | undefined;
-          const userState = db.prepare('SELECT timezone FROM user_state WHERE id = 1').get() as
-            { timezone?: string } | undefined;
-          const prefs = prefsRow ? (JSON.parse(prefsRow.value) as Record<string, unknown>) : {};
-          const proactiveEnabled =
-            prefs['proactive_reminders_enabled'] === undefined
-              ? true
-              : Boolean(prefs['proactive_reminders_enabled']);
-          if (!proactiveEnabled) {
-            triage.evaluateAndEnqueue({
-              kind: 'digest',
-              refId: run.id,
-              title: run.title || summary.slice(0, 60),
-              urgency: 0.35,
-              actionability: 0.4,
-            });
-            return { deliverToChat: false };
+          const { envelope } = handoffStore.createForRun({
+            runId: run.id,
+            parentRunId: run.parent_run_id,
+            threadId: run.thread_id,
+            goal: run.title || summary.slice(0, 80),
+            status,
+            summaryMd: summary,
+            acceptance:
+              acceptancePassed === undefined ? 'unknown' : acceptancePassed ? 'passed' : 'failed',
+          });
+          const decision = handoffStore.decideDelivery(envelope, {
+            isRoutine,
+            userRequested: run.sop_id === 'sop.reminder.deliver',
+            gate: triage.attentionGate,
+          });
+          if (decision.deliverToChat && decision.deliveryStatus === 'pending') {
+            handoffStore.markDelivered(decision.envelope.id);
           }
-          const quietEnabled = Boolean(prefs['quiet_hours_enabled']);
-          const quietStart =
-            typeof prefs['quiet_hours_start'] === 'string' ? prefs['quiet_hours_start'] : '23:00';
-          const quietEnd =
-            typeof prefs['quiet_hours_end'] === 'string' ? prefs['quiet_hours_end'] : '07:30';
-          const tz = userState?.timezone ?? 'Asia/Shanghai';
-          if (
-            quietEnabled &&
-            run.sop_id !== 'sop.reminder.deliver' &&
-            isIsoInQuietHours(new Date().toISOString(), quietStart, quietEnd, tz)
-          ) {
-            triage.evaluateAndEnqueue({
-              kind: 'digest',
-              refId: run.id,
-              title: run.title || summary.slice(0, 60),
-              urgency: 0.4,
-              actionability: 0.5,
-            });
-            return { deliverToChat: false };
-          }
+          return { deliverToChat: decision.deliverToChat };
         } catch (err) {
           logger.warn({ err }, 'run_worker.handoff_gate_failed');
+          return { deliverToChat: !isRoutine };
         }
-        return { deliverToChat: true };
       },
     },
   );
@@ -521,6 +503,13 @@ export function startAiloraServer(
             ).run(todayDate, new Date().toISOString());
           });
         }
+        const reminders = createTrashExpiryReminders({
+          db,
+          gate: triage.attentionGate,
+          threadId: 'thread_main',
+        });
+        skillSteward.audit(config.dataDir);
+        evolutionSteward.scanFailures();
         if (
           report.expiredClaims > 0 ||
           report.prunedNoiseClaims > 0 ||
@@ -529,9 +518,10 @@ export function startAiloraServer(
           report.scrubbedLegacyMessages > 0 ||
           dream.prunedCount > 0 ||
           dream.promotedCount > 0 ||
-          dream.alignmentWritten
+          dream.alignmentWritten ||
+          reminders.some((r) => r.created)
         ) {
-          projector.syncThreeIdentityDocs();
+          projector.syncIdentityDocs();
           projector.exportMarkdownFiles(config.dataDir);
           wsHub.flushPendingEvents();
         }

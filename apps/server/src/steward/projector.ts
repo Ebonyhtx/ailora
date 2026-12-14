@@ -1,12 +1,29 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { closeSync, fsyncSync, mkdirSync, openSync, renameSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import { AiloraError } from '@ailora/protocol';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import type { ClaimRow, MemorySteward } from './claims.js';
+import { buildLineDiff } from './standing-docs.js';
 
-export type IdentityDocKey = 'IDENTITY.md' | 'SOUL.md' | 'MEMORY.md';
+export type IdentityDocKey = 'IDENTITY.md' | 'SOUL.md' | 'USER.md' | 'MEMORY.md';
+export const IDENTITY_DOC_ORDER: readonly IdentityDocKey[] = [
+  'IDENTITY.md',
+  'SOUL.md',
+  'USER.md',
+  'MEMORY.md',
+];
 
 export interface IdentityDocRow {
   readonly doc_key: IdentityDocKey;
@@ -17,13 +34,23 @@ export interface IdentityDocRow {
   readonly updated_at: string;
 }
 
+export interface IdentityDocSnapshotRow {
+  readonly id: string;
+  readonly target_path: string;
+  readonly sha256: string;
+  readonly content_json: string;
+  readonly actor: string;
+  readonly reason: string;
+  readonly created_at: string;
+}
+
 function sha256Hex(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
 function atomicWriteText(filePath: string, content: string): void {
   mkdirSync(dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.tmp`;
+  const tmpPath = `${filePath}.${randomUUID().slice(0, 8)}.tmp`;
   writeFileSync(tmpPath, content, 'utf8');
   const fd = openSync(tmpPath, 'r+');
   try {
@@ -44,9 +71,40 @@ function slugifyName(text: string): string {
 }
 
 /**
+ * Entity slugs stay filesystem-safe and collision-free for CJK names: an ASCII slug is
+ * kept only when it encodes the whole name, otherwise a stable hash suffix is appended.
+ */
+export function entitySlug(nameRaw: string, prefix: 'person' | 'group'): string {
+  const name = nameRaw.trim();
+  const ascii = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36);
+  const hash = createHash('sha256').update(name, 'utf8').digest('hex').slice(0, 8);
+  const hasNonAscii = Array.from(name).some((ch) => ch.charCodeAt(0) > 127);
+  if (!ascii || hasNonAscii) {
+    return `${prefix}-${hash}`;
+  }
+  return `${ascii.slice(0, 36)}-${hash}`;
+}
+
+function claimEntityName(claim: ClaimRow): string {
+  const first = claim.text.split(/[:：\n]/)[0]?.trim() ?? '';
+  const candidate = first.length > 0 && first.length <= 40 ? first : claim.text.slice(0, 24);
+  return candidate.replace(/^(?:关于|人物|群组|群聊|朋友|家人)\s*/u, '').trim() || claim.id;
+}
+
+function formatClaimEvidence(claim: ClaimRow): string {
+  const date = claim.created_at?.slice(0, 10) ?? '';
+  const quote = claim.source_quote.replace(/\s+/g, ' ').trim().slice(0, 120);
+  return `${date ? `[${date}] ` : ''}${claim.text}${quote ? `（原话：${quote}）` : ''}`;
+}
+
+/**
  * Handles 1-way atomic Markdown projections (`memory/*.md`), isolated `memory/reflections/*.md`,
- * and bidirectional 3-file reconciliation (`IDENTITY.md`, `SOUL.md`, `MEMORY.md`)
- * (`docs/04` Sections 2 & 3).
+ * daily timeline notes, people/group relation pages, and bidirectional 4-file reconciliation
+ * (`IDENTITY.md`, `SOUL.md`, `USER.md`, `MEMORY.md`) (`docs/04` & ADR-0022).
  */
 export class IdentityAndMarkdownProjector {
   constructor(
@@ -55,11 +113,12 @@ export class IdentityAndMarkdownProjector {
   ) {}
 
   getIdentityDocs(): readonly IdentityDocRow[] {
-    return this.db
-      .prepare(
-        "SELECT * FROM identity_docs ORDER BY CASE doc_key WHEN 'IDENTITY.md' THEN 1 WHEN 'SOUL.md' THEN 2 ELSE 3 END",
-      )
+    const rows = this.db
+      .prepare('SELECT * FROM identity_docs')
       .all() as unknown as IdentityDocRow[];
+    return [...rows].sort(
+      (a, b) => IDENTITY_DOC_ORDER.indexOf(a.doc_key) - IDENTITY_DOC_ORDER.indexOf(b.doc_key),
+    );
   }
 
   /**
@@ -69,7 +128,7 @@ export class IdentityAndMarkdownProjector {
     const activeClaims = this.db
       .prepare(
         `SELECT * FROM claims
-         WHERE status = 'active'
+         WHERE status = 'active' AND tier != 'pending'
          ORDER BY tier ASC, salience DESC, updated_at DESC`,
       )
       .all() as unknown as ClaimRow[];
@@ -83,7 +142,7 @@ export class IdentityAndMarkdownProjector {
       byTier[c.tier]?.push(c);
     }
 
-    for (const tierName of ['core', 'archival', 'pending'] as const) {
+    for (const tierName of ['core', 'archival'] as const) {
       const items = byTier[tierName] ?? [];
       if (items.length === 0) continue;
       memoryLines.push(`## ${tierName.toUpperCase()}`, '');
@@ -97,31 +156,98 @@ export class IdentityAndMarkdownProjector {
     atomicWriteText(memoryFile, `${memoryLines.join('\n')}\n`);
     writtenPaths.push(memoryFile);
 
-    // Daily verified log
+    // Daily verified note + full local timeline at memory/YYYY-MM-DD.md
     const day = nowIso.slice(0, 10);
     const dailyClaims = activeClaims.filter((c) => c.updated_at.startsWith(day));
-    const dailyLines = [`# Daily Memory (${day})`, ''];
-    for (const item of dailyClaims) {
-      dailyLines.push(`- [${item.topic}] ${item.text}`);
+    const timeline = this.db
+      .prepare(
+        `SELECT role, content_json, created_at FROM messages
+         WHERE created_at LIKE ? AND role IN ('user', 'ailora')
+         ORDER BY rowid ASC LIMIT 500`,
+      )
+      .all(`${day}%`) as Array<{ role: string; content_json: string; created_at: string }>;
+    const dailyLines = [`# ${day} · 每日笔记`, '', '## 今日事实', ''];
+    if (dailyClaims.length === 0) {
+      dailyLines.push('- （今天还没有新沉淀的事实）');
+    } else {
+      for (const item of dailyClaims) {
+        dailyLines.push(`- [${item.topic}] ${item.text} _(${item.source_quote.slice(0, 80)})_`);
+      }
     }
-    const dailyFile = join(memoryRoot, 'daily', `${day}.md`);
+    dailyLines.push('', '## 对话时间线', '');
+    if (timeline.length === 0) {
+      dailyLines.push('- （今天还没有留下对话记录）');
+    } else {
+      for (const msg of timeline) {
+        let text = '';
+        try {
+          const parsed = JSON.parse(msg.content_json) as { text?: string };
+          text = (parsed.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 400);
+        } catch {
+          text = '';
+        }
+        if (!text) continue;
+        dailyLines.push(
+          `- ${msg.created_at.slice(11, 16)} · ${msg.role === 'user' ? '你' : 'Ailora'}：${text}`,
+        );
+      }
+    }
+    const dailyFile = join(memoryRoot, `${day}.md`);
     atomicWriteText(dailyFile, `${dailyLines.join('\n')}\n`);
     writtenPaths.push(dailyFile);
 
-    // Per-person summary projections
-    const peopleClaims = activeClaims.filter((c) => c.topic === 'person');
-    const groupedPeople = new Map<string, ClaimRow[]>();
-    for (const c of peopleClaims) {
-      const slug = slugifyName(c.text.split(/[:：\s]/)[0] ?? c.id);
-      const list = groupedPeople.get(slug) ?? [];
-      list.push(c);
-      groupedPeople.set(slug, list);
-    }
-    for (const [slug, rows] of groupedPeople) {
-      const pFile = join(memoryRoot, 'people', `${slug}.md`);
-      const body = [`# Person: ${slug}`, '', ...rows.map((r) => `- ${r.text}`), ''].join('\n');
-      atomicWriteText(pFile, body);
-      writtenPaths.push(pFile);
+    // Per-person and per-group relation pages with stable CJK-safe slugs + index
+    const entitySets: Array<{
+      readonly topic: 'person' | 'group';
+      readonly dir: 'people' | 'groups';
+      readonly prefix: 'person' | 'group';
+      readonly title: string;
+    }> = [
+      { topic: 'person', dir: 'people', prefix: 'person', title: '人物' },
+      { topic: 'group', dir: 'groups', prefix: 'group', title: '群组' },
+    ];
+    for (const set of entitySets) {
+      const rows = activeClaims.filter((c) => c.topic === set.topic);
+      if (rows.length === 0) continue;
+      const grouped = new Map<string, { readonly name: string; readonly rows: ClaimRow[] }>();
+      for (const c of rows) {
+        const name = claimEntityName(c);
+        const slug = entitySlug(name, set.prefix);
+        const existing = grouped.get(slug);
+        if (existing) existing.rows.push(c);
+        else grouped.set(slug, { name, rows: [c] });
+      }
+      const indexLines = [`# ${set.title}索引`, '', '_只在相关对话里翻阅，不主动打听。_', ''];
+      const ordered = [...grouped.entries()].sort((a, b) => b[1].rows.length - a[1].rows.length);
+      for (const [slug, group] of ordered) {
+        const body = [
+          `# ${set.title}：${group.name}`,
+          '',
+          `_slug: ${slug}_`,
+          '',
+          '## 记得的事',
+          '',
+          ...group.rows.map((r) => `- ${formatClaimEvidence(r)}`),
+          '',
+          '## 相处线索',
+          '',
+          ...group.rows.map(
+            (r) =>
+              `- 学到于 ${r.created_at.slice(0, 10)}，来源 ${r.source_uri ?? r.source_message_id ?? '对话'}`,
+          ),
+          '',
+        ].join('\n');
+        const pFile = join(memoryRoot, set.dir, `${slug}.md`);
+        atomicWriteText(pFile, body);
+        writtenPaths.push(pFile);
+        const salience = Math.max(...group.rows.map((r) => r.salience));
+        indexLines.push(
+          `- [${group.name}](${slug}.md) — ${group.rows.length} 条线索，亲近度 ${salience.toFixed(2)}`,
+        );
+      }
+      const indexFile = join(memoryRoot, set.dir, 'INDEX.md');
+      atomicWriteText(indexFile, `${indexLines.join('\n')}\n`);
+      writtenPaths.push(indexFile);
     }
 
     return writtenPaths;
@@ -154,9 +280,10 @@ export class IdentityAndMarkdownProjector {
   }
 
   /**
-   * Refreshes the 3 living identity files (`IDENTITY.md`, `SOUL.md`, `MEMORY.md`) in `identity_docs`.
+   * Refreshes the 4 living identity files (`IDENTITY.md`, `SOUL.md`, `USER.md`, `MEMORY.md`)
+   * in `identity_docs`. User-edited docs are never overwritten by the Steward.
    */
-  syncThreeIdentityDocs(
+  syncIdentityDocs(
     defaults: {
       readonly displayName?: string | undefined;
       readonly personaProse?: string | undefined;
@@ -259,9 +386,43 @@ export class IdentityAndMarkdownProjector {
       '',
     ].join('\n');
 
+    const profileClaims = this.db
+      .prepare(
+        `SELECT * FROM claims
+         WHERE status = 'active' AND topic IN ('preference', 'person', 'group')
+         ORDER BY salience DESC, updated_at DESC LIMIT 24`,
+      )
+      .all() as unknown as ClaimRow[];
+    const profileLines = profileClaims.map(
+      (c) => `- [${c.topic}] ${c.text} <!-- inferred; source:${c.source_uri ?? c.id} -->`,
+    );
+    const userMd = [
+      '# 关于你',
+      '',
+      '_这份手稿记着你是什么样的人、我们怎么相处。你可以随时提笔修改，我只会在你点头后才改它。_',
+      '',
+      '## 你的样子',
+      '',
+      ...(defaults.userImpression
+        ? [`- ${defaults.userImpression}`]
+        : ['- （还在慢慢认识你，相处中留意到的会记在这里）']),
+      '',
+      '## 偏好与相处习惯',
+      '',
+      ...(profileLines.length > 0
+        ? ['_以下由日常对话推断，仅供参考，可直接改动：_', '', ...profileLines]
+        : ['- （暂无推断；你说过的话我会先问过再记下）']),
+      '',
+      '## 重要的人与关系',
+      '',
+      '- （在你提起时慢慢补上；不主动打听，也不拿来闲聊）',
+      '',
+    ].join('\n');
+
     const entries: Array<readonly [IdentityDocKey, string]> = [
       ['IDENTITY.md', identityMd],
       ['SOUL.md', soulMd],
+      ['USER.md', userMd],
       ['MEMORY.md', memoryMd],
     ];
 
@@ -280,6 +441,18 @@ export class IdentityAndMarkdownProjector {
             )
             .run(docKey, contentMd, digest, nowIso);
         } else if (existing.last_edited_by === 'steward' && existing.sha256 !== digest) {
+          this.db
+            .prepare(
+              `INSERT INTO config_snapshots (id, target_path, sha256, content_json, actor, reason, created_at)
+               VALUES (?, ?, ?, ?, 'agent', 'identity_doc_steward_sync', ?)`,
+            )
+            .run(
+              `snp_${randomUUID()}`,
+              `identity_docs/${docKey}`,
+              existing.sha256,
+              JSON.stringify(existing),
+              nowIso,
+            );
           this.db
             .prepare(
               `UPDATE identity_docs
@@ -304,9 +477,21 @@ export class IdentityAndMarkdownProjector {
     return this.getIdentityDocs();
   }
 
+  /** Legacy name retained for call sites; now refreshes all four standing documents. */
+  syncThreeIdentityDocs(
+    defaults: {
+      readonly displayName?: string | undefined;
+      readonly personaProse?: string | undefined;
+      readonly userImpression?: string | undefined;
+    } = {},
+    nowIso = new Date().toISOString(),
+  ): readonly IdentityDocRow[] {
+    return this.syncIdentityDocs(defaults, nowIso);
+  }
+
   /**
-   * Reconciles a direct user edit to `IDENTITY.md`, `SOUL.md`, or `MEMORY.md` back into
-   * `config_snapshots` + `claims` + `claims_fts` + `event_log` inside `BEGIN IMMEDIATE`.
+   * Reconciles a direct user edit to any of the four standing docs back into SQLite,
+   * preserving a snapshot for one-click undo (and `claims` for MEMORY.md).
    */
   reconcileUserEdit(
     docKey: IdentityDocKey,
@@ -315,15 +500,18 @@ export class IdentityAndMarkdownProjector {
   ): {
     readonly doc: IdentityDocRow;
     readonly reconciledClaims: number;
+    readonly undo_available: boolean;
+    readonly diff_md: string;
   } {
     const clean = newContentMd.trim() + '\n';
     const nextDigest = sha256Hex(clean);
 
-    const updatedDoc = withImmediateTx(this.db, () => {
+    const { updatedDoc, previous, undoAvailable } = withImmediateTx(this.db, () => {
       const existing = this.db
         .prepare('SELECT * FROM identity_docs WHERE doc_key = ?')
         .get(docKey) as IdentityDocRow | undefined;
 
+      let hadSnapshot = false;
       if (existing) {
         this.db
           .prepare(
@@ -337,6 +525,7 @@ export class IdentityAndMarkdownProjector {
             JSON.stringify(existing),
             nowIso,
           );
+        hadSnapshot = true;
 
         this.db
           .prepare(
@@ -374,8 +563,10 @@ export class IdentityAndMarkdownProjector {
       const reloaded = this.db
         .prepare('SELECT * FROM identity_docs WHERE doc_key = ?')
         .get(docKey) as IdentityDocRow | undefined;
-      if (!reloaded) throw new AiloraError('ERR_TX_INVARIANT', 'Missing identity doc after save');
-      return reloaded;
+      if (!reloaded) {
+        throw new AiloraError('ERR_TX_INVARIANT', 'Missing identity doc after save');
+      }
+      return { updatedDoc: reloaded, previous: existing, undoAvailable: hadSnapshot };
     });
 
     let reconciledClaims = 0;
@@ -413,6 +604,80 @@ export class IdentityAndMarkdownProjector {
       }
     }
 
-    return { doc: updatedDoc, reconciledClaims };
+    return {
+      doc: updatedDoc,
+      reconciledClaims,
+      undo_available: undoAvailable,
+      diff_md: previous ? buildLineDiff(previous.content_md, clean) : '（新建手稿）',
+    };
+  }
+
+  getIdentityDocHistory(docKey: IdentityDocKey, limit = 20): readonly IdentityDocSnapshotRow[] {
+    return this.db
+      .prepare(
+        `SELECT * FROM config_snapshots
+         WHERE target_path = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+      )
+      .all(`identity_docs/${docKey}`, limit) as unknown as IdentityDocSnapshotRow[];
+  }
+
+  /**
+   * Undoes the most recent edit to a standing doc by restoring the newest prior snapshot.
+   * The current state is snapshotted first so the undo itself remains reversible.
+   */
+  undoLastIdentityDocEdit(
+    docKey: IdentityDocKey,
+    nowIso = new Date().toISOString(),
+  ): {
+    readonly ok: boolean;
+    readonly doc?: IdentityDocRow | undefined;
+    readonly error?: string | undefined;
+  } {
+    const snapshot = this.db
+      .prepare(
+        `SELECT * FROM config_snapshots
+         WHERE target_path = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+      )
+      .get(`identity_docs/${docKey}`) as IdentityDocSnapshotRow | undefined;
+    if (!snapshot) return { ok: false, error: '没有可撤销的修改。' };
+    let parsed: { content_md?: string };
+    try {
+      parsed = JSON.parse(snapshot.content_json) as { content_md?: string };
+    } catch {
+      return { ok: false, error: '旧版本内容无法读取。' };
+    }
+    if (typeof parsed.content_md !== 'string') {
+      return { ok: false, error: '旧版本内容无法读取。' };
+    }
+    const result = this.reconcileUserEdit(docKey, parsed.content_md, nowIso);
+    appendAuditLog(this.db, {
+      actor: 'user',
+      plane: 'steward',
+      action: 'identity_doc.undone',
+      targetRef: docKey,
+      metadata: { restored_snapshot: snapshot.id },
+      timestamp: nowIso,
+    });
+    return { ok: true, doc: result.doc };
+  }
+}
+
+export function listMemoryFiles(dataDir: string): readonly string[] {
+  const root = join(dataDir, 'memory');
+  if (!existsSync(root)) return [];
+  try {
+    return readdirSync(root).slice(0, 200);
+  } catch {
+    return [];
+  }
+}
+
+export function readAlignmentFile(dataDir: string): string {
+  const abs = join(dataDir, 'memory', 'ALIGNMENT.md');
+  if (!existsSync(abs)) return '';
+  try {
+    return readFileSync(abs, 'utf8').trim();
+  } catch {
+    return '';
   }
 }

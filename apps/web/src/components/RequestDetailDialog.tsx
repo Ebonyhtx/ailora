@@ -438,9 +438,13 @@ export function RequestDetailDialog({
                         ? isEn
                           ? 'A note on nature'
                           : '关于「心性」的修改'
-                        : isEn
-                          ? 'A note on self'
-                          : '关于「自述」的修改'}
+                        : detail.proposal.doc_key === 'USER.md'
+                          ? isEn
+                            ? 'A note about you'
+                            : '关于「关于你」的修改'
+                          : isEn
+                            ? 'A note on self'
+                            : '关于「自述」的修改'}
                     </span>
                   </div>
                   {detail.proposal.reason_md ? (

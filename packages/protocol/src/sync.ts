@@ -56,6 +56,9 @@ export const EventTypeSchema = z.enum([
   'focus.updated',
   'settings.updated',
   'device.revoked',
+  'handoff.created',
+  'skill.updated',
+  'evolution.updated',
 ]);
 
 export type EventType = z.infer<typeof EventTypeSchema>;

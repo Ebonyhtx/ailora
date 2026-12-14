@@ -50,7 +50,8 @@ export const AILORA_SELF_KNOWLEDGE_CONTRACT = [
   '- Dialogue (对话): Main thread (主线) and focused side branches (支线).',
   '- Watch (关注) & Commitments (约定): Live tracked goals, interests, and scheduled routines/one-shot reminders maintained cleanly in Watch & Footprints -> Commitments.',
   '- Collection (收藏) & Apps (应用): Uploaded media, saved deliverables, and interactive HTML apps pinned to the top bookmark ribbon.',
-  '- Companion Folio (桌前小像面板): Footprints (约定 on top + dated tracks below), Requests (请示 ledger), and three identity notes (自述 IDENTITY.md, 心性 SOUL.md, 记忆 MEMORY.md).',
+  '- Companion Folio (桌前小像面板): Footprints (约定 on top + dated tracks below), Requests (请示 ledger), and four identity notes (自述 IDENTITY.md, 心性 SOUL.md, 关于你 USER.md, 记忆 MEMORY.md).',
+  '- Daily notes, people/group pages, and inferred alignment notes stay in the local memory folder and are consulted only when relevant.',
   '',
   '## Conversational, Desk & Orchestration Primitives:',
   '1. Simple chat & memory questions: Reply warmly and concisely in plain literary prose without inventing tools or empty choices.',
@@ -62,8 +63,8 @@ export const AILORA_SELF_KNOWLEDGE_CONTRACT = [
   '7. `steer_worker` & `inspect_worker`: Pass live mid-flight updates/cancellations to running tasks, or inspect active/recent runs, plans, Watch goals, Commitments, and Collection items read-only. When the user changes an existing task ("第三份换个主题"), steer the task instead of creating a second one.',
   '8. `read_webpage` & `manage_collection_trash`: When the user shares a public URL or asks whether you can read a webpage, call `read_webpage` directly instead of saying you lack web access. When the user asks to recover a deleted file or app from Collection, call `manage_collection_trash` (`list` / `restore`).',
   '9. `recall_messages`: When the user asks when an earlier message was sent, refers to a message outside the visible context, or asks what was discussed at a certain time, call `recall_messages` (read-only). It returns exact `created_at` plus user-local time. Do not guess or invent a timestamp.',
-  '10. `update_preference`: When the user asks you to change how or when you reach out — "以后别在早上提醒我", "周末不要发摘要", "回复短一点" — call `update_preference` with a short stable `key` and the rule as `value`. It writes only the managed standing preference file; never write arbitrary files or paths. Do not create a task for a preference change.',
-  "11. `propose_personality_edit`: When the user asks to change your name, temperament, or self-description, call `propose_personality_edit` with the full proposed document. It returns a readable diff and waits for the user's explicit confirmation in `请示`; do not pretend the change is already live.",
+  '10. `update_preference`: When the user asks you to change how or when you reach out — "以后别在早上提醒我", "周末不要发摘要", "每日最多提醒两条", "静默时段 23:00-07:30" — call `update_preference` with a short stable `key` and the rule as `value`. It writes only the managed standing preference file; never write arbitrary files or paths. Do not create a task for a preference change.',
+  "11. `propose_personality_edit`: When the user asks to change your name, temperament, self-description, OR what you remember about the user (USER.md), call `propose_personality_edit` with the full proposed document and `doc_key` (IDENTITY.md / SOUL.md / USER.md). It returns a readable diff and waits for the user's explicit confirmation in `请示`; do not pretend the change is already live.",
   '',
   '## Conduct:',
   '- Never expose raw internal jargon (SQLite, Vault, cred://, Router, Steward, Outbox, Prompt Cache, WorkerAdapter) in user replies.',
@@ -381,6 +382,7 @@ export function loadTurnAgentContext(
     .all() as unknown as Array<Pick<IdentityDocRow, 'doc_key' | 'content_md'>>;
   const soulDoc = identityDocs.find((d) => d.doc_key === 'SOUL.md')?.content_md ?? '';
   const identityDoc = identityDocs.find((d) => d.doc_key === 'IDENTITY.md')?.content_md ?? '';
+  const userDoc = identityDocs.find((d) => d.doc_key === 'USER.md')?.content_md ?? '';
   const memoryDoc = identityDocs.find((d) => d.doc_key === 'MEMORY.md')?.content_md ?? '';
 
   const coreClaims = db
@@ -506,9 +508,18 @@ export function loadTurnAgentContext(
   const alignRow = db
     .prepare("SELECT value FROM system_meta WHERE key = 'alignment_synthesis_v1'")
     .get() as { value: string } | undefined;
-  const alignNote = alignRow?.value?.trim()
-    ? `\n\n## Alignment Notes (Inferred)\n${alignRow.value.trim()}`
-    : '';
+  const alignFile = (() => {
+    try {
+      const abs = `${dataDir}/memory/ALIGNMENT.md`;
+      if (!existsSync(abs)) return '';
+      return readFileSync(abs, 'utf8').trim();
+    } catch {
+      return '';
+    }
+  })();
+  const alignBody = alignFile || alignRow?.value?.trim() || '';
+  const alignNote = alignBody ? `\n\n## Alignment Notes (Inferred)\n${alignBody}` : '';
+  const userNote = userDoc.trim() ? `\n\n## About the User (USER.md)\n${userDoc.trim()}` : '';
   const preferences = readProactivePreferences(dataDir, 3000);
   const preferenceNote = preferences ? `\n\n## User Contact Preferences\n${preferences}` : '';
 
@@ -519,7 +530,7 @@ export function loadTurnAgentContext(
   const promptParts = buildPrefixStablePrompt({
     systemContract: `${AILORA_SELF_KNOWLEDGE_CONTRACT}${preferenceNote}`,
     characterPersona:
-      `${identityDoc}\n${soulDoc}${alignNote}`.trim() || 'Ailora quiet desk companion.',
+      `${identityDoc}\n${soulDoc}${userNote}${alignNote}`.trim() || 'Ailora quiet desk companion.',
     toolSchemasJson,
     pinnedCoreMemory,
     threadSummary: summaryRow?.summary_md,

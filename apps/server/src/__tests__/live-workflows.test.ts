@@ -631,7 +631,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       const oldLog = join(logDir, 'ailora-2020-01-01.jsonl');
       mkdirSync(logDir, { recursive: true });
       writeFileSync(oldLog, '{"msg":"old"}\n', 'utf8');
-      const oldDate = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+      const oldDate = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
       utimesSync(oldLog, oldDate, oldDate);
 
       // Seed stuck active_stream (>30m), expired pairing_invite (>24h), and excess core claims

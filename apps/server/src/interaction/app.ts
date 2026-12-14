@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -52,11 +53,17 @@ import {
   type RunStore,
 } from '../orchestrator/index.js';
 import {
+  applyTrashReminderDecision,
+  createTrashExpiryReminders,
   decidePersonalityProposal,
+  EvolutionSteward,
+  getEntropyMetrics,
   getPersonalityProposal,
+  HandoffStore,
   loadCharacterState,
   restoreDefaultCompanionAvatar,
   runNightlyHousekeeping,
+  SkillSteward,
   updateCharacterState,
   type AttentionTriageEngine,
   type IdentityAndMarkdownProjector,
@@ -1086,7 +1093,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       id: string;
       thread_id: string | null;
       run_id: string | null;
-      doc_key: 'IDENTITY.md' | 'SOUL.md';
+      doc_key: 'IDENTITY.md' | 'SOUL.md' | 'USER.md';
       reason_md: string;
       status: 'pending' | 'approved' | 'rejected' | 'stale';
       decided_at: string | null;
@@ -1095,7 +1102,8 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     }>;
 
     for (const p of proposalRows) {
-      const docLabel = p.doc_key === 'SOUL.md' ? '心性' : '自述';
+      const docLabel =
+        p.doc_key === 'SOUL.md' ? '心性' : p.doc_key === 'USER.md' ? '关于你' : '自述';
       const reasonFirstLine = p.reason_md.trim().split(/\n/)[0]?.trim() ?? '';
       unified.push({
         id: p.id,
@@ -1228,7 +1236,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       Record<string, unknown> | undefined;
     if (proposal) {
       const docKey = String(proposal['doc_key'] ?? 'SOUL.md');
-      const docLabel = docKey === 'SOUL.md' ? '心性' : '自述';
+      const docLabel = docKey === 'SOUL.md' ? '心性' : docKey === 'USER.md' ? '关于你' : '自述';
       const reason = String(proposal['reason_md'] ?? '').trim();
       return c.json({
         id,
@@ -1453,9 +1461,17 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const body = await parseJsonRequest(c, CardResolveSchema);
     const cardRow = deps.db
       .prepare(
-        'SELECT id, message_id, thread_id FROM interaction_cards WHERE id = ? OR message_id = ?',
+        'SELECT id, message_id, thread_id, card_kind, questions_json FROM interaction_cards WHERE id = ? OR message_id = ?',
       )
-      .get(id, id) as { id: string; message_id: string; thread_id: string } | undefined;
+      .get(id, id) as
+      | {
+          id: string;
+          message_id: string;
+          thread_id: string;
+          card_kind: string;
+          questions_json: string;
+        }
+      | undefined;
 
     const targetMessageId = cardRow?.message_id ?? id;
     const row = deps.db
@@ -1499,6 +1515,33 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       resolved_at: nowIso,
     };
 
+    let reminderAction = '';
+    if (typeof body.selected_value === 'string') reminderAction = body.selected_value;
+    if (!reminderAction && body.answers) {
+      const answersObj = body.answers as Record<string, unknown>;
+      const raw = answersObj['trash_action'] ?? Object.values(answersObj)[0];
+      if (typeof raw === 'string') reminderAction = raw;
+      else if (Array.isArray(raw) && typeof raw[0] === 'string') reminderAction = raw[0];
+    }
+    let reminderResult: { restored: boolean; muted: boolean } | null = null;
+    const reminderMeta = current['reminder'] as
+      { target_kind?: string; target_id?: string } | undefined;
+    if (
+      cardRow?.card_kind === 'reminder' &&
+      reminderMeta &&
+      (reminderMeta.target_kind === 'item' || reminderMeta.target_kind === 'board') &&
+      typeof reminderMeta.target_id === 'string'
+    ) {
+      const decision = applyTrashReminderDecision({
+        db: deps.db,
+        targetKind: reminderMeta.target_kind,
+        targetId: reminderMeta.target_id,
+        action: reminderAction || 'let_expire',
+        nowIso,
+      });
+      reminderResult = { restored: decision.restored, muted: decision.muted };
+    }
+
     withImmediateTx(deps.db, () => {
       deps.db
         .prepare('UPDATE messages SET content_json = ? WHERE id = ?')
@@ -1532,7 +1575,13 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       });
     });
     deps.wsHub.flushPendingEvents();
-    return c.json({ ok: true, id: row.id, thread_id: row.thread_id, status: cardTableStatus });
+    return c.json({
+      ok: true,
+      id: row.id,
+      thread_id: row.thread_id,
+      status: cardTableStatus,
+      ...(reminderResult ? { reminder: reminderResult } : {}),
+    });
   });
 
   app.get('/api/runs', (c) => {
@@ -2722,14 +2771,48 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
   app.put('/api/identity/files/:name', async (c) => {
     const name = c.req.param('name');
-    if (name !== 'IDENTITY.md' && name !== 'SOUL.md' && name !== 'MEMORY.md') {
+    if (
+      name !== 'IDENTITY.md' &&
+      name !== 'SOUL.md' &&
+      name !== 'USER.md' &&
+      name !== 'MEMORY.md'
+    ) {
       throw new AiloraError(
         'ERR_VALIDATION',
-        'Identity file must be IDENTITY.md, SOUL.md, or MEMORY.md',
+        'Identity file must be IDENTITY.md, SOUL.md, USER.md, or MEMORY.md',
       );
     }
     const body = await parseJsonRequest(c, IdentityPutSchema);
     const result = deps.projector.reconcileUserEdit(name as IdentityDocKey, body.content_md);
+    deps.wsHub.flushPendingEvents();
+    return c.json(result);
+  });
+
+  app.get('/api/identity/files/:name/history', (c) => {
+    const name = c.req.param('name');
+    if (
+      name !== 'IDENTITY.md' &&
+      name !== 'SOUL.md' &&
+      name !== 'USER.md' &&
+      name !== 'MEMORY.md'
+    ) {
+      throw new AiloraError('ERR_VALIDATION', 'Unknown identity document');
+    }
+    return c.json({ items: deps.projector.getIdentityDocHistory(name as IdentityDocKey) });
+  });
+
+  app.post('/api/identity/files/:name/undo', (c) => {
+    const name = c.req.param('name');
+    if (
+      name !== 'IDENTITY.md' &&
+      name !== 'SOUL.md' &&
+      name !== 'USER.md' &&
+      name !== 'MEMORY.md'
+    ) {
+      throw new AiloraError('ERR_VALIDATION', 'Unknown identity document');
+    }
+    const result = deps.projector.undoLastIdentityDocEdit(name as IdentityDocKey);
+    if (!result.ok) throw new AiloraError('ERR_CONFLICT', result.error ?? 'Nothing to undo');
     deps.wsHub.flushPendingEvents();
     return c.json(result);
   });
@@ -2799,6 +2882,102 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     );
     deps.wsHub.flushPendingEvents();
     return c.json(restored);
+  });
+
+  app.get('/api/memory/claims/:id/explain', (c) => {
+    return c.json(deps.steward.explainClaim(c.req.param('id')));
+  });
+
+  app.post('/api/memory/inbox/ingest', (c) => {
+    const items = deps.steward.ingestMemoryInbox(workspaceDataDir);
+    deps.wsHub.flushPendingEvents();
+    return c.json({ items, count: items.length });
+  });
+
+  app.post('/api/memory/inbox/:id/confirm', (c) => {
+    const confirmed = deps.steward.confirmInboxClaim(c.req.param('id'));
+    deps.wsHub.flushPendingEvents();
+    return c.json(confirmed);
+  });
+
+  app.get('/api/memory/alignment', (c) => {
+    const abs = join(workspaceDataDir, 'memory', 'ALIGNMENT.md');
+    const content = existsSync(abs) ? readFileSync(abs, 'utf8') : '';
+    const versionRow = deps.db
+      .prepare("SELECT value FROM system_meta WHERE key = 'alignment_version'")
+      .get() as { value: string } | undefined;
+    return c.json({
+      content_md: content,
+      version: versionRow ? Number(versionRow.value) || 1 : 1,
+      inferred: true,
+    });
+  });
+
+  app.put('/api/memory/alignment', async (c) => {
+    const body = await parseJsonRequest(
+      c,
+      z.object({ content_md: z.string().min(1).max(20_000) }).strict(),
+    );
+    const nowIso = new Date().toISOString();
+    const abs = join(workspaceDataDir, 'memory', 'ALIGNMENT.md');
+    mkdirSync(join(workspaceDataDir, 'memory'), { recursive: true });
+    if (existsSync(abs)) {
+      const prior = readFileSync(abs, 'utf8');
+      withImmediateTx(deps.db, () => {
+        deps.db
+          .prepare(
+            `INSERT INTO config_snapshots (id, target_path, sha256, content_json, actor, reason, created_at)
+             VALUES (?, 'memory/ALIGNMENT.md', ?, ?, 'user', 'alignment_user_edit', ?)`,
+          )
+          .run(
+            `snp_${randomUUID()}`,
+            createHash('sha256').update(prior, 'utf8').digest('hex'),
+            JSON.stringify({ content_md: prior }),
+            nowIso,
+          );
+      });
+    }
+    const vRow = deps.db
+      .prepare("SELECT value FROM system_meta WHERE key = 'alignment_version'")
+      .get() as { value: string } | undefined;
+    const nextVersion = (vRow ? Number(vRow.value) || 1 : 1) + 1;
+    const rendered = [
+      '<!-- provenance: inferred; 可以查看和修正，不会变成刻板印象 -->',
+      '---',
+      'inferred: true',
+      `version: ${nextVersion}`,
+      `updated_at: ${nowIso}`,
+      '---',
+      '',
+      body.content_md.trim(),
+      '',
+    ].join('\n');
+    writeFileSync(abs, rendered, 'utf8');
+    withImmediateTx(deps.db, () => {
+      deps.db
+        .prepare(
+          `INSERT INTO system_meta (key, value, updated_at) VALUES ('alignment_version', ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+        )
+        .run(String(nextVersion), nowIso);
+      deps.db
+        .prepare(
+          `INSERT INTO system_meta (key, value, updated_at) VALUES ('alignment_synthesis_v1', ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+        )
+        .run(body.content_md.trim(), nowIso);
+    });
+    deps.wsHub.flushPendingEvents();
+    return c.json({ ok: true, version: nextVersion, content_md: rendered });
+  });
+
+  app.post('/api/attention/:id/feedback', async (c) => {
+    const body = await parseJsonRequest(
+      c,
+      z.object({ feedback: z.enum(['accepted', 'ignored', 'snoozed']) }).strict(),
+    );
+    const updated = deps.triage.recordFeedback(c.req.param('id'), body.feedback);
+    return c.json(updated);
   });
 
   app.get('/api/search', (c) => {
@@ -3161,13 +3340,54 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     });
   });
 
-  app.post('/api/steward/housekeeping', (c) => {
-    const report = runNightlyHousekeeping({ db: deps.db, dataDir: workspaceDataDir });
-    deps.projector.syncThreeIdentityDocs({
-      displayName: loadCharacterState(deps.db).character.display_name,
+  app.post('/api/steward/housekeeping', async (c) => {
+    let rawBody: Record<string, unknown> = {};
+    try {
+      rawBody = (await c.req.json()) as Record<string, unknown>;
+    } catch {
+      rawBody = {};
+    }
+    const opts = z.object({ dry_run: z.boolean().optional() }).strict().parse(rawBody);
+    const report = runNightlyHousekeeping({
+      db: deps.db,
+      dataDir: workspaceDataDir,
+      dryRun: opts.dry_run === true,
     });
-    deps.wsHub.flushPendingEvents();
+    if (!report.dryRun) {
+      deps.projector.syncThreeIdentityDocs({
+        displayName: loadCharacterState(deps.db).character.display_name,
+      });
+      createTrashExpiryReminders({
+        db: deps.db,
+        gate: deps.triage.attentionGate,
+        threadId: 'thread_main',
+      });
+      deps.wsHub.flushPendingEvents();
+    }
     return c.json({ ok: true, report });
+  });
+
+  app.get('/api/steward/entropy', (c) => {
+    return c.json(getEntropyMetrics(deps.db, workspaceDataDir));
+  });
+
+  app.get('/api/steward/handoffs', (c) => {
+    const threadId = c.req.query('thread_id') ?? 'thread_main';
+    return c.json({ items: new HandoffStore(deps.db).listForThread(threadId) });
+  });
+
+  app.get('/api/skills', (c) => {
+    const steward = new SkillSteward(deps.db);
+    return c.json({ items: steward.syncRegistry(workspaceDataDir) });
+  });
+
+  app.post('/api/skills/audit', (c) => {
+    const steward = new SkillSteward(deps.db);
+    return c.json(steward.audit(workspaceDataDir));
+  });
+
+  app.get('/api/steward/evolution', (c) => {
+    return c.json({ items: new EvolutionSteward(deps.db).list() });
   });
 
   app.post('/api/models/vault/unlock', async (c) => {
@@ -4105,14 +4325,75 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     return c.json(result);
   });
 
+  app.get('/api/system/reset/preview', (c) => {
+    const count = (sql: string): number =>
+      Number((deps.db.prepare(sql).get() as { cnt: number }).cnt);
+    const vault = deps.gateway.getVaultStatus();
+    const customSkillsRoot = join(workspaceDataDir, 'workspace', 'custom-skills');
+    let customSkills = 0;
+    if (existsSync(customSkillsRoot)) {
+      try {
+        const entries = readdirSync(customSkillsRoot, { withFileTypes: true }).filter((e) =>
+          e.isDirectory(),
+        );
+        customSkills = entries.length;
+      } catch {
+        customSkills = 0;
+      }
+    }
+    const items = [
+      {
+        kind: 'messages',
+        label: '对话与支线',
+        count: count('SELECT COUNT(*) AS cnt FROM messages'),
+      },
+      {
+        kind: 'files',
+        label: '收藏与文件',
+        count: count('SELECT COUNT(*) AS cnt FROM library_items'),
+      },
+      { kind: 'apps', label: '应用与画板', count: count('SELECT COUNT(*) AS cnt FROM boards') },
+      { kind: 'runs', label: '任务与计划', count: count('SELECT COUNT(*) AS cnt FROM runs') },
+      { kind: 'memory', label: '记忆与手稿', count: count('SELECT COUNT(*) AS cnt FROM claims') },
+      {
+        kind: 'pending',
+        label: '未决请示',
+        count:
+          count("SELECT COUNT(*) AS cnt FROM approvals WHERE status = 'pending'") +
+          count("SELECT COUNT(*) AS cnt FROM interaction_cards WHERE status = 'pending'") +
+          count("SELECT COUNT(*) AS cnt FROM personality_proposals WHERE status = 'pending'"),
+      },
+      {
+        kind: 'trash',
+        label: '回收站',
+        count:
+          count('SELECT COUNT(*) AS cnt FROM library_items WHERE deleted_at IS NOT NULL') +
+          count('SELECT COUNT(*) AS cnt FROM boards WHERE deleted_at IS NOT NULL'),
+      },
+      {
+        kind: 'vault',
+        label: '私密凭据',
+        count: count('SELECT COUNT(*) AS cnt FROM personal_vault_items'),
+      },
+      { kind: 'skills', label: '自定义工作手则', count: customSkills },
+    ];
+    return c.json({
+      items,
+      vault_unlocked: vault.vault_unlocked,
+      configured_handles: vault.configured_handles,
+      note: '重置会回到初次打开时的状态，且不可撤销。建议先导出一份备份。',
+      backup_endpoint: '/api/backup/export',
+    });
+  });
+
   app.post('/api/system/reset', async (c) => {
     const body = await parseJsonRequest(
       c,
       z
         .object({
           confirm: z.literal('RESET'),
-          keep_models: z.boolean().default(true),
-          keep_vault: z.boolean().default(true),
+          keep_models: z.boolean().default(false),
+          keep_vault: z.boolean().default(false),
         })
         .strict(),
     );
@@ -4137,7 +4418,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           : [],
       );
       for (const handle of [...deps.gateway.getVaultStatus().configured_handles]) {
-        if (!keptPersonalHandles.has(handle) && !handle.startsWith('cred://pvault_')) {
+        if (!keptPersonalHandles.has(handle)) {
           deps.gateway.deleteCredential(handle);
         }
       }
@@ -4153,10 +4434,13 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         DELETE FROM router_signals;
         DELETE FROM watch_findings;
         DELETE FROM memory_dream_runs;
+        DELETE FROM run_plan_steps;
+        DELETE FROM run_steers;
         DELETE FROM run_checkpoints;
         DELETE FROM run_context;
         DELETE FROM run_incidents;
         DELETE FROM run_steps;
+        DELETE FROM run_handoffs;
         DELETE FROM runs;
         DELETE FROM approvals;
         DELETE FROM attention_queue;
@@ -4169,6 +4453,11 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         DELETE FROM claims_fts;
         DELETE FROM claim_versions;
         DELETE FROM claims;
+        DELETE FROM personality_proposals;
+        DELETE FROM config_snapshots;
+        DELETE FROM evolution_proposals;
+        DELETE FROM skill_registry;
+        DELETE FROM steward_jobs;
         DELETE FROM threads;
       `);
 
@@ -4193,7 +4482,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
       deps.db
         .prepare(
-          "DELETE FROM system_meta WHERE key IN ('character_config_v1', 'character_style_note_v1', 'ui_prefs_v1', 'theme_id')",
+          "DELETE FROM system_meta WHERE key IN ('character_config_v1', 'character_style_note_v1', 'ui_prefs_v1', 'theme_id', 'alignment_synthesis_v1', 'alignment_version', 'attention_feedback_v1', 'trash_reminder_muted', 'last_rem_dream_date')",
         )
         .run();
       if (!body.keep_models) {
@@ -4215,7 +4504,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       });
     });
 
-    for (const subdir of ['library', 'tasks', 'memory']) {
+    for (const subdir of ['library', 'tasks', 'memory', 'workspace', 'cache', 'logs']) {
       const target = join(workspaceDataDir, subdir);
       if (existsSync(target)) {
         rmSync(target, { recursive: true, force: true });

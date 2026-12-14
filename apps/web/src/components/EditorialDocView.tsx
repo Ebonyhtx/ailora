@@ -22,6 +22,7 @@ export interface EditorialDocViewProps {
   readonly copy: CopyBundle;
   readonly onClose: () => void;
   readonly onSave: (docKey: IdentityDocRecord['doc_key'], contentMd: string) => Promise<void>;
+  readonly onUndo?: ((docKey: IdentityDocRecord['doc_key']) => Promise<void>) | undefined;
 }
 
 export function EditorialDocView({
@@ -31,12 +32,14 @@ export function EditorialDocView({
   copy,
   onClose,
   onSave,
+  onUndo,
 }: EditorialDocViewProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [canUndo, setCanUndo] = useState(false);
   const [editing, setEditing] = useState(false);
 
   useEffect(() => {
@@ -54,6 +57,7 @@ export function EditorialDocView({
       setDraft(doc.content_md);
       setEditing(false);
       setSavedNotice(false);
+      setCanUndo(false);
     }
   }, [doc?.doc_key, doc?.content_md]);
 
@@ -90,8 +94,8 @@ export function EditorialDocView({
     try {
       await onSave(docKey, draft);
       setSavedNotice(true);
+      setCanUndo(Boolean(onUndo));
       setEditing(false);
-      window.setTimeout(() => setSavedNotice(false), 2000);
     } finally {
       setSaving(false);
     }
@@ -209,12 +213,31 @@ export function EditorialDocView({
                 </button>
               </>
             ) : savedNotice ? (
-              <span
-                className="inline-flex items-center gap-1 text-xs"
-                style={{ color: 'var(--ailora-accent-sage)' }}
-              >
-                <Check size={13} aria-hidden="true" />
-                {copy.docSaved}
+              <span className="inline-flex items-center gap-1.5 text-xs">
+                <span
+                  className="inline-flex items-center gap-1"
+                  style={{ color: 'var(--ailora-accent-sage)' }}
+                >
+                  <Check size={13} aria-hidden="true" />
+                  {copy.docSaved}
+                </span>
+                {canUndo && onUndo ? (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onUndo(docKey);
+                      setSavedNotice(false);
+                      setCanUndo(false);
+                    }}
+                    className="rounded-full px-2 py-1 text-[11px] border-0 cursor-pointer"
+                    style={{
+                      background: 'var(--ailora-surface-subtle)',
+                      color: 'var(--ailora-text-primary)',
+                    }}
+                  >
+                    {copy.docUndo}
+                  </button>
+                ) : null}
               </span>
             ) : (
               <button

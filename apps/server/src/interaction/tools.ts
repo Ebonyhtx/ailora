@@ -704,9 +704,9 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     propose_personality_edit: tool({
       description:
-        "Propose a change to IDENTITY.md or SOUL.md. Returns a readable diff and waits for the user's explicit confirmation in the 请示 ledger; it never writes the standing document immediately.",
+        "Propose a change to IDENTITY.md, SOUL.md, or USER.md. Returns a readable diff and waits for the user's explicit confirmation in the 请示 ledger; it never writes the standing document immediately.",
       inputSchema: z.object({
-        doc_key: z.enum(['IDENTITY.md', 'SOUL.md']).default('SOUL.md'),
+        doc_key: z.enum(['IDENTITY.md', 'SOUL.md', 'USER.md']).default('SOUL.md'),
         proposed_content_md: z.string().min(1).max(20_000),
         reason: z.string().max(1000).optional(),
       }),
@@ -723,7 +723,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         }
         ctx.onToolExecuted?.({
           name: 'propose_personality_edit',
-          summary: `提议修改${doc_key === 'SOUL.md' ? '心性' : '自述'}`,
+          summary: `提议修改${doc_key === 'SOUL.md' ? '心性' : doc_key === 'USER.md' ? '关于你' : '自述'}`,
           ok: true,
           meta: { proposal_id: result.proposal_id, doc_key },
         });

@@ -10,7 +10,7 @@
 
 ### 1.1 Workspaces & Migrations
 - `apps/server`, `apps/web`, `packages/{core,design-tokens,model-option-map,protocol}`, `services/sandbox-broker`.
-- Migrations: `0001_initial.sql`, `0002_five_layer_runtime.sql`, `0003_footprint_step_details.sql`, `0004_trash_and_runtime_evolution.sql`, `0005_agent_core.sql`, `0006_plan_and_delivery.sql` (both `src/db/migrations/` and `docs/schemas/`).
+- Migrations: `0001_initial.sql`, `0002_five_layer_runtime.sql`, `0003_footprint_step_details.sql`, `0004_trash_and_runtime_evolution.sql`, `0005_agent_core.sql`, `0006_plan_and_delivery.sql`, `0007_steward_lifecycles.sql` (both `src/db/migrations/` and `docs/schemas/`).
 
 ### 1.2 Runtime capabilities that are live
 | Area | Status | Anchor |
@@ -32,12 +32,14 @@
 | Composer reference blocks (links / snippets / files / media) | shipped | `web/src/components/ComposerDock.tsx` |
 | On-demand `SKILL.md` catalog | shipped | `worker/skill-catalog.ts` |
 | MCP StreamableHTTP manager | shipped (HTTP only) | `capabilities/mcp-manager.ts` |
-| Attention triage, quiet hours, `[NO_REPLY]` | shipped | `steward/triage.ts`, `main.ts` |
+| Attention Gate, quiet hours, daily budget, dedupe/feedback, `[NO_REPLY]` | shipped | `steward/attention-gate.ts`, `steward/triage.ts`, `steward/handoff.ts`, `main.ts` |
+| Four-file memory v2, daily notes/people/groups, alignment, inbox, claim explain | shipped | `steward/projector.ts`, `steward/claims.ts`, `steward/dreaming.ts`, `apps/web` |
+| Skill lifecycle, evolution proposals, anti-entropy dry-run/leases, recycle-bin reminders | shipped | `steward/skill-steward.ts`, `steward/evolution.ts`, `steward/housekeeping.ts`, `steward/retention.ts`, `steward/jobs.ts` |
 | Nightly dreaming + markdown projections | shipped | `steward/dreaming.ts`, `steward/projector.ts`, `steward/housekeeping.ts` |
 | E2E smoke (12/12) + workspace test suites | shipped | `scripts/e2e-live.mjs`, `**/__tests__` |
 
 ### 1.3 Tests
-- Server: 17 suites / 91 tests (`apps/server/src/__tests__/`).
+- Server: 18 suites / 101 tests (`apps/server/src/__tests__/`).
 - Web: 1 suite / 18 tests (`apps/web/src/__tests__/web.test.tsx`).
 - Packages + broker: broker 2 suites / 4 tests (3 pass + 1 Docker-gated `node --version` integration test skipped when no daemon/image).
 - E2E: `node scripts/e2e-live.mjs --mode=smoke` (S01–S12, includes mobile `390×844`).
@@ -60,11 +62,11 @@ Ordered by user-visible impact. Each item lists a concrete definition of done.
 **Done when**: a run writing `a.md` + `b.html` + `c.png` renders three clickable cards, and E2E S03/S08 still pass.
 
 ### P2-2 · Acceptance Verifier & Delivery Integrity
-> **Status (2026-12-14)**: acceptance items shipped (Wave 3, ADR-0024) — `WatchObserver.inspectAcceptance` runs before `completed`, worker executes declared `package.json` checks (`test`/`typecheck`/`lint`) in the unified sandbox image and persists `acceptance_result`, hard-gated runs reopen once with feedback then fail closed, and criterion-less runs stay advisory. Remaining item: routine handoff `max_proactive_per_day` enforcement (Wave 4).
+> **Status (2026-12-14)**: acceptance items shipped (Wave 3, ADR-0024) — `WatchObserver.inspectAcceptance` runs before `completed`, worker executes declared `package.json` checks (`test`/`typecheck`/`lint`) in the unified sandbox image and persists `acceptance_result`, hard-gated runs reopen once with feedback then fail closed, and criterion-less runs stay advisory. Routine handoff `max_proactive_per_day` / quiet-hours / dedupe enforcement shipped in Wave 4 through Handoff + Attention Gate.
 
 1. Wire `WatchObserver.inspectAcceptance(runId, traceId)` into run completion (`main.ts` / `orchestrator/built-in-sops.ts`) before transitioning to `completed`. **(shipped)**
 2. Failed acceptance → reopen once with the verifier's reasons injected into the next round; then fail closed with a plain-language summary. **(shipped)**
-3. Enforce `max_proactive_per_day` / `interrupts_today` in `main.ts` routine handoff (currently only quiet hours are checked). **(planned — Wave 4)**
+3. Enforce `max_proactive_per_day` / `interrupts_today` in `main.ts` routine handoff. **(shipped — Wave 4: `HandoffStore` + `AttentionGate`)**
 
 **Done when**: a deliberately incomplete run reopens at most once and surfaces the missing criterion; a 4th proactive message in a day is suppressed.
 
@@ -85,14 +87,16 @@ Ordered by user-visible impact. Each item lists a concrete definition of done.
 **Done when**: recall uses `0.7 vec + 0.3 FTS5` and a DB without the extension still boots.
 
 ### P2-5 · Memory Completeness
-1. `steward/projector.ts`: slugify non-ASCII names deterministically (hash suffix) so Chinese people pages never collide; add project/relation pages.
-2. Implement `memory/inbox/*.md` ingestion with provenance and duplicate detection.
-3. Close the loop: dreaming reflections (`memory/reflections/*.md`) may propose skill/playbook updates, but only through explicit approval and vetting.
+> **Status (2026-12-14)**: shipped (Wave 4) except dreaming-to-skill proposal loop.
+1. `steward/projector.ts`: CJK-safe deterministic hash slugs for people/groups pages + index. **(shipped)**
+2. `memory/inbox/*.md` ingestion as `pending` candidates with provenance/dedupe; confirmation promotes them, unconfirmed stays out of recall. **(shipped)**
+3. Dreaming reflections stay `inferred` and isolated; proposing skill/playbook updates still requires explicit approval/vetting (future).
 
 ### P2-6 · Connections & Skills Security
-1. `capabilities/mcp-manager.ts`: support `stdio_sandbox` servers via `sandbox-broker`; wire `verifyMcpManifestDigest`, `buildOAuthPkceChallenge`, and `evaluateMcpElicitation` into the live path.
-2. `worker/skill-catalog.ts`: call `vetSkillBundle` on save **and** load; reject bundles without pinned `sha256` or with bare `*` tool grants.
-3. Add approval-gated elicitation tests.
+> **Status (2026-12-14)**: skill save/audit path shipped in Wave 4; MCP OAuth/PKCE/elicitation and `stdio_sandbox` remain Wave 5.
+1. `capabilities/mcp-manager.ts`: support `stdio_sandbox` servers via `sandbox-broker`; wire `verifyMcpManifestDigest`, `buildOAuthPkceChallenge`, and `evaluateMcpElicitation` into the live path. **(planned — Wave 5)**
+2. Custom skill save writes pinned `manifest.json` with `sha256`, explicit `allowed_tools` (no `*`), static unsafe-pattern vetting; catalog/read filter quarantined/deprecated skills; `SkillSteward` audit/quality isolation; system skills read-only. **(shipped — Wave 4)**
+3. Add approval-gated elicitation tests. **(planned — Wave 5)**
 
 ### P2-7 · Browser Isolation & Downloads
 1. Replace the in-process `playwright-core` launch in `worker/builtin-tools.ts` with `SandboxBrokerClient.acquireBrowser()` / `releaseBrowser()`.
@@ -128,8 +132,8 @@ The architecture reform is tracked by [`ADR-0021`](adr/0021-one-agent-core-turn-
 1. **Wave 1 — One Agent Core / Turn-Task** — **shipped (2026-12-14)**: shared context/tool registry (`agent-core.ts`, `tool-metadata.ts`), `delegate_worker` contract, `inline_memory` whitelist (`update_preference`, `propose_personality_edit` + out-of-band decision endpoint), post-turn action validator with replacement stream frames, semantic-L0/SOP-phrase routing removal, control fast path (`/spark`, `/stop`, `/run`), temporary rollback flag `AILORA_LEGACY_SEMANTIC_ROUTER=1`, migration `0005_agent_core.sql` (`personality_proposals`, `run_steers`). Turn lane already serializes per-thread streams; `run_steers` is created as a scaffold while `router_signals` remain the active durable steering transport.
 2. **Wave 2 — Plan, footprint & delivery** — **shipped (2026-12-14)**: migration `0006_plan_and_delivery.sql` (`run_plan_steps`; `runs.worker_id/worker_label/worker_role/plan_version/acceptance_status`; `run_steps.plan_step_id/worker_id/tool_name/approval_state/output_ref`), `db/plan-store.ts` + worker `update_plan` respecting Orchestrator-owned statuses, read-only WATCH projection (`watch/plan-projection.ts`, awaiting-approval running step → `blocked`, legacy `has_plan=false`), plan checklist Footprint with expandable evidence and worker groups, one-message `delivery_group` block (1 full / 2–3 independent / 4+ first three + `还有 N 份 · 查看全部` overlay; two-column desktop, single-column mobile; worker grouping), `请示` detail endpoint + dialog (approval/card/proposal), desktop bubble hover copy/reply with selection-hide and preserved native right-click (touch/pen long-press kept). `run_steers` remains scaffolded; `router_signals` remains the active durable steering transport.
 3. **Wave 3 — Coding quality loop** — **shipped (2026-12-14)**: ADR-0024; shared `DEFAULT_SANDBOX_IMAGE` + `AILORA_SANDBOX_IMAGE`; `worker/run-state.ts` durable read hash/loop state/workspace version/tool idempotency; `run_steps` bounded `<tool_transcript>`; `worker/repo-map.ts` mtime prefix cache; `worker/acceptance.ts` sandbox `test`/`typecheck`/`lint` checks wired through `WatchObserver.inspectAcceptance` with one reopen then fail-closed; `git_status`/`git_diff`/`apply_patch`; explicit fuzzy edit opt-in with diff; delivery dedupe + board-without-library-item + external artifacts. Optional LSP diagnostics deferred.
-4. **Wave 4 — Attention Gate & Steward**: Handoff envelope (main agent decides delivery), memory v2 (`IDENTITY/SOUL/USER/MEMORY`), daily notes/people/preferences/alignment, skill lifecycle, anti-entropy, Day-0 reset, 30-day recycle-bin reminder; no new preference/settings UI.
-5. **Wave 5 — Browser matrix & hardening**: managed Chromium sidecar, Chrome/Edge MV3 extension, mobile remote viewer + on-device WebView, WSL extension bridge, live session card + mobile-only `浏览` entry, takeover/CAPTCHA/purchase rules, download quarantine, security red team.
+4. **Wave 4 — Attention Gate & Steward** — **shipped (2026-12-14)**: migration `0007_steward_lifecycles.sql`; standalone `AttentionGate` (focus/quiet/daily budget/dedupe/cooldown/expiry/feedback debt, `PROACTIVE_PREFERENCES.md` overrides), durable `HandoffStore` (freshness/novelty/main-Agent decision + one-shot delivery), four-file memory (`USER.md` edit/undo/history), daily notes/CJK people-groups/versioned `ALIGNMENT.md`, inbox candidates + claim lineage/explain + near-duplicate merge, `SkillSteward` vetting/quarantine/system-read-only, dry-run/lease/idempotent hygiene with 80%/90% disk policy + entropy metrics, `EvolutionSteward` proposal/eval/canary/rollback, Day-0 reset preview default vault/trash wipe, recycle-bin reminders in `请示`; no new settings UI.
+5. **Wave 5 — Browser matrix & hardening** (planned): managed Chromium sidecar, Chrome/Edge MV3 extension, mobile remote viewer + on-device WebView, WSL extension bridge, live session card + mobile-only `浏览` entry, takeover/CAPTCHA/purchase rules, download quarantine, security red team.
 
 **No public sharing**: Ailora artifacts remain local-only in this reform; public links/sharing would require a separate ADR.
 

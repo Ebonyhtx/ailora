@@ -558,10 +558,19 @@ export const ailoraApi = {
   updateIdentityDoc(
     name: IdentityDocRecord['doc_key'],
     content_md: string,
-  ): Promise<{ doc: IdentityDocRecord }> {
+  ): Promise<{ doc: IdentityDocRecord; undo_available?: boolean; diff_md?: string }> {
     return requestJson(`/api/identity/files/${encodeURIComponent(name)}`, {
       method: 'PUT',
       body: JSON.stringify({ content_md }),
+    });
+  },
+
+  undoIdentityDoc(
+    name: IdentityDocRecord['doc_key'],
+  ): Promise<{ ok: boolean; doc?: IdentityDocRecord }> {
+    return requestJson(`/api/identity/files/${encodeURIComponent(name)}/undo`, {
+      method: 'POST',
+      body: '{}',
     });
   },
 
@@ -834,6 +843,10 @@ export const ailoraApi = {
       method: 'POST',
       body: '{}',
     });
+  },
+
+  previewSystemReset(): Promise<import('./types.js').ResetPreviewPayload> {
+    return requestJson('/api/system/reset/preview');
   },
 
   systemReset(input: {

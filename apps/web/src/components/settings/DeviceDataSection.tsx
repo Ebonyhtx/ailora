@@ -10,6 +10,7 @@ import type {
   DeviceRecord,
   LocaleCode,
   PairingInvitePayload,
+  ResetPreviewPayload,
 } from '../../lib/types.js';
 
 export interface DeviceDataSectionProps {
@@ -32,6 +33,7 @@ export interface DeviceDataSectionProps {
         readonly dryRun?: boolean | undefined;
       }) => Promise<BackupRestoreResult>)
     | undefined;
+  readonly onPreviewReset?: (() => Promise<ResetPreviewPayload>) | undefined;
   readonly onSystemReset?:
     | ((input: {
         confirm: 'RESET';
@@ -74,6 +76,7 @@ export function DeviceDataSection({
   onExportBackupZip,
   onRestoreBackup,
   onRestoreBackupArchive,
+  onPreviewReset,
   onSystemReset,
   onNotify,
 }: DeviceDataSectionProps) {
@@ -96,17 +99,26 @@ export function DeviceDataSection({
   const [restoring, setRestoring] = useState(false);
 
   const [resetOpen, setResetOpen] = useState(false);
-  const [resetKeepModels, setResetKeepModels] = useState(true);
-  const [resetKeepVault, setResetKeepVault] = useState(true);
+  const [resetKeepModels, setResetKeepModels] = useState(false);
+  const [resetKeepVault, setResetKeepVault] = useState(false);
   const [resetConfirm, setResetConfirm] = useState('');
   const [resetting, setResetting] = useState(false);
+  const [resetPreview, setResetPreview] = useState<ResetPreviewPayload | null>(null);
+  const [loadingResetPreview, setLoadingResetPreview] = useState(false);
   const resetCancelRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (resetOpen) {
       resetCancelRef.current?.focus();
+      if (onPreviewReset) {
+        setLoadingResetPreview(true);
+        void onPreviewReset()
+          .then((preview) => setResetPreview(preview))
+          .catch(() => setResetPreview(null))
+          .finally(() => setLoadingResetPreview(false));
+      }
     }
-  }, [resetOpen]);
+  }, [resetOpen, onPreviewReset]);
 
   const pairUrl = latestInvite
     ? `${window.location.origin}/?pair=${encodeURIComponent(latestInvite.invite_id)}&secret=${encodeURIComponent(latestInvite.one_time_secret)}`
@@ -449,8 +461,8 @@ export function DeviceDataSection({
               </div>
               <div className="text-xs mt-0.5" style={{ color: 'var(--ailora-text-muted)' }}>
                 {isEn
-                  ? 'Clear all chats, memories, apps & files cleanly. Export a backup first.'
-                  : '清空对话、记忆、收藏与画板，重新开始。动手前记得先导出一份备份。'}
+                  ? 'Return to Day 0: clears chats, files, runs, memory, identity notes, apps, recycle bin, pending requests, and by default private credentials. Export a backup first.'
+                  : '回到初次打开的状态：清空对话、文件、任务、记忆、手账、应用、回收站与未决请示；默认连同私密凭据一并清除。不可撤销，动手前记得先导出一份备份。'}
               </div>
             </div>
             <button
@@ -470,6 +482,32 @@ export function DeviceDataSection({
 
           {resetOpen ? (
             <div className="pt-2 space-y-2.5 text-xs">
+              {loadingResetPreview ? (
+                <div style={{ color: 'var(--ailora-text-muted)' }}>
+                  {isEn ? 'Checking what will be cleared…' : '正在清点将被擦除的内容…'}
+                </div>
+              ) : resetPreview ? (
+                <div
+                  className="rounded-xl px-3 py-2 space-y-1"
+                  style={{
+                    background: 'var(--ailora-surface-subtle)',
+                    color: 'var(--ailora-text-secondary)',
+                  }}
+                >
+                  <div className="font-medium" style={{ color: 'var(--ailora-text-primary)' }}>
+                    {isEn ? 'Will be cleared' : '将被清除'}
+                  </div>
+                  <div className="flex flex-wrap gap-x-3 gap-y-0.5">
+                    {resetPreview.items
+                      .filter((item) => item.count > 0)
+                      .map((item) => (
+                        <span key={item.kind}>
+                          {item.label} · {item.count}
+                        </span>
+                      ))}
+                  </div>
+                </div>
+              ) : null}
               <div className="flex flex-wrap items-center gap-3">
                 <label className="inline-flex items-center gap-1.5 cursor-pointer">
                   <input

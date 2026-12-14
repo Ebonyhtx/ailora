@@ -40,14 +40,17 @@ export interface CopyBundle {
   readonly docTitles: {
     readonly 'IDENTITY.md': string;
     readonly 'SOUL.md': string;
+    readonly 'USER.md': string;
     readonly 'MEMORY.md': string;
   };
   readonly docNotes: {
     readonly 'IDENTITY.md': string;
     readonly 'SOUL.md': string;
+    readonly 'USER.md': string;
     readonly 'MEMORY.md': string;
   };
   readonly docSaved: string;
+  readonly docUndo: string;
   readonly docSaving: string;
   readonly docSaveBtn: string;
   readonly requestStatus: {
@@ -162,6 +165,7 @@ const ZH: CopyBundle = {
   docTitles: {
     'IDENTITY.md': '自述',
     'SOUL.md': '心性',
+    'USER.md': '关于你',
     'MEMORY.md': '记忆',
   },
   docNotes: {
@@ -169,10 +173,13 @@ const ZH: CopyBundle = {
       '关于这份手稿。它记着你替我取的称呼、性情与模样。每次开口前我都会先翻看一眼，我们一起改过的细节都会安安静静留在这里。',
     'SOUL.md':
       '关于这份手稿。它写着我与你相处时的分寸、脾气与原则。它不是死板的设定，会随着日子慢慢长出新的默契，你随时都能提笔修改。',
+    'USER.md':
+      '关于这份手稿。它记着你是什么样的人、你的偏好与相处习惯。由我们日常相处慢慢留意，推断的部分会轻轻标注；你不点头，我不会擅自改动。',
     'MEMORY.md':
       '关于这份手稿。这里收着关于你、关于你的生活里真正值得长久记住的事。夜间整理时我会替你顺理一遍；凡是你想添上的，或者想划去的，随时直说便是。',
   },
   docSaved: '已留存',
+  docUndo: '撤销',
   docSaving: '正在写下…',
   docSaveBtn: '保存',
   requestStatus: {
@@ -303,6 +310,7 @@ const EN: CopyBundle = {
   docTitles: {
     'IDENTITY.md': 'Self',
     'SOUL.md': 'Soul',
+    'USER.md': 'About You',
     'MEMORY.md': 'Memory',
   },
   docNotes: {
@@ -310,10 +318,13 @@ const EN: CopyBundle = {
       'About this note. It holds the name, presence, and look we chose together, refreshed gently whenever things evolve.',
     'SOUL.md':
       'About this note. It captures temperament, tone, and principles for how we work and stay present together.',
+    'USER.md':
+      'About this note. It holds who you are, your preferences, and how we stay in step; inferred details are marked and only change with your nod.',
     'MEMORY.md':
       'About this note. Durable facts, preferences, and ongoing commitments kept tidy across quiet nightly passes.',
   },
   docSaved: 'Saved',
+  docUndo: 'Undo',
   docSaving: 'Saving…',
   docSaveBtn: 'Save',
   requestStatus: {

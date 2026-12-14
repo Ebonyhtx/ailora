@@ -525,7 +525,7 @@ export type OfficePreviewPayload =
     };
 
 export interface IdentityDocRecord {
-  readonly doc_key: 'IDENTITY.md' | 'SOUL.md' | 'MEMORY.md';
+  readonly doc_key: 'IDENTITY.md' | 'SOUL.md' | 'USER.md' | 'MEMORY.md';
   readonly content_md: string;
   readonly version: number;
   readonly last_edited_by: 'user' | 'steward';
@@ -1029,3 +1029,15 @@ export interface RoutineDetailPayload {
 }
 
 export type ActivePresence = PresenceState;
+
+export interface ResetPreviewPayload {
+  readonly items: ReadonlyArray<{
+    readonly kind: string;
+    readonly label: string;
+    readonly count: number;
+  }>;
+  readonly vault_unlocked: boolean;
+  readonly configured_handles: readonly string[];
+  readonly note: string;
+  readonly backup_endpoint: string;
+}

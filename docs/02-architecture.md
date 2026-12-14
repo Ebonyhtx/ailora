@@ -131,8 +131,11 @@
 ### 3.6 Steward (`src/steward/`)
 - Post-turn claim/spark extraction with `source_message_id` + `source_quote` provenance.
 - Bi-temporal claims (`valid_at` / `invalid_at` / `supersedes_claim_id`), salience decay, nightly dreaming, isolated `memory/reflections/*.md` (`inferred`).
-- 3-file identity reconciliation (`IDENTITY.md`, `SOUL.md`, `MEMORY.md`), nightly housekeeping (7-day task TTL, cache GC, disk guards, 30-day trash purge).
-- Attention triage: focus-mode-aware scoring and `max_proactive_per_day` budget; never messages the user directly.
+- 4-file identity reconciliation (`IDENTITY.md`, `SOUL.md`, `USER.md`, `MEMORY.md`) with snapshots/undo, daily notes `memory/YYYY-MM-DD.md`, CJK-safe people/groups relation pages, user-editable `PROACTIVE_PREFERENCES.md`, versioned inferred `ALIGNMENT.md`, `memory/inbox/*.md` candidates, and claim lineage/explain.
+- Standalone **Attention Gate** (`attention-gate.ts`): focus-mode-aware scoring, quiet hours, daily interruption budget, dedupe/cooldown, expiry, and feedback debt; never composes or rewrites user-facing prose.
+- Durable **Handoff Envelopes** (`run_handoffs`): main Agent checks freshness/novelty, Attention Gate decides capsule/digest/archive; workers never message the user directly.
+- `SkillSteward` registry/vetting/quality quarantine (system skills read-only), `EvolutionSteward` proposal/eval/canary/rollback, and dry-run/lease/idempotent hygiene with 80%/90% disk policy, 30-day log retention, entropy metrics, and recycle-bin reminders 3 days before expiry.
+- Day-0 reset: preview inventory, explicit second confirmation, wipes messages/files/runs/memory/identity/recycle bin/pending approvals and (by default) vault credentials; audit logs stay append-only with one content-free reset row.
 
 ---
 
@@ -140,7 +143,7 @@
 
 1. **Chat turn** → interaction inserts user message → router decides direct vs durable → reply (with slips or deliverable cards) → steward claims in background.
 2. **Durable run** → orchestrator spawns run → worker executes tools → capabilities gated by approval/vault → finish publishes deliverables → orchestrator posts reply + attachments → watch records footprint.
-3. **Scheduled routine** → scheduler leases due routine → orchestrator runs SOP → handoff checks quiet hours / `[NO_REPLY]` / proactive budget → triage decides capsule/digest/archive.
+3. **Scheduled routine** → scheduler leases due routine → orchestrator runs SOP/worker → durable Handoff envelope → main Agent re-checks freshness/novelty → Attention Gate enforces quiet hours / focus / daily budget / dedupe → capsule delivers to chat, otherwise digest/archive.
 4. **Worker failure** → watchdog increments incident → reopen (max 3) or fail-closed; no silent retry loops.
 
 ---

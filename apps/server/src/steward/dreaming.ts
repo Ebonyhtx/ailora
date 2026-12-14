@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { appendAuditLog, withImmediateTx } from '../db/index.js';
@@ -191,12 +191,11 @@ export async function runMemoryDreaming(input: {
       reflectionsWritten = 1;
 
       // Alignment synthesis (`alignment.md` + bounded system_meta cache) guiding companion conduct cleanly
-      let alignmentSummary = [
-        ...sample
-          .filter((c) => c.topic === 'preference' || c.topic === 'rule')
-          .slice(0, 4)
-          .map((c) => `- ${c.text}`),
-      ].join('\n');
+      const alignmentSource = sample.filter((c) => c.topic === 'preference' || c.topic === 'rule');
+      let alignmentSummary = (alignmentSource.length > 0 ? alignmentSource : sample)
+        .slice(0, 4)
+        .map((c) => `- ${c.text}`)
+        .join('\n');
       if (input.gateway && input.gateway.isScenarioReady('steward')) {
         try {
           const alignGen = await input.gateway.generateText({
@@ -239,6 +238,71 @@ export async function runMemoryDreaming(input: {
           '',
         ].join('\n');
         writeAtomicReflection(alignTarget, alignDoc);
+
+        // Versioned ALIGNMENT.md: only write/snapshot when content actually changed so
+        // prompt prefix and diff history stay stable.
+        const rootTarget = join(input.dataDir, 'memory', 'ALIGNMENT.md');
+        const previousBody = existsSync(rootTarget)
+          ? readFileSync(rootTarget, 'utf8').trimEnd()
+          : '';
+        const nextBody = [
+          '<!-- provenance: inferred; 可以查看和修正，不会变成刻板印象 -->',
+          '---',
+          'inferred: true',
+          `version: __VERSION__`,
+          `updated_at: ${nowIso}`,
+          '---',
+          '',
+          alignmentSummary.trim(),
+          '',
+        ].join('\n');
+        let version = 1;
+        try {
+          const vRow = input.db
+            .prepare("SELECT value FROM system_meta WHERE key = 'alignment_version'")
+            .get() as { value: string } | undefined;
+          if (vRow) version = Math.max(1, Number(vRow.value) || 1);
+        } catch {
+          version = 1;
+        }
+        const changed =
+          previousBody !== '' && !previousBody.includes(alignmentSummary.trim())
+            ? true
+            : previousBody === '';
+        if (changed) {
+          if (previousBody) {
+            withImmediateTx(input.db, () => {
+              input.db
+                .prepare(
+                  `INSERT INTO config_snapshots (id, target_path, sha256, content_json, actor, reason, created_at)
+                   VALUES (?, 'memory/ALIGNMENT.md', ?, ?, 'agent', 'dreaming_alignment', ?)`,
+                )
+                .run(
+                  `snp_${randomUUID()}`,
+                  createHash('sha256').update(previousBody, 'utf8').digest('hex'),
+                  JSON.stringify({ content_md: previousBody }),
+                  nowIso,
+                );
+            });
+            version += 1;
+          }
+          const versioned = nextBody.replace('__VERSION__', String(version));
+          writeAtomicReflection(rootTarget, versioned);
+          const dreamDir = join(input.dataDir, 'memory', 'dreams');
+          mkdirSync(dreamDir, { recursive: true });
+          const dreamFile = join(dreamDir, `${day}.md`);
+          writeAtomicReflection(
+            dreamFile,
+            [
+              `# Dream ${day}`,
+              '',
+              `_inferred · run ${runId}_`,
+              '',
+              alignmentSummary.trim(),
+              '',
+            ].join('\n'),
+          );
+        }
         withImmediateTx(input.db, () => {
           input.db
             .prepare(
@@ -247,6 +311,13 @@ export async function runMemoryDreaming(input: {
                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
             )
             .run(alignmentSummary.trim(), nowIso);
+          input.db
+            .prepare(
+              `INSERT INTO system_meta (key, value, updated_at)
+               VALUES ('alignment_version', ?, ?)
+               ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+            )
+            .run(String(version), nowIso);
         });
         alignmentWritten = true;
       }

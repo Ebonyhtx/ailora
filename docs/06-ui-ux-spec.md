@@ -41,7 +41,7 @@
   - a `192px` portrait (`152px` on mobile) with `.companion-edit-pen` whispering `"请把虚拟形象改成 "`;
   - **`足迹`**: `约定` (active scheduled tasks with cadence/next-run; a fired one-shot leaves immediately) on top + dated run tracks below. Runs with a plan show progress (`done/total · current step`). The detail dialog renders the **plan checklist** (`run_plan_steps` statuses: 待开始 / 进行中 / 已完成 / 等你确认 / 未完成 / 已略过) with expandable evidence records and per-worker groups (`worker_label`); old runs without a plan fall back to **`执行记录`**.
   - **`请示`**: the durable request ledger (approvals, answered/expired cards, pending personality proposals); every row is clickable and opens the detail dialog. Pending proposals can be approved or kept as-is from the detail view through the authenticated decision endpoint;
-  - **`性格`**: three literary cards `自述` / `心性` / `记忆` backed by `IDENTITY.md` / `SOUL.md` / `MEMORY.md`.
+  - **`性格`**: four literary cards `自述` / `心性` / `关于你` / `记忆` backed by `IDENTITY.md` / `SOUL.md` / `USER.md` / `MEMORY.md`; user edits show “已留存” with an undo action, and Ailora’s changes arrive only as diffed proposals in `请示`.
 - **Top-Right Corner**: exactly **two** icons—`翻找` (search) and `设置` (settings).
 
 ### 2.2 Workspaces

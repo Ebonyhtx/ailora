@@ -172,7 +172,12 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
 
       // 3-file living identity sync + user edit bidirectional reconciliation
       const docs = projector.syncThreeIdentityDocs();
-      expect(docs.map((d) => d.doc_key)).toEqual(['IDENTITY.md', 'SOUL.md', 'MEMORY.md']);
+      expect(docs.map((d) => d.doc_key)).toEqual([
+        'IDENTITY.md',
+        'SOUL.md',
+        'USER.md',
+        'MEMORY.md',
+      ]);
       const editResult = projector.reconcileUserEdit(
         'MEMORY.md',
         '# Core Memory\n\n- Keep Saturday mornings completely meeting-free\n',

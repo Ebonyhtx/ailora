@@ -2411,7 +2411,7 @@ export function App() {
         ) : null}
       </div>
 
-      {/* Editorial 3-Document Reader & Editor (自述 / 心性 / 记忆) */}
+      {/* Editorial 4-Document Reader & Editor (自述 / 心性 / 关于你 / 记忆) */}
       <EditorialDocView
         open={openDocKey !== null}
         docKey={openDocKey}
@@ -2426,6 +2426,12 @@ export function App() {
               ? prev.map((d) => (d.doc_key === docKey ? res.doc : d))
               : [...prev, res.doc];
           });
+        }}
+        onUndo={async (docKey) => {
+          const res = await ailoraApi.undoIdentityDoc(docKey);
+          if (res.doc) {
+            setIdentityDocs((prev) => prev.map((d) => (d.doc_key === docKey ? res.doc! : d)));
+          }
         }}
       />
 
@@ -2629,6 +2635,7 @@ export function App() {
           }
           return res;
         }}
+        onPreviewReset={() => ailoraApi.previewSystemReset()}
         onSystemReset={async (input) => {
           await ailoraApi.systemReset(input);
           try {

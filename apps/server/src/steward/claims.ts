@@ -1,4 +1,6 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { AiloraError, safeJsonParse } from '@ailora/protocol';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
@@ -432,10 +434,13 @@ export class MemorySteward {
     readonly activeAtIso?: string | undefined;
     readonly limit?: number | undefined;
     readonly vectorSimilarityById?: Readonly<Record<string, number>> | undefined;
+    readonly includePending?: boolean | undefined;
   }): readonly RecalledClaim[] {
     const atIso = options.activeAtIso ?? new Date().toISOString();
     const limit = Math.min(50, Math.max(1, options.limit ?? 12));
     const ftsQuery = sanitizeFtsQuery(options.query);
+    const tierFilter = options.includePending ? '' : " AND c.tier != 'pending'";
+    const tierFilterBare = options.includePending ? '' : " AND tier != 'pending'";
 
     const candidateMap = new Map<
       string,
@@ -449,7 +454,7 @@ export class MemorySteward {
            FROM claims_fts
            JOIN claims c ON c.id = claims_fts.claim_id
            WHERE claims_fts MATCH ?
-             AND c.status = 'active'
+             AND c.status = 'active'${tierFilter}
              AND (c.valid_at IS NULL OR c.valid_at <= ?)
              AND (c.invalid_at IS NULL OR c.invalid_at > ?)
            LIMIT 50`,
@@ -466,12 +471,12 @@ export class MemorySteward {
     if (candidateMap.size === 0) {
       const fallbackSql = options.topic
         ? `SELECT * FROM claims
-           WHERE status = 'active' AND topic = ?
+           WHERE status = 'active' AND topic = ?${tierFilterBare}
              AND (valid_at IS NULL OR valid_at <= ?)
              AND (invalid_at IS NULL OR invalid_at > ?)
            ORDER BY salience DESC, updated_at DESC LIMIT ?`
         : `SELECT * FROM claims
-           WHERE status = 'active'
+           WHERE status = 'active'${tierFilterBare}
              AND (valid_at IS NULL OR valid_at <= ?)
              AND (invalid_at IS NULL OR invalid_at > ?)
            ORDER BY salience DESC, updated_at DESC LIMIT ?`;
@@ -496,6 +501,188 @@ export class MemorySteward {
     }
 
     return scored.sort((a, b) => b.score - a.score).slice(0, limit);
+  }
+
+  /**
+   * Explains where a claim came from: source message/file, verbatim quote, version ledger
+   * and supersedes chain (`"你怎么知道的"`).
+   */
+  explainClaim(claimId: string): {
+    readonly claim: ClaimRow;
+    readonly lineage: {
+      readonly source_message_id: string | null;
+      readonly source_message_created_at: string | null;
+      readonly source_uri: string | null;
+      readonly source_quote: string;
+      readonly origin_path: string;
+      readonly origin_line: number;
+    };
+    readonly learned_at: string;
+    readonly last_reinforced_at: string;
+    readonly versions: ReadonlyArray<{
+      readonly version: number;
+      readonly actor: string;
+      readonly reason: string | null;
+      readonly created_at: string;
+      readonly diff_summary: string;
+    }>;
+    readonly supersedes_chain: readonly string[];
+  } {
+    const claim = this.db.prepare('SELECT * FROM claims WHERE id = ?').get(claimId) as
+      ClaimRow | undefined;
+    if (!claim) throw new AiloraError('ERR_NOT_FOUND', `Claim "${claimId}" not found`);
+    let messageCreatedAt: string | null = null;
+    if (claim.source_message_id) {
+      const msg = this.db
+        .prepare('SELECT created_at FROM messages WHERE id = ?')
+        .get(claim.source_message_id) as { created_at: string } | undefined;
+      messageCreatedAt = msg?.created_at ?? null;
+    }
+    const versions = this.db
+      .prepare(
+        `SELECT version, actor, reason, created_at, diff_summary FROM claim_versions
+         WHERE claim_id = ? ORDER BY version ASC`,
+      )
+      .all(claimId) as Array<{
+      version: number;
+      actor: string;
+      reason: string | null;
+      created_at: string;
+      diff_summary: string;
+    }>;
+    const chain: string[] = [];
+    let cursor: string | null = claim.supersedes_claim_id;
+    const visited = new Set<string>([claim.id]);
+    while (cursor && !visited.has(cursor) && chain.length < 20) {
+      visited.add(cursor);
+      chain.push(cursor);
+      const prev = this.db
+        .prepare('SELECT supersedes_claim_id FROM claims WHERE id = ?')
+        .get(cursor) as { supersedes_claim_id: string | null } | undefined;
+      cursor = prev?.supersedes_claim_id ?? null;
+    }
+    const uri =
+      claim.source_uri ??
+      (claim.source_message_id ? `messages/${claim.source_message_id}` : 'conversation');
+    const lineMatch = /#L(\d+)/.exec(uri);
+    return {
+      claim,
+      lineage: {
+        source_message_id: claim.source_message_id,
+        source_message_created_at: messageCreatedAt,
+        source_uri: claim.source_uri,
+        source_quote: claim.source_quote,
+        origin_path: uri,
+        origin_line: lineMatch?.[1] ? Number(lineMatch[1]) : 1,
+      },
+      learned_at: claim.created_at,
+      last_reinforced_at: claim.updated_at,
+      versions,
+      supersedes_chain: chain,
+    };
+  }
+
+  /**
+   * Ingests user-authored markdown notes from `memory/inbox/*.md` as `pending` candidates.
+   * Nothing enters core/recall until the user explicitly confirms it (`confirmInboxClaim`).
+   */
+  ingestMemoryInbox(dataDir: string, nowIso = new Date().toISOString()): readonly ClaimRow[] {
+    const inboxDir = join(dataDir, 'memory', 'inbox');
+    if (!existsSync(inboxDir)) return [];
+    const created: ClaimRow[] = [];
+    let files: string[] = [];
+    try {
+      files = readdirSync(inboxDir)
+        .filter((name) => name.toLowerCase().endsWith('.md'))
+        .sort();
+    } catch {
+      return [];
+    }
+    for (const file of files) {
+      const full = join(inboxDir, file);
+      let raw = '';
+      try {
+        raw = readFileSync(full, 'utf8');
+      } catch {
+        continue;
+      }
+      const lines = raw.split(/\r?\n/);
+      lines.forEach((line, idx) => {
+        const trimmed = line.trim();
+        if (
+          !trimmed ||
+          trimmed.startsWith('#') ||
+          trimmed.startsWith('---') ||
+          trimmed.startsWith('<!--')
+        ) {
+          return;
+        }
+        const text = trimmed.replace(/^[-*]\s+/, '').trim();
+        if (text.length < 4 || text.startsWith('- （')) return;
+        const digest = createHash('sha256')
+          .update(`${file}:${text}`, 'utf8')
+          .digest('hex')
+          .slice(0, 24);
+        const metaKey = `memory_inbox_seen:${digest}`;
+        const seen = this.db.prepare('SELECT value FROM system_meta WHERE key = ?').get(metaKey) as
+          { value: string } | undefined;
+        if (seen) return;
+        const claim = this.upsertClaim({
+          topic: 'fact',
+          tier: 'pending',
+          text,
+          sourceQuote: text,
+          sourceUri: `memory/inbox/${file}#L${idx + 1}`,
+          actor: 'steward',
+          reason: 'memory_inbox_ingest',
+          nowIso,
+        });
+        withImmediateTx(this.db, () => {
+          this.db
+            .prepare(
+              `INSERT INTO system_meta (key, value, updated_at) VALUES (?, ?, ?)
+               ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+            )
+            .run(metaKey, claim.id, nowIso);
+        });
+        created.push(claim);
+      });
+    }
+    return created;
+  }
+
+  /** Promotes a confirmed inbox candidate from `pending` into durable `archival` memory. */
+  confirmInboxClaim(claimId: string, nowIso = new Date().toISOString()): ClaimRow {
+    return withImmediateTx(this.db, () => {
+      const claim = this.db.prepare('SELECT * FROM claims WHERE id = ?').get(claimId) as
+        ClaimRow | undefined;
+      if (!claim) throw new AiloraError('ERR_NOT_FOUND', `Claim "${claimId}" not found`);
+      if (claim.tier !== 'pending') {
+        throw new AiloraError('ERR_CONFLICT', 'This claim is not an inbox candidate');
+      }
+      this.db
+        .prepare("UPDATE claims SET tier = 'archival', updated_at = ? WHERE id = ?")
+        .run(nowIso, claimId);
+      appendEventLog(this.db, {
+        eventType: 'claim.updated',
+        entityType: 'claim',
+        entityId: claimId,
+        payload: { claim_id: claimId, tier: 'archival', status: claim.status },
+        createdAt: nowIso,
+      });
+      appendAuditLog(this.db, {
+        actor: 'user',
+        plane: 'steward',
+        action: 'claim.inbox_confirmed',
+        targetRef: claimId,
+        metadata: { from_tier: 'pending' },
+        timestamp: nowIso,
+      });
+      const updated = this.db.prepare('SELECT * FROM claims WHERE id = ?').get(claimId) as
+        ClaimRow | undefined;
+      if (!updated) throw new AiloraError('ERR_TX_INVARIANT', 'Missing claim after confirmation');
+      return updated;
+    });
   }
 
   captureSpark(input: {
