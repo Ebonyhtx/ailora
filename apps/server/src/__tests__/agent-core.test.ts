@@ -1247,7 +1247,14 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     ]) {
       expect(findUnbackedCompletionClaims(claim, []).suspicious, claim).toBe(true);
     }
-    for (const question of ['文章做好了吗？', '应用做好了吗？要我帮你做一个吗？']) {
+    for (const question of [
+      '文章做好了吗？',
+      '应用做好了吗？要我帮你做一个吗？',
+      '文章做好了没？',
+      '文章做好了没有？',
+      '文章做好了嘛？',
+      '文章做好了吗。',
+    ]) {
       expect(findUnbackedCompletionClaims(question, []).suspicious, question).toBe(false);
     }
     for (const claim of [

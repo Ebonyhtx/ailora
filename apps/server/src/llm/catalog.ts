@@ -295,6 +295,9 @@ export function estimateCostUsd(route: ModelRouteCandidate, usage: TokenCostInpu
  * `quota`, `rate_limit`, `overloaded`, `timeout`, `context_overflow`, `invalid_request`,
  * `network`, `unknown`) with cooldown guidance and rejected-field hints.
  */
+const BILLING_ERROR_RE =
+  /insufficient[_\s]?(?:balance|funds|credits?)|billing|payment|out of credits?|credit balance|余额不足|账户余额|余额用尽|欠费|请充值/i;
+
 export function classifyErrorDetails(error: unknown, traceId?: string): ClassifiedModelError {
   if (error instanceof AiloraError) {
     const errorClass: ModelErrorClass =
@@ -318,7 +321,8 @@ export function classifyErrorDetails(error: unknown, traceId?: string): Classifi
 
   if (APICallError.isInstance(error)) {
     const status = error.statusCode;
-    const msg = error.message.toLowerCase();
+    const combinedMessage = `${error.message} ${error.responseBody ?? ''}`;
+    const msg = combinedMessage.toLowerCase();
     const rejectedFieldHint =
       status === 400
         ? /prompt[_\s]?cache[_\s]?key/i.test(error.message)
@@ -339,7 +343,7 @@ export function classifyErrorDetails(error: unknown, traceId?: string): Classifi
         cooldownMs: 300_000,
       };
     }
-    if (status === 402 || /insufficient[_\s]?balance|billing|payment/i.test(msg)) {
+    if (status === 402 || BILLING_ERROR_RE.test(combinedMessage)) {
       return {
         error: new AiloraError('ERR_LLM_AUTH', error.message, {
           traceId,
@@ -420,6 +424,31 @@ export function classifyErrorDetails(error: unknown, traceId?: string): Classifi
         error: new AiloraError('ERR_LLM_TIMEOUT', error.message, { traceId, cause: error }),
         errorClass: 'timeout',
         cooldownMs: 10_000,
+      };
+    }
+    if (BILLING_ERROR_RE.test(error.message)) {
+      return {
+        error: new AiloraError('ERR_LLM_AUTH', error.message, { traceId, cause: error }),
+        errorClass: 'billing',
+        cooldownMs: 600_000,
+      };
+    }
+    if (
+      /invalid[_\s]?(?:api[_\s]?key|token)|unauthorized|forbidden|authentication/i.test(
+        error.message,
+      )
+    ) {
+      return {
+        error: new AiloraError('ERR_LLM_AUTH', error.message, { traceId, cause: error }),
+        errorClass: 'auth',
+        cooldownMs: 300_000,
+      };
+    }
+    if (/quota|credit|limit reached/i.test(error.message)) {
+      return {
+        error: new AiloraError('ERR_LLM_RATE_LIMIT', error.message, { traceId, cause: error }),
+        errorClass: 'quota',
+        cooldownMs: 120_000,
       };
     }
     if (/econnrefused|enotfound|etimedout|fetch failed|network/i.test(error.message)) {

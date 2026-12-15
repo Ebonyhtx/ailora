@@ -1671,6 +1671,8 @@ export class BuiltInRunWorker {
         acceptanceStatus: res.acceptancePassed ? 'passed' : 'failed',
       });
       if (!isChildRun && !isNoReplySilent) {
+        const isInteractiveAppRun = this.readRunTaskKind(run.id) === 'interactive_app';
+        const hasDeliverables = this.runHasDeliverables(run.id);
         const handoffDecision = this.options?.onBeforePostRunReply
           ? await this.options.onBeforePostRunReply({
               run,
@@ -1678,15 +1680,16 @@ export class BuiltInRunWorker {
               isRoutine: isRoutineRun,
               status: 'completed',
               acceptancePassed: res.acceptancePassed,
+              isInteractiveApp: isInteractiveAppRun,
+              hasDeliverables,
             })
           : { deliverToChat: true };
+        const presentedSummary = handoffDecision.overrideSummary ?? effectiveSummary;
+        if (presentedSummary !== effectiveSummary) {
+          persistSummary(presentedSummary);
+        }
         if (handoffDecision.deliverToChat) {
-          this.postRunReplyToThread(
-            run.thread_id,
-            run.id,
-            handoffDecision.overrideSummary ?? effectiveSummary,
-            nowIso,
-          );
+          this.postRunReplyToThread(run.thread_id, run.id, presentedSummary, nowIso);
         }
       }
     } else if (res.status === 'cancelled') {
@@ -1700,19 +1703,7 @@ export class BuiltInRunWorker {
         acceptanceStatus: 'failed',
       });
       if (!isChildRun) {
-        const taskMetaRow = this.db
-          .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
-          .get(run.id) as { value_json: string } | undefined;
-        let taskKind = '';
-        try {
-          const parsed = JSON.parse(taskMetaRow?.value_json ?? '{}') as {
-            task_kind?: unknown;
-          };
-          taskKind = typeof parsed.task_kind === 'string' ? parsed.task_kind : '';
-        } catch {
-          taskKind = '';
-        }
-        const isInteractiveAppRun = taskKind === 'interactive_app';
+        const isInteractiveAppRun = this.readRunTaskKind(run.id) === 'interactive_app';
         const hasDeliverables = !isInteractiveAppRun && this.runHasDeliverables(run.id);
         const failureSummary =
           !isInteractiveAppRun && res.errorCode === 'ERR_ACCEPTANCE_FAILED' && hasDeliverables
@@ -1978,6 +1969,20 @@ export class BuiltInRunWorker {
       )
       .get(runId) as { present: number } | undefined;
     return Boolean(row);
+  }
+
+  private readRunTaskKind(runId: string): string {
+    const taskMetaRow = this.db
+      .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+      .get(runId) as { value_json: string } | undefined;
+    try {
+      const parsed = JSON.parse(taskMetaRow?.value_json ?? '{}') as {
+        task_kind?: unknown;
+      };
+      return typeof parsed.task_kind === 'string' ? parsed.task_kind : '';
+    } catch {
+      return '';
+    }
   }
 
   private loadRunDeliveryLedger(runId: string, includeDeliverables: boolean) {

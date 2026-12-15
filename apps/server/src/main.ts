@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { loadServerConfig, type ServerConfig } from './config/env.js';
+import { configureOutboundProxy } from './config/network-proxy.js';
 import { prepareSandboxWorkspaceDir, sandboxShellCommand } from './config/workspace-fs.js';
 import { appendEventLog, openAiloraDatabase, runMigrations, withImmediateTx } from './db/index.js';
 import { SealedVault, SecretRedactor } from './vault/index.js';
@@ -48,7 +49,7 @@ import {
   AuthAndPairingService,
   DualModeTurnRouter,
   RealtimeWsHub,
-  composeAiloraFailureReply,
+  composeAiloraRunReply,
   createAiloraLogger,
   createBrowserCardCallbacks,
   createInteractionApp,
@@ -110,6 +111,12 @@ export function startAiloraServer(
     logDir: join(config.dataDir, 'logs'),
     redactValue: (val) => redactor.redactValue(val),
   });
+  const outboundProxy = configureOutboundProxy(process.env);
+  if (outboundProxy.applied) {
+    logger.info({ outbound_proxy: true }, 'network.outbound_proxy_enabled');
+  } else if (outboundProxy.error) {
+    logger.warn({ err: outboundProxy.error }, 'network.outbound_proxy_invalid');
+  }
 
   const vaultDir = join(config.dataDir, 'vault');
   mkdirSync(vaultDir, { recursive: true });
@@ -404,22 +411,26 @@ export function startAiloraServer(
         isInteractiveApp,
         hasDeliverables,
       }) => {
+        const explicitReminder = run.sop_id === 'sop.reminder.deliver';
         let deliveredSummary = sanitizeReplyText(summary);
-        if (status === 'failed') {
-          // Worker failure details go back to Ailora first; she owns the user-facing voice.
-          // Raw worker errors, loop-guard notes and engineering jargon never reach chat.
-          deliveredSummary = await composeAiloraFailureReply({
+        if (!explicitReminder) {
+          // Worker reports (success or failure) are private execution data. Ailora's presenter
+          // is the sole author of the user-facing reply; internal vocabulary never reaches chat.
+          deliveredSummary = await composeAiloraRunReply({
             gateway,
             db,
             threadId: run.thread_id,
             runId: run.id,
             title: run.title,
             internalSummary: summary,
+            status,
+            acceptancePassed,
             isInteractiveApp: isInteractiveApp === true,
             hasDeliverables: hasDeliverables === true,
             traceId: run.trace_id,
           });
         }
+        const override = deliveredSummary !== summary ? { overrideSummary: deliveredSummary } : {};
         try {
           const { envelope } = handoffStore.createForRun({
             runId: run.id,
@@ -431,7 +442,6 @@ export function startAiloraServer(
             acceptance:
               acceptancePassed === undefined ? 'unknown' : acceptancePassed ? 'passed' : 'failed',
           });
-          const explicitReminder = run.sop_id === 'sop.reminder.deliver';
           if (isRoutine && status !== 'failed' && !explicitReminder) {
             const preference = await evaluateMainPreferenceGate({
               gateway,
@@ -447,7 +457,7 @@ export function startAiloraServer(
             });
             if (!preference.deliver) {
               handoffStore.suppressByPreference(envelope.id);
-              return { deliverToChat: false };
+              return { deliverToChat: false, ...override };
             }
           }
           const decision = handoffStore.decideDelivery(envelope, {
@@ -457,13 +467,13 @@ export function startAiloraServer(
           });
           return {
             deliverToChat: decision.deliverToChat,
-            ...(status === 'failed' ? { overrideSummary: deliveredSummary } : {}),
+            ...override,
           };
         } catch (err) {
           logger.warn({ err }, 'run_worker.handoff_gate_failed');
           return {
             deliverToChat: !isRoutine,
-            ...(status === 'failed' ? { overrideSummary: deliveredSummary } : {}),
+            ...override,
           };
         }
       },

@@ -1569,7 +1569,7 @@ async function main() {
         .innerText()
         .catch(() => '');
       if (
-        /浏览器校验暂时不可用|browser sidecar|\bsidecar\b|ERR_[A-Z_]+|Traceback|worker/i.test(
+        /浏览器校验暂时不可用|browser sidecar|\bsidecar\b|ERR_[A-Z_]+|Traceback|worker|\b(?:run|lib|brd|gol)_[a-z0-9]{4,}\b|tasks\//i.test(
           lastAppBubbleText,
         )
       ) {

@@ -24,7 +24,7 @@ The handbook follows patterns proven across widely used open-source agent runtim
 - **Capabilities are not permissions**: the handbook states what tools exist and which actions still require approval or fail closed (payments, deletes, external sends, disabled web fetch, missing sandbox).
 - **Right-sized playbooks**: direct chat, show-avatar/media presentation, structured questions, document/app/research handoff, reminders/routines, watch goals, memory edits, trash recovery and live steering each have a short recipe rather than a giant rule list.
 - **Tool contracts with recovery**: every tool description states preconditions and error recovery; `present_media` failures return valid asset IDs, paths and recent Collection items so the model can self-correct.
-- **Deterministic post-turn grounding**: completion and presentation claims are checked against actual tool evidence, followed by one corrective retry and an honest fallback reply.
+- **Deterministic post-turn grounding**: completion and presentation claims are checked against actual tool evidence, followed by one corrective retry and an honest fallback reply. Run outcomes (success and failure) are separate: worker/SOP reports are private execution data, and Ailora's presenter (`composeAiloraRunReply`) owns the single user-facing sentence with leak/ID/path guards and delivery facts taken from the durable ledger (ADR-0039).
 - **Versioned maintenance**: bump `AILORA_HANDBOOK_VERSION` whenever tool schemas, block types, asset manifests or error recovery codes change, keep this public document in sync, and run the offline eval gate.
 
 ## Handbook chapters

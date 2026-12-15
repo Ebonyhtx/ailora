@@ -139,7 +139,7 @@ describe('apps/server LLM prefix cache & OTel privacy adapter', () => {
 });
 
 describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
-  it('writes single-authority model_usage rows and handles retryable fallback vs non-retryable auth halt', async () => {
+  it('writes single-authority model_usage rows and fails over retryable and auth failures', async () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     const tv = createTempVault();
     try {
@@ -191,7 +191,7 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
 
       let primaryCalls = 0;
       let fallbackCalls = 0;
-      let unreachableFallbackCalls = 0;
+      let authFallbackCalls = 0;
 
       const gateway = new ModelGateway({
         db,
@@ -263,9 +263,9 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
           }
           return new MockLanguageModelV4({
             doGenerate: async () => {
-              unreachableFallbackCalls += 1;
+              authFallbackCalls += 1;
               return {
-                content: [{ type: 'text', text: 'Should never execute' }],
+                content: [{ type: 'text', text: 'Recovered from auth failure.' }],
                 finishReason: { unified: 'stop', raw: 'stop' },
                 usage: {
                   inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
@@ -298,15 +298,15 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
       expect(genRes.provider).toBe('anthropic');
       expect(genRes.cacheReadTokens).toBe(400);
 
-      await expect(
-        gateway.generateText({
-          tier: 'fast_cheap',
-          plane: 'steward',
-          traceId: 'tr-auth-err',
-          prompt: 'Summarize',
-        }),
-      ).rejects.toMatchObject({ code: 'ERR_LLM_AUTH', retryable: false });
-      expect(unreachableFallbackCalls).toBe(0);
+      const authFallbackRes = await gateway.generateText({
+        tier: 'fast_cheap',
+        plane: 'steward',
+        traceId: 'tr-auth-err',
+        prompt: 'Summarize',
+      });
+      expect(authFallbackRes.text).toBe('Recovered from auth failure.');
+      expect(authFallbackRes.provider).toBe('anthropic');
+      expect(authFallbackCalls).toBe(1);
 
       // Stream & embed usage persistence
       const singleStreamGateway = new ModelGateway({
@@ -369,7 +369,178 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
       expect(emb.embedding).toEqual([0.25, 0.5, 0.75]);
 
       const summary = gateway.getUsageSummary();
-      expect(summary.length).toBe(2);
+      expect(summary.length).toBe(3);
+    } finally {
+      tv.cleanup();
+      db.close();
+    }
+  });
+
+  it('fails over across billing/auth routes including Chinese balance errors and stream pre-output failures', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const tv = createTempVault();
+    try {
+      runMigrations(db);
+      const catalog: TierCatalog = {
+        balanced: [
+          {
+            provider: 'openai_compatible',
+            apiProtocol: 'openai_chat',
+            modelId: 'billing-model',
+            credentialHandle: 'cred://billing',
+            baseUrl: 'https://billing.example.com/v1',
+            inputCostPer1M: 1,
+            outputCostPer1M: 2,
+          },
+          {
+            provider: 'anthropic',
+            modelId: 'backup-model',
+            credentialHandle: 'cred://backup',
+            inputCostPer1M: 1,
+            outputCostPer1M: 2,
+          },
+        ],
+        embedding: [
+          {
+            provider: 'openai',
+            modelId: 'embed-768',
+            credentialHandle: 'cred://backup',
+            inputCostPer1M: 0.1,
+            outputCostPer1M: 0,
+          },
+        ],
+      };
+
+      let billingGenerateCalls = 0;
+      let backupGenerateCalls = 0;
+      let billingStreamCalls = 0;
+      let backupStreamCalls = 0;
+
+      const resolveLanguageModel = (route: { modelId: string }) => {
+        if (route.modelId === 'billing-model') {
+          return new MockLanguageModelV4({
+            doGenerate: async () => {
+              billingGenerateCalls += 1;
+              throw new APICallError({
+                message: '账户余额不足，请充值后再试',
+                url: 'https://billing.example.com/v1/chat/completions',
+                requestBodyValues: {},
+                isRetryable: false,
+              });
+            },
+            doStream: async () => {
+              billingStreamCalls += 1;
+              throw new APICallError({
+                message: 'insufficient balance',
+                url: 'https://billing.example.com/v1/chat/completions',
+                requestBodyValues: {},
+                statusCode: 402,
+                isRetryable: false,
+              });
+            },
+          });
+        }
+        return new MockLanguageModelV4({
+          doGenerate: async () => {
+            backupGenerateCalls += 1;
+            return {
+              content: [{ type: 'text', text: '后备路线回复' }],
+              finishReason: { unified: 'stop', raw: 'stop' },
+              usage: {
+                inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+                outputTokens: { total: 5, text: 5, reasoning: 0 },
+              },
+              warnings: [],
+            };
+          },
+          doStream: async () => {
+            backupStreamCalls += 1;
+            return {
+              stream: simulateReadableStream({
+                chunks: [
+                  { type: 'text-start', id: 'bk1' },
+                  { type: 'text-delta', id: 'bk1', delta: '后备流式回复' },
+                  { type: 'text-end', id: 'bk1' },
+                  {
+                    type: 'finish',
+                    finishReason: { unified: 'stop', raw: 'stop' },
+                    usage: {
+                      inputTokens: { total: 12, noCache: 12, cacheRead: 0, cacheWrite: 0 },
+                      outputTokens: { total: 6, text: 6, reasoning: 0 },
+                    },
+                  },
+                ],
+              }),
+            };
+          },
+        });
+      };
+      const resolveEmbeddingModel = () =>
+        new MockEmbeddingModelV4({
+          doEmbed: async () => ({
+            embeddings: [[0.1, 0.2, 0.3]],
+            usage: { tokens: 1 },
+            warnings: [],
+          }),
+        });
+
+      const gateway = new ModelGateway({
+        db,
+        vault: tv.vault,
+        catalog,
+        baseBackoffMs: 1,
+        maxAttemptsPerRoute: 2,
+        resolveLanguageModel,
+        resolveEmbeddingModel,
+      });
+
+      const first = await gateway.generateText({
+        tier: 'balanced',
+        plane: 'interaction',
+        traceId: 'tr-billing-gen-1',
+        prompt: 'hello',
+      });
+      expect(first.text).toBe('后备路线回复');
+      expect(first.provider).toBe('anthropic');
+      expect(billingGenerateCalls).toBe(1);
+      expect(backupGenerateCalls).toBe(1);
+
+      // Billing routes are cooled down and skipped on the next request.
+      const second = await gateway.generateText({
+        tier: 'balanced',
+        plane: 'interaction',
+        traceId: 'tr-billing-gen-2',
+        prompt: 'hello again',
+      });
+      expect(second.provider).toBe('anthropic');
+      expect(billingGenerateCalls).toBe(1);
+      expect(backupGenerateCalls).toBe(2);
+
+      // A fresh gateway has no cooldown yet: the stream error arrives before any visible token
+      // and must transparently fail over to the next configured route.
+      const streamGateway = new ModelGateway({
+        db,
+        vault: tv.vault,
+        catalog,
+        baseBackoffMs: 1,
+        maxAttemptsPerRoute: 2,
+        resolveLanguageModel,
+        resolveEmbeddingModel,
+      });
+      const handle = await streamGateway.streamText({
+        tier: 'balanced',
+        plane: 'interaction',
+        traceId: 'tr-billing-stream',
+        prompt: 'hello stream',
+      });
+      let streamed = '';
+      for await (const delta of handle.textStream) streamed += delta;
+      const finalized = await handle.finalize();
+      expect(streamed).toBe('后备流式回复');
+      expect(finalized.provider).toBe('anthropic');
+      expect(finalized.model).toBe('backup-model');
+      expect(billingStreamCalls).toBe(1);
+      expect(backupStreamCalls).toBe(1);
     } finally {
       tv.cleanup();
       db.close();

@@ -815,6 +815,10 @@ export class ModelGateway {
     return `${candidate.provider}:${candidate.baseUrl ?? ''}:${candidate.modelId}`;
   }
 
+  private cooldownSignature(candidate: ModelRouteCandidate): string {
+    return `${this.routeSignature(candidate)}:${candidate.credentialHandle}`;
+  }
+
   private getStripFieldsForRoute(candidate: ModelRouteCandidate): Set<string> {
     const key = this.routeSignature(candidate);
     let set = this.unfitFieldsByRoute.get(key);
@@ -830,7 +834,7 @@ export class ModelGateway {
   ): readonly ModelRouteCandidate[] {
     const now = Date.now();
     const healthy = candidates.filter((c) => {
-      const until = this.providerCooldownUntil.get(this.routeSignature(c)) ?? 0;
+      const until = this.providerCooldownUntil.get(this.cooldownSignature(c)) ?? 0;
       return until <= now;
     });
     return healthy.length > 0 ? healthy : candidates;
@@ -1001,7 +1005,7 @@ export class ModelGateway {
           lastError = details.error;
           if (details.cooldownMs > 0) {
             this.providerCooldownUntil.set(
-              this.routeSignature(candidate),
+              this.cooldownSignature(candidate),
               Date.now() + details.cooldownMs,
             );
           }
@@ -1018,12 +1022,21 @@ export class ModelGateway {
             errorCode: details.error.code,
           });
 
-          if (!details.error.retryable) {
-            throw details.error;
-          }
-          if (attempt < this.maxAttemptsPerRoute) {
+          // Route-level failures (auth, billing, quota, invalid request, network, etc.) fall
+          // through to the next configured candidate profile instead of aborting the whole
+          // tier. Only transient rate/overload/timeout errors retry the same route; auth,
+          // billing and quota are intentionally not hammered again on the broken credential.
+          const retrySameRoute =
+            details.error.retryable &&
+            details.errorClass !== 'auth' &&
+            details.errorClass !== 'billing' &&
+            details.errorClass !== 'quota' &&
+            attempt < this.maxAttemptsPerRoute;
+          if (retrySameRoute) {
             await sleepWithAbort(this.baseBackoffMs * attempt, req.abortSignal);
+            continue;
           }
+          break;
         }
       }
     }
@@ -1037,75 +1050,171 @@ export class ModelGateway {
     const rawCandidates = req.scenario
       ? this.getCandidatesForScenario(req.scenario, req.tier)
       : this.getCandidates(req.tier);
-    const primary = this.filterByCooldown(rawCandidates)[0];
-    if (!primary) {
+    const candidates = this.filterByCooldown(rawCandidates);
+    if (candidates.length === 0) {
       throw new AiloraError('ERR_LLM_INVALID', `No model configured for tier "${req.tier}"`);
     }
 
     const layer = resolveLayerFromRequest(req.layer, req.plane);
     const startedAt = performance.now();
-    const effectivePrimary = req.disableReasoning
-      ? { ...primary, reasoningEffort: 'off' as const }
-      : primary;
-    const stripFields = this.getStripFieldsForRoute(primary);
-    const hinted = applyProviderCacheHints(effectivePrimary, req.system, req.messages);
+    const allowReplacement = requestMentionsReplacementChar(req.messages, req.prompt);
+    let candidateIndex = 0;
+    let sawStepActivity = false;
 
-    const openStream = async (activeStrip: ReadonlySet<string>) => {
-      const runtimeOpts: CreateLanguageModelRuntimeOptions = {
-        ...(req.cacheKey && !activeStrip.has('prompt_cache_key')
-          ? { promptCacheKey: req.cacheKey }
-          : {}),
-        ...(activeStrip.size > 0 ? { stripBodyFields: activeStrip } : {}),
-      };
-      const model = await this.getLanguageModel(primary, runtimeOpts);
-      const providerOptions = buildProviderOptionsForRoute(effectivePrimary, {
-        cacheKey: req.cacheKey,
-        stripFields: activeStrip,
-      });
-
-      return streamText({
-        model,
-        ...(hinted.messages && hinted.messages.length > 0
-          ? { messages: hinted.messages }
-          : { prompt: req.prompt ?? '' }),
-        allowSystemInMessages: true,
-        maxRetries: 0,
-        ...(hinted.system !== undefined ? { system: hinted.system } : {}),
-        ...(req.tools !== undefined
-          ? { tools: req.tools, stopWhen: stepCountIs(req.maxSteps ?? 6) }
-          : {}),
-        ...(req.onStepFinish !== undefined
-          ? {
-              onStepFinish: (step) => {
-                req.onStepFinish?.({ toolNames: extractStepToolNames(step) });
-              },
-            }
-          : {}),
-        ...(providerOptions !== undefined ? { providerOptions } : {}),
-        maxOutputTokens: req.maxOutputTokens ?? defaultMaxOutputTokensForRoute(effectivePrimary),
-        ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
-        ...(req.abortSignal !== undefined ? { abortSignal: req.abortSignal } : {}),
+    const recordFailure = (
+      candidate: ModelRouteCandidate,
+      details: ReturnType<typeof classifyErrorDetails>,
+    ): void => {
+      if (details.cooldownMs > 0) {
+        this.providerCooldownUntil.set(
+          this.cooldownSignature(candidate),
+          Date.now() + details.cooldownMs,
+        );
+      }
+      this.otel.recordSpan({
+        traceId: req.traceId,
+        runId: req.runId,
+        plane: req.plane,
+        operation: 'chat',
+        system: candidate.provider,
+        model: candidate.modelId,
+        durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+        status: 'error',
+        errorCode: details.error.code,
       });
     };
 
-    const allowReplacement = requestMentionsReplacementChar(req.messages, req.prompt);
-    let activeResult: Awaited<ReturnType<typeof openStream>>;
-    try {
-      activeResult = await openStream(stripFields);
-    } catch (err) {
-      throw classifyModelError(err, req.traceId);
+    const createSlot = (candidate: ModelRouteCandidate) => {
+      const effectiveCandidate = req.disableReasoning
+        ? { ...candidate, reasoningEffort: 'off' as const }
+        : candidate;
+      const stripFields = this.getStripFieldsForRoute(candidate);
+      const hinted = applyProviderCacheHints(effectiveCandidate, req.system, req.messages);
+      let streamError: unknown = null;
+      const open = async (activeStrip: ReadonlySet<string>) => {
+        streamError = null;
+        const runtimeOpts: CreateLanguageModelRuntimeOptions = {
+          ...(req.cacheKey && !activeStrip.has('prompt_cache_key')
+            ? { promptCacheKey: req.cacheKey }
+            : {}),
+          ...(activeStrip.size > 0 ? { stripBodyFields: activeStrip } : {}),
+        };
+        const model = await this.getLanguageModel(candidate, runtimeOpts);
+        const providerOptions = buildProviderOptionsForRoute(effectiveCandidate, {
+          cacheKey: req.cacheKey,
+          stripFields: activeStrip,
+        });
+
+        return streamText({
+          model,
+          ...(hinted.messages && hinted.messages.length > 0
+            ? { messages: hinted.messages }
+            : { prompt: req.prompt ?? '' }),
+          allowSystemInMessages: true,
+          maxRetries: 0,
+          ...(hinted.system !== undefined ? { system: hinted.system } : {}),
+          ...(req.tools !== undefined
+            ? {
+                tools: req.tools,
+                stopWhen: stepCountIs(req.maxSteps ?? 6),
+                // Mark activity as soon as a tool starts so a later stream failure can never
+                // fail over and re-run a possibly side-effecting tool call.
+                onToolCallStart: () => {
+                  sawStepActivity = true;
+                },
+              }
+            : {}),
+          ...(req.onStepFinish !== undefined || req.tools !== undefined
+            ? {
+                onStepFinish: (step) => {
+                  sawStepActivity = true;
+                  req.onStepFinish?.({ toolNames: extractStepToolNames(step) });
+                },
+              }
+            : {}),
+          // The AI SDK delivers provider stream failures asynchronously through onError and
+          // ends textStream quietly; record it so the iterator can fail over before any output.
+          onError: (event) => {
+            streamError = event.error;
+          },
+          ...(providerOptions !== undefined ? { providerOptions } : {}),
+          maxOutputTokens:
+            req.maxOutputTokens ?? defaultMaxOutputTokensForRoute(effectiveCandidate),
+          ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
+          ...(req.abortSignal !== undefined ? { abortSignal: req.abortSignal } : {}),
+        });
+      };
+      return {
+        candidate,
+        effectiveCandidate,
+        stripFields,
+        hinted,
+        open,
+        getError: () => streamError,
+      };
+    };
+
+    type Slot = ReturnType<typeof createSlot>;
+    type OpenedStream = Awaited<ReturnType<Slot['open']>>;
+
+    let activeSlot: Slot = createSlot(candidates[0]!);
+    let activeResult!: OpenedStream;
+    // If the chosen profile rejects the initial request (e.g. exhausted account balance, bad
+    // API key, unsupported body field), try the next configured route before surfacing an error.
+    for (;;) {
+      try {
+        activeResult = await activeSlot.open(activeSlot.stripFields);
+        break;
+      } catch (err) {
+        const details = classifyErrorDetails(err, req.traceId);
+        recordFailure(activeSlot.candidate, details);
+        candidateIndex += 1;
+        if (candidateIndex >= candidates.length) {
+          throw details.error;
+        }
+        activeSlot = createSlot(candidates[candidateIndex]!);
+      }
     }
 
     // Self-healing async iterable wrapper: catches immediate HTTP 400 body-field rejections
-    // on the very first stream chunk, strips the unfit field, and retries once transparently,
-    // while buffering split UTF-16 surrogates and removing relay-emitted U+FFFD noise.
+    // and pre-output route failures (billing/auth/quota/network) before any text or tool step
+    // is surfaced, strips unfit fields, and transparently fails over to the next candidate.
+    // It also buffers split UTF-16 surrogates and removes relay-emitted U+FFFD noise.
     const selfHealingTextStream: AsyncIterable<string> = {
       [Symbol.asyncIterator]: () => {
         let emittedAny = false;
         let retriedOn400 = false;
         let flushedRemainder = false;
         let innerIter = activeResult.textStream[Symbol.asyncIterator]();
-        const utf16Buffer = new StreamUtf16Buffer(allowReplacement);
+        let utf16Buffer = new StreamUtf16Buffer(allowReplacement);
+
+        const advanceCandidate = async (): Promise<boolean> => {
+          while (candidateIndex + 1 < candidates.length) {
+            if (innerIter.return) {
+              try {
+                await innerIter.return();
+              } catch {
+                // ignore cleanup errors from the failed stream
+              }
+            }
+            candidateIndex += 1;
+            const nextSlot = createSlot(candidates[candidateIndex]!);
+            try {
+              activeResult = await nextSlot.open(nextSlot.stripFields);
+              activeSlot = nextSlot;
+              innerIter = activeResult.textStream[Symbol.asyncIterator]();
+              utf16Buffer = new StreamUtf16Buffer(allowReplacement);
+              retriedOn400 = false;
+              flushedRemainder = false;
+              sawStepActivity = false;
+              return true;
+            } catch (openErr) {
+              const openDetails = classifyErrorDetails(openErr, req.traceId);
+              recordFailure(nextSlot.candidate, openDetails);
+            }
+          }
+          return false;
+        };
 
         return {
           next: async () => {
@@ -1113,6 +1222,10 @@ export class ModelGateway {
               try {
                 const step = await innerIter.next();
                 if (step.done) {
+                  const slotError = activeSlot.getError();
+                  if (slotError !== null) {
+                    throw slotError;
+                  }
                   if (!flushedRemainder) {
                     flushedRemainder = true;
                     const tail = utf16Buffer.flush();
@@ -1130,16 +1243,36 @@ export class ModelGateway {
                 return { value: sanitizedDelta, done: false };
               } catch (err) {
                 const details = classifyErrorDetails(err, req.traceId);
-                if (!emittedAny && !retriedOn400 && details.error.httpStatus === 400) {
+                recordFailure(activeSlot.candidate, details);
+                if (
+                  !emittedAny &&
+                  !sawStepActivity &&
+                  !retriedOn400 &&
+                  details.error.httpStatus === 400
+                ) {
                   retriedOn400 = true;
                   if (details.rejectedFieldHint) {
-                    stripFields.add(details.rejectedFieldHint);
+                    activeSlot.stripFields.add(details.rejectedFieldHint);
                   } else {
-                    stripFields.add('reasoning_effort');
-                    stripFields.add('prompt_cache_key');
+                    activeSlot.stripFields.add('reasoning_effort');
+                    activeSlot.stripFields.add('prompt_cache_key');
                   }
-                  activeResult = await openStream(stripFields);
-                  innerIter = activeResult.textStream[Symbol.asyncIterator]();
+                  try {
+                    activeResult = await activeSlot.open(activeSlot.stripFields);
+                    innerIter = activeResult.textStream[Symbol.asyncIterator]();
+                    utf16Buffer = new StreamUtf16Buffer(allowReplacement);
+                    flushedRemainder = false;
+                    continue;
+                  } catch (retryErr) {
+                    const retryDetails = classifyErrorDetails(retryErr, req.traceId);
+                    recordFailure(activeSlot.candidate, retryDetails);
+                    if (!emittedAny && !sawStepActivity && (await advanceCandidate())) {
+                      continue;
+                    }
+                    throw retryDetails.error;
+                  }
+                }
+                if (!emittedAny && !sawStepActivity && (await advanceCandidate())) {
                   continue;
                 }
                 throw details.error;
@@ -1157,8 +1290,12 @@ export class ModelGateway {
     };
 
     return {
-      provider: primary.provider,
-      model: primary.modelId,
+      get provider() {
+        return activeSlot.candidate.provider;
+      },
+      get model() {
+        return activeSlot.candidate.modelId;
+      },
       textStream: selfHealingTextStream,
       finalize: async () => {
         try {
@@ -1172,7 +1309,7 @@ export class ModelGateway {
           const tokens = normalizeUsage(usage);
           const usageRecord = this.recordStepUsages({
             req,
-            candidate: effectivePrimary,
+            candidate: activeSlot.effectiveCandidate,
             layer,
             latencyMs,
             totalTokens: tokens,
@@ -1189,8 +1326,8 @@ export class ModelGateway {
             runId: req.runId,
             plane: req.plane,
             operation: 'chat',
-            system: primary.provider,
-            model: primary.modelId,
+            system: activeSlot.candidate.provider,
+            model: activeSlot.candidate.modelId,
             inputTokens: tokens.inputTokens,
             outputTokens: tokens.outputTokens,
             cacheReadTokens: tokens.cacheReadTokens,
@@ -1201,8 +1338,8 @@ export class ModelGateway {
 
           return {
             text,
-            provider: primary.provider,
-            model: primary.modelId,
+            provider: activeSlot.candidate.provider,
+            model: activeSlot.candidate.modelId,
             inputTokens: tokens.inputTokens,
             outputTokens: tokens.outputTokens,
             cacheReadTokens: tokens.cacheReadTokens,
@@ -1213,23 +1350,7 @@ export class ModelGateway {
           };
         } catch (err) {
           const details = classifyErrorDetails(err, req.traceId);
-          if (details.cooldownMs > 0) {
-            this.providerCooldownUntil.set(
-              this.routeSignature(primary),
-              Date.now() + details.cooldownMs,
-            );
-          }
-          this.otel.recordSpan({
-            traceId: req.traceId,
-            runId: req.runId,
-            plane: req.plane,
-            operation: 'chat',
-            system: primary.provider,
-            model: primary.modelId,
-            durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
-            status: 'error',
-            errorCode: details.error.code,
-          });
+          recordFailure(activeSlot.candidate, details);
           throw details.error;
         }
       },

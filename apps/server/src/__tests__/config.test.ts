@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AiloraError } from '@ailora/protocol';
 import { loadServerConfig } from '../config/env.js';
+import { normalizeProxyEnvironment } from '../config/network-proxy.js';
 
 describe('apps/server loadServerConfig', () => {
   it('loads safe development defaults and private egress allowlist', () => {
@@ -32,5 +33,18 @@ describe('apps/server loadServerConfig', () => {
         AILORA_PORT: '99999',
       }),
     ).toThrowError(AiloraError);
+  });
+
+  it('normalizes standard proxy env vars and always bypasses loopback services', () => {
+    expect(normalizeProxyEnvironment({})).toBeNull();
+    const normalized = normalizeProxyEnvironment({
+      HTTPS_PROXY: 'http://172.27.80.1:17897',
+      NO_PROXY: 'api.deepseek.com',
+    });
+    expect(normalized?.HTTP_PROXY).toBeUndefined();
+    expect(normalized?.HTTPS_PROXY).toBe('http://172.27.80.1:17897');
+    expect(normalized?.https_proxy).toBe('http://172.27.80.1:17897');
+    expect(normalized?.NO_PROXY).toBe('api.deepseek.com,localhost,127.0.0.1,::1');
+    expect(normalized?.no_proxy).toBe('api.deepseek.com,localhost,127.0.0.1,::1');
   });
 });

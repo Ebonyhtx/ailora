@@ -25,6 +25,7 @@ import {
 } from '../orchestrator/index.js';
 import {
   composeAiloraFailureReply,
+  composeAiloraRunReply,
   containsInternalFailureLeak,
 } from '../interaction/run-feedback.js';
 import {
@@ -4318,6 +4319,72 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       });
       expect(containsInternalFailureLeak(chineseFallback)).toBe(false);
       expect(chineseFallback).toMatch(/没能|没做好|还没/);
+
+      // Completed worker reports also go through the Ailora presenter, never raw pass-through.
+      expect(containsInternalFailureLeak('see run_abcdef123456 for details')).toBe(true);
+      expect(containsInternalFailureLeak('saved at tasks/run_abc/app/index.html')).toBe(true);
+      const rawReportGateway = {
+        isTierReady: () => true,
+        generateText: async () => ({
+          text: 'Worker 已完成 run_abc123456 的 sandbox 校验，结果在 tasks/run_abc123456/app/index.html。',
+        }),
+      } as unknown as ModelGateway;
+      const successFallback = await composeAiloraRunReply({
+        gateway: rawReportGateway,
+        db: ctx.db,
+        threadId: 'thread_main',
+        runId: 'run_ok_1',
+        title: '阅读应用',
+        internalSummary:
+          'worker report: browser verification passed, wrote tasks/run_ok_1/app/index.html',
+        status: 'completed',
+        acceptancePassed: true,
+        isInteractiveApp: true,
+        hasDeliverables: true,
+        traceId: 'tr_ok_1',
+      });
+      expect(containsInternalFailureLeak(successFallback)).toBe(false);
+      expect(successFallback).not.toMatch(/run_|sandbox|worker|tasks\//i);
+      expect(successFallback).toContain('阅读应用');
+      expect(successFallback).toMatch(/做好了|卡片/);
+
+      const cleanSuccessGateway = {
+        isTierReady: () => true,
+        generateText: async () => ({
+          text: '「阅读应用」做好了，放在下面的卡片里，点开就能读。',
+        }),
+      } as unknown as ModelGateway;
+      const cleanSuccess = await composeAiloraRunReply({
+        gateway: cleanSuccessGateway,
+        db: ctx.db,
+        threadId: 'thread_main',
+        runId: 'run_ok_2',
+        title: '阅读应用',
+        internalSummary: 'internal report',
+        status: 'completed',
+        acceptancePassed: true,
+        isInteractiveApp: true,
+        hasDeliverables: true,
+        traceId: 'tr_ok_2',
+      });
+      expect(cleanSuccess).toContain('点开就能读');
+
+      // Without any ready presentation tier, the deterministic Ailora fallback is used.
+      const noTierGateway = { isTierReady: () => false } as unknown as ModelGateway;
+      const noTierFallback = await composeAiloraRunReply({
+        gateway: noTierGateway,
+        db: ctx.db,
+        threadId: 'thread_main',
+        runId: 'run_ok_3',
+        title: '周报整理',
+        internalSummary: 'worker report',
+        status: 'completed',
+        acceptancePassed: true,
+        isInteractiveApp: false,
+        hasDeliverables: false,
+        traceId: 'tr_ok_3',
+      });
+      expect(noTierFallback).toBe('「周报整理」已经做好了。');
     } finally {
       ctx.cleanup();
     }

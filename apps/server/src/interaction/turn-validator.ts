@@ -102,7 +102,7 @@ function isQuestionContext(text: string, index: number, matchedLength: number): 
   // question. A later clause question (“我帮你写好了，你看看行不行？”) is still a completed
   // work claim and must not be exempted.
   if (/^\s*[？?]/.test(tail)) return true;
-  return /^\s*(?:了|啦)?\s*(?:吗|麼|么|呢|吧|不)\s*(?:[？?]|$)/.test(tail);
+  return /^\s*(?:了|啦)?\s*(?:吗|麼|么|呢|吧|不|没|没有|嘛)(?:\s*[？?。！!，,；;]|\s*$)/.test(tail);
 }
 
 const ABILITY_OR_OFFER_CUE =

@@ -31,6 +31,10 @@ describe('formatLocalizedError provider messages', () => {
     expect(formatLocalizedError('TypeError: fetch failed', 'zh-CN')).toBe(
       '连接暂时不稳定，请稍后再试',
     );
+    expect(formatLocalizedError('Connection error.', 'zh-CN')).toBe('连接暂时不稳定，请稍后再试');
+    expect(formatLocalizedError('read ECONNRESET', 'en-US')).toBe(
+      'Network connection interrupted. Please try again.',
+    );
   });
 
   it('keeps Chinese error text and still falls back for unknown English errors', () => {

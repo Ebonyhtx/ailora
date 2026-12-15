@@ -72,7 +72,7 @@ function localizeProviderMessage(raw: string, isEn: boolean): string | null {
     return isEn ? 'Model request timed out. Please retry shortly.' : '模型响应超时，请稍后再试';
   }
   if (
-    /failed to fetch|networkerror|load failed|network request|econnrefused|enotfound|eai_again|fetch failed|socket hang up/i.test(
+    /failed to fetch|networkerror|load failed|network request|econnrefused|econnreset|econnaborted|epipe|etimedout|enotfound|eai_again|fetch failed|socket hang up|connection error|connection reset|connection refused|connection closed/i.test(
       text,
     )
   ) {
