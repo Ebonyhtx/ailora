@@ -20,7 +20,13 @@ import { ScrollArea } from '../ui/ScrollArea.js';
 import { Switch } from '../ui/Switch.js';
 import { useAiloraDialog } from '../ui/useAiloraDialog.js';
 import { formatLocalizedError } from '../../lib/errors.js';
-import { getCopy } from '../../lib/i18n.js';
+import {
+  getCopy,
+  localizeApiProtocol,
+  localizeCatalogPricingNote,
+  localizeProviderKind,
+  type CopyBundle,
+} from '../../lib/i18n.js';
 import type {
   ApiProtocol,
   CatalogModelSpec,
@@ -29,6 +35,14 @@ import type {
   ProviderKind,
   ReasoningEffort,
 } from '../../lib/types.js';
+
+function formatProviderMeta(kind: ProviderKind, protocol: ApiProtocol, copy: CopyBundle): string {
+  const kindLabel = localizeProviderKind(kind, copy);
+  const protocolLabel = localizeApiProtocol(protocol, copy);
+  return protocolLabel.toLowerCase().includes(kindLabel.toLowerCase())
+    ? protocolLabel
+    : `${kindLabel} · ${protocolLabel}`;
+}
 
 export interface ModelEditModalProps {
   readonly open: boolean;
@@ -511,7 +525,7 @@ export function ModelEditModal({
           style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
         >
           <div className="min-w-0">
-            <h3 id={headingId} className="ailora-serif text-base font-semibold m-0">
+            <h3 id={headingId} className="ailora-serif text-[18px] font-semibold m-0">
               {isEn
                 ? model
                   ? 'Edit Model Configuration'
@@ -521,7 +535,7 @@ export function ModelEditModal({
                   : '添加模型配置'}
             </h3>
             <div className="model-edit-headmeta">
-              {providerKind} · {apiProtocol}
+              {formatProviderMeta(providerKind, apiProtocol, copy)}
             </div>
           </div>
           <button
@@ -796,7 +810,9 @@ export function ModelEditModal({
                   {officialPrice.providerLabel ?? officialPrice.providerId}
                   {officialPrice.checkedAt ? ` · ${officialPrice.checkedAt}` : ''}
                   {officialPrice.stale ? (isEn ? ' · latest known price' : ' · 最近已知价格') : ''}
-                  {officialPrice.note ? ` · ${officialPrice.note}` : ''}
+                  {officialPrice.note
+                    ? ` · ${localizeCatalogPricingNote(officialPrice.note, locale, copy)}`
+                    : ''}
                 </div>
               </>
             ) : (
@@ -1184,13 +1200,13 @@ export function ModelEditModal({
 
         {/* Footer */}
         <div
-          className="flex items-center justify-between gap-3 px-6 py-3.5 shrink-0 shadow-[0_-6px_18px_rgba(38,34,29,0.045)]"
+          className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3.5 shrink-0 shadow-[0_-6px_18px_rgba(38,34,29,0.045)]"
           style={{
             background: 'var(--ailora-surface-paper)',
             borderTop: '1px solid var(--ailora-border-subtle)',
           }}
         >
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
               onClick={handleResetForm}
@@ -1249,11 +1265,11 @@ export function ModelEditModal({
             ) : null}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="ml-auto flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={onClose}
-              className="ailora-hit rounded-xl px-3.5 text-xs border-0 cursor-pointer"
+              className="ailora-hit rounded-xl px-3.5 text-xs border-0 cursor-pointer whitespace-nowrap"
               style={{
                 background: 'var(--ailora-surface-elevated)',
                 color: 'var(--ailora-text-secondary)',
@@ -1314,7 +1330,7 @@ export function ModelEditModal({
                   enabled: model?.enabled ?? true,
                 });
               }}
-              className="ailora-hit rounded-xl px-4 text-xs font-medium border-0 cursor-pointer disabled:opacity-50"
+              className="ailora-hit rounded-xl px-4 text-xs font-medium border-0 cursor-pointer disabled:opacity-50 whitespace-nowrap"
               style={{
                 background: 'var(--ailora-action-bg)',
                 color: 'var(--ailora-action-ink)',

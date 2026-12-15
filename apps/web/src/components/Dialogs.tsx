@@ -49,6 +49,42 @@ function ModalShell({
   );
 }
 
+function localizedLibraryKind(
+  artifactKind: string,
+  mimeType: string,
+  title: string,
+  copy: CopyBundle,
+): string {
+  const mime = mimeType.toLowerCase();
+  const name = title.toLowerCase();
+  if (mime.startsWith('image/')) return copy.searchTypeImage;
+  if (mime.startsWith('video/')) return copy.searchTypeVideo;
+  if (mime.startsWith('audio/')) return copy.searchTypeAudio;
+  if (artifactKind === 'html_preview' || mime.includes('html')) return copy.searchTypeApp;
+  if (
+    artifactKind === 'table' ||
+    mime.includes('spreadsheet') ||
+    mime.includes('csv') ||
+    /\.(xlsx?|csv|tsv|ods)$/.test(name)
+  ) {
+    return copy.searchTypeSpreadsheet;
+  }
+  if (/\.(pptx?|key)$/.test(name) || mime.includes('presentation') || mime.includes('powerpoint')) {
+    return copy.searchTypeSlides;
+  }
+  if (
+    artifactKind === 'markdown' ||
+    mime.includes('pdf') ||
+    mime.includes('wordprocessingml') ||
+    mime.includes('opendocument.text') ||
+    mime.startsWith('text/') ||
+    /\.(md|markdown|txt|rtf|docx?|odt|pdf)$/.test(name)
+  ) {
+    return copy.searchTypeDocument;
+  }
+  return copy.searchTypeFile;
+}
+
 export function SearchDialog({
   open,
   copy,
@@ -77,6 +113,9 @@ export function SearchDialog({
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const isEn = locale === 'en-US';
+  const isMacPlatform =
+    typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || '');
+  const shortcutHint = isMacPlatform ? copy.searchShortcutHintMac : copy.searchShortcutHintOther;
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -166,9 +205,25 @@ export function SearchDialog({
         className="text-xs mb-3 flex flex-wrap items-center justify-between gap-2"
         style={{ color: 'var(--ailora-text-muted)' }}
       >
-        <span>{result ? copy.searchShortcutHint : copy.searchEmptyHint}</span>
-        {!result ? <span className="hidden sm:inline">{copy.searchShortcutHint}</span> : null}
+        <span>{result ? shortcutHint : copy.searchEmptyHint}</span>
+        {!result ? <span className="hidden sm:inline">{shortcutHint}</span> : null}
       </div>
+
+      {searching && !result ? (
+        <div
+          role="status"
+          aria-busy="true"
+          className="py-8 flex items-center justify-center gap-2 text-xs"
+          style={{ color: 'var(--ailora-text-muted)' }}
+        >
+          <Loader2
+            size={16}
+            className="animate-spin motion-reduce:animate-none"
+            aria-hidden="true"
+          />
+          <span>{copy.detailLoadingLabel}</span>
+        </div>
+      ) : null}
 
       {result ? (
         <div className="space-y-5">
@@ -282,7 +337,17 @@ export function SearchDialog({
                         className="text-xs mt-0.5 truncate"
                         style={{ color: 'var(--ailora-text-muted)' }}
                       >
-                        {item.mime_type} · {item.snippet || item.artifact_kind}
+                        {[
+                          localizedLibraryKind(
+                            item.artifact_kind,
+                            item.mime_type,
+                            item.title,
+                            copy,
+                          ),
+                          item.snippet,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
                       </div>
                     </button>
                   </li>

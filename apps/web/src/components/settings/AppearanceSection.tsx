@@ -25,14 +25,19 @@ export interface AppearanceSectionProps {
 function PreviewSheet({ palette }: { readonly palette: ThemePreviewPalette }) {
   return (
     <span className="settings-theme-preview-sheet" style={{ background: palette.paper }}>
-      <span className="settings-theme-preview-lines" aria-hidden="true">
-        <i style={{ background: palette.ink, width: '76%' }} />
-        <i style={{ background: palette.muted, width: '54%' }} />
+      <span className="settings-theme-preview-top" aria-hidden="true">
+        <span className="settings-theme-preview-lines">
+          <i style={{ background: palette.ink, width: '74%' }} />
+          <i style={{ background: palette.muted, width: '52%' }} />
+          <i style={{ background: palette.muted, width: '62%', opacity: 0.55 }} />
+        </span>
+        <i className="settings-theme-preview-seal" style={{ background: palette.seal }} />
       </span>
       <span className="settings-theme-preview-dots" aria-hidden="true">
         <i style={{ background: palette.seal }} />
         <i style={{ background: palette.accent }} />
         <i style={{ background: palette.success }} />
+        <i style={{ background: palette.amber }} />
       </span>
     </span>
   );

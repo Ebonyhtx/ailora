@@ -95,8 +95,10 @@ export function SettingsShell({
   ];
 
   const { matchedTabs } = filterSettingsTabs(searchQuery, locale);
+  const noMatches = searchQuery.trim().length > 0 && matchedTabs.size === 0;
   const visibleTabs = searchQuery.trim() ? tabs.filter((t) => matchedTabs.has(t.id)) : tabs;
   const activeMeta = tabs.find((t) => t.id === activeTab);
+  const paneTitle = noMatches ? copy.settingsNoMatchTitle : (activeMeta?.label ?? '');
 
   return (
     <dialog
@@ -161,33 +163,29 @@ export function SettingsShell({
               aria-label={copy.settingsTitle}
               className="settings-nav settings-mobile-tablist"
             >
-              {visibleTabs.length === 0 ? (
-                <p className="settings-empty-search">
-                  {isEn ? 'No matching section' : '没有匹配的设置项'}
-                </p>
-              ) : (
-                visibleTabs.map((t) => {
-                  const active = activeTab === t.id;
-                  return (
-                    <BaseTabs.Tab
-                      key={t.id}
-                      value={t.id}
-                      id={`settings-tab-${t.id}`}
-                      aria-controls={`settings-panel-${t.id}`}
-                      aria-label={t.label}
-                      className="settings-tab"
-                    >
-                      <span className="settings-tab-icon" aria-hidden="true">
-                        <t.icon size={18} weight={active ? 'fill' : 'regular'} />
-                      </span>
-                      <span className="settings-tab-copy">
-                        <span className="settings-tab-label">{t.label}</span>
-                        <span className="settings-tab-caption">{t.caption}</span>
-                      </span>
-                    </BaseTabs.Tab>
-                  );
-                })
-              )}
+              {visibleTabs.length === 0
+                ? null
+                : visibleTabs.map((t) => {
+                    const active = activeTab === t.id;
+                    return (
+                      <BaseTabs.Tab
+                        key={t.id}
+                        value={t.id}
+                        id={`settings-tab-${t.id}`}
+                        aria-controls={`settings-panel-${t.id}`}
+                        aria-label={t.label}
+                        className="settings-tab"
+                      >
+                        <span className="settings-tab-icon" aria-hidden="true">
+                          <t.icon size={18} weight={active ? 'fill' : 'regular'} />
+                        </span>
+                        <span className="settings-tab-copy">
+                          <span className="settings-tab-label">{t.label}</span>
+                          <span className="settings-tab-caption">{t.caption}</span>
+                        </span>
+                      </BaseTabs.Tab>
+                    );
+                  })}
             </BaseTabs.List>
           </BaseTabs.Root>
           <div className="settings-sidebar-foot" aria-hidden="true" />
@@ -197,7 +195,7 @@ export function SettingsShell({
           <header className="settings-main-head">
             <div className="settings-main-heading">
               <span className="settings-main-eyebrow">{isEn ? 'Settings' : '案头设置'}</span>
-              <h3 className="ailora-serif settings-pane-title">{activeMeta?.label ?? ''}</h3>
+              <h3 className="ailora-serif settings-pane-title">{paneTitle}</h3>
             </div>
             <button
               type="button"
@@ -223,7 +221,7 @@ export function SettingsShell({
           <ScrollArea
             className="settings-body-scroll"
             viewportClassName="settings-body"
-            aria-label={activeMeta?.label ?? (isEn ? 'Settings content' : '设置内容')}
+            aria-label={paneTitle || (isEn ? 'Settings content' : '设置内容')}
           >
             {children}
           </ScrollArea>

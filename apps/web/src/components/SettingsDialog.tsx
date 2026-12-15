@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { MagnifyingGlass } from '@phosphor-icons/react';
 import type { ThemePreference } from '@ailora/design-tokens';
 import type { CopyBundle } from '../lib/i18n.js';
 import { handleDialogBackdropDismiss } from '../lib/motion.js';
@@ -253,6 +254,7 @@ export function SettingsDialog({
   const searchMatchedTabs = searchQuery.trim()
     ? filterSettingsTabs(searchQuery, locale).matchedTabs
     : null;
+  const noSearchMatches = searchMatchedTabs !== null && searchMatchedTabs.size === 0;
 
   const renderPanel = (tab: SettingsTabId, node: React.ReactNode) => {
     const tabInDom = !searchMatchedTabs || searchMatchedTabs.has(tab);
@@ -300,6 +302,12 @@ export function SettingsDialog({
       }}
       dialogProps={dialogProps}
     >
+      {noSearchMatches ? (
+        <div role="status" className="settings-empty settings-no-match">
+          <MagnifyingGlass size={20} aria-hidden="true" />
+          <span>{copy.settingsNoMatchTitle}</span>
+        </div>
+      ) : null}
       {renderPanel(
         'appearance',
         <AppearanceSection

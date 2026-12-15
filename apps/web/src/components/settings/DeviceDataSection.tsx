@@ -69,12 +69,6 @@ const SCOPE_META: ReadonlyArray<{
   { scope: 'settings', zh: '主题与使用分寸偏好', en: 'Themes & Preferences' },
 ];
 
-function formatBytes(bytes: number): string {
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${bytes} B`;
-}
-
 export function DeviceDataSection({
   copy,
   locale,
@@ -576,16 +570,14 @@ export function DeviceDataSection({
         ) : null}
       </section>
 
-      {/* Selective .zip Backup & Dry-Run Restore */}
+      {/* Selective backup & dry-run restore */}
       <section className="settings-card space-y-3">
-        <div className="flex items-center gap-2 text-sm font-medium">
-          <Archive size={16} aria-hidden="true" />
-          <span>{isEn ? 'Selective .zip Backup & Restore' : '选择性备份 (.zip) 与恢复'}</span>
+        <div className="flex items-center gap-2">
+          <Archive size={18} aria-hidden="true" />
+          <h4 className="settings-card-title">{copy.backupSectionTitle}</h4>
         </div>
-        <p className="text-xs leading-relaxed" style={{ color: 'var(--ailora-text-muted)' }}>
-          {isEn
-            ? 'Choose what to pack into a portable .zip archive. Model keys and saved secrets stay out.'
-            : '勾选想打包带走的内容；模型密钥与私密凭据不会进备份包。'}
+        <p className="settings-card-desc" style={{ marginTop: 0 }}>
+          {copy.backupSectionDesc}
         </p>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
@@ -613,7 +605,7 @@ export function DeviceDataSection({
                     className="text-xs shrink-0 tabular-nums"
                     style={{ color: 'var(--ailora-text-muted)' }}
                   >
-                    {stat.count} {isEn ? 'items' : '项'} · {formatBytes(stat.estimated_bytes)}
+                    {stat.count} {isEn ? 'items' : '项'}
                   </span>
                 ) : null}
               </label>
@@ -639,7 +631,7 @@ export function DeviceDataSection({
                 aria-hidden="true"
               />
             ) : null}
-            <span>{isEn ? 'Export .zip Backup' : '导出 .zip 备份包'}</span>
+            <span>{copy.backupExportBtn}</span>
           </button>
 
           <input
@@ -682,7 +674,7 @@ export function DeviceDataSection({
               color: 'var(--ailora-text-primary)',
             }}
           >
-            {isEn ? 'Restore from .zip / .json' : '从备份包恢复'}
+            {copy.backupRestoreBtn}
           </button>
         </div>
 

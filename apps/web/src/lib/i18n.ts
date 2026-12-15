@@ -1,5 +1,5 @@
 import type { PresenceState } from '@ailora/protocol';
-import type { LocaleCode } from './types.js';
+import type { ApiProtocol, LocaleCode, ProviderKind } from './types.js';
 
 export interface CopyBundle {
   readonly skipToComposer: string;
@@ -140,8 +140,36 @@ export interface CopyBundle {
   readonly searchGoalsHeading: string;
   readonly searchFilesHeading: string;
   readonly searchEmptyHint: string;
-  readonly searchShortcutHint: string;
+  readonly searchShortcutHintMac: string;
+  readonly searchShortcutHintOther: string;
   readonly searchClearLabel: string;
+  readonly searchTypeImage: string;
+  readonly searchTypeVideo: string;
+  readonly searchTypeAudio: string;
+  readonly searchTypeSpreadsheet: string;
+  readonly searchTypeSlides: string;
+  readonly searchTypeApp: string;
+  readonly searchTypeDocument: string;
+  readonly searchTypeFile: string;
+  readonly settingsNoMatchTitle: string;
+  readonly mcpEndpointPlaceholderHttp: string;
+  readonly mcpEndpointPlaceholderStdio: string;
+  readonly backupSectionTitle: string;
+  readonly backupSectionDesc: string;
+  readonly backupExportBtn: string;
+  readonly backupRestoreBtn: string;
+  readonly usageEmptyTitle: string;
+  readonly usageNoTokenTitle: string;
+  readonly protocolAnthropicMessages: string;
+  readonly protocolOpenAiResponses: string;
+  readonly protocolGoogleGemini: string;
+  readonly protocolOpenAiChat: string;
+  readonly providerKindCompatible: string;
+  readonly providerKindOpenAi: string;
+  readonly providerKindAnthropic: string;
+  readonly providerKindGoogle: string;
+  readonly pricingNoteFallback: string;
+  readonly catalogPricingNotes: Readonly<Record<string, string>>;
   readonly collectionSelectBtn: string;
   readonly collectionSelectDoneBtn: string;
   readonly collectionSelectAllBtn: string;
@@ -357,8 +385,73 @@ const ZH: CopyBundle = {
   searchGoalsHeading: '关注',
   searchFilesHeading: '工作区文件',
   searchEmptyHint: '输入关键词后按回车开始翻找。',
-  searchShortcutHint: '⌘K / Ctrl+K 打开翻找 · Esc 关闭',
+  searchShortcutHintMac: '⌘K 打开翻找 · Esc 关闭',
+  searchShortcutHintOther: 'Ctrl+K 打开翻找 · Esc 关闭',
   searchClearLabel: '清除搜索',
+  searchTypeImage: '图片',
+  searchTypeVideo: '视频',
+  searchTypeAudio: '音频',
+  searchTypeSpreadsheet: '表格',
+  searchTypeSlides: '演示稿',
+  searchTypeApp: '应用',
+  searchTypeDocument: '文档',
+  searchTypeFile: '文件',
+  settingsNoMatchTitle: '没有匹配的设置项',
+  mcpEndpointPlaceholderHttp: '填写外部工具服务地址',
+  mcpEndpointPlaceholderStdio: '填写隔离进程的启动命令',
+  backupSectionTitle: '选择性备份与恢复',
+  backupSectionDesc: '勾选想打包带走的内容；模型密钥与私密凭据不会进备份包。',
+  backupExportBtn: '导出备份包',
+  backupRestoreBtn: '从备份包恢复',
+  usageEmptyTitle: '这段时间还静悄悄的，没有用量记录。',
+  usageNoTokenTitle: '这些调用没有记录 Token 明细。',
+  protocolAnthropicMessages: 'Anthropic Messages 接口',
+  protocolOpenAiResponses: 'OpenAI Responses 接口',
+  protocolGoogleGemini: 'Google Gemini 接口',
+  protocolOpenAiChat: 'OpenAI Chat 接口',
+  providerKindCompatible: '兼容提供方',
+  providerKindOpenAi: 'OpenAI',
+  providerKindAnthropic: 'Anthropic',
+  providerKindGoogle: 'Google Gemini',
+  pricingNoteFallback: '价格说明以官方价目为准。',
+  catalogPricingNotes: {
+    '$2/$10 rate made permanent; planned Sep 2026 rise cancelled.':
+      '$2/$10 价格已永久生效；原定 2026 年 9 月的涨价已取消。',
+    '5m cache write $10; 1h write $16.': '5 分钟缓存写入 $10；1 小时缓存写入 $16。',
+    '5m cache write $2; 1h write $4.': '5 分钟缓存写入 $2；1 小时缓存写入 $4。',
+    '5m cache write $6.25; 1h write $10.': '5 分钟缓存写入 $6.25；1 小时缓存写入 $10。',
+    '<=256K rate is limited-time 20% off; no end date published.':
+      '≤256K 费率限时八折；未公布结束日期。',
+    '>200K input bills the whole request at long-context rates.':
+      '输入超过 200K 时，整次请求按长上下文费率计费。',
+    'Base rates are off-peak; peak is 2x (01:00–04:00 and 06:00–10:00 UTC weekdays; Chinese public holidays are off-peak).':
+      '基础价按非高峰时段计；高峰时段为 2 倍（工作日 UTC 01:00–04:00、06:00–10:00，中国法定节假日按非高峰）。',
+    'Base rates are off-peak; peak is 2x (Chinese public holidays are off-peak).':
+      '基础价按非高峰时段计；高峰时段为 2 倍（中国法定节假日按非高峰）。',
+    'Cache read $1.00; 1h write $20.': '缓存读取 $1.00；1 小时缓存写入 $20。',
+    'Deprecated; 400K context, Responses API only.':
+      '已弃用；支持 400K 上下文，仅限 Responses API。',
+    'Deprecated; API requests route to gemini-4-carbon and bill at Carbon rates.':
+      '已弃用；API 请求会转至 gemini-4-carbon 并按 Carbon 费率计费。',
+    'Deprecated; requests route to gemini-3.8-flash (same rates).':
+      '已弃用；请求会转至 gemini-3.8-flash（费率相同）。',
+    'Encrypted secrets excluded cleanly.': '加密凭据已排除。',
+    'Global endpoint list price from 2026-12-01; non-global endpoints add ~10%.':
+      '自 2026-12-01 起采用全球端点标价；非全球端点约加价 10%。',
+    'Introductory price through 2026-11-30.': '优惠价截至 2026-11-30。',
+    'K2 series closed to new users; retirement expected end of Dec 2026.':
+      'K2 系列已停止向新用户开放；预计 2026 年 12 月底停用。',
+    'Legacy; permanent 50% off displayed rates. Priority tier = 1.5x.':
+      '旧版模型；展示价永久五折，优先档为 1.5 倍。',
+    'Long-context ≥200k tokens bills at the higher tier for the whole request.':
+      '长上下文 ≥200k Token 时，整次请求按更高档计费。',
+    'Official pricing page lists 256K context; model page says 500K.':
+      '官方定价页标注 256K 上下文；模型页标注 500K。',
+    'Promotional price through 2026-12-31.': '促销价截至 2026-12-31。',
+    'Short-context list price; >272K input bills the whole request at the higher tier.':
+      '短上下文档标价；输入超过 272K 时，整次请求按更高档计费。',
+    'gpt-5.6 alias routes to gpt-5.6-sol.': 'gpt-5.6 别名会路由至 gpt-5.6-sol。',
+  },
   collectionSelectBtn: '选择',
   collectionSelectDoneBtn: '完成',
   collectionSelectAllBtn: '全选',
@@ -583,8 +676,37 @@ const EN: CopyBundle = {
   searchGoalsHeading: 'Watch',
   searchFilesHeading: 'Workspace Files',
   searchEmptyHint: 'Type a keyword and press Enter to search.',
-  searchShortcutHint: '⌘K / Ctrl+K opens Search · Esc closes',
+  searchShortcutHintMac: '⌘K opens Search · Esc closes',
+  searchShortcutHintOther: 'Ctrl+K opens Search · Esc closes',
   searchClearLabel: 'Clear search',
+  searchTypeImage: 'Image',
+  searchTypeVideo: 'Video',
+  searchTypeAudio: 'Audio',
+  searchTypeSpreadsheet: 'Spreadsheet',
+  searchTypeSlides: 'Slides',
+  searchTypeApp: 'App',
+  searchTypeDocument: 'Document',
+  searchTypeFile: 'File',
+  settingsNoMatchTitle: 'No matching settings',
+  mcpEndpointPlaceholderHttp: 'Enter the tool service address',
+  mcpEndpointPlaceholderStdio: 'Enter the isolated process command',
+  backupSectionTitle: 'Selective Backup & Restore',
+  backupSectionDesc:
+    'Choose what to pack into a portable backup. Model keys and saved secrets stay out.',
+  backupExportBtn: 'Export Backup',
+  backupRestoreBtn: 'Restore from Backup',
+  usageEmptyTitle: 'No activity recorded in this window yet.',
+  usageNoTokenTitle: 'No token detail recorded for these calls.',
+  protocolAnthropicMessages: 'Anthropic Messages',
+  protocolOpenAiResponses: 'OpenAI Responses',
+  protocolGoogleGemini: 'Google Gemini',
+  protocolOpenAiChat: 'OpenAI Chat',
+  providerKindCompatible: 'Compatible provider',
+  providerKindOpenAi: 'OpenAI',
+  providerKindAnthropic: 'Anthropic',
+  providerKindGoogle: 'Google Gemini',
+  pricingNoteFallback: 'Pricing follows the official price list.',
+  catalogPricingNotes: {},
   collectionSelectBtn: 'Select',
   collectionSelectDoneBtn: 'Done',
   collectionSelectAllBtn: 'Select all',
@@ -826,4 +948,34 @@ export function formatCommitmentNextRun(
   } catch {
     return formatShortTime(nextRunAtIso, locale, timeZone);
   }
+}
+
+export function localizeApiProtocol(protocol: ApiProtocol, copy: CopyBundle): string {
+  switch (protocol) {
+    case 'anthropic_messages':
+      return copy.protocolAnthropicMessages;
+    case 'openai_responses':
+      return copy.protocolOpenAiResponses;
+    case 'google_genai':
+      return copy.protocolGoogleGemini;
+    default:
+      return copy.protocolOpenAiChat;
+  }
+}
+
+export function localizeProviderKind(kind: ProviderKind, copy: CopyBundle): string {
+  if (kind === 'openai_compatible') return copy.providerKindCompatible;
+  if (kind === 'openai') return copy.providerKindOpenAi;
+  if (kind === 'anthropic') return copy.providerKindAnthropic;
+  if (kind === 'google') return copy.providerKindGoogle;
+  return kind;
+}
+
+export function localizeCatalogPricingNote(
+  note: string,
+  locale: LocaleCode,
+  copy: CopyBundle,
+): string {
+  if (locale === 'en-US') return note;
+  return copy.catalogPricingNotes[note.trim()] ?? copy.pricingNoteFallback;
 }

@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
+import { ChartBar } from '@phosphor-icons/react';
 import { LazyMotion, domAnimation, m, useReducedMotion, type MotionStyle } from 'motion/react';
 import { MOTION_SECONDS } from '../../lib/motion.js';
+import { getCopy } from '../../lib/i18n.js';
 import type { LocaleCode, UsageBreakdownPayload, UsageRange } from '../../lib/types.js';
 
 export interface UsageSectionProps {
@@ -89,6 +91,7 @@ export function UsageSection({
   onChangeUsageRange,
 }: UsageSectionProps) {
   const isEn = locale === 'en-US';
+  const copy = getCopy(locale);
   const reduceMotion = useReducedMotion();
   const [showInputSeries, setShowInputSeries] = useState(true);
   const [showOutputSeries, setShowOutputSeries] = useState(true);
@@ -334,9 +337,8 @@ export function UsageSection({
 
           {daily.length === 0 ? (
             <div className="usage-empty">
-              {isEn
-                ? 'No activity recorded in this window yet.'
-                : '这段时间还静悄悄的，没有用量记录。'}
+              <ChartBar size={20} aria-hidden="true" />
+              <span>{copy.usageEmptyTitle}</span>
             </div>
           ) : (
             <div className="usage-chart-wrap" key={chartKey}>
@@ -610,7 +612,8 @@ export function UsageSection({
 
         {totalTokens === 0 && hasAnyUsage ? (
           <div className="usage-empty">
-            {isEn ? 'No token detail recorded for these calls.' : '这些调用没有记录 Token 明细。'}
+            <ChartBar size={20} aria-hidden="true" />
+            <span>{copy.usageNoTokenTitle}</span>
           </div>
         ) : null}
       </div>

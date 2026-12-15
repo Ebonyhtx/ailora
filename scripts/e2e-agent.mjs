@@ -3293,9 +3293,7 @@ async function main() {
       await shot('A14-07-settings-usage.png');
 
       await settings.getByRole('tab', { name: /备份|Devices/ }).click();
-      await settings
-        .getByText('选择性备份 (.zip) 与恢复')
-        .waitFor({ state: 'visible', timeout: 5000 });
+      await settings.getByText('选择性备份与恢复').waitFor({ state: 'visible', timeout: 5000 });
       await shot('A14-08-settings-devices.png');
       await settings.locator('button[aria-label="收合"]').click();
       await page.waitForTimeout(250);

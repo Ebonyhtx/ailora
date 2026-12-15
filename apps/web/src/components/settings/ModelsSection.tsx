@@ -855,12 +855,12 @@ export function ModelsSection({
   };
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-4">
       {/* Header action + silent auto-save indicator */}
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <h3 className="text-sm font-medium m-0">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="ailora-serif text-[18px] font-semibold m-0 leading-snug">
               {isEn ? 'Model Providers' : '模型提供方与密钥'}
             </h3>
             {syncState === 'saving' ? (
@@ -885,7 +885,10 @@ export function ModelsSection({
               </span>
             ) : null}
           </div>
-          <p className="text-xs mt-0.5 m-0" style={{ color: 'var(--ailora-text-muted)' }}>
+          <p
+            className="text-xs mt-1 m-0 leading-relaxed"
+            style={{ color: 'var(--ailora-text-muted)' }}
+          >
             {isEn
               ? 'Changes save automatically; specs, thinking modes and the official reference price match as you type. Open a model to override its price.'
               : '改动自动保存；填好密钥与模型名后，规格、思考方式与官方参考价会自动匹配，点开模型可改自定义价格。'}
@@ -894,7 +897,7 @@ export function ModelsSection({
         <button
           type="button"
           onClick={() => setPickerOpen(true)}
-          className="ailora-hit inline-flex items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium border-0 cursor-pointer shrink-0"
+          className="ailora-hit inline-flex items-center justify-center gap-1.5 self-start rounded-xl px-3.5 text-xs font-medium border-0 cursor-pointer shrink-0 sm:self-auto"
           style={{
             background: 'var(--ailora-action-bg)',
             color: 'var(--ailora-action-ink)',
@@ -965,11 +968,14 @@ export function ModelsSection({
           </div>
         </section>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-[196px_1fr] gap-3">
-          {/* Left Provider List */}
+        <div className="grid grid-cols-1 md:grid-cols-[184px_minmax(0,1fr)] gap-3.5 items-start">
+          {/* Left Provider List (compact; never stretches to create empty wells) */}
           <ScrollArea
-            className="rounded-2xl min-h-[168px] max-h-[280px]"
-            style={{ background: 'var(--ailora-surface-subtle)' }}
+            className="self-start w-full rounded-2xl max-h-[240px] md:max-h-[320px]"
+            style={{
+              background: 'var(--ailora-surface-subtle)',
+              border: '1px solid var(--ailora-border-subtle)',
+            }}
             viewportClassName="p-2 space-y-1"
           >
             {draft.providers.map((prv) => {
@@ -980,11 +986,13 @@ export function ModelsSection({
                   key={prv.id}
                   type="button"
                   onClick={() => setSelectedProviderId(prv.id)}
-                  className="ailora-hit w-full rounded-xl px-3 py-2 text-left text-xs border-0 cursor-pointer flex items-center justify-between gap-2"
+                  className="ailora-hit w-full rounded-xl px-3 py-2.5 text-left text-sm border-0 cursor-pointer flex items-center justify-between gap-2"
                   style={{
                     background: active ? 'var(--ailora-surface-paper)' : 'transparent',
                     color: 'var(--ailora-text-primary)',
-                    boxShadow: active ? '0 2px 8px rgba(0,0,0,0.05)' : 'none',
+                    boxShadow: active
+                      ? 'inset 0 0 0 1px var(--ailora-border-subtle), 0 2px 8px rgba(0,0,0,0.05)'
+                      : 'none',
                   }}
                 >
                   <span className="truncate font-medium">{prv.name}</span>
@@ -1019,8 +1027,11 @@ export function ModelsSection({
           {/* Right Selected Provider Detail */}
           {selectedProvider ? (
             <div
-              className="rounded-2xl p-3 space-y-2"
-              style={{ background: 'var(--ailora-surface-elevated)' }}
+              className="rounded-2xl p-4 space-y-3"
+              style={{
+                background: 'var(--ailora-surface-elevated)',
+                border: '1px solid var(--ailora-border-subtle)',
+              }}
             >
               <div className="flex items-center justify-between gap-2">
                 <input
@@ -1345,48 +1356,57 @@ export function ModelsSection({
                       return (
                         <li
                           key={m.id}
-                          className="rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                          className="rounded-2xl px-3.5 py-3 flex items-center justify-between gap-3 text-sm"
                           style={{ background: 'var(--ailora-surface-paper)' }}
                         >
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <span className="font-medium truncate">{m.modelId}</span>
                               <span
-                                className="rounded px-1.5 py-0.5 text-xs"
+                                className="rounded-md px-1.5 py-0.5 text-xs tabular-nums"
                                 style={{
                                   background: 'var(--ailora-surface-subtle)',
-                                  color: 'var(--ailora-text-muted)',
+                                  color: 'var(--ailora-text-secondary)',
                                 }}
                               >
                                 {ctxK >= 1000 ? `${Number((ctxK / 1000).toFixed(1))}M` : `${ctxK}K`}
                               </span>
                               {caps?.vision ? (
                                 <span
-                                  className="rounded px-1.5 py-0.5 text-xs"
-                                  style={{ background: 'var(--ailora-surface-subtle)' }}
+                                  className="rounded-md px-1.5 py-0.5 text-xs"
+                                  style={{
+                                    background: 'var(--ailora-surface-subtle)',
+                                    color: 'var(--ailora-text-secondary)',
+                                  }}
                                 >
                                   {isEn ? 'Image' : '图片'}
                                 </span>
                               ) : null}
                               {caps?.pdf ? (
                                 <span
-                                  className="rounded px-1.5 py-0.5 text-xs"
-                                  style={{ background: 'var(--ailora-surface-subtle)' }}
+                                  className="rounded-md px-1.5 py-0.5 text-xs"
+                                  style={{
+                                    background: 'var(--ailora-surface-subtle)',
+                                    color: 'var(--ailora-text-secondary)',
+                                  }}
                                 >
                                   PDF
                                 </span>
                               ) : null}
                               {levels.length > 0 || caps?.reasoning ? (
                                 <span
-                                  className="rounded px-1.5 py-0.5 text-xs"
-                                  style={{ background: 'var(--ailora-surface-subtle)' }}
+                                  className="rounded-md px-1.5 py-0.5 text-xs"
+                                  style={{
+                                    background: 'var(--ailora-surface-subtle)',
+                                    color: 'var(--ailora-text-secondary)',
+                                  }}
                                 >
                                   {isEn ? 'Thinking' : '思考'}
                                 </span>
                               ) : null}
                             </div>
                             <div
-                              className="mt-0.5 text-xs"
+                              className="mt-1 text-xs tabular-nums"
                               style={{ color: 'var(--ailora-text-muted)' }}
                             >
                               {priceLine}
@@ -1451,11 +1471,17 @@ export function ModelsSection({
       {/* Simple 3-Tier Scheduling with Per-Tier Thinking Intensity */}
       {allModelRefs.length > 0 ? (
         <section
-          className="rounded-2xl p-3 space-y-2"
-          style={{ background: 'var(--ailora-surface-elevated)' }}
+          className="rounded-2xl p-4 space-y-3"
+          style={{
+            background: 'var(--ailora-surface-elevated)',
+            border: '1px solid var(--ailora-border-subtle)',
+          }}
         >
-          <div className="space-y-0.5">
-            <h4 className="text-xs font-medium m-0" style={{ color: 'var(--ailora-text-primary)' }}>
+          <div className="space-y-1">
+            <h4
+              className="ailora-serif text-[16px] font-semibold m-0"
+              style={{ color: 'var(--ailora-text-primary)' }}
+            >
               {isEn ? '3-Tier Model & Thinking Preferences' : '三档模型与思考强度'}
             </h4>
             <p className="text-xs m-0" style={{ color: 'var(--ailora-text-muted)' }}>
@@ -1507,7 +1533,7 @@ export function ModelsSection({
               return (
                 <div
                   key={row.tier}
-                  className="rounded-xl p-3 space-y-2"
+                  className="rounded-xl p-3.5 space-y-2.5"
                   style={{ background: 'var(--ailora-surface-paper)' }}
                 >
                   <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
@@ -1680,10 +1706,10 @@ export function ModelsSection({
                 });
                 if (items.length === 0) return null;
                 return (
-                  <div key={grp.group} className="space-y-2">
+                  <div key={grp.group} className="space-y-2 pt-1 first:pt-0">
                     <div
-                      className="text-xs font-medium px-0.5"
-                      style={{ color: 'var(--ailora-text-muted)' }}
+                      className="text-xs font-medium px-0.5 tracking-wide"
+                      style={{ color: 'var(--ailora-text-secondary)' }}
                     >
                       {isEn ? grp.en : grp.zh}
                     </div>
@@ -1695,7 +1721,7 @@ export function ModelsSection({
                             key={tpl.id}
                             type="button"
                             onClick={() => addProviderFromTemplate(tpl)}
-                            className="rounded-xl px-3 py-2.5 text-left text-xs border cursor-pointer transition-transform active:scale-[0.98]"
+                            className="min-h-[52px] rounded-xl px-3 py-2.5 text-left text-[13px] border cursor-pointer transition-transform active:scale-[0.98]"
                             style={{
                               borderColor: 'var(--ailora-border-subtle)',
                               background: 'var(--ailora-surface-elevated)',

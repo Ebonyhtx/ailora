@@ -49,7 +49,7 @@ import type { ThemeId } from '@ailora/design-tokens';
 import type { BoardBridgeEnvelope } from '@ailora/protocol';
 import { ailoraApi } from '../lib/api.js';
 import { buildSandboxedBoardDocument, verifyBoardBridgeMessage } from '../lib/board-bridge.js';
-import { formatDeskDate, type CopyBundle } from '../lib/i18n.js';
+import { type CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import type {
   BoardConfig,
@@ -161,13 +161,6 @@ function formatSeconds(sec: number): string {
   return `${m}:${s}`;
 }
 
-function formatBytesHuman(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  if (bytes >= 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  return `${bytes} B`;
-}
-
 function classifyLibraryItem(item: LibraryItemRecord): LibraryItemKind {
   const mime = item.mime_type.toLowerCase();
   const name = item.title.toLowerCase();
@@ -257,7 +250,6 @@ function formatDisplayTitle(rawTitle: string, isEn: boolean, mimeType?: string):
 export function CollectionWorkspace({
   copy,
   locale,
-  timezone,
   resolvedTheme,
   docked,
   allowDockSplit = true,
@@ -840,13 +832,11 @@ export function CollectionWorkspace({
         return `${modeLabel} · ${isPinned ? (isEn ? 'Pinned' : '已置顶') : isEn ? 'Archived' : '收在收藏'}`;
       })()
     : activeItem
-      ? `${formatDeskDate(activeItem.created_at, locale, timezone)} · ${formatBytesHuman(activeItem.bytes)}${
-          activeItem.tags_json?.includes('chat_attachment')
-            ? isEn
-              ? ' · From chat'
-              : ' · 来自对话'
-            : ''
-        }`
+      ? activeItem.tags_json?.includes('chat_attachment')
+        ? isEn
+          ? 'From chat'
+          : '来自对话'
+        : null
       : viewingTrash
         ? copy.collectionTrashHint
         : null;
@@ -1521,7 +1511,6 @@ export function CollectionWorkspace({
                       id: `lib:${activeItem.id}`,
                       kind: 'library',
                       title: formatDisplayTitle(activeItem.title, isEn, activeItem.mime_type),
-                      subtitle: formatBytesHuman(activeItem.bytes),
                       library_item_id: activeItem.id,
                       ...(rawText ? { content: rawText.slice(0, 8000) } : {}),
                     })
@@ -1761,7 +1750,7 @@ export function CollectionWorkspace({
                             e.stopPropagation();
                             toggleBoardSelected(tb.id);
                           }}
-                          className="mt-0.5 w-5 h-5 rounded-md shrink-0 flex items-center justify-center cursor-pointer"
+                          className="collection-select-toggle mt-0.5 w-5 h-5 rounded-md shrink-0 flex items-center justify-center cursor-pointer"
                           style={{
                             background: selected
                               ? 'var(--ailora-accent-seal)'
@@ -1794,7 +1783,7 @@ export function CollectionWorkspace({
                           className="text-xs tabular-nums"
                           style={{ color: 'var(--ailora-text-muted)' }}
                         >
-                          {daysText} · {formatDeskDate(tb.deleted_at, locale, timezone)}
+                          {daysText}
                         </div>
                       </div>
                     </div>
@@ -1873,7 +1862,7 @@ export function CollectionWorkspace({
                             e.stopPropagation();
                             toggleItemSelected(ti.id);
                           }}
-                          className="mt-0.5 w-5 h-5 rounded-md shrink-0 flex items-center justify-center cursor-pointer"
+                          className="collection-select-toggle mt-0.5 w-5 h-5 rounded-md shrink-0 flex items-center justify-center cursor-pointer"
                           style={{
                             background: selected
                               ? 'var(--ailora-accent-seal)'
@@ -1892,21 +1881,12 @@ export function CollectionWorkspace({
                           <span className="ailora-serif text-sm font-medium truncate">
                             {formatDisplayTitle(ti.title, isEn, ti.mime_type)}
                           </span>
-                          <span
-                            className="rounded-full px-2 py-0.5 text-xs shrink-0"
-                            style={{
-                              background: 'var(--ailora-surface-subtle)',
-                              color: 'var(--ailora-text-secondary)',
-                            }}
-                          >
-                            {formatBytesHuman(ti.bytes)}
-                          </span>
                         </div>
                         <div
                           className="text-xs tabular-nums"
                           style={{ color: 'var(--ailora-text-muted)' }}
                         >
-                          {daysText} · {formatDeskDate(ti.deleted_at, locale, timezone)}
+                          {daysText}
                         </div>
                       </div>
                     </div>
@@ -2340,7 +2320,7 @@ export function CollectionWorkspace({
               >
                 <span>{resolveCodeBadge(activeItem.title, activeItem.mime_type)}</span>
                 <span className="tabular-nums">
-                  {docLineCount} {isEn ? 'lines' : '行'} · {formatBytesHuman(activeItem.bytes)}
+                  {docLineCount} {isEn ? 'lines' : '行'}
                 </span>
               </div>
               {editingDoc ? (
@@ -2712,9 +2692,6 @@ export function CollectionWorkspace({
               </div>
               <div className="space-y-1">
                 <div className="ailora-serif text-base font-medium">{activeItem.title}</div>
-                <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-                  {activeItem.mime_type} · {formatBytesHuman(activeItem.bytes)}
-                </div>
               </div>
               <a
                 href={`/api/library/${encodeURIComponent(activeItem.id)}/raw`}
@@ -2952,7 +2929,7 @@ export function CollectionWorkspace({
                               aria-label={copy.collectionSelectedPrefix}
                               aria-pressed={selected}
                               onClick={() => toggleBoardSelected(board.id)}
-                              className="w-5 h-5 rounded-md flex items-center justify-center cursor-pointer"
+                              className="collection-select-toggle w-5 h-5 rounded-md flex items-center justify-center cursor-pointer"
                               style={{
                                 background: selected
                                   ? 'var(--ailora-accent-seal)'
@@ -3203,15 +3180,6 @@ export function CollectionWorkspace({
                             <div className="ailora-serif text-sm font-medium truncate">
                               {cardDisplayTitle}
                             </div>
-                            {viewMode === 'list' ? (
-                              <div
-                                className="text-xs truncate"
-                                style={{ color: 'var(--ailora-text-muted)' }}
-                              >
-                                {formatBytesHuman(item.bytes)} ·{' '}
-                                {formatDeskDate(item.created_at, locale, timezone)}
-                              </div>
-                            ) : null}
                           </div>
                         </div>
                       </button>
@@ -3242,7 +3210,7 @@ export function CollectionWorkspace({
                             aria-label={copy.collectionSelectedPrefix}
                             aria-pressed={selected}
                             onClick={() => toggleItemSelected(item.id)}
-                            className="w-5 h-5 rounded-md flex items-center justify-center cursor-pointer"
+                            className="collection-select-toggle w-5 h-5 rounded-md flex items-center justify-center cursor-pointer"
                             style={{
                               background: selected
                                 ? 'var(--ailora-accent-seal)'
@@ -3284,9 +3252,6 @@ export function CollectionWorkspace({
                                   {isEn ? 'Web App' : '网页应用'}
                                 </span>
                               ) : null}
-                              <span>{formatBytesHuman(item.bytes)}</span>
-                              <span>·</span>
-                              <span>{formatDeskDate(item.created_at, locale, timezone)}</span>
                             </span>
                           ) : null}
 

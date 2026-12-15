@@ -728,8 +728,8 @@ export function SecuritySection({
                     onChange={(e) => setMcpEndpoint(e.target.value)}
                     placeholder={
                       mcpTransport === 'streamable_http'
-                        ? 'https://mcp.example.com'
-                        : 'npx @modelcontextprotocol/server-example'
+                        ? copy.mcpEndpointPlaceholderHttp
+                        : copy.mcpEndpointPlaceholderStdio
                     }
                     className="ailora-field"
                   />

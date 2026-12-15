@@ -1475,6 +1475,11 @@ describe('Ailora v9.0 Web App', () => {
     const searchInput = within(dlg).getByRole('searchbox', { name: '搜索设置项' });
     fireEvent.change(searchInput, { target: { value: 'zip' } });
     expect(within(dlg).getAllByRole('tab')).toHaveLength(1);
+    fireEvent.change(searchInput, { target: { value: 'zzzz-no-such-setting' } });
+    expect(within(dlg).queryAllByRole('tab')).toHaveLength(0);
+    expect(within(dlg).getByRole('status').textContent).toContain('没有匹配的设置项');
+    expect(dlg.querySelector('.settings-pane-title')?.textContent).toBe('没有匹配的设置项');
+    expect(dlg.querySelector('.settings-empty-search')).toBeNull();
     fireEvent.change(searchInput, { target: { value: '' } });
 
     // Models v2: 3-tier scheduling + per-tier thinking intensity + auto-save + sealed API keys + Smart Config
@@ -1569,7 +1574,7 @@ describe('Ailora v9.0 Web App', () => {
 
     // Devices, selective .zip scopes & Day-0 reset
     fireEvent.click(within(dlg).getByRole('tab', { name: '设备与备份' }));
-    expect(within(dlg).getByText('选择性备份 (.zip) 与恢复')).toBeTruthy();
+    expect(within(dlg).getByText('选择性备份与恢复')).toBeTruthy();
     expect(within(dlg).getByText('重置为初见状态')).toBeTruthy();
     fireEvent.click(within(dlg).getByRole('button', { name: '准备重置…' }));
     expect(within(dlg).getByRole('button', { name: '先导出一份备份' })).toBeTruthy();

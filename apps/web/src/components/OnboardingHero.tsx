@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   CheckCircle,
+  CircleNotch as Loader2,
   DeviceMobile,
   Key,
   LinkSimple,
@@ -401,9 +402,17 @@ export function OnboardingHero({
                 <button
                   type="button"
                   disabled={busy}
+                  aria-busy={busy}
                   onClick={() => void handleStart()}
                   className="onboarding-primary-btn"
                 >
+                  {busy ? (
+                    <Loader2
+                      size={18}
+                      aria-hidden="true"
+                      className="animate-spin motion-reduce:animate-none"
+                    />
+                  ) : null}
                   {isEn ? 'Sit down together' : '开始同桌'}
                 </button>
 
@@ -563,8 +572,16 @@ export function OnboardingHero({
                 <button
                   type="submit"
                   disabled={busy || !inviteId.trim() || !secret.trim()}
+                  aria-busy={busy}
                   className="onboarding-primary-btn"
                 >
+                  {busy ? (
+                    <Loader2
+                      size={18}
+                      aria-hidden="true"
+                      className="animate-spin motion-reduce:animate-none"
+                    />
+                  ) : null}
                   {isEn ? 'Confirm Pairing' : '确认接入'}
                 </button>
 
@@ -676,8 +693,16 @@ export function OnboardingHero({
               <button
                 type="submit"
                 disabled={busy || !modelId.trim() || (activePreset.needsKey && !apiKey.trim())}
+                aria-busy={busy}
                 className="onboarding-primary-btn"
               >
+                {busy ? (
+                  <Loader2
+                    size={18}
+                    aria-hidden="true"
+                    className="animate-spin motion-reduce:animate-none"
+                  />
+                ) : null}
                 {isEn ? 'Save & Enter Desk' : '填好了，走进桌前'}
               </button>
               <button

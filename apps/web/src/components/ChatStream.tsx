@@ -332,8 +332,7 @@ function InlineStreamFileCard({
   if (isDocCard) {
     const displayTitle =
       docExcerpt.heading || title.replace(/\.(?:md|markdown|txt|docx?|html?)$/i, '') || title;
-    const excerptLine =
-      docExcerpt.body || summary || (isEn ? 'Open document in Collection' : '点击卡片阅读全文');
+    const excerptLine = docExcerpt.body || summary;
     return (
       <button
         type="button"
@@ -343,14 +342,21 @@ function InlineStreamFileCard({
       >
         <span className="deliverable-doc-body">
           <span className="deliverable-doc-title">{displayTitle}</span>
-          <span className="deliverable-doc-excerpt">{excerptLine}</span>
+          {excerptLine ? (
+            <span className="deliverable-doc-excerpt">{excerptLine}</span>
+          ) : (
+            <span
+              className="deliverable-doc-excerpt deliverable-doc-placeholder"
+              aria-hidden="true"
+            >
+              <span className="deliverable-doc-placeholder-line" />
+              <span className="deliverable-doc-placeholder-line" />
+            </span>
+          )}
         </span>
         <span className="deliverable-doc-foot">
           <span className="deliverable-doc-badge">{extBadge}</span>
           <span className="deliverable-doc-name">{title}</span>
-          {bytes !== undefined ? (
-            <span className="deliverable-doc-size">{formatCompactBytes(bytes)}</span>
-          ) : null}
         </span>
       </button>
     );
@@ -383,7 +389,7 @@ function InlineStreamFileCard({
               {title}
             </span>
             <span className="block text-xs truncate text-[var(--ailora-text-muted)]">
-              {[extBadge, formatCompactBytes(bytes), summary].filter(Boolean).join(' · ')}
+              {[extBadge, summary].filter(Boolean).join(' · ')}
             </span>
           </span>
         </button>
@@ -505,13 +511,6 @@ function isSafeHttpOrRelativeUrl(raw: string | undefined): string | null {
     return null;
   }
   return null;
-}
-
-function formatCompactBytes(bytes: number | undefined): string {
-  if (bytes === undefined || !Number.isFinite(bytes)) return '';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function parseContentJson(raw: string): ParsedDialogueOrSlip {
@@ -2084,6 +2083,7 @@ export function ChatStream({
         <div
           className="bubble-row"
           data-role={msg.role === 'user' ? 'user' : 'ailora'}
+          data-delivery={hasDeliveryGroup ? 'true' : undefined}
           data-message-id={msg.id}
           data-menu-active={messageMenu?.messageId === msg.id ? 'true' : undefined}
           data-download-menu-active={downloadMenu?.messageId === msg.id ? 'true' : undefined}

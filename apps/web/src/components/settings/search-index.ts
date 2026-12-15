@@ -142,8 +142,8 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   },
   {
     tab: 'devices',
-    labelZh: '已连接设备管理、配对链接与二维码、选择性 .zip 备份恢复与归零重置',
-    labelEn: 'Connected devices, pairing link & QR, selective .zip backup & reset',
+    labelZh: '已连接设备管理、配对链接与二维码、选择性备份恢复与归零重置',
+    labelEn: 'Connected devices, pairing link & QR, selective backup & reset',
     keywords: [
       '设备',
       '已连接设备',

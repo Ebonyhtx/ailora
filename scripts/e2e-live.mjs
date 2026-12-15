@@ -1272,7 +1272,7 @@ async function main() {
 
         // 6. Devices, Pairing Flow & Selective .zip Backup / Reset Guard
         await settingsDialog.getByRole('tab', { name: /备份|Devices/ }).click();
-        await settingsDialog.getByText('选择性备份 (.zip) 与恢复').waitFor({ state: 'visible' });
+        await settingsDialog.getByText('选择性备份与恢复').waitFor({ state: 'visible' });
         await settingsDialog
           .getByText(/已连接的设备/)
           .first()
@@ -1678,6 +1678,70 @@ async function main() {
               `Delivery group mobile overflow: ${deliveryMobileIntegrity.horizOverflow}px`,
             );
           }
+          const deliveryMobileWidth = await deliveryPage.evaluate(() => {
+            const scroller = document.querySelector('#chatScroll');
+            const bubble = document.querySelector(
+              '.bubble-row[data-delivery="true"] .bubble-paper',
+            );
+            const group = document.querySelector(
+              '.bubble-row[data-delivery="true"] .delivery-group',
+            );
+            if (!scroller || !bubble || !group) return null;
+            return {
+              scroller: scroller.clientWidth,
+              bubble: bubble.getBoundingClientRect().width,
+              group: group.getBoundingClientRect().width,
+            };
+          });
+          if (
+            !deliveryMobileWidth ||
+            deliveryMobileWidth.bubble < deliveryMobileWidth.scroller - 48 ||
+            deliveryMobileWidth.group < 280
+          ) {
+            throw new Error(
+              `Delivery group mobile width too narrow: ${JSON.stringify(deliveryMobileWidth)}`,
+            );
+          }
+          const deliveryCopyAction = deliveryPage
+            .locator('.bubble-row[data-delivery="true"] .bubble-actions button')
+            .first();
+          if ((await deliveryCopyAction.count()) === 0) {
+            throw new Error('Delivery bubble actions are missing at narrow width');
+          }
+          await deliveryCopyAction.focus();
+          await deliveryPage.waitForTimeout(320);
+          const deliveryActionState = await deliveryPage.evaluate(() => {
+            const row = document.querySelector('.bubble-row[data-delivery="true"]');
+            const actions = row?.querySelector('.bubble-actions');
+            const scroller = document.querySelector('#chatScroll');
+            if (!actions) return null;
+            const style = getComputedStyle(actions);
+            const rect = actions.getBoundingClientRect();
+            return {
+              display: style.display,
+              opacity: Number(style.opacity),
+              buttonCount: actions.querySelectorAll('button').length,
+              withinViewport: rect.left >= -1 && rect.right <= window.innerWidth + 1,
+              horizOverflow: scroller ? scroller.scrollWidth - scroller.clientWidth : 0,
+            };
+          });
+          if (
+            !deliveryActionState ||
+            deliveryActionState.display === 'none' ||
+            deliveryActionState.opacity < 0.5 ||
+            deliveryActionState.buttonCount < 2 ||
+            !deliveryActionState.withinViewport ||
+            deliveryActionState.horizOverflow > 4
+          ) {
+            throw new Error(
+              `Delivery bubble actions unavailable at narrow width: ${JSON.stringify(deliveryActionState)}`,
+            );
+          }
+          await deliveryPage.evaluate(() => {
+            const active = document.activeElement;
+            if (active && typeof active.blur === 'function') active.blur();
+          });
+          await deliveryPage.waitForTimeout(260);
           await deliveryPage.screenshot({
             path: join(screenshotsDir, 'S10-11c-delivery-group-mobile.png'),
           });
