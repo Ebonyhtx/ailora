@@ -295,7 +295,7 @@ export function MemoryRhythmSection({
                   min={0}
                   max={999}
                   ariaLabel={isEn ? 'Daily proactive limit' : '每日最多主动提醒次数'}
-                  width="132px"
+                  width="156px"
                 />
                 <span style={{ color: 'var(--ailora-text-muted)' }}>
                   {isEn ? 'times a day' : '次 / 天'}

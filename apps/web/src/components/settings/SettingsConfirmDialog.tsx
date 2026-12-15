@@ -67,7 +67,7 @@ export function SettingsConfirmDialog({
             </button>
             <button
               type="button"
-              className={tone === 'seal' ? 'settings-btn settings-btn-primary' : 'settings-btn'}
+              className={tone === 'seal' ? 'ailora-btn ailora-btn-seal' : 'settings-btn'}
               onClick={onConfirm}
             >
               {confirmLabel}

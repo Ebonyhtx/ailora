@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { LazyMotion, domAnimation, m, useReducedMotion, type MotionStyle } from 'motion/react';
+import { MOTION_SECONDS } from '../../lib/motion.js';
 import type { LocaleCode, UsageBreakdownPayload, UsageRange } from '../../lib/types.js';
 
 export interface UsageSectionProps {
@@ -423,11 +424,15 @@ export function UsageSection({
                           style={{ transformBox: 'fill-box', transformOrigin: 'bottom' }}
                           initial={reduceMotion ? false : { scaleY: 0, opacity: 0.35 }}
                           animate={{ scaleY: 1, opacity: 1 }}
-                          transition={{
-                            duration: 0.36,
-                            ease: [0.16, 1, 0.3, 1],
-                            delay: index * 0.016,
-                          }}
+                          transition={
+                            reduceMotion
+                              ? { duration: 0 }
+                              : {
+                                  duration: MOTION_SECONDS.gentle,
+                                  ease: [0.16, 1, 0.3, 1],
+                                  delay: index * 0.016,
+                                }
+                          }
                         />
                       ) : null}
                       {outputHeight > 0 ? (
@@ -441,11 +446,15 @@ export function UsageSection({
                           className="usage-bar-segment"
                           initial={reduceMotion ? false : { scaleY: 0, opacity: 0.35 }}
                           animate={{ scaleY: 1, opacity: 1 }}
-                          transition={{
-                            duration: 0.36,
-                            ease: [0.16, 1, 0.3, 1],
-                            delay: index * 0.016 + 0.02,
-                          }}
+                          transition={
+                            reduceMotion
+                              ? { duration: 0 }
+                              : {
+                                  duration: MOTION_SECONDS.gentle,
+                                  ease: [0.16, 1, 0.3, 1],
+                                  delay: index * 0.016 + 0.02,
+                                }
+                          }
                         />
                       ) : null}
                       {cacheHeight > 0 ? (
@@ -459,11 +468,15 @@ export function UsageSection({
                           className="usage-bar-segment"
                           initial={reduceMotion ? false : { scaleY: 0, opacity: 0.35 }}
                           animate={{ scaleY: 1, opacity: 1 }}
-                          transition={{
-                            duration: 0.36,
-                            ease: [0.16, 1, 0.3, 1],
-                            delay: index * 0.016 + 0.04,
-                          }}
+                          transition={
+                            reduceMotion
+                              ? { duration: 0 }
+                              : {
+                                  duration: MOTION_SECONDS.gentle,
+                                  ease: [0.16, 1, 0.3, 1],
+                                  delay: index * 0.016 + 0.04,
+                                }
+                          }
                         />
                       ) : null}
                       {showLabel ? (
@@ -486,7 +499,11 @@ export function UsageSection({
                   className="usage-chart-tooltip"
                   initial={reduceMotion ? false : { opacity: 0, y: 4 }}
                   animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
+                  transition={
+                    reduceMotion
+                      ? { duration: 0 }
+                      : { duration: MOTION_SECONDS.fast, ease: [0.16, 1, 0.3, 1] }
+                  }
                   style={
                     {
                       left: `${(((PLOT_LEFT + (hoveredIndex ?? 0) * slotWidth + slotWidth / 2) / CHART_WIDTH) * 100).toFixed(2)}%`,
@@ -541,7 +558,11 @@ export function UsageSection({
                         className="usage-layer-fill"
                         initial={reduceMotion ? false : { scaleX: 0 }}
                         animate={{ scaleX: ratio }}
-                        transition={{ duration: 0.36, ease: [0.16, 1, 0.3, 1] }}
+                        transition={
+                          reduceMotion
+                            ? { duration: 0 }
+                            : { duration: MOTION_SECONDS.gentle, ease: [0.16, 1, 0.3, 1] }
+                        }
                       />
                     </div>
                   </div>

@@ -172,14 +172,16 @@ async function collectMetrics(page, scopeSelector) {
       if (!scope) return { missingScope: true };
       const visible = (el) => {
         const rect = el.getBoundingClientRect();
-        const cs = getComputedStyle(el);
-        return (
-          rect.width > 0 &&
-          rect.height > 0 &&
-          cs.visibility !== 'hidden' &&
-          cs.display !== 'none' &&
-          Number(cs.opacity) > 0.05
-        );
+        if (rect.width <= 0 || rect.height <= 0) return false;
+        let cur = el;
+        while (cur && cur !== document.documentElement) {
+          const cs = getComputedStyle(cur);
+          if (cs.visibility === 'hidden' || cs.display === 'none' || Number(cs.opacity) <= 0.05) {
+            return false;
+          }
+          cur = cur.parentElement;
+        }
+        return true;
       };
       const parseColor = (value) => {
         const m = String(value).match(/rgba?\(([^)]+)\)/);
@@ -233,8 +235,11 @@ async function collectMetrics(page, scopeSelector) {
       const tinyTargets = [];
       const iconButtonsMissingLabel = [];
       const iconsMissingAriaHidden = [];
+      const tinyIcons = [];
+      const nonGpuTransitions = [];
       const seenTarget = new Set();
       const seenSvg = new Set();
+      const seenTransition = new Set();
 
       for (const el of scope.querySelectorAll('*')) {
         if (!(el instanceof Element) || !visible(el)) continue;
@@ -269,19 +274,46 @@ async function collectMetrics(page, scopeSelector) {
           }
         }
 
+        const isHiddenInternalInput =
+          el.matches('input') &&
+          (el.getAttribute('aria-hidden') === 'true' ||
+            el.getAttribute('tabindex') === '-1' ||
+            el.getAttribute('type') === 'hidden');
         if (
+          !isHiddenInternalInput &&
           el.matches(
             'button, a[href], [role="button"], [role="switch"], [role="tab"], [role="checkbox"], [role="radio"], input:not([type="hidden"]), select, summary, [tabindex]:not([tabindex="-1"])',
           ) &&
           !el.matches(':disabled, [aria-disabled="true"]')
         ) {
           const rect = el.getBoundingClientRect();
-          if ((rect.width < minTargetPx || rect.height < minTargetPx) && !seenTarget.has(el)) {
+          let hitWidth = rect.width;
+          let hitHeight = rect.height;
+          for (const pseudo of ['::before', '::after']) {
+            const ps = getComputedStyle(el, pseudo);
+            if (ps.content === 'none' || ps.display === 'none' || ps.visibility === 'hidden') {
+              continue;
+            }
+            if (ps.position !== 'absolute') continue;
+            const left = Number.parseFloat(ps.left);
+            const right = Number.parseFloat(ps.right);
+            const top = Number.parseFloat(ps.top);
+            const bottom = Number.parseFloat(ps.bottom);
+            if (Number.isFinite(left) && Number.isFinite(right) && (left < 0 || right < 0)) {
+              hitWidth = Math.max(hitWidth, rect.width - left - right);
+            }
+            if (Number.isFinite(top) && Number.isFinite(bottom) && (top < 0 || bottom < 0)) {
+              hitHeight = Math.max(hitHeight, rect.height - top - bottom);
+            }
+          }
+          if ((hitWidth < minTargetPx || hitHeight < minTargetPx) && !seenTarget.has(el)) {
             seenTarget.add(el);
             tinyTargets.push({
               selector: describe(el),
               width: Math.round(rect.width),
               height: Math.round(rect.height),
+              hitWidth: Math.round(hitWidth),
+              hitHeight: Math.round(hitHeight),
               label: (
                 el.getAttribute('aria-label') ||
                 text ||
@@ -304,6 +336,17 @@ async function collectMetrics(page, scopeSelector) {
 
         if (el.tagName.toLowerCase() === 'svg' && !seenSvg.has(el)) {
           seenSvg.add(el);
+          const svgRect = el.getBoundingClientRect();
+          if (
+            Math.min(svgRect.width, svgRect.height) > 0 &&
+            Math.min(svgRect.width, svgRect.height) < 15.5
+          ) {
+            tinyIcons.push({
+              selector: describe(el.parentElement ?? el),
+              width: Math.round(svgRect.width),
+              height: Math.round(svgRect.height),
+            });
+          }
           const hidden =
             el.getAttribute('aria-hidden') === 'true' ||
             Boolean(el.closest('[aria-hidden="true"]')) ||
@@ -315,6 +358,23 @@ async function collectMetrics(page, scopeSelector) {
             iconsMissingAriaHidden.push({
               selector: describe(el.parentElement ?? el),
               parent: el.parentElement ? describe(el.parentElement) : '',
+            });
+          }
+        }
+
+        if (!seenTransition.has(el)) {
+          seenTransition.add(el);
+          const cs = getComputedStyle(el);
+          const props = cs.transitionProperty.split(',').map((x) => x.trim());
+          const durations = cs.transitionDuration.split(',').map((x) => parseFloat(x) || 0);
+          const offenders = props.filter((prop, idx) => {
+            const active = (durations[idx % durations.length] ?? 0) > 0;
+            return active && prop !== 'transform' && prop !== 'opacity' && prop !== 'none';
+          });
+          if (offenders.length > 0) {
+            nonGpuTransitions.push({
+              selector: describe(el),
+              properties: [...new Set(offenders)].join(', '),
             });
           }
         }
@@ -333,6 +393,8 @@ async function collectMetrics(page, scopeSelector) {
         tinyTargets,
         iconButtonsMissingLabel,
         iconsMissingAriaHidden,
+        tinyIcons,
+        nonGpuTransitions,
         retiredFound,
         overflow: {
           overflow,
@@ -359,6 +421,8 @@ function mergeFindings(target, metrics, context) {
     'tinyTargets',
     'iconButtonsMissingLabel',
     'iconsMissingAriaHidden',
+    'tinyIcons',
+    'nonGpuTransitions',
   ]) {
     for (const item of metrics[key] ?? []) {
       target[key].push({ ...item, context });
@@ -555,6 +619,8 @@ async function main() {
       tinyTargets: [],
       iconButtonsMissingLabel: [],
       iconsMissingAriaHidden: [],
+      tinyIcons: [],
+      nonGpuTransitions: [],
       retiredLabels: new Set(),
       overflows: [],
       tabSnapshots: [],
@@ -633,6 +699,57 @@ async function main() {
       await shot(`desk-${theme.id}-390.png`);
     }
 
+    await page.setViewportSize({ width: 1360, height: 860 });
+    await page.waitForTimeout(250);
+    const gearButton = page.locator('.top-right-corner button').last();
+    await gearButton.hover();
+    await page.waitForTimeout(90);
+    const readGearMotion = () =>
+      page.evaluate(() => {
+        const gear = document.querySelector('.ailora-sig.sig-gear');
+        if (!gear) return null;
+        const cs = getComputedStyle(gear);
+        return { animationName: cs.animationName, transform: cs.transform };
+      });
+    const normalMotion = await readGearMotion();
+    await page.mouse.move(4, 4);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await gearButton.hover();
+    await page.waitForTimeout(90);
+    const reducedMotion = await readGearMotion();
+    await page.mouse.move(4, 4);
+    await openSettings(page);
+    await page.getByRole('tab', { name: '外观', exact: true }).click();
+    await page.waitForTimeout(180);
+    const searchCentering = await page.evaluate(() => {
+      const input = document.querySelector('.settings-search-input');
+      const icon = document.querySelector('.settings-search-icon');
+      if (!input || !icon) return null;
+      const ir = input.getBoundingClientRect();
+      const xr = icon.getBoundingClientRect();
+      const inputCenter = (ir.top + ir.bottom) / 2;
+      const iconCenter = (xr.top + xr.bottom) / 2;
+      const cs = getComputedStyle(icon);
+      return {
+        delta: Math.round(Math.abs(inputCenter - iconCenter) * 10) / 10,
+        transform: cs.transform,
+        translate: cs.translate,
+      };
+    });
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    report.signatureMotion = {
+      normal: normalMotion,
+      reduced: reducedMotion,
+      reducedSearchCentering: searchCentering,
+      ok:
+        Boolean(normalMotion?.animationName.includes('sig-gear-turn')) &&
+        reducedMotion?.animationName === 'none' &&
+        reducedMotion?.transform === 'none' &&
+        Boolean(searchCentering && searchCentering.delta <= 2),
+    };
+
     report.aggregated = {
       smallText: dedupeFindings(agg.smallText, (x) => `${x.selector}|${x.size}|${x.text}`),
       lowContrast: dedupeFindings(
@@ -642,6 +759,11 @@ async function main() {
       tinyTargets: dedupeFindings(agg.tinyTargets, (x) => `${x.selector}|${x.label}`),
       iconButtonsMissingLabel: dedupeFindings(agg.iconButtonsMissingLabel, (x) => x.selector),
       iconsMissingAriaHidden: dedupeFindings(agg.iconsMissingAriaHidden, (x) => x.parent),
+      tinyIcons: dedupeFindings(agg.tinyIcons, (x) => x.selector),
+      nonGpuTransitions: dedupeFindings(
+        agg.nonGpuTransitions,
+        (x) => `${x.selector}|${x.properties}`,
+      ),
       retiredLabels: [...agg.retiredLabels],
       overflows: agg.overflows,
       tabSnapshotsOk: agg.tabSnapshots.every((s) => s.ok),
@@ -651,6 +773,42 @@ async function main() {
     const buildOk = report.build.available
       ? report.build.initialJsGzipBytes <= INITIAL_JS_BUDGET_BYTES
       : false;
+    await page.setViewportSize({ width: 1360, height: 860 });
+    await selectTheme(page, '棉纸 · 暖灯');
+    await page.getByRole('tab', { name: '模型', exact: true }).click();
+    await page.waitForTimeout(300);
+    const modalScope = 'dialog.ailora-dialog[open]:not(.ailora-dialog-settings)';
+    const editModelButton = page.getByRole('button', { name: /编辑模型|Edit model/ }).first();
+    if ((await editModelButton.count()) > 0) {
+      await editModelButton.click();
+      await page.waitForTimeout(320);
+      report.scenarios.push('settings-model-edit-1360');
+      mergeFindings(agg, await collectMetrics(page, modalScope), 'settings-model-edit-1360');
+      await shot('settings-model-edit-1360.png');
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(260);
+    }
+    const modelsTab = page.getByRole('tab', { name: '模型', exact: true });
+    if (!(await modelsTab.isVisible().catch(() => false))) {
+      await selectTheme(page, '棉纸 · 暖灯');
+      await modelsTab.click();
+      await page.waitForTimeout(260);
+    }
+    const addProviderButton = page
+      .locator('button', { hasText: /添加提供方|Add Provider/ })
+      .first();
+    if ((await addProviderButton.count()) > 0) {
+      await addProviderButton.click();
+      await page.waitForTimeout(320);
+      report.scenarios.push('settings-provider-picker-1360');
+      mergeFindings(agg, await collectMetrics(page, modalScope), 'settings-provider-picker-1360');
+      await shot('settings-provider-picker-1360.png');
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(260);
+    }
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(260);
+
     report.thresholds = {
       smallText: {
         pass: report.aggregated.smallText.length === 0,
@@ -679,6 +837,16 @@ async function main() {
         pass: report.aggregated.iconsMissingAriaHidden.length === 0,
         count: report.aggregated.iconsMissingAriaHidden.length,
       },
+      tinyIcons: {
+        pass: report.aggregated.tinyIcons.length === 0,
+        count: report.aggregated.tinyIcons.length,
+        rule: 'visible icons >= 16px',
+      },
+      nonGpuTransitions: {
+        pass: report.aggregated.nonGpuTransitions.length === 0,
+        count: report.aggregated.nonGpuTransitions.length,
+        rule: 'transitions animate only transform / opacity',
+      },
       overflow: {
         pass: report.aggregated.overflows.length === 0,
         count: report.aggregated.overflows.length,
@@ -686,6 +854,9 @@ async function main() {
       firstPaint: { pass: report.firstPaint.noJsDarkOk && report.firstPaint.earlyOk },
       retiredLabels: { pass: report.aggregated.retiredLabels.length === 0 },
       settingsTabs: { pass: report.aggregated.tabSnapshotsOk },
+      signatureMotion: {
+        pass: report.signatureMotion.ok,
+      },
       buildBudget: {
         pass: buildOk,
         initialJsGzipBytes: report.build.initialJsGzipBytes,
@@ -705,6 +876,9 @@ async function main() {
     md.push('');
     md.push(`- Generated: ${report.generatedAt}`);
     md.push(`- Scenarios audited: ${report.scenarios.length}`);
+    md.push(
+      '- Coverage: desk (4 themes desktop/mobile), Settings six tabs (cotton-paper + midnight-study desktop/mobile), model edit modal and provider picker modal; transient slips, composer tokens and goal detail dialogs are outside this automated pass.',
+    );
     md.push(`- Failed checks: ${failedChecks.length ? failedChecks.join(', ') : 'none'}`);
     md.push(`- Screenshots: ${report.screenshots.length} in \`screenshots/\``);
     md.push('');
@@ -742,6 +916,10 @@ async function main() {
     md.push('');
     md.push(`- No-JS dark fallback: ${JSON.stringify(report.firstPaint)}`);
     md.push('');
+    md.push('## Signature motion');
+    md.push('');
+    md.push(`- Triggered gear motion: ${JSON.stringify(report.signatureMotion)}`);
+    md.push('');
     md.push('## Findings');
     md.push('');
     for (const [key, title] of [
@@ -750,6 +928,8 @@ async function main() {
       ['tinyTargets', 'Interactive targets under 44px'],
       ['iconButtonsMissingLabel', 'Icon-only buttons without accessible label'],
       ['iconsMissingAriaHidden', 'Decorative SVG without aria-hidden'],
+      ['tinyIcons', 'Visible icons under 16px'],
+      ['nonGpuTransitions', 'Non-GPU CSS transitions'],
     ]) {
       const items = report.aggregated[key] ?? [];
       md.push(`### ${title} (${items.length})`);
@@ -766,7 +946,7 @@ async function main() {
               : key === 'lowContrast'
                 ? `${item.selector} · ${item.ratio}:1 (needs ${item.required}) · ${item.color} on ${item.background} · “${item.text}”`
                 : key === 'tinyTargets'
-                  ? `${item.selector} · ${item.width}×${item.height} · ${item.label || '—'}`
+                  ? `${item.selector} · ${item.hitWidth ?? item.width}×${item.hitHeight ?? item.height} · ${item.label || '—'}`
                   : item.selector;
           md.push(
             `| ${label.replace(/\|/g, '\\|')} | ${item.occurrences} | ${item.contexts.slice(0, 3).join(', ')} |`,

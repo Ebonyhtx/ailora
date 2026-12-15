@@ -1,6 +1,6 @@
 # 19 · Ailora 前端 UI/UX 审计与改造方案（提案）
 
-> **Status**: In Progress · 2026-12-16 · W0 已完成（配色、单一令牌源与首屏主题引导、对比度矩阵、可变宋体、动效时长统一、`@layer`/`@theme` 桥接、z-index 令牌与 `audit-ui` 脚本，见 ADR-0037）；W1–W4 待推进
+> **Status**: In Progress · 2026-12-16 · W0 已完成（配色、单一令牌源与首屏主题引导、对比度矩阵、可变宋体、动效时长统一、`@layer`/`@theme` 桥接、z-index 令牌与 `audit-ui` 脚本）；W1 已完成（<12px 排印清理、44px 命中区、Phosphor 16/18/20/24 图标规范、`aria-hidden` 与标签、seal/pine/paper/ghost 按钮语义、GPU-only 过渡与 reduced-motion、图片/视频加载属性、Phosphor 高幅度签名动效层与审计扩展，见 ADR-0037；`audit-ui` 的 `buildBudget` 当前为 256KB/250KB，留待 W4 懒加载拆分收敛）；W2–W4 待推进
 >
 > **Scope**: `apps/web` + `packages/design-tokens`（Web/PWA；不改 `server` / `protocol` / DB / 信息架构）
 >

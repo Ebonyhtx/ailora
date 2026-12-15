@@ -59,7 +59,7 @@ export function NumberField({
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => stepBy(-1)}
       >
-        <Minus size={12} weight="bold" aria-hidden="true" />
+        <Minus size={16} weight="bold" aria-hidden="true" />
       </button>
       <input
         type="text"
@@ -92,7 +92,7 @@ export function NumberField({
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => stepBy(1)}
       >
-        <Plus size={12} weight="bold" aria-hidden="true" />
+        <Plus size={16} weight="bold" aria-hidden="true" className="ailora-sig sig-plus" />
       </button>
     </span>
   );

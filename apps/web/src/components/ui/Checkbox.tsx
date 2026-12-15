@@ -19,7 +19,7 @@ export function Checkbox({ checked, onChange, ariaLabel, disabled, className }: 
       className={`ailora-checkbox ${className ?? ''}`.trim()}
     >
       <BaseCheckbox.Indicator className="ailora-checkbox-indicator">
-        <Check size={12} weight="bold" aria-hidden="true" />
+        <Check size={16} weight="bold" aria-hidden="true" />
       </BaseCheckbox.Indicator>
     </BaseCheckbox.Root>
   );

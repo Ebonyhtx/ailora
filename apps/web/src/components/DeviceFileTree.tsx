@@ -134,10 +134,10 @@ export function DeviceFileTree({ copy, onCiteFile, focusTarget }: DeviceFileTree
               onClick={() =>
                 void loadDir(parts.length <= 1 ? '/' : `/${parts.slice(0, -1).join('/')}`)
               }
-              className="icon-btn min-w-[28px] min-h-[28px]"
+              className="icon-btn"
               aria-label={isEn ? 'Parent folder' : '上一级'}
             >
-              <ArrowLeft size={14} aria-hidden="true" />
+              <ArrowLeft size={16} aria-hidden="true" />
             </button>
           ) : null}
           <button
@@ -153,7 +153,7 @@ export function DeviceFileTree({ copy, onCiteFile, focusTarget }: DeviceFileTree
             return (
               <span key={target} className="inline-flex items-center gap-1">
                 <ChevronRight
-                  size={12}
+                  size={16}
                   aria-hidden="true"
                   style={{ color: 'var(--ailora-text-muted)' }}
                 />
@@ -193,7 +193,7 @@ export function DeviceFileTree({ copy, onCiteFile, focusTarget }: DeviceFileTree
                 key={ent.path}
                 type="button"
                 onClick={() => void openEntry(ent)}
-                className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-xs border-0 cursor-pointer transition-colors"
+                className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-xs border-0 cursor-pointer "
                 style={{
                   background:
                     preview?.path === ent.path ? 'var(--ailora-surface-subtle)' : 'transparent',
@@ -203,25 +203,25 @@ export function DeviceFileTree({ copy, onCiteFile, focusTarget }: DeviceFileTree
                 <span className="flex items-center gap-2.5 min-w-0">
                   {ent.kind === 'dir' ? (
                     <Folder
-                      size={15}
+                      size={16}
                       aria-hidden="true"
                       style={{ color: 'var(--ailora-accent-seal)' }}
                     />
                   ) : ent.mime_type.startsWith('image/') ? (
                     <Image
-                      size={15}
+                      size={16}
                       aria-hidden="true"
                       style={{ color: 'var(--ailora-accent-indigo)' }}
                     />
                   ) : /\.(?:ts|tsx|js|jsx|json|css|html|py)$/i.test(ent.name) ? (
                     <FileCode2
-                      size={15}
+                      size={16}
                       aria-hidden="true"
                       style={{ color: 'var(--ailora-accent-sage)' }}
                     />
                   ) : (
                     <FileText
-                      size={15}
+                      size={16}
                       aria-hidden="true"
                       style={{ color: 'var(--ailora-text-secondary)' }}
                     />
@@ -230,7 +230,7 @@ export function DeviceFileTree({ copy, onCiteFile, focusTarget }: DeviceFileTree
                 </span>
                 {ent.kind === 'file' ? (
                   <span
-                    className="shrink-0 ailora-mono text-[11px]"
+                    className="shrink-0 ailora-mono text-xs"
                     style={{ color: 'var(--ailora-text-muted)' }}
                   >
                     {formatBytesHuman(ent.size)}
@@ -281,12 +281,12 @@ export function DeviceFileTree({ copy, onCiteFile, focusTarget }: DeviceFileTree
                     >
                       {copied ? (
                         <Check
-                          size={12}
+                          size={16}
                           aria-hidden="true"
                           style={{ color: 'var(--ailora-accent-sage)' }}
                         />
                       ) : (
-                        <Copy size={12} aria-hidden="true" />
+                        <Copy size={16} aria-hidden="true" className="ailora-sig sig-copy" />
                       )}
                       <span>{copied ? (isEn ? 'Copied' : '已复制') : isEn ? 'Copy' : '复制'}</span>
                     </button>
@@ -311,7 +311,7 @@ export function DeviceFileTree({ copy, onCiteFile, focusTarget }: DeviceFileTree
                       color: 'var(--ailora-text-primary)',
                     }}
                   >
-                    <Quote size={12} aria-hidden="true" />
+                    <Quote size={16} aria-hidden="true" />
                     <span>{copy.citeToChat}</span>
                   </button>
                 </div>
@@ -321,7 +321,15 @@ export function DeviceFileTree({ copy, onCiteFile, focusTarget }: DeviceFileTree
               preview.mime_type.startsWith('image/') &&
               preview.raw_url ? (
                 <div className="collection-stage p-3">
-                  <img src={preview.raw_url} alt={preview.name} className="max-w-full rounded-xl" />
+                  <img
+                    src={preview.raw_url}
+                    alt={preview.name}
+                    width={800}
+                    height={600}
+                    loading="lazy"
+                    decoding="async"
+                    className="max-w-full rounded-xl"
+                  />
                 </div>
               ) : preview.kind === 'media' &&
                 preview.mime_type.startsWith('video/') &&
@@ -330,6 +338,7 @@ export function DeviceFileTree({ copy, onCiteFile, focusTarget }: DeviceFileTree
                   <video
                     src={preview.raw_url}
                     controls
+                    preload="metadata"
                     className="block mx-auto max-w-full max-h-[58dvh] rounded-xl"
                   />
                 </div>

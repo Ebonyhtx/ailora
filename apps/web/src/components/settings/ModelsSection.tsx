@@ -843,18 +843,22 @@ export function ModelsSection({
             </h3>
             {syncState === 'saving' ? (
               <span
-                className="inline-flex items-center gap-1 text-[11px]"
+                className="inline-flex items-center gap-1 text-xs"
                 style={{ color: 'var(--ailora-text-muted)' }}
               >
-                <Loader2 size={11} className="animate-spin" />
+                <Loader2
+                  size={16}
+                  className="animate-spin motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
                 <span>{isEn ? 'Saving...' : '保存中…'}</span>
               </span>
             ) : syncState === 'saved' ? (
               <span
-                className="inline-flex items-center gap-1 text-[11px]"
+                className="inline-flex items-center gap-1 text-xs"
                 style={{ color: 'var(--ailora-accent-sage)' }}
               >
-                <Check size={11} />
+                <Check size={16} aria-hidden="true" />
                 <span>{isEn ? 'Saved' : '已自动保存'}</span>
               </span>
             ) : null}
@@ -874,7 +878,7 @@ export function ModelsSection({
             color: 'var(--ailora-action-ink)',
           }}
         >
-          <Plus size={14} />
+          <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
           <span>{isEn ? 'Add Provider' : '添加提供方'}</span>
         </button>
       </div>
@@ -895,7 +899,7 @@ export function ModelsSection({
               color: 'var(--ailora-accent-seal)',
             }}
           >
-            <Sparkles size={18} />
+            <Sparkles size={18} aria-hidden="true" className="ailora-sig sig-sparkle" />
           </div>
           <div className="space-y-1 max-w-sm mx-auto">
             <div className="ailora-serif text-sm font-medium">
@@ -920,7 +924,7 @@ export function ModelsSection({
                 color: 'var(--ailora-action-ink)',
               }}
             >
-              <Plus size={14} />
+              <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
               <span>{isEn ? 'Choose a Preset' : '挑选常用平台'}</span>
             </button>
             <button
@@ -933,7 +937,7 @@ export function ModelsSection({
                 color: 'var(--ailora-text-primary)',
               }}
             >
-              <Plus size={14} />
+              <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
               <span>{isEn ? 'Add Custom Provider' : '添加自定义提供商'}</span>
             </button>
           </div>
@@ -954,7 +958,7 @@ export function ModelsSection({
                   key={prv.id}
                   type="button"
                   onClick={() => setSelectedProviderId(prv.id)}
-                  className="w-full rounded-xl px-3 py-2 text-left text-xs border-0 cursor-pointer flex items-center justify-between gap-2"
+                  className="ailora-hit w-full rounded-xl px-3 py-2 text-left text-xs border-0 cursor-pointer flex items-center justify-between gap-2"
                   style={{
                     background: active ? 'var(--ailora-surface-paper)' : 'transparent',
                     color: 'var(--ailora-text-primary)',
@@ -1008,7 +1012,7 @@ export function ModelsSection({
                     }
                   }}
                   aria-label={isEn ? 'Provider Name' : '提供商名称'}
-                  className="font-medium text-sm bg-transparent border-0 outline-none flex-1 min-w-0 rounded-lg px-1.5 py-0.5 focus:bg-[var(--ailora-surface-paper)]"
+                  className="ailora-field font-medium text-sm bg-transparent border-0 outline-none flex-1 min-w-0 rounded-lg px-1.5 py-0.5 min-h-[44px] focus:bg-[var(--ailora-surface-paper)]"
                   style={{ color: 'var(--ailora-text-primary)' }}
                 />
                 <div className="flex items-center gap-2 shrink-0">
@@ -1031,10 +1035,10 @@ export function ModelsSection({
                     type="button"
                     aria-label={isEn ? 'Delete provider' : '删除提供商'}
                     onClick={() => handleDeleteProvider(selectedProvider)}
-                    className="rounded-lg p-1.5 border-0 bg-transparent cursor-pointer"
+                    className="icon-btn"
                     style={{ color: 'var(--ailora-text-muted)' }}
                   >
-                    <Trash2 size={14} />
+                    <Trash2 size={16} aria-hidden="true" className="ailora-sig sig-trash" />
                   </button>
                 </div>
               </div>
@@ -1135,7 +1139,7 @@ export function ModelsSection({
                         type="button"
                         disabled={!keyDraftInput.trim()}
                         onClick={() => void commitApiKey()}
-                        className="rounded-xl px-3 py-1.5 text-xs font-medium border-0 cursor-pointer shrink-0 disabled:opacity-45"
+                        className="ailora-hit rounded-xl px-3 py-1.5 text-xs font-medium border-0 cursor-pointer shrink-0 disabled:opacity-45"
                         style={{
                           background: 'var(--ailora-action-bg)',
                           color: 'var(--ailora-action-ink)',
@@ -1150,7 +1154,7 @@ export function ModelsSection({
                             setKeyDraftInput('');
                             setReplacingKeyForId(null);
                           }}
-                          className="rounded-xl px-2.5 py-1.5 text-xs border-0 cursor-pointer shrink-0"
+                          className="ailora-hit rounded-xl px-2.5 py-1.5 text-xs border-0 cursor-pointer shrink-0"
                           style={{
                             background: 'var(--ailora-surface-paper)',
                             color: 'var(--ailora-text-secondary)',
@@ -1170,15 +1174,14 @@ export function ModelsSection({
                     >
                       <div className="flex items-center gap-2 min-w-0">
                         <Lock
-                          size={13}
+                          size={16}
                           aria-hidden="true"
                           style={{ color: 'var(--ailora-accent-sage)' }}
+                          className="ailora-sig sig-lock"
                         />
-                        <span className="ailora-mono tracking-widest text-[11px]">
-                          ••••••••••••
-                        </span>
+                        <span className="ailora-mono tracking-widest text-xs">••••••••••••</span>
                         <span
-                          className="text-[11px] truncate"
+                          className="text-xs truncate"
                           style={{ color: 'var(--ailora-text-muted)' }}
                         >
                           {isEn
@@ -1193,7 +1196,7 @@ export function ModelsSection({
                           setKeyFieldNonce((n) => n + 1);
                           setReplacingKeyForId(selectedProvider.id);
                         }}
-                        className="rounded-lg px-2.5 py-1 text-[11px] border-0 cursor-pointer shrink-0"
+                        className="ailora-hit rounded-lg px-2.5 py-1 text-xs border-0 cursor-pointer shrink-0"
                         style={{
                           background: 'var(--ailora-surface-elevated)',
                           color: 'var(--ailora-text-primary)',
@@ -1241,25 +1244,31 @@ export function ModelsSection({
                           .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'))
                           .finally(() => setTestingProvider(false));
                       }}
-                      className="rounded-lg px-2.5 py-1 text-[11px] border-0 cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
+                      className="ailora-hit rounded-lg px-2.5 py-1 text-xs border-0 cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
                       style={{
                         background: 'var(--ailora-surface-paper)',
                         color: 'var(--ailora-text-secondary)',
                       }}
                     >
-                      {testingProvider ? <Loader2 size={11} className="animate-spin" /> : null}
+                      {testingProvider ? (
+                        <Loader2
+                          size={16}
+                          className="animate-spin motion-reduce:animate-none"
+                          aria-hidden="true"
+                        />
+                      ) : null}
                       <span>{isEn ? 'Test Provider' : '测试连通'}</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setEditingModel('new')}
-                      className="rounded-lg px-2.5 py-1 text-[11px] border-0 cursor-pointer inline-flex items-center gap-1"
+                      className="ailora-hit rounded-lg px-2.5 py-1 text-xs border-0 cursor-pointer inline-flex items-center gap-1"
                       style={{
                         background: 'var(--ailora-surface-paper)',
                         color: 'var(--ailora-text-primary)',
                       }}
                     >
-                      <Plus size={12} />
+                      <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
                       <span>{isEn ? 'Add Model' : '添加模型'}</span>
                     </button>
                   </div>
@@ -1267,7 +1276,7 @@ export function ModelsSection({
 
                 {selectedProvider.models.length === 0 ? (
                   <div
-                    className="rounded-xl px-3 py-4 text-center text-[11px]"
+                    className="rounded-xl px-3 py-4 text-center text-xs"
                     style={{
                       background: 'var(--ailora-surface-paper)',
                       color: 'var(--ailora-text-muted)',
@@ -1326,7 +1335,7 @@ export function ModelsSection({
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <span className="font-medium truncate">{m.modelId}</span>
                               <span
-                                className="rounded px-1.5 py-0.5 text-[10px]"
+                                className="rounded px-1.5 py-0.5 text-xs"
                                 style={{
                                   background: 'var(--ailora-surface-subtle)',
                                   color: 'var(--ailora-text-muted)',
@@ -1336,7 +1345,7 @@ export function ModelsSection({
                               </span>
                               {caps?.vision ? (
                                 <span
-                                  className="rounded px-1.5 py-0.5 text-[10px]"
+                                  className="rounded px-1.5 py-0.5 text-xs"
                                   style={{ background: 'var(--ailora-surface-subtle)' }}
                                 >
                                   {isEn ? 'Image' : '图片'}
@@ -1344,7 +1353,7 @@ export function ModelsSection({
                               ) : null}
                               {caps?.pdf ? (
                                 <span
-                                  className="rounded px-1.5 py-0.5 text-[10px]"
+                                  className="rounded px-1.5 py-0.5 text-xs"
                                   style={{ background: 'var(--ailora-surface-subtle)' }}
                                 >
                                   PDF
@@ -1352,7 +1361,7 @@ export function ModelsSection({
                               ) : null}
                               {levels.length > 0 || caps?.reasoning ? (
                                 <span
-                                  className="rounded px-1.5 py-0.5 text-[10px]"
+                                  className="rounded px-1.5 py-0.5 text-xs"
                                   style={{ background: 'var(--ailora-surface-subtle)' }}
                                 >
                                   {isEn ? 'Thinking' : '思考'}
@@ -1360,7 +1369,7 @@ export function ModelsSection({
                               ) : null}
                             </div>
                             <div
-                              className="mt-0.5 text-[11px]"
+                              className="mt-0.5 text-xs"
                               style={{ color: 'var(--ailora-text-muted)' }}
                             >
                               {priceLine}
@@ -1381,7 +1390,7 @@ export function ModelsSection({
                                   ),
                                 }))
                               }
-                              className="ailora-switch scale-[0.82]"
+                              className="ailora-switch"
                             >
                               <span className="ailora-switch-thumb" />
                             </button>
@@ -1389,10 +1398,10 @@ export function ModelsSection({
                               type="button"
                               aria-label={isEn ? 'Edit model' : '编辑模型'}
                               onClick={() => setEditingModel(m)}
-                              className="rounded-lg p-1.5 border-0 bg-transparent cursor-pointer"
+                              className="icon-btn"
                               style={{ color: 'var(--ailora-text-secondary)' }}
                             >
-                              <Pencil size={13} />
+                              <Pencil size={16} aria-hidden="true" />
                             </button>
                             <button
                               type="button"
@@ -1403,10 +1412,14 @@ export function ModelsSection({
                                   models: p.models.filter((item) => item.id !== m.id),
                                 }))
                               }
-                              className="rounded-lg p-1.5 border-0 bg-transparent cursor-pointer"
+                              className="icon-btn"
                               style={{ color: 'var(--ailora-text-muted)' }}
                             >
-                              <Trash2 size={13} />
+                              <Trash2
+                                size={16}
+                                aria-hidden="true"
+                                className="ailora-sig sig-trash"
+                              />
                             </button>
                           </div>
                         </li>
@@ -1432,7 +1445,7 @@ export function ModelsSection({
             <h4 className="text-xs font-medium m-0" style={{ color: 'var(--ailora-text-primary)' }}>
               {isEn ? '3-Tier Model & Thinking Preferences' : '三档模型与思考强度'}
             </h4>
-            <p className="text-[11px] m-0" style={{ color: 'var(--ailora-text-muted)' }}>
+            <p className="text-xs m-0" style={{ color: 'var(--ailora-text-muted)' }}>
               {isEn
                 ? 'Pick the model and thinking depth for each kind of work.'
                 : '按事情轻重，选好每档的模型与思考深度。'}
@@ -1486,7 +1499,7 @@ export function ModelsSection({
                 >
                   <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
                     <span className="font-medium text-xs">{row.title}</span>
-                    <span className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
+                    <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
                       {row.desc}
                     </span>
                   </div>
@@ -1531,7 +1544,7 @@ export function ModelsSection({
                       />
                     ) : (
                       <span
-                        className="rounded-xl px-2.5 py-1.5 text-[11px] text-center"
+                        className="rounded-xl px-2.5 py-1.5 text-xs text-center"
                         style={{
                           background: 'var(--ailora-surface-elevated)',
                           color: 'var(--ailora-text-muted)',
@@ -1588,17 +1601,16 @@ export function ModelsSection({
                 type="button"
                 onClick={() => setPickerOpen(false)}
                 aria-label={isEn ? 'Close' : '关闭'}
-                className="rounded-full p-1.5 border-0 bg-transparent cursor-pointer"
-                style={{ color: 'var(--ailora-text-muted)' }}
+                className="icon-btn shrink-0"
               >
-                <X size={16} />
+                <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
               </button>
             </div>
 
             <div className="px-6 pt-3.5 pb-2 shrink-0 space-y-3">
               <div className="relative">
                 <Search
-                  size={14}
+                  size={16}
                   aria-hidden="true"
                   className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
                   style={{ color: 'var(--ailora-text-muted)' }}
@@ -1617,7 +1629,7 @@ export function ModelsSection({
               <button
                 type="button"
                 onClick={addCustomProvider}
-                className="w-full rounded-2xl px-4 py-3 text-left border cursor-pointer transition-colors flex items-center justify-between gap-3"
+                className="w-full rounded-2xl px-4 py-3 text-left border cursor-pointer flex items-center justify-between gap-3"
                 style={{
                   borderColor: 'var(--ailora-border-strong)',
                   background: 'var(--ailora-surface-elevated)',
@@ -1632,14 +1644,14 @@ export function ModelsSection({
                       color: 'var(--ailora-action-ink)',
                     }}
                   >
-                    <Plus size={15} />
+                    <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
                   </span>
                   <div className="min-w-0">
                     <div className="text-xs font-medium">
                       {isEn ? 'Add Custom Provider' : '添加自定义提供商'}
                     </div>
                     <div
-                      className="text-[11px] mt-0.5 truncate"
+                      className="text-xs mt-0.5 truncate"
                       style={{ color: 'var(--ailora-text-muted)' }}
                     >
                       {isEn
@@ -1667,7 +1679,7 @@ export function ModelsSection({
                 return (
                   <div key={grp.group} className="space-y-2">
                     <div
-                      className="text-[11px] font-medium px-0.5"
+                      className="text-xs font-medium px-0.5"
                       style={{ color: 'var(--ailora-text-muted)' }}
                     >
                       {isEn ? grp.en : grp.zh}
@@ -1689,7 +1701,7 @@ export function ModelsSection({
                           >
                             <div className="font-medium truncate">{getTemplateName(tpl)}</div>
                             <div
-                              className="text-[11px] truncate mt-0.5"
+                              className="text-xs truncate mt-0.5"
                               style={{ color: 'var(--ailora-text-muted)' }}
                             >
                               {modelsList[0] ?? (isEn ? 'Custom Model' : '自由填入模型')}

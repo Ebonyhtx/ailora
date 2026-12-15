@@ -412,7 +412,7 @@ export function SecuritySection({
                   onClick={openCreateView}
                   className="settings-btn settings-btn-primary"
                 >
-                  <Plus size={14} />
+                  <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
                   <span>{isEn ? 'Add' : '添加'}</span>
                 </button>
               ) : null}
@@ -435,7 +435,7 @@ export function SecuritySection({
                         className="settings-vault-main"
                       >
                         <span className="settings-vault-icon">
-                          <Globe size={15} />
+                          <Globe size={16} aria-hidden="true" />
                         </span>
                         <span className="settings-vault-copy">
                           <span className="settings-row-title">{item.name}</span>
@@ -443,7 +443,11 @@ export function SecuritySection({
                             {[item.site_url, item.username || '••••••'].filter(Boolean).join(' · ')}
                           </span>
                         </span>
-                        <ChevronRight size={14} style={{ color: 'var(--ailora-text-muted)' }} />
+                        <ChevronRight
+                          size={16}
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                          aria-hidden="true"
+                        />
                       </button>
                       {onDeletePersonalVaultItem ? (
                         <button
@@ -456,7 +460,7 @@ export function SecuritySection({
                           }}
                           className="settings-icon-btn"
                         >
-                          <Trash2 size={14} />
+                          <Trash2 size={16} aria-hidden="true" className="ailora-sig sig-trash" />
                         </button>
                       ) : null}
                     </div>
@@ -469,7 +473,7 @@ export function SecuritySection({
           <form onSubmit={(e) => void handleSaveVault(e)} className="settings-form">
             <div className="settings-form-head">
               <button type="button" onClick={returnToList} className="settings-back-btn">
-                <ArrowLeft size={14} />
+                <ArrowLeft size={16} aria-hidden="true" />
                 <span>{isEn ? 'Back' : '返回安全存储'}</span>
               </button>
               <span className="settings-form-name">
@@ -565,7 +569,11 @@ export function SecuritySection({
                     onClick={() => setShowSecret((v) => !v)}
                     className="settings-secret-toggle"
                   >
-                    {showSecret ? <EyeOff size={14} /> : <Eye size={14} />}
+                    {showSecret ? (
+                      <EyeOff size={16} aria-hidden="true" className="ailora-sig sig-eye" />
+                    ) : (
+                      <Eye size={16} aria-hidden="true" className="ailora-sig sig-eye" />
+                    )}
                   </button>
                 </div>
               </label>
@@ -597,7 +605,7 @@ export function SecuritySection({
                   }}
                   className="settings-link-danger"
                 >
-                  <Trash2 size={13} />
+                  <Trash2 size={16} aria-hidden="true" className="ailora-sig sig-trash" />
                   <span>{isEn ? 'Delete' : '删除'}</span>
                 </button>
               ) : (
@@ -633,7 +641,7 @@ export function SecuritySection({
               </p>
             </div>
             <button type="button" onClick={() => setMcpAddOpen((v) => !v)} className="settings-btn">
-              <Plug size={14} />
+              <Plug size={16} aria-hidden="true" />
               <span>{mcpAddOpen ? (isEn ? 'Close' : '收起') : isEn ? 'Connect' : '接入'}</span>
             </button>
           </div>
@@ -774,7 +782,7 @@ export function SecuritySection({
                           onClick={() => void onDeleteMcpServer(srv.id)}
                           className="settings-icon-btn"
                         >
-                          <Trash2 size={14} />
+                          <Trash2 size={16} aria-hidden="true" className="ailora-sig sig-trash" />
                         </button>
                       ) : null}
                     </div>

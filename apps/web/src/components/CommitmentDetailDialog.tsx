@@ -117,7 +117,7 @@ export function CommitmentDetailDialog({
             <div className="min-w-0 space-y-2">
               <div className="flex items-center gap-2 flex-wrap">
                 <span
-                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium"
                   style={{
                     background: isEnabled
                       ? 'var(--ailora-accent-ink)'
@@ -127,7 +127,7 @@ export function CommitmentDetailDialog({
                 >
                   {isEnabled ? (isEn ? 'Active' : '已启用') : isEn ? 'Paused' : '已暂停'}
                 </span>
-                <span className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
+                <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
                   {config?.kind === 'agent'
                     ? isEn
                       ? 'Agent routine'
@@ -149,9 +149,9 @@ export function CommitmentDetailDialog({
                 style={{ color: 'var(--ailora-text-muted)' }}
               >
                 {isOneShot ? (
-                  <Clock size={12} aria-hidden="true" />
+                  <Clock size={16} aria-hidden="true" />
                 ) : (
-                  <CalendarClock size={12} aria-hidden="true" />
+                  <CalendarClock size={16} aria-hidden="true" />
                 )}
                 <span>
                   {isEn ? `Next ${nextRunLabel}` : `下次 ${nextRunLabel}`} · {cadenceLabel}
@@ -164,9 +164,8 @@ export function CommitmentDetailDialog({
               onClick={onClose}
               aria-label={copy.closeLabel}
               className="icon-btn shrink-0"
-              style={{ width: 38, height: 38 }}
             >
-              <X size={17} aria-hidden="true" />
+              <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
             </button>
           </div>
 
@@ -204,7 +203,7 @@ export function CommitmentDetailDialog({
                     setBusy('toggle');
                     void onToggleEnabled(routine.id, !isEnabled).finally(() => setBusy(null));
                   }}
-                  className="relative inline-flex items-center rounded-full transition-colors cursor-pointer border-0 shrink-0"
+                  className="relative inline-flex items-center rounded-full cursor-pointer border-0 shrink-0"
                   style={{
                     width: 44,
                     height: 26,
@@ -231,7 +230,7 @@ export function CommitmentDetailDialog({
               >
                 <span className="inline-flex items-center gap-1.5 text-sm font-medium">
                   <ShieldCheck
-                    size={14}
+                    size={16}
                     aria-hidden="true"
                     style={{ color: 'var(--ailora-text-muted)' }}
                   />
@@ -261,7 +260,7 @@ export function CommitmentDetailDialog({
                         ? 'Ask first'
                         : '涉及动作先请示'}
                   </span>
-                  <ChevronRight size={13} aria-hidden="true" />
+                  <ChevronRight size={16} aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -276,9 +275,9 @@ export function CommitmentDetailDialog({
               >
                 <span>{isEn ? 'Run history' : '运行记录'}</span>
                 {historyOpen ? (
-                  <ChevronDown size={13} aria-hidden="true" />
+                  <ChevronDown size={16} aria-hidden="true" />
                 ) : (
-                  <ChevronRight size={13} aria-hidden="true" />
+                  <ChevronRight size={16} aria-hidden="true" />
                 )}
               </button>
 
@@ -300,14 +299,14 @@ export function CommitmentDetailDialog({
                                 onClose();
                                 onInspectRun(item.id);
                               }}
-                              className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs border-0 cursor-pointer transition-colors"
+                              className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs border-0 cursor-pointer "
                               style={{ background: 'var(--ailora-surface-paper)' }}
                             >
                               <span className="inline-flex items-center gap-2 min-w-0">
                                 {sm.spin ? (
                                   <Loader2
-                                    size={11}
-                                    className="animate-spin shrink-0"
+                                    size={16}
+                                    className="animate-spin motion-reduce:animate-none shrink-0"
                                     style={{ color: sm.dot }}
                                     aria-hidden="true"
                                   />
@@ -381,7 +380,7 @@ export function CommitmentDetailDialog({
                 color: 'var(--ailora-user-bubble-ink)',
               }}
             >
-              <Sparkles size={14} aria-hidden="true" />
+              <Sparkles size={16} aria-hidden="true" className="ailora-sig sig-sparkle" />
               <span>{isEn ? 'Edit in chat' : '在聊天中编辑'}</span>
             </button>
 
@@ -400,9 +399,13 @@ export function CommitmentDetailDialog({
               }}
             >
               {busy === 'run' ? (
-                <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                <Loader2
+                  size={16}
+                  className="animate-spin motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
               ) : (
-                <Play size={13} aria-hidden="true" />
+                <Play size={16} aria-hidden="true" />
               )}
               <span>{isEn ? 'Run now' : '立即运行'}</span>
             </button>
@@ -444,7 +447,7 @@ export function CommitmentDetailDialog({
                 className="w-full min-h-[38px] rounded-full text-xs font-medium inline-flex items-center justify-center gap-1.5 border-0 bg-transparent cursor-pointer"
                 style={{ color: 'var(--ailora-accent-danger)' }}
               >
-                <Trash2 size={13} aria-hidden="true" />
+                <Trash2 size={16} aria-hidden="true" className="ailora-sig sig-trash" />
                 <span>{isEn ? 'Delete' : '删除'}</span>
               </button>
             )}

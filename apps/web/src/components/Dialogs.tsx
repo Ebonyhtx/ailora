@@ -64,13 +64,8 @@ function ModalShell({
           style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
         >
           <h2 className="ailora-serif text-lg font-medium m-0">{title}</h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={closeLabel}
-            className="icon-btn min-w-[36px] min-h-[36px]"
-          >
-            <X size={17} aria-hidden="true" />
+          <button type="button" onClick={onClose} aria-label={closeLabel} className="icon-btn">
+            <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
           </button>
         </div>
         <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 ailora-scroll">{children}</div>
@@ -133,7 +128,7 @@ export function SearchDialog({
             onChange={(e) => setQuery(e.target.value)}
             placeholder={copy.searchPlaceholder}
             autoFocus
-            className="w-full rounded-xl pl-3.5 pr-9 py-2.5 text-sm outline-none"
+            className="w-full rounded-xl pl-3.5 pr-[52px] py-2.5 text-sm outline-none"
             style={{
               background: 'var(--ailora-surface-elevated)',
               border: '1px solid var(--ailora-border-strong)',
@@ -148,27 +143,19 @@ export function SearchDialog({
                 setQuery('');
                 setResult(null);
               }}
-              className="icon-btn min-w-[28px] min-h-[28px]"
+              className="icon-btn"
               style={{ position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)' }}
             >
-              <X size={13} aria-hidden="true" />
+              <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
             </button>
           ) : null}
         </div>
-        <button
-          type="submit"
-          disabled={searching}
-          className="ailora-hit rounded-xl px-4 text-sm font-medium border-0 cursor-pointer shrink-0"
-          style={{
-            background: 'var(--ailora-accent-seal)',
-            color: 'var(--ailora-accent-seal-ink)',
-          }}
-        >
+        <button type="submit" disabled={searching} className="ailora-btn ailora-btn-pine shrink-0">
           {copy.navSearch}
         </button>
       </form>
       <div
-        className="text-[11px] mb-3 flex flex-wrap items-center justify-between gap-2"
+        className="text-xs mb-3 flex flex-wrap items-center justify-between gap-2"
         style={{ color: 'var(--ailora-text-muted)' }}
       >
         <span>{result ? copy.searchShortcutHint : copy.searchEmptyHint}</span>
@@ -244,7 +231,7 @@ export function SearchDialog({
                       >
                         {m.thread_title ? (
                           <div
-                            className="text-[10px] mb-1 font-sans"
+                            className="text-xs mb-1 font-sans"
                             style={{ color: 'var(--ailora-text-muted)' }}
                           >
                             {m.thread_title}
@@ -284,7 +271,7 @@ export function SearchDialog({
                     >
                       <div className="ailora-serif font-medium truncate">{item.title}</div>
                       <div
-                        className="text-[11px] mt-0.5 truncate"
+                        className="text-xs mt-0.5 truncate"
                         style={{ color: 'var(--ailora-text-muted)' }}
                       >
                         {item.mime_type} · {item.snippet || item.artifact_kind}
@@ -322,7 +309,7 @@ export function SearchDialog({
                       <div className="ailora-serif font-medium truncate">{board.title}</div>
                       {board.snippet ? (
                         <div
-                          className="text-[11px] mt-0.5 line-clamp-2"
+                          className="text-xs mt-0.5 line-clamp-2"
                           style={{ color: 'var(--ailora-text-muted)' }}
                         >
                           {board.snippet}
@@ -361,7 +348,7 @@ export function SearchDialog({
                       <div className="ailora-serif font-medium truncate">{goal.title}</div>
                       {goal.snippet ? (
                         <div
-                          className="text-[11px] mt-0.5 truncate"
+                          className="text-xs mt-0.5 truncate"
                           style={{ color: 'var(--ailora-text-muted)' }}
                         >
                           {goal.snippet}
@@ -399,7 +386,7 @@ export function SearchDialog({
                     >
                       <div className="ailora-serif font-medium truncate">{file.name}</div>
                       <div
-                        className="text-[11px] mt-0.5 truncate"
+                        className="text-xs mt-0.5 truncate"
                         style={{ color: 'var(--ailora-text-muted)' }}
                       >
                         {file.path}

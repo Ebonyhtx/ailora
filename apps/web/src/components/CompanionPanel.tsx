@@ -203,9 +203,9 @@ export function CompanionPanel({
           type="button"
           onClick={onClose}
           aria-label={copy.closeLabel}
-          className="icon-btn companion-panel-close min-w-[36px] min-h-[36px]"
+          className="icon-btn companion-panel-close"
         >
-          <X size={17} aria-hidden="true" />
+          <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
         </button>
 
         <div className="companion-portrait-lg">
@@ -226,7 +226,7 @@ export function CompanionPanel({
             data-tooltip={copy.whisperEditPortrait}
             className="companion-edit-pen"
           >
-            <Pencil size={14} aria-hidden="true" />
+            <Pencil size={16} aria-hidden="true" />
           </button>
         </div>
 
@@ -242,7 +242,7 @@ export function CompanionPanel({
           <button
             type="button"
             onClick={onRestoreDefaultAvatar}
-            className="mt-1 rounded-full px-2.5 py-0.5 text-[11px] border-0 bg-transparent cursor-pointer transition-opacity opacity-70 hover:opacity-100"
+            className="mt-1 rounded-full px-2.5 py-0.5 text-xs border-0 bg-transparent cursor-pointer transition-opacity opacity-70 hover:opacity-100"
             style={{ color: 'var(--ailora-text-muted)' }}
           >
             {copy.restoreDefaultAvatar}
@@ -279,7 +279,7 @@ export function CompanionPanel({
                   : 'var(--ailora-text-secondary)',
             }}
           >
-            <Icon size={17} aria-hidden="true" />
+            <Icon size={18} aria-hidden="true" />
           </button>
         ))}
       </div>
@@ -306,7 +306,7 @@ export function CompanionPanel({
                         <button
                           type="button"
                           onClick={() => onInspectRoutine?.(rt.id)}
-                          className="w-full text-left flex items-start gap-2.5 rounded-xl px-3 py-2.5 text-xs border-0 cursor-pointer transition-colors"
+                          className="w-full text-left flex items-start gap-2.5 rounded-xl px-3 py-2.5 text-xs border-0 cursor-pointer "
                           style={{
                             background: 'var(--ailora-surface-elevated)',
                             opacity: isEnabled ? 1 : 0.62,
@@ -314,14 +314,14 @@ export function CompanionPanel({
                         >
                           {isOneShot ? (
                             <Clock
-                              size={14}
+                              size={16}
                               aria-hidden="true"
                               className="shrink-0 mt-0.5"
                               style={{ color: 'var(--ailora-accent-indigo)' }}
                             />
                           ) : (
                             <CalendarClock
-                              size={14}
+                              size={16}
                               aria-hidden="true"
                               className="shrink-0 mt-0.5"
                               style={{ color: 'var(--ailora-accent-amber)' }}
@@ -332,13 +332,13 @@ export function CompanionPanel({
                               {rt.title}
                             </span>
                             <span
-                              className="block text-[11px] leading-snug"
+                              className="block text-xs leading-snug"
                               style={{ color: 'var(--ailora-text-secondary)' }}
                             >
                               {formatCommitmentNextRun(rt.next_run_at, isEnabled, locale, timezone)}
                             </span>
                             <span
-                              className="block text-[11px] leading-snug"
+                              className="block text-xs leading-snug"
                               style={{ color: 'var(--ailora-text-muted)' }}
                             >
                               {formatCommitmentCadence(rt.cron_expr, locale)}
@@ -388,9 +388,9 @@ export function CompanionPanel({
                         style={{ color: 'var(--ailora-text-muted)' }}
                       >
                         {isCollapsed ? (
-                          <ChevronRight size={13} aria-hidden="true" />
+                          <ChevronRight size={16} aria-hidden="true" />
                         ) : (
-                          <ChevronDown size={13} aria-hidden="true" />
+                          <ChevronDown size={16} aria-hidden="true" />
                         )}
                         <span>{bucket.label}</span>
                       </button>
@@ -420,7 +420,7 @@ export function CompanionPanel({
                                 <button
                                   type="button"
                                   onClick={() => onInspectRun(run.id)}
-                                  className="w-full flex items-start justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-xs cursor-pointer border-0 transition-colors"
+                                  className="w-full flex items-start justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-xs cursor-pointer border-0 "
                                   style={{
                                     background: 'var(--ailora-surface-elevated)',
                                     color: 'var(--ailora-text-primary)',
@@ -430,8 +430,8 @@ export function CompanionPanel({
                                     <div className="flex items-center gap-1.5 min-w-0">
                                       {isRunning ? (
                                         <Loader2
-                                          size={11}
-                                          className="animate-spin shrink-0"
+                                          size={16}
+                                          className="animate-spin motion-reduce:animate-none shrink-0"
                                           style={{ color: 'var(--ailora-accent-indigo)' }}
                                           aria-hidden="true"
                                         />
@@ -440,7 +440,7 @@ export function CompanionPanel({
                                     </div>
                                     {subtitle ? (
                                       <div
-                                        className="truncate text-[11px]"
+                                        className="truncate text-xs"
                                         style={{ color: 'var(--ailora-text-muted)' }}
                                       >
                                         {subtitle}
@@ -453,7 +453,7 @@ export function CompanionPanel({
                                   >
                                     {(run.child_run_count ?? 0) > 0 ? (
                                       <span
-                                        className="rounded-full px-1.5 py-0.5 text-[10px]"
+                                        className="rounded-full px-1.5 py-0.5 text-xs"
                                         style={{ background: 'var(--ailora-surface-subtle)' }}
                                       >
                                         +{run.child_run_count}
@@ -512,7 +512,7 @@ export function CompanionPanel({
                       <button
                         type="button"
                         onClick={() => onInspectRequest(req.id)}
-                        className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-xs border-0 cursor-pointer transition-colors"
+                        className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-xs border-0 cursor-pointer "
                         style={{
                           background: 'var(--ailora-surface-elevated)',
                           color: 'var(--ailora-text-primary)',
@@ -522,7 +522,7 @@ export function CompanionPanel({
                           <span className="block truncate font-medium">{req.title}</span>
                           {req.subtitle ? (
                             <span
-                              className="block truncate text-[11px]"
+                              className="block truncate text-xs"
                               style={{ color: 'var(--ailora-text-muted)' }}
                             >
                               {req.subtitle}
@@ -530,17 +530,22 @@ export function CompanionPanel({
                           ) : null}
                         </span>
                         <span className="flex items-center gap-1.5 shrink-0">
-                          <span style={{ color: 'var(--ailora-text-muted)', fontSize: '11px' }}>
+                          <span
+                            style={{
+                              color: 'var(--ailora-text-muted)',
+                              fontSize: 'var(--ailora-text-xs)',
+                            }}
+                          >
                             {formatDeskDate(req.created_at, locale, timezone)}
                           </span>
                           <span
-                            className="rounded-full px-2 py-0.5 text-[11px] font-medium"
+                            className="rounded-full px-2 py-0.5 text-xs font-medium"
                             style={{ background: pillBg, color: pillInk }}
                           >
                             {copy.requestStatus[req.status]}
                           </span>
                           <ChevronRight
-                            size={13}
+                            size={16}
                             aria-hidden="true"
                             style={{ color: 'var(--ailora-text-muted)' }}
                           />
@@ -564,7 +569,7 @@ export function CompanionPanel({
                   key={docKey}
                   type="button"
                   onClick={() => onOpenIdentityDoc(docKey)}
-                  className="w-full text-left rounded-2xl px-4 py-3.5 cursor-pointer transition-all hover:-translate-y-0.5 active:scale-[0.99]"
+                  className="w-full text-left rounded-2xl px-4 py-3.5 cursor-pointer transition-[transform,opacity] hover:-translate-y-0.5 active:scale-[0.99]"
                   style={{
                     background: 'var(--ailora-surface-elevated)',
                     border: '1px solid var(--ailora-border-subtle)',
@@ -620,14 +625,14 @@ export function CompanionPanel({
                     <button
                       type="button"
                       onClick={() => onInspectBrowserSession?.(session.id)}
-                      className="w-full text-left flex items-start gap-2.5 rounded-xl px-3 py-2.5 text-xs border-0 cursor-pointer transition-colors"
+                      className="w-full text-left flex items-start gap-2.5 rounded-xl px-3 py-2.5 text-xs border-0 cursor-pointer "
                       style={{
                         background: 'var(--ailora-surface-elevated)',
                         opacity: session.state === 'closed' ? 0.62 : 1,
                       }}
                     >
                       <Compass
-                        size={14}
+                        size={16}
                         aria-hidden="true"
                         style={{ color: 'var(--ailora-accent-seal)', marginTop: 2 }}
                       />

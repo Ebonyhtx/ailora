@@ -80,9 +80,9 @@ export function TimeField({ value, onChange, ariaLabel, disabled, className }: T
         aria-label={ariaLabel}
         disabled={disabled}
       >
-        <Clock size={14} aria-hidden="true" className="ailora-time-icon" />
+        <Clock size={16} aria-hidden="true" className="ailora-time-icon" />
         <span className="ailora-time-value">{value}</span>
-        <CaretDown size={12} weight="bold" aria-hidden="true" className="ailora-time-caret" />
+        <CaretDown size={16} weight="bold" aria-hidden="true" className="ailora-time-caret" />
       </BasePopover.Trigger>
       <BasePopover.Portal {...(portalContainer ? { container: portalContainer } : {})}>
         <BasePopover.Positioner

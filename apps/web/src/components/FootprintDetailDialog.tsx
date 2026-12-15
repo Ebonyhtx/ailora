@@ -106,7 +106,7 @@ function PlanStepIcon({ status }: { readonly status: PlanStepVisualStatus }) {
           color: 'var(--ailora-accent-indigo)',
         }}
       >
-        <Loader2 size={11} className="animate-spin" aria-hidden="true" />
+        <Loader2 size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
       </span>
     );
   }
@@ -116,7 +116,7 @@ function PlanStepIcon({ status }: { readonly status: PlanStepVisualStatus }) {
         className="inline-flex h-5 w-5 items-center justify-center rounded-full shrink-0"
         style={{ background: 'rgba(179, 69, 59, 0.14)', color: 'var(--ailora-accent-danger)' }}
       >
-        <AlertCircle size={11} aria-hidden="true" />
+        <AlertCircle size={16} aria-hidden="true" />
       </span>
     );
   }
@@ -126,7 +126,7 @@ function PlanStepIcon({ status }: { readonly status: PlanStepVisualStatus }) {
         className="inline-flex h-5 w-5 items-center justify-center rounded-full shrink-0"
         style={{ background: 'rgba(176, 116, 40, 0.15)', color: 'var(--ailora-accent-amber)' }}
       >
-        <AlertCircle size={11} aria-hidden="true" />
+        <AlertCircle size={16} aria-hidden="true" />
       </span>
     );
   }
@@ -136,7 +136,7 @@ function PlanStepIcon({ status }: { readonly status: PlanStepVisualStatus }) {
         className="inline-flex h-5 w-5 items-center justify-center rounded-full shrink-0"
         style={{ background: 'var(--ailora-surface-subtle)', color: 'var(--ailora-text-muted)' }}
       >
-        <CircleSlash size={11} aria-hidden="true" />
+        <CircleSlash size={16} aria-hidden="true" />
       </span>
     );
   }
@@ -161,7 +161,7 @@ function PlanStepIcon({ status }: { readonly status: PlanStepVisualStatus }) {
         color: 'var(--ailora-surface-paper)',
       }}
     >
-      <Check size={11} weight="bold" aria-hidden="true" />
+      <Check size={16} weight="bold" aria-hidden="true" />
     </span>
   );
 }
@@ -183,7 +183,7 @@ function StepTimelineIcon({
           color: 'var(--ailora-accent-indigo)',
         }}
       >
-        <Loader2 size={11} className="animate-spin" aria-hidden="true" />
+        <Loader2 size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
       </span>
     );
   }
@@ -193,7 +193,7 @@ function StepTimelineIcon({
         className="inline-flex h-5 w-5 items-center justify-center rounded-full shrink-0"
         style={{ background: 'rgba(179, 69, 59, 0.14)', color: 'var(--ailora-accent-danger)' }}
       >
-        <AlertCircle size={11} aria-hidden="true" />
+        <AlertCircle size={16} aria-hidden="true" />
       </span>
     );
   }
@@ -229,7 +229,7 @@ function StepTimelineIcon({
           color: 'var(--ailora-surface-paper)',
         }}
       >
-        <Check size={11} weight="bold" aria-hidden="true" />
+        <Check size={16} weight="bold" aria-hidden="true" />
       </span>
     );
   }
@@ -242,7 +242,7 @@ function StepTimelineIcon({
         color: 'var(--ailora-text-secondary)',
       }}
     >
-      <Check size={10} weight="bold" aria-hidden="true" />
+      <Check size={16} weight="bold" aria-hidden="true" />
     </span>
   );
 }
@@ -299,21 +299,21 @@ function EvidenceRow({
         <span className="mt-0.5 shrink-0">
           {running ? (
             <Loader2
-              size={12}
-              className="animate-spin"
+              size={16}
+              className="animate-spin motion-reduce:animate-none"
               style={{ color: 'var(--ailora-accent-indigo)' }}
               aria-hidden="true"
             />
           ) : ok ? (
             <Check
-              size={12}
+              size={16}
               weight="bold"
               style={{ color: 'var(--ailora-accent-sage)' }}
               aria-hidden="true"
             />
           ) : (
             <AlertCircle
-              size={12}
+              size={16}
               style={{
                 color: needsApproval ? 'var(--ailora-accent-amber)' : 'var(--ailora-accent-danger)',
               }}
@@ -324,7 +324,7 @@ function EvidenceRow({
         <span className="min-w-0 flex-1 space-y-0.5">
           <span className="block leading-snug font-medium break-words">{displayNameText}</span>
           <span
-            className="block text-[11px] leading-snug"
+            className="block text-xs leading-snug"
             style={{ color: 'var(--ailora-text-muted)' }}
           >
             {owner} · {statusLabel}
@@ -337,7 +337,11 @@ function EvidenceRow({
           style={{ color: 'var(--ailora-text-muted)' }}
           aria-hidden="true"
         >
-          {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+          {expanded ? (
+            <ChevronDown size={16} aria-hidden="true" />
+          ) : (
+            <ChevronRight size={16} aria-hidden="true" />
+          )}
         </span>
       </button>
       {expanded ? (
@@ -660,7 +664,7 @@ export function FootprintDetailDialog({
           aria-current={isSelected ? 'step' : undefined}
           data-selected={isSelected ? 'true' : 'false'}
           data-status={step.status}
-          className="footprint-plan-btn w-full flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs border-0 cursor-pointer transition-colors"
+          className="footprint-plan-btn w-full flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs border-0 cursor-pointer "
           style={{
             color: 'var(--ailora-text-primary)',
           }}
@@ -671,7 +675,7 @@ export function FootprintDetailDialog({
               {step.title}
             </span>
             <span
-              className="mt-0.5 flex items-center gap-1.5 text-[10.5px]"
+              className="mt-0.5 flex items-center gap-1.5 text-xs"
               style={{ color: 'var(--ailora-text-muted)' }}
             >
               <span>{planStatusLabel(step.status, locale)}</span>
@@ -695,7 +699,7 @@ export function FootprintDetailDialog({
         <button
           type="button"
           onClick={() => setSelectedKey(entry.key)}
-          className="w-full flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs border-0 cursor-pointer transition-colors"
+          className="w-full flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs border-0 cursor-pointer "
           style={{
             background: isSelected ? 'var(--ailora-surface-paper)' : 'transparent',
             color: 'var(--ailora-text-primary)',
@@ -705,21 +709,21 @@ export function FootprintDetailDialog({
           <span className="mt-1 shrink-0">
             {running ? (
               <Loader2
-                size={12}
-                className="animate-spin"
+                size={16}
+                className="animate-spin motion-reduce:animate-none"
                 style={{ color: 'var(--ailora-accent-indigo)' }}
                 aria-hidden="true"
               />
             ) : ok ? (
               <Check
-                size={12}
+                size={16}
                 weight="bold"
                 style={{ color: 'var(--ailora-accent-sage)' }}
                 aria-hidden="true"
               />
             ) : (
               <AlertCircle
-                size={12}
+                size={16}
                 style={{ color: 'var(--ailora-accent-danger)' }}
                 aria-hidden="true"
               />
@@ -755,17 +759,21 @@ export function FootprintDetailDialog({
             <div className="min-w-0 space-y-1.5">
               <div className="flex items-center gap-2 flex-wrap">
                 <span
-                  className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+                  className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium"
                   style={{ background: statusBadge.bg, color: statusBadge.fg }}
                 >
                   {isActive ? (
-                    <Loader2 size={10} className="animate-spin" aria-hidden="true" />
+                    <Loader2
+                      size={16}
+                      className="animate-spin motion-reduce:animate-none"
+                      aria-hidden="true"
+                    />
                   ) : null}
                   {statusBadge.label}
                 </span>
                 {hasPlan && footprint ? (
                   <span
-                    className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px]"
+                    className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs"
                     style={{
                       background: 'var(--ailora-surface-subtle)',
                       color: 'var(--ailora-text-secondary)',
@@ -776,7 +784,7 @@ export function FootprintDetailDialog({
                       : `已做好 ${footprint.plan.done}/${footprint.plan.total} 步`}
                   </span>
                 ) : null}
-                <span className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
+                <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
                   {formatDeskDate(run.updated_at, locale, timezone)}
                 </span>
               </div>
@@ -795,7 +803,7 @@ export function FootprintDetailDialog({
                     color: 'var(--ailora-text-primary)',
                   }}
                 >
-                  <Square size={11} aria-hidden="true" />
+                  <Square size={16} aria-hidden="true" />
                   {copy.composerStop}
                 </button>
               ) : null}
@@ -803,9 +811,9 @@ export function FootprintDetailDialog({
                 type="button"
                 onClick={onClose}
                 aria-label={copy.closeLabel}
-                className="icon-btn min-w-[36px] min-h-[36px]"
+                className="icon-btn"
               >
-                <X size={17} aria-hidden="true" />
+                <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
               </button>
             </div>
           </div>
@@ -826,14 +834,14 @@ export function FootprintDetailDialog({
                     {workerGroups.map((group) => (
                       <div key={group.id} className="space-y-1">
                         <div
-                          className="px-2.5 pt-1.5 text-[11px] font-medium flex items-center justify-between gap-2"
+                          className="px-2.5 pt-1.5 text-xs font-medium flex items-center justify-between gap-2"
                           style={{ color: 'var(--ailora-text-secondary)' }}
                         >
                           <span className="truncate">{group.label}</span>
                           {group.active ? (
                             <Loader2
-                              size={11}
-                              className="animate-spin shrink-0"
+                              size={16}
+                              className="animate-spin motion-reduce:animate-none shrink-0"
                               aria-hidden="true"
                             />
                           ) : null}
@@ -863,7 +871,7 @@ export function FootprintDetailDialog({
                         className="inline-flex h-5 w-5 items-center justify-center rounded-full shrink-0"
                         style={{ background: 'var(--ailora-surface-paper)' }}
                       >
-                        <Minus size={11} aria-hidden="true" />
+                        <Minus size={16} aria-hidden="true" />
                       </span>
                       <span>{isEn ? 'Summary' : '整体摘要'}</span>
                     </button>
@@ -871,7 +879,7 @@ export function FootprintDetailDialog({
                 ) : (
                   <>
                     <div
-                      className="px-2.5 pb-1 text-[11px] font-medium"
+                      className="px-2.5 pb-1 text-xs font-medium"
                       style={{ color: 'var(--ailora-text-muted)' }}
                     >
                       {isEn ? 'Execution record' : '执行记录'}
@@ -917,7 +925,7 @@ export function FootprintDetailDialog({
                                   onClick={() =>
                                     setSelectedKey(isCompleteNode ? 'summary' : `raw:${st.id}`)
                                   }
-                                  className="w-full flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs border-0 cursor-pointer transition-colors"
+                                  className="w-full flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs border-0 cursor-pointer "
                                   style={{
                                     background: isSelected
                                       ? 'var(--ailora-surface-paper)'
@@ -951,12 +959,16 @@ export function FootprintDetailDialog({
                         style={{ borderTop: '1px solid var(--ailora-border-subtle)' }}
                       >
                         <div
-                          className="px-2.5 text-[11px] font-medium flex items-center justify-between gap-2"
+                          className="px-2.5 text-xs font-medium flex items-center justify-between gap-2"
                           style={{ color: 'var(--ailora-text-secondary)' }}
                         >
                           <span>{child.label}</span>
                           {child.run.status === 'running' || child.run.status === 'queued' ? (
-                            <Loader2 size={11} className="animate-spin" aria-hidden="true" />
+                            <Loader2
+                              size={16}
+                              className="animate-spin motion-reduce:animate-none"
+                              aria-hidden="true"
+                            />
                           ) : null}
                         </div>
                         <div className="relative">
@@ -976,7 +988,7 @@ export function FootprintDetailDialog({
                                   <button
                                     type="button"
                                     onClick={() => setSelectedKey(key)}
-                                    className="w-full flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs border-0 cursor-pointer transition-colors"
+                                    className="w-full flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs border-0 cursor-pointer "
                                     style={{
                                       background: isSelected
                                         ? 'var(--ailora-surface-paper)'
@@ -1018,13 +1030,13 @@ export function FootprintDetailDialog({
             >
               <div className="flex items-center justify-between gap-2">
                 <h3 className="ailora-serif text-base font-medium m-0">{rightTitle}</h3>
-                <span className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
+                <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
                   {selectedEntry ? selectedEntry.workerLabel : displayName}
                 </span>
               </div>
 
               {selectedPlanStep ? (
-                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span
                     className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5"
                     style={{
@@ -1123,9 +1135,9 @@ export function FootprintDetailDialog({
                         }}
                       >
                         {d.board_id ? (
-                          <LayoutGrid size={13} aria-hidden="true" />
+                          <LayoutGrid size={16} aria-hidden="true" />
                         ) : (
-                          <FileText size={13} aria-hidden="true" />
+                          <FileText size={16} aria-hidden="true" />
                         )}
                         <span>{d.title}</span>
                       </button>

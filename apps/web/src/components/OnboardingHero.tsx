@@ -307,6 +307,7 @@ export function OnboardingHero({
                   alt="Ailora"
                   width={84}
                   height={84}
+                  decoding="async"
                   className="companion-portrait-media h-full w-full object-cover"
                 />
               </div>
@@ -408,15 +409,15 @@ export function OnboardingHero({
 
                 <div className="onboarding-trust-row">
                   <span>
-                    <ShieldCheck size={14} aria-hidden="true" />
+                    <ShieldCheck size={16} aria-hidden="true" />
                     {isEn ? 'Local-first · no telemetry' : '本地优先 · 无遥测上报'}
                   </span>
                   <span>
-                    <DeviceMobile size={14} aria-hidden="true" />
+                    <DeviceMobile size={16} aria-hidden="true" />
                     {isEn ? 'Add phones later in Settings' : '之后可在设置里添加手机或电脑'}
                   </span>
                   <span>
-                    <Key size={14} aria-hidden="true" />
+                    <Key size={16} aria-hidden="true" />
                     {isEn ? 'Keys stay encrypted' : '密钥加密保存'}
                   </span>
                 </div>
@@ -450,7 +451,7 @@ export function OnboardingHero({
                 {hasLinkedPrefill && !manualPairOpen ? (
                   <div className="onboarding-pair-summary">
                     <span className="onboarding-pair-check" aria-hidden="true">
-                      <CheckCircle size={18} weight="fill" />
+                      <CheckCircle size={18} weight="fill" aria-hidden="true" />
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="onboarding-pair-summary-title">
@@ -477,7 +478,7 @@ export function OnboardingHero({
                       <div className="onboarding-paste-link">
                         <label className="onboarding-field">
                           <span>
-                            <LinkSimple size={13} aria-hidden="true" />
+                            <LinkSimple size={16} aria-hidden="true" />
                             {isEn
                               ? 'Paste the pairing link from the other device'
                               : '粘贴另一台设备生成的配对链接（最省事）'}
@@ -662,7 +663,7 @@ export function OnboardingHero({
 
             {activePreset.needsKey ? (
               <div className="onboarding-hint-row">
-                <Monitor size={14} aria-hidden="true" />
+                <Monitor size={16} aria-hidden="true" />
                 <span>
                   {isEn
                     ? 'The key is stored encrypted on this device and never shown to the model.'

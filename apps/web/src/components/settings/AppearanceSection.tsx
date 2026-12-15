@@ -124,7 +124,7 @@ export function AppearanceSection({
                 <ThemePreview option={opt} />
                 <span className="settings-theme-label">{isEn ? opt.labelEn : opt.labelZh}</span>
                 {active ? (
-                  <Check size={13} className="settings-theme-check" aria-hidden="true" />
+                  <Check size={16} className="settings-theme-check" aria-hidden="true" />
                 ) : null}
               </button>
             );
@@ -227,7 +227,7 @@ export function AppearanceSection({
               }}
               className="settings-btn settings-btn-quiet"
             >
-              <RotateCcw size={13} />
+              <RotateCcw size={16} aria-hidden="true" className="ailora-sig sig-refresh" />
               <span>{isEn ? 'Default' : '恢复默认'}</span>
             </button>
           ) : null}

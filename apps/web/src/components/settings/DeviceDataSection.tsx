@@ -273,13 +273,9 @@ export function DeviceDataSection({
           <button
             type="button"
             onClick={() => void onCreateInvite()}
-            className="ailora-hit inline-flex items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium border-0 cursor-pointer"
-            style={{
-              background: 'var(--ailora-action-bg)',
-              color: 'var(--ailora-action-ink)',
-            }}
+            className="ailora-btn ailora-btn-pine shrink-0 whitespace-nowrap"
           >
-            <QrCode size={14} />
+            <QrCode size={16} aria-hidden="true" />
             <span>{isEn ? 'Pair New Device' : '配对一台新设备'}</span>
           </button>
         </div>
@@ -291,11 +287,19 @@ export function DeviceDataSection({
                 <img
                   src={qrDataUrl}
                   alt={isEn ? 'Device pairing QR code' : '设备配对二维码'}
+                  width={144}
+                  height={144}
+                  loading="lazy"
+                  decoding="async"
                   className="w-36 h-36 rounded-xl bg-white p-1.5 block"
                 />
               ) : (
                 <div className="w-36 h-36 rounded-xl inline-flex items-center justify-center">
-                  <QrCode size={32} style={{ color: 'var(--ailora-text-muted)' }} />
+                  <QrCode
+                    size={24}
+                    style={{ color: 'var(--ailora-text-muted)' }}
+                    aria-hidden="true"
+                  />
                 </div>
               )}
               <div className="device-pair-expiry" data-expired={inviteExpired}>
@@ -338,7 +342,7 @@ export function DeviceDataSection({
                   readOnly
                   value={pairUrl}
                   aria-label={isEn ? 'Pairing link' : '配对链接'}
-                  className="ailora-field flex-1 min-w-0 px-3 py-2 text-[11px]"
+                  className="ailora-field flex-1 min-w-0 px-3 py-2 text-xs"
                   onFocus={(e) => e.currentTarget.select()}
                 />
                 <button
@@ -346,7 +350,11 @@ export function DeviceDataSection({
                   onClick={() => copyText('link', pairUrl)}
                   className="settings-btn settings-btn-quiet settings-btn-small"
                 >
-                  {copiedField === 'link' ? <Check size={12} /> : <Copy size={12} />}
+                  {copiedField === 'link' ? (
+                    <Check size={16} aria-hidden="true" />
+                  ) : (
+                    <Copy size={16} aria-hidden="true" className="ailora-sig sig-copy" />
+                  )}
                   <span>
                     {copiedField === 'link'
                       ? isEn
@@ -387,7 +395,11 @@ export function DeviceDataSection({
                       className="settings-icon-btn"
                       aria-label={isEn ? 'Copy pairing ID' : '复制配对编号'}
                     >
-                      {copiedField === 'invite' ? <Check size={12} /> : <Copy size={12} />}
+                      {copiedField === 'invite' ? (
+                        <Check size={16} aria-hidden="true" />
+                      ) : (
+                        <Copy size={16} aria-hidden="true" className="ailora-sig sig-copy" />
+                      )}
                     </button>
                   </div>
                   <div className="device-pair-manual-row">
@@ -401,7 +413,11 @@ export function DeviceDataSection({
                       className="settings-icon-btn"
                       aria-label={isEn ? 'Copy one-time secret' : '复制一次性口令'}
                     >
-                      {copiedField === 'secret' ? <Check size={12} /> : <Copy size={12} />}
+                      {copiedField === 'secret' ? (
+                        <Check size={16} aria-hidden="true" />
+                      ) : (
+                        <Copy size={16} aria-hidden="true" className="ailora-sig sig-copy" />
+                      )}
                     </button>
                   </div>
                 </div>
@@ -445,7 +461,13 @@ export function DeviceDataSection({
               }}
               className="settings-btn settings-btn-quiet settings-btn-small"
             >
-              {refreshingDevices ? <Loader2 size={12} className="animate-spin" /> : null}
+              {refreshingDevices ? (
+                <Loader2
+                  size={16}
+                  className="animate-spin motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
+              ) : null}
               <span>{isEn ? 'Refresh' : '刷新'}</span>
             </button>
           ) : null}
@@ -508,7 +530,11 @@ export function DeviceDataSection({
                           className="settings-btn settings-btn-danger settings-btn-small"
                         >
                           {revoking ? (
-                            <Loader2 size={12} className="animate-spin" />
+                            <Loader2
+                              size={16}
+                              className="animate-spin motion-reduce:animate-none"
+                              aria-hidden="true"
+                            />
                           ) : (
                             <span>{isEn ? 'Remove' : '确认移除'}</span>
                           )}
@@ -553,7 +579,7 @@ export function DeviceDataSection({
       {/* Selective .zip Backup & Dry-Run Restore */}
       <section className="settings-card space-y-3">
         <div className="flex items-center gap-2 text-sm font-medium">
-          <Archive size={15} />
+          <Archive size={16} aria-hidden="true" />
           <span>{isEn ? 'Selective .zip Backup & Restore' : '选择性备份 (.zip) 与恢复'}</span>
         </div>
         <p className="text-xs leading-relaxed" style={{ color: 'var(--ailora-text-muted)' }}>
@@ -584,7 +610,7 @@ export function DeviceDataSection({
                 </span>
                 {stat ? (
                   <span
-                    className="text-[11px] shrink-0 tabular-nums"
+                    className="text-xs shrink-0 tabular-nums"
                     style={{ color: 'var(--ailora-text-muted)' }}
                   >
                     {stat.count} {isEn ? 'items' : '项'} · {formatBytes(stat.estimated_bytes)}
@@ -606,7 +632,13 @@ export function DeviceDataSection({
               color: 'var(--ailora-action-ink)',
             }}
           >
-            {exporting ? <Loader2 size={13} className="animate-spin" /> : null}
+            {exporting ? (
+              <Loader2
+                size={16}
+                className="animate-spin motion-reduce:animate-none"
+                aria-hidden="true"
+              />
+            ) : null}
             <span>{isEn ? 'Export .zip Backup' : '导出 .zip 备份包'}</span>
           </button>
 
@@ -734,7 +766,7 @@ export function DeviceDataSection({
               type="button"
               ref={resetOpen ? resetCancelRef : undefined}
               onClick={() => setResetOpen((v) => !v)}
-              className="rounded-xl px-3 py-1.5 text-xs border cursor-pointer shrink-0"
+              className="ailora-hit rounded-xl px-3 py-1.5 text-xs border cursor-pointer shrink-0"
               style={{
                 borderColor: 'var(--ailora-border-subtle)',
                 background: 'var(--ailora-surface-paper)',

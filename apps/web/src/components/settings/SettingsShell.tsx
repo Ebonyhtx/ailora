@@ -123,7 +123,11 @@ export function SettingsShell({
           </div>
 
           <label className="settings-search">
-            <MagnifyingGlass size={15} aria-hidden="true" className="settings-search-icon" />
+            <MagnifyingGlass
+              size={16}
+              aria-hidden="true"
+              className="ailora-sig sig-search settings-search-icon"
+            />
             <input
               type="search"
               value={searchQuery}
@@ -191,7 +195,7 @@ export function SettingsShell({
               aria-label={copy.closeLabel}
               className="settings-close-btn"
             >
-              <X size={19} weight="regular" />
+              <X size={20} weight="regular" aria-hidden="true" className="ailora-sig sig-close" />
             </button>
           </header>
 

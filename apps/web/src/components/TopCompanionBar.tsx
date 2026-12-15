@@ -244,10 +244,10 @@ export function TopCompanionBar({
                 data-tooltip={displayName || 'Ailora'}
                 className="icon-btn ribbon-mini-portrait p-0 overflow-hidden shrink-0"
                 style={{
-                  width: 36,
-                  height: 36,
-                  minWidth: 36,
-                  minHeight: 36,
+                  width: 44,
+                  height: 44,
+                  minWidth: 44,
+                  minHeight: 44,
                   background: 'var(--ailora-surface-paper)',
                   border: '1px solid var(--ailora-border-subtle)',
                 }}
@@ -257,7 +257,7 @@ export function TopCompanionBar({
                   liveVideoEnabled={liveVideoEnabled}
                   presetId={presetId}
                   avatarConfig={avatarConfig}
-                  sizePx={36}
+                  sizePx={44}
                   alt={displayName}
                 />
               </button>
@@ -272,7 +272,7 @@ export function TopCompanionBar({
               aria-expanded={workspaceView === 'dialogue' ? branchMenuOpen : undefined}
               onClick={handleDialogueButtonClick}
             >
-              <MessageCircle size={17} aria-hidden="true" />
+              <MessageCircle size={18} aria-hidden="true" />
             </button>
 
             <button
@@ -286,7 +286,7 @@ export function TopCompanionBar({
                 onOpenWatch();
               }}
             >
-              <Compass size={17} aria-hidden="true" />
+              <Compass size={18} aria-hidden="true" />
             </button>
 
             <button
@@ -300,7 +300,7 @@ export function TopCompanionBar({
                 onOpenCollection();
               }}
             >
-              <Bookmark size={17} aria-hidden="true" />
+              <Bookmark size={18} aria-hidden="true" className="ailora-sig sig-bookmark" />
             </button>
 
             {pinnedBoards.length > 0 ? (
@@ -322,7 +322,7 @@ export function TopCompanionBar({
                     onOpenBoard(board.id);
                   }}
                 >
-                  <BoardIcon size={17} aria-hidden="true" />
+                  <BoardIcon size={18} aria-hidden="true" />
                 </button>
               );
             })}
@@ -339,7 +339,7 @@ export function TopCompanionBar({
                 onWhisperCreateApp();
               }}
             >
-              <Plus size={18} aria-hidden="true" />
+              <Plus size={18} aria-hidden="true" className="ailora-sig sig-plus" />
             </button>
 
             {workspaceView === 'dialogue' && !companionPanelOpen ? (
@@ -438,12 +438,8 @@ export function TopCompanionBar({
                                 color: 'var(--ailora-text-primary)',
                               }}
                             />
-                            <button
-                              type="submit"
-                              className="icon-btn min-w-[32px] min-h-[32px]"
-                              aria-label={copy.docSaveBtn}
-                            >
-                              <Check size={14} aria-hidden="true" />
+                            <button type="submit" className="icon-btn" aria-label={copy.docSaveBtn}>
+                              <Check size={16} aria-hidden="true" />
                             </button>
                           </form>
                         ) : isConfirmingDel ? (
@@ -489,7 +485,7 @@ export function TopCompanionBar({
                             >
                               {br.pinned === 1 ? (
                                 <Pin
-                                  size={11}
+                                  size={16}
                                   aria-hidden="true"
                                   style={{ color: 'var(--ailora-accent-seal)' }}
                                 />
@@ -502,12 +498,12 @@ export function TopCompanionBar({
                                 aria-label={br.pinned === 1 ? copy.branchUnpin : copy.branchPin}
                                 data-tooltip={br.pinned === 1 ? copy.branchUnpin : copy.branchPin}
                                 onClick={() => void onTogglePinBranch(br.id, br.pinned !== 1)}
-                                className="icon-btn min-w-[30px] min-h-[30px]"
+                                className="icon-btn"
                               >
                                 {br.pinned === 1 ? (
-                                  <PinOff size={13} aria-hidden="true" />
+                                  <PinOff size={16} aria-hidden="true" />
                                 ) : (
-                                  <Pin size={13} aria-hidden="true" />
+                                  <Pin size={16} aria-hidden="true" />
                                 )}
                               </button>
                               <button
@@ -518,27 +514,31 @@ export function TopCompanionBar({
                                   setEditingBranchId(br.id);
                                   setEditingTitle(br.title);
                                 }}
-                                className="icon-btn min-w-[30px] min-h-[30px]"
+                                className="icon-btn"
                               >
-                                <Pencil size={13} aria-hidden="true" />
+                                <Pencil size={16} aria-hidden="true" />
                               </button>
                               <button
                                 type="button"
                                 aria-label={copy.branchArchive}
                                 data-tooltip={copy.branchArchive}
                                 onClick={() => void onToggleArchiveBranch(br.id, true)}
-                                className="icon-btn min-w-[30px] min-h-[30px]"
+                                className="icon-btn"
                               >
-                                <Archive size={13} aria-hidden="true" />
+                                <Archive size={16} aria-hidden="true" />
                               </button>
                               <button
                                 type="button"
                                 aria-label={copy.branchDelete}
                                 data-tooltip={copy.branchDelete}
                                 onClick={() => setConfirmDeleteId(br.id)}
-                                className="icon-btn min-w-[30px] min-h-[30px]"
+                                className="icon-btn"
                               >
-                                <Trash2 size={13} aria-hidden="true" />
+                                <Trash2
+                                  size={16}
+                                  aria-hidden="true"
+                                  className="ailora-sig sig-trash"
+                                />
                               </button>
                             </div>
                           </div>
@@ -554,13 +554,9 @@ export function TopCompanionBar({
                 type="button"
                 disabled={creatingBranch}
                 onClick={() => void handleCreateBranch()}
-                className="w-full flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium border-0 cursor-pointer transition-opacity disabled:opacity-50"
-                style={{
-                  background: 'var(--ailora-accent-ink)',
-                  color: 'var(--ailora-user-bubble-ink)',
-                }}
+                className="ailora-btn ailora-btn-pine ailora-btn-sm w-full"
               >
-                <Plus size={14} aria-hidden="true" />
+                <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
                 <span>{copy.branchCreateBtn}</span>
               </button>
 
@@ -597,18 +593,22 @@ export function TopCompanionBar({
                               aria-label={copy.branchRestore}
                               data-tooltip={copy.branchRestore}
                               onClick={() => void onToggleArchiveBranch(ab.id, false)}
-                              className="icon-btn min-w-[28px] min-h-[28px]"
+                              className="icon-btn"
                             >
-                              <ArchiveRestore size={13} aria-hidden="true" />
+                              <ArchiveRestore size={16} aria-hidden="true" />
                             </button>
                             <button
                               type="button"
                               aria-label={copy.branchDelete}
                               data-tooltip={copy.branchDelete}
                               onClick={() => void onDeleteBranch(ab.id)}
-                              className="icon-btn min-w-[28px] min-h-[28px]"
+                              className="icon-btn"
                             >
-                              <Trash2 size={13} aria-hidden="true" />
+                              <Trash2
+                                size={16}
+                                aria-hidden="true"
+                                className="ailora-sig sig-trash"
+                              />
                             </button>
                           </div>
                         </li>
@@ -631,7 +631,7 @@ export function TopCompanionBar({
           data-tooltip={copy.navSearch}
           onClick={onOpenSearch}
         >
-          <Search size={17} aria-hidden="true" />
+          <Search size={18} aria-hidden="true" className="ailora-sig sig-search" />
         </button>
         <button
           type="button"
@@ -640,7 +640,7 @@ export function TopCompanionBar({
           data-tooltip={copy.navSettings}
           onClick={onOpenSettings}
         >
-          <Settings size={17} aria-hidden="true" />
+          <Settings size={18} aria-hidden="true" className="ailora-sig sig-gear" />
         </button>
       </div>
     </>

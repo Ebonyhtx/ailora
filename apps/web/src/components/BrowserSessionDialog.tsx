@@ -66,13 +66,13 @@ export function BrowserSessionDialog({
           >
             <div className="min-w-0 space-y-1">
               <span
-                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium"
                 style={{
                   background: 'var(--ailora-surface-subtle)',
                   color: 'var(--ailora-text-secondary)',
                 }}
               >
-                <Compass size={12} aria-hidden="true" />
+                <Compass size={16} aria-hidden="true" />
                 {sessionStateLabel(session, copy)}
               </span>
               <h2 className="ailora-serif text-lg font-medium m-0 break-words">{title}</h2>
@@ -84,9 +84,9 @@ export function BrowserSessionDialog({
               type="button"
               onClick={onClose}
               aria-label={copy.closeLabel}
-              className="icon-btn min-w-[36px] min-h-[36px] shrink-0"
+              className="icon-btn shrink-0"
             >
-              <X size={17} aria-hidden="true" />
+              <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
             </button>
           </div>
 
@@ -95,6 +95,10 @@ export function BrowserSessionDialog({
               <img
                 src={`/api/browser/sessions/${encodeURIComponent(session.id)}/screenshot?t=${encodeURIComponent(session.updated_at)}`}
                 alt={title}
+                width={1280}
+                height={800}
+                loading="lazy"
+                decoding="async"
                 className="w-full rounded-2xl border"
                 style={{ borderColor: 'var(--ailora-border-subtle)' }}
               />
@@ -126,7 +130,7 @@ export function BrowserSessionDialog({
                   }}
                   onClick={() => onAction(session.id, 'handback')}
                 >
-                  <Play size={14} aria-hidden="true" />
+                  <Play size={16} aria-hidden="true" />
                   {copy.browserHandback}
                 </button>
               ) : (
@@ -140,7 +144,7 @@ export function BrowserSessionDialog({
                   }}
                   onClick={() => onAction(session.id, 'takeover')}
                 >
-                  <Hand size={14} aria-hidden="true" />
+                  <Hand size={16} aria-hidden="true" />
                   {copy.browserTakeover}
                 </button>
               )}
@@ -156,7 +160,7 @@ export function BrowserSessionDialog({
                   }}
                   onClick={() => onAction(session.id, 'stop')}
                 >
-                  <Square size={13} aria-hidden="true" />
+                  <Square size={16} aria-hidden="true" />
                   {copy.browserStop}
                 </button>
               )}

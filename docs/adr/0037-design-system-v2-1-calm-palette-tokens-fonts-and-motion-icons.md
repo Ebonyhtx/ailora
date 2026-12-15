@@ -45,7 +45,7 @@ The Design System v2 audit found several user-visible rough edges behind the fou
 
 - Keep Phosphor (`@phosphor-icons/react`) as the single icon family. For high-intent touchpoints (send, copy→check, bookmark, search, settings, create/close, trash, mic, refresh, lock/eye, sparkle), adopt a selective signature motion layer with spring overshoot, part separation, stamp/ink-drop choreography, and state-linked transforms.
 - Reference MIT open-source Phosphor motion recipes (e.g. `ln-dev7/icons-animated`, `smammar100/Iconimate`) only as copy-in inspiration or adapted components with license notices; do not add a second icon family, auto-loop motion, or a new runtime dependency in this ADR. Any copied source must keep MIT notices in `THIRD_PARTY_NOTICES` and be verified against Motion 15 public APIs.
-- All icon motion must respect `prefers-reduced-motion`, preserve 44×44px hit targets, never auto-play, and keep initial JS within the 250KB gzip budget (CSS/WAAPI for initial chrome; Motion stays in lazy chunks where possible).
+- All icon motion must respect `prefers-reduced-motion`, preserve 44×44px hit targets, and never auto-play. The 250KB gzip initial JS budget remains the W4 target: the W1 build measures 256KB gzip (~6KB over), which `audit-ui` reports honestly as `buildBudget` FAIL until lazy-splitting lands (signature motion itself is CSS-only, no new runtime dependency).
 
 ### 6. Cascade layering, Tailwind theme bridge, z-index scale & UI audit
 
@@ -59,4 +59,4 @@ The Design System v2 audit found several user-visible rough edges behind the fou
 - First paint applies the resolved theme without a light flash, and palette edits require changing one JSON file plus regenerating.
 - Variable Noto Serif SC removes roughly 3.5MB of duplicate font payload and hundreds of `@font-face` declarations.
 - Motion durations have one source of truth; existing components keep working through the `--ailora-motion-*` aliases.
-- Signature icon motion remains a follow-up implementation wave (W1) under the approved Phosphor family; adding any copied third-party icon component requires updating `THIRD_PARTY_NOTICES.md` and re-running the full visual and bundle gates.
+- W1 implements signature icon motion as a dependency-free `.ailora-sig` CSS layer over existing Phosphor SVGs (one-shot hover/focus/active and confirmed-state recipes, no auto-loop, disabled at 0ms/removed under `prefers-reduced-motion`), alongside the 16/18/20/24 optical size contract, `aria-hidden`/label discipline, semantic button variants, GPU-only transitions and media loading attributes. `scripts/audit-ui.mjs` now also fails on visible icons under 16px, non-GPU CSS transitions and broken reduced-motion signature behavior. The current initial JS bundle is 256KB gzip against the 250KB budget; `buildBudget` remains an honest W4 gap. No third-party icon source was copied, so `THIRD_PARTY_NOTICES.md` is unchanged.

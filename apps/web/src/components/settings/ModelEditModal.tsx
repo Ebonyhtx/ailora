@@ -544,10 +544,9 @@ export function ModelEditModal({
             type="button"
             onClick={onClose}
             aria-label={isEn ? 'Close' : '关闭'}
-            className="rounded-full p-1.5 border-0 bg-transparent cursor-pointer"
-            style={{ color: 'var(--ailora-text-muted)' }}
+            className="icon-btn shrink-0"
           >
-            <X size={16} />
+            <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
           </button>
         </div>
 
@@ -890,7 +889,11 @@ export function ModelEditModal({
               onClick={() => setAdvancedOpen((v) => !v)}
               className="model-edit-advanced-toggle"
             >
-              {advancedOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              {advancedOpen ? (
+                <ChevronDown size={16} aria-hidden="true" />
+              ) : (
+                <ChevronRight size={16} aria-hidden="true" />
+              )}
               <span className="model-edit-advanced-label">
                 {isEn ? 'Advanced Configuration' : '高级配置'}
               </span>
@@ -911,12 +914,13 @@ export function ModelEditModal({
                       data-checked="true"
                       className="ailora-check-chip"
                     >
-                      <Check size={12} aria-hidden="true" />
+                      <Check size={16} aria-hidden="true" />
                       <span>{isEn ? 'Text' : '文本'}</span>
                       <Lock
-                        size={11}
+                        size={16}
                         aria-hidden="true"
                         style={{ color: 'var(--ailora-text-muted)' }}
+                        className="ailora-sig sig-lock"
                       />
                     </button>
                     {(
@@ -954,7 +958,7 @@ export function ModelEditModal({
                         }}
                         className="ailora-check-chip"
                       >
-                        {item.val ? <Check size={12} aria-hidden="true" /> : null}
+                        {item.val ? <Check size={16} aria-hidden="true" /> : null}
                         <span>{item.label}</span>
                       </button>
                     ))}
@@ -1001,7 +1005,7 @@ export function ModelEditModal({
                         }}
                         className="ailora-check-chip"
                       >
-                        {cap.val ? <Check size={12} aria-hidden="true" /> : null}
+                        {cap.val ? <Check size={16} aria-hidden="true" /> : null}
                         <span>{cap.label}</span>
                       </button>
                     ))}
@@ -1015,14 +1019,14 @@ export function ModelEditModal({
                       {isEn ? 'Reasoning Levels (Low to High)' : '推理等级（从低到高）'}
                     </span>
                     {reasoningLevels.length > 0 ? (
-                      <span className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
+                      <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
                         {isEn ? `Default: ${reasoningEffort}` : `默认选中：${reasoningEffort}`}
                       </span>
                     ) : null}
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {reasoningLevels.length === 0 ? (
-                      <span className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
+                      <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
                         {isEn
                           ? 'No reasoning levels (non-thinking model)'
                           : '无独立推理档位（常规模型）'}
@@ -1058,10 +1062,10 @@ export function ModelEditModal({
                                     setReasoningEffort(nextLevels[0] ?? 'default');
                                   }
                                 }}
-                                className="border-0 bg-transparent p-0 ml-0.5 cursor-pointer"
+                                className="chip-remove-btn"
                                 style={{ color: 'var(--ailora-text-muted)' }}
                               >
-                                <X size={10} />
+                                <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
                               </button>
                             ) : null}
                           </span>
@@ -1077,7 +1081,7 @@ export function ModelEditModal({
                           onClick={() => setShowAddLevelMenu((v) => !v)}
                           className="ailora-check-chip"
                         >
-                          <Plus size={12} />
+                          <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
                         </button>
                         {showAddLevelMenu ? (
                           <div
@@ -1096,7 +1100,7 @@ export function ModelEditModal({
                                   setReasoningLevels((prev) => [...prev, lvl]);
                                   setShowAddLevelMenu(false);
                                 }}
-                                className="rounded-lg px-2 py-1 text-[11px] border-0 cursor-pointer"
+                                className="rounded-lg px-2 py-1 text-xs border-0 cursor-pointer"
                                 style={{
                                   background: 'var(--ailora-surface-elevated)',
                                   color: 'var(--ailora-text-primary)',
@@ -1126,7 +1130,7 @@ export function ModelEditModal({
                       setReasoningParamMap(e.target.value);
                     }}
                     spellCheck={false}
-                    className="ailora-field ailora-panel-scroll h-[126px] min-h-[126px] w-full resize-y px-3.5 py-2 text-[11px] font-mono leading-[18px] disabled:opacity-75"
+                    className="ailora-field ailora-panel-scroll h-[126px] min-h-[126px] w-full resize-y px-3.5 py-2 text-xs font-mono leading-[18px] disabled:opacity-75"
                   />
                 </label>
               </div>
@@ -1201,7 +1205,13 @@ export function ModelEditModal({
                   color: 'var(--ailora-text-primary)',
                 }}
               >
-                {testing ? <Loader2 size={12} className="animate-spin" /> : null}
+                {testing ? (
+                  <Loader2
+                    size={16}
+                    className="animate-spin motion-reduce:animate-none"
+                    aria-hidden="true"
+                  />
+                ) : null}
                 <span>{isEn ? 'Test' : '测试连通'}</span>
               </button>
             ) : null}
