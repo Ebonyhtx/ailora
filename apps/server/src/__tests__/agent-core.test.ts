@@ -1244,6 +1244,9 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       '给你做好应用了。',
       '我帮你写好文章。',
       '给你做好应用。',
+      '已经帮你写好了呢。',
+      '已经帮你做好了吧。',
+      '已经帮你写好了吧！',
     ]) {
       expect(findUnbackedCompletionClaims(claim, []).suspicious, claim).toBe(true);
     }
@@ -1254,6 +1257,8 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       '文章做好了没有？',
       '文章做好了嘛？',
       '文章做好了吗。',
+      '文章做好了呢？',
+      '文章做好了吧？',
     ]) {
       expect(findUnbackedCompletionClaims(question, []).suspicious, question).toBe(false);
     }

@@ -46,5 +46,14 @@ describe('apps/server loadServerConfig', () => {
     expect(normalized?.https_proxy).toBe('http://172.27.80.1:17897');
     expect(normalized?.NO_PROXY).toBe('api.deepseek.com,localhost,127.0.0.1,::1');
     expect(normalized?.no_proxy).toBe('api.deepseek.com,localhost,127.0.0.1,::1');
+
+    const lowercaseFallback = normalizeProxyEnvironment({
+      HTTPS_PROXY: '   ',
+      https_proxy: 'http://127.0.0.1:7897',
+      NO_PROXY: '',
+      no_proxy: 'api.example.com',
+    });
+    expect(lowercaseFallback?.HTTPS_PROXY).toBe('http://127.0.0.1:7897');
+    expect(lowercaseFallback?.NO_PROXY).toBe('api.example.com,localhost,127.0.0.1,::1');
   });
 });

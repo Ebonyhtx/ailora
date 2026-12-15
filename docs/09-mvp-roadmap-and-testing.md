@@ -49,7 +49,7 @@
 | E2E smoke (13/13) + workspace test suites | shipped | `scripts/e2e-live.mjs`, `**/__tests__` |
 
 ### 1.3 Tests
-- Server: 25 suites / 212 tests (`apps/server/src/__tests__/`, including `browser-verify.test.ts`, `longhorizon-modules.test.ts`, `skills-runtime-auth.test.ts`, `wave6-preapprovals.test.ts`, `wave5-browser-hardening.test.ts`, plus 2026-12-16 audit regressions in `interaction.test.ts` and `audit-hardening.test.ts`).
+- Server: 25 suites / 213 tests (`apps/server/src/__tests__/`, including `browser-verify.test.ts`, `longhorizon-modules.test.ts`, `skills-runtime-auth.test.ts`, `wave6-preapprovals.test.ts`, `wave5-browser-hardening.test.ts`, plus 2026-12-16 audit regressions in `interaction.test.ts` and `audit-hardening.test.ts`).
 - Web: 3 suites / 39 tests (`apps/web/src/__tests__/web.test.tsx`, `errors.test.ts`, `memory-autonomy.test.tsx`).
 - Packages + broker: core tests; broker 2 suites including 1 Docker-gated `node --version` integration test skipped when no daemon/image.
 - E2E: `node scripts/e2e-live.mjs --mode=smoke` (S01–S13, includes mobile `390×844`). S13 covers Watch archive/unarchive + delete-pause routine lifecycle; S10 asserts Settings capability switches only and no legacy approval history/command rows.

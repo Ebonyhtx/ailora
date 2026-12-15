@@ -657,6 +657,357 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
     }
   });
 
+  it('fails over async provider stream error parts with tools/onStepFinish and enforces activity guards', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const tv = createTempVault();
+    try {
+      runMigrations(db);
+      const usage = {
+        inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+        outputTokens: { total: 5, text: 5, reasoning: 0 },
+      };
+      const makeCatalog = (tag: string): TierCatalog => ({
+        balanced: [
+          {
+            provider: 'openai_compatible',
+            apiProtocol: 'openai_chat',
+            modelId: `primary-${tag}`,
+            credentialHandle: `cred://primary-${tag}`,
+            baseUrl: `https://primary-${tag}.example.com/v1`,
+            inputCostPer1M: 1,
+            outputCostPer1M: 2,
+          },
+          {
+            provider: 'openai_compatible',
+            apiProtocol: 'openai_chat',
+            modelId: `backup-${tag}`,
+            credentialHandle: `cred://backup-${tag}`,
+            baseUrl: `https://backup-${tag}.example.com/v4`,
+            inputCostPer1M: 1,
+            outputCostPer1M: 2,
+          },
+        ],
+      });
+      const toolSet = {
+        echo: tool({
+          description: 'Echo',
+          inputSchema: jsonSchema({
+            type: 'object',
+            properties: { msg: { type: 'string' } },
+            required: ['msg'],
+          }),
+          execute: async () => ({ ok: true }),
+        }),
+      };
+
+      for (const status of [402, 401] as const) {
+        let primaryCalls = 0;
+        let backupCalls = 0;
+        const gateway = new ModelGateway({
+          db,
+          vault: tv.vault,
+          catalog: makeCatalog(`err-${status}`),
+          baseBackoffMs: 1,
+          maxAttemptsPerRoute: 2,
+          resolveLanguageModel: (route) => {
+            if (route.modelId.startsWith('primary-')) {
+              return new MockLanguageModelV4({
+                doStream: async () => {
+                  primaryCalls += 1;
+                  return {
+                    stream: simulateReadableStream({
+                      chunks: [
+                        {
+                          type: 'error',
+                          error: new APICallError({
+                            message: status === 402 ? 'insufficient balance' : 'invalid api key',
+                            url: 'https://primary.example.com/v1/chat/completions',
+                            requestBodyValues: {},
+                            statusCode: status,
+                            isRetryable: false,
+                          }),
+                        },
+                      ],
+                    }),
+                  };
+                },
+              });
+            }
+            return new MockLanguageModelV4({
+              doStream: async () => {
+                backupCalls += 1;
+                return {
+                  stream: simulateReadableStream({
+                    chunks: [
+                      { type: 'text-start', id: 'bk' },
+                      { type: 'text-delta', id: 'bk', delta: `备用线路 ${status}` },
+                      { type: 'text-end', id: 'bk' },
+                      {
+                        type: 'finish',
+                        finishReason: { unified: 'stop', raw: 'stop' },
+                        usage,
+                      },
+                    ],
+                  }),
+                };
+              },
+            });
+          },
+        });
+        const handle = await gateway.streamText({
+          tier: 'balanced',
+          plane: 'interaction',
+          traceId: `tr-async-err-${status}`,
+          prompt: 'hello',
+          tools: toolSet,
+          onStepFinish: () => {},
+        });
+        let streamed = '';
+        for await (const delta of handle.textStream) streamed += delta;
+        const finalized = await handle.finalize();
+        expect(streamed, `status ${status}`).toBe(`备用线路 ${status}`);
+        expect(finalized.model, `status ${status}`).toBe(`backup-err-${status}`);
+        expect(primaryCalls, `status ${status}`).toBe(1);
+        expect(backupCalls, `status ${status}`).toBe(1);
+      }
+
+      // A pre-output 400 rejected-field error still retries the same route after field stripping,
+      // even when the interaction path passes tools and onStepFinish.
+      let primary400Calls = 0;
+      let backup400Calls = 0;
+      const gateway400 = new ModelGateway({
+        db,
+        vault: tv.vault,
+        catalog: makeCatalog('400'),
+        baseBackoffMs: 1,
+        maxAttemptsPerRoute: 2,
+        resolveLanguageModel: (route) => {
+          if (route.modelId.startsWith('primary-')) {
+            return new MockLanguageModelV4({
+              doStream: async () => {
+                primary400Calls += 1;
+                if (primary400Calls === 1) {
+                  return {
+                    stream: simulateReadableStream({
+                      chunks: [
+                        {
+                          type: 'error',
+                          error: new APICallError({
+                            message:
+                              'Unsupported parameter: reasoning_effort is not supported with this model',
+                            url: 'https://primary-400.example.com/v1/chat/completions',
+                            requestBodyValues: {},
+                            statusCode: 400,
+                            isRetryable: false,
+                          }),
+                        },
+                      ],
+                    }),
+                  };
+                }
+                return {
+                  stream: simulateReadableStream({
+                    chunks: [
+                      { type: 'text-start', id: 'p1' },
+                      { type: 'text-delta', id: 'p1', delta: '字段已修正' },
+                      { type: 'text-end', id: 'p1' },
+                      {
+                        type: 'finish',
+                        finishReason: { unified: 'stop', raw: 'stop' },
+                        usage,
+                      },
+                    ],
+                  }),
+                };
+              },
+            });
+          }
+          return new MockLanguageModelV4({
+            doStream: async () => {
+              backup400Calls += 1;
+              return { stream: simulateReadableStream({ chunks: [] }) };
+            },
+          });
+        },
+      });
+      const handle400 = await gateway400.streamText({
+        tier: 'balanced',
+        plane: 'interaction',
+        traceId: 'tr-async-400',
+        prompt: 'hello',
+        tools: toolSet,
+        onStepFinish: () => {},
+      });
+      let streamed400 = '';
+      for await (const delta of handle400.textStream) streamed400 += delta;
+      await handle400.finalize();
+      expect(streamed400).toBe('字段已修正');
+      expect(primary400Calls).toBe(2);
+      expect(backup400Calls).toBe(0);
+
+      // No failover once visible text has been emitted.
+      let textPrimaryCalls = 0;
+      let textBackupCalls = 0;
+      const textGateway = new ModelGateway({
+        db,
+        vault: tv.vault,
+        catalog: makeCatalog('text'),
+        baseBackoffMs: 1,
+        maxAttemptsPerRoute: 2,
+        resolveLanguageModel: (route) => {
+          if (route.modelId.startsWith('primary-')) {
+            return new MockLanguageModelV4({
+              doStream: async () => {
+                textPrimaryCalls += 1;
+                return {
+                  stream: simulateReadableStream({
+                    chunks: [
+                      { type: 'text-start', id: 'p2' },
+                      { type: 'text-delta', id: 'p2', delta: '已经开始输出' },
+                      {
+                        type: 'error',
+                        error: new APICallError({
+                          message: 'insufficient balance',
+                          url: 'https://primary-text.example.com/v1/chat/completions',
+                          requestBodyValues: {},
+                          statusCode: 402,
+                          isRetryable: false,
+                        }),
+                      },
+                    ],
+                  }),
+                };
+              },
+            });
+          }
+          return new MockLanguageModelV4({
+            doStream: async () => {
+              textBackupCalls += 1;
+              return { stream: simulateReadableStream({ chunks: [] }) };
+            },
+          });
+        },
+      });
+      const textHandle = await textGateway.streamText({
+        tier: 'balanced',
+        plane: 'interaction',
+        traceId: 'tr-async-text',
+        prompt: 'hello',
+        tools: toolSet,
+        onStepFinish: () => {},
+      });
+      let emittedText = '';
+      let textFailed = false;
+      try {
+        for await (const delta of textHandle.textStream) emittedText += delta;
+      } catch {
+        textFailed = true;
+      }
+      expect(textFailed).toBe(true);
+      expect(emittedText).toContain('已经开始输出');
+      expect(textPrimaryCalls).toBe(1);
+      expect(textBackupCalls).toBe(0);
+
+      // No failover after tool execution has started/completed.
+      let toolPrimaryCalls = 0;
+      let toolBackupCalls = 0;
+      let toolRuns = 0;
+      const toolGateway = new ModelGateway({
+        db,
+        vault: tv.vault,
+        catalog: makeCatalog('tool'),
+        baseBackoffMs: 1,
+        maxAttemptsPerRoute: 2,
+        resolveLanguageModel: (route) => {
+          if (route.modelId.startsWith('primary-')) {
+            return new MockLanguageModelV4({
+              doStream: async () => {
+                toolPrimaryCalls += 1;
+                if (toolPrimaryCalls === 1) {
+                  return {
+                    stream: simulateReadableStream({
+                      chunks: [
+                        {
+                          type: 'tool-call',
+                          toolCallId: 'tc_echo',
+                          toolName: 'echo',
+                          input: JSON.stringify({ msg: 'hi' }),
+                        },
+                        {
+                          type: 'finish',
+                          finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+                          usage,
+                        },
+                      ],
+                    }),
+                  };
+                }
+                return {
+                  stream: simulateReadableStream({
+                    chunks: [
+                      {
+                        type: 'error',
+                        error: new APICallError({
+                          message: 'invalid api key',
+                          url: 'https://primary-tool.example.com/v1/chat/completions',
+                          requestBodyValues: {},
+                          statusCode: 401,
+                          isRetryable: false,
+                        }),
+                      },
+                    ],
+                  }),
+                };
+              },
+            });
+          }
+          return new MockLanguageModelV4({
+            doStream: async () => {
+              toolBackupCalls += 1;
+              return { stream: simulateReadableStream({ chunks: [] }) };
+            },
+          });
+        },
+      });
+      const toolHandle = await toolGateway.streamText({
+        tier: 'balanced',
+        plane: 'interaction',
+        traceId: 'tr-async-tool',
+        prompt: 'hello',
+        tools: {
+          echo: tool({
+            description: 'Echo',
+            inputSchema: jsonSchema({
+              type: 'object',
+              properties: { msg: { type: 'string' } },
+              required: ['msg'],
+            }),
+            execute: async () => {
+              toolRuns += 1;
+              return { ok: true };
+            },
+          }),
+        },
+        onStepFinish: () => {},
+      });
+      let toolStreamed = '';
+      let toolFailed = false;
+      try {
+        for await (const delta of toolHandle.textStream) toolStreamed += delta;
+      } catch {
+        toolFailed = true;
+      }
+      expect(toolStreamed).toBe('');
+      expect(toolFailed).toBe(true);
+      expect(toolRuns).toBe(1);
+      expect(toolPrimaryCalls).toBe(2);
+      expect(toolBackupCalls).toBe(0);
+    } finally {
+      tv.cleanup();
+      db.close();
+    }
+  });
+
   it('enforces SSRF protection on custom openai_compatible baseUrl endpoints', async () => {
     const tv = createTempVault();
     try {

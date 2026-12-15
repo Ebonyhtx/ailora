@@ -101,7 +101,7 @@ node scripts/e2e-live.mjs --mode=smoke   # 13/13，0 console/page errors
 - Node 24 LTS（仓库锁定 `.nvmrc`），pnpm 10。
 - 数据库是 `node:sqlite` + FTS5；没有 Postgres/Redis/外部向量库。
 - `pnpm dev` 起开发服务；E2E 会自起隔离实例，不需要手工造数据。
-- 当前测试基线：server 25 suites / 212 tests，web 3 suites / 39 tests，core 4 tests，protocol 9 tests，design-tokens 5 tests，model-option-map 2 suites / 11 tests，broker 2 files（11 passed + 1 个需本机 Docker daemon 的集成测试，缺环境时 skip），`pnpm eval` 18/18，`pnpm verify` 全绿，E2E 13/13，真实模型连续验收 A01–A17。
+- 当前测试基线：server 25 suites / 213 tests，web 3 suites / 39 tests，core 4 tests，protocol 9 tests，design-tokens 5 tests，model-option-map 2 suites / 11 tests，broker 2 files（11 passed + 1 个需本机 Docker daemon 的集成测试，缺环境时 skip），`pnpm eval` 18/18，`pnpm verify` 全绿，E2E 13/13，真实模型连续验收 A01–A17。
 
 ---
 

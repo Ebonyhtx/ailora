@@ -13,12 +13,22 @@ export interface OutboundProxySetup {
  * Local loopback destinations are always bypassed so the core can keep talking to the
  * sandbox broker, local sidecars and mock servers even when an HTTP(S) proxy is configured.
  */
+function firstNonEmpty(values: ReadonlyArray<string | undefined>): string {
+  for (const value of values) {
+    const trimmed = value?.trim() ?? '';
+    if (trimmed) return trimmed;
+  }
+  return '';
+}
+
 export function normalizeProxyEnvironment(env: ProxyEnvironment): ProxyEnvironment | null {
-  const httpProxy = (env.HTTP_PROXY ?? env.http_proxy ?? '').trim();
-  const httpsProxy = (env.HTTPS_PROXY ?? env.https_proxy ?? '').trim();
+  const httpProxy = firstNonEmpty([env.HTTP_PROXY, env.http_proxy]);
+  const httpsProxy = firstNonEmpty([env.HTTPS_PROXY, env.https_proxy]);
   if (!httpProxy && !httpsProxy) return null;
 
-  const noProxyEntries = (env.NO_PROXY ?? env.no_proxy ?? '')
+  const noProxyEntries = [env.NO_PROXY, env.no_proxy]
+    .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+    .join(',')
     .split(',')
     .map((entry) => entry.trim())
     .filter(Boolean);

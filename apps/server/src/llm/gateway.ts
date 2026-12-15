@@ -1127,9 +1127,9 @@ export class ModelGateway {
             ? {
                 tools: req.tools,
                 stopWhen: stepCountIs(req.maxSteps ?? 6),
-                // Mark activity as soon as a tool starts so a later stream failure can never
-                // fail over and re-run a possibly side-effecting tool call.
-                onToolCallStart: () => {
+                // Mark activity as soon as a tool starts executing so a later stream failure can
+                // never fail over and re-run a possibly side-effecting tool call.
+                onToolExecutionStart: () => {
                   sawStepActivity = true;
                 },
               }
@@ -1137,8 +1137,21 @@ export class ModelGateway {
           ...(req.onStepFinish !== undefined || req.tools !== undefined
             ? {
                 onStepFinish: (step) => {
-                  sawStepActivity = true;
-                  req.onStepFinish?.({ toolNames: extractStepToolNames(step) });
+                  const toolNames = extractStepToolNames(step);
+                  // AI SDK emits an empty step (and still calls onStepFinish) when the provider
+                  // sends an async error part after HTTP 200. Only real output/tool activity is
+                  // allowed to block a pre-output failover.
+                  if (
+                    step.text.length > 0 ||
+                    (step.reasoningText?.length ?? 0) > 0 ||
+                    toolNames.length > 0 ||
+                    step.toolResults.length > 0 ||
+                    step.files.length > 0 ||
+                    step.sources.length > 0
+                  ) {
+                    sawStepActivity = true;
+                  }
+                  req.onStepFinish?.({ toolNames });
                 },
               }
             : {}),
