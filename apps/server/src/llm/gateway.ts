@@ -816,7 +816,13 @@ export class ModelGateway {
   }
 
   private cooldownSignature(candidate: ModelRouteCandidate): string {
-    return `${this.routeSignature(candidate)}:${candidate.credentialHandle}`;
+    // Account/credential-scoped: an exhausted balance or invalid key applies to every model
+    // profile sharing that credential, so cooling the whole route pool avoids hammering it.
+    return `${candidate.provider}:${candidate.baseUrl ?? ''}:${candidate.credentialHandle}`;
+  }
+
+  private isRouteCooling(candidate: ModelRouteCandidate): boolean {
+    return (this.providerCooldownUntil.get(this.cooldownSignature(candidate)) ?? 0) > Date.now();
   }
 
   private getStripFieldsForRoute(candidate: ModelRouteCandidate): Set<string> {
@@ -884,8 +890,13 @@ export class ModelGateway {
     const candidates = this.filterByCooldown(rawCandidates);
     const layer = resolveLayerFromRequest(req.layer, req.plane);
     let lastError: AiloraError | null = null;
+    const failedSignatures = new Set<string>();
 
     for (const candidate of candidates) {
+      // Auth/billing/quota cooldowns apply to the provider credential; skip sibling profiles
+      // that share a credential that just failed in this call.
+      const signature = this.cooldownSignature(candidate);
+      if (failedSignatures.has(signature) && this.isRouteCooling(candidate)) continue;
       for (let attempt = 1; attempt <= this.maxAttemptsPerRoute; attempt++) {
         const startedAt = performance.now();
         try {
@@ -1004,10 +1015,9 @@ export class ModelGateway {
           const details = classifyErrorDetails(rawErr, req.traceId);
           lastError = details.error;
           if (details.cooldownMs > 0) {
-            this.providerCooldownUntil.set(
-              this.cooldownSignature(candidate),
-              Date.now() + details.cooldownMs,
-            );
+            const signature = this.cooldownSignature(candidate);
+            failedSignatures.add(signature);
+            this.providerCooldownUntil.set(signature, Date.now() + details.cooldownMs);
           }
 
           this.otel.recordSpan({
@@ -1060,16 +1070,16 @@ export class ModelGateway {
     const allowReplacement = requestMentionsReplacementChar(req.messages, req.prompt);
     let candidateIndex = 0;
     let sawStepActivity = false;
+    const failedSignatures = new Set<string>();
 
     const recordFailure = (
       candidate: ModelRouteCandidate,
       details: ReturnType<typeof classifyErrorDetails>,
     ): void => {
       if (details.cooldownMs > 0) {
-        this.providerCooldownUntil.set(
-          this.cooldownSignature(candidate),
-          Date.now() + details.cooldownMs,
-        );
+        const signature = this.cooldownSignature(candidate);
+        failedSignatures.add(signature);
+        this.providerCooldownUntil.set(signature, Date.now() + details.cooldownMs);
       }
       this.otel.recordSpan({
         traceId: req.traceId,
@@ -1168,11 +1178,21 @@ export class ModelGateway {
       } catch (err) {
         const details = classifyErrorDetails(err, req.traceId);
         recordFailure(activeSlot.candidate, details);
-        candidateIndex += 1;
-        if (candidateIndex >= candidates.length) {
-          throw details.error;
+        let nextSlot: Slot | null = null;
+        while (candidateIndex + 1 < candidates.length) {
+          candidateIndex += 1;
+          const nextCandidate = candidates[candidateIndex]!;
+          if (
+            failedSignatures.has(this.cooldownSignature(nextCandidate)) &&
+            this.isRouteCooling(nextCandidate)
+          ) {
+            continue;
+          }
+          nextSlot = createSlot(nextCandidate);
+          break;
         }
-        activeSlot = createSlot(candidates[candidateIndex]!);
+        if (!nextSlot) throw details.error;
+        activeSlot = nextSlot;
       }
     }
 
@@ -1189,16 +1209,23 @@ export class ModelGateway {
         let utf16Buffer = new StreamUtf16Buffer(allowReplacement);
 
         const advanceCandidate = async (): Promise<boolean> => {
-          while (candidateIndex + 1 < candidates.length) {
-            if (innerIter.return) {
-              try {
-                await innerIter.return();
-              } catch {
-                // ignore cleanup errors from the failed stream
-              }
+          if (innerIter.return) {
+            try {
+              await innerIter.return();
+            } catch {
+              // ignore cleanup errors from the failed stream
             }
+          }
+          while (candidateIndex + 1 < candidates.length) {
             candidateIndex += 1;
-            const nextSlot = createSlot(candidates[candidateIndex]!);
+            const nextCandidate = candidates[candidateIndex]!;
+            if (
+              failedSignatures.has(this.cooldownSignature(nextCandidate)) &&
+              this.isRouteCooling(nextCandidate)
+            ) {
+              continue;
+            }
+            const nextSlot = createSlot(nextCandidate);
             try {
               activeResult = await nextSlot.open(nextSlot.stripFields);
               activeSlot = nextSlot;

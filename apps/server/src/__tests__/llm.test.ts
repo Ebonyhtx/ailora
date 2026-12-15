@@ -393,6 +393,15 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
             outputCostPer1M: 2,
           },
           {
+            provider: 'openai_compatible',
+            apiProtocol: 'openai_chat',
+            modelId: 'billing-model-2',
+            credentialHandle: 'cred://billing',
+            baseUrl: 'https://billing.example.com/v1',
+            inputCostPer1M: 1,
+            outputCostPer1M: 2,
+          },
+          {
             provider: 'anthropic',
             modelId: 'backup-model',
             credentialHandle: 'cred://backup',
@@ -412,15 +421,20 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
       };
 
       let billingGenerateCalls = 0;
+      let billingSiblingCalls = 0;
       let backupGenerateCalls = 0;
       let billingStreamCalls = 0;
       let backupStreamCalls = 0;
 
       const resolveLanguageModel = (route: { modelId: string }) => {
-        if (route.modelId === 'billing-model') {
+        if (route.modelId === 'billing-model' || route.modelId === 'billing-model-2') {
           return new MockLanguageModelV4({
             doGenerate: async () => {
-              billingGenerateCalls += 1;
+              if (route.modelId === 'billing-model-2') {
+                billingSiblingCalls += 1;
+              } else {
+                billingGenerateCalls += 1;
+              }
               throw new APICallError({
                 message: '账户余额不足，请充值后再试',
                 url: 'https://billing.example.com/v1/chat/completions',
@@ -429,7 +443,11 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
               });
             },
             doStream: async () => {
-              billingStreamCalls += 1;
+              if (route.modelId === 'billing-model-2') {
+                billingSiblingCalls += 1;
+              } else {
+                billingStreamCalls += 1;
+              }
               throw new APICallError({
                 message: 'insufficient balance',
                 url: 'https://billing.example.com/v1/chat/completions',
@@ -503,6 +521,7 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
       expect(first.text).toBe('后备路线回复');
       expect(first.provider).toBe('anthropic');
       expect(billingGenerateCalls).toBe(1);
+      expect(billingSiblingCalls).toBe(0);
       expect(backupGenerateCalls).toBe(1);
 
       // Billing routes are cooled down and skipped on the next request.
@@ -514,6 +533,7 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
       });
       expect(second.provider).toBe('anthropic');
       expect(billingGenerateCalls).toBe(1);
+      expect(billingSiblingCalls).toBe(0);
       expect(backupGenerateCalls).toBe(2);
 
       // A fresh gateway has no cooldown yet: the stream error arrives before any visible token
@@ -537,10 +557,100 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
       for await (const delta of handle.textStream) streamed += delta;
       const finalized = await handle.finalize();
       expect(streamed).toBe('后备流式回复');
+      expect(handle.provider).toBe('anthropic');
       expect(finalized.provider).toBe('anthropic');
       expect(finalized.model).toBe('backup-model');
       expect(billingStreamCalls).toBe(1);
+      expect(billingSiblingCalls).toBe(0);
       expect(backupStreamCalls).toBe(1);
+    } finally {
+      tv.cleanup();
+      db.close();
+    }
+  });
+
+  it('still tries already-cooled candidate routes when every candidate is cooling', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const tv = createTempVault();
+    try {
+      runMigrations(db);
+      const catalog: TierCatalog = {
+        balanced: [
+          {
+            provider: 'openai_compatible',
+            apiProtocol: 'openai_chat',
+            modelId: 'cool-a',
+            credentialHandle: 'cred://cool-a',
+            baseUrl: 'https://cool-a.example.com/v1',
+            inputCostPer1M: 1,
+            outputCostPer1M: 2,
+          },
+          {
+            provider: 'openai_compatible',
+            apiProtocol: 'openai_chat',
+            modelId: 'cool-b',
+            credentialHandle: 'cred://cool-b',
+            baseUrl: 'https://cool-b.example.com/v1',
+            inputCostPer1M: 1,
+            outputCostPer1M: 2,
+          },
+        ],
+      };
+      let failB = true;
+      let bCalls = 0;
+      const gateway = new ModelGateway({
+        db,
+        vault: tv.vault,
+        catalog,
+        baseBackoffMs: 1,
+        maxAttemptsPerRoute: 1,
+        resolveLanguageModel: (route) =>
+          new MockLanguageModelV4({
+            doGenerate: async () => {
+              if (route.modelId === 'cool-b') {
+                bCalls += 1;
+                if (!failB) {
+                  return {
+                    content: [{ type: 'text', text: '后备已恢复' }],
+                    finishReason: { unified: 'stop', raw: 'stop' },
+                    usage: {
+                      inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+                      outputTokens: { total: 5, text: 5, reasoning: 0 },
+                    },
+                    warnings: [],
+                  };
+                }
+              }
+              throw new APICallError({
+                message: 'rate limit',
+                url: `https://${route.modelId}.example.com/v1/chat`,
+                requestBodyValues: {},
+                statusCode: 429,
+                isRetryable: true,
+              });
+            },
+          }),
+      });
+
+      await expect(
+        gateway.generateText({
+          tier: 'balanced',
+          plane: 'interaction',
+          traceId: 'tr-cool-1',
+          prompt: 'first',
+        }),
+      ).rejects.toBeInstanceOf(AiloraError);
+      expect(bCalls).toBe(1);
+
+      failB = false;
+      const recovered = await gateway.generateText({
+        tier: 'balanced',
+        plane: 'interaction',
+        traceId: 'tr-cool-2',
+        prompt: 'second',
+      });
+      expect(recovered.text).toBe('后备已恢复');
+      expect(bCalls).toBe(2);
     } finally {
       tv.cleanup();
       db.close();

@@ -61,7 +61,7 @@ presentation layer is not enough:
   Route-level failures — auth, billing, quota, invalid/context errors, network/timeout — advance to
   the next configured route instead of aborting. Only transient `rate_limit`/`overloaded`/`timeout`
   errors retry the same route up to `maxAttemptsPerRoute` with backoff; auth/billing/quota are
-  never hammered on the broken credential. Cooldowns are tracked per route **and credentialHandle**.
+  never hammered on the broken credential. Cooldowns are tracked per provider/baseUrl plus `credentialHandle`, so sibling model profiles sharing an exhausted key are skipped together within the call, while already-cooled candidates remain eligible as a last resort when every route is cooling.
 - `streamText` walks the same candidate list. It captures asynchronous AI SDK stream errors through
   `onError`; before any visible text has been emitted and before any tool/step activity
   (`!emittedAny && !sawStepActivity`), it transparently fails over to the next candidate (also
