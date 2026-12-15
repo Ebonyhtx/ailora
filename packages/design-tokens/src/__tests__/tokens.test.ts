@@ -80,6 +80,20 @@ describe('@ailora/design-tokens palette & themes', () => {
       const audit = auditThemeContrast(palette);
       expect(audit.failures, `Theme ${id} contrast failures`).toEqual([]);
       expect(audit.ok).toBe(true);
+      // Guard the expanded matrix: every text token × surface plus inverse pairs must be checked.
+      for (const key of [
+        'textMuted/panel',
+        'textMuted/elevated',
+        'textSecondary/surfaceSubtle',
+        'accentSeal/panel',
+        'accentAmber/elevated',
+        'accentSealInk/accentSeal',
+        'actionInk/actionBg',
+        'meBubbleInk/meBubble',
+      ]) {
+        expect(audit.ratios[key], `Theme ${id} missing check ${key}`).toBeGreaterThan(0);
+      }
+      expect(Object.keys(audit.ratios).length).toBeGreaterThanOrEqual(60);
     }
   });
 
@@ -93,5 +107,26 @@ describe('@ailora/design-tokens palette & themes', () => {
     const audit = auditThemeContrast(badPalette);
     expect(audit.ok).toBe(false);
     expect(audit.failures.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('flags custom palettes that only break a newly covered surface or inverse pair', () => {
+    const base = getThemeColors('cotton-paper');
+    const mutedOnElevated = auditThemeContrast({
+      ...base,
+      textMuted: base.elevated,
+    });
+    expect(mutedOnElevated.failures.map((f) => f.pair)).toContain('textMuted/elevated');
+
+    const inverseSeal = auditThemeContrast({
+      ...base,
+      accentSealInk: base.accentSeal,
+    });
+    expect(inverseSeal.failures.map((f) => f.pair)).toContain('accentSealInk/accentSeal');
+
+    const bubbleInk = auditThemeContrast({
+      ...base,
+      meBubbleInk: base.meBubble,
+    });
+    expect(bubbleInk.failures.map((f) => f.pair)).toContain('meBubbleInk/meBubble');
   });
 });

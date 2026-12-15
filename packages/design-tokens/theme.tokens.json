@@ -435,6 +435,7 @@
     }
   },
   "duration": {
+    "$type": "duration",
     "micro": {
       "$value": "100ms",
       "$description": "Hover, press and micro-state feedback"

@@ -114,14 +114,15 @@ export function auditThemeContrast(palette: ThemeColorTokens): ContrastAuditResu
   const failures: ContrastFailure[] = [];
 
   for (const [pair, fg, bg, required] of checks) {
-    let ratio = 0;
+    let rawRatio = 0;
     try {
-      ratio = Math.round(contrastRatio(fg, bg) * 100) / 100;
+      rawRatio = contrastRatio(fg, bg);
     } catch {
-      ratio = 0;
+      rawRatio = 0;
     }
+    const ratio = Math.round(rawRatio * 100) / 100;
     ratios[pair] = ratio;
-    if (ratio < required) {
+    if (rawRatio < required) {
       failures.push({ pair, ratio, required });
     }
   }

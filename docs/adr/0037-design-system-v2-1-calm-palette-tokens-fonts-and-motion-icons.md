@@ -25,10 +25,11 @@ The Design System v2 audit found several user-visible rough edges behind the fou
 
 ### 2. Single-source theme CSS and flash-free first paint
 
-- `scripts/generate-theme-css.mjs` imports the design-token palette module (Node 24 native TypeScript execution) and writes `apps/web/src/styles/theme-tokens.generated.css`: default `:root`, per-theme `:root[data-theme='…']` blocks, and a `prefers-color-scheme: dark` fallback for `:root:not([data-theme])`.
-- `apps/web` `dev`/`build` run the generator first; `pnpm check:theme-css` (also in `verify`) fails if the committed CSS is stale.
+- `scripts/generate-theme-css.mjs` imports the design-token palette module (Node 24 native TypeScript execution) and writes two files from the same tokens: `apps/web/src/styles/theme-tokens.generated.css` (default `:root`, per-theme `:root[data-theme='…']` blocks, and a `prefers-color-scheme` fallback for `:root:not([data-theme])`) and `apps/web/public/theme-init.js` (synchronous bootstrap with the generated theme→surface map so `theme-color`, `color-scheme`, background and `data-theme` are correct before the stylesheet or React mounts).
+- `apps/web` `dev`/`build` run the generator first; `pnpm check:theme-css` (also in `verify`) fails if either committed generated file is stale.
 - `desk.css` imports the generated CSS and keeps only non-palette layout/typography variables; duplicate palette declarations and the legacy `color.light/dark` fork are removed.
-- `theme-init.js` sets only `data-theme`, `data-theme-pref`, and meta attributes; it no longer hard-codes surface hex values. Runtime theme application still writes the same token bundle for cross-platform/board consumers and tests.
+- `theme-init.js` is generated and sets `data-theme`, `data-theme-pref`, background, and meta attributes with no hand-written duplicate hex values. Runtime theme application still writes the same token bundle for cross-platform/board consumers and tests.
+- Export/board templates (`artifact-download.ts`, `board-bridge.ts`) align their font stacks with `Noto Serif SC Variable`/`JetBrains Mono Variable` (with static fallbacks) and exported document colors read the light palette tokens.
 
 ### 3. Variable Noto Serif SC
 

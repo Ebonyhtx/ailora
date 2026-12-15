@@ -1048,6 +1048,8 @@ describe('Ailora v9.0 Web App', () => {
     expect(htmlDoc).toContain('window.ailoraStorage');
     expect(htmlDoc).toContain('window.ailoraBoard');
     expect(htmlDoc).toContain('ailora-board-v1');
+    expect(htmlDoc).toContain("'Noto Serif SC Variable'");
+    expect(htmlDoc).toContain("'Noto Sans SC Variable'");
     expect(htmlDoc).toContain('\\u003c/script>');
     expect(htmlDoc).not.toContain('</script><script>alert(1)');
 

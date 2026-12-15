@@ -1,5 +1,8 @@
+import { getThemeColors } from '@ailora/design-tokens';
 import { ailoraApi } from './api.js';
 import type { LocaleCode, OfficePreviewPayload } from './types.js';
+
+const EXPORT_COLORS = getThemeColors('cotton-paper');
 
 export interface DownloadableItem {
   readonly library_item_id: string;
@@ -586,15 +589,15 @@ function renderDocHtml(model: DocModel, locale: LocaleCode): string {
     `<title>${escapeHtml(model.title)}</title>`,
     '<style>',
     ':root{color-scheme:light}',
-    'body{margin:0;background:#f7f2e8;color:#2b2622;font-family:"Noto Serif SC","Songti SC",serif;line-height:1.85}',
+    `body{margin:0;background:${EXPORT_COLORS.bg};color:${EXPORT_COLORS.ink};font-family:"Noto Serif SC Variable","Noto Serif SC","Songti SC",serif;line-height:1.85}`,
     'main{max-width:760px;margin:0 auto;padding:56px 28px 80px}',
     'h1,h2,h3,h4{font-weight:600;line-height:1.4;margin:1.4em 0 .5em}',
     'h1{font-size:2rem;margin-top:0}p{margin:.8em 0}',
-    'blockquote{margin:1em 0;padding:.4em 1em;border-left:3px solid #bf6a4d;color:#5c534a}',
-    'pre{background:#efe8da;padding:14px 16px;border-radius:10px;overflow:auto;font-size:.85em}',
+    `blockquote{margin:1em 0;padding:.4em 1em;border-left:3px solid ${EXPORT_COLORS.accentSeal};color:${EXPORT_COLORS.textSecondary}}`,
+    `pre{background:${EXPORT_COLORS.surfaceSubtle};padding:14px 16px;border-radius:10px;overflow:auto;font-size:.85em}`,
     'table{border-collapse:collapse;width:100%;margin:1em 0;font-size:.9em}',
-    'th,td{border:1px solid #d9cfbd;padding:7px 9px;text-align:left;vertical-align:top}',
-    'th{background:#efe8da}li{margin:.3em 0}',
+    `th,td{border:1px solid ${EXPORT_COLORS.borderStrong};padding:7px 9px;text-align:left;vertical-align:top}`,
+    `th{background:${EXPORT_COLORS.surfaceSubtle}}li{margin:.3em 0}`,
     '@media print{body{background:#fff}main{max-width:none;padding:0}}',
     '</style>',
     '</head>',
@@ -770,13 +773,13 @@ async function renderDocToPdf(model: DocModel, locale: LocaleCode): Promise<Blob
   const marginBottom = 130;
   const contentWidth = pageWidth - marginX * 2;
   const fonts = {
-    body: '28px "Noto Serif SC", "Songti SC", "SimSun", serif',
-    small: '23px "Noto Serif SC", "Songti SC", "SimSun", serif',
-    mono: '22px "JetBrains Mono", "Noto Sans Mono", monospace',
-    title: '46px "Noto Serif SC", "Songti SC", "SimSun", serif',
-    h1: '38px "Noto Serif SC", "Songti SC", "SimSun", serif',
-    h2: '33px "Noto Serif SC", "Songti SC", "SimSun", serif',
-    h3: '30px "Noto Serif SC", "Songti SC", "SimSun", serif',
+    body: '28px "Noto Serif SC Variable", "Noto Serif SC", "Songti SC", "SimSun", serif',
+    small: '23px "Noto Serif SC Variable", "Noto Serif SC", "Songti SC", "SimSun", serif',
+    mono: '22px "JetBrains Mono Variable", "JetBrains Mono", "Noto Sans Mono", monospace',
+    title: '46px "Noto Serif SC Variable", "Noto Serif SC", "Songti SC", "SimSun", serif',
+    h1: '38px "Noto Serif SC Variable", "Noto Serif SC", "Songti SC", "SimSun", serif',
+    h2: '33px "Noto Serif SC Variable", "Noto Serif SC", "Songti SC", "SimSun", serif',
+    h3: '30px "Noto Serif SC Variable", "Noto Serif SC", "Songti SC", "SimSun", serif',
   };
   const language = locale === 'en-US' ? 'en' : 'zh-CN';
   const pages: Array<{
@@ -791,18 +794,18 @@ async function renderDocToPdf(model: DocModel, locale: LocaleCode): Promise<Blob
     nextCanvas.height = pageHeight;
     const nextCtx = nextCanvas.getContext('2d');
     if (!nextCtx) throw new Error('Canvas 2D is unavailable');
-    nextCtx.fillStyle = '#fbf8f1';
+    nextCtx.fillStyle = EXPORT_COLORS.panel;
     nextCtx.fillRect(0, 0, pageWidth, pageHeight);
-    nextCtx.fillStyle = '#2b2622';
+    nextCtx.fillStyle = EXPORT_COLORS.ink;
     nextCtx.textBaseline = 'top';
-    nextCtx.fillStyle = '#8a7f71';
+    nextCtx.fillStyle = EXPORT_COLORS.textMuted;
     nextCtx.font = fonts.small;
     nextCtx.fillText(
       language === 'zh-CN' ? 'Ailora · 案头文档' : 'Ailora · Desk document',
       marginX,
       54,
     );
-    nextCtx.fillStyle = '#2b2622';
+    nextCtx.fillStyle = EXPORT_COLORS.ink;
     return { canvas: nextCanvas, ctx: nextCtx };
   };
 
@@ -854,7 +857,7 @@ async function renderDocToPdf(model: DocModel, locale: LocaleCode): Promise<Blob
       for (const line of wrapCanvasText(ctx, block.text ?? '', contentWidth)) {
         ensureSpace(48);
         ctx.font = size;
-        ctx.fillStyle = '#2b2622';
+        ctx.fillStyle = EXPORT_COLORS.ink;
         ctx.fillText(line, marginX, y);
         y += level <= 1 ? 54 : 46;
       }
@@ -867,7 +870,7 @@ async function renderDocToPdf(model: DocModel, locale: LocaleCode): Promise<Blob
       for (const line of lines) {
         ensureSpace(47);
         ctx.font = fonts.body;
-        ctx.fillStyle = block.kind === 'quote' ? '#5f564d' : '#2b2622';
+        ctx.fillStyle = block.kind === 'quote' ? EXPORT_COLORS.textSecondary : EXPORT_COLORS.ink;
         ctx.fillText(line, marginX + indent, y);
         y += 47;
       }
@@ -879,9 +882,9 @@ async function renderDocToPdf(model: DocModel, locale: LocaleCode): Promise<Blob
         const wrapped = wrapCanvasText(ctx, codeLine || ' ', contentWidth - 32);
         for (const line of wrapped) {
           ensureSpace(37);
-          ctx.fillStyle = '#efe8da';
+          ctx.fillStyle = EXPORT_COLORS.surfaceSubtle;
           ctx.fillRect(marginX, y - 4, contentWidth, 34);
-          ctx.fillStyle = '#3d352d';
+          ctx.fillStyle = EXPORT_COLORS.textSecondary;
           ctx.fillText(line, marginX + 16, y);
           y += 37;
         }
@@ -900,9 +903,9 @@ async function renderDocToPdf(model: DocModel, locale: LocaleCode): Promise<Blob
         const lineCount = Math.max(1, ...wrapped.map((w) => w.length));
         const rowHeight = lineCount * 32 + 20;
         ensureSpace(rowHeight);
-        ctx.fillStyle = bold ? '#efe8da' : '#fbf8f1';
+        ctx.fillStyle = bold ? EXPORT_COLORS.surfaceSubtle : EXPORT_COLORS.panel;
         ctx.fillRect(marginX, y, contentWidth, rowHeight);
-        ctx.strokeStyle = '#d9cfbd';
+        ctx.strokeStyle = EXPORT_COLORS.borderStrong;
         ctx.lineWidth = 1.5;
         ctx.strokeRect(marginX, y, contentWidth, rowHeight);
         for (let col = 1; col < colCount; col += 1) {
@@ -911,7 +914,7 @@ async function renderDocToPdf(model: DocModel, locale: LocaleCode): Promise<Blob
           ctx.lineTo(marginX + col * colWidth, y + rowHeight);
           ctx.stroke();
         }
-        ctx.fillStyle = '#2b2622';
+        ctx.fillStyle = EXPORT_COLORS.ink;
         ctx.font = fonts.small;
         for (let col = 0; col < colCount; col += 1) {
           const lines = wrapped[col] ?? [];
@@ -930,7 +933,7 @@ async function renderDocToPdf(model: DocModel, locale: LocaleCode): Promise<Blob
       for (const line of wrapCanvasText(ctx, block.text ?? '', contentWidth)) {
         ensureSpace(47);
         ctx.font = fonts.body;
-        ctx.fillStyle = '#2b2622';
+        ctx.fillStyle = EXPORT_COLORS.ink;
         ctx.fillText(line, marginX, y);
         y += 47;
       }

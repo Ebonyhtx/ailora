@@ -1,6 +1,6 @@
 # 19 · Ailora 前端 UI/UX 审计与改造方案（提案）
 
-> **Status**: Proposal · 2026-12-16 · 仅审计与方案，尚未改动源码
+> **Status**: In Progress · 2026-12-16 · W0 配色、单一令牌源与可变宋体已落地（见 ADR-0037），W1–W4 待推进
 >
 > **Scope**: `apps/web` + `packages/design-tokens`（Web/PWA；不改 `server` / `protocol` / DB / 信息架构）
 >
