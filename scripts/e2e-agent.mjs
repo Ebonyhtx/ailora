@@ -1844,6 +1844,7 @@ async function main() {
     await recordScenario('A06', '编程开发交付 · 可运行脚本与说明', async () => {
       await ensureDialogueView(page);
       const before = await messageStats(page);
+      const beforeDeliveryGroups = await page.locator('.delivery-group').count();
       const beforeLib = (await apiGet(page, '/api/library')).body?.items ?? [];
       const beforeIds = new Set(beforeLib.map((it) => it.id));
       await sendChat(
@@ -1855,6 +1856,13 @@ async function main() {
         timeoutMs: opts.timeoutMs,
       });
       assertLatestRunHealthy(dbPath, 'A06');
+      // The API settles before the WebSocket/sync render tick reaches the DOM; wait for the
+      // new delivery group so hovers/menu assertions target A06 rather than an older bubble.
+      await page.waitForFunction(
+        (count) => document.querySelectorAll('.delivery-group').length > count,
+        beforeDeliveryGroups,
+        { timeout: 10_000 },
+      );
       const lib = (await apiGet(page, '/api/library')).body?.items ?? [];
       const newItems = lib.filter((it) => !beforeIds.has(it.id));
       // Collection titles can be semantic (e.g. README displayed as "ledger.mjs —— 命令行记账小工具"),
