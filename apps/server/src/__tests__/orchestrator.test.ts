@@ -744,4 +744,105 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('keeps an immediately resumed SOP run intact while the interrupted executor is still unwinding', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-sop-race-'));
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      let generateCalls = 0;
+      let seenAbortSignal = false;
+      let releaseFirst!: (value: { text: string }) => void;
+      const firstGate = new Promise<{ text: string }>((resolve) => {
+        releaseFirst = resolve;
+      });
+      let signalStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        signalStarted = resolve;
+      });
+      const fakeGateway = {
+        isTierReady: () => true,
+        generateText: async (req: { abortSignal?: AbortSignal }) => {
+          generateCalls += 1;
+          if (generateCalls === 1) {
+            seenAbortSignal = Boolean(req.abortSignal);
+            signalStarted();
+            return await firstGate;
+          }
+          return { text: '# 晨报\n\n竞态恢复后的摘要' };
+        },
+      } as unknown as ModelGateway;
+      let slotCallbacks = 0;
+      const slotState: { worker?: BuiltInRunWorker } = {};
+      const worker = new BuiltInRunWorker(db, store, fakeGateway, undefined, {
+        dataDir: dir,
+        onSlotAvailable: () => {
+          slotCallbacks += 1;
+          void slotState.worker?.drainQueuedRuns(1).catch(() => undefined);
+        },
+      });
+      slotState.worker = worker;
+      const run = store.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'sop_resume_race_test',
+        trace_id: 'tr_sop_resume_race',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '晨报立即恢复竞态测试',
+        intent: 'daily digest immediate resume race',
+        acceptance_criteria: [],
+        mode: 'sop',
+        sop_id: 'sop.digest.daily',
+        credential_scope: [],
+        constraints: {
+          max_rounds: 4,
+          max_cost_usd: 1,
+          timeout_ms: 60_000,
+          durability: 'async',
+        },
+        input_refs: [],
+      }).run;
+
+      const firstDrain = worker.drainQueuedRuns(1);
+      await started;
+      expect(seenAbortSignal).toBe(true);
+
+      const paused = worker.getPool().interruptRun(run.id, 'user_paused');
+      expect(paused.status).toBe('paused');
+      // Resume before the old executor has unwound from its in-flight model call.
+      const resumed = worker.getPool().resumeRun(run.id, 'user_resumed');
+      expect(resumed.status).toBe('running');
+      expect(resumed.lease_owner).toBe('resume_pending');
+
+      // While the old controller is still registered, draining must not start a second executor.
+      expect(await worker.drainQueuedRuns(1)).toBe(0);
+      expect(generateCalls).toBe(1);
+
+      releaseFirst({ text: '# 暂停前不应落盘的迟到草稿' });
+      await firstDrain;
+      for (let i = 0; i < 80 && store.requireRun(run.id).status !== 'completed'; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(slotCallbacks).toBeGreaterThanOrEqual(1);
+      expect(store.requireRun(run.id).status).toBe('completed');
+      expect(generateCalls).toBe(2);
+      const summary = db.prepare('SELECT summary_md FROM runs WHERE id = ?').get(run.id) as {
+        summary_md: string | null;
+      };
+      expect(summary.summary_md ?? '').not.toContain('迟到草稿');
+      expect(
+        (
+          db
+            .prepare('SELECT COUNT(*) AS cnt FROM library_items WHERE source_run_id = ?')
+            .get(run.id) as { cnt: number }
+        ).cnt,
+      ).toBe(1);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

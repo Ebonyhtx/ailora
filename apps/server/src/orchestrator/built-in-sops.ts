@@ -240,6 +240,7 @@ export interface BuiltInRunWorkerOptions {
   readonly workerRegistry?: WorkerRegistry | undefined;
   readonly watchObserver?: Pick<WatchObserver, 'inspectAcceptance'> | undefined;
   readonly maxConcurrency?: number | undefined;
+  readonly onSlotAvailable?: (() => void) | undefined;
   readonly onBeforePostRunReply?:
     | ((ctx: {
         readonly run: RunRow;
@@ -735,7 +736,13 @@ export class BuiltInRunWorker {
       options?.deskBridge ??
       createSqliteFallbackDeskBridge(db, this.dataDir, () => this.onEventsFlushed?.());
     this.signalBus = new RouterSignalBus(db);
-    this.pool = new ConcurrentRunPool(db, store, this.signalBus, options?.maxConcurrency ?? 3);
+    this.pool = new ConcurrentRunPool(
+      db,
+      store,
+      this.signalBus,
+      options?.maxConcurrency ?? 3,
+      options?.onSlotAvailable,
+    );
     this.watchObserver = options?.watchObserver ?? new WatchObserver(db, { gateway });
   }
 
@@ -815,6 +822,7 @@ export class BuiltInRunWorker {
                 system:
                   'You are Ailora gently reminding the user about a scheduled commitment right on time. Output 1-2 warm, natural sentences in the user language matching the reminder details; never use markdown headers or robotic templates.',
                 prompt: `Title: ${run.title}\nNote: ${runIntent}`,
+                ...(signal ? { abortSignal: signal } : {}),
               });
               if (gen.text.trim()) {
                 reminderText = gen.text.trim();
@@ -905,6 +913,7 @@ export class BuiltInRunWorker {
               system:
                 'You are Ailora compiling a calm, concise personal desk note in warm prose Markdown. Stick strictly to the supplied data.',
               prompt: `Task: ${sopItem.titleZh}\nGoals:\n${goalLines || '(none)'}\nSparks:\n${sparkLines || '(none)'}\nMemories:\n${claimLines || '(none)'}`,
+              ...(signal ? { abortSignal: signal } : {}),
             });
             if (signal?.aborted) return abortedStep(step.step_id, attempt);
             bodyMd = gen.text;
@@ -1374,6 +1383,10 @@ export class BuiltInRunWorker {
     let roundsSeen = run.current_round ?? 0;
     try {
       res = await adapter.execute(buildSpec(), buildContext());
+      if (abortSignal.aborted) {
+        this.onEventsFlushed?.();
+        return;
+      }
       persistSummary(res.summary);
       let latestRun = this.store.getRunById(run.id);
       if (!latestRun || latestRun.status !== 'running') {
@@ -1454,6 +1467,10 @@ export class BuiltInRunWorker {
         const acceptance = await this.watchObserver.inspectAcceptance(run.id, run.trace_id, {
           deliverableExcerpts,
         });
+        if (abortSignal.aborted) {
+          this.onEventsFlushed?.();
+          return;
+        }
         if (acceptance.passed) {
           if (!res.acceptancePassed) {
             res = { ...res, acceptancePassed: true };
@@ -1500,6 +1517,10 @@ export class BuiltInRunWorker {
           });
           this.onEventsFlushed?.();
           res = await adapter.execute(buildSpec(), buildContext());
+          if (abortSignal.aborted) {
+            this.onEventsFlushed?.();
+            return;
+          }
           persistSummary(res.summary);
           latestRun = this.store.getRunById(run.id);
           if (!latestRun || latestRun.status !== 'running') {
@@ -1521,11 +1542,18 @@ export class BuiltInRunWorker {
         break;
       }
 
-      if (res.status === 'completed' && adapterKind !== 'builtin') {
+      if (res.status === 'completed' && adapterKind !== 'builtin' && !abortSignal.aborted) {
         this.publishUnpublishedArtifacts(run.id, workspaceSubdir, res.artifacts);
       }
     } finally {
       clearInterval(leaseHeartbeat);
+    }
+
+    if (abortSignal.aborted) {
+      // Paused and possibly already resumed by another executor: leave every
+      // terminal transition and reply to the fresh executor.
+      this.onEventsFlushed?.();
+      return;
     }
 
     const nowIso = new Date().toISOString();

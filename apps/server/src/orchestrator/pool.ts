@@ -28,6 +28,7 @@ export class ConcurrentRunPool {
     private readonly store: RunStore,
     private readonly signalBus: RouterSignalBus,
     readonly maxConcurrency = 3,
+    private readonly onSlotAvailable?: (() => void) | undefined,
   ) {}
 
   activeCount(): number {
@@ -116,34 +117,39 @@ export class ConcurrentRunPool {
             abortSignal: ac.signal,
             drainSteers: () => this.drainSteers(run.id),
           });
-          const latest = this.store.getRunById(run.id);
-          if (outcome.summaryMd) {
-            withImmediateTx(this.db, () => {
-              this.db
-                .prepare('UPDATE runs SET summary_md = ?, updated_at = ? WHERE id = ?')
-                .run(outcome.summaryMd!, new Date().toISOString(), run.id);
-            });
-          }
-          if (latest && (latest.status === 'completed' || latest.status === 'failed')) {
-            this.signalBus.enqueue({
-              lane: 'background',
-              sourceLayer: 'worker',
-              signalType: 'attention.run_completed',
-              threadId: run.thread_id,
-              runId: run.id,
-              dedupKey: `att:done:${run.id}`,
-              payload: {
-                run_id: run.id,
-                title: run.title,
-                status: latest.status,
-                summary_md: outcome.summaryMd ?? latest.summary_md ?? '',
-              },
-            });
+          // An interrupted executor is unwinding from a pause; it must never
+          // overwrite summary or enqueue completion signals for a run that may
+          // already have been resumed by a fresh executor.
+          if (!ac.signal.aborted) {
+            const latest = this.store.getRunById(run.id);
+            if (outcome.summaryMd) {
+              withImmediateTx(this.db, () => {
+                this.db
+                  .prepare('UPDATE runs SET summary_md = ?, updated_at = ? WHERE id = ?')
+                  .run(outcome.summaryMd!, new Date().toISOString(), run.id);
+              });
+            }
+            if (latest && (latest.status === 'completed' || latest.status === 'failed')) {
+              this.signalBus.enqueue({
+                lane: 'background',
+                sourceLayer: 'worker',
+                signalType: 'attention.run_completed',
+                threadId: run.thread_id,
+                runId: run.id,
+                dedupKey: `att:done:${run.id}`,
+                payload: {
+                  run_id: run.id,
+                  title: run.title,
+                  status: latest.status,
+                  summary_md: outcome.summaryMd ?? latest.summary_md ?? '',
+                },
+              });
+            }
           }
         } catch (err) {
           const cur = this.store.getRunById(run.id);
           const reason = err instanceof Error ? err.message.slice(0, 240) : 'worker_exception';
-          if (cur && (cur.status === 'running' || cur.status === 'queued')) {
+          if (!ac.signal.aborted && cur && (cur.status === 'running' || cur.status === 'queued')) {
             try {
               this.store.transitionRun(run.id, 'failed', { reason });
               this.signalBus.enqueue({
@@ -165,7 +171,22 @@ export class ConcurrentRunPool {
             }
           }
         } finally {
-          this.activeControllers.delete(run.id);
+          if (this.activeControllers.get(run.id) === ac) {
+            this.activeControllers.delete(run.id);
+          }
+          // A pause -> immediate resume can leave a `resume_pending` row while the
+          // interrupted executor is still unwinding. Once the slot is actually free,
+          // nudge the host to drain it (and any queued work waiting on this slot).
+          try {
+            const pending = this.db
+              .prepare(
+                "SELECT 1 AS found FROM runs WHERE status = 'queued' OR (status = 'running' AND lease_owner = 'resume_pending') LIMIT 1",
+              )
+              .get() as { found: number } | undefined;
+            if (pending) this.onSlotAvailable?.();
+          } catch {
+            // Non-fatal if DB closed during shutdown
+          }
         }
       }),
     );

@@ -339,6 +339,7 @@ export function startAiloraServer(
       deskBridge: workerDeskBridge,
       watchObserver,
       workerRegistry,
+      onSlotAvailable: triggerRunDrain,
       onBeforePostRunReply: ({ run, summary, isRoutine, status, acceptancePassed }) => {
         try {
           const { envelope } = handoffStore.createForRun({

@@ -50,6 +50,11 @@ Waves 1–6, but a small set of concrete control-plane and interaction gaps rema
 - Both built-in ReAct runs and SOP/DAG runs receive the abort signal: SOP step side effects are
   skipped once aborted, the run stays `paused` (never overwritten as `cancelled`/`failed`), and a
   direct SOP execute never silently unpauses a paused run.
+- Pause followed immediately by resume while the interrupted executor is still unwinding stays
+  race-safe: an executor whose abort signal fired never writes step success, terminal states,
+  summaries, or replies (even when the DB row is already `running`/`resume_pending`), and
+  `ConcurrentRunPool` frees the slot and nudges the host drain so a fresh executor continues from
+  the durable checkpoint.
 - Public control endpoints `POST /api/runs/:id/pause` and `POST /api/runs/:id/resume` expose the
   same behavior for authenticated clients. `steer_worker` uses the injected run-control callback
   wired by `main.ts`; if no callback is attached, it falls back to safe state transitions through

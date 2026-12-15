@@ -2461,6 +2461,7 @@ export function App() {
             allowDockSplit={isDesktopViewport}
             goals={goals}
             focusGoal={watchFocusRequest}
+            onFocusConsumed={() => setWatchFocusRequest(null)}
             onToggleDock={() => runCalmViewTransition(() => setSplitDocked((v) => !v))}
             onDiscussInChat={handleCiteToChat}
             onSelectStarterCategory={handleSelectWatchStarter}

@@ -112,6 +112,9 @@ export class SopDagRunner {
     let run = this.store.requireRun(input.runId);
     const startedMs = Date.parse(run.created_at);
 
+    if (input.signal?.aborted) {
+      return { run, status: run.status };
+    }
     if (run.status === 'paused') {
       // A paused run is resumed by moving it to `running + resume_pending` through
       // ConcurrentRunPool.resumeRun; direct execution must not silently unpause it.
@@ -140,11 +143,7 @@ export class SopDagRunner {
 
       if (input.signal?.aborted) {
         const current = this.store.requireRun(run.id);
-        if (current.status === 'paused') {
-          return { run: current, status: current.status };
-        }
-        const stopped = this.store.requestExplicitStop(run.id);
-        return { run: stopped, status: stopped.status };
+        return { run: current, status: current.status };
       }
 
       if (Date.now() - startedMs > run.timeout_ms) {
@@ -247,10 +246,10 @@ export class SopDagRunner {
         });
 
         if (input.signal?.aborted) {
+          // Discard the interrupted step attempt; the resumed executor replays the
+          // step from the durable checkpoint without marking a bogus success.
           const current = this.store.requireRun(run.id);
-          if (current.status === 'paused') {
-            return { run: current, status: current.status };
-          }
+          return { run: current, status: current.status };
         }
 
         this.store.completeStep(reservation.step.id, result, {
@@ -323,9 +322,7 @@ export class SopDagRunner {
 
     if (input.signal?.aborted) {
       const current = this.store.requireRun(run.id);
-      if (current.status === 'paused') {
-        return { run: current, status: current.status };
-      }
+      return { run: current, status: current.status };
     }
 
     const done = this.store.transitionRun(run.id, 'completed', {

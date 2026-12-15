@@ -531,9 +531,14 @@ export function FootprintDetailDialog({
           fg: 'var(--ailora-accent-amber)',
         };
       case 'paused':
+        return {
+          label: isEn ? 'Paused' : '已暂停',
+          bg: 'var(--ailora-surface-subtle)',
+          fg: 'var(--ailora-text-muted)',
+        };
       case 'cancelled':
         return {
-          label: isEn ? 'Paused' : '已停下',
+          label: isEn ? 'Stopped' : '已停下',
           bg: 'var(--ailora-surface-subtle)',
           fg: 'var(--ailora-text-muted)',
         };
