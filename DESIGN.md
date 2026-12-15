@@ -27,7 +27,7 @@ All four themes obey WCAG AA (`>= 4.5:1` contrast) and are stored as canonical t
 
 - Selecting `system` resolves automatically to `cotton-paper` (light) or `midnight-study` (dark).
 - **View Transitions**: Theme switching wraps DOM attribute updates inside `document.startViewTransition(...)` ONLY when supported and `!matchMedia('(prefers-reduced-motion: reduce)').matches`; otherwise switches instantaneously.
-- **Single-Source Theme CSS**: `scripts/generate-theme-css.mjs` emits `apps/web/src/styles/theme-tokens.generated.css` (`:root` default, `:root[data-theme='…']` overrides, and a `prefers-color-scheme: dark` fallback) from `theme.tokens.json`; `theme-init.js` sets only theme attributes/meta so first paint uses the resolved palette without a light flash.
+- **Single-Source Theme CSS**: `scripts/generate-theme-css.mjs` emits both `apps/web/src/styles/theme-tokens.generated.css` (`:root` default, `:root[data-theme='…']` overrides, and a `prefers-color-scheme: dark` fallback) and the synchronous `apps/web/public/theme-init.js` bootstrap (including a generated theme→surface map) from `theme.tokens.json`, so first paint sets the resolved theme, background, `color-scheme`, and `theme-color` without a light flash or hand-maintained duplicate hex values.
 - **No Raw Colors**: Components consume semantic tokens (`bg`, `chatBg`, `panel`, `panelSubtle`, `meBubble`, `ink`, `muted`, `faint`, `line`, `accent`, `accentSoft`, `coral`, `coralDeep`, `coralSoft`, `success`, `danger`)—never hardcoded one-off hex codes. All text-bearing tokens pass ≥4.5:1 on every surface via `auditThemeContrast`.
 
 ---

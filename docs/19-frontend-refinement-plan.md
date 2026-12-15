@@ -1,6 +1,6 @@
 # 19 · Ailora 前端 UI/UX 审计与改造方案（提案）
 
-> **Status**: In Progress · 2026-12-16 · W0 配色、单一令牌源与可变宋体已落地（见 ADR-0037），W1–W4 待推进
+> **Status**: In Progress · 2026-12-16 · W0 第一段（配色、单一令牌源与首屏主题引导、对比度矩阵、可变宋体、动效时长统一）已落地（见 ADR-0037）；W0 其余项（`@layer`/`@theme` 桥接、z-index/断点、`audit-ui`）及 W1–W4 待推进
 >
 > **Scope**: `apps/web` + `packages/design-tokens`（Web/PWA；不改 `server` / `protocol` / DB / 信息架构）
 >
@@ -222,7 +222,7 @@ Ailora 的界面是 **「素笺案头 · 开卷双翼」**：安静、克制、�
 
 ### 5.2 色彩与对比度
 
-- 单一真源：四主题所有语义色仅存在于 `theme.tokens.json`；由构建脚本生成 `:root[data-theme=...]` CSS 块，`theme-init.js` 只设 `data-theme`/`data-theme-pref` 与 meta，不再复制色值；删除 `desk.css` 的重复 `:root` 副本与 legacy `color.light/dark` 分叉。
+- 单一真源：四主题所有语义色仅存在于 `theme.tokens.json`；由构建脚本 `scripts/generate-theme-css.mjs` 同时生成 `:root[data-theme=...]` CSS 块与 `theme-init.js` 首屏引导（含生成的 theme→surface 映射，无手写重复色值）；删除 `desk.css` 的重复 `:root` 副本与 legacy `color.light/dark` 分叉。
 - 所有普通文本令牌（`ink`、`textSecondary`、`textMuted`、`accentSeal`、`accentAmber`、`success`、`danger`）对 `bg`、`panel`、`elevated`、`surfaceSubtle` 均 ≥4.5:1（小字）/≥3:1（大字号或非文本图形）；反白按钮文本必须用对应主题的 `accentSealInk`/`actionInk` 令牌，而非写死 `#ffffff`。
 - 扩展 `auditThemeContrast`：覆盖上述所有配对与 `toCssVariables` 实际输出；把「所有文本令牌 × 画布/纸面/浮层」和「反白文本 × 语义底色」纳入 `tokens.test.ts`。
 - `faint` 仅用于非文本装饰；若保留文本用途，按上表提高对比。`coral` 仅用于 Send CTA/印章/主审批（其作为大按钮或图形 ≥3:1 即可），不要在 12px 正文中当文字色。
@@ -270,7 +270,7 @@ Ailora 的界面是 **「素笺案头 · 开卷双翼」**：安静、克制、�
 
 - `packages/design-tokens/theme.tokens.json`：合并 `desk.css` 的 49 个 `:root` 值到四主题；加入字阶、圆角、阴影、z-index、动效（统一 100/160/240/360/480）；删除或同步 legacy `light/dark`；修正 `textMuted`/`accentSeal`/`accentAmber` 等对比度；同步 `DESIGN.md` 与 ADR-0030 相关数值（或补 ADR-0037 记录设计体系 v2.1 与新增依赖）。
 - `packages/design-tokens/src/palette.ts`：`toCssVariables` 输出实际被消费的完整变量集；生成 `:root[data-theme='...']` 静态 CSS（或由 Vite 插件在构建时从 JSON 生成），去掉未消费的 32 个死变量或让消费方用起来。
-- `apps/web/public/theme-init.js` + `index.html`：只做主题属性与 meta 设置；移除重复十六进制色值；`html` 背景与 `data-font-scale` 由生成的 CSS 变量在首屏生效；补全 `prefers-color-scheme` 的系统主题兜底。
+- `apps/web/public/theme-init.js` + `index.html`：由生成器同步产出主题属性、首屏背景与 meta 设置（映射表来自令牌）；`html` 背景与 `data-font-scale` 由生成的 CSS 变量生效；补全 `prefers-color-scheme` 的系统主题兜底。
 - `apps/web/src/styles/desk.css`：删除重复的 `.ailora-switch`、被覆盖的移动端 `.ailora-dialog-settings` 规则（`:3247` vs `:4355`）、未使用的 `:root` 副本与 `!important`（reduced-motion 除外）；清理 124 个重复定义选择器；**把自定义组件样式放入 `@layer components`**，解决未分层 CSS 压过 Tailwind 工具类（`border-0`/`p-0`/`min-w-[36px]` 失效）的层叠 bug；建立 `@theme inline` 桥接（`--color-*`、`--font-sans/serif/mono`、`--text-xs…2xl`、`--radius-*`、`--ease-*`）；落地 z-index 与断点令牌/规范（640/768/1024）。
 - 字体：`@fontsource/noto-serif-sc` 三静态字重 → `@fontsource-variable/noto-serif-sc@5.3.2`；更新 CSS/JSON/导出模板字体栈；核对 `font-weight` 覆盖与 `font-display: swap`；补充关键拉丁分片的 preload（可选）与 `size-adjust` fallback。
 - 测试：扩展 `auditThemeContrast` 与 `tokens.test.ts`；新增 `scripts/audit-ui.mjs`（见 §7），先记录当前基线再改。
