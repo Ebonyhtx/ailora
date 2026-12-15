@@ -43,7 +43,7 @@ Ailora 的界面是 **「素笺案头 · 开卷双翼」**：安静、克制、�
 
 ## 2. 审计方法与证据基线
 
-- **静态扫描**：`apps/web/src`（约 3.3 万行、`desk.css` 6,220 行、488 处内联 `style`、1,646 处 `className`、248 个 Phosphor 图标标签、338 个 `<button>`）与 `packages/design-tokens`。
+- **静态扫描**：`apps/web/src`（约 3.3 万行、`desk.css` 6,220 行、约 490 处内联 `style`、约 1,650–1,680 处 `className`、248 个 Phosphor 图标标签、338 个 `<button>`）与 `packages/design-tokens`。
 - **实机运行**：在隔离数据目录启动 `apps/server/dist` 服务 `apps/web/dist`，用 Chromium 在 `1360×860` 与 `390×844` 下完成 onboarding、进入案头、打开设置六页、切换 `midnight-study`、采集计算样式与无障碍指标；同时对照 `pnpm e2e:smoke` 生成的 36 张真实截图。
 - **构建度量**：`apps/web/dist`（对应提交 `e980f45`）的 JS gzip、CSS 原始/压缩体积、字体分片数量与字节数。
 - **说明**：本文所有数字来自上述实测；改动后需用新增的 `scripts/audit-ui.mjs`（建议新增）复测并写入报告。
@@ -59,8 +59,8 @@ Ailora 的界面是 **「素笺案头 · 开卷双翼」**：安静、克制、�
 | 令牌多处漂移 | `desk.css:15-23,39-52` 的 `:root` 与 `theme.tokens.json:267-295` 在 `elevated`（`#ffffff` vs `#fffdf8`）、`surfaceSubtle`、`textSecondary`、`textMuted`、ribbon 透明度、grain 上不一致；`theme.tokens.json` 还保留与四主题分叉的 legacy `color.light/dark` | 首屏与运行时颜色不一致；改一处漏一处 |
 | 首屏主题闪烁 | `theme-init.js:16-31` 只设 `data-theme` 与 `html` 背景，不写任何 CSS 变量；`desk.css:106-110` 只硬编码两套暗色主题的少数变量；没有任何 `@media (prefers-color-scheme)` 兜底 | 深色/青瓷主题刷新时先闪一下暖纸色，直到 React `useEffect` 写入变量 |
 | 主题选择器漏主题 | 仅 `desk.css:106-110` 的暗色特例，`celadon-mist` 没有任何主题级 CSS 块；`--ailora-ui-scale` 也在 React 启动后才由 `theme.ts` 应用 | 主题覆盖不可预测，字体档位首屏跳变 |
-| 大量死令牌 | `toCssVariables()` 生成 59 个变量，CSS 只读 41 个、**32 个从未被读取**；radius（20/14/10/999）、`touchTargetMin:44px`、`duration`、`easing` 全部 0 引用；`desk.css` 有 168 条 `border-radius`、25 种取值、0 次用令牌 | 设计规范与实际样式脱节；改令牌无法改界面 |
-| 动效令牌两套 | `theme.tokens.json:647-686` 定义 150/300/480ms，`desk.css:73-79` 定义 100/160/240/360/280ms；只有 5 处引用 `--ailora-motion-*` | 同一界面节奏不统一，文档与代码互相矛盾 |
+| 大量死令牌 | `toCssVariables()` 生成 59 个变量，仅 27 个在 `desk.css` 被引用（**32 个在 CSS 中未使用**、29 个在整个 `apps/web/src` 未使用）；radius（20/14/10/999）、`touchTargetMin:44px`、`duration`、`easing` 全部 0 引用；`desk.css` 有 168 条 `border-radius`、25 种取值、0 次用令牌 | 设计规范与实际样式脱节；改令牌无法改界面 |
+| 动效令牌两套 | `theme.tokens.json:647-686` 定义 150/300/480ms，`desk.css:73-79` 定义 100/160/240/360/280ms；`--ailora-motion-*` 有 5 个令牌、45 处引用，但取值与 JSON 分叉 | 同一界面节奏不统一，文档与代码互相矛盾 |
 | 真实对比度不达标 | `textMuted`（使用 221 处）在棉纸画布/纸面为 **4.07 / 4.40**，青瓷 **4.19 / 4.48**；`coral` 在面板 4.03；`accentAmber` 在画布/面板 3.86/4.17；10px 徽标实测 **3.56**；深色主题 `#ffffff` 叠 `accent-danger` 仅 **2.89 / 2.94** | 小号说明文字、状态标签与危险按钮在多个主题下低于 WCAG AA；这是「看不清」的直接原因之一 |
 | 对比度测试盲区 | `packages/design-tokens/src/contrast.ts:67-77` 只测 9 组配对，允许 accent 以 3:1 通过文本框，漏掉 `textMuted`、`textSecondary`、`coral`、`accentAmber`、画布/浮层配对与反白按钮 | 测试全绿但实际 UI 不达标 |
 | 硬编码颜色 | CSS 在 `:root` 之后仍有 98 处颜色字面量；UI TSX 有 38 处，含 `CollectionWorkspace.tsx:1103,1583` 等硬编码 `#ffffff`、`FootprintDetailDialog.tsx:117-550` 的浅色状态底色 | 深色主题出现刺眼白字/浅底，跨主题不一致 |
@@ -92,7 +92,7 @@ Ailora 的界面是 **「素笺案头 · 开卷双翼」**：安静、克制、�
 - **尺寸体系未落地**：248 个图标标签、77 个图标名、**12 种硬编码尺寸**（13px 65 个、14px 53 个、12px 50 个、17px 20 个、15px 19 个、11px 18 个、10px 4 个……），**72 个 ≤12px**；与 ADR-0030 承诺的 16/18/20/24 光学尺寸相去甚远。
 - **状态不一致**：233 个默认 `regular`、13 个 `bold`、仅 1 个 `fill`；`X` 出现 10/11/12/13/14/16/17/18/19px 九种尺寸，`Check` 10–15px 混用。
 - **可访问性**：48 个图标标签未写 `aria-hidden`/标签；90 个纯图标按钮中 1 个缺 `aria-label`（`CollectionWorkspace.tsx:2767` 的保存按钮，30×30）。
-- **点击区不达标**：`.icon-btn` 基础 42×42（`desk.css:343-349`），移动端书签带按钮 34×34；57 处 `min-w-[28..36px]` 工具类被未分层的 `.icon-btn` 规则覆盖而无效；`.settings-icon-btn` 32×32；`.ailora-switch` 最终生效规则 38×22（且模型行用 `scale-[0.82]` 进一步缩小）。
+- **点击区不达标**：`.icon-btn` 基础 42×42（`desk.css:343-349`），移动端书签带 CSS 36×36 / 实测约 34×34；57 处 `min-w-[28..36px]` 工具类被未分层的 `.icon-btn` 规则覆盖而无效；`.settings-icon-btn` 32×32；`.ailora-switch` 最终生效规则 38×22（且模型行用 `scale-[0.82]` 进一步缩小）。
 - **提示方式**：35 处 `data-tooltip` 用 `::after` 伪元素实现，移动端直接隐藏；不进入无障碍描述链，长文案会被视口裁切。
 
 ### 3.4 原语、组件与交互状态
@@ -144,7 +144,7 @@ Ailora 的界面是 **「素笺案头 · 开卷双翼」**：安静、克制、�
 - 约 **54–65 个 transition 声明**（136 个时长字面量、22 种时长）涉及 `background / border-color / color / box-shadow / width / height / padding-left` 等非 GPU 属性：`.icon-btn`、`.ailora-switch`、`.top-companion-trigger`、`.bubble-paper`、`.desk-dialogue-pane`（`padding-left`）、`.split-resizer`（`width/height/background`）、`.ailora-scroll-area-scrollbar`（`width`）等；与 DESIGN §4「严格只动 transform/opacity」不符。16 个有 `:hover` 的类没有 `:active` 按压反馈。
 - 全局 `prefers-reduced-motion` 归零 CSS 时长（`desk.css:3407-3420`）是好的；但 17 处 Tailwind `animate-spin` 未加 `motion-reduce:animate-none`（会以 0.01ms 无限旋转），`UsageSection.tsx` 只对 `initial` 做了 reduced-motion 判断，后续 tooltip/条形动画仍执行；`ChatStream.tsx:1002,1006` 的 `behavior: 'smooth'` 无 reduced-motion 判断。
 - **固定高度与横屏风险**：`.chat-scroll` 顶部留白硬编码 `204px`（移动端 `196px`），43 条媒体查询中没有任何高度/方向查询；844×390 横屏手机对话可见高度仅约 138px。断点混用 `640 / 760 / 767 / 768 / 1024`，641–767px 与 761–767px 存在行为不一致；安全区只覆盖 top/bottom 5 处，缺左右与底部面板内边距。
-- `390×844` 下无页面级横向溢出（实测 `scrollWidth=390`）；但存在局部问题：38 个设置/模型/顶栏按钮小于 44px、移动端设置页签可横向滚动但以断字按钮掩盖、设置弹窗移动端宽度规则失效、上述配对按钮竖排。
+- `390×844` 下无页面级横向溢出（实测 `scrollWidth=390`）；但存在局部问题：大量控件小于 44px（案头实测 16 个、设置外观 9 个、模型页 26 个）、移动端设置页签可横向滚动但以断字按钮掩盖、设置弹窗移动端宽度规则失效、上述配对按钮竖排。
 - **状态与反馈缺口**：全站 0 个 `aria-busy`、0 个 `aria-invalid`，仅 2 个 `aria-live`；加载态多为文字「…」，无骨架/加载视觉；表单错误只在通知条级；分割条 `split-resizer` 仅指针可拖，无键盘交互。
 
 ### 3.7 性能与包体
