@@ -33,10 +33,10 @@ This directory (`docs/`) is the **sole authoritative engineering & product desig
 | [`16-product-glossary.md`](16-product-glossary.md) | **Product Glossary** | Authoritative names for 对话/约定/关注/足迹/收藏/请示/性格/应用; forbidden legacy labels |
 | [`17-implementation-status.md`](17-implementation-status.md) | **Shipped/Partial/Planned Ledger** | Honest runtime matrix, coding-toolchain assessment, and unshipped claims |
 | [`18-ailora-self-handbook.md`](18-ailora-self-handbook.md) | **Versioned Self-Handbook** | Kernel operating handbook, generated `<self_manifest>`, presentation contract, recovery matrix, and maintenance gates |
-| [`19-frontend-refinement-plan.md`](19-frontend-refinement-plan.md) | **Frontend Refinement Plan (Proposal)** | UI/UX, typography, icons, tokens, primitives, motion and performance audit + phased W0–W4 plan with acceptance gates; no source changes yet |
+| [`19-frontend-refinement-plan.md`](19-frontend-refinement-plan.md) | **Frontend Refinement Plan (In Progress)** | UI/UX, typography, icons, tokens, primitives, motion and performance audit + phased W0–W4 plan with acceptance gates; W0 palette/token/font foundation landed per ADR-0037 |
 | [`ailora-landing.html`](ailora-landing.html) | Product Landing Showcase | Editorial literary landing with Character-as-Mark and ambient video loops |
 | [`ailora-architecture-overview.html`](ailora-architecture-overview.html) | Visual Overview | Self-contained architecture explorer, security cards, filterable ADR table |
 | [`prototype/ailora-ui-v4-preview.html`](prototype/ailora-ui-v4-preview.html) | Historical Prototype | Early 4-platform / 4-theme preview; labels superseded by `docs/06` |
 | [`../evals/promptfooconfig.yaml`](../evals/promptfooconfig.yaml) | Runtime Contract Eval Baseline | 18 offline deterministic Promptfoo gates on real built modules + [`local-harness.mjs`](../evals/local-harness.mjs) |
 | [`../deploy/docker/Dockerfile.core`](../deploy/docker/Dockerfile.core) | Container Templates | Distroless core/broker + `--network=none` sandbox images |
-| [`adr/ADR-INDEX.md`](adr/ADR-INDEX.md) | Decision Records | Indexed ADRs (`0001`–`0033`) |
+| [`adr/ADR-INDEX.md`](adr/ADR-INDEX.md) | Decision Records | Indexed ADRs (`0001`–`0037`) |

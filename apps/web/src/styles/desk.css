@@ -1,65 +1,12 @@
 @import 'tailwindcss';
+@import './theme-tokens.generated.css';
 @import '@fontsource-variable/inter';
 @import '@fontsource-variable/noto-sans-sc';
+@import '@fontsource-variable/noto-serif-sc';
 @import '@fontsource-variable/newsreader';
 @import '@fontsource-variable/jetbrains-mono';
-@import '@fontsource/noto-serif-sc/400.css';
-@import '@fontsource/noto-serif-sc/500.css';
-@import '@fontsource/noto-serif-sc/600.css';
 
 :root {
-  color-scheme: light dark;
-
-  --ailora-surface-canvas: #f3eee3;
-  --ailora-surface-paper: #faf7f0;
-  --ailora-surface-elevated: #ffffff;
-  --ailora-surface-subtle: #eae3d5;
-  --ailora-surface-user-bubble: #282420;
-  --ailora-user-bubble-ink: #faf7f0;
-  --ailora-surface-ribbon: rgba(250, 247, 240, 0.86);
-
-  --ailora-text-primary: #26221d;
-  --ailora-text-secondary: #625b52;
-  --ailora-text-muted: #847a6e;
-
-  --ailora-accent-ink: #282420;
-  --ailora-accent-seal: #b84e30;
-  --ailora-accent-seal-ink: #ffffff;
-  --ailora-accent-indigo: #496b5b;
-  --ailora-accent-sage: #3d7457;
-  --ailora-accent-amber: #a66a22;
-  --ailora-accent-danger: #b3453b;
-  --ailora-action-bg: var(--ailora-accent-indigo);
-  --ailora-action-ink: var(--ailora-surface-paper);
-  --ailora-action-hover: color-mix(
-    in srgb,
-    var(--ailora-accent-indigo) 86%,
-    var(--ailora-text-primary)
-  );
-  --ailora-selection-bg: color-mix(
-    in srgb,
-    var(--ailora-accent-indigo) 14%,
-    var(--ailora-surface-paper)
-  );
-  --ailora-selection-line: color-mix(in srgb, var(--ailora-accent-indigo) 30%, transparent);
-  --ailora-chart-input: var(--ailora-accent-seal);
-  --ailora-chart-output: var(--ailora-accent-indigo);
-  --ailora-chart-cache: var(--ailora-accent-amber);
-
-  --ailora-border-subtle: rgba(38, 34, 29, 0.085);
-  --ailora-border-strong: rgba(38, 34, 29, 0.18);
-
-  --ailora-grain-opacity: 0.028;
-
-  --ailora-font-serif:
-    'Newsreader Variable', 'Noto Serif SC', 'Songti SC', 'STSong', Georgia, serif;
-  --ailora-font-sans:
-    'Inter Variable', 'Noto Sans SC Variable', 'Noto Sans SC', -apple-system, 'PingFang SC',
-    'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif;
-  --ailora-font-mono:
-    'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Consolas, 'Noto Sans SC Variable',
-    'PingFang SC', 'Microsoft YaHei', monospace;
-
   --ailora-ui-scale: 1;
   --ailora-font-size-body: calc(16.5px * var(--ailora-ui-scale));
   --ailora-text-xs: calc(13px * var(--ailora-ui-scale));
@@ -70,16 +17,11 @@
   --ailora-text-xl: calc(26px * var(--ailora-ui-scale));
   --ailora-text-2xl: calc(34px * var(--ailora-ui-scale));
 
-  --ailora-motion-micro: 100ms;
-  --ailora-motion-fast: 160ms;
-  --ailora-motion-base: 240ms;
-  --ailora-motion-gentle: 360ms;
-  --ailora-motion-wing: 280ms;
-  --ailora-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ailora-selection-line: color-mix(in srgb, var(--ailora-accent-indigo) 30%, transparent);
+  --ailora-ease-out: var(--ailora-easing-calm);
   --ailora-ease-press: cubic-bezier(0.2, 0, 0, 1);
 
   --ailora-scrollbar-track: transparent;
-  --ailora-scrollbar-thumb: rgba(98, 91, 82, 0.24);
   scrollbar-color: var(--ailora-scrollbar-thumb) var(--ailora-scrollbar-track);
 }
 
@@ -101,13 +43,6 @@
 
 :root[data-font-scale='xlarge'] {
   --ailora-ui-scale: 1.2;
-}
-
-:root[data-theme='midnight-study'],
-:root[data-theme='ink-slate'],
-:root:has(> head > meta[name='color-scheme'][content='dark']) {
-  --ailora-surface-ribbon: rgba(30, 27, 24, 0.86);
-  --ailora-scrollbar-thumb: rgba(169, 167, 159, 0.28);
 }
 
 .ailora-scroll {

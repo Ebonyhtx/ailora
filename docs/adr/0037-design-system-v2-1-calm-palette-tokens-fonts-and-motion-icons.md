@@ -1,0 +1,55 @@
+# ADR-0037 · Design System v2.1 — Calm Paper-Ink Palette, Single-Source Theme CSS, Variable Serif & Signature Icon Motion
+
+- **Status**: Accepted (2026-12-16)
+- **Domains**: Web UI / Design Tokens / Typography / Icons / Dependencies / Testing
+- **Related**: ADR-0030, ADR-0026, ADR-0033
+- **Schema changes**: None (no migration required)
+
+## Context
+
+The Design System v2 audit found several user-visible rough edges behind the four paper-and-ink themes:
+
+1. The shipped palettes drifted from their claimed calm literary register: warm-canvas surfaces leaned yellow, light-theme vermilion and pine accents clashed at high chroma, and the warm dark theme read brown-black with salmon highlights. Several text tokens (`textMuted`, `accentSeal`, `accentAmber`, `success`, `danger`) fell below WCAG AA 4.5:1 on at least one surface, while `auditThemeContrast` only checked nine pairs.
+2. `desk.css` duplicated palette values from `theme.tokens.json`, `theme.tokens.json` still carried an unused legacy `color.light`/`color.dark` fork, and `theme-init.js` set only `data-theme` plus a hard-coded background. Deep themes therefore flashed the light canvas on reload and could not rely on static CSS variables before React mounted.
+3. Noto Serif SC was bundled as three static weights (nine megabytes and hundreds of `@font-face` slices) instead of a single variable family, inflating both CSS and font payloads.
+4. Motion durations conflicted between `theme.tokens.json` (`150/300/480ms`) and `desk.css` (`100/160/240/360/280ms`).
+5. The user approved a more expressive icon motion direction without changing the single Phosphor icon family.
+
+## Decision
+
+### 1. Calm, low-chroma paper-and-ink palette
+
+- All four themes are retuned in `packages/design-tokens/theme.tokens.json` toward neutral paper surfaces, quieter dark canvases, softer cinnabar/terracotta seal accents, and less saturated celadon/sage accents. The canonical values live only in the token file.
+- Every text-bearing token (`ink`, `muted`, `textSecondary`, `textMuted`, `accent`, `accentSeal`, `accentAmber`, `success`, `danger`) must reach **≥4.5:1** on every surface (`bg`, `chatBg`, `panel`, `panelSubtle`, `elevated`, `surfaceSubtle`). Inverse text (`accentSealInk/accentSeal`, `actionInk/actionBg`, `meBubbleInk/meBubble`) is also checked at ≥4.5:1; `coral` and semantic accents keep ≥3:1 as UI/large-text accents.
+- `auditThemeContrast` expands from 9 pairs to the full surface/token matrix so custom palettes fail closed on any regression.
+
+### 2. Single-source theme CSS and flash-free first paint
+
+- `scripts/generate-theme-css.mjs` imports the design-token palette module (Node 24 native TypeScript execution) and writes `apps/web/src/styles/theme-tokens.generated.css`: default `:root`, per-theme `:root[data-theme='…']` blocks, and a `prefers-color-scheme: dark` fallback for `:root:not([data-theme])`.
+- `apps/web` `dev`/`build` run the generator first; `pnpm check:theme-css` (also in `verify`) fails if the committed CSS is stale.
+- `desk.css` imports the generated CSS and keeps only non-palette layout/typography variables; duplicate palette declarations and the legacy `color.light/dark` fork are removed.
+- `theme-init.js` sets only `data-theme`, `data-theme-pref`, and meta attributes; it no longer hard-codes surface hex values. Runtime theme application still writes the same token bundle for cross-platform/board consumers and tests.
+
+### 3. Variable Noto Serif SC
+
+- Replace `@fontsource/noto-serif-sc/400/500/600.css` with `@fontsource-variable/noto-serif-sc@5.3.2` and import its variable CSS once.
+- `font.serif` in the token file now prioritizes `Noto Serif SC Variable` while keeping system serif fallbacks; the static `@fontsource/noto-serif-sc` dependency is removed.
+
+### 4. Unified motion tokens
+
+- `duration` in `theme.tokens.json` becomes `micro 100ms / fast 160ms / base 240ms / gentle 360ms / panel 480ms`; `toCssVariables` emits both `--ailora-duration-*` and `--ailora-motion-*` aliases, with `--ailora-motion-wing` mapped to the 480ms panel duration.
+- `desk.css` consumes the generated motion variables instead of maintaining a second set.
+
+### 5. Signature icon motion without a second icon family
+
+- Keep Phosphor (`@phosphor-icons/react`) as the single icon family. For high-intent touchpoints (send, copy→check, bookmark, search, settings, create/close, trash, mic, refresh, lock/eye, sparkle), adopt a selective signature motion layer with spring overshoot, part separation, stamp/ink-drop choreography, and state-linked transforms.
+- Reference MIT open-source Phosphor motion recipes (e.g. `ln-dev7/icons-animated`, `smammar100/Iconimate`) only as copy-in inspiration or adapted components with license notices; do not add a second icon family, auto-loop motion, or a new runtime dependency in this ADR. Any copied source must keep MIT notices in `THIRD_PARTY_NOTICES` and be verified against Motion 15 public APIs.
+- All icon motion must respect `prefers-reduced-motion`, preserve 44×44px hit targets, never auto-play, and keep initial JS within the 250KB gzip budget (CSS/WAAPI for initial chrome; Motion stays in lazy chunks where possible).
+
+## Consequences
+
+- Themes read calmer and more legible in both light and dark modes; contrast failures become CI-visible instead of shipping silently.
+- First paint applies the resolved theme without a light flash, and palette edits require changing one JSON file plus regenerating.
+- Variable Noto Serif SC removes roughly 3.5MB of duplicate font payload and hundreds of `@font-face` declarations.
+- Motion durations have one source of truth; existing components keep working through the `--ailora-motion-*` aliases.
+- Signature icon motion remains a follow-up implementation wave (W1) under the approved Phosphor family; adding any copied third-party icon component requires updating `THIRD_PARTY_NOTICES.md` and re-running the full visual and bundle gates.

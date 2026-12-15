@@ -794,9 +794,9 @@ describe('Ailora v9.0 Web App', () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
     fireEvent(window, new Event('resize'));
 
-    // Verify bundled Noto Serif SC token & elevated surface separation in light theme
+    // Verify bundled Noto Serif SC Variable token & elevated surface separation in light theme
     expect(document.documentElement.style.getPropertyValue('--ailora-font-serif')).toContain(
-      '"Noto Serif SC"',
+      '"Noto Serif SC Variable"',
     );
     expect(document.documentElement.style.getPropertyValue('--ailora-surface-elevated')).not.toBe(
       document.documentElement.style.getPropertyValue('--ailora-surface-canvas'),

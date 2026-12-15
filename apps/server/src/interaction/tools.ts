@@ -10,6 +10,7 @@ import {
   MAX_TASK_NESTING_DEPTH,
   WORKER_ADAPTER_LABELS,
 } from '@ailora/protocol';
+import { getThemeColors } from '@ailora/design-tokens';
 import { isWebFetchAllowed } from '../approval/index.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import {
@@ -130,10 +131,14 @@ export interface InteractionToolsContext {
 }
 
 const BUNDLED_THEME_OPTIONS = [
-  { id: 'cotton-paper', label: '棉纸·暖灯', preview_color: '#f5f1e8' },
-  { id: 'celadon-mist', label: '青瓷·晴昼', preview_color: '#eef3ef' },
-  { id: 'midnight-study', label: '夜读·炭纸', preview_color: '#201e1b' },
-  { id: 'ink-slate', label: '墨岩·深蓝', preview_color: '#19212c' },
+  { id: 'cotton-paper', label: '棉纸·暖灯', preview_color: getThemeColors('cotton-paper').panel },
+  { id: 'celadon-mist', label: '青瓷·晴昼', preview_color: getThemeColors('celadon-mist').panel },
+  {
+    id: 'midnight-study',
+    label: '夜读·炭纸',
+    preview_color: getThemeColors('midnight-study').panel,
+  },
+  { id: 'ink-slate', label: '墨岩·深蓝', preview_color: getThemeColors('ink-slate').panel },
 ] as const;
 
 interface LibraryBlockRow {

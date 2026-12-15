@@ -27,7 +27,8 @@ All four themes obey WCAG AA (`>= 4.5:1` contrast) and are stored as canonical t
 
 - Selecting `system` resolves automatically to `cotton-paper` (light) or `midnight-study` (dark).
 - **View Transitions**: Theme switching wraps DOM attribute updates inside `document.startViewTransition(...)` ONLY when supported and `!matchMedia('(prefers-reduced-motion: reduce)').matches`; otherwise switches instantaneously.
-- **No Raw Colors**: Components consume semantic tokens (`bg`, `chatBg`, `panel`, `panelSubtle`, `meBubble`, `ink`, `muted`, `faint`, `line`, `accent`, `accentSoft`, `coral`, `coralDeep`, `coralSoft`, `success`, `danger`)—never hardcoded one-off hex codes.
+- **Single-Source Theme CSS**: `scripts/generate-theme-css.mjs` emits `apps/web/src/styles/theme-tokens.generated.css` (`:root` default, `:root[data-theme='…']` overrides, and a `prefers-color-scheme: dark` fallback) from `theme.tokens.json`; `theme-init.js` sets only theme attributes/meta so first paint uses the resolved palette without a light flash.
+- **No Raw Colors**: Components consume semantic tokens (`bg`, `chatBg`, `panel`, `panelSubtle`, `meBubble`, `ink`, `muted`, `faint`, `line`, `accent`, `accentSoft`, `coral`, `coralDeep`, `coralSoft`, `success`, `danger`)—never hardcoded one-off hex codes. All text-bearing tokens pass ≥4.5:1 on every surface via `auditThemeContrast`.
 
 ---
 
@@ -45,7 +46,7 @@ Runtime Web/Desktop/PWA bundles package fonts via `@fontsource-variable/*` (zero
 
 ## 4. Motion, Hit Targets & Craft Rules
 
-- **GPU-Only Composited Motion**: Animate **strictly** `transform` and `opacity` (`150ms` micro, `300ms` transitions, `480ms` dual-wing drawer slides using `linear(...)` spring after `cubic-bezier` fallback). Never animate `width`, `height`, `top`, `left`, or `margin`.
+- **GPU-Only Composited Motion**: Animate **strictly** `transform` and `opacity` with the unified `duration` tokens (`100ms` micro, `160ms` fast, `240ms` base, `360ms` gentle, `480ms` panel dual-wing drawer slides using `linear(...)` spring after `cubic-bezier` fallback). Never animate `width`, `height`, `top`, `left`, or `margin`.
 - **Reduced Motion**: Wrap all ambient animations (Living Portrait gentle breathing, waiting seal halo pulse) inside `@media (prefers-reduced-motion: no-preference)`.
 - **Touch & Click Comfort**: Interactive hit targets MUST be at least `44×44px` (`dimension.touchTargetMin`) with clear `:focus-visible` outlines and `aria-label` attributes.
 - **Whisper-Seeded Guidance**: Prefer subtle, unobtrusive icons that prefill the composer (`"请把虚拟形象改成 "`, `"我要创建一个应用关于 "`) over instructional paragraphs or inline onboarding banners.

@@ -83,8 +83,6 @@ function unwrapPalette(raw: RawPalette): ThemeColorTokens {
 }
 
 export const DESIGN_TOKENS = {
-  light: unwrapPalette(rawTokens.color.light),
-  dark: unwrapPalette(rawTokens.color.dark),
   themes: {
     'cotton-paper': unwrapPalette(rawTokens.color.themes['cotton-paper']),
     'celadon-mist': unwrapPalette(rawTokens.color.themes['celadon-mist']),
@@ -106,7 +104,9 @@ export const DESIGN_TOKENS = {
   },
   duration: {
     micro: rawTokens.duration.micro.$value,
-    transition: rawTokens.duration.transition.$value,
+    fast: rawTokens.duration.fast.$value,
+    base: rawTokens.duration.base.$value,
+    gentle: rawTokens.duration.gentle.$value,
     panel: rawTokens.duration.panel.$value,
   },
   texture: {
@@ -209,8 +209,15 @@ export function toCssVariables(themeId: ThemeId): Readonly<Record<string, string
     '--ailora-radius-small': DESIGN_TOKENS.dimension.radiusSmall,
     '--ailora-radius-pill': DESIGN_TOKENS.dimension.radiusPill,
     '--ailora-duration-micro': DESIGN_TOKENS.duration.micro,
-    '--ailora-duration-transition': DESIGN_TOKENS.duration.transition,
+    '--ailora-duration-fast': DESIGN_TOKENS.duration.fast,
+    '--ailora-duration-base': DESIGN_TOKENS.duration.base,
+    '--ailora-duration-gentle': DESIGN_TOKENS.duration.gentle,
     '--ailora-duration-panel': DESIGN_TOKENS.duration.panel,
+    '--ailora-motion-micro': DESIGN_TOKENS.duration.micro,
+    '--ailora-motion-fast': DESIGN_TOKENS.duration.fast,
+    '--ailora-motion-base': DESIGN_TOKENS.duration.base,
+    '--ailora-motion-gentle': DESIGN_TOKENS.duration.gentle,
+    '--ailora-motion-wing': DESIGN_TOKENS.duration.panel,
     '--ailora-grain-opacity': String(grainOpacity),
     '--ailora-easing-spring': DESIGN_TOKENS.easing.spring,
     '--ailora-easing-spring-fallback': DESIGN_TOKENS.easing.springFallback,

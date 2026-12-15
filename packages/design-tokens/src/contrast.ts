@@ -60,21 +60,55 @@ export function contrastRatio(foregroundHex: string, backgroundHex: string): num
 }
 
 /**
- * Audits a palette against WCAG 2.1 AA thresholds (4.5:1 for primary/secondary text on panels/canvas,
- * 3.0:1 minimum for UI/semantic accents).
+ * Audits a palette against WCAG 2.1 AA thresholds. Every text-bearing token must reach
+ * 4.5:1 on every surface it can sit on; decorative/UI accents must reach at least 3:1.
  */
 export function auditThemeContrast(palette: ThemeColorTokens): ContrastAuditResult {
-  const checks: ReadonlyArray<readonly [string, string, string, number]> = [
-    ['ink/bg', palette.ink, palette.bg, 4.5],
-    ['ink/chatBg', palette.ink, palette.chatBg, 4.5],
-    ['ink/panel', palette.ink, palette.panel, 4.5],
-    ['ink/panelSubtle', palette.ink, palette.panelSubtle, 4.5],
-    ['muted/panel', palette.muted, palette.panel, 4.5],
-    ['accent/panel', palette.accent, palette.panel, 3.0],
-    ['coral/panel', palette.coral, palette.panel, 3.0],
-    ['success/panel', palette.success, palette.panel, 3.0],
-    ['danger/panel', palette.danger, palette.panel, 3.0],
-  ];
+  const checks: Array<[string, string, string, number]> = [];
+  const surfaces = [
+    ['bg', palette.bg],
+    ['chatBg', palette.chatBg],
+    ['panel', palette.panel],
+    ['panelSubtle', palette.panelSubtle],
+    ['elevated', palette.elevated],
+    ['surfaceSubtle', palette.surfaceSubtle],
+  ] as const;
+  const textTokens = [
+    ['ink', palette.ink],
+    ['muted', palette.muted],
+    ['textSecondary', palette.textSecondary],
+    ['textMuted', palette.textMuted],
+    ['accent', palette.accent],
+    ['accentSeal', palette.accentSeal],
+    ['accentAmber', palette.accentAmber],
+    ['success', palette.success],
+    ['danger', palette.danger],
+  ] as const;
+
+  for (const [tokenName, tokenValue] of textTokens) {
+    for (const [surfaceName, surfaceValue] of surfaces) {
+      checks.push([`${tokenName}/${surfaceName}`, tokenValue, surfaceValue, 4.5]);
+    }
+  }
+  for (const [tokenName, tokenValue] of [
+    ['accentSeal', palette.accentSeal],
+    ['success', palette.success],
+    ['danger', palette.danger],
+    ['coral', palette.coral],
+  ] as const) {
+    for (const [surfaceName, surfaceValue] of [
+      ['panel', palette.panel],
+      ['bg', palette.bg],
+      ['surfaceSubtle', palette.surfaceSubtle],
+    ] as const) {
+      checks.push([`${tokenName}/${surfaceName}`, tokenValue, surfaceValue, 3.0]);
+    }
+  }
+  checks.push(
+    ['accentSealInk/accentSeal', palette.accentSealInk, palette.accentSeal, 4.5],
+    ['actionInk/actionBg', palette.panel, palette.accent, 4.5],
+    ['meBubbleInk/meBubble', palette.meBubbleInk, palette.meBubble, 4.5],
+  );
 
   const ratios: Record<string, number> = {};
   const failures: ContrastFailure[] = [];
