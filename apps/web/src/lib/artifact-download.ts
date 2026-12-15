@@ -19,6 +19,7 @@ export interface DownloadFormatOption {
 type ItemKind =
   | 'markdown'
   | 'text'
+  | 'code'
   | 'html'
   | 'docx'
   | 'pptx'
@@ -117,6 +118,53 @@ function kindOf(item: DownloadableItem): ItemKind {
   ) {
     return 'pptx';
   }
+  if (
+    mime.includes('javascript') ||
+    mime.includes('typescript') ||
+    mime.includes('x-python') ||
+    mime.includes('x-shellscript') ||
+    mime.includes('x-rust') ||
+    mime.includes('x-go') ||
+    mime.includes('x-java') ||
+    mime.includes('x-c') ||
+    [
+      'js',
+      'mjs',
+      'cjs',
+      'jsx',
+      'ts',
+      'tsx',
+      'py',
+      'rb',
+      'php',
+      'go',
+      'rs',
+      'java',
+      'kt',
+      'c',
+      'h',
+      'cc',
+      'cpp',
+      'cxx',
+      'hpp',
+      'cs',
+      'sh',
+      'bash',
+      'zsh',
+      'ps1',
+      'sql',
+      'toml',
+      'yaml',
+      'yml',
+      'xml',
+      'vue',
+      'svelte',
+      'graphql',
+      'proto',
+    ].includes(ext)
+  ) {
+    return 'code';
+  }
   if (mime.startsWith('text/') || ['txt', 'text', 'log', 'json'].includes(ext)) return 'text';
   return 'other';
 }
@@ -127,6 +175,8 @@ function formatsForItem(item: DownloadableItem): readonly ArtifactExportFormat[]
       return ['original', 'html', 'pdf'];
     case 'text':
       return ['original', 'html', 'pdf'];
+    case 'code':
+      return ['original'];
     case 'docx':
     case 'pptx':
       return ['original', 'markdown', 'html', 'pdf'];
@@ -147,6 +197,8 @@ function originalLabel(item: DownloadableItem, isEn: boolean): string {
         return 'Download Markdown';
       case 'text':
         return 'Download text file';
+      case 'code':
+        return 'Download source file';
       case 'html':
         return 'Download HTML';
       case 'pdf':
@@ -174,6 +226,8 @@ function originalLabel(item: DownloadableItem, isEn: boolean): string {
       return '下载 Markdown 文件';
     case 'text':
       return '下载文本文件';
+    case 'code':
+      return '下载源码文件';
     case 'html':
       return '下载 HTML 文件';
     case 'pdf':

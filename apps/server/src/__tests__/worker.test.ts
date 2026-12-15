@@ -17,6 +17,7 @@ import type { HostHttpConnector } from '../capabilities/index.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import { ModelGateway } from '../llm/index.js';
 import { RunStore, createSqliteFallbackDeskBridge } from '../orchestrator/index.js';
+import { compactPersistentMessages } from '../worker/builtin-agent.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 import {
   BuiltinGeneralWorkerAdapter,
@@ -1477,5 +1478,107 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     } finally {
       h.cleanup();
     }
+  });
+
+  describe('persistent worker context compaction', () => {
+    const noteOf = (messages: Array<{ role: string; content?: unknown }>) =>
+      String(messages[1]?.content ?? '');
+
+    it('folds complete assistant/tool groups and never leaves an orphan tool message', () => {
+      const make = () =>
+        [
+          { role: 'user', content: 'task brief' },
+          {
+            role: 'assistant',
+            content: [{ type: 'tool-call', toolCallId: 'c1', toolName: 'read', input: {} }],
+          },
+          {
+            role: 'tool',
+            content: [
+              {
+                type: 'tool-result',
+                toolCallId: 'c1',
+                toolName: 'read',
+                output: { type: 'text', value: 'old result one' },
+              },
+            ],
+          },
+          {
+            role: 'assistant',
+            content: [{ type: 'tool-call', toolCallId: 'c2', toolName: 'read', input: {} }],
+          },
+          {
+            role: 'tool',
+            content: [
+              {
+                type: 'tool-result',
+                toolCallId: 'c2',
+                toolName: 'read',
+                output: { type: 'text', value: 'old result two' },
+              },
+            ],
+          },
+          { role: 'assistant', content: 'I am done.' },
+        ] as unknown as Parameters<typeof compactPersistentMessages>[0];
+
+      const messages = make();
+      compactPersistentMessages(messages, 'durable summary', 200, 50);
+      expect(messages[0]).toMatchObject({ role: 'user', content: 'task brief' });
+      expect(messages[1]?.role).toBe('user');
+      expect(noteOf(messages)).toContain('<conversation_compaction');
+      for (let i = 0; i < messages.length; i += 1) {
+        if (messages[i]?.role === 'tool') {
+          expect(messages[i - 1]?.role).toBe('assistant');
+        }
+      }
+      expect(messages.some((m) => m.role === 'tool')).toBe(false);
+      expect(JSON.stringify(messages)).toContain('I am done.');
+    });
+
+    it('folds an oversized final assistant/tool group without leaving a dangling tool call', () => {
+      const messages = [
+        { role: 'user', content: 'task brief' },
+        { role: 'assistant', content: 'opening' },
+        { role: 'user', content: 'steer one' },
+        {
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool-call',
+              toolCallId: 'c9',
+              toolName: 'write',
+              input: { path: 'a.md', content: 'x'.repeat(5000) },
+            },
+          ],
+        },
+        {
+          role: 'tool',
+          content: [
+            {
+              type: 'tool-result',
+              toolCallId: 'c9',
+              toolName: 'write',
+              output: { type: 'json', value: { ok: true } },
+            },
+          ],
+        },
+      ] as unknown as Parameters<typeof compactPersistentMessages>[0];
+      compactPersistentMessages(messages, 'summary line', 200, 100);
+      expect(messages[0]?.role).toBe('user');
+      expect(messages[1]?.role).toBe('user');
+      expect(noteOf(messages)).toContain('summary line');
+      for (let i = 0; i < messages.length; i += 1) {
+        expect(messages[i]?.role).not.toBe('tool');
+      }
+    });
+
+    it('keeps short histories untouched', () => {
+      const messages = [
+        { role: 'user', content: 'brief' },
+        { role: 'assistant', content: 'answer' },
+      ] as unknown as Parameters<typeof compactPersistentMessages>[0];
+      compactPersistentMessages(messages, 'summary', 10, 5);
+      expect(messages).toHaveLength(2);
+    });
   });
 });

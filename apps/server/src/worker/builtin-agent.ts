@@ -96,27 +96,52 @@ function estimateMessagesChars(messages: readonly ModelMessage[]): number {
  * assistant/tool groups after the initial task brief are folded; the resulting
  * compaction note preserves the durable rolling summary and plan context.
  */
-function compactPersistentMessages(
+export function compactPersistentMessages(
   messages: ModelMessage[],
   summaryText: string,
   maxChars = MAX_PERSISTENT_CONTEXT_CHARS,
   targetChars = TARGET_PERSISTENT_CONTEXT_CHARS,
 ): void {
-  let total = estimateMessagesChars(messages);
+  const total = estimateMessagesChars(messages);
   if (total <= maxChars || messages.length <= 2) return;
-  let cut = 1;
-  while (cut < messages.length - 1 && total > targetChars) {
-    let groupChars = 0;
-    while (cut < messages.length - 1) {
-      const message = messages[cut]!;
-      const size = JSON.stringify(message).length;
-      groupChars += size;
-      cut += 1;
-      if (message.role !== 'tool') break;
+  // Group each assistant message with all immediately following tool-result messages so a
+  // fold boundary can never leave an orphan `tool` message after the compaction note.
+  const units: Array<{ readonly start: number; readonly end: number; readonly chars: number }> = [];
+  let cursor = 1;
+  while (cursor < messages.length) {
+    const start = cursor;
+    const role = messages[cursor]!.role;
+    cursor += 1;
+    if (role === 'assistant') {
+      while (cursor < messages.length && messages[cursor]!.role === 'tool') cursor += 1;
     }
-    total -= groupChars;
+    let chars = 0;
+    for (let j = start; j < cursor; j += 1) {
+      try {
+        chars += JSON.stringify(messages[j]).length;
+      } catch {
+        chars += 256;
+      }
+    }
+    units.push({ start, end: cursor, chars });
   }
-  if (cut <= 1) return;
+  let cutEnd = 1;
+  let removedChars = 0;
+  for (let u = 0; u < units.length; u += 1) {
+    const unit = units[u]!;
+    const isLast = u === units.length - 1;
+    if (isLast) break;
+    if (total - removedChars <= targetChars) break;
+    removedChars += unit.chars;
+    cutEnd = unit.end;
+  }
+  if (total - removedChars > maxChars && units.length > 0) {
+    // Even the final group is oversized; fold it too rather than growing without bound.
+    const last = units[units.length - 1]!;
+    removedChars += last.chars;
+    cutEnd = last.end;
+  }
+  if (cutEnd <= 1) return;
   const clippedSummary = summaryText.trim().slice(0, 8_000);
   const note = [
     '<conversation_compaction note="Earlier tool calls and results were folded to keep context bounded. Durable progress remains in the task ledger; continue from the remaining messages.">',
@@ -124,7 +149,7 @@ function compactPersistentMessages(
       '- Continue from the current workspace, plan and remaining messages; re-read a file only if you need its exact text now.',
     '</conversation_compaction>',
   ].join('\n');
-  messages.splice(1, cut - 1, { role: 'user', content: note });
+  messages.splice(1, cutEnd - 1, { role: 'user', content: note });
 }
 
 interface ExistingBoardRow {

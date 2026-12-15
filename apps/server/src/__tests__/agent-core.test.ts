@@ -11,7 +11,7 @@ import {
   RealtimeWsHub,
   createInteractionApp,
 } from '../interaction/index.js';
-import { commitTurnPromptSnapshot, loadTurnAgentContext } from '../interaction/agent-core.js';
+import { loadTurnAgentContext } from '../interaction/agent-core.js';
 import { toolsForProfile } from '../interaction/tool-metadata.js';
 import { createInteractionAgentTools } from '../interaction/tools.js';
 import {
@@ -1290,15 +1290,14 @@ describe('Interaction prompt cache stability across steward memory updates', () 
       expect(second.promptParts.dynamicSuffix).toContain('<memory_update');
       expect(second.promptParts.dynamicSuffix).toContain('用户喜欢暖纸色界面');
 
-      // Until that turn is actually delivered, the delta is retried rather than lost.
-      const retried = loadTurnAgentContext(...args);
-      expect(retried.promptParts.dynamicSuffix).toContain('<memory_update');
-
-      // After the reply is persisted, the same memory change is not re-emitted next turn.
-      commitTurnPromptSnapshot(ctx.db, 'thread_main');
-      const third = loadTurnAgentContext(...args);
-      expect(third.prefixSha256).toBe(first.prefixSha256);
-      expect(third.promptParts.dynamicSuffix).not.toContain('<memory_update');
+      // The delta is re-emitted relative to the frozen baseline on every turn (including after
+      // ordinary history compaction) until the baseline itself is refreshed, so it cannot go stale.
+      for (let turn = 0; turn < 3; turn += 1) {
+        const repeated = loadTurnAgentContext(...args);
+        expect(repeated.prefixSha256).toBe(first.prefixSha256);
+        expect(repeated.promptParts.dynamicSuffix).toContain('<memory_update');
+        expect(repeated.promptParts.dynamicSuffix).toContain('用户喜欢暖纸色界面');
+      }
 
       // Explicit IDENTITY/SOUL edits intentionally refresh the frozen baseline once.
       ctx.db
@@ -1307,6 +1306,41 @@ describe('Interaction prompt cache stability across steward memory updates', () 
       const fourth = loadTurnAgentContext(...args);
       expect(fourth.prefixSha256).not.toBe(first.prefixSha256);
       expect(fourth.promptParts.immutablePrefix).toContain('小禾');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('refreshes the baseline instead of truncating large memory deltas', () => {
+    const ctx = createAgentTestCtx({ streams: [] });
+    try {
+      const args = [
+        ctx.db,
+        ctx.steward,
+        ctx.dir,
+        '整理记忆',
+        'thread_main',
+        '整理记忆',
+        '["delegate_worker"]',
+        undefined,
+        undefined,
+      ] as const;
+      const first = loadTurnAgentContext(...args);
+      for (let i = 0; i < 36; i += 1) {
+        ctx.steward.upsertClaim({
+          topic: 'fact',
+          tier: 'core',
+          text: `长记忆条目 ${i} — 用户偏好的细节记录 ${'细'.repeat(8)}`,
+          sourceQuote: `来源 ${i}`,
+          actor: 'steward',
+        });
+      }
+      ctx.projector.syncThreeIdentityDocs();
+      const refreshed = loadTurnAgentContext(...args);
+      expect(refreshed.prefixSha256).not.toBe(first.prefixSha256);
+      expect(refreshed.promptParts.dynamicSuffix).not.toContain('<memory_update');
+      expect(refreshed.promptParts.immutablePrefix).toContain('长记忆条目 35');
+      expect(refreshed.promptParts.immutablePrefix).toContain('长记忆条目 0');
     } finally {
       ctx.cleanup();
     }

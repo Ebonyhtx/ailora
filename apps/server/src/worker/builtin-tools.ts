@@ -243,10 +243,6 @@ export interface WorkspaceTextStats {
   readonly paragraphs: number;
 }
 
-/**
- * Deterministic text statistics returned by `read` so writing/editing tasks can check
- * length, paragraphs, or CJK counts without invoking a shell just to run a script.
- */
 export function derivePublishedCollectionTitle(
   path: string,
   content: string,
@@ -272,6 +268,10 @@ export function derivePublishedCollectionTitle(
   return fallback.slice(0, 160);
 }
 
+/**
+ * Deterministic text statistics returned by `read` so writing/editing tasks can check
+ * length, paragraphs, or CJK counts without invoking a shell just to run a script.
+ */
 export function computeWorkspaceTextStats(rawText: string): WorkspaceTextStats {
   const chars = [...rawText].length;
   const nonWhitespace = rawText.replace(/\s+/gu, '');

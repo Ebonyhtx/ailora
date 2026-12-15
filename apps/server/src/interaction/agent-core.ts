@@ -366,26 +366,20 @@ interface TurnPromptBaseline {
 }
 
 interface TurnPromptSnapshot {
-  readonly version: 2;
+  readonly version: 3;
   readonly baseline: TurnPromptBaseline;
-  readonly last_seen: {
-    readonly user_md: string;
-    readonly memory_md: string;
-    readonly preferences: string;
-    readonly alignment: string;
-  };
-  readonly pending_seen?:
-    | {
-        readonly user_md: string;
-        readonly memory_md: string;
-        readonly preferences: string;
-        readonly alignment: string;
-      }
-    | undefined;
   readonly updated_at: string;
 }
 
-const TURN_PROMPT_SNAPSHOT_PREFIX = 'turn_prompt_snapshot_v2:';
+interface LineDelta {
+  readonly lines: readonly string[];
+  readonly changes: number;
+  readonly chars: number;
+}
+
+const TURN_PROMPT_SNAPSHOT_PREFIX = 'turn_prompt_snapshot_v3:';
+const MAX_MEMORY_DELTA_CHANGES = 24;
+const MAX_MEMORY_DELTA_CHARS = 1800;
 
 function loadTurnPromptSnapshot(db: DatabaseSync, threadId: string): TurnPromptSnapshot | null {
   try {
@@ -394,20 +388,15 @@ function loadTurnPromptSnapshot(db: DatabaseSync, threadId: string): TurnPromptS
       .get(`${TURN_PROMPT_SNAPSHOT_PREFIX}${threadId}`) as { value: string } | undefined;
     if (!row) return null;
     const parsed = safeJsonParse<TurnPromptSnapshot>(row.value);
-    if (!parsed || parsed.version !== 2 || !parsed.baseline || !parsed.last_seen) return null;
+    if (!parsed || parsed.version !== 3 || !parsed.baseline) return null;
     const b = parsed.baseline;
-    const l = parsed.last_seen;
     if (
       typeof b.identity_md !== 'string' ||
       typeof b.soul_md !== 'string' ||
       typeof b.user_md !== 'string' ||
       typeof b.memory_md !== 'string' ||
       typeof b.preferences !== 'string' ||
-      typeof b.alignment !== 'string' ||
-      typeof l.user_md !== 'string' ||
-      typeof l.memory_md !== 'string' ||
-      typeof l.preferences !== 'string' ||
-      typeof l.alignment !== 'string'
+      typeof b.alignment !== 'string'
     ) {
       return null;
     }
@@ -436,8 +425,8 @@ function saveTurnPromptSnapshot(
   }
 }
 
-function formatLineDelta(label: string, before: string, after: string): string[] {
-  if (before === after) return [];
+function formatLineDelta(label: string, before: string, after: string): LineDelta {
+  if (before === after) return { lines: [], changes: 0, chars: 0 };
   const beforeLines = before
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -450,28 +439,12 @@ function formatLineDelta(label: string, before: string, after: string): string[]
   const afterSet = new Set(afterLines);
   const added = afterLines.filter((line) => !beforeSet.has(line));
   const removed = beforeLines.filter((line) => !afterSet.has(line));
-  if (added.length === 0 && removed.length === 0) return [];
+  if (added.length === 0 && removed.length === 0) return { lines: [], changes: 0, chars: 0 };
   const lines = [`### ${label}`];
-  for (const line of added.slice(0, 30)) lines.push(`+ ${line}`);
-  for (const line of removed.slice(0, 15)) lines.push(`- ${line}`);
-  return lines;
-}
-
-/**
- * Marks the latest memory delta as delivered after the assistant reply persisted. If a turn
- * fails or is aborted before delivery, the snapshot keeps the previous delivered state so the
- * next turn resends the delta instead of silently losing it.
- */
-export function commitTurnPromptSnapshot(db: DatabaseSync, threadId: string): void {
-  const snapshot = loadTurnPromptSnapshot(db, threadId);
-  if (!snapshot?.pending_seen) return;
-  const committed: TurnPromptSnapshot = {
-    version: 2,
-    baseline: snapshot.baseline,
-    last_seen: snapshot.pending_seen,
-    updated_at: new Date().toISOString(),
-  };
-  saveTurnPromptSnapshot(db, threadId, committed);
+  for (const line of added) lines.push(`+ ${line}`);
+  for (const line of removed) lines.push(`- ${line}`);
+  const chars = lines.reduce((sum, line) => sum + line.length + 1, 0);
+  return { lines, changes: added.length + removed.length, chars };
 }
 
 export interface TurnAgentContext {
@@ -640,83 +613,71 @@ export function loadTurnAgentContext(
   // per-turn delta in the dynamic suffix instead of invalidating the whole conversation cache.
   const nowIso = new Date().toISOString();
   const existingSnapshot = loadTurnPromptSnapshot(db, threadId);
-  let baseline: TurnPromptBaseline;
-  let lastSeen: TurnPromptSnapshot['last_seen'];
-  if (!existingSnapshot) {
-    baseline = {
-      identity_md: identityDoc,
-      soul_md: soulDoc,
-      user_md: userDoc,
-      memory_md: memoryDoc,
-      preferences,
-      alignment: alignBody,
-    };
-    lastSeen = {
-      user_md: userDoc,
-      memory_md: memoryDoc,
-      preferences,
-      alignment: alignBody,
-    };
-  } else {
-    const prevBaseline = existingSnapshot.baseline;
-    // Explicit edits to IDENTITY/SOUL (renaming, personality proposal) intentionally refresh
-    // the baseline once; steward's frequent USER/MEMORY updates stay as suffix deltas.
-    baseline =
-      prevBaseline.identity_md === identityDoc && prevBaseline.soul_md === soulDoc
-        ? prevBaseline
-        : {
-            ...prevBaseline,
-            identity_md: identityDoc,
-            soul_md: soulDoc,
-          };
-    lastSeen = existingSnapshot.last_seen;
-  }
-  const deltaLines = [
-    ...formatLineDelta('USER.md changes', lastSeen.user_md, userDoc),
-    ...formatLineDelta('MEMORY.md changes', lastSeen.memory_md, memoryDoc),
-    ...formatLineDelta('Contact preference changes', lastSeen.preferences, preferences),
-    ...formatLineDelta('Alignment notes changes', lastSeen.alignment, alignBody),
-  ];
-  let memoryUpdate = '';
-  if (deltaLines.length > 0) {
-    memoryUpdate = [
-      '<memory_update note="Latest changes to memory or the user portrait since the previous turn. These lines are authoritative and supersede older versions in the frozen prefix.">',
-      ...deltaLines,
-      '</memory_update>',
-    ]
-      .join('\n')
-      .slice(0, 4000);
-  }
-  const currentSeen = {
+  const currentBaseline: TurnPromptBaseline = {
+    identity_md: identityDoc,
+    soul_md: soulDoc,
     user_md: userDoc,
     memory_md: memoryDoc,
     preferences,
     alignment: alignBody,
   };
-  const baselineChanged =
-    !existingSnapshot ||
-    existingSnapshot.baseline.identity_md !== baseline.identity_md ||
-    existingSnapshot.baseline.soul_md !== baseline.soul_md ||
-    existingSnapshot.baseline.user_md !== baseline.user_md ||
-    existingSnapshot.baseline.memory_md !== baseline.memory_md ||
-    existingSnapshot.baseline.preferences !== baseline.preferences ||
-    existingSnapshot.baseline.alignment !== baseline.alignment;
-  const docsChangedSinceDelivered =
-    !existingSnapshot ||
-    existingSnapshot.last_seen.user_md !== userDoc ||
-    existingSnapshot.last_seen.memory_md !== memoryDoc ||
-    existingSnapshot.last_seen.preferences !== preferences ||
-    existingSnapshot.last_seen.alignment !== alignBody;
-  if (baselineChanged || docsChangedSinceDelivered) {
-    const nextSnapshot: TurnPromptSnapshot = {
-      version: 2,
+  const baselineEqual = (a: TurnPromptBaseline, b: TurnPromptBaseline): boolean =>
+    a.identity_md === b.identity_md &&
+    a.soul_md === b.soul_md &&
+    a.user_md === b.user_md &&
+    a.memory_md === b.memory_md &&
+    a.preferences === b.preferences &&
+    a.alignment === b.alignment;
+  let baseline: TurnPromptBaseline;
+  let memoryUpdate = '';
+  if (!existingSnapshot) {
+    baseline = currentBaseline;
+    saveTurnPromptSnapshot(db, threadId, {
+      version: 3,
       baseline,
-      // New turns start from the last delivered state; first turn records the baseline as seen.
-      last_seen: existingSnapshot ? existingSnapshot.last_seen : currentSeen,
-      ...(existingSnapshot && docsChangedSinceDelivered ? { pending_seen: currentSeen } : {}),
       updated_at: nowIso,
-    };
-    saveTurnPromptSnapshot(db, threadId, nextSnapshot);
+    });
+  } else {
+    const prevBaseline = existingSnapshot.baseline;
+    const identityChanged =
+      prevBaseline.identity_md !== identityDoc || prevBaseline.soul_md !== soulDoc;
+    const deltaParts = identityChanged
+      ? []
+      : [
+          formatLineDelta('USER.md changes', prevBaseline.user_md, userDoc),
+          formatLineDelta('MEMORY.md changes', prevBaseline.memory_md, memoryDoc),
+          formatLineDelta('Contact preference changes', prevBaseline.preferences, preferences),
+          formatLineDelta('Alignment notes changes', prevBaseline.alignment, alignBody),
+        ];
+    const totalChanges = deltaParts.reduce((sum, part) => sum + part.changes, 0);
+    const totalChars = deltaParts.reduce((sum, part) => sum + part.chars, 0);
+    // Small evolving-memory diffs are re-emitted in full every turn relative to the frozen
+    // baseline, so they can never be lost when history is compacted. If the diff grows past a
+    // bounded budget, refresh the baseline once instead of silently truncating it.
+    const needsBaselineRefresh =
+      identityChanged ||
+      totalChanges > MAX_MEMORY_DELTA_CHANGES ||
+      totalChars > MAX_MEMORY_DELTA_CHARS;
+    if (needsBaselineRefresh) {
+      baseline = currentBaseline;
+      if (!baselineEqual(prevBaseline, currentBaseline)) {
+        saveTurnPromptSnapshot(db, threadId, {
+          version: 3,
+          baseline,
+          updated_at: nowIso,
+        });
+      }
+    } else {
+      baseline = prevBaseline;
+      const deltaLines = deltaParts.flatMap((part) => [...part.lines]);
+      if (deltaLines.length > 0) {
+        memoryUpdate = [
+          '<memory_update note="Changes to memory or the user portrait since the frozen prompt baseline. These lines are authoritative and supersede older versions in the frozen prefix; keep them in mind even if earlier history is compacted.">',
+          ...deltaLines,
+          '</memory_update>',
+        ].join('\n');
+      }
+    }
   }
   const alignNote = baseline.alignment
     ? `\n\n## Alignment Notes (Inferred)\n${baseline.alignment}`

@@ -365,4 +365,13 @@ describe('code deliverable MIME & acceptance visibility', () => {
     expect(isTextDeliverableForAcceptance('text/javascript; charset=utf-8', 'ledger')).toBe(true);
     expect(isTextDeliverableForAcceptance('image/png', 'preview.png')).toBe(false);
   });
+
+  describe('HTML acceptance digest entity boundary handling', () => {
+    it('does not throw on out-of-range numeric character entities', () => {
+      const html = '<main><h1>标题</h1><p>&#1114112; &#x110000; &#xD800; 有效 &#x4E2D;</p></main>';
+      const digest = summarizeHtmlForAcceptance(html);
+      expect(digest).toContain('标题');
+      expect(digest).toContain('中');
+    });
+  });
 });

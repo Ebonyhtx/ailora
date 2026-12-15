@@ -720,6 +720,7 @@ export function ChatStream({
     readonly messageId: string;
     readonly x: number;
     readonly y: number;
+    readonly items: readonly DeliveryGroupItem[];
   } | null>(null);
   const [downloadMenu, setDownloadMenu] = useState<{
     readonly messageId: string;
@@ -1643,10 +1644,13 @@ export function ChatStream({
   };
 
   const openMessageMenu = (msg: MessageRecord, parsed: ParsedDialogueOrSlip, anchor: DOMRect) => {
+    const items = (parsed.blocks ?? []).flatMap((blk) =>
+      blk.type === 'delivery_group' ? blk.items : [],
+    );
     const text = (parsed.text ?? '').trim();
-    if (!text || (msg.role !== 'user' && msg.role !== 'ailora')) return;
-    const width = 168;
-    const height = 100;
+    if ((!text && items.length === 0) || (msg.role !== 'user' && msg.role !== 'ailora')) return;
+    const width = 180;
+    const height = items.length > 0 ? 148 : 100;
     const x = Math.min(
       Math.max(8, anchor.left + anchor.width / 2 - width / 2),
       window.innerWidth - width - 8,
@@ -1660,6 +1664,7 @@ export function ChatStream({
       messageId: msg.id,
       x,
       y,
+      items,
     });
   };
 
@@ -2069,6 +2074,7 @@ export function ChatStream({
                 if (e.pointerType === 'mouse') return;
                 const target = e.target as HTMLElement | null;
                 if (target?.closest('a,button')) return;
+                const bubbleEl = e.currentTarget as HTMLElement;
                 const start = { x: e.clientX, y: e.clientY };
                 longPressStartRef.current = start;
                 if (longPressTimerRef.current !== null) {
@@ -2076,11 +2082,7 @@ export function ChatStream({
                 }
                 longPressTimerRef.current = window.setTimeout(() => {
                   longPressTimerRef.current = null;
-                  openMessageMenu(
-                    msg,
-                    parsed,
-                    (e.currentTarget as HTMLElement).getBoundingClientRect(),
-                  );
+                  openMessageMenu(msg, parsed, bubbleEl.getBoundingClientRect());
                 }, 480);
               }}
               onPointerMove={(e) => {
@@ -2428,7 +2430,10 @@ export function ChatStream({
             role="menuitem"
             className="message-menu-item"
             onClick={() => {
-              void navigator.clipboard?.writeText(messageMenu.text).catch(() => undefined);
+              const fallbackText = messageMenu.items.map((item) => item.title).join('\n');
+              void navigator.clipboard
+                ?.writeText(messageMenu.text || fallbackText)
+                .catch(() => undefined);
               setMessageMenu(null);
             }}
           >
@@ -2439,18 +2444,39 @@ export function ChatStream({
             role="menuitem"
             className="message-menu-item"
             onClick={() => {
+              const fallbackText = messageMenu.items.map((item) => item.title).join('、');
               onReplyToMessage?.({
                 ...(messageMenu.messageId.startsWith('local_')
                   ? {}
                   : { message_id: messageMenu.messageId }),
                 role: messageMenu.role,
-                excerpt: messageMenu.text.slice(0, 180),
+                excerpt: (messageMenu.text || fallbackText).slice(0, 180),
               });
               setMessageMenu(null);
             }}
           >
             {copy.messageMenuReply}
           </button>
+          {messageMenu.items.length > 0 ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="message-menu-item"
+              onClick={() => {
+                const menu = messageMenu;
+                setMessageMenu(null);
+                setDownloadError(null);
+                setDownloadMenu({
+                  messageId: menu.messageId,
+                  x: menu.x,
+                  y: menu.y,
+                  items: menu.items,
+                });
+              }}
+            >
+              {locale === 'en-US' ? 'Download deliverables' : '下载成果'}
+            </button>
+          ) : null}
         </div>
       ) : null}
 

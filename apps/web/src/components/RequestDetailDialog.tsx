@@ -72,6 +72,13 @@ function scalarText(raw: unknown): string | null {
   return null;
 }
 
+function rawScalarText(raw: unknown): string | null {
+  if (typeof raw === 'string') return raw.trim() ? raw.trim() : null;
+  if (typeof raw === 'number') return String(raw);
+  if (typeof raw === 'boolean') return raw ? '是' : '否';
+  return null;
+}
+
 function collectAnswerValues(raw: unknown): string[] {
   const scalar = scalarText(raw);
   if (scalar !== null) return [scalar];
@@ -94,6 +101,32 @@ function collectAnswerValues(raw: unknown): string[] {
       if (found.length > 0) return found;
     }
     return Object.values(obj).flatMap(collectAnswerValues);
+  }
+  return [];
+}
+
+function collectRawAnswerValues(raw: unknown): string[] {
+  const scalar = rawScalarText(raw);
+  if (scalar !== null) return [scalar];
+  if (Array.isArray(raw)) return raw.flatMap(collectRawAnswerValues);
+  if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    for (const key of [
+      'selected_label',
+      'label',
+      'selected_value',
+      'value',
+      'answer',
+      'answers',
+      'selected',
+      'id',
+    ]) {
+      const val = obj[key];
+      if (val === undefined || val === null || val === '') continue;
+      const found = collectRawAnswerValues(val);
+      if (found.length > 0) return found;
+    }
+    return Object.values(obj).flatMap(collectRawAnswerValues);
   }
   return [];
 }
@@ -125,20 +158,20 @@ function humanizeAnswers(
   selectedLabel?: unknown,
   selectedValue?: unknown,
 ): string[] {
-  if (typeof selectedLabel === 'string' && selectedLabel.trim()) return [selectedLabel.trim()];
-  if (typeof selectedValue === 'string' && selectedValue.trim() && !answers) {
-    return [selectedValue.trim()];
+  const topLabel = scalarText(selectedLabel);
+  if (topLabel) return [topLabel];
+  if (!answers) {
+    const topValue = scalarText(selectedValue);
+    if (topValue) return [topValue];
   }
   if (!answers || typeof answers !== 'object' || Array.isArray(answers)) {
     return collectAnswerValues(answers);
   }
   const obj = answers as Record<string, unknown>;
-  if (typeof obj['selected_label'] === 'string' && obj['selected_label'].trim()) {
-    return [obj['selected_label'].trim()];
-  }
-  if (typeof obj['selected_value'] === 'string' && obj['selected_value'].trim()) {
-    return [obj['selected_value'].trim()];
-  }
+  const objLabel = scalarText(obj['selected_label']);
+  if (objLabel) return [objLabel];
+  const objValue = scalarText(obj['selected_value']);
+  if (objValue) return [objValue];
   const entries = Object.entries(obj).filter(
     ([, value]) => value !== null && value !== undefined && value !== '',
   );
@@ -168,14 +201,16 @@ function resolveQuestionAnswer(
   selectedValue?: unknown,
 ): { readonly values: string[]; readonly display: string[]; readonly raw: unknown } {
   const raw = rawAnswerForQuestion(answers, q.id, singleQuestion);
-  const values = collectAnswerValues(raw);
+  const values = collectRawAnswerValues(raw);
   if (values.length === 0 && singleQuestion && typeof selectedValue === 'string') {
-    values.push(selectedValue);
+    const rawSelected = selectedValue.trim();
+    if (rawSelected) values.push(rawSelected);
   }
   const optionLabel = new Map((q.options ?? []).map((opt) => [opt.id, opt.label] as const));
-  const display = values.map((value) => optionLabel.get(value) ?? value);
-  if (display.length === 0 && singleQuestion && typeof selectedLabel === 'string') {
-    display.push(selectedLabel);
+  const display = values.map((value) => scalarText(optionLabel.get(value) ?? value) ?? value);
+  if (display.length === 0) {
+    const label = scalarText(selectedLabel);
+    if (label) display.push(label);
   }
   return { values, display, raw };
 }

@@ -77,17 +77,19 @@ isolated prompt tweaks:
 ### 3. Keep the interaction prefix stable while memory evolves
 
 - `loadTurnAgentContext` stores a per-thread frozen baseline snapshot in
-  `system_meta` (`turn_prompt_snapshot_v2:<threadId>`). The cached system prefix contains the
-  baseline contract, identity/soul, tool schemas, user portrait, preferences, alignment notes,
-  and pinned core memory from that baseline.
+  `system_meta` (`turn_prompt_snapshot_v3:<threadId>`, baseline-only). The cached system prefix
+  contains the baseline contract, identity/soul, tool schemas, user portrait, preferences,
+  alignment notes, and pinned core memory from that baseline.
 - Steward memory updates (USER.md/MEMORY.md/preferences/alignment changes) are delivered as a
-  compact line-level `<memory_update>` delta in the current turn's dynamic suffix and recorded as
-  the new `last_seen` state, so they are not repeated on subsequent unchanged turns. The
-  immutable prefix hash stays identical across normal memory updates. Pending deltas only become
-  `last_seen` after the assistant reply persists (`commitTurnPromptSnapshot`); an aborted/failed
-  turn retries the delta instead of losing it.
+  complete line-level `<memory_update>` diff against the frozen baseline in the current turn's
+  dynamic suffix. The diff is re-emitted in full every turn until the baseline is refreshed, so
+  it can never be silently lost or go stale when earlier history is compacted; there is no
+  clipping of added/removed lines and no one-shot commit marker. Small diffs keep the immutable
+  prefix hash identical across normal memory updates. If the diff exceeds a bounded budget (24
+  changed lines or 1,800 characters), the baseline is refreshed atomically once instead of
+  truncating any line.
 - Explicit IDENTITY/SOUL changes (renaming, personality proposals) intentionally refresh the
-  baseline once. Day-0 reset clears stored snapshots.
+  baseline once. Day-0 reset clears stored snapshots (`turn_prompt_snapshot_v%`).
 
 ### 4. Judge HTML deliverables from complete evidence
 
@@ -143,9 +145,16 @@ observable behavior while reducing redundant context, tool calls, or cache inval
 
 ## Consequences
 
-- Worker runs with tool loops no longer re-read files across rounds; real-flow app generation and
-  article writing dropped from ~1M+ tokens and repeated step loops to short single-digit-step
-  runs under 100s, with the fixed flow's scenario caps passing.
+- Worker runs with tool loops no longer re-read files across rounds. Pre-review real-model runs
+  (before the seeded key was exhausted) reduced app/article generation to short multi-step runs:
+  full1 passed 10/11 with 1,714,742 input / 148,928 output tokens and 95.8% overall cache hit;
+  full3 passed 9/11 with 1,059,172 input / 85,525 output tokens and 95.7% overall cache hit, and
+  exposed A04/A05 warm-hit at 96.3% plus the A08 routine-slip issue.
+- The context-preloading change (library refs, app playbook, existing app HTML) and the review
+  fixes are covered by unit/integration tests; full3's remaining failures and the full4 rerun
+  (blocked after A03 by the seeded provider key returning `Insufficient Balance`) are NOT claimed
+  as passing. A clean A01–A11 pass of the fixed flow still requires rerunning with the user's
+  dedicated `deepseek-v4.1-flash-1214` key once configured in `.env.e2e-agent`.
 - Interaction cache reuse stays stable across steward memory reconciliation; long-run cache
   floors are measurable per provider call instead of per generateText aggregate.
 - `model_usage` row counts increase for multi-step tool loops (expected; totals and cost remain

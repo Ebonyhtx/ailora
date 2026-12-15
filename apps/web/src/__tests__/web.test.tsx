@@ -2972,6 +2972,62 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
     ).toEqual(['下载 Excel 文件', '下载 CSV 文件', '下载 HTML 文件', '下载 PDF 文件']);
   });
 
+  it('offers only the original source-file download for code deliverables', () => {
+    const code = renderDeliveryMessage([
+      {
+        library_item_id: 'lib_code',
+        title: 'reader.mjs',
+        kind: 'file',
+        mime_type: 'application/octet-stream',
+        bytes: 1024,
+      },
+    ]);
+    fireEvent.click(within(code.container).getByRole('button', { name: '下载成果' }));
+    expect(
+      within(screen.getByRole('menu', { name: '下载成果' }))
+        .getAllByRole('menuitem')
+        .map((node) => node.textContent),
+    ).toEqual(['下载源码文件']);
+    cleanup();
+
+    const mixed = renderDeliveryMessage([
+      ...deliveryItems(1),
+      {
+        library_item_id: 'lib_code_mixed',
+        title: 'reader.py',
+        kind: 'file',
+        mime_type: 'text/x-python',
+        bytes: 1024,
+      },
+    ]);
+    fireEvent.click(within(mixed.container).getByRole('button', { name: '下载成果' }));
+    expect(
+      within(screen.getByRole('menu', { name: '下载成果' }))
+        .getAllByRole('menuitem')
+        .map((node) => node.textContent),
+    ).toEqual(['打包下载原文件（ZIP）']);
+  });
+
+  it('offers delivery downloads from the touch long-press menu', async () => {
+    const rendered = renderDeliveryMessage(deliveryItems(1));
+    const bubble = rendered.container.querySelector('.bubble-paper') as HTMLElement;
+    const touchDown = createEvent.pointerDown(bubble, { clientX: 12, clientY: 12 });
+    Object.defineProperty(touchDown, 'pointerType', { value: 'touch' });
+    fireEvent(bubble, touchDown);
+    await waitFor(() => {
+      expect(screen.getByRole('menu')).toBeTruthy();
+    });
+    const downloadEntry = within(screen.getByRole('menu')).getByRole('menuitem', {
+      name: '下载成果',
+    });
+    fireEvent.click(downloadEntry);
+    expect(
+      within(screen.getByRole('menu', { name: '下载成果' }))
+        .getAllByRole('menuitem')
+        .map((node) => node.textContent),
+    ).toEqual(['下载 Markdown 文件', '下载 HTML 文件', '下载 PDF 文件']);
+  });
+
   it('unwraps server restore envelopes so restored library items and boards stay usable', async () => {
     const now = '2026-12-14T00:00:00.000Z';
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -3483,6 +3539,93 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
     ) as HTMLDialogElement;
     expect(decisionDialog.textContent ?? '').toContain('只创建，每次先问我');
     expect(decisionDialog.textContent ?? '').not.toContain('ask_first');
+    cleanup();
+
+    const selectedValueRender = render(
+      <RequestDetailDialog
+        open
+        detail={{
+          ...baseDetail,
+          id: 'msg_selected_value',
+          questions: [],
+          answers: null,
+          selected_value: 'allow_auto',
+          source_kind: 'card',
+        }}
+        loading={false}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        copy={copy}
+        onClose={() => undefined}
+      />,
+    );
+    const selectedValueDialog = selectedValueRender.container.querySelector(
+      'dialog',
+    ) as HTMLDialogElement;
+    expect(selectedValueDialog.textContent ?? '').toContain('允许并自动办理');
+    expect(selectedValueDialog.textContent ?? '').not.toContain('allow_auto');
+    cleanup();
+
+    const selectedLabelRender = render(
+      <RequestDetailDialog
+        open
+        detail={{
+          ...baseDetail,
+          id: 'msg_selected_label',
+          questions: [],
+          answers: null,
+          selected_label: 'ask_first',
+          source_kind: 'card',
+        }}
+        loading={false}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        copy={copy}
+        onClose={() => undefined}
+      />,
+    );
+    const selectedLabelDialog = selectedLabelRender.container.querySelector(
+      'dialog',
+    ) as HTMLDialogElement;
+    expect(selectedLabelDialog.textContent ?? '').toContain('只创建，每次先问我');
+    expect(selectedLabelDialog.textContent ?? '').not.toContain('ask_first');
+    cleanup();
+
+    const questionFallbackRender = render(
+      <RequestDetailDialog
+        open
+        detail={{
+          ...baseDetail,
+          id: 'msg_question_fallback',
+          questions: [
+            {
+              id: 'decision',
+              prompt: '要怎样安排？',
+              kind: 'single_select',
+              required: true,
+              options: [],
+            },
+          ],
+          answers: null,
+          selected_value: 'allow_auto',
+          source_kind: 'card',
+        }}
+        loading={false}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        copy={copy}
+        onClose={() => undefined}
+      />,
+    );
+    const questionFallbackDialog = questionFallbackRender.container.querySelector(
+      'dialog',
+    ) as HTMLDialogElement;
+    expect(
+      within(questionFallbackDialog).getByText('允许并自动办理', {
+        selector: '.request-answer-text',
+      }),
+    ).toBeTruthy();
+    expect(questionFallbackDialog.textContent ?? '').not.toContain('allow_auto');
     cleanup();
 
     const onDecideProposal = vi.fn(async () => undefined);

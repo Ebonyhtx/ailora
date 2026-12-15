@@ -23,7 +23,6 @@ import {
 import {
   buildQuotedMessageBlock,
   buildUserContentParts,
-  commitTurnPromptSnapshot,
   loadTurnAgentContext,
   type ComposerContextRef,
   type MessageAttachmentRef,
@@ -1164,10 +1163,6 @@ export class DualModeTurnRouter {
           citedClaimIds: context.recalledClaimIds,
         },
       );
-      if (!wasAborted) {
-        commitTurnPromptSnapshot(this.db, input.threadId);
-      }
-
       // Persist turn-emitted interactive cards strictly AFTER Ailora's prose reply
       // so question/approval slips appear chronologically below her reply instead of jumping above it.
       if (!wasAborted && pendingTurnCards.length > 0) {

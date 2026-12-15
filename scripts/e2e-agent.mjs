@@ -74,6 +74,60 @@ const BANNED_JARGON = [
 const RAW_JSON_MARKERS = ['"selected_value"', '"card_id"', '"thread_id"', '{"', '[{"'];
 const INTERNAL_MEMORY_MARKERS = ['[preference]', '<!--', 'clm_'];
 
+let runtimeRedactionSecrets = [];
+const SECRET_VALUE_PATTERNS = [/sk-[A-Za-z0-9_-]{16,}/, /Bearer\s+[A-Za-z0-9._-]{20,}/];
+
+function normalizeSecrets(list) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of list) {
+    if (typeof raw !== 'string') continue;
+    const value = raw.trim();
+    if (value.length < 8 || seen.has(value)) continue;
+    seen.add(value);
+    out.push(value);
+  }
+  return out.sort((a, b) => b.length - a.length);
+}
+
+function updateRuntimeSecrets(list) {
+  runtimeRedactionSecrets = normalizeSecrets([...runtimeRedactionSecrets, ...list]);
+}
+
+function redactSecrets(text, secrets = runtimeRedactionSecrets) {
+  let out = String(text ?? '');
+  for (const secret of secrets) {
+    if (!secret) continue;
+    out = out.split(secret).join('[REDACTED]');
+  }
+  for (const pattern of SECRET_VALUE_PATTERNS) {
+    out = out.replace(new RegExp(pattern.source, `${pattern.flags}g`), '[REDACTED]');
+  }
+  return out;
+}
+
+function assertNoSecretLeak(text, label, secrets = runtimeRedactionSecrets) {
+  const value = String(text ?? '');
+  for (const secret of secrets) {
+    if (secret && value.includes(secret)) {
+      throw new Error(`Secret material leaked into ${label}`);
+    }
+  }
+  for (const pattern of SECRET_VALUE_PATTERNS) {
+    if (pattern.test(value)) {
+      throw new Error(`Secret-like token pattern leaked into ${label}`);
+    }
+  }
+}
+
+function writeRedactedArtifact(filePath, content, label = filePath) {
+  const redacted = redactSecrets(String(content ?? ''));
+  assertNoSecretLeak(redacted, label);
+  writeFileSync(filePath, redacted, 'utf8');
+  const persisted = readFileSync(filePath, 'utf8');
+  assertNoSecretLeak(persisted, label);
+}
+
 function timestampSlug() {
   return new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 }
@@ -799,6 +853,7 @@ async function downloadFromMenu(page, menuItem, downloadDir, label) {
 
 async function main() {
   const opts = parseCliArgs(process.argv.slice(2));
+  updateRuntimeSecrets([opts.apiKey, opts.vaultMasterKey]);
   const outDir = opts.outDir;
   const fixturesDir = join(outDir, 'fixtures');
   const screenshotsDir = join(outDir, 'screenshots');
@@ -849,6 +904,7 @@ async function main() {
       ? 'seeded_vault_studio'
       : 'onboarding_key';
   if (!resolvedMasterKey) resolvedMasterKey = randomBytes(32).toString('hex');
+  updateRuntimeSecrets([opts.apiKey, resolvedMasterKey]);
 
   const serverJsonlPath = join(outDir, 'server.jsonl');
   const serverErrPath = join(outDir, 'server.err.log');
@@ -1561,19 +1617,25 @@ async function main() {
           break;
         }
       }
-      if (clickedVisibleSwitcher) {
-        await page.waitForTimeout(450);
-        const afterClick = await frame.locator('body').innerText();
-        const morning = (contextState.articles ?? []).find((a) => String(a.title).includes('冬晨'));
-        const snippet = morning
-          ? String(morning.content ?? '')
-              .replace(/^#.*$/m, '')
-              .replace(/\s+/g, '')
-              .slice(0, 12)
-          : '';
-        if (snippet && !afterClick.replace(/\s+/g, '').includes(snippet)) {
-          throw new Error('Clicking article switcher inside app did not render 冬晨的物候 content');
-        }
+      if (!clickedVisibleSwitcher) {
+        throw new Error(
+          'App has no visible clickable article switcher for 冬晨的物候; interaction could not be verified',
+        );
+      }
+      await page.waitForTimeout(450);
+      const afterClick = await frame.locator('body').innerText();
+      const morning = (contextState.articles ?? []).find((a) => String(a.title).includes('冬晨'));
+      const snippet = morning
+        ? String(morning.content ?? '')
+            .replace(/^#.*$/m, '')
+            .replace(/\s+/g, '')
+            .slice(0, 12)
+        : '';
+      if (!snippet) {
+        throw new Error('Missing 冬晨的物候 article body for switcher content verification');
+      }
+      if (!afterClick.replace(/\s+/g, '').includes(snippet)) {
+        throw new Error('Clicking article switcher inside app did not render 冬晨的物候 content');
       }
       await shot('A04-02-app-opened-desktop.png');
       await page.setViewportSize({ width: 390, height: 844 });
@@ -1636,8 +1698,25 @@ async function main() {
       }
       contextState.appBoard = same;
       contextState.appHtmlAfter = htmlAfter;
-      if (!/搜索|search|书签|收藏|bookmark/i.test(htmlAfter)) {
-        throw new Error('Edited app HTML lacks requested search/bookmark capability');
+      for (const keyword of ['留一盏灯', '冬晨的物候', '开始这件小事']) {
+        if (!htmlAfter.includes(keyword)) {
+          throw new Error(`Edited app lost article "${keyword}"`);
+        }
+      }
+      const hasSearchInput =
+        /<input\b/i.test(htmlAfter) &&
+        /(?:type\s*=\s*["']search["']|placeholder\s*=\s*["'][^"']*(?:搜索|search)|addEventListener\(\s*["']input|oninput\s*=)/i.test(
+          htmlAfter,
+        );
+      const hasBookmarkInteraction =
+        /(?:书签|收藏|bookmark)/i.test(htmlAfter) &&
+        /(?:localStorage|sessionStorage|aria-pressed|classList\.toggle|addEventListener\(\s*["']click|onclick\s*=)/i.test(
+          htmlAfter,
+        );
+      if (!hasSearchInput && !hasBookmarkInteraction) {
+        throw new Error(
+          'Edited app HTML lacks an interactive search input or bookmark control (static input check failed)',
+        );
       }
       if (/\beval\s*\(|new\s+Function\s*\(/.test(htmlAfter)) {
         throw new Error('Edited app contains forbidden eval/new Function');
@@ -1736,9 +1815,9 @@ async function main() {
       await menu.waitFor({ state: 'visible', timeout: 5000 });
       await page.waitForTimeout(260);
       const labels = await menu.getByRole('menuitem').allInnerTexts();
-      if (!labels.some((l) => l.includes('原文件') && l.includes('ZIP'))) {
+      if (labels.length !== 1 || !labels[0].includes('原文件') || !labels[0].includes('ZIP')) {
         throw new Error(
-          `Expected original-file ZIP option for code+README: ${JSON.stringify(labels)}`,
+          `Expected only the original-file ZIP option for code+README, got: ${JSON.stringify(labels)}`,
         );
       }
       const codeZip = await downloadFromMenu(
@@ -2412,10 +2491,10 @@ async function main() {
           ],
         },
       };
-      writeFileSync(
+      writeRedactedArtifact(
         join(outDir, 'backend-audit.json'),
         `${JSON.stringify(backendAudit, null, 2)}\n`,
-        'utf8',
+        'backend-audit.json',
       );
 
       // ---------- Foreground UI audit ----------
@@ -2654,7 +2733,11 @@ async function main() {
       await closeCompanionPanel(page);
       await ensureDialogueView(page);
 
-      writeFileSync(join(outDir, 'ui-audit.json'), `${JSON.stringify(uiAudit, null, 2)}\n`, 'utf8');
+      writeRedactedArtifact(
+        join(outDir, 'ui-audit.json'),
+        `${JSON.stringify(uiAudit, null, 2)}\n`,
+        'ui-audit.json',
+      );
 
       // 5) Efficiency analysis written to efficiency.md; failures if any run was inefficient.
       const effLines = [
@@ -2715,7 +2798,11 @@ async function main() {
       effLines.push(
         '- Cache-stability invariants: worker system prompt and tool schemas are frozen per run; provider responseMessages carry tool results across rounds; interaction baseline prefix is frozen per thread with steward memory updates delivered as suffix deltas.',
       );
-      writeFileSync(join(outDir, 'efficiency.md'), `${effLines.join('\n')}\n`, 'utf8');
+      writeRedactedArtifact(
+        join(outDir, 'efficiency.md'),
+        `${effLines.join('\n')}\n`,
+        'efficiency.md',
+      );
 
       if (cacheViolations.length > 0) {
         throw new Error(
@@ -2755,8 +2842,8 @@ async function main() {
     child.kill('SIGTERM');
     await sleep(500);
     browserSidecar?.stop();
-    writeFileSync(serverJsonlPath, serverLogChunks.join(''), 'utf8');
-    writeFileSync(serverErrPath, serverErrChunks.join(''), 'utf8');
+    writeRedactedArtifact(serverJsonlPath, serverLogChunks.join(''), 'server.jsonl');
+    writeRedactedArtifact(serverErrPath, serverErrChunks.join(''), 'server.err.log');
   }
 
   const passedCount = results.filter((r) => r.status === 'passed').length;
@@ -2793,7 +2880,11 @@ async function main() {
     screenshots,
     artifacts_dir: outDir,
   };
-  writeFileSync(join(outDir, 'report.json'), `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+  writeRedactedArtifact(
+    join(outDir, 'report.json'),
+    `${JSON.stringify(report, null, 2)}\n`,
+    'report.json',
+  );
   const mdLines = [
     '# Ailora Real-Model Agent Acceptance Report',
     '',
@@ -2819,14 +2910,28 @@ async function main() {
     'See `backend-audit.json`, `ui-audit.json`, `efficiency.md`, and `screenshots/` for the full audit trail.',
     '',
   ];
-  writeFileSync(join(outDir, 'REPORT.md'), mdLines.join('\n'), 'utf8');
-  process.stdout.write(`${mdLines.join('\n')}\nArtifacts: ${outDir}\n`);
+  writeRedactedArtifact(join(outDir, 'REPORT.md'), mdLines.join('\n'), 'REPORT.md');
+  for (const artifactName of [
+    'report.json',
+    'REPORT.md',
+    'backend-audit.json',
+    'ui-audit.json',
+    'efficiency.md',
+    'server.jsonl',
+    'server.err.log',
+  ]) {
+    const artifactPath = join(outDir, artifactName);
+    if (!existsSync(artifactPath)) continue;
+    assertNoSecretLeak(readFileSync(artifactPath, 'utf8'), artifactName);
+  }
+  process.stdout.write(`${redactSecrets(mdLines.join('\n'))}\nArtifacts: ${outDir}\n`);
   if (failedCount > 0 || pageErrors.length > 0 || consoleErrors.length > 0) {
     process.exitCode = 1;
   }
 }
 
 void main().catch((err) => {
-  process.stderr.write(`${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`);
+  const message = err instanceof Error ? (err.stack ?? err.message) : String(err);
+  process.stderr.write(`${redactSecrets(message)}\n`);
   process.exit(1);
 });

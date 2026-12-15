@@ -101,6 +101,12 @@ export function extractCleanBoardHtml(rawText: string): string | null {
   return text;
 }
 
+function decodeEntityCodePoint(code: number): string {
+  if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff) return '\uFFFD';
+  if (code >= 0xd800 && code <= 0xdfff) return '\uFFFD';
+  return String.fromCodePoint(code);
+}
+
 function decodeHtmlEntitiesForSummary(text: string): string {
   return text
     .replace(/&nbsp;/gi, ' ')
@@ -109,14 +115,10 @@ function decodeHtmlEntitiesForSummary(text: string): string {
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => {
-      const code = Number.parseInt(hex, 16);
-      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : '';
-    })
-    .replace(/&#(\d+);/g, (_, dec: string) => {
-      const code = Number.parseInt(dec, 10);
-      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : '';
-    });
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) =>
+      decodeEntityCodePoint(Number.parseInt(hex, 16)),
+    )
+    .replace(/&#(\d+);/g, (_, dec: string) => decodeEntityCodePoint(Number.parseInt(dec, 10)));
 }
 
 function stripHtmlForSummary(html: string): string {
