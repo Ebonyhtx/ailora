@@ -25,6 +25,7 @@ function verifyJsonAndSchemas() {
     'docs/schemas/sop.schema.json',
     'docs/schemas/board.schema.json',
     'docs/schemas/skill.schema.json',
+    'apps/web/components.json',
   ];
   for (const rel of jsonFiles) {
     JSON.parse(readFileSync(join(ROOT, rel), 'utf8'));
@@ -373,12 +374,65 @@ function verifyWebsiteBundle() {
   );
 }
 
+function verifyServiceWorkerAssets() {
+  const swPath = join(ROOT, 'apps/web/public/sw.js');
+  const sw = readFileSync(swPath, 'utf8');
+  for (const token of [
+    '__AILORA_PRECACHE_VERSION__',
+    "const PRECACHE_URLS = ['__AILORA_PRECACHE_URLS__'];",
+  ]) {
+    if (!sw.includes(token)) {
+      throw new Error(`public/sw.js is missing build placeholder: ${token}`);
+    }
+  }
+  const regexMatch = sw.match(/const IMMUTABLE_ASSET_RE = (\/.*\/i);/);
+  if (!regexMatch) {
+    throw new Error('public/sw.js is missing IMMUTABLE_ASSET_RE');
+  }
+  const immutableRe = new Function(`return ${regexMatch[1]};`)();
+  for (const hashed of [
+    '/assets/index-DZYqpPhQ.js',
+    '/assets/ModelsSection-gtpXhdlj.js',
+    '/assets/index-DMkxpsrU.css',
+    '/assets/inter-latin-wght-normal-Dx4kXJAl.woff2',
+  ]) {
+    if (!immutableRe.test(hashed)) {
+      throw new Error(`public/sw.js must treat hashed build asset as immutable: ${hashed}`);
+    }
+  }
+  const publicAssetsDir = join(ROOT, 'apps/web/public/assets');
+  const stack = existsSync(publicAssetsDir) ? [publicAssetsDir] : [];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(full);
+        continue;
+      }
+      const publicUrl = `/${relative(join(ROOT, 'apps/web/public'), full).split('\\').join('/')}`;
+      if (immutableRe.test(publicUrl)) {
+        throw new Error(
+          `public/sw.js must NOT treat unhashed public asset as immutable: ${publicUrl}`,
+        );
+      }
+    }
+  }
+  if (!sw.includes("cache: 'no-cache'")) {
+    throw new Error('public/sw.js network-first path must revalidate unhashed media');
+  }
+  console.log(
+    '[foundation] OK: service worker precache placeholders and asset immutability verified.',
+  );
+}
+
 function main() {
   verifyJsonAndSchemas();
   verifyDeployAndEvalConfigs();
   verifySqliteDdl();
   verifyHtmlPages();
   verifyWebsiteBundle();
+  verifyServiceWorkerAssets();
   verifyMarkdownLinks();
 }
 

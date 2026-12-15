@@ -451,6 +451,36 @@ describe('W2 accessibility primitives and safety', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('restores focus to the trigger when a lazily mounted dialog unmounts while open', () => {
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.textContent = '打开翻找';
+    document.body.appendChild(trigger);
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+
+    function Harness() {
+      const { ref, onCancel, onClickBackdrop, dialogProps } = useAiloraDialog(
+        true,
+        () => undefined,
+      );
+      return (
+        <dialog ref={ref} onCancel={onCancel} onClick={onClickBackdrop} {...dialogProps}>
+          <input aria-label="主动作" />
+        </dialog>
+      );
+    }
+
+    const view = render(<Harness />);
+    const input = screen.getByLabelText('主动作');
+    input.focus();
+    expect(document.activeElement).toBe(input);
+
+    view.unmount();
+    expect(document.activeElement).toBe(trigger);
+    trigger.remove();
+  });
+
   it('rolls back optimistic model changes when saving fails', async () => {
     const providersState: ProvidersV2State = {
       vault_unlocked: true,

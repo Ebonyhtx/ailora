@@ -3,6 +3,7 @@ import { ChartBar } from '@phosphor-icons/react';
 import { LazyMotion, domAnimation, m, useReducedMotion, type MotionStyle } from 'motion/react';
 import { MOTION_SECONDS } from '../../lib/motion.js';
 import { getCopy } from '../../lib/i18n.js';
+import { Empty, EmptyMedia } from '../ui/Empty.js';
 import type { LocaleCode, UsageBreakdownPayload, UsageRange } from '../../lib/types.js';
 
 export interface UsageSectionProps {
@@ -336,10 +337,12 @@ export function UsageSection({
           </div>
 
           {daily.length === 0 ? (
-            <div className="usage-empty">
-              <ChartBar size={20} aria-hidden="true" />
+            <Empty className="usage-empty">
+              <EmptyMedia>
+                <ChartBar size={20} aria-hidden="true" />
+              </EmptyMedia>
               <span>{copy.usageEmptyTitle}</span>
-            </div>
+            </Empty>
           ) : (
             <div className="usage-chart-wrap" key={chartKey}>
               <svg
@@ -611,10 +614,12 @@ export function UsageSection({
         ) : null}
 
         {totalTokens === 0 && hasAnyUsage ? (
-          <div className="usage-empty">
-            <ChartBar size={20} aria-hidden="true" />
+          <Empty className="usage-empty">
+            <EmptyMedia>
+              <ChartBar size={20} aria-hidden="true" />
+            </EmptyMedia>
             <span>{copy.usageNoTokenTitle}</span>
-          </div>
+          </Empty>
         ) : null}
       </div>
     </LazyMotion>

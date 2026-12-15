@@ -160,6 +160,9 @@ export interface CopyBundle {
   readonly backupRestoreBtn: string;
   readonly usageEmptyTitle: string;
   readonly usageNoTokenTitle: string;
+  readonly surfaceLoadingLabel: string;
+  readonly surfaceLoadFailed: string;
+  readonly surfaceReloadBtn: string;
   readonly protocolAnthropicMessages: string;
   readonly protocolOpenAiResponses: string;
   readonly protocolGoogleGemini: string;
@@ -405,6 +408,9 @@ const ZH: CopyBundle = {
   backupRestoreBtn: '从备份包恢复',
   usageEmptyTitle: '这段时间还静悄悄的，没有用量记录。',
   usageNoTokenTitle: '这些调用没有记录 Token 明细。',
+  surfaceLoadingLabel: '正在展开…',
+  surfaceLoadFailed: '这部分暂时没能打开，请重新加载。',
+  surfaceReloadBtn: '重新加载',
   protocolAnthropicMessages: 'Anthropic Messages 接口',
   protocolOpenAiResponses: 'OpenAI Responses 接口',
   protocolGoogleGemini: 'Google Gemini 接口',
@@ -697,6 +703,9 @@ const EN: CopyBundle = {
   backupRestoreBtn: 'Restore from Backup',
   usageEmptyTitle: 'No activity recorded in this window yet.',
   usageNoTokenTitle: 'No token detail recorded for these calls.',
+  surfaceLoadingLabel: 'Opening…',
+  surfaceLoadFailed: 'This part could not open. Please reload.',
+  surfaceReloadBtn: 'Reload',
   protocolAnthropicMessages: 'Anthropic Messages',
   protocolOpenAiResponses: 'OpenAI Responses',
   protocolGoogleGemini: 'Google Gemini',

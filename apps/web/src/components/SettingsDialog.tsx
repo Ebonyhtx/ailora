@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { MagnifyingGlass } from '@phosphor-icons/react';
 import type { ThemePreference } from '@ailora/design-tokens';
 import type { CopyBundle } from '../lib/i18n.js';
@@ -31,13 +31,28 @@ import type {
   VaultCredentialsPayload,
 } from '../lib/types.js';
 import { AppearanceSection } from './settings/AppearanceSection.js';
-import { DeviceDataSection } from './settings/DeviceDataSection.js';
 import { MemoryRhythmSection } from './settings/MemoryRhythmSection.js';
-import { ModelsSection } from './settings/ModelsSection.js';
-import { SecuritySection } from './settings/SecuritySection.js';
 import { SettingsShell } from './settings/SettingsShell.js';
-import { UsageSection } from './settings/UsageSection.js';
+import { Empty, EmptyMedia } from './ui/Empty.js';
+import { SurfaceFallback } from './ui/SurfaceFallback.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
+
+const DeviceDataSection = lazy(() =>
+  import('./settings/DeviceDataSection.js').then((module) => ({
+    default: module.DeviceDataSection,
+  })),
+);
+const ModelsSection = lazy(() =>
+  import('./settings/ModelsSection.js').then((module) => ({ default: module.ModelsSection })),
+);
+const SecuritySection = lazy(() =>
+  import('./settings/SecuritySection.js').then((module) => ({
+    default: module.SecuritySection,
+  })),
+);
+const UsageSection = lazy(() =>
+  import('./settings/UsageSection.js').then((module) => ({ default: module.UsageSection })),
+);
 import { filterSettingsTabs, type SettingsTabId } from './settings/search-index.js';
 
 export type { SettingsTabId };
@@ -273,7 +288,11 @@ export function SettingsDialog({
         }}
         className="space-y-5"
       >
-        {visitedTabs.has(tab) ? node : null}
+        {visitedTabs.has(tab) ? (
+          <Suspense fallback={<SurfaceFallback label={copy.surfaceLoadingLabel} />}>
+            {node}
+          </Suspense>
+        ) : null}
       </div>
     );
   };
@@ -303,10 +322,12 @@ export function SettingsDialog({
       dialogProps={dialogProps}
     >
       {noSearchMatches ? (
-        <div role="status" className="settings-empty settings-no-match">
-          <MagnifyingGlass size={20} aria-hidden="true" />
+        <Empty role="status" className="settings-empty settings-no-match">
+          <EmptyMedia>
+            <MagnifyingGlass size={20} aria-hidden="true" />
+          </EmptyMedia>
           <span>{copy.settingsNoMatchTitle}</span>
-        </div>
+        </Empty>
       ) : null}
       {renderPanel(
         'appearance',

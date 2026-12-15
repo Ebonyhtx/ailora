@@ -669,9 +669,13 @@ describe('Ailora v9.0 Web App', () => {
     fireEvent.click(trigger);
 
     const topCluster = container.querySelector('.top-portrait-cluster') as HTMLElement;
-    const panel = container.querySelector('.companion-panel') as HTMLElement;
     expect(topCluster.dataset.hidden).toBe('true');
-    expect(panel.dataset.open).toBe('true');
+    const panel = await waitFor(() => {
+      const el = container.querySelector('.companion-panel') as HTMLElement | null;
+      expect(el).toBeTruthy();
+      expect(el?.dataset.open).toBe('true');
+      return el as HTMLElement;
+    });
     // Main dialogue column remains visible (panel never squeezes/replaces dialogue)
     expect(screen.getByText('昨夜案头归拢妥帖，只留一盏纸灯。')).toBeTruthy();
 
@@ -843,17 +847,21 @@ describe('Ailora v9.0 Web App', () => {
     fireEvent.click(within(settingsDlg).getByRole('button', { name: /棉纸/ }));
 
     fireEvent.click(within(settingsDlg).getByRole('tab', { name: '模型' }));
-    expect(within(settingsDlg).getByText('模型提供方与密钥')).toBeTruthy();
-    expect(within(settingsDlg).getByRole('button', { name: /添加提供方/ })).toBeTruthy();
+    await waitFor(() => {
+      expect(within(settingsDlg).getByText('模型提供方与密钥')).toBeTruthy();
+      expect(within(settingsDlg).getByRole('button', { name: /添加提供方/ })).toBeTruthy();
+    });
     expect(settingsDlg.textContent).not.toMatch(/Vault|cred:\/\/|前缀缓存|换装和定妆/i);
 
     fireEvent.click(within(settingsDlg).getByRole('tab', { name: '分寸' }));
     expect(within(settingsDlg).getByText('夜间静谧时段')).toBeTruthy();
 
     fireEvent.click(within(settingsDlg).getByRole('tab', { name: '设备与备份' }));
-    expect(within(settingsDlg).getByText('已连接的设备（1）')).toBeTruthy();
-    expect(within(settingsDlg).getByText('当前设备')).toBeTruthy();
-    expect(within(settingsDlg).getByRole('button', { name: /配对一台新设备/ })).toBeTruthy();
+    await waitFor(() => {
+      expect(within(settingsDlg).getByText('已连接的设备（1）')).toBeTruthy();
+      expect(within(settingsDlg).getByText('当前设备')).toBeTruthy();
+      expect(within(settingsDlg).getByRole('button', { name: /配对一台新设备/ })).toBeTruthy();
+    });
     fireEvent.click(within(settingsDlg).getByRole('button', { name: /配对一台新设备/ }));
     await waitFor(() => {
       const qrImg = within(settingsDlg).getByAltText('设备配对二维码') as HTMLImageElement;

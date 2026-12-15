@@ -8,6 +8,28 @@ import { handleDialogBackdropDismiss } from '../../lib/motion.js';
 export function useAiloraDialog(open: boolean, onClose: () => void) {
   const ref = useRef<HTMLDialogElement | null>(null);
   const pointerDownOnBackdropRef = useRef(false);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    returnFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    return () => {
+      const target = returnFocusRef.current;
+      returnFocusRef.current = null;
+      if (!target || !target.isConnected) return;
+      const active = document.activeElement;
+      const dialogEl = ref.current;
+      if (
+        !active ||
+        active === document.body ||
+        !active.isConnected ||
+        (dialogEl && dialogEl.contains(active))
+      ) {
+        target.focus({ preventScroll: true });
+      }
+    };
+  }, [open]);
 
   useEffect(() => {
     const el = ref.current;

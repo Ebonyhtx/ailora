@@ -10,7 +10,6 @@ import {
   CircleNotch as Loader2,
   QrCode,
 } from '@phosphor-icons/react';
-import QRCode from 'qrcode';
 import { Checkbox } from '../ui/Checkbox.js';
 import { formatLocalizedError } from '../../lib/errors.js';
 import type { CopyBundle } from '../../lib/i18n.js';
@@ -209,7 +208,8 @@ export function DeviceDataSection({
       return;
     }
     let active = true;
-    void QRCode.toDataURL(pairUrl, { width: 176, margin: 1 })
+    void import('qrcode')
+      .then(({ default: QRCode }) => QRCode.toDataURL(pairUrl, { width: 176, margin: 1 }))
       .then((url) => {
         if (active) setQrDataUrl(url);
       })

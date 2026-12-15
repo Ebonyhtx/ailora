@@ -1,16 +1,18 @@
-const CACHE_NAME = 'ailora-shell-v1';
-const APP_SHELL = [
-  '/',
-  '/manifest.webmanifest',
-  '/theme-init.js',
-  '/assets/brand/ailora-icon-64.png',
-];
+// Build-time placeholders replaced by the Vite precache plugin.
+const CACHE_VERSION = '__AILORA_PRECACHE_VERSION__';
+const PRECACHE_URLS = ['__AILORA_PRECACHE_URLS__'];
+const CACHE_PREFIX = 'ailora-shell-';
+const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
+// Only Vite-emitted top-level hashed assets are immutable; unhashed brand/companion media revalidates.
+const IMMUTABLE_ASSET_RE = /^\/assets\/[^/]+-[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/i;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(APP_SHELL))
+      .then((cache) =>
+        Promise.all(PRECACHE_URLS.map((url) => cache.add(new Request(url, { cache: 'reload' })))),
+      )
       .then(() => self.skipWaiting()),
   );
 });
@@ -21,12 +23,44 @@ self.addEventListener('activate', (event) => {
       .keys()
       .then((keys) =>
         Promise.all(
-          keys.filter((key) => key !== CACHE_NAME).map((staleKey) => caches.delete(staleKey)),
+          keys
+            .filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME)
+            .map((staleKey) => caches.delete(staleKey)),
         ),
       )
       .then(() => self.clients.claim()),
   );
 });
+
+async function cacheFirst(request) {
+  const cache = await caches.open(CACHE_NAME);
+  const cached = await cache.match(request);
+  if (cached) return cached;
+  const response = await fetch(request);
+  if (response.ok && response.type === 'basic') {
+    await cache.put(request, response.clone()).catch(() => undefined);
+  }
+  return response;
+}
+
+async function networkFirst(request, fallbackUrl) {
+  const cache = await caches.open(CACHE_NAME);
+  try {
+    const response = await fetch(request, { cache: 'no-cache' });
+    if (response.ok && response.type === 'basic') {
+      await cache.put(request, response.clone()).catch(() => undefined);
+    }
+    return response;
+  } catch {
+    const cached = await cache.match(request);
+    if (cached) return cached;
+    if (fallbackUrl) {
+      const fallback = await cache.match(fallbackUrl);
+      if (fallback) return fallback;
+    }
+    return Response.error();
+  }
+}
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
@@ -38,6 +72,7 @@ self.addEventListener('fetch', (event) => {
     url.pathname.startsWith('/api/') ||
     url.pathname === '/ws' ||
     url.pathname === '/ws-worker.js' ||
+    url.pathname === '/sw.js' ||
     url.pathname === '/healthz' ||
     request.headers.has('range')
   ) {
@@ -45,30 +80,18 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (request.mode === 'navigate') {
-    event.respondWith(
-      fetch(request)
-        .then((response) => {
-          if (response.ok) {
-            const copy = response.clone();
-            void caches.open(CACHE_NAME).then((cache) => cache.put('/', copy));
-          }
-          return response;
-        })
-        .catch(() => caches.match('/').then((hit) => hit || Response.error())),
-    );
+    event.respondWith(networkFirst(request, '/'));
     return;
   }
 
-  event.respondWith(
-    caches.match(request).then((cached) => {
-      if (cached) return cached;
-      return fetch(request).then((response) => {
-        if (response.ok && url.pathname.startsWith('/assets/')) {
-          const copy = response.clone();
-          void caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-        }
-        return response;
-      });
-    }),
-  );
+  if (url.pathname.startsWith('/assets/')) {
+    if (IMMUTABLE_ASSET_RE.test(url.pathname)) {
+      event.respondWith(cacheFirst(request));
+    } else {
+      event.respondWith(networkFirst(request));
+    }
+    return;
+  }
+
+  event.respondWith(networkFirst(request));
 });

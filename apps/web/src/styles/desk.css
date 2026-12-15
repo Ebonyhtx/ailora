@@ -1605,64 +1605,6 @@
     box-shadow: 0 0 0 2.5px var(--ailora-accent-seal);
   }
 
-  .ailora-md > :first-child {
-    margin-top: 0;
-  }
-  .ailora-md > :last-child {
-    margin-bottom: 0;
-  }
-  .ailora-md-p {
-    margin: 0.45em 0;
-    white-space: pre-wrap;
-  }
-  .ailora-md-h1,
-  .ailora-md-h2,
-  .ailora-md-h3 {
-    font-family: var(--ailora-font-serif);
-    font-weight: 600;
-    line-height: 1.42;
-    margin: 0.8em 0 0.35em;
-  }
-  .ailora-md-h1 {
-    font-size: 1.2em;
-  }
-  .ailora-md-h2 {
-    font-size: 1.09em;
-  }
-  .ailora-md-h3 {
-    font-size: 1em;
-  }
-  .ailora-md-list,
-  .ailora-md-olist {
-    margin: 0.35em 0 0.65em;
-    padding-left: 1.35em;
-  }
-  .ailora-md-list {
-    list-style-type: disc;
-  }
-  .ailora-md-olist {
-    list-style-type: decimal;
-  }
-  .ailora-md-list li,
-  .ailora-md-olist li {
-    margin: 0.22em 0;
-  }
-  .ailora-md a {
-    color: var(--ailora-accent-seal);
-    text-decoration: underline;
-    text-underline-offset: 3px;
-    text-decoration-thickness: 1.2px;
-    overflow-wrap: anywhere;
-    transition: opacity var(--ailora-motion-fast, 160ms) ease;
-  }
-  .ailora-md a:hover {
-    opacity: 0.78;
-  }
-  .bubble-row[data-role='user'] .ailora-md a {
-    color: var(--ailora-user-bubble-ink);
-    text-decoration-color: rgba(250, 247, 240, 0.72);
-  }
-
   .bubble-refs-strip {
     display: flex;
     flex-wrap: wrap;
@@ -1746,14 +1688,65 @@
     color: rgba(250, 247, 240, 0.78);
   }
 
-  .ailora-md-quote {
-    margin: 0.55em 0;
-    padding: 2px 0 2px 12px;
-    border-left: 2.5px solid var(--ailora-accent-seal);
-    color: var(--ailora-text-secondary);
+  /* Typeset: three controls (measure, leading, vertical flow) with CJK-safe line breaking.
+     Spacing lives on `margin-block-start` only so appending streaming blocks never shifts earlier ones. */
+  .ailora-md {
+    --md-size: 1em;
+    --md-leading: 1.78;
+    --md-flow: 0.72em;
+    font-size: var(--md-size);
+    line-height: var(--md-leading);
+    line-break: strict;
+    word-break: normal;
+    overflow-wrap: anywhere;
+    text-align: start;
+    font-feature-settings: 'kern' 1;
+  }
+  .ailora-md > * {
+    margin-block: 0;
+  }
+  .ailora-md > * + * {
+    margin-block-start: var(--md-flow);
+  }
+  .ailora-md > * + .ailora-md-h1,
+  .ailora-md > * + .ailora-md-h2,
+  .ailora-md > * + .ailora-md-h3 {
+    margin-block-start: calc(var(--md-flow) * 1.45);
+  }
+  .ailora-md-p {
     white-space: pre-wrap;
   }
-  .bubble-row[data-role='user'] .ailora-md a {
+  .ailora-md-h1,
+  .ailora-md-h2,
+  .ailora-md-h3 {
+    font-family: var(--ailora-font-serif);
+    font-weight: 600;
+    line-height: 1.42;
+  }
+  .ailora-md-h1 {
+    font-size: 1.22em;
+  }
+  .ailora-md-h2 {
+    font-size: 1.1em;
+  }
+  .ailora-md-h3 {
+    font-size: 1em;
+  }
+  .ailora-md-list,
+  .ailora-md-olist {
+    padding-inline-start: 1.4em;
+  }
+  .ailora-md-list {
+    list-style-type: disc;
+  }
+  .ailora-md-olist {
+    list-style-type: decimal;
+  }
+  .ailora-md-list li + li,
+  .ailora-md-olist li + li {
+    margin-block-start: 0.28em;
+  }
+  .ailora-md a {
     color: var(--ailora-accent-seal);
     text-decoration: underline;
     text-underline-offset: 3px;
@@ -1768,50 +1761,21 @@
     color: var(--ailora-user-bubble-ink);
     text-decoration-color: rgba(250, 247, 240, 0.72);
   }
-
-  .bubble-refs-strip {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-bottom: 8px;
-  }
-
-  .bubble-ref-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    max-width: 100%;
-    padding: 4px 10px;
-    border-radius: 10px;
-    border: 1px solid var(--ailora-border-subtle);
-    background: color-mix(in srgb, var(--ailora-surface-subtle) 65%, transparent);
-    color: var(--ailora-text-secondary);
-    font-family: var(--ailora-font-sans);
-    font-size: 12px;
-    line-height: 1.35;
-    text-decoration: none;
-    cursor: pointer;
-  }
-  .bubble-ref-chip:disabled {
-    cursor: default;
-  }
-  .bubble-row[data-role='user'] .bubble-ref-chip {
-    background: rgba(255, 255, 255, 0.14);
-    border-color: rgba(255, 255, 255, 0.22);
-    color: var(--ailora-user-bubble-ink);
-  }
-
   .ailora-md-quote {
+    padding: 2px 0 2px 12px;
+    border-left: 2.5px solid var(--ailora-accent-seal);
+    color: var(--ailora-text-secondary);
+    white-space: pre-wrap;
+  }
+  .bubble-row[data-role='user'] .ailora-md-quote {
     color: rgba(250, 247, 240, 0.88);
     border-left-color: rgba(250, 247, 240, 0.48);
   }
   .ailora-md-hr {
     border: 0;
     border-top: 1px solid var(--ailora-border-subtle);
-    margin: 1.15em 0;
   }
   .ailora-md-table-wrap {
-    margin: 0.7em 0;
     overflow-x: auto;
     border-radius: 12px;
     border: 1px solid var(--ailora-border-subtle);
@@ -1825,17 +1789,16 @@
   .ailora-md-table th,
   .ailora-md-table td {
     padding: 7px 11px;
-    border-bottom: 1px solid var(--ailora-border-subtle);
   }
   .ailora-md-table thead th {
     background: var(--ailora-surface-subtle);
     font-weight: 600;
+    border-bottom: 1px solid var(--ailora-border-subtle);
   }
-  .ailora-md-table tbody tr:last-child td {
-    border-bottom: 0;
+  .ailora-md-table tbody tr + tr td {
+    border-top: 1px solid var(--ailora-border-subtle);
   }
   .ailora-md-code-block {
-    margin: 0.65em 0;
     border-radius: 12px;
     border: 1px solid var(--ailora-border-subtle);
     background: var(--ailora-surface-elevated);
@@ -1868,7 +1831,6 @@
     color: var(--ailora-user-bubble-ink);
   }
   .ailora-md-pre {
-    margin: 0.6em 0;
     padding: 10px 12px;
     border-radius: 10px;
     background: var(--ailora-surface-elevated);
@@ -2891,6 +2853,106 @@
   }
   .companion-edit-pen:active {
     transform: scale(0.94);
+  }
+
+  .surface-fallback {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    min-height: 180px;
+    padding: 32px 16px;
+    color: var(--ailora-text-muted);
+    font-size: var(--ailora-text-sm, 14px);
+    line-height: 1.6;
+  }
+  /* shadcn-aligned local primitives (Empty / Field) using Ailora tokens and Phosphor */
+  .ailora-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-width: 0;
+    text-align: center;
+  }
+  .ailora-empty-header {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+  }
+  .ailora-empty-media {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: var(--ailora-text-muted);
+  }
+  .ailora-empty-media-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: 12px;
+    background: var(--ailora-surface-subtle);
+    color: var(--ailora-text-secondary);
+  }
+  .ailora-empty-title {
+    font-family: var(--ailora-font-serif);
+    font-size: var(--ailora-text-sm, 14px);
+    font-weight: 600;
+    color: var(--ailora-text-primary);
+  }
+  .ailora-empty-description {
+    margin: 0;
+    color: inherit;
+    font-size: inherit;
+    line-height: 1.6;
+  }
+  .ailora-empty-content {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .ailora-field-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+  .ailora-field-stack-row {
+    flex-direction: row;
+    align-items: center;
+  }
+  .ailora-field-label {
+    font-size: var(--ailora-text-xs);
+    font-weight: 500;
+    color: var(--ailora-text-secondary);
+  }
+  .ailora-field-description {
+    margin: 0;
+    font-size: var(--ailora-text-xs);
+    line-height: 1.55;
+    color: var(--ailora-text-muted);
+  }
+  .ailora-field-error {
+    margin: 0;
+    font-size: var(--ailora-text-xs);
+    line-height: 1.55;
+    color: var(--ailora-accent-danger);
+  }
+  .surface-fallback-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: var(--ailora-z-dialog, 60);
+    min-height: 0;
+    background: color-mix(in srgb, var(--ailora-surface-canvas) 62%, transparent);
+    backdrop-filter: blur(3px);
+  }
+  .surface-error {
+    flex-direction: column;
+    gap: 12px;
   }
 
   /* Fullscreen & Split-Docked Workspaces (关注 / 收藏) */
@@ -5926,12 +5988,6 @@
     justify-content: flex-end;
     gap: 8px;
   }
-  .settings-empty-search {
-    margin: 0;
-    padding: 10px 8px;
-    font-size: 13px;
-    color: var(--ailora-text-muted);
-  }
   .usage-pane {
     gap: 14px;
   }
@@ -6495,7 +6551,8 @@
     font-weight: 500;
     color: var(--ailora-text-secondary);
   }
-  .onboarding-field > span {
+  .onboarding-field > span,
+  .onboarding-field > .ailora-field-label {
     display: flex;
     align-items: center;
     gap: 5px;

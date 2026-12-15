@@ -9,6 +9,7 @@ import {
   ShieldCheck,
 } from '@phosphor-icons/react';
 import type { LocaleCode, ProviderKind } from '../lib/types.js';
+import { Field, FieldLabel } from './ui/Field.js';
 
 export interface ModelPreset {
   readonly id: string;
@@ -376,27 +377,33 @@ export function OnboardingHero({
                 </div>
 
                 <div className="onboarding-form-grid">
-                  <label className="onboarding-field">
-                    <span>{isEn ? 'What would you like to call me?' : '你想怎么称呼我？'}</span>
+                  <Field className="onboarding-field">
+                    <FieldLabel htmlFor="ailora-onboarding-companion-name">
+                      {isEn ? 'What would you like to call me?' : '你想怎么称呼我？'}
+                    </FieldLabel>
                     <input
+                      id="ailora-onboarding-companion-name"
                       type="text"
                       value={companionName}
                       onChange={(e) => setCompanionName(e.target.value)}
                       placeholder="Ailora"
                       className="ailora-field onboarding-serif-input"
                     />
-                  </label>
+                  </Field>
 
-                  <label className="onboarding-field">
-                    <span>{isEn ? 'Name this device' : '给这台设备起个名字'}</span>
+                  <Field className="onboarding-field">
+                    <FieldLabel htmlFor="ailora-onboarding-device-name">
+                      {isEn ? 'Name this device' : '给这台设备起个名字'}
+                    </FieldLabel>
                     <input
+                      id="ailora-onboarding-device-name"
                       type="text"
                       value={deviceName}
                       onChange={(e) => setDeviceName(e.target.value)}
                       placeholder={defaultDeviceLabel}
                       className="ailora-field"
                     />
-                  </label>
+                  </Field>
                 </div>
 
                 <button
