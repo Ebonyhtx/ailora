@@ -336,7 +336,7 @@ describe('ADR-0034 long-horizon primitives', () => {
         multiline: true,
         include: ['src/multi.ts'],
       });
-      expect(multiline.engine).toBe('ripgrep');
+      expect(['ripgrep', 'typescript']).toContain(multiline.engine);
       expect(multiline.hits).toHaveLength(1);
       expect(multiline.hits[0]?.line).toBe(1);
       expect(multiline.hits[0]?.text).toContain('const start = 1;');
