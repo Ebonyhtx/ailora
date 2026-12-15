@@ -12,7 +12,7 @@ import {
 } from '@phosphor-icons/react';
 import type { CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
-import { handleDialogBackdropDismiss } from '../lib/motion.js';
+import { useAiloraDialog } from './ui/useAiloraDialog.js';
 import type { IdentityDocRecord } from '../lib/types.js';
 
 export interface EditorialDocViewProps {
@@ -34,23 +34,18 @@ export function EditorialDocView({
   onSave,
   onUndo,
 }: EditorialDocViewProps) {
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const {
+    ref: dialogRef,
+    onCancel: onDialogCancel,
+    onClickBackdrop,
+    dialogProps,
+  } = useAiloraDialog(open, onClose);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [canUndo, setCanUndo] = useState(false);
   const [editing, setEditing] = useState(false);
-
-  useEffect(() => {
-    const el = dialogRef.current;
-    if (!el) return;
-    if (open && !el.open && typeof el.showModal === 'function') {
-      el.showModal();
-    } else if (!open && el.open) {
-      el.close();
-    }
-  }, [open]);
 
   useEffect(() => {
     if (doc) {
@@ -62,7 +57,6 @@ export function EditorialDocView({
   }, [doc?.doc_key, doc?.content_md]);
 
   if (!docKey) return null;
-  const dialogProps: Record<string, unknown> = { closedby: 'any' };
 
   const applyFormat = (before: string, after = '', linePrefix = false) => {
     setEditing(true);
@@ -106,11 +100,8 @@ export function EditorialDocView({
       ref={dialogRef}
       aria-label={copy.docTitles[docKey]}
       className="ailora-dialog ailora-dialog-wide"
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
-      onClick={(e) => handleDialogBackdropDismiss(dialogRef.current, e, onClose)}
+      onCancel={onDialogCancel}
+      onClick={onClickBackdrop}
       {...dialogProps}
     >
       <div className="flex flex-col min-h-[340px] max-h-[84dvh]">
@@ -126,7 +117,7 @@ export function EditorialDocView({
               <button
                 type="button"
                 className="icon-btn"
-                aria-label="Bold"
+                aria-label={copy.formatBold}
                 onClick={() => applyFormat('**', '**')}
               >
                 <Bold size={16} aria-hidden="true" />
@@ -134,7 +125,7 @@ export function EditorialDocView({
               <button
                 type="button"
                 className="icon-btn"
-                aria-label="Italic"
+                aria-label={copy.formatItalic}
                 onClick={() => applyFormat('_', '_')}
               >
                 <Italic size={16} aria-hidden="true" />
@@ -142,7 +133,7 @@ export function EditorialDocView({
               <button
                 type="button"
                 className="icon-btn"
-                aria-label="Heading 1"
+                aria-label={copy.formatHeading1}
                 onClick={() => applyFormat('# ', '', true)}
               >
                 <Heading1 size={16} aria-hidden="true" />
@@ -150,7 +141,7 @@ export function EditorialDocView({
               <button
                 type="button"
                 className="icon-btn"
-                aria-label="Heading 2"
+                aria-label={copy.formatHeading2}
                 onClick={() => applyFormat('## ', '', true)}
               >
                 <Heading2 size={16} aria-hidden="true" />
@@ -158,7 +149,7 @@ export function EditorialDocView({
               <button
                 type="button"
                 className="icon-btn"
-                aria-label="Heading 3"
+                aria-label={copy.formatHeading3}
                 onClick={() => applyFormat('### ', '', true)}
               >
                 <Heading3 size={16} aria-hidden="true" />
@@ -166,7 +157,7 @@ export function EditorialDocView({
               <button
                 type="button"
                 className="icon-btn"
-                aria-label="Bullet list"
+                aria-label={copy.formatBulletList}
                 onClick={() => applyFormat('- ', '', true)}
               >
                 <List size={16} aria-hidden="true" />
@@ -174,7 +165,7 @@ export function EditorialDocView({
               <button
                 type="button"
                 className="icon-btn"
-                aria-label="Numbered list"
+                aria-label={copy.formatNumberedList}
                 onClick={() => applyFormat('1. ', '', true)}
               >
                 <ListOrdered size={16} aria-hidden="true" />
@@ -197,7 +188,7 @@ export function EditorialDocView({
                     color: 'var(--ailora-text-secondary)',
                   }}
                 >
-                  {copy.branchRename === 'Rename' ? 'Cancel' : '取消'}
+                  {copy.cancelAction}
                 </button>
                 <button
                   type="button"
@@ -245,7 +236,7 @@ export function EditorialDocView({
                   color: 'var(--ailora-text-primary)',
                 }}
               >
-                {copy.branchRename === 'Rename' ? 'Edit' : '修改'}
+                {copy.editAction}
               </button>
             )}
             <button

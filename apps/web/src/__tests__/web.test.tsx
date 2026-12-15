@@ -720,9 +720,9 @@ describe('Ailora v9.0 Web App', () => {
     });
     const docDialog = document.querySelector('dialog[open]') as HTMLDialogElement;
     expect(docDialog.querySelector('em')?.textContent).toBe('写给初见与久伴的我们');
-    expect(within(docDialog).queryByRole('button', { name: 'Bold' })).toBeNull();
+    expect(within(docDialog).queryByRole('button', { name: '加粗' })).toBeNull();
     fireEvent.click(within(docDialog).getByRole('button', { name: '修改' }));
-    expect(within(docDialog).getByRole('button', { name: 'Bold' })).toBeTruthy();
+    expect(within(docDialog).getByRole('button', { name: '加粗' })).toBeTruthy();
     fireEvent.click(within(docDialog).getByRole('button', { name: '取消' }));
     fireEvent.click(within(docDialog).getByRole('button', { name: '收合' }));
 
@@ -1509,10 +1509,10 @@ describe('Ailora v9.0 Web App', () => {
     expect(quietEnd.textContent).toContain('00:00');
     fireEvent.click(quietStart);
     const hourList = await waitFor(() =>
-      within(document.body).getByRole('listbox', { name: 'Hour' }),
+      within(document.body).getByRole('listbox', { name: '时' }),
     );
     fireEvent.click(within(hourList).getByRole('option', { name: '23' }));
-    const minuteList = within(document.body).getByRole('listbox', { name: 'Minute' });
+    const minuteList = within(document.body).getByRole('listbox', { name: '分' });
     fireEvent.click(within(minuteList).getByRole('option', { name: '30' }));
     await waitFor(() => {
       expect(settingsPatchBodies.some((p) => p.quiet_hours_start === '23:30')).toBe(true);
@@ -1520,7 +1520,7 @@ describe('Ailora v9.0 Web App', () => {
     const proactiveInput = within(dlg).getByLabelText('每日最多主动提醒次数') as HTMLInputElement;
     fireEvent.change(proactiveInput, { target: { value: '25' } });
     expect(proactiveInput.value).toBe('25');
-    const increaseBtn = within(dlg).getByRole('button', { name: 'Increase' });
+    const increaseBtn = within(dlg).getByRole('button', { name: '增加' });
     for (let i = 0; i < 5; i += 1) fireEvent.click(increaseBtn);
     await waitFor(() => {
       expect(proactiveInput.value).toBe('30');
@@ -2217,6 +2217,8 @@ describe('Ailora v9.0 Web App', () => {
     // Delete provider -> immediate auto-save + clean empty state + Add Custom Provider with blank empty key input
     const savesBeforeDelete = putPayloads.length;
     fireEvent.click(within(dlg).getByRole('button', { name: '删除提供商' }));
+    expect(putPayloads.length).toBe(savesBeforeDelete);
+    fireEvent.click(within(dlg).getByRole('button', { name: '确认删除' }));
     await waitFor(() => {
       expect(putPayloads.length).toBeGreaterThan(savesBeforeDelete);
       expect(within(dlg).getByText('还没有配置模型提供商')).toBeTruthy();
@@ -2714,9 +2716,12 @@ describe('Ailora v9.0 Web App', () => {
     fireEvent.change(within(detailDialog).getByPlaceholderText('添一个每日约定…'), {
       target: { value: '晨间推送' },
     });
-    fireEvent.change(within(detailDialog).getByLabelText('提醒时间'), {
-      target: { value: '08:30' },
-    });
+    fireEvent.click(within(detailDialog).getByRole('button', { name: '提醒时间' }));
+    const routineHourList = await waitFor(() =>
+      within(document.body).getByRole('listbox', { name: '时' }),
+    );
+    fireEvent.click(within(routineHourList).getByRole('option', { name: '08' }));
+    fireEvent.click(within(document.body).getByRole('option', { name: '30' }));
     fireEvent.click(within(detailDialog).getByRole('button', { name: '添加定时约定' }));
     await waitFor(() => {
       expect(onCreateRoutine).toHaveBeenCalledWith({

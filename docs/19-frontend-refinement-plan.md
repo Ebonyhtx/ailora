@@ -1,6 +1,6 @@
 # 19 · Ailora 前端 UI/UX 审计与改造方案（提案）
 
-> **Status**: In Progress · 2026-12-16 · W0 已完成（配色、单一令牌源与首屏主题引导、对比度矩阵、可变宋体、动效时长统一、`@layer`/`@theme` 桥接、z-index 令牌与 `audit-ui` 脚本）；W1 已完成（<12px 排印清理、44px 命中区、Phosphor 16/18/20/24 图标规范、`aria-hidden` 与标签、seal/pine/paper/ghost 按钮语义、GPU-only 过渡与 reduced-motion、图片/视频加载属性、Phosphor 高幅度签名动效层与审计扩展，见 ADR-0037；`audit-ui` 的 `buildBudget` 当前为 256KB/250KB，留待 W4 懒加载拆分收敛）；W2–W4 待推进
+> **Status**: In Progress · 2026-12-16 · W0 已完成（配色、单一令牌源与首屏主题引导、对比度矩阵、可变宋体、动效时长统一、`@layer`/`@theme` 桥接、z-index 令牌与 `audit-ui` 脚本）；W1 已完成（<12px 排印清理、44px 命中区、Phosphor 16/18/20/24 图标规范、`aria-hidden` 与标签、seal/pine/paper/ghost 按钮语义、GPU-only 过渡与 reduced-motion、图片/视频加载属性、Phosphor 高幅度签名动效层与审计扩展，见 ADR-0037）；W2 已完成（Base UI Switch/Tabs/Tooltip 替换手写控件与伪元素提示、表单标签与本地化 aria、TimeField 键盘与 roving activedescendant、ModelEditModal 规范 combobox、共享 `useAiloraDialog`/`ConfirmDialog` 与叠层焦点陷阱、分栏键盘拖动、破坏性操作二次确认（含回收站彻底删除与模型提供商/模型移除）、详情弹窗加载/重试/错误态与失败反馈、ModelsSection 保存失败回滚、`html lang` 同步、搜索/文件树错误与 `aria-busy`/`aria-invalid`、审计新增 `unlabeledControls`/`invalidAria`/`unlinkedTabs`）；`audit-ui` 的 `buildBudget` 当前为 309KB/250KB（新增 Base UI 原语进入首屏 chunk），留待 W4 懒加载拆分收敛；W3–W4 待推进
 >
 > **Scope**: `apps/web` + `packages/design-tokens`（Web/PWA；不改 `server` / `protocol` / DB / 信息架构）
 >

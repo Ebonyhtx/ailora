@@ -16,6 +16,8 @@ import {
   SpeakerHigh as Volume2,
   X,
 } from '@phosphor-icons/react';
+import { Tooltip } from './ui/Tooltip.js';
+import { useModalOverlay } from './ui/useAiloraDialog.js';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ThemeId } from '@ailora/design-tokens';
 import { ailoraApi } from '../lib/api.js';
@@ -716,6 +718,10 @@ export function ChatStream({
     readonly groupId: string;
     readonly items: readonly DeliveryGroupItem[];
   } | null>(null);
+  const deliveryOverlayRef = useModalOverlay<HTMLDivElement>(deliveryOverlay !== null, () =>
+    setDeliveryOverlay(null),
+  );
+  const lightboxRef = useModalOverlay<HTMLDivElement>(lightbox !== null, () => setLightbox(null));
   const [selectionActive, setSelectionActive] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [messageMenu, setMessageMenu] = useState<{
@@ -1425,6 +1431,7 @@ export function ChatStream({
                 <input
                   type="text"
                   value={otherVal}
+                  aria-label={copy.fieldCustomOptionLabel}
                   onChange={(e) =>
                     setOtherDrafts((prev) => ({
                       ...prev,
@@ -1538,6 +1545,7 @@ export function ChatStream({
                   <input
                     type="text"
                     value={typeof curVal === 'string' ? curVal : ''}
+                    aria-label={q.prompt || copy.fieldAnswerLabel}
                     onChange={(e) =>
                       setFormAnswers((prev) => ({
                         ...prev,
@@ -1623,6 +1631,7 @@ export function ChatStream({
                       <input
                         type="text"
                         value={otherVal}
+                        aria-label={copy.fieldCustomOptionLabel}
                         onChange={(e) =>
                           setOtherDrafts((prev) => ({
                             ...prev,
@@ -1753,15 +1762,17 @@ export function ChatStream({
             eyebrow: isEn ? 'Browser' : '浏览',
             title: slip.title || slip.site || copy.browserDialogTitle,
             headerAction: (
-              <button
-                type="button"
-                className="icon-btn slip-card-close"
-                aria-label={copy.browserDismiss}
-                data-tooltip={copy.browserDismiss}
-                onClick={() => dismissSoon(msg.id)}
-              >
-                <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
-              </button>
+              <Tooltip label={copy.browserDismiss}>
+                <button
+                  type="button"
+                  className="icon-btn slip-card-close"
+                  aria-label={copy.browserDismiss}
+
+                  onClick={() => dismissSoon(msg.id)}
+                >
+                  <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
+                </button>
+              </Tooltip>
             ),
             body: (
               <div className="slip-detail-list">
@@ -2496,6 +2507,8 @@ export function ChatStream({
 
       {deliveryOverlay ? (
         <div
+          ref={deliveryOverlayRef}
+          tabIndex={-1}
           className="delivery-group-overlay"
           role="dialog"
           aria-modal="true"
@@ -2561,9 +2574,12 @@ export function ChatStream({
 
       {lightbox && activeLightboxItem ? (
         <div
+          ref={lightboxRef}
+          tabIndex={-1}
           className="content-block-lightbox"
           role="dialog"
           aria-modal="true"
+          aria-label={copy.lightboxLabel}
           onClick={() => setLightbox(null)}
         >
           <div className="content-block-lightbox-inner" onClick={(e) => e.stopPropagation()}>
@@ -2603,7 +2619,7 @@ export function ChatStream({
               <div className="mt-3 flex items-center justify-center gap-4">
                 <button
                   type="button"
-                  aria-label="Previous"
+                  aria-label={copy.previousImage}
                   onClick={() =>
                     setLightbox((prev) =>
                       prev
@@ -2623,7 +2639,7 @@ export function ChatStream({
                 </span>
                 <button
                   type="button"
-                  aria-label="Next"
+                  aria-label={copy.nextImage}
                   onClick={() =>
                     setLightbox((prev) =>
                       prev ? { ...prev, index: (prev.index + 1) % prev.items.length } : null,

@@ -9,6 +9,8 @@ export interface NumberFieldProps {
   readonly max?: number | undefined;
   readonly step?: number | undefined;
   readonly ariaLabel?: string | undefined;
+  readonly decreaseLabel?: string | undefined;
+  readonly increaseLabel?: string | undefined;
   readonly disabled?: boolean | undefined;
   readonly className?: string | undefined;
   readonly inputClassName?: string | undefined;
@@ -24,6 +26,8 @@ export function NumberField({
   max,
   step = 1,
   ariaLabel,
+  decreaseLabel = 'Decrease',
+  increaseLabel = 'Increase',
   disabled,
   className,
   inputClassName,
@@ -54,7 +58,7 @@ export function NumberField({
       <button
         type="button"
         className="ailora-number-step"
-        aria-label="Decrease"
+        aria-label={decreaseLabel}
         disabled={disabled || (min !== undefined && current <= min)}
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => stepBy(-1)}
@@ -87,7 +91,7 @@ export function NumberField({
       <button
         type="button"
         className="ailora-number-step"
-        aria-label="Increase"
+        aria-label={increaseLabel}
         disabled={disabled || (max !== undefined && current >= max)}
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => stepBy(1)}

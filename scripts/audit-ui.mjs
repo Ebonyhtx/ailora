@@ -237,14 +237,60 @@ async function collectMetrics(page, scopeSelector) {
       const iconsMissingAriaHidden = [];
       const tinyIcons = [];
       const nonGpuTransitions = [];
+      const unlabeledControls = [];
+      const invalidAria = [];
+      const unlinkedTabs = [];
       const seenTarget = new Set();
       const seenSvg = new Set();
       const seenTransition = new Set();
+      const seenIds = new Set();
 
       for (const el of scope.querySelectorAll('*')) {
         if (!(el instanceof Element) || !visible(el)) continue;
         if (el.closest('[aria-hidden="true"]')) {
           // Still audit aria-hidden on SVG itself below when visible.
+        }
+        const elId = el.getAttribute('id');
+        if (elId) {
+          if (seenIds.has(elId)) {
+            invalidAria.push({ selector: describe(el), attr: 'id', missing: elId });
+          }
+          seenIds.add(elId);
+        }
+        if (
+          el.matches('input:not([type="hidden"]), select, textarea') &&
+          el.getAttribute('aria-hidden') !== 'true'
+        ) {
+          const ariaName =
+            (el.getAttribute('aria-label') || '').trim() ||
+            (el.getAttribute('aria-labelledby') || '').trim();
+          const wrappedLabel =
+            el.labels &&
+            Array.from(el.labels).some(
+              (label) => (label.textContent || '').replace(/\s+/g, ' ').trim().length > 0,
+            );
+          if (!ariaName && !wrappedLabel && !(el.getAttribute('title') || '').trim()) {
+            unlabeledControls.push({
+              selector: describe(el),
+              tag: el.tagName.toLowerCase(),
+              type: el.getAttribute('type') || '',
+              placeholder: (el.getAttribute('placeholder') || '').slice(0, 40),
+            });
+          }
+        }
+        for (const attr of [
+          'aria-labelledby',
+          'aria-describedby',
+          'aria-controls',
+          'aria-activedescendant',
+        ]) {
+          const raw = el.getAttribute(attr);
+          if (!raw) continue;
+          for (const refId of raw.split(/\s+/).filter(Boolean)) {
+            if (!document.getElementById(refId)) {
+              invalidAria.push({ selector: describe(el), attr, missing: refId });
+            }
+          }
         }
         const text = ownText(el);
         if (text) {
@@ -391,8 +437,34 @@ async function collectMetrics(page, scopeSelector) {
       const textContent = (scope.innerText || '').replace(/\s+/g, ' ');
       const retiredFound = retiredLabels.filter((label) => textContent.includes(label));
       const overflow = document.documentElement.scrollWidth > window.innerWidth + 1;
-      const tabs = [...scope.querySelectorAll('[role="tab"]')]
-        .filter(visible)
+      const visibleTabs = [...scope.querySelectorAll('[role="tab"]')].filter(visible);
+      for (const tab of visibleTabs) {
+        const controls = tab.getAttribute('aria-controls');
+        if (!controls) {
+          unlinkedTabs.push({ selector: describe(tab), reason: 'missing aria-controls' });
+          continue;
+        }
+        const panel = document.getElementById(controls);
+        if (!panel) {
+          unlinkedTabs.push({ selector: describe(tab), reason: `missing panel #${controls}` });
+          continue;
+        }
+        if (panel.getAttribute('role') !== 'tabpanel') {
+          unlinkedTabs.push({ selector: describe(tab), reason: `#${controls} is not tabpanel` });
+          continue;
+        }
+        const tabId = tab.getAttribute('id');
+        const labelRefs = (panel.getAttribute('aria-labelledby') || '')
+          .split(/\s+/)
+          .filter(Boolean);
+        if (!tabId || !labelRefs.includes(tabId)) {
+          unlinkedTabs.push({
+            selector: describe(tab),
+            reason: `panel #${controls} is not labelled by tab ${tabId || '(no id)'}`,
+          });
+        }
+      }
+      const tabs = visibleTabs
         .map((tab) => ((tab.innerText || tab.textContent || '').trim().split('\n')[0] || '').trim())
         .filter(Boolean);
       return {
@@ -403,6 +475,9 @@ async function collectMetrics(page, scopeSelector) {
         iconsMissingAriaHidden,
         tinyIcons,
         nonGpuTransitions,
+        unlabeledControls,
+        invalidAria,
+        unlinkedTabs,
         retiredFound,
         overflow: {
           overflow,
@@ -431,6 +506,9 @@ function mergeFindings(target, metrics, context) {
     'iconsMissingAriaHidden',
     'tinyIcons',
     'nonGpuTransitions',
+    'unlabeledControls',
+    'invalidAria',
+    'unlinkedTabs',
   ]) {
     for (const item of metrics[key] ?? []) {
       target[key].push({ ...item, context });
@@ -629,6 +707,9 @@ async function main() {
       iconsMissingAriaHidden: [],
       tinyIcons: [],
       nonGpuTransitions: [],
+      unlabeledControls: [],
+      invalidAria: [],
+      unlinkedTabs: [],
       retiredLabels: new Set(),
       overflows: [],
       tabSnapshots: [],
@@ -815,6 +896,12 @@ async function main() {
         agg.nonGpuTransitions,
         (x) => `${x.selector}|${x.properties}`,
       ),
+      unlabeledControls: dedupeFindings(
+        agg.unlabeledControls,
+        (x) => `${x.selector}|${x.tag}|${x.type}`,
+      ),
+      invalidAria: dedupeFindings(agg.invalidAria, (x) => `${x.selector}|${x.attr}|${x.missing}`),
+      unlinkedTabs: dedupeFindings(agg.unlinkedTabs, (x) => `${x.selector}|${x.reason}`),
       retiredLabels: [...agg.retiredLabels],
       overflows: agg.overflows,
       tabSnapshotsOk: agg.tabSnapshots.every((s) => s.ok),
@@ -861,6 +948,21 @@ async function main() {
         pass: report.aggregated.nonGpuTransitions.length === 0,
         count: report.aggregated.nonGpuTransitions.length,
         rule: 'transitions animate only transform / translate / scale / rotate / opacity',
+      },
+      unlabeledControls: {
+        pass: report.aggregated.unlabeledControls.length === 0,
+        count: report.aggregated.unlabeledControls.length,
+        rule: 'visible form controls have an accessible name',
+      },
+      invalidAria: {
+        pass: report.aggregated.invalidAria.length === 0,
+        count: report.aggregated.invalidAria.length,
+        rule: 'ARIA IDREFs resolve and element ids are unique within the audited scope',
+      },
+      tabLinkage: {
+        pass: report.aggregated.unlinkedTabs.length === 0,
+        count: report.aggregated.unlinkedTabs.length,
+        rule: 'visible tabs control an existing labelled tabpanel',
       },
       overflow: {
         pass: report.aggregated.overflows.length === 0,
@@ -945,6 +1047,9 @@ async function main() {
       ['iconsMissingAriaHidden', 'Decorative SVG without aria-hidden'],
       ['tinyIcons', 'Visible icons under 16px'],
       ['nonGpuTransitions', 'Non-GPU CSS transitions'],
+      ['unlabeledControls', 'Form controls without accessible name'],
+      ['invalidAria', 'Invalid or dangling ARIA references'],
+      ['unlinkedTabs', 'Tabs without a valid labelled tabpanel'],
     ]) {
       const items = report.aggregated[key] ?? [];
       md.push(`### ${title} (${items.length})`);
@@ -962,7 +1067,11 @@ async function main() {
                 ? `${item.selector} · ${item.ratio}:1 (needs ${item.required}) · ${item.color} on ${item.background} · “${item.text}”`
                 : key === 'tinyTargets'
                   ? `${item.selector} · ${item.hitWidth ?? item.width}×${item.hitHeight ?? item.height} · ${item.label || '—'}`
-                  : item.selector;
+                  : key === 'invalidAria'
+                    ? `${item.selector} · ${item.attr} → ${item.missing}`
+                    : key === 'unlinkedTabs'
+                      ? `${item.selector} · ${item.reason}`
+                      : item.selector;
           md.push(
             `| ${label.replace(/\|/g, '\\|')} | ${item.occurrences} | ${item.contexts.slice(0, 3).join(', ')} |`,
           );

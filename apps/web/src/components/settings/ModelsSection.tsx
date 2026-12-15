@@ -13,7 +13,11 @@ import {
 } from '@phosphor-icons/react';
 import { ScrollArea } from '../ui/ScrollArea.js';
 import { Select } from '../ui/Select.js';
+import { Switch } from '../ui/Switch.js';
+import { ConfirmDialog } from '../ui/ConfirmDialog.js';
+import { useAiloraDialog } from '../ui/useAiloraDialog.js';
 import { formatLocalizedError } from '../../lib/errors.js';
+import { getCopy } from '../../lib/i18n.js';
 import type {
   ApiProtocol,
   BundledCatalogPayload,
@@ -334,15 +338,22 @@ export function ModelsSection({
   onNotify,
 }: ModelsSectionProps) {
   const isEn = locale === 'en-US';
+  const copy = getCopy(locale);
   const pickerHeadingId = useId();
-  const pickerDialogRef = useRef<HTMLDialogElement | null>(null);
-  const pickerBackdropPressedRef = useRef(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const {
+    ref: pickerDialogRef,
+    onCancel: onPickerCancel,
+    onClickBackdrop: onPickerBackdrop,
+    dialogProps: pickerDialogProps,
+  } = useAiloraDialog(pickerOpen, () => setPickerOpen(false));
 
   const [draft, setDraft] = useState<ProvidersConfigV2>(
     () => providersState?.providers_v2 ?? buildFallbackV2FromStudio(modelConfig?.studio),
   );
   const draftRef = useRef(draft);
   draftRef.current = draft;
+  const lastConfirmedRef = useRef<ProvidersConfigV2>(draft);
 
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(
     () => draft.providers[0]?.id ?? null,
@@ -353,9 +364,13 @@ export function ModelsSection({
   const [replacingKeyForId, setReplacingKeyForId] = useState<string | null>(null);
   const [keyFieldNonce, setKeyFieldNonce] = useState(1);
 
-  const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState('');
   const [editingModel, setEditingModel] = useState<ModelEntryV2 | null | 'new'>(null);
+  const [pendingDelete, setPendingDelete] = useState<
+    | { readonly kind: 'provider'; readonly id: string }
+    | { readonly kind: 'model'; readonly providerId: string; readonly modelId: string }
+    | null
+  >(null);
   const [testingProvider, setTestingProvider] = useState(false);
   const [syncState, setSyncState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -367,6 +382,7 @@ export function ModelsSection({
     const source = providersState?.providers_v2 ?? buildFallbackV2FromStudio(modelConfig?.studio);
     setDraft(source);
     draftRef.current = source;
+    lastConfirmedRef.current = source;
     setSelectedProviderId((prev) =>
       prev && source.providers.some((p) => p.id === prev)
         ? prev
@@ -407,26 +423,6 @@ export function ModelsSection({
     setKeyDraftInput('');
     setReplacingKeyForId(null);
   }, [selectedProvider?.id]);
-
-  useEffect(() => {
-    const el = pickerDialogRef.current;
-    if (!el) return;
-    if (pickerOpen) {
-      if (!el.open) {
-        if (typeof el.showModal === 'function') {
-          el.showModal();
-        } else {
-          el.setAttribute('open', '');
-        }
-      }
-    } else if (el.open) {
-      if (typeof el.close === 'function') {
-        el.close();
-      } else {
-        el.removeAttribute('open');
-      }
-    }
-  }, [pickerOpen]);
 
   useEffect(
     () => () => {
@@ -472,6 +468,7 @@ export function ModelsSection({
 
       saveQueueRef.current = task.then(
         () => {
+          lastConfirmedRef.current = nextDraft;
           setSyncState('saved');
           savedBadgeTimerRef.current = window.setTimeout(() => {
             setSyncState('idle');
@@ -480,6 +477,16 @@ export function ModelsSection({
         },
         (err) => {
           setSyncState('idle');
+          const confirmed = lastConfirmedRef.current;
+          if (draftRef.current === nextDraft) {
+            setDraft(confirmed);
+            draftRef.current = confirmed;
+            setSelectedProviderId((prev) =>
+              prev && confirmed.providers.some((p) => p.id === prev)
+                ? prev
+                : (confirmed.providers[0]?.id ?? null),
+            );
+          }
           onNotify(formatLocalizedError(err, locale), 'error');
         },
       );
@@ -568,7 +575,7 @@ export function ModelsSection({
       ...cur,
       providers: cur.providers.map((p) => (p.id === id ? updater(p) : p)),
     };
-    return persistV2(nextDraft, inlineSecrets);
+    return persistV2(nextDraft, inlineSecrets).catch(() => undefined);
   };
 
   const addProviderFromTemplate = (tpl: CatalogTemplateItem) => {
@@ -634,7 +641,7 @@ export function ModelsSection({
     setKeyFieldNonce((n) => n + 1);
     setPickerOpen(false);
     setPickerQuery('');
-    void persistV2(nextDraft);
+    void persistV2(nextDraft).catch(() => undefined);
   };
 
   const addCustomProvider = () =>
@@ -690,7 +697,22 @@ export function ModelsSection({
     setReplacingKeyForId(null);
     setKeyFieldNonce((n) => n + 1);
     setSelectedProviderId(remaining[0]?.id ?? null);
-    void persistV2(nextDraft);
+    void persistV2(nextDraft).catch(() => undefined);
+  };
+
+  const confirmPendingDelete = () => {
+    const target = pendingDelete;
+    setPendingDelete(null);
+    if (!target) return;
+    if (target.kind === 'provider') {
+      const prv = draftRef.current.providers.find((p) => p.id === target.id);
+      if (prv) handleDeleteProvider(prv);
+      return;
+    }
+    void updateSelectedProviderAndPersist(target.providerId, (p) => ({
+      ...p,
+      models: p.models.filter((item) => item.id !== target.modelId),
+    }));
   };
 
   const commitProviderName = () => {
@@ -789,7 +811,7 @@ export function ModelsSection({
       ...cur,
       assignments: nextAssignments,
       scenarioReasoning: nextSrMap,
-    });
+    }).catch(() => undefined);
   };
 
   const updateTierReasoning = (
@@ -808,7 +830,7 @@ export function ModelsSection({
     void persistV2({
       ...cur,
       scenarioReasoning: nextSr,
-    });
+    }).catch(() => undefined);
   };
 
   const selectedTemplate = selectedProvider?.templateId
@@ -1016,25 +1038,20 @@ export function ModelsSection({
                   style={{ color: 'var(--ailora-text-primary)' }}
                 />
                 <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={selectedProvider.enabled}
-                    aria-label={isEn ? 'Enable provider' : '启用提供商'}
-                    onClick={() =>
+                  <Switch
+                    checked={selectedProvider.enabled}
+                    onCheckedChange={(next) =>
                       void updateSelectedProviderAndPersist(selectedProvider.id, (p) => ({
                         ...p,
-                        enabled: !p.enabled,
+                        enabled: next,
                       }))
                     }
-                    className="ailora-switch"
-                  >
-                    <span className="ailora-switch-thumb" />
-                  </button>
+                    ariaLabel={isEn ? 'Enable provider' : '启用提供商'}
+                  />
                   <button
                     type="button"
                     aria-label={isEn ? 'Delete provider' : '删除提供商'}
-                    onClick={() => handleDeleteProvider(selectedProvider)}
+                    onClick={() => setPendingDelete({ kind: 'provider', id: selectedProvider.id })}
                     className="icon-btn"
                     style={{ color: 'var(--ailora-text-muted)' }}
                   >
@@ -1377,23 +1394,18 @@ export function ModelsSection({
                           </div>
 
                           <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              role="switch"
-                              aria-checked={m.enabled}
-                              aria-label={isEn ? `Toggle ${m.modelId}` : `开关 ${m.modelId}`}
-                              onClick={() =>
+                            <Switch
+                              checked={m.enabled}
+                              onCheckedChange={(next) =>
                                 void updateSelectedProviderAndPersist(selectedProvider.id, (p) => ({
                                   ...p,
                                   models: p.models.map((item) =>
-                                    item.id === m.id ? { ...item, enabled: !item.enabled } : item,
+                                    item.id === m.id ? { ...item, enabled: next } : item,
                                   ),
                                 }))
                               }
-                              className="ailora-switch"
-                            >
-                              <span className="ailora-switch-thumb" />
-                            </button>
+                              ariaLabel={isEn ? `Toggle ${m.modelId}` : `开关 ${m.modelId}`}
+                            />
                             <button
                               type="button"
                               aria-label={isEn ? 'Edit model' : '编辑模型'}
@@ -1407,10 +1419,11 @@ export function ModelsSection({
                               type="button"
                               aria-label={isEn ? 'Remove model' : '删除模型'}
                               onClick={() =>
-                                void updateSelectedProviderAndPersist(selectedProvider.id, (p) => ({
-                                  ...p,
-                                  models: p.models.filter((item) => item.id !== m.id),
-                                }))
+                                setPendingDelete({
+                                  kind: 'model',
+                                  providerId: selectedProvider.id,
+                                  modelId: m.id,
+                                })
                               }
                               className="icon-btn"
                               style={{ color: 'var(--ailora-text-muted)' }}
@@ -1575,19 +1588,9 @@ export function ModelsSection({
             border: '1px solid var(--ailora-border-strong)',
             color: 'var(--ailora-text-primary)',
           }}
-          onCancel={(e) => {
-            e.preventDefault();
-            setPickerOpen(false);
-          }}
-          onMouseDown={(e) => {
-            pickerBackdropPressedRef.current = e.target === e.currentTarget;
-          }}
-          onClick={(e) => {
-            if (pickerBackdropPressedRef.current && e.target === e.currentTarget) {
-              setPickerOpen(false);
-            }
-            pickerBackdropPressedRef.current = false;
-          }}
+          onCancel={onPickerCancel}
+          onClick={onPickerBackdrop}
+          {...pickerDialogProps}
         >
           <div className="flex flex-col max-h-[84dvh] min-h-0">
             <div
@@ -1771,10 +1774,19 @@ export function ModelsSection({
             void persistV2(
               nextDraft,
               pendingKey ? { [selectedProvider.credentialHandle]: pendingKey } : undefined,
-            );
+            ).catch(() => undefined);
           }}
         />
       ) : null}
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title={copy.confirmDeleteTitle}
+        body={copy.confirmDeleteBody}
+        confirmLabel={copy.confirmDeleteConfirm}
+        cancelLabel={copy.cancelAction}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={confirmPendingDelete}
+      />
     </div>
   );
 }

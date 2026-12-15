@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { Tabs as BaseTabs } from '@base-ui/react/tabs';
 import {
   Bell,
   CalendarDot as CalendarClock,
@@ -12,6 +13,7 @@ import {
   Sparkle as Sparkles,
   X,
 } from '@phosphor-icons/react';
+import { Tooltip } from './ui/Tooltip.js';
 import type { PresenceState } from '@ailora/protocol';
 import {
   formatCommitmentCadence,
@@ -219,15 +221,17 @@ export function CompanionPanel({
               alt={displayName}
             />
           </div>
-          <button
-            type="button"
-            onClick={onWhisperEditPortrait}
-            aria-label={copy.whisperEditPortrait}
-            data-tooltip={copy.whisperEditPortrait}
-            className="companion-edit-pen"
-          >
-            <Pencil size={16} aria-hidden="true" />
-          </button>
+          <Tooltip label={copy.whisperEditPortrait}>
+            <button
+              type="button"
+              onClick={onWhisperEditPortrait}
+              aria-label={copy.whisperEditPortrait}
+
+              className="companion-edit-pen"
+            >
+              <Pencil size={16} aria-hidden="true" />
+            </button>
+          </Tooltip>
         </div>
 
         <div className="mt-2.5 flex items-center gap-2">
@@ -251,41 +255,62 @@ export function CompanionPanel({
       </div>
 
       {/* Pure-Icon Tabs: Tracks (足迹) / Requests (请示) / Personality (性格) + mobile-only Browse (浏览) */}
-      <div
-        role="tablist"
-        aria-label="Companion sections"
-        className={
-          showBrowserTab
-            ? 'grid grid-cols-4 gap-1.5 px-5 pb-3'
-            : 'grid grid-cols-3 gap-1.5 px-5 pb-3'
-        }
-        style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
+      <BaseTabs.Root
+        value={activeTab}
+        onValueChange={(value) => {
+          if (typeof value === 'string') onChangeTab(value as typeof activeTab);
+        }}
       >
-        {panelTabs.map(({ key: tabKey, label: tooltip, Icon }) => (
-          <button
-            key={tabKey}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === tabKey}
-            aria-label={tooltip}
-            data-tooltip={tooltip}
-            onClick={() => onChangeTab(tabKey)}
-            className="icon-btn w-full rounded-xl"
-            style={{
-              background: activeTab === tabKey ? 'var(--ailora-surface-subtle)' : 'transparent',
-              color:
-                activeTab === tabKey
-                  ? 'var(--ailora-text-primary)'
-                  : 'var(--ailora-text-secondary)',
-            }}
-          >
-            <Icon size={18} aria-hidden="true" />
-          </button>
-        ))}
-      </div>
+        <BaseTabs.List
+          aria-label={copy.companionSectionsAriaLabel}
+          className={
+            showBrowserTab
+              ? 'grid grid-cols-4 gap-1.5 px-5 pb-3'
+              : 'grid grid-cols-3 gap-1.5 px-5 pb-3'
+          }
+          style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
+        >
+          {panelTabs.map(({ key: tabKey, label: tooltip, Icon }) => (
+            <Tooltip key={tabKey} label={tooltip}>
+              <BaseTabs.Tab
+                value={tabKey}
+                id={`companion-tab-${tabKey}`}
+                aria-controls={`companion-panel-${tabKey}`}
+                aria-label={tooltip}
+                className="icon-btn w-full rounded-xl"
+                style={{
+                  background: activeTab === tabKey ? 'var(--ailora-surface-subtle)' : 'transparent',
+                  color:
+                    activeTab === tabKey
+                      ? 'var(--ailora-text-primary)'
+                      : 'var(--ailora-text-secondary)',
+                }}
+              >
+                <Icon size={18} aria-hidden="true" />
+              </BaseTabs.Tab>
+            </Tooltip>
+          ))}
+        </BaseTabs.List>
+      </BaseTabs.Root>
 
       {/* Panel Body */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 pb-8 ailora-panel-scroll space-y-5">
+      {panelTabs
+        .filter((t) => t.key !== activeTab)
+        .map((t) => (
+          <div
+            key={`companion-panel-${t.key}`}
+            id={`companion-panel-${t.key}`}
+            role="tabpanel"
+            aria-labelledby={`companion-tab-${t.key}`}
+            hidden
+          />
+        ))}
+      <div
+        id={`companion-panel-${activeTab}`}
+        role="tabpanel"
+        aria-labelledby={`companion-tab-${activeTab}`}
+        className="flex-1 min-h-0 overflow-y-auto px-4 py-4 pb-8 ailora-panel-scroll space-y-5"
+      >
         {activeTab === 'tracks' ? (
           <>
             {/* Top Block: 约定 (Routines) */}

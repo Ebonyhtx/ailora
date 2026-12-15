@@ -36,7 +36,8 @@ import { ModelsSection } from './settings/ModelsSection.js';
 import { SecuritySection } from './settings/SecuritySection.js';
 import { SettingsShell } from './settings/SettingsShell.js';
 import { UsageSection } from './settings/UsageSection.js';
-import type { SettingsTabId } from './settings/search-index.js';
+import { useAiloraDialog } from './ui/useAiloraDialog.js';
+import { filterSettingsTabs, type SettingsTabId } from './settings/search-index.js';
 
 export type { SettingsTabId };
 
@@ -216,7 +217,7 @@ export function SettingsDialog({
   onPreviewReset,
   onSystemReset,
 }: SettingsDialogProps) {
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const { ref: dialogRef, dialogProps } = useAiloraDialog(open, onClose);
   const backdropMouseDownTargetRef = useRef<EventTarget | null>(null);
   const [activeTab, setActiveTab] = useState<SettingsTabId>('appearance');
   const [visitedTabs, setVisitedTabs] = useState<ReadonlySet<SettingsTabId>>(
@@ -233,17 +234,7 @@ export function SettingsDialog({
   };
 
   useEffect(() => {
-    const el = dialogRef.current;
-    if (!el) return;
-    if (open && !el.open && typeof el.showModal === 'function') {
-      el.showModal();
-    } else if (!open && el.open) {
-      el.close();
-    }
-  }, [open]);
-
-  useEffect(() => {
-    if (!notice) return;
+    if (!notice || notice.tone === 'error') return;
     const t = window.setTimeout(() => setNotice(null), 3200);
     return () => window.clearTimeout(t);
   }, [notice]);
@@ -259,13 +250,19 @@ export function SettingsDialog({
     });
   };
 
+  const searchMatchedTabs = searchQuery.trim()
+    ? filterSettingsTabs(searchQuery, locale).matchedTabs
+    : null;
+
   const renderPanel = (tab: SettingsTabId, node: React.ReactNode) => {
-    if (!visitedTabs.has(tab)) return null;
-    const isHidden = activeTab !== tab;
+    const tabInDom = !searchMatchedTabs || searchMatchedTabs.has(tab);
+    const isHidden = activeTab !== tab || !tabInDom;
     return (
       <div
         key={tab}
         role="tabpanel"
+        id={`settings-panel-${tab}`}
+        aria-labelledby={tabInDom ? `settings-tab-${tab}` : undefined}
         hidden={isHidden}
         ref={(el) => {
           if (!el) return;
@@ -274,7 +271,7 @@ export function SettingsDialog({
         }}
         className="space-y-5"
       >
-        {node}
+        {visitedTabs.has(tab) ? node : null}
       </div>
     );
   };
@@ -301,6 +298,7 @@ export function SettingsDialog({
         }
         backdropMouseDownTargetRef.current = null;
       }}
+      dialogProps={dialogProps}
     >
       {renderPanel(
         'appearance',

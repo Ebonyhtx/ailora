@@ -450,17 +450,13 @@
     color: var(--ailora-text-muted);
   }
 
-  /* Lightweight accessible tooltip shown cleanly on hover / keyboard focus */
-  [data-tooltip] {
-    position: relative;
+  /* Base UI tooltip popup: same ink pill language, positioned with collision handling. */
+  .ailora-tooltip-positioner {
+    z-index: var(--ailora-z-popover);
   }
-  [data-tooltip]::after {
-    content: attr(data-tooltip);
-    position: absolute;
-    left: 50%;
-    top: calc(100% + 8px);
-    transform: translateX(-50%) translateY(-4px);
-    padding: 4px 10px;
+  .ailora-tooltip {
+    max-width: min(280px, calc(100vw - 24px));
+    padding: 5px 10px;
     border-radius: 999px;
     background: var(--ailora-surface-user-bubble);
     color: var(--ailora-user-bubble-ink);
@@ -469,57 +465,21 @@
     font-weight: 500;
     line-height: 1.4;
     white-space: nowrap;
-    pointer-events: none;
-    opacity: 0;
-    z-index: var(--ailora-z-popover);
+    overflow: hidden;
+    text-overflow: ellipsis;
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+    transform-origin: var(--transform-origin);
     transition:
-      opacity var(--ailora-motion-fast, 160ms) ease-out var(--ailora-motion-base, 240ms),
-      transform var(--ailora-motion-fast, 160ms) ease-out var(--ailora-motion-base, 240ms);
+      opacity var(--ailora-motion-fast) ease-out,
+      transform var(--ailora-motion-fast) ease-out;
   }
-  @media (hover: hover) and (pointer: fine) {
-    [data-tooltip]:hover::after {
-      opacity: 1;
-      transform: translateX(-50%) translateY(0);
-    }
-  }
-  [data-tooltip]:focus-visible::after {
-    opacity: 1;
-    transform: translateX(-50%) translateY(0);
-    transition-delay: 0ms;
-  }
-  [data-tooltip][aria-expanded='true']::after,
-  [data-dismiss-tips='true'] [data-tooltip]::after {
-    opacity: 0 !important;
-  }
-  .top-right-actions [data-tooltip]::after {
-    left: auto;
-    right: 0;
-    transform: translateY(-4px);
-  }
-  @media (hover: hover) and (pointer: fine) {
-    .top-right-actions [data-tooltip]:hover::after {
-      transform: translateY(0);
-    }
-  }
-  .top-right-actions [data-tooltip]:focus-visible::after {
-    transform: translateY(0);
-  }
-  .composer-pill [data-tooltip]::after {
-    top: auto;
-    bottom: calc(100% + 8px);
-    transform: translateX(-50%) translateY(4px);
-  }
-  @media (hover: hover) and (pointer: fine) {
-    .composer-pill [data-tooltip]:hover::after {
-      transform: translateX(-50%) translateY(0);
-    }
-  }
-  .composer-pill [data-tooltip]:focus-visible::after {
-    transform: translateX(-50%) translateY(0);
+  .ailora-tooltip[data-starting-style],
+  .ailora-tooltip[data-ending-style] {
+    opacity: 0;
+    transform: scale(0.96);
   }
   @media (max-width: 767px) {
-    [data-tooltip]::after {
+    .ailora-tooltip {
       display: none;
     }
   }
@@ -3411,7 +3371,8 @@
     background: var(--ailora-surface-subtle);
     pointer-events: none;
   }
-  .ailora-switch[aria-checked='true']::before {
+  .ailora-switch[aria-checked='true']::before,
+  .ailora-switch[data-checked]::before {
     background: var(--ailora-accent-indigo);
     border-color: var(--ailora-accent-indigo);
   }
@@ -3427,7 +3388,8 @@
     transform: translateX(0);
     transition: transform var(--ailora-motion-fast, 160ms) ease-out;
   }
-  .ailora-switch[aria-checked='true'] .ailora-switch-thumb {
+  .ailora-switch[aria-checked='true'] .ailora-switch-thumb,
+  .ailora-switch[data-checked] .ailora-switch-thumb {
     transform: translateX(14px);
   }
 
@@ -4819,9 +4781,16 @@
     background: var(--ailora-surface-paper);
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--ailora-accent-indigo) 14%, transparent);
   }
+  .settings-nav-wrap {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
   .settings-nav {
     display: flex;
     flex-direction: column;
+    flex: 1 1 auto;
     gap: 4px;
     min-height: 0;
     overflow-y: auto;

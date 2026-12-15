@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
+  WarningCircle as AlertCircle,
   CalendarDot as CalendarClock,
   CaretDown as ChevronDown,
   CaretRight as ChevronRight,
@@ -17,12 +18,16 @@ import {
   formatDeskDate,
   type CopyBundle,
 } from '../lib/i18n.js';
-import { handleDialogBackdropDismiss } from '../lib/motion.js';
+import { Switch } from './ui/Switch.js';
+import { useAiloraDialog } from './ui/useAiloraDialog.js';
 import type { LocaleCode, RoutineDetailPayload } from '../lib/types.js';
 
 export interface CommitmentDetailDialogProps {
   readonly open: boolean;
   readonly detail: RoutineDetailPayload | null;
+  readonly loading?: boolean;
+  readonly error?: string | null;
+  readonly onRetry?: (() => void) | undefined;
   readonly copy: CopyBundle;
   readonly locale: LocaleCode;
   readonly timezone: string;
@@ -38,6 +43,9 @@ export interface CommitmentDetailDialogProps {
 export function CommitmentDetailDialog({
   open,
   detail,
+  loading = false,
+  error = null,
+  onRetry,
   copy,
   locale,
   timezone,
@@ -49,21 +57,16 @@ export function CommitmentDetailDialog({
   onDelete,
   onInspectRun,
 }: CommitmentDetailDialogProps) {
-  const ref = useRef<HTMLDialogElement | null>(null);
+  const {
+    ref,
+    onCancel: onDialogCancel,
+    onClickBackdrop,
+    dialogProps,
+  } = useAiloraDialog(open, onClose);
   const [historyOpen, setHistoryOpen] = useState(true);
   const [showAllHistory, setShowAllHistory] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    if (open && !el.open && typeof el.showModal === 'function') {
-      el.showModal();
-    } else if (!open && el.open) {
-      el.close();
-    }
-  }, [open]);
 
   useEffect(() => {
     setConfirmDelete(false);
@@ -74,7 +77,6 @@ export function CommitmentDetailDialog({
   const config = detail?.config ?? null;
   const history = detail?.history ?? [];
   const isEn = locale === 'en-US';
-  const dialogProps: Record<string, unknown> = { closedby: 'any' };
 
   const visibleHistory = showAllHistory ? history : history.slice(0, 5);
   const isEnabled = routine ? routine.enabled === 1 : false;
@@ -103,11 +105,8 @@ export function CommitmentDetailDialog({
       ref={ref}
       aria-label={routine?.title ?? copy.companionCommitments}
       className="ailora-dialog ailora-dialog-commitment"
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
-      onClick={(e) => handleDialogBackdropDismiss(ref.current, e, onClose)}
+      onCancel={onDialogCancel}
+      onClick={onClickBackdrop}
       {...dialogProps}
     >
       {routine ? (
@@ -193,35 +192,15 @@ export function CommitmentDetailDialog({
             >
               <div className="flex items-center justify-between gap-3 px-4 py-3">
                 <span className="text-sm font-medium">{isEn ? 'Enabled' : '已启用'}</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={isEnabled}
-                  aria-label={isEn ? 'Enabled' : '已启用'}
-                  disabled={busy === 'toggle'}
-                  onClick={() => {
+                <Switch
+                  checked={isEnabled}
+                  onCheckedChange={(next) => {
                     setBusy('toggle');
-                    void onToggleEnabled(routine.id, !isEnabled).finally(() => setBusy(null));
+                    void onToggleEnabled(routine.id, next).finally(() => setBusy(null));
                   }}
-                  className="relative inline-flex items-center rounded-full cursor-pointer border-0 shrink-0"
-                  style={{
-                    width: 44,
-                    height: 26,
-                    background: isEnabled
-                      ? 'var(--ailora-accent-indigo)'
-                      : 'var(--ailora-border-strong)',
-                  }}
-                >
-                  <span
-                    className="inline-block rounded-full transition-transform"
-                    style={{
-                      width: 20,
-                      height: 20,
-                      background: '#ffffff',
-                      transform: isEnabled ? 'translateX(21px)' : 'translateX(3px)',
-                    }}
-                  />
-                </button>
+                  ariaLabel={isEn ? 'Enabled' : '已启用'}
+                  disabled={busy === 'toggle'}
+                />
               </div>
 
               <div
@@ -453,7 +432,59 @@ export function CommitmentDetailDialog({
             )}
           </div>
         </div>
-      ) : null}
+      ) : (
+        <div className="flex flex-col h-full min-h-0">
+          <div className="flex items-center justify-end px-6 pt-5 pb-3 shrink-0">
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={copy.closeLabel}
+              className="icon-btn shrink-0"
+            >
+              <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
+            </button>
+          </div>
+          <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 ailora-panel-scroll">
+            {loading ? (
+              <div
+                role="status"
+                aria-busy="true"
+                className="py-10 flex flex-col items-center gap-2 text-xs"
+                style={{ color: 'var(--ailora-text-muted)' }}
+              >
+                <Loader2
+                  size={16}
+                  className="animate-spin motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
+                <span>{copy.detailLoadingLabel}</span>
+              </div>
+            ) : error ? (
+              <div
+                role="alert"
+                className="py-10 flex flex-col items-center gap-3 text-xs text-center"
+                style={{ color: 'var(--ailora-text-muted)' }}
+              >
+                <AlertCircle
+                  size={20}
+                  style={{ color: 'var(--ailora-accent-danger)' }}
+                  aria-hidden="true"
+                />
+                <span>{error}</span>
+                {onRetry ? (
+                  <button
+                    type="button"
+                    onClick={onRetry}
+                    className="ailora-btn ailora-btn-paper min-h-[44px] px-4 text-xs"
+                  >
+                    {copy.retryAction}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      )}
     </dialog>
   );
 }

@@ -1,4 +1,3 @@
-import { useEffect, useRef } from 'react';
 import {
   WarningCircle as AlertCircle,
   Check,
@@ -12,7 +11,7 @@ import {
 } from '@phosphor-icons/react';
 import type { InteractionQuestion } from '@ailora/protocol';
 import type { CopyBundle } from '../lib/i18n.js';
-import { handleDialogBackdropDismiss } from '../lib/motion.js';
+import { useAiloraDialog } from './ui/useAiloraDialog.js';
 import type { LocaleCode, RequestDetailPayload, RequestEntry } from '../lib/types.js';
 import { SoftScrollArea } from './SoftScroll.js';
 
@@ -313,18 +312,13 @@ export function RequestDetailDialog({
   onOpenRun,
   onDecideProposal,
 }: RequestDetailDialogProps) {
-  const ref = useRef<HTMLDialogElement | null>(null);
+  const {
+    ref,
+    onCancel: onDialogCancel,
+    onClickBackdrop,
+    dialogProps,
+  } = useAiloraDialog(open, onClose);
   const isEn = locale === 'en-US';
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    if (open && !el.open && typeof el.showModal === 'function') {
-      el.showModal();
-    } else if (!open && el.open) {
-      el.close();
-    }
-  }, [open]);
 
   const statusLabel = (status: RequestEntry['status']): string => {
     const map = copy.requestStatus as Record<string, string>;
@@ -344,7 +338,6 @@ export function RequestDetailDialog({
     return { bg: 'var(--ailora-surface-subtle)', fg: 'var(--ailora-text-muted)' };
   };
 
-  const dialogProps: Record<string, unknown> = { closedby: 'any' };
   const tone = detail ? statusTone(detail.status) : null;
 
   const timeline = detail
@@ -380,12 +373,14 @@ export function RequestDetailDialog({
   const approvalScopeLabel = (scope: string): string => {
     if (scope === 'once') return isEn ? 'This once' : '仅这一次';
     if (scope === 'run') return isEn ? 'This task' : '这件事';
-    return isEn ? 'Ongoing' : '长期许可';
+    if (scope === 'always') return isEn ? 'Ongoing' : '长期许可';
+    return copy.unknownLabel;
   };
   const approvalRiskLabel = (risk: string): string => {
     if (risk === 'high') return isEn ? 'Important' : '要紧';
     if (risk === 'medium') return isEn ? 'Moderate' : '适中';
-    return isEn ? 'Light' : '轻';
+    if (risk === 'low') return isEn ? 'Light' : '轻';
+    return copy.unknownLabel;
   };
 
   return (
@@ -393,11 +388,8 @@ export function RequestDetailDialog({
       ref={ref}
       aria-label={detail?.title ?? copy.companionTabRequests}
       className="ailora-dialog ailora-dialog-request"
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
-      onClick={(e) => handleDialogBackdropDismiss(ref.current, e, onClose)}
+      onCancel={onDialogCancel}
+      onClick={onClickBackdrop}
       {...dialogProps}
     >
       <div className="flex flex-col h-full min-h-0">

@@ -1,6 +1,6 @@
-import { useEffect, useRef } from 'react';
 import { Compass, Hand, Play, Square, X } from '@phosphor-icons/react';
 import type { CopyBundle } from '../lib/i18n.js';
+import { useAiloraDialog } from './ui/useAiloraDialog.js';
 import type { BrowserSessionRecord } from '../lib/types.js';
 
 export interface BrowserSessionDialogProps {
@@ -31,18 +31,12 @@ export function BrowserSessionDialog({
   onClose,
   onAction,
 }: BrowserSessionDialogProps) {
-  const ref = useRef<HTMLDialogElement | null>(null);
-
-  useEffect(() => {
-    const dialog = ref.current;
-    if (!dialog) return;
-    if (session && !dialog.open) {
-      dialog.showModal();
-    } else if (!session && dialog.open) {
-      dialog.close();
-    }
-  }, [session]);
-
+  const {
+    ref,
+    onCancel: onDialogCancel,
+    onClickBackdrop,
+    dialogProps,
+  } = useAiloraDialog(session !== null, onClose);
   const title = session?.title || session?.site || copy.browserDialogTitle;
 
   return (
@@ -50,13 +44,9 @@ export function BrowserSessionDialog({
       ref={ref}
       aria-label={title}
       className="ailora-dialog ailora-dialog-browser"
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
-      onClick={(e) => {
-        if (e.target === ref.current) onClose();
-      }}
+      onCancel={onDialogCancel}
+      onClick={onClickBackdrop}
+      {...dialogProps}
     >
       {session ? (
         <div className="flex flex-col h-full min-h-0">

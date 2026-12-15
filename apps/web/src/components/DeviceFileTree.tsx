@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Check,
   CaretRight as ChevronRight,
+  CircleNotch as Loader2,
   Copy,
   FileCode as FileCode2,
   FileText,
@@ -11,9 +12,10 @@ import {
   Quotes as Quote,
 } from '@phosphor-icons/react';
 import { ailoraApi } from '../lib/api.js';
+import { formatLocalizedError } from '../lib/errors.js';
 import type { CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
-import type { ComposerContextRef, FsEntryRecord, FsFilePreview } from '../lib/types.js';
+import type { ComposerContextRef, FsEntryRecord, FsFilePreview, LocaleCode } from '../lib/types.js';
 
 function formatBytesHuman(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -23,13 +25,14 @@ function formatBytesHuman(bytes: number): string {
 
 export interface DeviceFileTreeProps {
   readonly copy: CopyBundle;
+  readonly locale: LocaleCode;
   readonly onCiteFile: (ref: string | ComposerContextRef) => void;
   readonly focusTarget?:
     { readonly path?: string | undefined; readonly nonce: number } | null | undefined;
 }
 
-export function DeviceFileTree({ copy, onCiteFile, focusTarget }: DeviceFileTreeProps) {
-  const isEn = copy.backLabel === 'Back';
+export function DeviceFileTree({ copy, locale, onCiteFile, focusTarget }: DeviceFileTreeProps) {
+  const isEn = locale === 'en-US';
   const [cwd, setCwd] = useState('/');
   const [rootLabel, setRootLabel] = useState('workspace');
   const [entries, setEntries] = useState<FsEntryRecord[]>([]);
@@ -37,14 +40,18 @@ export function DeviceFileTree({ copy, onCiteFile, focusTarget }: DeviceFileTree
   const [rawCodeMode, setRawCodeMode] = useState(false);
   const [copied, setCopied] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadDir = async (dirPath: string) => {
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await ailoraApi.listFsTree(dirPath);
       setRootLabel(res.root_label);
       setCwd(res.path);
       setEntries(res.entries);
+    } catch (err) {
+      setLoadError(formatLocalizedError(err, locale));
     } finally {
       setLoading(false);
     }
@@ -98,10 +105,15 @@ export function DeviceFileTree({ copy, onCiteFile, focusTarget }: DeviceFileTree
       await loadDir(entry.path);
       return;
     }
-    const fileRes = await ailoraApi.readFsPreview(entry.path);
-    setPreview(fileRes);
-    setRawCodeMode(false);
-    setCopied(false);
+    try {
+      setLoadError(null);
+      const fileRes = await ailoraApi.readFsPreview(entry.path);
+      setPreview(fileRes);
+      setRawCodeMode(false);
+      setCopied(false);
+    } catch (err) {
+      setLoadError(formatLocalizedError(err, locale));
+    }
   };
 
   const handleCopyText = async () => {
@@ -171,8 +183,22 @@ export function DeviceFileTree({ copy, onCiteFile, focusTarget }: DeviceFileTree
         </div>
       </div>
 
+      {loadError ? (
+        <div
+          role="alert"
+          className="rounded-xl px-3 py-2 text-xs"
+          style={{
+            background: 'var(--ailora-surface-paper)',
+            border: '1px solid var(--ailora-border-subtle)',
+            color: 'var(--ailora-accent-seal)',
+          }}
+        >
+          {loadError}
+        </div>
+      ) : null}
       <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
         <div
+          aria-busy={loading}
           className="md:col-span-5 rounded-[20px] p-2.5 space-y-1 min-h-[42dvh] md:min-h-[58dvh] max-h-[68dvh] overflow-y-auto ailora-scroll"
           style={{
             background: 'var(--ailora-surface-paper)',
@@ -180,8 +206,16 @@ export function DeviceFileTree({ copy, onCiteFile, focusTarget }: DeviceFileTree
           }}
         >
           {loading ? (
-            <div className="p-4 text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-              …
+            <div
+              className="p-4 text-xs inline-flex items-center gap-2"
+              style={{ color: 'var(--ailora-text-muted)' }}
+            >
+              <Loader2
+                size={16}
+                className="animate-spin motion-reduce:animate-none"
+                aria-hidden="true"
+              />
+              <span>{copy.fileTreeLoading}</span>
             </div>
           ) : entries.length === 0 ? (
             <div className="p-4 text-xs" style={{ color: 'var(--ailora-text-muted)' }}>

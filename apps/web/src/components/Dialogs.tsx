@@ -1,37 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
-import { X } from '@phosphor-icons/react';
+import { useState } from 'react';
+import { CircleNotch as Loader2, X } from '@phosphor-icons/react';
+import { formatLocalizedError } from '../lib/errors.js';
 import { type CopyBundle } from '../lib/i18n.js';
-import { handleDialogBackdropDismiss } from '../lib/motion.js';
-import type { SearchResultPayload } from '../lib/types.js';
+import type { LocaleCode, SearchResultPayload } from '../lib/types.js';
+import { useAiloraDialog } from './ui/useAiloraDialog.js';
 
 export { FootprintDetailDialog } from './FootprintDetailDialog.js';
 export { CommitmentDetailDialog } from './CommitmentDetailDialog.js';
 export { RequestDetailDialog } from './RequestDetailDialog.js';
-
-function useModalDialog(open: boolean, onClose: () => void) {
-  const ref = useRef<HTMLDialogElement | null>(null);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    if (open && !el.open && typeof el.showModal === 'function') {
-      el.showModal();
-    } else if (!open && el.open) {
-      el.close();
-    }
-  }, [open]);
-
-  const onCancel = (e: React.SyntheticEvent<HTMLDialogElement>) => {
-    e.preventDefault();
-    onClose();
-  };
-
-  const onClickBackdrop = (e: React.MouseEvent<HTMLDialogElement>) => {
-    handleDialogBackdropDismiss(ref.current, e, onClose);
-  };
-
-  return { ref, onCancel, onClickBackdrop };
-}
 
 function ModalShell({
   open,
@@ -46,8 +22,7 @@ function ModalShell({
   closeLabel: string;
   children: React.ReactNode;
 }) {
-  const { ref, onCancel, onClickBackdrop } = useModalDialog(open, onClose);
-  const dialogProps: Record<string, unknown> = { closedby: 'any' };
+  const { ref, onCancel, onClickBackdrop, dialogProps } = useAiloraDialog(open, onClose);
 
   return (
     <dialog
@@ -77,6 +52,7 @@ function ModalShell({
 export function SearchDialog({
   open,
   copy,
+  locale,
   onClose,
   onRunSearch,
   onSelectThread,
@@ -87,6 +63,7 @@ export function SearchDialog({
 }: {
   open: boolean;
   copy: CopyBundle;
+  locale: LocaleCode;
   onClose: () => void;
   onRunSearch: (q: string) => Promise<SearchResultPayload>;
   onSelectThread: (threadId: string) => void;
@@ -98,16 +75,22 @@ export function SearchDialog({
   const [query, setQuery] = useState('');
   const [result, setResult] = useState<SearchResultPayload | null>(null);
   const [searching, setSearching] = useState(false);
-  const isEn = copy.backLabel === 'Back';
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const isEn = locale === 'en-US';
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = query.trim();
     if (!trimmed) return;
     setSearching(true);
+    setSearchError(null);
     try {
       const data = await onRunSearch(trimmed);
       setResult(data);
+    } catch (err) {
+      setResult(null);
+      const localized = formatLocalizedError(err, locale);
+      setSearchError(localized || copy.searchErrorLabel);
     } finally {
       setSearching(false);
     }
@@ -120,11 +103,16 @@ export function SearchDialog({
 
   return (
     <ModalShell open={open} title={copy.navSearch} onClose={onClose} closeLabel={copy.closeLabel}>
-      <form onSubmit={(e) => void handleSearch(e)} className="flex gap-2 mb-2">
+      <form
+        onSubmit={(e) => void handleSearch(e)}
+        aria-busy={searching}
+        className="flex gap-2 mb-2"
+      >
         <div className="relative flex-1 min-w-0">
           <input
             type="text"
             value={query}
+            aria-label={copy.navSearch}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={copy.searchPlaceholder}
             autoFocus
@@ -142,18 +130,38 @@ export function SearchDialog({
               onClick={() => {
                 setQuery('');
                 setResult(null);
+                setSearchError(null);
               }}
               className="icon-btn"
-              style={{ position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)' }}
+              style={{ position: 'absolute', right: 6, top: '50%', translate: '0 -50%' }}
             >
               <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
             </button>
           ) : null}
         </div>
         <button type="submit" disabled={searching} className="ailora-btn ailora-btn-pine shrink-0">
+          {searching ? (
+            <Loader2
+              size={16}
+              className="animate-spin motion-reduce:animate-none"
+              aria-hidden="true"
+            />
+          ) : null}
           {copy.navSearch}
         </button>
       </form>
+      {searchError ? (
+        <div
+          role="alert"
+          className="mb-3 rounded-xl px-3 py-2 text-xs"
+          style={{
+            background: 'var(--ailora-surface-elevated)',
+            color: 'var(--ailora-accent-danger, var(--ailora-accent-seal))',
+          }}
+        >
+          {searchError}
+        </div>
+      ) : null}
       <div
         className="text-xs mb-3 flex flex-wrap items-center justify-between gap-2"
         style={{ color: 'var(--ailora-text-muted)' }}

@@ -157,6 +157,52 @@ export interface CopyBundle {
   readonly collectionBulkRestoreDone: string;
   readonly collectionBulkDeleteDone: string;
   readonly collectionBulkFailed: string;
+  readonly collectionActionFailed: string;
+  readonly ribbonAriaLabel: string;
+  readonly companionSectionsAriaLabel: string;
+  readonly formatBold: string;
+  readonly formatItalic: string;
+  readonly formatHeading1: string;
+  readonly formatHeading2: string;
+  readonly formatHeading3: string;
+  readonly formatBulletList: string;
+  readonly formatNumberedList: string;
+  readonly formatQuote: string;
+  readonly formatCode: string;
+  readonly previousImage: string;
+  readonly nextImage: string;
+  readonly timeHour: string;
+  readonly timeMinute: string;
+  readonly timeNow: string;
+  readonly numberDecrease: string;
+  readonly numberIncrease: string;
+  readonly composerInputLabel: string;
+  readonly fieldTitleLabel: string;
+  readonly fieldSubgoalTitleLabel: string;
+  readonly fieldRoutineTitleLabel: string;
+  readonly fieldAnswerLabel: string;
+  readonly fieldCustomOptionLabel: string;
+  readonly fieldEditorLabel: string;
+  readonly fieldResetConfirmLabel: string;
+  readonly fieldBackupFileLabel: string;
+  readonly cancelAction: string;
+  readonly editAction: string;
+  readonly lightboxLabel: string;
+  readonly searchErrorLabel: string;
+  readonly confirmDeleteTitle: string;
+  readonly confirmDeleteBody: string;
+  readonly confirmDeleteConfirm: string;
+  readonly confirmTrashTitle: string;
+  readonly confirmTrashBody: string;
+  readonly unknownLabel: string;
+  readonly detailLoadingLabel: string;
+  readonly detailLoadError: string;
+  readonly retryAction: string;
+  readonly sheetsTablistLabel: string;
+  readonly removeReasoningLevel: string;
+  readonly composerPreviewLabel: string;
+  readonly composerRemoveAttachment: string;
+  readonly fileTreeLoading: string;
   readonly presenceLabels: Record<PresenceState, string>;
 }
 
@@ -328,6 +374,52 @@ const ZH: CopyBundle = {
   collectionBulkRestoreDone: '已把选中的项目放回收藏。',
   collectionBulkDeleteDone: '已彻底清理选中的项目。',
   collectionBulkFailed: '批量操作没有完成，请稍后再试。',
+  collectionActionFailed: '这一步没有完成，请稍后再试。',
+  ribbonAriaLabel: '案头书签',
+  companionSectionsAriaLabel: '侧栏分区',
+  formatBold: '加粗',
+  formatItalic: '斜体',
+  formatHeading1: '一级标题',
+  formatHeading2: '二级标题',
+  formatHeading3: '三级标题',
+  formatBulletList: '无序列表',
+  formatNumberedList: '有序列表',
+  formatQuote: '引用',
+  formatCode: '代码',
+  previousImage: '上一张',
+  nextImage: '下一张',
+  timeHour: '时',
+  timeMinute: '分',
+  timeNow: '此刻',
+  numberDecrease: '减少',
+  numberIncrease: '增加',
+  composerInputLabel: '给 Ailora 的话',
+  fieldTitleLabel: '标题',
+  fieldSubgoalTitleLabel: '子目标标题',
+  fieldRoutineTitleLabel: '每日约定标题',
+  fieldAnswerLabel: '填写回答',
+  fieldCustomOptionLabel: '自定义选项',
+  fieldEditorLabel: '文稿内容',
+  fieldResetConfirmLabel: '输入 RESET 以确认清空',
+  fieldBackupFileLabel: '选择备份文件',
+  cancelAction: '取消',
+  editAction: '修改',
+  lightboxLabel: '图片预览',
+  searchErrorLabel: '搜索没有完成，请稍后再试。',
+  confirmDeleteTitle: '确认删除？',
+  confirmDeleteBody: '删除后无法恢复，确定要继续吗？',
+  confirmDeleteConfirm: '确认删除',
+  confirmTrashTitle: '移入回收站？',
+  confirmTrashBody: '会先放进回收站，30 天内可以恢复。',
+  unknownLabel: '未注明',
+  detailLoadingLabel: '正在翻阅…',
+  detailLoadError: '这一页暂时翻不出来，请再试一次。',
+  retryAction: '重试',
+  sheetsTablistLabel: '工作表切换',
+  removeReasoningLevel: '移除推理等级',
+  composerPreviewLabel: '附件预览',
+  composerRemoveAttachment: '移除附件',
+  fileTreeLoading: '正在整理文件…',
   presenceLabels: {
     idle: '在侧静候',
     listening: '正细听你说',
@@ -343,7 +435,7 @@ const EN: CopyBundle = {
   skipToComposer: 'Skip to composer',
   ribbonDialogue: 'Dialogue',
   ribbonWatch: 'Watch',
-  ribbonCollection: 'Library',
+  ribbonCollection: 'Collection',
   ribbonAddApp: 'Create App',
   navSearch: 'Search',
   navSettings: 'Settings',
@@ -410,7 +502,7 @@ const EN: CopyBundle = {
   requestStatus: {
     pending: 'Pending',
     approved: 'Approved',
-    denied: 'Declined',
+    denied: 'Denied',
     expired: 'Expired',
     answered: 'Answered',
     dismissed: 'Dismissed',
@@ -483,10 +575,10 @@ const EN: CopyBundle = {
   collectionMovedToTrash: 'Moved to Trash for 30 days.',
   collectionUndoBtn: 'Undo',
   collectionTrashRestored: 'Restored to Collection.',
-  searchPlaceholder: 'Search memories, letters, and Library…',
+  searchPlaceholder: 'Search memories, letters, and Collection…',
   searchClaimsHeading: 'Remembered Facts',
   searchMessagesHeading: 'Past Conversations',
-  searchLibraryHeading: 'Library & Files',
+  searchLibraryHeading: 'Collection & Files',
   searchBoardsHeading: 'Apps',
   searchGoalsHeading: 'Watch',
   searchFilesHeading: 'Workspace Files',
@@ -508,6 +600,52 @@ const EN: CopyBundle = {
   collectionBulkRestoreDone: 'Restored selected items.',
   collectionBulkDeleteDone: 'Permanently removed selected items.',
   collectionBulkFailed: 'That bulk action did not complete. Please try again.',
+  collectionActionFailed: 'That action did not complete. Please try again.',
+  ribbonAriaLabel: 'Workspace bookmark ribbon',
+  companionSectionsAriaLabel: 'Companion sections',
+  formatBold: 'Bold',
+  formatItalic: 'Italic',
+  formatHeading1: 'Heading 1',
+  formatHeading2: 'Heading 2',
+  formatHeading3: 'Heading 3',
+  formatBulletList: 'Bullet list',
+  formatNumberedList: 'Numbered list',
+  formatQuote: 'Quote',
+  formatCode: 'Code',
+  previousImage: 'Previous image',
+  nextImage: 'Next image',
+  timeHour: 'Hour',
+  timeMinute: 'Minute',
+  timeNow: 'Now',
+  numberDecrease: 'Decrease',
+  numberIncrease: 'Increase',
+  composerInputLabel: 'Message to Ailora',
+  fieldTitleLabel: 'Title',
+  fieldSubgoalTitleLabel: 'Sub-goal title',
+  fieldRoutineTitleLabel: 'Daily routine title',
+  fieldAnswerLabel: 'Your answer',
+  fieldCustomOptionLabel: 'Custom option',
+  fieldEditorLabel: 'Document content',
+  fieldResetConfirmLabel: 'Type RESET to confirm reset',
+  fieldBackupFileLabel: 'Choose backup file',
+  cancelAction: 'Cancel',
+  editAction: 'Edit',
+  lightboxLabel: 'Image preview',
+  searchErrorLabel: 'That search did not complete. Please try again.',
+  confirmDeleteTitle: 'Delete this?',
+  confirmDeleteBody: 'This cannot be undone. Continue?',
+  confirmDeleteConfirm: 'Delete',
+  confirmTrashTitle: 'Move to Trash?',
+  confirmTrashBody: 'It will move to Trash and can be restored within 30 days.',
+  unknownLabel: 'Not specified',
+  detailLoadingLabel: 'Opening…',
+  detailLoadError: 'That could not be opened. Please try again.',
+  retryAction: 'Try again',
+  sheetsTablistLabel: 'Sheet tabs',
+  removeReasoningLevel: 'Remove reasoning level',
+  composerPreviewLabel: 'Attachment preview',
+  composerRemoveAttachment: 'Remove attachment',
+  fileTreeLoading: 'Reading files…',
   presenceLabels: {
     idle: 'Quietly Present',
     listening: 'Listening Closely',

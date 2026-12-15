@@ -43,7 +43,9 @@ export function runCalmViewTransition(update: () => void, afterFinish?: () => vo
 }
 
 /**
- * Light-dismiss fallback for browsers without native `<dialog closedby="any">` support (e.g. Safari).
+ * Backdrop light-dismiss for `<dialog>`. Browsers with native `closedBy` support
+ * handle `closedby="any"` themselves (callers must check pointerdown origin to avoid
+ * closing on drag-selections); older browsers fall back to this coordinate check.
  */
 export function handleDialogBackdropDismiss(
   dialog: HTMLDialogElement | null,

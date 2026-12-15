@@ -385,6 +385,8 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [openDocKey, setOpenDocKey] = useState<IdentityDocRecord['doc_key'] | null>(null);
   const [inspectRunDetail, setInspectRunDetail] = useState<RunDetailPayload | null>(null);
+  const [inspectRunLoading, setInspectRunLoading] = useState(false);
+  const [inspectRunError, setInspectRunError] = useState<string | null>(null);
   const [inspectRequestDetail, setInspectRequestDetail] = useState<RequestDetailPayload | null>(
     null,
   );
@@ -392,6 +394,8 @@ export function App() {
   const [inspectRoutineDetail, setInspectRoutineDetail] = useState<RoutineDetailPayload | null>(
     null,
   );
+  const [inspectRoutineLoading, setInspectRoutineLoading] = useState(false);
+  const [inspectRoutineError, setInspectRoutineError] = useState<string | null>(null);
   const [inspectBrowserSession, setInspectBrowserSession] = useState<BrowserSessionRecord | null>(
     null,
   );
@@ -422,6 +426,8 @@ export function App() {
   const refreshTimersRef = useRef<Map<string, number>>(new Map());
   const inspectRunIdRef = useRef<string | null>(null);
   const inspectRoutineIdRef = useRef<string | null>(null);
+  const inspectRunSeqRef = useRef(0);
+  const inspectRoutineSeqRef = useRef(0);
   const activeThreadIdRef = useRef(activeThreadId);
   const activeSendsRef = useRef(activeSends);
   const activeSendMutationsByThreadRef = useRef<Map<string, Set<string>>>(new Map());
@@ -442,11 +448,11 @@ export function App() {
   }, [activeSends]);
 
   useEffect(() => {
-    inspectRunIdRef.current = inspectRunDetail?.run.id ?? null;
+    if (inspectRunDetail) inspectRunIdRef.current = inspectRunDetail.run.id;
   }, [inspectRunDetail]);
 
   useEffect(() => {
-    inspectRoutineIdRef.current = inspectRoutineDetail?.routine.id ?? null;
+    if (inspectRoutineDetail) inspectRoutineIdRef.current = inspectRoutineDetail.routine.id;
   }, [inspectRoutineDetail]);
 
   const showTransientNote = useCallback(
@@ -470,6 +476,78 @@ export function App() {
     },
     [],
   );
+
+  const handleInspectRun = useCallback(
+    (runId: string) => {
+      const seq = ++inspectRunSeqRef.current;
+      inspectRunIdRef.current = runId;
+      setInspectRunDetail(null);
+      setInspectRunError(null);
+      setInspectRunLoading(true);
+      void ailoraApi
+        .getRunDetails(runId)
+        .then((detail) => {
+          if (seq === inspectRunSeqRef.current) setInspectRunDetail(detail);
+        })
+        .catch(() => {
+          if (seq === inspectRunSeqRef.current) setInspectRunError(copy.detailLoadError);
+        })
+        .finally(() => {
+          if (seq === inspectRunSeqRef.current) setInspectRunLoading(false);
+        });
+    },
+    [copy.detailLoadError],
+  );
+
+  const closeInspectRun = useCallback(() => {
+    inspectRunSeqRef.current += 1;
+    inspectRunIdRef.current = null;
+    setInspectRunDetail(null);
+    setInspectRunError(null);
+    setInspectRunLoading(false);
+  }, []);
+
+  const retryInspectRun = useCallback(() => {
+    const runId = inspectRunIdRef.current;
+    if (runId) handleInspectRun(runId);
+  }, [handleInspectRun]);
+
+  const handleInspectRoutine = useCallback(
+    (routineId: string) => {
+      const seq = ++inspectRoutineSeqRef.current;
+      inspectRoutineIdRef.current = routineId;
+      setInspectRoutineDetail(null);
+      setInspectRoutineError(null);
+      setInspectRoutineLoading(true);
+      void ailoraApi
+        .getRoutineDetail(routineId)
+        .then((detail) => {
+          if (seq === inspectRoutineSeqRef.current) setInspectRoutineDetail(detail);
+        })
+        .catch(() => {
+          if (seq === inspectRoutineSeqRef.current) {
+            setInspectRoutineError(copy.detailLoadError);
+          }
+        })
+        .finally(() => {
+          if (seq === inspectRoutineSeqRef.current) setInspectRoutineLoading(false);
+        });
+    },
+    [copy.detailLoadError],
+  );
+
+  const closeInspectRoutine = useCallback(() => {
+    inspectRoutineSeqRef.current += 1;
+    inspectRoutineIdRef.current = null;
+    setInspectRoutineDetail(null);
+    setInspectRoutineError(null);
+    setInspectRoutineLoading(false);
+  }, []);
+
+  const retryInspectRoutine = useCallback(() => {
+    const routineId = inspectRoutineIdRef.current;
+    if (routineId) handleInspectRoutine(routineId);
+  }, [handleInspectRoutine]);
 
   const openCollectionFile = useCallback((path?: string) => {
     setActiveBoardId(null);
@@ -600,6 +678,10 @@ export function App() {
   useEffect(() => {
     applyFontScale(uiPrefs.font_scale);
   }, [uiPrefs.font_scale]);
+
+  useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
 
   useEffect(() => {
     const resolved = applyClientTheme(themePref);
@@ -2180,31 +2262,53 @@ export function App() {
     userState.timezone,
   ]);
 
-  const startSplitResize = useCallback((evt: React.PointerEvent<HTMLDivElement>) => {
-    evt.preventDefault();
-    setIsResizingSplit(true);
-    const onMove = (moveEvt: PointerEvent) => {
-      const container = workspaceContainerRef.current;
-      if (!container) return;
-      const rect = container.getBoundingClientRect();
-      if (rect.width <= 0) return;
-      const pct = ((moveEvt.clientX - rect.left) / rect.width) * 100;
-      const clamped = Math.min(68, Math.max(32, Math.round(pct * 10) / 10));
-      setSplitLeftPct(clamped);
-      try {
-        window.localStorage.setItem(SPLIT_LEFT_STORAGE_KEY, String(clamped));
-      } catch {
-        // ignore
-      }
-    };
-    const onUp = () => {
-      setIsResizingSplit(false);
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+  const updateSplitPct = useCallback((pct: number) => {
+    const clamped = Math.min(68, Math.max(32, Math.round(pct * 10) / 10));
+    setSplitLeftPct(clamped);
+    try {
+      window.localStorage.setItem(SPLIT_LEFT_STORAGE_KEY, String(clamped));
+    } catch {
+      // ignore
+    }
   }, []);
+
+  const startSplitResize = useCallback(
+    (evt: React.PointerEvent<HTMLDivElement>) => {
+      evt.preventDefault();
+      setIsResizingSplit(true);
+      const onMove = (moveEvt: PointerEvent) => {
+        const container = workspaceContainerRef.current;
+        if (!container) return;
+        const rect = container.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        const pct = ((moveEvt.clientX - rect.left) / rect.width) * 100;
+        updateSplitPct(pct);
+      };
+      const onUp = () => {
+        setIsResizingSplit(false);
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    },
+    [updateSplitPct],
+  );
+
+  const onSplitKeyDown = useCallback(
+    (evt: React.KeyboardEvent<HTMLDivElement>) => {
+      const delta = evt.shiftKey ? 5 : 2;
+      let next: number | null = null;
+      if (evt.key === 'ArrowLeft') next = splitLeftPct - delta;
+      else if (evt.key === 'ArrowRight') next = splitLeftPct + delta;
+      else if (evt.key === 'Home') next = 32;
+      else if (evt.key === 'End') next = 68;
+      if (next === null) return;
+      evt.preventDefault();
+      updateSplitPct(next);
+    },
+    [splitLeftPct, updateSplitPct],
+  );
 
   const chapterDate = messages[0]?.created_at ?? new Date().toISOString();
   const isSplit = splitDocked && isDesktopViewport && workspaceView !== 'dialogue';
@@ -2327,18 +2431,8 @@ export function App() {
           const updated = await ailoraApi.patchCharacter({ restore_default_avatar: true });
           setAvatarConfig(updated.character.avatar);
         }}
-        onInspectRun={(runId) => {
-          void ailoraApi
-            .getRunDetails(runId)
-            .then((detail) => setInspectRunDetail(detail))
-            .catch(() => undefined);
-        }}
-        onInspectRoutine={(routineId) => {
-          void ailoraApi
-            .getRoutineDetail(routineId)
-            .then((detail) => setInspectRoutineDetail(detail))
-            .catch(() => undefined);
-        }}
+        onInspectRun={handleInspectRun}
+        onInspectRoutine={handleInspectRoutine}
         onInspectRequest={handleInspectRequest}
         onInspectBrowserSession={handleInspectBrowserSession}
         onOpenIdentityDoc={(docKey) => setOpenDocKey(docKey)}
@@ -2476,9 +2570,14 @@ export function App() {
         {isSplit ? (
           <div
             role="separator"
+            tabIndex={0}
             aria-orientation="vertical"
             aria-label={copy.navDockSplit}
+            aria-valuemin={32}
+            aria-valuemax={68}
+            aria-valuenow={Math.round(splitLeftPct)}
             onPointerDown={startSplitResize}
+            onKeyDown={onSplitKeyDown}
             className="split-resizer"
           />
         ) : null}
@@ -2517,18 +2616,8 @@ export function App() {
               const created = await ailoraApi.createRoutine(input);
               setRoutines((prev) => [created, ...prev]);
             }}
-            onInspectRoutine={(routineId) => {
-              void ailoraApi
-                .getRoutineDetail(routineId)
-                .then((detail) => setInspectRoutineDetail(detail))
-                .catch(() => undefined);
-            }}
-            onInspectRun={(runId) => {
-              void ailoraApi
-                .getRunDetails(runId)
-                .then((detail) => setInspectRunDetail(detail))
-                .catch(() => undefined);
-            }}
+            onInspectRoutine={handleInspectRoutine}
+            onInspectRun={handleInspectRun}
           />
         ) : null}
 
@@ -2805,6 +2894,7 @@ export function App() {
       <SearchDialog
         open={searchOpen}
         copy={copy}
+        locale={locale}
         onClose={() => setSearchOpen(false)}
         onRunSearch={(q) => ailoraApi.search(q)}
         onSelectThread={handleSelectThread}
@@ -3087,10 +3177,10 @@ export function App() {
               setStagedRefs([]);
               setStagedAttachments([]);
               setUsageBreakdown(null);
-              setInspectRunDetail(null);
+              closeInspectRun();
+              closeInspectRoutine();
               setInspectRequestDetail(null);
               setInspectRequestLoading(false);
-              setInspectRoutineDetail(null);
               setInspectBrowserSession(null);
               setBrowserSessions([]);
               setActiveBoardId(null);
@@ -3108,27 +3198,37 @@ export function App() {
 
       {/* Footprint Floating Detail Modal */}
       <FootprintDetailDialog
-        open={inspectRunDetail !== null}
+        open={inspectRunDetail !== null || inspectRunLoading || inspectRunError !== null}
         detail={inspectRunDetail}
+        loading={inspectRunLoading}
+        error={inspectRunError}
+        onRetry={retryInspectRun}
         displayName={displayName}
         copy={copy}
         locale={locale}
         timezone={userState.timezone}
-        onClose={() => setInspectRunDetail(null)}
+        onClose={closeInspectRun}
         onStopRun={(runId) => {
-          void ailoraApi.stopRun(runId).then(() => {
-            void ailoraApi.getRunDetails(runId).then((d) => setInspectRunDetail(d));
-            void ailoraApi.listRuns().then((r) => setRuns(r.items));
-          });
+          void ailoraApi
+            .stopRun(runId)
+            .then(async () => {
+              const [detail, list] = await Promise.all([
+                ailoraApi.getRunDetails(runId),
+                ailoraApi.listRuns(),
+              ]);
+              setInspectRunDetail(detail);
+              setRuns(list.items);
+            })
+            .catch(() => showTransientNote(copy.collectionActionFailed));
         }}
         onOpenLibraryItem={(libraryItemId) => {
-          setInspectRunDetail(null);
+          closeInspectRun();
           setActiveBoardId(null);
           setSelectedLibraryItemId(libraryItemId);
           runCalmViewTransition(() => setWorkspaceView('collection'));
         }}
         onOpenBoard={(boardId) => {
-          setInspectRunDetail(null);
+          closeInspectRun();
           setSelectedLibraryItemId(null);
           setActiveBoardId(boardId);
           runCalmViewTransition(() => setWorkspaceView('collection'));
@@ -3151,10 +3251,7 @@ export function App() {
         onOpenRun={(runId) => {
           setInspectRequestDetail(null);
           setInspectRequestLoading(false);
-          void ailoraApi
-            .getRunDetails(runId)
-            .then((detail) => setInspectRunDetail(detail))
-            .catch(() => undefined);
+          handleInspectRun(runId);
         }}
         onDecideProposal={async (proposalId, decision) => {
           await ailoraApi.decidePersonalityProposal(proposalId, decision);
@@ -3183,12 +3280,17 @@ export function App() {
 
       {/* Commitment Detail Floating Modal */}
       <CommitmentDetailDialog
-        open={inspectRoutineDetail !== null}
+        open={
+          inspectRoutineDetail !== null || inspectRoutineLoading || inspectRoutineError !== null
+        }
         detail={inspectRoutineDetail}
+        loading={inspectRoutineLoading}
+        error={inspectRoutineError}
+        onRetry={retryInspectRoutine}
         copy={copy}
         locale={locale}
         timezone={userState.timezone}
-        onClose={() => setInspectRoutineDetail(null)}
+        onClose={closeInspectRoutine}
         onToggleEnabled={async (routineId, enabled) => {
           await ailoraApi.updateRoutine(routineId, { enabled });
           const [detail, list] = await Promise.all([
@@ -3223,7 +3325,7 @@ export function App() {
         }}
         onDelete={async (routineId) => {
           await ailoraApi.deleteRoutine(routineId);
-          setInspectRoutineDetail(null);
+          closeInspectRoutine();
           const [routineRes, goalsRes] = await Promise.all([
             ailoraApi.listRoutines(),
             ailoraApi.listGoals(),
@@ -3231,12 +3333,7 @@ export function App() {
           setRoutines(routineRes.routines);
           setGoals(goalsRes.items);
         }}
-        onInspectRun={(runId) => {
-          void ailoraApi
-            .getRunDetails(runId)
-            .then((detail) => setInspectRunDetail(detail))
-            .catch(() => undefined);
-        }}
+        onInspectRun={handleInspectRun}
       />
     </div>
   );

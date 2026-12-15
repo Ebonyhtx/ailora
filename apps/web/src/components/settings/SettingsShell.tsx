@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { Tabs as BaseTabs } from '@base-ui/react/tabs';
 import {
   ChartBar,
   Cpu,
@@ -28,6 +29,7 @@ export interface SettingsShellProps {
   readonly onClose: () => void;
   readonly onBackdropMouseDown: (evt: React.MouseEvent<HTMLDialogElement>) => void;
   readonly onBackdropClick: (evt: React.MouseEvent<HTMLDialogElement>) => void;
+  readonly dialogProps?: Record<string, unknown> | undefined;
   readonly children: ReactNode;
 }
 
@@ -44,6 +46,7 @@ export function SettingsShell({
   onClose,
   onBackdropMouseDown,
   onBackdropClick,
+  dialogProps,
   children,
 }: SettingsShellProps) {
   const isEn = locale === 'en-US';
@@ -110,6 +113,7 @@ export function SettingsShell({
       }}
       onMouseDown={onBackdropMouseDown}
       onClick={onBackdropClick}
+      {...dialogProps}
     >
       <div className="settings-layout">
         <aside className="settings-sidebar">
@@ -146,40 +150,46 @@ export function SettingsShell({
             />
           </label>
 
-          <nav
-            role="tablist"
-            aria-label={copy.settingsTitle}
-            className="settings-nav settings-mobile-tablist"
+          <BaseTabs.Root
+            className="settings-nav-wrap"
+            value={activeTab}
+            onValueChange={(value) => {
+              if (typeof value === 'string') onSelectTab(value as SettingsTabId);
+            }}
           >
-            {visibleTabs.length === 0 ? (
-              <p className="settings-empty-search">
-                {isEn ? 'No matching section' : '没有匹配的设置项'}
-              </p>
-            ) : (
-              visibleTabs.map((t) => {
-                const active = activeTab === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    aria-label={t.label}
-                    onClick={() => onSelectTab(t.id)}
-                    className="settings-tab"
-                  >
-                    <span className="settings-tab-icon" aria-hidden="true">
-                      <t.icon size={18} weight={active ? 'fill' : 'regular'} />
-                    </span>
-                    <span className="settings-tab-copy">
-                      <span className="settings-tab-label">{t.label}</span>
-                      <span className="settings-tab-caption">{t.caption}</span>
-                    </span>
-                  </button>
-                );
-              })
-            )}
-          </nav>
+            <BaseTabs.List
+              aria-label={copy.settingsTitle}
+              className="settings-nav settings-mobile-tablist"
+            >
+              {visibleTabs.length === 0 ? (
+                <p className="settings-empty-search">
+                  {isEn ? 'No matching section' : '没有匹配的设置项'}
+                </p>
+              ) : (
+                visibleTabs.map((t) => {
+                  const active = activeTab === t.id;
+                  return (
+                    <BaseTabs.Tab
+                      key={t.id}
+                      value={t.id}
+                      id={`settings-tab-${t.id}`}
+                      aria-controls={`settings-panel-${t.id}`}
+                      aria-label={t.label}
+                      className="settings-tab"
+                    >
+                      <span className="settings-tab-icon" aria-hidden="true">
+                        <t.icon size={18} weight={active ? 'fill' : 'regular'} />
+                      </span>
+                      <span className="settings-tab-copy">
+                        <span className="settings-tab-label">{t.label}</span>
+                        <span className="settings-tab-caption">{t.caption}</span>
+                      </span>
+                    </BaseTabs.Tab>
+                  );
+                })
+              )}
+            </BaseTabs.List>
+          </BaseTabs.Root>
           <div className="settings-sidebar-foot" aria-hidden="true" />
         </aside>
 
@@ -201,7 +211,7 @@ export function SettingsShell({
 
           {notice ? (
             <div
-              role="status"
+              role={noticeTone === 'error' ? 'alert' : 'status'}
               className={
                 noticeTone === 'error' ? 'settings-notice settings-notice-error' : 'settings-notice'
               }

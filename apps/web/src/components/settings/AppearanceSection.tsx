@@ -4,6 +4,7 @@ import { Check, ArrowCounterClockwise as RotateCcw } from '@phosphor-icons/react
 import { formatLocalizedError } from '../../lib/errors.js';
 import type { CopyBundle } from '../../lib/i18n.js';
 import { THEME_OPTIONS, type ThemeOptionMeta, type ThemePreviewPalette } from '../../lib/theme.js';
+import { Switch } from '../ui/Switch.js';
 import type { FontScale, LocaleCode, UiPrefs } from '../../lib/types.js';
 
 export interface AppearanceSectionProps {
@@ -231,19 +232,14 @@ export function AppearanceSection({
               <span>{isEn ? 'Default' : '恢复默认'}</span>
             </button>
           ) : null}
-          <button
-            type="button"
-            role="switch"
-            aria-checked={liveVideoEnabled}
-            aria-label={copy.liveAvatarTitle}
-            disabled={pending === 'video'}
-            onClick={() => {
-              void run('video', () => onToggleLiveVideo(!liveVideoEnabled));
+          <Switch
+            checked={liveVideoEnabled}
+            onCheckedChange={(next) => {
+              void run('video', () => onToggleLiveVideo(next));
             }}
-            className="ailora-switch"
-          >
-            <span className="ailora-switch-thumb" />
-          </button>
+            ariaLabel={copy.liveAvatarTitle}
+            disabled={pending === 'video'}
+          />
         </div>
       </section>
     </div>

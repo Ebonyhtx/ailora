@@ -1004,7 +1004,18 @@ async function main() {
           const deletePrvBtns = settingsDialog.locator('button[aria-label="删除提供商"]');
           while ((await deletePrvBtns.count()) > 0) {
             await deletePrvBtns.first().click();
-            await page.waitForTimeout(180);
+            const deleteConfirm = page.locator('dialog.ailora-dialog-switch-confirm[open]');
+            await deleteConfirm.waitFor({ state: 'visible', timeout: 5_000 });
+            if ((await deletePrvBtns.count()) < 1) {
+              throw new Error('Provider disappeared before delete confirmation was accepted');
+            }
+            await page.waitForTimeout(360);
+            await page.screenshot({
+              path: join(screenshotsDir, 'S10-02-confirm-delete-provider.png'),
+            });
+            await deleteConfirm.locator('button.ailora-btn-seal').click();
+            await deleteConfirm.waitFor({ state: 'hidden', timeout: 5_000 });
+            await page.waitForTimeout(240);
           }
           await settingsDialog.getByText('还没有配置模型提供商').waitFor({ state: 'visible' });
           await page.screenshot({ path: join(screenshotsDir, 'S10-02a-models-empty.png') });
@@ -1027,6 +1038,24 @@ async function main() {
             .first();
           await addModelDlg.waitFor({ state: 'visible' });
           const modelIdInput = addModelDlg.locator('input[placeholder*="deepseek"]').first();
+          const dragInputBox = await modelIdInput.boundingBox();
+          const dragDialogBox = await addModelDlg.boundingBox();
+          if (!dragInputBox || !dragDialogBox) {
+            throw new Error('Model edit modal or model id input has no bounding box');
+          }
+          await page.mouse.move(
+            dragInputBox.x + dragInputBox.width - 8,
+            dragInputBox.y + dragInputBox.height / 2,
+          );
+          await page.mouse.down();
+          await page.mouse.move(dragDialogBox.x - 28, dragDialogBox.y + dragDialogBox.height / 2, {
+            steps: 6,
+          });
+          await page.mouse.up();
+          await page.waitForTimeout(160);
+          if (!(await addModelDlg.isVisible())) {
+            throw new Error('Drag-selecting text out of the modal must not dismiss it');
+          }
           await modelIdInput.fill('deepseek-v4.1-flash-1017');
           await page.waitForTimeout(150);
           const matchedCtx = await addModelDlg.getByLabel('上下文窗口').inputValue();
@@ -1229,6 +1258,9 @@ async function main() {
         await page.waitForTimeout(220);
         await page.screenshot({ path: join(screenshotsDir, 'S10-04-security.png') });
         await settingsDialog.locator('button[aria-label="删除凭据"]').first().click();
+        await page
+          .locator('dialog.ailora-dialog-switch-confirm[open] button.ailora-btn-seal')
+          .click();
         await page.waitForTimeout(250);
 
         // 5. Usage
@@ -1294,8 +1326,14 @@ async function main() {
           await pairContext.close();
         }
 
-        // Close settings & verify two-column Footprint detail modal when runs exist
-        await settingsDialog.locator('button[aria-label="收合"]').click();
+        // Close settings via backdrop click & verify two-column Footprint detail modal when runs exist
+        const settingsCloseBox = await settingsDialog.boundingBox();
+        if (!settingsCloseBox) throw new Error('Settings dialog has no bounding box');
+        await page.mouse.click(
+          Math.max(4, settingsCloseBox.x / 2),
+          settingsCloseBox.y + settingsCloseBox.height / 2,
+        );
+        await settingsDialog.waitFor({ state: 'hidden', timeout: 4_000 });
         const runsCheck = await page.evaluate(async () => {
           const res = await fetch('/api/runs', { credentials: 'include' });
           const json = await res.json();

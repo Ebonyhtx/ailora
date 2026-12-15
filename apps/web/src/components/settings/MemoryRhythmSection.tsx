@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { NumberField } from '../ui/NumberField.js';
+import { Switch } from '../ui/Switch.js';
 import { TimeField } from '../ui/TimeField.js';
 import { formatLocalizedError } from '../../lib/errors.js';
 import type { CopyBundle } from '../../lib/i18n.js';
@@ -90,8 +91,8 @@ export function MemoryRhythmSection({
       title: isEn ? 'Resume recording new details?' : '恢复记下新的日常细节？',
       body: isEn
         ? 'Ailora will note new daily details again. Deleting a conversation still never erases what she remembers.'
-        : '关闭后，会在相处中重新记下新的日常细节；删除对话，仍然不会抹掉已经记住的事。',
-      confirmLabel: isEn ? 'Turn off' : '确认关闭',
+        : '恢复后，会在相处中重新记下新的日常细节；删除对话，仍然不会抹掉已经记住的事。',
+      confirmLabel: isEn ? 'Resume' : '确认恢复',
     };
   })();
 
@@ -147,21 +148,11 @@ export function MemoryRhythmSection({
                   : '相处里了解到的你，会直接写进手稿，不必次次先问。'}
               </div>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={uiPrefs.auto_approve_personality_edits}
-              aria-label={isEn ? 'Let Ailora get to know you' : '让 Ailora 慢慢熟悉你'}
-              onClick={() =>
-                setPendingToggle({
-                  kind: 'familiar',
-                  nextValue: !uiPrefs.auto_approve_personality_edits,
-                })
-              }
-              className="ailora-switch"
-            >
-              <span className="ailora-switch-thumb" />
-            </button>
+            <Switch
+              checked={uiPrefs.auto_approve_personality_edits}
+              onCheckedChange={(next) => setPendingToggle({ kind: 'familiar', nextValue: next })}
+              ariaLabel={isEn ? 'Let Ailora get to know you' : '让 Ailora 慢慢熟悉你'}
+            />
           </div>
 
           <div className="settings-row">
@@ -173,21 +164,11 @@ export function MemoryRhythmSection({
                   : '先不记下新的日常细节；删除对话不会抹掉已经记住的事。'}
               </div>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={memoryPaused}
-              aria-label={copy.memoryPauseTitle}
-              onClick={() =>
-                setPendingToggle({
-                  kind: 'memoryPause',
-                  nextValue: !memoryPaused,
-                })
-              }
-              className="ailora-switch"
-            >
-              <span className="ailora-switch-thumb" />
-            </button>
+            <Switch
+              checked={memoryPaused}
+              onCheckedChange={(next) => setPendingToggle({ kind: 'memoryPause', nextValue: next })}
+              ariaLabel={copy.memoryPauseTitle}
+            />
           </div>
         </div>
       </section>
@@ -212,21 +193,12 @@ export function MemoryRhythmSection({
                   : '这段时间里，不紧急的事先静静放着。'}
               </div>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={uiPrefs.quiet_hours_enabled}
-              aria-label={isEn ? 'Quiet hours' : '夜间静谧时段'}
+            <Switch
+              checked={uiPrefs.quiet_hours_enabled}
+              onCheckedChange={(next) => void applyPrefs('quiet', { quiet_hours_enabled: next })}
+              ariaLabel={isEn ? 'Quiet hours' : '夜间静谧时段'}
               disabled={isPending('quiet')}
-              onClick={() =>
-                void applyPrefs('quiet', {
-                  quiet_hours_enabled: !uiPrefs.quiet_hours_enabled,
-                })
-              }
-              className="ailora-switch"
-            >
-              <span className="ailora-switch-thumb" />
-            </button>
+            />
           </div>
 
           {uiPrefs.quiet_hours_enabled ? (
@@ -239,6 +211,9 @@ export function MemoryRhythmSection({
                     void applyPrefs('quiet-start', { quiet_hours_start: next });
                   }}
                   ariaLabel={isEn ? 'Quiet hours start' : '夜间静谧开始时间'}
+                  hourLabel={copy.timeHour}
+                  minuteLabel={copy.timeMinute}
+                  nowLabel={copy.timeNow}
                 />
               </span>
               <span className="settings-range-dash">—</span>
@@ -250,6 +225,9 @@ export function MemoryRhythmSection({
                     void applyPrefs('quiet-end', { quiet_hours_end: next });
                   }}
                   ariaLabel={isEn ? 'Quiet hours end' : '夜间静谧结束时间'}
+                  hourLabel={copy.timeHour}
+                  minuteLabel={copy.timeMinute}
+                  nowLabel={copy.timeNow}
                 />
               </span>
             </div>
@@ -266,21 +244,14 @@ export function MemoryRhythmSection({
                   : '约束一天最多主动提起几次关心与跟进；设为 0 就只等你先开口。'}
               </div>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={uiPrefs.proactive_reminders_enabled}
-              aria-label={isEn ? 'Proactive check-ins' : '每日主动提醒'}
-              disabled={isPending('proactive-on')}
-              onClick={() =>
-                void applyPrefs('proactive-on', {
-                  proactive_reminders_enabled: !uiPrefs.proactive_reminders_enabled,
-                })
+            <Switch
+              checked={uiPrefs.proactive_reminders_enabled}
+              onCheckedChange={(next) =>
+                void applyPrefs('proactive-on', { proactive_reminders_enabled: next })
               }
-              className="ailora-switch"
-            >
-              <span className="ailora-switch-thumb" />
-            </button>
+              ariaLabel={isEn ? 'Proactive check-ins' : '每日主动提醒'}
+              disabled={isPending('proactive-on')}
+            />
           </div>
 
           {uiPrefs.proactive_reminders_enabled ? (
@@ -295,6 +266,8 @@ export function MemoryRhythmSection({
                   min={0}
                   max={999}
                   ariaLabel={isEn ? 'Daily proactive limit' : '每日最多主动提醒次数'}
+                  decreaseLabel={copy.numberDecrease}
+                  increaseLabel={copy.numberIncrease}
                   width="156px"
                 />
                 <span style={{ color: 'var(--ailora-text-muted)' }}>
@@ -311,6 +284,7 @@ export function MemoryRhythmSection({
         title={confirmCopy?.title ?? ''}
         body={confirmCopy?.body ?? ''}
         confirmLabel={confirmCopy?.confirmLabel ?? ''}
+        cancelLabel={copy.cancelAction}
         onCancel={() => setPendingToggle(null)}
         onConfirm={confirmPendingToggle}
       />

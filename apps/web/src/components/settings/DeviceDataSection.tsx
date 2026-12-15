@@ -646,6 +646,7 @@ export function DeviceDataSection({
             ref={restoreFileRef}
             type="file"
             accept=".zip,application/zip,.json,application/json"
+            aria-label={copy.fieldBackupFileLabel}
             className="hidden"
             onChange={async (e) => {
               const file = e.target.files?.[0];
@@ -840,6 +841,12 @@ export function DeviceDataSection({
                 <input
                   type="text"
                   value={resetConfirm}
+                  aria-label={copy.fieldResetConfirmLabel}
+                  aria-invalid={
+                    resetConfirm.trim().length > 0 && resetConfirm.trim().toUpperCase() !== 'RESET'
+                      ? true
+                      : undefined
+                  }
                   onChange={(e) => setResetConfirm(e.target.value)}
                   placeholder={isEn ? 'Type RESET to confirm' : '输入 RESET 确认清空'}
                   className="ailora-field flex-1 px-3 py-2 text-xs"
