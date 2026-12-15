@@ -1162,7 +1162,7 @@ export function ModelEditModal({
             <button
               type="button"
               onClick={handleResetForm}
-              className="border-0 bg-transparent p-0 text-xs underline underline-offset-2 cursor-pointer"
+              className="ailora-hit inline-flex items-center border-0 bg-transparent p-0 text-xs underline underline-offset-2 cursor-pointer"
               style={{ color: 'var(--ailora-text-secondary)' }}
             >
               {isEn ? 'Reset Form' : '重置表单'}
@@ -1199,7 +1199,7 @@ export function ModelEditModal({
                     setTesting(false);
                   }
                 }}
-                className="rounded-xl px-3 py-1.5 text-xs border-0 cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50"
+                className="ailora-hit rounded-xl px-3 py-1.5 text-xs border-0 cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50"
                 style={{
                   background: 'var(--ailora-surface-elevated)',
                   color: 'var(--ailora-text-primary)',

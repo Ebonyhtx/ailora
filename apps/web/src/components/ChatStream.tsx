@@ -204,7 +204,7 @@ function InlineStreamFileCard({
             height={210}
             loading="lazy"
             decoding="async"
-            className="max-h-60 max-w-[280px] object-contain rounded-2xl block"
+            className="w-auto h-auto max-h-60 max-w-[280px] object-contain rounded-2xl block"
           />
         </button>
       </div>
@@ -1076,7 +1076,7 @@ export function ChatStream({
                 height={480}
                 loading="lazy"
                 decoding="async"
-                className="max-h-72 max-w-full rounded-2xl object-cover block"
+                className="w-auto h-auto max-h-72 max-w-full rounded-2xl object-cover block"
               />
             </button>
             {block.caption ? (

@@ -2513,7 +2513,8 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    min-width: 0;
+    min-width: 44px;
+    min-height: 44px;
     padding: 0;
     border: 0;
     background: transparent;
@@ -3332,8 +3333,10 @@
   .ailora-check-chip {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 6px;
     min-height: 44px;
+    min-width: 44px;
     padding: 0 11px;
     border-radius: 10px;
     border: 1px solid var(--ailora-border-strong);
@@ -3353,6 +3356,11 @@
   }
   .ailora-check-chip > button:not(.chip-remove-btn) {
     min-height: 44px;
+    min-width: 44px;
+    padding: 0 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
   .chip-remove-btn {
     position: relative;

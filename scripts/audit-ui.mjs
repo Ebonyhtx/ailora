@@ -369,7 +369,15 @@ async function collectMetrics(page, scopeSelector) {
           const durations = cs.transitionDuration.split(',').map((x) => parseFloat(x) || 0);
           const offenders = props.filter((prop, idx) => {
             const active = (durations[idx % durations.length] ?? 0) > 0;
-            return active && prop !== 'transform' && prop !== 'opacity' && prop !== 'none';
+            return (
+              active &&
+              prop !== 'transform' &&
+              prop !== 'translate' &&
+              prop !== 'scale' &&
+              prop !== 'rotate' &&
+              prop !== 'opacity' &&
+              prop !== 'none'
+            );
           });
           if (offenders.length > 0) {
             nonGpuTransitions.push({
@@ -750,29 +758,6 @@ async function main() {
         Boolean(searchCentering && searchCentering.delta <= 2),
     };
 
-    report.aggregated = {
-      smallText: dedupeFindings(agg.smallText, (x) => `${x.selector}|${x.size}|${x.text}`),
-      lowContrast: dedupeFindings(
-        agg.lowContrast,
-        (x) => `${x.selector}|${x.color}|${x.background}|${x.text}`,
-      ),
-      tinyTargets: dedupeFindings(agg.tinyTargets, (x) => `${x.selector}|${x.label}`),
-      iconButtonsMissingLabel: dedupeFindings(agg.iconButtonsMissingLabel, (x) => x.selector),
-      iconsMissingAriaHidden: dedupeFindings(agg.iconsMissingAriaHidden, (x) => x.parent),
-      tinyIcons: dedupeFindings(agg.tinyIcons, (x) => x.selector),
-      nonGpuTransitions: dedupeFindings(
-        agg.nonGpuTransitions,
-        (x) => `${x.selector}|${x.properties}`,
-      ),
-      retiredLabels: [...agg.retiredLabels],
-      overflows: agg.overflows,
-      tabSnapshotsOk: agg.tabSnapshots.every((s) => s.ok),
-      tabSnapshots: [...new Map(agg.tabSnapshots.map((s) => [s.context, s])).values()],
-    };
-
-    const buildOk = report.build.available
-      ? report.build.initialJsGzipBytes <= INITIAL_JS_BUDGET_BYTES
-      : false;
     await page.setViewportSize({ width: 1360, height: 860 });
     await selectTheme(page, '棉纸 · 暖灯');
     await page.getByRole('tab', { name: '模型', exact: true }).click();
@@ -782,6 +767,13 @@ async function main() {
     if ((await editModelButton.count()) > 0) {
       await editModelButton.click();
       await page.waitForTimeout(320);
+      const advancedToggle = page
+        .locator('button', { hasText: /高级配置|Advanced Configuration/ })
+        .first();
+      if ((await advancedToggle.count()) > 0) {
+        await advancedToggle.click();
+        await page.waitForTimeout(220);
+      }
       report.scenarios.push('settings-model-edit-1360');
       mergeFindings(agg, await collectMetrics(page, modalScope), 'settings-model-edit-1360');
       await shot('settings-model-edit-1360.png');
@@ -809,6 +801,29 @@ async function main() {
     await page.keyboard.press('Escape');
     await page.waitForTimeout(260);
 
+    report.aggregated = {
+      smallText: dedupeFindings(agg.smallText, (x) => `${x.selector}|${x.size}|${x.text}`),
+      lowContrast: dedupeFindings(
+        agg.lowContrast,
+        (x) => `${x.selector}|${x.color}|${x.background}|${x.text}`,
+      ),
+      tinyTargets: dedupeFindings(agg.tinyTargets, (x) => `${x.selector}|${x.label}`),
+      iconButtonsMissingLabel: dedupeFindings(agg.iconButtonsMissingLabel, (x) => x.selector),
+      iconsMissingAriaHidden: dedupeFindings(agg.iconsMissingAriaHidden, (x) => x.parent),
+      tinyIcons: dedupeFindings(agg.tinyIcons, (x) => x.selector),
+      nonGpuTransitions: dedupeFindings(
+        agg.nonGpuTransitions,
+        (x) => `${x.selector}|${x.properties}`,
+      ),
+      retiredLabels: [...agg.retiredLabels],
+      overflows: agg.overflows,
+      tabSnapshotsOk: agg.tabSnapshots.every((s) => s.ok),
+      tabSnapshots: [...new Map(agg.tabSnapshots.map((s) => [s.context, s])).values()],
+    };
+
+    const buildOk = report.build.available
+      ? report.build.initialJsGzipBytes <= INITIAL_JS_BUDGET_BYTES
+      : false;
     report.thresholds = {
       smallText: {
         pass: report.aggregated.smallText.length === 0,
@@ -845,7 +860,7 @@ async function main() {
       nonGpuTransitions: {
         pass: report.aggregated.nonGpuTransitions.length === 0,
         count: report.aggregated.nonGpuTransitions.length,
-        rule: 'transitions animate only transform / opacity',
+        rule: 'transitions animate only transform / translate / scale / rotate / opacity',
       },
       overflow: {
         pass: report.aggregated.overflows.length === 0,

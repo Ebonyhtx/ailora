@@ -328,7 +328,7 @@ export function DeviceFileTree({ copy, onCiteFile, focusTarget }: DeviceFileTree
                     height={600}
                     loading="lazy"
                     decoding="async"
-                    className="max-w-full rounded-xl"
+                    className="w-auto h-auto max-w-full rounded-xl"
                   />
                 </div>
               ) : preview.kind === 'media' &&

@@ -518,7 +518,7 @@ export function ComposerDock({
               height={540}
               loading="lazy"
               decoding="async"
-              className="composer-preview-image"
+              className="composer-preview-image w-auto h-auto"
             />
           ) : null}
           {refPreview ? (
