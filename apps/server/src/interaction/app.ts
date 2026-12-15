@@ -5883,6 +5883,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           "DELETE FROM system_meta WHERE key IN ('character_config_v1', 'character_style_note_v1', 'ui_prefs_v1', 'theme_id', 'alignment_synthesis_v1', 'alignment_version', 'attention_feedback_v1', 'trash_reminder_muted', 'last_rem_dream_date')",
         )
         .run();
+      deps.db.prepare("DELETE FROM system_meta WHERE key LIKE 'turn_prompt_snapshot_v2:%'").run();
       if (!body.keep_models) {
         deps.db
           .prepare(

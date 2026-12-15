@@ -116,35 +116,25 @@ export function resolveAvatarAssetManifest(db: DatabaseSync): AvatarAssetManifes
 
 export function buildSelfManifestText(db: DatabaseSync): string {
   const manifest = resolveAvatarAssetManifest(db);
+  const stateIds = manifest.states.map((item) => item.state).join(', ');
+  const working = manifest.states.find((item) => item.state === 'working');
   const lines: string[] = [
     `<self_manifest handbook_version="${AILORA_HANDBOOK_VERSION}">`,
-    `companion_name="${manifest.displayName}"`,
-    `avatar_mode=${manifest.mode}`,
-    'avatar_states (7 user-visible presence states; rendered at top-center companion and companion panel):',
+    `companion_name="${manifest.displayName}" avatar_mode=${manifest.mode}`,
+    `states: ${stateIds}`,
   ];
-  for (const item of manifest.states) {
-    const parts = [
-      `state=${item.state}`,
-      `label="${item.label}"`,
-      `asset_id="${item.assetId}"`,
-      `poster="${item.poster}"`,
-    ];
-    if (item.video) parts.push(`video="${item.video}"`);
-    if (item.clips) {
-      parts.push(
-        `clips(enter="${item.clips['enter'] ?? ''}", loop="${item.clips['loop'] ?? ''}", exit="${item.clips['exit'] ?? ''}")`,
-      );
-    }
-    lines.push(`- ${parts.join(' ')}`);
+  if (working?.clips) {
+    lines.push(
+      `working_clips: enter="${working.clips['enter'] ?? ''}" loop="${working.clips['loop'] ?? ''}" exit="${working.clips['exit'] ?? ''}"`,
+    );
+  } else if (working?.video) {
+    lines.push(`working_video="${working.video}"`);
   }
   if (manifest.extraAssetIds.length > 0) {
-    lines.push(
-      `extra_clip_asset_ids (preset working choreography): ${manifest.extraAssetIds.map((id) => `"${id}"`).join(', ')}`,
-    );
+    lines.push(`extra_clip_asset_ids: ${manifest.extraAssetIds.join(', ')}`);
   }
   lines.push(
-    'present_media inputs: blocks[] (text,image,gallery,video,audio,file,table,chart,board_preview,citation), library_item_ids[] (any Collection item, auto-typed by MIME), asset_ids[] ("avatar:all", "avatar:<state>", extra clip ids), asset_paths[] (safe /assets/companion/* paths).',
-    'To show your look: call present_media({ asset_ids: ["avatar:all"] }); for one state use avatar:<state>. Never invent asset URLs and never say media is shown unless present_media succeeded this turn.',
+    'present_media: asset_ids[] ("avatar:all", "avatar:<state>", extra clip ids), library_item_ids[], blocks[] (text,image,gallery,video,audio,file,table,chart,board_preview,citation), asset_paths[] (/assets/companion/*). Never invent URLs; only claim media shown after present_media succeeds this turn.',
     '</self_manifest>',
   );
   return lines.join('\n');

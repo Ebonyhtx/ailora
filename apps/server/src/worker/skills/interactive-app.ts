@@ -101,6 +101,169 @@ export function extractCleanBoardHtml(rawText: string): string | null {
   return text;
 }
 
+function decodeHtmlEntitiesForSummary(text: string): string {
+  return text
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#(\d+);/g, (_, dec: string) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : '';
+    });
+}
+
+function stripHtmlForSummary(html: string): string {
+  return decodeHtmlEntitiesForSummary(
+    html
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, ' ')
+      .replace(/<template\b[^>]*>[\s\S]*?<\/template>/gi, ' ')
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      .replace(
+        /<\/(?:p|div|section|article|li|h[1-6]|header|footer|main|aside|button|label|tr)>/gi,
+        '\n',
+      )
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<[^>]+>/g, ' '),
+  )
+    .split(/\r?\n/)
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .filter(Boolean)
+    .join('\n');
+}
+
+function decodeJsStringLiteral(raw: string): string {
+  return raw
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) =>
+      String.fromCharCode(Number.parseInt(hex, 16)),
+    )
+    .replace(/\\x([0-9a-fA-F]{2})/g, (_, hex: string) =>
+      String.fromCharCode(Number.parseInt(hex, 16)),
+    )
+    .replace(/\\n/g, '\n')
+    .replace(/\\r/g, ' ')
+    .replace(/\\t/g, ' ')
+    .replace(/\\"/g, '"')
+    .replace(/\\'/g, "'")
+    .replace(/\\\\/g, '\\');
+}
+
+function extractScriptTextContent(scriptSource: string, maxChars = 2_400): string {
+  const strings: string[] = [];
+  const seen = new Set<string>();
+  const pattern = /`([^`\\]*(?:\\.[^`\\]*)*)`|'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(scriptSource)) !== null) {
+    const raw = match[1] ?? match[2] ?? match[3] ?? '';
+    if (!raw) continue;
+    let decoded = decodeJsStringLiteral(raw).trim();
+    if (!decoded) continue;
+    const hasCjk = /\p{Script=Han}/u.test(decoded);
+    const looksLikeCopy = decoded.length >= 18 && /[A-Za-z\u4e00-\u9fff]/u.test(decoded);
+    if (!hasCjk && !looksLikeCopy) continue;
+    // Drop obvious CSS/JS utility snippets so prose data dominates the evidence.
+    if (
+      /[{};]\s*[a-z-]+\s*:|querySelector|addEventListener|getElementById|function\s*\(/i.test(
+        decoded,
+      )
+    ) {
+      continue;
+    }
+    decoded = decoded.replace(/\s+/g, ' ').trim();
+    if (!decoded || seen.has(decoded)) continue;
+    seen.add(decoded);
+    strings.push(decoded);
+    if (strings.join('\n').length >= maxChars * 2) break;
+  }
+  if (strings.length === 0) return '';
+  const joined = strings.join('\n');
+  return joined.length > maxChars ? `${joined.slice(0, maxChars)}\n…[script text clipped]` : joined;
+}
+
+/**
+ * Produces a complete, lossless-structure digest of an HTML deliverable for acceptance
+ * judging. Raw HTML is dominated by head CSS/JS and must never be sliced from the top,
+ * otherwise a judge misreads a valid document as truncated code.
+ */
+export function summarizeHtmlForAcceptance(html: string, maxVisibleChars = 3_000): string {
+  const bytes = Buffer.byteLength(html, 'utf8');
+  const sanitized = sanitizeBoardHtml(html);
+  const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html);
+  const headings = [...html.matchAll(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi)]
+    .map((m) =>
+      stripHtmlForSummary(m[2] ?? '')
+        .replace(/\s+/g, ' ')
+        .trim(),
+    )
+    .filter(Boolean);
+  const fallbackTitle = headings[0] ?? '';
+  const title =
+    stripHtmlForSummary(titleMatch?.[1] ?? '')
+      .replace(/\s+/g, ' ')
+      .trim() ||
+    fallbackTitle ||
+    '(untitled)';
+  const scripts = [...sanitized.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
+  const scriptSource = scripts.map((m) => m[1] ?? '').join('\n');
+  const scriptChars = scriptSource.length;
+  const eventListeners = (scriptSource.match(/addEventListener\s*\(/g) ?? []).length;
+  const domUpdates = (
+    scriptSource.match(/\b(?:textContent|innerHTML|createElement|classList)\b/g) ?? []
+  ).length;
+  const buttons = (sanitized.match(/<button\b/gi) ?? []).length;
+  const inputs = (sanitized.match(/<(?:input|select|textarea)\b/gi) ?? []).length;
+  const links = (sanitized.match(/<a\b[^>]*\bhref\s*=/gi) ?? []).length;
+  const mediaRules = (sanitized.match(/@media\b/gi) ?? []).length;
+  const hasViewport = /<meta\b[^>]*name\s*=\s*["']viewport["']/i.test(html);
+  const hasStorageBridge = /window\.ailoraBoard|ailoraBoard\./.test(sanitized);
+  const externalUrls = [
+    ...new Set(
+      (sanitized.match(/https?:\/\/[^\s"'<>)]+/gi) ?? []).filter(
+        (url) => !/^https?:\/\/www\.w3\.org\//i.test(url),
+      ),
+    ),
+  ];
+  const scriptText = extractScriptTextContent(scriptSource);
+  const visible = stripHtmlForSummary(html);
+  const totalVisible = visible.length;
+  const clippedVisible =
+    totalVisible > maxVisibleChars
+      ? `${visible.slice(0, maxVisibleChars)}\n…[visible text clipped after ${maxVisibleChars} of ${totalVisible} characters; structure above is complete]`
+      : visible;
+  const lines = [
+    `HTML app digest (${bytes} bytes; complete structural summary, not a truncated code fragment):`,
+    `Title: ${title}`,
+    ...(headings.length > 0
+      ? [`Headings (${headings.length}): ${headings.slice(0, 24).join(' | ')}`]
+      : []),
+    [
+      `Structure: ${buttons} button(s), ${inputs} form control(s), ${links} link(s);`,
+      `${scripts.length} inline script block(s) (${scriptChars} chars total; ${eventListeners} event listener(s), ${domUpdates} DOM update(s));`,
+      `responsive @media rules: ${mediaRules};`,
+      `viewport meta: ${hasViewport ? 'yes' : 'no'};`,
+      `persistence bridge: ${hasStorageBridge ? 'yes' : 'no'};`,
+      `external URLs: ${externalUrls.length === 0 ? 'none' : externalUrls.slice(0, 6).join(', ')}`,
+    ].join(' '),
+    `Visible text (${totalVisible} characters total):`,
+    clippedVisible,
+    ...(scriptText
+      ? [
+          'Script-embedded text/content (extracted from inline JS data/rendering strings):',
+          scriptText,
+        ]
+      : []),
+  ];
+  return lines.join('\n');
+}
+
 export interface InteractiveAppVerification {
   readonly ok: boolean;
   readonly verifiable: boolean;

@@ -50,6 +50,7 @@
 - Web: 3 suites (`apps/web/src/__tests__/web.test.tsx`, `errors.test.ts`, `memory-autonomy.test.tsx`).
 - Packages + broker: core tests; broker 2 suites including 1 Docker-gated `node --version` integration test skipped when no daemon/image.
 - E2E: `node scripts/e2e-live.mjs --mode=smoke` (S01–S12, includes mobile `390×844`).
+- Real-model continuous agent acceptance: `pnpm e2e:agent` (A01–A11 in one session/day against a real provider with USD/total/per-scenario token caps, browser sidecar, DB/log/UI click-through audits, desktop/mobile screenshots, per-step token/cache ledger and 97% long-run warm-cache floor; ADR-0036). Credentials come only from gitignored `.env.e2e-agent` or process env vars (`AILORA_AGENT_E2E_API_KEY` overrides seeded vault credentials with optional provider/base URL/protocol/model).
 
 ---
 

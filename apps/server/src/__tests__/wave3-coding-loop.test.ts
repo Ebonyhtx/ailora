@@ -633,8 +633,10 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       expect(result.status).toBe('completed');
 
       const promptDump = JSON.stringify(h.captured);
-      expect(promptDump).toContain('<tool_transcript');
-      expect(promptDump).toContain('tool=read');
+      // Tool results stay in the provider conversation across rounds (no re-read loop); the
+      // exact read content is carried forward and the initial repo map is still present.
+      expect(promptDump).toContain('UNIQUE_TRANSCRIPT_MARKER');
+      expect(promptDump).toContain('read');
       expect(promptDump).toContain('readme.md');
       expect(promptDump).toContain('Workspace Repo Map');
       expect(promptDump).toContain('test: node --test');

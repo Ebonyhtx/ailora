@@ -80,6 +80,16 @@ export interface ModelGatewayOptions {
     ((route: ModelRouteCandidate) => Promise<EmbeddingModel> | EmbeddingModel) | undefined;
 }
 
+// Never leave provider max_tokens at a tiny SDK default (e.g. Anthropic 4096) while a
+// reasoning budget consumes most of it; respect the route profile but cap runaway defaults.
+const MAX_DEFAULT_OUTPUT_TOKENS = 65_536;
+function defaultMaxOutputTokensForRoute(
+  route: Pick<ModelRouteCandidate, 'maxOutputTokens'>,
+): number {
+  const configured = route.maxOutputTokens ?? 16_384;
+  return Math.max(1_024, Math.min(configured, MAX_DEFAULT_OUTPUT_TOKENS));
+}
+
 export interface GenerateChatRequest {
   readonly tier: Exclude<ModelTier, 'embedding'>;
   readonly scenario?: ModelScenario | undefined;
@@ -112,6 +122,12 @@ export interface GenerateChatResponse {
   readonly reasoningTokens?: number | undefined;
   readonly costUsd: number;
   readonly latencyMs: number;
+  /**
+   * Full assistant/tool message trail produced across every tool-loop step in this call.
+   * Multi-round workers carry these forward so the model never loses tool results between
+   * rounds and never has to re-read the same files or repeat the same lookups.
+   */
+  readonly responseMessages?: readonly ModelMessage[] | undefined;
 }
 
 export interface StreamChatHandle {
@@ -906,9 +922,8 @@ export class ModelGateway {
                   }
                 : {}),
               ...(providerOptions !== undefined ? { providerOptions } : {}),
-              ...(req.maxOutputTokens !== undefined
-                ? { maxOutputTokens: req.maxOutputTokens }
-                : {}),
+              maxOutputTokens:
+                req.maxOutputTokens ?? defaultMaxOutputTokensForRoute(effectiveCandidate),
               ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
               ...(req.abortSignal !== undefined ? { abortSignal: req.abortSignal } : {}),
             });
@@ -936,34 +951,19 @@ export class ModelGateway {
           const cleanText = sanitizeModelText(result.text, allowReplacement);
           const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
           const tokens = normalizeUsage(result.totalUsage);
-          const costUsd = estimateCostUsd(candidate, tokens);
-          const { cacheStatus, cacheBreakReason } = this.computePrefixBreakAndStatus({
+          const usageRecord = this.recordStepUsages({
             req,
-            candidate,
-            tokens,
-          });
-          const thinkStats =
-            tokens.reasoningTokens > 0
-              ? tokens.reasoningTokens
-              : extractThinkBlocks(cleanText).estimatedThinkingTokens;
-
-          this.recordUsageRow({
-            runId: req.runId,
-            plane: req.plane,
+            candidate: effectiveCandidate,
             layer,
-            provider: candidate.provider,
-            model: candidate.modelId,
-            inputTokens: tokens.inputTokens,
-            outputTokens: tokens.outputTokens,
-            cacheReadTokens: tokens.cacheReadTokens,
-            cacheWriteTokens: tokens.cacheWriteTokens,
-            thinkingTokens: thinkStats,
-            cacheStatus,
-            cacheBreakReason,
-            reasoningEffort: effectiveCandidate.reasoningEffort ?? 'default',
             latencyMs,
-            costUsd,
+            totalTokens: tokens,
+            steps: result.steps.map((step) => ({
+              usage: step.usage,
+              text: step.text,
+            })),
           });
+          const costUsd = usageRecord.costUsd;
+          const thinkStats = usageRecord.thinkingTokens;
 
           this.otel.recordSpan({
             traceId: req.traceId,
@@ -991,6 +991,7 @@ export class ModelGateway {
             reasoningTokens: thinkStats,
             costUsd,
             latencyMs,
+            responseMessages: result.responseMessages,
           };
         } catch (rawErr) {
           const details = classifyErrorDetails(rawErr, req.traceId);
@@ -1078,7 +1079,7 @@ export class ModelGateway {
             }
           : {}),
         ...(providerOptions !== undefined ? { providerOptions } : {}),
-        ...(req.maxOutputTokens !== undefined ? { maxOutputTokens: req.maxOutputTokens } : {}),
+        maxOutputTokens: req.maxOutputTokens ?? defaultMaxOutputTokensForRoute(effectivePrimary),
         ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
         ...(req.abortSignal !== undefined ? { abortSignal: req.abortSignal } : {}),
       });
@@ -1158,41 +1159,27 @@ export class ModelGateway {
       textStream: selfHealingTextStream,
       finalize: async () => {
         try {
-          const [rawFinalText, usage] = await Promise.all([
+          const [rawFinalText, usage, steps] = await Promise.all([
             activeResult.text,
             activeResult.totalUsage,
+            activeResult.steps,
           ]);
           const text = sanitizeModelText(rawFinalText, allowReplacement);
           const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
           const tokens = normalizeUsage(usage);
-          const costUsd = estimateCostUsd(primary, tokens);
-          const { cacheStatus, cacheBreakReason } = this.computePrefixBreakAndStatus({
+          const usageRecord = this.recordStepUsages({
             req,
-            candidate: primary,
-            tokens,
-          });
-          const thinkStats =
-            tokens.reasoningTokens > 0
-              ? tokens.reasoningTokens
-              : extractThinkBlocks(text).estimatedThinkingTokens;
-
-          this.recordUsageRow({
-            runId: req.runId,
-            plane: req.plane,
+            candidate: effectivePrimary,
             layer,
-            provider: primary.provider,
-            model: primary.modelId,
-            inputTokens: tokens.inputTokens,
-            outputTokens: tokens.outputTokens,
-            cacheReadTokens: tokens.cacheReadTokens,
-            cacheWriteTokens: tokens.cacheWriteTokens,
-            thinkingTokens: thinkStats,
-            cacheStatus,
-            cacheBreakReason,
-            reasoningEffort: effectivePrimary.reasoningEffort ?? 'default',
             latencyMs,
-            costUsd,
+            totalTokens: tokens,
+            steps: steps.map((step) => ({
+              usage: step.usage,
+              text: step.text,
+            })),
           });
+          const costUsd = usageRecord.costUsd;
+          const thinkStats = usageRecord.thinkingTokens;
 
           this.otel.recordSpan({
             traceId: req.traceId,
@@ -1732,6 +1719,97 @@ export class ModelGateway {
       this.options.vault,
       this.options.allowPrivateEgressHosts,
     );
+  }
+
+  private recordStepUsages(params: {
+    readonly req: GenerateChatRequest;
+    readonly candidate: ModelRouteCandidate;
+    readonly layer: ModelLayer;
+    readonly latencyMs: number;
+    readonly totalTokens: ReturnType<typeof normalizeUsage>;
+    readonly steps: readonly {
+      readonly usage: LanguageModelUsage;
+      readonly text?: string | undefined;
+    }[];
+  }): {
+    readonly costUsd: number;
+    readonly thinkingTokens: number;
+  } {
+    const { req, candidate, layer, totalTokens, steps } = params;
+    const thinkingFallback = (step: { readonly text?: string | undefined }): number => {
+      if (!step.text) return 0;
+      return extractThinkBlocks(step.text).estimatedThinkingTokens;
+    };
+    if (steps.length <= 1) {
+      const costUsd = estimateCostUsd(candidate, totalTokens);
+      const thinkingTokens =
+        totalTokens.reasoningTokens > 0
+          ? totalTokens.reasoningTokens
+          : steps[0]
+            ? thinkingFallback(steps[0])
+            : 0;
+      const { cacheStatus, cacheBreakReason } = this.computePrefixBreakAndStatus({
+        req,
+        candidate,
+        tokens: totalTokens,
+      });
+      this.recordUsageRow({
+        runId: req.runId,
+        plane: req.plane,
+        layer,
+        provider: candidate.provider,
+        model: candidate.modelId,
+        inputTokens: totalTokens.inputTokens,
+        outputTokens: totalTokens.outputTokens,
+        cacheReadTokens: totalTokens.cacheReadTokens,
+        cacheWriteTokens: totalTokens.cacheWriteTokens,
+        thinkingTokens,
+        cacheStatus,
+        cacheBreakReason,
+        reasoningEffort: candidate.reasoningEffort ?? 'default',
+        latencyMs: params.latencyMs,
+        costUsd,
+      });
+      return { costUsd, thinkingTokens };
+    }
+
+    let totalCost = 0;
+    let totalThinking = 0;
+    const perStepLatency = Math.max(1, Math.round(params.latencyMs / steps.length));
+    for (const step of steps) {
+      const tokens = normalizeUsage(step.usage);
+      const costUsd = estimateCostUsd(candidate, tokens);
+      const thinkingTokens =
+        tokens.reasoningTokens > 0 ? tokens.reasoningTokens : thinkingFallback(step);
+      totalCost += costUsd;
+      totalThinking += thinkingTokens;
+      const { cacheStatus, cacheBreakReason } = this.computePrefixBreakAndStatus({
+        req,
+        candidate,
+        tokens,
+      });
+      this.recordUsageRow({
+        runId: req.runId,
+        plane: req.plane,
+        layer,
+        provider: candidate.provider,
+        model: candidate.modelId,
+        inputTokens: tokens.inputTokens,
+        outputTokens: tokens.outputTokens,
+        cacheReadTokens: tokens.cacheReadTokens,
+        cacheWriteTokens: tokens.cacheWriteTokens,
+        thinkingTokens,
+        cacheStatus,
+        cacheBreakReason,
+        reasoningEffort: candidate.reasoningEffort ?? 'default',
+        latencyMs: perStepLatency,
+        costUsd,
+      });
+    }
+    return {
+      costUsd: Math.round(totalCost * 1_000_000) / 1_000_000,
+      thinkingTokens: totalThinking,
+    };
   }
 
   private recordUsageRow(entry: {

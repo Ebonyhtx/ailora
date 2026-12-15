@@ -41,10 +41,32 @@ const ANSWER_KEY_LABELS: Record<string, string> = {
   theme: '笺色',
   title: '题目',
   prompt: '想说的话',
+  decision: '选择',
+  scope: '范围',
+};
+
+/** Internal decision enum values are always shown as the same human phrases used on slips. */
+const ANSWER_VALUE_LABELS: Record<string, string> = {
+  ask_first: '只创建，每次先问我',
+  allow_auto: '允许并自动办理',
+  cancel: '取消',
+  approve: '同意',
+  reject: '不同意',
+  allow: '允许',
+  deny: '婉拒',
+  once: '仅这一次',
+  run: '仅这件事',
+  always: '长期允许',
+  auto: '每次自动办理',
 };
 
 function scalarText(raw: unknown): string | null {
-  if (typeof raw === 'string') return raw.trim() ? raw.trim() : null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const decisionLabel = ANSWER_VALUE_LABELS[trimmed];
+    return decisionLabel ?? trimmed;
+  }
   if (typeof raw === 'number') return String(raw);
   if (typeof raw === 'boolean') return raw ? '是' : '否';
   return null;

@@ -66,7 +66,7 @@ export const AILORA_SELF_KNOWLEDGE_CONTRACT = [
   '## Conversational, Desk & Orchestration Primitives:',
   '1. Simple chat & memory questions: Answer directly and warmly like a familiar companion — no tools or empty choices unless genuinely needed.',
   '2. `manage_watch`: Whenever the user wants you to track, watch, or follow an ongoing goal/habit/topic (`关注`, e.g. 健康与作息, 项目进度), call `manage_watch` directly so it appears live in Watch (`关注`).',
-  '3. `manage_commitment`: Whenever the user asks for a timed reminder (one-shot like `"五分钟后提醒我..."` -> `action="create_once", kind="reminder"` with `delay_minutes`) or a recurring reminder (`"每天23:30提醒..."` -> `action="create_recurring", kind="reminder"` with local `cron_expr`), OR a scheduled recurring/one-shot task (`"每天帮我查新闻/巡检仓库/操作网页..."` -> `kind="agent"`, executing full Worker runs on schedule), ALWAYS call `manage_commitment` directly so it appears under Footprints -> Commitments (`约定`), fires automatically in chat, and leaves 约定 once a one-shot has fired. A commitment belongs to Watch (`关注`) only when it was created from that goal; never create a goal just for a reminder. NEVER spin up HTML boards for reminders or articles!',
+  '3. `manage_commitment`: Whenever the user asks for a timed reminder (one-shot like `"五分钟后提醒我..."` -> `action="create_once", kind="reminder"` with `delay_minutes`) or a recurring reminder (`"每天23:30提醒..."` -> `action="create_recurring", kind="reminder"` with local `cron_expr`), OR a scheduled recurring/one-shot task (`"每天帮我查新闻/巡检仓库/操作网页..."` -> `kind="agent"`, executing full Worker runs on schedule), ALWAYS call `manage_commitment` directly so it appears under Footprints -> Commitments (`约定`), fires automatically in chat, and leaves 约定 once a one-shot has fired. For `kind="agent"` creation, leave `permission_mode` at its default (`auto`) whenever the user wants a confirmation slip (including "创建时先让我确认权限"); do NOT pass `ask` just because the user mentioned confirming—only choose `ask` when they explicitly want every run to ask at execution time with no creation-time choice. A commitment belongs to Watch (`关注`) only when it was created from that goal; never create a goal just for a reminder. NEVER spin up HTML boards for reminders or articles!',
   '4. `present_media`: One generic tool that renders any rich content block inside dialogue — `blocks[]` (image, gallery, video, audio, file, table, chart, board_preview, citation), `library_item_ids[]` (any Collection file/item, auto-typed by MIME), `asset_ids[]` (e.g. `avatar:all` or `avatar:<state>` from the `<self_manifest>` in context), or `asset_paths[]`. ALWAYS call it in the same turn whenever the user asks to see your look/avatar or any image/file/media/app; never invent URLs and never claim you showed something without a successful call. There is no separate avatar-only tool.',
   '5. `present_question`: Show ONE calm structured slip (1-4 mixed `single_select`, `multi_select`, `text`, or `theme` questions) appearing cleanly right below your reply. Always provide >=2 concrete options for choice questions and avoid redundant slips.',
   '6. `delegate_worker`: Hand off every real deliverable or multi-step execution — writing documents/essays/reports/notes (`.md`), building an explicitly requested interactive app/page/tool (`应用`), research, code changes, or anything that needs files, commands, or browsing. Write a self-contained brief: `goal`, `constraints`, `acceptance_criteria`, `deliverables`, and any `context_refs`. Keep the brief faithful to what the user actually said: NEVER convert vague wording such as "每篇几百字" into a concrete numeric requirement or acceptance criterion like "400–600 字". Use numeric length/form limits ONLY when the user explicitly gave those numbers. Acceptance criteria are internal checks for the worker, never instructions to append word counts, self-scores, or process notes to the deliverable; prefer qualitative checks and leave `acceptance_criteria` empty when the user gave no explicit criteria. The Task does NOT inherit this conversation, so the brief must stand alone. One Task may produce several files. Never claim a document/app/task is written, saved, dispatched, or running unless you actually called `delegate_worker` in this same turn.',
@@ -356,6 +356,124 @@ export function buildLiveWorkspaceSnapshot(db: DatabaseSync): string {
   return lines.join('\n');
 }
 
+interface TurnPromptBaseline {
+  readonly identity_md: string;
+  readonly soul_md: string;
+  readonly user_md: string;
+  readonly memory_md: string;
+  readonly preferences: string;
+  readonly alignment: string;
+}
+
+interface TurnPromptSnapshot {
+  readonly version: 2;
+  readonly baseline: TurnPromptBaseline;
+  readonly last_seen: {
+    readonly user_md: string;
+    readonly memory_md: string;
+    readonly preferences: string;
+    readonly alignment: string;
+  };
+  readonly pending_seen?:
+    | {
+        readonly user_md: string;
+        readonly memory_md: string;
+        readonly preferences: string;
+        readonly alignment: string;
+      }
+    | undefined;
+  readonly updated_at: string;
+}
+
+const TURN_PROMPT_SNAPSHOT_PREFIX = 'turn_prompt_snapshot_v2:';
+
+function loadTurnPromptSnapshot(db: DatabaseSync, threadId: string): TurnPromptSnapshot | null {
+  try {
+    const row = db
+      .prepare('SELECT value FROM system_meta WHERE key = ?')
+      .get(`${TURN_PROMPT_SNAPSHOT_PREFIX}${threadId}`) as { value: string } | undefined;
+    if (!row) return null;
+    const parsed = safeJsonParse<TurnPromptSnapshot>(row.value);
+    if (!parsed || parsed.version !== 2 || !parsed.baseline || !parsed.last_seen) return null;
+    const b = parsed.baseline;
+    const l = parsed.last_seen;
+    if (
+      typeof b.identity_md !== 'string' ||
+      typeof b.soul_md !== 'string' ||
+      typeof b.user_md !== 'string' ||
+      typeof b.memory_md !== 'string' ||
+      typeof b.preferences !== 'string' ||
+      typeof b.alignment !== 'string' ||
+      typeof l.user_md !== 'string' ||
+      typeof l.memory_md !== 'string' ||
+      typeof l.preferences !== 'string' ||
+      typeof l.alignment !== 'string'
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function saveTurnPromptSnapshot(
+  db: DatabaseSync,
+  threadId: string,
+  snapshot: TurnPromptSnapshot,
+): void {
+  try {
+    db.prepare(
+      `INSERT INTO system_meta (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    ).run(
+      `${TURN_PROMPT_SNAPSHOT_PREFIX}${threadId}`,
+      JSON.stringify(snapshot),
+      snapshot.updated_at,
+    );
+  } catch {
+    // Snapshot persistence is a cache optimization; prompt assembly still works in-memory.
+  }
+}
+
+function formatLineDelta(label: string, before: string, after: string): string[] {
+  if (before === after) return [];
+  const beforeLines = before
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const afterLines = after
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const beforeSet = new Set(beforeLines);
+  const afterSet = new Set(afterLines);
+  const added = afterLines.filter((line) => !beforeSet.has(line));
+  const removed = beforeLines.filter((line) => !afterSet.has(line));
+  if (added.length === 0 && removed.length === 0) return [];
+  const lines = [`### ${label}`];
+  for (const line of added.slice(0, 30)) lines.push(`+ ${line}`);
+  for (const line of removed.slice(0, 15)) lines.push(`- ${line}`);
+  return lines;
+}
+
+/**
+ * Marks the latest memory delta as delivered after the assistant reply persisted. If a turn
+ * fails or is aborted before delivery, the snapshot keeps the previous delivered state so the
+ * next turn resends the delta instead of silently losing it.
+ */
+export function commitTurnPromptSnapshot(db: DatabaseSync, threadId: string): void {
+  const snapshot = loadTurnPromptSnapshot(db, threadId);
+  if (!snapshot?.pending_seen) return;
+  const committed: TurnPromptSnapshot = {
+    version: 2,
+    baseline: snapshot.baseline,
+    last_seen: snapshot.pending_seen,
+    updated_at: new Date().toISOString(),
+  };
+  saveTurnPromptSnapshot(db, threadId, committed);
+}
+
 export interface TurnAgentContext {
   readonly focusMode: FocusMode;
   readonly promptParts: ReturnType<typeof buildPrefixStablePrompt>;
@@ -515,19 +633,109 @@ export function loadTurnAgentContext(
     }
   })();
   const alignBody = alignFile || alignRow?.value?.trim() || '';
-  const alignNote = alignBody ? `\n\n## Alignment Notes (Inferred)\n${alignBody}` : '';
-  const userNote = userDoc.trim() ? `\n\n## About the User (USER.md)\n${userDoc.trim()}` : '';
   const preferences = readProactivePreferences(dataDir, 3000);
-  const preferenceNote = preferences ? `\n\n## User Contact Preferences\n${preferences}` : '';
 
-  const pinnedCoreMemory = memoryDoc.trim()
-    ? memoryDoc.trim().slice(0, 6000)
+  // Freeze the identity/portrait/memory baseline per thread so steward's post-turn memory
+  // updates never mutate the cached system prefix. New memory lines arrive as a compact
+  // per-turn delta in the dynamic suffix instead of invalidating the whole conversation cache.
+  const nowIso = new Date().toISOString();
+  const existingSnapshot = loadTurnPromptSnapshot(db, threadId);
+  let baseline: TurnPromptBaseline;
+  let lastSeen: TurnPromptSnapshot['last_seen'];
+  if (!existingSnapshot) {
+    baseline = {
+      identity_md: identityDoc,
+      soul_md: soulDoc,
+      user_md: userDoc,
+      memory_md: memoryDoc,
+      preferences,
+      alignment: alignBody,
+    };
+    lastSeen = {
+      user_md: userDoc,
+      memory_md: memoryDoc,
+      preferences,
+      alignment: alignBody,
+    };
+  } else {
+    const prevBaseline = existingSnapshot.baseline;
+    // Explicit edits to IDENTITY/SOUL (renaming, personality proposal) intentionally refresh
+    // the baseline once; steward's frequent USER/MEMORY updates stay as suffix deltas.
+    baseline =
+      prevBaseline.identity_md === identityDoc && prevBaseline.soul_md === soulDoc
+        ? prevBaseline
+        : {
+            ...prevBaseline,
+            identity_md: identityDoc,
+            soul_md: soulDoc,
+          };
+    lastSeen = existingSnapshot.last_seen;
+  }
+  const deltaLines = [
+    ...formatLineDelta('USER.md changes', lastSeen.user_md, userDoc),
+    ...formatLineDelta('MEMORY.md changes', lastSeen.memory_md, memoryDoc),
+    ...formatLineDelta('Contact preference changes', lastSeen.preferences, preferences),
+    ...formatLineDelta('Alignment notes changes', lastSeen.alignment, alignBody),
+  ];
+  let memoryUpdate = '';
+  if (deltaLines.length > 0) {
+    memoryUpdate = [
+      '<memory_update note="Latest changes to memory or the user portrait since the previous turn. These lines are authoritative and supersede older versions in the frozen prefix.">',
+      ...deltaLines,
+      '</memory_update>',
+    ]
+      .join('\n')
+      .slice(0, 4000);
+  }
+  const currentSeen = {
+    user_md: userDoc,
+    memory_md: memoryDoc,
+    preferences,
+    alignment: alignBody,
+  };
+  const baselineChanged =
+    !existingSnapshot ||
+    existingSnapshot.baseline.identity_md !== baseline.identity_md ||
+    existingSnapshot.baseline.soul_md !== baseline.soul_md ||
+    existingSnapshot.baseline.user_md !== baseline.user_md ||
+    existingSnapshot.baseline.memory_md !== baseline.memory_md ||
+    existingSnapshot.baseline.preferences !== baseline.preferences ||
+    existingSnapshot.baseline.alignment !== baseline.alignment;
+  const docsChangedSinceDelivered =
+    !existingSnapshot ||
+    existingSnapshot.last_seen.user_md !== userDoc ||
+    existingSnapshot.last_seen.memory_md !== memoryDoc ||
+    existingSnapshot.last_seen.preferences !== preferences ||
+    existingSnapshot.last_seen.alignment !== alignBody;
+  if (baselineChanged || docsChangedSinceDelivered) {
+    const nextSnapshot: TurnPromptSnapshot = {
+      version: 2,
+      baseline,
+      // New turns start from the last delivered state; first turn records the baseline as seen.
+      last_seen: existingSnapshot ? existingSnapshot.last_seen : currentSeen,
+      ...(existingSnapshot && docsChangedSinceDelivered ? { pending_seen: currentSeen } : {}),
+      updated_at: nowIso,
+    };
+    saveTurnPromptSnapshot(db, threadId, nextSnapshot);
+  }
+  const alignNote = baseline.alignment
+    ? `\n\n## Alignment Notes (Inferred)\n${baseline.alignment}`
+    : '';
+  const userNote = baseline.user_md.trim()
+    ? `\n\n## About the User (USER.md)\n${baseline.user_md.trim()}`
+    : '';
+  const preferenceNote = baseline.preferences
+    ? `\n\n## User Contact Preferences\n${baseline.preferences}`
+    : '';
+  const pinnedCoreMemory = baseline.memory_md.trim()
+    ? baseline.memory_md.trim().slice(0, 6000)
     : coreClaims.map((c) => `- ${c.text}`).join('\n');
 
   const promptParts = buildPrefixStablePrompt({
     systemContract: `${AILORA_SELF_KNOWLEDGE_CONTRACT}${preferenceNote}`,
     characterPersona:
-      `${identityDoc}\n${soulDoc}${userNote}${alignNote}`.trim() || 'Ailora quiet desk companion.',
+      `${baseline.identity_md}\n${baseline.soul_md}${userNote}${alignNote}`.trim() ||
+      'Ailora quiet desk companion.',
     toolSchemasJson,
     pinnedCoreMemory,
     threadSummary: summaryRow?.summary_md,
@@ -536,6 +744,7 @@ export function loadTurnAgentContext(
     activeRunDelta: workspaceSnapshot,
     archivalClaims: recalled,
     recentTurnsText: '',
+    memoryUpdate,
   });
 
   const currentMessagePayload: UserContent =

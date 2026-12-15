@@ -33,6 +33,7 @@ import {
   extractCleanBoardHtml,
   generateBoardHtmlDetailed,
   sanitizeBoardHtml,
+  summarizeHtmlForAcceptance,
   type WorkerChildSummary,
   type WorkerDeskBridge,
   type WorkerMcpBridge,
@@ -59,6 +60,28 @@ export interface BuiltInSopCatalogItem {
   readonly titleZh: string;
   readonly titleEn: string;
   readonly spec: SopSpec;
+}
+
+/**
+ * Code and text deliverables must be visible to the acceptance judge. MIME alone is not
+ * enough because legacy/binary-upload paths may store source files as octet-stream, so also
+ * recognize common source/text extensions.
+ */
+export function isTextDeliverableForAcceptance(mime: string, title: string): boolean {
+  const lowerMime = mime.toLowerCase();
+  if (
+    lowerMime.startsWith('text/') ||
+    lowerMime.includes('json') ||
+    lowerMime.includes('javascript') ||
+    lowerMime.includes('markdown') ||
+    lowerMime.includes('xml') ||
+    lowerMime.includes('yaml')
+  ) {
+    return true;
+  }
+  return /\.(?:md|markdown|txt|csv|tsv|json|jsonc|html?|xhtml|css|js|mjs|cjs|jsx|ts|tsx|py|rb|php|go|rs|java|kts?|c|h|cc|cpp|cxx|hpp|cs|sh|bash|zsh|ps1|sql|yml|yaml|toml|ini|xml|svg|vue|svelte|graphql|proto|log)$/i.test(
+    title,
+  );
 }
 
 export const BUILT_IN_SOPS: readonly BuiltInSopCatalogItem[] = [
@@ -1675,11 +1698,7 @@ export class BuiltInRunWorker {
   ): Array<{ readonly title: string; readonly text: string }> {
     const out: Array<{ readonly title: string; readonly text: string }> = [];
     let totalChars = 0;
-    const textLike = (mime: string, title: string) =>
-      mime.startsWith('text/') ||
-      mime.includes('json') ||
-      mime.includes('markdown') ||
-      /\.(?:md|markdown|txt|csv|json|html?)$/i.test(title);
+    const textLike = (mime: string, title: string) => isTextDeliverableForAcceptance(mime, title);
     const pushExcerpt = (title: string, raw: string) => {
       if (out.length >= 4 || totalChars >= 14_000) return;
       const text = raw.trim();
@@ -1700,6 +1719,31 @@ export class BuiltInRunWorker {
       }
     };
 
+    const browserStep = this.db
+      .prepare(
+        `SELECT status FROM run_steps
+         WHERE run_id = ? AND capability = 'worker.browser'
+         ORDER BY step_index DESC LIMIT 1`,
+      )
+      .get(runId) as { status: string } | undefined;
+    const browserEvidence =
+      browserStep?.status === 'succeeded'
+        ? '\nRuntime verification: managed headless browser smoke test succeeded.'
+        : '';
+    const isHtmlArtifact = (mime: string, title: string, artifactKind: string) =>
+      artifactKind === 'html_preview' || mime.includes('html') || /\.html?$/i.test(title);
+    const pushArtifactExcerpt = (
+      title: string,
+      raw: string,
+      mime: string,
+      artifactKind: string,
+    ) => {
+      if (isHtmlArtifact(mime, title, artifactKind)) {
+        pushExcerpt(title, `${summarizeHtmlForAcceptance(raw)}${browserEvidence}`);
+        return;
+      }
+      pushExcerpt(title, raw);
+    };
     for (const artifact of artifacts) {
       if (!textLike(artifact.mimeType, artifact.title)) continue;
       if (artifact.libraryItemId) {
@@ -1709,7 +1753,14 @@ export class BuiltInRunWorker {
           )
           .get(artifact.libraryItemId) as { title: string; storage_path: string } | undefined;
         const text = row ? readStorage(row.storage_path) : null;
-        if (text) pushExcerpt(row?.title ?? artifact.title, text);
+        if (text) {
+          pushArtifactExcerpt(
+            row?.title ?? artifact.title,
+            text,
+            artifact.mimeType,
+            artifact.artifactKind,
+          );
+        }
         continue;
       }
       const rel = artifact.path.replace(/\\/g, '/').replace(/^\/+/, '');
@@ -1717,7 +1768,7 @@ export class BuiltInRunWorker {
       const storageRel =
         rel.startsWith('tasks/') || rel.startsWith('library/') ? rel : `${workspaceSubdir}/${rel}`;
       const text = readStorage(storageRel);
-      if (text) pushExcerpt(artifact.title, text);
+      if (text) pushArtifactExcerpt(artifact.title, text, artifact.mimeType, artifact.artifactKind);
     }
 
     if (out.length === 0) {

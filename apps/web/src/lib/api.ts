@@ -484,11 +484,17 @@ export const ailoraApi = {
     return requestJson(`/api/boards/${encodeURIComponent(id)}${qs}`, { method: 'DELETE' });
   },
 
-  restoreBoard(id: string): Promise<BoardRecord> {
-    return requestJson(`/api/boards/${encodeURIComponent(id)}/restore`, {
+  async restoreBoard(id: string): Promise<BoardRecord> {
+    const res = await requestJson<
+      BoardRecord | { readonly ok?: boolean | undefined; readonly board?: BoardRecord | undefined }
+    >(`/api/boards/${encodeURIComponent(id)}/restore`, {
       method: 'POST',
       body: '{}',
     });
+    if (res && typeof res === 'object' && 'board' in res && res.board) {
+      return res.board;
+    }
+    return res as BoardRecord;
   },
 
   promoteLibraryItemToBoard(id: string): Promise<BoardRecord> {
@@ -568,11 +574,18 @@ export const ailoraApi = {
     return requestJson('/api/library/trash');
   },
 
-  restoreLibraryItem(id: string): Promise<LibraryItemRecord> {
-    return requestJson(`/api/library/${encodeURIComponent(id)}/restore`, {
+  async restoreLibraryItem(id: string): Promise<LibraryItemRecord> {
+    const res = await requestJson<
+      | LibraryItemRecord
+      | { readonly ok?: boolean | undefined; readonly item?: LibraryItemRecord | undefined }
+    >(`/api/library/${encodeURIComponent(id)}/restore`, {
       method: 'POST',
       body: '{}',
     });
+    if (res && typeof res === 'object' && 'item' in res && res.item) {
+      return res.item;
+    }
+    return res as LibraryItemRecord;
   },
 
   emptyLibraryTrash(): Promise<{

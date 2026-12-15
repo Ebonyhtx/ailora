@@ -2823,7 +2823,13 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
     }));
   }
 
-  function renderDeliveryMessage(items: ReturnType<typeof deliveryItems>) {
+  function renderDeliveryMessage(
+    items: ReturnType<typeof deliveryItems>,
+    options: {
+      readonly onOpenAttachment?: (id: string) => void;
+      readonly onReplyToMessage?: (payload: { excerpt: string; role: string }) => void;
+    } = {},
+  ) {
     const copy = getCopy('zh-CN');
     const message = {
       id: 'msg_delivery',
@@ -2865,6 +2871,8 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
         onResolveChoice={() => undefined}
         onApproveSlip={() => undefined}
         onSelectThemeFromSlip={() => undefined}
+        onOpenAttachment={options.onOpenAttachment}
+        onReplyToMessage={options.onReplyToMessage}
       />,
     );
   }
@@ -2887,6 +2895,133 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
     const three = renderDeliveryMessage(deliveryItems(3));
     expect(three.container.querySelectorAll('.deliverable-doc-card')).toHaveLength(3);
     expect(screen.queryByRole('button', { name: /查看全部/ })).toBeNull();
+  });
+
+  it('removes inline expand controls from delivered documents and opens the reader on card click', async () => {
+    const onOpenAttachment = vi.fn();
+    vi.spyOn(ailoraApi, 'getLibraryPreview').mockResolvedValue({
+      kind: 'text',
+      text: '# 留一盏灯\n\n夜里留灯，是给自己的温柔。',
+      truncated: false,
+    } as never);
+    const rendered = renderDeliveryMessage(deliveryItems(2), { onOpenAttachment });
+    await waitFor(() => {
+      expect(rendered.container.textContent).toContain('夜里留灯');
+    });
+    expect(screen.queryByRole('button', { name: /展开|收起|预览/ })).toBeNull();
+    expect(rendered.container.textContent).not.toContain('展开');
+    expect(rendered.container.querySelectorAll('.deliverable-doc-card')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: '打开 文档1.md' }));
+    expect(onOpenAttachment).toHaveBeenCalledWith('lib_1');
+  });
+
+  it('shows three peer actions on delivery-only bubbles with adaptive multi-file ZIP download options', () => {
+    const onReplyToMessage = vi.fn();
+    const rendered = renderDeliveryMessage(deliveryItems(2), { onReplyToMessage });
+    const actions = rendered.container.querySelector('.bubble-actions');
+    expect(actions).toBeTruthy();
+    const copyBtn = within(actions as HTMLElement).getByRole('button', { name: '复制' });
+    const replyBtn = within(actions as HTMLElement).getByRole('button', { name: '回复' });
+    const downloadBtn = within(actions as HTMLElement).getByRole('button', { name: '下载成果' });
+    expect(copyBtn.className).toContain('bubble-action-btn');
+    expect(replyBtn.className).toContain('bubble-action-btn');
+    expect(downloadBtn.className).toContain('bubble-download-trigger');
+    fireEvent.click(replyBtn);
+    expect(onReplyToMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ excerpt: '写好了，都放在下面。' }),
+    );
+    fireEvent.click(downloadBtn);
+    const menu = screen.getByRole('menu', { name: '下载成果' });
+    const labels = within(menu)
+      .getAllByRole('menuitem')
+      .map((node) => node.textContent);
+    expect(labels).toEqual([
+      '打包下载原文件（ZIP）',
+      '打包下载为 HTML（ZIP）',
+      '打包下载为 PDF（ZIP）',
+    ]);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('menu', { name: '下载成果' })).toBeNull();
+  });
+
+  it('offers type-specific download formats for a single deliverable', () => {
+    cleanup();
+    const md = renderDeliveryMessage(deliveryItems(1));
+    fireEvent.click(within(md.container).getByRole('button', { name: '下载成果' }));
+    expect(
+      within(screen.getByRole('menu', { name: '下载成果' }))
+        .getAllByRole('menuitem')
+        .map((node) => node.textContent),
+    ).toEqual(['下载 Markdown 文件', '下载 HTML 文件', '下载 PDF 文件']);
+    cleanup();
+
+    const xlsx = renderDeliveryMessage([
+      {
+        library_item_id: 'lib_sheet',
+        title: '账目.xlsx',
+        kind: 'table',
+        mime_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        bytes: 2048,
+      },
+    ]);
+    fireEvent.click(within(xlsx.container).getByRole('button', { name: '下载成果' }));
+    expect(
+      within(screen.getByRole('menu', { name: '下载成果' }))
+        .getAllByRole('menuitem')
+        .map((node) => node.textContent),
+    ).toEqual(['下载 Excel 文件', '下载 CSV 文件', '下载 HTML 文件', '下载 PDF 文件']);
+  });
+
+  it('unwraps server restore envelopes so restored library items and boards stay usable', async () => {
+    const now = '2026-12-14T00:00:00.000Z';
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/library/lib_restore_1/restore') {
+        return jsonResponse({
+          ok: true,
+          item: {
+            id: 'lib_restore_1',
+            source_run_id: null,
+            title: '恢复的文章.md',
+            artifact_kind: 'markdown',
+            mime_type: 'text/markdown',
+            bytes: 128,
+            created_at: now,
+          },
+        });
+      }
+      if (url === '/api/boards/brd_restore_1/restore') {
+        return jsonResponse({
+          ok: true,
+          board: {
+            id: 'brd_restore_1',
+            slug: 'restored-board',
+            title: '恢复的应用',
+            icon: 'layout-grid',
+            kind: 'html_app',
+            pinned_to_rail: 0,
+            sort_order: 0,
+            config_json: '{}',
+            archived_to_home_at: null,
+            updated_at: now,
+          },
+        });
+      }
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const item = await ailoraApi.restoreLibraryItem('lib_restore_1');
+      expect(item.id).toBe('lib_restore_1');
+      expect(item.title).toBe('恢复的文章.md');
+      expect((item as unknown as { item?: unknown }).item).toBeUndefined();
+      const board = await ailoraApi.restoreBoard('brd_restore_1');
+      expect(board.id).toBe('brd_restore_1');
+      expect(board.title).toBe('恢复的应用');
+      expect((board as unknown as { board?: unknown }).board).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('collapses 4+ deliverables to the first three cards with a “还有 N 份 · 查看全部” overlay and worker groups', () => {
@@ -3324,6 +3459,30 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
     const legacyDialog = legacyAnswerRender.container.querySelector('dialog') as HTMLDialogElement;
     expect(within(legacyDialog).getByText('名字：小萝')).toBeTruthy();
     expect(legacyDialog.textContent ?? '').not.toContain('{"new_name"');
+    cleanup();
+
+    const decisionAnswerRender = render(
+      <RequestDetailDialog
+        open
+        detail={{
+          ...baseDetail,
+          id: 'msg_decision_answer',
+          questions: [],
+          answers: { decision: 'ask_first' },
+          source_kind: 'card',
+        }}
+        loading={false}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        copy={copy}
+        onClose={() => undefined}
+      />,
+    );
+    const decisionDialog = decisionAnswerRender.container.querySelector(
+      'dialog',
+    ) as HTMLDialogElement;
+    expect(decisionDialog.textContent ?? '').toContain('只创建，每次先问我');
+    expect(decisionDialog.textContent ?? '').not.toContain('ask_first');
     cleanup();
 
     const onDecideProposal = vi.fn(async () => undefined);

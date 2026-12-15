@@ -100,7 +100,7 @@ function validAppHtml(marker = '计算器就绪') {
   ].join('');
 }
 
-function setupWorkerHarness(script: MockResponse[] = []) {
+function setupWorkerHarness(script: MockResponse[] = [], capture?: unknown[]) {
   const dir = mkdtempSync(join(tmpdir(), 'ailora-worker-test-'));
   const db = openAiloraDatabase({ dbPath: ':memory:' });
   runMigrations(db);
@@ -125,7 +125,10 @@ function setupWorkerHarness(script: MockResponse[] = []) {
     },
     resolveLanguageModel: () =>
       new MockLanguageModelV4({
-        doGenerate: async () => remaining.shift() ?? textResponse('Completed worker turn.'),
+        doGenerate: async (options) => {
+          capture?.push(options);
+          return remaining.shift() ?? textResponse('Completed worker turn.');
+        },
       }),
   });
 
@@ -580,6 +583,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
 
       // Test immediate collection publishing from write tool without finish()
       const publishedItems: string[] = [];
+      const publishedTitles: string[] = [];
       const { tools, state } = createBuiltinWorkerTools(
         {
           runId: h.runId,
@@ -608,6 +612,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
             publishLibraryItem: (input) => {
               const res = bridge.publishLibraryItem(input);
               publishedItems.push(res.libraryItemId);
+              publishedTitles.push(input.title);
               return res;
             },
           },
@@ -623,7 +628,32 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       expect(wOut.ok).toBe(true);
       expect(wOut.published_library_item_id).toBeTruthy();
       expect(publishedItems).toHaveLength(1);
+      // A Markdown display title copied from the filename has its extension stripped.
+      expect(publishedTitles).toEqual(['窗边茶烟']);
       expect(state.deliverables.some((d) => Boolean(d.libraryItemId))).toBe(true);
+
+      // Without artifact_title, a Markdown deliverable takes its user-facing title from the H1.
+      const slugOut = (await (tools.write!.execute as Exec)({
+        path: 'liu-yi-zhan-deng.md',
+        content: '# 留一盏灯\n\n夜里留灯，是给自己的温柔。',
+        publish_to_collection: true,
+      })) as { ok: boolean };
+      expect(slugOut.ok).toBe(true);
+      expect(publishedTitles).toContain('留一盏灯');
+
+      // finish.deliverable_paths publishes unpublished Markdown files with the same H1 title.
+      const finishWrite = (await (tools.write!.execute as Exec)({
+        path: 'finish-path.md',
+        content: '# 慢慢来\n\n从手边的小事开始。',
+      })) as { ok: boolean };
+      expect(finishWrite.ok).toBe(true);
+      const finishOut = (await (tools.finish!.execute as Exec)({
+        summary: '写好了。',
+        deliverable_paths: ['finish-path.md'],
+      })) as { ok: boolean };
+      expect(finishOut.ok).toBe(true);
+      expect(publishedTitles).toContain('慢慢来');
+      expect(publishedTitles).not.toContain('finish-path.md');
     } finally {
       h.cleanup();
     }
@@ -631,36 +661,40 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
 
   it('reuses one board and keeps one app deliverable when an interactive app run executes twice', async () => {
     const appHtml = validAppHtml('静心清单');
-    const h = setupWorkerHarness([
-      toolResponse('write', { path: 'apps/app/index.html', content: appHtml }),
-      toolResponse('finish', {
-        summary: '清单已经做好。',
-        publish_boards: [
-          {
-            deliverable_key: 'app',
-            html_path: 'apps/app/index.html',
-            title: '静心清单',
-            summary: '可交互应用，点击卡片即可打开使用。',
-            app_mode: 'interactive',
-          },
-        ],
-      }),
-      textResponse('清单已经做好。'),
-      toolResponse('write', { path: 'apps/app/index.html', content: appHtml }),
-      toolResponse('finish', {
-        summary: '清单已经更新。',
-        publish_boards: [
-          {
-            deliverable_key: 'app',
-            html_path: 'apps/app/index.html',
-            title: '静心清单',
-            summary: '可交互应用，点击卡片即可打开使用。',
-            app_mode: 'interactive',
-          },
-        ],
-      }),
-      textResponse('清单已经更新。'),
-    ]);
+    const capture: unknown[] = [];
+    const h = setupWorkerHarness(
+      [
+        toolResponse('write', { path: 'apps/app/index.html', content: appHtml }),
+        toolResponse('finish', {
+          summary: '清单已经做好。',
+          publish_boards: [
+            {
+              deliverable_key: 'app',
+              html_path: 'apps/app/index.html',
+              title: '静心清单',
+              summary: '可交互应用，点击卡片即可打开使用。',
+              app_mode: 'interactive',
+            },
+          ],
+        }),
+        textResponse('清单已经做好。'),
+        toolResponse('write', { path: 'apps/app/index.html', content: appHtml }),
+        toolResponse('finish', {
+          summary: '清单已经更新。',
+          publish_boards: [
+            {
+              deliverable_key: 'app',
+              html_path: 'apps/app/index.html',
+              title: '静心清单',
+              summary: '可交互应用，点击卡片即可打开使用。',
+              app_mode: 'interactive',
+            },
+          ],
+        }),
+        textResponse('清单已经更新。'),
+      ],
+      capture,
+    );
     try {
       const bridge = createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined);
       const adapter = new BuiltinGeneralWorkerAdapter();
@@ -693,6 +727,10 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       const first = await adapter.execute(spec, ctx);
       expect(first.status).toBe('completed');
       expect(first.acceptancePassed).toBe(true);
+      // The app playbook is preloaded in the initial cached prompt; no extra read_skill round.
+      const initialCall = JSON.stringify(capture[0]);
+      expect(initialCall).toContain('Interactive App Craft');
+      expect(initialCall).toContain('do NOT call read_skill');
       const boardsAfterFirst = h.db
         .prepare('SELECT id, config_json FROM boards WHERE deleted_at IS NULL')
         .all() as Array<{ id: string; config_json: string }>;
@@ -713,6 +751,247 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       expect(boardsAfterSecond[0]!.id).toBe(boardsAfterFirst[0]!.id);
       expect(boardsAfterSecond[0]!.config_json).toContain('可交互应用，点击卡片即可打开使用。');
       expect(second.artifacts.filter((a) => a.isBoard)).toHaveLength(1);
+      // In-place updates preload the current app HTML so the model does not waste read rounds.
+      expect(
+        capture
+          .map((call) => JSON.stringify(call))
+          .some((text) => text.includes('<existing_app_html')),
+      ).toBe(true);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('caches library reads across rounds and nudges a read-only loop into producing output', async () => {
+    const capture: unknown[] = [];
+    const h = setupWorkerHarness(
+      [
+        toolResponse('read_library', { item_id: 'lib_article_1' }, 'tc_read_1'),
+        textResponse('我先读一下这篇文章。'),
+        toolResponse(
+          'write',
+          { path: 'outline.md', content: '# 提纲\n\n- 灯下片刻\n' },
+          'tc_write',
+        ),
+        toolResponse(
+          'finish',
+          { summary: '已根据收藏文章整理出提纲。', deliverable_paths: ['outline.md'] },
+          'tc_finish',
+        ),
+        textResponse('已根据收藏文章整理出提纲。'),
+      ],
+      capture,
+    );
+    try {
+      const libraryDir = join(h.dir, 'library');
+      mkdirSync(libraryDir, { recursive: true });
+      writeFileSync(
+        join(libraryDir, 'lamp.md'),
+        '# 留一盏灯\n\n夜里留灯，是给自己的温柔。',
+        'utf8',
+      );
+      withImmediateTx(h.db, () => {
+        h.db
+          .prepare(
+            `INSERT INTO library_items
+               (id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, deleted_at, created_at)
+             VALUES (?, NULL, ?, 'markdown', 'text/markdown', 'hash-lamp', 'library/lamp.md', 80, '[]', NULL, ?)`,
+          )
+          .run('lib_article_1', '留一盏灯.md', '2026-12-12T00:00:00.000Z');
+      });
+      const adapter = new BuiltinGeneralWorkerAdapter();
+      const res = await adapter.execute(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_loop_cache',
+          title: '把收藏文章整理成提纲',
+          intent: '阅读收藏中的文章并整理出提纲',
+          mode: 'react',
+          adapter: 'builtin',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 5,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+          browserBroker: createFakeBrowserBridge(),
+          deskBridge: createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined),
+        },
+      );
+      expect(res.status).toBe('completed');
+      expect(res.acceptancePassed).toBe(true);
+      expect(readFileSync(join(h.dir, `tasks/${h.runId}/outline.md`), 'utf8')).toContain(
+        '灯下片刻',
+      );
+      const serialized = capture.map((call) => JSON.stringify(call));
+      // The read_library result stays in the carried provider conversation across rounds, so the
+      // second round reuses it directly instead of re-injecting a separate library_cache block.
+      expect(
+        serialized.some((text) => text.includes('夜里留灯') && text.includes('read_library')),
+      ).toBe(true);
+      expect(serialized.some((text) => text.includes('<loop_breaker'))).toBe(true);
+      const firstRoundCall = capture[0] as {
+        tools?: Array<{ name?: string }> | Record<string, unknown>;
+      };
+      const secondRoundCall = capture[2] as {
+        tools?: Array<{ name?: string }> | Record<string, unknown>;
+      };
+      const toolNames = Array.isArray(secondRoundCall.tools)
+        ? secondRoundCall.tools.map((entry) => entry.name)
+        : Object.keys(secondRoundCall.tools ?? {});
+      expect(toolNames).toContain('read_library');
+      // Tool schemas must stay byte-identical across rounds so provider prompt caching keeps the prefix.
+      expect(JSON.stringify(secondRoundCall.tools)).toBe(JSON.stringify(firstRoundCall.tools));
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('prehydrates referenced Collection items into the initial prompt instead of a read_library round', async () => {
+    const capture: unknown[] = [];
+    const h = setupWorkerHarness(
+      [
+        toolResponse(
+          'write',
+          { path: 'outline.md', content: '# 提纲\n\n- 灯下片刻\n' },
+          'tc_write_preloaded',
+        ),
+        toolResponse('finish', { summary: '已整理提纲。', deliverable_paths: ['outline.md'] }),
+        textResponse('已整理提纲。'),
+      ],
+      capture,
+    );
+    try {
+      const libraryDir = join(h.dir, 'library');
+      mkdirSync(libraryDir, { recursive: true });
+      writeFileSync(
+        join(libraryDir, 'lamp.md'),
+        '# 留一盏灯\n\n夜里留灯，是给自己的温柔。',
+        'utf8',
+      );
+      withImmediateTx(h.db, () => {
+        h.db
+          .prepare(
+            `INSERT INTO library_items
+               (id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, deleted_at, created_at)
+             VALUES (?, NULL, ?, 'markdown', 'text/markdown', 'hash-lamp-preload', 'library/lamp.md', 80, '[]', NULL, ?)`,
+          )
+          .run('lib_preload_1', '留一盏灯', '2026-12-12T00:00:00.000Z');
+      });
+      const adapter = new BuiltinGeneralWorkerAdapter();
+      const res = await adapter.execute(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_preload',
+          title: '根据收藏文章写提纲',
+          intent: '使用引用收藏写提纲',
+          mode: 'react',
+          adapter: 'builtin',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 4,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: ['lib_preload_1'],
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+          deskBridge: createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined),
+        },
+      );
+      expect(res.status).toBe('completed');
+      const firstCall = JSON.stringify(capture[0]);
+      expect(firstCall).toContain('<library_cache');
+      expect(firstCall).toContain('lib_preload_1');
+      expect(firstCall).toContain('夜里留灯，是给自己的温柔');
+      const steps = h.db
+        .prepare('SELECT capability FROM run_steps WHERE run_id = ?')
+        .all(h.runId) as Array<{ capability: string }>;
+      expect(steps.some((row) => row.capability === 'worker.read_library')).toBe(false);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('fails closed with ERR_WORKER_STAGNANT after three consecutive read-only rounds', async () => {
+    const readOnlyRound = (kind: 'glob' | 'grep' | 'read') =>
+      Array.from({ length: 6 }, (_, idx) =>
+        kind === 'glob'
+          ? toolResponse('glob', { pattern: '**/*' }, `tc_stuck_glob_${idx}`)
+          : kind === 'grep'
+            ? toolResponse('grep', { query: '灯' }, `tc_stuck_grep_${idx}`)
+            : toolResponse('read', { path: 'missing.md' }, `tc_stuck_read_${idx}`),
+      );
+    const h = setupWorkerHarness([
+      ...readOnlyRound('glob'),
+      ...readOnlyRound('grep'),
+      ...readOnlyRound('read'),
+    ]);
+    try {
+      const libraryDir = join(h.dir, 'library');
+      mkdirSync(libraryDir, { recursive: true });
+      writeFileSync(join(libraryDir, 'stuck.md'), '# 留一盏灯\n\n灯下文字。', 'utf8');
+      withImmediateTx(h.db, () => {
+        h.db
+          .prepare(
+            `INSERT INTO library_items
+               (id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, deleted_at, created_at)
+             VALUES (?, NULL, ?, 'markdown', 'text/markdown', 'hash-stuck', 'library/stuck.md', 60, '[]', NULL, ?)`,
+          )
+          .run('lib_stuck_1', '留一盏灯.md', '2026-12-12T00:00:00.000Z');
+      });
+      const adapter = new BuiltinGeneralWorkerAdapter();
+      const res = await adapter.execute(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_loop_stuck',
+          title: '一直读收藏的任务',
+          intent: '阅读收藏并写文章',
+          mode: 'react',
+          adapter: 'builtin',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 8,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+          browserBroker: createFakeBrowserBridge(),
+          deskBridge: createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined),
+        },
+      );
+      expect(res.status).toBe('failed');
+      expect(res.errorCode).toBe('ERR_WORKER_STAGNANT');
+      expect(res.acceptancePassed).toBe(false);
+      const guardSteps = h.db
+        .prepare(
+          "SELECT capability FROM run_steps WHERE run_id = ? AND capability = 'worker.loop_guard'",
+        )
+        .all(h.runId) as Array<{ capability: string }>;
+      expect(guardSteps).toHaveLength(1);
     } finally {
       h.cleanup();
     }

@@ -363,8 +363,21 @@ export function buildContextCompaction(
 
   const lines: string[] = [];
   lines.push(`Rolling summary through step ${maxStepIndex}.`);
-  if (prior?.summary_md.trim()) {
-    lines.push('', 'Earlier summary:', clipText(prior.summary_md.trim(), 2_000));
+  // Preserve prior completed-step lines flat (never nest previous summary headers/blocks,
+  // which previously caused exponential prompt growth across long runs).
+  const priorStepLines = (prior?.summary_md ?? '')
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .filter((line) => /^- step \d+ \[/.test(line.trim()));
+  const newStepIndexes = new Set(newSteps.map((step) => String(step.step_index)));
+  const carriedStepLines = priorStepLines.filter((line) => {
+    const match = /^- step (\d+) \[/.exec(line.trim());
+    if (!match) return false;
+    return !newStepIndexes.has(match[1] ?? '');
+  });
+  if (carriedStepLines.length > 0) {
+    lines.push('', 'Earlier completed steps:');
+    lines.push(...carriedStepLines);
   }
   if (newSteps.length > 0) {
     lines.push('', 'Completed steps (recent):');
@@ -383,7 +396,7 @@ export function buildContextCompaction(
         }${extras.length > 0 ? ` | ${extras.join('; ')}` : ''}`,
       );
     }
-  } else if (!prior?.summary_md.trim()) {
+  } else if (carriedStepLines.length === 0) {
     lines.push('', 'No completed steps recorded yet.');
   }
   if (evidence.length > 0) {
@@ -399,7 +412,9 @@ export function buildContextCompaction(
 
   let summary = lines.join('\n');
   if (summary.length > SUMMARY_MAX_CHARS) {
-    summary = `${summary.slice(0, SUMMARY_MAX_CHARS - 40)}\n…[summary truncated]`;
+    const head = `Rolling summary through step ${maxStepIndex}.\n…[earlier summary truncated]\n`;
+    const budget = Math.max(200, SUMMARY_MAX_CHARS - head.length);
+    summary = `${head}${summary.slice(summary.length - budget)}`;
   }
 
   const rolling: RollingContext = {

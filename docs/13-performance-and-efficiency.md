@@ -44,7 +44,9 @@ PRAGMA temp_store = MEMORY;
 
 ## 3. LLM Token & Latency Efficiency
 
-1. **Prefix-Cache Alignment (`composeState`)**: Static Persona + Active Tool/MCP Schemas + Pinned Core Memory sit at byte-identical prompt positions across turns, driving **80%+ prompt cache reuse** (`cache_read_tokens`).
+1. **Prefix-Cache Alignment (`composeState`, ADR-0036)**: The per-thread system prefix freezes contract, identity/soul, tool schemas, pinned core memory and the initial user portrait/preferences; steward updates arrive as compact `<memory_update>` suffix deltas instead of mutating the prefix. Worker tool schemas and system prompt are frozen for the run and provider `responseMessages` (assistant/tool trail) are carried across rounds so files are not re-read.
+   - **Cache standard**: long multi-call task runs target **≥97% warm prompt-cache hit rate** (`cache_read_tokens / input_tokens`, excluding the cold first provider call); every provider step is recorded as its own `model_usage` row so audits see real calls. Short turn-by-turn chat has an unavoidable uncached tail (new user/assistant turn on a small prefix) and is audited with a ≥90% prefix-reuse floor to catch prefix-invalidating regressions. Cold first turns and rare explicit IDENTITY/SOUL baseline refreshes are expected misses.
+   - **Real-model gate**: `pnpm e2e:agent` runs the continuous A01–A11 real-user flow with hard USD/total/per-scenario token caps, backend data-flow/log audits, footprint/request UI click-through, desktop/mobile screenshots, and a long-run warm-cache floor of 97% (configurable floor via `AILORA_AGENT_E2E_MIN_WARM_CACHE_HIT`).
 2. **Tiered Model Routing**:
    - `fast_cheap`: Spark classification, thread compaction, milestone verification, Watchdog checks
    - `balanced`: Daily conversation & standard SOP steps

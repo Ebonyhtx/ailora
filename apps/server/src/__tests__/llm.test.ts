@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { APICallError } from 'ai';
+import { APICallError, jsonSchema, tool } from 'ai';
 import { MockEmbeddingModelV4, MockLanguageModelV4, simulateReadableStream } from 'ai/test';
 import { describe, expect, it, vi } from 'vitest';
 import { AiloraError } from '@ailora/protocol';
@@ -948,6 +948,168 @@ describe('apps/server ModelGateway Anthropic prompt standardization', () => {
         messages,
       });
       expect(generated.text).toBe('OK');
+    } finally {
+      tv.cleanup();
+      db.close();
+    }
+  });
+});
+
+describe('apps/server ModelGateway output budget & response trail', () => {
+  it('caps route output budget, honors explicit maxOutputTokens override, and returns responseMessages', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const tv = createTempVault();
+    try {
+      runMigrations(db);
+      tv.vault.setSecret('cred://deepseek', 'sk-test-deepseek');
+      const captured: Array<{ maxOutputTokens?: number | undefined }> = [];
+      const gateway = new ModelGateway({
+        db,
+        vault: tv.vault,
+        catalog: {
+          balanced: [
+            {
+              provider: 'openai_compatible',
+              apiProtocol: 'anthropic_messages',
+              modelId: 'deepseek-v4.1-flash-1214',
+              credentialHandle: 'cred://deepseek',
+              baseUrl: 'https://api.deepseek.com/anthropic',
+              maxOutputTokens: 384_000,
+              inputCostPer1M: 0,
+              outputCostPer1M: 0,
+            },
+          ],
+        },
+        resolveLanguageModel: () =>
+          new MockLanguageModelV4({
+            doGenerate: async (options) => {
+              captured.push({ maxOutputTokens: options.maxOutputTokens });
+              return {
+                content: [{ type: 'text', text: 'OK' }],
+                finishReason: { unified: 'stop', raw: 'stop' },
+                usage: {
+                  inputTokens: { total: 20, noCache: 20, cacheRead: 0, cacheWrite: 0 },
+                  outputTokens: { total: 2, text: 2, reasoning: 0 },
+                },
+                warnings: [],
+              };
+            },
+          }),
+      });
+      const baseReq = {
+        tier: 'balanced' as const,
+        scenario: 'creation' as const,
+        plane: 'capabilities' as const,
+        traceId: 'tr-output-cap',
+        system: 'You are concise.',
+        messages: [{ role: 'user' as const, content: 'hi' }],
+      };
+      const generated = await gateway.generateText(baseReq);
+      expect(generated.text).toBe('OK');
+      expect(generated.responseMessages?.length).toBeGreaterThan(0);
+      expect(captured[0]?.maxOutputTokens).toBe(65_536);
+      await gateway.generateText({ ...baseReq, maxOutputTokens: 5_000 });
+      expect(captured[1]?.maxOutputTokens).toBe(5_000);
+    } finally {
+      tv.cleanup();
+      db.close();
+    }
+  });
+  it('records one model_usage row per provider tool-loop step so cache audits see real calls', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const tv = createTempVault();
+    try {
+      runMigrations(db);
+      tv.vault.setSecret('cred://deepseek', 'sk-test-deepseek');
+      let call = 0;
+      const gateway = new ModelGateway({
+        db,
+        vault: tv.vault,
+        catalog: {
+          balanced: [
+            {
+              provider: 'openai_compatible',
+              apiProtocol: 'anthropic_messages',
+              modelId: 'deepseek-v4.1-flash-1214',
+              credentialHandle: 'cred://deepseek',
+              baseUrl: 'https://api.deepseek.com/anthropic',
+              inputCostPer1M: 1,
+              outputCostPer1M: 2,
+            },
+          ],
+        },
+        resolveLanguageModel: () =>
+          new MockLanguageModelV4({
+            doGenerate: async () => {
+              call += 1;
+              if (call === 1) {
+                return {
+                  content: [
+                    {
+                      type: 'tool-call',
+                      toolCallId: 'tc_echo_1',
+                      toolName: 'echo',
+                      input: JSON.stringify({ msg: 'hi' }),
+                    },
+                  ],
+                  finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
+                  usage: {
+                    inputTokens: { total: 1000, noCache: 1000, cacheRead: 0, cacheWrite: 0 },
+                    outputTokens: { total: 20, text: 20, reasoning: 0 },
+                  },
+                  warnings: [],
+                };
+              }
+              return {
+                content: [{ type: 'text', text: 'done' }],
+                finishReason: { unified: 'stop', raw: 'stop' },
+                usage: {
+                  inputTokens: { total: 2000, noCache: 500, cacheRead: 1500, cacheWrite: 0 },
+                  outputTokens: { total: 30, text: 30, reasoning: 0 },
+                },
+                warnings: [],
+              };
+            },
+          }),
+      });
+      const result = await gateway.generateText({
+        tier: 'balanced',
+        scenario: 'creation',
+        plane: 'capabilities',
+        traceId: 'tr-step-ledger',
+        system: 'Use tools concisely.',
+        messages: [{ role: 'user', content: 'echo hi' }],
+        tools: {
+          echo: tool({
+            description: 'Echo a message',
+            inputSchema: jsonSchema({
+              type: 'object',
+              properties: { msg: { type: 'string' } },
+              required: ['msg'],
+            }),
+            execute: async (input) => ({
+              ok: true,
+              msg: (input as { msg: string }).msg,
+            }),
+          }),
+        },
+        maxSteps: 4,
+      });
+      expect(result.text).toBe('done');
+      expect(result.inputTokens).toBe(3000);
+      expect(result.cacheReadTokens).toBe(1500);
+      expect(result.outputTokens).toBe(50);
+      const rows = db
+        .prepare(
+          `SELECT input_tokens, output_tokens, cache_read_tokens
+           FROM model_usage WHERE run_id IS NULL AND plane = 'capabilities'
+           ORDER BY rowid ASC`,
+        )
+        .all() as Array<{ input_tokens: number; output_tokens: number; cache_read_tokens: number }>;
+      expect(rows).toHaveLength(2);
+      expect(rows.reduce((sum, row) => sum + row.input_tokens, 0)).toBe(3000);
+      expect(rows.reduce((sum, row) => sum + row.cache_read_tokens, 0)).toBe(1500);
+      expect(rows.reduce((sum, row) => sum + row.output_tokens, 0)).toBe(50);
     } finally {
       tv.cleanup();
       db.close();

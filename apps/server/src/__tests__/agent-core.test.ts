@@ -11,6 +11,7 @@ import {
   RealtimeWsHub,
   createInteractionApp,
 } from '../interaction/index.js';
+import { commitTurnPromptSnapshot, loadTurnAgentContext } from '../interaction/agent-core.js';
 import { toolsForProfile } from '../interaction/tool-metadata.js';
 import { createInteractionAgentTools } from '../interaction/tools.js';
 import {
@@ -187,6 +188,7 @@ function createAgentTestCtx(options: {
     router,
     app,
     projector,
+    steward,
     llmCalls: () => llmCalls,
     cleanup: () => {
       vault.lock();
@@ -1252,5 +1254,61 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     expect(resolveTurnControl('/run 做一件事')).toEqual({ kind: 'run', intent: '做一件事' });
     expect(resolveTurnControl('/stop')).toEqual({ kind: 'stop' });
     expect(resolveTurnControl('普通聊天')).toEqual({ kind: 'direct' });
+  });
+});
+
+describe('Interaction prompt cache stability across steward memory updates', () => {
+  it('keeps the immutable prefix byte-identical while delivering memory changes as a suffix delta', () => {
+    const ctx = createAgentTestCtx({ streams: [] });
+    try {
+      const args = [
+        ctx.db,
+        ctx.steward,
+        ctx.dir,
+        '帮我记住我喜欢暖纸色',
+        'thread_main',
+        '帮我记住我喜欢暖纸色',
+        '["delegate_worker"]',
+        undefined,
+        undefined,
+      ] as const;
+      const first = loadTurnAgentContext(...args);
+      expect(first.promptParts.immutablePrefix).toContain('Ailora');
+      expect(first.promptParts.dynamicSuffix).not.toContain('<memory_update');
+
+      // Steward post-turn memory reconciliation updates USER.md and MEMORY.md.
+      ctx.steward.upsertClaim({
+        topic: 'preference',
+        tier: 'core',
+        text: '用户喜欢暖纸色界面',
+        sourceQuote: '我喜欢暖纸色',
+        actor: 'steward',
+      });
+      ctx.projector.syncThreeIdentityDocs();
+      const second = loadTurnAgentContext(...args);
+      expect(second.prefixSha256).toBe(first.prefixSha256);
+      expect(second.promptParts.dynamicSuffix).toContain('<memory_update');
+      expect(second.promptParts.dynamicSuffix).toContain('用户喜欢暖纸色界面');
+
+      // Until that turn is actually delivered, the delta is retried rather than lost.
+      const retried = loadTurnAgentContext(...args);
+      expect(retried.promptParts.dynamicSuffix).toContain('<memory_update');
+
+      // After the reply is persisted, the same memory change is not re-emitted next turn.
+      commitTurnPromptSnapshot(ctx.db, 'thread_main');
+      const third = loadTurnAgentContext(...args);
+      expect(third.prefixSha256).toBe(first.prefixSha256);
+      expect(third.promptParts.dynamicSuffix).not.toContain('<memory_update');
+
+      // Explicit IDENTITY/SOUL edits intentionally refresh the frozen baseline once.
+      ctx.db
+        .prepare("UPDATE identity_docs SET content_md = ? WHERE doc_key = 'IDENTITY.md'")
+        .run('# 自述\n\n- 称呼：小禾\n');
+      const fourth = loadTurnAgentContext(...args);
+      expect(fourth.prefixSha256).not.toBe(first.prefixSha256);
+      expect(fourth.promptParts.immutablePrefix).toContain('小禾');
+    } finally {
+      ctx.cleanup();
+    }
   });
 });

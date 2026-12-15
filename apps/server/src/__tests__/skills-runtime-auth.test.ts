@@ -59,6 +59,7 @@ describe('Skill runtime read/save authorization', () => {
         'apply_patch',
         'glob',
         'grep',
+        'read_library',
         'browser',
         'shell',
         'run_tests',

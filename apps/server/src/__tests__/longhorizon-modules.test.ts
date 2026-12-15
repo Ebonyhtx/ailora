@@ -592,6 +592,47 @@ describe('ADR-0034 long-horizon primitives', () => {
     }
   });
 
+  it('keeps repeated context compaction flat and bounded without nested summaries', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const runId = seedRun(db, 'run_ctx_flat');
+      const now = new Date().toISOString();
+      const insertStep = db.prepare(
+        `INSERT INTO run_steps
+           (id, run_id, step_index, name, capability, status, idempotency_key,
+            detail_md, meta_json, error_code, output_ref, started_at, finished_at)
+         VALUES (?, ?, ?, ?, ?, 'succeeded', ?, ?, ?, NULL, NULL, ?, ?)`,
+      );
+      let summary = '';
+      for (let batch = 0; batch < 4; batch += 1) {
+        for (let offset = 1; offset <= 20; offset += 1) {
+          const index = batch * 20 + offset;
+          insertStep.run(
+            `step_flat_${index}`,
+            runId,
+            index,
+            `查阅资料 ${index}`,
+            'worker.read_library',
+            `idem_flat_${index}`,
+            `读取第 ${index} 份收藏文件并梳理要点 ${'细节 '.repeat(30)}`,
+            JSON.stringify({ item_id: `lib_${index}`, path: `library/file-${index}.md` }),
+            now,
+            now,
+          );
+        }
+        summary = buildContextCompaction(db, runId).summary_md;
+      }
+      expect(summary).toContain('Rolling summary through step 80.');
+      expect(summary).toContain('查阅资料 80');
+      expect(summary).not.toContain('Earlier summary:');
+      expect(summary.match(/Rolling summary through step/g)?.length).toBe(1);
+      expect(summary.length).toBeLessThanOrEqual(6_000);
+    } finally {
+      db.close();
+    }
+  });
+
   it('extracts declarations across TS/Python/Rust/Go files with symbols-only search', async () => {
     const dir = tempDir('symbols');
     const nl = String.fromCharCode(10);

@@ -14,6 +14,8 @@ export interface PromptContextInput {
   readonly activeRunDelta?: string | undefined;
   readonly archivalClaims?: readonly string[] | undefined;
   readonly recentTurnsText?: string | undefined;
+  /** Line-level deltas for memory/portrait docs changed since the previous turn. */
+  readonly memoryUpdate?: string | undefined;
 }
 
 export interface ComposedPromptState {
@@ -70,6 +72,9 @@ export function buildPrefixStablePrompt(input: PromptContextInput): ComposedProm
   }
   if (input.recentTurnsText?.trim()) {
     dynamicParts.push(`<recent_turns>\n${input.recentTurnsText.trim()}\n</recent_turns>`);
+  }
+  if (input.memoryUpdate?.trim()) {
+    dynamicParts.push(input.memoryUpdate.trim());
   }
 
   return {

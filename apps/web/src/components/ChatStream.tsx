@@ -2,11 +2,10 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   ArrowDown,
   Check,
-  CaretDown as ChevronDown,
   CaretLeft as ChevronLeft,
   CaretRight as ChevronRight,
-  CaretUp as ChevronUp,
   Copy,
+  DotsThree,
   ArrowSquareOut as ExternalLink,
   FileXls as FileSpreadsheet,
   FileText,
@@ -20,6 +19,11 @@ import {
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ThemeId } from '@ailora/design-tokens';
 import { ailoraApi } from '../lib/api.js';
+import {
+  performDeliveryDownload,
+  resolveDownloadOptions,
+  type ArtifactExportFormat,
+} from '../lib/artifact-download.js';
 import { buildSandboxedBoardDocument } from '../lib/board-bridge.js';
 import type { CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
@@ -179,8 +183,6 @@ function InlineStreamFileCard({
   readonly onOpenImageLightbox: (imgUrl: string, label: string) => void;
 }) {
   const isEn = locale === 'en-US';
-  const [expanded, setExpanded] = useState(false);
-  const [loadingPreview, setLoadingPreview] = useState(false);
   const [preview, setPreview] = useState<OfficePreviewPayload | null>(null);
   const kind = classifyAttachmentVisualKind(mimeType, title);
   const rawSrc = libraryItemId
@@ -246,9 +248,6 @@ function InlineStreamFileCard({
   }
 
   const isDocCard = Boolean(libraryItemId && kind === 'doc');
-  const canInlinePreview = Boolean(
-    libraryItemId && (kind === 'table' || kind === 'slides' || kind === 'doc'),
-  );
   const extBadge =
     /\.([a-z0-9]+)$/i.exec(title.trim())?.[1]?.toUpperCase() ??
     (kind === 'table' ? 'XLSX' : kind === 'slides' ? 'PPTX' : kind === 'pdf' ? 'PDF' : 'DOC');
@@ -316,25 +315,6 @@ function InlineStreamFileCard({
     return { heading: undefined, body: undefined };
   }, [preview]);
 
-  const handleToggleInlinePreview = async () => {
-    if (expanded) {
-      setExpanded(false);
-      return;
-    }
-    setExpanded(true);
-    if (!preview && libraryItemId) {
-      setLoadingPreview(true);
-      try {
-        const res = await ailoraApi.getLibraryPreview(libraryItemId);
-        setPreview(res);
-      } catch {
-        setPreview(null);
-      } finally {
-        setLoadingPreview(false);
-      }
-    }
-  };
-
   const openItemFull = () => {
     if (libraryItemId && onOpenAttachment) {
       onOpenAttachment(libraryItemId);
@@ -349,112 +329,24 @@ function InlineStreamFileCard({
     const excerptLine =
       docExcerpt.body || summary || (isEn ? 'Open document in Collection' : '点击卡片阅读全文');
     return (
-      <div className="w-full max-w-[420px] space-y-2">
-        <div className="deliverable-doc-card">
-          <button
-            type="button"
-            onClick={openItemFull}
-            className="w-full border-0 bg-transparent px-3.5 pt-3 pb-2.5 text-left cursor-pointer"
-          >
-            <div className="ailora-serif text-[13.5px] font-medium leading-snug text-[var(--ailora-text-primary)] line-clamp-1">
-              {displayTitle}
-            </div>
-            <div className="mt-1 text-[11.5px] leading-relaxed text-[var(--ailora-text-secondary)] line-clamp-2">
-              {excerptLine}
-            </div>
-          </button>
-          <div
-            className="px-3.5 py-2 flex items-center justify-between gap-2 text-[11px]"
-            style={{
-              background: 'var(--ailora-surface-elevated)',
-              borderTop: '1px solid var(--ailora-border-subtle)',
-            }}
-          >
-            <button
-              type="button"
-              onClick={openItemFull}
-              className="flex items-center gap-2 min-w-0 flex-1 border-0 bg-transparent p-0 text-left cursor-pointer"
-            >
-              <span
-                className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium tracking-wide"
-                style={{
-                  background: 'var(--ailora-surface-subtle)',
-                  color: 'var(--ailora-accent-indigo)',
-                }}
-              >
-                {extBadge}
-              </span>
-              <span className="truncate font-medium text-[var(--ailora-text-primary)]">
-                {title}
-              </span>
-              {bytes !== undefined ? (
-                <span className="shrink-0 text-[10.5px] text-[var(--ailora-text-muted)]">
-                  {formatCompactBytes(bytes)}
-                </span>
-              ) : null}
-            </button>
-            <div className="flex items-center gap-1 shrink-0">
-              {canInlinePreview ? (
-                <button
-                  type="button"
-                  onClick={() => void handleToggleInlinePreview()}
-                  className="inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[10.5px] border-0 cursor-pointer"
-                  style={{
-                    background: 'var(--ailora-surface-subtle)',
-                    color: 'var(--ailora-text-secondary)',
-                  }}
-                >
-                  <span>{expanded ? (isEn ? 'Hide' : '收起') : isEn ? 'Quick' : '展开'}</span>
-                  {expanded ? (
-                    <ChevronUp size={11} aria-hidden="true" />
-                  ) : (
-                    <ChevronDown size={11} aria-hidden="true" />
-                  )}
-                </button>
-              ) : null}
-              <button
-                type="button"
-                aria-label={isEn ? `Open ${title}` : `打开 ${title}`}
-                onClick={openItemFull}
-                className="border-0 bg-transparent p-1 cursor-pointer inline-flex items-center text-[var(--ailora-text-muted)] hover:text-[var(--ailora-text-primary)]"
-              >
-                <ExternalLink size={12} aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-        </div>
-        {expanded ? (
-          <div
-            className="rounded-2xl p-3 text-xs"
-            style={{
-              background: 'var(--ailora-surface-paper)',
-              border: '1px solid var(--ailora-border-subtle)',
-            }}
-          >
-            {loadingPreview ? (
-              <div className="py-4 text-center" style={{ color: 'var(--ailora-text-muted)' }}>
-                {isEn ? 'Loading preview…' : '正在展开内容…'}
-              </div>
-            ) : preview?.kind === 'document' ? (
-              <div className="space-y-1.5 max-h-52 overflow-y-auto ailora-scroll leading-relaxed text-[var(--ailora-text-primary)]">
-                {preview.paragraphs.slice(0, 8).map((p, pi) => (
-                  <p key={pi} className="m-0">
-                    {p}
-                  </p>
-                ))}
-              </div>
-            ) : preview?.kind === 'text' ? (
-              <div className="max-h-52 overflow-y-auto ailora-scroll">
-                {renderLiteraryMarkdown(preview.text.slice(0, 1800))}
-              </div>
-            ) : (
-              <div className="py-2 text-center" style={{ color: 'var(--ailora-text-muted)' }}>
-                {isEn ? 'Click card to inspect full document.' : '点击卡片即可全屏阅读。'}
-              </div>
-            )}
-          </div>
-        ) : null}
-      </div>
+      <button
+        type="button"
+        onClick={openItemFull}
+        className="deliverable-doc-card"
+        aria-label={isEn ? `Open ${title}` : `打开 ${title}`}
+      >
+        <span className="deliverable-doc-body">
+          <span className="deliverable-doc-title">{displayTitle}</span>
+          <span className="deliverable-doc-excerpt">{excerptLine}</span>
+        </span>
+        <span className="deliverable-doc-foot">
+          <span className="deliverable-doc-badge">{extBadge}</span>
+          <span className="deliverable-doc-name">{title}</span>
+          {bytes !== undefined ? (
+            <span className="deliverable-doc-size">{formatCompactBytes(bytes)}</span>
+          ) : null}
+        </span>
+      </button>
     );
   }
 
@@ -463,13 +355,7 @@ function InlineStreamFileCard({
       <div className="content-block-file-pill justify-between">
         <button
           type="button"
-          onClick={() => {
-            if (libraryItemId && onOpenAttachment) {
-              onOpenAttachment(libraryItemId);
-            } else if (rawSrc) {
-              window.open(rawSrc, '_blank', 'noopener,noreferrer');
-            }
-          }}
+          onClick={openItemFull}
           className="flex items-center gap-2.5 min-w-0 flex-1 border-0 bg-transparent p-0 text-left cursor-pointer"
         >
           <span
@@ -495,103 +381,7 @@ function InlineStreamFileCard({
             </span>
           </span>
         </button>
-
-        {canInlinePreview ? (
-          <button
-            type="button"
-            onClick={() => void handleToggleInlinePreview()}
-            className="shrink-0 inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] border-0 cursor-pointer"
-            style={{
-              background: 'var(--ailora-surface-subtle)',
-              color: 'var(--ailora-text-secondary)',
-            }}
-          >
-            <span>{expanded ? (isEn ? 'Hide' : '收起') : isEn ? 'Preview' : '预览'}</span>
-            {expanded ? (
-              <ChevronUp size={12} aria-hidden="true" />
-            ) : (
-              <ChevronDown size={12} aria-hidden="true" />
-            )}
-          </button>
-        ) : null}
       </div>
-
-      {expanded ? (
-        <div
-          className="rounded-2xl p-3 text-xs"
-          style={{
-            background: 'var(--ailora-surface-paper)',
-            border: '1px solid var(--ailora-border-subtle)',
-          }}
-        >
-          {loadingPreview ? (
-            <div className="py-4 text-center" style={{ color: 'var(--ailora-text-muted)' }}>
-              {isEn ? 'Loading preview…' : '正在展开内容…'}
-            </div>
-          ) : preview?.kind === 'table' && preview.sheets[0] ? (
-            <div className="ailora-table-wrapper" role="region" tabIndex={0} aria-label={title}>
-              <table className="ailora-data-table">
-                <thead>
-                  <tr>
-                    {preview.sheets[0].headers.map((h, i) => (
-                      <th key={i} scope="col">
-                        {h}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {preview.sheets[0].rows.slice(0, 12).map((r, ri) => (
-                    <tr key={ri}>
-                      {r.map((cell, ci) => (
-                        <td key={ci}>{cell}</td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : preview?.kind === 'slides' ? (
-            <div className="space-y-2 max-h-56 overflow-y-auto ailora-scroll">
-              {preview.slides.slice(0, 6).map((sl) => (
-                <div
-                  key={sl.index}
-                  className="rounded-xl p-2.5"
-                  style={{ background: 'var(--ailora-surface-elevated)' }}
-                >
-                  <div className="font-medium text-[var(--ailora-text-primary)]">
-                    {sl.index}. {sl.title}
-                  </div>
-                  {sl.bullets.slice(0, 3).map((b, bi) => (
-                    <div
-                      key={bi}
-                      className="text-[11px] mt-0.5 text-[var(--ailora-text-secondary)]"
-                    >
-                      · {b}
-                    </div>
-                  ))}
-                </div>
-              ))}
-            </div>
-          ) : preview?.kind === 'document' ? (
-            <div className="space-y-1.5 max-h-52 overflow-y-auto ailora-scroll leading-relaxed text-[var(--ailora-text-primary)]">
-              {preview.paragraphs.slice(0, 8).map((p, pi) => (
-                <p key={pi} className="m-0">
-                  {p}
-                </p>
-              ))}
-            </div>
-          ) : preview?.kind === 'text' ? (
-            <div className="max-h-52 overflow-y-auto ailora-scroll">
-              {renderLiteraryMarkdown(preview.text.slice(0, 1800))}
-            </div>
-          ) : (
-            <div className="py-2 text-center" style={{ color: 'var(--ailora-text-muted)' }}>
-              {isEn ? 'Open full view to inspect.' : '点击卡片即可全屏查看。'}
-            </div>
-          )}
-        </div>
-      ) : null}
     </div>
   );
 }
@@ -931,6 +721,14 @@ export function ChatStream({
     readonly x: number;
     readonly y: number;
   } | null>(null);
+  const [downloadMenu, setDownloadMenu] = useState<{
+    readonly messageId: string;
+    readonly x: number;
+    readonly y: number;
+    readonly items: readonly DeliveryGroupItem[];
+  } | null>(null);
+  const [downloadBusy, setDownloadBusy] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const [bubbleActionFeedback, setBubbleActionFeedback] = useState<{
     readonly id: string;
     readonly kind: 'copy' | 'reply';
@@ -989,6 +787,33 @@ export function ChatStream({
       window.removeEventListener('keydown', onKey);
     };
   }, [messageMenu]);
+
+  useEffect(() => {
+    if (!downloadMenu) return;
+    const onPointerDown = (evt: PointerEvent) => {
+      const target = evt.target as HTMLElement | null;
+      if (
+        target?.closest('.delivery-download-menu') ||
+        target?.closest('.bubble-download-trigger')
+      ) {
+        return;
+      }
+      setDownloadMenu(null);
+      setDownloadError(null);
+    };
+    const onKey = (evt: KeyboardEvent) => {
+      if (evt.key === 'Escape') {
+        setDownloadMenu(null);
+        setDownloadError(null);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [downloadMenu]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 5_000);
@@ -2210,7 +2035,12 @@ export function ChatStream({
     const attachments = hasDeliveryGroup ? [] : (parsed.attachments ?? []);
     const refs = parsed.refs ?? [];
     const bubbleText = (parsed.text ?? '').trim();
-    const canHoverAct = bubbleText.length > 0 && (msg.role === 'user' || msg.role === 'ailora');
+    const deliveryItems = blocks.flatMap((blk) => (blk.type === 'delivery_group' ? blk.items : []));
+    const actionCopyText = bubbleText || deliveryItems.map((item) => item.title).join('\n');
+    const actionReplyText = bubbleText || deliveryItems.map((item) => item.title).join('、');
+    const canHoverAct =
+      (bubbleText.length > 0 || deliveryItems.length > 0) &&
+      (msg.role === 'user' || msg.role === 'ailora');
 
     /* Pure serif dialogue bubble: zero per-message avatars or timestamps */
     const rowKey = msg.client_mutation_id || msg.id;
@@ -2226,6 +2056,7 @@ export function ChatStream({
           data-role={msg.role === 'user' ? 'user' : 'ailora'}
           data-message-id={msg.id}
           data-menu-active={messageMenu?.messageId === msg.id ? 'true' : undefined}
+          data-download-menu-active={downloadMenu?.messageId === msg.id ? 'true' : undefined}
           data-highlighted={highlightedMessageId === msg.id ? 'true' : undefined}
         >
           <div className="bubble-wrap">
@@ -2369,7 +2200,7 @@ export function ChatStream({
                   aria-label={copy.messageMenuCopy}
                   title={copy.messageMenuCopy}
                   onClick={() => {
-                    void navigator.clipboard?.writeText(bubbleText).catch(() => undefined);
+                    void navigator.clipboard?.writeText(actionCopyText).catch(() => undefined);
                     markBubbleAction(msg.id, 'copy');
                   }}
                 >
@@ -2393,13 +2224,48 @@ export function ChatStream({
                     onReplyToMessage?.({
                       ...(msg.id.startsWith('local_') ? {} : { message_id: msg.id }),
                       role: msg.role === 'user' ? 'user' : 'ailora',
-                      excerpt: bubbleText.slice(0, 180),
+                      excerpt: actionReplyText.slice(0, 180),
                     });
                     markBubbleAction(msg.id, 'reply');
                   }}
                 >
                   <Reply size={13} aria-hidden="true" />
                 </button>
+                {deliveryItems.length > 0 ? (
+                  <button
+                    type="button"
+                    className="bubble-action-btn bubble-download-trigger"
+                    aria-label={locale === 'en-US' ? 'Download deliverables' : '下载成果'}
+                    title={locale === 'en-US' ? 'Download deliverables' : '下载成果'}
+                    aria-haspopup="menu"
+                    aria-expanded={downloadMenu?.messageId === msg.id}
+                    data-feedback={downloadMenu?.messageId === msg.id ? 'pressed' : undefined}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      if (downloadMenu?.messageId === msg.id) {
+                        setDownloadMenu(null);
+                        setDownloadError(null);
+                        return;
+                      }
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      const width = 236;
+                      const height = Math.min(
+                        320,
+                        resolveDownloadOptions(deliveryItems, locale).length * 40 + 24,
+                      );
+                      setDownloadError(null);
+                      setDownloadBusy(false);
+                      setDownloadMenu({
+                        messageId: msg.id,
+                        x: Math.max(8, Math.min(window.innerWidth - width - 8, rect.right + 10)),
+                        y: Math.max(8, Math.min(window.innerHeight - height - 8, rect.top - 4)),
+                        items: deliveryItems,
+                      });
+                    }}
+                  >
+                    <DotsThree size={15} weight="bold" aria-hidden="true" />
+                  </button>
+                ) : null}
               </div>
             ) : null}
           </div>
@@ -2495,6 +2361,60 @@ export function ChatStream({
           <ArrowDown size={14} aria-hidden="true" />
           <span>{copy.scrollToBottom}</span>
         </button>
+      ) : null}
+
+      {downloadMenu ? (
+        <div
+          className="message-menu delivery-download-menu"
+          role="menu"
+          aria-label={locale === 'en-US' ? 'Download deliverables' : '下载成果'}
+          style={{ left: downloadMenu.x, top: downloadMenu.y }}
+        >
+          {resolveDownloadOptions(downloadMenu.items, locale).map((option) => (
+            <button
+              key={option.format}
+              type="button"
+              role="menuitem"
+              className="message-menu-item delivery-download-item"
+              disabled={downloadBusy}
+              onClick={() => {
+                if (downloadBusy) return;
+                setDownloadBusy(true);
+                setDownloadError(null);
+                void performDeliveryDownload(
+                  downloadMenu.items,
+                  option.format as ArtifactExportFormat,
+                  locale,
+                )
+                  .then(() => {
+                    setDownloadMenu(null);
+                  })
+                  .catch(() => {
+                    setDownloadError(
+                      locale === 'en-US'
+                        ? 'That download did not complete. Please try again.'
+                        : '下载没有完成，请再试一次。',
+                    );
+                  })
+                  .finally(() => {
+                    setDownloadBusy(false);
+                  });
+              }}
+            >
+              <span>{option.label}</span>
+            </button>
+          ))}
+          {downloadBusy ? (
+            <div className="delivery-download-hint">
+              {locale === 'en-US' ? 'Preparing your download…' : '正在准备下载…'}
+            </div>
+          ) : null}
+          {downloadError ? (
+            <div className="delivery-download-hint delivery-download-error" role="alert">
+              {downloadError}
+            </div>
+          ) : null}
+        </div>
       ) : null}
 
       {messageMenu ? (

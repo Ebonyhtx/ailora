@@ -30,6 +30,7 @@ import {
   getWorkspaceVersion,
   loadReadHashes,
   lookupToolIdempotency,
+  rememberLibraryRead,
   rememberToolIdempotency,
   saveReadHashes,
   sha256Hex,
@@ -246,6 +247,31 @@ export interface WorkspaceTextStats {
  * Deterministic text statistics returned by `read` so writing/editing tasks can check
  * length, paragraphs, or CJK counts without invoking a shell just to run a script.
  */
+export function derivePublishedCollectionTitle(
+  path: string,
+  content: string,
+  artifactTitle: string | undefined,
+  artifactKind: string,
+): string {
+  let explicit = artifactTitle?.trim() ?? '';
+  if (explicit && artifactKind === 'markdown') {
+    // Models often copy the filename into artifact_title; keep the Collection title clean.
+    const withoutExt = explicit.replace(/\.(?:md|markdown|txt)$/i, '').trim();
+    if (withoutExt) explicit = withoutExt;
+  }
+  if (explicit) return explicit.slice(0, 160);
+  const fallback = path.split('/').at(-1) ?? path;
+  if (artifactKind === 'markdown') {
+    const firstHeading = /^\s{0,3}#\s+(.+?)\s*#*\s*$/m.exec(content.slice(0, 4_000));
+    const heading = firstHeading?.[1]
+      ?.replace(/[*_`~]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (heading) return heading.slice(0, 160);
+  }
+  return fallback.slice(0, 160);
+}
+
 export function computeWorkspaceTextStats(rawText: string): WorkspaceTextStats {
   const chars = [...rawText].length;
   const nonWhitespace = rawText.replace(/\s+/gu, '');
@@ -1169,6 +1195,14 @@ export function createBuiltinWorkerTools(
           }
           const raw = readFileSync(safe.absPath, 'utf8');
           const content = raw.slice(0, max_chars);
+          rememberLibraryRead(ctx.db, spec.runId, {
+            item_id: row.id,
+            title: row.title,
+            artifact_kind: row.artifact_kind,
+            mime_type: row.mime_type,
+            content,
+            truncated: raw.length > content.length,
+          });
           endStep(
             sid,
             `查阅收藏：${row.title}`,
@@ -1392,7 +1426,12 @@ export function createBuiltinWorkerTools(
             : 'file';
         let publishedLibItemId: string | undefined;
         if (publish_to_collection || resolved.relPosix.startsWith('/library/')) {
-          const itemTitle = artifact_title ?? path.split('/').at(-1) ?? path;
+          const itemTitle = derivePublishedCollectionTitle(
+            path,
+            content,
+            artifact_title,
+            artifactKind,
+          );
           const relPath = resolved.relPosix.replace(/^\//, '');
           if (ctx.deskBridge) {
             const pub = ctx.deskBridge.publishLibraryItem({
@@ -1436,6 +1475,7 @@ export function createBuiltinWorkerTools(
           path: resolved.relPosix,
           bytes,
           content_hash: newHash,
+          content_stats: computeWorkspaceTextStats(content),
           ...(publishedLibItemId ? { published_library_item_id: publishedLibItemId } : {}),
         };
         rememberIdempotentResult(idemKey, 'write', result);
@@ -3223,6 +3263,9 @@ export function createBuiltinWorkerTools(
           return {
             ...verified,
             smoke_tested_in_browser: verified.smokeTestedInBrowser,
+            next_action: verified.ok
+              ? 'Smoke test passed. Call finish with publish_boards now; do not re-read/re-grep this HTML or re-run this smoke test unless the file changed again.'
+              : 'Fix the reported errors, then re-run smoke_test_html.',
           };
         }
         if (!ctx.browserBroker) {
@@ -4214,9 +4257,16 @@ export function createBuiltinWorkerTools(
                 : mime.startsWith('image/') || mime.startsWith('video/')
                   ? 'media'
                   : 'file';
+            const markdownText = kind === 'markdown' ? bytes.toString('utf8') : '';
+            const deliverableTitle = derivePublishedCollectionTitle(
+              normRel,
+              markdownText,
+              undefined,
+              kind,
+            );
             const pub = ctx.deskBridge.publishLibraryItem({
               runId: spec.runId,
-              title: relPath.split('/').at(-1) ?? relPath,
+              title: deliverableTitle,
               artifactKind: kind,
               mimeType: mime,
               bytes,
@@ -4225,7 +4275,7 @@ export function createBuiltinWorkerTools(
             });
             const deliverable: WorkerDeliverable = {
               path: normRel,
-              title: relPath.split('/').at(-1) ?? relPath,
+              title: deliverableTitle,
               artifactKind: kind,
               mimeType: mime,
               bytes: bytes.byteLength,
