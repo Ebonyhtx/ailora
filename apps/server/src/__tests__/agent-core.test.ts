@@ -1250,6 +1250,21 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     for (const question of ['文章做好了吗？', '应用做好了吗？要我帮你做一个吗？']) {
       expect(findUnbackedCompletionClaims(question, []).suspicious, question).toBe(false);
     }
+    for (const claim of [
+      '我帮你写好了，你看看行不行？',
+      '我已经帮你写好文章了，还需要我改哪里吗？',
+      '报告做完了，要我发给你吗？',
+      '文章写完了，你觉得怎么样？',
+    ]) {
+      expect(findUnbackedCompletionClaims(claim, []).suspicious, claim).toBe(true);
+    }
+    for (const capability of [
+      '帮你写好文章、做好应用，这些都可以。',
+      '帮你写好文章、做好应用都可以。',
+      '帮你写好文章、做好应用都没问题。',
+    ]) {
+      expect(findUnbackedCompletionClaims(capability, []).suspicious, capability).toBe(false);
+    }
     expect(
       findUnbackedCompletionClaims('我可以帮你写好文章，也可以帮你把文件放进收藏。', []).suspicious,
     ).toBe(false);

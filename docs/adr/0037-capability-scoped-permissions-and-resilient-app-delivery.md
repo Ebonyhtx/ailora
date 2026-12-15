@@ -122,7 +122,10 @@ absorbed by the product/agent:
 
 - Regression coverage: `agent-core.test.ts` (validator ability/offer guard: real completion
   claims like `我帮你写好了。`/`我把文章写完了。`/`报告做完了。`/`我帮你写好文章了。`/`给你做好应用。`
-  are flagged, questions like `文章做好了吗？` stay exempt, capability offers stay exempt),
+  are flagged, completion claims followed by a separate question clause
+  (`我帮你写好了，你看看行不行？` etc.) remain flagged, direct questions like `文章做好了吗？`
+  stay exempt, and capability statements with a tail predicate (`帮你写好文章、做好应用，这些都可以。`)
+  stay exempt),
   `audit-hardening.test.ts` (own-workspace auto-allow vs external approval),
   `browser-verify.test.ts` (static fallback when sidecar unavailable; real browser errors fail),
   `db.test.ts` (migration 0014), `interaction.test.ts` (capability grant merge/revoke,

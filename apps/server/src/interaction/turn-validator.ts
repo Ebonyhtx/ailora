@@ -97,15 +97,21 @@ function isNegated(text: string, index: number): boolean {
 }
 
 function isQuestionContext(text: string, index: number, matchedLength: number): boolean {
-  const tail = text.slice(index + matchedLength, index + matchedLength + 32);
-  const term = tail.search(/[。！!？?\n]/);
-  const clauseTail = term >= 0 ? tail.slice(0, term) : tail;
-  const terminator = term >= 0 ? tail[term] : '';
-  return terminator === '？' || terminator === '?' || /吗\s*$/.test(clauseTail);
+  const tail = text.slice(index + matchedLength, index + matchedLength + 8);
+  // Only a question particle immediately following the completion declaration makes it a
+  // question. A later clause question (“我帮你写好了，你看看行不行？”) is still a completed
+  // work claim and must not be exempted.
+  if (/^\s*[？?]/.test(tail)) return true;
+  return /^\s*(?:了|啦)?\s*(?:吗|麼|么|呢|吧|不)\s*(?:[？?]|$)/.test(tail);
 }
 
 const ABILITY_OR_OFFER_CUE =
   /(?:可以|能够|能|会|擅长|支持|用于|用来|适合|方便|要我|要不要|需要我|如需|想要|要是|如果|等你|随时|只要|只需|例如|比如|像是?)/;
+
+// Capability answers can put the modal cue after the action phrase, e.g.
+// “帮你写好文章、做好应用，这些都可以。” — still a statement of ability, not a completion claim.
+const CAPABILITY_TAIL_END =
+  /(?:(?:这些|这(?:些)?|那(?:些)?|以上)[^。！？!?\n；;]{0,8}(?:可以|行|没问题|能做|能写|能帮你)|(?:都|全|就)(?:可以|行|没问题|能做|能写|能帮你|帮你))(?:的|呀|哦|啊|呢)?$/;
 
 /**
  * Rejects matches that appear inside a capability/offer clause rather than a report of
@@ -142,7 +148,13 @@ function isAbilityOrOfferContext(text: string, index: number, matched: string): 
       clause,
     );
   if (hasAspect) return false;
-  if (!ABILITY_OR_OFFER_CUE.test(clause)) return false;
+  if (!ABILITY_OR_OFFER_CUE.test(clause)) {
+    if (/了/.test(matched)) return false;
+    const after = text.slice(index + matched.length);
+    const tailEnd = after.search(/[。！？!?\n；;]/);
+    const fullSentenceTail = after.slice(0, tailEnd >= 0 ? tailEnd : after.length);
+    return CAPABILITY_TAIL_END.test(fullSentenceTail) || CAPABILITY_TAIL_END.test(matched);
+  }
   // A trailing 了 after the verb signals a completion claim; keep only clearly hypothetical
   // or modal constructions as non-claims in that case.
   if (/了/.test(matched)) {
