@@ -2835,6 +2835,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const boardResults: Array<{ id: string; ok: boolean; error?: string }> = [];
     const itemResults: Array<{ id: string; ok: boolean; error?: string }> = [];
     const purgePaths = new Set<string>();
+    const trashedLinkedLibIds = new Set<string>();
+    const restoredLinkedLibIds = new Set<string>();
+    const removedLinkedLibIds = new Set<string>();
 
     withImmediateTx(deps.db, () => {
       if (body.action === 'trash') {
@@ -2858,6 +2861,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
             )
             .all(row.entry_library_item_id ?? '', `library/${id}.html`) as Array<{ id: string }>;
           for (const libRow of linkedRows) {
+            trashedLinkedLibIds.add(libRow.id);
             deps.db
               .prepare(
                 'UPDATE library_items SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL',
@@ -2886,8 +2890,16 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           const row = deps.db
             .prepare('SELECT id, deleted_at FROM library_items WHERE id = ?')
             .get(id) as { id: string; deleted_at: string | null } | undefined;
-          if (!row || row.deleted_at !== null) {
+          if (!row) {
             itemResults.push({ id, ok: false, error: 'Item not found or already in Trash' });
+            continue;
+          }
+          if (row.deleted_at !== null) {
+            if (trashedLinkedLibIds.has(id)) {
+              itemResults.push({ id, ok: true });
+            } else {
+              itemResults.push({ id, ok: false, error: 'Item not found or already in Trash' });
+            }
             continue;
           }
           deps.db
@@ -2938,6 +2950,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
             )
             .all(row.entry_library_item_id ?? '', `library/${id}.html`) as Array<{ id: string }>;
           for (const libRow of linkedRows) {
+            restoredLinkedLibIds.add(libRow.id);
             deps.db
               .prepare('UPDATE library_items SET deleted_at = NULL WHERE id = ?')
               .run(libRow.id);
@@ -2959,10 +2972,15 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           boardResults.push({ id, ok: true });
         }
         for (const id of itemIds) {
-          const row = deps.db.prepare('SELECT id FROM library_items WHERE id = ?').get(id) as
-            { id: string } | undefined;
+          const row = deps.db
+            .prepare('SELECT id, deleted_at FROM library_items WHERE id = ?')
+            .get(id) as { id: string; deleted_at: string | null } | undefined;
           if (!row) {
             itemResults.push({ id, ok: false, error: 'Item not found' });
+            continue;
+          }
+          if (row.deleted_at === null && restoredLinkedLibIds.has(id)) {
+            itemResults.push({ id, ok: true });
             continue;
           }
           deps.db.prepare('UPDATE library_items SET deleted_at = NULL WHERE id = ?').run(id);
@@ -3014,6 +3032,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           for (const libRow of linkedRows) {
             const del = deps.db.prepare('DELETE FROM library_items WHERE id = ?').run(libRow.id);
             if (del.changes > 0) {
+              removedLinkedLibIds.add(libRow.id);
               if (libRow.storage_path) purgePaths.add(libRow.storage_path);
               appendEventLog(deps.db, {
                 eventType: 'library.updated',
@@ -3036,6 +3055,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           boardResults.push({ id, ok: true });
         }
         for (const id of itemIds) {
+          if (removedLinkedLibIds.has(id)) {
+            itemResults.push({ id, ok: true });
+            continue;
+          }
           const existing = deps.db
             .prepare('SELECT id, storage_path FROM library_items WHERE id = ?')
             .get(id) as { id: string; storage_path: string } | undefined;
@@ -3043,7 +3066,20 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
             itemResults.push({ id, ok: false, error: 'Item not found' });
             continue;
           }
+          const linkedBoards = deps.db
+            .prepare('SELECT id FROM boards WHERE entry_library_item_id = ?')
+            .all(id) as Array<{ id: string }>;
           deps.db.prepare('DELETE FROM boards WHERE entry_library_item_id = ?').run(id);
+          for (const brd of linkedBoards) {
+            appendEventLog(deps.db, {
+              eventType: 'board.updated',
+              entityType: 'board',
+              entityId: brd.id,
+              payload: { board_id: brd.id, permanent: true },
+              isTombstone: true,
+              createdAt: nowIso,
+            });
+          }
           deps.db.prepare('DELETE FROM library_items WHERE id = ?').run(id);
           if (existing.storage_path) purgePaths.add(existing.storage_path);
           appendEventLog(deps.db, {
@@ -3917,7 +3953,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const likeClaimRows = deps.db
       .prepare(
         `SELECT * FROM claims
-         WHERE status = 'active'
+         WHERE status = 'active' AND tier != 'pending'
            AND (text LIKE ? ESCAPE '\\' OR source_quote LIKE ? ESCAPE '\\')
          ORDER BY salience DESC, updated_at DESC
          LIMIT 15`,
@@ -4100,11 +4136,11 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       .prepare(
         `SELECT id, kind, parent_id, title, subtitle, status, updated_at
          FROM goals
-         WHERE title LIKE ? ESCAPE '\\' OR subtitle LIKE ? ESCAPE '\\'
+         WHERE title LIKE ? ESCAPE '\\' OR subtitle LIKE ? ESCAPE '\\' OR status LIKE ? ESCAPE '\\'
          ORDER BY updated_at DESC
          LIMIT 15`,
       )
-      .all(escapedLike, escapedLike) as Array<{
+      .all(escapedLike, escapedLike, escapedLike) as Array<{
       id: string;
       kind: string;
       parent_id: string | null;

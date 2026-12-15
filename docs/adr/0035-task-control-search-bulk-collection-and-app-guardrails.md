@@ -47,6 +47,9 @@ Waves 1–6, but a small set of concrete control-plane and interaction gaps rema
 - `resume` transitions `paused -> running` with the existing `resume_pending` lease and triggers
   the run drain; the worker resumes from persisted loop state/checkpoint without repeating
   idempotent side effects.
+- Both built-in ReAct runs and SOP/DAG runs receive the abort signal: SOP step side effects are
+  skipped once aborted, the run stays `paused` (never overwritten as `cancelled`/`failed`), and a
+  direct SOP execute never silently unpauses a paused run.
 - Public control endpoints `POST /api/runs/:id/pause` and `POST /api/runs/:id/resume` expose the
   same behavior for authenticated clients. `steer_worker` uses the injected run-control callback
   wired by `main.ts`; if no callback is attached, it falls back to safe state transitions through
@@ -58,6 +61,8 @@ Waves 1–6, but a small set of concrete control-plane and interaction gaps rema
 ### 3. Unified search extension
 
 - `GET /api/search` keeps existing `claims` and `messages` arrays and adds:
+  - claims matched on active non-pending tiers only (pending inbox candidates stay hidden until
+    confirmed);
   - message `snippet` and `thread_title`, excluding system-only/background content;
   - `library_items` (non-deleted) matched on title/tags, with kind/mime/bytes/timestamps;
   - `boards` (non-deleted) matched on title and config summary;
@@ -85,7 +90,9 @@ Waves 1–6, but a small set of concrete control-plane and interaction gaps rema
 - Add authenticated bulk endpoints:
   - `POST /api/library/bulk` with `{ action: 'trash' | 'restore' | 'permanent_delete', board_ids[]?, library_item_ids[]? }`
     (max 100 ids per category), applying the same transaction/event/audit semantics as the
-    single-item routes and returning per-id outcomes.
+    single-item routes (including `board.updated` tombstones for linked boards removed with a
+    library item) and returning per-id outcomes; ids already handled through their linked
+    counterpart in the same request count once as success.
   - Existing single-item routes remain supported.
 - Collection and Trash UIs gain a multi-select mode with select-all/clear, selected count, and
   bulk move-to-trash/restore/permanent-delete actions guarded by confirmation for permanent delete.

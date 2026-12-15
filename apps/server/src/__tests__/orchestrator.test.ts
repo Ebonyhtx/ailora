@@ -656,4 +656,92 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
       db.close();
     }
   });
+  it('pauses a built-in SOP run mid-synthesis without side effects and resumes from the checkpoint', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-sop-pause-'));
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      let generateCalls = 0;
+      let releaseFirst!: (value: { text: string }) => void;
+      const firstGate = new Promise<{ text: string }>((resolve) => {
+        releaseFirst = resolve;
+      });
+      let signalStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        signalStarted = resolve;
+      });
+      const fakeGateway = {
+        isTierReady: () => true,
+        generateText: async () => {
+          generateCalls += 1;
+          if (generateCalls === 1) {
+            signalStarted();
+            return await firstGate;
+          }
+          return { text: '# 晨报\n\n恢复后的摘要' };
+        },
+      } as unknown as ModelGateway;
+      const worker = new BuiltInRunWorker(db, store, fakeGateway, undefined, { dataDir: dir });
+      const run = store.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'sop_pause_test',
+        trace_id: 'tr_sop_pause',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '晨报暂停测试',
+        intent: 'daily digest pause resume',
+        acceptance_criteria: [],
+        mode: 'sop',
+        sop_id: 'sop.digest.daily',
+        credential_scope: [],
+        constraints: {
+          max_rounds: 4,
+          max_cost_usd: 1,
+          timeout_ms: 60_000,
+          durability: 'async',
+        },
+        input_refs: [],
+      }).run;
+
+      const drainPromise = worker.drainQueuedRuns(1);
+      await started;
+      const paused = worker.getPool().interruptRun(run.id, 'user_paused');
+      expect(paused.status).toBe('paused');
+      releaseFirst({ text: '# 暂停前不应落盘的草稿' });
+      await drainPromise;
+
+      expect(store.requireRun(run.id).status).toBe('paused');
+      expect(
+        (
+          db.prepare('SELECT COUNT(*) AS cnt FROM messages WHERE run_id = ?').get(run.id) as {
+            cnt: number;
+          }
+        ).cnt,
+      ).toBe(0);
+      expect(
+        (
+          db
+            .prepare('SELECT COUNT(*) AS cnt FROM library_items WHERE source_run_id = ?')
+            .get(run.id) as { cnt: number }
+        ).cnt,
+      ).toBe(0);
+
+      const resumed = worker.getPool().resumeRun(run.id, 'user_resumed');
+      expect(resumed.status).toBe('running');
+      await worker.drainQueuedRuns(1);
+      expect(store.requireRun(run.id).status).toBe('completed');
+      expect(generateCalls).toBe(2);
+      expect(
+        (
+          db
+            .prepare('SELECT COUNT(*) AS cnt FROM library_items WHERE source_run_id = ?')
+            .get(run.id) as { cnt: number }
+        ).cnt,
+      ).toBe(1);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

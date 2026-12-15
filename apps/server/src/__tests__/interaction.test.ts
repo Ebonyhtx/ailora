@@ -776,10 +776,27 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         constraints: { max_rounds: 4, max_cost_usd: 0.3, timeout_ms: 60_000, durability: 'async' },
         input_refs: [],
       });
+      const grandchildRun = ctx.runStore.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'k_stop_grandchild',
+        trace_id: 'tr_stop_1',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '孙检索任务',
+        intent: '读取子网页',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 4, max_cost_usd: 0.2, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+      });
       withImmediateTx(ctx.db, () => {
         ctx.db
           .prepare('UPDATE runs SET parent_run_id = ? WHERE id = ?')
           .run(parentRun.run.id, childRun.run.id);
+        ctx.db
+          .prepare('UPDATE runs SET parent_run_id = ? WHERE id = ?')
+          .run(childRun.run.id, grandchildRun.run.id);
       });
 
       const runsListRes = await ctx.app.request('/api/runs', {
@@ -812,6 +829,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(stopTurnJson.replyMessage?.content_json).toContain('停下来了');
       expect(ctx.runStore.getRunById(parentRun.run.id)?.status).toBe('cancelled');
       expect(ctx.runStore.getRunById(childRun.run.id)?.status).toBe('cancelled');
+      expect(ctx.runStore.getRunById(grandchildRun.run.id)?.status).toBe('cancelled');
 
       // Dry-run restore does NOT mutate sparks
       const dryRunRes = await ctx.app.request('/api/backup/restore?dry_run=true', {
@@ -1721,6 +1739,12 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
              VALUES ('goal_search_1', 'tracker', '星河追踪', '每晚复盘', 'active', ?, ?)`,
           )
           .run(nowIso, nowIso);
+        ctx.db
+          .prepare(
+            `INSERT INTO claims (id, topic, tier, text, salience, source_quote, last_accessed_at, created_at, updated_at)
+             VALUES ('clm_pending_search', 'fact', 'pending', '未确认的星河秘密', 0.5, '等待确认的原话', ?, ?, ?)`,
+          )
+          .run(nowIso, nowIso, nowIso);
       });
       mkdirSync(ctx.dir, { recursive: true });
       writeFileSync(join(ctx.dir, '星河笔记.md'), 'hello', 'utf8');
@@ -1730,7 +1754,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       });
       expect(res.status).toBe(200);
       const body = (await res.json()) as {
-        claims: unknown[];
+        claims: Array<{ claim: { id: string } }>;
         messages: Array<{ id: string; snippet: string; thread_title: string }>;
         library_items: Array<{ id: string; snippet: string }>;
         boards: Array<{ id: string; snippet: string }>;
@@ -1740,10 +1764,32 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       const msg = body.messages.find((m) => m.id === 'msg_search_1');
       expect(msg?.thread_title).toBe('旧信搜索支线');
       expect(msg?.snippet).toContain('星河');
+      expect(body.claims.map((c) => c.claim.id)).not.toContain('clm_pending_search');
       expect(body.library_items.map((i) => i.id)).toContain('lib_search_1');
       expect(body.boards.map((b) => b.id)).toContain('brd_search_1');
       expect(body.goals.map((g) => g.id)).toContain('goal_search_1');
       expect(body.workspace_files.some((f) => f.path.endsWith('/星河笔记.md'))).toBe(true);
+
+      const pendingSearch = await ctx.app.request(
+        `/api/search?q=${encodeURIComponent('未确认的星河秘密')}`,
+        { headers: authHeaders },
+      );
+      expect(pendingSearch.status).toBe(200);
+      const pendingBody = (await pendingSearch.json()) as {
+        claims: Array<{ claim: { id: string } }>;
+      };
+      expect(pendingBody.claims).toEqual([]);
+
+      const statusSearch = await ctx.app.request(`/api/search?q=active`, {
+        headers: authHeaders,
+      });
+      expect(statusSearch.status).toBe(200);
+      const statusBody = (await statusSearch.json()) as {
+        goals: Array<{ id: string; status: string }>;
+      };
+      expect(statusBody.goals.some((g) => g.id === 'goal_search_1' && g.status === 'active')).toBe(
+        true,
+      );
 
       const wildcard = await ctx.app.request(`/api/search?q=${encodeURIComponent('%')}`, {
         headers: authHeaders,
@@ -1787,6 +1833,12 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
              VALUES ('brd_bulk_1', 'bulk-board', '批量应用', 'layout-grid', 'html_app', 1, 0, 'lib_bulk_1', '{}', ?, ?)`,
           )
           .run(nowIso, nowIso);
+        ctx.db
+          .prepare(
+            `INSERT INTO boards (id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id, config_json, created_at, updated_at)
+             VALUES ('brd_bulk_2', 'bulk-board-2', '批量应用二', 'layout-grid', 'html_app', 0, 1, 'lib_bulk_2', '{}', ?, ?)`,
+          )
+          .run(nowIso, nowIso);
       });
 
       const emptyRes = await ctx.app.request('/api/library/bulk', {
@@ -1802,12 +1854,12 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         body: JSON.stringify({
           action: 'trash',
           board_ids: ['brd_bulk_1'],
-          library_item_ids: ['lib_bulk_2'],
+          library_item_ids: ['lib_bulk_1', 'lib_bulk_2'],
         }),
       });
       expect(trashRes.status).toBe(200);
       const trashed = (await trashRes.json()) as { ok: boolean; succeeded: number; failed: number };
-      expect(trashed).toMatchObject({ ok: true, succeeded: 2, failed: 0 });
+      expect(trashed).toMatchObject({ ok: true, succeeded: 3, failed: 0 });
       const trashedBoard = ctx.db
         .prepare('SELECT deleted_at FROM boards WHERE id = ?')
         .get('brd_bulk_1') as { deleted_at: string | null };
@@ -1824,8 +1876,10 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         library_items: Array<{ id: string; days_remaining: number }>;
         boards: Array<{ id: string }>;
       };
-      expect(trashList.library_items.some((i) => i.id === 'lib_bulk_2')).toBe(true);
+      expect(trashList.library_items.some((i) => i.id === 'lib_bulk_2')).toBe(false);
+      expect(trashList.library_items.some((i) => i.id === 'lib_bulk_1')).toBe(false);
       expect(trashList.boards.some((b) => b.id === 'brd_bulk_1')).toBe(true);
+      expect(trashList.boards.some((b) => b.id === 'brd_bulk_2')).toBe(true);
 
       const restoreRes = await ctx.app.request('/api/library/bulk', {
         method: 'POST',
@@ -1870,6 +1924,18 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(
         ctx.db.prepare('SELECT id FROM library_items WHERE id = ?').get('lib_bulk_2'),
       ).toBeUndefined();
+      const bulkBoardEvent = ctx.db
+        .prepare(
+          `SELECT payload_json FROM event_log
+           WHERE event_type = 'board.updated' AND entity_id = 'brd_bulk_2' AND is_tombstone = 1
+           ORDER BY seq DESC LIMIT 1`,
+        )
+        .get() as { payload_json: string } | undefined;
+      expect(bulkBoardEvent).toBeTruthy();
+      expect(JSON.parse(bulkBoardEvent!.payload_json)).toMatchObject({
+        board_id: 'brd_bulk_2',
+        permanent: true,
+      });
     } finally {
       ctx.cleanup();
     }

@@ -298,8 +298,9 @@ export function CollectionWorkspace({
   const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [bulkError, setBulkError] = useState<string | null>(null);
   const [filesFocusTarget, setFilesFocusTarget] = useState<{
-    readonly path: string;
+    readonly path?: string | undefined;
     readonly nonce: number;
   } | null>(null);
   const [internalSelectedItemId, setInternalSelectedItemId] = useState<string | null>(null);
@@ -436,10 +437,13 @@ export function CollectionWorkspace({
     setSelectMode(false);
     setSelectedBoardIds([]);
     setSelectedItemIds([]);
+    setConfirmBulkDelete(false);
+    setBulkError(null);
     setViewingFilesTree(true);
-    setFilesFocusTarget(
-      filesTreeRequest.path ? { path: filesTreeRequest.path, nonce: filesTreeRequest.nonce } : null,
-    );
+    setFilesFocusTarget({
+      ...(filesTreeRequest.path ? { path: filesTreeRequest.path } : {}),
+      nonce: filesTreeRequest.nonce,
+    });
   }, [filesTreeRequest?.nonce]);
 
   useEffect(() => {
@@ -447,7 +451,25 @@ export function CollectionWorkspace({
     setSelectedItemIds([]);
     setSelectMode(false);
     setConfirmBulkDelete(false);
+    setBulkError(null);
   }, [viewingTrash]);
+
+  useEffect(() => {
+    setSelectedBoardIds([]);
+    setSelectedItemIds([]);
+    setConfirmBulkDelete(false);
+    setBulkError(null);
+  }, [filter]);
+
+  useEffect(() => {
+    if (selectedBoardId || activeItem || viewingFilesTree) {
+      setSelectMode(false);
+      setSelectedBoardIds([]);
+      setSelectedItemIds([]);
+      setConfirmBulkDelete(false);
+      setBulkError(null);
+    }
+  }, [selectedBoardId, activeItem?.id, viewingFilesTree]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -714,6 +736,7 @@ export function CollectionWorkspace({
     setSelectedBoardIds([]);
     setSelectedItemIds([]);
     setConfirmBulkDelete(false);
+    setBulkError(null);
   };
   const runBulkAction = async (action: 'trash' | 'restore' | 'permanent_delete') => {
     if (selectedCount === 0 || bulkBusy) return;
@@ -724,10 +747,13 @@ export function CollectionWorkspace({
           ? onBulkRestore
           : onBulkPermanentDelete;
     if (!callback) return;
+    setBulkError(null);
     setBulkBusy(true);
     try {
       await callback({ boardIds: selectedBoardIds, libraryItemIds: selectedItemIds });
       exitSelectMode();
+    } catch {
+      setBulkError(copy.collectionBulkFailed);
     } finally {
       setBulkBusy(false);
     }
@@ -945,7 +971,7 @@ export function CollectionWorkspace({
                     onSelectBoard(null);
                     setSelectedItemId(null);
                     setViewingTrash(false);
-                    setFilesFocusTarget(null);
+                    setFilesFocusTarget((prev) => ({ nonce: (prev?.nonce ?? 0) + 1 }));
                     setViewingFilesTree(true);
                   }}
                   className="rounded-full px-3.5 py-1.5 text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors"
@@ -1518,6 +1544,15 @@ export function CollectionWorkspace({
               <span className="text-xs tabular-nums" style={{ color: 'var(--ailora-text-muted)' }}>
                 {copy.collectionSelectedPrefix} {selectedCount}
               </span>
+              {bulkError ? (
+                <span
+                  role="alert"
+                  className="text-xs"
+                  style={{ color: 'var(--ailora-accent-danger)' }}
+                >
+                  {bulkError}
+                </span>
+              ) : null}
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               {confirmBulkDelete ? (

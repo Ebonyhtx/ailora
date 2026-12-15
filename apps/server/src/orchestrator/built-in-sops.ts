@@ -766,13 +766,28 @@ export class BuiltInRunWorker {
   ): Promise<void> {
     const sopItem = run.sop_id ? SOP_LOOKUP.get(run.sop_id) : undefined;
     if (run.mode === 'sop' && sopItem) {
-      await this.executeBuiltInSop(run, sopItem);
+      await this.executeBuiltInSop(run, sopItem, helpers);
       return;
     }
     await this.executeWithWorkerAdapter(run, helpers);
   }
 
-  private async executeBuiltInSop(run: RunRow, sopItem: BuiltInSopCatalogItem): Promise<void> {
+  private async executeBuiltInSop(
+    run: RunRow,
+    sopItem: BuiltInSopCatalogItem,
+    helpers?: {
+      readonly abortSignal?: AbortSignal | undefined;
+      readonly drainSteers?: (() => readonly WorkerSteerMessage[]) | undefined;
+    },
+  ): Promise<void> {
+    const abortedStep = (stepId: string, attempt: number) => ({
+      step_id: stepId,
+      attempt,
+      status: 'succeeded' as const,
+      summary: 'Paused before side effects',
+      outputs: { paused: true },
+      artifacts: [],
+    });
     if (sopItem.id === 'sop.reminder.deliver') {
       const cp = this.store.getLatestCheckpoint(run.id);
       const rawIntent = cp?.state?.['intent'];
@@ -781,7 +796,9 @@ export class BuiltInRunWorker {
       await this.sopRunner.execute({
         runId: run.id,
         spec: sopItem.spec,
-        stepExecutor: async ({ step, attempt }) => {
+        signal: helpers?.abortSignal,
+        stepExecutor: async ({ step, attempt, signal }) => {
+          if (signal?.aborted) return abortedStep(step.step_id, attempt);
           const nowIso = new Date().toISOString();
           const detail = runIntent && runIntent !== run.title ? `\n\n${runIntent}` : '';
           let reminderText = `到点了，${run.title}${detail}`;
@@ -806,6 +823,7 @@ export class BuiltInRunWorker {
               // Deterministic calm fallback text
             }
           }
+          if (signal?.aborted) return abortedStep(step.step_id, attempt);
           this.postRunReplyToThread(run.thread_id, run.id, reminderText, nowIso);
           withImmediateTx(this.db, () => {
             this.db
@@ -829,7 +847,9 @@ export class BuiltInRunWorker {
     const result = await this.sopRunner.execute({
       runId: run.id,
       spec: sopItem.spec,
-      stepExecutor: async ({ step, attempt, contextByStep }) => {
+      signal: helpers?.abortSignal,
+      stepExecutor: async ({ step, attempt, contextByStep, signal }) => {
+        if (signal?.aborted) return abortedStep(step.step_id, attempt);
         if (step.step_id.startsWith('collect') || step.step_id === 'scan_items') {
           const sparks = this.db
             .prepare(
@@ -886,6 +906,7 @@ export class BuiltInRunWorker {
                 'You are Ailora compiling a calm, concise personal desk note in warm prose Markdown. Stick strictly to the supplied data.',
               prompt: `Task: ${sopItem.titleZh}\nGoals:\n${goalLines || '(none)'}\nSparks:\n${sparkLines || '(none)'}\nMemories:\n${claimLines || '(none)'}`,
             });
+            if (signal?.aborted) return abortedStep(step.step_id, attempt);
             bodyMd = gen.text;
           } else {
             bodyMd = [
@@ -902,6 +923,7 @@ export class BuiltInRunWorker {
             ].join('\n');
           }
 
+          if (signal?.aborted) return abortedStep(step.step_id, attempt);
           return {
             step_id: step.step_id,
             attempt,
@@ -912,6 +934,7 @@ export class BuiltInRunWorker {
           };
         }
 
+        if (signal?.aborted) return abortedStep(step.step_id, attempt);
         const synthKey = Object.keys(contextByStep).at(-1) ?? '';
         const synth = contextByStep[synthKey] as { markdown?: string } | undefined;
         const md = synth?.markdown ?? `${sopItem.titleZh} 已完成。`;

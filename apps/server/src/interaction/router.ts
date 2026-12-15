@@ -553,16 +553,21 @@ export class DualModeTurnRouter {
         } catch {
           // Run may have finished concurrently
         }
-        const childRuns = this.db
+        const descendantRuns = this.db
           .prepare(
-            "SELECT id FROM runs WHERE parent_run_id = ? AND status IN ('queued', 'running', 'paused')",
+            `WITH RECURSIVE run_tree(id) AS (
+               SELECT id FROM runs WHERE parent_run_id = ?
+               UNION ALL
+               SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
+             )
+             SELECT id FROM run_tree`,
           )
           .all(ar.id) as Array<{ id: string }>;
-        for (const cr of childRuns) {
+        for (const cr of descendantRuns) {
           try {
             this.runStore.requestExplicitStop(cr.id);
           } catch {
-            // ignore
+            // ignore already-terminal descendants
           }
         }
       }

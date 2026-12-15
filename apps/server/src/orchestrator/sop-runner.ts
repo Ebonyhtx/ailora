@@ -112,7 +112,12 @@ export class SopDagRunner {
     let run = this.store.requireRun(input.runId);
     const startedMs = Date.parse(run.created_at);
 
-    if (run.status === 'queued' || run.status === 'failed' || run.status === 'paused') {
+    if (run.status === 'paused') {
+      // A paused run is resumed by moving it to `running + resume_pending` through
+      // ConcurrentRunPool.resumeRun; direct execution must not silently unpause it.
+      return { run, status: run.status };
+    }
+    if (run.status === 'queued' || run.status === 'failed') {
       run = this.store.transitionRun(run.id, 'running', {
         leaseOwner: 'local-orchestrator',
         leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
@@ -134,6 +139,10 @@ export class SopDagRunner {
       if (!step) continue;
 
       if (input.signal?.aborted) {
+        const current = this.store.requireRun(run.id);
+        if (current.status === 'paused') {
+          return { run: current, status: current.status };
+        }
         const stopped = this.store.requestExplicitStop(run.id);
         return { run: stopped, status: stopped.status };
       }
@@ -237,6 +246,13 @@ export class SopDagRunner {
           signal: input.signal,
         });
 
+        if (input.signal?.aborted) {
+          const current = this.store.requireRun(run.id);
+          if (current.status === 'paused') {
+            return { run: current, status: current.status };
+          }
+        }
+
         this.store.completeStep(reservation.step.id, result, {
           nextStep: orderedSteps[idx + 1]?.step_id ?? null,
         });
@@ -302,6 +318,13 @@ export class SopDagRunner {
       if (!stepCompleted) {
         const failedRun = this.store.requireRun(run.id);
         return { run: failedRun, status: failedRun.status };
+      }
+    }
+
+    if (input.signal?.aborted) {
+      const current = this.store.requireRun(run.id);
+      if (current.status === 'paused') {
+        return { run: current, status: current.status };
       }
     }
 

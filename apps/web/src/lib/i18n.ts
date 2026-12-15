@@ -156,6 +156,7 @@ export interface CopyBundle {
   readonly collectionBulkTrashDone: string;
   readonly collectionBulkRestoreDone: string;
   readonly collectionBulkDeleteDone: string;
+  readonly collectionBulkFailed: string;
   readonly presenceLabels: Record<PresenceState, string>;
 }
 
@@ -326,6 +327,7 @@ const ZH: CopyBundle = {
   collectionBulkTrashDone: '已把选中的项目移入回收站。',
   collectionBulkRestoreDone: '已把选中的项目放回收藏。',
   collectionBulkDeleteDone: '已彻底清理选中的项目。',
+  collectionBulkFailed: '批量操作没有完成，请稍后再试。',
   presenceLabels: {
     idle: '在侧静候',
     listening: '正细听你说',
@@ -505,6 +507,7 @@ const EN: CopyBundle = {
   collectionBulkTrashDone: 'Moved selected items to Trash.',
   collectionBulkRestoreDone: 'Restored selected items.',
   collectionBulkDeleteDone: 'Permanently removed selected items.',
+  collectionBulkFailed: 'That bulk action did not complete. Please try again.',
   presenceLabels: {
     idle: 'Quietly Present',
     listening: 'Listening Closely',

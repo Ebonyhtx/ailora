@@ -24,7 +24,8 @@ function formatBytesHuman(bytes: number): string {
 export interface DeviceFileTreeProps {
   readonly copy: CopyBundle;
   readonly onCiteFile: (ref: string | ComposerContextRef) => void;
-  readonly focusTarget?: { readonly path: string; readonly nonce: number } | null | undefined;
+  readonly focusTarget?:
+    { readonly path?: string | undefined; readonly nonce: number } | null | undefined;
 }
 
 export function DeviceFileTree({ copy, onCiteFile, focusTarget }: DeviceFileTreeProps) {
@@ -50,12 +51,20 @@ export function DeviceFileTree({ copy, onCiteFile, focusTarget }: DeviceFileTree
   };
 
   useEffect(() => {
-    if (!focusTarget?.path) void loadDir('/');
+    if (!focusTarget) void loadDir('/');
   }, []);
 
   useEffect(() => {
-    const targetPath = focusTarget?.path;
-    if (!targetPath) return;
+    if (!focusTarget) return;
+    const targetPath = focusTarget.path;
+    if (!targetPath) {
+      setPreview(null);
+      setRawCodeMode(false);
+      setCopied(false);
+      setCwd('/');
+      void loadDir('/');
+      return;
+    }
     let cancelled = false;
     const openTarget = async () => {
       const parentDir = targetPath.slice(0, targetPath.lastIndexOf('/')) || '/';

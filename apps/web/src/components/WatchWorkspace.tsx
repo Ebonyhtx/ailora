@@ -40,6 +40,7 @@ export interface WatchWorkspaceProps {
   readonly docked: boolean;
   readonly allowDockSplit?: boolean | undefined;
   readonly goals: readonly GoalRecord[];
+  readonly focusGoal?: { readonly goalId: string; readonly nonce: number } | null | undefined;
   readonly onToggleDock: () => void;
   readonly onDiscussInChat: (seedText: string | ComposerContextRef) => void;
   readonly onSelectStarterCategory: (categoryId: string, categoryLabel: string) => void;
@@ -87,6 +88,7 @@ export function WatchWorkspace({
   docked,
   allowDockSplit = true,
   goals,
+  focusGoal,
   onToggleDock,
   onDiscussInChat,
   onSelectStarterCategory,
@@ -120,6 +122,11 @@ export function WatchWorkspace({
     }
     return acc;
   }, {});
+
+  useEffect(() => {
+    if (!focusGoal) return;
+    setDetailGoalId(focusGoal.goalId);
+  }, [focusGoal?.nonce]);
 
   useEffect(() => {
     if (!detailGoalId) {

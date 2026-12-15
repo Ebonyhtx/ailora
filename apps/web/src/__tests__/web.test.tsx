@@ -3498,5 +3498,27 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
         libraryItemIds: ['lib_bulk_1'],
       });
     });
+    cleanup();
+
+    const failingTrash = vi.fn(async () => {
+      throw new Error('offline');
+    });
+    const failRender = render(
+      <CollectionWorkspace
+        {...commonProps}
+        boards={[board]}
+        libraryItems={[item]}
+        onBulkTrash={failingTrash}
+      />,
+    );
+    fireEvent.click(within(failRender.container).getByRole('button', { name: '选择' }));
+    fireEvent.click(within(failRender.container).getByText('案头便笺'));
+    fireEvent.click(
+      failRender.container.querySelector('[data-bulk-action="trash"]') as HTMLButtonElement,
+    );
+    await waitFor(() => {
+      expect(within(failRender.container).getByText('批量操作没有完成，请稍后再试。')).toBeTruthy();
+    });
+    expect(within(failRender.container).getByText('已选 1')).toBeTruthy();
   });
 });

@@ -321,6 +321,10 @@ export function App() {
   const [companionPanelOpen, setCompanionPanelOpen] = useState(false);
   const [companionTab, setCompanionTab] = useState<CompanionTab>('tracks');
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>('dialogue');
+  const [watchFocusRequest, setWatchFocusRequest] = useState<{
+    readonly goalId: string;
+    readonly nonce: number;
+  } | null>(null);
   const [splitDocked, setSplitDocked] = useState(false);
   const [splitLeftPct, setSplitLeftPct] = useState<number>(() => getSavedSplitPct());
   const [isResizingSplit, setIsResizingSplit] = useState(false);
@@ -476,7 +480,8 @@ export function App() {
     const threadId = activeThreadIdRef.current;
     void ailoraApi
       .stopThread(threadId)
-      .then(() => {
+      .then((res) => {
+        if (!res.stopped) return;
         setStreamingByThread((prev) => {
           if (!(threadId in prev)) return prev;
           const next = { ...prev };
@@ -668,6 +673,7 @@ export function App() {
       ) {
         return;
       }
+      if (document.querySelector('dialog[open]')) return;
       const key = evt.key.toLowerCase();
       if (key === 'k' && !evt.shiftKey) {
         evt.preventDefault();
@@ -2454,6 +2460,7 @@ export function App() {
             docked={isSplit}
             allowDockSplit={isDesktopViewport}
             goals={goals}
+            focusGoal={watchFocusRequest}
             onToggleDock={() => runCalmViewTransition(() => setSplitDocked((v) => !v))}
             onDiscussInChat={handleCiteToChat}
             onSelectStarterCategory={handleSelectWatchStarter}
@@ -2762,9 +2769,13 @@ export function App() {
           setActiveBoardId(boardId);
           runCalmViewTransition(() => setWorkspaceView('collection'));
         }}
-        onSelectGoal={() => {
+        onSelectGoal={(goalId) => {
           setActiveBoardId(null);
           setSelectedLibraryItemId(null);
+          setWatchFocusRequest((prev) => ({
+            goalId,
+            nonce: (prev?.nonce ?? 0) + 1,
+          }));
           runCalmViewTransition(() => setWorkspaceView('watch'));
         }}
         onSelectFile={(path) => openCollectionFile(path)}
