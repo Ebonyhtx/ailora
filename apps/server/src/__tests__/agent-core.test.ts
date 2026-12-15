@@ -1311,6 +1311,35 @@ describe('Interaction prompt cache stability across steward memory updates', () 
     }
   });
 
+  it('keeps the complete bounded MEMORY.md in the frozen prefix without silent slicing', () => {
+    const ctx = createAgentTestCtx({ streams: [] });
+    try {
+      const lines = Array.from(
+        { length: 260 },
+        (_, idx) => `- 长期记忆条目 ${idx} ${'细'.repeat(16)}`,
+      );
+      const longMemory = `# 记忆\n\n${lines.join('\n')}\n`;
+      expect(longMemory.length).toBeGreaterThan(6000);
+      ctx.db
+        .prepare("UPDATE identity_docs SET content_md = ? WHERE doc_key = 'MEMORY.md'")
+        .run(longMemory);
+      const loaded = loadTurnAgentContext(
+        ctx.db,
+        ctx.steward,
+        ctx.dir,
+        '看看记忆',
+        'thread_long_memory',
+        '看看记忆',
+        '["delegate_worker"]',
+        undefined,
+        undefined,
+      );
+      expect(loaded.promptParts.immutablePrefix).toContain('长期记忆条目 259');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
   it('refreshes the baseline instead of truncating large memory deltas', () => {
     const ctx = createAgentTestCtx({ streams: [] });
     try {

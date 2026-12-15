@@ -689,7 +689,7 @@ export function loadTurnAgentContext(
     ? `\n\n## User Contact Preferences\n${baseline.preferences}`
     : '';
   const pinnedCoreMemory = baseline.memory_md.trim()
-    ? baseline.memory_md.trim().slice(0, 6000)
+    ? baseline.memory_md.trim()
     : coreClaims.map((c) => `- ${c.text}`).join('\n');
 
   const promptParts = buildPrefixStablePrompt({

@@ -48,7 +48,7 @@ const ANSWER_KEY_LABELS: Record<string, string> = {
 /** Internal decision enum values are always shown as the same human phrases used on slips. */
 const ANSWER_VALUE_LABELS: Record<string, string> = {
   ask_first: '只创建，每次先问我',
-  allow_auto: '允许并自动办理',
+  allow_auto: '允许并创建',
   cancel: '取消',
   approve: '同意',
   reject: '不同意',
@@ -60,15 +60,30 @@ const ANSWER_VALUE_LABELS: Record<string, string> = {
   auto: '每次自动办理',
 };
 
-function scalarText(raw: unknown): string | null {
+const ANSWER_VALUE_LABELS_EN: Record<string, string> = {
+  ask_first: 'Create, ask me first',
+  allow_auto: 'Allow and create',
+  cancel: 'Cancel',
+  approve: 'Approve',
+  reject: 'Decline',
+  allow: 'Allow',
+  deny: 'Decline',
+  once: 'This once',
+  run: 'This task',
+  always: 'Always allow',
+  auto: 'Auto-run each time',
+};
+
+function scalarText(raw: unknown, isEn = false): string | null {
   if (typeof raw === 'string') {
     const trimmed = raw.trim();
     if (!trimmed) return null;
-    const decisionLabel = ANSWER_VALUE_LABELS[trimmed];
+    const labels = isEn ? ANSWER_VALUE_LABELS_EN : ANSWER_VALUE_LABELS;
+    const decisionLabel = labels[trimmed] ?? ANSWER_VALUE_LABELS[trimmed];
     return decisionLabel ?? trimmed;
   }
   if (typeof raw === 'number') return String(raw);
-  if (typeof raw === 'boolean') return raw ? '是' : '否';
+  if (typeof raw === 'boolean') return isEn ? (raw ? 'Yes' : 'No') : raw ? '是' : '否';
   return null;
 }
 
@@ -79,10 +94,10 @@ function rawScalarText(raw: unknown): string | null {
   return null;
 }
 
-function collectAnswerValues(raw: unknown): string[] {
-  const scalar = scalarText(raw);
+function collectAnswerValues(raw: unknown, isEn = false): string[] {
+  const scalar = scalarText(raw, isEn);
   if (scalar !== null) return [scalar];
-  if (Array.isArray(raw)) return raw.flatMap(collectAnswerValues);
+  if (Array.isArray(raw)) return raw.flatMap((item) => collectAnswerValues(item, isEn));
   if (raw && typeof raw === 'object') {
     const obj = raw as Record<string, unknown>;
     for (const key of [
@@ -97,10 +112,10 @@ function collectAnswerValues(raw: unknown): string[] {
     ]) {
       const val = obj[key];
       if (val === undefined || val === null || val === '') continue;
-      const found = collectAnswerValues(val);
+      const found = collectAnswerValues(val, isEn);
       if (found.length > 0) return found;
     }
-    return Object.values(obj).flatMap(collectAnswerValues);
+    return Object.values(obj).flatMap((item) => collectAnswerValues(item, isEn));
   }
   return [];
 }
@@ -157,20 +172,21 @@ function humanizeAnswers(
   answers: unknown,
   selectedLabel?: unknown,
   selectedValue?: unknown,
+  isEn = false,
 ): string[] {
-  const topLabel = scalarText(selectedLabel);
+  const topLabel = scalarText(selectedLabel, isEn);
   if (topLabel) return [topLabel];
   if (!answers) {
-    const topValue = scalarText(selectedValue);
+    const topValue = scalarText(selectedValue, isEn);
     if (topValue) return [topValue];
   }
   if (!answers || typeof answers !== 'object' || Array.isArray(answers)) {
-    return collectAnswerValues(answers);
+    return collectAnswerValues(answers, isEn);
   }
   const obj = answers as Record<string, unknown>;
-  const objLabel = scalarText(obj['selected_label']);
+  const objLabel = scalarText(obj['selected_label'], isEn);
   if (objLabel) return [objLabel];
-  const objValue = scalarText(obj['selected_value']);
+  const objValue = scalarText(obj['selected_value'], isEn);
   if (objValue) return [objValue];
   const entries = Object.entries(obj).filter(
     ([, value]) => value !== null && value !== undefined && value !== '',
@@ -178,17 +194,20 @@ function humanizeAnswers(
   if (entries.length === 0) return [];
   if (entries.length === 1) {
     const [key, value] = entries[0]!;
-    const text = collectAnswerValues(value).join('、');
+    const text = collectAnswerValues(value, isEn).join(isEn ? ', ' : '、');
     if (!text) return [];
     const label = ANSWER_KEY_LABELS[key];
-    return [label ? `${label}：${text}` : text];
+    if (label) return [isEn ? `${key.replace(/_/g, ' ')}: ${text}` : `${label}：${text}`];
+    return [text];
   }
   return entries
     .map(([key, value]) => {
-      const text = collectAnswerValues(value).join('、');
+      const text = collectAnswerValues(value, isEn).join(isEn ? ', ' : '、');
       if (!text) return '';
-      const label = ANSWER_KEY_LABELS[key] ?? key.replace(/_/g, ' ');
-      return `${label}：${text}`;
+      const label = isEn
+        ? key.replace(/_/g, ' ')
+        : (ANSWER_KEY_LABELS[key] ?? key.replace(/_/g, ' '));
+      return isEn ? `${label}: ${text}` : `${label}：${text}`;
     })
     .filter((line) => line.length > 0);
 }
@@ -199,6 +218,7 @@ function resolveQuestionAnswer(
   singleQuestion: boolean,
   selectedLabel?: unknown,
   selectedValue?: unknown,
+  isEn = false,
 ): { readonly values: string[]; readonly display: string[]; readonly raw: unknown } {
   const raw = rawAnswerForQuestion(answers, q.id, singleQuestion);
   const values = collectRawAnswerValues(raw);
@@ -207,9 +227,9 @@ function resolveQuestionAnswer(
     if (rawSelected) values.push(rawSelected);
   }
   const optionLabel = new Map((q.options ?? []).map((opt) => [opt.id, opt.label] as const));
-  const display = values.map((value) => scalarText(optionLabel.get(value) ?? value) ?? value);
+  const display = values.map((value) => scalarText(optionLabel.get(value) ?? value, isEn) ?? value);
   if (display.length === 0) {
-    const label = scalarText(selectedLabel);
+    const label = scalarText(selectedLabel, isEn);
     if (label) display.push(label);
   }
   return { values, display, raw };
@@ -354,7 +374,7 @@ export function RequestDetailDialog({
     : '';
 
   const standaloneAnswers = detail
-    ? humanizeAnswers(detail.answers, detail.selected_label, detail.selected_value)
+    ? humanizeAnswers(detail.answers, detail.selected_label, detail.selected_value, isEn)
     : [];
 
   const approvalScopeLabel = (scope: string): string => {
@@ -447,6 +467,7 @@ export function RequestDetailDialog({
                       singleQuestion,
                       detail.selected_label,
                       detail.selected_value,
+                      isEn,
                     );
                     const answered = display.length > 0;
                     const options = q.options ?? [];

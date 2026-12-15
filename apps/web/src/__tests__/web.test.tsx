@@ -3562,7 +3562,7 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
     const selectedValueDialog = selectedValueRender.container.querySelector(
       'dialog',
     ) as HTMLDialogElement;
-    expect(selectedValueDialog.textContent ?? '').toContain('允许并自动办理');
+    expect(selectedValueDialog.textContent ?? '').toContain('允许并创建');
     expect(selectedValueDialog.textContent ?? '').not.toContain('allow_auto');
     cleanup();
 
@@ -3621,11 +3621,36 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
       'dialog',
     ) as HTMLDialogElement;
     expect(
-      within(questionFallbackDialog).getByText('允许并自动办理', {
+      within(questionFallbackDialog).getByText('允许并创建', {
         selector: '.request-answer-text',
       }),
     ).toBeTruthy();
     expect(questionFallbackDialog.textContent ?? '').not.toContain('allow_auto');
+    cleanup();
+
+    const englishValueRender = render(
+      <RequestDetailDialog
+        open
+        detail={{
+          ...baseDetail,
+          id: 'msg_english_value',
+          questions: [],
+          answers: null,
+          selected_value: 'allow_auto',
+          source_kind: 'card',
+        }}
+        loading={false}
+        locale="en-US"
+        timezone="Asia/Shanghai"
+        copy={getCopy('en-US')}
+        onClose={() => undefined}
+      />,
+    );
+    const englishValueDialog = englishValueRender.container.querySelector(
+      'dialog',
+    ) as HTMLDialogElement;
+    expect(englishValueDialog.textContent ?? '').toContain('Allow and create');
+    expect(englishValueDialog.textContent ?? '').not.toContain('allow_auto');
     cleanup();
 
     const onDecideProposal = vi.fn(async () => undefined);
