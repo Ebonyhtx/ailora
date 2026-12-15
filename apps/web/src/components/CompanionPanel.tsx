@@ -22,6 +22,7 @@ import {
 } from '../lib/i18n.js';
 import type {
   BrowserSessionRecord,
+  CapsuleItemRecord,
   CharacterAvatarConfig,
   CompanionTab,
   IdentityDocRecord,
@@ -47,6 +48,8 @@ export interface CompanionPanelProps {
   readonly routines: readonly RoutineRecord[];
   readonly runs: readonly RunRecord[];
   readonly requests: readonly RequestEntry[];
+  readonly capsuleItems?: readonly CapsuleItemRecord[] | undefined;
+  readonly digestItems?: readonly CapsuleItemRecord[] | undefined;
   readonly identityDocs: readonly IdentityDocRecord[];
   readonly showBrowserTab?: boolean | undefined;
   readonly browserSessions?: readonly BrowserSessionRecord[] | undefined;
@@ -99,6 +102,13 @@ function stripDocExcerpt(md: string): string {
   return first.slice(0, 54).replace(/[:：]+$/, '');
 }
 
+function isCardBackedAttentionItem(item: CapsuleItemRecord): boolean {
+  return (
+    typeof item.dedupe_key === 'string' &&
+    (item.dedupe_key.startsWith('worker_card:') || item.dedupe_key.startsWith('trash_reminder:'))
+  );
+}
+
 export function CompanionPanel({
   open,
   activeTab,
@@ -113,6 +123,8 @@ export function CompanionPanel({
   routines,
   runs,
   requests,
+  capsuleItems = [],
+  digestItems = [],
   identityDocs,
   showBrowserTab = false,
   browserSessions = [],
@@ -128,6 +140,42 @@ export function CompanionPanel({
 }: CompanionPanelProps) {
   const [showAllCommitments, setShowAllCommitments] = useState(false);
   const [collapsedDays, setCollapsedDays] = useState<Record<string, boolean>>({});
+
+  // Requests/cards already own the 请示 ledger surface. Keep capsule/digest for items that
+  // are not backed by a card, and make any item that maps to a request/run clickable.
+  const pendingRequestTitles = useMemo(
+    () =>
+      new Set(
+        requests.filter((r) => r.status === 'pending').map((r) => r.title.trim().toLowerCase()),
+      ),
+    [requests],
+  );
+  const visibleCapsuleItems = useMemo(
+    () =>
+      capsuleItems.filter(
+        (item) =>
+          !isCardBackedAttentionItem(item) &&
+          !pendingRequestTitles.has(item.title.trim().toLowerCase()),
+      ),
+    [capsuleItems, pendingRequestTitles],
+  );
+  const visibleDigestItems = useMemo(
+    () =>
+      digestItems.filter(
+        (item) =>
+          !isCardBackedAttentionItem(item) &&
+          !pendingRequestTitles.has(item.title.trim().toLowerCase()),
+      ),
+    [digestItems, pendingRequestTitles],
+  );
+  const findRequestForAttention = (item: CapsuleItemRecord): RequestEntry | undefined =>
+    requests.find(
+      (r) =>
+        (item.kind === 'approval' &&
+          r.source_kind === 'approval' &&
+          r.approval_id === item.ref_id) ||
+        r.title.trim().toLowerCase() === item.title.trim().toLowerCase(),
+    );
 
   const sortedBrowserSessions = useMemo(
     () => [...browserSessions].sort((a, b) => b.updated_at.localeCompare(a.updated_at)),
@@ -476,8 +524,99 @@ export function CompanionPanel({
         ) : null}
 
         {activeTab === 'requests' ? (
-          <section className="space-y-1.5">
-            {requests.length === 0 ? (
+          <section className="space-y-3">
+            {visibleCapsuleItems.length > 0 ? (
+              <div className="space-y-1.5">
+                <div
+                  className="text-xs font-medium px-1"
+                  style={{ color: 'var(--ailora-text-muted)' }}
+                >
+                  {locale === 'en-US' ? 'Gentle nudges' : '轻声提醒'}
+                </div>
+                <ul className="space-y-1.5 list-none p-0 m-0">
+                  {visibleCapsuleItems.map((item) => {
+                    const linkedRequest = findRequestForAttention(item);
+                    const linkedRun =
+                      !linkedRequest && item.kind === 'run_alert'
+                        ? runs.find((run) => run.id === item.ref_id)
+                        : undefined;
+                    const itemClass = 'rounded-xl px-3 py-2.5 text-xs';
+                    const itemStyle = {
+                      background: 'var(--ailora-surface-elevated)',
+                      color: 'var(--ailora-text-primary)',
+                    };
+                    return (
+                      <li key={item.id}>
+                        {linkedRequest ? (
+                          <button
+                            type="button"
+                            onClick={() => onInspectRequest(linkedRequest.id)}
+                            className={`w-full text-left cursor-pointer border-0 ${itemClass}`}
+                            style={itemStyle}
+                          >
+                            {item.title}
+                          </button>
+                        ) : linkedRun ? (
+                          <button
+                            type="button"
+                            onClick={() => onInspectRun(linkedRun.id)}
+                            className={`w-full text-left cursor-pointer border-0 ${itemClass}`}
+                            style={itemStyle}
+                          >
+                            {item.title}
+                          </button>
+                        ) : (
+                          <div className={itemClass} style={itemStyle}>
+                            {item.title}
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            ) : null}
+            {visibleDigestItems.length > 0 ? (
+              <div className="space-y-1.5">
+                <div
+                  className="text-xs font-medium px-1"
+                  style={{ color: 'var(--ailora-text-muted)' }}
+                >
+                  {locale === 'en-US' ? 'Saved for later' : '稍后回顾'}
+                </div>
+                <ul className="space-y-1.5 list-none p-0 m-0">
+                  {visibleDigestItems.map((item) => {
+                    const linkedRequest = findRequestForAttention(item);
+                    const itemClass = 'rounded-xl px-3 py-2.5 text-xs';
+                    const itemStyle = {
+                      background: 'var(--ailora-surface-elevated)',
+                      color: 'var(--ailora-text-secondary)',
+                    };
+                    return (
+                      <li key={item.id}>
+                        {linkedRequest ? (
+                          <button
+                            type="button"
+                            onClick={() => onInspectRequest(linkedRequest.id)}
+                            className={`w-full text-left cursor-pointer border-0 ${itemClass}`}
+                            style={itemStyle}
+                          >
+                            {item.title}
+                          </button>
+                        ) : (
+                          <div className={itemClass} style={itemStyle}>
+                            {item.title}
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            ) : null}
+            {requests.length === 0 &&
+            visibleCapsuleItems.length === 0 &&
+            visibleDigestItems.length === 0 ? (
               <div
                 className="py-10 text-center text-xs"
                 style={{ color: 'var(--ailora-text-muted)' }}
@@ -486,7 +625,7 @@ export function CompanionPanel({
                   ? 'All quiet — nothing awaits your word.'
                   : '案头清净，没有待你过目的请示'}
               </div>
-            ) : (
+            ) : requests.length > 0 ? (
               <ul className="space-y-1.5 list-none p-0 m-0">
                 {requests.map((req) => {
                   const isPositive = req.status === 'approved' || req.status === 'answered';
@@ -550,7 +689,7 @@ export function CompanionPanel({
                   );
                 })}
               </ul>
-            )}
+            ) : null}
           </section>
         ) : null}
 

@@ -1532,8 +1532,10 @@ describe('Ailora v9.0 Web App', () => {
     await waitFor(() => {
       expect(within(dlg).getByText('安全存储')).toBeTruthy();
       expect(within(dlg).getByText('My GitHub Account')).toBeTruthy();
-      expect(within(dlg).getByText('自动执行授权')).toBeTruthy();
+      expect(within(dlg).getByText('已允许的能力')).toBeTruthy();
       expect(within(dlg).getByText(/读取网页 · example\.com/)).toBeTruthy();
+      expect(within(dlg).queryByText('长期放行')).toBeNull();
+      expect(within(dlg).queryByText('已记住的放行')).toBeNull();
     });
     expect(within(dlg).queryByText('隔离运行')).toBeNull();
     expect(within(dlg).queryByText('cred://custom')).toBeNull();
@@ -1574,11 +1576,127 @@ describe('Ailora v9.0 Web App', () => {
     expect(within(dlg).getByRole('button', { name: '彻底重置' })).toBeTruthy();
   });
 
-  it('always shows the scheduled-automation permissions entry with a calm empty state', () => {
-    render(<SecuritySection locale="zh-CN" preapprovals={[]} onNotify={() => undefined} />);
-    expect(screen.getByText('自动执行授权')).toBeTruthy();
-    expect(screen.getByText(/还没有定时任务获得自动执行授权/)).toBeTruthy();
+  it('shows only deduplicated capability switches with a calm empty state and no approval history', async () => {
+    const emptyView = render(
+      <SecuritySection
+        locale="zh-CN"
+        preapprovals={[]}
+        capabilityGrants={[]}
+        onNotify={() => undefined}
+      />,
+    );
+    expect(screen.getByText('已允许的能力')).toBeTruthy();
+    expect(screen.getByText('还没有额外授权。')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '收回' })).toBeNull();
+    expect(screen.queryByText(/还没有额外记住的能力范围/)).toBeNull();
+    expect(screen.queryByRole('button', { name: '恢复默认权限' })).toBeNull();
+    emptyView.unmount();
+
+    const onResetPermissions = vi.fn(async () => undefined);
+    render(
+      <SecuritySection
+        locale="zh-CN"
+        preapprovals={[
+          {
+            id: 'pre_1',
+            connector: 'http',
+            destination: 'example.com',
+            use_case: 'worker_web_fetch',
+            merchant: null,
+            max_amount_usd: null,
+            currency: 'USD',
+            constraints: {},
+            expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+            granted_by_device_id: 'dev_1',
+            revoked_at: null,
+            created_at: new Date().toISOString(),
+            routine_id: 'rtn_1',
+            max_actions: 200,
+            used_count: 1,
+          },
+          {
+            id: 'pre_global',
+            connector: 'http',
+            destination: 'docs.example',
+            use_case: 'worker_web_fetch',
+            merchant: null,
+            max_amount_usd: null,
+            currency: 'USD',
+            constraints: {},
+            expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+            granted_by_device_id: 'dev_1',
+            revoked_at: null,
+            created_at: new Date().toISOString(),
+            routine_id: null,
+            max_actions: null,
+            used_count: 0,
+          },
+          {
+            id: 'pre_payment',
+            connector: 'browser',
+            destination: 'shop.example',
+            use_case: 'browser_payment',
+            merchant: 'Shop',
+            max_amount_usd: 50,
+            currency: 'USD',
+            constraints: {},
+            expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+            granted_by_device_id: 'dev_1',
+            revoked_at: null,
+            created_at: new Date().toISOString(),
+            routine_id: null,
+            max_actions: null,
+            used_count: 0,
+          },
+        ]}
+        capabilityGrants={[
+          {
+            id: 'cap_1',
+            connector: 'http',
+            destination: 'example.com',
+            use_case: 'worker_web_fetch',
+            source_approval_id: null,
+            granted_by_device_id: 'dev_1',
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            revoked_at: null,
+            use_count: 0,
+            last_used_at: null,
+          },
+          {
+            id: 'cap_shell',
+            connector: 'sandbox',
+            destination: 'tasks/run_abc',
+            use_case: 'worker_shell_exec',
+            source_approval_id: null,
+            granted_by_device_id: 'dev_1',
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            revoked_at: null,
+            use_count: 0,
+            last_used_at: null,
+          },
+        ]}
+        onRevokeCapabilityGrant={async () => undefined}
+        onRevokePreapproval={async () => undefined}
+        onResetPermissions={onResetPermissions}
+        onNotify={() => undefined}
+      />,
+    );
+    // Same tuple merges to one row; own-workspace command legacy grants are not displayed as
+    // user-facing capability switches, and the account is masked in the list.
+    expect(screen.getAllByText(/读取网页 · example\.com/)).toHaveLength(1);
+    expect(screen.getAllByText(/读取网页 · docs\.example/)).toHaveLength(1);
+    expect(screen.queryByText(/运行任务命令/)).toBeNull();
+    expect(screen.queryByText(/网页支付|shop\.example/)).toBeNull();
+    expect(screen.getAllByText(/定时任务授权/)).toHaveLength(1);
+    expect(screen.getByText(/定时任务授权 · 已用 1\/200 次/)).toBeTruthy();
+    expect(screen.queryByText(/^tester$/)).toBeNull();
+    const resetBtn = screen.getByRole('button', { name: '恢复默认权限' });
+    fireEvent.click(resetBtn);
+    const confirmReset = await screen.findByRole('button', { name: '确认恢复' });
+    fireEvent.click(confirmReset);
+    await waitFor(() => expect(onResetPermissions).toHaveBeenCalledTimes(1));
   });
 
   it('renders ContentBlock galleries with lightbox, resolves multi-question cards, keeps composer clean & non-blocking, and omits dock/stop clutter', async () => {
@@ -2577,6 +2695,74 @@ describe('Ailora v9.0 Web App', () => {
     expect(screen.getByText('睡眠、饮水与散步节奏')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /健康与作息/ }));
     expect(onSelect).toHaveBeenCalledWith('health', '健康与作息');
+  });
+
+  it('makes archived goals reachable, shows attention markers, and allows unarchiving', () => {
+    const nowIso = '2026-12-14T00:00:00.000Z';
+    const onPatchGoal = vi.fn(async () => undefined);
+    render(
+      <WatchWorkspace
+        copy={getCopy('zh-CN')}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        docked={false}
+        goals={[
+          {
+            id: 'goal_active_attention',
+            kind: 'goal',
+            parent_id: null,
+            title: '每日简报',
+            subtitle: '整理今日重点',
+            status: 'active',
+            updated_at: nowIso,
+            current_state: {
+              code: 'needs_action',
+              label_zh: '等你点头',
+              label_en: 'Waiting on you',
+              reason_zh: '最近一次运行停在授权确认上。',
+              reason_en: 'Waiting for approval.',
+              attention: 'needs_action',
+              provenance: { source: 'run', ref_id: 'run_1', at: nowIso },
+            },
+            attention_marker: 'needs_action',
+          },
+          {
+            id: 'goal_archived',
+            kind: 'goal',
+            parent_id: null,
+            title: '旧书稿计划',
+            subtitle: null,
+            status: 'archived',
+            updated_at: nowIso,
+            current_state: {
+              code: 'archived',
+              label_zh: '已归档',
+              label_en: 'Archived',
+              reason_zh: '已收进归档，不再自动运行。',
+              reason_en: 'Archived.',
+              attention: 'none',
+              provenance: { source: 'goal', ref_id: 'goal_archived', at: nowIso },
+            },
+            attention_marker: 'none',
+          },
+        ]}
+        onToggleDock={() => undefined}
+        onDiscussInChat={() => undefined}
+        onSelectStarterCategory={() => undefined}
+        onCreateGoal={async () => undefined}
+        onPatchGoal={onPatchGoal}
+        onDeleteGoal={async () => undefined}
+        onCreateRoutine={async () => undefined}
+      />,
+    );
+    expect(screen.getByText('需要你行动')).toBeTruthy();
+    expect(screen.queryByText('旧书稿计划')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '已完成 (1)' }));
+    expect(screen.getByText('旧书稿计划')).toBeTruthy();
+    expect(screen.getByText('已归档')).toBeTruthy();
+    fireEvent.click(screen.getAllByRole('button', { name: '更多操作' })[0]!);
+    fireEvent.click(screen.getByRole('menuitem', { name: '取消归档' }));
+    expect(onPatchGoal).toHaveBeenCalledWith('goal_archived', { status: 'active' });
   });
 
   it('renders Watch goal detail with status, linked routines, clickable activity, and goal-linked scheduling', async () => {
@@ -4090,5 +4276,197 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
       expect(within(failRender.container).getByText('批量操作没有完成，请稍后再试。')).toBeTruthy();
     });
     expect(within(failRender.container).getByText('已选 1')).toBeTruthy();
+  });
+});
+
+describe('ADR-0037 UI guardrails — scope-grant slip, watch acceptance label, approval copy', () => {
+  it('offers scope grant on approval slip and sends rememberScope when accepted', () => {
+    const copy = getCopy('zh-CN');
+    const onApproveSlip = vi.fn();
+    const nowIso = '2026-12-16T08:00:00.000Z';
+    const message = {
+      id: 'msg_scope',
+      thread_id: 'thread_main',
+      role: 'card' as const,
+      content_json: JSON.stringify({
+        id: 'msg_scope',
+        card_id: 'crd_scope',
+        kind: 'approval',
+        card_kind: 'approval',
+        approval_id: 'apr_scope',
+        title: '读取 example.com 的页面内容',
+        prompt: '读取 example.com 的页面内容',
+        connector: 'http',
+        destination: 'example.com',
+        use_case: 'worker_web_fetch',
+        allow_scope_grant: true,
+        status: 'pending',
+      }),
+      client_mutation_id: null,
+      run_id: 'run_scope',
+      unread: 0,
+      created_at: nowIso,
+    };
+    render(
+      <ChatStream
+        threadId="thread_main"
+        messages={[message]}
+        streamingText={null}
+        copy={copy}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        chapterDate="十二月十六日"
+        onResolveChoice={() => undefined}
+        onApproveSlip={onApproveSlip}
+        onSelectThemeFromSlip={() => undefined}
+        onReplyToMessage={() => undefined}
+      />,
+    );
+    const scopeBtn = screen.getByRole('button', { name: '以后同范围都准许' });
+    fireEvent.click(scopeBtn);
+    expect(onApproveSlip).toHaveBeenCalledWith('msg_scope', 'apr_scope', 'approved', 'once', {
+      rememberScope: true,
+    });
+
+    cleanup();
+    onApproveSlip.mockClear();
+    const routineMessage = {
+      ...message,
+      id: 'msg_routine_scope',
+      content_json: JSON.stringify({
+        id: 'msg_routine_scope',
+        card_id: 'crd_routine_scope',
+        kind: 'approval',
+        card_kind: 'approval',
+        approval_id: 'apr_routine_scope',
+        title: '按约定读取 example.com',
+        prompt: '按约定读取 example.com',
+        connector: 'http',
+        destination: 'example.com',
+        use_case: 'worker_web_fetch',
+        routine_id: 'rtn_scope',
+        allow_remember: true,
+        status: 'pending',
+      }),
+    };
+    render(
+      <ChatStream
+        threadId="thread_main"
+        messages={[routineMessage]}
+        streamingText={null}
+        copy={copy}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        chapterDate="十二月十六日"
+        onResolveChoice={() => undefined}
+        onApproveSlip={onApproveSlip}
+        onSelectThemeFromSlip={() => undefined}
+        onReplyToMessage={() => undefined}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '以后同范围都准许' }));
+    expect(onApproveSlip).toHaveBeenCalledWith(
+      'msg_routine_scope',
+      'apr_routine_scope',
+      'approved',
+      'run',
+      { rememberForRoutine: true },
+    );
+  });
+
+  it('labels acceptance watch findings honestly and hides internal sandbox paths in request detail', () => {
+    const copy = getCopy('zh-CN');
+    const nowIso = '2026-12-16T08:00:00.000Z';
+    const detail = {
+      run: {
+        id: 'run_watch_1',
+        thread_id: 'thread_main',
+        title: '整理应用',
+        status: 'failed',
+        updated_at: nowIso,
+      },
+      steps: [],
+      child_runs: [],
+      deliverables: [],
+      watch_findings: [
+        {
+          id: 'wf_accept',
+          run_id: 'run_watch_1',
+          concern: 'acceptance',
+          severity: 'warn',
+          summary: '验收检查未通过',
+          status: 'open',
+          created_at: nowIso,
+        },
+      ],
+      watch_signals: [],
+    } as unknown as RunDetailPayload;
+    const footprint = render(
+      <FootprintDetailDialog
+        open
+        detail={detail}
+        displayName="Ailora"
+        copy={copy}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        onClose={() => undefined}
+        onStopRun={() => undefined}
+      />,
+    );
+    const footprintDialog = footprint.container.querySelector('dialog') as HTMLDialogElement;
+    expect(within(footprintDialog).getByText('验收未通过')).toBeTruthy();
+    expect(within(footprintDialog).queryByText('等待确认时间较长')).toBeNull();
+    cleanup();
+
+    const requestDetail = {
+      id: 'msg_req_sandbox',
+      source_kind: 'approval' as const,
+      title: '在任务工作区里执行一步',
+      subtitle: '审批',
+      status: 'pending' as const,
+      thread_id: 'thread_main',
+      message_id: 'msg_req_sandbox',
+      expires_at: null,
+      created_at: nowIso,
+      decided_at: null,
+      questions: [],
+      answers: null,
+      approval: {
+        id: 'apr_sandbox',
+        connector: 'mcp:ext_1',
+        destination: 'tasks/run_abc',
+        use_case: 'worker_shell_exec',
+        impact_summary: '通过外部工具「日历」执行一步操作',
+        script_preview: null,
+        scope: 'once',
+        risk_tier: 'medium',
+        status: 'pending',
+        expires_at: null,
+        decided_at: null,
+        consumed_at: null,
+        granted_by_device_id: null,
+      },
+      proposal: null,
+      run: null,
+      thread: { id: 'thread_main', title: 'Ailora', kind: 'main' },
+    };
+    const reqRender = render(
+      <RequestDetailDialog
+        open
+        detail={requestDetail}
+        loading={false}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        copy={copy}
+        onClose={() => undefined}
+        onOpenRun={() => undefined}
+      />,
+    );
+    const reqDialog = reqRender.container.querySelector('dialog') as HTMLDialogElement;
+    // Raw connector ids and internal workspace paths never render; human labels do.
+    expect(within(reqDialog).queryByText(/mcp:ext_1/)).toBeNull();
+    expect(within(reqDialog).queryByText(/tasks\/run_abc/)).toBeNull();
+    expect(within(reqDialog).getAllByText(/外部工具/).length).toBeGreaterThanOrEqual(1);
+    expect(within(reqDialog).getByText(/这次任务的工作区/)).toBeTruthy();
   });
 });

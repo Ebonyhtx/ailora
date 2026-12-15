@@ -599,6 +599,23 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       expect(readFileSync(remRes.reflectionPath!, 'utf8')).toContain(
         '<!-- provenance: inferred -->',
       );
+      // 23:30 and 00:30 local belong to the same night: same nightly key and reflection file.
+      const nightBeforeMidnight = await runMemoryDreaming({
+        db,
+        dataDir,
+        mode: 'rem',
+        nowIso: '2026-12-13T15:30:00.000Z',
+        timeZone: 'Asia/Shanghai',
+      });
+      const nightAfterMidnight = await runMemoryDreaming({
+        db,
+        dataDir,
+        mode: 'rem',
+        nowIso: '2026-12-13T16:30:00.000Z',
+        timeZone: 'Asia/Shanghai',
+      });
+      expect(nightBeforeMidnight.reflectionPath).toBe(nightAfterMidnight.reflectionPath);
+      expect(nightBeforeMidnight.reflectionPath).toContain('2026-12-13-dream.md');
       const dreamRows = db.prepare('SELECT stage, status FROM memory_dream_runs').all() as Array<{
         stage: string;
         status: string;

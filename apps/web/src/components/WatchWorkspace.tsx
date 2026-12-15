@@ -139,6 +139,8 @@ export function WatchWorkspace({
   const topGoals = goals.filter((g) => !g.parent_id);
   const activeGoals = topGoals.filter((g) => g.status === 'active');
   const completedGoals = topGoals.filter((g) => g.status === 'done');
+  const archivedGoals = topGoals.filter((g) => g.status === 'archived');
+  const historyGoals = [...completedGoals, ...archivedGoals];
 
   const subgoalsCountByParent = goals.reduce<Record<string, number>>((acc, g) => {
     if (g.parent_id) {
@@ -308,7 +310,7 @@ export function WatchWorkspace({
   const detailDerivedStatus = detailData ? resolveDerivedStatus(detailData) : null;
   const detailNextRunAt = detailData ? resolveNextRunAt(detailData) : null;
 
-  const visibleList = showCompleted ? completedGoals : activeGoals;
+  const visibleList = showCompleted ? historyGoals : activeGoals;
   const dialogProps: Record<string, unknown> = { closedby: 'any' };
   const containerClass = docked ? 'space-y-6' : 'mx-auto max-w-[700px] space-y-6';
 
@@ -326,7 +328,7 @@ export function WatchWorkspace({
           </h1>
 
           <div className="flex items-center gap-1.5">
-            {completedGoals.length > 0 || showCompleted ? (
+            {historyGoals.length > 0 || showCompleted ? (
               <button
                 type="button"
                 onClick={() => setShowCompleted((v) => !v)}
@@ -343,7 +345,7 @@ export function WatchWorkspace({
                 <span>
                   {showCompleted
                     ? copy.backLabel
-                    : `${copy.watchCompletedTitle} (${completedGoals.length})`}
+                    : `${copy.watchCompletedTitle} (${historyGoals.length})`}
                 </span>
               </button>
             ) : null}
@@ -393,8 +395,8 @@ export function WatchWorkspace({
             <p className="text-sm px-1 py-4 m-0" style={{ color: 'var(--ailora-text-muted)' }}>
               {showCompleted
                 ? isEn
-                  ? 'No completed items yet.'
-                  : '还没有已完成的关注事项。'
+                  ? 'No completed or archived items yet.'
+                  : '还没有已完成或归档的关注事项。'
                 : copy.watchEmptyHint}
             </p>
           ) : (
@@ -405,6 +407,8 @@ export function WatchWorkspace({
                 const isAddingSub = quickSubgoalParentId === goal.id;
                 const isMenuOpen = openMenuId === goal.id;
                 const isDone = goal.status === 'done';
+                const isArchived = goal.status === 'archived';
+                const isClosed = isDone || isArchived;
 
                 return (
                   <li key={goal.id} className="space-y-1">
@@ -454,7 +458,7 @@ export function WatchWorkspace({
                         <button
                           type="button"
                           aria-label={
-                            isDone
+                            isClosed
                               ? isEn
                                 ? `Reopen ${goal.title}`
                                 : `恢复关注 ${goal.title}`
@@ -464,21 +468,21 @@ export function WatchWorkspace({
                           }
                           onClick={() =>
                             void onPatchGoal(goal.id, {
-                              status: isDone ? 'active' : 'done',
+                              status: isClosed ? 'active' : 'done',
                             })
                           }
                           className="mt-0.5 flex items-center justify-center rounded-md shrink-0 cursor-pointer border transition-colors"
                           style={{
                             width: 20,
                             height: 20,
-                            borderColor: isDone
+                            borderColor: isClosed
                               ? 'var(--ailora-accent-indigo)'
                               : 'var(--ailora-border-strong)',
-                            background: isDone ? 'var(--ailora-accent-indigo)' : 'transparent',
+                            background: isClosed ? 'var(--ailora-accent-indigo)' : 'transparent',
                             color: '#ffffff',
                           }}
                         >
-                          {isDone ? <Check size={12} weight="bold" aria-hidden="true" /> : null}
+                          {isClosed ? <Check size={12} weight="bold" aria-hidden="true" /> : null}
                         </button>
 
                         {/* Clean Borderless Clickable Title + One-Line Summary */}
@@ -489,15 +493,49 @@ export function WatchWorkspace({
                           style={{ color: 'var(--ailora-text-primary)' }}
                         >
                           <div
-                            className="text-[14.5px] font-medium leading-snug"
+                            className="text-[14.5px] font-medium leading-snug flex items-center gap-1.5 flex-wrap"
                             style={{
                               textDecoration: isDone ? 'line-through' : 'none',
-                              color: isDone
+                              color: isClosed
                                 ? 'var(--ailora-text-muted)'
                                 : 'var(--ailora-text-primary)',
                             }}
                           >
-                            {goal.title}
+                            <span>{goal.title}</span>
+                            {isArchived ? (
+                              <span
+                                className="rounded-full px-1.5 py-0.5 text-[10px] font-normal"
+                                style={{
+                                  background: 'var(--ailora-surface-subtle)',
+                                  color: 'var(--ailora-text-muted)',
+                                }}
+                              >
+                                {isEn ? 'Archived' : '已归档'}
+                              </span>
+                            ) : null}
+                            {goal.current_state &&
+                            goal.current_state.attention !== 'none' &&
+                            !isClosed ? (
+                              <span
+                                className="rounded-full px-1.5 py-0.5 text-[10px] font-normal"
+                                style={{
+                                  background: 'var(--ailora-surface-elevated)',
+                                  border: '1px solid var(--ailora-border-subtle)',
+                                  color:
+                                    goal.current_state.attention === 'needs_action'
+                                      ? 'var(--ailora-accent-amber)'
+                                      : 'var(--ailora-accent-sage)',
+                                }}
+                              >
+                                {isEn
+                                  ? goal.current_state.attention === 'needs_action'
+                                    ? 'Needs you'
+                                    : 'New update'
+                                  : goal.current_state.attention === 'needs_action'
+                                    ? '需要你行动'
+                                    : '有新信息'}
+                              </span>
+                            ) : null}
                           </div>
                           {goal.subtitle || subCount > 0 ? (
                             <div
@@ -578,20 +616,52 @@ export function WatchWorkspace({
                                 <span>{copy.branchRename}</span>
                               </button>
 
-                              <button
-                                type="button"
-                                role="menuitem"
-                                onClick={() => {
-                                  setOpenMenuId(null);
-                                  setQuickSubgoalParentId(goal.id);
-                                  setQuickSubgoalTitle('');
-                                }}
-                                className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
-                                style={{ color: 'var(--ailora-text-primary)' }}
-                              >
-                                <ListPlus size={13} aria-hidden="true" />
-                                <span>{isEn ? 'Add sub-goal' : '新增子目标'}</span>
-                              </button>
+                              {!isClosed ? (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    setQuickSubgoalParentId(goal.id);
+                                    setQuickSubgoalTitle('');
+                                  }}
+                                  className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
+                                  style={{ color: 'var(--ailora-text-primary)' }}
+                                >
+                                  <ListPlus size={13} aria-hidden="true" />
+                                  <span>{isEn ? 'Add sub-goal' : '新增子目标'}</span>
+                                </button>
+                              ) : null}
+
+                              {!isArchived ? (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    void onPatchGoal(goal.id, {
+                                      status: isDone ? 'active' : 'done',
+                                    });
+                                  }}
+                                  className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
+                                  style={{ color: 'var(--ailora-text-primary)' }}
+                                >
+                                  {isDone ? (
+                                    <RotateCcw size={13} aria-hidden="true" />
+                                  ) : (
+                                    <Check size={13} aria-hidden="true" />
+                                  )}
+                                  <span>
+                                    {isDone
+                                      ? isEn
+                                        ? 'Resume watching'
+                                        : '恢复追踪'
+                                      : isEn
+                                        ? 'Mark done'
+                                        : '标为已完成'}
+                                  </span>
+                                </button>
+                              ) : null}
 
                               <button
                                 type="button"
@@ -599,25 +669,21 @@ export function WatchWorkspace({
                                 onClick={() => {
                                   setOpenMenuId(null);
                                   void onPatchGoal(goal.id, {
-                                    status: isDone ? 'active' : 'done',
+                                    status: isArchived ? 'active' : 'archived',
                                   });
                                 }}
                                 className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
                                 style={{ color: 'var(--ailora-text-primary)' }}
                               >
-                                {isDone ? (
-                                  <RotateCcw size={13} aria-hidden="true" />
-                                ) : (
-                                  <Check size={13} aria-hidden="true" />
-                                )}
+                                <ListPlus size={13} aria-hidden="true" />
                                 <span>
-                                  {isDone
+                                  {isArchived
                                     ? isEn
-                                      ? 'Resume watching'
-                                      : '恢复追踪'
+                                      ? 'Unarchive'
+                                      : '取消归档'
                                     : isEn
-                                      ? 'Mark done'
-                                      : '标为已完成'}
+                                      ? 'Archive'
+                                      : '归档'}
                                 </span>
                               </button>
 
@@ -871,6 +937,148 @@ export function WatchWorkspace({
                 </section>
               ) : null}
 
+              {detailData.current_state ? (
+                <section
+                  aria-label={isEn ? 'Current state' : '当前状态'}
+                  className="rounded-2xl p-4 space-y-2"
+                  style={{
+                    background: 'var(--ailora-surface-elevated)',
+                    border: '1px solid var(--ailora-border-subtle)',
+                  }}
+                >
+                  <div className="flex items-center flex-wrap gap-1.5 text-xs">
+                    <span className="font-medium" style={{ color: 'var(--ailora-text-primary)' }}>
+                      {isEn ? 'Now: ' : '当前：'}
+                      {isEn ? detailData.current_state.label_en : detailData.current_state.label_zh}
+                    </span>
+                    <span
+                      className="rounded-full px-2 py-0.5 text-[10px]"
+                      style={{
+                        background: 'var(--ailora-surface-paper)',
+                        color:
+                          detailData.current_state.attention === 'needs_action'
+                            ? 'var(--ailora-accent-amber)'
+                            : detailData.current_state.attention === 'new_information'
+                              ? 'var(--ailora-accent-sage)'
+                              : 'var(--ailora-text-muted)',
+                      }}
+                    >
+                      {detailData.current_state.attention === 'needs_action'
+                        ? isEn
+                          ? 'Needs your action'
+                          : '需要你行动'
+                        : detailData.current_state.attention === 'new_information'
+                          ? isEn
+                            ? 'New information'
+                            : '有新信息'
+                          : isEn
+                            ? 'Nothing needed'
+                            : '无需关注'}
+                    </span>
+                    {detailData.goal.kind === 'tracker' ? (
+                      <span className="text-[10px]" style={{ color: 'var(--ailora-text-muted)' }}>
+                        {isEn ? 'Tracker' : '追踪项'}
+                      </span>
+                    ) : null}
+                  </div>
+                  <p
+                    className="text-xs m-0 leading-relaxed"
+                    style={{ color: 'var(--ailora-text-secondary)' }}
+                  >
+                    {isEn ? detailData.current_state.reason_en : detailData.current_state.reason_zh}
+                  </p>
+                  <p className="text-[11px] m-0" style={{ color: 'var(--ailora-text-muted)' }}>
+                    {isEn
+                      ? 'Summarized when this panel is opened — not real-time polling. It refreshes on the next scheduled run.'
+                      : '状态在打开这一页时汇总，不是实时刷新；下一次约定到点后会自动更新。'}
+                  </p>
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const g = detailData.goal;
+                        setDetailGoalId(null);
+                        onDiscussInChat(
+                          isEn
+                            ? `Help me break "${g.title}" into a few concrete sub-goals: `
+                            : `帮我给「${g.title}」拆几个可以逐项推进的子目标：`,
+                        );
+                      }}
+                      className="rounded-full px-2.5 py-1 text-[11px] border cursor-pointer"
+                      style={{
+                        background: 'var(--ailora-surface-paper)',
+                        borderColor: 'var(--ailora-border-subtle)',
+                        color: 'var(--ailora-text-primary)',
+                      }}
+                    >
+                      {isEn ? 'Plan sub-goals in chat' : '一起拆子目标'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const g = detailData.goal;
+                        setDetailGoalId(null);
+                        onDiscussInChat(
+                          isEn
+                            ? `Help me add a scheduled routine to "${g.title}": `
+                            : `帮我给「${g.title}」加一个定时约定：`,
+                        );
+                      }}
+                      className="rounded-full px-2.5 py-1 text-[11px] border cursor-pointer"
+                      style={{
+                        background: 'var(--ailora-surface-paper)',
+                        borderColor: 'var(--ailora-border-subtle)',
+                        color: 'var(--ailora-text-primary)',
+                      }}
+                    >
+                      {isEn ? 'Add routine in chat' : '一起定约定'}
+                    </button>
+                    {detailData.goal.status !== 'done' ? (
+                      <button
+                        type="button"
+                        onClick={() => void onPatchGoal(detailData.goal.id, { status: 'done' })}
+                        className="rounded-full px-2.5 py-1 text-[11px] border cursor-pointer"
+                        style={{
+                          background: 'var(--ailora-surface-paper)',
+                          borderColor: 'var(--ailora-border-subtle)',
+                          color: 'var(--ailora-text-primary)',
+                        }}
+                      >
+                        {isEn ? 'Mark done' : '标为已完成'}
+                      </button>
+                    ) : null}
+                    {detailData.goal.status === 'active' ? (
+                      <button
+                        type="button"
+                        onClick={() => void onPatchGoal(detailData.goal.id, { status: 'archived' })}
+                        className="rounded-full px-2.5 py-1 text-[11px] border cursor-pointer"
+                        style={{
+                          background: 'var(--ailora-surface-paper)',
+                          borderColor: 'var(--ailora-border-subtle)',
+                          color: 'var(--ailora-text-primary)',
+                        }}
+                      >
+                        {isEn ? 'Archive' : '归档'}
+                      </button>
+                    ) : null}
+                    {detailData.goal.status !== 'active' ? (
+                      <button
+                        type="button"
+                        onClick={() => void onPatchGoal(detailData.goal.id, { status: 'active' })}
+                        className="rounded-full px-2.5 py-1 text-[11px] border cursor-pointer"
+                        style={{
+                          background: 'var(--ailora-surface-paper)',
+                          borderColor: 'var(--ailora-border-subtle)',
+                          color: 'var(--ailora-text-primary)',
+                        }}
+                      >
+                        {isEn ? 'Reopen' : '恢复追踪'}
+                      </button>
+                    ) : null}
+                  </div>
+                </section>
+              ) : null}
+
               {/* Subgoals */}
               <section className="space-y-2">
                 <div className="text-xs font-medium" style={{ color: 'var(--ailora-text-muted)' }}>
@@ -1068,10 +1276,10 @@ export function WatchWorkspace({
                 </form>
               </section>
 
-              {/* Activity / Run history */}
+              {/* Activity timeline: runs + deliverables + apps */}
               <section className="space-y-2">
                 <div className="text-xs font-medium" style={{ color: 'var(--ailora-text-muted)' }}>
-                  {isEn ? 'Recent activity' : '最近运行'}
+                  {isEn ? 'Recent activity' : '最近动态'}
                 </div>
                 {detailData.activity.length === 0 ? (
                   <p className="text-xs px-1 m-0" style={{ color: 'var(--ailora-text-muted)' }}>
@@ -1082,11 +1290,25 @@ export function WatchWorkspace({
                 ) : (
                   <ul className="space-y-1.5 list-none p-0 m-0">
                     {detailData.activity.map((item) => {
-                      const meta = activityStatusMeta(item.status);
+                      const isOutput = item.kind === 'deliverable' || item.kind === 'board';
+                      const meta = isOutput
+                        ? {
+                            dot: 'var(--ailora-accent-sage)',
+                            label:
+                              item.kind === 'board'
+                                ? isEn
+                                  ? 'App'
+                                  : '应用'
+                                : isEn
+                                  ? 'Deliverable'
+                                  : '成果',
+                          }
+                        : activityStatusMeta(item.status);
                       const runId = item.run_id ?? item.id;
                       const heading = item.routine_title || item.title || item.summary;
-                      const sourceLabel =
-                        item.trigger_source === 'manual'
+                      const sourceLabel = isOutput
+                        ? item.summary
+                        : item.trigger_source === 'manual'
                           ? isEn
                             ? 'manual'
                             : '手动触发'
@@ -1097,7 +1319,9 @@ export function WatchWorkspace({
                         <li key={item.id}>
                           <button
                             type="button"
-                            onClick={() => onInspectRun?.(runId)}
+                            onClick={() => {
+                              if (item.run_id) onInspectRun?.(runId);
+                            }}
                             aria-label={isEn ? `Open run ${heading}` : `查看运行 ${heading}`}
                             className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs border-0 cursor-pointer transition-colors"
                             style={{ background: 'var(--ailora-surface-elevated)' }}
@@ -1124,7 +1348,7 @@ export function WatchWorkspace({
                                 </span>
                               </span>
                             </span>
-                            {onInspectRun ? (
+                            {onInspectRun && item.run_id ? (
                               <ChevronRight
                                 size={14}
                                 aria-hidden="true"

@@ -63,7 +63,10 @@ export interface ChatStreamProps {
     approvalId: string,
     decision: 'approved' | 'denied',
     scope: 'once' | 'run',
-    options?: { readonly rememberForRoutine?: boolean | undefined },
+    options?: {
+      readonly rememberForRoutine?: boolean | undefined;
+      readonly rememberScope?: boolean | undefined;
+    },
   ) => void;
   readonly onSelectThemeFromSlip: (messageId: string, themeId: ThemeId) => void;
   readonly onDecideProposalSlip?: (
@@ -499,6 +502,32 @@ function isSafeHttpOrRelativeUrl(raw: string | undefined): string | null {
     return null;
   }
   return null;
+}
+
+function describeApprovalScope(
+  connector: string,
+  useCase: string | undefined,
+  isEn: boolean,
+): string {
+  const key = `${connector} ${useCase ?? ''}`.toLowerCase();
+  if (key.includes('payment') || key.includes('purchase')) return isEn ? 'Payment' : '付款';
+  if (key.includes('delete') || key.includes('destroy') || key.includes('trash')) {
+    return isEn ? 'Delete' : '删除内容';
+  }
+  if (key.includes('email') || key.includes('send') || key.includes('message')) {
+    return isEn ? 'Sending a message' : '对外发送';
+  }
+  if (key.includes('browser')) return isEn ? 'Browser action' : '浏览器操作';
+  if (key.includes('search')) return isEn ? 'Web search' : '网页搜索';
+  if (key.includes('fetch') || key.includes('http') || key.includes('web')) {
+    return isEn ? 'Reading a webpage' : '读取网页';
+  }
+  if (key.includes('mcp')) return isEn ? 'External tool' : '调用外部工具';
+  if (key.includes('github')) return isEn ? 'GitHub' : 'GitHub';
+  if (key.includes('sandbox') || key.includes('shell')) {
+    return isEn ? 'Running a task command' : '运行任务命令';
+  }
+  return isEn ? 'External action' : '外部操作';
 }
 
 function formatCompactBytes(bytes: number | undefined): string {
@@ -1948,11 +1977,13 @@ export function ChatStream({
                   <div className="slip-detail-list">
                     {slip.connector ? (
                       <div className="slip-detail-row">
-                        <span className="slip-detail-label">{isEn ? 'Action' : '事项'}</span>
-                        <span className="slip-detail-value">{slip.connector}</span>
+                        <span className="slip-detail-label">{isEn ? 'Scope' : '范围'}</span>
+                        <span className="slip-detail-value">
+                          {describeApprovalScope(slip.connector, slip.use_case, isEn)}
+                        </span>
                       </div>
                     ) : null}
-                    {slip.destination ? (
+                    {slip.destination && !/^tasks\//.test(slip.destination.trim()) ? (
                       <div className="slip-detail-row">
                         <span className="slip-detail-label">{isEn ? 'Target' : '去处'}</span>
                         <span className="slip-detail-value">{slip.destination}</span>
@@ -1974,7 +2005,20 @@ export function ChatStream({
                 >
                   {copy.approveOnce}
                 </button>
-                {slip.allow_remember ? (
+                {slip.allow_scope_grant && !slip.allow_remember ? (
+                  <button
+                    type="button"
+                    className="slip-btn slip-btn-secondary"
+                    onClick={() => {
+                      dismissSoon(msg.id);
+                      onApproveSlip(msg.id, slip.approval_id!, 'approved', 'once', {
+                        rememberScope: true,
+                      });
+                    }}
+                  >
+                    {isEn ? 'Allow this scope from now on' : '以后同范围都准许'}
+                  </button>
+                ) : slip.allow_remember ? (
                   <button
                     type="button"
                     className="slip-btn slip-btn-secondary"
@@ -1986,17 +2030,6 @@ export function ChatStream({
                     }}
                   >
                     {isEn ? 'Allow this scope from now on' : '以后同范围都准许'}
-                  </button>
-                ) : slip.risk_tier !== 'high' ? (
-                  <button
-                    type="button"
-                    className="slip-btn slip-btn-secondary"
-                    onClick={() => {
-                      dismissSoon(msg.id);
-                      onApproveSlip(msg.id, slip.approval_id!, 'approved', 'run');
-                    }}
-                  >
-                    {copy.approveRun}
                   </button>
                 ) : null}
                 <button

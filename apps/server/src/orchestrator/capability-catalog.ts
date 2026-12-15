@@ -68,7 +68,7 @@ function baseEntries(db: DatabaseSync, policyStore: PolicyStore): CatalogEntry[]
         '',
         '- Providers: `server-headless`, `extension-tab`, `mobile-viewer`, `local-headed`.',
         '- Actions: `inspect_url`, `smoke_test_html`, `navigate`, `snapshot`, `click`, `type`, `scroll`, `screenshot`, `takeover`, `handback`, `close`.',
-        '- HTML verification (`smoke_test_html`) runs on a transient BrowserBroker CDP page and fails closed with `verifiable: false` when no managed browser is available.',
+        '- HTML verification (`smoke_test_html`) runs on a transient BrowserBroker CDP page. When the managed browser/sidecar is unavailable, a CSP-safe parseable self-contained app passes the deterministic static floor with `smokeTestedInBrowser: false` and an explicit warning; real errors reported by a running browser still fail verification.',
         '- Live session cards stay alive when dismissed; only `停止` closes the session.',
         '- CAPTCHA/login pauses for user takeover; purchases require a range-bound pre-approval plus a fresh `once` approval.',
         '- Downloads are validated into `tasks/<run-id>/quarantine/`; 429 is a hard stop.',

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /* global document, window, PointerEvent */
 /**
- * Ailora Fixed Real-Model Agent Acceptance Flow (A01–A16, one continuous session).
+ * Ailora Fixed Real-Model Agent Acceptance Flow (A01–A17, one continuous session).
  *
  * Boots an isolated Ailora server with a REAL model provider, runs the fixed,
  * non-trivial long-term real-user scenario flow continuously in one day/session
@@ -953,6 +953,7 @@ async function main() {
   const uiAudit = {
     footprints: [],
     requests: [],
+    run_alerts: [],
     personality: [],
     commitments: [],
     runs_audited: 0,
@@ -1554,6 +1555,28 @@ async function main() {
       const appRun = newRuns[0];
       const runId = String(appRun?.id ?? '');
       if (!runId) throw new Error('No worker run recorded for app generation');
+      const appRunApprovals = dbQuery(dbPath, 'SELECT id, status FROM approvals WHERE run_id = ?', [
+        runId,
+      ]);
+      if (appRunApprovals.length > 0) {
+        throw new Error(
+          `Simple app creation unexpectedly required approval: ${JSON.stringify(appRunApprovals)}`,
+        );
+      }
+      const lastAppBubbleText = await page
+        .locator('#chatScroll .bubble-row[data-role="ailora"] .bubble-paper')
+        .last()
+        .innerText()
+        .catch(() => '');
+      if (
+        /浏览器校验暂时不可用|browser sidecar|\bsidecar\b|ERR_[A-Z_]+|Traceback|worker/i.test(
+          lastAppBubbleText,
+        )
+      ) {
+        throw new Error(
+          `Raw worker/verification error leaked into chat: ${lastAppBubbleText.slice(0, 240)}`,
+        );
+      }
       const steps = dbQuery(
         dbPath,
         'SELECT capability, name, status FROM run_steps WHERE run_id = ? ORDER BY step_index ASC',
@@ -1976,6 +1999,21 @@ async function main() {
       if (!/活动|起身|提醒/.test(recentText)) {
         throw new Error('Triggered reminder did not deliver a readable reminder message');
       }
+      const reminderRunRow = dbQuery(
+        dbPath,
+        'SELECT id FROM runs WHERE routine_id = ? ORDER BY created_at DESC LIMIT 1',
+        [oneShot.id],
+      )[0];
+      const reminderHandoff = reminderRunRow
+        ? dbQuery(dbPath, 'SELECT decision, delivery_status FROM run_handoffs WHERE run_id = ?', [
+            reminderRunRow.id,
+          ])[0]
+        : null;
+      if (!reminderHandoff || reminderHandoff.decision !== 'send') {
+        throw new Error(
+          `Triggered reminder did not pass through unified handoff gate: ${JSON.stringify(reminderHandoff)}`,
+        );
+      }
       await shot('A07-01-reminder-delivered.png');
 
       // Recurring reminder with an exact local cron expression.
@@ -2202,6 +2240,11 @@ async function main() {
           .filter({ hasText: /example\.com|网页|读取|http/i })
           .last();
         await approvalSlip.waitFor({ state: 'visible', timeout: 8000 });
+        const approvalSlipText = await approvalSlip.innerText();
+        assertHumanText('A09 approval slip', approvalSlipText);
+        if (!approvalSlipText.includes('以后同范围都准许')) {
+          throw new Error('Approval slip missing capability-scope "以后同范围都准许" option');
+        }
         await approvalSlip.scrollIntoViewIfNeeded();
         await page.waitForTimeout(350);
         await shot('A09-01-approval-slip.png');
@@ -2257,6 +2300,12 @@ async function main() {
         }
         if (runAfter?.status !== 'cancelled') {
           throw new Error(`Denied run expected cancelled, got ${JSON.stringify(runAfter)}`);
+        }
+        const grantsAfterDeny = (await apiGet(page, '/api/capability-grants')).body?.items ?? [];
+        if (grantsAfterDeny.length !== 0) {
+          throw new Error(
+            `Denying approval must not create capability grants: ${JSON.stringify(grantsAfterDeny)}`,
+          );
         }
         await shot('A09-03-after-approval-denied.png');
         return {
@@ -2646,7 +2695,10 @@ async function main() {
       if (!detailText.includes(createdRoutine.title)) {
         throw new Error(`Goal detail does not show linked routine "${createdRoutine.title}"`);
       }
-      if (!detailText.includes('下次') || !detailText.includes('最近运行')) {
+      if (
+        !detailText.includes('下次') ||
+        (!detailText.includes('最近动态') && !detailText.includes('最近运行'))
+      ) {
         throw new Error('Goal detail missing derived next-run or activity section');
       }
       if (!detailText.includes('还没有运行记录') && !detailText.includes('第一次')) {
@@ -2923,6 +2975,17 @@ async function main() {
         if (goalStatus === 'done') break;
       }
       if (goalStatus !== 'done') throw new Error('Marking Watch goal done did not persist');
+      const routinesAfterGoalDone = (await apiGet(page, '/api/routines')).body?.routines ?? [];
+      const stillEnabledLinked = routinesAfterGoalDone.filter(
+        (r) => r.goal_id === createdGoal.id && r.enabled !== 0,
+      );
+      if (stillEnabledLinked.length > 0) {
+        throw new Error(
+          `Completing a Watch goal left linked routines enabled: ${JSON.stringify(
+            stillEnabledLinked.map((r) => [r.id, r.title, r.enabled]),
+          )}`,
+        );
+      }
       const completedToggle = watchSurface.getByRole('button', { name: /已完成 \(1\)/ });
       await completedToggle.waitFor({ state: 'visible', timeout: 5000 });
       await completedToggle.click();
@@ -3273,6 +3336,12 @@ async function main() {
       if (securityText.includes('隔离运行') || securityText.includes('cred://')) {
         throw new Error('Security tab leaked internal sandbox/handle text');
       }
+      if (!securityText.includes('已允许的能力')) {
+        throw new Error('Security tab missing capability switches section');
+      }
+      if (/长期放行|已记住的放行|运行命令/.test(securityText)) {
+        throw new Error('Security tab still renders legacy approval history or raw command rows');
+      }
       const webSwitch = settings.getByRole('switch', { name: /自动读网页/ });
       await webSwitch.click();
       await settings.getByText(/关闭自动读网页/).waitFor({ state: 'visible', timeout: 4000 });
@@ -3441,6 +3510,210 @@ async function main() {
       }
     });
 
+    // A17: Capability Q&A stability, capability-scope settings, honest attention endpoints,
+    // and archived/deleted Watch goal lifecycle through real UI + API.
+    await recordScenario('A17', '能力问答稳定 · 能力开关设置 · 归档与删除生命周期', async () => {
+      await page.setViewportSize({ width: 1360, height: 860 });
+      await ensureDialogueView(page);
+
+      // Capability question: exactly one new Ailora bubble, no post-settle flash/replacement,
+      // human wording, and no raw failure text.
+      const beforeCapability = await messageStats(page);
+      await sendChat(page, '你能干什么？请用自然、简短的话告诉我。');
+      await waitForSettled(page, budget, {
+        minAilora: beforeCapability.ailoraCount + 1,
+        timeoutMs: opts.timeoutMs,
+      });
+      const afterCapability = await messageStats(page);
+      if (afterCapability.ailoraCount !== beforeCapability.ailoraCount + 1) {
+        throw new Error(
+          `Capability question should add exactly one Ailora reply: before=${beforeCapability.ailoraCount} after=${afterCapability.ailoraCount}`,
+        );
+      }
+      const readLastBubble = () =>
+        page.evaluate(() => {
+          const rows = Array.from(
+            document.querySelectorAll('#chatScroll .bubble-row[data-role="ailora"]'),
+          );
+          const last = rows.at(-1);
+          return {
+            count: rows.length,
+            id: last?.getAttribute('data-message-id') ?? '',
+            text: (last?.querySelector('.bubble-paper')?.innerText ?? '').trim(),
+          };
+        });
+      const capabilityFirst = await readLastBubble();
+      await page.waitForTimeout(1800);
+      const capabilitySecond = await readLastBubble();
+      if (
+        capabilityFirst.id !== capabilitySecond.id ||
+        capabilityFirst.text !== capabilitySecond.text ||
+        capabilityFirst.count !== capabilitySecond.count
+      ) {
+        throw new Error(
+          `Capability reply flashed or changed after settle: ${JSON.stringify({
+            first: { id: capabilityFirst.id, len: capabilityFirst.text.length },
+            second: { id: capabilitySecond.id, len: capabilitySecond.text.length },
+          })}`,
+        );
+      }
+      assertHumanText('A17 capability reply', capabilitySecond.text);
+      if (
+        /浏览器校验暂时不可用|browser sidecar|ERR_[A-Z_]+|Traceback|\bworker\b/i.test(
+          capabilitySecond.text,
+        )
+      ) {
+        throw new Error(
+          `Capability reply leaked internal failure wording: ${capabilitySecond.text.slice(0, 200)}`,
+        );
+      }
+      await shot('A17-01-capability-reply.png');
+
+      // Settings Security: capability switches only; no legacy approval history / command rows.
+      await page.locator('button[aria-label="设置"]').click();
+      const settings = page.locator('dialog.ailora-dialog-settings[open]');
+      await settings.waitFor({ state: 'visible', timeout: 8000 });
+      await settings.getByRole('tab', { name: /凭据|Security/ }).click();
+      await settings.getByText('已允许的能力').waitFor({ state: 'visible', timeout: 5000 });
+      const securityText = await settings.innerText();
+      if (/长期放行|已记住的放行|运行命令/.test(securityText)) {
+        throw new Error('Security tab rendered legacy approval history or duplicated command rows');
+      }
+      const grantsRes = await apiGet(page, '/api/capability-grants');
+      if (!Array.isArray(grantsRes.body?.items)) {
+        throw new Error(`Capability grants endpoint malformed: ${grantsRes.text.slice(0, 200)}`);
+      }
+      await shot('A17-02-settings-capability-switches.png');
+      await settings.locator('button[aria-label="收合"]').click();
+      await page.waitForTimeout(250);
+
+      // Attention capsule/digest/look-candidates expose honest non-pushing data shapes.
+      const capsule = await apiGet(page, '/api/attention/capsule');
+      if (
+        !Array.isArray(capsule.body?.capsule_items) ||
+        !Array.isArray(capsule.body?.digest_items)
+      ) {
+        throw new Error(`Attention capsule malformed: ${capsule.text.slice(0, 240)}`);
+      }
+      const digest = await apiGet(page, '/api/attention/digest');
+      if (!Array.isArray(digest.body?.items)) {
+        throw new Error(`Attention digest malformed: ${digest.text.slice(0, 240)}`);
+      }
+      const look = await apiGet(page, '/api/attention/look-candidates');
+      if (look.status !== 200 || !('latest' in (look.body ?? {}))) {
+        throw new Error(`Look candidates endpoint malformed: ${look.text.slice(0, 240)}`);
+      }
+
+      // Archive/unarchive via real Watch UI; deleting a goal pauses + detaches routines.
+      const archivedGoal = await apiSend(page, 'POST', '/api/goals', {
+        title: 'A17 归档验收目标',
+        subtitle: '验证归档可达与取消归档',
+      });
+      if (archivedGoal.status !== 201) {
+        throw new Error(`A17 goal create failed: ${archivedGoal.status} ${archivedGoal.text}`);
+      }
+      const archivedGoalId = String(archivedGoal.body.id);
+      const archivedRoutine = await apiSend(page, 'POST', '/api/routines', {
+        title: 'A17 归档自动提醒',
+        cron_expr: '0 9 * * *',
+        kind: 'agent',
+        goal_id: archivedGoalId,
+      });
+      if (archivedRoutine.status !== 201) {
+        throw new Error(
+          `A17 routine create failed: ${archivedRoutine.status} ${archivedRoutine.text}`,
+        );
+      }
+      const archivedRoutineId = String(archivedRoutine.body.id);
+      const archiveRes = await apiSend(page, 'PATCH', `/api/goals/${archivedGoalId}`, {
+        status: 'archived',
+      });
+      if (
+        archiveRes.status !== 200 ||
+        archiveRes.body?.status !== 'archived' ||
+        !(archiveRes.body?.paused_routine_ids ?? []).includes(archivedRoutineId)
+      ) {
+        throw new Error(`A17 archive did not pause routine: ${archiveRes.text.slice(0, 240)}`);
+      }
+      const routinesAfterArchive = (await apiGet(page, '/api/routines')).body?.routines ?? [];
+      if (routinesAfterArchive.find((r) => r.id === archivedRoutineId)?.enabled !== 0) {
+        throw new Error('A17 archived goal routine stayed enabled');
+      }
+
+      await ensureRibbonOpen(page);
+      await page.locator('nav.bookmark-ribbon button[aria-label="关注"]').click();
+      const watchSurface = page.locator('.workspace-surface');
+      await watchSurface.waitFor({ state: 'visible', timeout: 8000 });
+      await page.waitForTimeout(350);
+      if ((await watchSurface.getByText('A17 归档验收目标').count()) === 0) {
+        const completedToggle = watchSurface
+          .getByRole('button', { name: /已完成|Completed/ })
+          .first();
+        await completedToggle.waitFor({ state: 'visible', timeout: 5000 });
+        await completedToggle.click();
+      }
+      await watchSurface.getByText('A17 归档验收目标').waitFor({ state: 'visible', timeout: 5000 });
+      if ((await watchSurface.getByText('已归档', { exact: true }).count()) === 0) {
+        throw new Error('Archived goal badge missing from Completed/Archived view');
+      }
+      await shot('A17-03-watch-archived-view.png');
+      const archivedRow = watchSurface
+        .locator('li')
+        .filter({ hasText: 'A17 归档验收目标' })
+        .first();
+      await archivedRow.getByRole('button', { name: /更多操作|More options/ }).click();
+      const unarchiveItem = page.getByRole('menuitem', { name: /取消归档|Unarchive/ });
+      await unarchiveItem.waitFor({ state: 'visible', timeout: 5000 });
+      await unarchiveItem.click();
+      let unarchivedStatus = '';
+      for (let i = 0; i < 20; i += 1) {
+        await page.waitForTimeout(250);
+        const goalsNow = (await apiGet(page, '/api/goals')).body?.items ?? [];
+        unarchivedStatus = goalsNow.find((g) => g.id === archivedGoalId)?.status ?? '';
+        if (unarchivedStatus === 'active') break;
+      }
+      if (unarchivedStatus !== 'active') {
+        throw new Error(`A17 unarchive did not reactivate goal: ${unarchivedStatus}`);
+      }
+
+      const deleteGoal = await apiSend(page, 'POST', '/api/goals', { title: 'A17 待删除目标' });
+      const deleteGoalId = String(deleteGoal.body?.id ?? '');
+      if (!deleteGoalId) throw new Error('A17 delete target goal create failed');
+      const deleteRoutine = await apiSend(page, 'POST', '/api/routines', {
+        title: 'A17 删除目标约定',
+        cron_expr: '0 9 * * *',
+        kind: 'agent',
+        goal_id: deleteGoalId,
+      });
+      const deleteRoutineId = String(deleteRoutine.body?.id ?? '');
+      if (!deleteRoutineId) throw new Error('A17 delete target routine create failed');
+      const deleteRes = await apiSend(page, 'DELETE', `/api/goals/${deleteGoalId}`);
+      if (
+        deleteRes.status !== 200 ||
+        !(deleteRes.body?.paused_routine_ids ?? []).includes(deleteRoutineId)
+      ) {
+        throw new Error(`A17 delete did not pause routine: ${deleteRes.text.slice(0, 240)}`);
+      }
+      const routinesAfterDelete = (await apiGet(page, '/api/routines')).body?.routines ?? [];
+      const detached = routinesAfterDelete.find((r) => r.id === deleteRoutineId);
+      if (!detached || detached.enabled !== 0 || detached.goal_id !== null) {
+        throw new Error(
+          `A17 deleted goal routine still attached/enabled: ${JSON.stringify(detached)}`,
+        );
+      }
+      // Cleanup the temporary reactivated goal so A16 audits only intended flow data.
+      await apiSend(page, 'DELETE', `/api/goals/${archivedGoalId}`);
+      await ensureDialogueView(page);
+      return {
+        capabilityReplyChars: capabilitySecond.text.length,
+        capabilityBubbleStable: true,
+        capabilityGrants: Array.isArray(grantsRes.body?.items) ? grantsRes.body.items.length : 0,
+        capsuleKeys: Object.keys(capsule.body ?? {}),
+        archivedAndUnarchived: true,
+        deletedGoalPausedRoutine: true,
+      };
+    });
+
     // A16: Full backend data-flow audit + click every footprint/request/self record + final UI audit
     await recordScenario('A16', '全量后台审计 · 足迹/请示/自述逐项点开验收', async () => {
       budget.check();
@@ -3461,6 +3734,8 @@ async function main() {
         'boards',
         'routines',
         'goals',
+        'capability_grants',
+        'run_handoffs',
         'claims',
         'identity_docs',
         'event_log',
@@ -3481,6 +3756,57 @@ async function main() {
         `SELECT id, title, status, current_round, max_rounds, worker_adapter, routine_id, goal_id, created_at, updated_at
          FROM runs ORDER BY created_at ASC`,
       );
+      const leakedWorkerErrors = dbQuery(
+        dbPathLocal,
+        `SELECT id FROM messages
+         WHERE role = 'ailora'
+           AND (content_json LIKE '%浏览器校验暂时不可用%'
+             OR content_json LIKE '%ERR_APPROVAL%'
+             OR content_json LIKE '%ERR_VALIDATION%'
+             OR content_json LIKE '%Traceback%'
+             OR content_json LIKE '%loop_guard%')`,
+      );
+      if (leakedWorkerErrors.length > 0) {
+        throw new Error(
+          `Raw worker/verification error text leaked into Ailora messages: ${JSON.stringify(leakedWorkerErrors)}`,
+        );
+      }
+      const leakedMarkup = {
+        messages: dbQuery(
+          dbPathLocal,
+          `SELECT id FROM messages
+           WHERE content_json LIKE '%DSML%' OR content_json LIKE '%</summary>%'`,
+        ),
+        runs: dbQuery(
+          dbPathLocal,
+          `SELECT id FROM runs
+           WHERE summary_md LIKE '%DSML%' OR summary_md LIKE '%</summary>%'`,
+        ),
+        handoffs: dbQuery(
+          dbPathLocal,
+          `SELECT id FROM run_handoffs
+           WHERE summary_md LIKE '%DSML%' OR summary_md LIKE '%</summary>%'`,
+        ),
+      };
+      if (
+        leakedMarkup.messages.length > 0 ||
+        leakedMarkup.runs.length > 0 ||
+        leakedMarkup.handoffs.length > 0
+      ) {
+        throw new Error(
+          `Provider control markup leaked into persisted flow text: ${JSON.stringify(leakedMarkup)}`,
+        );
+      }
+      const flowLoopGuardSteps = dbQuery(
+        dbPathLocal,
+        `SELECT id FROM run_steps
+         WHERE capability LIKE 'worker.loop_guard%' OR name LIKE '%陷入重复读取%'`,
+      );
+      if (flowLoopGuardSteps.length > 0) {
+        throw new Error(
+          `Real flow hit repeated-read loop guard steps: ${JSON.stringify(flowLoopGuardSteps)}`,
+        );
+      }
       const goalsRows = dbQuery(
         dbPathLocal,
         `SELECT id, parent_id, title, subtitle, status, thread_id, updated_at
@@ -4003,28 +4329,60 @@ async function main() {
         const btn = buttons.nth(i);
         const label = (await btn.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
         await btn.click();
-        const dlg = page.locator('dialog.ailora-dialog-request[open]');
-        await dlg.waitFor({ state: 'visible', timeout: 6000 });
+        // The 请示 tab mixes the approval/card ledger (request detail dialog) with lightweight
+        // run-alert nudges (which open the linked run's Footprint detail dialog by design).
+        const requestDlg = page.locator('dialog.ailora-dialog-request[open]');
+        const footprintDlg = page.locator('dialog.ailora-dialog-footprint[open]');
+        let opened = '';
+        for (let tick = 0; tick < 60; tick += 1) {
+          if ((await requestDlg.count()) > 0) {
+            opened = 'request';
+            break;
+          }
+          if ((await footprintDlg.count()) > 0) {
+            opened = 'run_alert';
+            break;
+          }
+          await page.waitForTimeout(100);
+        }
+        if (!opened) {
+          throw new Error(
+            `请示 panel entry "${label.slice(0, 80)}" opened neither request nor footprint detail`,
+          );
+        }
         await page.waitForTimeout(320);
-        const detailText = await dlg.innerText();
-        assertHumanText(`request ${i}`, detailText);
-        await shot(`request-${String(i).padStart(2, '0')}.png`);
-        uiAudit.requests.push({
-          label: label.slice(0, 120),
-          title: (
-            await dlg
-              .locator('h2')
-              .first()
-              .innerText()
-              .catch(() => '')
-          ).trim(),
-          detail_preview: detailText.slice(0, 900),
-        });
-        await dlg.locator('button[aria-label="收合"]').click();
+        if (opened === 'request') {
+          const detailText = await requestDlg.innerText();
+          assertHumanText(`request ${i}`, detailText);
+          await shot(`request-${String(i).padStart(2, '0')}.png`);
+          uiAudit.requests.push({
+            label: label.slice(0, 120),
+            title: (
+              await requestDlg
+                .locator('h2')
+                .first()
+                .innerText()
+                .catch(() => '')
+            ).trim(),
+            detail_preview: detailText.slice(0, 900),
+          });
+          await requestDlg.locator('button[aria-label="收合"]').click();
+        } else {
+          const detailText = await footprintDlg.innerText();
+          assertHumanText(`run alert ${i}`, detailText);
+          await shot(`request-alert-${String(i).padStart(2, '0')}.png`);
+          uiAudit.run_alerts.push({
+            label: label.slice(0, 120),
+            detail_preview: detailText.slice(0, 500),
+          });
+          await footprintDlg.locator('button[aria-label="收合"]').click();
+        }
         await page.waitForTimeout(220);
       }
-      if (requestList.length > 0 && uiAudit.requests.length === 0) {
-        throw new Error('No request detail entry was clicked during 请示 audit');
+      if (requestList.length > 0 && uiAudit.requests.length < requestList.length) {
+        throw new Error(
+          `Only ${uiAudit.requests.length} of ${requestList.length} request detail entries opened during 请示 audit`,
+        );
       }
       await closeCompanionPanel(page);
 
@@ -4167,6 +4525,7 @@ async function main() {
           plan_steps_clicked: uiAudit.plan_steps_clicked,
           evidence_records_expanded: uiAudit.evidence_records_expanded,
           requests_clicked: uiAudit.requests.length,
+          run_alerts_clicked: uiAudit.run_alerts.length,
           self_cards_clicked: uiAudit.personality.length,
           commitments: uiAudit.commitments.length,
         },

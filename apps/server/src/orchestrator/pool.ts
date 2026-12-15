@@ -117,32 +117,17 @@ export class ConcurrentRunPool {
             abortSignal: ac.signal,
             drainSteers: () => this.drainSteers(run.id),
           });
-          // An interrupted executor is unwinding from a pause; it must never
-          // overwrite summary or enqueue completion signals for a run that may
-          // already have been resumed by a fresh executor.
+          // Completion delivery is handled once through the unified Handoff → Attention
+          // Gate exit; the pool must not enqueue a second `attention.run_completed` signal
+          // that would linger as a permanently pending row or duplicate the notification.
+          // An interrupted executor is unwinding from a pause; it must never overwrite
+          // summary for a run that may already have been resumed by a fresh executor.
           if (!ac.signal.aborted) {
-            const latest = this.store.getRunById(run.id);
             if (outcome.summaryMd) {
               withImmediateTx(this.db, () => {
                 this.db
                   .prepare('UPDATE runs SET summary_md = ?, updated_at = ? WHERE id = ?')
                   .run(outcome.summaryMd!, new Date().toISOString(), run.id);
-              });
-            }
-            if (latest && (latest.status === 'completed' || latest.status === 'failed')) {
-              this.signalBus.enqueue({
-                lane: 'background',
-                sourceLayer: 'worker',
-                signalType: 'attention.run_completed',
-                threadId: run.thread_id,
-                runId: run.id,
-                dedupKey: `att:done:${run.id}`,
-                payload: {
-                  run_id: run.id,
-                  title: run.title,
-                  status: latest.status,
-                  summary_md: outcome.summaryMd ?? latest.summary_md ?? '',
-                },
               });
             }
           }
@@ -152,20 +137,6 @@ export class ConcurrentRunPool {
           if (!ac.signal.aborted && cur && (cur.status === 'running' || cur.status === 'queued')) {
             try {
               this.store.transitionRun(run.id, 'failed', { reason });
-              this.signalBus.enqueue({
-                lane: 'background',
-                sourceLayer: 'worker',
-                signalType: 'attention.run_completed',
-                threadId: run.thread_id,
-                runId: run.id,
-                dedupKey: `att:done:${run.id}`,
-                payload: {
-                  run_id: run.id,
-                  title: run.title,
-                  status: 'failed',
-                  summary_md: reason,
-                },
-              });
             } catch {
               // Ignore secondary transition failure if concurrent update won
             }

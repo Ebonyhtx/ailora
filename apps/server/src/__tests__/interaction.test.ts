@@ -6,7 +6,7 @@ import { serve } from '@hono/node-server';
 import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
 import { describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
-import { ApprovalGate } from '../approval/index.js';
+import { ApprovalGate, PreapprovalStore } from '../approval/index.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import {
   AuthAndPairingService,
@@ -24,6 +24,10 @@ import {
   createRoutineWithWatchGoal,
 } from '../orchestrator/index.js';
 import {
+  composeAiloraFailureReply,
+  containsInternalFailureLeak,
+} from '../interaction/run-feedback.js';
+import {
   createInteractionAgentTools,
   deriveDelegatedTitle,
   type RunControlFn,
@@ -32,8 +36,14 @@ import {
   AttentionTriageEngine,
   IdentityAndMarkdownProjector,
   MemorySteward,
+  evaluateMainPreferenceGate,
+  getLatestLookCandidates,
+  isLocalNightWindow,
+  localDreamDateKey,
+  prepareLookCandidates,
 } from '../steward/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
+import { runAttentionMaintenance } from '../main.js';
 
 function createTestServer(options: { readonly runControl?: RunControlFn | undefined } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ailora-http-'));
@@ -724,10 +734,37 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
           .prepare(
             `INSERT OR REPLACE INTO system_meta (key, value, updated_at)
              VALUES ('ui_prefs_v1', '{"font_scale":"large"}', '2026-12-13T00:00:00Z'),
-                    ('theme_id', '"midnight-study"', '2026-12-13T00:00:00Z')`,
+                    ('theme_id', '"midnight-study"', '2026-12-13T00:00:00Z'),
+                    ('approval_policy_v1', '{"web_fetch":"ask","external_message":"always_ask","payment_and_delete":"always_once"}', '2026-12-13T00:00:00Z')`,
           )
           .run();
+        const permNow = '2026-12-13T00:00:00.000Z';
+        const permFuture = '2026-12-20T00:00:00.000Z';
+        ctx.db
+          .prepare(
+            `INSERT INTO capability_grants (id, connector, destination, use_case, source_approval_id, granted_by_device_id, created_at, updated_at, revoked_at, use_count, last_used_at)
+             VALUES ('cap_reset_1', 'http', 'example.com', 'worker_web_fetch', NULL, NULL, ?, ?, NULL, 0, NULL)`,
+          )
+          .run(permNow, permNow);
+        ctx.db
+          .prepare(
+            `INSERT INTO approval_preapprovals (id, connector, destination, use_case, merchant, max_amount_usd, currency, constraints_json, expires_at, granted_by_device_id, revoked_at, created_at, routine_id, max_actions, used_count)
+             VALUES ('pre_reset_1', 'http', 'example.com', 'worker_web_fetch', NULL, NULL, 'USD', '{}', ?, NULL, NULL, ?, NULL, NULL, 0)`,
+          )
+          .run(permFuture, permNow);
+        ctx.db
+          .prepare(
+            `INSERT INTO connector_policies (connector, mode, updated_by, updated_at)
+             VALUES ('browser', 'deny', 'dev_reset', ?)`,
+          )
+          .run(permNow);
       });
+
+      // Day-0 preview reports remembered permissions; reset clears grants/preapprovals/policies.
+      const resetPreview = (await (
+        await ctx.app.request('/api/system/reset/preview', { headers })
+      ).json()) as { items: Array<{ kind: string; count: number }> };
+      expect(resetPreview.items.find((i) => i.kind === 'permissions')?.count).toBe(2);
 
       // Wipe workspace -> dry_run preview -> true restore
       const resetRes = await ctx.app.request('/api/system/reset', {
@@ -746,6 +783,18 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
           .prepare("SELECT key FROM system_meta WHERE key IN ('ui_prefs_v1', 'theme_id')")
           .all(),
       ).toHaveLength(0);
+      expect(
+        ctx.db.prepare("SELECT key FROM system_meta WHERE key = 'approval_policy_v1'").all(),
+      ).toHaveLength(0);
+      for (const table of ['capability_grants', 'approval_preapprovals', 'connector_policies']) {
+        expect(
+          (
+            ctx.db.prepare(`SELECT COUNT(*) AS cnt FROM ${table}`).get() as {
+              cnt: number;
+            }
+          ).cnt,
+        ).toBe(0);
+      }
       const memDoc = ctx.db
         .prepare("SELECT content_md FROM identity_docs WHERE doc_key = 'MEMORY.md'")
         .get() as { content_md: string };
@@ -806,16 +855,25 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         ctx.db
           .prepare('UPDATE runs SET parent_run_id = ? WHERE id = ?')
           .run(childRun.run.id, grandchildRun.run.id);
+        ctx.db
+          .prepare('UPDATE runs SET summary_md = ? WHERE id = ?')
+          .run(
+            '旧任务已完成。</summary>\n<｜｜DSML｜｜ parameter name="deliverable_paths">["a"]',
+            parentRun.run.id,
+          );
       });
 
       const runsListRes = await ctx.app.request('/api/runs', {
         headers: { authorization: `Bearer ${creds.deviceToken}` },
       });
       const runsListJson = (await runsListRes.json()) as {
-        items: Array<{ id: string; child_run_count?: number }>;
+        items: Array<{ id: string; child_run_count?: number; summary_md?: string | null }>;
       };
       expect(runsListJson.items.some((r) => r.id === childRun.run.id)).toBe(false);
       expect(runsListJson.items.find((r) => r.id === parentRun.run.id)?.child_run_count).toBe(1);
+      expect(runsListJson.items.find((r) => r.id === parentRun.run.id)?.summary_md).toBe(
+        '旧任务已完成。',
+      );
 
       const detailRes = await ctx.app.request(`/api/runs/${parentRun.run.id}`, {
         headers: { authorization: `Bearer ${creds.deviceToken}` },
@@ -1226,15 +1284,21 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(trigRes.status).toBe(201);
       const trigJson = (await trigRes.json()) as { run: { id: string; mode: string } };
       expect(trigJson.run.mode).toBe('react');
+      withImmediateTx(ctx.db, () => {
+        ctx.db
+          .prepare('UPDATE runs SET summary_md = ? WHERE id = ?')
+          .run('例行检查完成。</summary>\n<｜｜DSML｜｜ parameter name="x">["y"]', trigJson.run.id);
+      });
 
       const detailAfterTrig = await ctx.app.request(`/api/routines/${created.id}/detail`, {
         headers: { authorization: `Bearer ${creds.deviceToken}` },
       });
       const detailAfterJson = (await detailAfterTrig.json()) as {
-        history: Array<{ id: string; trigger_source: string }>;
+        history: Array<{ id: string; trigger_source: string; summary_md?: string | null }>;
       };
       expect(detailAfterJson.history).toHaveLength(1);
       expect(detailAfterJson.history[0]?.trigger_source).toBe('manual');
+      expect(detailAfterJson.history[0]?.summary_md).toBe('例行检查完成。');
 
       const delRes = await ctx.app.request(`/api/routines/${created.id}`, {
         method: 'DELETE',
@@ -3323,6 +3387,937 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       });
       expect(JSON.parse(singlePause.replyMessage!.content_json).text).toContain('先停在这儿');
       expect(ctx.runStore.requireRun(first.run.id).status).toBe('paused');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+});
+
+describe('Audit regressions (2026-12): goal lifecycle, attention unification, look candidates', () => {
+  it('pauses linked routines when a goal is done/archived/deleted, enforces one subgoal level, and aggregates outputs into the goal timeline', async () => {
+    const ctx = createTestServer();
+    try {
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'Audit Regression', platform: 'web' });
+      const headers = {
+        authorization: `Bearer ${creds.deviceToken}`,
+        'content-type': 'application/json',
+      };
+      const createGoal = async (body: Record<string, unknown>) => {
+        const res = await ctx.app.request('/api/goals', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+        });
+        return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+      };
+      const goal = await createGoal({ title: '完成一部书稿' });
+      expect(goal.status).toBe(201);
+      const goalId = String(goal.body['id']);
+
+      const sub = await createGoal({ title: '写完第一章', parent_id: goalId });
+      expect(sub.status).toBe(201);
+      const subId = String(sub.body['id']);
+      const nested = await createGoal({ title: '第三层', parent_id: subId });
+      expect(nested.status).toBe(400);
+      expect(JSON.stringify(nested.body)).toMatch(/one level/i);
+
+      const routineRes = await ctx.app.request('/api/routines', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          title: '每日写作提醒',
+          cron_expr: '0 9 * * *',
+          kind: 'agent',
+          goal_id: goalId,
+        }),
+      });
+      expect(routineRes.status).toBe(201);
+      const routine = (await routineRes.json()) as { id: string; enabled: number };
+      expect(routine.enabled).toBe(1);
+
+      const doneRes = await ctx.app.request(`/api/goals/${goalId}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ status: 'done' }),
+      });
+      expect(doneRes.status).toBe(200);
+      const doneBody = (await doneRes.json()) as {
+        status: string;
+        paused_routine_ids?: string[];
+        current_state?: { code: string; attention: string };
+      };
+      expect(doneBody.status).toBe('done');
+      expect(doneBody.paused_routine_ids).toContain(routine.id);
+      expect(doneBody.current_state?.code).toBe('done');
+      expect(
+        (
+          ctx.db.prepare('SELECT enabled FROM routines WHERE id = ?').get(routine.id) as {
+            enabled: number;
+          }
+        ).enabled,
+      ).toBe(0);
+
+      const archived = await createGoal({ title: '归档目标' });
+      const archivedId = String(archived.body['id']);
+      const archiveRes = await ctx.app.request(`/api/goals/${archivedId}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ status: 'archived' }),
+      });
+      expect(archiveRes.status).toBe(200);
+      expect(((await archiveRes.json()) as { status: string }).status).toBe('archived');
+
+      // Outputs from goal runs appear in the unified goal timeline and derive attention state.
+      const linkedGoal = await createGoal({ title: '整理读书笔记', kind: 'tracker' });
+      const linkedGoalId = String(linkedGoal.body['id']);
+      const run = ctx.runStore.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: `goal_output_${Date.now()}`,
+        trace_id: 'tr_goal_output',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '整理三篇笔记',
+        intent: 'write notes',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 4, max_cost_usd: 1, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+      });
+      ctx.db.prepare('UPDATE runs SET goal_id = ? WHERE id = ?').run(linkedGoalId, run.run.id);
+      ctx.runStore.transitionRun(run.run.id, 'running', { reason: 'test' });
+      ctx.runStore.transitionRun(run.run.id, 'completed', { reason: 'test' });
+      const nowIso = new Date().toISOString();
+      withImmediateTx(ctx.db, () => {
+        ctx.db
+          .prepare(
+            `INSERT INTO library_items (id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at)
+             VALUES ('lib_goal_out', ?, '读书笔记.md', 'markdown', 'text/markdown', 'h', 'library/x.md', 10, '[]', ?)`,
+          )
+          .run(run.run.id, nowIso);
+      });
+      // An older failed run must not keep the goal flagged as needing action after a
+      // newer run completed; only the most recent run's status drives current_state.
+      const oldFailed = ctx.runStore.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: `goal_old_failed_${Date.now()}`,
+        trace_id: 'tr_goal_old_failed',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '早先失败的一次整理',
+        intent: 'write notes',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 4, max_cost_usd: 1, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+      });
+      ctx.db
+        .prepare(
+          "UPDATE runs SET goal_id = ?, created_at = '2026-01-01T00:00:00.000Z', updated_at = '2026-01-01T00:00:00.000Z' WHERE id = ?",
+        )
+        .run(linkedGoalId, oldFailed.run.id);
+      ctx.runStore.transitionRun(oldFailed.run.id, 'running', { reason: 'test' });
+      ctx.runStore.transitionRun(oldFailed.run.id, 'failed', { reason: 'test' });
+      const detail = (await (
+        await ctx.app.request(`/api/goals/${linkedGoalId}/detail`, { headers })
+      ).json()) as {
+        activity: Array<{ kind: string; title: string }>;
+        current_state?: { code: string; attention: string };
+      };
+      expect(
+        detail.activity.some((a) => a.kind === 'deliverable' && a.title === '读书笔记.md'),
+      ).toBe(true);
+      expect(detail.current_state?.code).not.toBe('needs_action');
+      expect(detail.current_state?.attention).not.toBe('none');
+
+      // Deleting a goal pauses + detaches linked routines instead of leaving them running hidden.
+      const deleteGoal = await createGoal({ title: '准备删除的目标' });
+      const deleteGoalId = String(deleteGoal.body['id']);
+      const deleteRoutineRes = await ctx.app.request('/api/routines', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          title: '删除目标自带的约定',
+          cron_expr: '0 9 * * *',
+          kind: 'agent',
+          goal_id: deleteGoalId,
+        }),
+      });
+      const deleteRoutine = (await deleteRoutineRes.json()) as { id: string };
+      const delRes = await ctx.app.request(`/api/goals/${deleteGoalId}`, {
+        method: 'DELETE',
+        headers,
+      });
+      expect(delRes.status).toBe(200);
+      const delBody = (await delRes.json()) as { paused_routine_ids?: string[] };
+      expect(delBody.paused_routine_ids).toContain(deleteRoutine.id);
+      const afterDel = ctx.db
+        .prepare('SELECT enabled, goal_id FROM routines WHERE id = ?')
+        .get(deleteRoutine.id) as { enabled: number; goal_id: string | null };
+      expect(afterDel.enabled).toBe(0);
+      expect(afterDel.goal_id).toBeNull();
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('unifies attention budget defaults, digest/capsule exposure, duplicate signal reconciliation, look candidates and semantic preference gate', async () => {
+    const ctx = createTestServer();
+    try {
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'Attention Audit', platform: 'web' });
+      const headers = { authorization: `Bearer ${creds.deviceToken}` };
+      const triage = new AttentionTriageEngine(ctx.db);
+      const surfaces: string[] = [];
+      for (let i = 0; i < 4; i += 1) {
+        surfaces.push(
+          triage.evaluateAndEnqueue({
+            kind: 'run_alert',
+            refId: `audit_run_${i}`,
+            title: `进展 ${i}`,
+            urgency: 0.8,
+            actionability: 0.8,
+            dedupeKey: `audit:${i}`,
+            nowIso: '2026-12-14T10:00:00.000Z',
+          }).surface_target,
+        );
+      }
+      // UI default is 3 even though legacy SQLite user_state default was 12.
+      expect(surfaces).toEqual(['capsule', 'capsule', 'capsule', 'digest']);
+
+      const capsule = (await (
+        await ctx.app.request('/api/attention/capsule', { headers })
+      ).json()) as {
+        user_state?: { interruption_budget_daily: number };
+        digest_items?: Array<{ title: string }>;
+      };
+      expect(capsule.user_state?.interruption_budget_daily).toBe(3);
+      expect(capsule.digest_items?.some((d) => d.title === '进展 3')).toBe(true);
+      const digest = (await (
+        await ctx.app.request('/api/attention/digest', { headers })
+      ).json()) as {
+        items: Array<{ title: string }>;
+      };
+      expect(digest.items.some((d) => d.title === '进展 3')).toBe(true);
+
+      // A completion signal whose run already has Handoff attention must not duplicate a row.
+      const run = ctx.runStore.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'attn_dedupe_run',
+        trace_id: 'tr_attn_dedupe',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '已交付任务',
+        intent: 'done',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 4, max_cost_usd: 1, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+      });
+      ctx.runStore.transitionRun(run.run.id, 'running', { reason: 'test' });
+      ctx.runStore.transitionRun(run.run.id, 'completed', { reason: 'test' });
+      triage.evaluateAndEnqueue({
+        kind: 'run_alert',
+        refId: run.run.id,
+        title: '已交付任务',
+        urgency: 0.6,
+        actionability: 0.7,
+        dedupeKey: `handoff:${run.run.id}`,
+        nowIso: '2026-12-14T10:01:00.000Z',
+      });
+      withImmediateTx(ctx.db, () => {
+        ctx.db
+          .prepare(
+            `INSERT INTO router_signals (id, lane, source_layer, signal_type, thread_id, run_id, payload_json, status, available_at, created_at, updated_at)
+             VALUES ('sig_audit_done', 'background', 'worker', 'attention.run_completed', 'thread_main', ?, ?, 'pending', ?, ?, ?)`,
+          )
+          .run(
+            run.run.id,
+            JSON.stringify({ title: '已交付任务', status: 'completed' }),
+            '2026-12-14T10:02:00.000Z',
+            '2026-12-14T10:02:00.000Z',
+            '2026-12-14T10:02:00.000Z',
+          );
+      });
+      const reconciled = triage.reconcileRunCompletion(run.run.id, '2026-12-14T10:03:00.000Z');
+      expect(reconciled).toHaveLength(0);
+      const runAlerts = ctx.db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM attention_queue WHERE ref_id = ? AND kind = 'run_alert'",
+        )
+        .get(run.run.id) as { cnt: number };
+      expect(runAlerts.cnt).toBe(1);
+      const sigRow = ctx.db
+        .prepare("SELECT status FROM router_signals WHERE id = 'sig_audit_done'")
+        .get() as { status: string };
+      expect(sigRow.status).toBe('done');
+
+      // Handoff-owned runs (even skipped/suppressed) and child runs never get a legacy
+      // run-completed alert; reconcile marks their signals done without enqueuing.
+      const makeRun = (key: string, title: string) =>
+        ctx.runStore.spawnRun({
+          schema_version: '1.0',
+          idempotency_key: key,
+          trace_id: `tr_${key}`,
+          thread_id: 'thread_main',
+          session_key: 'ailora:web:thread_main',
+          title,
+          intent: 'done',
+          acceptance_criteria: [],
+          mode: 'react',
+          credential_scope: [],
+          constraints: { max_rounds: 4, max_cost_usd: 1, timeout_ms: 60_000, durability: 'async' },
+          input_refs: [],
+        }).run;
+      const handoffRun = makeRun('attn_handoff_run', '已由投递处理的运行');
+      ctx.runStore.transitionRun(handoffRun.id, 'running', { reason: 'test' });
+      ctx.runStore.transitionRun(handoffRun.id, 'completed', { reason: 'test' });
+      const childRun = makeRun('attn_child_run', '子任务');
+      ctx.db.prepare('UPDATE runs SET parent_run_id = ? WHERE id = ?').run(run.run.id, childRun.id);
+      ctx.runStore.transitionRun(childRun.id, 'running', { reason: 'test' });
+      ctx.runStore.transitionRun(childRun.id, 'completed', { reason: 'test' });
+      withImmediateTx(ctx.db, () => {
+        ctx.db
+          .prepare(
+            `INSERT INTO run_handoffs (
+               id, run_id, parent_run_id, thread_id, goal, status, summary_md, content_hash,
+               artifacts_json, evidence_json, acceptance, freshness_json, suggested_delivery,
+               decision, delivery_status, created_at, updated_at
+             ) VALUES ('hnd_audit_1', ?, NULL, 'thread_main', '已交付任务', 'completed', 's', 'hash',
+                       '[]', '[]', 'passed', '{}', 'inline', 'skipped', 'skipped', ?, ?)`,
+          )
+          .run(handoffRun.id, '2026-12-14T10:02:00.000Z', '2026-12-14T10:02:00.000Z');
+        const insSignal = ctx.db.prepare(
+          `INSERT INTO router_signals (id, lane, source_layer, signal_type, thread_id, run_id, payload_json, status, available_at, created_at, updated_at)
+           VALUES (?, 'background', 'worker', 'attention.run_completed', 'thread_main', ?, ?, 'pending', ?, ?, ?)`,
+        );
+        insSignal.run(
+          'sig_audit_handoff',
+          handoffRun.id,
+          JSON.stringify({ title: '已交付任务', status: 'completed' }),
+          '2026-12-14T10:02:00.000Z',
+          '2026-12-14T10:02:00.000Z',
+          '2026-12-14T10:02:00.000Z',
+        );
+        insSignal.run(
+          'sig_audit_child',
+          childRun.id,
+          JSON.stringify({ title: '子任务', status: 'completed' }),
+          '2026-12-14T10:02:00.000Z',
+          '2026-12-14T10:02:00.000Z',
+          '2026-12-14T10:02:00.000Z',
+        );
+      });
+      const reconciledHandled = triage.reconcileRunCompletion(
+        undefined,
+        '2026-12-14T10:04:00.000Z',
+      );
+      expect(reconciledHandled).toHaveLength(0);
+      expect(
+        (
+          ctx.db
+            .prepare(
+              "SELECT COUNT(*) AS cnt FROM attention_queue WHERE ref_id IN (?, ?) AND kind = 'run_alert'",
+            )
+            .get(handoffRun.id, childRun.id) as { cnt: number }
+        ).cnt,
+      ).toBe(0);
+      for (const sigId of ['sig_audit_handoff', 'sig_audit_child']) {
+        expect(
+          (
+            ctx.db.prepare('SELECT status FROM router_signals WHERE id = ?').get(sigId) as {
+              status: string;
+            }
+          ).status,
+        ).toBe('done');
+      }
+
+      // Card-backed attention rows stay out of capsule/digest duplication and resolve when
+      // the linked request card is answered.
+      const cardTitle = '请选一个整理方向';
+      const cardAttention = triage.evaluateAndEnqueue({
+        kind: 'run_alert',
+        refId: run.run.id,
+        title: cardTitle,
+        urgency: 0.9,
+        actionability: 0.95,
+        requiresExplicitApproval: true,
+        dedupeKey: `worker_card:${run.run.id}:${cardTitle}`,
+        nowIso: '2026-12-14T10:05:00.000Z',
+      });
+      expect(triage.getCapsuleItems().some((i) => i.id === cardAttention.id)).toBe(true);
+      const capsuleFiltered = (await (
+        await ctx.app.request('/api/attention/capsule', { headers })
+      ).json()) as { capsule_items?: Array<{ id: string }> };
+      expect(capsuleFiltered.capsule_items?.some((i) => i.id === cardAttention.id)).toBeFalsy();
+      withImmediateTx(ctx.db, () => {
+        ctx.db
+          .prepare(
+            `INSERT INTO interaction_cards (
+               id, thread_id, message_id, run_id, card_kind, title, questions_json,
+               status, blocks_presence, created_at, updated_at
+             ) VALUES ('crd_audit_card', 'thread_main', 'msg_crd_audit', ?, 'question', ?, '[]',
+                       'pending', 0, ?, ?)`,
+          )
+          .run(run.run.id, cardTitle, '2026-12-14T10:05:00.000Z', '2026-12-14T10:05:00.000Z');
+        ctx.db
+          .prepare(
+            `INSERT INTO messages (id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at)
+             VALUES ('msg_crd_audit', 'thread_main', 'card', ?, NULL, ?, 1, ?)`,
+          )
+          .run(
+            JSON.stringify({
+              id: 'msg_crd_audit',
+              card_id: 'crd_audit_card',
+              kind: 'choice',
+              card_kind: 'question',
+              title: cardTitle,
+              questions: [],
+              status: 'pending',
+              attention_id: cardAttention.id,
+            }),
+            run.run.id,
+            '2026-12-14T10:05:00.000Z',
+          );
+      });
+      const resolveCard = await ctx.app.request('/api/cards/crd_audit_card/resolve', {
+        method: 'POST',
+        headers: { ...headers, 'content-type': 'application/json' },
+        body: JSON.stringify({ status: 'answered' }),
+      });
+      expect(resolveCard.status).toBe(200);
+      expect(
+        (
+          ctx.db
+            .prepare('SELECT resolved_at FROM attention_queue WHERE id = ?')
+            .get(cardAttention.id) as { resolved_at: string | null }
+        ).resolved_at,
+      ).toBeTruthy();
+
+      // Expiry sweep resolves stale attention rows (production maintenance calls this).
+      const expiring = triage.evaluateAndEnqueue({
+        kind: 'digest',
+        refId: 'expire_target',
+        title: '过期提醒',
+        urgency: 0.5,
+        actionability: 0.5,
+        dedupeKey: 'expire:audit',
+        expiresAt: '2026-12-14T10:06:00.000Z',
+        nowIso: '2026-12-14T10:05:00.000Z',
+      });
+      expect(triage.expireStale('2026-12-14T10:07:00.000Z')).toBeGreaterThanOrEqual(1);
+      expect(
+        (
+          ctx.db
+            .prepare('SELECT resolved_at FROM attention_queue WHERE id = ?')
+            .get(expiring.id) as { resolved_at: string | null }
+        ).resolved_at,
+      ).toBeTruthy();
+
+      // Production maintenance helper (what the 10s interval calls) expires stale attention
+      // and consumes legacy completion signals in one pass.
+      const maintRun = makeRun('attn_maint_run', '维护周期处理的运行');
+      ctx.runStore.transitionRun(maintRun.id, 'running', { reason: 'test' });
+      ctx.runStore.transitionRun(maintRun.id, 'completed', { reason: 'test' });
+      const staleForMaintenance = triage.evaluateAndEnqueue({
+        kind: 'digest',
+        refId: 'expire_maint_target',
+        title: '维护周期过期提醒',
+        urgency: 0.5,
+        actionability: 0.5,
+        dedupeKey: 'expire:maint',
+        expiresAt: '2026-12-14T10:06:00.000Z',
+        nowIso: '2026-12-14T10:05:00.000Z',
+      });
+      withImmediateTx(ctx.db, () => {
+        ctx.db
+          .prepare(
+            `INSERT INTO router_signals (id, lane, source_layer, signal_type, thread_id, run_id, payload_json, status, available_at, created_at, updated_at)
+             VALUES ('sig_maint_legacy', 'background', 'worker', 'attention.run_completed', 'thread_main', ?, ?, 'pending', ?, ?, ?)`,
+          )
+          .run(
+            maintRun.id,
+            JSON.stringify({ title: '维护周期处理的运行', status: 'completed' }),
+            '2026-12-14T10:05:00.000Z',
+            '2026-12-14T10:05:00.000Z',
+            '2026-12-14T10:05:00.000Z',
+          );
+      });
+      const maintenance = runAttentionMaintenance({
+        approvalGate: new ApprovalGate(ctx.db),
+        triage,
+        nowIso: '2026-12-14T10:07:00.000Z',
+      });
+      expect(maintenance.expiredAttention).toBeGreaterThanOrEqual(1);
+      expect(maintenance.reconciledLegacy).toBe(1);
+      expect(
+        (
+          ctx.db
+            .prepare('SELECT resolved_at FROM attention_queue WHERE id = ?')
+            .get(staleForMaintenance.id) as { resolved_at: string | null }
+        ).resolved_at,
+      ).toBeTruthy();
+      expect(
+        (
+          ctx.db
+            .prepare("SELECT status FROM router_signals WHERE id = 'sig_maint_legacy'")
+            .get() as { status: string }
+        ).status,
+      ).toBe('done');
+      expect(
+        (
+          ctx.db
+            .prepare(
+              "SELECT COUNT(*) AS cnt FROM attention_queue WHERE ref_id = ? AND kind = 'run_alert'",
+            )
+            .get(maintRun.id) as { cnt: number }
+        ).cnt,
+      ).toBeGreaterThanOrEqual(1);
+
+      // Night window + local date helpers used by scheduled dreaming.
+      expect(isLocalNightWindow('2026-12-14T15:30:00.000Z', 'Asia/Shanghai')).toBe(true);
+      expect(isLocalNightWindow('2026-12-14T02:00:00.000Z', 'Asia/Shanghai')).toBe(false);
+      // Night-of key: 23:30 and 00:30 local belong to the same night (no double REM run
+      // or reflection overwrite across midnight).
+      expect(localDreamDateKey('2026-12-14T15:30:00.000Z', 'Asia/Shanghai')).toBe('2026-12-14');
+      expect(localDreamDateKey('2026-12-14T16:30:00.000Z', 'Asia/Shanghai')).toBe('2026-12-14');
+      expect(localDreamDateKey('2026-12-13T22:30:00.000Z', 'Asia/Shanghai')).toBe('2026-12-13');
+      expect(localDreamDateKey('2026-12-15T02:00:00.000Z', 'Asia/Shanghai')).toBe('2026-12-15');
+
+      // Look candidate prep is read-only and stored once for the slot; it creates no messages/runs.
+      const messagesBefore = (
+        ctx.db.prepare('SELECT COUNT(*) AS cnt FROM messages').get() as { cnt: number }
+      ).cnt;
+      const runsBefore = (
+        ctx.db.prepare('SELECT COUNT(*) AS cnt FROM runs').get() as { cnt: number }
+      ).cnt;
+      const prep = prepareLookCandidates({
+        db: ctx.db,
+        nowIso: '2026-12-14T01:00:00.000Z',
+        timeZone: 'Asia/Shanghai',
+      });
+      expect(prep.slot).toBe('morning');
+      expect(getLatestLookCandidates(ctx.db)?.prepared_at).toBe('2026-12-14T01:00:00.000Z');
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM messages').get() as { cnt: number }).cnt,
+      ).toBe(messagesBefore);
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM runs').get() as { cnt: number }).cnt,
+      ).toBe(runsBefore);
+
+      // Main-agent semantic preference gate replies SKIP / SEND via the fast model.
+      const makeGateway = (verdict: string) =>
+        ({
+          isTierReady: () => true,
+          generateText: async () => ({ text: verdict }),
+        }) as unknown as ModelGateway;
+      const skip = await evaluateMainPreferenceGate({
+        gateway: makeGateway('SKIP'),
+        db: ctx.db,
+        runId: run.run.id,
+        traceId: 'tr_pref_skip',
+        goal: '每日巡检',
+        summaryMd: '没有特别变化',
+        status: 'completed',
+        isRoutine: true,
+      });
+      expect(skip.deliver).toBe(false);
+      const send = await evaluateMainPreferenceGate({
+        gateway: makeGateway('SEND'),
+        db: ctx.db,
+        runId: run.run.id,
+        traceId: 'tr_pref_send',
+        goal: '每日巡检',
+        summaryMd: '发现三件值得关注的事',
+        status: 'completed',
+        isRoutine: true,
+      });
+      expect(send.deliver).toBe(true);
+      const explicit = await evaluateMainPreferenceGate({
+        gateway: makeGateway('SKIP'),
+        db: ctx.db,
+        runId: run.run.id,
+        traceId: 'tr_pref_explicit',
+        goal: '七点喝水提醒',
+        summaryMd: '到点了',
+        status: 'completed',
+        isRoutine: true,
+        userRequested: true,
+      });
+      expect(explicit.deliver).toBe(true);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('merges/revokes capability-scope grants, rejects non-delegable red lines, resets permissions, and rewrites worker failures', async () => {
+    const ctx = createTestServer();
+    try {
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'Capability QA', platform: 'web' });
+      const headers = {
+        authorization: `Bearer ${creds.deviceToken}`,
+        'content-type': 'application/json',
+      };
+      const store = new PreapprovalStore(ctx.db);
+      let runSeq = 0;
+      const spawnAwaitingRun = () => {
+        runSeq += 1;
+        const spawned = ctx.runStore.spawnRun({
+          schema_version: '1.0',
+          idempotency_key: `cap_test_${runSeq}`,
+          trace_id: `tr_cap_${runSeq}`,
+          thread_id: 'thread_main',
+          session_key: 'ailora:web:thread_main',
+          title: 'Capability approval test',
+          intent: 'test',
+          acceptance_criteria: [],
+          mode: 'react',
+          credential_scope: [],
+          constraints: {
+            max_rounds: 4,
+            max_cost_usd: 0.5,
+            timeout_ms: 60_000,
+            durability: 'async',
+          },
+          input_refs: [],
+        });
+        ctx.runStore.transitionRun(spawned.run.id, 'running', { reason: 'test_start' });
+        ctx.runStore.transitionRun(spawned.run.id, 'awaiting_approval', {
+          reason: 'worker_awaiting_approval',
+        });
+        return spawned.run.id;
+      };
+      const nowIso = new Date().toISOString();
+      const futureIso = new Date(Date.now() + 60_000).toISOString();
+      const insertApproval = (
+        id: string,
+        runId: string,
+        opts: { connector: string; destination: string; useCase: string; riskTier: 'low' | 'high' },
+      ) => {
+        ctx.db
+          .prepare(
+            `INSERT INTO approvals (
+               id, run_id, card_message_id, idempotency_key, connector, destination, use_case,
+               impact_summary, script_preview, scope, risk_tier, biometric_verified, status,
+               expires_at, created_at
+             ) VALUES (?, ?, ?, NULL, ?, ?, ?, 'Read page', NULL, 'once', ?, 0, 'pending', ?, ?)`,
+          )
+          .run(
+            id,
+            runId,
+            `msg_${id}`,
+            opts.connector,
+            opts.destination,
+            opts.useCase,
+            opts.riskTier,
+            futureIso,
+            nowIso,
+          );
+      };
+      const decide = (id: string, body: Record<string, unknown>) =>
+        ctx.app.request(`/api/approvals/${id}/decide`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+        });
+
+      // First approval remembered as a capability grant.
+      insertApproval('apr_cap_1', spawnAwaitingRun(), {
+        connector: 'http',
+        destination: 'example.com',
+        useCase: 'worker_web_fetch',
+        riskTier: 'low',
+      });
+      const firstDecide = await decide('apr_cap_1', {
+        decision: 'approved',
+        scope: 'once',
+        remember_scope: true,
+      });
+      expect(firstDecide.status).toBe(200);
+      const list1 = (await (
+        await ctx.app.request('/api/capability-grants', { headers })
+      ).json()) as {
+        items: Array<{
+          id: string;
+          connector: string;
+          destination: string;
+          use_case: string;
+          granted_by_device_id: string;
+        }>;
+      };
+      expect(list1.items).toHaveLength(1);
+      expect(list1.items[0]).toMatchObject({
+        connector: 'http',
+        destination: 'example.com',
+        use_case: 'worker_web_fetch',
+        granted_by_device_id: creds.deviceId,
+      });
+      const grantId = list1.items[0]!.id;
+
+      // A second approval for the same capability tuple merges into the same grant.
+      insertApproval('apr_cap_2', spawnAwaitingRun(), {
+        connector: 'http',
+        destination: 'example.com',
+        useCase: 'worker_web_fetch',
+        riskTier: 'low',
+      });
+      const secondDecide = await decide('apr_cap_2', {
+        decision: 'approved',
+        scope: 'once',
+        remember_scope: true,
+      });
+      expect(secondDecide.status).toBe(200);
+      const list2 = (await (
+        await ctx.app.request('/api/capability-grants', { headers })
+      ).json()) as {
+        items: Array<{ id: string }>;
+      };
+      expect(list2.items).toHaveLength(1);
+      expect(list2.items[0]!.id).toBe(grantId);
+      const mergeAudit = ctx.db
+        .prepare("SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'capability_grant.merged'")
+        .get() as { cnt: number };
+      expect(mergeAudit.cnt).toBe(1);
+      expect(
+        store.consumeCapabilityGrant({
+          connector: 'http',
+          destination: 'example.com',
+          use_case: 'worker_web_fetch',
+          runId: 'run_cap_consume',
+        })?.use_count,
+      ).toBe(1);
+
+      // High-risk approvals and non-delegable actions never create long-lived grants.
+      insertApproval('apr_cap_high', spawnAwaitingRun(), {
+        connector: 'browser',
+        destination: 'shop.example',
+        useCase: 'browser_payment',
+        riskTier: 'high',
+      });
+      const highDecide = await decide('apr_cap_high', {
+        decision: 'approved',
+        scope: 'once',
+        remember_scope: true,
+      });
+      expect(highDecide.status).toBeGreaterThanOrEqual(400);
+      insertApproval('apr_cap_send', spawnAwaitingRun(), {
+        connector: 'email',
+        destination: 'friend@example.com',
+        useCase: 'external_send',
+        riskTier: 'low',
+      });
+      const sendDecide = await decide('apr_cap_send', {
+        decision: 'approved',
+        scope: 'once',
+        remember_scope: true,
+      });
+      expect(sendDecide.status).toBeGreaterThanOrEqual(400);
+      expect(() =>
+        store.createCapabilityGrant({
+          connector: 'email',
+          destination: 'friend@example.com',
+          use_case: 'external_send',
+        }),
+      ).toThrow(/always require a fresh per-action confirmation/i);
+      // Explicit allowlist: interactive browser actions, external agents and arbitrary MCP
+      // tool names can never become standing grants or routine pre-approvals.
+      expect(PreapprovalStore.isGrantableCapabilityUseCase('worker_web_fetch')).toBe(true);
+      for (const forbiddenUseCase of [
+        'browser_click',
+        'browser_type',
+        'browser_navigate',
+        'external_http_agent',
+        'transfer_funds',
+        'charge_card',
+        'create_order',
+        'calendar_delete_event',
+      ]) {
+        expect(PreapprovalStore.isNonDelegableUseCase(forbiddenUseCase)).toBe(true);
+        expect(() =>
+          store.createCapabilityGrant({
+            connector: 'mcp:ext_1',
+            destination: 'calendar.example',
+            use_case: forbiddenUseCase,
+          }),
+        ).toThrow(/always require a fresh per-action confirmation/i);
+        expect(() =>
+          store.create(
+            {
+              connector: 'http',
+              destination: 'calendar.example',
+              use_case: forbiddenUseCase,
+              expires_at: futureIso,
+              currency: 'USD',
+              constraints: {},
+              routine_id: 'rtn_forbidden_scope',
+            },
+            'dev_test',
+          ),
+        ).toThrow(/cannot be granted to an unattended routine/i);
+        expect(() =>
+          store.create(
+            {
+              connector: 'http',
+              destination: 'calendar.example',
+              use_case: forbiddenUseCase,
+              expires_at: futureIso,
+              currency: 'USD',
+              constraints: {},
+            },
+            'dev_test',
+          ),
+        ).toThrow(/read-only allowlisted capability scopes/i);
+        expect(
+          store.consumeCapabilityGrant({
+            connector: 'browser',
+            destination: 'site.example',
+            use_case: forbiddenUseCase,
+            runId: 'run_forbidden_scope',
+          }),
+        ).toBeNull();
+      }
+      insertApproval('apr_cap_click', spawnAwaitingRun(), {
+        connector: 'browser',
+        destination: 'site.example',
+        useCase: 'browser_click',
+        riskTier: 'low',
+      });
+      const clickDecide = await decide('apr_cap_click', {
+        decision: 'approved',
+        scope: 'once',
+        remember_scope: true,
+      });
+      expect(clickDecide.status).toBeGreaterThanOrEqual(400);
+      const listAfterRejections = (await (
+        await ctx.app.request('/api/capability-grants', { headers })
+      ).json()) as { items: Array<{ id: string }> };
+      expect(listAfterRejections.items).toHaveLength(1);
+
+      // Revoke then reset all active grants + routine pre-approvals.
+      const revokeRes = await ctx.app.request(`/api/capability-grants/${grantId}/revoke`, {
+        method: 'POST',
+        headers,
+      });
+      expect(revokeRes.status).toBe(200);
+      expect(
+        (await (await ctx.app.request('/api/capability-grants', { headers })).json()) as {
+          items: unknown[];
+        },
+      ).toMatchObject({ items: [] });
+
+      store.createCapabilityGrant({
+        connector: 'http',
+        destination: 'reset.example',
+        use_case: 'worker_web_fetch',
+        actorDeviceId: creds.deviceId,
+      });
+      const preRes = await ctx.app.request('/api/preapprovals', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          connector: 'http',
+          destination: 'routine.example',
+          use_case: 'worker_web_fetch',
+          expires_at: futureIso,
+          max_actions: 5,
+        }),
+      });
+      expect(preRes.status).toBe(201);
+      const resetRes = await ctx.app.request('/api/permissions/reset', {
+        method: 'POST',
+        headers,
+      });
+      expect(resetRes.status).toBe(200);
+      expect(await resetRes.json()).toEqual({
+        ok: true,
+        revoked_capability_grants: 1,
+        revoked_preapprovals: 1,
+      });
+      expect(
+        (await (await ctx.app.request('/api/capability-grants', { headers })).json()) as {
+          items: unknown[];
+        },
+      ).toMatchObject({ items: [] });
+      expect(
+        (await (await ctx.app.request('/api/preapprovals', { headers })).json()) as {
+          items: unknown[];
+        },
+      ).toMatchObject({ items: [] });
+      expect(
+        store.consumeCapabilityGrant({
+          connector: 'http',
+          destination: 'reset.example',
+          use_case: 'worker_web_fetch',
+          runId: 'run_after_reset',
+        }),
+      ).toBeNull();
+
+      // Worker failures are rewritten in Ailora's voice and never leak internal notes.
+      const leakyGateway = {
+        isTierReady: () => true,
+        generateText: async () => ({ text: 'Worker sidecar ERR_VALIDATION failed in sandbox' }),
+      } as unknown as ModelGateway;
+      const fallback = await composeAiloraFailureReply({
+        gateway: leakyGateway,
+        db: ctx.db,
+        threadId: 'thread_main',
+        runId: 'run_fail_1',
+        title: '做个应用',
+        internalSummary: 'ERR_VALIDATION browser sidecar unavailable; loop_guard fired',
+        isInteractiveApp: true,
+        hasDeliverables: false,
+        traceId: 'tr_fail_1',
+      });
+      expect(containsInternalFailureLeak(fallback)).toBe(false);
+      expect(fallback).not.toMatch(/ERR_|worker|sidecar|sandbox|loop_guard/i);
+      expect(fallback).toMatch(/没能|没做好|还没/);
+
+      const cleanGateway = {
+        isTierReady: () => true,
+        generateText: async () => ({
+          text: '这次「做个应用」我还没能稳妥地做完，先停在这里；你说一声，我再接着整理。',
+        }),
+      } as unknown as ModelGateway;
+      const clean = await composeAiloraFailureReply({
+        gateway: cleanGateway,
+        db: ctx.db,
+        threadId: 'thread_main',
+        runId: 'run_fail_2',
+        title: '做个应用',
+        internalSummary: 'internal details',
+        isInteractiveApp: true,
+        hasDeliverables: false,
+        traceId: 'tr_fail_2',
+      });
+      expect(clean).toContain('先停在这里');
+      expect(containsInternalFailureLeak('ERR_BOOM in worker sandbox')).toBe(true);
+      expect(
+        containsInternalFailureLeak(
+          '浏览器校验暂时不可用，我先把「书册」停在这里，没有把未验证的应用交出去。',
+        ),
+      ).toBe(true);
+      expect(containsInternalFailureLeak('browser verification unavailable')).toBe(true);
+      expect(containsInternalFailureLeak('Browser unavailable')).toBe(true);
+      const chineseLeakGateway = {
+        isTierReady: () => true,
+        generateText: async () => ({
+          text: '浏览器校验暂时不可用，我先把「书册」停在这里，没有把未验证的应用交出去。',
+        }),
+      } as unknown as ModelGateway;
+      const chineseFallback = await composeAiloraFailureReply({
+        gateway: chineseLeakGateway,
+        db: ctx.db,
+        threadId: 'thread_main',
+        runId: 'run_fail_3',
+        title: '做个应用',
+        internalSummary: 'browser unavailable',
+        isInteractiveApp: true,
+        hasDeliverables: false,
+        traceId: 'tr_fail_3',
+      });
+      expect(containsInternalFailureLeak(chineseFallback)).toBe(false);
+      expect(chineseFallback).toMatch(/没能|没做好|还没/);
     } finally {
       ctx.cleanup();
     }

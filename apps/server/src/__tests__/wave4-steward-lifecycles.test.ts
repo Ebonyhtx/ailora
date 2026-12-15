@@ -873,6 +873,10 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
         .prepare("SELECT deleted_at FROM library_items WHERE id = 'lib_expiring'")
         .get() as { deleted_at: string | null };
       expect(row.deleted_at).toBeNull();
+      const resolvedAttention = h.db
+        .prepare('SELECT resolved_at FROM attention_queue WHERE id = ?')
+        .get(reminders[0]!.attention_id!) as { resolved_at: string | null };
+      expect(resolvedAttention.resolved_at).toBeTruthy();
 
       // Mute suppresses future reminders.
       const deleted2 = new Date(nowMs - 28 * 24 * 60 * 60 * 1000).toISOString();
@@ -897,6 +901,13 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
           { value: string } | undefined
       )?.value;
       expect(muted).toBe('1');
+      expect(
+        (
+          h.db
+            .prepare('SELECT resolved_at FROM attention_queue WHERE id = ?')
+            .get(reminders2[0]!.attention_id!) as { resolved_at: string | null }
+        ).resolved_at,
+      ).toBeTruthy();
       expect(createTrashExpiryReminders({ db: h.db, gate, nowMs })).toHaveLength(0);
     } finally {
       h.cleanup();

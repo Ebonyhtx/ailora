@@ -472,6 +472,16 @@ export function createRoutineWithWatchGoal(
         payload: { goal_id: resolvedGoalId, routine_id: routine.id },
         createdAt: nowIso,
       });
+      // A routine attached to an already finished/archived goal must not start running hidden.
+      const linkedGoal = db.prepare('SELECT status FROM goals WHERE id = ?').get(resolvedGoalId) as
+        { status: string } | undefined;
+      if (linkedGoal && linkedGoal.status !== 'active') {
+        pauseRoutinesLinkedToGoals(db, {
+          goalIds: [resolvedGoalId],
+          nowIso,
+          reason: linkedGoal.status === 'done' ? 'goal_completed' : 'goal_archived',
+        });
+      }
     }
 
     return { ok: true, routine, goalId: resolvedGoalId, goalCreated };
@@ -617,6 +627,217 @@ export function detachGoalFromRoutine(
         });
       }
     }
+  });
+}
+
+/**
+ * Returns every goal id in the subtree rooted at `goalId` (goals are limited to one subgoal level,
+ * but the recursive CTE also repairs legacy deeper trees safely).
+ */
+export function collectGoalSubtreeIds(db: DatabaseSync, goalId: string): string[] {
+  const rows = db
+    .prepare(
+      `WITH RECURSIVE goal_tree(id) AS (
+         SELECT ?
+         UNION ALL
+         SELECT g.id FROM goals g JOIN goal_tree t ON g.parent_id = t.id
+       )
+       SELECT id FROM goal_tree`,
+    )
+    .all(goalId) as Array<{ id: string }>;
+  return rows.map((r) => r.id);
+}
+
+/**
+ * Pauses every routine linked to any goal in `goalIds` (canonical routines.goal_id, legacy
+ * goals.routine_id pointer, and legacy config_json.goal_id). Returns the routines that were
+ * actually enabled and switched off. Canonical links are repaired when only legacy data exists.
+ */
+export function pauseRoutinesLinkedToGoals(
+  db: DatabaseSync,
+  input: {
+    readonly goalIds: readonly string[];
+    readonly nowIso: string;
+    readonly reason: string;
+  },
+): string[] {
+  if (input.goalIds.length === 0) return [];
+  return withImmediateTxIfNeeded(db, () => {
+    const placeholders = input.goalIds.map(() => '?').join(',');
+    const rows = db
+      .prepare(
+        `SELECT id, enabled, goal_id, config_json FROM routines
+         WHERE goal_id IN (${placeholders})
+            OR id IN (SELECT routine_id FROM goals WHERE id IN (${placeholders}) AND routine_id IS NOT NULL)
+            OR (CASE WHEN json_valid(config_json) = 1
+                     THEN json_extract(config_json, '$.goal_id') END) IN (${placeholders})`,
+      )
+      .all(...input.goalIds, ...input.goalIds, ...input.goalIds) as Array<{
+      id: string;
+      enabled: number;
+      goal_id: string | null;
+      config_json: string;
+    }>;
+    const paused: string[] = [];
+    for (const routine of rows) {
+      let legacyGoalId: string | null = null;
+      try {
+        const raw = JSON.parse(routine.config_json) as Record<string, unknown>;
+        legacyGoalId = typeof raw['goal_id'] === 'string' ? raw['goal_id'] : null;
+      } catch {
+        legacyGoalId = null;
+      }
+      const canonicalGoalId =
+        routine.goal_id ??
+        (legacyGoalId && input.goalIds.includes(legacyGoalId) ? legacyGoalId : null);
+      if (routine.enabled !== 1 && canonicalGoalId === routine.goal_id) continue;
+      db.prepare(
+        'UPDATE routines SET enabled = 0, goal_id = COALESCE(goal_id, ?) WHERE id = ?',
+      ).run(canonicalGoalId, routine.id);
+      if (routine.enabled === 1) paused.push(routine.id);
+      appendEventLog(db, {
+        eventType: 'routine.updated',
+        entityType: 'routine',
+        entityId: routine.id,
+        payload: {
+          routine_id: routine.id,
+          goal_id: canonicalGoalId,
+          enabled: false,
+          paused_reason: input.reason,
+        },
+        createdAt: input.nowIso,
+      });
+    }
+    return paused;
+  });
+}
+
+/**
+ * Single canonical lifecycle transition for goals. Completing or archiving a goal pauses all
+ * linked routines (across the goal subtree) so background work never keeps running behind a
+ * finished/archived item.
+ */
+export function setGoalLifecycleStatus(
+  db: DatabaseSync,
+  input: {
+    readonly goalId: string;
+    readonly status: 'active' | 'done' | 'archived';
+    readonly nowIso?: string | undefined;
+  },
+): { readonly status: string; readonly pausedRoutineIds: string[] } {
+  return withImmediateTxIfNeeded(db, () => {
+    const nowIso = input.nowIso ?? new Date().toISOString();
+    const existing = db.prepare('SELECT id, status FROM goals WHERE id = ?').get(input.goalId) as
+      { id: string; status: string } | undefined;
+    if (!existing) throw new AiloraError('ERR_NOT_FOUND', `Goal "${input.goalId}" not found`);
+    db.prepare('UPDATE goals SET status = ?, updated_at = ? WHERE id = ?').run(
+      input.status,
+      nowIso,
+      input.goalId,
+    );
+    const subtreeIds = collectGoalSubtreeIds(db, input.goalId);
+    const pausedRoutineIds =
+      input.status === 'done' || input.status === 'archived'
+        ? pauseRoutinesLinkedToGoals(db, {
+            goalIds: subtreeIds,
+            nowIso,
+            reason: input.status === 'done' ? 'goal_completed' : 'goal_archived',
+          })
+        : [];
+    appendEventLog(db, {
+      eventType: 'goal.updated',
+      entityType: 'goal',
+      entityId: input.goalId,
+      payload: {
+        goal_id: input.goalId,
+        status: input.status,
+        ...(pausedRoutineIds.length > 0 ? { paused_routine_ids: pausedRoutineIds } : {}),
+      },
+      createdAt: nowIso,
+    });
+    return { status: input.status, pausedRoutineIds };
+  });
+}
+
+/**
+ * Deletes a goal subtree and safely pauses + detaches every linked routine instead of silently
+ * leaving orphaned routines running in the background. Returns the paused routine ids.
+ */
+export function deleteGoalTree(
+  db: DatabaseSync,
+  input: { readonly goalId: string; readonly nowIso?: string | undefined },
+): { readonly goalIds: string[]; readonly pausedRoutineIds: string[] } {
+  return withImmediateTxIfNeeded(db, () => {
+    const nowIso = input.nowIso ?? new Date().toISOString();
+    const goalRows = db
+      .prepare(
+        `WITH RECURSIVE goal_tree(id) AS (
+           SELECT ?
+           UNION ALL
+           SELECT g.id FROM goals g JOIN goal_tree t ON g.parent_id = t.id
+         )
+         SELECT id, routine_id FROM goals WHERE id IN (SELECT id FROM goal_tree)`,
+      )
+      .all(input.goalId) as Array<{ id: string; routine_id: string | null }>;
+    if (goalRows.length === 0) {
+      throw new AiloraError('ERR_NOT_FOUND', `Goal "${input.goalId}" not found`);
+    }
+    const goalIds = goalRows.map((row) => row.id);
+    const placeholders = goalIds.map(() => '?').join(',');
+    const linkedRoutineIds = (
+      db
+        .prepare(
+          `SELECT id FROM routines
+           WHERE goal_id IN (${placeholders})
+              OR (CASE WHEN json_valid(config_json) = 1
+                       THEN json_extract(config_json, '$.goal_id') END) IN (${placeholders})`,
+        )
+        .all(...goalIds, ...goalIds) as Array<{ id: string }>
+    ).map((row) => row.id);
+    for (const goalRow of goalRows) {
+      if (goalRow.routine_id) linkedRoutineIds.push(goalRow.routine_id);
+    }
+    const uniqueRoutineIds = [...new Set(linkedRoutineIds)];
+    const pausedRoutineIds: string[] = [];
+    for (const routineId of uniqueRoutineIds) {
+      const routine = db.prepare('SELECT id, enabled FROM routines WHERE id = ?').get(routineId) as
+        { id: string; enabled: number } | undefined;
+      if (!routine) continue;
+      if (routine.enabled === 1) {
+        pausedRoutineIds.push(routineId);
+      }
+      db.prepare('UPDATE routines SET enabled = 0 WHERE id = ?').run(routineId);
+      detachGoalFromRoutine(db, routineId, nowIso);
+      appendEventLog(db, {
+        eventType: 'routine.updated',
+        entityType: 'routine',
+        entityId: routineId,
+        payload: {
+          routine_id: routineId,
+          goal_id: null,
+          enabled: false,
+          paused_reason: 'goal_deleted',
+        },
+        createdAt: nowIso,
+      });
+    }
+    const res = db.prepare('DELETE FROM goals WHERE id = ?').run(input.goalId);
+    if (res.changes === 0) {
+      throw new AiloraError('ERR_NOT_FOUND', `Goal "${input.goalId}" not found`);
+    }
+    appendEventLog(db, {
+      eventType: 'goal.updated',
+      entityType: 'goal',
+      entityId: input.goalId,
+      payload: {
+        goal_id: input.goalId,
+        deleted_goal_ids: goalIds,
+        ...(pausedRoutineIds.length > 0 ? { paused_routine_ids: pausedRoutineIds } : {}),
+      },
+      isTombstone: true,
+      createdAt: nowIso,
+    });
+    return { goalIds, pausedRoutineIds };
   });
 }
 

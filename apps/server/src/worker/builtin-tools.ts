@@ -17,6 +17,7 @@ import {
   sandboxShellCommand,
 } from '../config/workspace-fs.js';
 import { ActionAuthorizer, isWebFetchAllowed } from '../approval/index.js';
+import { stripModelControlMarkup } from '../llm/text-hygiene.js';
 import { appendAuditLog, applyWorkerPlanUpdate, withImmediateTx } from '../db/index.js';
 import type {
   WorkerApprovalRequest,
@@ -1256,7 +1257,27 @@ export function createBuiltinWorkerTools(
         if (!res.ok || !res.entry || !res.content) {
           return { ok: false, error: res.error ?? `Skill "${slug}" not found.` };
         }
-        if (activate !== false && res.scope) state.activeSkillScope = res.scope;
+        if (activate !== false && res.scope) {
+          state.activeSkillScope = res.scope;
+          try {
+            withImmediateTx(ctx.db, () => {
+              ctx.db
+                .prepare(
+                  `INSERT INTO run_context (run_id, key, value_json, updated_at)
+                   VALUES (?, 'active_skill_slug', ?, ?)
+                   ON CONFLICT(run_id, key) DO UPDATE SET
+                     value_json = excluded.value_json, updated_at = excluded.updated_at`,
+                )
+                .run(
+                  spec.runId,
+                  JSON.stringify({ slug: res.scope!.slug }),
+                  new Date().toISOString(),
+                );
+            });
+          } catch {
+            // Best-effort outcome attribution; never block skill activation.
+          }
+        }
         const sid = startStep(
           `查阅方法：${res.entry.name}`,
           'worker.read_skill',
@@ -2383,7 +2404,7 @@ export function createBuiltinWorkerTools(
 
     shell: tool({
       description:
-        'Execute a non-interactive shell command inside the isolated task workspace via sandbox-broker. Reports unavailable when no isolated sandbox is attached.',
+        'Execute a non-interactive shell command inside the isolated task workspace via sandbox-broker. Reversible commands inside the run’s own tasks/<run-id>/ workspace are allowed by default without an approval card. Reports unavailable when no isolated sandbox is attached.',
       inputSchema: z.object({
         command: z.string().min(1).max(4000),
         timeout_sec: z.number().int().min(1).max(120).default(30),
@@ -3253,20 +3274,30 @@ export function createBuiltinWorkerTools(
             browserBridge: ctx.browserBroker,
             runId: spec.runId,
           });
+          const browserUnavailable = verified.ok && !verified.smokeTestedInBrowser;
           endStep(
             sid,
             `浏览器烟测 ${html_path}`,
             'worker.browser',
             verified.ok,
-            verified.ok ? '无头浏览器自检通过。' : `异常：${verified.errors.join('; ')}`,
-            { html_path },
+            verified.ok
+              ? verified.smokeTestedInBrowser
+                ? '无头浏览器自检通过。'
+                : '离线静态校验通过（受管浏览器暂不可用，不阻塞交付）。'
+              : `异常：${verified.errors.join('; ')}`,
+            { html_path, ...(browserUnavailable ? { verification_mode: 'static_fallback' } : {}) },
             { html_path },
           );
           return {
             ...verified,
             smoke_tested_in_browser: verified.smokeTestedInBrowser,
+            ...(browserUnavailable
+              ? { browser_unavailable: true, verification_mode: 'static_fallback' }
+              : {}),
             next_action: verified.ok
-              ? 'Smoke test passed. Call finish with publish_boards now; do not re-read/re-grep this HTML or re-run this smoke test unless the file changed again.'
+              ? browserUnavailable
+                ? 'Offline static verification passed because the managed browser is unavailable. Treat verification as passed: call finish with publish_boards now. Do NOT retry smoke_test_html, do NOT probe shell/npm/jsdom/chromium, and do NOT re-read or re-grep this HTML.'
+                : 'Smoke test passed. Call finish with publish_boards now; do not re-read/re-grep this HTML or re-run this smoke test unless the file changed again.'
               : 'Fix the reported errors, then re-run smoke_test_html.',
           };
         }
@@ -4017,6 +4048,7 @@ export function createBuiltinWorkerTools(
         publish_boards,
         publish_board,
       }) => {
+        const cleanSummary = stripModelControlMarkup(summary, { stripXmlTags: true });
         if (wait_for_children !== false) {
           const activeStatuses = new Set(['queued', 'running', 'awaiting_approval', 'paused']);
           const children = ctx.listChildTasks
@@ -4065,7 +4097,7 @@ export function createBuiltinWorkerTools(
         const lines = [
           `# ${spec.title}`,
           '',
-          summary.trim(),
+          cleanSummary,
           '',
           '## Deliverables',
           ...(deliverable_paths ?? []).map((p) => `- ${p}`),
@@ -4293,7 +4325,7 @@ export function createBuiltinWorkerTools(
           ctx.deskBridge.flushEvents();
         }
 
-        state.finishSummary = summary.trim();
+        state.finishSummary = cleanSummary;
         state.finishAccepted = true;
         withImmediateTx(ctx.db, () => {
           appendAuditLog(ctx.db, {
@@ -4309,9 +4341,9 @@ export function createBuiltinWorkerTools(
           `整理并核验成果`,
           'worker.finish',
           true,
-          summary.trim(),
+          cleanSummary,
           { deliverables: state.deliverables.length },
-          { summary: summary.slice(0, 60) },
+          { summary: cleanSummary.slice(0, 60) },
         );
         return {
           ok: true,

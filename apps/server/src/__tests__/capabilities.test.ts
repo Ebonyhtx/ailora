@@ -91,17 +91,28 @@ describe('apps/server HostHttpConnector & SandboxBrokerClient', () => {
       expect(getRes.untrustedWrappedBody).toContain('<external_data source=');
       expect(getRes.untrustedWrappedBody).toContain('</external_data_escaped>');
 
-      // Mutating POST without approval fails closed
-      await expect(
-        connector.execute({
+      // Mutating POST without approval fails closed with human-readable approval copy.
+      const deniedRequest = await connector
+        .execute({
           url: 'https://api.example.com/hook',
           method: 'POST',
           runId: 'run-cap-1',
           useCase: 'post_webhook',
           credentialHandle: 'cred://webhook',
           body: '{"ok":true}',
-        }),
-      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+        })
+        .then(
+          () => null,
+          (err: unknown) =>
+            err as {
+              code?: string;
+              details?: { approval_request?: { impact_summary?: string } };
+            },
+        );
+      expect(deniedRequest?.code).toBe('ERR_APPROVAL_REQUIRED');
+      const requestedImpact = deniedRequest?.details?.approval_request?.impact_summary ?? '';
+      expect(requestedImpact).toContain('api.example.com');
+      expect(requestedImpact).not.toContain('post_webhook');
 
       // Approve once and verify secret injection + single-use consumption
       const pending = gate.createPendingApproval({

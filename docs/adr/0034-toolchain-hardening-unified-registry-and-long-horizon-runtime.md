@@ -63,7 +63,7 @@ A full toolchain audit found that Ailora's layer boundaries and canonical primit
 ### 7. Unified browser verification and failure semantics
 
 - Add a `verify_html` action to `BrowserToolBridge` implemented by `BrowserBroker` (using the managed browser sidecar/CDP, never `chromium.launch` in core), returning `{ ok, verifiable, errors, warnings, smoke_tested_in_browser }`. Workers and `finish` call this bridge.
-- If no browser provider is available, verification returns `verifiable: false`; callers fail closed for interactive app publishing and record a clear unavailable status rather than silently passing `ok: true`.
+- If no browser provider is available, verification returns `verifiable: false`; callers fail closed for interactive app publishing and record a clear unavailable status rather than silently passing `ok: true`. (Amended by ADR-0037: a CSP-safe parseable self-contained app now passes a deterministic static floor with `smokeTestedInBrowser: false` + warning when the sidecar is unavailable; real browser-reported errors still fail.)
 - Remove `buildFallbackBoardTemplate` from the publish path.
 
 ### 8. Turn ownership and fail-closed defaults

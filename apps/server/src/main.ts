@@ -27,25 +27,32 @@ import {
 } from './orchestrator/index.js';
 import {
   AttentionTriageEngine,
-  EvolutionSteward,
   HandoffStore,
   IdentityAndMarkdownProjector,
   MemorySteward,
   SkillSteward,
   applyCustomAvatarPack,
   createTrashExpiryReminders,
+  evaluateMainPreferenceGate,
+  isLocalNightWindow,
+  localDreamDateKey,
+  lookSlotForHour,
+  prepareLookCandidates,
   restoreDefaultCompanionAvatar,
   runMemoryDreaming,
   runNightlyHousekeeping,
+  withStewardJob,
 } from './steward/index.js';
 import { WatchObserver } from './watch/index.js';
 import {
   AuthAndPairingService,
   DualModeTurnRouter,
   RealtimeWsHub,
+  composeAiloraFailureReply,
   createAiloraLogger,
   createBrowserCardCallbacks,
   createInteractionApp,
+  sanitizeReplyText,
   type CapabilityBridge,
 } from './interaction/index.js';
 import type { RunControlFn } from './interaction/tools.js';
@@ -60,6 +67,28 @@ export interface BrainRuntimeHandle {
   readonly port: number;
   readonly host: string;
   stop(): Promise<void>;
+}
+
+export interface AttentionMaintenanceResult {
+  readonly expiredApprovals: number;
+  readonly expiredAttention: number;
+  readonly reconciledLegacy: number;
+}
+
+/**
+ * Production maintenance pass for approval expiry, attention expiry, and consuming any
+ * legacy `attention.run_completed` signals (new runs are delivered once via Handoff → Gate).
+ * Exported so tests exercise the same wiring the maintenance interval calls.
+ */
+export function runAttentionMaintenance(input: {
+  readonly approvalGate: { expireStaleApprovals(): number };
+  readonly triage: AttentionTriageEngine;
+  readonly nowIso?: string | undefined;
+}): AttentionMaintenanceResult {
+  const expiredApprovals = input.approvalGate.expireStaleApprovals();
+  const expiredAttention = input.triage.expireStale(input.nowIso);
+  const reconciledLegacy = input.triage.reconcileRunCompletion(undefined, input.nowIso).length;
+  return { expiredApprovals, expiredAttention, reconciledLegacy };
 }
 
 /**
@@ -150,7 +179,9 @@ export function startAiloraServer(
   const triage = new AttentionTriageEngine(db, { dataDir: config.dataDir });
   const handoffStore = new HandoffStore(db);
   const skillSteward = new SkillSteward(db);
-  const evolutionSteward = new EvolutionSteward(db);
+  // EvolutionSteward proposal scanning is intentionally not scheduled: proposals have no
+  // evaluator/canary consumer yet, so auto-scanning would only accumulate dead rows. The
+  // class remains available for explicit/manual use until a closed evaluation loop ships.
   try {
     runNightlyHousekeeping({ db, dataDir: config.dataDir });
   } catch (err) {
@@ -175,12 +206,9 @@ export function startAiloraServer(
         ?.drainQueuedRuns(3)
         .then((drained) => {
           if (drained > 0) {
-            try {
-              triage.reconcileRunCompletion();
-              wsHub.flushPendingEvents();
-            } catch (err) {
-              logger.warn({ err }, 'triage.reconcile_failed');
-            }
+            // Delivery/attention is already decided through Handoff → Gate for every run;
+            // do not run the legacy reconcile pass here (it duplicated attention rows).
+            wsHub.flushPendingEvents();
           }
         })
         .catch((err) => logger.warn({ err }, 'run_worker.drain_failed'));
@@ -272,21 +300,47 @@ export function startAiloraServer(
       const msgId = `msg_${randomUUID()}`;
       const cardId = `crd_${randomUUID().slice(0, 12)}`;
       const nowIso = new Date().toISOString();
+      const cardTitle = input.title ?? input.questions[0]?.prompt ?? '轻声确认';
+      const attentionExpiresAt = new Date(
+        Date.parse(nowIso) + 30 * 24 * 60 * 60 * 1000,
+      ).toISOString();
+      let attentionId: string | undefined;
+      // Worker-initiated question cards (ask_user) are recorded through the same Attention
+      // Gate as every other proactive surface so dedupe/budget/audit stay unified. The row
+      // is linked to this card and resolved when the card is answered/dismissed.
+      try {
+        const attention = triage.evaluateAndEnqueue({
+          kind: 'run_alert',
+          refId: input.runId ?? input.threadId,
+          title: cardTitle,
+          urgency: 0.9,
+          actionability: 0.95,
+          requiresExplicitApproval: true,
+          dedupeKey: `worker_card:${input.runId ?? 'turn'}:${cardTitle.slice(0, 80)}`,
+          expiresAt: attentionExpiresAt,
+          nowIso,
+        });
+        attentionId = attention.id;
+      } catch (err) {
+        logger.warn({ err }, 'worker_card.attention_record_failed');
+      }
       const payload = {
         id: msgId,
         card_id: cardId,
         kind: input.cardKind === 'question' ? 'choice' : input.cardKind,
         card_kind: input.cardKind,
-        title: input.title ?? input.questions[0]?.prompt ?? '轻声确认',
+        title: cardTitle,
         questions: input.questions,
         status: 'pending',
+        expires_at: attentionExpiresAt,
+        ...(attentionId ? { attention_id: attentionId } : {}),
       };
       withImmediateTx(db, () => {
         db.prepare(
           `INSERT INTO interaction_cards (
              id, thread_id, message_id, run_id, card_kind, title, questions_json,
-             status, blocks_presence, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+             status, blocks_presence, expires_at, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
         ).run(
           cardId,
           input.threadId,
@@ -296,6 +350,7 @@ export function startAiloraServer(
           payload.title,
           JSON.stringify(input.questions),
           input.blocksPresence ? 1 : 0,
+          attentionExpiresAt,
           nowIso,
           nowIso,
         );
@@ -340,30 +395,89 @@ export function startAiloraServer(
       watchObserver,
       workerRegistry,
       onSlotAvailable: triggerRunDrain,
-      onBeforePostRunReply: ({ run, summary, isRoutine, status, acceptancePassed }) => {
+      onBeforePostRunReply: async ({
+        run,
+        summary,
+        isRoutine,
+        status,
+        acceptancePassed,
+        isInteractiveApp,
+        hasDeliverables,
+      }) => {
+        let deliveredSummary = sanitizeReplyText(summary);
+        if (status === 'failed') {
+          // Worker failure details go back to Ailora first; she owns the user-facing voice.
+          // Raw worker errors, loop-guard notes and engineering jargon never reach chat.
+          deliveredSummary = await composeAiloraFailureReply({
+            gateway,
+            db,
+            threadId: run.thread_id,
+            runId: run.id,
+            title: run.title,
+            internalSummary: summary,
+            isInteractiveApp: isInteractiveApp === true,
+            hasDeliverables: hasDeliverables === true,
+            traceId: run.trace_id,
+          });
+        }
         try {
           const { envelope } = handoffStore.createForRun({
             runId: run.id,
             parentRunId: run.parent_run_id,
             threadId: run.thread_id,
-            goal: run.title || summary.slice(0, 80),
+            goal: run.title || deliveredSummary.slice(0, 80),
             status,
-            summaryMd: summary,
+            summaryMd: deliveredSummary,
             acceptance:
               acceptancePassed === undefined ? 'unknown' : acceptancePassed ? 'passed' : 'failed',
           });
+          const explicitReminder = run.sop_id === 'sop.reminder.deliver';
+          if (isRoutine && status !== 'failed' && !explicitReminder) {
+            const preference = await evaluateMainPreferenceGate({
+              gateway,
+              db,
+              dataDir: config.dataDir,
+              runId: run.id,
+              traceId: run.trace_id,
+              goal: envelope.goal,
+              summaryMd: deliveredSummary,
+              status,
+              isRoutine,
+              userRequested: false,
+            });
+            if (!preference.deliver) {
+              handoffStore.suppressByPreference(envelope.id);
+              return { deliverToChat: false };
+            }
+          }
           const decision = handoffStore.decideDelivery(envelope, {
             isRoutine,
-            userRequested: run.sop_id === 'sop.reminder.deliver',
+            userRequested: explicitReminder,
             gate: triage.attentionGate,
           });
-          if (decision.deliverToChat && decision.deliveryStatus === 'pending') {
-            handoffStore.markDelivered(decision.envelope.id);
-          }
-          return { deliverToChat: decision.deliverToChat };
+          return {
+            deliverToChat: decision.deliverToChat,
+            ...(status === 'failed' ? { overrideSummary: deliveredSummary } : {}),
+          };
         } catch (err) {
           logger.warn({ err }, 'run_worker.handoff_gate_failed');
-          return { deliverToChat: !isRoutine };
+          return {
+            deliverToChat: !isRoutine,
+            ...(status === 'failed' ? { overrideSummary: deliveredSummary } : {}),
+          };
+        }
+      },
+      onRunReplyDelivered: (runId, nowIso) => {
+        const handoff = handoffStore.getByRun(runId);
+        if (handoff && handoff.decision === 'send' && handoff.delivery_status === 'pending') {
+          handoffStore.markDelivered(handoff.id, nowIso);
+        }
+      },
+      onSkillOutcome: (slug, ok) => {
+        try {
+          skillSteward.recordOutcome(slug, ok);
+        } catch (err) {
+          logger.warn({ err, slug }, 'skill_steward.record_outcome_failed');
         }
       },
     },
@@ -571,11 +685,27 @@ export function startAiloraServer(
   routineInterval.unref?.();
 
   const maintenanceInterval = setInterval(() => {
-    const expiredCount = approvalGate.expireStaleApprovals();
+    let expiredCount = 0;
+    let expiredAttention = 0;
+    let reconciledLegacy = 0;
+    try {
+      const attentionMaintenance = runAttentionMaintenance({ approvalGate, triage });
+      expiredCount = attentionMaintenance.expiredApprovals;
+      expiredAttention = attentionMaintenance.expiredAttention;
+      reconciledLegacy = attentionMaintenance.reconciledLegacy;
+    } catch (err) {
+      logger.warn({ err }, 'attention.maintenance_failed');
+    }
     const findings = inspectActiveRunsReadOnly(db);
     const transitioned = enforceWatchdogFindings(runStore, findings);
     const watchNew = watchObserver.inspectAll();
-    if (expiredCount > 0 || transitioned > 0 || watchNew.length > 0) {
+    if (
+      expiredCount > 0 ||
+      transitioned > 0 ||
+      watchNew.length > 0 ||
+      expiredAttention > 0 ||
+      reconciledLegacy > 0
+    ) {
       wsHub.flushPendingEvents();
     }
     triggerRunDrain();
@@ -585,47 +715,107 @@ export function startAiloraServer(
   const housekeepingInterval = setInterval(
     async () => {
       try {
-        const report = runNightlyHousekeeping({ db, dataDir: config.dataDir });
-        const todayDate = new Date().toISOString().slice(0, 10);
+        const nowIso = new Date().toISOString();
+        const hourKey = nowIso.slice(0, 13);
+        const housekeepingJob = await withStewardJob(
+          db,
+          {
+            jobType: 'housekeeping',
+            idempotencyKey: `housekeeping:${hourKey}`,
+            leaseMs: 15 * 60 * 1000,
+            nowMs: Date.parse(nowIso),
+          },
+          () => runNightlyHousekeeping({ db, dataDir: config.dataDir }),
+        );
+        const report = housekeepingJob.result ?? null;
+
+        const tzRow = db.prepare('SELECT timezone FROM user_state WHERE id = 1').get() as
+          { timezone: string } | undefined;
+        const userTz =
+          tzRow?.timezone && tzRow.timezone !== 'local' ? tzRow.timezone : 'Asia/Shanghai';
+        const localDate = localDreamDateKey(nowIso, userTz);
         const lastRemRow = db
           .prepare("SELECT value FROM system_meta WHERE key = 'last_rem_dream_date'")
           .get() as { value: string } | undefined;
-        const shouldRunRem = !lastRemRow || lastRemRow.value !== todayDate;
-        const dream = await runMemoryDreaming({
+        const shouldRunRem =
+          isLocalNightWindow(nowIso, userTz) && (!lastRemRow || lastRemRow.value !== localDate);
+        const dreamStage = shouldRunRem ? 'rem' : 'light';
+        const dreamJob = await withStewardJob(
           db,
-          dataDir: config.dataDir,
-          gateway,
-          mode: shouldRunRem ? 'rem' : 'light',
-        });
-        if (shouldRunRem && dream.status === 'completed') {
+          {
+            jobType: 'dreaming',
+            idempotencyKey: `dreaming:${dreamStage}:${localDate}:${hourKey}`,
+            leaseMs: 15 * 60 * 1000,
+            nowMs: Date.parse(nowIso),
+          },
+          () =>
+            runMemoryDreaming({
+              db,
+              dataDir: config.dataDir,
+              gateway,
+              mode: dreamStage,
+              timeZone: userTz,
+            }),
+        );
+        const dream = dreamJob.result ?? null;
+        if (shouldRunRem && dream?.status === 'completed') {
           withImmediateTx(db, () => {
             db.prepare(
               `INSERT INTO system_meta (key, value, updated_at)
                VALUES ('last_rem_dream_date', ?, ?)
                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-            ).run(todayDate, new Date().toISOString());
+            ).run(localDate, new Date().toISOString());
           });
         }
-        const reminders = createTrashExpiryReminders({
+
+        const reminderJob = await withStewardJob(
           db,
-          gate: triage.attentionGate,
-          threadId: 'thread_main',
-        });
-        skillSteward.audit(config.dataDir);
-        evolutionSteward.scanFailures();
-        if (
-          report.expiredClaims > 0 ||
-          report.prunedNoiseClaims > 0 ||
-          report.deduplicatedClaims > 0 ||
-          report.demotedCoreClaims > 0 ||
-          report.scrubbedLegacyMessages > 0 ||
-          dream.prunedCount > 0 ||
-          dream.promotedCount > 0 ||
-          dream.alignmentWritten ||
-          reminders.some((r) => r.created)
-        ) {
-          projector.syncIdentityDocs();
-          projector.exportMarkdownFiles(config.dataDir);
+          {
+            jobType: 'trash_reminders',
+            leaseMs: 10 * 60 * 1000,
+            nowMs: Date.parse(nowIso),
+          },
+          () =>
+            createTrashExpiryReminders({
+              db,
+              gate: triage.attentionGate,
+              threadId: 'thread_main',
+            }),
+        );
+        const reminders = reminderJob.result ?? [];
+        const skillJob = await withStewardJob(
+          db,
+          {
+            jobType: 'skill_audit',
+            idempotencyKey: `skill_audit:${hourKey}`,
+            leaseMs: 10 * 60 * 1000,
+            nowMs: Date.parse(nowIso),
+          },
+          () => skillSteward.audit(config.dataDir),
+        );
+        void skillJob;
+        const lookSlot = lookSlotForHour(nowIso, userTz);
+        if (lookSlot) {
+          await withStewardJob(
+            db,
+            {
+              jobType: 'look_candidates',
+              idempotencyKey: `look:${lookSlot.dateKey}:${lookSlot.slot}`,
+              leaseMs: 5 * 60 * 1000,
+              nowMs: Date.parse(nowIso),
+            },
+            () =>
+              prepareLookCandidates({
+                db,
+                nowIso,
+                timeZone: userTz,
+              }),
+          );
+        }
+        // Always project Markdown after steward maintenance so export never lags SQLite.
+        projector.syncIdentityDocs();
+        projector.exportMarkdownFiles(config.dataDir);
+        if (report || dream || reminders.some((r) => r.created)) {
           wsHub.flushPendingEvents();
         }
         logger.info({ report, dream }, 'steward.housekeeping.completed');

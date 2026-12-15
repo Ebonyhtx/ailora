@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { appendEventLog, withImmediateTx } from '../db/index.js';
+import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import type { AttentionGate } from './attention-gate.js';
 
 export const TRASH_RETENTION_DAYS = 30;
@@ -159,6 +159,7 @@ export function createTrashExpiryReminders(input: {
         expires_at: target.expires_at,
       },
       expires_at: target.expires_at,
+      attention_id: attention.id,
     };
 
     withImmediateTx(input.db, () => {
@@ -196,8 +197,23 @@ export function createTrashExpiryReminders(input: {
           thread_id: threadId,
           status: 'pending',
           card_kind: 'reminder',
+          attention_id: attention.id,
         },
         createdAt: nowIso,
+      });
+      appendAuditLog(input.db, {
+        actor: 'system:steward',
+        plane: 'steward',
+        action: 'trash_reminder.surfaced',
+        targetRef: attention.id,
+        metadata: {
+          attention_id: attention.id,
+          card_id: cardId,
+          target_kind: target.kind,
+          target_id: target.id,
+          surface_target: attention.surface_target,
+        },
+        timestamp: nowIso,
       });
     });
 
@@ -222,9 +238,29 @@ export function applyTrashReminderDecision(params: {
   readonly targetKind: 'item' | 'board';
   readonly targetId: string;
   readonly action: string;
+  readonly attentionId?: string | undefined;
   readonly nowIso?: string | undefined;
 }): { readonly ok: boolean; readonly restored: boolean; readonly muted: boolean } {
   const nowIso = params.nowIso ?? new Date().toISOString();
+  const resolveReminderAttention = (reason: string): void => {
+    withImmediateTx(params.db, () => {
+      params.db
+        .prepare(
+          `UPDATE attention_queue
+           SET resolved_at = COALESCE(resolved_at, ?),
+               suppressed_reason = COALESCE(suppressed_reason, ?)
+           WHERE resolved_at IS NULL
+             AND ((? IS NOT NULL AND id = ?) OR (kind = 'digest' AND ref_id = ?))`,
+        )
+        .run(
+          nowIso,
+          reason,
+          params.attentionId ?? null,
+          params.attentionId ?? null,
+          `${params.targetKind}:${params.targetId}`,
+        );
+    });
+  };
   if (params.action === 'mute') {
     withImmediateTx(params.db, () => {
       params.db
@@ -235,9 +271,11 @@ export function applyTrashReminderDecision(params: {
         )
         .run(nowIso);
     });
+    resolveReminderAttention('answered');
     return { ok: true, restored: false, muted: true };
   }
   if (params.action !== 'restore') {
+    resolveReminderAttention('answered');
     return { ok: true, restored: false, muted: false };
   }
   let restored = false;
@@ -291,5 +329,6 @@ export function applyTrashReminderDecision(params: {
       }
     }
   });
+  resolveReminderAttention('answered');
   return { ok: true, restored, muted: false };
 }

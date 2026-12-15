@@ -12,8 +12,8 @@ import {
 import { Select } from '../ui/Select.js';
 import { formatLocalizedError } from '../../lib/errors.js';
 import type {
-  ApprovalItem,
   ApprovalPolicyState,
+  CapabilityGrantItem,
   LocaleCode,
   McpInspectPayload,
   McpServerRecord,
@@ -26,14 +26,15 @@ import { SettingsConfirmDialog } from './SettingsConfirmDialog.js';
 export interface SecuritySectionProps {
   readonly locale: LocaleCode;
   readonly approvalPolicy?: ApprovalPolicyState | null | undefined;
-  readonly approvals?: readonly ApprovalItem[] | undefined;
   readonly preapprovals?: readonly PreapprovalItem[] | undefined;
+  readonly capabilityGrants?: readonly CapabilityGrantItem[] | undefined;
   readonly personalVault?: PersonalVaultPayload | null | undefined;
   readonly mcpServers?: readonly McpServerRecord[] | undefined;
   readonly onPatchApprovalPolicy?:
     ((patch: { web_fetch?: 'auto' | 'ask' | undefined }) => Promise<void>) | undefined;
-  readonly onRevokeApproval?: ((id: string) => Promise<void>) | undefined;
   readonly onRevokePreapproval?: ((id: string) => Promise<void>) | undefined;
+  readonly onRevokeCapabilityGrant?: ((id: string) => Promise<void>) | undefined;
+  readonly onResetPermissions?: (() => Promise<void>) | undefined;
   readonly onCreatePersonalVaultItem?:
     | ((input: {
         name: string;
@@ -76,7 +77,13 @@ const USE_CASE_LABELS: Readonly<Record<string, { readonly zh: string; readonly e
   worker_web_fetch: { zh: '读取网页', en: 'Web reading' },
   worker_web_search: { zh: '网页搜索', en: 'Web search' },
   interaction_web_read: { zh: '读取网页', en: 'Web reading' },
-  worker_shell_exec: { zh: '运行命令', en: 'Run command' },
+  worker_shell_exec: { zh: '运行任务命令', en: 'Task commands' },
+  worker_shell_job: { zh: '后台任务命令', en: 'Background task commands' },
+  worker_package_install: { zh: '安装项目依赖', en: 'Install dependencies' },
+  worker_test_run: { zh: '运行项目测试', en: 'Run project tests' },
+  worker_build_run: { zh: '构建项目', en: 'Build project' },
+  worker_acceptance_check: { zh: '项目自检', en: 'Project checks' },
+  worker_external_agent: { zh: '外部助手', en: 'External assistant' },
   worker_mcp_call: { zh: '调用外部工具', en: 'External tool call' },
   browser_action: { zh: '浏览器操作', en: 'Browser action' },
   browser_payment: { zh: '网页支付', en: 'Browser payment' },
@@ -84,15 +91,29 @@ const USE_CASE_LABELS: Readonly<Record<string, { readonly zh: string; readonly e
 };
 
 const CONNECTOR_LABELS: Readonly<Record<string, { readonly zh: string; readonly en: string }>> = {
-  http: { zh: '网页', en: 'Web' },
-  browser: { zh: '浏览器', en: 'Browser' },
-  sandbox: { zh: '命令', en: 'Command' },
-  mcp: { zh: '外部工具', en: 'External tool' },
+  http: { zh: '访问网页', en: 'Web access' },
+  browser: { zh: '浏览器操作', en: 'Browser action' },
+  sandbox: { zh: '运行任务命令', en: 'Task commands' },
+  mcp: { zh: '调用外部工具', en: 'External tool' },
   email: { zh: '邮件', en: 'Email' },
-  search: { zh: '搜索', en: 'Search' },
+  search: { zh: '网页搜索', en: 'Web search' },
+  github: { zh: 'GitHub', en: 'GitHub' },
 };
 
-function describeUseCase(
+function maskAccount(value: string): string {
+  const clean = value.trim();
+  if (!clean) return '';
+  const at = clean.indexOf('@');
+  if (at > 0) {
+    const local = clean.slice(0, at);
+    const domain = clean.slice(at + 1);
+    return `${local.slice(0, 1)}***@${domain}`;
+  }
+  if (clean.length <= 2) return '•••';
+  return `${clean.slice(0, 1)}***${clean.slice(-1)}`;
+}
+
+function describeCapability(
   connector: string,
   destination: string,
   useCase: string,
@@ -103,34 +124,23 @@ function describeUseCase(
   const label =
     byUseCase?.[isEn ? 'en' : 'zh'] ??
     byConnector?.[isEn ? 'en' : 'zh'] ??
-    (isEn ? 'Permission' : '放行');
+    (isEn ? 'External action' : '外部操作');
   const dest = destination.trim();
   if (!dest || dest === connector || /^tasks\//.test(dest)) return label;
-  return `${label} · ${dest}`;
-}
-
-function describeGrant(item: ApprovalItem, isEn: boolean): string {
-  const byUseCase = USE_CASE_LABELS[item.use_case];
-  const byConnector = CONNECTOR_LABELS[item.connector.toLowerCase()];
-  const label =
-    byUseCase?.[isEn ? 'en' : 'zh'] ??
-    byConnector?.[isEn ? 'en' : 'zh'] ??
-    (isEn ? 'Permission' : '放行');
-  const dest = item.destination?.trim();
-  if (!dest || dest === item.connector || /^tasks\//.test(dest)) return label;
   return `${label} · ${dest}`;
 }
 
 export function SecuritySection({
   locale,
   approvalPolicy,
-  approvals = [],
   preapprovals = [],
+  capabilityGrants = [],
   personalVault,
   mcpServers = [],
   onPatchApprovalPolicy,
-  onRevokeApproval,
   onRevokePreapproval,
+  onRevokeCapabilityGrant,
+  onResetPermissions,
   onCreatePersonalVaultItem,
   onUpdatePersonalVaultItem,
   onDeletePersonalVaultItem,
@@ -159,17 +169,89 @@ export function SecuritySection({
   const [saving, setSaving] = useState(false);
   const [pendingWeb, setPendingWeb] = useState(false);
   const [webConfirmNext, setWebConfirmNext] = useState<boolean | null>(null);
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
 
   const webEnabled = approvalPolicy?.web_fetch !== 'ask';
-  const activeGrants = approvals.filter((a) => a.status === 'approved');
+  const PAYMENT_PREAPPROVAL_RE =
+    /(?:payment|pay_|purchase|transfer_funds|charge_card|create_order|checkout|billing|subscribe|cancel_subscription)/i;
   const activePreapprovals = preapprovals.filter(
     (item) =>
       !item.revoked_at &&
       Date.parse(item.expires_at) > Date.now() &&
       (item.max_actions === null ||
         item.max_actions === undefined ||
-        (item.used_count ?? 0) < item.max_actions),
+        (item.used_count ?? 0) < item.max_actions) &&
+      item.merchant == null &&
+      item.max_amount_usd == null &&
+      !PAYMENT_PREAPPROVAL_RE.test(item.use_case) &&
+      !(item.connector.toLowerCase() === 'sandbox' && /^tasks\//.test(item.destination.trim())),
   );
+  // Legacy own-workspace command grants (if any exist from older builds) are default-allowed
+  // internal work, never a user-facing capability switch.
+  const activeCapabilityGrants = capabilityGrants.filter(
+    (item) =>
+      !item.revoked_at &&
+      !(item.connector.toLowerCase() === 'sandbox' && /^tasks\//.test(item.destination.trim())),
+  );
+  // Settings expose capability switches only: one deduplicated row per capability scope.
+  // One-off approval history is never listed here.
+  const capabilityScopes = new Map<
+    string,
+    {
+      key: string;
+      connector: string;
+      destination: string;
+      use_case: string;
+      grantIds: string[];
+      preapprovalIds: string[];
+      routinePreapprovalIds: string[];
+      usageNote: string | null;
+    }
+  >();
+  for (const grant of activeCapabilityGrants) {
+    const key = `${grant.connector.toLowerCase()}::${grant.destination}::${grant.use_case}`;
+    const existing = capabilityScopes.get(key);
+    if (existing) {
+      existing.grantIds.push(grant.id);
+    } else {
+      capabilityScopes.set(key, {
+        key,
+        connector: grant.connector,
+        destination: grant.destination,
+        use_case: grant.use_case,
+        grantIds: [grant.id],
+        preapprovalIds: [],
+        routinePreapprovalIds: [],
+        usageNote: null,
+      });
+    }
+  }
+  for (const item of activePreapprovals) {
+    const key = `${item.connector.toLowerCase()}::${item.destination}::${item.use_case}`;
+    const existing = capabilityScopes.get(key);
+    const isRoutineBound = Boolean(item.routine_id);
+    const usage =
+      isRoutineBound && item.max_actions != null
+        ? `${item.used_count ?? 0}/${item.max_actions}`
+        : null;
+    if (existing) {
+      existing.preapprovalIds.push(item.id);
+      if (isRoutineBound) existing.routinePreapprovalIds.push(item.id);
+      if (!existing.usageNote && usage) existing.usageNote = usage;
+      continue;
+    }
+    capabilityScopes.set(key, {
+      key,
+      connector: item.connector,
+      destination: item.destination,
+      use_case: item.use_case,
+      grantIds: [],
+      preapprovalIds: [item.id],
+      routinePreapprovalIds: isRoutineBound ? [item.id] : [],
+      usageNote: usage,
+    });
+  }
+  const capabilityRows = [...capabilityScopes.values()];
   const vaultItems = personalVault?.items ?? [];
 
   const openCreateView = () => {
@@ -256,8 +338,7 @@ export function SecuritySection({
       <section className="settings-card">
         <div className="settings-card-head">
           <div>
-            <div className="settings-eyebrow">{isEn ? 'Boundaries' : '能力边界'}</div>
-            <h4 className="settings-card-title">{isEn ? 'Web & runtime' : '联网与运行'}</h4>
+            <h4 className="settings-card-title">{isEn ? 'Default policy' : '默认策略'}</h4>
           </div>
         </div>
 
@@ -298,25 +379,54 @@ export function SecuritySection({
         </p>
       </section>
 
-      {activeGrants.length > 0 && onRevokeApproval ? (
-        <section className="settings-card">
-          <div className="settings-card-head">
-            <div>
-              <div className="settings-eyebrow">{isEn ? 'Grants' : '长期放行'}</div>
-              <h4 className="settings-card-title">
-                {isEn ? 'Remembered permissions' : '已记住的放行'}
-              </h4>
-            </div>
+      <section className="settings-card">
+        <div className="settings-card-head settings-card-head-row">
+          <div>
+            <h4 className="settings-card-title">
+              {isEn ? 'Allowed capabilities' : '已允许的能力'}
+              <span className="settings-capability-count">
+                {isEn ? `${capabilityRows.length}` : `${capabilityRows.length} 项`}
+              </span>
+            </h4>
+            <p className="settings-card-desc">
+              {isEn
+                ? 'Scopes Ailora remembers so she can act without asking; revoke anytime. Writes and builds in her task workspace stay default-allowed and never appear here.'
+                : 'Ailora 已记住、可直接执行的范围，随时可以收回；任务工作区里的写文件、构建和自检默认放行，不会出现在这里。'}
+            </p>
           </div>
+        </div>
+        {capabilityRows.length === 0 || (!onRevokePreapproval && !onRevokeCapabilityGrant) ? (
+          <p className="settings-capability-empty">
+            {isEn ? 'No extra permissions yet.' : '还没有额外授权。'}
+          </p>
+        ) : (
           <ul className="settings-list">
-            {activeGrants.map((grant) => (
-              <li key={grant.id} className="settings-list-row">
-                <span className="settings-list-label">{describeGrant(grant, isEn)}</span>
+            {capabilityRows.map((row) => (
+              <li key={row.key} className="settings-list-row">
+                <span className="settings-list-label">
+                  {describeCapability(row.connector, row.destination, row.use_case, isEn)}
+                  {row.routinePreapprovalIds.length > 0 ? (
+                    <span className="settings-row-desc" style={{ display: 'block' }}>
+                      {isEn
+                        ? `Routine authorization${row.usageNote ? ` · ${row.usageNote} used` : ''}`
+                        : `定时任务授权${row.usageNote ? ` · 已用 ${row.usageNote} 次` : ''}`}
+                    </span>
+                  ) : null}
+                </span>
                 <button
                   type="button"
                   onClick={() => {
-                    void onRevokeApproval(grant.id)
-                      .then(() => onNotify(isEn ? 'Permission revoked.' : '已收回该放行。', 'info'))
+                    const work: Promise<void>[] = [];
+                    for (const id of row.grantIds) {
+                      if (onRevokeCapabilityGrant) work.push(onRevokeCapabilityGrant(id));
+                    }
+                    for (const id of row.preapprovalIds) {
+                      if (onRevokePreapproval) work.push(onRevokePreapproval(id));
+                    }
+                    void Promise.all(work)
+                      .then(() =>
+                        onNotify(isEn ? 'Capability revoked.' : '已收回这项能力。', 'info'),
+                      )
                       .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'));
                   }}
                   className="settings-link-danger"
@@ -326,71 +436,18 @@ export function SecuritySection({
               </li>
             ))}
           </ul>
-        </section>
-      ) : null}
-
-      <section className="settings-card">
-        <div className="settings-card-head">
-          <div>
-            <div className="settings-eyebrow">{isEn ? 'Automations' : '自动执行'}</div>
-            <h4 className="settings-card-title">
-              {isEn ? 'Scheduled permissions' : '自动执行授权'}
-            </h4>
-            <p className="settings-card-desc">
-              {isEn
-                ? 'Remembered scopes for scheduled tasks. Revoke anytime; payments, permanent deletes and external sends still ask every time.'
-                : '定时任务已记住的自动执行范围，随时可以收回；付款、永久删除和对外发送仍会每次先问。'}
-            </p>
-          </div>
-        </div>
-        {activePreapprovals.length === 0 ? (
-          <div className="settings-empty">
-            {isEn
-              ? 'No scheduled task has a remembered permission yet. When you choose “Allow this scope from now on”, it appears here.'
-              : '还没有定时任务获得自动执行授权。以后在审批里选择「以后同范围都准许」，授权会列在这里，可随时收回。'}
-          </div>
-        ) : (
-          <ul className="settings-list">
-            {activePreapprovals.map((item) => {
-              const usage =
-                item.max_actions != null
-                  ? isEn
-                    ? `${item.used_count ?? 0}/${item.max_actions} used`
-                    : `已用 ${item.used_count ?? 0}/${item.max_actions} 次`
-                  : '';
-              const expires = isEn
-                ? `expires ${item.expires_at.slice(0, 10)}`
-                : `${item.expires_at.slice(0, 10)} 到期`;
-              return (
-                <li key={item.id} className="settings-list-row">
-                  <span className="settings-list-label">
-                    {describeUseCase(item.connector, item.destination, item.use_case, isEn)}
-                    <span className="settings-row-desc" style={{ display: 'block' }}>
-                      {[usage, expires].filter(Boolean).join(' · ')}
-                    </span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!onRevokePreapproval) return;
-                      void onRevokePreapproval(item.id)
-                        .then(() =>
-                          onNotify(
-                            isEn ? 'Automation permission revoked.' : '已收回自动执行授权。',
-                            'info',
-                          ),
-                        )
-                        .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'));
-                    }}
-                    className="settings-link-danger"
-                  >
-                    {isEn ? 'Revoke' : '收回'}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
         )}
+        {capabilityRows.length > 0 && onResetPermissions ? (
+          <div className="settings-capability-footer">
+            <button
+              type="button"
+              onClick={() => setResetConfirmOpen(true)}
+              className="settings-link-danger"
+            >
+              {isEn ? 'Restore default permissions' : '恢复默认权限'}
+            </button>
+          </div>
+        ) : null}
       </section>
 
       <section className="settings-card">
@@ -398,7 +455,6 @@ export function SecuritySection({
           <>
             <div className="settings-card-head settings-card-head-row">
               <div>
-                <div className="settings-eyebrow">{isEn ? 'Credentials' : '凭据'}</div>
                 <h4 className="settings-card-title">{isEn ? 'Safe storage' : '安全存储'}</h4>
                 <p className="settings-card-desc">
                   {isEn
@@ -440,7 +496,9 @@ export function SecuritySection({
                         <span className="settings-vault-copy">
                           <span className="settings-row-title">{item.name}</span>
                           <span className="settings-row-desc">
-                            {[item.site_url, item.username || '••••••'].filter(Boolean).join(' · ')}
+                            {[item.site_url, maskAccount(item.username || '') || '••••••']
+                              .filter(Boolean)
+                              .join(' · ')}
                           </span>
                         </span>
                         <ChevronRight size={14} style={{ color: 'var(--ailora-text-muted)' }} />
@@ -624,7 +682,6 @@ export function SecuritySection({
         <section className="settings-card">
           <div className="settings-card-head settings-card-head-row">
             <div>
-              <div className="settings-eyebrow">{isEn ? 'Extensions' : '拓展'}</div>
               <h4 className="settings-card-title">{isEn ? 'External tools' : '外部工具'}</h4>
               <p className="settings-card-desc">
                 {isEn
@@ -794,6 +851,30 @@ export function SecuritySection({
           ) : null}
         </section>
       ) : null}
+
+      <SettingsConfirmDialog
+        open={resetConfirmOpen}
+        title={isEn ? 'Restore default permissions?' : '恢复默认权限？'}
+        body={
+          isEn
+            ? 'All remembered permission scopes are revoked; Ailora will ask again next time. Outbound sends, permanent deletes, and payments still ask every time.'
+            : '所有已记住的授权范围都会收回，下次需要时会重新询问；对外发消息、永久删除与付款仍会每次先确认。'
+        }
+        confirmLabel={isEn ? 'Restore defaults' : '确认恢复'}
+        onCancel={() => setResetConfirmOpen(false)}
+        onConfirm={() => {
+          if (!onResetPermissions) return;
+          void onResetPermissions()
+            .then(() => {
+              setResetConfirmOpen(false);
+              onNotify(isEn ? 'Default permissions restored.' : '已恢复默认权限。', 'info');
+            })
+            .catch((err) => {
+              setResetConfirmOpen(false);
+              onNotify(formatLocalizedError(err, locale), 'error');
+            });
+        }}
+      />
 
       <SettingsConfirmDialog
         open={webConfirmNext !== null}

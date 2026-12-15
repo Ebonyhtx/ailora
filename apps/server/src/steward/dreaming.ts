@@ -27,10 +27,65 @@ function writeAtomicReflection(filePath: string, content: string): void {
   renameSync(tmpPath, filePath);
 }
 
+function zonedParts(
+  nowIso: string,
+  timeZone: string | undefined,
+): { readonly hour: number; readonly dateKey: string } {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: timeZone || 'UTC',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date(nowIso));
+    const get = (type: Intl.DateTimeFormatPartTypes) =>
+      parts.find((p) => p.type === type)?.value ?? '';
+    const hourRaw = Number.parseInt(get('hour'), 10);
+    return {
+      hour: hourRaw === 24 ? 0 : Number.isFinite(hourRaw) ? hourRaw : 0,
+      dateKey: `${get('year')}-${get('month')}-${get('day')}`,
+    };
+  } catch {
+    const d = new Date(nowIso);
+    return {
+      hour: d.getUTCHours(),
+      dateKey: d.toISOString().slice(0, 10),
+    };
+  }
+}
+
+/** True during the local night window (23:00–07:00) when REM dreaming may run. */
+export function isLocalNightWindow(nowIso: string, timeZone?: string): boolean {
+  const hour = zonedParts(nowIso, timeZone).hour;
+  return hour >= 23 || hour < 7;
+}
+
 /**
- * Sleep-time memory dreaming (`light` -> `deep` -> `rem`):
- * silently maintains salience balance, promotes/demotes archival/core claims, and writes
- * speculative cross-claim reflections strictly to `memory/reflections/*.md` tagged `inferred`.
+ * Night-of key (YYYY-MM-DD) used for once-per-night dreaming idempotency and reflection
+ * filenames. Local hours before 07:00 belong to the previous calendar day's night, so a
+ * REM run at 23:30 and a retry at 00:30 map to the same key and never double-run or
+ * overwrite each other's reflection file.
+ */
+export function localDreamDateKey(nowIso: string, timeZone?: string): string {
+  const { hour, dateKey } = zonedParts(nowIso, timeZone);
+  if (hour < 7) {
+    const d = new Date(`${dateKey}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() - 1);
+    return d.toISOString().slice(0, 10);
+  }
+  return dateKey;
+}
+
+/**
+ * Sleep-time memory dreaming:
+ * - `light` runs hourly/daily dedupe only (salience decay is owned solely by housekeeping).
+ * - `rem` runs once per local night window: includes the promotion phase and writes inferred
+ *   reflections/alignment.
+ * - `deep` is an internal/manual promotion-only stage (aliased by REM's promotion phase).
+ * Speculative cross-claim reflections are written strictly to `memory/reflections/*.md`
+ * tagged `inferred`.
  */
 export async function runMemoryDreaming(input: {
   readonly db: DatabaseSync;
@@ -38,12 +93,11 @@ export async function runMemoryDreaming(input: {
   readonly gateway?: ModelGateway | undefined;
   readonly mode?: DreamStage | undefined;
   readonly nowIso?: string | undefined;
+  readonly timeZone?: string | undefined;
   readonly traceId?: string | undefined;
 }): Promise<DreamRunResult> {
   const mode: DreamStage = input.mode ?? 'light';
   const nowIso = input.nowIso ?? new Date().toISOString();
-  const nowMs = Date.parse(nowIso) || Date.now();
-  const staleArchivalCutoff = new Date(nowMs - 14 * 24 * 60 * 60 * 1000).toISOString();
   const runId = `drm_${randomUUID().slice(0, 12)}`;
 
   withImmediateTx(input.db, () => {
@@ -76,15 +130,8 @@ export async function runMemoryDreaming(input: {
       let localPruned = 0;
       let localPromoted = 0;
 
-      // Light stage: decay stale low-touch archival claims & deduplicate exact lowered duplicates
-      const decayRes = input.db
-        .prepare(
-          `UPDATE claims
-           SET salience = MAX(0.05, ROUND(salience * 0.94, 4)), updated_at = ?
-           WHERE status = 'active' AND tier = 'archival' AND last_accessed_at < ?`,
-        )
-        .run(nowIso, staleArchivalCutoff);
-
+      // Deduplicate exact lowered duplicates. Salience decay is intentionally NOT done here:
+      // `runNightlyHousekeeping` is the single owner of archival salience decay.
       const seen = new Set<string>();
       for (const c of activeClaims) {
         const key = `${c.topic}:${c.text.trim().toLowerCase()}`;
@@ -130,7 +177,7 @@ export async function runMemoryDreaming(input: {
         }
       }
 
-      return { localPruned, localPromoted, decayed: Number(decayRes.changes) };
+      return { localPruned, localPromoted };
     });
 
     prunedCount = counts.localPruned;
@@ -173,7 +220,7 @@ export async function runMemoryDreaming(input: {
         }
       }
 
-      const day = nowIso.slice(0, 10);
+      const day = localDreamDateKey(nowIso, input.timeZone);
       const target = join(input.dataDir, 'memory', 'reflections', `${day}-dream.md`);
       const content = [
         '<!-- provenance: inferred -->',
@@ -342,7 +389,7 @@ export async function runMemoryDreaming(input: {
           promotedCount,
           prunedCount,
           reflectionsWritten,
-          JSON.stringify({ decayed: counts.decayed, mode }),
+          JSON.stringify({ mode }),
           finishedIso,
           runId,
         );

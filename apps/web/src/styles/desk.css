@@ -5037,6 +5037,27 @@ dialog.ailora-dialog::backdrop {
   padding: 6px 2px;
   cursor: pointer;
 }
+.settings-capability-count {
+  margin-left: 7px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ailora-text-muted);
+  vertical-align: middle;
+}
+.settings-capability-empty {
+  margin: 0;
+  font-size: var(--ailora-text-xs, 13px);
+  line-height: 1.6;
+  color: var(--ailora-text-muted);
+}
+.settings-capability-footer {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ailora-border-subtle);
+}
 .settings-empty {
   padding: 24px 16px;
   text-align: center;

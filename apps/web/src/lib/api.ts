@@ -157,6 +157,13 @@ export const ailoraApi = {
     return requestJson('/api/attention/capsule');
   },
 
+  getAttentionDigest(): Promise<{
+    readonly items: readonly import('./types.js').CapsuleItemRecord[];
+    readonly generated_at: string;
+  }> {
+    return requestJson('/api/attention/digest');
+  },
+
   setFocusMode(focus_mode: FocusMode): Promise<{ focus_mode: FocusMode; updated_at: string }> {
     return requestJson('/api/focus-mode', {
       method: 'PATCH',
@@ -303,7 +310,9 @@ export const ailoraApi = {
     });
   },
 
-  deleteGoal(id: string): Promise<{ ok: boolean }> {
+  deleteGoal(
+    id: string,
+  ): Promise<{ readonly ok: boolean; readonly paused_routine_ids?: readonly string[] }> {
     return requestJson(`/api/goals/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
 
@@ -371,12 +380,31 @@ export const ailoraApi = {
       scope: 'once' | 'run' | 'always';
       biometric_verified?: boolean;
       remember_for_routine?: boolean;
+      remember_scope?: boolean;
     },
   ): Promise<ApprovalItem> {
     return requestJson(`/api/approvals/${encodeURIComponent(id)}/decide`, {
       method: 'POST',
       body: JSON.stringify(input),
     });
+  },
+
+  listCapabilityGrants(): Promise<{ items: import('./types.js').CapabilityGrantItem[] }> {
+    return requestJson('/api/capability-grants');
+  },
+
+  revokeCapabilityGrant(id: string): Promise<import('./types.js').CapabilityGrantItem> {
+    return requestJson(`/api/capability-grants/${encodeURIComponent(id)}/revoke`, {
+      method: 'POST',
+    });
+  },
+
+  resetPermissions(): Promise<{
+    ok: boolean;
+    revoked_capability_grants: number;
+    revoked_preapprovals: number;
+  }> {
+    return requestJson('/api/permissions/reset', { method: 'POST' });
   },
 
   revokeApproval(id: string): Promise<ApprovalItem> {

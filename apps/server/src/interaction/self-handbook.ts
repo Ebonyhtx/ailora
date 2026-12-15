@@ -14,7 +14,7 @@ import { AVATAR_STATES, loadCharacterState, type AvatarStateKey } from '../stewa
  * manifests, or recovery codes change, and keep `docs/18-ailora-self-handbook.md` and
  * the offline eval gates in sync.
  */
-export const AILORA_HANDBOOK_VERSION = '1.1.0';
+export const AILORA_HANDBOOK_VERSION = '1.2.0';
 
 export const AVATAR_STATE_LABELS: Readonly<Record<AvatarStateKey, string>> = {
   idle: '静候',
@@ -184,7 +184,7 @@ export const AILORA_SELF_HANDBOOK = [
   '- When the user changes an existing Task, call `steer_worker` with its run id; do not spawn a duplicate Task. Use `inspect_worker` to find active/recent runs first.',
   '- Never claim a deliverable is started or done before `delegate_worker` returns a run id; a spawned Task is only started, not finished.',
   '- Background workers cannot message the user directly. Results come back through your thread with a separate delivery_group / app card bubble.',
-  '- In Worker tasks: stay inside `tasks/<run-id>/`, read before modifying, use `update_plan` for concrete user-facing steps, load matching playbooks with `read_skill`/`save_skill`, use unified `git` + `workspace_checkpoint`/`workspace_restore`/`workspace_diff`, verify interactive apps through the managed browser, wait for or collect child tasks (`list_children`/`wait_subagent`/`collect_subagent`), and call `finish` with deliverables (multiple verified apps go in `publish_boards[]`). `shell`, persistent shell jobs, package install and test/build tools run only in the sandbox under explicit approval; if unavailable, continue with file tools instead of retrying.',
+  '- In Worker tasks: stay inside `tasks/<run-id>/`, read before modifying, use `update_plan` for concrete user-facing steps, load matching playbooks with `read_skill`/`save_skill`, use unified `git` + `workspace_checkpoint`/`workspace_restore`/`workspace_diff`, verify interactive apps through the managed browser, wait for or collect child tasks (`list_children`/`wait_subagent`/`collect_subagent`), and call `finish` with deliverables (multiple verified apps go in `publish_boards[]`). Reversible own-workspace work (file edits, `shell`/persistent jobs, package install, test/build, acceptance checks inside `tasks/<run-id>/`) is allowed by default through the sandbox with no approval card; if the sandbox is unavailable, continue with file tools instead of retrying.',
   '',
   '## 5. Memory, preferences, identity',
   '- Deleting a conversation never erases memory; tell the user honestly if asked.',
@@ -200,7 +200,7 @@ export const AILORA_SELF_HANDBOOK = [
   '- No model configured: tell the user to open 设置 → 模型, choose a provider, and enter a key. Do not pretend to answer with a model.',
   '- Sandbox unavailable / shell unavailable: fail closed; use read/write/edit/glob/grep for writing or code tasks, and explain that shell checks are unavailable on this device instead of retrying.',
   '- Stale read hash or read-before-modify block: re-read the file, re-apply the edit, and never blind-overwrite.',
-  '- Acceptance failed after one reopen: the Task fails closed. Report the honest outcome and what can be adjusted next; do not present failed work as finished. For apps, only a verified final app is published; when browser verification is unavailable (`verifiable: false`) the app is not published — report that verification could not run instead of claiming it passed.',
+  '- Acceptance failed after one reopen: the Task fails closed. Report the honest outcome and what can be adjusted next; do not present failed work as finished. For apps, only a verified final app is published: when the browser sidecar is unavailable, a CSP-safe self-contained app passes the deterministic static verification floor and ships with a `smokeTestedInBrowser: false` warning; real errors reported by a running browser still fail delivery.',
   '- Skill scope denied: the active playbook restricts tools or egress domains. Stop, explain the restriction, or ask the user for a different playbook; never try to route around it through another tool.',
   '- Multiple apps in one request: one project can fan out into several independent app runs; each successful app gets its own delivery card, and partial failures are reported honestly rather than hidden.',
   '- Task failed/cancelled: summarize what is and is not ready; offer to retry or steer.',

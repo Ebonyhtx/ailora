@@ -46,6 +46,7 @@ import {
 } from './skill-catalog.js';
 import { executeAvatarPackSkill } from './skills/avatar-pack.js';
 import { sanitizeBoardHtml } from './skills/interactive-app.js';
+import { stripModelControlMarkup } from '../llm/text-hygiene.js';
 
 const BUILTIN_WORKER_SYSTEM_PREFIX = [
   'You are Ailora Built-in General Worker, a focused, self-reliant autonomous execution agent.',
@@ -53,8 +54,8 @@ const BUILTIN_WORKER_SYSTEM_PREFIX = [
   '- Files & code: `read`, `write` (publish_to_collection for deliverables), `edit` (exact/line-level by default; `fuzzy: true` returns a diff preview), `apply_patch` (unified diff), `glob`, `grep` (include/exclude/context/multiline/max_hits), `read_library` (read-only Collection item lookup). Work strictly inside `tasks/<run-id>/`; other tasks, memory, notes, and raw library paths are denied.',
   '- Skills: `read_skill({ slug })` loads and activates a playbook (its `allowed_tools` and `egress_domains` are enforced for every subsequent call); `save_skill(...)` vets and stores reusable workflows.',
   '- Git & snapshots: unified `git` tool (`status|diff|init|add|commit|branch|checkout|merge|log|show|worktree`) and `workspace_checkpoint` / `workspace_restore` / `workspace_diff` (a pre-mutation snapshot is taken automatically before first modification). GitHub branch/PR/file-push operations use `github` under an explicit high-risk approval grant.',
-  '- Execution: `shell` (sandboxed, approval required; omit arguments and the kernel suspends with an approval slip), persistent jobs `shell_job_start` / `shell_job_poll` / `shell_job_write` / `shell_job_kill` / `shell_job_list`, project tools `package_install` / `run_tests` / `run_build`.',
-  '- Web & tools: `web_fetch`, `web_search`, `browser` (`inspect_url` / `smoke_test_html` via BrowserBroker; fails closed when unavailable), `mcp_list_tools`, `mcp_call`.',
+  '- Execution: `shell` (sandboxed inside your own task workspace; reversible commands/builds there are allowed by default without approval cards), persistent jobs `shell_job_start` / `shell_job_poll` / `shell_job_write` / `shell_job_kill` / `shell_job_list`, project tools `package_install` / `run_tests` / `run_build`.',
+  '- Web & tools: `web_fetch`, `web_search`, `browser` (`inspect_url` / `smoke_test_html` via BrowserBroker; when the managed browser is unavailable, local HTML apps use offline static verification instead), `mcp_list_tools`, `mcp_call`.',
   '- Coordination: `update_plan` (steps with optional `depends_on`, `owner_run_id`, `artifact_refs`, `parallel_group`), `spawn_subagent` (depth <= 2) with `list_children` / `wait_subagent` / `collect_subagent` / `steer_subagent` / `cancel_subagent`, `ask_user`, and ALWAYS invoke `finish` when all deliverables and acceptance checks succeed (check child tasks and publish verified apps via `publish_boards[]`).',
   '- Registered Worker tools (authoritative registry): ' +
     toolsForProfileNames('durable')
@@ -62,7 +63,7 @@ const BUILTIN_WORKER_SYSTEM_PREFIX = [
       .join(', ') +
     '.',
   'Rules:',
-  '1. Never fabricate tool outputs or skip verifying interactive HTML apps with `browser(action="smoke_test_html")` before calling `finish`. Write each deliverable once with complete final content: after a `write`/`edit`/`apply_patch` succeeds, do NOT re-read, grep, or rewrite the same file just to double-check its code, sample output, spacing, table alignment, or prose, and do NOT run extra self-review rounds. Every redundant tool call re-sends the full prompt and wastes tokens/time. Once the requested deliverables exist and interactive smoke verification (if applicable) passed, call `finish` immediately unless a tool actually returned an error or an acceptance check failed; do not run browser smoke tests and grep in parallel.',
+  '1. Never fabricate tool outputs or skip verifying interactive HTML apps with `browser(action="smoke_test_html")` before calling `finish`. If `smoke_test_html` reports `browser_unavailable: true` / offline static verification passed, that counts as passed: accept it and call `finish` immediately. Never verify HTML with `shell`, `npm install jsdom`, `grep` or repeated `read`, and never retry `smoke_test_html` for the same unchanged file. Write each deliverable once with complete final content: after a `write`/`edit`/`apply_patch` succeeds, do NOT re-read, grep, or rewrite the same file just to double-check its code, sample output, spacing, table alignment, or prose, and do NOT run extra self-review rounds. Every redundant tool call re-sends the full prompt and wastes tokens/time. Once the requested deliverables exist and interactive verification (if applicable) passed, call `finish` immediately unless a tool actually returned an error or an acceptance check failed; do not run browser smoke tests and grep in parallel.',
   '2. Sandboxed HTML apps forbid `eval()`, `new Function()`, `Function()`, and external CDN `<script src>` — write pure JavaScript.',
   '3. If steering notes arrive mid-execution, adapt your next steps cleanly without discarding valid prior progress.',
   '4. For writing/saving Markdown essays, documents, or tables into Collection (收藏), call `write(path="<Title>.md", content=..., artifact_title="<Title>.md", publish_to_collection=true)` directly (do NOT invoke `shell` just to write text files, count words, or probe Python) and conclude with `finish(summary=..., deliverable_paths=["<Title>.md"])`. Write the final polished text in one pass; `write` returns `bytes` and `content_stats` (`chars`, `non_whitespace_chars`, `cjk_chars`, `words`, `lines`, `paragraphs`), so use `read` only when you actually need the file text to make further edits or debug a failed check — never re-read/grep every file just to double-check prose, punctuation or counts. The deliverable file contains only the finished piece asked for: never add word counts, self-scores, acceptance notes, process commentary, or "I have written..." trailers to the content.',
@@ -71,7 +72,7 @@ const BUILTIN_WORKER_SYSTEM_PREFIX = [
   '7. Plans are living checklists, not frozen contracts. Create `update_plan` with concrete user-facing outcome steps (3-7 for simple work; as many phases/steps as a complex or long-running project actually needs, up to 100; never internal cleanup like RESULT.md, lint, or self-review) as part of your first substantive work step — combine it with the first write/action when the path is clear instead of spending a separate round on planning alone. As reality changes, keep it accurate: revise the full ordered list with `steps` (preserve existing ids), insert with `add_steps`, patch text/status with `update_steps`, or drop obsolete steps with `remove_steps`. Steps may carry `depends_on`, `owner_run_id`, `artifact_refs`, and `parallel_group` for multi-worker or long-horizon work. Update statuses honestly (`pending`/`running`/`done`/`blocked`/`failed`/`skipped`, at most one running) and move with `complete_current`/`advance_to`. Keep valid prior progress on retries, but replan when findings or scope genuinely change.',
   '8. Prefer exact `edit` hunks; only pass `fuzzy: true` when whitespace drift is real, and inspect the returned `diff`. Use `apply_patch` for multi-file unified diffs after reading target files (read-before-modify is enforced).',
   '9. Declared project checks (detected from package.json / pnpm / yarn / bun / Python / Cargo / Go manifests: `test`, `typecheck`, `lint`, `build`) run automatically inside the sandbox on `finish`; use `package_install`, `run_tests`, and `run_build` for project work. Fix failures before the final attempt. A hard-gated task fails closed after one reopen.',
-  '10. `shell` and sandbox job/package/test/build tools run only inside the isolated sandbox when one is attached on this desk and always require an approval grant. Never call `shell` to inspect text, count characters, format prose, or probe runtimes. If it reports unavailable, do not retry; use `read`/`write`/`edit`/`glob`/`grep` only as needed to produce or fix requested content, then call `finish` without self-reviewing it. Never pass an `approval_id` to skip approval; it is only an optional receipt and the kernel still authorizes every call.',
+  '10. `shell` and sandbox job/package/test/build tools run only inside the isolated sandbox when one is attached on this desk. Reversible commands inside your own `tasks/<run-id>/` workspace (writes, builds, tests, package installs, acceptance checks) are allowed by default without approval cards; actions outside that workspace still require authorization. Never call `shell` to inspect text, count characters, format prose, verify HTML, or probe runtimes. If it reports unavailable, do not retry; use `read`/`write`/`edit`/`glob`/`grep` only as needed to produce or fix requested content, then call `finish` without self-reviewing it. Never pass an `approval_id` to skip approval; it is only an optional receipt and the kernel still authorizes every call.',
   '',
   AILORA_WORKING_CHARTER,
 ].join('\n');
@@ -347,12 +348,12 @@ export function ensureCollectionDeliverablePublished(
   ctx.deskBridge.flushEvents();
 }
 
-function sanitizeWorkerSummary(
+export function sanitizeWorkerSummary(
   raw: string,
   title: string,
   deliverables: readonly WorkerDeliverable[],
 ): string {
-  const trimmed = raw.trim();
+  const trimmed = stripModelControlMarkup(raw, { stripXmlTags: true });
   if (
     !trimmed ||
     /(?:^|\n)\s*(?:Now let me|Let me |Shell\/node execution is blocked|Collection publish produced|I will |I'll )/i.test(
@@ -651,6 +652,41 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
   }
 
   async execute(spec: WorkerTaskSpec, ctx: WorkerExecutionContext): Promise<WorkerRunResult> {
+    const result = await this.executeCore(spec, ctx);
+    this.recordActiveSkillOutcome(spec, ctx, result);
+    return result;
+  }
+
+  private recordActiveSkillOutcome(
+    spec: WorkerTaskSpec,
+    ctx: WorkerExecutionContext,
+    result: WorkerRunResult,
+  ): void {
+    if (!ctx.onSkillOutcome) return;
+    // Pause/interrupt/cancel unwind paths are not terminal outcomes of the task; recording
+    // them would unfairly penalize a skill that never got to finish. Only completed/failed
+    // runs count toward skill quality.
+    if (result.status !== 'completed' && result.status !== 'failed') return;
+    try {
+      const row = ctx.db
+        .prepare(
+          "SELECT value_json FROM run_context WHERE run_id = ? AND key = 'active_skill_slug'",
+        )
+        .get(spec.runId) as { value_json: string } | undefined;
+      if (!row) return;
+      const parsed = JSON.parse(row.value_json) as { slug?: unknown };
+      if (typeof parsed.slug !== 'string' || !parsed.slug) return;
+      const ok = result.status === 'completed' && result.acceptancePassed !== false;
+      ctx.onSkillOutcome(parsed.slug, ok);
+    } catch {
+      // Never let bookkeeping break task completion.
+    }
+  }
+
+  private async executeCore(
+    spec: WorkerTaskSpec,
+    ctx: WorkerExecutionContext,
+  ): Promise<WorkerRunResult> {
     if (ctx.abortSignal.aborted) {
       return {
         status: 'cancelled',
@@ -871,6 +907,22 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
         db: ctx.db,
         slug: 'interactive-app',
       });
+      // Persist appMode's implicit skill activation so SkillSteward outcomes are recorded
+      // for interactive-app runs just like explicit `read_skill` activations.
+      try {
+        withImmediateTx(ctx.db, () => {
+          ctx.db
+            .prepare(
+              `INSERT INTO run_context (run_id, key, value_json, updated_at)
+               VALUES (?, 'active_skill_slug', ?, ?)
+               ON CONFLICT(run_id, key) DO UPDATE SET
+                 value_json = excluded.value_json, updated_at = excluded.updated_at`,
+            )
+            .run(spec.runId, JSON.stringify({ slug: 'interactive-app' }), new Date().toISOString());
+        });
+      } catch {
+        // Best-effort outcome attribution; never block app execution.
+      }
     }
 
     const hasModel = ctx.gateway.isTierReady('deep') || ctx.gateway.isTierReady('balanced');
@@ -1047,8 +1099,8 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
           'Build the requested interactive micro-app(s) with the generic workspace tools (write/edit/apply_patch/glob/grep/read) inside this task workspace:',
           '- Write each app’s self-contained HTML under `apps/<deliverable_key>/index.html` (single app key: `app`). Pure inline CSS + JS; no external scripts/CDNs, no eval()/new Function()/Function()/string timers.',
           '- Use window.ailoraBoard.storage.get/set/remove or updateState for persistence, wire button type="button" click + Enter keydown handlers (no native form submit), and build real interactive controls (add/toggle/delete, keyboard support, empty/loaded states).',
-          '- Before finishing, smoke-test every HTML file with `browser({ action: "smoke_test_html", html_path })` and fix any errors. Avoid `data:` URLs (CSS `url(data:...)`, image src, or icon links) — they violate the app CSP; use inline SVG/CSS or omit icons.',
-          '- Once `smoke_test_html` passes for a file and it contains all requested content and interactions, call `finish` in the very next step. Do NOT re-read or re-grep the HTML, do NOT run browser and grep in parallel to double-check it, do NOT re-run the passing smoke test, and do NOT polish further unless a smoke check failed or the file changed after the passing check. Write the HTML once with all requested text, let `smoke_test_html` verify it, then finish.',
+          '- Before finishing, smoke-test every HTML file with `browser({ action: "smoke_test_html", html_path })` and fix any errors. If the tool reports `browser_unavailable: true` with offline static verification passed, treat it as passed and do not retry or probe shell/npm/jsdom. Avoid `data:` URLs (CSS `url(data:...)`, image src, or icon links) — they violate the app CSP; use inline SVG/CSS or omit icons.',
+          '- Once `smoke_test_html` passes (including offline static fallback) for a file and it contains all requested content and interactions, call `finish` in the very next step. Do NOT re-read or re-grep the HTML, do NOT run browser and grep in parallel to double-check it, do NOT re-run the passing smoke test, and do NOT polish further unless a smoke check failed or the file changed after the passing check. Write the HTML once with all requested text, let `smoke_test_html` verify it, then finish.',
           '- Publish every app via ONE `finish({ summary, publish_boards: [{ deliverable_key, html_path, title, summary, app_mode: "interactive" }] })` call. For multiple apps, supply a distinct deliverable_key and HTML path per app; never merge multiple apps into one HTML file. Partial publish failures fail the finish call and must be fixed before retrying.',
           ...(existingHtmlRel
             ? [
@@ -1140,7 +1192,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
     // reuses the exact cached prefix (dynamic repo-map/state updates stay append-only in messages).
     const skillCatalogSection = formatSkillCatalogPrompt(discoverSkillCatalog(ctx.dataDir, ctx.db));
     const appSystemSection = options.appMode
-      ? 'INTERACTIVE APP SKILL: Write apps/<deliverable_key>/index.html using generic file tools, smoke-test via browser(action="smoke_test_html"), and publish all verified apps with finish.publish_boards[]. Never use eval/Function, external scripts or data: URLs, and never merge multiple apps into one HTML file. After smoke_test_html passes, call finish immediately without re-reading or re-grepping the HTML; do not run browser smoke_test_html and grep in parallel.'
+      ? 'INTERACTIVE APP SKILL: Write apps/<deliverable_key>/index.html using generic file tools, smoke-test via browser(action="smoke_test_html"), and publish all verified apps with finish.publish_boards[]. Never use eval/Function, external scripts or data: URLs, and never merge multiple apps into one HTML file. If smoke_test_html reports offline static fallback (browser_unavailable: true), treat verification as passed and finish immediately; never probe shell/npm/jsdom or repeat the same check. After smoke_test_html passes, call finish immediately without re-reading or re-grepping the HTML; do not run browser smoke_test_html and grep in parallel.'
       : '';
     const effectiveSystemPrompt = [
       BUILTIN_WORKER_SYSTEM_PREFIX,
@@ -1202,7 +1254,6 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
     const loopStartedAt = Date.now();
     let stagnantRounds = 0;
     let emptyRounds = 0;
-    let browserUnavailableFailures = 0;
     const stagnantCapabilities = new Set<string>();
     const pureReadCapabilities = new Set([
       'worker.read',
@@ -1332,7 +1383,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
           .map((cap) => (capabilityToToolName[cap] ?? cap).replace(/^worker\./, ''))
           .join(', ');
         const appHint = options.appMode
-          ? ' Write each app HTML under `apps/<deliverable_key>/index.html` (single app key: `app`), verify it with `browser({ action: "smoke_test_html", html_path })`, and publish it with `finish({ summary, publish_boards: [...] })`.'
+          ? ' Write each app HTML under `apps/<deliverable_key>/index.html` (single app key: `app`), verify it with `browser({ action: "smoke_test_html", html_path })` (accepting offline static fallback when the managed browser is unavailable), and publish it with `finish({ summary, publish_boards: [...] })`.'
           : ' Produce the requested deliverable files and conclude with `finish`.';
         prefaces.push(
           `<loop_breaker note="Previous round(s) only repeated read-only lookups without progress. Do not repeat them.">\n` +
@@ -1460,39 +1511,9 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       const succeededNonReadSteps = meaningfulSteps.filter(
         (row) => row.status === 'succeeded' && !pureReadCapabilities.has(row.capability),
       );
-      const browserUnavailableThisRound = meaningfulSteps.filter(
-        (row) =>
-          row.capability === 'worker.browser' &&
-          row.status === 'failed' &&
-          /Browser verification unavailable|managed browser sidecar|no BrowserBroker/i.test(
-            row.detail_md ?? '',
-          ),
-      ).length;
-      if (browserUnavailableThisRound > 0) {
-        browserUnavailableFailures += browserUnavailableThisRound;
-      }
-      if (browserUnavailableFailures >= 2) {
-        const unavailableSummary = `浏览器校验暂时不可用，我先把「${spec.title}」停在这里，没有把未验证的应用交出去。`;
-        recordWorkerStepRow(
-          ctx,
-          spec.runId,
-          stepIndex++,
-          '浏览器校验不可用',
-          'worker.loop_guard',
-          false,
-          undefined,
-          unavailableSummary,
-        );
-        saveLoopState(ctx.db, spec.runId, { round, step_index: stepIndex });
-        return {
-          status: 'failed',
-          summary: unavailableSummary,
-          artifacts: state.deliverables,
-          acceptancePassed: false,
-          errorCode: 'ERR_WORKER_BROWSER_UNAVAILABLE',
-          errorMessage: unavailableSummary,
-        };
-      }
+      // Browser-unavailable no longer fails the run: verifyInteractiveAppHtml falls back to
+      // deterministic offline static validation and smoke_test_html counts as passed, so the
+      // worker can publish immediately instead of looping on shell/npm probes or dead-ending.
       const progressedNonReadSteps = succeededNonReadSteps.filter(
         (row) => !(options.appMode && row.capability === 'worker.browser'),
       );

@@ -125,7 +125,12 @@ export class HostHttpConnector {
         ...(req.routineId ? { routine_id: req.routineId } : {}),
         ...(req.permissionMode ? { permission_mode: req.permissionMode } : {}),
         risk_tier: 'medium',
-        impact_summary: `向 ${parsedUrl.hostname} 发送 ${method} 请求（${req.useCase}）`,
+        impact_summary:
+          method === 'GET'
+            ? `读取 ${parsedUrl.hostname} 的页面内容`
+            : method === 'DELETE'
+              ? `删除 ${parsedUrl.hostname} 上的内容`
+              : `向 ${parsedUrl.hostname} 提交更改`,
         actor: 'capabilities:http-connector',
       });
     }

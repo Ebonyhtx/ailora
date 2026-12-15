@@ -133,7 +133,13 @@ export class SandboxBrokerClient {
       actor: request.actor ?? 'capabilities:sandbox-client',
     });
     const approvalId =
-      source.mode === 'approval' ? source.approval.id : `pre:${source.preapproval.id}`;
+      source.mode === 'approval'
+        ? source.approval.id
+        : source.mode === 'preapproval'
+          ? `pre:${source.preapproval.id}`
+          : source.mode === 'capability_grant'
+            ? `cap:${source.grant.id}`
+            : `auto:${source.action_key}`;
     return {
       approval_id: approvalId,
       use_case: request.use_case,

@@ -1210,11 +1210,51 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
 
   it('unit-validates claims, negation, correction prompts, and control parsing', () => {
     expect(findUnbackedCompletionClaims('还没写好，我先整理材料。', []).suspicious).toBe(false);
+    // Capability introductions must never be mistaken for completion claims (the
+    // 2026-12-16 “你能干什么” stream replacement bug).
+    expect(
+      findUnbackedCompletionClaims(
+        '我可以帮你写好文章、做好应用、整理好资料；也能帮你安排提醒、放进收藏。',
+        [],
+      ).suspicious,
+    ).toBe(false);
+    expect(
+      findUnbackedCompletionClaims(
+        '我能帮你做好应用、写好文档，还可以帮你把文件放进收藏，需要时也可以给你展示图片。',
+        [],
+      ).suspicious,
+    ).toBe(false);
+    expect(
+      findUnbackedCompletionClaims('要不要我帮你写好这份文档？我可以做成网页应用。', []).suspicious,
+    ).toBe(false);
     expect(findUnbackedCompletionClaims('这道题我已经做完了，下一题吧。', []).suspicious).toBe(
       false,
     );
     expect(findUnbackedCompletionClaims('我帮你写好了，已经放进收藏。', []).missing).toContain(
       'delegate',
+    );
+    for (const claim of [
+      '我帮你写好了。',
+      '我把文章写完了。',
+      '文章写完了，请查收。',
+      '报告做完了。',
+      '我帮你做好了应用。',
+      '我帮你写好文章了。',
+      '我帮你写好一篇短文了。',
+      '给你做好应用了。',
+      '我帮你写好文章。',
+      '给你做好应用。',
+    ]) {
+      expect(findUnbackedCompletionClaims(claim, []).suspicious, claim).toBe(true);
+    }
+    for (const question of ['文章做好了吗？', '应用做好了吗？要我帮你做一个吗？']) {
+      expect(findUnbackedCompletionClaims(question, []).suspicious, question).toBe(false);
+    }
+    expect(
+      findUnbackedCompletionClaims('我可以帮你写好文章，也可以帮你把文件放进收藏。', []).suspicious,
+    ).toBe(false);
+    expect(findUnbackedCompletionClaims('下次需要我做网页应用时告诉我。', []).suspicious).toBe(
+      false,
     );
     expect(findUnbackedCompletionClaims('写好了，已经放进收藏。', []).missing).toContain(
       'delegate',

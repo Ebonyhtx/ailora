@@ -182,7 +182,6 @@ export function SettingsShell({
         <div className="settings-main">
           <header className="settings-main-head">
             <div className="settings-main-heading">
-              <span className="settings-main-eyebrow">{isEn ? 'Settings' : '案头设置'}</span>
               <h3 className="ailora-serif settings-pane-title">{activeMeta?.label ?? ''}</h3>
             </div>
             <button

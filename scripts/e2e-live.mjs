@@ -4,7 +4,7 @@
  * Ailora Automated End-to-End Scenario & Visual Verification Harness.
  *
  * Boots an isolated `apps/server/dist/main.js` instance serving `apps/web/dist`,
- * drives Chromium via `playwright-core` through real-user scenarios (S01-S12),
+ * drives Chromium via `playwright-core` through real-user scenarios (S01-S13),
  * checks DOM integrity (bubble non-overlap, mobile overflow, sandboxed iframe),
  * captures screenshots, and writes structured JSON + Markdown reports.
  */
@@ -1226,6 +1226,34 @@ async function main() {
         ) {
           throw new Error('Plaintext secret or internal handle leaked in Security tab DOM');
         }
+        if (!securityBodyText.includes('已允许的能力')) {
+          throw new Error('Security tab missing capability switches section');
+        }
+        if (
+          securityBodyText.includes('长期放行') ||
+          securityBodyText.includes('已记住的放行') ||
+          securityBodyText.includes('运行命令')
+        ) {
+          throw new Error('Security tab still renders legacy approval history or raw command rows');
+        }
+        if (opts.mode === 'smoke') {
+          const grantsCheck = await page.evaluate(async () => {
+            const res = await fetch('/api/capability-grants', { credentials: 'include' });
+            return await res.json();
+          });
+          if (!Array.isArray(grantsCheck.items) || grantsCheck.items.length !== 0) {
+            throw new Error(
+              `Expected empty capability grants in smoke DB, got ${JSON.stringify(grantsCheck)}`,
+            );
+          }
+        }
+        // Scroll the settings pane back to top so the desktop visual acceptance capture
+        // shows the full 默认策略 card instead of a mid-scroll crop.
+        await settingsDialog.evaluate((el) => {
+          for (const node of [el, ...el.querySelectorAll('*')]) {
+            if (node.scrollTop > 0) node.scrollTop = 0;
+          }
+        });
         await page.waitForTimeout(220);
         await page.screenshot({ path: join(screenshotsDir, 'S10-04-security.png') });
         await settingsDialog.locator('button[aria-label="删除凭据"]').first().click();
@@ -1501,6 +1529,39 @@ async function main() {
           );
         }
         await page.screenshot({ path: join(screenshotsDir, 'S10-07-mobile-390.png') });
+
+        // Mobile security tab visual acceptance (changed Settings capability page).
+        await page.locator('button[aria-label="设置"]').click();
+        const mobileSettingsDialog = page.locator('dialog.ailora-dialog-settings[open]');
+        await mobileSettingsDialog.waitFor({ state: 'visible' });
+        await mobileSettingsDialog.getByRole('tab', { name: /凭据|Security/ }).click();
+        await mobileSettingsDialog.getByText('默认策略').waitFor({ state: 'visible' });
+        await page.waitForTimeout(320);
+        await mobileSettingsDialog.evaluate((el) => {
+          for (const node of [el, ...el.querySelectorAll('*')]) {
+            if (node.scrollTop > 0) node.scrollTop = 0;
+          }
+        });
+        const mobileSecurityOverflow = await mobileSettingsDialog.evaluate((el) => {
+          const rect = el.getBoundingClientRect();
+          return {
+            dialogRight: rect.right,
+            viewport: window.innerWidth,
+            contentOverflow: Math.max(0, el.scrollWidth - el.clientWidth),
+          };
+        });
+        if (
+          mobileSecurityOverflow.dialogRight > mobileSecurityOverflow.viewport + 2 ||
+          mobileSecurityOverflow.contentOverflow > 4
+        ) {
+          throw new Error(
+            `Mobile Settings security overflow detected: ${JSON.stringify(mobileSecurityOverflow)}`,
+          );
+        }
+        await page.waitForTimeout(180);
+        await page.screenshot({ path: join(screenshotsDir, 'S10-07b-security-mobile.png') });
+        await mobileSettingsDialog.locator('button[aria-label="收合"]').click();
+        await page.waitForTimeout(260);
 
         // Deterministic real-browser visual fixtures for changed delivery/app-preview and
         // avatar presentation surfaces (screenshots required for visual acceptance).
@@ -2057,6 +2118,175 @@ async function main() {
         sizing,
         searchQuery: query,
         bulk: { imageCountBeforeTrash, imageCountAfterTrash, imageCountAfterRestore },
+      };
+    });
+
+    // S13: Goal lifecycle (archive/unarchive reachable), deleting a goal pauses linked routines,
+    // and Settings exposes capability switches instead of approval history.
+    await recordScenario('S13', 'Watch Lifecycle & Capability Switches', async () => {
+      await page.setViewportSize({ width: 1360, height: 860 });
+      await ensureDialogueView(page).catch(() => undefined);
+      const lifecycle = await page.evaluate(async () => {
+        const jsonHeaders = { 'content-type': 'application/json' };
+        const postJson = async (url, body, method = 'POST') => {
+          const res = await fetch(url, {
+            method,
+            credentials: 'include',
+            headers: jsonHeaders,
+            body: body === undefined ? undefined : JSON.stringify(body),
+          });
+          const json = await res.json().catch(() => ({}));
+          return { status: res.status, body: json };
+        };
+        const goalRes = await postJson('/api/goals', {
+          title: 'S13 归档验收目标',
+          subtitle: '验证归档与取消归档是否可达',
+        });
+        if (goalRes.status !== 201) {
+          throw new Error(
+            `S13 create goal failed: ${goalRes.status} ${JSON.stringify(goalRes.body)}`,
+          );
+        }
+        const goalId = goalRes.body.id;
+        const routineRes = await postJson('/api/routines', {
+          title: 'S13 归档自动提醒',
+          cron_expr: '0 9 * * *',
+          kind: 'agent',
+          goal_id: goalId,
+        });
+        if (routineRes.status !== 201) {
+          throw new Error(
+            `S13 create linked routine failed: ${routineRes.status} ${JSON.stringify(routineRes.body)}`,
+          );
+        }
+        const routineId = routineRes.body.id;
+        const archiveRes = await postJson(`/api/goals/${goalId}`, { status: 'archived' }, 'PATCH');
+        if (archiveRes.status !== 200 || archiveRes.body.status !== 'archived') {
+          throw new Error(`S13 archive failed: ${JSON.stringify(archiveRes)}`);
+        }
+        if (!(archiveRes.body.paused_routine_ids ?? []).includes(routineId)) {
+          throw new Error(
+            `S13 archive did not pause linked routine: ${JSON.stringify(archiveRes.body)}`,
+          );
+        }
+        const routinesAfterArchive = await fetch('/api/routines', { credentials: 'include' }).then(
+          (r) => r.json(),
+        );
+        const archivedRoutine = (routinesAfterArchive.routines ?? []).find(
+          (r) => r.id === routineId,
+        );
+        if (!archivedRoutine || archivedRoutine.enabled !== 0) {
+          throw new Error(
+            `S13 linked routine still enabled after archive: ${JSON.stringify(archivedRoutine)}`,
+          );
+        }
+
+        const delGoalRes = await postJson('/api/goals', { title: 'S13 待删除目标' });
+        if (delGoalRes.status !== 201) {
+          throw new Error(`S13 create delete goal failed: ${JSON.stringify(delGoalRes)}`);
+        }
+        const delGoalId = delGoalRes.body.id;
+        const delRoutineRes = await postJson('/api/routines', {
+          title: 'S13 删除目标约定',
+          cron_expr: '0 9 * * *',
+          kind: 'agent',
+          goal_id: delGoalId,
+        });
+        if (delRoutineRes.status !== 201) {
+          throw new Error(`S13 create delete routine failed: ${JSON.stringify(delRoutineRes)}`);
+        }
+        const delRoutineId = delRoutineRes.body.id;
+        const deleteRes = await postJson(`/api/goals/${delGoalId}`, undefined, 'DELETE');
+        if (deleteRes.status !== 200) {
+          throw new Error(`S13 delete goal failed: ${JSON.stringify(deleteRes)}`);
+        }
+        if (!(deleteRes.body.paused_routine_ids ?? []).includes(delRoutineId)) {
+          throw new Error(
+            `S13 delete goal did not report paused routine: ${JSON.stringify(deleteRes.body)}`,
+          );
+        }
+        const routinesAfterDelete = await fetch('/api/routines', { credentials: 'include' }).then(
+          (r) => r.json(),
+        );
+        const detachedRoutine = (routinesAfterDelete.routines ?? []).find(
+          (r) => r.id === delRoutineId,
+        );
+        if (!detachedRoutine || detachedRoutine.enabled !== 0 || detachedRoutine.goal_id !== null) {
+          throw new Error(
+            `S13 deleted goal routine remained attached or enabled: ${JSON.stringify(detachedRoutine)}`,
+          );
+        }
+        return {
+          goalId,
+          routineId,
+          delGoalId,
+          delRoutineId,
+          goalStatusAfterArchive: archiveRes.body.status,
+        };
+      });
+
+      // Archived goal must be reachable from the Completed/Archived view and unarchivable via menu.
+      await ensureRibbonOpen(page);
+      await page
+        .locator(
+          'nav.bookmark-ribbon button[aria-label="关注"], nav.bookmark-ribbon button[aria-label="Watch"]',
+        )
+        .click();
+      const watchSurface = page.locator('.workspace-surface');
+      await watchSurface.waitFor({ state: 'visible', timeout: 8_000 });
+      const completedToggle = watchSurface
+        .getByRole('button', { name: /已完成|Completed/ })
+        .first();
+      await completedToggle.waitFor({ state: 'visible', timeout: 8_000 });
+      await completedToggle.click();
+      await watchSurface
+        .getByText('S13 归档验收目标')
+        .waitFor({ state: 'visible', timeout: 5_000 });
+      const archivedBadgeCount = await watchSurface.getByText('已归档', { exact: true }).count();
+      if (archivedBadgeCount === 0) {
+        throw new Error('Archived goal badge missing from Completed/Archived view');
+      }
+      await page.waitForTimeout(260);
+      await page.screenshot({ path: join(screenshotsDir, 'S13-01-watch-archived-desktop.png') });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.waitForTimeout(320);
+      await page.screenshot({ path: join(screenshotsDir, 'S13-03-watch-archived-mobile.png') });
+      const mobileOverflow = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      if (mobileOverflow.scrollWidth > mobileOverflow.innerWidth + 1) {
+        throw new Error(`S13 Watch view overflows mobile: ${JSON.stringify(mobileOverflow)}`);
+      }
+      await page.setViewportSize({ width: 1360, height: 860 });
+      await page.waitForTimeout(260);
+
+      const archivedRow = watchSurface
+        .locator('li')
+        .filter({ hasText: 'S13 归档验收目标' })
+        .first();
+      await archivedRow.getByRole('button', { name: /更多操作|More options/ }).click();
+      const unarchiveItem = page.getByRole('menuitem', { name: /取消归档|Unarchive/ });
+      await unarchiveItem.waitFor({ state: 'visible', timeout: 5_000 });
+      await page.screenshot({ path: join(screenshotsDir, 'S13-02-watch-unarchive-menu.png') });
+      await unarchiveItem.click();
+      await page.waitForTimeout(550);
+      const statusAfterUnarchive = await page.evaluate(async (goalId) => {
+        const res = await fetch('/api/goals', { credentials: 'include' });
+        const json = await res.json();
+        return (json.items ?? []).find((g) => g.id === goalId)?.status ?? null;
+      }, lifecycle.goalId);
+      if (statusAfterUnarchive !== 'active') {
+        throw new Error(`Unarchive menu did not reactivate goal: status=${statusAfterUnarchive}`);
+      }
+
+      await ensureDialogueView(page);
+      return {
+        archivedGoalId: lifecycle.goalId,
+        pausedRoutineId: lifecycle.routineId,
+        deletedGoalId: lifecycle.delGoalId,
+        detachedRoutineId: lifecycle.delRoutineId,
+        statusAfterUnarchive,
       };
     });
   } finally {

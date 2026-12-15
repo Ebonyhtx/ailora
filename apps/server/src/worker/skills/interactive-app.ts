@@ -319,6 +319,12 @@ export async function verifyInteractiveAppHtml(
     }
   });
 
+  const interactiveControls = (sanitized.match(/<(?:button|input|select|textarea)\b/gi) ?? [])
+    .length;
+  if (interactiveControls === 0) {
+    warnings.push('No interactive button/input elements detected in static HTML.');
+  }
+
   if (errors.length > 0) {
     return { ok: false, verifiable: true, errors, warnings, smokeTestedInBrowser: false };
   }
@@ -326,42 +332,46 @@ export async function verifyInteractiveAppHtml(
     return { ok: true, verifiable: true, errors, warnings, smokeTestedInBrowser: false };
   }
 
-  const bridge = options.browserBridge;
-  if (!bridge?.verifyHtml) {
+  // Offline static verification is the deterministic floor: when the managed browser
+  // sidecar/CDP is unavailable (e.g. a minimal local deployment), a CSP-safe, parseable
+  // self-contained app must still be deliverable. The boolean `smokeTestedInBrowser:false`
+  // tells callers that no real browser smoke ran, and the reason is kept in warnings for
+  // footprints/audits — never as a user-facing dead end.
+  const staticFallback = (reason: string): InteractiveAppVerification => {
+    warnings.push(
+      `Managed browser sidecar unavailable; passed offline static verification instead (${reason}).`,
+    );
     return {
-      ok: false,
-      verifiable: false,
-      errors: ['Browser verification unavailable: no BrowserBroker attached.'],
+      ok: errors.length === 0,
+      verifiable: true,
+      errors,
       warnings,
       smokeTestedInBrowser: false,
     };
+  };
+
+  const bridge = options.browserBridge;
+  if (!bridge?.verifyHtml) {
+    return staticFallback('no BrowserBroker attached');
   }
 
   let result;
   try {
     result = await bridge.verifyHtml({ runId: options.runId ?? 'verify', html: sanitized });
   } catch (err) {
-    return {
-      ok: false,
-      verifiable: false,
-      errors: [
-        `Browser verification unavailable: ${
-          err instanceof Error && err.message ? err.message : 'browser verification failed.'
-        }`,
-      ],
-      warnings,
-      smokeTestedInBrowser: false,
-    };
+    return staticFallback(
+      err instanceof Error && err.message ? err.message : 'browser verification failed',
+    );
   }
 
+  if (!result.verifiable) {
+    return staticFallback(result.errors.join('; ') || 'browser verification did not run');
+  }
   errors.push(...result.errors);
   warnings.push(...result.warnings);
-  if (!result.verifiable && errors.length === 0) {
-    errors.push('Browser verification unavailable: browser verification did not run.');
-  }
   return {
-    ok: errors.length === 0 && result.ok && result.verifiable,
-    verifiable: result.verifiable,
+    ok: errors.length === 0 && result.ok,
+    verifiable: true,
     errors,
     warnings,
     smokeTestedInBrowser: result.smoke_tested_in_browser,

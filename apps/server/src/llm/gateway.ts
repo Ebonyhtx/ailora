@@ -53,6 +53,7 @@ import {
   StreamUtf16Buffer,
   requestMentionsReplacementChar,
   sanitizeModelText,
+  stripModelControlMarkup,
 } from './text-hygiene.js';
 import { extractThinkBlocks } from './thinking-bridge.js';
 
@@ -948,7 +949,9 @@ export class ModelGateway {
           }
 
           const allowReplacement = requestMentionsReplacementChar(req.messages, req.prompt);
-          const cleanText = sanitizeModelText(result.text, allowReplacement);
+          const cleanText = stripModelControlMarkup(
+            sanitizeModelText(result.text, allowReplacement),
+          );
           const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
           const tokens = normalizeUsage(result.totalUsage);
           const usageRecord = this.recordStepUsages({
@@ -1164,7 +1167,7 @@ export class ModelGateway {
             activeResult.totalUsage,
             activeResult.steps,
           ]);
-          const text = sanitizeModelText(rawFinalText, allowReplacement);
+          const text = stripModelControlMarkup(sanitizeModelText(rawFinalText, allowReplacement));
           const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
           const tokens = normalizeUsage(usage);
           const usageRecord = this.recordStepUsages({

@@ -50,6 +50,7 @@ import {
   type ApprovalPolicyState,
 } from '../approval/index.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+import { sanitizeReplyText } from './reply-hygiene.js';
 import {
   ApiProtocolSchema,
   ModelStudioConfigSchema,
@@ -62,6 +63,7 @@ import {
   BUILT_IN_SOPS,
   RoutineScheduler,
   createRoutineWithWatchGoal,
+  deleteGoalTree,
   deriveGoalStatus,
   detachGoalFromRoutine,
   getCapabilityDetail,
@@ -69,8 +71,10 @@ import {
   listCapabilities,
   nextEnabledRunAt,
   parseRoutineConfig,
+  pauseRoutinesLinkedToGoals,
   projectRunFootprint,
   reassignThreadOwnedGoalsAndRoutines,
+  setGoalLifecycleStatus,
   type BrowserBroker,
   type RunStore,
 } from '../orchestrator/index.js';
@@ -81,8 +85,10 @@ import {
   EvolutionSteward,
   getEntropyMetrics,
   getPersonalityProposal,
+  getLatestLookCandidates,
   HandoffStore,
   loadCharacterState,
+  resolveEffectiveDailyLimit,
   restoreDefaultCompanionAvatar,
   runNightlyHousekeeping,
   SkillSteward,
@@ -184,17 +190,42 @@ interface GoalActivityDbRow {
 
 interface GoalActivityView {
   readonly id: string;
-  readonly run_id: string;
-  readonly kind: 'run';
+  readonly run_id: string | null;
+  readonly kind: 'run' | 'deliverable' | 'board';
   readonly title: string;
   readonly summary: string;
   readonly status: string;
   readonly routine_id: string | null;
   readonly routine_title: string | null;
   readonly routine_last_status: string | null;
-  readonly trigger_source: 'manual' | 'scheduled';
+  readonly trigger_source: 'manual' | 'scheduled' | null;
+  readonly output_kind?: string | null | undefined;
   readonly created_at: string;
   readonly updated_at: string;
+}
+
+export type GoalAttentionMarker = 'needs_action' | 'new_information' | 'none';
+
+export interface GoalCurrentState {
+  readonly code:
+    | 'needs_action'
+    | 'new_information'
+    | 'in_progress'
+    | 'scheduled'
+    | 'paused'
+    | 'idle'
+    | 'done'
+    | 'archived';
+  readonly label_zh: string;
+  readonly label_en: string;
+  readonly reason_zh: string;
+  readonly reason_en: string;
+  readonly attention: GoalAttentionMarker;
+  readonly provenance: {
+    readonly source: 'run' | 'routine' | 'output' | 'goal';
+    readonly ref_id: string | null;
+    readonly at: string | null;
+  };
 }
 
 function loadGoalRoutines(db: DatabaseSync, goal: GoalRouteRow): RoutineRouteRow[] {
@@ -232,12 +263,13 @@ function loadGoalActivity(db: DatabaseSync, goal: GoalRouteRow, limit = 20): Goa
        LIMIT ?`,
     )
     .all(goal.id, limit) as unknown as GoalActivityDbRow[];
-  return rows.map((r) => ({
+  const runActivity: GoalActivityView[] = rows.map((r) => ({
     id: r.id,
     run_id: r.id,
     kind: 'run' as const,
     title: r.title,
-    summary: r.summary_md?.trim() || r.title,
+    summary:
+      (typeof r.summary_md === 'string' ? sanitizeReplyText(r.summary_md).trim() : '') || r.title,
     status: r.status,
     routine_id: r.routine_id,
     routine_title: r.routine_title,
@@ -250,6 +282,225 @@ function loadGoalActivity(db: DatabaseSync, goal: GoalRouteRow, limit = 20): Goa
     created_at: r.created_at,
     updated_at: r.updated_at,
   }));
+
+  // Outputs produced by goal runs (collection items and apps) are part of the unified timeline.
+  const libraryOutputs = db
+    .prepare(
+      `SELECT li.id, li.title, li.artifact_kind, li.source_run_id, li.created_at,
+              r.title AS run_title
+       FROM library_items li
+       JOIN runs r ON r.id = li.source_run_id
+       WHERE r.goal_id = ? AND li.deleted_at IS NULL
+       ORDER BY li.created_at DESC
+       LIMIT ?`,
+    )
+    .all(goal.id, limit) as Array<{
+    id: string;
+    title: string;
+    artifact_kind: string;
+    source_run_id: string | null;
+    created_at: string;
+    run_title: string;
+  }>;
+  const boardOutputs = db
+    .prepare(
+      `SELECT b.id, b.title, b.kind, b.source_run_id, b.updated_at, r.title AS run_title
+       FROM boards b
+       JOIN runs r ON r.id = b.source_run_id
+       WHERE r.goal_id = ? AND b.deleted_at IS NULL
+       ORDER BY b.updated_at DESC
+       LIMIT ?`,
+    )
+    .all(goal.id, limit) as Array<{
+    id: string;
+    title: string;
+    kind: string;
+    source_run_id: string | null;
+    updated_at: string;
+    run_title: string;
+  }>;
+  const outputActivity: GoalActivityView[] = [
+    ...libraryOutputs.map((item) => ({
+      id: `output:${item.id}`,
+      run_id: item.source_run_id,
+      kind: 'deliverable' as const,
+      title: item.title,
+      summary: item.run_title ? `来自「${item.run_title}」` : '交付成果',
+      status: 'ready',
+      routine_id: null,
+      routine_title: null,
+      routine_last_status: null,
+      trigger_source: null,
+      output_kind: item.artifact_kind,
+      created_at: item.created_at,
+      updated_at: item.created_at,
+    })),
+    ...boardOutputs.map((item) => ({
+      id: `board:${item.id}`,
+      run_id: item.source_run_id,
+      kind: 'board' as const,
+      title: item.title,
+      summary: item.run_title ? `应用 · 来自「${item.run_title}」` : '应用',
+      status: 'ready',
+      routine_id: null,
+      routine_title: null,
+      routine_last_status: null,
+      trigger_source: null,
+      output_kind: item.kind,
+      created_at: item.updated_at,
+      updated_at: item.updated_at,
+    })),
+  ];
+  return [...runActivity, ...outputActivity]
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))
+    .slice(0, limit);
+}
+
+function deriveGoalCurrentState(
+  goal: GoalRouteRow,
+  routines: readonly RoutineRouteRow[],
+  activity: readonly GoalActivityView[],
+  derivedStatus: ReturnType<typeof deriveGoalStatus>,
+): GoalCurrentState {
+  if (goal.status === 'done') {
+    return {
+      code: 'done',
+      label_zh: '已完成',
+      label_en: 'Finished',
+      reason_zh: '目标已标记完成，关联约定已暂停。',
+      reason_en: 'Marked done; linked routines are paused.',
+      attention: 'none',
+      provenance: { source: 'goal', ref_id: goal.id, at: goal.updated_at },
+    };
+  }
+  if (goal.status === 'archived') {
+    return {
+      code: 'archived',
+      label_zh: '已归档',
+      label_en: 'Archived',
+      reason_zh: '已收进归档，不再自动运行。',
+      reason_en: 'Archived; nothing runs automatically.',
+      attention: 'none',
+      provenance: { source: 'goal', ref_id: goal.id, at: goal.updated_at },
+    };
+  }
+  // Only the most recent run determines the live state; an old failed/awaiting run must
+  // not keep a goal flagged as needing action after a newer run completed.
+  const latestRun = activity.find((item) => item.kind === 'run');
+  if (latestRun?.status === 'awaiting_approval') {
+    return {
+      code: 'needs_action',
+      label_zh: '等你点头',
+      label_en: 'Waiting on you',
+      reason_zh: '最近一次运行停在授权确认上。',
+      reason_en: 'The latest run is waiting for your approval.',
+      attention: 'needs_action',
+      provenance: {
+        source: 'run',
+        ref_id: latestRun.run_id ?? latestRun.id,
+        at: latestRun.updated_at,
+      },
+    };
+  }
+  if (latestRun?.status === 'failed') {
+    return {
+      code: 'needs_action',
+      label_zh: '需要你留意',
+      label_en: 'Needs attention',
+      reason_zh: '最近一次运行没有走完，可以点开看看。',
+      reason_en: 'The latest run did not finish; open it to review.',
+      attention: 'needs_action',
+      provenance: {
+        source: 'run',
+        ref_id: latestRun.run_id ?? latestRun.id,
+        at: latestRun.updated_at,
+      },
+    };
+  }
+  if (latestRun?.status === 'running' || latestRun?.status === 'queued') {
+    return {
+      code: 'in_progress',
+      label_zh: '进行中',
+      label_en: 'In progress',
+      reason_zh: '有一项运行正在进行。',
+      reason_en: 'A run is currently in progress.',
+      attention: 'none',
+      provenance: {
+        source: 'run',
+        ref_id: latestRun.run_id ?? latestRun.id,
+        at: latestRun.updated_at,
+      },
+    };
+  }
+  const nowMs = Date.now();
+  const recentOutput = activity.find((item) => {
+    if (item.kind === 'run' && item.status !== 'completed') return false;
+    const timestamp = Date.parse(item.updated_at);
+    return Number.isFinite(timestamp) && nowMs - timestamp <= 24 * 60 * 60 * 1000;
+  });
+  if (recentOutput) {
+    return {
+      code: 'new_information',
+      label_zh: '有新进展',
+      label_en: 'New update',
+      reason_zh:
+        recentOutput.kind === 'run'
+          ? `最近完成了一次运行：${recentOutput.title}`
+          : `最近产出了新内容：${recentOutput.title}`,
+      reason_en:
+        recentOutput.kind === 'run'
+          ? `Recently completed: ${recentOutput.title}`
+          : `New output available: ${recentOutput.title}`,
+      attention: 'new_information',
+      provenance: {
+        source: recentOutput.kind === 'run' ? 'run' : 'output',
+        ref_id: recentOutput.run_id ?? recentOutput.id,
+        at: recentOutput.updated_at,
+      },
+    };
+  }
+  if (derivedStatus === 'scheduled') {
+    const nextRoutine = [...routines]
+      .filter((r) => r.enabled === 1)
+      .sort((a, b) => a.next_run_at.localeCompare(b.next_run_at))[0];
+    return {
+      code: 'scheduled',
+      label_zh: '已排期',
+      label_en: 'Scheduled',
+      reason_zh: nextRoutine ? `下一次由「${nextRoutine.title}」按时运行。` : '已有约定按时运行。',
+      reason_en: nextRoutine ? `Next run: ${nextRoutine.title}` : 'A routine is scheduled.',
+      attention: 'none',
+      provenance: {
+        source: 'routine',
+        ref_id: nextRoutine?.id ?? null,
+        at: nextRoutine?.next_run_at ?? null,
+      },
+    };
+  }
+  if (derivedStatus === 'paused') {
+    return {
+      code: 'paused',
+      label_zh: '已暂停',
+      label_en: 'Paused',
+      reason_zh: '关联约定目前暂停，不会自动运行。',
+      reason_en: 'Linked routines are paused.',
+      attention: 'none',
+      provenance: {
+        source: 'routine',
+        ref_id: routines[0]?.id ?? null,
+        at: routines[0]?.last_run_at ?? null,
+      },
+    };
+  }
+  return {
+    code: 'idle',
+    label_zh: '静待中',
+    label_en: 'Quiet',
+    reason_zh: '暂时没有待办或新的运行。',
+    reason_en: 'Nothing pending or running right now.',
+    attention: 'none',
+    provenance: { source: 'goal', ref_id: goal.id, at: goal.updated_at },
+  };
 }
 
 function buildGoalRuntimeSummary(
@@ -262,18 +513,26 @@ function buildGoalRuntimeSummary(
   readonly routine_count: number;
   readonly active_routine_count: number;
   readonly last_activity_at: string | null;
+  readonly current_state: GoalCurrentState;
+  readonly attention_marker: GoalAttentionMarker;
+  readonly evaluated_at: string;
 } {
   const activeCount = routines.filter((r) => r.enabled === 1).length;
+  const derivedStatus = deriveGoalStatus({
+    goalStatus: goal.status,
+    routines,
+    runs: activity,
+  });
+  const currentState = deriveGoalCurrentState(goal, routines, activity, derivedStatus);
   return {
-    derived_status: deriveGoalStatus({
-      goalStatus: goal.status,
-      routines,
-      runs: activity,
-    }),
+    derived_status: derivedStatus,
     next_run_at: nextEnabledRunAt(routines),
     routine_count: routines.length,
     active_routine_count: activeCount,
     last_activity_at: activity[0]?.updated_at ?? null,
+    current_state: currentState,
+    attention_marker: currentState.attention,
+    evaluated_at: new Date().toISOString(),
   };
 }
 
@@ -342,6 +601,7 @@ const ApprovalDecideRouteSchema = z
     decided_by_device_id: z.string().min(1).max(128).optional(),
     biometric_verified: z.boolean().optional(),
     remember_for_routine: z.boolean().optional(),
+    remember_scope: z.boolean().optional(),
   })
   .strict();
 
@@ -536,6 +796,7 @@ const GoalPatchSchema = z
     title: z.string().min(1).max(160).optional(),
     subtitle: z.string().max(400).nullable().optional(),
     notes_md: z.string().max(32_000).nullable().optional(),
+    kind: z.enum(['tracker', 'goal']).optional(),
     status: z.enum(['active', 'done', 'archived']).optional(),
     routine_id: z.string().min(1).nullable().optional(),
   })
@@ -919,20 +1180,64 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       .prepare(
         'SELECT focus_mode, interruption_budget_daily, interrupts_today FROM user_state WHERE id = 1',
       )
-      .get();
+      .get() as
+      | {
+          focus_mode: string;
+          interruption_budget_daily: number;
+          interrupts_today: number;
+        }
+      | undefined;
     const pendingApprovals = deps.db
       .prepare("SELECT * FROM approvals WHERE status = 'pending' ORDER BY created_at DESC LIMIT 20")
       .all();
     const sparksCount = deps.db
       .prepare("SELECT COUNT(*) AS cnt FROM sparks WHERE status = 'captured'")
       .get() as { cnt: number };
+    const effectiveDailyLimit = resolveEffectiveDailyLimit(deps.db, {
+      ...(deps.dataDir ? { dataDir: deps.dataDir } : {}),
+    });
 
+    // Rows tied to a request card/reminder are already rendered in the 请示 ledger; keep a
+    // single surface instead of duplicating them as non-interactive capsule/digest bullets.
+    const withoutCardBacked = (items: ReturnType<typeof deps.triage.getCapsuleItems>) =>
+      items.filter(
+        (item) =>
+          !(
+            typeof item.dedupe_key === 'string' &&
+            (item.dedupe_key.startsWith('worker_card:') ||
+              item.dedupe_key.startsWith('trash_reminder:'))
+          ),
+      );
     return c.json({
-      user_state: state,
-      capsule_items: deps.triage.getCapsuleItems(),
+      user_state: state ? { ...state, interruption_budget_daily: effectiveDailyLimit } : state,
+      capsule_items: withoutCardBacked(deps.triage.getCapsuleItems()),
+      digest_items: withoutCardBacked(deps.triage.getDigestItems()),
+      look_candidates: getLatestLookCandidates(deps.db),
       pending_approvals: pendingApprovals,
       unreviewed_sparks_count: sparksCount.cnt,
     });
+  });
+
+  app.get('/api/attention/digest', (c) => {
+    const items = deps.triage
+      .getDigestItems()
+      .filter(
+        (item) =>
+          !(
+            typeof item.dedupe_key === 'string' &&
+            (item.dedupe_key.startsWith('worker_card:') ||
+              item.dedupe_key.startsWith('trash_reminder:'))
+          ),
+      );
+    return c.json({
+      items,
+      generated_at: new Date().toISOString(),
+      delivery_note: 'Non-urgent updates wait here until you open the panel; they never push.',
+    });
+  });
+
+  app.get('/api/attention/look-candidates', (c) => {
+    return c.json({ latest: getLatestLookCandidates(deps.db) });
   });
 
   app.patch('/api/focus-mode', async (c) => {
@@ -1049,9 +1354,18 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       });
       const orphanCards = deps.db
         .prepare(
-          "SELECT id, message_id FROM interaction_cards WHERE thread_id = ? AND status = 'pending'",
+          `SELECT c.id, c.message_id, c.run_id, c.title, m.content_json
+           FROM interaction_cards c
+           LEFT JOIN messages m ON m.id = c.message_id
+           WHERE c.thread_id = ? AND c.status = 'pending'`,
         )
-        .all(id) as Array<{ id: string; message_id: string }>;
+        .all(id) as Array<{
+        id: string;
+        message_id: string;
+        run_id: string | null;
+        title: string;
+        content_json: string | null;
+      }>;
       const orphanApprovals = deps.db
         .prepare(
           `SELECT a.id, a.card_message_id
@@ -1075,6 +1389,43 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         .run(nowIso, id);
 
       for (const oc of orphanCards) {
+        let attentionId: string | null = null;
+        if (oc.content_json) {
+          try {
+            const parsed = JSON.parse(oc.content_json) as { attention_id?: unknown };
+            if (typeof parsed.attention_id === 'string') attentionId = parsed.attention_id;
+          } catch {
+            attentionId = null;
+          }
+        }
+        if (attentionId) {
+          deps.db
+            .prepare(
+              `UPDATE attention_queue
+               SET resolved_at = COALESCE(resolved_at, ?),
+                   suppressed_reason = COALESCE(suppressed_reason, 'thread_deleted')
+               WHERE resolved_at IS NULL AND id = ?`,
+            )
+            .run(nowIso, attentionId);
+        }
+        deps.db
+          .prepare(
+            `UPDATE attention_queue
+             SET resolved_at = COALESCE(resolved_at, ?),
+                 suppressed_reason = COALESCE(suppressed_reason, 'thread_deleted')
+             WHERE resolved_at IS NULL AND kind = 'run_alert' AND ref_id = ?`,
+          )
+          .run(nowIso, oc.run_id ?? id);
+        if (oc.run_id) {
+          deps.db
+            .prepare(
+              `UPDATE attention_queue
+               SET resolved_at = COALESCE(resolved_at, ?),
+                   suppressed_reason = COALESCE(suppressed_reason, 'thread_deleted')
+               WHERE resolved_at IS NULL AND dedupe_key = ?`,
+            )
+            .run(nowIso, `worker_card:${oc.run_id}:${oc.title.slice(0, 80)}`);
+        }
         appendEventLog(deps.db, {
           eventType: 'card.updated',
           entityType: 'card',
@@ -1147,8 +1498,20 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     ) as Array<{ _cursor: number } & Record<string, unknown>>;
 
     const last = rows.at(-1);
+    const items = [...rows].reverse().map((row) => {
+      if (row['role'] !== 'ailora' || typeof row['content_json'] !== 'string') return row;
+      try {
+        const content = JSON.parse(row['content_json']) as Record<string, unknown>;
+        if (typeof content['text'] !== 'string') return row;
+        const cleanText = sanitizeReplyText(content['text']);
+        if (cleanText === content['text']) return row;
+        return { ...row, content_json: JSON.stringify({ ...content, text: cleanText }) };
+      } catch {
+        return row;
+      }
+    });
     return c.json({
-      items: [...rows].reverse(),
+      items,
       next_cursor: rows.length === parsedQuery.limit && last ? String(last._cursor) : null,
       active_stream: deps.router.getActiveStreamSnapshot(id),
     });
@@ -1436,7 +1799,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
            FROM runs WHERE id = ?`,
         )
         .get(runId) as Record<string, unknown> | undefined;
-      return row ?? null;
+      if (!row) return null;
+      return typeof row['summary_md'] === 'string'
+        ? { ...row, summary_md: sanitizeReplyText(row['summary_md']) }
+        : row;
     };
     const loadThread = (threadId: string | null | undefined) => {
       if (!threadId) return null;
@@ -1707,6 +2073,24 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const before = deps.approvalGate.getById(approvalId);
     if (!before) throw new AiloraError('ERR_NOT_FOUND', `Approval "${approvalId}" not found`);
 
+    if (body.remember_scope) {
+      if (normalizedDecision !== 'approve') {
+        throw new AiloraError('ERR_VALIDATION', 'remember_scope requires an approval');
+      }
+      if (before.risk_tier === 'high') {
+        throw new AiloraError(
+          'ERR_APPROVAL_HIGH_RISK_SCOPE',
+          'High-risk actions always require a fresh once confirmation',
+        );
+      }
+      if (PreapprovalStore.isNonDelegableUseCase(before.use_case)) {
+        throw new AiloraError(
+          'ERR_APPROVAL_HIGH_RISK_SCOPE',
+          'Payments, permanent deletes, and external sends cannot be remembered as a long-lived grant',
+        );
+      }
+    }
+
     let routineIdForRemember: string | undefined;
     if (body.remember_for_routine) {
       if (normalizedDecision !== 'approve') {
@@ -1760,6 +2144,17 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         ? { biometric_verified: body.biometric_verified }
         : {}),
     });
+
+    if (body.remember_scope && updated.status === 'approved') {
+      // Dedupe/merge by capability tuple inside PreapprovalStore. Never store safety red lines.
+      preapprovalStore.createCapabilityGrant({
+        connector: updated.connector,
+        destination: updated.destination,
+        use_case: updated.use_case,
+        source_approval_id: updated.id,
+        actorDeviceId,
+      });
+    }
 
     if (routineIdForRemember && updated.status === 'approved') {
       const activeExisting = preapprovalStore
@@ -1870,14 +2265,16 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const body = await parseJsonRequest(c, CardResolveSchema);
     const cardRow = deps.db
       .prepare(
-        'SELECT id, message_id, thread_id, card_kind, questions_json FROM interaction_cards WHERE id = ? OR message_id = ?',
+        'SELECT id, message_id, thread_id, run_id, card_kind, title, questions_json FROM interaction_cards WHERE id = ? OR message_id = ?',
       )
       .get(id, id) as
       | {
           id: string;
           message_id: string;
           thread_id: string;
+          run_id: string | null;
           card_kind: string;
+          title: string;
           questions_json: string;
         }
       | undefined;
@@ -1957,6 +2354,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         targetKind: reminderMeta.target_kind,
         targetId: reminderMeta.target_id,
         action: reminderAction || 'let_expire',
+        ...(typeof current['attention_id'] === 'string'
+          ? { attentionId: current['attention_id'] }
+          : {}),
         nowIso,
       });
       reminderResult = { restored: decision.restored, muted: decision.muted };
@@ -1980,6 +2380,41 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
             nowIso,
             cardRow.id,
           );
+        // Resolve the attention row tied to this card so the capsule/digest never keeps
+        // showing a request the user has already answered or dismissed.
+        const markAttention = (whereSql: string, ...params: string[]) =>
+          deps.db
+            .prepare(
+              `UPDATE attention_queue
+               SET resolved_at = ?, suppressed_reason = COALESCE(suppressed_reason, ?)
+               WHERE resolved_at IS NULL AND ${whereSql}`,
+            )
+            .run(nowIso, cardTableStatus, ...params);
+        const linkedAttentionId =
+          typeof current['attention_id'] === 'string' ? current['attention_id'] : null;
+        if (linkedAttentionId) {
+          markAttention('id = ?', linkedAttentionId);
+        }
+        if (cardRow.card_kind === 'reminder') {
+          if (reminderMeta?.target_kind && typeof reminderMeta.target_id === 'string') {
+            markAttention(
+              "kind = 'digest' AND ref_id = ?",
+              `${reminderMeta.target_kind}:${reminderMeta.target_id}`,
+            );
+          }
+        } else if (!linkedAttentionId) {
+          markAttention(
+            "kind IN ('run_alert', 'digest') AND ref_id = ? AND title = ?",
+            cardRow.run_id ?? cardRow.thread_id,
+            cardRow.title,
+          );
+          if (cardRow.run_id) {
+            markAttention(
+              'dedupe_key = ?',
+              `worker_card:${cardRow.run_id}:${cardRow.title.slice(0, 80)}`,
+            );
+          }
+        }
       }
       appendEventLog(deps.db, {
         eventType: 'card.updated',
@@ -2176,6 +2611,40 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     return c.json(updated);
   });
 
+  app.get('/api/capability-grants', (c) =>
+    c.json({ items: preapprovalStore.listCapabilityGrants() }),
+  );
+
+  app.post('/api/capability-grants/:id/revoke', (c) => {
+    const updated = preapprovalStore.revokeCapabilityGrant(
+      c.req.param('id'),
+      c.get('session').deviceId,
+    );
+    deps.wsHub.flushPendingEvents();
+    return c.json(updated);
+  });
+
+  app.post('/api/permissions/reset', (c) => {
+    const actor = c.get('session').deviceId;
+    let revokedGrants = 0;
+    let revokedPreapprovals = 0;
+    for (const grant of preapprovalStore.listCapabilityGrants()) {
+      preapprovalStore.revokeCapabilityGrant(grant.id, actor);
+      revokedGrants += 1;
+    }
+    for (const item of preapprovalStore.list()) {
+      if (item.revoked_at) continue;
+      preapprovalStore.revoke(item.id, actor);
+      revokedPreapprovals += 1;
+    }
+    deps.wsHub.flushPendingEvents();
+    return c.json({
+      ok: true,
+      revoked_capability_grants: revokedGrants,
+      revoked_preapprovals: revokedPreapprovals,
+    });
+  });
+
   app.get('/api/capabilities', (c) => {
     return c.json({ items: listCapabilities(deps.db, connectorPolicy) });
   });
@@ -2343,6 +2812,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         typeof row['id'] === 'string' ? projectRunFootprint(deps.db, row['id']) : null;
       return {
         ...row,
+        ...(typeof row['summary_md'] === 'string'
+          ? { summary_md: sanitizeReplyText(row['summary_md']) }
+          : {}),
         has_plan: projection?.has_plan ?? false,
         plan: projection?.plan ?? null,
         worker: projection?.worker ?? null,
@@ -2407,9 +2879,25 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       .all(...relatedIds);
     const checkpoint = deps.runStore.getLatestCheckpoint(run.id);
     const footprint = projectRunFootprint(deps.db, run.id);
+    const watchFindings = deps.db
+      .prepare(
+        `SELECT id, run_id, concern, severity, fingerprint, summary, status, created_at, resolved_at
+         FROM watch_findings WHERE run_id = ? ORDER BY created_at DESC LIMIT 20`,
+      )
+      .all(run.id);
+    const watchSignals = deps.db
+      .prepare(
+        `SELECT id, signal_type, status, created_at FROM router_signals
+         WHERE run_id = ? AND signal_type LIKE 'watch.%'
+         ORDER BY created_at DESC LIMIT 20`,
+      )
+      .all(run.id);
     return c.json({
       run: {
         ...run,
+        ...(typeof run.summary_md === 'string'
+          ? { summary_md: sanitizeReplyText(run.summary_md) }
+          : {}),
         plan_version: footprint?.plan_version ?? run.plan_version ?? 0,
         acceptance_status: footprint?.acceptance_status ?? 'unknown',
         worker: footprint?.worker ?? null,
@@ -2420,6 +2908,8 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       latest_checkpoint: checkpoint,
       footprint,
       plan_projection: footprint,
+      watch_findings: watchFindings,
+      watch_signals: watchSignals,
     });
   });
 
@@ -2531,7 +3021,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       .all() as unknown as GoalRouteRow[];
     const items = rows.map((goal) => {
       const linkedRoutines = loadGoalRoutines(deps.db, goal);
-      const activity = loadGoalActivity(deps.db, goal, 8);
+      const activity = loadGoalActivity(deps.db, goal, 20);
       return {
         ...goal,
         ...buildGoalRuntimeSummary(goal, linkedRoutines, activity),
@@ -2548,10 +3038,17 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     let parentId: string | null = null;
     if (body.parent_id) {
       const parent = deps.db
-        .prepare('SELECT id, thread_id FROM goals WHERE id = ?')
-        .get(body.parent_id) as { id: string; thread_id: string } | undefined;
+        .prepare('SELECT id, thread_id, parent_id FROM goals WHERE id = ?')
+        .get(body.parent_id) as
+        { id: string; thread_id: string; parent_id: string | null } | undefined;
       if (!parent) {
         throw new AiloraError('ERR_VALIDATION', 'Parent Watch item was not found.');
+      }
+      if (parent.parent_id) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          'Sub-goals support one level only; add this item under the top-level goal instead.',
+        );
       }
       if (requestedThreadId && requestedThreadId !== parent.thread_id) {
         throw new AiloraError(
@@ -2592,6 +3089,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           title: body.title.trim(),
           parent_id: parentId,
           thread_id: threadId,
+          kind: body.kind ?? 'goal',
         },
         createdAt: nowIso,
       });
@@ -2606,17 +3104,33 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       }
     });
     deps.wsHub.flushPendingEvents();
-    return c.json(deps.db.prepare('SELECT * FROM goals WHERE id = ?').get(id), 201);
+    const createdGoal = deps.db
+      .prepare('SELECT * FROM goals WHERE id = ?')
+      .get(id) as unknown as GoalRouteRow;
+    const linkedRoutines = loadGoalRoutines(deps.db, createdGoal);
+    return c.json(
+      {
+        ...createdGoal,
+        ...buildGoalRuntimeSummary(
+          createdGoal,
+          linkedRoutines,
+          loadGoalActivity(deps.db, createdGoal, 20),
+        ),
+      },
+      201,
+    );
   });
 
   app.patch('/api/goals/:id', async (c) => {
     const id = c.req.param('id');
     const body = await parseJsonRequest(c, GoalPatchSchema);
     const nowIso = new Date().toISOString();
+    let pausedRoutineIds: string[] = [];
     withImmediateTx(deps.db, () => {
       const existing = deps.db
-        .prepare('SELECT id, thread_id, routine_id FROM goals WHERE id = ?')
-        .get(id) as { id: string; thread_id: string; routine_id: string | null } | undefined;
+        .prepare('SELECT id, thread_id, routine_id, status FROM goals WHERE id = ?')
+        .get(id) as
+        { id: string; thread_id: string; routine_id: string | null; status: string } | undefined;
       if (!existing) throw new AiloraError('ERR_NOT_FOUND', `Goal "${id}" not found`);
       if (body.title !== undefined) {
         deps.db
@@ -2633,10 +3147,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           .prepare('UPDATE goals SET notes_md = ?, updated_at = ? WHERE id = ?')
           .run(body.notes_md, nowIso, id);
       }
-      if (body.status !== undefined) {
+      if (body.kind !== undefined) {
         deps.db
-          .prepare('UPDATE goals SET status = ?, updated_at = ? WHERE id = ?')
-          .run(body.status, nowIso, id);
+          .prepare('UPDATE goals SET kind = ?, updated_at = ? WHERE id = ?')
+          .run(body.kind, nowIso, id);
       }
       if (body.routine_id !== undefined) {
         if (body.routine_id === null) {
@@ -2662,65 +3176,61 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           if (!linked.ok) throw new AiloraError('ERR_VALIDATION', linked.error);
         }
       }
-      appendEventLog(deps.db, {
-        eventType: 'goal.updated',
-        entityType: 'goal',
-        entityId: id,
-        payload: { goal_id: id },
-        createdAt: nowIso,
-      });
+      if (body.status !== undefined) {
+        const transition = setGoalLifecycleStatus(deps.db, {
+          goalId: id,
+          status: body.status,
+          nowIso,
+        });
+        pausedRoutineIds = transition.pausedRoutineIds;
+      }
+      // If the goal is currently done/archived, any routine attached in this request is paused.
+      const current = deps.db.prepare('SELECT status FROM goals WHERE id = ?').get(id) as
+        { status: string } | undefined;
+      if (current && current.status !== 'active' && body.routine_id) {
+        pausedRoutineIds = [
+          ...new Set([
+            ...pausedRoutineIds,
+            ...pauseRoutinesLinkedToGoals(deps.db, {
+              goalIds: [id],
+              nowIso,
+              reason: current.status === 'done' ? 'goal_completed' : 'goal_archived',
+            }),
+          ]),
+        ];
+      }
+      if (body.status === undefined) {
+        appendEventLog(deps.db, {
+          eventType: 'goal.updated',
+          entityType: 'goal',
+          entityId: id,
+          payload: { goal_id: id },
+          createdAt: nowIso,
+        });
+      }
     });
     deps.wsHub.flushPendingEvents();
-    return c.json(deps.db.prepare('SELECT * FROM goals WHERE id = ?').get(id));
+    const updatedGoal = deps.db.prepare('SELECT * FROM goals WHERE id = ?').get(id) as
+      GoalRouteRow | undefined;
+    if (!updatedGoal) throw new AiloraError('ERR_NOT_FOUND', `Goal "${id}" not found`);
+    const linkedRoutines = loadGoalRoutines(deps.db, updatedGoal);
+    return c.json({
+      ...updatedGoal,
+      ...buildGoalRuntimeSummary(
+        updatedGoal,
+        linkedRoutines,
+        loadGoalActivity(deps.db, updatedGoal, 20),
+      ),
+      ...(pausedRoutineIds.length > 0 ? { paused_routine_ids: pausedRoutineIds } : {}),
+    });
   });
 
   app.delete('/api/goals/:id', (c) => {
     const id = c.req.param('id');
     const nowIso = new Date().toISOString();
-    withImmediateTx(deps.db, () => {
-      const goalRows = deps.db
-        .prepare(
-          `WITH RECURSIVE goal_tree(id) AS (
-             SELECT ?
-             UNION ALL
-             SELECT g.id FROM goals g JOIN goal_tree t ON g.parent_id = t.id
-           )
-           SELECT id, routine_id FROM goals WHERE id IN (SELECT id FROM goal_tree)`,
-        )
-        .all(id) as Array<{ id: string; routine_id: string | null }>;
-      if (goalRows.length === 0) throw new AiloraError('ERR_NOT_FOUND', `Goal "${id}" not found`);
-      const goalIds = goalRows.map((row) => row.id);
-      const placeholders = goalIds.map(() => '?').join(',');
-      const linkedRoutineIds = (
-        deps.db
-          .prepare(
-            `SELECT id FROM routines
-             WHERE goal_id IN (${placeholders})
-                OR (CASE WHEN json_valid(config_json) = 1
-                         THEN json_extract(config_json, '$.goal_id') END) IN (${placeholders})`,
-          )
-          .all(...goalIds, ...goalIds) as Array<{ id: string }>
-      ).map((row) => row.id);
-      for (const goalRow of goalRows) {
-        if (goalRow.routine_id) linkedRoutineIds.push(goalRow.routine_id);
-      }
-      // Subgoals are cascade-deleted with the parent, so detach every descendant's routine
-      // (including config-only goal references) before the delete clears their goal_id.
-      for (const routineId of new Set(linkedRoutineIds)) {
-        detachGoalFromRoutine(deps.db, routineId, nowIso);
-      }
-      const res = deps.db.prepare('DELETE FROM goals WHERE id = ?').run(id);
-      if (res.changes === 0) throw new AiloraError('ERR_NOT_FOUND', `Goal "${id}" not found`);
-      appendEventLog(deps.db, {
-        eventType: 'goal.updated',
-        entityType: 'goal',
-        entityId: id,
-        payload: { goal_id: id },
-        isTombstone: true,
-      });
-    });
+    const result = deleteGoalTree(deps.db, { goalId: id, nowIso });
     deps.wsHub.flushPendingEvents();
-    return c.json({ ok: true });
+    return c.json({ ok: true, paused_routine_ids: result.pausedRoutineIds });
   });
 
   app.get('/api/goals/:id/detail', (c) => {
@@ -5532,7 +6042,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       id: r.id,
       title: r.title,
       status: r.status,
-      summary_md: r.summary_md,
+      summary_md: typeof r.summary_md === 'string' ? sanitizeReplyText(r.summary_md) : r.summary_md,
       trigger_source: r.idempotency_key.includes(':manual:') ? 'manual' : 'scheduled',
       created_at: r.created_at,
       updated_at: r.updated_at,
@@ -6003,6 +6513,13 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           count('SELECT COUNT(*) AS cnt FROM boards WHERE deleted_at IS NOT NULL'),
       },
       {
+        kind: 'permissions',
+        label: '已记住的授权',
+        count:
+          count('SELECT COUNT(*) AS cnt FROM capability_grants WHERE revoked_at IS NULL') +
+          count('SELECT COUNT(*) AS cnt FROM approval_preapprovals WHERE revoked_at IS NULL'),
+      },
+      {
         kind: 'vault',
         label: '私密凭据',
         count: count('SELECT COUNT(*) AS cnt FROM personal_vault_items'),
@@ -6075,6 +6592,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         DELETE FROM run_handoffs;
         DELETE FROM runs;
         DELETE FROM approvals;
+        DELETE FROM capability_grants;
+        DELETE FROM approval_preapprovals;
+        DELETE FROM connector_policies;
         DELETE FROM attention_queue;
         DELETE FROM sparks;
         DELETE FROM goals;
@@ -6114,7 +6634,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
       deps.db
         .prepare(
-          "DELETE FROM system_meta WHERE key IN ('character_config_v1', 'character_style_note_v1', 'ui_prefs_v1', 'theme_id', 'alignment_synthesis_v1', 'alignment_version', 'attention_feedback_v1', 'trash_reminder_muted', 'last_rem_dream_date')",
+          "DELETE FROM system_meta WHERE key IN ('character_config_v1', 'character_style_note_v1', 'ui_prefs_v1', 'theme_id', 'alignment_synthesis_v1', 'alignment_version', 'attention_feedback_v1', 'trash_reminder_muted', 'last_rem_dream_date', 'approval_policy_v1')",
         )
         .run();
       deps.db.prepare("DELETE FROM system_meta WHERE key LIKE 'turn_prompt_snapshot_v%'").run();

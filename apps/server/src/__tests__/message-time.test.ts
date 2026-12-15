@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import { recallMessages } from '../interaction/message-recall.js';
 import { formatMessageLocalTime } from '../interaction/message-time.js';
-import { createReplyStreamSanitizer, stripReplyTimestamps } from '../interaction/reply-hygiene.js';
+import {
+  createReplyStreamSanitizer,
+  stripReplyTimestamps,
+  sanitizeReplyText,
+} from '../interaction/reply-hygiene.js';
+import { stripModelControlMarkup } from '../llm/index.js';
 
 describe('interaction message timestamps and read-only recall', () => {
   it('formats fixed absolute local times for explicit recall across time zones', () => {
@@ -33,6 +38,54 @@ describe('interaction message timestamps and read-only recall', () => {
     ];
     const streamed = chunks.map((chunk) => sanitizer.push(chunk)).join('') + sanitizer.flush();
     expect(streamed).toBe('「小萝」——好。\n当然可以。今天 微风不错。');
+  });
+
+  it('strips malformed DSML control markup and stray summary wrappers from model prose', () => {
+    const leaked =
+      '「三篇短文」已经做好，打开就能读。</summary>\n<｜｜DSML｜｜ parameter name="deliverable_paths" string="false">["apps/app/index.html"]';
+    expect(stripModelControlMarkup(leaked)).toBe('「三篇短文」已经做好，打开就能读。');
+    expect(sanitizeReplyText(leaked)).toBe('「三篇短文」已经做好，打开就能读。');
+    expect(stripModelControlMarkup('摘要</summary>')).toBe('摘要');
+    expect(stripModelControlMarkup('<summary>摘要</summary>', { stripXmlTags: true })).toBe('摘要');
+    expect(stripModelControlMarkup('<details><summary>展开</summary><p>正文</p></details>')).toBe(
+      '<details><summary>展开</summary><p>正文</p></details>',
+    );
+    expect(stripModelControlMarkup('<div data-dsml="1">hello</div>')).toBe(
+      '<div data-dsml="1">hello</div>',
+    );
+    expect(stripModelControlMarkup('我们可以用 < b 说明 dsml > 这个词')).toBe(
+      '我们可以用 < b 说明 dsml > 这个词',
+    );
+  });
+
+  it('suppresses split DSML fragments and trailing summary tags in streamed replies', () => {
+    const sanitizer = createReplyStreamSanitizer();
+    const chunks = [
+      '「三篇短文」已经做好。</summ',
+      'ary>\n<｜｜DS',
+      'ML｜｜ parameter name="deliverable_paths" string="false">["apps/app/index.html"]',
+    ];
+    const streamed = chunks.map((chunk) => sanitizer.push(chunk)).join('') + sanitizer.flush();
+    expect(streamed).toBe('「三篇短文」已经做好。');
+
+    const trailing = createReplyStreamSanitizer();
+    expect(trailing.push('已经做好。') + trailing.push('</summary>') + trailing.flush()).toBe(
+      '已经做好。',
+    );
+
+    const html = createReplyStreamSanitizer();
+    const normal = '<details><summary>展开</summary><p>正文</p></details>';
+    expect(html.push(normal.slice(0, 18)) + html.push(normal.slice(18)) + html.flush()).toBe(
+      normal,
+    );
+
+    const paired = createReplyStreamSanitizer();
+    expect(paired.push('<summary>展开</summary>') + paired.flush()).toBe('<summary>展开</summary>');
+
+    for (const plain of ['<div data-dsml="1">hello</div>', '我们可以用 < b 说明 dsml > 这个词']) {
+      const safe = createReplyStreamSanitizer();
+      expect(safe.push(plain.slice(0, 9)) + safe.push(plain.slice(9)) + safe.flush()).toBe(plain);
+    }
   });
 
   it('recalls only dialogue rows, respects branch scope, and filters by time or exact id', () => {

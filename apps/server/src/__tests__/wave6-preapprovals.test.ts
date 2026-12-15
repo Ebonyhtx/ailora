@@ -312,12 +312,14 @@ describe('ADR-0031 scoped routine pre-approvals', () => {
         approval_id: string;
         routine_id: string;
         allow_remember: boolean;
+        allow_scope_grant?: boolean;
         status: string;
       };
       expect(card.kind).toBe('approval');
       expect(card.status).toBe('pending');
       expect(card.routine_id).toBe(routine.id);
       expect(card.allow_remember).toBe(true);
+      expect(card.allow_scope_grant).toBeUndefined();
 
       // Simulate out-of-band decision + remembered scoped pre-approval.
       approvalGate.decideApproval(approvalRow.id, {

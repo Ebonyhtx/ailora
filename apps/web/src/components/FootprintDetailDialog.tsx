@@ -1057,6 +1057,72 @@ export function FootprintDetailDialog({
                 {renderLiteraryMarkdown(rightMarkdown)}
               </div>
 
+              {selectedKey === 'summary' && (detail?.watch_findings?.length ?? 0) > 0 ? (
+                <section
+                  aria-label={isEn ? 'Read-only observations' : '运行观察'}
+                  className="rounded-2xl p-3.5 space-y-2"
+                  style={{
+                    background: 'var(--ailora-surface-elevated)',
+                    border: '1px solid var(--ailora-border-subtle)',
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className="text-xs font-medium"
+                      style={{ color: 'var(--ailora-text-secondary)' }}
+                    >
+                      {isEn ? 'Read-only observations' : '运行观察（只读）'}
+                    </span>
+                    <span className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
+                      {isEn
+                        ? 'Observed only; never changes actions or messages.'
+                        : '仅作观察记录，不会改动运行或发消息。'}
+                    </span>
+                  </div>
+                  <ul className="space-y-1 list-none p-0 m-0">
+                    {(detail?.watch_findings ?? []).map((finding) => {
+                      const label =
+                        finding.concern === 'liveness'
+                          ? isEn
+                            ? 'Run appears stalled'
+                            : '运行暂时没有新进展'
+                          : finding.concern === 'progress'
+                            ? isEn
+                              ? 'Repeated steps detected'
+                              : '出现重复步骤'
+                            : finding.concern === 'cost'
+                              ? isEn
+                                ? 'Cost is near the budget'
+                                : '费用接近预算上限'
+                              : isEn
+                                ? 'Acceptance check failed'
+                                : '验收未通过';
+                      return (
+                        <li
+                          key={finding.id}
+                          className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded-xl"
+                          style={{
+                            background: 'var(--ailora-surface-paper)',
+                            color:
+                              finding.severity === 'critical'
+                                ? 'var(--ailora-accent-danger)'
+                                : 'var(--ailora-text-secondary)',
+                          }}
+                        >
+                          <span>{label}</span>
+                          <span
+                            className="text-[11px]"
+                            style={{ color: 'var(--ailora-text-muted)' }}
+                          >
+                            {formatDeskDate(finding.created_at, locale, timezone)}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              ) : null}
+
               {selectedPlanStep ? (
                 <div className="space-y-2 pt-2">
                   <div

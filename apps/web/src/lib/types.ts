@@ -61,6 +61,8 @@ export interface EphemeralSlipPayload {
   readonly destination?: string | undefined;
   readonly routine_id?: string | null | undefined;
   readonly allow_remember?: boolean | undefined;
+  readonly allow_scope_grant?: boolean | undefined;
+  readonly use_case?: string | undefined;
   readonly cron_expr?: string | undefined;
   readonly routine_kind?: string | undefined;
   readonly risk_tier?: 'low' | 'medium' | 'high' | undefined;
@@ -187,6 +189,28 @@ export interface ComposerContextRef {
 export type GoalDerivedStatus =
   'running' | 'awaiting_approval' | 'scheduled' | 'paused' | 'active' | 'done' | 'archived';
 
+export interface GoalCurrentState {
+  readonly code:
+    | 'needs_action'
+    | 'new_information'
+    | 'in_progress'
+    | 'scheduled'
+    | 'paused'
+    | 'idle'
+    | 'done'
+    | 'archived';
+  readonly label_zh: string;
+  readonly label_en: string;
+  readonly reason_zh: string;
+  readonly reason_en: string;
+  readonly attention: 'needs_action' | 'new_information' | 'none';
+  readonly provenance: {
+    readonly source: 'run' | 'routine' | 'output' | 'goal';
+    readonly ref_id: string | null;
+    readonly at: string | null;
+  };
+}
+
 export interface GoalRecord {
   readonly id: string;
   readonly kind: 'tracker' | 'goal';
@@ -202,6 +226,10 @@ export interface GoalRecord {
   readonly routine_count?: number | undefined;
   readonly active_routine_count?: number | undefined;
   readonly last_activity_at?: string | null | undefined;
+  readonly current_state?: GoalCurrentState | undefined;
+  readonly attention_marker?: 'needs_action' | 'new_information' | 'none' | undefined;
+  readonly evaluated_at?: string | undefined;
+  readonly paused_routine_ids?: readonly string[] | undefined;
   readonly updated_at: string;
 }
 
@@ -221,6 +249,20 @@ export interface PreapprovalItem {
   readonly routine_id?: string | null | undefined;
   readonly max_actions?: number | null | undefined;
   readonly used_count?: number | undefined;
+}
+
+export interface CapabilityGrantItem {
+  readonly id: string;
+  readonly connector: string;
+  readonly destination: string;
+  readonly use_case: string;
+  readonly source_approval_id: string | null;
+  readonly granted_by_device_id: string | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+  readonly revoked_at: string | null;
+  readonly use_count: number;
+  readonly last_used_at: string | null;
 }
 
 export interface ApprovalItem {
@@ -389,6 +431,17 @@ export interface RunDeliverableLink {
   readonly board_id?: string | null | undefined;
 }
 
+export interface WatchFindingRecord {
+  readonly id: string;
+  readonly run_id: string;
+  readonly concern: 'liveness' | 'progress' | 'acceptance' | 'cost';
+  readonly severity: 'info' | 'warn' | 'critical';
+  readonly summary: string;
+  readonly status: 'open' | 'acknowledged' | 'resolved' | 'dismissed';
+  readonly created_at: string;
+  readonly resolved_at?: string | null | undefined;
+}
+
 export interface RunDetailPayload {
   readonly run: RunRecord;
   readonly steps: readonly RunStepRecord[];
@@ -400,11 +453,20 @@ export interface RunDetailPayload {
     readonly state_json: string;
     readonly next_step: string | null;
   } | null;
+  readonly watch_findings?: readonly WatchFindingRecord[] | undefined;
+  readonly watch_signals?:
+    | readonly {
+        readonly id: string;
+        readonly signal_type: string;
+        readonly status: string;
+        readonly created_at: string;
+      }[]
+    | undefined;
 }
 
 export interface GoalActivityEntry {
   readonly id: string;
-  readonly run_id?: string | undefined;
+  readonly run_id?: string | null | undefined;
   readonly kind: string;
   readonly title?: string | undefined;
   readonly summary: string;
@@ -412,7 +474,8 @@ export interface GoalActivityEntry {
   readonly routine_id?: string | null | undefined;
   readonly routine_title?: string | null | undefined;
   readonly routine_last_status?: string | null | undefined;
-  readonly trigger_source?: 'manual' | 'scheduled' | undefined;
+  readonly trigger_source?: 'manual' | 'scheduled' | null | undefined;
+  readonly output_kind?: string | null | undefined;
   readonly created_at: string;
   readonly updated_at?: string | undefined;
 }
@@ -427,6 +490,9 @@ export interface GoalDetailPayload {
   readonly routine_count?: number | undefined;
   readonly active_routine_count?: number | undefined;
   readonly last_activity_at?: string | null | undefined;
+  readonly current_state?: GoalCurrentState | undefined;
+  readonly attention_marker?: 'needs_action' | 'new_information' | 'none' | undefined;
+  readonly evaluated_at?: string | undefined;
 }
 
 export interface RequestEntry {
@@ -667,11 +733,13 @@ export interface CapsuleItemRecord {
   readonly title: string;
   readonly surface_target: string;
   readonly expires_at: string | null;
+  readonly dedupe_key?: string | null | undefined;
 }
 
 export interface AttentionCapsulePayload {
   readonly user_state: UserStateRecord;
   readonly capsule_items: readonly CapsuleItemRecord[];
+  readonly digest_items?: readonly CapsuleItemRecord[] | undefined;
   readonly pending_approvals: readonly ApprovalItem[];
   readonly unreviewed_sparks_count: number;
 }

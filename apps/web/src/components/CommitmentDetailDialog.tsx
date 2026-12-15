@@ -184,6 +184,17 @@ export function CommitmentDetailDialog({
               </p>
             ) : null}
 
+            {!isOneShot ? (
+              <p
+                className="text-[11px] leading-relaxed m-0"
+                style={{ color: 'var(--ailora-text-muted)' }}
+              >
+                {isEn
+                  ? 'Runs on schedule in the background — this is not a live watcher; the next check time is shown above.'
+                  : '按上面的节奏在后台到点执行，不是实时监控；下一次执行时间看上方即可。'}
+              </p>
+            ) : null}
+
             {/* Controls Card (Enabled + Permission) */}
             <div
               className="rounded-2xl divide-y"

@@ -18,7 +18,7 @@ This directory (`docs/`) is the **sole authoritative engineering & product desig
 | [`02-architecture.md`](02-architecture.md) | Five-Layer Durable Runtime | `interaction` + `orchestrator` + `worker` + `watch` + `capabilities` + `steward` + `approval`/`vault`/`llm` |
 | [`03-protocols-and-contracts.md`](03-protocols-and-contracts.md) | Typed Contracts & Sync | Zod domain commands, run state machine, HTTP/WSS stream, `event_log` + outbox |
 | [`04-data-and-memory.md`](04-data-and-memory.md) | Data, Memory & Backups | SQLite single source of truth, claims, sparks, attention queue, dreaming, trash |
-| [`schemas/`](schemas/) | Concrete SQLite DDL & Schemas | `0001_initial.sql` … `0010_memory_autonomy_default.sql` + JSON Schemas (`character`/`mcp`/`skill`/`sop`/`board`) |
+| [`schemas/`](schemas/) | Concrete SQLite DDL & Schemas | `0001_initial.sql` … `0010_memory_autonomy_default.sql` historical migration snapshots (live migrations `0001`–`0014_capability_grants.sql` in `apps/server/src/db/migrations/`) + JSON Schemas (`character`/`mcp`/`skill`/`sop`/`board`) |
 | [`05-tech-stack.md`](05-tech-stack.md) | Tech Stack & Monorepo | Node 24/26, `node:sqlite` + FTS5 (live), `sqlite-vec`/Drizzle (planned), Hono, AI SDK, MCP, PWA/Expo/Tauri |
 | [`06-ui-ux-spec.md`](06-ui-ux-spec.md) | **Literary Companion UI/UX (v9.0)** | Top-center companion, bookmark ribbon, overlay panel (`足迹`/`请示`/`性格`; narrow-screen `浏览`), live browser session cards, composer blocks, deliverable cards |
 | [`07-security-and-self-mod.md`](07-security-and-self-mod.md) | Security & Evolution | Prompt-injection defense, surrogate egress, sandbox broker, safe declarative/skill evolution |
@@ -38,4 +38,4 @@ This directory (`docs/`) is the **sole authoritative engineering & product desig
 | [`prototype/ailora-ui-v4-preview.html`](prototype/ailora-ui-v4-preview.html) | Historical Prototype | Early 4-platform / 4-theme preview; labels superseded by `docs/06` |
 | [`../evals/promptfooconfig.yaml`](../evals/promptfooconfig.yaml) | Runtime Contract Eval Baseline | 18 offline deterministic Promptfoo gates on real built modules + [`local-harness.mjs`](../evals/local-harness.mjs) |
 | [`../deploy/docker/Dockerfile.core`](../deploy/docker/Dockerfile.core) | Container Templates | Distroless core/broker + `--network=none` sandbox images |
-| [`adr/ADR-INDEX.md`](adr/ADR-INDEX.md) | Decision Records | Indexed ADRs (`0001`–`0033`) |
+| [`adr/ADR-INDEX.md`](adr/ADR-INDEX.md) | Decision Records | Indexed ADRs (`0001`–`0038`) |

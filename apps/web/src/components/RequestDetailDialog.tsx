@@ -282,7 +282,18 @@ function connectorLabel(connector: string, isEn: boolean): string {
     github: 'GitHub',
     mcp: 'external tool',
   };
-  return (isEn ? en[key] : zh[key]) ?? connector;
+  if (key.startsWith('mcp:')) return isEn ? 'external tool' : '外部工具';
+  return (isEn ? en[key] : zh[key]) ?? (isEn ? 'a tool' : '一个工具');
+}
+
+function destinationLabel(destination: string, connector: string, isEn: boolean): string {
+  const value = destination.trim();
+  if (!value) return '';
+  if (connector.trim().toLowerCase() === 'sandbox' || /^tasks\/[A-Za-z0-9_-]+/i.test(value)) {
+    return isEn ? 'its own workspace' : '这次任务的工作区';
+  }
+  if (value.startsWith('cred://')) return isEn ? 'a stored credential' : '已存凭据';
+  return value;
 }
 
 function diffLines(
@@ -591,7 +602,11 @@ export function RequestDetailDialog({
                     <span className="request-route-text">
                       {isEn ? 'via' : '经由'} {connectorLabel(detail.approval.connector, isEn)}
                       {detail.approval.destination
-                        ? ` · ${isEn ? 'to' : '去向'} ${detail.approval.destination}`
+                        ? ` · ${isEn ? 'to' : '去向'} ${destinationLabel(
+                            detail.approval.destination,
+                            detail.approval.connector,
+                            isEn,
+                          )}`
                         : ''}
                     </span>
                   </div>

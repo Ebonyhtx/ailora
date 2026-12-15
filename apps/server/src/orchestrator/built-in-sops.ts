@@ -12,7 +12,11 @@ import {
   type SopSpec,
   type WorkerAdapterKind,
 } from '@ailora/protocol';
-import type { ApprovalGate, PreapprovalStore } from '../approval/index.js';
+import {
+  PreapprovalStore,
+  isOwnWorkspaceReversibleSandboxAction,
+  type ApprovalGate,
+} from '../approval/index.js';
 import type {
   GitHubConnector,
   HostHttpConnector,
@@ -26,6 +30,7 @@ import {
   withImmediateTx,
 } from '../db/index.js';
 import type { ModelGateway } from '../llm/index.js';
+import { stripModelControlMarkup } from '../llm/index.js';
 import {
   BuiltinGeneralWorkerAdapter,
   WorkerRegistry,
@@ -284,6 +289,8 @@ export interface BuiltInRunWorkerOptions {
   readonly watchObserver?: Pick<WatchObserver, 'inspectAcceptance'> | undefined;
   readonly maxConcurrency?: number | undefined;
   readonly onSlotAvailable?: (() => void) | undefined;
+  readonly onRunReplyDelivered?: ((runId: string, nowIso: string) => void) | undefined;
+  readonly onSkillOutcome?: ((slug: string, ok: boolean) => void) | undefined;
   readonly onBeforePostRunReply?:
     | ((ctx: {
         readonly run: RunRow;
@@ -291,10 +298,18 @@ export interface BuiltInRunWorkerOptions {
         readonly isRoutine: boolean;
         readonly status: 'completed' | 'failed';
         readonly acceptancePassed?: boolean | undefined;
-      }) => {
-        readonly deliverToChat: boolean;
-        readonly overrideSummary?: string | undefined;
-      })
+        readonly isInteractiveApp?: boolean | undefined;
+        readonly hasDeliverables?: boolean | undefined;
+        readonly errorCode?: string | undefined;
+      }) =>
+        | {
+            readonly deliverToChat: boolean;
+            readonly overrideSummary?: string | undefined;
+          }
+        | Promise<{
+            readonly deliverToChat: boolean;
+            readonly overrideSummary?: string | undefined;
+          }>)
     | undefined;
 }
 
@@ -659,6 +674,8 @@ export function createSqliteFallbackDeskBridge(
         expires_at: input.expiresAt,
         ...(input.routineId ? { routine_id: input.routineId } : {}),
         ...(input.allowRemember ? { allow_remember: true } : {}),
+        ...(input.allowScopeGrant ? { allow_scope_grant: true } : {}),
+        ...(input.useCase ? { use_case: input.useCase } : {}),
       };
       withImmediateTx(db, () => {
         db.prepare(
@@ -867,15 +884,34 @@ export class BuiltInRunWorker {
                 prompt: `Title: ${run.title}\nNote: ${runIntent}`,
                 ...(signal ? { abortSignal: signal } : {}),
               });
-              if (gen.text.trim()) {
-                reminderText = gen.text.trim();
+              const cleanReminder = stripModelControlMarkup(gen.text, { stripXmlTags: true });
+              if (cleanReminder) {
+                reminderText = cleanReminder;
               }
             } catch {
               // Deterministic calm fallback text
             }
           }
           if (signal?.aborted) return abortedStep(step.step_id, attempt);
-          this.postRunReplyToThread(run.thread_id, run.id, reminderText, nowIso);
+          // Explicit user-requested reminders still use the unified Handoff → preference
+          // gate (which exempts explicit reminders from quiet hours/budget) before posting.
+          const reminderDecision = this.options?.onBeforePostRunReply
+            ? await this.options.onBeforePostRunReply({
+                run,
+                summary: reminderText,
+                isRoutine: true,
+                status: 'completed',
+                acceptancePassed: true,
+              })
+            : { deliverToChat: true };
+          if (reminderDecision.deliverToChat) {
+            this.postRunReplyToThread(
+              run.thread_id,
+              run.id,
+              reminderDecision.overrideSummary ?? reminderText,
+              nowIso,
+            );
+          }
           withImmediateTx(this.db, () => {
             this.db
               .prepare('UPDATE runs SET summary_md = ?, updated_at = ? WHERE id = ?')
@@ -1022,7 +1058,7 @@ export class BuiltInRunWorker {
         });
 
         const sopDecision = this.options?.onBeforePostRunReply
-          ? this.options.onBeforePostRunReply({
+          ? await this.options.onBeforePostRunReply({
               run,
               summary: md,
               isRoutine: Boolean(run.idempotency_key?.startsWith('routine:')),
@@ -1056,7 +1092,7 @@ export class BuiltInRunWorker {
       if (!hasMsg) {
         const triageSummary = '「惦记与文档整理」已悄悄在台下收拢好了。';
         const triageDecision = this.options?.onBeforePostRunReply
-          ? this.options.onBeforePostRunReply({
+          ? await this.options.onBeforePostRunReply({
               run,
               summary: triageSummary,
               isRoutine: Boolean(run.idempotency_key?.startsWith('routine:')),
@@ -1252,6 +1288,7 @@ export class BuiltInRunWorker {
         scope: 'once' | 'run' | 'always';
       }>,
       workerId: run.worker_id ?? run.id,
+      ...(this.options?.onSkillOutcome ? { onSkillOutcome: this.options.onSkillOutcome } : {}),
       abortSignal,
       drainSteers: () => {
         const fromCheckpoints = this.drainPendingSteers(run.id);
@@ -1462,6 +1499,7 @@ export class BuiltInRunWorker {
         });
         const routineId =
           typeof taskMeta['routine_id'] === 'string' ? taskMeta['routine_id'] : undefined;
+        const routineBoundApproval = Boolean(routineId);
         this.deskBridge.emitApprovalCard({
           threadId: run.thread_id,
           runId: run.id,
@@ -1475,9 +1513,21 @@ export class BuiltInRunWorker {
           expiresAt: created.expires_at,
           ...(routineId ? { routineId } : {}),
           allowRemember:
-            Boolean(routineId) &&
+            routineBoundApproval &&
             req.risk_tier !== 'high' &&
-            !/browser_purchase/i.test(req.use_case),
+            PreapprovalStore.isGrantableCapabilityUseCase(req.use_case),
+          allowScopeGrant:
+            !routineBoundApproval &&
+            req.risk_tier !== 'high' &&
+            PreapprovalStore.isGrantableCapabilityUseCase(req.use_case) &&
+            !isOwnWorkspaceReversibleSandboxAction({
+              connector: req.connector,
+              destination: req.destination,
+              use_case: req.use_case,
+              run_id: run.id,
+              risk_tier: req.risk_tier,
+            }),
+          useCase: req.use_case,
         });
         this.store.transitionRun(run.id, 'awaiting_approval', {
           reason: 'worker_awaiting_approval',
@@ -1622,7 +1672,7 @@ export class BuiltInRunWorker {
       });
       if (!isChildRun && !isNoReplySilent) {
         const handoffDecision = this.options?.onBeforePostRunReply
-          ? this.options.onBeforePostRunReply({
+          ? await this.options.onBeforePostRunReply({
               run,
               summary: effectiveSummary,
               isRoutine: isRoutineRun,
@@ -1672,22 +1722,25 @@ export class BuiltInRunWorker {
           persistSummary(failureSummary);
         }
         const failedDecision = this.options?.onBeforePostRunReply
-          ? this.options.onBeforePostRunReply({
+          ? await this.options.onBeforePostRunReply({
               run,
               summary: failureSummary,
               isRoutine: isRoutineRun,
               status: 'failed',
               acceptancePassed: false,
+              isInteractiveApp: isInteractiveAppRun,
+              hasDeliverables,
+              errorCode: res.errorCode,
             })
           : { deliverToChat: true };
+        const userFacingFailureSummary = failedDecision.overrideSummary ?? failureSummary;
+        if (userFacingFailureSummary !== failureSummary) {
+          persistSummary(userFacingFailureSummary);
+        }
         if (failedDecision.deliverToChat) {
-          this.postRunReplyToThread(
-            run.thread_id,
-            run.id,
-            failedDecision.overrideSummary ?? failureSummary,
-            nowIso,
-            { includeDeliverables: !isInteractiveAppRun },
-          );
+          this.postRunReplyToThread(run.thread_id, run.id, userFacingFailureSummary, nowIso, {
+            includeDeliverables: !isInteractiveAppRun,
+          });
         }
       }
     }
@@ -2073,7 +2126,7 @@ export class BuiltInRunWorker {
           }
         : null;
     const blocks = [...boardBlocks, ...(deliveryGroup ? [deliveryGroup] : [])];
-    const trimmedText = text.trim();
+    const trimmedText = stripModelControlMarkup(text.trim());
     const outgoing: Array<{
       readonly text: string;
       readonly attachments?: typeof attachments | undefined;
@@ -2129,5 +2182,9 @@ export class BuiltInRunWorker {
         .prepare('UPDATE threads SET updated_at = ? WHERE id = ?')
         .run(lastCreatedAt, threadId);
     });
+    this.options?.onRunReplyDelivered?.(
+      runId,
+      new Date(baseMs + outgoing.length - 1).toISOString(),
+    );
   }
 }

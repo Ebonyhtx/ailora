@@ -4,7 +4,9 @@ export * from './react-runner.js';
 export * from './watchdog.js';
 export * from './scheduler.js';
 export {
+  collectGoalSubtreeIds,
   createRoutineWithWatchGoal,
+  deleteGoalTree,
   deriveGoalStatus,
   describeCronScheduleZh,
   detachGoalFromRoutine,
@@ -13,7 +15,9 @@ export {
   insertRoutineRecord,
   linkRoutineToGoal,
   nextEnabledRunAt,
+  pauseRoutinesLinkedToGoals,
   reassignThreadOwnedGoalsAndRoutines,
+  setGoalLifecycleStatus,
   type CreateRoutineWithGoalInput,
   type CreateRoutineWithGoalResult,
   type GoalDerivedStatus,

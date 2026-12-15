@@ -727,7 +727,7 @@ export class McpRuntimeManager {
           ...(input.routineId ? { routine_id: input.routineId } : {}),
           ...(input.permissionMode ? { permission_mode: input.permissionMode } : {}),
           risk_tier: policy.riskTier,
-          impact_summary: `调用${policy.riskTier === 'high' ? '高' : policy.riskTier === 'medium' ? '中' : '低'}风险 MCP 工具 ${entry.name}.${input.toolName}`,
+          impact_summary: `通过外部工具「${entry.name}」执行一步操作`,
           actor: 'capabilities:mcp-manager',
         });
       }

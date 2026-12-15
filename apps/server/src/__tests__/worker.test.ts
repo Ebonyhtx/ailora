@@ -17,7 +17,7 @@ import type { HostHttpConnector } from '../capabilities/index.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import { ModelGateway } from '../llm/index.js';
 import { RunStore, createSqliteFallbackDeskBridge } from '../orchestrator/index.js';
-import { compactPersistentMessages } from '../worker/builtin-agent.js';
+import { compactPersistentMessages, sanitizeWorkerSummary } from '../worker/builtin-agent.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 import {
   BuiltinGeneralWorkerAdapter,
@@ -440,6 +440,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       },
     ];
     let publishedHtml = '';
+    const skillOutcomes: Array<{ slug: string; ok: boolean }> = [];
 
     try {
       const adapter = new BuiltinGeneralWorkerAdapter();
@@ -472,6 +473,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
             return drained;
           },
           browserBroker: createFakeBrowserBridge(),
+          onSkillOutcome: (slug, ok) => skillOutcomes.push({ slug, ok }),
           deskBridge: {
             applyAvatarPack: () => ({ packId: 'default', displayName: 'Ailora' }),
             publishBoard: (input) => {
@@ -490,6 +492,47 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       expect(result.acceptancePassed).toBe(true);
       expect(publishedHtml).toContain('四则计算器');
       expect(containsCspBlockedEval(publishedHtml)).toBe(false);
+      // appMode persists its implicit skill slug and reports a terminal success outcome.
+      expect(skillOutcomes).toEqual([{ slug: 'interactive-app', ok: true }]);
+      const skillCtx = h.db
+        .prepare(
+          "SELECT value_json FROM run_context WHERE run_id = ? AND key = 'active_skill_slug'",
+        )
+        .get(h.runId) as { value_json: string } | undefined;
+      expect(skillCtx?.value_json).toContain('interactive-app');
+
+      // A cancelled/interrupted unwind before doing the work must not record a failed skill
+      // outcome (only terminal completed/failed runs count).
+      const cancelled = await adapter.execute(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_calc_cancelled',
+          title: '计算器',
+          intent: '做一个可交互四则计算器',
+          mode: 'react',
+          adapter: 'builtin',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 2,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+          metadata: { task_kind: 'interactive_app' },
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: AbortSignal.abort(),
+          drainSteers: () => [],
+          onSkillOutcome: (slug, ok) => skillOutcomes.push({ slug, ok }),
+          deskBridge: createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined),
+        },
+      );
+      expect(cancelled.status).toBe('cancelled');
+      expect(skillOutcomes).toEqual([{ slug: 'interactive-app', ok: true }]);
       const steerRows = h.db
         .prepare("SELECT name FROM run_steps WHERE run_id = ? AND capability = 'worker.steer'")
         .all(h.runId) as Array<{ name: string }>;
@@ -1600,6 +1643,15 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       ] as unknown as Parameters<typeof compactPersistentMessages>[0];
       compactPersistentMessages(messages, 'summary', 10, 5);
       expect(messages).toHaveLength(2);
+    });
+
+    it('sanitizes leaked DSML fragments from worker finish summaries', () => {
+      const cleaned = sanitizeWorkerSummary(
+        '「三篇短文」已经做好，打开就能读。</summary>\n<｜｜DSML｜｜ parameter name="deliverable_paths" string="false">["apps/app/index.html"]',
+        '三篇短文',
+        [],
+      );
+      expect(cleaned).toBe('「三篇短文」已经做好，打开就能读。');
     });
   });
 });

@@ -120,6 +120,8 @@ export interface WorkerDeskBridge {
     readonly expiresAt: string | null;
     readonly routineId?: string | undefined;
     readonly allowRemember?: boolean | undefined;
+    readonly allowScopeGrant?: boolean | undefined;
+    readonly useCase?: string | undefined;
   }) => void;
 
   readonly flushEvents: () => void;
@@ -186,6 +188,7 @@ export interface WorkerExecutionContext {
   readonly deskBridge?: WorkerDeskBridge | undefined;
   readonly sandboxImage?: string | undefined;
   readonly workerId?: string | undefined;
+  readonly onSkillOutcome?: ((slug: string, ok: boolean) => void) | undefined;
   readonly abortSignal: AbortSignal;
   readonly drainSteers: () => readonly WorkerSteerMessage[];
   readonly onStepProgress?:

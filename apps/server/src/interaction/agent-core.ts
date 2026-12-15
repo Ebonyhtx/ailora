@@ -11,7 +11,7 @@ import {
   type MemorySteward,
 } from '../steward/index.js';
 import { resolveSafeDataPath } from './library-fs.js';
-import { stripReplyTimestamps } from './reply-hygiene.js';
+import { sanitizeReplyText } from './reply-hygiene.js';
 import { AILORA_SELF_HANDBOOK, buildSelfManifestText } from './self-handbook.js';
 
 export interface MessageAttachmentRef {
@@ -550,7 +550,7 @@ export function loadTurnAgentContext(
       refs?: ComposerContextRef[];
     }>(row.content_json);
     const rawText = parsed.text ?? '';
-    const txt = (row.role === 'ailora' ? stripReplyTimestamps(rawText) : rawText).trim();
+    const txt = (row.role === 'ailora' ? sanitizeReplyText(rawText) : rawText).trim();
     const refsList = Array.isArray(parsed.refs) ? parsed.refs : undefined;
     if (
       !txt &&

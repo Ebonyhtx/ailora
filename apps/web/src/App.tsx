@@ -15,7 +15,7 @@ import {
   THEME_PREF_STORAGE_KEY,
 } from './lib/theme.js';
 import type {
-  ApprovalItem,
+  CapabilityGrantItem,
   PreapprovalItem,
   ApprovalPolicyState,
   BackupPreviewPayload,
@@ -41,6 +41,7 @@ import type {
   ProviderKind,
   ProvidersV2State,
   RequestDetailPayload,
+  CapsuleItemRecord,
   RequestEntry,
   RoutineDetailPayload,
   RoutineRecord,
@@ -359,6 +360,8 @@ export function App() {
   const [runs, setRuns] = useState<RunRecord[]>([]);
   const [routines, setRoutines] = useState<RoutineRecord[]>([]);
   const [requests, setRequests] = useState<RequestEntry[]>([]);
+  const [capsuleItems, setCapsuleItems] = useState<CapsuleItemRecord[]>([]);
+  const [digestItems, setDigestItems] = useState<CapsuleItemRecord[]>([]);
   const [browserSessions, setBrowserSessions] = useState<BrowserSessionRecord[]>([]);
   const [identityDocs, setIdentityDocs] = useState<IdentityDocRecord[]>([]);
   const [goals, setGoals] = useState<GoalRecord[]>([]);
@@ -371,8 +374,8 @@ export function App() {
   const [modelConfig, setModelConfig] = useState<ModelConfigState | null>(null);
   const [vaultCredentials, setVaultCredentials] = useState<VaultCredentialsPayload | null>(null);
   const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicyState | null>(null);
-  const [approvalsList, setApprovalsList] = useState<ApprovalItem[]>([]);
   const [preapprovals, setPreapprovals] = useState<PreapprovalItem[]>([]);
+  const [capabilityGrants, setCapabilityGrants] = useState<CapabilityGrantItem[]>([]);
   const [usageBreakdown, setUsageBreakdown] = useState<UsageBreakdownPayload | null>(null);
   const [usageRange, setUsageRange] = useState<UsageRange>('30d');
   const [providersState, setProvidersState] = useState<ProvidersV2State | null>(null);
@@ -513,12 +516,12 @@ export function App() {
       .then((p) => setApprovalPolicy(p))
       .catch(() => undefined);
     void ailoraApi
-      .listApprovals()
-      .then((a) => setApprovalsList(a.items))
-      .catch(() => undefined);
-    void ailoraApi
       .listPreapprovals()
       .then((p) => setPreapprovals(Array.isArray(p?.items) ? p.items : []))
+      .catch(() => undefined);
+    void ailoraApi
+      .listCapabilityGrants()
+      .then((g) => setCapabilityGrants(Array.isArray(g?.items) ? g.items : []))
       .catch(() => undefined);
     void ailoraApi
       .getUsageBreakdown(usageRange)
@@ -848,6 +851,7 @@ export function App() {
           threadsRes,
           runsRes,
           requestsRes,
+          attentionRes,
           routinesRes,
           goalsRes,
           boardsRes,
@@ -863,6 +867,7 @@ export function App() {
           ailoraApi.listThreads(true),
           ailoraApi.listRuns(),
           ailoraApi.listRequests(),
+          ailoraApi.getAttentionCapsule(),
           ailoraApi.listRoutines(),
           ailoraApi.listGoals(),
           ailoraApi.listBoards(),
@@ -925,6 +930,12 @@ export function App() {
 
         if (runsRes.status === 'fulfilled') setRuns(runsRes.value.items);
         if (requestsRes.status === 'fulfilled') setRequests(requestsRes.value.items);
+        if (attentionRes.status === 'fulfilled' && attentionRes.value) {
+          const capsule = attentionRes.value;
+          setCapsuleItems(Array.isArray(capsule.capsule_items) ? capsule.capsule_items : []);
+          setDigestItems(Array.isArray(capsule.digest_items) ? capsule.digest_items : []);
+          if (capsule.user_state) setUserState(capsule.user_state);
+        }
         if (routinesRes.status === 'fulfilled') setRoutines(routinesRes.value.routines);
         if (goalsRes.status === 'fulfilled') setGoals(goalsRes.value.items);
         if (boardsRes.status === 'fulfilled') setBoards(boardsRes.value.items);
@@ -1070,6 +1081,13 @@ export function App() {
           void ailoraApi
             .listRequests()
             .then((r) => setRequests(r.items))
+            .catch(() => undefined);
+          void ailoraApi
+            .getAttentionCapsule()
+            .then((capsule) => {
+              if (Array.isArray(capsule.capsule_items)) setCapsuleItems(capsule.capsule_items);
+              if (Array.isArray(capsule.digest_items)) setDigestItems(capsule.digest_items);
+            })
             .catch(() => undefined);
         });
         if (evt.entity_type === 'thread') {
@@ -1880,7 +1898,10 @@ export function App() {
       approvalId: string,
       decision: 'approved' | 'denied',
       scope: 'once' | 'run',
-      options?: { readonly rememberForRoutine?: boolean | undefined },
+      options?: {
+        readonly rememberForRoutine?: boolean | undefined;
+        readonly rememberScope?: boolean | undefined;
+      },
     ) => {
       setMessages((prev) => prev.filter((m) => m.id !== messageId));
       setPresence((prev) => (prev === 'wait' ? 'idle' : prev));
@@ -1889,15 +1910,20 @@ export function App() {
           decision,
           scope,
           ...(options?.rememberForRoutine ? { remember_for_routine: true } : {}),
+          ...(options?.rememberScope ? { remember_scope: true } : {}),
         });
-        const [reqRes, runRes, preRes] = await Promise.all([
+        const [reqRes, runRes, preRes, grantRes] = await Promise.all([
           ailoraApi.listRequests(),
           ailoraApi.listRuns(),
           ailoraApi.listPreapprovals().catch(() => null),
+          ailoraApi.listCapabilityGrants().catch(() => null),
         ]);
         setRequests(reqRes.items);
         setRuns(runRes.items);
         if (preRes) setPreapprovals(Array.isArray(preRes.items) ? preRes.items : []);
+        if (grantRes) {
+          setCapabilityGrants(Array.isArray(grantRes.items) ? grantRes.items : []);
+        }
       } catch {
         await loadMessagesForThread(activeThreadIdRef.current);
       }
@@ -2312,6 +2338,8 @@ export function App() {
         routines={routines}
         runs={runs}
         requests={requests}
+        capsuleItems={capsuleItems}
+        digestItems={digestItems}
         identityDocs={identityDocs}
         showBrowserTab={isMobileViewport}
         browserSessions={browserSessions}
@@ -2510,8 +2538,19 @@ export function App() {
               setGoals((prev) => prev.map((g) => (g.id === id ? updated : g)));
             }}
             onDeleteGoal={async (id) => {
-              await ailoraApi.deleteGoal(id);
+              const res = await ailoraApi.deleteGoal(id);
               setGoals((prev) => prev.filter((g) => g.id !== id && g.parent_id !== id));
+              if (res.paused_routine_ids && res.paused_routine_ids.length > 0) {
+                showTransientNote(
+                  locale === 'en-US'
+                    ? 'Deleted the goal and paused its linked routines.'
+                    : '已删除关注，并把它名下的约定一并暂停了。',
+                );
+                void ailoraApi
+                  .listRoutines()
+                  .then((r) => setRoutines(r.routines))
+                  .catch(() => undefined);
+              }
             }}
             onCreateRoutine={async (input) => {
               const created = await ailoraApi.createRoutine(input);
@@ -2853,8 +2892,8 @@ export function App() {
             mcpServers={mcpServers}
             backupPreview={backupPreview}
             approvalPolicy={approvalPolicy}
-            approvals={approvalsList}
             preapprovals={preapprovals}
+            capabilityGrants={capabilityGrants}
             usageBreakdown={usageBreakdown}
             usageRange={usageRange}
             onClose={() => setSettingsOpen(false)}
@@ -3008,19 +3047,24 @@ export function App() {
               const next = await ailoraApi.patchApprovalPolicy(patch);
               setApprovalPolicy(next);
             }}
-            onRevokeApproval={async (id) => {
-              await ailoraApi.revokeApproval(id);
-              const [aRes, rRes] = await Promise.all([
-                ailoraApi.listApprovals(),
-                ailoraApi.listRequests(),
-              ]);
-              setApprovalsList(aRes.items);
-              setRequests(rRes.items);
-            }}
             onRevokePreapproval={async (id) => {
               await ailoraApi.revokePreapproval(id);
               const res = await ailoraApi.listPreapprovals();
               setPreapprovals(Array.isArray(res?.items) ? res.items : []);
+            }}
+            onRevokeCapabilityGrant={async (id) => {
+              await ailoraApi.revokeCapabilityGrant(id);
+              const res = await ailoraApi.listCapabilityGrants();
+              setCapabilityGrants(Array.isArray(res?.items) ? res.items : []);
+            }}
+            onResetPermissions={async () => {
+              await ailoraApi.resetPermissions();
+              const [grantRes, preapprovalRes] = await Promise.all([
+                ailoraApi.listCapabilityGrants(),
+                ailoraApi.listPreapprovals(),
+              ]);
+              setCapabilityGrants(Array.isArray(grantRes?.items) ? grantRes.items : []);
+              setPreapprovals(Array.isArray(preapprovalRes?.items) ? preapprovalRes.items : []);
             }}
             onChangeUsageRange={async (nextRange) => {
               setUsageRange(nextRange);

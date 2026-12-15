@@ -29,7 +29,7 @@ import {
   type MessageQuote,
 } from './agent-core.js';
 import { resolveLegacySemanticRoute } from './legacy-semantic-router.js';
-import { createReplyStreamSanitizer, stripReplyTimestamps } from './reply-hygiene.js';
+import { createReplyStreamSanitizer, sanitizeReplyText } from './reply-hygiene.js';
 import { toolRequiresRecordedRun, toolsForProfile } from './tool-metadata.js';
 import { createInteractionAgentTools, type DeferredTurnCard, type RunControlFn } from './tools.js';
 import { resolveTurnControl } from './turn-control.js';
@@ -989,12 +989,13 @@ export class DualModeTurnRouter {
       if (!abortController.signal.aborted) {
         const finalized = await handle.finalize();
         if (!replyText && finalized.text) {
-          replyText = stripReplyTimestamps(finalized.text);
+          replyText = sanitizeReplyText(finalized.text);
           const buf = this.activeStreamBuffers.get(input.threadId);
           if (buf && buf.streamId === streamId) {
             buf.text = replyText;
           }
         }
+        replyText = sanitizeReplyText(replyText);
       }
 
       if (!abortController.signal.aborted && replyText.trim()) {
@@ -1016,7 +1017,7 @@ export class DualModeTurnRouter {
             abortSignal: abortController.signal,
           });
           if (repaired && repaired !== replyText) {
-            replyText = stripReplyTimestamps(repaired);
+            replyText = sanitizeReplyText(repaired);
             const buf = this.activeStreamBuffers.get(input.threadId);
             if (buf && buf.streamId === streamId) buf.text = replyText;
             this.wsHub?.broadcastFrame({

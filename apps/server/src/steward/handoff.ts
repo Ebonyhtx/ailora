@@ -186,6 +186,11 @@ export class HandoffStore {
     return this.updateDecision(handoffId, 'send', 'delivered', nowIso, true);
   }
 
+  /** Main-agent preference gate decided this proactive result is not worth surfacing now. */
+  suppressByPreference(handoffId: string, nowIso = new Date().toISOString()): HandoffEnvelope {
+    return this.updateDecision(handoffId, 'skip', 'suppressed', nowIso, false);
+  }
+
   /**
    * Main-Agent novelty/decision + Attention Gate policy. Explicitly delegated interactive
    * tasks deliver once; proactive/routine results only reach chat when the Gate allows a

@@ -16,7 +16,9 @@ import {
   createRoutineWithWatchGoal,
   describeCronScheduleZh,
   linkRoutineToGoal,
+  pauseRoutinesLinkedToGoals,
   projectRunFootprint,
+  setGoalLifecycleStatus,
   type RunRow,
   type RunStore,
 } from '../orchestrator/index.js';
@@ -1811,13 +1813,14 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         'Create, update, add sub-goals, complete, or reopen ongoing Watch (关注) goals cleanly so they appear in Watch immediately without creating HTML files. Pass `routine_id` to attach an existing commitment in the same conversation to the goal (or to a new/updated goal).',
       inputSchema: z.object({
         action: z.enum(['create', 'add_subgoal', 'update', 'complete', 'reopen']).default('create'),
+        kind: z.enum(['goal', 'tracker']).optional(),
         goal_id: z.string().min(1).optional(),
         parent_id: z.string().min(1).optional(),
         routine_id: z.string().min(1).optional(),
         title: z.string().min(1).max(160).optional(),
         subtitle: z.string().max(300).nullable().optional(),
       }),
-      execute: async ({ action, goal_id, parent_id, routine_id, title, subtitle }) => {
+      execute: async ({ action, kind, goal_id, parent_id, routine_id, title, subtitle }) => {
         const nowIso = new Date().toISOString();
         if (routine_id) {
           const ownedRoutine = ctx.db
@@ -1830,6 +1833,16 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             };
           }
         }
+        const pauseLinkedIfInactive = (goalId: string): string[] => {
+          const goalState = ctx.db.prepare('SELECT status FROM goals WHERE id = ?').get(goalId) as
+            { status: string } | undefined;
+          if (!goalState || goalState.status === 'active') return [];
+          return pauseRoutinesLinkedToGoals(ctx.db, {
+            goalIds: [goalId],
+            nowIso,
+            reason: goalState.status === 'done' ? 'goal_completed' : 'goal_archived',
+          });
+        };
         const attachRoutine = (goalId: string): void => {
           if (!routine_id) return;
           const linked = linkRoutineToGoal(ctx.db, {
@@ -1839,6 +1852,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             nowIso,
           });
           if (!linked.ok) throw new Error(linked.error);
+          pauseLinkedIfInactive(goalId);
         };
 
         if (action === 'create' || action === 'add_subgoal') {
@@ -1849,12 +1863,20 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           const resolvedParent = action === 'add_subgoal' ? (parent_id ?? goal_id ?? null) : null;
           if (resolvedParent) {
             const parentRow = ctx.db
-              .prepare('SELECT id, thread_id FROM goals WHERE id = ?')
-              .get(resolvedParent) as { id: string; thread_id: string } | undefined;
+              .prepare('SELECT id, thread_id, parent_id FROM goals WHERE id = ?')
+              .get(resolvedParent) as
+              { id: string; thread_id: string; parent_id: string | null } | undefined;
             if (!parentRow || parentRow.thread_id !== ctx.threadId) {
               return {
                 ok: false,
                 error: 'Target parent Watch item was not found in this conversation.',
+              };
+            }
+            if (parentRow.parent_id) {
+              return {
+                ok: false,
+                error:
+                  'Sub-goals support one level only; add this item under the top-level goal instead.',
               };
             }
           }
@@ -1904,10 +1926,11 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             ctx.db
               .prepare(
                 `INSERT INTO goals (id, kind, parent_id, title, subtitle, routine_id, status, thread_id, created_at, updated_at)
-                 VALUES (?, 'goal', ?, ?, ?, NULL, 'active', ?, ?, ?)`,
+                 VALUES (?, ?, ?, ?, ?, NULL, 'active', ?, ?, ?)`,
               )
               .run(
                 newId,
+                kind ?? 'goal',
                 resolvedParent,
                 cleanTitle,
                 subtitle?.trim() || null,
@@ -1962,6 +1985,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
         const nextStatus =
           action === 'complete' ? 'done' : action === 'reopen' ? 'active' : undefined;
+        let pausedRoutineIds: string[] = [];
         withImmediateTx(ctx.db, () => {
           if (title?.trim() && action === 'update') {
             ctx.db
@@ -1974,22 +1998,28 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               .run(subtitle?.trim() || null, nowIso, target.id);
           }
           if (nextStatus) {
-            ctx.db
-              .prepare('UPDATE goals SET status = ?, updated_at = ? WHERE id = ?')
-              .run(nextStatus, nowIso, target.id);
+            const transition = setGoalLifecycleStatus(ctx.db, {
+              goalId: target.id,
+              status: nextStatus,
+              nowIso,
+            });
+            pausedRoutineIds = transition.pausedRoutineIds;
           }
           attachRoutine(target.id);
-          appendEventLog(ctx.db, {
-            eventType: 'goal.updated',
-            entityType: 'goal',
-            entityId: target.id,
-            payload: {
-              goal_id: target.id,
-              status: nextStatus,
-              ...(routine_id ? { routine_id } : {}),
-            },
-            createdAt: nowIso,
-          });
+          if (!nextStatus) {
+            // setGoalLifecycleStatus emits its own goal.updated event.
+            appendEventLog(ctx.db, {
+              eventType: 'goal.updated',
+              entityType: 'goal',
+              entityId: target.id,
+              payload: {
+                goal_id: target.id,
+                status: nextStatus,
+                ...(routine_id ? { routine_id } : {}),
+              },
+              createdAt: nowIso,
+            });
+          }
         });
         ctx.onToolExecuted?.({
           name: 'manage_watch',
@@ -2003,6 +2033,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           goal_id: target.id,
           status: nextStatus ?? 'active',
           ...(routine_id ? { routine_id } : {}),
+          ...(pausedRoutineIds.length > 0 ? { paused_routine_ids: pausedRoutineIds } : {}),
         };
       },
     }),

@@ -4,8 +4,10 @@ import {
   AiloraError,
   ApprovalPreapprovalCreateSchema,
   ApprovalPreapprovalSchema,
+  CapabilityGrantSchema,
   type ApprovalPreapproval,
   type ApprovalPreapprovalCreate,
+  type CapabilityGrant,
 } from '@ailora/protocol';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 
@@ -13,8 +15,81 @@ const MAX_GENERAL_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_PAYMENT_PREAPPROVAL_TTL_MS = 15 * 60 * 1000;
 
 const PAYMENT_USE_CASE_RE = /(?:payment|purchase|checkout|pay\b|buy\b)/i;
-const NON_DELEGABLE_USE_CASE_RE =
-  /(?:payment|purchase|checkout|(?:^|_)(?:pay|buy|drop|post)(?:_|$)|delete|destroy|wipe|truncate|send|email|message|sms|publish|tweet)/i;
+
+/**
+ * Explicit allowlist of capability use cases that may be remembered as a long-lived
+ * capability grant or bound to a routine pre-approval (ADR-0037). Everything else —
+ * payments, deletes, external sends, browser interactions, external agents and arbitrary
+ * MCP tool names — is fail-closed and requires a fresh per-action approval. An allowlist
+ * (rather than a blacklist) guarantees unknown/new use cases never become standing grants.
+ */
+export const GRANTABLE_CAPABILITY_USE_CASES: ReadonlySet<string> = new Set([
+  'worker_web_fetch',
+  'worker_web_search',
+  'interaction_web_read',
+  'read_docs',
+  'read_feed',
+]);
+
+/**
+ * Reversible sandbox work inside the run's own `tasks/<run-id>/` workspace is allowed by
+ * default (ADR-0037): file writes, build/test commands, package installs and acceptance
+ * checks never create approval cards or capability switches.
+ */
+export const OWN_WORKSPACE_REVERSIBLE_SANDBOX_USE_CASES: ReadonlySet<string> = new Set([
+  'worker_shell_exec',
+  'worker_shell_job',
+  'worker_package_install',
+  'worker_test_run',
+  'worker_build_run',
+  'worker_acceptance_check',
+]);
+
+export function isOwnWorkspaceReversibleSandboxAction(input: {
+  readonly connector: string;
+  readonly destination: string;
+  readonly use_case: string;
+  readonly run_id: string;
+  readonly risk_tier?: string | undefined;
+}): boolean {
+  if (input.connector.trim().toLowerCase() !== 'sandbox') return false;
+  if (input.risk_tier === 'high') return false;
+  if (!OWN_WORKSPACE_REVERSIBLE_SANDBOX_USE_CASES.has(input.use_case.trim())) return false;
+  const normalizedDestination = input.destination.trim().replace(/\/+$/, '');
+  const runId = input.run_id.trim();
+  if (!runId) return false;
+  return normalizedDestination === `tasks/${runId}`;
+}
+
+interface CapabilityGrantRow {
+  id: string;
+  connector: string;
+  destination: string;
+  use_case: string;
+  source_approval_id: string | null;
+  granted_by_device_id: string | null;
+  created_at: string;
+  updated_at: string;
+  revoked_at: string | null;
+  use_count: number;
+  last_used_at: string | null;
+}
+
+function capabilityGrantRowToRecord(row: CapabilityGrantRow): CapabilityGrant {
+  return CapabilityGrantSchema.parse({
+    id: row.id,
+    connector: row.connector,
+    destination: row.destination,
+    use_case: row.use_case,
+    source_approval_id: row.source_approval_id,
+    granted_by_device_id: row.granted_by_device_id,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+    revoked_at: row.revoked_at,
+    use_count: row.use_count,
+    last_used_at: row.last_used_at,
+  });
+}
 
 interface PreapprovalRow {
   id: string;
@@ -97,9 +172,14 @@ export class PreapprovalStore {
     return PAYMENT_USE_CASE_RE.test(useCase);
   }
 
-  /** Safety red lines never auto-execute from a scoped routine pre-approval. */
+  /** Only read-only, explicitly listed capability scopes can become standing grants. */
+  static isGrantableCapabilityUseCase(useCase: string): boolean {
+    return GRANTABLE_CAPABILITY_USE_CASES.has(useCase.trim());
+  }
+
+  /** Safety red lines and unknown scopes never auto-execute from a scoped grant. */
   static isNonDelegableUseCase(useCase: string): boolean {
-    return NON_DELEGABLE_USE_CASE_RE.test(useCase);
+    return !PreapprovalStore.isGrantableCapabilityUseCase(useCase);
   }
 
   create(
@@ -149,6 +229,12 @@ export class PreapprovalStore {
       throw new AiloraError(
         'ERR_VALIDATION',
         'Payments, deletes, and external sends cannot be granted to an unattended routine',
+      );
+    }
+    if (!isPayment && PreapprovalStore.isNonDelegableUseCase(input.use_case)) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'Only read-only allowlisted capability scopes can be remembered as standing pre-approvals',
       );
     }
     if (input.routine_id) {
@@ -362,6 +448,227 @@ export class PreapprovalStore {
         return rowToRecord(updated);
       }
       return null;
+    });
+  }
+
+  /**
+   * Creates (or deduplicates/merges) a revocable capability-scope grant for an exact
+   * connector/destination/use_case tuple. Safety red lines (payments, permanent deletes,
+   * external sends) are rejected here and never stored as long-lived grants.
+   */
+  createCapabilityGrant(input: {
+    readonly connector: string;
+    readonly destination: string;
+    readonly use_case: string;
+    readonly source_approval_id?: string | null | undefined;
+    readonly actorDeviceId?: string | null | undefined;
+    readonly nowMs?: number | undefined;
+  }): { readonly grant: CapabilityGrant; readonly merged: boolean } {
+    const connector = input.connector.trim().toLowerCase();
+    const destination = input.destination.trim();
+    const useCase = input.use_case.trim();
+    if (!connector || !destination || !useCase) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'Capability grant requires connector, destination and use case',
+      );
+    }
+    if (destination.includes('*')) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'Capability grant destinations cannot contain wildcards',
+      );
+    }
+    if (PreapprovalStore.isNonDelegableUseCase(useCase)) {
+      throw new AiloraError(
+        'ERR_APPROVAL_HIGH_RISK_SCOPE',
+        'Payments, permanent deletes, and external sends always require a fresh per-action confirmation',
+      );
+    }
+    const nowMs = input.nowMs ?? Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    return withImmediateTx(this.db, () => {
+      const existing = this.db
+        .prepare(
+          `SELECT * FROM capability_grants
+           WHERE connector = ? AND destination = ? AND use_case = ? AND revoked_at IS NULL
+           ORDER BY created_at DESC LIMIT 1`,
+        )
+        .get(connector, destination, useCase) as CapabilityGrantRow | undefined;
+      if (existing) {
+        this.db
+          .prepare(
+            `UPDATE capability_grants
+             SET updated_at = ?,
+                 source_approval_id = COALESCE(source_approval_id, ?),
+                 granted_by_device_id = COALESCE(granted_by_device_id, ?)
+             WHERE id = ?`,
+          )
+          .run(nowIso, input.source_approval_id ?? null, input.actorDeviceId ?? null, existing.id);
+        appendAuditLog(this.db, {
+          actor: input.actorDeviceId ?? 'system:approval-gate',
+          plane: 'approval',
+          action: 'capability_grant.merged',
+          targetRef: existing.id,
+          metadata: { connector, destination, use_case: useCase },
+          timestamp: nowIso,
+        });
+        const merged = this.db
+          .prepare('SELECT * FROM capability_grants WHERE id = ?')
+          .get(existing.id) as unknown as CapabilityGrantRow;
+        return { grant: capabilityGrantRowToRecord(merged), merged: true };
+      }
+      const id = `cap_${randomUUID()}`;
+      this.db
+        .prepare(
+          `INSERT INTO capability_grants (
+             id, connector, destination, use_case, source_approval_id,
+             granted_by_device_id, created_at, updated_at, revoked_at, use_count, last_used_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL)`,
+        )
+        .run(
+          id,
+          connector,
+          destination,
+          useCase,
+          input.source_approval_id ?? null,
+          input.actorDeviceId ?? null,
+          nowIso,
+          nowIso,
+        );
+      appendAuditLog(this.db, {
+        actor: input.actorDeviceId ?? 'system:approval-gate',
+        plane: 'approval',
+        action: 'capability_grant.created',
+        targetRef: id,
+        metadata: {
+          connector,
+          destination,
+          use_case: useCase,
+          source_approval_id: input.source_approval_id ?? null,
+        },
+        timestamp: nowIso,
+      });
+      appendEventLog(this.db, {
+        eventType: 'settings.updated',
+        entityType: 'capability_grant',
+        entityId: id,
+        payload: { capability_grant_id: id, connector, destination, use_case: useCase },
+        createdAt: nowIso,
+      });
+      const created = this.db
+        .prepare('SELECT * FROM capability_grants WHERE id = ?')
+        .get(id) as unknown as CapabilityGrantRow;
+      return { grant: capabilityGrantRowToRecord(created), merged: false };
+    });
+  }
+
+  listCapabilityGrants(includeRevoked = false): readonly CapabilityGrant[] {
+    const rows = (includeRevoked
+      ? this.db.prepare('SELECT * FROM capability_grants ORDER BY created_at DESC LIMIT 200').all()
+      : this.db
+          .prepare(
+            'SELECT * FROM capability_grants WHERE revoked_at IS NULL ORDER BY created_at DESC LIMIT 200',
+          )
+          .all()) as unknown as CapabilityGrantRow[];
+    return rows.map(capabilityGrantRowToRecord);
+  }
+
+  getCapabilityGrantById(id: string): CapabilityGrant | null {
+    const row = this.db.prepare('SELECT * FROM capability_grants WHERE id = ?').get(id) as
+      CapabilityGrantRow | undefined;
+    return row ? capabilityGrantRowToRecord(row) : null;
+  }
+
+  revokeCapabilityGrant(id: string, actor: string, nowMs = Date.now()): CapabilityGrant {
+    const nowIso = new Date(nowMs).toISOString();
+    return withImmediateTx(this.db, () => {
+      const row = this.db.prepare('SELECT * FROM capability_grants WHERE id = ?').get(id) as
+        CapabilityGrantRow | undefined;
+      if (!row) throw new AiloraError('ERR_NOT_FOUND', `Capability grant "${id}" not found`);
+      if (!row.revoked_at) {
+        this.db
+          .prepare('UPDATE capability_grants SET revoked_at = ?, updated_at = ? WHERE id = ?')
+          .run(nowIso, nowIso, id);
+        appendAuditLog(this.db, {
+          actor,
+          plane: 'approval',
+          action: 'capability_grant.revoked',
+          targetRef: id,
+          metadata: {
+            connector: row.connector,
+            destination: row.destination,
+            use_case: row.use_case,
+          },
+          timestamp: nowIso,
+        });
+        appendEventLog(this.db, {
+          eventType: 'settings.updated',
+          entityType: 'capability_grant',
+          entityId: id,
+          payload: { capability_grant_id: id, revoked: true },
+          createdAt: nowIso,
+        });
+      }
+      const updated = this.db
+        .prepare('SELECT * FROM capability_grants WHERE id = ?')
+        .get(id) as unknown as CapabilityGrantRow;
+      return capabilityGrantRowToRecord(updated);
+    });
+  }
+
+  /**
+   * Atomically validates and records use of a capability-scope grant. Returns null when no
+   * active grant matches or when the use case is a non-delegable safety red line.
+   */
+  consumeCapabilityGrant(request: {
+    readonly connector: string;
+    readonly destination: string;
+    readonly use_case: string;
+    readonly runId: string;
+    readonly actor?: string | undefined;
+    readonly nowMs?: number | undefined;
+  }): CapabilityGrant | null {
+    const connector = request.connector.trim().toLowerCase();
+    const destination = request.destination.trim();
+    const useCase = request.use_case.trim();
+    if (PreapprovalStore.isNonDelegableUseCase(useCase)) return null;
+    const nowIso = new Date(request.nowMs ?? Date.now()).toISOString();
+    return withImmediateTx(this.db, () => {
+      const row = this.db
+        .prepare(
+          `SELECT * FROM capability_grants
+           WHERE connector = ? AND destination = ? AND use_case = ? AND revoked_at IS NULL
+           ORDER BY created_at DESC LIMIT 1`,
+        )
+        .get(connector, destination, useCase) as CapabilityGrantRow | undefined;
+      if (!row) return null;
+      const res = this.db
+        .prepare(
+          `UPDATE capability_grants
+           SET use_count = use_count + 1, last_used_at = ?, updated_at = ?
+           WHERE id = ? AND revoked_at IS NULL`,
+        )
+        .run(nowIso, nowIso, row.id);
+      if (res.changes !== 1) return null;
+      appendAuditLog(this.db, {
+        actor: request.actor ?? 'system:approval-authorizer',
+        plane: 'approval',
+        action: 'capability_grant.used',
+        targetRef: row.id,
+        metadata: {
+          run_id: request.runId,
+          connector,
+          destination,
+          use_case: useCase,
+          use_count: row.use_count + 1,
+        },
+        timestamp: nowIso,
+      });
+      const updated = this.db
+        .prepare('SELECT * FROM capability_grants WHERE id = ?')
+        .get(row.id) as unknown as CapabilityGrantRow;
+      return capabilityGrantRowToRecord(updated);
     });
   }
 

@@ -259,12 +259,42 @@ describe('verifyInteractiveAppHtml', () => {
     expect(result.errors.some((error) => error.includes('1 MiB'))).toBe(true);
   });
 
-  it('fails closed when smoke verification is requested without a BrowserBroker', async () => {
+  it('falls back to offline static verification when smoke verification is requested without a BrowserBroker', async () => {
     const result = await verifyInteractiveAppHtml(VALID_APP_HTML, { runBrowserSmoke: true });
-    expect(result.ok).toBe(false);
-    expect(result.verifiable).toBe(false);
+    expect(result.ok).toBe(true);
+    expect(result.verifiable).toBe(true);
     expect(result.smokeTestedInBrowser).toBe(false);
-    expect(result.errors).toEqual(['Browser verification unavailable: no BrowserBroker attached.']);
+    expect(result.errors).toEqual([]);
+    expect(result.warnings.some((w) => w.includes('offline static verification'))).toBe(true);
+  });
+
+  it('reports static fallback when the browser sidecar is unavailable instead of dead-ending', async () => {
+    const verify: EngineVerify = async () => ({
+      ok: false,
+      errors: [
+        'Browser verification unavailable: managed browser sidecar CDP URL is not configured.',
+      ],
+      warnings: [],
+      interactive_count: 1,
+    });
+    const { engine } = createFakeEngine({
+      verify,
+      openError: 'managed browser sidecar CDP URL is not configured.',
+    });
+    const h = createBrokerHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
+    try {
+      const res = await verifyInteractiveAppHtml(VALID_APP_HTML, {
+        runBrowserSmoke: true,
+        browserBridge: h.broker,
+        runId: 'run_verify_fallback',
+      });
+      expect(res.ok).toBe(true);
+      expect(res.verifiable).toBe(true);
+      expect(res.smokeTestedInBrowser).toBe(false);
+      expect(res.warnings.some((w) => w.includes('offline static verification'))).toBe(true);
+    } finally {
+      h.cleanup();
+    }
   });
 
   it('routes smoke verification through the attached BrowserBroker and merges warnings', async () => {

@@ -196,8 +196,9 @@ export class AttentionGate {
           .run(todayDate, nowIso);
       }
 
-      const baseLimit =
-        filePolicy.budgetOverride ?? prefs.max_proactive_per_day ?? state.interruption_budget_daily;
+      const baseLimit = resolveEffectiveDailyLimit(this.db, {
+        ...(this.options.dataDir ? { dataDir: this.options.dataDir } : {}),
+      });
       const proactiveAllowed = prefs.proactive_reminders_enabled && !filePolicy.proactiveDisabled;
       const effectiveDailyLimit = proactiveAllowed ? Math.max(0, Math.min(999, baseLimit)) : 0;
       const quietStart = filePolicy.quietStart ?? prefs.quiet_hours_start;
@@ -322,6 +323,17 @@ export class AttentionGate {
       .all(limit) as unknown as AttentionQueueRow[];
   }
 
+  /** Non-intrusive digest items the user can revisit when they open the panel. */
+  getDigestItems(limit = 30): readonly AttentionQueueRow[] {
+    return this.db
+      .prepare(
+        `SELECT * FROM attention_queue
+         WHERE resolved_at IS NULL AND surface_target = 'digest'
+         ORDER BY created_at DESC LIMIT ?`,
+      )
+      .all(limit) as unknown as AttentionQueueRow[];
+  }
+
   /** Records accept/ignore/snooze feedback and adjusts interruption debt (no UI nagging). */
   recordFeedback(
     attentionId: string,
@@ -361,6 +373,51 @@ export class AttentionGate {
     });
   }
 
+  /**
+   * Resolves the attention row(s) tied to a request card/message once the user decides,
+   * dismisses, or deletes it, so capsule/digest never keeps showing a handled request.
+   */
+  resolveAttention(
+    filter: {
+      readonly attentionId?: string | undefined;
+      readonly refId?: string | undefined;
+      readonly kind?: AttentionKind | undefined;
+      readonly dedupeKey?: string | undefined;
+    },
+    nowIso = new Date().toISOString(),
+    reason = 'resolved',
+  ): number {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (filter.attentionId) {
+      clauses.push('id = ?');
+      params.push(filter.attentionId);
+    }
+    if (filter.dedupeKey) {
+      clauses.push('dedupe_key = ?');
+      params.push(filter.dedupeKey);
+    }
+    if (filter.refId) {
+      clauses.push('ref_id = ?');
+      params.push(filter.refId);
+      if (filter.kind) {
+        clauses.push('kind = ?');
+        params.push(filter.kind);
+      }
+    }
+    if (clauses.length === 0) return 0;
+    return withImmediateTx(this.db, () => {
+      const res = this.db
+        .prepare(
+          `UPDATE attention_queue
+           SET resolved_at = ?, suppressed_reason = COALESCE(suppressed_reason, ?)
+           WHERE resolved_at IS NULL AND (${clauses.join(' OR ')})`,
+        )
+        .run(nowIso, reason, ...params);
+      return Number(res.changes);
+    });
+  }
+
   /** Marks expired unread items resolved so they cannot surface late. */
   expireStale(nowIso = new Date().toISOString()): number {
     return withImmediateTx(this.db, () => {
@@ -376,12 +433,14 @@ export class AttentionGate {
   }
 }
 
+export const DEFAULT_DAILY_PROACTIVE_BUDGET = 3;
+
 export interface UiPrefs {
   readonly quiet_hours_enabled: boolean;
   readonly quiet_hours_start: string;
   readonly quiet_hours_end: string;
   readonly proactive_reminders_enabled: boolean;
-  readonly max_proactive_per_day?: number | undefined;
+  readonly max_proactive_per_day: number;
 }
 
 function loadUiPrefs(db: DatabaseSync): UiPrefs {
@@ -392,6 +451,7 @@ function loadUiPrefs(db: DatabaseSync): UiPrefs {
     quiet_hours_start: '23:00',
     quiet_hours_end: '07:30',
     proactive_reminders_enabled: true,
+    max_proactive_per_day: DEFAULT_DAILY_PROACTIVE_BUDGET,
   };
   if (!row) return defaults;
   try {
@@ -410,11 +470,22 @@ function loadUiPrefs(db: DatabaseSync): UiPrefs {
       max_proactive_per_day:
         typeof parsed['max_proactive_per_day'] === 'number'
           ? parsed['max_proactive_per_day']
-          : undefined,
+          : DEFAULT_DAILY_PROACTIVE_BUDGET,
     };
   } catch {
     return defaults;
   }
+}
+
+/** Single source of truth for the effective daily proactive interruption budget. */
+export function resolveEffectiveDailyLimit(
+  db: DatabaseSync,
+  options: { readonly dataDir?: string | undefined } = {},
+): number {
+  const prefs = loadUiPrefs(db);
+  const filePolicy = readProactivePolicy(options.dataDir);
+  if (filePolicy.budgetOverride !== null) return filePolicy.budgetOverride;
+  return prefs.max_proactive_per_day;
 }
 
 export function parseMinutes(hhmm: string): number {

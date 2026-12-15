@@ -16,6 +16,43 @@ export function sanitizeModelText(text: string, allowReplacementChar = false): s
   return clean;
 }
 
+const DSML_MARKER_RE = /<\/?(?:antml:)?DSML\b|<[|｜]{1,4}\s*DSML\b|(?:[|｜]{2}\s*DSML\b)/i;
+const RAW_SPECIAL_TOKEN_RE = /<[|｜][^<>\n]{0,80}[|｜]>/g;
+const TRAILING_SUMMARY_TAG_RE = /(?:<\/?summary\s*>\s*)+$/i;
+const INTERNAL_XML_TAGS_RE =
+  /<\/?\s*(?:summary|tool_calls?|function_calls?|invoke|parameter)\b[^>]*>/gi;
+
+/**
+ * Strips model/provider control markup (`<｜｜DSML｜｜...`, raw special tokens, and stray
+ * XML tool/result wrappers) that OpenAI-compatible relays sometimes leak into plain text.
+ * DeepSeek-style models occasionally append a malformed DSML tool-call fragment to a
+ * `finish.summary` or final reply; everything from the DSML marker onward is tool-call
+ * control data, never user-facing prose. `stripXmlTags` removes any embedded XML wrapper
+ * tags unconditionally for short prose summaries; otherwise only trailing `<summary>` tags
+ * are removed so normal HTML code answers keep their tags.
+ */
+export function stripModelControlMarkup(
+  text: string,
+  options: { readonly stripXmlTags?: boolean } = {},
+): string {
+  if (!text) return '';
+  let out = text;
+  const marker = DSML_MARKER_RE.exec(out);
+  if (marker && marker.index !== undefined) {
+    out = out.slice(0, marker.index);
+  }
+  out = out.replace(RAW_SPECIAL_TOKEN_RE, '');
+  if (options.stripXmlTags) {
+    out = out.replace(INTERNAL_XML_TAGS_RE, '');
+  } else {
+    out = out.replace(TRAILING_SUMMARY_TAG_RE, '');
+  }
+  return out
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 /**
  * Checks whether caller messages explicitly mention U+FFFD so literal discussions are preserved.
  */

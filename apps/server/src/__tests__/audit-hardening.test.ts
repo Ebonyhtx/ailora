@@ -349,75 +349,51 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
     }
   });
 
-  it('always authorizes shell execution even when approval_id is omitted, signs broker tokens, and suspends until approved', async () => {
+  it('allows reversible shell commands in the run’s own workspace by default without approval cards and still signs broker tokens', async () => {
     const h = createHarness();
     const runId = h.spawnRun();
     const rig = createSandboxRig(h);
     try {
       const first = makeWorkerTools(h, runId, { sandboxClient: rig.client });
-      const suspended = await exec(first.tools.shell!, { command: 'echo hi', timeout_sec: 5 });
-      expect(suspended['ok']).toBe(false);
-      expect(suspended['needs_approval']).toBe(true);
-      expect(suspended['approval_required']).toBe(true);
-      expect(rig.execRequests).toHaveLength(0);
-      const pendingReq = first.state.pendingApproval;
-      expect(pendingReq?.connector).toBe('sandbox');
-      expect(pendingReq?.destination).toBe(`tasks/${runId}`);
-      expect(pendingReq?.use_case).toBe('worker_shell_exec');
-
-      // A bogus model-supplied receipt cannot bypass action authorization.
-      const bogus = makeWorkerTools(h, runId, { sandboxClient: rig.client });
-      const bogusRes = await exec(bogus.tools.shell!, {
-        command: 'echo nope',
-        timeout_sec: 5,
-        approval_id: 'apr_does_not_exist',
-      });
-      expect(bogusRes['ok']).toBe(false);
-      expect(rig.execRequests).toHaveLength(0);
-
-      const approved = approveRequest(h, pendingReq!, runId);
-      const second = makeWorkerTools(h, runId, { sandboxClient: rig.client });
-      const okRes = await exec(second.tools.shell!, { command: 'echo hi', timeout_sec: 5 });
+      const okRes = await exec(first.tools.shell!, { command: 'echo hi', timeout_sec: 5 });
       expect(okRes['ok']).toBe(true);
+      expect(okRes['needs_approval']).toBeUndefined();
+      expect(first.state.pendingApproval).toBeNull();
       expect(rig.execRequests).toHaveLength(1);
       const req = rig.execRequests[0]!;
       expect(req.use_case).toBe('worker_shell_exec');
-      expect(req.approval_id).toBe(approved.id);
+      expect(req.approval_id).toMatch(/^auto:own_workspace:worker_shell_exec:/);
       expect(req.workspace_subdir).toBe(`tasks/${runId}`);
       expect(req.approval_token).toMatch(/^[0-9a-f]{64}$/);
       expect(verifyExecToken(req)).toBe(true);
+      // No approval rows or cards are created for own-workspace reversible work.
+      const approvals = h.db.prepare('SELECT COUNT(*) AS cnt FROM approvals').get() as {
+        cnt: number;
+      };
+      expect(approvals.cnt).toBe(0);
 
-      // Once consumed, omitting approval_id suspends again instead of executing.
-      const replay = makeWorkerTools(h, runId, { sandboxClient: rig.client });
-      const replayRes = await exec(replay.tools.shell!, { command: 'echo again', timeout_sec: 5 });
-      expect(replayRes['needs_approval']).toBe(true);
-      expect(rig.execRequests).toHaveLength(1);
+      const second = makeWorkerTools(h, runId, { sandboxClient: rig.client });
+      const again = await exec(second.tools.shell!, { command: 'echo again', timeout_sec: 5 });
+      expect(again['ok']).toBe(true);
+      expect(rig.execRequests).toHaveLength(2);
     } finally {
       h.cleanup();
     }
   });
 
-  it('approval-gates persistent sandbox jobs, package installs, tests and builds and persists job metadata', async () => {
+  it('allows persistent jobs, package installs, tests and builds in the own workspace by default and persists job metadata', async () => {
     const h = createHarness();
     const runId = h.spawnRun();
     const rig = createSandboxRig(h);
     try {
-      // Persistent job start -> approval suspension -> approval -> start/write/poll/control.
-      const startFirst = makeWorkerTools(h, runId, { sandboxClient: rig.client });
-      const startSuspended = await exec(startFirst.tools.shell_job_start!, {
-        command: 'node server.js',
-        ttl_sec: 120,
-      });
-      expect(startSuspended['needs_approval']).toBe(true);
-      expect(startFirst.state.pendingApproval?.use_case).toBe('worker_shell_job');
-      approveRequest(h, startFirst.state.pendingApproval!, runId);
-
-      const startSecond = makeWorkerTools(h, runId, { sandboxClient: rig.client });
-      const started = await exec(startSecond.tools.shell_job_start!, {
+      // Persistent job start -> executes immediately inside own workspace, then poll/write/control.
+      const startTools = makeWorkerTools(h, runId, { sandboxClient: rig.client });
+      const started = await exec(startTools.tools.shell_job_start!, {
         command: 'node server.js',
         ttl_sec: 120,
       });
       expect(started['ok']).toBe(true);
+      expect(started['needs_approval']).toBeUndefined();
       const jobId = String(started['job_id']);
       const row = h.db.prepare('SELECT * FROM sandbox_jobs WHERE id = ?').get(jobId) as {
         approval_id: string;
@@ -426,30 +402,30 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
         status: string;
       };
       expect(row.run_id).toBe(runId);
-      expect(row.approval_id).toBeTruthy();
+      expect(row.approval_id).toMatch(/^auto:own_workspace:worker_shell_job:/);
       expect(row.status).toBe('running');
       expect(rig.routes.some((r) => r.route.endsWith('/v1/jobs/start'))).toBe(true);
       const startRoute = rig.routes.find((r) => r.route.endsWith('/v1/jobs/start'))!;
       expect(String(startRoute.body['approval_token'])).toMatch(/^[0-9a-f]{64}$/);
       expect(startRoute.body['use_case']).toBe('worker_shell_job');
 
-      const polled = await exec(startSecond.tools.shell_job_poll!, {
+      const polled = await exec(startTools.tools.shell_job_poll!, {
         job_id: jobId,
         tail_chars: 200,
       });
       expect(polled['ok']).toBe(true);
       expect(polled['output_tail']).toContain('hello from job');
       expect(polled['ports']).toEqual([3000]);
-      const written = await exec(startSecond.tools.shell_job_write!, {
+      const written = await exec(startTools.tools.shell_job_write!, {
         job_id: jobId,
         input_text: 'exit\n',
       });
       expect(written['ok']).toBe(true);
       expect(written['written_bytes']).toBe(5);
-      const listed = await exec(startSecond.tools.shell_job_list!, {});
+      const listed = await exec(startTools.tools.shell_job_list!, {});
       expect(listed['ok']).toBe(true);
       expect(Array.isArray(listed['jobs'])).toBe(true);
-      const killed = await exec(startSecond.tools.shell_job_kill!, { job_id: jobId });
+      const killed = await exec(startTools.tools.shell_job_kill!, { job_id: jobId });
       expect(killed['ok']).toBe(true);
       expect(killed['status']).toBe('killed');
       const afterKill = h.db.prepare('SELECT status FROM sandbox_jobs WHERE id = ?').get(jobId) as {
@@ -471,49 +447,38 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       );
 
       const testTools = makeWorkerTools(h, runId, { sandboxClient: rig.client });
-      const testSuspended = await exec(testTools.tools.run_tests!, {
-        filter: 'smoke',
-        timeout_sec: 20,
-      });
-      expect(testSuspended['needs_approval']).toBe(true);
-      expect(testTools.state.pendingApproval?.use_case).toBe('worker_test_run');
-      approveRequest(h, testTools.state.pendingApproval!, runId);
-      const testTools2 = makeWorkerTools(h, runId, { sandboxClient: rig.client });
-      const testRes = await exec(testTools2.tools.run_tests!, {
+      const testRes = await exec(testTools.tools.run_tests!, {
         filter: 'smoke',
         timeout_sec: 20,
       });
       expect(testRes['ok']).toBe(true);
+      expect(testRes['needs_approval']).toBeUndefined();
       expect(String(testRes['command'])).toContain('pnpm run --silent test -- smoke');
       const testReq = rig.execRequests.at(-1)!;
       expect(testReq.use_case).toBe('worker_test_run');
+      expect(testReq.approval_id).toMatch(/^auto:own_workspace:worker_test_run:/);
       expect(verifyExecToken(testReq)).toBe(true);
 
       const buildTools = makeWorkerTools(h, runId, { sandboxClient: rig.client });
-      const buildSuspended = await exec(buildTools.tools.run_build!, { timeout_sec: 20 });
-      expect(buildSuspended['needs_approval']).toBe(true);
-      approveRequest(h, buildTools.state.pendingApproval!, runId);
-      const buildTools2 = makeWorkerTools(h, runId, { sandboxClient: rig.client });
-      const buildRes = await exec(buildTools2.tools.run_build!, { timeout_sec: 20 });
+      const buildRes = await exec(buildTools.tools.run_build!, { timeout_sec: 20 });
       expect(buildRes['ok']).toBe(true);
+      expect(buildRes['needs_approval']).toBeUndefined();
       expect(String(buildRes['command'])).toContain('pnpm run --silent build');
 
       const installTools = makeWorkerTools(h, runId, { sandboxClient: rig.client });
-      const installSuspended = await exec(installTools.tools.package_install!, {
-        timeout_sec: 30,
-      });
-      expect(installSuspended['needs_approval']).toBe(true);
-      expect(installTools.state.pendingApproval?.use_case).toBe('worker_package_install');
-      approveRequest(h, installTools.state.pendingApproval!, runId);
-      const installTools2 = makeWorkerTools(h, runId, { sandboxClient: rig.client });
-      const installRes = await exec(installTools2.tools.package_install!, { timeout_sec: 30 });
+      const installRes = await exec(installTools.tools.package_install!, { timeout_sec: 30 });
       expect(installRes['ok']).toBe(true);
+      expect(installRes['needs_approval']).toBeUndefined();
       const installReq = rig.execRequests.at(-1)!;
       expect(installReq.use_case).toBe('worker_package_install');
       expect(installReq.network_profile).toBe('package');
       expect(installReq.package_cache).toBe(true);
       expect(installReq.env_safe['NPM_CONFIG_CACHE']).toBe('/cache/npm');
       expect(verifyExecToken(installReq)).toBe(true);
+      const approvals = h.db.prepare('SELECT COUNT(*) AS cnt FROM approvals').get() as {
+        cnt: number;
+      };
+      expect(approvals.cnt).toBe(0);
     } finally {
       h.cleanup();
     }

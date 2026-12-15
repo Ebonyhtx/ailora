@@ -30,6 +30,7 @@ describe('apps/server SQLite DB & migrations', () => {
         '0011',
         '0012',
         '0013',
+        '0014',
       ]);
 
       const second = runMigrations(db);
@@ -39,7 +40,7 @@ describe('apps/server SQLite DB & migrations', () => {
         key: string;
         value: string;
       }>;
-      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0013');
+      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0014');
 
       const mainThread = db.prepare("SELECT id, kind FROM threads WHERE kind = 'main'").get() as
         { id: string; kind: string } | undefined;
