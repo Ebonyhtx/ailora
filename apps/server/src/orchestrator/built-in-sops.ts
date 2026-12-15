@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { dirname, join, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  AiloraError,
   BoardManifestSchema,
   DEFAULT_SANDBOX_IMAGE,
   SopSpecSchema,
@@ -11,7 +12,11 @@ import {
   type WorkerAdapterKind,
 } from '@ailora/protocol';
 import type { ApprovalGate, PreapprovalStore } from '../approval/index.js';
-import type { HostHttpConnector, SandboxBrokerClient } from '../capabilities/index.js';
+import type {
+  GitHubConnector,
+  HostHttpConnector,
+  SandboxBrokerClient,
+} from '../capabilities/index.js';
 import { resolveSafeDataPath } from '../config/workspace-fs.js';
 import {
   appendAuditLog,
@@ -27,6 +32,7 @@ import {
   extractCleanBoardHtml,
   generateBoardHtmlDetailed,
   sanitizeBoardHtml,
+  type WorkerChildSummary,
   type WorkerDeskBridge,
   type WorkerMcpBridge,
   type WorkerSteerMessage,
@@ -224,6 +230,7 @@ export interface BuiltInRunWorkerOptions {
   readonly approvalGate?: ApprovalGate | undefined;
   readonly preapprovalStore?: PreapprovalStore | undefined;
   readonly httpConnector?: HostHttpConnector | undefined;
+  readonly githubConnector?: GitHubConnector | undefined;
   readonly sandboxClient?: SandboxBrokerClient | null | undefined;
   readonly sandboxImage?: string | undefined;
   readonly mcpManager?: WorkerMcpBridge | undefined;
@@ -261,23 +268,42 @@ export function createSqliteFallbackDeskBridge(
         title: string;
         entry_library_item_id: string | null;
         config_json: string;
+        source_run_id: string | null;
+        deliverable_key: string;
       };
+      const requestedKeyRaw = input.deliverableKey?.trim() || 'app';
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(requestedKeyRaw)) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Invalid deliverable_key "${requestedKeyRaw}" for board publication`,
+        );
+      }
+      const deliverableKey = requestedKeyRaw;
       let existing = input.boardId
         ? (db
             .prepare(
-              'SELECT id, slug, title, entry_library_item_id, config_json FROM boards WHERE id = ? AND deleted_at IS NULL',
+              'SELECT id, slug, title, entry_library_item_id, config_json, source_run_id, deliverable_key FROM boards WHERE id = ? AND deleted_at IS NULL',
             )
             .get(input.boardId) as ExistingBoardRow | undefined)
         : undefined;
       if (!existing && input.runId) {
-        // One run owns at most one board: reopen/retry updates the same app in place.
+        // Keyed 1:N boards: one run may own multiple apps; retries update the same key in place.
         existing = db
           .prepare(
-            `SELECT id, slug, title, entry_library_item_id, config_json FROM boards
-             WHERE deleted_at IS NULL AND json_extract(config_json, '$.source_run_id') = ?
+            `SELECT id, slug, title, entry_library_item_id, config_json, source_run_id, deliverable_key FROM boards
+             WHERE deleted_at IS NULL AND source_run_id = ? AND deliverable_key = ?
              ORDER BY updated_at DESC LIMIT 1`,
           )
-          .get(input.runId) as ExistingBoardRow | undefined;
+          .get(input.runId, deliverableKey) as ExistingBoardRow | undefined;
+        if (!existing && deliverableKey === 'app') {
+          existing = db
+            .prepare(
+              `SELECT id, slug, title, entry_library_item_id, config_json, source_run_id, deliverable_key FROM boards
+               WHERE deleted_at IS NULL AND json_extract(config_json, '$.source_run_id') = ?
+               ORDER BY updated_at DESC LIMIT 1`,
+            )
+            .get(input.runId) as ExistingBoardRow | undefined;
+        }
       }
 
       const boardId = existing?.id ?? input.boardId ?? `brd_${randomUUID().slice(0, 12)}`;
@@ -325,12 +351,15 @@ export function createSqliteFallbackDeskBridge(
       writeFileSync(safeFile.absPath, input.html, 'utf8');
 
       let libId = existing?.entry_library_item_id ?? `lib_${randomUUID()}`;
+      const resolvedSourceRunId = input.runId ?? existing?.source_run_id ?? preservedSourceRunId;
+      const resolvedDeliverableKey = existing?.deliverable_key || deliverableKey;
       const nextConfigJson = JSON.stringify({
         html: input.html,
         summary: input.summary,
         app_mode: input.appMode ?? 'interactive',
         state: preservedState,
-        source_run_id: input.runId ?? preservedSourceRunId,
+        source_run_id: resolvedSourceRunId,
+        deliverable_key: resolvedDeliverableKey,
         data_bindings: [{ key: 'state', source: 'board_state', readonly: false }],
         allowed_actions: ['quote_to_chat', 'update_board_state'],
       });
@@ -361,15 +390,35 @@ export function createSqliteFallbackDeskBridge(
         if (existing) {
           db.prepare(
             `UPDATE boards
-             SET title = ?, entry_library_item_id = ?, config_json = ?, updated_at = ?
+             SET title = ?, entry_library_item_id = ?, config_json = ?,
+                 source_run_id = ?, deliverable_key = ?, updated_at = ?
              WHERE id = ?`,
-          ).run(targetTitle, libId, nextConfigJson, nowIso, boardId);
+          ).run(
+            targetTitle,
+            libId,
+            nextConfigJson,
+            resolvedSourceRunId ?? null,
+            resolvedDeliverableKey,
+            nowIso,
+            boardId,
+          );
         } else {
           db.prepare(
             `INSERT INTO boards (
-               id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id, config_json, created_at, updated_at
-             ) VALUES (?, ?, ?, 'layout-grid', 'html_app', 1, 0, ?, ?, ?, ?)`,
-          ).run(boardId, slug, targetTitle, libId, nextConfigJson, nowIso, nowIso);
+               id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id,
+               config_json, source_run_id, deliverable_key, created_at, updated_at
+             ) VALUES (?, ?, ?, 'layout-grid', 'html_app', 1, 0, ?, ?, ?, ?, ?, ?)`,
+          ).run(
+            boardId,
+            slug,
+            targetTitle,
+            libId,
+            nextConfigJson,
+            resolvedSourceRunId ?? null,
+            resolvedDeliverableKey,
+            nowIso,
+            nowIso,
+          );
         }
 
         appendEventLog(db, {
@@ -608,6 +657,47 @@ export function createSqliteFallbackDeskBridge(
       });
     },
     flushEvents,
+  };
+}
+
+function summarizeChildTask(
+  db: DatabaseSync,
+  childRunId: string,
+  parentRunId: string,
+): WorkerChildSummary | null {
+  const row = db
+    .prepare(
+      `SELECT id, title, status, summary_md, updated_at FROM runs
+       WHERE id = ? AND parent_run_id = ?`,
+    )
+    .get(childRunId, parentRunId) as
+    | {
+        id: string;
+        title: string;
+        status: string;
+        summary_md: string | null;
+        updated_at: string;
+      }
+    | undefined;
+  if (!row) return null;
+  const artifacts = db
+    .prepare(
+      `SELECT id, title, mime_type FROM library_items
+       WHERE source_run_id = ? AND deleted_at IS NULL
+       ORDER BY created_at DESC LIMIT 6`,
+    )
+    .all(row.id) as Array<{ id: string; title: string; mime_type: string }>;
+  return {
+    runId: row.id,
+    title: row.title,
+    status: row.status,
+    summary: (row.summary_md ?? '').slice(0, 1200),
+    updatedAt: row.updated_at,
+    artifacts: artifacts.map((a) => ({
+      title: a.title,
+      mimeType: a.mime_type,
+      libraryItemId: a.id,
+    })),
   };
 }
 
@@ -1057,6 +1147,7 @@ export class BuiltInRunWorker {
           },
         } as unknown as ApprovalGate),
       httpConnector: this.options?.httpConnector,
+      githubConnector: this.options?.githubConnector,
       sandboxClient: this.options?.sandboxClient ?? undefined,
       sandboxImage: this.options?.sandboxImage ?? DEFAULT_SANDBOX_IMAGE,
       mcpManager: this.options?.mcpManager,
@@ -1133,6 +1224,111 @@ export class BuiltInRunWorker {
           void this.drainQueuedRuns(this.pool.maxConcurrency).catch(() => undefined);
         });
         return { runId: spawned.run.id, status: spawned.run.status };
+      },
+      listChildTasks: async (input: { readonly parentRunId: string }) => {
+        const rows = this.db
+          .prepare(`SELECT id FROM runs WHERE parent_run_id = ? ORDER BY created_at ASC LIMIT 50`)
+          .all(input.parentRunId) as Array<{ id: string }>;
+        return rows
+          .map((row) => summarizeChildTask(this.db, row.id, input.parentRunId))
+          .filter((item): item is NonNullable<typeof item> => item !== null);
+      },
+      getChildTask: async (input: { readonly parentRunId: string; readonly runId: string }) =>
+        summarizeChildTask(this.db, input.runId, input.parentRunId),
+      waitChildTasks: async (input: {
+        readonly parentRunId: string;
+        readonly runIds?: readonly string[] | undefined;
+        readonly timeoutMs: number;
+      }) => {
+        const deadline = Date.now() + Math.max(0, Math.min(input.timeoutMs, 60_000));
+        const terminal = new Set(['completed', 'failed', 'cancelled']);
+        let children: Array<NonNullable<ReturnType<typeof summarizeChildTask>>> = [];
+        for (;;) {
+          const ids = this.db
+            .prepare(`SELECT id FROM runs WHERE parent_run_id = ? ORDER BY created_at ASC LIMIT 50`)
+            .all(input.parentRunId) as Array<{ id: string }>;
+          const wanted = input.runIds && input.runIds.length > 0 ? new Set(input.runIds) : null;
+          children = ids
+            .filter((row) => !wanted || wanted.has(row.id))
+            .map((row) => summarizeChildTask(this.db, row.id, input.parentRunId))
+            .filter((item): item is NonNullable<typeof item> => item !== null)
+            .map((item) => ({
+              runId: item.runId,
+              title: item.title,
+              status: item.status,
+              summary: item.summary,
+              updatedAt: item.updatedAt,
+              artifacts: item.artifacts,
+            }));
+          const pending = children.some((child) => !terminal.has(child.status));
+          if (!pending || Date.now() >= deadline || abortSignal.aborted) {
+            return { children, pending };
+          }
+          await new Promise((resolve) => setTimeout(resolve, 300));
+        }
+      },
+      steerChildTask: async (input: {
+        readonly parentRunId: string;
+        readonly runId: string;
+        readonly instruction: string;
+      }) => {
+        const child = summarizeChildTask(this.db, input.runId, input.parentRunId);
+        if (!child) return { ok: false, error: `Child run "${input.runId}" not found.` };
+        if (['completed', 'failed', 'cancelled'].includes(child.status)) {
+          return { ok: false, error: `Child run "${input.runId}" already ${child.status}.` };
+        }
+        const nowIso = new Date().toISOString();
+        withImmediateTx(this.db, () => {
+          this.db
+            .prepare(
+              `INSERT INTO router_signals (
+                 id, lane, source_layer, signal_type, thread_id, run_id, dedup_key,
+                 payload_json, status, attempts, available_at, created_at, updated_at
+               ) VALUES (?, 'urgent', 'worker', 'worker.steer', ?, ?, NULL, ?, 'pending', 0, ?, ?, ?)`,
+            )
+            .run(
+              `sig_${randomUUID().slice(0, 12)}`,
+              run.thread_id,
+              child.runId,
+              JSON.stringify({
+                run_id: child.runId,
+                action: 'steer',
+                instruction: input.instruction,
+              }),
+              nowIso,
+              nowIso,
+              nowIso,
+            );
+        });
+        return { ok: true };
+      },
+      cancelChildTask: async (input: { readonly parentRunId: string; readonly runId: string }) => {
+        const child = summarizeChildTask(this.db, input.runId, input.parentRunId);
+        if (!child) return { ok: false, error: `Child run "${input.runId}" not found.` };
+        if (['completed', 'failed', 'cancelled'].includes(child.status)) {
+          return { ok: true };
+        }
+        this.store.requestExplicitStop(input.runId);
+        const nowIso = new Date().toISOString();
+        withImmediateTx(this.db, () => {
+          this.db
+            .prepare(
+              `INSERT INTO router_signals (
+                 id, lane, source_layer, signal_type, thread_id, run_id, dedup_key,
+                 payload_json, status, attempts, available_at, created_at, updated_at
+               ) VALUES (?, 'urgent', 'worker', 'worker.cancel', ?, ?, NULL, ?, 'pending', 0, ?, ?, ?)`,
+            )
+            .run(
+              `sig_${randomUUID().slice(0, 12)}`,
+              run.thread_id,
+              input.runId,
+              JSON.stringify({ run_id: input.runId, action: 'cancel', instruction: '' }),
+              nowIso,
+              nowIso,
+              nowIso,
+            );
+        });
+        return { ok: true };
       },
     });
     const persistSummary = (text: string): void => {
@@ -1603,6 +1799,7 @@ export class BuiltInRunWorker {
              WHERE b.deleted_at IS NULL
                AND (
                  (li.deleted_at IS NULL AND li.source_run_id IN (SELECT id FROM run_tree))
+                 OR b.source_run_id IN (SELECT id FROM run_tree)
                  OR json_extract(b.config_json, '$.source_run_id') IN (SELECT id FROM run_tree)
                )
              ORDER BY b.updated_at ASC`,

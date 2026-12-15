@@ -42,6 +42,7 @@ interface RoutineRow {
   readonly next_run_at: string;
   readonly last_run_at: string | null;
   readonly last_status: string | null;
+  readonly thread_id?: string | undefined;
   readonly created_at: string;
 }
 
@@ -205,6 +206,7 @@ export class RoutineScheduler {
 
   registerRoutine(input: {
     readonly id?: string | undefined;
+    readonly threadId?: string | undefined;
     readonly title: string;
     readonly cronExpr: string;
     readonly sopId: string;
@@ -223,13 +225,14 @@ export class RoutineScheduler {
       config.remind_at ??
       computeNextCronTimestamp(resolvedCronExpr, nowMs, config.time_zone ?? 'UTC');
     const id = input.id ?? `rtn_${randomUUID()}`;
+    const resolvedThreadId = input.threadId ?? config.target_thread_id ?? 'thread_main';
 
     withImmediateTx(this.db, () => {
       this.db
         .prepare(
           `INSERT INTO routines (
-             id, title, cron_expr, sop_id, config_json, misfire_policy, enabled, next_run_at, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+             id, title, cron_expr, sop_id, config_json, misfire_policy, enabled, next_run_at, thread_id, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
         )
         .run(
           id,
@@ -239,6 +242,7 @@ export class RoutineScheduler {
           JSON.stringify({ ...config, one_shot: isOneShot }),
           input.misfirePolicy ?? 'run_once',
           resolvedNextRunAt,
+          resolvedThreadId,
           nowIso,
         );
       appendEventLog(this.db, {

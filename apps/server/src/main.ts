@@ -9,6 +9,7 @@ import { appendEventLog, openAiloraDatabase, runMigrations, withImmediateTx } fr
 import { SealedVault, SecretRedactor } from './vault/index.js';
 import { ApprovalGate, ConnectorPolicyStore, PreapprovalStore } from './approval/index.js';
 import {
+  GitHubConnector,
   HostHttpConnector,
   McpRuntimeManager,
   SandboxBrokerClient,
@@ -195,12 +196,18 @@ export function startAiloraServer(
     preapprovalStore,
     allowPrivateHosts: config.allowPrivateEgressHosts,
   });
+  const githubConnector = new GitHubConnector({
+    httpConnector,
+    approvalGate,
+    preapprovalStore,
+  });
   const sandboxClient =
     config.sandboxBrokerUrl && config.brokerSecret
       ? new SandboxBrokerClient({
           baseUrl: config.sandboxBrokerUrl,
           brokerSecret: config.brokerSecret,
           approvalGate,
+          preapprovalStore,
         })
       : null;
   const mcpManager = new McpRuntimeManager({
@@ -323,6 +330,7 @@ export function startAiloraServer(
       approvalGate,
       preapprovalStore,
       httpConnector,
+      githubConnector,
       sandboxClient,
       sandboxImage: config.sandboxImage,
       mcpManager,
@@ -413,18 +421,27 @@ export function startAiloraServer(
           runSandboxCommand: async ({ command, timeoutSec = 20 }) => {
             try {
               prepareSandboxWorkspaceDir(config.dataDir, 'tasks/workspace');
-              const jobRes = await sandboxClient.execJob({
-                job_id: `job_${randomUUID().slice(0, 12)}`,
-                run_id: `cmd_${randomUUID().slice(0, 12)}`,
-                image: config.sandboxImage,
-                command: sandboxShellCommand(command),
-                env_safe: {},
-                timeout_ms: timeoutSec * 1000,
-                memory_mb: 256,
-                cpus: 1.0,
-                pids_limit: 64,
-                workspace_subdir: 'tasks/workspace',
-              });
+              const jobRes = await sandboxClient.execJob(
+                {
+                  job_id: `job_${randomUUID().slice(0, 12)}`,
+                  run_id: `cmd_${randomUUID().slice(0, 12)}`,
+                  image: config.sandboxImage,
+                  command: sandboxShellCommand(command),
+                  env_safe: {},
+                  timeout_ms: timeoutSec * 1000,
+                  memory_mb: 256,
+                  cpus: 1.0,
+                  pids_limit: 64,
+                  workspace_subdir: 'tasks/workspace',
+                },
+                {
+                  use_case: 'capability_sandbox_command',
+                  risk_tier: 'medium',
+                  impact_summary: `Run sandbox command: ${command.slice(0, 140)}`,
+                  script_preview: command.slice(0, 800),
+                  actor: 'interaction:capability-bridge',
+                },
+              );
               return {
                 ok: jobRes.exit_code === 0 && !jobRes.timed_out && !jobRes.oom_killed,
                 ...(jobRes.exit_code !== null ? { exitCode: jobRes.exit_code } : {}),

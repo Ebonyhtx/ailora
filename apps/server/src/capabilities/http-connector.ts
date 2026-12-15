@@ -76,6 +76,16 @@ export interface HostHttpRequest {
   readonly body?: string | undefined;
   readonly maxBytes?: number | undefined;
   readonly abortSignal?: AbortSignal | undefined;
+  /** Policy/approval connector namespace; defaults to `http`. Typed host connectors pass `github` etc. */
+  readonly connector?: string | undefined;
+}
+
+export interface HostHttpApprovalGrant {
+  readonly approvalId: string;
+  readonly connector: string;
+  readonly destination: string;
+  readonly useCase: string;
+  readonly runId: string;
 }
 
 export interface HostHttpResponse {
@@ -96,16 +106,9 @@ export class HostHttpConnector {
 
   async execute(req: HostHttpRequest): Promise<HostHttpResponse> {
     const method = req.method ?? 'GET';
-    let parsedUrl: URL;
-    try {
-      parsedUrl = new URL(req.url);
-    } catch (error) {
-      throw new AiloraError('ERR_VALIDATION', `Invalid HTTP request URL "${req.url}"`, {
-        cause: error,
-      });
-    }
-
-    this.options.connectorPolicy?.assertNotDenied('http');
+    const parsedUrl = this.parseUrl(req.url);
+    const connector = req.connector ?? 'http';
+    this.options.connectorPolicy?.assertNotDenied(connector);
 
     const requiresApproval = MUTATING_METHODS.has(method) || req.credentialHandle !== undefined;
     if (requiresApproval) {
@@ -114,7 +117,7 @@ export class HostHttpConnector {
         preapprovalStore: this.options.preapprovalStore,
       });
       authorizer.authorize({
-        connector: 'http',
+        connector,
         destination: parsedUrl.hostname.toLowerCase(),
         use_case: req.useCase,
         run_id: req.runId,
@@ -126,7 +129,62 @@ export class HostHttpConnector {
         actor: 'capabilities:http-connector',
       });
     }
+    return this.performHttp(req);
+  }
 
+  /**
+   * Executes an HTTP request under an already-approved high-level connector grant (for example a
+   * multi-call GitHub branch/PR/push operation). The grant is re-validated against the stored
+   * approval record and must match the request connector, destination host, use case and run.
+   */
+  async executeWithGrant(
+    req: HostHttpRequest,
+    grant: HostHttpApprovalGrant,
+  ): Promise<HostHttpResponse> {
+    const parsedUrl = this.parseUrl(req.url);
+    const connector = req.connector ?? grant.connector;
+    this.options.connectorPolicy?.assertNotDenied(connector);
+    if (
+      connector !== grant.connector ||
+      req.runId !== grant.runId ||
+      req.useCase !== grant.useCase ||
+      parsedUrl.hostname.toLowerCase() !== grant.destination.toLowerCase()
+    ) {
+      throw new AiloraError(
+        'ERR_APPROVAL_MISMATCH',
+        'HTTP grant does not match the requested connector, destination, use case or run',
+      );
+    }
+    const approval = this.options.approvalGate.getById(grant.approvalId);
+    if (!approval || approval.status !== 'approved') {
+      throw new AiloraError('ERR_APPROVAL_REQUIRED', 'A matching approved grant is required');
+    }
+    if (
+      approval.connector !== grant.connector ||
+      approval.destination !== grant.destination ||
+      approval.use_case !== grant.useCase ||
+      approval.run_id !== grant.runId
+    ) {
+      throw new AiloraError('ERR_APPROVAL_MISMATCH', 'Approval grant does not match request');
+    }
+    if (approval.expires_at !== null && Date.now() >= Date.parse(approval.expires_at)) {
+      throw new AiloraError('ERR_APPROVAL_EXPIRED', 'Approval grant has expired');
+    }
+    return this.performHttp(req);
+  }
+
+  private parseUrl(raw: string): URL {
+    try {
+      return new URL(raw);
+    } catch (error) {
+      throw new AiloraError('ERR_VALIDATION', `Invalid HTTP request URL "${raw}"`, {
+        cause: error,
+      });
+    }
+  }
+
+  private async performHttp(req: HostHttpRequest): Promise<HostHttpResponse> {
+    const method = req.method ?? 'GET';
     const outboundHeaders = new Headers(req.headers ?? {});
     if (req.credentialHandle !== undefined) {
       const handle = CredentialHandleSchema.parse(req.credentialHandle);

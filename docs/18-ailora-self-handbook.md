@@ -1,6 +1,6 @@
 # Ailora Self-Handbook Architecture
 
-> Public documentation for the versioned operating handbook and generated self-manifest loaded into Ailora's Agent Core prompt. Kernel source: `apps/server/src/interaction/self-handbook.ts` (`AILORA_HANDBOOK_VERSION`).
+> Public documentation for the versioned operating handbook and generated self-manifest loaded into Ailora's Agent Core prompt. Kernel source: `apps/server/src/interaction/self-handbook.ts` (`AILORA_HANDBOOK_VERSION`; current version `1.1.0`).
 
 ## Purpose
 
@@ -32,9 +32,9 @@ The handbook follows patterns proven across widely used open-source agent runtim
 1. **Desk map** — 对话, 关注, 约定, 收藏, 应用, 桌前小像面板 (足迹/请示/性格), 设置 six tabs, user-visible terminology.
 2. **Turn capabilities** — `present_media`, `present_question`, `manage_watch`, `manage_commitment`, `delegate_worker`, `steer_worker`, `inspect_worker`, `read_webpage`, `recall_messages`, `update_preference`, `update_companion_name`, `propose_personality_edit`, `tidy_memory`, `manage_collection_trash`.
 3. **Presentation contract** — one generic `present_media` tool with `blocks[]`, `library_item_ids[]`, `asset_ids[]`, `asset_paths[]`; seven avatar states + preset `working` enter/loop/exit clips; no fabricated URLs; no separate avatar-only tool.
-4. **Task handoff contract** — self-contained briefs, acceptance criteria as worker checks, no invented numeric length gates, steer instead of duplicate runs, one Task per separate interactive app (multi-app requests call `delegate_worker` once per app), honest start-vs-finished language.
+4. **Task handoff contract** — self-contained briefs, acceptance criteria as worker checks, no invented numeric length gates, steer instead of duplicate runs, `delegate_worker.project_apps[]` 1:N fan-out for multi-app projects (one durable Task, workspace, verification and delivery card per app; partial failures reported honestly), honest start-vs-finished language. Worker contract summary: strict workspace confinement + explicit `read_library`, runtime-authorized `read_skill`/`save_skill`, unified `git`/approval-gated GitHub connector (`create_branch`/`create_pull_request`/`push_files`)/workspace snapshots, approval-gated sandbox shell/jobs/package/test/build tools (HMAC-signed sandbox approval tokens verified by `sandbox-broker`), managed-browser HTML verification (`BrowserBroker.verifyHtml`, fail-closed when unavailable), child-task lifecycle tools and `finish.publish_boards[]`.
 5. **Memory, preferences & identity** — conversation-native rename and tidying; `propose_personality_edit` for identity docs; deletion ≠ memory loss.
-6. **Recovery & escalation matrix** — unknown asset/tool, approval pending, web fetch disabled, no model configured, sandbox/shell unavailable, stale read hash, acceptance failure, failed/cancelled tasks, browser takeover/429/payment, provider errors, duplicate-delivery prevention.
+6. **Recovery & escalation matrix** — unknown asset/tool, approval pending, web fetch disabled, no model configured, sandbox/shell unavailable, stale read hash, acceptance failure, browser-verification unavailable / interactive-app fail-closed, skill scope denied, partial multi-app delivery, failed/cancelled tasks, browser takeover/429/payment, provider errors, duplicate-delivery prevention.
 7. **Conduct & maintenance** — no backend jargon, no timestamps in replies, untrusted external data, versioning/eval gates.
 
 ## Generated self-manifest
@@ -55,6 +55,7 @@ The static handbook is embedded in `<system_contract>` inside the immutable prom
 ## Acceptance gates
 
 - `apps/server/src/__tests__/agent-core.test.ts` validates handbook/manifest presence, rich-media presentation, rename/tidy tools, multi-app delegation and presentation grounding.
+- `apps/server/src/__tests__/capabilities.test.ts` and `skills-runtime-auth.test.ts` cover the unified tool registry, approval-token discipline and runtime skill scope enforcement (ADR-0034).
 - `apps/server/src/__tests__/live-workflows.test.ts` exercises the generic `present_media` asset and library contracts.
 - `apps/server/src/__tests__/llm.test.ts` asserts the static handbook stays in the immutable prefix while generated `<self_manifest>` / active-run state remains in the dynamic suffix.
 - `pnpm eval` offline runtime-contract gates cover truthful completion/presentation behavior.

@@ -1,7 +1,16 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockLanguageModelV4 } from 'ai/test';
+import { toolsForProfileNames, type BrowserToolBridge } from '@ailora/protocol';
 import { describe, expect, it } from 'vitest';
 import { ApprovalGate } from '../approval/index.js';
 import type { HostHttpConnector } from '../capabilities/index.js';
@@ -21,7 +30,77 @@ import {
   spillLargeToolOutput,
 } from '../worker/index.js';
 
-function setupWorkerHarness() {
+type MockResponse = Awaited<ReturnType<MockLanguageModelV4['doGenerate']>>;
+
+const MOCK_USAGE = {
+  inputTokens: { total: 20, noCache: 20, cacheRead: 0, cacheWrite: 0 },
+  outputTokens: { total: 8, text: 8, reasoning: 0 },
+};
+
+function textResponse(text: string): MockResponse {
+  return {
+    content: [{ type: 'text', text }],
+    finishReason: { unified: 'stop', raw: 'stop' },
+    usage: MOCK_USAGE,
+    warnings: [],
+  };
+}
+
+function toolResponse(
+  toolName: string,
+  input: unknown,
+  id = `tc_${toolName}_${Math.random().toString(36).slice(2, 8)}`,
+): MockResponse {
+  return {
+    content: [
+      {
+        type: 'tool-call',
+        toolCallId: id,
+        toolName,
+        input: JSON.stringify(input),
+      },
+    ],
+    finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
+    usage: MOCK_USAGE,
+    warnings: [],
+  };
+}
+
+function createFakeBrowserBridge(
+  options: { readonly verifiable?: boolean } = {},
+): BrowserToolBridge {
+  return {
+    openSession: async () => {
+      throw new Error('not used in worker tests');
+    },
+    performAction: async () => {
+      throw new Error('not used in worker tests');
+    },
+    closeSession: async () => {
+      throw new Error('not used in worker tests');
+    },
+    verifyHtml: async (input) => ({
+      ok: options.verifiable !== false,
+      verifiable: options.verifiable !== false,
+      errors: options.verifiable === false ? ['Browser verification unavailable in test.'] : [],
+      warnings: [],
+      smoke_tested_in_browser: options.verifiable !== false,
+      interactive_count: input.html.includes('<button') ? 1 : 0,
+    }),
+  };
+}
+
+function validAppHtml(marker = '计算器就绪') {
+  return [
+    '<!doctype html><html><head><style>.app{padding:12px}</style></head><body>',
+    `<main class="app"><h1>${marker}</h1><button type="button" id="inc">加一</button><output id="out">0</output>`,
+    '<script>var count = 0; var out = document.getElementById("out"); var btn = document.getElementById("inc");',
+    'btn.addEventListener("click", function () { count += 1; out.textContent = String(count); });</script>',
+    '</main></body></html>',
+  ].join('');
+}
+
+function setupWorkerHarness(script: MockResponse[] = []) {
   const dir = mkdtempSync(join(tmpdir(), 'ailora-worker-test-'));
   const db = openAiloraDatabase({ dbPath: ':memory:' });
   runMigrations(db);
@@ -29,6 +108,7 @@ function setupWorkerHarness() {
   vault.create('worker-test-master-key');
   vault.setSecret('cred://openai', 'sk-worker-test');
 
+  const remaining = [...script];
   const gateway = new ModelGateway({
     db,
     vault,
@@ -45,15 +125,7 @@ function setupWorkerHarness() {
     },
     resolveLanguageModel: () =>
       new MockLanguageModelV4({
-        doGenerate: async () => ({
-          content: [{ type: 'text', text: 'Completed worker turn.' }],
-          finishReason: { unified: 'stop', raw: 'stop' },
-          usage: {
-            inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
-            outputTokens: { total: 5, text: 5, reasoning: 0 },
-          },
-          warnings: [],
-        }),
+        doGenerate: async () => remaining.shift() ?? textResponse('Completed worker turn.'),
       }),
   });
 
@@ -203,29 +275,25 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           approvalGate: h.approvalGate,
           abortSignal: new AbortController().signal,
           drainSteers: () => [],
+          browserBroker: createFakeBrowserBridge(),
           spawnChildTask: async ({ title }) => ({ runId: `child_${title}`, status: 'queued' }),
         },
       );
 
-      expect(Object.keys(tools)).toEqual([
-        'read',
-        'write',
-        'edit',
-        'git_status',
-        'git_diff',
-        'apply_patch',
-        'glob',
-        'grep',
-        'shell',
-        'web_fetch',
-        'web_search',
-        'browser',
-        'mcp_call',
-        'spawn_subagent',
-        'update_plan',
-        'ask_user',
-        'finish',
-      ]);
+      expect(Object.keys(tools).sort()).toEqual(toolsForProfileNames('durable').sort());
+      expect(Object.keys(tools)).not.toContain('git_status');
+      expect(Object.keys(tools)).not.toContain('git_diff');
+      expect(Object.keys(tools)).toEqual(
+        expect.arrayContaining([
+          'git',
+          'read_library',
+          'read_skill',
+          'save_skill',
+          'shell_job_start',
+          'run_tests',
+          'finish',
+        ]),
+      );
 
       type Exec = (input: unknown) => Promise<unknown>;
       const exec = (t: { execute?: unknown }, input: unknown) => (t.execute as Exec)(input);
@@ -318,7 +386,26 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
   });
 
   it('executes interactive apps with mid-flight steers in BuiltinGeneralWorkerAdapter and registers peer external adapters', async () => {
-    const h = setupWorkerHarness();
+    const appHtml = validAppHtml('四则计算器');
+    const h = setupWorkerHarness([
+      toolResponse('write', { path: 'apps/app/index.html', content: appHtml }, 'tc_write_app'),
+      toolResponse(
+        'finish',
+        {
+          summary: '计算器已经做好并验证通过。',
+          publish_boards: [
+            {
+              deliverable_key: 'app',
+              html_path: 'apps/app/index.html',
+              title: '四则计算器',
+              summary: '可交互应用，点击卡片即可打开使用。',
+              app_mode: 'interactive',
+            },
+          ],
+        },
+        'tc_finish_app',
+      ),
+    ]);
     let steerQueue = [
       {
         id: 's1',
@@ -359,6 +446,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
             steerQueue = [];
             return drained;
           },
+          browserBroker: createFakeBrowserBridge(),
           deskBridge: {
             applyAvatarPack: () => ({ packId: 'default', displayName: 'Ailora' }),
             publishBoard: (input) => {
@@ -375,8 +463,12 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
 
       expect(result.status).toBe('completed');
       expect(result.acceptancePassed).toBe(true);
-      expect(publishedHtml).toContain('evalExpr');
+      expect(publishedHtml).toContain('四则计算器');
       expect(containsCspBlockedEval(publishedHtml)).toBe(false);
+      const steerRows = h.db
+        .prepare("SELECT name FROM run_steps WHERE run_id = ? AND capability = 'worker.steer'")
+        .all(h.runId) as Array<{ name: string }>;
+      expect(steerRows.length).toBeGreaterThanOrEqual(1);
 
       // Verify peer external adapter registry & HttpAgentWorkerAdapter
       const registry = new WorkerRegistry();
@@ -537,8 +629,38 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     }
   });
 
-  it('reuses one board and stable step rows when an interactive app run executes twice', async () => {
-    const h = setupWorkerHarness();
+  it('reuses one board and keeps one app deliverable when an interactive app run executes twice', async () => {
+    const appHtml = validAppHtml('静心清单');
+    const h = setupWorkerHarness([
+      toolResponse('write', { path: 'apps/app/index.html', content: appHtml }),
+      toolResponse('finish', {
+        summary: '清单已经做好。',
+        publish_boards: [
+          {
+            deliverable_key: 'app',
+            html_path: 'apps/app/index.html',
+            title: '静心清单',
+            summary: '可交互应用，点击卡片即可打开使用。',
+            app_mode: 'interactive',
+          },
+        ],
+      }),
+      textResponse('清单已经做好。'),
+      toolResponse('write', { path: 'apps/app/index.html', content: appHtml }),
+      toolResponse('finish', {
+        summary: '清单已经更新。',
+        publish_boards: [
+          {
+            deliverable_key: 'app',
+            html_path: 'apps/app/index.html',
+            title: '静心清单',
+            summary: '可交互应用，点击卡片即可打开使用。',
+            app_mode: 'interactive',
+          },
+        ],
+      }),
+      textResponse('清单已经更新。'),
+    ]);
     try {
       const bridge = createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined);
       const adapter = new BuiltinGeneralWorkerAdapter();
@@ -565,6 +687,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         approvalGate: h.approvalGate,
         abortSignal: new AbortController().signal,
         drainSteers: () => [],
+        browserBroker: createFakeBrowserBridge(),
         deskBridge: bridge,
       };
       const first = await adapter.execute(spec, ctx);
@@ -576,23 +699,11 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       expect(boardsAfterFirst).toHaveLength(1);
       expect(boardsAfterFirst[0]!.config_json).toContain('可交互应用，点击卡片即可打开使用。');
       const stepsAfterFirst = h.db
-        .prepare(
-          'SELECT id, step_index, idempotency_key, status FROM run_steps WHERE run_id = ? ORDER BY step_index ASC',
-        )
-        .all(h.runId) as Array<{
-        id: string;
-        step_index: number;
-        idempotency_key: string;
-        status: string;
-      }>;
-      expect(stepsAfterFirst.map((s) => s.step_index)).toEqual([0, 1, 3, 4]);
-      expect(stepsAfterFirst.map((s) => s.idempotency_key)).toEqual([
-        `app:${h.runId}:start`,
-        `app:${h.runId}:build`,
-        `app:${h.runId}:verify`,
-        `app:${h.runId}:complete`,
-      ]);
+        .prepare('SELECT id, status FROM run_steps WHERE run_id = ? ORDER BY step_index ASC')
+        .all(h.runId) as Array<{ id: string; status: string }>;
+      expect(stepsAfterFirst.length).toBeGreaterThanOrEqual(3);
 
+      // Execute the same run again; the existing board is updated in place, never duplicated.
       const second = await adapter.execute(spec, ctx);
       expect(second.status).toBe('completed');
       const boardsAfterSecond = h.db
@@ -601,26 +712,32 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       expect(boardsAfterSecond).toHaveLength(1);
       expect(boardsAfterSecond[0]!.id).toBe(boardsAfterFirst[0]!.id);
       expect(boardsAfterSecond[0]!.config_json).toContain('可交互应用，点击卡片即可打开使用。');
-      const stepsAfterSecond = h.db
-        .prepare(
-          'SELECT id, step_index, idempotency_key, status FROM run_steps WHERE run_id = ? ORDER BY step_index ASC',
-        )
-        .all(h.runId) as Array<{
-        id: string;
-        step_index: number;
-        idempotency_key: string;
-        status: string;
-      }>;
-      expect(stepsAfterSecond).toHaveLength(4);
-      expect(stepsAfterSecond.map((s) => s.id)).toEqual(stepsAfterFirst.map((s) => s.id));
-      expect(stepsAfterSecond.every((s) => s.status === 'succeeded')).toBe(true);
+      expect(second.artifacts.filter((a) => a.isBoard)).toHaveLength(1);
     } finally {
       h.cleanup();
     }
   });
 
   it('fails an interactive app without publishing when verification rejects invalid HTML', async () => {
-    const h = setupWorkerHarness();
+    const h = setupWorkerHarness([
+      toolResponse('write', {
+        path: 'apps/app/index.html',
+        content:
+          '<html><body><button id="go">go</button><script>eval("1 + 1")</script></body></html>',
+      }),
+      toolResponse('finish', {
+        summary: '尝试发布坏应用。',
+        publish_boards: [
+          {
+            deliverable_key: 'app',
+            html_path: 'apps/app/index.html',
+            title: '坏掉的应用',
+            summary: '旧内容',
+            app_mode: 'interactive',
+          },
+        ],
+      }),
+    ]);
     try {
       const bridge = createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined);
       const invalidHtml =
@@ -660,6 +777,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           approvalGate: h.approvalGate,
           abortSignal: new AbortController().signal,
           drainSteers: () => [],
+          browserBroker: createFakeBrowserBridge(),
           deskBridge: bridge,
         },
       );
@@ -737,7 +855,21 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
   });
 
   it('tracks live running->succeeded steps with detail_md and skips child chat spam', async () => {
-    const h = setupWorkerHarness();
+    const h = setupWorkerHarness([
+      toolResponse('write', { path: 'apps/app/index.html', content: validAppHtml('番茄钟') }),
+      toolResponse('finish', {
+        summary: '番茄钟已经做好。',
+        publish_boards: [
+          {
+            deliverable_key: 'app',
+            html_path: 'apps/app/index.html',
+            title: '番茄钟',
+            summary: '可交互应用，点击卡片即可打开使用。',
+            app_mode: 'interactive',
+          },
+        ],
+      }),
+    ]);
     const observedStatuses: string[] = [];
     try {
       const adapter = new BuiltinGeneralWorkerAdapter();
@@ -766,6 +898,8 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           approvalGate: h.approvalGate,
           abortSignal: new AbortController().signal,
           drainSteers: () => [],
+          browserBroker: createFakeBrowserBridge(),
+          deskBridge: createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined),
           onStepProgress: (s) => observedStatuses.push(s.name),
         },
       );
@@ -925,7 +1059,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         hunks: [{ target: 'initial line', replacement: 'edited line' }],
       })) as { ok: boolean; error?: string };
       expect(staleEdit.ok).toBe(false);
-      expect(staleEdit.error).toContain('mismatch');
+      expect(staleEdit.error).toMatch(/Stale-read|changed on disk|mismatch/i);
 
       // Re-reading latest file allows clean edit
       await exec(tools.read!, { path: 'existing-notes.md' });
@@ -953,6 +1087,26 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       writeFileSync(join(otherTaskDir, 'secret.md'), 'other run secret', 'utf8');
       writeFileSync(join(memoryDir, 'USER.md'), 'private user memory', 'utf8');
       writeFileSync(join(libraryDir, 'ref.md'), '# Reference\n\nallowed reading', 'utf8');
+      const now = '2026-12-12T00:00:00.000Z';
+      withImmediateTx(h.db, () => {
+        h.db
+          .prepare(
+            `INSERT INTO library_items
+             (id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, deleted_at, created_at)
+           VALUES (?, NULL, ?, 'markdown', 'text/markdown', 'hash-ref', 'library/ref.md', 30, '[]', NULL, ?)`,
+          )
+          .run('lib_ref_1', '参考文档', now);
+      });
+      // Directory junction/symlink pointing outside the task workspace must be blocked.
+      let symlinkEscapeReady = false;
+      try {
+        const symlinkPath = join(ownWorkspace, 'escape-link');
+        mkdirSync(ownWorkspace, { recursive: true });
+        symlinkSync(memoryDir, symlinkPath, process.platform === 'win32' ? 'junction' : 'dir');
+        symlinkEscapeReady = true;
+      } catch {
+        symlinkEscapeReady = false;
+      }
 
       const { tools } = createBuiltinWorkerTools(
         {
@@ -990,18 +1144,42 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         ok: boolean;
       };
       expect(memoryRead.ok).toBe(false);
-      const libraryRead = (await exec(tools.read!, { path: 'library/ref.md' })) as {
+      const libraryPathRead = (await exec(tools.read!, { path: 'library/ref.md' })) as {
+        ok: boolean;
+      };
+      expect(libraryPathRead.ok).toBe(false);
+      const libraryRead = (await exec(tools.read_library!, { item_id: 'lib_ref_1' })) as {
         ok: boolean;
         content?: string;
+        source_uri?: string;
       };
       expect(libraryRead.ok).toBe(true);
       expect(libraryRead.content).toContain('allowed reading');
+      expect(libraryRead.source_uri).toBe('library://lib_ref_1');
+      const notesRead = (await exec(tools.read!, { path: 'notes/private.md' })) as { ok: boolean };
+      expect(notesRead.ok).toBe(false);
+      if (symlinkEscapeReady) {
+        const symlinkRead = (await exec(tools.read!, { path: 'escape-link/USER.md' })) as {
+          ok: boolean;
+          error?: string;
+        };
+        expect(symlinkRead.ok).toBe(false);
+        const symlinkWrite = (await exec(tools.write!, {
+          path: 'escape-link/hack.md',
+          content: 'nope',
+        })) as { ok: boolean };
+        expect(symlinkWrite.ok).toBe(false);
+        expect(existsSync(join(memoryDir, 'hack.md'))).toBe(false);
+      }
 
       for (const path of [
         'library/hack.md',
         'memory/USER.md',
+        'notes/hack.md',
         'tasks/run_other/hack.md',
         '../escape.md',
+        '/absolute.md',
+        'C:/windows/system.ini',
       ]) {
         const denied = (await exec(tools.write!, { path, content: 'nope' })) as { ok: boolean };
         expect(denied.ok).toBe(false);

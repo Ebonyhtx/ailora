@@ -1,12 +1,14 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { dirname } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ModelMessage } from 'ai';
-import { AILORA_WORKING_CHARTER } from '@ailora/protocol';
+import { AiloraError, AILORA_WORKING_CHARTER, toolsForProfileNames } from '@ailora/protocol';
 import { guessMimeType, resolveSafeDataPath } from '../config/workspace-fs.js';
 import { appendEventLog, getRunningPlanStep, withImmediateTx } from '../db/index.js';
 import type {
   WorkerAdapter,
+  WorkerApprovalRequest,
   WorkerDeliverable,
   WorkerExecutionContext,
   WorkerRunResult,
@@ -19,6 +21,11 @@ import {
   type AcceptanceResultRecord,
 } from './acceptance.js';
 import { createBuiltinWorkerTools, resolveWorkerFile } from './builtin-tools.js';
+import {
+  buildContextCompaction,
+  buildResumeContextSection,
+  retrieveRelevantContext,
+} from './context-compaction.js';
 import { buildWorkspaceRepoMap, formatRepoMapPrompt } from './repo-map.js';
 import {
   buildToolTranscript,
@@ -29,19 +36,22 @@ import {
 } from './run-state.js';
 import { discoverSkillCatalog, formatSkillCatalogPrompt } from './skill-catalog.js';
 import { executeAvatarPackSkill } from './skills/avatar-pack.js';
-import {
-  generateBoardHtmlDetailed,
-  sanitizeBoardHtml,
-  verifyInteractiveAppHtml,
-} from './skills/interactive-app.js';
+import { sanitizeBoardHtml } from './skills/interactive-app.js';
 
 const BUILTIN_WORKER_SYSTEM_PREFIX = [
   'You are Ailora Built-in General Worker, a focused, self-reliant autonomous execution agent.',
   'Operate methodically inside the assigned workspace (`tasks/<run-id>/`) using your general tools:',
-  '- Files & code: `read`, `write`, `edit` (exact/line-level by default; `fuzzy: true` returns a diff preview), `apply_patch` (unified diff), `glob`, `grep`.',
-  '- Git & repo: `git_status`, `git_diff` (read-only) and the Workspace Repo Map prefix.',
-  '- Execution & Web: `shell` (sandboxed), `web_fetch`, `web_search`, `browser` (headless Chromium verification), `mcp_call`.',
-  '- Coordination: `update_plan`, `spawn_subagent` (depth <= 2), `ask_user`, and ALWAYS invoke `finish` when all deliverables and acceptance checks succeed.',
+  '- Files & code: `read`, `write` (publish_to_collection for deliverables), `edit` (exact/line-level by default; `fuzzy: true` returns a diff preview), `apply_patch` (unified diff), `glob`, `grep` (include/exclude/context/multiline/max_hits), `read_library` (read-only Collection item lookup). Work strictly inside `tasks/<run-id>/`; other tasks, memory, notes, and raw library paths are denied.',
+  '- Skills: `read_skill({ slug })` loads and activates a playbook (its `allowed_tools` and `egress_domains` are enforced for every subsequent call); `save_skill(...)` vets and stores reusable workflows.',
+  '- Git & snapshots: unified `git` tool (`status|diff|init|add|commit|branch|checkout|merge|log|show|worktree`) and `workspace_checkpoint` / `workspace_restore` / `workspace_diff` (a pre-mutation snapshot is taken automatically before first modification). GitHub branch/PR/file-push operations use `github` under an explicit high-risk approval grant.',
+  '- Execution: `shell` (sandboxed, approval required; omit arguments and the kernel suspends with an approval slip), persistent jobs `shell_job_start` / `shell_job_poll` / `shell_job_write` / `shell_job_kill` / `shell_job_list`, project tools `package_install` / `run_tests` / `run_build`.',
+  '- Web & tools: `web_fetch`, `web_search`, `browser` (`inspect_url` / `smoke_test_html` via BrowserBroker; fails closed when unavailable), `mcp_list_tools`, `mcp_call`.',
+  '- Coordination: `update_plan` (steps with optional `depends_on`, `owner_run_id`, `artifact_refs`, `parallel_group`), `spawn_subagent` (depth <= 2) with `list_children` / `wait_subagent` / `collect_subagent` / `steer_subagent` / `cancel_subagent`, `ask_user`, and ALWAYS invoke `finish` when all deliverables and acceptance checks succeed (check child tasks and publish verified apps via `publish_boards[]`).',
+  '- Registered Worker tools (authoritative registry): ' +
+    toolsForProfileNames('durable')
+      .map((name) => '`' + name + '`')
+      .join(', ') +
+    '.',
   'Rules:',
   '1. Never fabricate tool outputs or skip verifying interactive HTML apps with `browser(action="smoke_test_html")` before calling `finish`.',
   '2. Sandboxed HTML apps forbid `eval()`, `new Function()`, `Function()`, and external CDN `<script src>` — write pure JavaScript.',
@@ -49,10 +59,10 @@ const BUILTIN_WORKER_SYSTEM_PREFIX = [
   '4. For writing/saving Markdown essays, documents, or tables into Collection (收藏), call `write(path="<Title>.md", content=..., artifact_title="<Title>.md", publish_to_collection=true)` directly (do NOT invoke `shell` just to write text files, count words, or probe Python) and conclude with `finish(summary=..., deliverable_paths=["<Title>.md"])`. Use `read` for length/paragraph checks — it returns deterministic whole-file `stats` (`chars`, `non_whitespace_chars`, `cjk_chars`, `words`, `lines`, `paragraphs`). The deliverable file contains only the finished piece asked for: never add word counts, self-scores, acceptance notes, process commentary, or "I have written..." trailers to the content.',
   '5. Keep `finish` summaries as one or two warm, natural sentences in the user language — what is ready and where it is; never report word counts, test statistics, internal file bookkeeping, or raw English planning prose.',
   '6. If a scheduled background monitor (`Watch`/periodic check) finds NO meaningful change worth interrupting the user about, finish with exact prefix `[NO_REPLY]` so Ailora keeps chat calm and quiet.',
-  '7. Plans are living checklists, not frozen contracts. Create `update_plan` near the start with concrete user-facing outcome steps (3-7 for simple work; as many phases/steps as a complex or long-running project actually needs, up to 100; never internal cleanup like RESULT.md, lint, or self-review). As reality changes, keep it accurate: revise the full ordered list with `steps` (preserve existing ids), insert with `add_steps`, patch text/status with `update_steps`, or drop obsolete steps with `remove_steps`. Update statuses honestly (`pending`/`running`/`done`/`blocked`/`failed`/`skipped`, at most one running) and move with `complete_current`/`advance_to`. Keep valid prior progress on retries, but replan when findings or scope genuinely change.',
+  '7. Plans are living checklists, not frozen contracts. Create `update_plan` near the start with concrete user-facing outcome steps (3-7 for simple work; as many phases/steps as a complex or long-running project actually needs, up to 100; never internal cleanup like RESULT.md, lint, or self-review). As reality changes, keep it accurate: revise the full ordered list with `steps` (preserve existing ids), insert with `add_steps`, patch text/status with `update_steps`, or drop obsolete steps with `remove_steps`. Steps may carry `depends_on`, `owner_run_id`, `artifact_refs`, and `parallel_group` for multi-worker or long-horizon work. Update statuses honestly (`pending`/`running`/`done`/`blocked`/`failed`/`skipped`, at most one running) and move with `complete_current`/`advance_to`. Keep valid prior progress on retries, but replan when findings or scope genuinely change.',
   '8. Prefer exact `edit` hunks; only pass `fuzzy: true` when whitespace drift is real, and inspect the returned `diff`. Use `apply_patch` for multi-file unified diffs after reading target files (read-before-modify is enforced).',
-  '9. Declared project checks (`package.json` scripts `test`, `typecheck`, `lint`) run automatically inside the sandbox on `finish`; fix failures before the final attempt. A hard-gated task fails closed after one reopen.',
-  '10. `shell` runs only inside the isolated sandbox when one is attached on this desk. Never call it to inspect text, count characters, format prose, or probe runtimes. If it reports unavailable, continue with `read`/`write`/`edit`/`glob`/`grep` instead of retrying.',
+  '9. Declared project checks (detected from package.json / pnpm / yarn / bun / Python / Cargo / Go manifests: `test`, `typecheck`, `lint`, `build`) run automatically inside the sandbox on `finish`; use `package_install`, `run_tests`, and `run_build` for project work. Fix failures before the final attempt. A hard-gated task fails closed after one reopen.',
+  '10. `shell` and sandbox job/package/test/build tools run only inside the isolated sandbox when one is attached on this desk and always require an approval grant. Never call `shell` to inspect text, count characters, format prose, or probe runtimes. If it reports unavailable, continue with `read`/`write`/`edit`/`glob`/`grep` instead of retrying. Never pass an `approval_id` to skip approval; it is only an optional receipt and the kernel still authorizes every call.',
   '',
   AILORA_WORKING_CHARTER,
 ].join('\n');
@@ -392,30 +402,6 @@ function beginWorkerStepRow(
   return resolvedId;
 }
 
-function recordStableWorkerStepRow(
-  ctx: WorkerExecutionContext,
-  runId: string,
-  stepIndex: number,
-  name: string,
-  capability: string,
-  ok: boolean,
-  stableKey: string,
-  detailMd?: string,
-  meta?: Record<string, unknown>,
-): void {
-  const stepId = beginWorkerStepRow(
-    ctx,
-    runId,
-    stepIndex,
-    name,
-    capability,
-    detailMd,
-    meta,
-    stableKey,
-  );
-  finishWorkerStepRow(ctx, runId, stepId, stepIndex, name, capability, ok, detailMd, meta);
-}
-
 function finishWorkerStepRow(
   ctx: WorkerExecutionContext,
   runId: string,
@@ -691,223 +677,41 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
     spec: WorkerTaskSpec,
     ctx: WorkerExecutionContext,
   ): Promise<WorkerRunResult> {
-    let steerExtra = '';
-    const steers = ctx.drainSteers();
-    if (steers.length > 0) {
-      steerExtra = `\n补充要求：${steers.map((s) => s.instruction).join('；')}`;
-    }
-
-    const cleanTitle =
-      spec.title
-        .replace(/^新建应用\s*[·:]\s*/i, '')
-        .replace(
-          /^(?:我要创建一个应用(?:关于)?|创建一个应用|帮我(?:加|建|做)一个?(?:画板|应用))\s*/i,
-          '',
-        )
-        .trim() || '桌面应用';
-
     const existingBoard = findExistingBoardForTask(ctx.db, spec);
-    const existingHtml = existingBoard
-      ? extractBoardHtmlFromConfig(existingBoard.config_json)
-      : undefined;
-    const targetTitle = existingBoard?.title || cleanTitle;
-
-    const stepStart = 0;
-    const stepBuild = 1;
-    const stepSteer = 2;
-    const stepVerify = 3;
-    const stepComplete = 4;
-
-    recordStableWorkerStepRow(
-      ctx,
-      spec.runId,
-      stepStart,
-      '已开始',
-      'worker.start',
-      true,
-      `app:${spec.runId}:start`,
-      `开始办理「${targetTitle}」\n\n${spec.intent}`,
-    );
-
-    const buildStepId = beginWorkerStepRow(
-      ctx,
-      spec.runId,
-      stepBuild,
-      existingBoard ? `正在构思并更新「${targetTitle}」` : `正在构思并编写「${targetTitle}」`,
-      'worker.skill.app',
-      `正在整理结构、配色与交互细节…`,
-      undefined,
-      `app:${spec.runId}:build`,
-    );
-    const htmlOutcome = await generateBoardHtmlDetailed({
-      gateway: ctx.gateway,
-      title: targetTitle,
-      purpose: `${spec.intent}${steerExtra}`,
-      ...(existingHtml !== undefined ? { existingHtml } : {}),
-      traceId: spec.traceId,
-      runId: spec.runId,
-    });
-    finishWorkerStepRow(
-      ctx,
-      spec.runId,
-      buildStepId,
-      stepBuild,
-      existingBoard ? `已更新「${targetTitle}」代码` : `已编写「${targetTitle}」代码`,
-      'worker.skill.app',
-      true,
-      `已完成「${targetTitle}」交互界面与逻辑编写。`,
-    );
-
-    if (ctx.abortSignal.aborted) {
-      return {
-        status: 'cancelled',
-        summary: '任务在制作中途已停下。',
-        artifacts: [],
-        acceptancePassed: false,
-      };
-    }
-
-    let candidateHtml = htmlOutcome.html;
-    const lateSteers = ctx.drainSteers();
-    if (lateSteers.length > 0) {
-      const steerNote = lateSteers.map((s) => s.instruction).join('；');
-      const steerStepId = beginWorkerStepRow(
-        ctx,
-        spec.runId,
-        stepSteer,
-        `正在调整：${steerNote.slice(0, 28)}`,
-        'worker.steer',
-        `补充要求：${steerNote}`,
-        undefined,
-        `app:${spec.runId}:steer`,
-      );
-      const refined = await generateBoardHtmlDetailed({
-        gateway: ctx.gateway,
-        title: targetTitle,
-        purpose: `${spec.intent}${steerExtra}\n补充要求：${steerNote}\n请保留已生成的结构与配色，在此基础上补全新增交互。`,
-        existingHtml: sanitizeBoardHtml(candidateHtml),
-        traceId: spec.traceId,
-        runId: spec.runId,
-      });
-      finishWorkerStepRow(
-        ctx,
-        spec.runId,
-        steerStepId,
-        stepSteer,
-        `已响应中途补充：${steerNote.slice(0, 28)}`,
-        'worker.steer',
-        true,
-        `已根据补充要求更新实现：\n\n> ${steerNote}`,
-      );
-      if (ctx.abortSignal.aborted) {
-        return {
-          status: 'cancelled',
-          summary: '任务在调整中途已停下。',
-          artifacts: [],
-          acceptancePassed: false,
-        };
+    let effectiveSpec = spec;
+    let existingHtmlPath: string | undefined;
+    if (existingBoard) {
+      const existingHtml = extractBoardHtmlFromConfig(existingBoard.config_json);
+      if (existingHtml) {
+        const htmlAbs = resolveSafeDataPath(
+          ctx.dataDir,
+          `${spec.workspaceSubdir}/apps/existing/index.html`,
+        ).absPath;
+        mkdirSync(dirname(htmlAbs), { recursive: true });
+        writeFileSync(htmlAbs, sanitizeBoardHtml(existingHtml), 'utf8');
+        existingHtmlPath = 'apps/existing/index.html';
       }
-      candidateHtml = refined.html;
-    }
-
-    const sanitized = sanitizeBoardHtml(candidateHtml);
-    const verifyStepId = beginWorkerStepRow(
-      ctx,
-      spec.runId,
-      stepVerify,
-      `正在核验「${targetTitle}」安全与交互`,
-      'worker.browser',
-      '正在执行沙箱安全策略与交互自检…',
-      undefined,
-      `app:${spec.runId}:verify`,
-    );
-    const verification = await verifyInteractiveAppHtml(sanitized, { runBrowserSmoke: true });
-    finishWorkerStepRow(
-      ctx,
-      spec.runId,
-      verifyStepId,
-      stepVerify,
-      verification.smokeTestedInBrowser ? '无头浏览器实测交互通过' : 'CSP 与语法自检通过',
-      'worker.browser',
-      verification.ok,
-      verification.ok
-        ? '已完成页面语法、事件绑定与沙箱隔离自检。'
-        : `自检发现异常：${verification.errors.join('; ')}`,
-    );
-
-    if (!verification.ok) {
-      const verifyError =
-        verification.errors.slice(0, 2).join('；') || '页面结构或交互自检没有通过';
-      const failureSummary = `这次没能把「${targetTitle}」做好：应用自检没有通过（${verifyError}）。我先停在这里，没有把未通过自检的应用放到桌前。`;
-      recordStableWorkerStepRow(
-        ctx,
-        spec.runId,
-        stepComplete,
-        '未能完成',
-        'worker.complete',
-        false,
-        `app:${spec.runId}:complete`,
-        failureSummary,
-      );
-      return {
-        status: 'failed',
-        summary: failureSummary,
-        artifacts: [],
-        acceptancePassed: false,
-        errorCode: 'ERR_INTERACTIVE_APP_INVALID',
-        errorMessage: verifyError,
+      effectiveSpec = {
+        ...spec,
+        metadata: {
+          ...(spec.metadata ?? {}),
+          existing_board_id: existingBoard.id,
+          existing_board_title: existingBoard.title,
+          ...(existingHtmlPath ? { existing_html_path: existingHtmlPath } : {}),
+        },
       };
     }
-
-    const deliverables: WorkerDeliverable[] = [];
-    if (ctx.deskBridge) {
-      const published = ctx.deskBridge.publishBoard({
-        ...(existingBoard ? { boardId: existingBoard.id } : {}),
-        runId: spec.runId,
-        title: targetTitle,
-        summary: '可交互应用，点击卡片即可打开使用。',
-        appMode: 'interactive',
-        html: sanitized,
-      });
-      deliverables.push({
-        path: `library/${published.boardId}.html`,
-        title: targetTitle,
-        artifactKind: 'html_preview',
-        mimeType: 'text/html',
-        bytes: Buffer.byteLength(sanitized, 'utf8'),
-        isBoard: true,
-        boardId: published.boardId,
-        libraryItemId: published.libraryItemId,
-      });
-      ctx.deskBridge.flushEvents();
-    }
-
-    const finalSummary = existingBoard
-      ? `已更新交互应用「${targetTitle}」。`
-      : `已做好交互应用「${targetTitle}」，并放上书签栏与收藏。`;
-    recordStableWorkerStepRow(
-      ctx,
-      spec.runId,
-      stepComplete,
-      '已完成',
-      'worker.complete',
-      true,
-      `app:${spec.runId}:complete`,
-      finalSummary,
-    );
-    recordCheckpointRow(ctx, spec.runId, 1, JSON.stringify({ title: targetTitle }), null);
-    return {
-      status: 'completed',
-      summary: finalSummary,
-      artifacts: deliverables,
-      acceptancePassed: true,
-    };
+    // Interactive apps run through the same generic Worker tool/acceptance loop as any other
+    // long-horizon build. No one-shot HTML pipeline or fallback template is used.
+    return this.executeGeneralReActLoop(effectiveSpec, ctx, { appMode: true });
   }
 
   private async executeGeneralReActLoop(
     spec: WorkerTaskSpec,
     ctx: WorkerExecutionContext,
+    options: { readonly appMode?: boolean | undefined } = {},
   ): Promise<WorkerRunResult> {
+    const workspaceDir = resolveSafeDataPath(ctx.dataDir, spec.workspaceSubdir).absPath;
     const priorTranscript = buildToolTranscript(ctx.db, spec.runId, {
       maxEntries: 12,
       maxChars: 5_000,
@@ -1003,6 +807,8 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
         sandboxClient: ctx.sandboxClient,
         sandboxImage: ctx.sandboxImage,
         mode: spec.acceptanceCriteria.length > 0 ? 'hard' : 'advisory',
+        ...(ctx.routineId ? { routineId: ctx.routineId } : {}),
+        ...(ctx.permissionMode ? { permissionMode: ctx.permissionMode } : {}),
       });
       for (const check of record.checks) {
         recordWorkerStepRow(
@@ -1033,8 +839,63 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       round: number,
       forceAcceptancePassed = true,
     ): Promise<WorkerRunResult> => {
+      if (options.appMode) {
+        const publishedApps = state.deliverables.filter((deliverable) => deliverable.isBoard);
+        if (!state.finishAccepted || publishedApps.length === 0) {
+          const failureSummary = state.finishAccepted
+            ? `任务未能完成：应用尚未通过验证并发布。`
+            : `任务未能完成：应用没有通过验证与发布，未生成可交付的最终应用。`;
+          recordWorkerStepRow(
+            ctx,
+            spec.runId,
+            stepIndex++,
+            '应用未通过验证',
+            'worker.complete',
+            false,
+            undefined,
+            failureSummary,
+          );
+          saveLoopState(ctx.db, spec.runId, { round, step_index: stepIndex });
+          return {
+            status: 'failed',
+            summary: failureSummary,
+            artifacts: [],
+            acceptancePassed: false,
+            errorCode: 'ERR_INTERACTIVE_APP_INVALID',
+            errorMessage: failureSummary,
+          };
+        }
+      }
       ensureCollectionDeliverablePublished(spec, ctx, state);
-      const record = await runAcceptanceGateChecks();
+      let record: AcceptanceResultRecord;
+      try {
+        record = await runAcceptanceGateChecks();
+      } catch (err) {
+        if (err instanceof AiloraError && err.code === 'ERR_APPROVAL_REQUIRED') {
+          const approvalRequest = err.details?.['approval_request'];
+          if (approvalRequest && typeof approvalRequest === 'object') {
+            const pending = approvalRequest as WorkerApprovalRequest;
+            ctx.onApprovalRequired?.(pending);
+            state.pendingApproval = pending;
+            saveLoopState(ctx.db, spec.runId, { round, step_index: stepIndex });
+            recordCheckpointRow(
+              ctx,
+              spec.runId,
+              stepIndex,
+              JSON.stringify({ round, awaiting: 'approval', approval_request: pending }),
+              'awaiting_approval',
+            );
+            return {
+              status: 'interrupted',
+              summary: `任务「${spec.title}」停在这里，等你确认：${pending.impact_summary}`,
+              artifacts: state.deliverables,
+              acceptancePassed: false,
+              interruption: { awaiting: 'approval', approval_request: pending },
+            };
+          }
+        }
+        throw err;
+      }
       const criteriaPresent = spec.acceptanceCriteria.length > 0;
       const acceptancePassed = criteriaPresent
         ? record.checks_run > 0
@@ -1061,9 +922,29 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       };
     };
 
+    const appSection = options.appMode
+      ? [
+          '',
+          '<interactive_app_skill version="2.0">',
+          'Build the requested interactive micro-app(s) with the generic workspace tools (write/edit/apply_patch/glob/grep/read) inside this task workspace:',
+          '- Write each app’s self-contained HTML under `apps/<deliverable_key>/index.html` (single app key: `app`). Pure inline CSS + JS; no external scripts/CDNs, no eval()/new Function()/Function()/string timers.',
+          '- Use window.ailoraBoard.storage.get/set/remove or updateState for persistence, wire button type="button" click + Enter keydown handlers (no native form submit), and build real interactive controls (add/toggle/delete, keyboard support, empty/loaded states).',
+          '- Before finishing, smoke-test every HTML file with `browser({ action: "smoke_test_html", html_path })` and fix any errors.',
+          '- Publish every app via ONE `finish({ summary, publish_boards: [{ deliverable_key, html_path, title, summary, app_mode: "interactive" }] })` call. For multiple apps, supply a distinct deliverable_key and HTML path per app; never merge multiple apps into one HTML file. Partial publish failures fail the finish call and must be fixed before retrying.',
+          ...(typeof spec.metadata?.['existing_html_path'] === 'string'
+            ? [
+                `This is an update to an existing app. Read \`${spec.metadata['existing_html_path']}\`, preserve its working state and visual identity, update it in place, and publish with deliverable_key "app" and title "${String(spec.metadata['existing_board_title'] ?? spec.title)}".`,
+              ]
+            : []),
+          '</interactive_app_skill>',
+        ]
+      : [];
+    const initialResumeSection = buildResumeContextSection(ctx.db, spec.runId);
     const introLines = [
       `Task Title: ${spec.title}`,
       `Goal / Intent: ${spec.intent}`,
+      ...appSection,
+      ...(initialResumeSection.trim() ? ['', initialResumeSection] : []),
       ...(spec.acceptanceCriteria.length > 0
         ? ['', 'Acceptance Criteria:', ...spec.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`)]
         : []),
@@ -1132,6 +1013,21 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
         );
         stepIndex += 1;
       }
+      // Between rounds, fold completed steps into a rolling summary/evidence index and
+      // retrieve relevant file/step excerpts so long-horizon context stays bounded yet grounded.
+      buildContextCompaction(ctx.db, spec.runId);
+      if (round > 0) {
+        const resumeSection = buildResumeContextSection(ctx.db, spec.runId);
+        if (resumeSection.trim()) prefaces.push(resumeSection);
+        const retrievalQuery = [spec.title, ...steers.map((s) => s.instruction)]
+          .join(' ')
+          .slice(0, 300);
+        const retrieved = retrieveRelevantContext(ctx.db, spec.runId, retrievalQuery, {
+          limit: 4,
+          workspaceDir,
+        });
+        if (retrieved.promptSection.trim()) prefaces.push(retrieved.promptSection);
+      }
       if (prefaces.length > 0) {
         messages.push({ role: 'user', content: prefaces.join('\n\n') });
       } else if (messages[messages.length - 1]?.role !== 'user') {
@@ -1150,8 +1046,12 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       const skillCatalogSection = formatSkillCatalogPrompt(
         discoverSkillCatalog(ctx.dataDir, ctx.db),
       );
+      const appSystemSection = options.appMode
+        ? 'INTERACTIVE APP SKILL: Write apps/<deliverable_key>/index.html using generic file tools, smoke-test via browser(action="smoke_test_html"), and publish all verified apps with finish.publish_boards[]. Never use eval/Function or external scripts, and never merge multiple apps into one HTML file.'
+        : '';
       const effectiveSystemPrompt = [
         BUILTIN_WORKER_SYSTEM_PREFIX,
+        appSystemSection,
         repoMapSection,
         skillCatalogSection,
       ]
@@ -1224,8 +1124,9 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       }
 
       // If no steers arrived and model produced final natural text without calling finish,
-      // exit cleanly after prompting once unless finish is still needed.
-      if (ctx.drainSteers().length === 0 && round >= 1 && gen.text.trim()) {
+      // exit cleanly after prompting once unless finish is still needed. Interactive app
+      // tasks always require an explicit accepted finish with a verified published app.
+      if (!options.appMode && ctx.drainSteers().length === 0 && round >= 1 && gen.text.trim()) {
         return complete(gen.text.trim(), round, state.deliverables.length > 0);
       }
     }

@@ -1,17 +1,6 @@
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
-import { promisify } from 'node:util';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 import {
@@ -24,7 +13,6 @@ import {
   guessMimeType,
   isBlockedFsPath,
   prepareSandboxWorkspaceDir,
-  relaxSandboxWorkspacePath,
   resolveSafeDataPath,
   sandboxShellCommand,
 } from '../config/workspace-fs.js';
@@ -46,14 +34,26 @@ import {
   saveReadHashes,
   sha256Hex,
 } from './run-state.js';
-import { readSkillFullText, saveCustomSkillPlaybook } from './skill-catalog.js';
+import {
+  assertWorkerSkillAuthorized,
+  readSkillForWorker,
+  saveSkillForWorker,
+  type SkillAccessScope,
+} from './skill-catalog.js';
 import { spillLargeToolOutput } from './tool-contracts.js';
+import { detectWorkspaceToolchain } from './acceptance.js';
+import { atomicWriteUtf8, verifyReadHash, writeFilesAtomically } from './file-ops.js';
+import { runUnifiedGitAction } from './git-tool.js';
+import { searchWorkspace } from './search-engine.js';
+import {
+  createWorkspaceSnapshot,
+  diffWorkspaceSnapshot,
+  findPreMutationSnapshot,
+  restoreWorkspaceSnapshot,
+} from './workspace-snapshots.js';
 import { sanitizeBoardHtml, verifyInteractiveAppHtml } from './skills/interactive-app.js';
 
-const execFileAsync = promisify(execFile);
 const SKIP_WALK_DIRS = new Set(['node_modules', '.git', 'dist', 'vault', 'logs']);
-const SENSITIVE_ENV_KEY_RE =
-  /(?:KEY|TOKEN|SECRET|PASS|CREDENTIAL|AUTH|COOKIE|PRIVATE|DATABASE|MASTER)/i;
 
 export interface ApplyPatchHunk {
   readonly target: string;
@@ -267,70 +267,111 @@ export function computeWorkspaceTextStats(rawText: string): WorkspaceTextStats {
   };
 }
 
+function assertRealPathInsideWorkspace(absPath: string, workspaceRootAbs: string): void {
+  const rootReal = existsSync(workspaceRootAbs)
+    ? realpathSync(workspaceRootAbs)
+    : resolve(workspaceRootAbs);
+  let probe = absPath;
+  while (!existsSync(probe)) {
+    const parent = dirname(probe);
+    if (parent === probe) break;
+    probe = parent;
+  }
+  if (!existsSync(probe)) {
+    throw new AiloraError(
+      'ERR_AUTH_FORBIDDEN',
+      'Worker file path escapes the current task workspace.',
+    );
+  }
+  const probeReal = realpathSync(probe);
+  const tail = relative(probe, absPath);
+  const resolvedReal = resolve(probeReal, tail);
+  const rel = relative(rootReal, resolvedReal).replace(/\\/g, '/');
+  if (
+    !rel ||
+    rel === '.' ||
+    rel.startsWith('..') ||
+    isAbsolute(rel) ||
+    rel.split('/').includes('..')
+  ) {
+    throw new AiloraError(
+      'ERR_AUTH_FORBIDDEN',
+      'Worker file access is limited to the current task workspace (symlink/junction escape is forbidden).',
+    );
+  }
+}
+
+/**
+ * Resolves worker file paths strictly inside the current task workspace. Workers cannot
+ * address other runs, `memory/`, `notes/`, or `library/` through path prefixes; Collection
+ * items are exposed only through the explicit read-only `read_library` tool.
+ */
 export function resolveWorkerFile(
   dataDir: string,
   workspaceSubdir: string,
   rawPath: string,
   options: { readonly access?: 'read' | 'write' } = {},
 ): { readonly absPath: string; readonly relPosix: string } {
-  const access = options.access ?? 'read';
+  void options;
   const workspaceRoot = resolveSafeDataPath(dataDir, workspaceSubdir);
-  const requireInWorkspace = (
-    candidate: { readonly absPath: string; readonly relPosix: string },
-    message: string,
-  ) => {
-    const rel = relative(workspaceRoot.absPath, candidate.absPath).replace(/\\/g, '/');
-    if (!rel || rel.startsWith('..') || rel.split('/').includes('..')) {
-      throw new AiloraError('ERR_AUTH_FORBIDDEN', message);
-    }
-    return candidate;
-  };
-  const trimmed = rawPath.replace(/\\/g, '/').replace(/^\/+/, '');
-  if (!trimmed || trimmed === '.') {
-    return workspaceRoot;
+  const rawClean = rawPath.replace(/\\/g, '/').trim();
+  if (isAbsolute(rawPath) || /^[a-zA-Z]:/.test(rawClean)) {
+    throw new AiloraError('ERR_AUTH_FORBIDDEN', 'Worker file paths must be workspace-relative.');
   }
-  if (trimmed.startsWith('tasks/')) {
-    return requireInWorkspace(
-      resolveSafeDataPath(dataDir, trimmed),
+  if (rawClean.split('/').includes('..')) {
+    throw new AiloraError(
+      'ERR_AUTH_FORBIDDEN',
+      'Worker file paths must not traverse outside the task workspace.',
+    );
+  }
+  const trimmed = rawClean.replace(/^\.\//, '').replace(/^\/+/, '');
+  if (!trimmed || trimmed === '.') {
+    throw new AiloraError('ERR_AUTH_FORBIDDEN', 'A concrete file path is required.');
+  }
+  if (trimmed.includes(':')) {
+    throw new AiloraError(
+      'ERR_AUTH_FORBIDDEN',
+      'Worker file paths must be plain relative paths without drive or stream separators.',
+    );
+  }
+  const trimmedLower = trimmed.toLowerCase();
+  if (trimmedLower.startsWith('tasks/') || trimmedLower.includes('/tasks/')) {
+    throw new AiloraError(
+      'ERR_AUTH_FORBIDDEN',
       'Worker file access is limited to the current task workspace (cross-task paths are forbidden).',
     );
   }
-  if (trimmed.startsWith('library/')) {
-    if (access === 'write') {
-      throw new AiloraError(
-        'ERR_AUTH_FORBIDDEN',
-        'Worker writes are limited to the current task workspace; publish deliverables through finish or publish_to_collection.',
-      );
-    }
-    return resolveSafeDataPath(dataDir, trimmed);
-  }
-  if (trimmed.startsWith('memory/') || trimmed.startsWith('notes/')) {
+  if (
+    trimmedLower.startsWith('library/') ||
+    trimmedLower.includes('/library/') ||
+    trimmedLower === 'library'
+  ) {
     throw new AiloraError(
       'ERR_AUTH_FORBIDDEN',
-      'Worker file tools cannot access memory/ or notes/ directly; use the task workspace or read-only library.',
+      'Workers cannot access library/ via file paths; use read_library with a library item id.',
     );
   }
-  return requireInWorkspace(
-    resolveSafeDataPath(dataDir, `${workspaceSubdir}/${trimmed}`),
-    'Worker file path escapes the current task workspace.',
-  );
-}
-
-function atomicWriteUtf8(absPath: string, content: string, sharedWorkspaceRoot?: string): void {
-  mkdirSync(dirname(absPath), { recursive: true });
-  const tmpPath = `${absPath}.tmp-${randomUUID().slice(0, 6)}`;
-  writeFileSync(tmpPath, content, 'utf8');
-  if (sharedWorkspaceRoot) {
-    try {
-      chmodSync(tmpPath, 0o666);
-    } catch {
-      // Non-POSIX platforms ignore mode bits.
-    }
+  if (
+    trimmedLower.startsWith('memory/') ||
+    trimmedLower.startsWith('notes/') ||
+    trimmedLower.includes('/memory/') ||
+    trimmedLower.includes('/notes/')
+  ) {
+    throw new AiloraError(
+      'ERR_AUTH_FORBIDDEN',
+      'Worker file tools cannot access memory/ or notes/ directly.',
+    );
   }
-  renameSync(tmpPath, absPath);
-  if (sharedWorkspaceRoot) {
-    relaxSandboxWorkspacePath(dirname(absPath), sharedWorkspaceRoot);
+  const candidate = resolveSafeDataPath(dataDir, `${workspaceSubdir}/${trimmed}`);
+  const rel = relative(workspaceRoot.absPath, candidate.absPath).replace(/\\/g, '/');
+  if (!rel || rel.startsWith('..') || isAbsolute(rel) || rel.split('/').includes('..')) {
+    throw new AiloraError(
+      'ERR_AUTH_FORBIDDEN',
+      'Worker file path escapes the current task workspace.',
+    );
   }
+  assertRealPathInsideWorkspace(candidate.absPath, workspaceRoot.absPath);
+  return candidate;
 }
 
 function globToRegExp(pattern: string): RegExp {
@@ -378,16 +419,6 @@ function walkSafeFiles(rootDir: string, startSubdir: string, limit = 400): strin
     visit(base.absPath, base.relPosix.replace(/^\//, ''));
   }
   return results;
-}
-
-function buildScrubbedEnv(): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (v === undefined || SENSITIVE_ENV_KEY_RE.test(k)) continue;
-    env[k] = v;
-  }
-  env['CI'] = '1';
-  return env;
 }
 
 function isPrivateOrLocalHostname(urlStr: string): boolean {
@@ -678,36 +709,6 @@ function resolveWorkspaceFileStrict(
   return { ok: true, absPath: resolved.absPath, relToWorkspace: rel, relPosix: resolved.relPosix };
 }
 
-async function runGitCommand(
-  cwd: string,
-  args: readonly string[],
-  timeoutMs = 15_000,
-): Promise<
-  | { readonly ok: true; readonly stdout: string; readonly stderr: string }
-  | { readonly ok: false; readonly error: string; readonly stdout: string; readonly stderr: string }
-> {
-  try {
-    const res = await execFileAsync('git', ['-C', cwd, ...args], {
-      cwd,
-      timeout: timeoutMs,
-      maxBuffer: 2 * 1024 * 1024,
-      env: { ...buildScrubbedEnv(), GIT_TERMINAL_PROMPT: '0' },
-    });
-    return { ok: true, stdout: res.stdout, stderr: res.stderr };
-  } catch (err) {
-    const errObj = err as {
-      stdout?: string;
-      stderr?: string;
-      message?: string;
-      code?: number | string;
-    };
-    const stdout = typeof errObj.stdout === 'string' ? errObj.stdout : '';
-    const stderr = typeof errObj.stderr === 'string' ? errObj.stderr : '';
-    const detail = stderr.trim() || errObj.message || 'git command failed';
-    return { ok: false, error: detail, stdout, stderr };
-  }
-}
-
 export interface WorkerToolsSessionState {
   readonly readHashes: Map<string, string>;
   readonly writtenPaths: Set<string>;
@@ -715,11 +716,12 @@ export interface WorkerToolsSessionState {
   finishSummary: string | null;
   finishAccepted: boolean;
   pendingApproval: WorkerApprovalRequest | null;
+  activeSkillScope: SkillAccessScope | null;
 }
 
 /**
  * Constructs Ailora's canonical built-in worker toolset: workspace file tools,
- * structured code tools (`git_status` / `git_diff` / `apply_patch`), sandbox shell,
+ * structured code tools (unified `git` / `apply_patch` / snapshots), sandbox shell,
  * web/MCP/browser tools, plan/steering coordination and `finish`.
  */
 export function createBuiltinWorkerTools(
@@ -735,6 +737,33 @@ export function createBuiltinWorkerTools(
     finishSummary: null,
     finishAccepted: false,
     pendingApproval: null,
+    activeSkillScope: null,
+  };
+
+  const ensurePreMutationSnapshot = (): void => {
+    try {
+      if (findPreMutationSnapshot(ctx.db, spec.runId)) return;
+      createWorkspaceSnapshot({
+        db: ctx.db,
+        dataDir: ctx.dataDir,
+        workspaceSubdir: spec.workspaceSubdir,
+        runId: spec.runId,
+        label: 'pre-mutation',
+      });
+    } catch {
+      // Snapshotting is best-effort; explicit workspace_checkpoint remains available.
+    }
+  };
+
+  const checkActiveSkill = (toolName: string, egressHost?: string): string | null => {
+    const scope = state.activeSkillScope;
+    if (!scope) return null;
+    try {
+      assertWorkerSkillAuthorized(scope, toolName, egressHost);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : `Skill scope denied tool "${toolName}".`;
+    }
   };
 
   const authorizer = new ActionAuthorizer({
@@ -869,41 +898,119 @@ export function createBuiltinWorkerTools(
     });
   };
 
+  const runSandboxToolCommand = async (input: {
+    readonly toolName: string;
+    readonly capability: string;
+    readonly use_case: string;
+    readonly command: string;
+    readonly timeoutMs: number;
+    readonly impactSummary: string;
+    readonly stepName: string;
+    readonly approval_id?: string | undefined;
+    readonly env_safe?: Record<string, string> | undefined;
+    readonly network_profile?: 'none' | 'package' | undefined;
+    readonly package_cache?: boolean | undefined;
+    readonly memoryMb?: number | undefined;
+  }): Promise<Record<string, unknown>> => {
+    if (!ctx.sandboxClient) {
+      return {
+        ok: false,
+        unavailable: true,
+        error: 'No isolated sandbox is attached on this desk.',
+      };
+    }
+    const sid = startStep(
+      input.stepName,
+      input.capability,
+      `正在隔离沙箱中执行：\`${input.command.slice(0, 240)}\``,
+      { command: input.command },
+    );
+    try {
+      ensurePreMutationSnapshot();
+      const job = await ctx.sandboxClient.execJob(
+        {
+          job_id: `${input.toolName.slice(0, 8)}_${randomUUID().slice(0, 12)}`,
+          run_id: spec.runId,
+          image: ctx.sandboxImage ?? DEFAULT_SANDBOX_IMAGE,
+          command: sandboxShellCommand(input.command),
+          env_safe: input.env_safe ?? {},
+          timeout_ms: input.timeoutMs,
+          memory_mb: input.memoryMb ?? 512,
+          cpus: 1,
+          pids_limit: 128,
+          workspace_subdir: spec.workspaceSubdir,
+          ...(input.network_profile ? { network_profile: input.network_profile } : {}),
+          ...(input.package_cache ? { package_cache: true } : {}),
+        },
+        {
+          use_case: input.use_case,
+          ...(input.approval_id ? { approval_id: input.approval_id } : {}),
+          ...(ctx.routineId ? { routine_id: ctx.routineId } : {}),
+          ...(ctx.permissionMode ? { permission_mode: ctx.permissionMode } : {}),
+          risk_tier: 'medium',
+          impact_summary: input.impactSummary,
+          script_preview: input.command.slice(0, 900),
+          actor: 'worker:builtin',
+        },
+      );
+      const combined = [job.stdout, job.stderr].filter(Boolean).join('\n');
+      const budgeted = spillLargeToolOutput({
+        dataDir: ctx.dataDir,
+        runId: spec.runId,
+        toolName: input.toolName,
+        content: combined,
+      });
+      const ok = job.exit_code === 0 && !job.timed_out && !job.oom_killed;
+      endStep(
+        sid,
+        input.stepName,
+        input.capability,
+        ok,
+        `退出码：${job.exit_code}${job.timed_out ? '（超时）' : ''}${job.oom_killed ? '（内存超限）' : ''}\n\n\`\`\`\n${budgeted.text.slice(0, 1400)}\n\`\`\``,
+        { exitCode: job.exit_code, timedOut: job.timed_out, oomKilled: job.oom_killed },
+        { command: input.command.slice(0, 120) },
+      );
+      return {
+        ok,
+        exit_code: job.exit_code,
+        timed_out: job.timed_out,
+        oom_killed: job.oom_killed,
+        output: budgeted.text,
+        ...(budgeted.spillRelPath ? { spill_path: budgeted.spillRelPath } : {}),
+        duration_ms: job.duration_ms,
+      };
+    } catch (err) {
+      if (err instanceof AiloraError && err.code === 'ERR_APPROVAL_REQUIRED') {
+        const approvalRequest = err.details?.['approval_request'];
+        if (approvalRequest && typeof approvalRequest === 'object') {
+          endStep(
+            sid,
+            `等待确认：${input.stepName}`,
+            input.capability,
+            false,
+            '等待你确认后继续在隔离沙箱中执行。',
+            { approval_state: 'pending' },
+            { command: input.command.slice(0, 120) },
+          );
+          return suspendForApproval(approvalRequest as WorkerApprovalRequest);
+        }
+      }
+      const msg = err instanceof Error ? err.message : 'Sandbox command failed';
+      endStep(sid, input.stepName, input.capability, false, `执行异常：${msg}`, {}, {});
+      return { ok: false, error: msg };
+    }
+  };
+
   const tools: ToolSet = {
     read: tool({
       description:
-        'Read a file inside task workspace or library with optional 1-based line range. Returns deterministic whole-file `stats` (chars, non_whitespace_chars, cjk_chars, words, lines, paragraphs) so length/paragraph checks never require shell scripts.',
+        'Read a file inside the current task workspace with optional 1-based line range. Returns deterministic whole-file `stats` (chars, non_whitespace_chars, cjk_chars, words, lines, paragraphs) so length/paragraph checks never require shell scripts.',
       inputSchema: z.object({
         path: z.string().min(1),
         start_line: z.number().int().min(1).optional(),
         end_line: z.number().int().min(1).optional(),
       }),
       execute: async ({ path, start_line, end_line }) => {
-        if (path.trim().toLowerCase().startsWith('skill:')) {
-          const slug = path.trim().slice('skill:'.length).trim();
-          const skillRes = readSkillFullText(ctx.dataDir, slug, ctx.db);
-          if (!skillRes.ok || !skillRes.content || !skillRes.entry) {
-            return { ok: false, error: skillRes.error ?? `Skill "${slug}" not found.` };
-          }
-          const sSid = startStep(
-            `查阅方法：${skillRes.entry.name}`,
-            'worker.read',
-            `读取 \`skill:${slug}\``,
-          );
-          endStep(
-            sSid,
-            `查阅方法：${skillRes.entry.name}`,
-            'worker.read',
-            true,
-            `已载入 \`${slug}\` 指引。`,
-          );
-          return {
-            ok: true,
-            path: `skill:${slug}`,
-            source: skillRes.entry.source,
-            content: skillRes.content,
-          };
-        }
         const sid = startStep(`正在读取 ${path}`, 'worker.read', `目标路径：\`${path}\``, { path });
         let resolved: ReturnType<typeof resolveWorkerFile>;
         try {
@@ -985,9 +1092,225 @@ export function createBuiltinWorkerTools(
       },
     }),
 
+    read_library: tool({
+      description:
+        'Read a Collection (library) item explicitly by its library item id. Read-only; returns metadata plus bounded text content and source URI. Workers cannot access this directory through file paths.',
+      inputSchema: z.object({
+        item_id: z.string().min(1).max(128),
+        max_chars: z.number().int().min(200).max(120_000).default(24_000),
+      }),
+      execute: async ({ item_id, max_chars }) => {
+        const row = ctx.db
+          .prepare(
+            `SELECT id, title, artifact_kind, mime_type, storage_path, bytes, source_run_id, created_at
+             FROM library_items WHERE id = ? AND deleted_at IS NULL`,
+          )
+          .get(item_id) as
+          | {
+              id: string;
+              title: string;
+              artifact_kind: string;
+              mime_type: string;
+              storage_path: string;
+              bytes: number;
+              source_run_id: string | null;
+              created_at: string;
+            }
+          | undefined;
+        if (!row) return { ok: false, error: `Library item "${item_id}" not found.` };
+        const sid = startStep(
+          `正在查阅收藏：${row.title}`,
+          'worker.read_library',
+          `读取收藏条目 \`${item_id}\`。`,
+        );
+        const mime = row.mime_type.toLowerCase();
+        const isText =
+          mime.startsWith('text/') ||
+          mime.includes('json') ||
+          mime.includes('javascript') ||
+          mime.includes('xml') ||
+          row.artifact_kind === 'markdown' ||
+          row.artifact_kind === 'table' ||
+          row.artifact_kind === 'code_diff';
+        if (!isText) {
+          endStep(
+            sid,
+            `查阅收藏：${row.title}`,
+            'worker.read_library',
+            true,
+            `收藏条目 \`${row.title}\` 是非文本内容（${row.mime_type}，${row.bytes} 字节）。`,
+            { item_id },
+            { item_id },
+          );
+          return {
+            ok: true,
+            item_id: row.id,
+            title: row.title,
+            artifact_kind: row.artifact_kind,
+            mime_type: row.mime_type,
+            bytes: row.bytes,
+            source_uri: `library://${row.id}`,
+            created_at: row.created_at,
+          };
+        }
+        try {
+          const safe = resolveSafeDataPath(ctx.dataDir, row.storage_path);
+          if (!existsSync(safe.absPath) || !statSync(safe.absPath).isFile()) {
+            endStep(
+              sid,
+              `查阅收藏：${row.title}`,
+              'worker.read_library',
+              false,
+              '收藏文件缺失。',
+              { item_id },
+              { item_id },
+            );
+            return { ok: false, error: `Library item "${item_id}" file is missing.` };
+          }
+          const raw = readFileSync(safe.absPath, 'utf8');
+          const content = raw.slice(0, max_chars);
+          endStep(
+            sid,
+            `查阅收藏：${row.title}`,
+            'worker.read_library',
+            true,
+            `已读取收藏条目 \`${row.title}\`。`,
+            { item_id, truncated: raw.length > content.length },
+            { item_id },
+          );
+          return {
+            ok: true,
+            item_id: row.id,
+            title: row.title,
+            artifact_kind: row.artifact_kind,
+            mime_type: row.mime_type,
+            bytes: row.bytes,
+            source_uri: `library://${row.id}`,
+            created_at: row.created_at,
+            truncated: raw.length > content.length,
+            content,
+          };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Unable to read library item.';
+          endStep(
+            sid,
+            `查阅收藏：${row.title}`,
+            'worker.read_library',
+            false,
+            msg,
+            { item_id },
+            { item_id },
+          );
+          return { ok: false, error: msg };
+        }
+      },
+    }),
+
+    read_skill: tool({
+      description:
+        'Read a learned or system playbook (SKILL.md) by slug. By default activates that skill scope for subsequent tool calls and egress, enforcing its declared allowed_tools and egress_domains.',
+      inputSchema: z.object({
+        slug: z.string().min(2).max(48),
+        activate: z.boolean().default(true),
+      }),
+      execute: async ({ slug, activate }) => {
+        const res = readSkillForWorker({
+          dataDir: ctx.dataDir,
+          slug,
+          db: ctx.db,
+        });
+        if (!res.ok || !res.entry || !res.content) {
+          return { ok: false, error: res.error ?? `Skill "${slug}" not found.` };
+        }
+        if (activate !== false && res.scope) state.activeSkillScope = res.scope;
+        const sid = startStep(
+          `查阅方法：${res.entry.name}`,
+          'worker.read_skill',
+          `读取 \`${slug}\``,
+        );
+        endStep(
+          sid,
+          `查阅方法：${res.entry.name}`,
+          'worker.read_skill',
+          true,
+          `已载入 \`${slug}\` 指引。`,
+        );
+        return {
+          ok: true,
+          slug,
+          name: res.entry.name,
+          source: res.entry.source,
+          content: res.content,
+          activated: activate !== false && Boolean(res.scope),
+          ...(res.scope
+            ? {
+                scope: {
+                  allowed_tools: res.scope.allowed_tools,
+                  egress_domains: res.scope.egress_domains,
+                  verified: res.scope.verified,
+                },
+              }
+            : {}),
+        };
+      },
+    }),
+
+    save_skill: tool({
+      description:
+        'Persist a reusable workflow as a custom skill playbook. Static vetting runs before saving: explicit allowed_tools (no wildcards) and optional egress_domains are pinned in manifest.json and enforced when the skill is activated.',
+      inputSchema: z.object({
+        slug: z.string().min(2).max(48),
+        name: z.string().min(1).max(80),
+        description: z.string().min(1).max(300),
+        instructions_md: z.string().min(1).max(100_000),
+        allowed_tools: z.array(z.string().min(1).max(64)).min(1).max(64).optional(),
+        egress_domains: z.array(z.string().min(1).max(255)).max(32).optional(),
+      }),
+      execute: async ({
+        slug,
+        name,
+        description,
+        instructions_md,
+        allowed_tools,
+        egress_domains,
+      }) => {
+        const saved = saveSkillForWorker({
+          dataDir: ctx.dataDir,
+          db: ctx.db,
+          slug,
+          name,
+          description,
+          instructionsMd: instructions_md,
+          ...(allowed_tools ? { allowedTools: allowed_tools } : {}),
+          ...(egress_domains ? { egressDomains: egress_domains } : {}),
+        });
+        if (!saved.ok || !saved.entry) {
+          return { ok: false, error: saved.error ?? 'Failed to save skill playbook.' };
+        }
+        const sid = startStep(
+          `沉淀工作手则：${saved.entry.slug}`,
+          'worker.save_skill',
+          `保存至 \`custom-skills/${saved.entry.slug}/SKILL.md\``,
+        );
+        endStep(
+          sid,
+          `沉淀工作手则：${saved.entry.slug}`,
+          'worker.save_skill',
+          true,
+          `已存入自定工作手则 \`${saved.entry.slug}\`。`,
+        );
+        return {
+          ok: true,
+          slug: saved.entry.slug,
+          path: `custom-skills/${saved.entry.slug}/SKILL.md`,
+          manifest: saved.manifest,
+        };
+      },
+    }),
+
     write: tool({
       description:
-        'Write or overwrite a file atomically inside the task workspace or deliverables. Existing files require a prior read unless `expected_hash` matches the current disk hash or `overwrite: true` is explicit.',
+        'Write or overwrite a file atomically inside the task workspace. Existing files require a prior read unless `expected_hash` matches the current disk hash or `overwrite: true` is explicit.',
       inputSchema: z.object({
         path: z.string().min(1),
         content: z.string(),
@@ -1006,33 +1329,6 @@ export function createBuiltinWorkerTools(
         overwrite,
         idempotency_key,
       }) => {
-        if (path.trim().toLowerCase().startsWith('skill:')) {
-          const slug = path.trim().slice('skill:'.length).trim();
-          const saved = saveCustomSkillPlaybook({
-            dataDir: ctx.dataDir,
-            slug,
-            name: artifact_title ?? slug,
-            description: (artifact_title ?? slug).slice(0, 140),
-            instructionsMd: content,
-            db: ctx.db,
-          });
-          if (!saved.ok) {
-            return { ok: false, error: saved.error ?? 'Failed to save skill playbook.' };
-          }
-          const sSid = startStep(
-            `沉淀工作手则：${slug}`,
-            'worker.write',
-            `已保存至 \`custom-skills/${slug}/SKILL.md\``,
-          );
-          endStep(
-            sSid,
-            `沉淀工作手则：${slug}`,
-            'worker.write',
-            true,
-            `已存入自定工作手则 \`${slug}\`。`,
-          );
-          return { ok: true, path: `skill:${slug}`, saved: true };
-        }
         let resolved: ReturnType<typeof resolveWorkerFile>;
         try {
           resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, path, {
@@ -1059,54 +1355,28 @@ export function createBuiltinWorkerTools(
         if (existsSync(resolved.absPath) && statSync(resolved.absPath).isFile()) {
           const priorHash = state.readHashes.get(resolved.relPosix);
           const diskHash = sha256Hex(readFileSync(resolved.absPath, 'utf8'));
-          const expectedMatches = Boolean(expected_hash && expected_hash === diskHash);
-          if (expected_hash && !expectedMatches) {
+          const guard = verifyReadHash({
+            relPath: resolved.relPosix,
+            actualHash: diskHash,
+            priorHash,
+            expectedHash: expected_hash,
+            mode: 'overwrite',
+            allowOverwrite: overwrite === true,
+          });
+          if (!guard.ok) {
             endStep(
               sid,
               `写入 ${path}`,
               'worker.write',
               false,
-              `expected_hash 与 \`${resolved.relPosix}\` 当前内容不一致，已中止写入。`,
-              { path, stale: true },
-              { path, stale: true },
+              guard.detailMd,
+              { path, [guard.kind]: true },
+              { path, [guard.kind]: true },
             );
-            return {
-              ok: false,
-              error: `expected_hash mismatch on "${resolved.relPosix}". Re-read the latest file before overwriting.`,
-            };
-          }
-          if (priorHash !== undefined && priorHash !== diskHash && !expectedMatches) {
-            endStep(
-              sid,
-              `写入 ${path}`,
-              'worker.write',
-              false,
-              `文件内容已更新（与上次读取不一致），请先重新 \`read\` 最新版再写入。`,
-              { path, stale: true },
-              { path, stale: true },
-            );
-            return {
-              ok: false,
-              error: `Stale-read guard: "${resolved.relPosix}" changed on disk since you last read it. Re-read the latest file before overwriting.`,
-            };
-          }
-          const readable = priorHash !== undefined && priorHash === diskHash;
-          if (!readable && !expectedMatches && overwrite !== true) {
-            endStep(
-              sid,
-              `写入 ${path}`,
-              'worker.write',
-              false,
-              `安全防误写：请先用 \`read\` 读取 \`${resolved.relPosix}\` 最新内容，再决定覆写（或提供匹配的 expected_hash / explicit overwrite）。`,
-              { path, unread: true },
-              { path, unread: true },
-            );
-            return {
-              ok: false,
-              error: `Read-before-overwrite guard: "${resolved.relPosix}" already exists. Read it with \`read\` first before overwriting.`,
-            };
+            return { ok: false, error: guard.error };
           }
         }
+        ensurePreMutationSnapshot();
         atomicWriteUtf8(resolved.absPath, content, workspaceDir);
         state.readHashes.set(resolved.relPosix, newHash);
         state.writtenPaths.add(resolved.relPosix);
@@ -1234,51 +1504,24 @@ export function createBuiltinWorkerTools(
         const originalText = readFileSync(resolved.absPath, 'utf8');
         const actualHash = sha256Hex(originalText);
         const priorHash = state.readHashes.get(resolved.relPosix);
-        const expectedMatches = Boolean(expected_hash && expected_hash === actualHash);
-        if (expected_hash && !expectedMatches) {
+        const guard = verifyReadHash({
+          relPath: resolved.relPosix,
+          actualHash,
+          priorHash,
+          expectedHash: expected_hash,
+          mode: 'edit',
+        });
+        if (!guard.ok) {
           endStep(
             sid,
             `编辑 ${path}`,
             'worker.edit',
             false,
-            `文件内容已发生变化，已中止覆写以确保安全。`,
-            { path, stale: true },
-            { path, stale: true },
+            guard.detailMd,
+            { path, [guard.kind]: true },
+            { path, [guard.kind]: true },
           );
-          return {
-            ok: false,
-            error: `Content hash mismatch on ${resolved.relPosix}. Read latest file before editing.`,
-          };
-        }
-        if (!priorHash && !expectedMatches) {
-          endStep(
-            sid,
-            `编辑 ${path}`,
-            'worker.edit',
-            false,
-            `安全防误写：请先用 \`read\` 查看 \`${resolved.relPosix}\` 最新内容，再执行局部修订。`,
-            { path, unread: true },
-            { path, unread: true },
-          );
-          return {
-            ok: false,
-            error: `Read-before-edit guard: "${resolved.relPosix}" has not been read in this task yet. Read the latest file first.`,
-          };
-        }
-        if (priorHash && priorHash !== actualHash) {
-          endStep(
-            sid,
-            `编辑 ${path}`,
-            'worker.edit',
-            false,
-            `文件内容已发生变化，已中止覆写以确保安全。`,
-            { path, stale: true },
-            { path, stale: true },
-          );
-          return {
-            ok: false,
-            error: `Content hash mismatch on ${resolved.relPosix}. Read latest file before editing.`,
-          };
+          return { ok: false, error: guard.error };
         }
 
         // Preflight & apply in memory first; roll back cleanly if any hunk fails
@@ -1304,10 +1547,12 @@ export function createBuiltinWorkerTools(
           tiersUsed.push(applied.result.matchTier);
         }
 
-        try {
-          atomicWriteUtf8(resolved.absPath, working, workspaceDir);
-        } catch (err) {
-          atomicWriteUtf8(resolved.absPath, originalText, workspaceDir);
+        ensurePreMutationSnapshot();
+        const editWrite = writeFilesAtomically(
+          [{ absPath: resolved.absPath, nextText: working, originalText }],
+          workspaceDir,
+        );
+        if (!editWrite.ok) {
           endStep(
             sid,
             `编辑 ${path}`,
@@ -1317,10 +1562,7 @@ export function createBuiltinWorkerTools(
             { path },
             { path },
           );
-          return {
-            ok: false,
-            error: err instanceof Error ? err.message : 'Atomic write failed; rolled back.',
-          };
+          return { ok: false, error: editWrite.error };
         }
 
         const newHash = sha256Hex(working);
@@ -1358,117 +1600,377 @@ export function createBuiltinWorkerTools(
       },
     }),
 
-    git_status: tool({
+    github: tool({
       description:
-        'Inspect the task workspace git branch and working tree status (read-only). Returns branch, clean flag and changed/untracked paths.',
-      inputSchema: z.object({}),
-      execute: async () => {
-        const sid = startStep('正在查看仓库状态', 'worker.git_status', '读取 git 状态…');
-        const res = await runGitCommand(workspaceDir, ['status', '--porcelain=v1', '-b']);
-        if (!res.ok) {
+        'Run GitHub repository operations through the typed host connector: create_branch, create_pull_request or push_files. High-risk writes always require an explicit github approval grant.',
+      inputSchema: z.object({
+        action: z.enum(['create_branch', 'create_pull_request', 'push_files']),
+        owner: z.string().min(1).max(100),
+        repo: z.string().min(1).max(100),
+        credential_handle: z.string().min(1).max(200),
+        approval_id: z.string().optional(),
+        branch: z.string().max(200).optional(),
+        from_branch: z.string().max(200).optional(),
+        from_sha: z.string().max(40).optional(),
+        base_branch: z.string().max(200).optional(),
+        create_branch_if_missing: z.boolean().default(false),
+        title: z.string().max(256).optional(),
+        head: z.string().max(200).optional(),
+        base: z.string().max(200).optional(),
+        body: z.string().max(65_536).optional(),
+        draft: z.boolean().default(false),
+        message: z.string().max(2000).optional(),
+        files: z
+          .array(
+            z.object({
+              path: z.string().min(1).max(500),
+              content: z.string().max(3_000_000),
+              encoding: z.enum(['utf8', 'base64']).optional(),
+            }),
+          )
+          .max(100)
+          .optional(),
+        delete_paths: z.array(z.string().min(1).max(500)).max(100).optional(),
+        idempotency_key: z.string().min(1).max(128).optional(),
+      }),
+      execute: async ({
+        action,
+        owner,
+        repo,
+        credential_handle,
+        approval_id,
+        branch,
+        from_branch,
+        from_sha,
+        base_branch,
+        create_branch_if_missing,
+        title,
+        head,
+        base,
+        body,
+        draft,
+        message,
+        files,
+        delete_paths,
+        idempotency_key,
+      }) => {
+        if (!ctx.githubConnector) {
+          return {
+            ok: false,
+            unavailable: true,
+            error: 'GitHub connector is not attached on this desk.',
+          };
+        }
+        const idemKey = toolIdemKey('github', idempotency_key, {
+          action,
+          owner,
+          repo,
+          branch,
+          head,
+          base,
+          title,
+          message,
+          files: (files ?? []).map((file) => ({
+            path: file.path,
+            encoding: file.encoding ?? 'utf8',
+            content_hash: sha256Hex(file.content),
+          })),
+          delete_paths: delete_paths ?? [],
+        });
+        const replayed = cachedIdempotentResult(idemKey);
+        if (replayed) return replayed;
+        const sid = startStep(
+          `GitHub：${action}`,
+          'worker.github',
+          `连接 GitHub 仓库 \`${owner}/${repo}\` 执行 \`${action}\`。`,
+        );
+        const common = {
+          runId: spec.runId,
+          owner,
+          repo,
+          credentialHandle: credential_handle,
+          ...(approval_id ? { approvalId: approval_id } : {}),
+          ...(ctx.routineId ? { routineId: ctx.routineId } : {}),
+          ...(ctx.permissionMode ? { permissionMode: ctx.permissionMode } : {}),
+        };
+        try {
+          let result: Record<string, unknown>;
+          if (action === 'create_branch') {
+            if (!branch) return { ok: false, error: 'branch is required for create_branch.' };
+            const created = await ctx.githubConnector.createBranch({
+              ...common,
+              branch,
+              ...(from_branch ? { fromBranch: from_branch } : {}),
+              ...(from_sha ? { fromSha: from_sha } : {}),
+            });
+            result = created as unknown as Record<string, unknown>;
+          } else if (action === 'create_pull_request') {
+            if (!title || !head || !base) {
+              return {
+                ok: false,
+                error: 'title, head and base are required for create_pull_request.',
+              };
+            }
+            const created = await ctx.githubConnector.createPullRequest({
+              ...common,
+              title,
+              head,
+              base,
+              ...(body !== undefined ? { body } : {}),
+              draft,
+            });
+            result = created as unknown as Record<string, unknown>;
+          } else {
+            if (!branch || !message) {
+              return { ok: false, error: 'branch and message are required for push_files.' };
+            }
+            const pushed = await ctx.githubConnector.pushFiles({
+              ...common,
+              branch,
+              message,
+              ...(base_branch ? { baseBranch: base_branch } : {}),
+              createBranchIfMissing: create_branch_if_missing,
+              files: files ?? [],
+              ...(delete_paths ? { deletePaths: delete_paths } : {}),
+            });
+            result = pushed as unknown as Record<string, unknown>;
+          }
           endStep(
             sid,
-            '查看仓库状态',
-            'worker.git_status',
-            false,
-            `无法读取 git 状态：${res.error}`,
-            {},
-            {},
+            `GitHub：${action}`,
+            'worker.github',
+            true,
+            `GitHub \`${action}\` 完成（${owner}/${repo}）。`,
+            { action, owner, repo },
+            { action, owner, repo },
           );
-          return { ok: false, error: res.error };
-        }
-        const lines = res.stdout.split(/\r?\n/).filter((line) => line.length > 0);
-        let branch: string | null = null;
-        const changes: Array<{ status: string; path: string }> = [];
-        for (const line of lines) {
-          if (line.startsWith('## ')) {
-            branch = line.slice(3).trim();
-          } else if (line.length >= 3) {
-            changes.push({ status: line.slice(0, 2), path: line.slice(3).trim() });
+          rememberIdempotentResult(idemKey, 'github', result);
+          return result;
+        } catch (err) {
+          if (err instanceof AiloraError && err.code === 'ERR_APPROVAL_REQUIRED') {
+            const approvalRequest = err.details?.['approval_request'];
+            if (approvalRequest && typeof approvalRequest === 'object') {
+              endStep(
+                sid,
+                `等待确认：GitHub ${action}`,
+                'worker.github',
+                false,
+                '等待你确认后继续执行 GitHub 写入操作。',
+                { approval_state: 'pending' },
+                { action, owner, repo },
+              );
+              return suspendForApproval(approvalRequest as WorkerApprovalRequest);
+            }
           }
+          const msg = err instanceof Error ? err.message : 'GitHub operation failed';
+          endStep(
+            sid,
+            `GitHub：${action}`,
+            'worker.github',
+            false,
+            `GitHub 操作失败：${msg}`,
+            { action, owner, repo },
+            { action, owner, repo },
+          );
+          return { ok: false, error: msg };
         }
-        endStep(
-          sid,
-          '查看仓库状态',
-          'worker.git_status',
-          true,
-          `分支：${branch ?? '未知'}，变更 ${changes.length} 项。`,
-          { branch, count: changes.length },
-          { branch },
-        );
-        return { ok: true, branch, clean: changes.length === 0, changes };
       },
     }),
 
-    git_diff: tool({
+    git: tool({
       description:
-        'Read a bounded unified git diff for the task workspace (read-only). Optionally filter by workspace-relative path and staged changes.',
+        'Unified workspace git workflow: status, diff, init, add, commit, branch, checkout, merge, log, show, worktree. Runs inside the task workspace with safe argument validation and workspace-confined paths.',
       inputSchema: z.object({
-        path: z.string().min(1).optional(),
+        action: z.enum([
+          'status',
+          'diff',
+          'init',
+          'add',
+          'commit',
+          'branch',
+          'checkout',
+          'merge',
+          'log',
+          'show',
+          'worktree',
+        ]),
+        path: z.string().min(1).max(240).optional(),
+        paths: z.array(z.string().min(1).max(240)).min(1).max(100).optional(),
+        message: z.string().min(1).max(2000).optional(),
         staged: z.boolean().default(false),
-        context_lines: z.number().int().min(0).max(12).default(3),
+        branch: z.string().min(1).max(120).optional(),
+        ref: z.string().min(1).max(120).optional(),
+        limit: z.number().int().min(1).max(100).default(20),
+        worktree_path: z.string().min(1).max(200).optional(),
+        no_ff: z.boolean().default(false),
       }),
-      execute: async ({ path, staged = false, context_lines = 3 }) => {
-        const sid = startStep('正在读取代码差异', 'worker.git_diff', '生成 git diff…');
-        const args = ['diff', '--no-color', `--unified=${context_lines}`];
-        if (staged) args.push('--cached');
-        if (path) {
-          const resolved = resolveWorkspaceFileStrict(
-            workspaceDir,
-            ctx.dataDir,
-            spec.workspaceSubdir,
-            path,
-          );
-          if (!resolved.ok) {
-            endStep(
-              sid,
-              '读取代码差异',
-              'worker.git_diff',
-              false,
-              resolved.error,
-              { path },
-              { path },
-            );
-            return { ok: false, error: resolved.error };
-          }
-          args.push('--', resolved.relToWorkspace);
-        }
-        const res = await runGitCommand(workspaceDir, args);
-        if (!res.ok) {
-          endStep(
-            sid,
-            '读取代码差异',
-            'worker.git_diff',
-            false,
-            `读取差异失败：${res.error}`,
-            { path },
-            { path },
-          );
-          return { ok: false, error: res.error };
-        }
+      execute: async (input) => {
+        const { action, ...rest } = input;
+        const sid = startStep(
+          '正在处理 Git：' + action,
+          'worker.git',
+          '在任务工作区内执行 git ' + action,
+        );
+        const result = await runUnifiedGitAction({
+          workspaceDir,
+          action,
+          args: { ...rest },
+        });
+        const outputText = result.ok
+          ? (result.stdout ?? '').trim()
+          : (result.error ?? result.stderr ?? 'git failed');
         const budgeted = spillLargeToolOutput({
           dataDir: ctx.dataDir,
           runId: spec.runId,
-          toolName: 'git_diff',
-          content: res.stdout,
+          toolName: 'git',
+          content: outputText || JSON.stringify(result.data ?? {}),
         });
         endStep(
           sid,
-          '读取代码差异',
-          'worker.git_diff',
-          true,
-          budgeted.text.trim()
-            ? `已生成差异（${budgeted.text.length} 字符${budgeted.spilled ? '，完整内容已落盘' : ''}）。`
-            : '当前没有差异。',
-          { staged, context_lines, ...(path ? { path } : {}) },
-          { staged, path },
+          'Git：' + action,
+          'worker.git',
+          result.ok,
+          result.ok
+            ? 'git ' + action + ' 完成。\n' + budgeted.text.slice(0, 1400)
+            : 'git ' + action + ' 失败：' + outputText.slice(0, 500),
+          { action, ...(result.data ? { data: result.data } : {}) },
+          { action },
         );
         return {
-          ok: true,
-          diff: budgeted.text,
-          spilled: budgeted.spilled,
+          ...result,
+          ...(result.stdout !== undefined ? { stdout: budgeted.text } : {}),
           ...(budgeted.spillRelPath ? { spill_path: budgeted.spillRelPath } : {}),
+          spilled: budgeted.spilled,
         };
+      },
+    }),
+
+    workspace_checkpoint: tool({
+      description:
+        'Create a lightweight file-level checkpoint snapshot of the current task workspace (excluding .snapshots/node_modules/.git/tool-outputs).',
+      inputSchema: z.object({
+        label: z.string().min(1).max(80).default('manual'),
+      }),
+      execute: async ({ label }) => {
+        const sid = startStep(
+          '正在建立工作区快照',
+          'worker.workspace_checkpoint',
+          '创建快照：' + label,
+        );
+        try {
+          const snap = createWorkspaceSnapshot({
+            db: ctx.db,
+            dataDir: ctx.dataDir,
+            workspaceSubdir: spec.workspaceSubdir,
+            runId: spec.runId,
+            label,
+          });
+          endStep(
+            sid,
+            '工作区快照：' + label,
+            'worker.workspace_checkpoint',
+            true,
+            '已记录 ' + snap.file_count + ' 个文件（' + snap.bytes + ' 字节）。',
+            { snapshot_id: snap.id, file_count: snap.file_count },
+            { label },
+          );
+          return {
+            ok: true,
+            snapshot_id: snap.id,
+            label: snap.label,
+            file_count: snap.file_count,
+            bytes: snap.bytes,
+            created_at: snap.created_at,
+          };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Snapshot failed';
+          endStep(sid, '工作区快照失败', 'worker.workspace_checkpoint', false, msg, {}, { label });
+          return { ok: false, error: msg };
+        }
+      },
+    }),
+
+    workspace_restore: tool({
+      description:
+        'Restore the task workspace to a previously created snapshot (removes files added after the snapshot and restores modified/removed files).',
+      inputSchema: z.object({
+        snapshot_id: z.string().min(1).max(80),
+      }),
+      execute: async ({ snapshot_id }) => {
+        const sid = startStep(
+          '正在恢复工作区快照',
+          'worker.workspace_restore',
+          '恢复快照：' + snapshot_id,
+        );
+        try {
+          const res = restoreWorkspaceSnapshot({
+            db: ctx.db,
+            dataDir: ctx.dataDir,
+            workspaceSubdir: spec.workspaceSubdir,
+            runId: spec.runId,
+            snapshotId: snapshot_id,
+          });
+          bumpWorkspaceVersion(ctx.db, spec.runId);
+          endStep(
+            sid,
+            '恢复工作区快照',
+            'worker.workspace_restore',
+            true,
+            '恢复了 ' +
+              res.restored_files.length +
+              ' 个文件，移除了 ' +
+              res.removed_files.length +
+              ' 个新增文件。',
+            { snapshot_id, restored: res.restored_files.length, removed: res.removed_files.length },
+            { snapshot_id },
+          );
+          return {
+            ok: true,
+            snapshot_id,
+            restored_files: res.restored_files,
+            removed_files: res.removed_files,
+          };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Restore failed';
+          endStep(
+            sid,
+            '恢复工作区快照失败',
+            'worker.workspace_restore',
+            false,
+            msg,
+            {},
+            { snapshot_id },
+          );
+          return { ok: false, error: msg };
+        }
+      },
+    }),
+
+    workspace_diff: tool({
+      description:
+        'Compare the current task workspace against a saved snapshot and list added, removed and modified files.',
+      inputSchema: z.object({
+        snapshot_id: z.string().min(1).max(80),
+      }),
+      execute: async ({ snapshot_id }) => {
+        try {
+          const diff = diffWorkspaceSnapshot({
+            db: ctx.db,
+            dataDir: ctx.dataDir,
+            workspaceSubdir: spec.workspaceSubdir,
+            runId: spec.runId,
+            snapshotId: snapshot_id,
+          });
+          return {
+            ok: true,
+            snapshot_id,
+            added: diff.added,
+            removed: diff.removed,
+            modified: diff.modified,
+          };
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : 'Diff failed' };
+        }
       },
     }),
 
@@ -1586,22 +2088,18 @@ export function createBuiltinWorkerTools(
               expected_hashes?.[`/${target.relToWorkspace}`] ??
               expected_hashes?.[target.relPosix] ??
               expected_hashes?.[target.relPosix.replace(/^\//, '')];
-            if (expected && expected !== actualHash) {
-              const msg = `expected_hash mismatch for "${target.relToWorkspace}".`;
-              endStep(sid, '应用补丁', 'worker.apply_patch', false, msg, {}, {});
-              return { ok: false, error: msg };
-            }
             const priorHash = state.readHashes.get(target.relPosix);
-            const expectedMatches = Boolean(expected && expected === actualHash);
-            if (!priorHash && !expectedMatches) {
-              const msg = `Read-before-apply guard: read "${target.relToWorkspace}" first or pass expected_hashes.`;
-              endStep(sid, '应用补丁', 'worker.apply_patch', false, msg, {}, {});
-              return { ok: false, error: msg };
-            }
-            if (priorHash && priorHash !== actualHash && !expectedMatches) {
-              const msg = `Stale-read guard: "${target.relToWorkspace}" changed on disk since last read.`;
-              endStep(sid, '应用补丁', 'worker.apply_patch', false, msg, {}, {});
-              return { ok: false, error: msg };
+            const guard = verifyReadHash({
+              relPath: target.relPosix,
+              displayPath: target.relToWorkspace,
+              actualHash,
+              priorHash,
+              expectedHash: expected,
+              mode: 'apply',
+            });
+            if (!guard.ok) {
+              endStep(sid, '应用补丁', 'worker.apply_patch', false, guard.detailMd, {}, {});
+              return { ok: false, error: guard.error };
             }
           }
           const applied = applyUnifiedHunksToContent(target.originalText, target.hunks);
@@ -1639,24 +2137,26 @@ export function createBuiltinWorkerTools(
           };
         }
 
-        const written: Array<{ readonly target: (typeof targets)[number] }> = [];
-        try {
-          for (const target of targets) {
-            atomicWriteUtf8(target.absPath, target.nextText, workspaceDir);
-            written.push({ target });
-          }
-        } catch (err) {
-          for (const item of written.reverse()) {
-            try {
-              atomicWriteUtf8(item.target.absPath, item.target.originalText, workspaceDir);
-            } catch {
-              // Best-effort rollback of earlier files.
-            }
-          }
-          const msg =
-            err instanceof Error ? err.message : 'Atomic patch write failed; rolled back.';
-          endStep(sid, '应用补丁', 'worker.apply_patch', false, `写入失败，已回滚：${msg}`, {}, {});
-          return { ok: false, error: msg };
+        ensurePreMutationSnapshot();
+        const patchWrite = writeFilesAtomically(
+          targets.map((target) => ({
+            absPath: target.absPath,
+            nextText: target.nextText,
+            originalText: target.originalText,
+          })),
+          workspaceDir,
+        );
+        if (!patchWrite.ok) {
+          endStep(
+            sid,
+            '应用补丁',
+            'worker.apply_patch',
+            false,
+            `写入失败，已回滚：${patchWrite.error}`,
+            {},
+            {},
+          );
+          return { ok: false, error: patchWrite.error };
         }
 
         for (const target of targets) {
@@ -1698,12 +2198,14 @@ export function createBuiltinWorkerTools(
           'worker.glob',
           `按模式 \`${pattern}\` 遍历文件…`,
         );
-        const roots =
-          scope === 'all'
-            ? [spec.workspaceSubdir, 'library', 'notes']
-            : scope === 'library'
-              ? ['library']
-              : [spec.workspaceSubdir];
+        if (scope !== 'task') {
+          return {
+            ok: false,
+            error:
+              'Workers may only glob inside the current task workspace; read Collection files via read_library.',
+          };
+        }
+        const roots = [spec.workspaceSubdir];
         const rx = globToRegExp(pattern);
         const matches: string[] = [];
         for (const r of roots) {
@@ -1741,71 +2243,96 @@ export function createBuiltinWorkerTools(
     }),
 
     grep: tool({
-      description: 'Search text or regex inside task workspace files cleanly.',
+      description:
+        'Search task workspace files with a controlled ripgrep engine (deterministic TypeScript fallback): include/exclude globs, context lines, multiline regex, case sensitivity and hit limits.',
       inputSchema: z.object({
-        query: z.string().min(1).max(200),
+        query: z.string().min(1).max(400),
         is_regex: z.boolean().default(false),
         scope: z.enum(['task', 'library', 'all']).default('task'),
+        include: z.array(z.string().min(1).max(160)).max(20).optional(),
+        exclude: z.array(z.string().min(1).max(160)).max(20).optional(),
+        context_lines: z.number().int().min(0).max(8).default(0),
+        multiline: z.boolean().default(false),
+        case_sensitive: z.boolean().default(false),
+        max_hits: z.number().int().min(1).max(500).default(120),
+        symbols_only: z.boolean().default(false),
       }),
-      execute: async ({ query, is_regex, scope }) => {
+      execute: async ({
+        query,
+        is_regex,
+        scope,
+        include,
+        exclude,
+        context_lines,
+        multiline,
+        case_sensitive,
+        max_hits,
+        symbols_only,
+      }) => {
         const sid = startStep(`正在搜索 ${query}`, 'worker.grep', `检索关键词：\`${query}\``);
-        const roots =
-          scope === 'all'
-            ? [spec.workspaceSubdir, 'library', 'notes']
-            : scope === 'library'
-              ? ['library']
-              : [spec.workspaceSubdir];
-        let rx: RegExp;
-        try {
-          rx = is_regex
-            ? new RegExp(query, 'i')
-            : new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Invalid regex';
-          endStep(
-            sid,
-            `搜索 ${query}`,
-            'worker.grep',
-            false,
-            `表达式无效：${msg}`,
-            { query },
-            { query },
-          );
-          return { ok: false, error: msg };
+        if (scope !== 'task') {
+          return {
+            ok: false,
+            error:
+              'Workers may only grep inside the current task workspace; read Collection files via read_library.',
+          };
         }
-
-        const hits: string[] = [];
-        for (const r of roots) {
-          for (const rel of walkSafeFiles(ctx.dataDir, r, 250)) {
-            const abs = resolve(ctx.dataDir, rel);
-            if (!existsSync(abs) || statSync(abs).size > 512 * 1024) continue;
-            const lines = readFileSync(abs, 'utf8').split(/\r?\n/);
-            lines.forEach((line, idx) => {
-              if (hits.length < 300 && rx.test(line)) {
-                hits.push(`/${rel}:${idx + 1}: ${line.slice(0, 220)}`);
-              }
+        const res = await searchWorkspace({
+          workspaceDir,
+          query,
+          ...(include ? { include } : {}),
+          ...(exclude ? { exclude } : {}),
+          contextLines: context_lines,
+          multiline,
+          maxHits: max_hits,
+          caseSensitive: case_sensitive,
+          regex: is_regex,
+          literal: !is_regex,
+          symbols: symbols_only,
+        });
+        if (res.error) {
+          endStep(sid, `搜索 ${query}`, 'worker.grep', false, res.error, { query }, { query });
+          return { ok: false, error: res.error };
+        }
+        const lines = res.hits.map((hit) => {
+          const parts: string[] = [];
+          if (hit.context_before) {
+            hit.context_before.forEach((line, idx) => {
+              parts.push(
+                `/${hit.path}:${hit.line - hit.context_before!.length + idx}: ${line.slice(0, 220)}`,
+              );
             });
           }
-        }
-
+          parts.push(`/${hit.path}:${hit.line}: ${hit.text.slice(0, 260)}`);
+          if (hit.context_after) {
+            hit.context_after.forEach((line, idx) => {
+              parts.push(`/${hit.path}:${hit.line + 1 + idx}: ${line.slice(0, 220)}`);
+            });
+          }
+          return parts.join('\n');
+        });
         const budgeted = spillLargeToolOutput({
           dataDir: ctx.dataDir,
           runId: spec.runId,
           toolName: 'grep',
-          content: hits.join('\n'),
+          content: lines.join('\n'),
         });
         endStep(
           sid,
           `搜索 ${query}`,
           'worker.grep',
           true,
-          `关键词 \`${query}\` 命中 ${hits.length} 处结果。`,
-          { query, count: hits.length },
+          `${res.engine} 引擎命中 ${res.hits.length} 处结果${res.truncated ? '（已截断）' : ''}。`,
+          { query, count: res.hits.length, engine: res.engine, truncated: res.truncated },
           { query },
         );
         return {
           ok: true,
-          count: hits.length,
+          count: res.hits.length,
+          engine: res.engine,
+          truncated: res.truncated,
+          files_searched: res.files_searched,
+          hits: res.hits.slice(0, 80),
           output: budgeted.text,
           ...(budgeted.spillRelPath ? { spill_path: budgeted.spillRelPath } : {}),
         };
@@ -1848,6 +2375,7 @@ export function createBuiltinWorkerTools(
           { command },
         );
         try {
+          ensurePreMutationSnapshot();
           const job = await ctx.sandboxClient.execJob(
             {
               job_id: `job_${randomUUID().slice(0, 12)}`,
@@ -1861,9 +2389,16 @@ export function createBuiltinWorkerTools(
               pids_limit: 64,
               workspace_subdir: spec.workspaceSubdir,
             },
-            approval_id
-              ? { approvalId: approval_id, useCase: 'worker_shell_exec', actor: 'worker:builtin' }
-              : undefined,
+            {
+              use_case: 'worker_shell_exec',
+              ...(approval_id ? { approval_id } : {}),
+              ...(ctx.routineId ? { routine_id: ctx.routineId } : {}),
+              ...(ctx.permissionMode ? { permission_mode: ctx.permissionMode } : {}),
+              risk_tier: 'medium',
+              impact_summary: `Run shell command in isolated task workspace: ${command.slice(0, 140)}`,
+              script_preview: command.slice(0, 800),
+              actor: 'worker:builtin',
+            },
           );
           const combined = [job.stdout, job.stderr].filter(Boolean).join('\n');
           const budgeted = spillLargeToolOutput({
@@ -1891,6 +2426,21 @@ export function createBuiltinWorkerTools(
           if (ok) rememberIdempotentResult(idemKey, 'shell', result);
           return result;
         } catch (err) {
+          if (err instanceof AiloraError && err.code === 'ERR_APPROVAL_REQUIRED') {
+            const approvalRequest = err.details?.['approval_request'];
+            if (approvalRequest && typeof approvalRequest === 'object') {
+              endStep(
+                sid,
+                '等待确认执行命令',
+                'worker.shell',
+                false,
+                '等待你确认后继续在隔离沙箱里执行命令。',
+                { command, approval_state: 'pending' },
+                { command },
+              );
+              return suspendForApproval(approvalRequest as WorkerApprovalRequest);
+            }
+          }
           const msg = err instanceof Error ? err.message : 'Sandbox exec failed';
           endStep(
             sid,
@@ -1906,6 +2456,568 @@ export function createBuiltinWorkerTools(
       },
     }),
 
+    shell_job_start: tool({
+      description:
+        'Start a persistent background shell job inside an isolated hardened sandbox container (survives multiple tool calls, supports stdin, log polling and port detection). Authorized with worker_shell_job.',
+      inputSchema: z.object({
+        command: z.string().max(4000).default(''),
+        ttl_sec: z.number().int().min(10).max(3600).default(600),
+      }),
+      execute: async ({ command, ttl_sec }) => {
+        if (!ctx.sandboxClient) {
+          return {
+            ok: false,
+            unavailable: true,
+            error: 'No isolated sandbox is attached on this desk.',
+          };
+        }
+        const brokerJobId = `sj_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+        const sandbox = ctx.sandboxClient;
+        if (typeof sandbox.authorizeSandboxAction !== 'function') {
+          return {
+            ok: false,
+            unavailable: true,
+            error: 'Sandbox client does not support persistent jobs.',
+          };
+        }
+        let receipt: ReturnType<typeof sandbox.authorizeSandboxAction>;
+        try {
+          receipt = sandbox.authorizeSandboxAction({
+            run_id: spec.runId,
+            workspace_subdir: spec.workspaceSubdir,
+            use_case: 'worker_shell_job',
+            ...(ctx.routineId ? { routine_id: ctx.routineId } : {}),
+            ...(ctx.permissionMode ? { permission_mode: ctx.permissionMode } : {}),
+            risk_tier: 'medium',
+            impact_summary: `Start persistent sandbox shell job: ${(command || 'interactive shell').slice(0, 140)}`,
+            script_preview: command.slice(0, 700),
+            actor: 'worker:builtin',
+          });
+        } catch (err) {
+          if (err instanceof AiloraError && err.code === 'ERR_APPROVAL_REQUIRED') {
+            const approvalRequest = err.details?.['approval_request'];
+            if (approvalRequest && typeof approvalRequest === 'object') {
+              return suspendForApproval(approvalRequest as WorkerApprovalRequest);
+            }
+          }
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Job authorization failed',
+          };
+        }
+        const sid = startStep(
+          '正在启动后台进程',
+          'worker.shell_job',
+          `持久沙箱作业 \`${brokerJobId}\`${command ? `：${command.slice(0, 200)}` : ''}`,
+          { command },
+        );
+        try {
+          const started = await sandbox.startJobWithReceipt(
+            {
+              job_id: brokerJobId,
+              run_id: spec.runId,
+              image: ctx.sandboxImage ?? DEFAULT_SANDBOX_IMAGE,
+              command: ['sh'],
+              env_safe: {},
+              memory_mb: 512,
+              cpus: 1,
+              pids_limit: 128,
+              workspace_subdir: spec.workspaceSubdir,
+              ttl_ms: ttl_sec * 1000,
+            },
+            receipt,
+          );
+          if (command.trim()) {
+            await sandbox.writeJob({
+              job_id: brokerJobId,
+              run_id: spec.runId,
+              use_case: receipt.use_case,
+              approval_id: receipt.approval_id,
+              input_text: `${command}\n`,
+            });
+          }
+          const coreId = `sbj_${randomUUID().slice(0, 12)}`;
+          const nowIso = new Date().toISOString();
+          withImmediateTx(ctx.db, () => {
+            ctx.db
+              .prepare(
+                `INSERT INTO sandbox_jobs (
+                   id, run_id, thread_id, broker_job_id, container_name, command_json, workspace_subdir,
+                   approval_id, status, exit_code, output, output_bytes, output_truncated, ports_json,
+                   started_at, last_polled_at, ended_at, expires_at
+                 ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 'running', NULL, '', 0, 0, '[]', ?, ?, NULL, ?)`,
+              )
+              .run(
+                coreId,
+                spec.runId,
+                spec.threadId,
+                brokerJobId,
+                JSON.stringify([command]),
+                spec.workspaceSubdir,
+                receipt.approval_id,
+                nowIso,
+                nowIso,
+                started.expires_at,
+              );
+          });
+          endStep(
+            sid,
+            '已启动后台进程',
+            'worker.shell_job',
+            true,
+            `后台作业 \`${coreId}\` 已启动（${brokerJobId}）。`,
+            { job_id: coreId, broker_job_id: brokerJobId },
+            { job_id: coreId },
+          );
+          return {
+            ok: true,
+            job_id: coreId,
+            broker_job_id: brokerJobId,
+            status: started.status,
+            started_at: started.started_at,
+            expires_at: started.expires_at,
+          };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Failed to start sandbox job';
+          endStep(sid, '启动后台进程失败', 'worker.shell_job', false, msg, {}, {});
+          return { ok: false, error: msg };
+        }
+      },
+    }),
+
+    shell_job_poll: tool({
+      description:
+        'Poll a persistent sandbox job: status, exit_code, bounded log tail, total output bytes, detected ports and expiry.',
+      inputSchema: z.object({
+        job_id: z.string().min(1),
+        tail_chars: z.number().int().min(200).max(16_000).default(4000),
+      }),
+      execute: async ({ job_id, tail_chars }) => {
+        type JobRow = {
+          id: string;
+          broker_job_id: string;
+          approval_id: string;
+          status: string;
+          exit_code: number | null;
+          output: string;
+          output_bytes: number;
+          output_truncated: number;
+          ports_json: string;
+          started_at: string;
+          ended_at: string | null;
+          expires_at: string | null;
+        };
+        const row = ctx.db
+          .prepare(
+            `SELECT id, broker_job_id, approval_id, status, exit_code, output, output_bytes,
+                    output_truncated, ports_json, started_at, ended_at, expires_at
+             FROM sandbox_jobs WHERE id = ? AND run_id = ?`,
+          )
+          .get(job_id, spec.runId) as JobRow | undefined;
+        if (!row) return { ok: false, error: `Sandbox job "${job_id}" not found.` };
+        if (!ctx.sandboxClient) {
+          return {
+            ok: false,
+            unavailable: true,
+            error: 'No isolated sandbox is attached on this desk.',
+            status: row.status,
+            output_tail: row.output.slice(-tail_chars),
+          };
+        }
+        try {
+          const polled = await ctx.sandboxClient.pollJob({
+            job_id: row.broker_job_id,
+            run_id: spec.runId,
+            use_case: 'worker_shell_job',
+            approval_id: row.approval_id,
+          });
+          const nowIso = new Date().toISOString();
+          withImmediateTx(ctx.db, () => {
+            ctx.db
+              .prepare(
+                `UPDATE sandbox_jobs
+                 SET status = ?, exit_code = ?, output = ?, output_bytes = ?, output_truncated = ?,
+                     ports_json = ?, last_polled_at = ?, ended_at = ?, expires_at = ?
+                 WHERE id = ?`,
+              )
+              .run(
+                polled.status,
+                polled.exit_code,
+                polled.output,
+                polled.output_bytes,
+                polled.output_truncated ? 1 : 0,
+                JSON.stringify(polled.ports),
+                nowIso,
+                polled.ended_at,
+                polled.expires_at,
+                row.id,
+              );
+          });
+          return {
+            ok: true,
+            job_id: row.id,
+            broker_job_id: row.broker_job_id,
+            status: polled.status,
+            exit_code: polled.exit_code,
+            output_tail: polled.output.slice(-tail_chars),
+            output_bytes: polled.output_bytes,
+            output_truncated: polled.output_truncated,
+            ports: polled.ports,
+            started_at: polled.started_at,
+            ended_at: polled.ended_at,
+            expires_at: polled.expires_at,
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Sandbox job poll failed',
+            job_id: row.id,
+            status: row.status,
+            exit_code: row.exit_code,
+            output_tail: row.output.slice(-tail_chars),
+          };
+        }
+      },
+    }),
+
+    shell_job_write: tool({
+      description:
+        'Write stdin text to a running persistent sandbox job (for example a command line or input).',
+      inputSchema: z.object({
+        job_id: z.string().min(1),
+        input_text: z.string().min(1).max(16_384),
+      }),
+      execute: async ({ job_id, input_text }) => {
+        const row = ctx.db
+          .prepare(
+            'SELECT id, broker_job_id, approval_id, status FROM sandbox_jobs WHERE id = ? AND run_id = ?',
+          )
+          .get(job_id, spec.runId) as
+          { id: string; broker_job_id: string; approval_id: string; status: string } | undefined;
+        if (!row) return { ok: false, error: `Sandbox job "${job_id}" not found.` };
+        if (!ctx.sandboxClient) {
+          return {
+            ok: false,
+            unavailable: true,
+            error: 'No isolated sandbox is attached on this desk.',
+          };
+        }
+        try {
+          const res = await ctx.sandboxClient.writeJob({
+            job_id: row.broker_job_id,
+            run_id: spec.runId,
+            use_case: 'worker_shell_job',
+            approval_id: row.approval_id,
+            input_text,
+          });
+          return { ok: true, job_id: row.id, written_bytes: res.written_bytes };
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Sandbox job write failed',
+          };
+        }
+      },
+    }),
+
+    shell_job_kill: tool({
+      description: 'Terminate a persistent sandbox job and release its container resources.',
+      inputSchema: z.object({
+        job_id: z.string().min(1),
+      }),
+      execute: async ({ job_id }) => {
+        const row = ctx.db
+          .prepare(
+            'SELECT id, broker_job_id, approval_id, status FROM sandbox_jobs WHERE id = ? AND run_id = ?',
+          )
+          .get(job_id, spec.runId) as
+          { id: string; broker_job_id: string; approval_id: string; status: string } | undefined;
+        if (!row) return { ok: false, error: `Sandbox job "${job_id}" not found.` };
+        if (!ctx.sandboxClient) {
+          return {
+            ok: false,
+            unavailable: true,
+            error: 'No isolated sandbox is attached on this desk.',
+          };
+        }
+        try {
+          const res = await ctx.sandboxClient.killPersistentJob({
+            job_id: row.broker_job_id,
+            run_id: spec.runId,
+            use_case: 'worker_shell_job',
+            approval_id: row.approval_id,
+          });
+          const nowIso = new Date().toISOString();
+          withImmediateTx(ctx.db, () => {
+            ctx.db
+              .prepare(
+                `UPDATE sandbox_jobs SET status = ?, ended_at = COALESCE(ended_at, ?), last_polled_at = ?
+                 WHERE id = ?`,
+              )
+              .run(res.status, nowIso, nowIso, row.id);
+          });
+          return { ok: true, job_id: row.id, killed: res.killed, status: res.status };
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Sandbox job kill failed',
+          };
+        }
+      },
+    }),
+
+    shell_job_list: tool({
+      description:
+        'List persistent sandbox jobs for this task with durable status metadata (survives restart).',
+      inputSchema: z.object({
+        active_only: z.boolean().default(false),
+      }),
+      execute: async ({ active_only }) => {
+        const rows = ctx.db
+          .prepare(
+            `SELECT id, broker_job_id, status, exit_code, command_json, started_at, ended_at, expires_at
+             FROM sandbox_jobs WHERE run_id = ?
+             ORDER BY started_at DESC LIMIT 50`,
+          )
+          .all(spec.runId) as Array<{
+          id: string;
+          broker_job_id: string;
+          status: string;
+          exit_code: number | null;
+          command_json: string;
+          started_at: string;
+          ended_at: string | null;
+          expires_at: string | null;
+        }>;
+        const jobs = rows
+          .filter((r) => (active_only ? ['starting', 'running'].includes(r.status) : true))
+          .map((r) => ({
+            job_id: r.id,
+            broker_job_id: r.broker_job_id,
+            status: r.status,
+            exit_code: r.exit_code,
+            command: (() => {
+              try {
+                const parsed = JSON.parse(r.command_json) as unknown;
+                return Array.isArray(parsed) ? parsed.join(' ') : '';
+              } catch {
+                return '';
+              }
+            })(),
+            started_at: r.started_at,
+            ended_at: r.ended_at,
+            expires_at: r.expires_at,
+          }));
+        return { ok: true, count: jobs.length, jobs };
+      },
+    }),
+
+    package_install: tool({
+      description:
+        'Install project dependencies with the detected package manager (npm/pnpm/yarn/bun/pip/uv/cargo/go) via the isolated sandbox broker using the controlled package cache. Requires worker_package_install approval; broker package-network profile may be disabled and then fails closed.',
+      inputSchema: z.object({
+        manager: z.enum(['npm', 'pnpm', 'yarn', 'bun', 'pip', 'uv', 'cargo', 'go']).optional(),
+        workspace_path: z.string().max(200).optional(),
+        timeout_sec: z.number().int().min(10).max(600).default(300),
+        approval_id: z.string().optional(),
+      }),
+      execute: async ({ manager, workspace_path, timeout_sec, approval_id }) => {
+        const tc = detectWorkspaceToolchain(workspaceDir);
+        const pm = manager ?? tc.package_manager;
+        const workspaceRel = workspace_path?.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+        if (
+          workspaceRel &&
+          (workspaceRel.includes('..') ||
+            workspaceRel.startsWith('/') ||
+            !/^[A-Za-z0-9_./-]+$/.test(workspaceRel))
+        ) {
+          return { ok: false, error: 'workspace_path must be a clean workspace-relative path.' };
+        }
+        const commands: Record<typeof pm, string> = {
+          npm: 'npm install --no-audit --no-fund',
+          pnpm: 'pnpm install',
+          yarn: 'yarn install',
+          bun: 'bun install',
+          pip: existsSync(`${workspaceDir}/requirements.txt`)
+            ? 'pip install -r requirements.txt'
+            : 'pip install .',
+          uv: 'uv sync',
+          cargo: 'cargo fetch',
+          go: 'go mod download',
+        };
+        const cmd = `${workspaceRel ? `cd ${workspaceRel} && ` : ''}${commands[pm]}`;
+        return runSandboxToolCommand({
+          toolName: 'package_install',
+          capability: 'worker.package_install',
+          use_case: 'worker_package_install',
+          command: cmd,
+          timeoutMs: timeout_sec * 1000,
+          impactSummary: `Install project dependencies with ${pm}`,
+          stepName: `安装依赖（${pm}）`,
+          ...(approval_id ? { approval_id } : {}),
+          env_safe: {
+            CI: '1',
+            NPM_CONFIG_CACHE: '/cache/npm',
+            YARN_CACHE_FOLDER: '/cache/yarn',
+            PIP_CACHE_DIR: '/cache/pip',
+            UV_CACHE_DIR: '/cache/uv',
+            CARGO_HOME: '/cache/cargo',
+            GOMODCACHE: '/cache/go',
+          },
+          network_profile: 'package',
+          package_cache: true,
+          memoryMb: 1024,
+        });
+      },
+    }),
+
+    run_tests: tool({
+      description:
+        'Run project tests inside the isolated sandbox with the detected toolchain (npm/pnpm/yarn/bun/pytest/cargo/go), optional test filter and sub-workspace path; returns structured exit code/output/timeout fields. Requires worker_test_run approval.',
+      inputSchema: z.object({
+        filter: z.string().max(160).optional(),
+        workspace_path: z.string().max(200).optional(),
+        timeout_sec: z.number().int().min(5).max(300).default(90),
+        approval_id: z.string().optional(),
+      }),
+      execute: async ({ filter, workspace_path, timeout_sec, approval_id }) => {
+        const workspaceRel = workspace_path?.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+        if (
+          workspaceRel &&
+          (workspaceRel.includes('..') ||
+            workspaceRel.startsWith('/') ||
+            !/^[A-Za-z0-9_./-]+$/.test(workspaceRel))
+        ) {
+          return { ok: false, error: 'workspace_path must be a clean workspace-relative path.' };
+        }
+        const cleanFilter = filter?.trim();
+        if (cleanFilter && !/^[A-Za-z0-9_.@/:=-]+(?: [A-Za-z0-9_.@/:=-]+)*$/.test(cleanFilter)) {
+          return {
+            ok: false,
+            error: 'filter contains unsupported shell characters or whitespace patterns.',
+          };
+        }
+        const targetDir = workspaceRel ? resolve(workspaceDir, workspaceRel) : workspaceDir;
+        const tc = detectWorkspaceToolchain(targetDir);
+        let cmd: string;
+        if (tc.language === 'node') {
+          if (!tc.has_test_script) {
+            return {
+              ok: false,
+              error:
+                'No "test" script declared in package.json. Add one or use shell for a custom test command.',
+              toolchain: tc,
+            };
+          }
+          const runPrefix =
+            tc.package_manager === 'pnpm'
+              ? 'pnpm run --silent test'
+              : tc.package_manager === 'yarn'
+                ? 'yarn run --silent test'
+                : tc.package_manager === 'bun'
+                  ? 'bun run test'
+                  : 'npm run --silent test';
+          cmd = `${runPrefix}${cleanFilter ? ` -- ${cleanFilter}` : ''}`;
+        } else if (tc.language === 'python') {
+          cmd =
+            tc.has_test_script || tc.package_manager === 'uv'
+              ? `${tc.package_manager === 'uv' ? 'uv run ' : ''}pytest${cleanFilter ? ` ${cleanFilter}` : ''}`
+              : `python3 -m pytest${cleanFilter ? ` ${cleanFilter}` : ''}`;
+        } else if (tc.language === 'rust') {
+          cmd = `cargo test${cleanFilter ? ` ${cleanFilter}` : ''}`;
+        } else if (tc.language === 'go') {
+          cmd = `go test ./...${cleanFilter ? ` -run ${cleanFilter}` : ''}`;
+        } else {
+          return {
+            ok: false,
+            error: 'Unable to detect a supported project test runner.',
+            toolchain: tc,
+          };
+        }
+        const fullCmd = `${workspaceRel ? `cd ${workspaceRel} && ` : ''}${cmd}`;
+        const res = await runSandboxToolCommand({
+          toolName: 'run_tests',
+          capability: 'worker.run_tests',
+          use_case: 'worker_test_run',
+          command: fullCmd,
+          timeoutMs: timeout_sec * 1000,
+          impactSummary: `Run project tests: ${cmd.slice(0, 140)}`,
+          stepName: `运行测试：${tc.package_manager}`,
+          ...(approval_id ? { approval_id } : {}),
+          env_safe: { CI: '1' },
+          memoryMb: 1024,
+        });
+        return { ...res, command: fullCmd, toolchain: tc };
+      },
+    }),
+
+    run_build: tool({
+      description:
+        'Run the project build inside the isolated sandbox with the detected toolchain, optional sub-workspace path and timeout; returns structured exit code/output/timeout fields. Requires worker_build_run approval.',
+      inputSchema: z.object({
+        workspace_path: z.string().max(200).optional(),
+        timeout_sec: z.number().int().min(5).max(300).default(120),
+        approval_id: z.string().optional(),
+      }),
+      execute: async ({ workspace_path, timeout_sec, approval_id }) => {
+        const workspaceRel = workspace_path?.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+        if (
+          workspaceRel &&
+          (workspaceRel.includes('..') ||
+            workspaceRel.startsWith('/') ||
+            !/^[A-Za-z0-9_./-]+$/.test(workspaceRel))
+        ) {
+          return { ok: false, error: 'workspace_path must be a clean workspace-relative path.' };
+        }
+        const targetDir = workspaceRel ? resolve(workspaceDir, workspaceRel) : workspaceDir;
+        const tc = detectWorkspaceToolchain(targetDir);
+        let cmd: string;
+        if (tc.language === 'node') {
+          if (!tc.has_build_script) {
+            return {
+              ok: false,
+              error: 'No "build" script declared in package.json.',
+              toolchain: tc,
+            };
+          }
+          cmd =
+            tc.package_manager === 'pnpm'
+              ? 'pnpm run --silent build'
+              : tc.package_manager === 'yarn'
+                ? 'yarn run --silent build'
+                : tc.package_manager === 'bun'
+                  ? 'bun run build'
+                  : 'npm run --silent build';
+        } else if (tc.language === 'rust') {
+          cmd = 'cargo build';
+        } else if (tc.language === 'go') {
+          cmd = 'go build ./...';
+        } else if (tc.language === 'python') {
+          cmd = `${tc.package_manager === 'uv' ? 'uv run ' : ''}python3 -m compileall -q .`;
+        } else {
+          return {
+            ok: false,
+            error: 'Unable to detect a supported project build command.',
+            toolchain: tc,
+          };
+        }
+        const fullCmd = `${workspaceRel ? `cd ${workspaceRel} && ` : ''}${cmd}`;
+        const res = await runSandboxToolCommand({
+          toolName: 'run_build',
+          capability: 'worker.run_build',
+          use_case: 'worker_build_run',
+          command: fullCmd,
+          timeoutMs: timeout_sec * 1000,
+          impactSummary: `Run project build: ${cmd}`,
+          stepName: `构建项目：${tc.package_manager}`,
+          ...(approval_id ? { approval_id } : {}),
+          env_safe: { CI: '1' },
+          memoryMb: 1024,
+        });
+        return { ...res, command: fullCmd, toolchain: tc };
+      },
+    }),
+
     web_fetch: tool({
       description: 'Fetch a public web page safely with SSRF guard and untrusted data wrapping.',
       inputSchema: z.object({
@@ -1913,8 +3025,11 @@ export function createBuiltinWorkerTools(
         max_chars: z.number().int().min(500).max(50_000).default(12_000),
       }),
       execute: async ({ url, max_chars }) => {
+        const targetHost = new URL(url).hostname.toLowerCase();
+        const skillDenied = checkActiveSkill('web_fetch', targetHost);
+        if (skillDenied) return { ok: false, skill_scope_denied: true, error: skillDenied };
         if (!isWebFetchAllowed(ctx.db)) {
-          const host = new URL(url).hostname.toLowerCase();
+          const host = targetHost;
           const suspended = authorizeOrSetApproval({
             connector: 'http',
             destination: host,
@@ -1974,6 +3089,8 @@ export function createBuiltinWorkerTools(
         limit: z.number().int().min(1).max(10).default(5),
       }),
       execute: async ({ query, limit }) => {
+        const skillDenied = checkActiveSkill('web_search', 'html.duckduckgo.com');
+        if (skillDenied) return { ok: false, skill_scope_denied: true, error: skillDenied };
         if (!isWebFetchAllowed(ctx.db)) {
           const suspended = authorizeOrSetApproval({
             connector: 'http',
@@ -2089,7 +3206,11 @@ export function createBuiltinWorkerTools(
             return { ok: false, error: `HTML file "${resolved.relPosix}" not found.` };
           }
           const html = readFileSync(resolved.absPath, 'utf8');
-          const verified = await verifyInteractiveAppHtml(html, { runBrowserSmoke: true });
+          const verified = await verifyInteractiveAppHtml(html, {
+            runBrowserSmoke: true,
+            browserBridge: ctx.browserBroker,
+            runId: spec.runId,
+          });
           endStep(
             sid,
             `浏览器烟测 ${html_path}`,
@@ -2099,10 +3220,23 @@ export function createBuiltinWorkerTools(
             { html_path },
             { html_path },
           );
-          return verified;
+          return {
+            ...verified,
+            smoke_tested_in_browser: verified.smokeTestedInBrowser,
+          };
         }
         if (!ctx.browserBroker) {
           return { ok: false, error: 'Browser runtime is not attached in this worker.' };
+        }
+        if (url) {
+          let host = '';
+          try {
+            host = new URL(url).hostname.toLowerCase();
+          } catch {
+            host = '';
+          }
+          const skillDenied = checkActiveSkill('browser', host || undefined);
+          if (skillDenied) return { ok: false, skill_scope_denied: true, error: skillDenied };
         }
         const isInspect = action === 'inspect_url';
         const brokerActionRaw = isInspect ? 'snapshot' : action;
@@ -2317,6 +3451,37 @@ export function createBuiltinWorkerTools(
       },
     }),
 
+    mcp_list_tools: tool({
+      description:
+        'List tools exposed by a pinned MCP server configured on the desk, including descriptions and risk tiers (read-only schema discovery).',
+      inputSchema: z.object({
+        server_name: z.string().min(1),
+      }),
+      execute: async ({ server_name }) => {
+        const srv = ctx.db
+          .prepare('SELECT id, name, enabled FROM mcp_servers WHERE name = ? AND enabled = 1')
+          .get(server_name) as { id: string; name: string; enabled: number } | undefined;
+        if (!srv) {
+          return { ok: false, error: `Enabled MCP server "${server_name}" not found.` };
+        }
+        if (!ctx.mcpManager?.listServerTools) {
+          return { ok: false, error: 'MCP manager runtime is not attached in this worker.' };
+        }
+        try {
+          const listed = await ctx.mcpManager.listServerTools(srv.id);
+          return { ok: true, ...listed };
+        } catch (err) {
+          if (err instanceof AiloraError && err.code === 'ERR_APPROVAL_REQUIRED') {
+            const approvalRequest = err.details?.['approval_request'];
+            if (approvalRequest && typeof approvalRequest === 'object') {
+              return suspendForApproval(approvalRequest as WorkerApprovalRequest);
+            }
+          }
+          return { ok: false, error: err instanceof Error ? err.message : 'MCP list failed' };
+        }
+      },
+    }),
+
     spawn_subagent: tool({
       description:
         'Spawn a bounded child subtask (max nesting depth 2) and return immediately with its run handle.',
@@ -2384,9 +3549,172 @@ export function createBuiltinWorkerTools(
       },
     }),
 
+    list_children: tool({
+      description:
+        'List child subtasks spawned by this task with status, bounded summary and artifact references.',
+      inputSchema: z.object({
+        active_only: z.boolean().default(false),
+      }),
+      execute: async ({ active_only }) => {
+        const children = ctx.listChildTasks
+          ? await ctx.listChildTasks({ parentRunId: spec.runId })
+          : (
+              ctx.db
+                .prepare(
+                  `SELECT id, title, status, summary_md, updated_at FROM runs
+                   WHERE parent_run_id = ? ORDER BY created_at ASC LIMIT 50`,
+                )
+                .all(spec.runId) as Array<{
+                id: string;
+                title: string;
+                status: string;
+                summary_md: string | null;
+                updated_at: string;
+              }>
+            ).map((row) => ({
+              runId: row.id,
+              title: row.title,
+              status: row.status,
+              summary: (row.summary_md ?? '').slice(0, 1200),
+              updatedAt: row.updated_at,
+              artifacts: [],
+            }));
+        const filtered = active_only
+          ? children.filter((c) =>
+              ['queued', 'running', 'awaiting_approval', 'paused'].includes(c.status),
+            )
+          : children;
+        return { ok: true, count: filtered.length, children: filtered };
+      },
+    }),
+
+    wait_subagent: tool({
+      description:
+        'Wait up to timeout_ms for child subtasks (all or selected run_ids) to finish, returning their statuses and bounded summaries. May return pending=true if still running.',
+      inputSchema: z.object({
+        run_id: z.string().min(1).optional(),
+        timeout_ms: z.number().int().min(0).max(60_000).default(15_000),
+      }),
+      execute: async ({ run_id, timeout_ms }) => {
+        if (ctx.waitChildTasks) {
+          const res = await ctx.waitChildTasks({
+            parentRunId: spec.runId,
+            ...(run_id ? { runIds: [run_id] } : {}),
+            timeoutMs: timeout_ms,
+          });
+          return { ok: true, pending: res.pending, children: res.children };
+        }
+        const deadline = Date.now() + timeout_ms;
+        const terminal = new Set(['completed', 'failed', 'cancelled']);
+        for (;;) {
+          const children = (
+            ctx.db
+              .prepare(
+                `SELECT id, title, status, summary_md, updated_at FROM runs
+                 WHERE parent_run_id = ? ${run_id ? 'AND id = ?' : ''} ORDER BY created_at ASC LIMIT 50`,
+              )
+              .all(...(run_id ? [spec.runId, run_id] : [spec.runId])) as Array<{
+              id: string;
+              title: string;
+              status: string;
+              summary_md: string | null;
+              updated_at: string;
+            }>
+          ).map((row) => ({
+            runId: row.id,
+            title: row.title,
+            status: row.status,
+            summary: (row.summary_md ?? '').slice(0, 1200),
+            updatedAt: row.updated_at,
+            artifacts: [],
+          }));
+          const pending = children.some((c) => !terminal.has(c.status));
+          if (!pending || Date.now() >= deadline || ctx.abortSignal.aborted) {
+            return { ok: true, pending, children };
+          }
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+      },
+    }),
+
+    collect_subagent: tool({
+      description:
+        'Collect one child subtask result: final status, bounded summary and artifact/library references.',
+      inputSchema: z.object({
+        run_id: z.string().min(1),
+      }),
+      execute: async ({ run_id }) => {
+        const child = ctx.getChildTask
+          ? await ctx.getChildTask({ parentRunId: spec.runId, runId: run_id })
+          : (() => {
+              const row = ctx.db
+                .prepare(
+                  `SELECT id, title, status, summary_md, updated_at FROM runs
+                   WHERE id = ? AND parent_run_id = ?`,
+                )
+                .get(run_id, spec.runId) as
+                | {
+                    id: string;
+                    title: string;
+                    status: string;
+                    summary_md: string | null;
+                    updated_at: string;
+                  }
+                | undefined;
+              if (!row) return null;
+              return {
+                runId: row.id,
+                title: row.title,
+                status: row.status,
+                summary: (row.summary_md ?? '').slice(0, 1200),
+                updatedAt: row.updated_at,
+                artifacts: [],
+              };
+            })();
+        if (!child) return { ok: false, error: `Child task "${run_id}" not found.` };
+        return { ok: true, child };
+      },
+    }),
+
+    steer_subagent: tool({
+      description: 'Send a mid-flight instruction to a running child subtask.',
+      inputSchema: z.object({
+        run_id: z.string().min(1),
+        instruction: z.string().min(1).max(2000),
+      }),
+      execute: async ({ run_id, instruction }) => {
+        if (!ctx.steerChildTask) {
+          return { ok: false, error: 'Child steering is not enabled in this execution context.' };
+        }
+        const res = await ctx.steerChildTask({
+          parentRunId: spec.runId,
+          runId: run_id,
+          instruction: instruction.trim(),
+        });
+        return res.ok ? { ok: true, run_id } : { ok: false, error: res.error ?? 'Steer failed.' };
+      },
+    }),
+
+    cancel_subagent: tool({
+      description: 'Cancel a queued/running child subtask owned by this task.',
+      inputSchema: z.object({
+        run_id: z.string().min(1),
+      }),
+      execute: async ({ run_id }) => {
+        if (!ctx.cancelChildTask) {
+          return {
+            ok: false,
+            error: 'Child cancellation is not enabled in this execution context.',
+          };
+        }
+        const res = await ctx.cancelChildTask({ parentRunId: spec.runId, runId: run_id });
+        return res.ok ? { ok: true, run_id } : { ok: false, error: res.error ?? 'Cancel failed.' };
+      },
+    }),
+
     update_plan: tool({
       description:
-        'Maintain the user-facing todo checklist for this task, shown in Footprint. Create it near the start with concrete outcome steps (3-7 for simple work; as many phases/steps as needed for complex or long-running projects, up to 100), then keep it living as reality changes: revise the full ordered list with `steps` (preserve existing `id`s when possible), insert with `add_steps` (`after` accepts a step id/index/title), patch title/summary/status with `update_steps`, or drop obsolete steps with `remove_steps`. Use `complete_current` / `advance_to` while working; statuses support pending, running, done, blocked, failed, skipped (at most one running step). Never put internal cleanup like RESULT.md or self-review in the plan; step titles describe what the user will receive.',
+        'Maintain the user-facing todo checklist for this task, shown in Footprint. Create it near the start with concrete outcome steps (3-7 for simple work; as many phases/steps as needed for complex or long-running projects, up to 100), then keep it living as reality changes: revise the full ordered list with `steps` (preserve existing `id`s when possible), insert with `add_steps` (`after` accepts a step id/index/title), patch title/summary/status with `update_steps`, or drop obsolete steps with `remove_steps`. Steps can bind dependencies (`depends_on`), owning child run (`owner_run_id`), artifact references (`artifact_refs`) and parallel groups (`parallel_group`) for long-horizon/parallel work. Use `complete_current` / `advance_to` while working; statuses support pending, running, done, blocked, failed, skipped (at most one running step). Never put internal cleanup like RESULT.md or self-review in the plan; step titles describe what the user will receive.',
       inputSchema: z.object({
         steps: z
           .array(
@@ -2395,6 +3723,10 @@ export function createBuiltinWorkerTools(
               title: z.string().min(1).max(160),
               summary: z.string().max(1000).optional(),
               acceptance_criterion: z.string().max(500).optional(),
+              depends_on: z.array(z.string().min(1).max(120)).max(20).optional(),
+              owner_run_id: z.string().min(1).max(80).optional(),
+              artifact_refs: z.array(z.string().min(1).max(120)).max(30).optional(),
+              parallel_group: z.string().max(80).nullable().optional(),
               status: z
                 .enum(['pending', 'running', 'done', 'failed', 'blocked', 'skipped'])
                 .optional(),
@@ -2409,6 +3741,10 @@ export function createBuiltinWorkerTools(
               title: z.string().min(1).max(160),
               summary: z.string().max(1000).optional(),
               acceptance_criterion: z.string().max(500).optional(),
+              depends_on: z.array(z.string().min(1).max(120)).max(20).optional(),
+              owner_run_id: z.string().min(1).max(80).optional(),
+              artifact_refs: z.array(z.string().min(1).max(120)).max(30).optional(),
+              parallel_group: z.string().max(80).nullable().optional(),
               after: z.string().min(1).max(160).optional(),
             }),
           )
@@ -2422,6 +3758,10 @@ export function createBuiltinWorkerTools(
               title: z.string().min(1).max(160).optional(),
               summary: z.string().max(1000).optional(),
               acceptance_criterion: z.string().max(500).optional(),
+              depends_on: z.array(z.string().min(1).max(120)).max(20).optional(),
+              owner_run_id: z.string().min(1).max(80).optional(),
+              artifact_refs: z.array(z.string().min(1).max(120)).max(30).optional(),
+              parallel_group: z.string().max(80).nullable().optional(),
               status: z
                 .enum(['pending', 'running', 'done', 'failed', 'blocked', 'skipped'])
                 .optional(),
@@ -2456,6 +3796,16 @@ export function createBuiltinWorkerTools(
                       ...(step.acceptance_criterion !== undefined
                         ? { acceptance_criterion: step.acceptance_criterion }
                         : {}),
+                      ...(step.depends_on !== undefined ? { depends_on: step.depends_on } : {}),
+                      ...(step.owner_run_id !== undefined
+                        ? { owner_run_id: step.owner_run_id }
+                        : {}),
+                      ...(step.artifact_refs !== undefined
+                        ? { artifact_refs: step.artifact_refs }
+                        : {}),
+                      ...(step.parallel_group !== undefined
+                        ? { parallel_group: step.parallel_group }
+                        : {}),
                       ...(step.status !== undefined ? { status: step.status } : {}),
                     })),
                   }
@@ -2467,6 +3817,16 @@ export function createBuiltinWorkerTools(
                       ...(step.summary !== undefined ? { summary: step.summary } : {}),
                       ...(step.acceptance_criterion !== undefined
                         ? { acceptance_criterion: step.acceptance_criterion }
+                        : {}),
+                      ...(step.depends_on !== undefined ? { depends_on: step.depends_on } : {}),
+                      ...(step.owner_run_id !== undefined
+                        ? { owner_run_id: step.owner_run_id }
+                        : {}),
+                      ...(step.artifact_refs !== undefined
+                        ? { artifact_refs: step.artifact_refs }
+                        : {}),
+                      ...(step.parallel_group !== undefined
+                        ? { parallel_group: step.parallel_group }
                         : {}),
                       ...(step.after !== undefined ? { after: step.after } : {}),
                     })),
@@ -2480,6 +3840,16 @@ export function createBuiltinWorkerTools(
                       ...(step.summary !== undefined ? { summary: step.summary } : {}),
                       ...(step.acceptance_criterion !== undefined
                         ? { acceptance_criterion: step.acceptance_criterion }
+                        : {}),
+                      ...(step.depends_on !== undefined ? { depends_on: step.depends_on } : {}),
+                      ...(step.owner_run_id !== undefined
+                        ? { owner_run_id: step.owner_run_id }
+                        : {}),
+                      ...(step.artifact_refs !== undefined
+                        ? { artifact_refs: step.artifact_refs }
+                        : {}),
+                      ...(step.parallel_group !== undefined
+                        ? { parallel_group: step.parallel_group }
                         : {}),
                       ...(step.status !== undefined ? { status: step.status } : {}),
                     })),
@@ -2500,6 +3870,10 @@ export function createBuiltinWorkerTools(
               title: s.title,
               summary: s.summary,
               status: s.status,
+              depends_on: s.depends_on_json ? JSON.parse(s.depends_on_json) : [],
+              owner_run_id: s.owner_run_id ?? null,
+              artifact_refs: s.artifact_refs_json ? JSON.parse(s.artifact_refs_json) : [],
+              parallel_group: s.parallel_group ?? null,
             })),
           };
         } catch (err) {
@@ -2561,8 +3935,29 @@ export function createBuiltinWorkerTools(
             'One or two natural sentences for the user about what is ready; no word counts, internal bookkeeping, or engineering report.',
           ),
         deliverable_paths: z.array(z.string().min(1)).max(24).optional(),
+        wait_for_children: z.boolean().default(true),
+        publish_boards: z
+          .array(
+            z.object({
+              deliverable_key: z
+                .string()
+                .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/)
+                .optional(),
+              html_path: z.string().min(1),
+              title: z.string().min(1).max(60),
+              summary: z.string().max(300),
+              app_mode: z.enum(['static', 'interactive']).default('interactive'),
+            }),
+          )
+          .min(1)
+          .max(8)
+          .optional(),
         publish_board: z
           .object({
+            deliverable_key: z
+              .string()
+              .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/)
+              .optional(),
             html_path: z.string().min(1),
             title: z.string().min(1).max(60),
             summary: z.string().max(300),
@@ -2570,7 +3965,57 @@ export function createBuiltinWorkerTools(
           })
           .optional(),
       }),
-      execute: async ({ summary, deliverable_paths, publish_board }) => {
+      execute: async ({
+        summary,
+        deliverable_paths,
+        wait_for_children = true,
+        publish_boards,
+        publish_board,
+      }) => {
+        if (wait_for_children !== false) {
+          const activeStatuses = new Set(['queued', 'running', 'awaiting_approval', 'paused']);
+          const children = ctx.listChildTasks
+            ? await ctx.listChildTasks({ parentRunId: spec.runId })
+            : (
+                ctx.db
+                  .prepare(
+                    `SELECT id, title, status, summary_md, updated_at FROM runs
+                     WHERE parent_run_id = ? ORDER BY created_at ASC LIMIT 50`,
+                  )
+                  .all(spec.runId) as Array<{
+                  id: string;
+                  title: string;
+                  status: string;
+                  summary_md: string | null;
+                  updated_at: string;
+                }>
+              ).map((row) => ({
+                runId: row.id,
+                title: row.title,
+                status: row.status,
+                summary: (row.summary_md ?? '').slice(0, 1200),
+                updatedAt: row.updated_at,
+                artifacts: [],
+              }));
+          const active = children.filter((c) => activeStatuses.has(c.status));
+          if (active.length > 0) {
+            return {
+              ok: false,
+              error: `Cannot finish while ${active.length} child subtask(s) are still active. Call wait_subagent to wait for them (or cancel_subagent for unneeded ones), then finish again.`,
+              active_children: active.map((c) => ({
+                run_id: c.runId,
+                title: c.title,
+                status: c.status,
+              })),
+              children: children.map((c) => ({
+                run_id: c.runId,
+                title: c.title,
+                status: c.status,
+                summary: c.summary,
+              })),
+            };
+          }
+        }
         const resultMdPath = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, 'RESULT.md');
         const lines = [
           `# ${spec.title}`,
@@ -2582,7 +4027,33 @@ export function createBuiltinWorkerTools(
         ].join('\n');
         atomicWriteUtf8(resultMdPath.absPath, lines, workspaceDir);
 
-        if (publish_board && ctx.deskBridge) {
+        const boardRequests = [
+          ...(publish_boards ?? []),
+          ...(publish_board ? [publish_board] : []),
+        ];
+        if (spec.metadata?.['task_kind'] === 'interactive_app' && boardRequests.length === 0) {
+          return {
+            ok: false,
+            error:
+              'Interactive app tasks must build and publish at least one verified app via finish.publish_boards[] before finishing.',
+          };
+        }
+        const publishedBoardPaths = new Set<string>();
+        const publishedBoards: Array<{
+          deliverable_key: string;
+          board_id: string;
+          library_item_id: string;
+          title: string;
+          html_path: string;
+        }> = [];
+        const failedBoards: Array<{
+          deliverable_key: string;
+          title: string;
+          html_path: string;
+          error: string;
+        }> = [];
+
+        if (boardRequests.length > 0) {
           const requestedKind = spec.metadata?.['task_kind'];
           const intentHay = `${spec.title} ${spec.intent}`;
           const explicitlyApp =
@@ -2600,48 +4071,130 @@ export function createBuiltinWorkerTools(
             return {
               ok: false,
               error:
-                'Document/essay tasks must save only clean Markdown/document files into Collection (收藏); do NOT create HTML files or call finish.publish_board.',
+                'Document/essay tasks must save only clean Markdown/document files into Collection (收藏); do NOT create HTML files or publish apps.',
             };
           }
-          const htmlRes = resolveWorkerFile(
-            ctx.dataDir,
-            spec.workspaceSubdir,
-            publish_board.html_path,
-          );
-          if (!existsSync(htmlRes.absPath)) {
-            return { ok: false, error: `Board HTML "${publish_board.html_path}" not found.` };
-          }
-          const rawHtml = readFileSync(htmlRes.absPath, 'utf8');
-          const verification = await verifyInteractiveAppHtml(rawHtml, { runBrowserSmoke: true });
-          if (!verification.ok) {
+          if (!ctx.deskBridge) {
             return {
               ok: false,
-              error: `Board verification failed: ${verification.errors.join('; ')}`,
+              error: 'Desk bridge unavailable; cannot publish interactive app deliverables.',
             };
           }
-          const published = ctx.deskBridge.publishBoard({
-            runId: spec.runId,
-            title: publish_board.title,
-            summary: publish_board.summary,
-            appMode: publish_board.app_mode,
-            html: sanitizeBoardHtml(rawHtml),
+          const desiredKeys = boardRequests.map((req, index) => {
+            const raw =
+              req.deliverable_key ?? (boardRequests.length === 1 ? 'app' : `app-${index + 1}`);
+            return raw.trim() || `app-${index + 1}`;
           });
-          state.deliverables.push({
-            path: publish_board.html_path,
-            title: publish_board.title,
-            artifactKind: 'html_preview',
-            mimeType: 'text/html',
-            bytes: Buffer.byteLength(rawHtml, 'utf8'),
-            isBoard: true,
-            boardId: published.boardId,
-            libraryItemId: published.libraryItemId,
-          });
+          const seenKeys = new Set<string>();
+          for (let i = 0; i < boardRequests.length; i += 1) {
+            const req = boardRequests[i]!;
+            const key = desiredKeys[i]!;
+            if (seenKeys.has(key)) {
+              failedBoards.push({
+                deliverable_key: key,
+                title: req.title,
+                html_path: req.html_path,
+                error: `Duplicate deliverable_key "${key}" in publish_boards.`,
+              });
+              continue;
+            }
+            seenKeys.add(key);
+            try {
+              const htmlRes = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, req.html_path);
+              if (!existsSync(htmlRes.absPath)) {
+                failedBoards.push({
+                  deliverable_key: key,
+                  title: req.title,
+                  html_path: req.html_path,
+                  error: `Board HTML "${req.html_path}" not found.`,
+                });
+                continue;
+              }
+              const rawHtml = readFileSync(htmlRes.absPath, 'utf8');
+              const verification = await verifyInteractiveAppHtml(rawHtml, {
+                runBrowserSmoke: true,
+                browserBridge: ctx.browserBroker,
+                runId: spec.runId,
+              });
+              if (!verification.ok || !verification.verifiable) {
+                failedBoards.push({
+                  deliverable_key: key,
+                  title: req.title,
+                  html_path: req.html_path,
+                  error:
+                    verification.errors.join('; ') || 'Browser verification unavailable or failed.',
+                });
+                continue;
+              }
+              const existingBoardId =
+                typeof spec.metadata?.['existing_board_id'] === 'string' &&
+                key === 'app' &&
+                boardRequests.length === 1
+                  ? spec.metadata['existing_board_id']
+                  : undefined;
+              const published = ctx.deskBridge.publishBoard({
+                runId: spec.runId,
+                ...(existingBoardId ? { boardId: existingBoardId } : {}),
+                deliverableKey: key,
+                title: req.title,
+                summary: req.summary,
+                appMode: req.app_mode,
+                html: sanitizeBoardHtml(rawHtml),
+              });
+              const normPath = htmlRes.relPosix.replace(/^\//, '');
+              publishedBoardPaths.add(req.html_path);
+              publishedBoardPaths.add(normPath);
+              const existingIdx = state.deliverables.findIndex(
+                (d) => d.boardId === published.boardId,
+              );
+              const deliverable: WorkerDeliverable = {
+                path: normPath,
+                title: req.title,
+                artifactKind: 'html_preview',
+                mimeType: 'text/html',
+                bytes: Buffer.byteLength(rawHtml, 'utf8'),
+                isBoard: true,
+                boardId: published.boardId,
+                libraryItemId: published.libraryItemId,
+              };
+              if (existingIdx >= 0) state.deliverables[existingIdx] = deliverable;
+              else state.deliverables.push(deliverable);
+              publishedBoards.push({
+                deliverable_key: key,
+                board_id: published.boardId,
+                library_item_id: published.libraryItemId,
+                title: req.title,
+                html_path: req.html_path,
+              });
+            } catch (err) {
+              failedBoards.push({
+                deliverable_key: key,
+                title: req.title,
+                html_path: req.html_path,
+                error: err instanceof Error ? err.message : 'Publish failed.',
+              });
+            }
+          }
           ctx.deskBridge.flushEvents();
+          if (failedBoards.length > 0) {
+            return {
+              ok: false,
+              accepted: false,
+              partial: publishedBoards.length > 0,
+              published_boards: publishedBoards,
+              failed_boards: failedBoards,
+              error: `${failedBoards.length} of ${boardRequests.length} app(s) failed verification/publish: ${failedBoards
+                .map((b) => `${b.title}: ${b.error}`)
+                .join('; ')}`,
+            };
+          }
         }
 
         if (deliverable_paths && ctx.deskBridge) {
           for (const relPath of deliverable_paths) {
-            if (publish_board && relPath === publish_board.html_path) continue;
+            const normRequested = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+            if (publishedBoardPaths.has(relPath) || publishedBoardPaths.has(normRequested))
+              continue;
             const resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, relPath);
             if (!existsSync(resolved.absPath) || !statSync(resolved.absPath).isFile()) continue;
             const normRel = resolved.relPosix.replace(/^\//, '');
@@ -2711,6 +4264,7 @@ export function createBuiltinWorkerTools(
         return {
           ok: true,
           accepted: true,
+          published_boards: publishedBoards,
           deliverables: state.deliverables.map((d) => ({
             title: d.title,
             path: d.path,
@@ -2722,34 +4276,40 @@ export function createBuiltinWorkerTools(
     }),
   };
 
-  if (ctx.onApprovalRequired) {
-    const guarded: Record<string, unknown> = {};
-    for (const [name, entry] of Object.entries(tools)) {
-      const toolEntry = entry as {
-        readonly execute?: (...args: unknown[]) => Promise<unknown>;
-      };
-      if (typeof toolEntry.execute !== 'function') {
-        guarded[name] = entry;
-        continue;
-      }
-      const originalExecute = toolEntry.execute.bind(toolEntry);
-      guarded[name] = {
-        ...toolEntry,
-        execute: async (...args: unknown[]) => {
-          if (state.pendingApproval) {
+  const guarded: Record<string, unknown> = {};
+  for (const [name, entry] of Object.entries(tools)) {
+    const toolEntry = entry as {
+      readonly execute?: (...args: unknown[]) => Promise<unknown>;
+    };
+    if (typeof toolEntry.execute !== 'function') {
+      guarded[name] = entry;
+      continue;
+    }
+    const originalExecute = toolEntry.execute.bind(toolEntry);
+    guarded[name] = {
+      ...toolEntry,
+      execute: async (...args: unknown[]) => {
+        if (state.pendingApproval) {
+          return {
+            ok: false,
+            skipped: true,
+            needs_approval: true,
+            error: 'Waiting for user approval before continuing.',
+          };
+        }
+        if (name !== 'read_skill') {
+          const skillDenied = checkActiveSkill(name);
+          if (skillDenied) {
             return {
               ok: false,
-              skipped: true,
-              needs_approval: true,
-              error: 'Waiting for user approval before continuing.',
+              skill_scope_denied: true,
+              error: skillDenied,
             };
           }
-          return originalExecute(...args);
-        },
-      };
-    }
-    return { tools: guarded as ToolSet, state };
+        }
+        return originalExecute(...args);
+      },
+    };
   }
-
-  return { tools, state };
+  return { tools: guarded as ToolSet, state };
 }

@@ -66,6 +66,57 @@ export function vetSkillBundle(
   };
 }
 
+export interface SkillAuthorizationScope {
+  readonly name: string;
+  readonly allowed_tools: readonly string[];
+  readonly egress_domains: readonly string[];
+  readonly verified?: boolean | undefined;
+  readonly vetting_status?: SkillManifest['vetting_status'] | undefined;
+}
+
+/**
+ * Enforces least-privilege skill authorization against any declared skill scope
+ * (custom manifest-derived scope or read-only system playbook scope).
+ */
+export function assertSkillScopeAuthorized(
+  scopeLike: SkillAuthorizationScope,
+  toolScope: string,
+  egressDomain?: string,
+): void {
+  const verified =
+    scopeLike.verified !== undefined ? scopeLike.verified : scopeLike.vetting_status === 'verified';
+  if (!verified) {
+    const status =
+      scopeLike.vetting_status ?? (scopeLike.verified ? 'verified' : 'untrusted_quarantined');
+    throw new AiloraError(
+      'ERR_SKILL_UNTRUSTED',
+      `Skill "${scopeLike.name}" is quarantined (${status})`,
+    );
+  }
+  if (!scopeLike.allowed_tools.includes(toolScope)) {
+    throw new AiloraError(
+      'ERR_APPROVAL_MISMATCH',
+      `Skill "${scopeLike.name}" is not authorized for tool "${toolScope}"`,
+    );
+  }
+  if (egressDomain !== undefined) {
+    const cleanHost = egressDomain.trim().toLowerCase();
+    const domainAllowed =
+      cleanHost.length > 0 &&
+      scopeLike.egress_domains.some((domainRaw) => {
+        const domain = domainRaw.trim().toLowerCase();
+        if (!domain) return false;
+        return cleanHost === domain || cleanHost.endsWith(`.${domain}`);
+      });
+    if (!domainAllowed) {
+      throw new AiloraError(
+        'ERR_SSRF_BLOCKED',
+        `Skill "${scopeLike.name}" cannot access non-allowlisted domain "${cleanHost}"`,
+      );
+    }
+  }
+}
+
 /**
  * Enforces least-privilege skill authorization before executing any declared tool or domain request.
  */
@@ -74,28 +125,15 @@ export function assertSkillAuthorized(
   toolScope: string,
   egressDomain?: string,
 ): void {
-  if (manifest.vetting_status !== 'verified') {
-    throw new AiloraError(
-      'ERR_SKILL_UNTRUSTED',
-      `Skill "${manifest.name}" is quarantined (${manifest.vetting_status})`,
-    );
-  }
-  if (!manifest.allowed_tools.includes(toolScope)) {
-    throw new AiloraError(
-      'ERR_APPROVAL_MISMATCH',
-      `Skill "${manifest.name}" is not authorized for tool "${toolScope}"`,
-    );
-  }
-  if (egressDomain !== undefined) {
-    const cleanHost = egressDomain.toLowerCase();
-    const domainAllowed = manifest.egress_domains.some(
-      (domain) => cleanHost === domain || cleanHost.endsWith(`.${domain}`),
-    );
-    if (!domainAllowed) {
-      throw new AiloraError(
-        'ERR_SSRF_BLOCKED',
-        `Skill "${manifest.name}" cannot access non-allowlisted domain "${cleanHost}"`,
-      );
-    }
-  }
+  assertSkillScopeAuthorized(
+    {
+      name: manifest.name,
+      allowed_tools: manifest.allowed_tools,
+      egress_domains: manifest.egress_domains,
+      verified: manifest.vetting_status === 'verified',
+      vetting_status: manifest.vetting_status,
+    },
+    toolScope,
+    egressDomain,
+  );
 }

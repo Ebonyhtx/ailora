@@ -1,0 +1,320 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import type { BrowserSnapshot } from '@ailora/protocol';
+import { ApprovalGate, ConnectorPolicyStore } from '../approval/index.js';
+import type { ManagedBrowserEngine } from '../capabilities/browser-provider.js';
+import { openAiloraDatabase, runMigrations } from '../db/index.js';
+import type { ModelGateway } from '../llm/index.js';
+import { BrowserBroker } from '../orchestrator/browser-broker.js';
+import {
+  generateBoardHtmlDetailed,
+  sanitizeBoardHtml,
+  verifyInteractiveAppHtml,
+} from '../worker/skills/interactive-app.js';
+
+type EngineVerify = NonNullable<ManagedBrowserEngine['verifyHtml']>;
+
+const VALID_APP_HTML =
+  '<button type="button" id="go">Click me</button><script>document.getElementById("go").addEventListener("click", function () { console.log("ok"); });</script>';
+
+function blankSnapshot(): BrowserSnapshot {
+  return {
+    url: 'about:blank',
+    title: '',
+    text: '',
+    is_login_page: false,
+    has_captcha: false,
+    looks_like_payment: false,
+  };
+}
+
+function createFakeEngine(
+  options: { readonly verify?: EngineVerify; readonly openError?: string } = {},
+) {
+  const opened: Array<Parameters<ManagedBrowserEngine['open']>[0]> = [];
+  const closed: string[] = [];
+  const engine: ManagedBrowserEngine = {
+    async open(input) {
+      opened.push(input);
+      if (options.openError) throw new Error(options.openError);
+    },
+    async navigate() {
+      return { url: 'about:blank', title: '', status: 200, snapshot: blankSnapshot() };
+    },
+    async snapshot() {
+      return blankSnapshot();
+    },
+    async click() {
+      return blankSnapshot();
+    },
+    async type() {
+      return blankSnapshot();
+    },
+    async scroll() {
+      return blankSnapshot();
+    },
+    async screenshot() {
+      return { data: Buffer.from([0]), mimeType: 'image/png' };
+    },
+    async handback() {
+      return blankSnapshot();
+    },
+    async close(sessionId) {
+      closed.push(sessionId);
+    },
+  };
+  if (options.verify) engine.verifyHtml = options.verify;
+  return { engine, opened, closed };
+}
+
+function createBrokerHarness(
+  engine: ManagedBrowserEngine,
+  options: { readonly cdpUrl?: string | undefined } = {},
+) {
+  const dir = mkdtempSync(join(tmpdir(), 'ailora-browser-verify-'));
+  const db = openAiloraDatabase({ dbPath: ':memory:' });
+  runMigrations(db);
+  const broker = new BrowserBroker({
+    db,
+    dataDir: dir,
+    approvalGate: new ApprovalGate(db),
+    connectorPolicy: new ConnectorPolicyStore(db),
+    managedEngine: engine,
+    ...(options.cdpUrl !== undefined ? { cdpUrl: options.cdpUrl } : {}),
+  });
+  return {
+    broker,
+    db,
+    cleanup() {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+describe('BrowserBroker HTML verification', () => {
+  it('fails closed with verifiable:false when the engine has no verifyHtml method', async () => {
+    const { engine, opened } = createFakeEngine();
+    const h = createBrokerHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
+    try {
+      const result = await h.broker.verifyHtml({ runId: 'run_verify_1', html: VALID_APP_HTML });
+      expect(result.ok).toBe(false);
+      expect(result.verifiable).toBe(false);
+      expect(result.smoke_tested_in_browser).toBe(false);
+      expect(result.warnings).toEqual([]);
+      expect(result.errors[0]).toContain('Browser verification unavailable:');
+      expect(opened).toHaveLength(0);
+      const count = h.db.prepare('SELECT COUNT(*) AS cnt FROM browser_sessions').get() as {
+        cnt: number;
+      };
+      expect(count.cnt).toBe(0);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('fails closed when the sidecar CDP URL is not configured', async () => {
+    const verify: EngineVerify = async () => ({
+      ok: true,
+      errors: [],
+      warnings: [],
+      interactive_count: 1,
+    });
+    const { engine, opened } = createFakeEngine({ verify });
+    const h = createBrokerHarness(engine);
+    try {
+      const result = await h.broker.verifyHtml({ runId: 'run_verify_1', html: VALID_APP_HTML });
+      expect(result.ok).toBe(false);
+      expect(result.verifiable).toBe(false);
+      expect(result.errors[0]).toContain('CDP URL is not configured');
+      expect(opened).toHaveLength(0);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('opens a transient managed session, propagates engine results, and closes it without DB rows', async () => {
+    const calls: Array<{ readonly sessionId: string; readonly html: string }> = [];
+    const verify: EngineVerify = async (sessionId, html) => {
+      calls.push({ sessionId, html });
+      return {
+        ok: true,
+        errors: [],
+        warnings: ['No interactive button/input elements detected in DOM.'],
+        interactive_count: 1,
+      };
+    };
+    const { engine, opened, closed } = createFakeEngine({ verify });
+    const h = createBrokerHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
+    try {
+      const result = await h.broker.verifyHtml({
+        runId: '../unsafe run id',
+        html: VALID_APP_HTML,
+      });
+      expect(result).toEqual({
+        ok: true,
+        verifiable: true,
+        errors: [],
+        warnings: ['No interactive button/input elements detected in DOM.'],
+        smoke_tested_in_browser: true,
+        interactive_count: 1,
+      });
+      expect(opened).toHaveLength(1);
+      const openInput = opened[0];
+      expect(openInput?.sessionId).toMatch(/^verify_[0-9a-f-]+$/);
+      expect(openInput?.cdpUrl).toBe('http://127.0.0.1:9222');
+      expect(openInput?.runId).toMatch(/^[a-zA-Z0-9_-]{3,64}$/);
+      expect(openInput?.runId).not.toContain('..');
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.sessionId).toBe(openInput?.sessionId);
+      expect(calls[0]?.html).toBe(VALID_APP_HTML);
+      expect(closed).toEqual([openInput?.sessionId]);
+      const count = h.db.prepare('SELECT COUNT(*) AS cnt FROM browser_sessions').get() as {
+        cnt: number;
+      };
+      expect(count.cnt).toBe(0);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('returns engine page errors as verifiable failures', async () => {
+    const verify: EngineVerify = async () => ({
+      ok: false,
+      errors: ['ReferenceError: nope is not defined'],
+      warnings: [],
+      interactive_count: 2,
+    });
+    const { engine } = createFakeEngine({ verify });
+    const h = createBrokerHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
+    try {
+      const result = await h.broker.verifyHtml({ runId: 'run_verify_1', html: VALID_APP_HTML });
+      expect(result.ok).toBe(false);
+      expect(result.verifiable).toBe(true);
+      expect(result.smoke_tested_in_browser).toBe(true);
+      expect(result.errors).toEqual(['ReferenceError: nope is not defined']);
+      expect(result.interactive_count).toBe(2);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('fails closed when the engine cannot open the sidecar session', async () => {
+    const verify: EngineVerify = async () => ({
+      ok: true,
+      errors: [],
+      warnings: [],
+      interactive_count: 1,
+    });
+    const { engine, closed } = createFakeEngine({ verify, openError: 'connect ECONNREFUSED' });
+    const h = createBrokerHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
+    try {
+      const result = await h.broker.verifyHtml({ runId: 'run_verify_1', html: VALID_APP_HTML });
+      expect(result.ok).toBe(false);
+      expect(result.verifiable).toBe(false);
+      expect(result.errors[0]).toContain('Browser verification unavailable: connect ECONNREFUSED');
+      expect(closed).toHaveLength(1);
+    } finally {
+      h.cleanup();
+    }
+  });
+});
+
+describe('verifyInteractiveAppHtml', () => {
+  it('rejects CSP eval violations statically without touching the browser bridge', async () => {
+    const verify: EngineVerify = async () => ({
+      ok: true,
+      errors: [],
+      warnings: [],
+      interactive_count: 1,
+    });
+    const { engine, opened } = createFakeEngine({ verify });
+    const h = createBrokerHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
+    try {
+      const badHtml = '<button type="button" id="go">Go</button><script>eval("1 + 1");</script>';
+      const result = await verifyInteractiveAppHtml(badHtml, {
+        runBrowserSmoke: true,
+        browserBridge: h.broker,
+        runId: 'run_verify_1',
+      });
+      expect(result.ok).toBe(false);
+      expect(result.verifiable).toBe(true);
+      expect(result.smokeTestedInBrowser).toBe(false);
+      expect(result.errors.some((error) => error.includes('CSP violation'))).toBe(true);
+      expect(opened).toHaveLength(0);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('fails closed when smoke verification is requested without a BrowserBroker', async () => {
+    const result = await verifyInteractiveAppHtml(VALID_APP_HTML, { runBrowserSmoke: true });
+    expect(result.ok).toBe(false);
+    expect(result.verifiable).toBe(false);
+    expect(result.smokeTestedInBrowser).toBe(false);
+    expect(result.errors).toEqual(['Browser verification unavailable: no BrowserBroker attached.']);
+  });
+
+  it('routes smoke verification through the attached BrowserBroker and merges warnings', async () => {
+    const verify: EngineVerify = async () => ({
+      ok: true,
+      errors: [],
+      warnings: ['No interactive button/input elements detected in DOM.'],
+      interactive_count: 0,
+    });
+    const { engine } = createFakeEngine({ verify });
+    const h = createBrokerHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
+    try {
+      const result = await verifyInteractiveAppHtml(VALID_APP_HTML, {
+        runBrowserSmoke: true,
+        browserBridge: h.broker,
+        runId: 'run_verify_1',
+      });
+      expect(result).toEqual({
+        ok: true,
+        verifiable: true,
+        errors: [],
+        warnings: ['No interactive button/input elements detected in DOM.'],
+        smokeTestedInBrowser: true,
+      });
+    } finally {
+      h.cleanup();
+    }
+  });
+});
+
+describe('generateBoardHtmlDetailed fail-closed behavior', () => {
+  it('never synthesizes a fallback template when no model is configured', async () => {
+    const gateway = { isTierReady: () => false } as unknown as ModelGateway;
+    const outcome = await generateBoardHtmlDetailed({
+      gateway,
+      title: '桌面计算器',
+      purpose: '可交互四则计算器',
+      traceId: 'tr_verify_no_model',
+    });
+    expect(outcome.html).toBe('');
+    expect(outcome.usedFallback).toBe(false);
+    expect(outcome.ok).toBe(false);
+    expect(outcome.error).toContain('No LLM model configured');
+    expect(sanitizeBoardHtml(outcome.html)).toBe('');
+  });
+
+  it('returns sanitized existing HTML but ok:false when updating without a model', async () => {
+    const gateway = { isTierReady: () => false } as unknown as ModelGateway;
+    const outcome = await generateBoardHtmlDetailed({
+      gateway,
+      title: '清单',
+      purpose: '继续完善',
+      existingHtml: '  <button type="button">Keep</button>  ',
+      traceId: 'tr_verify_update',
+    });
+    expect(outcome).toEqual({
+      html: '<button type="button">Keep</button>',
+      usedFallback: false,
+      ok: false,
+      error: 'No LLM model configured to update existing app.',
+    });
+  });
+});

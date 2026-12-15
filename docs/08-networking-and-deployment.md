@@ -1,6 +1,6 @@
 # 08 · Networking, Pairing, Deployment & Operations
 
-> **Document Status**: Authoritative v4.0 (2026-12-11)  
+> **Document Status**: Authoritative v4.1 (2026-12-15)  
 > **Target**: Zero-config onboarding on a **2 vCPU / 2 GB RAM** VPS (`<30s` cold start) with end-to-end encrypted multi-device sync.
 
 ---
@@ -36,12 +36,18 @@ Paired clients race LAN mDNS (`300ms`) before transparently falling back to publ
 | :--- | :--- | :--- |
 | **`caddy`** | `caddy:2-alpine` (default) | Single TLS ingress, disables buffering on `/ws` and SSE |
 | **`ailora-core`** | Debian distroless non-root (default) | Brain (all five layers + Approval/Vault/ModelGateway) + static Web PWA (`~100–150MB` RSS) |
-| **`sandbox-broker`** | Minimal hardened broker (default) | Sole service permitted constrained Docker socket access; spawns `--network=none` `ailora-sandbox` jobs |
+| **`sandbox-broker`** | Minimal hardened broker (default) | Sole service permitted constrained Docker socket access; requires the shared broker token plus broker-verified HMAC approval tokens on every job route; spawns `--network=none` `ailora-sandbox` jobs |
 | **`ailora-browser`** | `mcr.microsoft.com/playwright` (lazy/on-demand) | Isolated Chromium CDP sidecar; starts lazily and sleeps after 5m idle (`0 MB` idle RAM) |
 | **`litestream`** | `litestream/litestream:v0.5` (`--profile backup`) | Continuous WAL→LTX sync (`deploy/litestream.yml`) to S3/R2/B2/MinIO with SSE |
 | **`cloudflared`** | `cloudflare/cloudflared` (`--profile tunnel`) | Zero-open-port HTTPS tunnel for home/CGNAT hosts |
 
 **Lightweight Local Mode (`pnpm dev`)**: Runs `apps/server` + `apps/web` locally with `node:sqlite` (local unsandboxed tools clearly marked `[DEV-LOCAL]` in `audit_logs`).
+
+**Sandbox broker authorization, jobs & package profile (ADR-0034)**:
+- Core authorizes every sandbox exec/job/package/test/build/MCP/CLI/acceptance request through `ActionAuthorizer` and signs a short-lived HMAC-SHA256 `approval_token` with `AILORA_BROKER_SECRET` (default TTL `SANDBOX_APPROVAL_TOKEN_TTL_MS` 60s, broker cap 10m); `sandbox-broker` verifies the token/signature/expiry/request binding on every job route and rejects missing, tampered or expired envelopes. Keep core and broker clocks synchronized and recreate both services together after rotating the secret.
+- Persistent shell jobs use broker routes `/v1/jobs/start`, `/v1/jobs/list`, `/v1/jobs/:job_id/poll|write|terminate` and durable `sandbox_jobs` metadata on core; long-lived containers remain hardened (`--network=none`, `--read-only`, `--cap-drop=ALL`, `--user=10001:10001`, workspace-only mount).
+- Package installs use a controlled cache: `AILORA_SANDBOX_PACKAGE_CACHE_DIR` (default `/var/lib/ailora/cache/packages`, mounted read-write at `/cache` inside the sandbox when `package_cache: true`), required-when-enabled `AILORA_SANDBOX_PACKAGE_REGISTRY` mirror URL (fail-closed if omitted; exported as `AILORA_PACKAGE_REGISTRY`, `NPM_CONFIG_REGISTRY`, `PIP_INDEX_URL`, `UV_INDEX_URL` and `GOPROXY` so package managers target the controlled mirror), and opt-in network profile `AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK=true` (default `false`; otherwise package-network requests fail closed). Default jobs remain `--network=none`.
+- External CLI adapters (`codex`/`claude_code`/`acp`) run only inside `sandbox-broker` under `worker_external_agent` authorization; HTML verification uses the managed `ailora-browser` sidecar and fails closed (`verifiable: false`) when the sidecar/CDP is unavailable.
 
 ### 3.1 Container Supply-Chain Verification & Optional Relay E2E (`ADR-0014`)
 - Official container images (`ailora-core`, `ailora-broker`, `ailora-sandbox`) are built via `.github/workflows/release.yml` with **SLSA Level 3 Build Provenance**, **CycloneDX SBOM** attestations, and **keyless Sigstore Cosign OIDC** signatures.

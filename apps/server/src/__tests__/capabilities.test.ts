@@ -216,7 +216,12 @@ describe('apps/server HostHttpConnector & SandboxBrokerClient', () => {
           pids_limit: 64,
           workspace_subdir: 'tasks/run_sbx_1',
         },
-        { approvalId: pending.id, useCase: 'run_script' },
+        {
+          use_case: 'run_script',
+          approval_id: pending.id,
+          risk_tier: 'medium',
+          actor: 'test:capabilities',
+        },
       );
       expect(execRes.stdout).toBe('done');
     } finally {

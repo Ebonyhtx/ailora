@@ -1,9 +1,15 @@
 import { execFileSync } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_SANDBOX_IMAGE, SandboxBrokerRuntime } from '../index.js';
+import {
+  DEFAULT_SANDBOX_IMAGE,
+  buildBrokerExecApprovalPayload,
+  type BrokerExecRequest,
+} from '@ailora/protocol';
+import { SandboxBrokerRuntime } from '../index.js';
 
 function dockerSandboxReady(): boolean {
   try {
@@ -19,6 +25,7 @@ function dockerSandboxReady(): boolean {
 }
 
 const integrationReady = dockerSandboxReady();
+const INTEGRATION_BROKER_SECRET = 'integration_broker_secret_32_bytes';
 
 describe('@ailora/sandbox-broker image integration', () => {
   (integrationReady ? it : it.skip)(
@@ -32,7 +39,7 @@ describe('@ailora/sandbox-broker image integration', () => {
         allowedImages: [DEFAULT_SANDBOX_IMAGE],
       });
       try {
-        const result = await runtime.execJob({
+        const unsigned = {
           job_id: 'job_node_version',
           run_id: 'run_node_version',
           image: DEFAULT_SANDBOX_IMAGE,
@@ -43,7 +50,14 @@ describe('@ailora/sandbox-broker image integration', () => {
           cpus: 0.5,
           pids_limit: 64,
           workspace_subdir: runDir,
-        });
+          use_case: 'worker_shell_exec',
+          approval_id: 'apr_integration_node_version',
+          approval_expires_at_ms: Date.now() + 60_000,
+        } satisfies Omit<BrokerExecRequest, 'approval_token'>;
+        const approvalToken = createHmac('sha256', INTEGRATION_BROKER_SECRET)
+          .update(buildBrokerExecApprovalPayload(unsigned), 'utf8')
+          .digest('hex');
+        const result = await runtime.execJob({ ...unsigned, approval_token: approvalToken });
         expect(result.timed_out).toBe(false);
         expect(result.oom_killed).toBe(false);
         expect(result.exit_code).toBe(0);

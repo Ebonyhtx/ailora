@@ -4,9 +4,14 @@ import {
   AiloraError,
   BrokerBrowserAcquireRequestSchema,
   BrokerExecRequestSchema,
+  BrokerJobControlRequestSchema,
+  BrokerJobStartRequestSchema,
+  buildBrokerExecApprovalPayload,
+  buildBrokerJobControlApprovalPayload,
+  buildBrokerJobStartApprovalPayload,
   safeJsonParse,
 } from '@ailora/protocol';
-import { verifyBrokerToken } from './policy.js';
+import { verifyApprovalEnvelope, verifyBrokerToken } from './policy.js';
 import type { SandboxBrokerRuntime } from './runtime.js';
 
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -38,15 +43,33 @@ async function readJsonBody<T>(req: IncomingMessage): Promise<T> {
   return safeJsonParse<T>(raw);
 }
 
+function parseOrThrow<T>(
+  parsed: { success: true; data: T } | { success: false; error: { issues: unknown } },
+  message: string,
+  traceId: string,
+): T {
+  if (!parsed.success) {
+    throw new AiloraError('ERR_VALIDATION', message, {
+      traceId,
+      details: { issues: parsed.error.issues },
+    });
+  }
+  return parsed.data;
+}
+
 export interface CreateBrokerServerOptions {
   readonly runtime: SandboxBrokerRuntime;
   readonly brokerSecret: string;
+  readonly now?: (() => number) | undefined;
 }
 
 /**
- * Creates the internal authenticated HTTP RPC server for `sandbox-broker` (`docs/03` Section 4).
+ * Creates the internal authenticated HTTP RPC server for `sandbox-broker` (`docs/03` Section 4,
+ * ADR-0034). Every job route requires both the shared broker token and a broker-signed approval
+ * token bound to the immutable request payload.
  */
 export function createBrokerHttpServer(options: CreateBrokerServerOptions): Server {
+  const now = options.now ?? Date.now;
   return createServer(async (req, res) => {
     const traceId = `brk_${randomUUID()}`;
     try {
@@ -71,22 +94,107 @@ export function createBrokerHttpServer(options: CreateBrokerServerOptions): Serv
 
       if (method === 'POST' && path === '/v1/jobs/exec') {
         const body = await readJsonBody(req);
-        const parsed = BrokerExecRequestSchema.safeParse(body);
-        if (!parsed.success) {
-          throw new AiloraError('ERR_VALIDATION', 'Invalid exec payload', {
-            traceId,
-            details: { issues: parsed.error.issues },
-          });
-        }
-        const result = await options.runtime.execJob(parsed.data);
+        const execReq = parseOrThrow(
+          BrokerExecRequestSchema.safeParse(body),
+          'Invalid exec payload',
+          traceId,
+        );
+        verifyApprovalEnvelope(
+          options.brokerSecret,
+          buildBrokerExecApprovalPayload(execReq),
+          {
+            token: execReq.approval_token,
+            expiresAtMs: execReq.approval_expires_at_ms,
+          },
+          now(),
+        );
+        const result = await options.runtime.execJob(execReq);
         sendJson(res, 200, result);
         return;
       }
 
-      const killMatch = /^\/v1\/jobs\/([a-zA-Z0-9_-]{3,64})\/kill$/.exec(path);
-      if (method === 'POST' && killMatch?.[1]) {
-        const result = await options.runtime.killJob(killMatch[1]);
+      if (method === 'POST' && path === '/v1/jobs/start') {
+        const body = await readJsonBody(req);
+        const startReq = parseOrThrow(
+          BrokerJobStartRequestSchema.safeParse(body),
+          'Invalid job start payload',
+          traceId,
+        );
+        verifyApprovalEnvelope(
+          options.brokerSecret,
+          buildBrokerJobStartApprovalPayload(startReq),
+          {
+            token: startReq.approval_token,
+            expiresAtMs: startReq.approval_expires_at_ms,
+          },
+          now(),
+        );
+        const result = await options.runtime.startJob(startReq);
         sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === 'POST' && path === '/v1/jobs/list') {
+        const body = await readJsonBody(req);
+        const listReq = parseOrThrow(
+          BrokerJobControlRequestSchema.safeParse(body),
+          'Invalid job list payload',
+          traceId,
+        );
+        verifyApprovalEnvelope(
+          options.brokerSecret,
+          buildBrokerJobControlApprovalPayload('job_list', listReq),
+          {
+            token: listReq.approval_token,
+            expiresAtMs: listReq.approval_expires_at_ms,
+          },
+          now(),
+        );
+        const result = await options.runtime.listPersistentJobs(listReq);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      const controlMatch = /^\/v1\/jobs\/([a-zA-Z0-9_-]{3,64})\/(poll|write|terminate)$/.exec(path);
+      if (method === 'POST' && controlMatch?.[1] && controlMatch[2]) {
+        const pathJobId = controlMatch[1];
+        const action = controlMatch[2];
+        const body = await readJsonBody(req);
+        const controlReq = parseOrThrow(
+          BrokerJobControlRequestSchema.safeParse(body),
+          `Invalid job ${action} payload`,
+          traceId,
+        );
+        if (controlReq.job_id !== pathJobId) {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            'Body job_id must match the job id in the request path',
+            { traceId },
+          );
+        }
+        if (action === 'write' && controlReq.input_text === undefined) {
+          throw new AiloraError('ERR_VALIDATION', 'Sandbox job write requires input_text', {
+            traceId,
+          });
+        }
+        const operation =
+          action === 'poll' ? 'job_poll' : action === 'write' ? 'job_write' : 'job_kill';
+        verifyApprovalEnvelope(
+          options.brokerSecret,
+          buildBrokerJobControlApprovalPayload(operation, controlReq),
+          {
+            token: controlReq.approval_token,
+            expiresAtMs: controlReq.approval_expires_at_ms,
+          },
+          now(),
+        );
+        if (action === 'poll') {
+          sendJson(res, 200, await options.runtime.pollJob(controlReq));
+        } else if (action === 'write') {
+          sendJson(res, 200, await options.runtime.writeJob(controlReq));
+        } else {
+          sendJson(res, 200, await options.runtime.killPersistentJob(controlReq));
+        }
         return;
       }
 

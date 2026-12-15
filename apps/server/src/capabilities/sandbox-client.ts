@@ -1,42 +1,91 @@
+import { createHmac } from 'node:crypto';
 import {
   AiloraError,
   ApiErrorEnvelopeSchema,
   BrokerBrowserStateResponseSchema,
+  BrokerExecInputSchema,
   BrokerExecRequestSchema,
   BrokerExecResponseSchema,
   BrokerHealthResponseSchema,
+  BrokerJobControlRequestSchema,
+  BrokerJobKillResponseSchema,
+  BrokerJobListResponseSchema,
+  BrokerJobPollResponseSchema,
+  BrokerJobStartInputSchema,
+  BrokerJobStartRequestSchema,
+  BrokerJobStartResponseSchema,
+  BrokerJobWriteResponseSchema,
+  SANDBOX_APPROVAL_TOKEN_TTL_MS,
+  buildBrokerExecApprovalPayload,
+  buildBrokerJobControlApprovalPayload,
+  buildBrokerJobStartApprovalPayload,
   safeJsonParse,
   type BrokerBrowserStateResponse,
+  type BrokerExecInput,
   type BrokerExecRequest,
   type BrokerExecResponse,
   type BrokerHealthResponse,
+  type BrokerJobControlRequest,
+  type BrokerJobKillResponse,
+  type BrokerJobListResponse,
+  type BrokerJobPollResponse,
+  type BrokerJobStartInput,
+  type BrokerJobStartRequest,
+  type BrokerJobStartResponse,
+  type BrokerJobWriteResponse,
+  type RiskTier,
 } from '@ailora/protocol';
-import type { ApprovalGate } from '../approval/index.js';
+import { ActionAuthorizer, type ApprovalGate, type PreapprovalStore } from '../approval/index.js';
 
 export interface SandboxBrokerClientOptions {
   readonly baseUrl: string;
   readonly brokerSecret: string;
   readonly approvalGate?: ApprovalGate | undefined;
+  readonly preapprovalStore?: PreapprovalStore | undefined;
   readonly fetchFn?: typeof fetch | undefined;
+  readonly now?: (() => number) | undefined;
 }
 
+/**
+ * Mandatory authorization context for every sandbox execution request. `approval_id` may be
+ * supplied as a receipt reference, but it is only an input to `ActionAuthorizer`; it can never
+ * cause authorization to be skipped.
+ */
 export interface ExecSandboxApprovalContext {
-  readonly approvalId: string;
-  readonly useCase: string;
+  readonly use_case: string;
+  readonly approval_id?: string | undefined;
+  readonly routine_id?: string | undefined;
+  readonly permission_mode?: 'auto' | 'ask' | undefined;
+  readonly risk_tier?: RiskTier | undefined;
+  readonly impact_summary?: string | undefined;
+  readonly script_preview?: string | undefined;
   readonly actor?: string | undefined;
+}
+
+export interface SandboxAuthorizationReceipt {
+  readonly approval_id: string;
+  readonly use_case: string;
+  readonly destination: string;
+  readonly run_id: string;
 }
 
 /**
  * Typed authenticated RPC client communicating exclusively with `sandbox-broker`
- * over the internal network bridge (`docs/03` Section 4).
+ * over the internal network bridge (`docs/03` Section 4, `ADR-0034`).
+ *
+ * Every execution path authorizes through `ActionAuthorizer` in core and attaches an
+ * HMAC-SHA256 token bound to immutable request fields. The broker rejects missing,
+ * tampered or expired tokens.
  */
 export class SandboxBrokerClient {
   private readonly baseUrl: string;
   private readonly fetchFn: typeof fetch;
+  private readonly now: () => number;
 
   constructor(private readonly options: SandboxBrokerClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
     this.fetchFn = options.fetchFn ?? fetch;
+    this.now = options.now ?? Date.now;
   }
 
   async health(signal?: AbortSignal): Promise<BrokerHealthResponse> {
@@ -44,44 +93,213 @@ export class SandboxBrokerClient {
     return BrokerHealthResponseSchema.parse(raw);
   }
 
+  /**
+   * Authorizes a sandbox action in core without executing. Used for approval-batch flows
+   * (e.g. acceptance checks) so one out-of-band approval covers a batch of signed requests.
+   */
+  authorizeSandboxAction(request: {
+    readonly run_id: string;
+    readonly workspace_subdir: string;
+    readonly use_case: string;
+    readonly approval_id?: string | undefined;
+    readonly routine_id?: string | undefined;
+    readonly permission_mode?: 'auto' | 'ask' | undefined;
+    readonly risk_tier?: RiskTier | undefined;
+    readonly impact_summary?: string | undefined;
+    readonly script_preview?: string | undefined;
+    readonly actor?: string | undefined;
+  }): SandboxAuthorizationReceipt {
+    if (!this.options.approvalGate) {
+      throw new AiloraError(
+        'ERR_APPROVAL_REQUIRED',
+        'ApprovalGate is required to authorize sandbox execution',
+      );
+    }
+    const authorizer = new ActionAuthorizer({
+      approvalGate: this.options.approvalGate,
+      preapprovalStore: this.options.preapprovalStore,
+    });
+    const source = authorizer.authorize({
+      connector: 'sandbox',
+      destination: request.workspace_subdir,
+      use_case: request.use_case,
+      run_id: request.run_id,
+      risk_tier: request.risk_tier ?? 'medium',
+      ...(request.approval_id ? { approval_id: request.approval_id } : {}),
+      ...(request.routine_id ? { routine_id: request.routine_id } : {}),
+      ...(request.permission_mode ? { permission_mode: request.permission_mode } : {}),
+      ...(request.impact_summary ? { impact_summary: request.impact_summary } : {}),
+      ...(request.script_preview ? { script_preview: request.script_preview } : {}),
+      actor: request.actor ?? 'capabilities:sandbox-client',
+    });
+    const approvalId =
+      source.mode === 'approval' ? source.approval.id : `pre:${source.preapproval.id}`;
+    return {
+      approval_id: approvalId,
+      use_case: request.use_case,
+      destination: request.workspace_subdir,
+      run_id: request.run_id,
+    };
+  }
+
+  /**
+   * Always authorizes through `ActionAuthorizer`, then signs and sends one request.
+   * `auth.approval_id` is a receipt reference only; omitting it never skips authorization.
+   */
   async execJob(
-    rawRequest: BrokerExecRequest,
-    approvalCtx?: ExecSandboxApprovalContext,
+    rawRequest: BrokerExecInput,
+    auth: ExecSandboxApprovalContext,
     signal?: AbortSignal,
   ): Promise<BrokerExecResponse> {
-    const req = BrokerExecRequestSchema.parse(rawRequest);
+    const input = BrokerExecInputSchema.parse(rawRequest);
+    const receipt = this.authorizeSandboxAction({
+      run_id: input.run_id,
+      workspace_subdir: input.workspace_subdir,
+      use_case: auth.use_case,
+      ...(auth.approval_id ? { approval_id: auth.approval_id } : {}),
+      ...(auth.routine_id ? { routine_id: auth.routine_id } : {}),
+      ...(auth.permission_mode ? { permission_mode: auth.permission_mode } : {}),
+      ...(auth.risk_tier ? { risk_tier: auth.risk_tier } : {}),
+      ...(auth.impact_summary ? { impact_summary: auth.impact_summary } : {}),
+      ...(auth.script_preview ? { script_preview: auth.script_preview } : {}),
+      ...(auth.actor ? { actor: auth.actor } : {}),
+    });
+    return this.execJobWithReceipt(input, receipt, signal);
+  }
 
-    if (approvalCtx) {
-      if (!this.options.approvalGate) {
-        throw new AiloraError(
-          'ERR_APPROVAL_REQUIRED',
-          'ApprovalGate is required to validate sandbox approval grants',
-        );
-      }
-      this.options.approvalGate.verifyAndConsumeGrant(approvalCtx.approvalId, {
-        connector: 'sandbox',
-        destination: req.workspace_subdir,
-        use_case: approvalCtx.useCase,
-        run_id: req.run_id,
-        actor: approvalCtx.actor ?? 'capabilities:sandbox-client',
-      });
+  /**
+   * Executes a request signed with an already-authorized receipt (approval batch flow).
+   * Only the signed token is sent; broker re-verifies signature, binding and expiry.
+   */
+  async execJobWithReceipt(
+    rawRequest: BrokerExecInput,
+    receipt: SandboxAuthorizationReceipt,
+    signal?: AbortSignal,
+  ): Promise<BrokerExecResponse> {
+    const input = BrokerExecInputSchema.parse(rawRequest);
+    if (receipt.run_id !== input.run_id || receipt.destination !== input.workspace_subdir) {
+      throw new AiloraError('ERR_APPROVAL_MISMATCH', 'Sandbox receipt does not match request');
     }
-
+    const expiresAt = this.now() + SANDBOX_APPROVAL_TOKEN_TTL_MS;
+    const payload = buildBrokerExecApprovalPayload({
+      ...input,
+      use_case: receipt.use_case,
+      approval_id: receipt.approval_id,
+      approval_expires_at_ms: expiresAt,
+    });
+    const req: BrokerExecRequest = BrokerExecRequestSchema.parse({
+      ...input,
+      use_case: receipt.use_case,
+      approval_id: receipt.approval_id,
+      approval_expires_at_ms: expiresAt,
+      approval_token: this.signToken(payload),
+    });
     const raw = await this.requestJson('POST', '/v1/jobs/exec', req, signal);
     return BrokerExecResponseSchema.parse(raw);
   }
 
-  async killJob(
-    jobId: string,
+  async startJob(
+    rawRequest: BrokerJobStartInput,
+    auth: ExecSandboxApprovalContext,
     signal?: AbortSignal,
-  ): Promise<{ readonly killed: boolean; readonly job_id: string }> {
-    const raw = await this.requestJson(
-      'POST',
-      `/v1/jobs/${encodeURIComponent(jobId)}/kill`,
-      {},
-      signal,
-    );
-    return raw as { readonly killed: boolean; readonly job_id: string };
+  ): Promise<BrokerJobStartResponse> {
+    const input = BrokerJobStartInputSchema.parse(rawRequest);
+    const receipt = this.authorizeSandboxAction({
+      run_id: input.run_id,
+      workspace_subdir: input.workspace_subdir,
+      use_case: auth.use_case,
+      ...(auth.approval_id ? { approval_id: auth.approval_id } : {}),
+      ...(auth.routine_id ? { routine_id: auth.routine_id } : {}),
+      ...(auth.permission_mode ? { permission_mode: auth.permission_mode } : {}),
+      ...(auth.risk_tier ? { risk_tier: auth.risk_tier } : {}),
+      ...(auth.impact_summary ? { impact_summary: auth.impact_summary } : {}),
+      ...(auth.actor ? { actor: auth.actor } : {}),
+    });
+    return this.startJobWithReceipt(input, receipt, signal);
+  }
+
+  async startJobWithReceipt(
+    rawInput: Omit<BrokerJobStartInput, 'use_case'>,
+    receipt: SandboxAuthorizationReceipt,
+    signal?: AbortSignal,
+  ): Promise<BrokerJobStartResponse> {
+    const input = BrokerJobStartInputSchema.parse(rawInput);
+    if (receipt.run_id !== input.run_id || receipt.destination !== input.workspace_subdir) {
+      throw new AiloraError('ERR_APPROVAL_MISMATCH', 'Sandbox receipt does not match job request');
+    }
+    const expiresAt = this.now() + SANDBOX_APPROVAL_TOKEN_TTL_MS;
+    const payload = buildBrokerJobStartApprovalPayload({
+      ...input,
+      use_case: receipt.use_case,
+      approval_id: receipt.approval_id,
+      approval_expires_at_ms: expiresAt,
+    });
+    const req: BrokerJobStartRequest = BrokerJobStartRequestSchema.parse({
+      ...input,
+      use_case: receipt.use_case,
+      approval_id: receipt.approval_id,
+      approval_expires_at_ms: expiresAt,
+      approval_token: this.signToken(payload),
+    });
+    const raw = await this.requestJson('POST', '/v1/jobs/start', req, signal);
+    return BrokerJobStartResponseSchema.parse(raw);
+  }
+
+  async pollJob(
+    input: {
+      readonly job_id: string;
+      readonly run_id: string;
+      readonly use_case: string;
+      readonly approval_id: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<BrokerJobPollResponse> {
+    const req = this.signControlRequest('job_poll', input);
+    const raw = await this.requestJson('POST', `/v1/jobs/${req.job_id}/poll`, req, signal);
+    return BrokerJobPollResponseSchema.parse(raw);
+  }
+
+  async writeJob(
+    input: {
+      readonly job_id: string;
+      readonly run_id: string;
+      readonly use_case: string;
+      readonly approval_id: string;
+      readonly input_text: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<BrokerJobWriteResponse> {
+    const req = this.signControlRequest('job_write', input);
+    const raw = await this.requestJson('POST', `/v1/jobs/${req.job_id}/write`, req, signal);
+    return BrokerJobWriteResponseSchema.parse(raw);
+  }
+
+  async killPersistentJob(
+    input: {
+      readonly job_id: string;
+      readonly run_id: string;
+      readonly use_case: string;
+      readonly approval_id: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<BrokerJobKillResponse> {
+    const req = this.signControlRequest('job_kill', input);
+    const raw = await this.requestJson('POST', `/v1/jobs/${req.job_id}/terminate`, req, signal);
+    return BrokerJobKillResponseSchema.parse(raw);
+  }
+
+  async listPersistentJobs(
+    input: {
+      readonly job_id: string;
+      readonly run_id: string;
+      readonly use_case: string;
+      readonly approval_id: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<BrokerJobListResponse['jobs']> {
+    const req = this.signControlRequest('job_list', input);
+    const raw = await this.requestJson('POST', '/v1/jobs/list', req, signal);
+    return BrokerJobListResponseSchema.parse(raw).jobs;
   }
 
   async acquireBrowser(
@@ -108,6 +326,38 @@ export class SandboxBrokerClient {
       signal,
     );
     return BrokerBrowserStateResponseSchema.parse(raw);
+  }
+
+  private signToken(payload: string): string {
+    return createHmac('sha256', this.options.brokerSecret).update(payload, 'utf8').digest('hex');
+  }
+
+  private signControlRequest(
+    operation: 'job_poll' | 'job_write' | 'job_kill' | 'job_list',
+    input: {
+      readonly job_id: string;
+      readonly run_id: string;
+      readonly use_case: string;
+      readonly approval_id: string;
+      readonly input_text?: string | undefined;
+      readonly timeout_ms?: number | undefined;
+    },
+  ): BrokerJobControlRequest {
+    const expiresAt = this.now() + SANDBOX_APPROVAL_TOKEN_TTL_MS;
+    const base = {
+      job_id: input.job_id,
+      run_id: input.run_id,
+      use_case: input.use_case,
+      approval_id: input.approval_id,
+      approval_expires_at_ms: expiresAt,
+      ...(input.input_text !== undefined ? { input_text: input.input_text } : {}),
+      ...(input.timeout_ms !== undefined ? { timeout_ms: input.timeout_ms } : {}),
+    };
+    const payload = buildBrokerJobControlApprovalPayload(operation, base);
+    return BrokerJobControlRequestSchema.parse({
+      ...base,
+      approval_token: this.signToken(payload),
+    });
   }
 
   private async requestJson(

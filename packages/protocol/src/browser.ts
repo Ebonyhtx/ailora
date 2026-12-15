@@ -124,6 +124,23 @@ export interface BrowserSessionOpenInput {
   readonly url?: string | undefined;
 }
 
+export const BrowserHtmlVerificationResultSchema = z
+  .object({
+    ok: z.boolean(),
+    verifiable: z.boolean(),
+    errors: z.array(z.string()),
+    warnings: z.array(z.string()),
+    smoke_tested_in_browser: z.boolean(),
+    interactive_count: z.number().int().nonnegative().optional(),
+  })
+  .strict();
+export type BrowserHtmlVerificationResult = z.infer<typeof BrowserHtmlVerificationResultSchema>;
+
+export interface BrowserHtmlVerificationInput {
+  readonly runId: string;
+  readonly html: string;
+}
+
 /**
  * Structural bridge injected into the Worker runtime; implemented by the orchestrator's
  * `BrowserBroker` so the worker layer never imports orchestrator internals.
@@ -134,6 +151,7 @@ export interface BrowserToolBridge {
     input: BrowserActionRequest & { readonly actor?: 'agent' | 'user' | undefined },
   ): Promise<BrowserActionResult>;
   closeSession(sessionId: string, reason?: string): Promise<BrowserSessionRecord>;
+  verifyHtml?(input: BrowserHtmlVerificationInput): Promise<BrowserHtmlVerificationResult>;
 }
 
 export const BrowserBridgePairResponseSchema = z

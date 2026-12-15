@@ -1,32 +1,118 @@
-import { execFile, execFileSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
-import type { WorkerAdapterKind } from '@ailora/protocol';
-import { resolveSafeDataPath } from '../config/workspace-fs.js';
+import { AiloraError, DEFAULT_SANDBOX_IMAGE, type WorkerAdapterKind } from '@ailora/protocol';
+import { guessMimeType, resolveSafeDataPath } from '../config/workspace-fs.js';
+import {
+  findDeclaredWorkspaceChecks,
+  runWorkspaceChecks,
+  type AcceptanceResultRecord,
+} from './acceptance.js';
 import type {
   WorkerAdapter,
+  WorkerApprovalRequest,
+  WorkerDeliverable,
   WorkerExecutionContext,
   WorkerRunResult,
   WorkerTaskSpec,
 } from './adapter.js';
 
-const execFileAsync = promisify(execFile);
+const EXCLUDED_SCAN_DIRS = new Set(['.snapshots', 'tool-outputs', 'node_modules', '.git']);
+const MAX_SCAN_FILES = 500;
+const MAX_ARTIFACTS = 48;
 
-function commandExistsOnPath(cmd: string): boolean {
-  try {
-    const checker = process.platform === 'win32' ? 'where' : 'which';
-    execFileSync(checker, [cmd], { stdio: 'ignore' });
-    return true;
-  } catch {
-    return false;
+interface ScannedFile {
+  readonly rel: string;
+  readonly size: number;
+  readonly hash: string;
+}
+
+function scanWorkspaceFiles(workspaceAbs: string): Map<string, ScannedFile> {
+  const out = new Map<string, ScannedFile>();
+  if (!existsSync(workspaceAbs)) return out;
+  let visited = 0;
+  const visit = (absDir: string, relDir: string): void => {
+    if (visited >= MAX_SCAN_FILES) return;
+    let entries;
+    try {
+      entries = readdirSync(absDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (visited >= MAX_SCAN_FILES) return;
+      if (EXCLUDED_SCAN_DIRS.has(ent.name)) continue;
+      const abs = join(absDir, ent.name);
+      const rel = relDir ? `${relDir}/${ent.name}` : ent.name;
+      if (ent.isSymbolicLink()) continue;
+      if (ent.isDirectory()) {
+        visit(abs, rel);
+      } else if (ent.isFile()) {
+        visited += 1;
+        try {
+          const st = statSync(abs);
+          if (st.size > 20 * 1024 * 1024) continue;
+          const buf = readFileSync(abs);
+          out.set(rel, {
+            rel,
+            size: buf.byteLength,
+            hash: createHash('sha256').update(buf).digest('hex'),
+          });
+        } catch {
+          // Ignore unreadable files created by the external agent.
+        }
+      }
+    }
+  };
+  visit(workspaceAbs, '');
+  return out;
+}
+
+function artifactKindForPath(relPath: string, mime: string): WorkerDeliverable['artifactKind'] {
+  if (mime.includes('html') || relPath.endsWith('.html') || relPath.endsWith('.htm')) {
+    return 'html_preview';
   }
+  if (mime.includes('markdown') || relPath.endsWith('.md')) return 'markdown';
+  if (mime.startsWith('image/') || mime.startsWith('video/') || mime.startsWith('audio/')) {
+    return 'media';
+  }
+  return 'file';
+}
+
+function scanChangedArtifacts(
+  workspaceAbs: string,
+  before: ReadonlyMap<string, ScannedFile>,
+): WorkerDeliverable[] {
+  const after = scanWorkspaceFiles(workspaceAbs);
+  const changed: WorkerDeliverable[] = [];
+  for (const [rel, file] of after) {
+    if (rel.toLowerCase() === 'result.md') continue;
+    const prev = before.get(rel);
+    if (prev && prev.hash === file.hash) continue;
+    const mime = guessMimeType(rel);
+    changed.push({
+      path: rel,
+      title: rel.split('/').at(-1) ?? rel,
+      artifactKind: artifactKindForPath(rel, mime),
+      mimeType: mime,
+      bytes: file.size,
+    });
+    if (changed.length >= MAX_ARTIFACTS) break;
+  }
+  return changed;
+}
+
+function extractApprovalRequest(err: unknown): WorkerApprovalRequest | null {
+  if (!(err instanceof AiloraError) || err.code !== 'ERR_APPROVAL_REQUIRED') return null;
+  const raw = err.details?.['approval_request'];
+  if (!raw || typeof raw !== 'object') return null;
+  return raw as WorkerApprovalRequest;
 }
 
 /**
- * Isolated CLI external agent adapter (`codex` / `claude_code`), provisioning an isolated
- * workspace child directory under `tasks/<run-id>/worktree/` and adhering strictly to the
- * unified `WorkerAdapter` task and result contract.
+ * External CLI agent adapter (`codex` / `claude_code` / `acp`). Never spawns a binary in the
+ * core process: execution happens exclusively inside the pinned `sandbox-broker` container
+ * with scrubbed env, no network and workspace-only mount, after `ActionAuthorizer` approval.
  */
 export class ExternalCliWorkerAdapter implements WorkerAdapter {
   constructor(
@@ -37,27 +123,32 @@ export class ExternalCliWorkerAdapter implements WorkerAdapter {
   ) {}
 
   isAvailable(): boolean {
-    return commandExistsOnPath(this.binaryName);
+    // Availability is determined fail-closed by the sandbox broker at execution time.
+    return true;
   }
 
   async execute(spec: WorkerTaskSpec, ctx: WorkerExecutionContext): Promise<WorkerRunResult> {
-    if (!this.isAvailable()) {
+    if (!ctx.sandboxClient) {
       return {
         status: 'failed',
-        summary: `外部执行器 ${this.label} (${this.binaryName}) 当前未安装或不在 PATH 中。`,
+        summary: `外部执行器 ${this.label} 需要隔离沙箱，但当前案头没有接入 sandbox-broker。`,
         artifacts: [],
         acceptancePassed: false,
         errorCode: 'ERR_SANDBOX_BROKER_UNAVAILABLE',
-        errorMessage: `External worker binary "${this.binaryName}" is not available`,
+        errorMessage: 'Sandbox broker unavailable for external CLI worker',
+      };
+    }
+    if (ctx.abortSignal.aborted) {
+      return {
+        status: 'cancelled',
+        summary: '任务在启动前已取消。',
+        artifacts: [],
+        acceptancePassed: false,
       };
     }
 
-    const worktreeDir = resolveSafeDataPath(
-      ctx.dataDir,
-      join(spec.workspaceSubdir, 'worktree'),
-    ).absPath;
-    mkdirSync(worktreeDir, { recursive: true });
-
+    const workspaceAbs = resolveSafeDataPath(ctx.dataDir, spec.workspaceSubdir).absPath;
+    const before = scanWorkspaceFiles(workspaceAbs);
     const steers = ctx.drainSteers();
     const fullPrompt = [
       spec.intent,
@@ -67,50 +158,147 @@ export class ExternalCliWorkerAdapter implements WorkerAdapter {
       ...(steers.length > 0 ? ['', 'Updates:', ...steers.map((s) => s.instruction)] : []),
     ].join('\n');
 
+    let exitCode: number | null = null;
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    let oomKilled = false;
     try {
-      const { stdout, stderr } = await execFileAsync(
-        this.binaryName,
-        [...this.buildArgs(fullPrompt)],
+      const job = await ctx.sandboxClient.execJob(
         {
-          cwd: worktreeDir,
-          timeout: Math.min(spec.timeoutMs, 300_000),
-          maxBuffer: 4 * 1024 * 1024,
-          signal: ctx.abortSignal,
+          job_id: `ext_${spec.runId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32)}_${Date.now().toString(36)}`,
+          run_id: spec.runId,
+          image: ctx.sandboxImage ?? DEFAULT_SANDBOX_IMAGE,
+          command: [this.binaryName, ...this.buildArgs(fullPrompt)],
+          env_safe: { CI: '1' },
+          timeout_ms: Math.min(Math.max(spec.timeoutMs, 10_000), 300_000),
+          memory_mb: 512,
+          cpus: 1,
+          pids_limit: 128,
+          workspace_subdir: spec.workspaceSubdir,
         },
+        {
+          use_case: 'worker_external_agent',
+          ...(ctx.routineId ? { routine_id: ctx.routineId } : {}),
+          ...(ctx.permissionMode ? { permission_mode: ctx.permissionMode } : {}),
+          risk_tier: 'high',
+          impact_summary: `Run external CLI agent ${this.label} inside isolated sandbox for "${spec.title}"`,
+          script_preview: `${this.binaryName} ${this.buildArgs(fullPrompt).join(' ').slice(0, 700)}`,
+          actor: 'worker:external-cli',
+        },
+        ctx.abortSignal,
       );
-      const outText = (stdout || stderr).trim();
-      ctx.onStepProgress?.({
-        name: `${this.label} 执行完成`,
-        capability: `external.${this.kind}`,
-        ok: true,
-      });
-      return {
-        status: 'completed',
-        summary: outText ? outText.slice(0, 1500) : `${this.label} 已完成任务「${spec.title}」。`,
-        artifacts: [],
-        acceptancePassed: true,
-      };
+      exitCode = job.exit_code;
+      stdout = job.stdout;
+      stderr = job.stderr;
+      timedOut = job.timed_out;
+      oomKilled = job.oom_killed;
     } catch (err) {
+      const approvalRequest = extractApprovalRequest(err);
+      if (approvalRequest) {
+        return {
+          status: 'interrupted',
+          summary: `外部执行器 ${this.label} 等待你确认后继续：${approvalRequest.impact_summary}`,
+          artifacts: [],
+          acceptancePassed: false,
+          interruption: { awaiting: 'approval', approval_request: approvalRequest },
+        };
+      }
       const msg = err instanceof Error ? err.message : `${this.label} execution failed`;
       ctx.onStepProgress?.({
         name: `${this.label} 执行异常`,
         capability: `external.${this.kind}`,
         ok: false,
       });
+      // A missing binary inside the sandbox exits non-zero or fails launch.
+      const missingBinary = /executable file not found|not found|ENOENT/i.test(msg);
       return {
         status: ctx.abortSignal.aborted ? 'cancelled' : 'failed',
-        summary: msg.slice(0, 500),
+        summary: missingBinary
+          ? `隔离沙箱中没有找到外部执行器 ${this.label} (${this.binaryName})。`
+          : msg.slice(0, 500),
         artifacts: [],
         acceptancePassed: false,
-        errorCode: 'ERR_WORKER_EXTERNAL',
+        errorCode: missingBinary ? 'ERR_SANDBOX_BROKER_UNAVAILABLE' : 'ERR_WORKER_EXTERNAL',
         errorMessage: msg,
       };
     }
+
+    const jobOk = exitCode === 0 && !timedOut && !oomKilled;
+    ctx.onStepProgress?.({
+      name: `${this.label} 沙箱执行${jobOk ? '完成' : '失败'}`,
+      capability: `external.${this.kind}`,
+      ok: jobOk,
+    });
+
+    const artifacts = scanChangedArtifacts(workspaceAbs, before);
+    const checks = findDeclaredWorkspaceChecks(workspaceAbs);
+    let acceptance: AcceptanceResultRecord | null = null;
+    if (checks.length > 0 && jobOk) {
+      try {
+        acceptance = await runWorkspaceChecks({
+          dataDir: ctx.dataDir,
+          workspaceSubdir: spec.workspaceSubdir,
+          runId: spec.runId,
+          checks,
+          sandboxClient: ctx.sandboxClient,
+          sandboxImage: ctx.sandboxImage,
+          routineId: ctx.routineId,
+          permissionMode: ctx.permissionMode,
+          mode: spec.acceptanceCriteria.length > 0 ? 'hard' : 'advisory',
+        });
+      } catch (err) {
+        const approvalRequest = extractApprovalRequest(err);
+        if (approvalRequest) {
+          return {
+            status: 'interrupted',
+            summary: `外部执行器 ${this.label} 的验收检查等待你确认：${approvalRequest.impact_summary}`,
+            artifacts,
+            acceptancePassed: false,
+            interruption: { awaiting: 'approval', approval_request: approvalRequest },
+          };
+        }
+        throw err;
+      }
+    }
+
+    const acceptancePassed = jobOk && (acceptance ? acceptance.passed : true);
+    const outText = (stdout || stderr).trim();
+    if (!jobOk) {
+      const reason = timedOut
+        ? '执行超时'
+        : oomKilled
+          ? '内存超限被终止'
+          : `退出码 ${exitCode ?? 'n/a'}`;
+      return {
+        status: ctx.abortSignal.aborted ? 'cancelled' : 'failed',
+        summary: `${this.label} 在隔离沙箱中未完成（${reason}）。${outText ? ` ${outText.slice(0, 300)}` : ''}`,
+        artifacts,
+        acceptancePassed: false,
+        errorCode: timedOut ? 'ERR_SANDBOX_TIMEOUT' : 'ERR_WORKER_EXTERNAL',
+        errorMessage: outText.slice(0, 500) || reason,
+      };
+    }
+    const summaryNote =
+      outText && outText.length > 0
+        ? outText.slice(0, 1500)
+        : `${this.label} 已完成任务「${spec.title}」。`;
+    return {
+      status: 'completed',
+      summary: summaryNote,
+      artifacts,
+      acceptancePassed,
+      ...(acceptance && !acceptance.passed
+        ? { errorMessage: acceptance.note, errorCode: 'ERR_ACCEPTANCE_FAILED' }
+        : {}),
+    };
   }
 }
 
 /**
- * Remote HTTP webhook / agent endpoint adapter behind unified `WorkerAdapter` parity.
+ * Remote HTTP webhook / agent endpoint adapter behind the unified `WorkerAdapter` contract.
+ * Requests route through `HostHttpConnector` (SSRF guard + approval gate); approval-required
+ * interruptions propagate as durable `interrupted` results instead of raw errors.
  */
 export class HttpAgentWorkerAdapter implements WorkerAdapter {
   readonly kind = 'http_agent' as const;
@@ -145,6 +333,8 @@ export class HttpAgentWorkerAdapter implements WorkerAdapter {
         method: 'POST',
         runId: spec.runId,
         useCase: 'external_http_agent',
+        routineId: ctx.routineId,
+        permissionMode: ctx.permissionMode,
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           run_id: spec.runId,
@@ -170,14 +360,26 @@ export class HttpAgentWorkerAdapter implements WorkerAdapter {
           : `HTTP Agent 返回 ${res.status}`,
         artifacts: [],
         acceptancePassed: ok,
+        ...(ok ? {} : { errorCode: 'ERR_WORKER_EXTERNAL', errorMessage: `HTTP ${res.status}` }),
       };
     } catch (err) {
+      const approvalRequest = extractApprovalRequest(err);
+      if (approvalRequest) {
+        return {
+          status: 'interrupted',
+          summary: `外部 HTTP Agent 等待你确认后继续：${approvalRequest.impact_summary}`,
+          artifacts: [],
+          acceptancePassed: false,
+          interruption: { awaiting: 'approval', approval_request: approvalRequest },
+        };
+      }
       const msg = err instanceof Error ? err.message : 'HTTP Agent request failed';
       return {
         status: 'failed',
         summary: msg,
         artifacts: [],
         acceptancePassed: false,
+        errorCode: 'ERR_WORKER_EXTERNAL',
         errorMessage: msg,
       };
     }

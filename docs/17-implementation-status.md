@@ -1,6 +1,6 @@
 # 17 · 实现状态（Implementation Status）
 
-> **Status**: Authoritative shipped/partial/planned ledger (2026-12-14).  
+> **Status**: Authoritative shipped/partial/planned ledger (2026-12-15).  
 > **Rule**: 这份文档用**完成时态只描述已验证的行为**。模块存在但未接入主路径的，写 `partial`；只有设计或 schema 的，写 `planned`。旧文档与这里冲突时，以这里和代码为准，并修旧文档。
 
 ---
@@ -10,17 +10,17 @@
 | 层/底座 | 状态 | 一句话 |
 | :--- | :--- | :--- |
 | `interaction/` | shipped | 对话、One Agent Core（Turn profile / `delegate_worker` / 回合后校验 / inline memory，ADR-0021 Wave 1）、消息/收藏/备份 HTTP、WSS 回放、会话鉴权；Wave 2 增加 `GET /api/requests/:id` 与 `/api/runs` 计划/worker 投影；Wave 4 增加 `USER.md` 编辑/历史/撤销、inbox 确认、claim explain、alignment、Attention 反馈与 Day-0 reset 预览；Wave 5 增加 browser session live cards/API、connector policy、pre-approval、capability catalog、receipt、encrypted backup、drain/resume。 |
-| `orchestrator/` | shipped | Run 状态机、计划状态机（`run_plan_steps`）、worker 归属、`delivery_group` 交付组、SOP/DAG、调度、checkpointer、watchdog、ConcurrentRunPool；Wave 3 增加硬/建议验收门；Wave 5 增加 `BrowserBroker`（会话状态机/接管/审批/429 硬停/付费确认/下载隔离/卡片/Footprint）、`BrowserExtensionBridge` 与 capability catalog。 |
-| `worker/` | shipped | 规范工具集（`read`/`write`/`edit`/`apply_patch`/`git_status`/`git_diff`/`glob`/`grep`/`shell`/`web_fetch`/`web_search`/`browser`/`mcp_call`/`spawn_subagent`/`update_plan`/`ask_user`/`finish`）、外部 adapter、SKILL 目录；`read` 返回确定性整文件 `stats`（字符/非空白/汉字/英文词/行/段）；`shell` 只经 `sandbox-broker` 执行（无主机 shell 回退与逐命令白名单），无 broker 时立即返回 `{ok:false, unavailable:true}` 且不写失败步骤；`web_fetch`/`web_search` 按 `approval_policy_v1.web_fetch` 在 HTTP 调用与写步骤前放行或拦下（ADR-0028/0029）；Wave 3 增加持久化 read hash / loop / 幂等、工具转录、沙箱检查、repo map、fuzzy diff；Wave 5 `browser` 工具改走 `BrowserToolBridge`（真实页面会话、截图、接管/交回）并对自定义 skill 在每次加载时重新 vetting/隔离。 |
+| `orchestrator/` | shipped | Run 状态机、计划状态机（`run_plan_steps`）、worker 归属、`delivery_group` 交付组、SOP/DAG、调度、checkpointer、watchdog、ConcurrentRunPool；Wave 3 增加硬/建议验收门；Wave 5 增加 `BrowserBroker`（会话状态机/接管/审批/429 硬停/付费确认/下载隔离/卡片/Footprint）、`BrowserExtensionBridge` 与 capability catalog；Wave 6 增加 1:N keyed app 发布（`boards.source_run_id + deliverable_key`）、`delegate_worker.project_apps[]` fan-out、`finish.publish_boards[]` 与 fail-closed 的 `BrowserBroker.verifyHtml`。 |
+| `worker/` | shipped | 统一工具注册表（`packages/protocol/src/tool-registry.ts`，ADR-0034）驱动 37 个持久 Worker 工具：`read`/`read_library`/`read_skill`/`save_skill`/`write`/`edit`/`apply_patch`/`glob`/`grep`/`git`/`github`/`workspace_checkpoint`/`workspace_restore`/`workspace_diff`/`shell`/`shell_job_start`/`shell_job_poll`/`shell_job_write`/`shell_job_kill`/`shell_job_list`/`package_install`/`run_tests`/`run_build`/`web_fetch`/`web_search`/`browser`/`mcp_call`/`mcp_list_tools`/`spawn_subagent`/`list_children`/`wait_subagent`/`collect_subagent`/`steer_subagent`/`cancel_subagent`/`update_plan`/`ask_user`/`finish`（`git_status`/`git_diff` 已退役，统一为 `git`）；严格工作区边界（`tasks/<run-id>/` 词法+realpath/symlink 检查，跨 run/`memory/`/`notes/`/`library/` 路径拒绝，收藏仅经只读 `read_library`）；共享 `file-ops.ts`（read-hash/幂等/原子写与回滚）；`read` 返回确定性整文件 `stats`；`shell`/持久 job/package/test/build/验收/外部 adapter/MCP stdio 全部经 `ActionAuthorizer` 授权并由 broker 校验 HMAC `approval_token`（默认 60s，上限 10m），无 broker 时立即返回 `{ok:false, unavailable:true}` 且不写失败步骤；外部 CLI adapter（`codex`/`claude_code`/`acp`）仅在 sandbox-broker 内执行并真实扫描产物/验收；`read_skill`/`save_skill` 替换 `skill:` 路径并在运行时由 `assertSkillAuthorized` 校验 `allowed_tools`/`egress_domains`；Wave 3 的 read hash / loop / 幂等、工具转录、repo map、fuzzy diff 保留；Wave 5 `browser` 走 `BrowserToolBridge`；Wave 6 增加 workspace snapshots、`context-compaction.ts`、ripgrep `search-engine.ts`、`mcp_list_tools` 与子任务生命周期工具。 |
 | `watch/` | shipped | 只读观察、计划/证据/worker 投影（`plan-projection.ts`）；`inspectAcceptance` 已接入 run 完成前，读取 worker 持久化的 `acceptance_result` 作确定性判定，并接收 orchestrator 传入的成品原文摘录作语义验收（忽略已绕过的工具失败，ADR-0027）。 |
-| `capabilities/` | shipped（另有诚实边界） | Host connectors（含 connector policy 与 429 硬停）、MCP StreamableHTTP + OAuth 2.1 PKCE/RFC 8707 + elicitation 策略 + 无状态 `stdio_sandbox` JSON-RPC（经 sandbox stdin）、sandbox-broker、受管浏览器 CDP 引擎（下载进 quarantine）。MCP `approval_gated` 的宿主交互决策回调尚未接 UI，默认 fail-closed decline；有状态 stdio MCP 暂不支持。 |
+| `capabilities/` | shipped（另有诚实边界） | Host connectors（含 connector policy 与 429 硬停）、MCP StreamableHTTP + OAuth 2.1 PKCE/RFC 8707 + elicitation 策略 + 无状态 `stdio_sandbox` JSON-RPC（经 sandbox stdin，`worker_mcp_stdio` 授权）、sandbox-broker（每个 job 路由校验 broker token 与 HMAC approval envelope；package network profile 默认关闭，可选 `AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK`、包缓存目录与 registry）、受管浏览器 CDP 引擎（下载进 quarantine，`verifyHtml` 不可用时 fail-closed）。MCP `approval_gated` 的宿主交互决策回调尚未接 UI，默认 fail-closed decline；有状态 stdio MCP 暂不支持。 |
 | `steward/` | shipped | claims、压缩、dreaming、projector、triage、housekeeping；Wave 1 增加 `standing-docs.ts`；Wave 4 增加独立 `attention-gate.ts`、`handoff.ts`、`retention.ts`、`skill-steward.ts`、`evolution.ts`、`jobs.ts`，四文件投影与每日笔记/关系页/对齐文件/记忆 inbox/claim 血缘。 |
-| `approval/` `vault/` `llm/` `db/` `config/` `protocol/` | shipped | 审批 fail-closed、密钥隔离、ModelGateway、SQLite/FTS5、Zod 契约；Wave 2 增加 `delivery_group` 内容块与 SpawnRunCommand worker 字段；Wave 5 增加 connector Allow/Ask/Deny、范围绑定 pre-approval、浏览器/硬停错误码、加密备份 envelope 与 browser/capability/receipt/drain Zod 契约；ADR-0029 将 `approval_policy_v1` 收敛为 `web_fetch` + 两条固定红线，Turn/worker 共用 `approval/policy.ts` 校验（旧 `workspace_write`/`sandbox_exec` 读取忽略、写入拒绝）。 |
+| `approval/` `vault/` `llm/` `db/` `config/` `protocol/` | shipped | 审批 fail-closed、密钥隔离、ModelGateway、SQLite/FTS5、Zod 契约；Wave 2 增加 `delivery_group` 内容块与 SpawnRunCommand worker 字段；Wave 5 增加 connector Allow/Ask/Deny、范围绑定 pre-approval、浏览器/硬停错误码、加密备份 envelope 与 browser/capability/receipt/drain Zod 契约；ADR-0029 将 `approval_policy_v1` 收敛为 `web_fetch` + 两条固定红线，Turn/worker 共用 `approval/policy.ts` 校验（旧 `workspace_write`/`sandbox_exec` 读取忽略、写入拒绝）；ADR-0034 增加统一 `tool-registry.ts`、broker approval envelope / persistent job / snapshot Zod 契约，迁移 `0012_toolchain_hardening.sql`（keyed boards、goal/routine `thread_id`、`sandbox_jobs`、`workspace_snapshots`、plan 依赖列）。 |
 | `apps/web/` | shipped | v9.0 文学化对话、顶部伴侣、ribbon、伴侣面板、收藏/关注/应用、六页设置（`外观` / `模型` / `分寸` / `权限与凭据` / `用量` / `设备与备份`，双栏素笺版式、行为开关二次确认、保存失败回滚提示，ADR-0029）；Wave 2 增加计划清单足迹、交付组、请示详情、桌面悬浮复制/回复（ADR-0029 增加复制对勾与回复按下的轻声反馈）；Wave 4 增加 `性格` 四张卡与 reset 预览；Wave 5 增加消息流活会话卡片、会话详情对话框（截图/接管/交回/停止）与 `<=640px` 窄屏专属 `浏览` tab（桌面不新增入口）。 |
 
-### 1.1 Architecture reform waves (ADR-0021/0022/0023/0024)
+### 1.1 Architecture reform waves (ADR-0021/0022/0023/0024/0034)
 
-The reform ships wave by wave; Waves 1–5 have shipped. Native `apps/mobile`/`apps/desktop` (v1.1) and a few explicitly listed boundaries remain planned.
+The reform ships wave by wave; Waves 1–6 have shipped. Native `apps/mobile`/`apps/desktop` (v1.1) and a few explicitly listed boundaries remain planned.
 
 | Wave | Status | Shipped anchor / notes |
 | :--- | :--- | :--- |
@@ -29,6 +29,7 @@ The reform ships wave by wave; Waves 1–5 have shipped. Native `apps/mobile`/`a
 | **Wave 3** — Test/acceptance loop, tool transcript, read-hash persistence, repo map, git/diff/patch | **shipped (2026-12-14)** | ADR-0024; shared `DEFAULT_SANDBOX_IMAGE` in `@ailora/protocol` + `AILORA_SANDBOX_IMAGE` config; broker uid `10001:10001`; `worker/run-state.ts` (`worker_read_hashes`, `worker_loop_state`, `worker_workspace_version`, `acceptance_result`, `acceptance_feedback`, `tool_idem:*`), `worker/run-state.ts` `buildToolTranscript` projection (`run_steps` bounded `<tool_transcript>`), `worker/repo-map.ts` mtime cache, `worker/acceptance.ts` sandbox checks, `git_status`/`git_diff`/`apply_patch`, explicit `fuzzy` edit opt-in with diff, hard/advisory acceptance gate with one reopen + fail-closed, delivery dedupe/boards-without-library-item/external artifacts. Optional LSP diagnostics not wired (see §2.2). |
 | **Wave 4** — `USER.md` four-file memory, Attention Gate, Steward lifecycles, Day-0 reset, recycle-bin reminder | **shipped (2026-12-14)** | migration `0007_steward_lifecycles.sql` (`USER.md` identity/proposal checks, reminder cards, attention dedupe/feedback columns, `run_handoffs`, `skill_registry`, `steward_jobs`, `evolution_proposals`); standalone `steward/attention-gate.ts`; `steward/handoff.ts`; four-file projector/undo/history/daily/CJK/ALIGNMENT/inbox/lineage; `SkillSteward`; housekeeping dry-run/80%/90%/30d/entropy/leases; `EvolutionSteward`; recycle-bin reminders; Day-0 reset preview + default vault/trash wipe. |
 | **Wave 5** — BrowserBroker matrix, live cards, connector/purchase hardening, MCP/skill/encryption/receipt/drain | **shipped (2026-12-14)** | migration `0008_wave5_hardening.sql` (`browser_sessions`, `browser_session_events`, `browser_bridge_tokens`, `browser_tab_grants`, `connector_policies`, `approval_preapprovals`, `mcp_oauth_sessions`, `messages.cited_claim_ids_json`, `browser_session` card kind, USER/worker label backfills); `orchestrator/browser-broker.ts` + `browser-bridge.ts` + `capabilities/browser-provider.ts` + `extensions/ailora-browser/`（解压加载 MV3，未上架商店）；`interaction/browser-cards.ts` + web live card/dialog + 窄屏 `浏览` tab；`approval/policy.ts` + `preapproval.ts`；`capabilities/mcp-manager.ts` live OAuth PKCE/RFC 8707/elicitation policy/stateless stdio JSON-RPC；skill 加载重新 vetting；scrypt+AES-256-GCM 加密备份；Receipt Mode API；drain/resume；capability catalog。 |
+| **Wave 6** — Toolchain hardening, unified tool registry, 1:N app delivery & long-horizon runtime | **shipped (2026-12-15)** | ADR-0034; migration `0012_toolchain_hardening.sql`; `packages/protocol/src/tool-registry.ts`（37 个 durable 工具；Turn metadata/Worker contracts/capability catalog/prompts 全部由其生成，`git_status`/`git_diff` 退役为统一 `git`）；`worker/file-ops.ts` 共享写/改/补丁内核；严格工作区边界 + 只读 `read_library`；`ActionAuthorizer` + HMAC-SHA256 `approval_token`（`SANDBOX_APPROVAL_TOKEN_TTL_MS` 60s，上限 10m，broker 逐路由校验）；外部 CLI adapter 仅走 sandbox-broker 并扫描产物/真实验收；真实 `read_skill`/`save_skill` + `assertSkillAuthorized` 运行时校验；1:N keyed app 交付（`boards.source_run_id + deliverable_key`、`finish.publish_boards[]`、`delegate_worker.project_apps[]`、通用工具 app skill）；`BrowserBroker.verifyHtml` fail-closed；Turn 归属修复（steer/inspect 线程过滤、trash 显式目标、goal/routine 线程归属）；子任务生命周期工具 + `finish` wait gate；持久沙箱 job（`sandbox_jobs`）、包缓存/opt-in network profile、`run_tests`/`run_build`、workspace snapshots（`workspace_snapshots`）、统一 `git`、`context-compaction.ts`、ripgrep `search-engine.ts`、`mcp_list_tools`、受高风险审批保护的 `github` 连接器（分支/PR/Git Data API 文件推送）。 |
 | **Post-Wave 5 hardening** — inline personality-proposal slips, default-on familiarity autonomy (`auto_approve_personality_edits`), two-step `分寸` switch confirmation, natural voice, recall-only timestamps, unified slip cards, separate delivery bubbles, living plans (up to 100 steps; revise/add/remove/reopen), shell root-cause fix + `read.stats`, seven-principle shared working charter, soft-scroll request detail, quiet delayed ghost hover actions, rebuilt 18-gate offline eval baseline, settings audit/permission alignment, and hover click feedback | **shipped (2026-12-14/15, ADR-0025–0029)** | migrations `0009_memory_autonomy.sql` (`proposal` card kind + `personality_proposals.card_id/card_message_id`) and `0010_memory_autonomy_default.sql` (familiarity default on, covering `USER.md`/`SOUL.md`/`IDENTITY.md`); `interaction/agent-core.ts` Voice & Presence contract, `interaction/reply-hygiene.ts`, time-free history/quote prompts, `interaction/tools.ts`, `steward/standing-docs.ts`, `interaction/app.ts`, `apps/web/src/components/ChatStream.tsx` fixed `.slip-card` shell + `desk.css`, `apps/web/src/components/settings/MemoryRhythmSection.tsx`; ADR-0027/0028: `packages/protocol/src/conduct.ts` seven-principle `AILORA_WORKING_CHARTER`, `db/plan-store.ts` living checklist (full-list revision + add/update/remove + reopen, 100-step cap), `worker/builtin-tools.ts` `read.stats` + unavailable `shell` without failed step, `watch/observer.ts` deliverable-text acceptance judge, `orchestrator/built-in-sops.ts` separate prose/delivery messages + newest-copy dedupe + natural failure note, `apps/web/src/components/SoftScroll.tsx` + rewritten `RequestDetailDialog.tsx` + `FootprintDetailDialog.tsx` rail + `ChatStream.tsx` quiet external hover actions + `desk.css`, `evals/local-harness.mjs` + `evals/promptfooconfig.yaml` 18 offline runtime-contract gates; ADR-0029: `approval/policy.ts` shared three-field policy, `worker/builtin-tools.ts` sandbox-only `shell` + web policy checks, `interaction/app.ts` `runtime.sandbox_ready`, `steward/attention-gate.ts` quiet-hours default aligned, refreshed six-tab settings shell/cards/confirm dialog, `ChatStream.tsx` copy-check/reply-pressed feedback; server 19 suites / 117 tests, web 3 suites / 24 tests, eval 18/18. |
 | Public sharing / public links | out of scope | no sharing feature; local-only artifacts. |
 
@@ -42,29 +43,39 @@ The reform ships wave by wave; Waves 1–5 have shipped. Native `apps/mobile`/`a
 
 | 能力 | 锚点 | 实际行为 |
 | :--- | :--- | :--- |
-| `read` | `worker/builtin-tools.ts` | 读取工作区文件，SHA-256 写入持久化 `run_context.worker_read_hashes`；支持行范围与二进制拒绝。 |
-| `write` | 同上 | 新文件直接写；覆盖已有文件要求先 `read`、匹配 `expected_hash` 或显式 `overwrite: true`；写后更新 hash 并 bump `worker_workspace_version`。 |
-| `edit` | 同上 | 读取 hash 或匹配 `expected_hash` 方可编辑；默认精确/行级匹配；`fuzzy: true` 才允许缩进归一/首尾锚定并返回 `diff` 预览；多 hunk 原子回滚。 |
-| `apply_patch` | 同上 | 解析 unified diff，精确/行级上下文匹配、读后写守卫、多文件先预检后原子写入、失败回滚、`dry_run` 预览、幂等重放。 |
-| `git_status` / `git_diff` | 同上 | 只读检查任务工作区 git 分支/改动/差异，差异输出有预算并可落盘到 `output_ref`。 |
+| `read` | `worker/builtin-tools.ts` | 读取当前任务工作区文件（严格限定 `tasks/<run-id>/`，拒绝 `..`/绝对路径与 symlink/junction 逃逸），SHA-256 写入持久化 `run_context.worker_read_hashes`；支持行范围、二进制拒绝与确定性整文件 `stats`。 |
+| `read_library` | 同上 | 只读访问收藏：按 `library_items.id` 返回有界文本/元数据与 source URI；worker 不能通过路径前缀访问 `library/`、`memory/`、`notes/` 或其他 run 的 `tasks/`。 |
+| `read_skill` / `save_skill` | `worker/builtin-tools.ts` + `worker/skill-catalog.ts` + `capabilities/skills.ts` | 取代 `skill:` 魔法路径：`save_skill` 静态 vetting 并原子写 manifest/registry；`read_skill` 重新 vetting、加载并激活 skill scope；激活期间每次工具调用与出站 HTTP/search/browser 经 `assertSkillAuthorized` 校验 `allowed_tools`/`egress_domains`。 |
+| `write` | 同上 + `worker/file-ops.ts` | 新文件直接写；覆盖已有文件要求先 `read`、匹配 `expected_hash` 或显式 `overwrite: true`；写后更新 hash 并 bump `worker_workspace_version`；复用共享 read-hash/幂等/原子写内核。 |
+| `edit` | 同上 + `worker/file-ops.ts` | 读取 hash 或匹配 `expected_hash` 方可编辑；默认精确/行级匹配；`fuzzy: true` 才允许缩进归一/首尾锚定并返回 `diff` 预览；多 hunk 原子回滚。 |
+| `apply_patch` | 同上 + `worker/file-ops.ts` | 解析 unified diff，精确/行级上下文匹配、读后写守卫、多文件先预检后原子写入、失败回滚、`dry_run` 预览、幂等重放。 |
+| `git` | `worker/git-tool.ts` + `worker/builtin-tools.ts` | 统一工作区 Git 工具：`status|diff|init|add|commit|branch|checkout|merge|log|show|worktree`；取代已退役的 `git_status`/`git_diff`，只读动作有界、变更留在工作区内并做安全参数校验与步骤审计。 |
+| `github` | `capabilities/github-connector.ts` + `worker/builtin-tools.ts` | 类型化 GitHub 宿主连接器：`create_branch`、`create_pull_request`、`push_files`（Git Data API 多文件 commit + ref 更新）；每次写入都需显式高风险 `github` 审批（`ActionAuthorizer` 一次授权、`HostHttpConnector.executeWithGrant` 逐次校验授权记录），Vault 替身注入、SSRF 防护、响应脱敏与外源隔离完整保留。 |
+| Workspace snapshots | `worker/workspace-snapshots.ts` | 首次变更前自动建立轻量快照（`tasks/<run-id>/.snapshots/` + `workspace_snapshots`）；`workspace_checkpoint`/`workspace_restore`/`workspace_diff` 支持手动检查点、恢复与差异。 |
+| 持久 shell job / 包 / 测试构建 | `worker/builtin-tools.ts` + `services/sandbox-broker/src/*` | `shell_job_start/poll/write/kill/list` 持久后台任务（`sandbox_jobs`，经 broker `/v1/jobs/start|list|:id/poll|write|terminate`，重启可查询）；`package_install` 使用受控 `/cache` 与默认关闭的 opt-in network profile；`run_tests`/`run_build` 支持 filter 与 `workspace_path`，均需 `ActionAuthorizer` 授权与 HMAC token。 |
+| 外部 CLI adapter | `worker/external-adapters.ts` | `codex`/`claude_code`/`acp` 绝不在 core 主机启动：经 sandbox-broker（`worker_external_agent` 授权、脱敏 env、无网络、仅工作区挂载）执行，结束后扫描变更产物、跑声明检查并据实计算 `acceptancePassed`；缺二进制/broker/审批均 fail-closed。 |
 | Repo map | `worker/repo-map.ts` | 有界 mtime 缓存（路径/语言、package scripts、测试文件、导出符号），作为稳定 system prefix 注入，文件 mtime 变化即刷新。 |
 | 跨轮工具转录 | `worker/run-state.ts` + `run_steps` | 每轮把新增步骤（工具名、脱敏输入、有界输出、`output_ref`）投影为 `<tool_transcript>` 注入下一轮；大输出留在磁盘。 |
-| 状态与幂等 | `worker/run-state.ts` | `run_context` 保存 read hashes、loop 位置、workspace version、`acceptance_result`/`acceptance_feedback`、`tool_idem:*`；写/改/补丁/shell/MCP/spawn/ask 带确定性幂等键。 |
-| 验收门 | `worker/acceptance.ts` + `watch/observer.ts` + `orchestrator/built-in-sops.ts` | `package.json` 的 `test`/`typecheck`/`lint` 在统一沙箱镜像执行并记入证据；有 `acceptance_criteria` 为硬门禁，最多 reopen 一次后 fail-closed；无 criteria 仅建议、不阻塞完成。 |
-| 交付完整性 | `worker/builtin-agent.ts` + `orchestrator/built-in-sops.ts` | 自动收集全部候选交付物（上限 24）、按 `(source_run_id, content_hash)` 去重发布、board 无 `entry_library_item_id` 也出 `board_preview`、外部 adapter artifacts 发布进 `delivery_group`。 |
+| 上下文压缩 | `worker/context-compaction.ts` | 将已完成步骤压缩为有界 rolling summary 与去重证据索引，持久化在 `run_context.worker_rolling_summary`；后续轮次/resume 检索相关文件/步骤摘录注入提示。 |
+| 搜索与 MCP 发现 | `worker/search-engine.ts` + `worker/builtin-tools.ts` | `grep` 使用受控 ripgrep（无 ripgrep 时确定性 TypeScript 回退），支持 include/exclude glob、context lines、multiline、大小写与命中上限；`mcp_list_tools` 暴露各 server 的工具 schema。 |
+| 状态与幂等 | `worker/run-state.ts` | `run_context` 保存 read hashes、loop 位置、workspace version、`acceptance_result`/`acceptance_feedback`、`worker_rolling_summary`、`tool_idem:*`；写/改/补丁/shell/MCP/spawn/ask 带确定性幂等键。 |
+| 验收门 | `worker/acceptance.ts` + `watch/observer.ts` + `orchestrator/built-in-sops.ts` | `package.json` 的 `test`/`typecheck`/`lint` 与 `run_tests`/`run_build` 在统一沙箱镜像执行并记入证据（验收检查用 `worker_acceptance_check` 授权与签名 token）；有 `acceptance_criteria` 为硬门禁，最多 reopen 一次后 fail-closed；无 criteria 仅建议、不阻塞完成。 |
+| 子任务生命周期 | `orchestrator/` + `worker/builtin-tools.ts` | `spawn_subagent` 后可用 `list_children`/`wait_subagent`/`collect_subagent`/`steer_subagent`/`cancel_subagent`；`finish` 默认在仍有活跃子任务时拒绝完成（`wait_for_children` 默认 true）并返回子任务状态摘要。 |
+| 交付完整性（1:N 应用） | `worker/builtin-agent.ts` + `orchestrator/built-in-sops.ts` | 自动收集全部候选交付物（上限 24）、按 `(source_run_id, content_hash)` 去重发布、board 无 `entry_library_item_id` 也出 `board_preview`、外部 adapter artifacts 发布进 `delivery_group`；`finish.publish_boards[]` 最多 8 个 keyed 应用（`boards(source_run_id, deliverable_key)`），逐应用通过 `BrowserBroker.verifyHtml` 验证并显式报告部分失败；`delegate_worker.project_apps[]` 为每个应用 fan-out 独立 Run。 |
 
 ### 2.2 仍存在的差距（诚实边界）
 
 | 差距 | 现状 | 后果 | 后续 |
 | :--- | :--- | :--- | :--- |
 | **LSP 诊断（可选）** | 已提供 repo map 导出符号与 `package.json` typecheck 验收检查；没有常驻 LSP 客户端。 | 无实时符号跳转/编辑器级诊断。 | 保持可选，按需接入轻量 TS/JS 诊断（需新 ADR），当前不宣称已发货。 |
-| **验收脚本范围** | 仅执行工作区根 `package.json` 的 `test`/`typecheck`/`lint` 脚本；不含 monorepo 子包选择或自定义命令。 | 复杂 monorepo 需要把聚合命令挂到根 scripts。 | 后续按项目配置扩展，仍保持沙箱执行。 |
+| **验收脚本范围** | `run_tests`/`run_build` 支持 `workspace_path` 与测试 `filter`，但仍是受控工具链检测，不执行任意自定义命令；根 `package.json` 的 `test`/`typecheck`/`lint` 仍作为兜底。 | 复杂 monorepo 的任意自定义脚本仍需通过受控命令或根 scripts 聚合。 | 后续按项目配置扩展，仍保持沙箱执行与审批。 |
+| **沙箱包网络 profile** | broker 默认 `--network=none` 且 `AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK=false`；`package_install` 在未启用该 opt-in profile 或缓存不可用时 fail-closed。 | 默认部署不能直接联网装包，需要运维显式启用并配置 registry/cache。 | 由部署方按需开启并审计；不改变默认隔离姿态。 |
 | **Docker 集成测试环境依赖** | `sandbox-image.integration.test.ts` 的真实 `node --version` 测试需要本机 Docker daemon 与已构建 sandbox 镜像，否则 skip；镜像契约/flags 单测恒跑。 | 无 Docker 的环境只验证契约，不验证真实容器启动。 | CI/发布机确保 Docker 可用并运行该集成测试。 |
 | **精确重放表** | 工具转录以 `run_steps` 为唯一耐久事实源做有界投影，未新增精确重放表。 | 若某 provider 要求逐字 tool-call 重放，需要新表。 | 等真实 provider 需求出现再评估（ADR-0024）。 |
 
 ### 2.3 结论
 
-Wave 3 后 Ailora 已形成**编程闭环**：读后写与 stale 拒写、显式 fuzzy 与 diff 预览、结构化 git/patch、持久化 read hash / loop 位置 / 幂等、跨轮工具转录、repo map、沙箱项目检查与“最多 reopen 一次 + fail-closed”的验收门，以及完整多文件交付。剩余差距主要集中在可选 LSP、monorepo 检查选择与依赖 Docker 的真实镜像集成测试。
+Wave 3 后 Ailora 已形成**编程闭环**：读后写与 stale 拒写、显式 fuzzy 与 diff 预览、结构化 git/patch、持久化 read hash / loop 位置 / 幂等、跨轮工具转录、repo map、沙箱项目检查与“最多 reopen 一次 + fail-closed”的验收门，以及完整多文件交付。Wave 6（ADR-0034）在此之上补齐了统一工具注册表、严格工作区边界与 `read_library`、broker 签名审批令牌、沙箱化外部 CLI adapter、运行时 skill 授权、持久 shell job/包管理/测试构建、workspace snapshots + 统一 `git`、上下文压缩/搜索与子任务生命周期，并实现 keyed 1:N 应用交付；剩余差距主要集中在可选 LSP、任意自定义验收命令、默认关闭的包网络 profile 与依赖 Docker 的真实镜像集成测试。
 
 ### 2.4 Wave 4 后台管家能力（shipped）
 
@@ -91,6 +102,20 @@ Wave 3 后 Ailora 已形成**编程闭环**：读后写与 stale 拒写、显式
 | MCP / Skill / 恢复 / 回执 / Drain | `capabilities/mcp-manager.ts`、`worker/skill-catalog.ts`、`interaction/backup.ts`、`interaction/app.ts` | MCP manifest digest 实时校验；HTTP OAuth 2.1 PKCE S256 + RFC 8707 `resource`（start/callback 路由、一次性 state、token 存 vault `cred://mcp-oauth-<id>`）；elicitation 策略 `deny` 直接拒绝、`approval_gated` 交由宿主回调决策（未注入回调时 fail-closed decline）；`stdio_sandbox` 仅支持无状态一次性 JSON-RPC（经 broker `stdin_text`）。自定义技能每次加载重新 vetting/隔离。备份 `format:'encrypted'` 产出 scrypt(N=16384,r=8,p=1)+AES-256-GCM `ailora-enc-v1` envelope，支持解密恢复；无 24 词恢复包。Receipt API 返回 `messages.cited_claim_ids_json` 实际召回 claim 与 provenance（UI 未新增回执页）。`POST /api/system/drain`/`resume` 与 loopback-only `/internal/admin/drain` 拒绝非 GET/HEAD 写请求并 checkpoint WAL，触发 `onDrain` 停止服务。 |
 | 能力目录 | `orchestrator/capability-catalog.ts`、`GET /api/capabilities[/:id]` | 列表只返回轻量描述与当前连接器策略；详情按需返回 `docs_md`、`tool_schema` 与 actions。 |
 
+### 2.6 Wave 6 工具链硬化与长程运行时（shipped，ADR-0034）
+
+| 能力 | 锚点 | 实际行为 |
+| :--- | :--- | :--- |
+| 统一工具注册表 | `packages/protocol/src/tool-registry.ts` | 每个 Turn/Worker 工具的名称、profile、执行类型、描述、Zod schema、只读/变更标记、副作用范围、审批要求/risk tier、幂等策略与结果预算只有一个事实源；`CHAT_TOOL_METADATA`、`CORE_WORKER_TOOL_CONTRACTS`、capability catalog 与 Worker prompt 由其生成。 |
+| 工作区边界与共享文件内核 | `worker/builtin-tools.ts`、`worker/file-ops.ts` | `resolveWorkerFile` 只允许当前 `tasks/<run-id>/`，拒绝 `..`/绝对路径与 symlink/junction 逃逸；跨 run、`memory/`、`notes/`、`library/` 路径读写均拒绝；收藏只能经 `read_library`。`write`/`edit`/`apply_patch` 共用 read-hash/幂等/原子写回滚内核。 |
+| 沙箱授权与 HMAC 令牌 | `capabilities/sandbox-client.ts`、`services/sandbox-broker/src/policy.ts`、`approval/` | 所有 sandbox exec/job 请求先由 core `ActionAuthorizer` 以 `connector='sandbox'` 与对应 use case（`worker_shell_exec`/`worker_shell_job`/`worker_package_install`/`worker_external_agent`/`worker_mcp_stdio`/`worker_acceptance_check`）授权，再签 HMAC-SHA256 `approval_token` 绑定不可变请求字段、use case、approval id 与过期时间（默认 60s，broker 上限 10m）。broker 逐路由校验 `X-Ailora-Broker-Token` + token 签名/过期/绑定，缺失、篡改、过期或不匹配一律拒绝；省略可选 `approval_id` 不再能跳过授权。 |
+| 外部 CLI adapter 沙箱化 | `worker/external-adapters.ts` | `codex`/`claude_code`/`acp` 仅经 `SandboxBrokerClient` 在 `DEFAULT_SANDBOX_IMAGE` 内运行（脱敏 env、无网络、仅工作区挂载、`worker_external_agent` 授权）；结束后扫描新增/变更产物、运行声明检查并据实计算 `acceptancePassed`；缺二进制/broker/审批 fail-closed。 |
+| Skill 真实工具与运行时授权 | `worker/builtin-tools.ts`、`worker/skill-catalog.ts`、`capabilities/skills.ts` | `read_skill`/`save_skill` 成为规范工具并移除 `skill:` 魔法路径；自定义 skill 启动后后续工具调用与出站 HTTP/search/browser 必须通过 `assertSkillAuthorized`（`allowed_tools`/`egress_domains`，禁止 `*`）。 |
+| 1:N 应用交付 | `orchestrator/built-in-sops.ts`、`interaction/tools.ts`、`worker/skills/interactive-app.ts` | 迁移 `0012` 增加 `boards.source_run_id` + `deliverable_key` 唯一索引；`finish.publish_boards[]`（最多 8）逐个验证并发布，显式报告部分失败；`delegate_worker.project_apps[]` 为每个应用 fan-out 独立 durable Run；交互应用 builder 变为基于通用文件/浏览器工具的 Worker skill，不再在模型失败时发布 fallback 模板。 |
+| 统一浏览器验证与失败语义 | `orchestrator/browser-broker.ts`、`capabilities/browser-provider.ts`、`worker/builtin-tools.ts` | `BrowserBroker.verifyHtml`（`BrowserToolBridge` 方法，`browser(action="smoke_test_html")` 与 `finish` 使用）在受管 sidecar/CDP 中做无网络 HTML 验证并返回 `{ ok, verifiable, errors, warnings, smoke_tested_in_browser }`；sidecar/engine 不可用时返回 `verifiable: false`，交互应用发布 fail-closed。 |
+| Turn 归属与默认值修复 | `interaction/tools.ts`、`interaction/app.ts` | `steer_worker`/`inspect_worker` 显式 `run_id` 必须属于当前 `thread_id`，cancel 要求 run 处于活跃状态；`manage_collection_trash restore` 必须显式给 `item_id`/`board_id`；`manage_watch`/`manage_commitment` 只操作当前线程拥有的 goals/routines。 |
+| 长程运行时原语 | `worker/workspace-snapshots.ts`、`worker/git-tool.ts`、`worker/context-compaction.ts`、`worker/search-engine.ts`、`services/sandbox-broker/src/*` | 持久沙箱 job + `sandbox_jobs`；受控包缓存 `/cache` 与默认关闭的 opt-in package network profile；`run_tests`/`run_build`；workspace snapshots 与 `workspace_checkpoint`/`workspace_restore`/`workspace_diff`；统一 `git` 工具；`worker_rolling_summary` 滚动压缩与相关摘录检索；ripgrep/TS 回退搜索；`mcp_list_tools`。 |
+
 ---
 
 ## 3. 已上线但常被误传为“已完成”的项
@@ -102,7 +127,9 @@ Wave 3 后 Ailora 已形成**编程闭环**：读后写与 stale 拒写、显式
 | 逐条回执（Receipt Mode） | **shipped（API）/ partial（UI）** | `messages.cited_claim_ids_json` 记录实际召回的 claim IDs；`GET /api/messages/:id/receipt` 返回引用 claims、source quote/uri 与 provenance；未新增专门 UI 页面。 |
 | MCP OAuth/PKCE/elicitation | **shipped（OAuth/PKCE/digest/stdio 无状态）/ partial（elicitation 宿主回调）** | `startOAuth`/`completeOAuth` 接入 live 路径并把 token 存 vault；elicitation `deny` 直接拒绝，`approval_gated` 通过注入的决策回调，默认未接 UI 回调时 fail-closed decline。 |
 | `stdio_sandbox` MCP | **shipped（无状态）** | 经 `sandbox-broker` `stdin_text` 执行 `initialize`/`tools/list`/`tools/call` 一次性 JSON-RPC；有状态 stdio 服务器暂不支持（显式报错）。 |
-| SKILL 静态 vetting | **shipped（加载 re-vetting）/ partial（sandbox 试跑）** | 自定义技能保存写 manifest + sha256；目录扫描与 `read({ path: "skill:<slug>" })` 每次重新 `vetSkillBundle`，篡改/缺 manifest 立即隔离并审计；系统技能只读。sandbox 试跑/canary 仍不在主路径。 |
+| SKILL 静态 vetting | **shipped（加载 re-vetting + 运行时授权）/ partial（sandbox 试跑）** | 自定义技能保存写 manifest + sha256 并校验显式 `allowed_tools`（无 `*`）；目录扫描与 `read_skill` 每次重新 `vetSkillBundle`，篡改/缺 manifest 立即隔离并审计；激活后 `assertSkillAuthorized` 强制 `allowed_tools`/`egress_domains`；系统技能只读。sandbox 试跑/canary 仍不在主路径。 |
+| 外部 CLI adapter | **shipped（沙箱内）** | `codex`/`claude_code`/`acp` 只能在 sandbox-broker 内执行并需 `worker_external_agent` 授权；缺 broker/二进制/审批 fail-closed；结束后扫描产物并运行声明检查。 |
+| 多应用 1:N 交付 | **shipped（Wave 6）** | `boards.source_run_id + deliverable_key` 唯一键允许一个 Run 拥有多个可靠应用；`finish.publish_boards[]` 逐应用验证/发布并显式报告部分失败；`delegate_worker.project_apps[]` fan-out 独立 Run；失败应用不出交付气泡。 |
 | 浏览器下载隔离 | **shipped** | `PlaywrightCdpBrowserEngine` 下载经 MIME/扩展名/大小校验写入 `tasks/<run-id>/quarantine/`；浏览器页面文本包装为不可信数据并限长。 |
 | 主动打扰日预算 | **shipped（Wave 4）** | Run 完成/失败与 SOP 投递经 Handoff + `AttentionGate` 统一执行焦点/静默/预算/去重/过期；显式用户提醒豁免。 |
 | `POST /internal/admin/drain` | **shipped** | loopback socket 校验（含 `x-forwarded-for` 拒绝）、checkpoint WAL、拒绝新写并触发停服；另有认证 `POST /api/system/drain`、`GET /api/system/drain`、`POST /api/system/resume`。 |
@@ -114,9 +141,9 @@ Wave 3 后 Ailora 已形成**编程闭环**：读后写与 stale 拒写、显式
 
 ```text
 pnpm build / typecheck / lint / test        全绿
-server: 19 suites / 117 tests
-web:    3 suites / 24 tests
-packages + broker: core 4 tests; broker 2 suites / 4 tests (3 pass + 1 Docker-gated node --version integration test skipped without daemon)
+server: 23 suites（含 browser-verify / longhorizon-modules / skills-runtime-auth / wave6-preapprovals）
+web:    3 suites
+packages + broker: core tests; broker 2 suites (1 Docker-gated node --version integration test skipped without daemon)
 pnpm verify: public-repo / adr-index / boundaries / foundation 全绿
 E2E smoke: 12/12, 0 console/page errors
 ```

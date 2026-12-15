@@ -8,7 +8,11 @@ import type {
   WorkerAdapterKind,
 } from '@ailora/protocol';
 import type { ActionAuthorizer, ApprovalGate, PreapprovalStore } from '../approval/index.js';
-import type { HostHttpConnector, SandboxBrokerClient } from '../capabilities/index.js';
+import type {
+  GitHubConnector,
+  HostHttpConnector,
+  SandboxBrokerClient,
+} from '../capabilities/index.js';
 import type { ModelGateway } from '../llm/index.js';
 
 export interface WorkerDeliverable {
@@ -76,6 +80,7 @@ export interface WorkerDeskBridge {
   readonly publishBoard: (input: {
     readonly runId?: string | undefined;
     readonly boardId?: string | undefined;
+    readonly deliverableKey?: string | undefined;
     readonly title: string;
     readonly summary: string;
     readonly appMode?: 'static' | 'interactive' | undefined;
@@ -127,7 +132,32 @@ export interface WorkerMcpBridge {
     readonly arguments: Record<string, unknown>;
     readonly runId: string;
     readonly approvalId?: string | undefined;
+    readonly routineId?: string | undefined;
+    readonly permissionMode?: 'auto' | 'ask' | undefined;
   }): Promise<unknown>;
+  listServerTools?(serverId: string): Promise<{
+    readonly server_id: string;
+    readonly name: string;
+    readonly tools: ReadonlyArray<{
+      readonly name: string;
+      readonly description?: string | undefined;
+      readonly risk_tier: string;
+      readonly input_schema?: Record<string, unknown> | undefined;
+    }>;
+  }>;
+}
+
+export interface WorkerChildSummary {
+  readonly runId: string;
+  readonly title: string;
+  readonly status: string;
+  readonly summary: string;
+  readonly updatedAt: string;
+  readonly artifacts: ReadonlyArray<{
+    readonly title: string;
+    readonly mimeType: string;
+    readonly libraryItemId: string;
+  }>;
 }
 
 export interface WorkerExecutionContext {
@@ -149,6 +179,7 @@ export interface WorkerExecutionContext {
     | undefined;
   readonly onApprovalRequired?: ((request: WorkerApprovalRequest) => void) | undefined;
   readonly httpConnector?: HostHttpConnector | undefined;
+  readonly githubConnector?: GitHubConnector | undefined;
   readonly sandboxClient?: SandboxBrokerClient | undefined;
   readonly mcpManager?: WorkerMcpBridge | undefined;
   readonly browserBroker?: BrowserToolBridge | undefined;
@@ -195,6 +226,38 @@ export interface WorkerExecutionContext {
         readonly adapter?: WorkerAdapterKind | undefined;
         readonly acceptanceCriteria?: readonly string[] | undefined;
       }) => Promise<{ readonly runId: string; readonly status: string }>)
+    | undefined;
+  readonly listChildTasks?:
+    | ((input: { readonly parentRunId: string }) => Promise<readonly WorkerChildSummary[]>)
+    | undefined;
+  readonly getChildTask?:
+    | ((input: {
+        readonly parentRunId: string;
+        readonly runId: string;
+      }) => Promise<WorkerChildSummary | null>)
+    | undefined;
+  readonly waitChildTasks?:
+    | ((input: {
+        readonly parentRunId: string;
+        readonly runIds?: readonly string[] | undefined;
+        readonly timeoutMs: number;
+      }) => Promise<{
+        readonly children: readonly WorkerChildSummary[];
+        readonly pending: boolean;
+      }>)
+    | undefined;
+  readonly steerChildTask?:
+    | ((input: {
+        readonly parentRunId: string;
+        readonly runId: string;
+        readonly instruction: string;
+      }) => Promise<{ readonly ok: boolean; readonly error?: string | undefined }>)
+    | undefined;
+  readonly cancelChildTask?:
+    | ((input: {
+        readonly parentRunId: string;
+        readonly runId: string;
+      }) => Promise<{ readonly ok: boolean; readonly error?: string | undefined }>)
     | undefined;
 }
 

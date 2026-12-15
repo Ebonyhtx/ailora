@@ -3,12 +3,123 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_SANDBOX_IMAGE } from '@ailora/protocol';
-import type { SandboxBrokerClient } from '../capabilities/index.js';
+import type { SandboxBrokerClient, SandboxAuthorizationReceipt } from '../capabilities/index.js';
 import { prepareSandboxWorkspaceDir, sandboxShellCommand } from '../config/workspace-fs.js';
 import { readRunContextJson, writeRunContextJson } from './run-state.js';
 import { spillLargeToolOutput } from './tool-contracts.js';
 
-export type DeclaredCheckName = 'test' | 'typecheck' | 'lint';
+export type DeclaredCheckName = 'test' | 'typecheck' | 'lint' | 'build' | 'custom';
+
+export type WorkspacePackageManager =
+  'npm' | 'pnpm' | 'yarn' | 'bun' | 'pip' | 'uv' | 'cargo' | 'go';
+
+export interface WorkspaceToolchain {
+  readonly package_manager: WorkspacePackageManager;
+  readonly language: 'node' | 'python' | 'rust' | 'go' | 'unknown';
+  readonly has_test_script: boolean;
+  readonly has_build_script: boolean;
+  readonly lockfile: string | null;
+}
+
+/** Detects the project toolchain/package manager from manifests and lockfiles. */
+export function detectWorkspaceToolchain(workspaceAbs: string): WorkspaceToolchain {
+  const pkgPath = join(workspaceAbs, 'package.json');
+  if (existsSync(pkgPath)) {
+    let packageManagerField: string | undefined;
+    let scripts: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as {
+        packageManager?: unknown;
+        scripts?: unknown;
+      };
+      if (typeof parsed.packageManager === 'string') packageManagerField = parsed.packageManager;
+      if (parsed.scripts && typeof parsed.scripts === 'object' && !Array.isArray(parsed.scripts)) {
+        scripts = parsed.scripts as Record<string, unknown>;
+      }
+    } catch {
+      // Fall through to lockfile detection.
+    }
+    const lockCandidates: Array<{ readonly file: string; readonly pm: WorkspacePackageManager }> = [
+      { file: 'pnpm-lock.yaml', pm: 'pnpm' },
+      { file: 'yarn.lock', pm: 'yarn' },
+      { file: 'bun.lockb', pm: 'bun' },
+      { file: 'package-lock.json', pm: 'npm' },
+    ];
+    const lock = lockCandidates.find((candidate) => existsSync(join(workspaceAbs, candidate.file)));
+    const fieldPm = packageManagerField?.split('@')[0] as WorkspacePackageManager | undefined;
+    const pm: WorkspacePackageManager =
+      fieldPm && ['npm', 'pnpm', 'yarn', 'bun'].includes(fieldPm) ? fieldPm : (lock?.pm ?? 'npm');
+    return {
+      package_manager: pm,
+      language: 'node',
+      has_test_script:
+        typeof scripts['test'] === 'string' && Boolean(String(scripts['test']).trim()),
+      has_build_script:
+        typeof scripts['build'] === 'string' && Boolean(String(scripts['build']).trim()),
+      lockfile: lock?.file ?? null,
+    };
+  }
+  if (
+    existsSync(join(workspaceAbs, 'uv.lock')) ||
+    existsSync(join(workspaceAbs, 'pyproject.toml'))
+  ) {
+    const usesUv = existsSync(join(workspaceAbs, 'uv.lock'));
+    return {
+      package_manager: usesUv ? 'uv' : 'pip',
+      language: 'python',
+      has_test_script: existsSync(join(workspaceAbs, 'tests')),
+      has_build_script: existsSync(join(workspaceAbs, 'pyproject.toml')),
+      lockfile: usesUv ? 'uv.lock' : null,
+    };
+  }
+  if (existsSync(join(workspaceAbs, 'requirements.txt'))) {
+    return {
+      package_manager: 'pip',
+      language: 'python',
+      has_test_script: existsSync(join(workspaceAbs, 'tests')),
+      has_build_script: false,
+      lockfile: 'requirements.txt',
+    };
+  }
+  if (existsSync(join(workspaceAbs, 'Cargo.toml'))) {
+    return {
+      package_manager: 'cargo',
+      language: 'rust',
+      has_test_script: true,
+      has_build_script: true,
+      lockfile: existsSync(join(workspaceAbs, 'Cargo.lock')) ? 'Cargo.lock' : null,
+    };
+  }
+  if (existsSync(join(workspaceAbs, 'go.mod'))) {
+    return {
+      package_manager: 'go',
+      language: 'go',
+      has_test_script: true,
+      has_build_script: true,
+      lockfile: 'go.mod',
+    };
+  }
+  return {
+    package_manager: 'npm',
+    language: 'unknown',
+    has_test_script: false,
+    has_build_script: false,
+    lockfile: null,
+  };
+}
+
+function packageScriptCommand(pm: WorkspacePackageManager, scriptName: string): string {
+  switch (pm) {
+    case 'pnpm':
+      return `pnpm run --silent ${scriptName}`;
+    case 'yarn':
+      return `yarn run --silent ${scriptName}`;
+    case 'bun':
+      return `bun run ${scriptName}`;
+    default:
+      return `npm run --silent ${scriptName}`;
+  }
+}
 
 export interface DeclaredWorkspaceCheck {
   readonly name: DeclaredCheckName;
@@ -60,14 +171,15 @@ export function findDeclaredWorkspaceChecks(workspaceAbs: string): DeclaredWorks
     return [];
   }
   const checks: DeclaredWorkspaceCheck[] = [];
+  const pm = detectWorkspaceToolchain(workspaceAbs).package_manager;
   for (const name of CHECK_ORDER) {
     const script = scripts[name];
     if (typeof script !== 'string' || !script.trim()) continue;
     checks.push({
       name,
       script: script.trim(),
-      command: `npm run --silent ${name}`,
-      source: 'package.json',
+      command: packageScriptCommand(pm, name),
+      source: `package.json:${pm}`,
     });
   }
   return checks;
@@ -91,6 +203,10 @@ export async function runWorkspaceChecks(params: {
   readonly sandboxImage?: string | undefined;
   readonly timeoutMsPerCheck?: number | undefined;
   readonly mode: 'hard' | 'advisory';
+  readonly routineId?: string | undefined;
+  readonly permissionMode?: 'auto' | 'ask' | undefined;
+  readonly approvalId?: string | undefined;
+  readonly impactSummary?: string | undefined;
 }): Promise<AcceptanceResultRecord> {
   const recordedAt = new Date().toISOString();
   if (params.checks.length === 0) {
@@ -130,10 +246,29 @@ export async function runWorkspaceChecks(params: {
   const timeoutMs = Math.max(5_000, Math.min(params.timeoutMsPerCheck ?? 45_000, 180_000));
   const results: AcceptanceCheckResult[] = [];
   prepareSandboxWorkspaceDir(params.dataDir, params.workspaceSubdir);
+  let receipt: SandboxAuthorizationReceipt | undefined;
+  const sandbox = params.sandboxClient;
+  if (typeof sandbox.authorizeSandboxAction === 'function') {
+    // One batch approval covers all project checks in this acceptance run. Approval-required
+    // errors propagate to the caller so the run suspends cleanly instead of failing checks.
+    receipt = sandbox.authorizeSandboxAction({
+      run_id: params.runId,
+      workspace_subdir: params.workspaceSubdir,
+      use_case: 'worker_acceptance_check',
+      ...(params.approvalId ? { approval_id: params.approvalId } : {}),
+      ...(params.routineId ? { routine_id: params.routineId } : {}),
+      ...(params.permissionMode ? { permission_mode: params.permissionMode } : {}),
+      risk_tier: 'medium',
+      impact_summary:
+        params.impactSummary ??
+        `Run ${params.checks.length} declared project check(s): ${params.checks.map((c) => c.name).join(', ')}`,
+      actor: 'worker:acceptance',
+    });
+  }
   for (const check of params.checks) {
     const startedAt = Date.now();
     try {
-      const job = await params.sandboxClient.execJob({
+      const request = {
         job_id: `chk_${randomUUID().slice(0, 12)}`,
         run_id: params.runId,
         image,
@@ -144,7 +279,19 @@ export async function runWorkspaceChecks(params: {
         cpus: 1,
         pids_limit: 64,
         workspace_subdir: params.workspaceSubdir,
-      });
+      };
+      const job =
+        receipt && typeof sandbox.execJobWithReceipt === 'function'
+          ? await sandbox.execJobWithReceipt(request, receipt)
+          : await sandbox.execJob(request, {
+              use_case: 'worker_acceptance_check',
+              ...(params.approvalId ? { approval_id: params.approvalId } : {}),
+              ...(params.routineId ? { routine_id: params.routineId } : {}),
+              ...(params.permissionMode ? { permission_mode: params.permissionMode } : {}),
+              risk_tier: 'medium',
+              impact_summary: params.impactSummary ?? `Run project check ${check.name}`,
+              actor: 'worker:acceptance',
+            });
       const combined = [job.stdout, job.stderr].filter(Boolean).join('\n');
       const budgeted = spillLargeToolOutput({
         dataDir: params.dataDir,

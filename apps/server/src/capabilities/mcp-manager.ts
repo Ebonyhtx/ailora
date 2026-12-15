@@ -5,7 +5,7 @@ import {
   DEFAULT_SANDBOX_IMAGE,
   McpOAuthStartResponseSchema,
   McpServerEntrySchema,
-  type BrokerExecRequest,
+  type BrokerExecInput,
   type BrokerExecResponse,
   type InterruptSpec,
   type McpOAuthStartResponse,
@@ -44,7 +44,18 @@ interface RawMcpServerRow {
 }
 
 export interface McpSandboxRunner {
-  execJob(input: BrokerExecRequest): Promise<BrokerExecResponse>;
+  execJob(
+    input: BrokerExecInput,
+    auth: {
+      readonly use_case: string;
+      readonly approval_id?: string | undefined;
+      readonly routine_id?: string | undefined;
+      readonly permission_mode?: 'auto' | 'ask' | undefined;
+      readonly risk_tier?: 'low' | 'medium' | 'high' | undefined;
+      readonly impact_summary?: string | undefined;
+      readonly actor?: string | undefined;
+    },
+  ): Promise<BrokerExecResponse>;
 }
 
 export interface McpRuntimeManagerOptions {
@@ -473,6 +484,11 @@ export class McpRuntimeManager {
     runId: string,
     method: string,
     params: Record<string, unknown>,
+    authContext?: {
+      readonly routineId?: string | undefined;
+      readonly permissionMode?: 'auto' | 'ask' | undefined;
+      readonly approvalId?: string | undefined;
+    },
   ): Promise<unknown> {
     if (!this.options.sandboxClient) {
       throw new AiloraError(
@@ -503,19 +519,30 @@ export class McpRuntimeManager {
       { jsonrpc: '2.0', method: 'notifications/initialized' },
       { jsonrpc: '2.0', id: 2, method, params },
     ];
-    const res = await this.options.sandboxClient.execJob({
-      job_id: `mcp_${randomUUID().replace(/-/g, '').slice(0, 12)}`,
-      run_id: safeRunId,
-      image: DEFAULT_SANDBOX_IMAGE,
-      command: [entry.command_or_url, ...(entry.args ?? [])],
-      env_safe: {},
-      timeout_ms: 30_000,
-      memory_mb: 512,
-      cpus: 1.0,
-      pids_limit: 64,
-      workspace_subdir: `tasks/${safeRunId}`,
-      stdin_text: `${requests.map((r) => JSON.stringify(r)).join('\n')}\n`,
-    });
+    const res = await this.options.sandboxClient.execJob(
+      {
+        job_id: `mcp_${randomUUID().replace(/-/g, '').slice(0, 12)}`,
+        run_id: safeRunId,
+        image: DEFAULT_SANDBOX_IMAGE,
+        command: [entry.command_or_url, ...(entry.args ?? [])],
+        env_safe: {},
+        timeout_ms: 30_000,
+        memory_mb: 512,
+        cpus: 1.0,
+        pids_limit: 64,
+        workspace_subdir: `tasks/${safeRunId}`,
+        stdin_text: `${requests.map((r) => JSON.stringify(r)).join('\n')}\n`,
+      },
+      {
+        use_case: 'worker_mcp_stdio',
+        ...(authContext?.approvalId ? { approval_id: authContext.approvalId } : {}),
+        ...(authContext?.routineId ? { routine_id: authContext.routineId } : {}),
+        ...(authContext?.permissionMode ? { permission_mode: authContext.permissionMode } : {}),
+        risk_tier: 'high',
+        impact_summary: `Run sandboxed stdio MCP server ${entry.name} (${method})`,
+        actor: 'capabilities:mcp-manager',
+      },
+    );
     if (res.timed_out) {
       throw new AiloraError('ERR_SANDBOX_TIMEOUT', `stdio MCP server "${entry.name}" timed out`);
     }
@@ -559,6 +586,7 @@ export class McpRuntimeManager {
       readonly name: string;
       readonly description?: string | undefined;
       readonly risk_tier: string;
+      readonly input_schema?: Record<string, unknown> | undefined;
     }>;
   }> {
     const entry = this.loadEntry(serverId);
@@ -568,6 +596,7 @@ export class McpRuntimeManager {
       name: string;
       description?: string | undefined;
       annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
+      inputSchema?: Record<string, unknown>;
     }> = [];
     if (entry.transport === 'stdio_sandbox') {
       const result = await this.runStdioJsonRpc(entry, 'mcp_stdio', 'tools/list', {});
@@ -587,10 +616,17 @@ export class McpRuntimeManager {
         if (typeof rawAnnotations?.['destructiveHint'] === 'boolean') {
           annotations.destructiveHint = rawAnnotations['destructiveHint'];
         }
+        const rawInputSchema =
+          t['inputSchema'] &&
+          typeof t['inputSchema'] === 'object' &&
+          !Array.isArray(t['inputSchema'])
+            ? (t['inputSchema'] as Record<string, unknown>)
+            : undefined;
         return {
           name: String(t['name'] ?? ''),
           ...(typeof t['description'] === 'string' ? { description: t['description'] } : {}),
           ...(Object.keys(annotations).length > 0 ? { annotations } : {}),
+          ...(rawInputSchema ? { inputSchema: rawInputSchema } : {}),
         };
       });
     } else {
@@ -613,10 +649,15 @@ export class McpRuntimeManager {
           if (typeof t.annotations?.destructiveHint === 'boolean') {
             annotations.destructiveHint = t.annotations.destructiveHint;
           }
+          const rawInputSchema =
+            t.inputSchema && typeof t.inputSchema === 'object' && !Array.isArray(t.inputSchema)
+              ? (t.inputSchema as Record<string, unknown>)
+              : undefined;
           return {
             name: t.name,
             ...(t.description ? { description: t.description } : {}),
             ...(Object.keys(annotations).length > 0 ? { annotations } : {}),
+            ...(rawInputSchema ? { inputSchema: rawInputSchema } : {}),
           };
         });
       } finally {
@@ -635,6 +676,7 @@ export class McpRuntimeManager {
           name: t.name,
           ...(t.description ? { description: t.description } : {}),
           risk_tier: policy.disabled ? 'disabled' : policy.riskTier,
+          ...(t.inputSchema ? { input_schema: t.inputSchema } : {}),
         };
       });
     return {
@@ -659,7 +701,7 @@ export class McpRuntimeManager {
       throw new AiloraError('ERR_APPROVAL_DENIED', `MCP server "${entry.name}" is disabled`);
     }
 
-    const consumeHighRiskApproval = (annotations?: McpToolAnnotations): void => {
+    const consumeToolApproval = (annotations?: McpToolAnnotations): void => {
       const policy = computeEffectiveMcpToolRisk(entry, input.toolName, annotations);
       if (policy.disabled) {
         throw new AiloraError(
@@ -667,7 +709,11 @@ export class McpRuntimeManager {
           `MCP tool "${entry.name}.${input.toolName}" is disabled by server policy`,
         );
       }
-      if (policy.riskTier === 'high') {
+      // Only tools explicitly annotated read-only at low risk skip approval. Medium/high risk
+      // or unannotated tools always pass through ActionAuthorizer; omitting approval_id can
+      // never bypass the gate.
+      const readOnlyAuto = annotations?.readOnlyHint === true && policy.riskTier === 'low';
+      if (!readOnlyAuto) {
         const authorizer = new ActionAuthorizer({
           approvalGate: this.options.approvalGate,
           preapprovalStore: this.options.preapprovalStore,
@@ -680,25 +726,43 @@ export class McpRuntimeManager {
           ...(input.approvalId ? { approval_id: input.approvalId } : {}),
           ...(input.routineId ? { routine_id: input.routineId } : {}),
           ...(input.permissionMode ? { permission_mode: input.permissionMode } : {}),
-          risk_tier: 'high',
-          impact_summary: `Call high-risk MCP tool ${entry.name}.${input.toolName}`,
+          risk_tier: policy.riskTier,
+          impact_summary: `Call ${policy.riskTier}-risk MCP tool ${entry.name}.${input.toolName}`,
           actor: 'capabilities:mcp-manager',
         });
       }
     };
 
     if (entry.transport === 'stdio_sandbox') {
-      const listedResult = await this.runStdioJsonRpc(entry, input.runId, 'tools/list', {});
+      const listedResult = await this.runStdioJsonRpc(
+        entry,
+        input.runId,
+        'tools/list',
+        {},
+        {
+          ...(input.routineId ? { routineId: input.routineId } : {}),
+          ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
+        },
+      );
       const tools = Array.isArray((listedResult as { tools?: unknown } | null)?.tools)
         ? ((listedResult as { tools: Array<Record<string, unknown>> }).tools ?? [])
         : [];
       const matched = tools.find((t) => t['name'] === input.toolName);
       const annotations = matched?.['annotations'] as McpToolAnnotations | undefined;
-      consumeHighRiskApproval(annotations);
-      return await this.runStdioJsonRpc(entry, input.runId, 'tools/call', {
-        name: input.toolName,
-        arguments: input.arguments,
-      });
+      consumeToolApproval(annotations);
+      return await this.runStdioJsonRpc(
+        entry,
+        input.runId,
+        'tools/call',
+        {
+          name: input.toolName,
+          arguments: input.arguments,
+        },
+        {
+          ...(input.routineId ? { routineId: input.routineId } : {}),
+          ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
+        },
+      );
     }
 
     const handler = await this.elicitationHandler(entry.id);
@@ -719,7 +783,7 @@ export class McpRuntimeManager {
             destructiveHint: matched.annotations.destructiveHint,
           }
         : undefined;
-      consumeHighRiskApproval(annotations);
+      consumeToolApproval(annotations);
       return await client.callTool({
         name: input.toolName,
         arguments: input.arguments,

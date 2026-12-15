@@ -5,9 +5,12 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   AiloraError,
   BrowserActionRequestSchema,
+  BrowserHtmlVerificationResultSchema,
   BrowserSessionRecordSchema,
   type BrowserActionRequest,
   type BrowserActionResult,
+  type BrowserHtmlVerificationInput,
+  type BrowserHtmlVerificationResult,
   type BrowserProvider,
   type BrowserSessionOpenInput,
   type BrowserSessionRecord,
@@ -179,6 +182,12 @@ function cleanDomainMatches(host: string, domain: string): boolean {
 
 const MAX_SNAPSHOT_TEXT_CHARS = 12_000;
 
+function sanitizeVerificationRunId(raw: string): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  if (/^[a-zA-Z0-9_-]{3,64}$/.test(cleaned)) return cleaned;
+  return `verify_${randomUUID().slice(0, 8)}`;
+}
+
 function ensureUntrustedText(snapshot: BrowserSnapshot): BrowserSnapshot {
   const inner = snapshot.text.startsWith('<external_data')
     ? snapshot.text
@@ -209,6 +218,57 @@ export class BrowserBroker implements BrowserToolBridge {
 
   private nowMs(): number {
     return this.options.now?.() ?? Date.now();
+  }
+
+  /**
+   * Verifies self-contained micro-app HTML inside the managed browser sidecar over CDP.
+   * Uses a transient engine session (no persisted `browser_sessions` row, no live card,
+   * no network navigation and no approval) and fails closed when no browser is available.
+   */
+  async verifyHtml(input: BrowserHtmlVerificationInput): Promise<BrowserHtmlVerificationResult> {
+    const unavailable = (reason: string): BrowserHtmlVerificationResult => ({
+      ok: false,
+      verifiable: false,
+      errors: [`Browser verification unavailable: ${reason}`],
+      warnings: [],
+      smoke_tested_in_browser: false,
+    });
+    if (typeof this.engine.verifyHtml !== 'function') {
+      return unavailable('managed browser engine does not support HTML verification.');
+    }
+    const cdpUrl = this.options.cdpUrl?.trim() ?? '';
+    if (!cdpUrl) {
+      return unavailable('managed browser sidecar CDP URL is not configured.');
+    }
+    const sessionId = `verify_${randomUUID().slice(0, 12)}`;
+    const runId = sanitizeVerificationRunId(input.runId);
+    try {
+      await this.engine.open({
+        sessionId,
+        runId,
+        dataDir: this.options.dataDir,
+        cdpUrl,
+      });
+      const result = await this.engine.verifyHtml(sessionId, input.html);
+      const parsed = BrowserHtmlVerificationResultSchema.safeParse({
+        ok: result.ok && result.errors.length === 0,
+        verifiable: true,
+        errors: [...result.errors],
+        warnings: [...result.warnings],
+        smoke_tested_in_browser: true,
+        interactive_count: result.interactive_count,
+      });
+      if (!parsed.success) {
+        return unavailable('browser verification returned an invalid result.');
+      }
+      return parsed.data;
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message ? err.message : 'browser verification failed.';
+      return unavailable(message);
+    } finally {
+      await this.engine.close(sessionId).catch(() => undefined);
+    }
   }
 
   private getRow(sessionId: string): BrowserSessionRow | null {

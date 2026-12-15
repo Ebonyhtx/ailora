@@ -1,15 +1,62 @@
+import { createHmac } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { BrokerExecRequest } from '@ailora/protocol';
 import {
+  AiloraError,
   DEFAULT_SANDBOX_IMAGE,
+  buildBrokerExecApprovalPayload,
+  buildBrokerJobControlApprovalPayload,
+  buildBrokerJobStartApprovalPayload,
+  type BrokerExecInput,
+  type BrokerExecRequest,
+  type BrokerJobControlRequest,
+  type BrokerJobStartInput,
+  type BrokerJobStartRequest,
+} from '@ailora/protocol';
+import {
+  MAX_SANDBOX_OUTPUT_BYTES,
+  PERSISTENT_JOB_EXPIRED_RETENTION_MS,
   SandboxBrokerRuntime,
   buildHardenedDockerArgs,
+  buildHardenedPersistentDockerArgs,
   createBrokerHttpServer,
+  extractPortsFromOutput,
+  verifyApprovalEnvelope,
+  verifyBrokerApprovalToken,
   verifyBrokerToken,
+  type PersistentContainerHandle,
+  type PersistentContainerOutput,
+  type PersistentSandboxProcessRunner,
   type SandboxProcessRunner,
 } from '../index.js';
 
-const validReq: BrokerExecRequest = {
+const BROKER_SECRET = 'broker_shared_secret_32_bytes_min';
+
+function sign(secret: string, payload: string): string {
+  return createHmac('sha256', secret).update(payload, 'utf8').digest('hex');
+}
+
+function captureError(fn: () => unknown): AiloraError {
+  try {
+    fn();
+  } catch (error) {
+    expect(error).toBeInstanceOf(AiloraError);
+    return error as AiloraError;
+  }
+  throw new Error('Expected function to throw AiloraError');
+}
+
+async function captureRejection<T>(promise: Promise<T>, code: string): Promise<AiloraError> {
+  try {
+    await promise;
+  } catch (error) {
+    expect(error).toBeInstanceOf(AiloraError);
+    expect((error as AiloraError).code).toBe(code);
+    return error as AiloraError;
+  }
+  throw new Error(`Expected rejection with ${code}`);
+}
+
+const baseExecInput: BrokerExecInput = {
   job_id: 'job_001',
   run_id: 'run_001',
   image: DEFAULT_SANDBOX_IMAGE,
@@ -22,12 +69,166 @@ const validReq: BrokerExecRequest = {
   workspace_subdir: 'tasks/run_001',
 };
 
+function omitApprovalToken<T extends { readonly approval_token?: string }>(
+  request: T,
+): Omit<T, 'approval_token'> {
+  const copy = { ...request };
+  delete (copy as { approval_token?: string }).approval_token;
+  return copy as Omit<T, 'approval_token'>;
+}
+
+function makeExecRequest(
+  options: {
+    readonly overrides?: Partial<BrokerExecRequest> | undefined;
+    readonly secret?: string | undefined;
+    readonly expiresAtMs?: number | undefined;
+    readonly token?: string | undefined;
+  } = {},
+): BrokerExecRequest {
+  const expiresAtMs = options.expiresAtMs ?? Date.now() + 60_000;
+  const merged: BrokerExecRequest = {
+    ...baseExecInput,
+    use_case: 'worker_shell_exec',
+    approval_id: 'apr_test_exec',
+    approval_expires_at_ms: expiresAtMs,
+    approval_token: '0'.repeat(64),
+    ...options.overrides,
+  };
+  const unsigned = omitApprovalToken(merged);
+  const payload = buildBrokerExecApprovalPayload(unsigned);
+  const token = options.token ?? sign(options.secret ?? BROKER_SECRET, payload);
+  return { ...unsigned, approval_token: token };
+}
+
+const baseJobStartInput: BrokerJobStartInput = {
+  job_id: 'job_persist_1',
+  run_id: 'run_001',
+  image: DEFAULT_SANDBOX_IMAGE,
+  command: ['sh'],
+  env_safe: { TERM: 'dumb' },
+  memory_mb: 512,
+  cpus: 1.0,
+  pids_limit: 128,
+  workspace_subdir: 'tasks/run_001',
+  ttl_ms: 60_000,
+};
+
+function makeJobStartRequest(
+  options: {
+    readonly overrides?: Partial<BrokerJobStartRequest> | undefined;
+    readonly secret?: string | undefined;
+    readonly expiresAtMs?: number | undefined;
+    readonly token?: string | undefined;
+  } = {},
+): BrokerJobStartRequest {
+  const expiresAtMs = options.expiresAtMs ?? Date.now() + 60_000;
+  const merged: BrokerJobStartRequest = {
+    ...baseJobStartInput,
+    use_case: 'worker_shell_job',
+    approval_id: 'apr_test_job_start',
+    approval_expires_at_ms: expiresAtMs,
+    approval_token: '0'.repeat(64),
+    ...options.overrides,
+  };
+  const unsigned = omitApprovalToken(merged);
+  const payload = buildBrokerJobStartApprovalPayload(unsigned);
+  const token = options.token ?? sign(options.secret ?? BROKER_SECRET, payload);
+  return { ...unsigned, approval_token: token };
+}
+
+function makeControlRequest(
+  operation: 'job_poll' | 'job_write' | 'job_kill' | 'job_list',
+  input: {
+    readonly job_id: string;
+    readonly run_id: string;
+    readonly use_case?: string | undefined;
+    readonly approval_id?: string | undefined;
+    readonly input_text?: string | undefined;
+    readonly timeout_ms?: number | undefined;
+  },
+  options: {
+    readonly secret?: string | undefined;
+    readonly expiresAtMs?: number | undefined;
+    readonly token?: string | undefined;
+  } = {},
+): BrokerJobControlRequest {
+  const expiresAtMs = options.expiresAtMs ?? Date.now() + 60_000;
+  const base = {
+    job_id: input.job_id,
+    run_id: input.run_id,
+    use_case: input.use_case ?? 'worker_shell_job',
+    approval_id: input.approval_id ?? 'apr_test_job_control',
+    approval_expires_at_ms: expiresAtMs,
+    ...(input.input_text !== undefined ? { input_text: input.input_text } : {}),
+    ...(input.timeout_ms !== undefined ? { timeout_ms: input.timeout_ms } : {}),
+  };
+  const payload = buildBrokerJobControlApprovalPayload(operation, base);
+  return {
+    ...base,
+    approval_token: options.token ?? sign(options.secret ?? BROKER_SECRET, payload),
+  };
+}
+
+class FakePersistentHandle implements PersistentContainerHandle {
+  output = '';
+  exitCode: number | null = null;
+  failed = false;
+  killed = 0;
+  readonly written: string[] = [];
+
+  constructor(readonly containerName: string) {}
+
+  writeStdin(text: string): void {
+    if (this.killed > 0 || this.exitCode !== null) {
+      throw new AiloraError('ERR_CONFLICT', 'Fake persistent container is not running');
+    }
+    this.written.push(text);
+  }
+
+  poll(): PersistentContainerOutput {
+    return {
+      output: this.output,
+      outputBytes: Buffer.byteLength(this.output, 'utf8'),
+      outputTruncated: false,
+      exitCode: this.exitCode,
+      ...(this.failed ? { failed: true } : {}),
+    };
+  }
+
+  async kill(): Promise<void> {
+    this.killed += 1;
+  }
+}
+
+class FakePersistentRunner implements PersistentSandboxProcessRunner {
+  readonly starts: Array<{
+    readonly containerName: string;
+    readonly dockerArgs: readonly string[];
+  }> = [];
+  readonly handles: FakePersistentHandle[] = [];
+
+  async startPersistentContainer(input: {
+    readonly containerName: string;
+    readonly dockerArgs: readonly string[];
+    readonly maxOutputBytes: number;
+  }): Promise<PersistentContainerHandle> {
+    this.starts.push({
+      containerName: input.containerName,
+      dockerArgs: [...input.dockerArgs],
+    });
+    const handle = new FakePersistentHandle(input.containerName);
+    this.handles.push(handle);
+    return handle;
+  }
+}
+
 describe('@ailora/sandbox-broker policy & runtime', () => {
   afterEach(() => {
     vi.useRealTimers();
   });
 
   it('enforces immutable Docker security flags and rejects path traversal or secret env injection', () => {
+    const validReq = makeExecRequest();
     const built = buildHardenedDockerArgs(validReq, {
       dataHostDir: '/var/lib/ailora',
       allowedImages: [DEFAULT_SANDBOX_IMAGE],
@@ -72,8 +273,149 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
     ).toThrowError();
   });
 
-  it('verifies X-Ailora-Broker-Token in constant time and serves authenticated RPC routes', async () => {
-    const secret = 'broker_shared_secret_32_bytes_min';
+  it('enforces the opt-in package profile, requires a configured mirror and pins manager registries', () => {
+    const validReq = makeExecRequest();
+    const packageReq = {
+      ...validReq,
+      network_profile: 'package' as const,
+      package_cache: true,
+    };
+    expect(() =>
+      buildHardenedDockerArgs(packageReq, {
+        dataHostDir: '/var/lib/ailora',
+        allowedImages: [DEFAULT_SANDBOX_IMAGE],
+        packageCacheHostDir: '/var/lib/ailora/cache/packages',
+      }),
+    ).toThrowError(/disabled/i);
+
+    expect(() =>
+      buildHardenedDockerArgs(packageReq, {
+        dataHostDir: '/var/lib/ailora',
+        allowedImages: [DEFAULT_SANDBOX_IMAGE],
+        allowPackageNetwork: true,
+      }),
+    ).toThrowError(/registry/i);
+
+    expect(() =>
+      buildHardenedDockerArgs(packageReq, {
+        dataHostDir: '/var/lib/ailora',
+        allowedImages: [DEFAULT_SANDBOX_IMAGE],
+        allowPackageNetwork: true,
+        packageCacheHostDir: '/var/lib/ailora/cache/packages',
+      }),
+    ).toThrowError(/registry/i);
+
+    const built = buildHardenedDockerArgs(packageReq, {
+      dataHostDir: '/var/lib/ailora',
+      allowedImages: [DEFAULT_SANDBOX_IMAGE],
+      allowPackageNetwork: true,
+      packageCacheHostDir: '/var/lib/ailora/cache/packages',
+      packageRegistryUrl: 'https://mirror.example.test/npm/',
+    });
+    expect(built.dockerArgs).toContain('--network=bridge');
+    expect(built.dockerArgs).toContain('--read-only');
+    expect(built.dockerArgs).toContain('--cap-drop=ALL');
+    expect(built.dockerArgs).toContain('/var/lib/ailora/cache/packages:/cache:rw');
+    expect(built.dockerArgs).toContain('NPM_CONFIG_REGISTRY=https://mirror.example.test/npm/');
+    expect(built.dockerArgs).toContain('PIP_INDEX_URL=https://mirror.example.test/npm/');
+    expect(built.dockerArgs).toContain('AILORA_PACKAGE_CACHE=/cache');
+  });
+
+  it('builds persistent job Docker args with identical isolation flags and open stdin', () => {
+    const built = buildHardenedPersistentDockerArgs(makeJobStartRequest(), {
+      dataHostDir: '/var/lib/ailora',
+      allowedImages: [DEFAULT_SANDBOX_IMAGE],
+    });
+    expect(built.containerName).toBe('ailora-job-job_persist_1');
+    expect(built.dockerArgs).toContain('run');
+    expect(built.dockerArgs).toContain('-i');
+    expect(built.dockerArgs).toContain('--rm');
+    expect(built.dockerArgs).toContain('--network=none');
+    expect(built.dockerArgs).toContain('--read-only');
+    expect(built.dockerArgs).toContain('--cap-drop=ALL');
+    expect(built.dockerArgs).toContain('--security-opt=no-new-privileges:true');
+    expect(built.dockerArgs).toContain('--user=10001:10001');
+    expect(built.dockerArgs).toContain('/var/lib/ailora/tasks/run_001:/workspace:rw');
+    expect(built.dockerArgs).toContain('512m');
+    expect(built.dockerArgs).toContain('128');
+    expect(built.dockerArgs).toContain('TERM=dumb');
+    expect(built.dockerArgs.at(-1)).toBe('sh');
+  });
+
+  it('verifies broker approval tokens and rejects missing/tampered/expired/over-TTL envelopes', () => {
+    const payload = '{"v":1,"operation":"exec"}';
+    const token = sign(BROKER_SECRET, payload);
+    expect(verifyBrokerApprovalToken(BROKER_SECRET, payload, token)).toBe(true);
+    expect(verifyBrokerApprovalToken('wrong_secret', payload, token)).toBe(false);
+    expect(verifyBrokerApprovalToken(BROKER_SECRET, `${payload}x`, token)).toBe(false);
+    expect(verifyBrokerApprovalToken(BROKER_SECRET, payload, undefined)).toBe(false);
+    expect(verifyBrokerApprovalToken(BROKER_SECRET, payload, '')).toBe(false);
+    expect(verifyBrokerApprovalToken(BROKER_SECRET, payload, 'abc')).toBe(false);
+    expect(verifyBrokerApprovalToken(BROKER_SECRET, payload, token.toUpperCase())).toBe(false);
+
+    const nowMs = 1_000_000;
+    expect(() =>
+      verifyApprovalEnvelope(BROKER_SECRET, payload, { token, expiresAtMs: nowMs + 60_000 }, nowMs),
+    ).not.toThrow();
+
+    const missing = captureError(() =>
+      verifyApprovalEnvelope(BROKER_SECRET, payload, { expiresAtMs: nowMs + 60_000 }, nowMs),
+    );
+    expect(missing.code).toBe('ERR_APPROVAL_REQUIRED');
+
+    const tampered = captureError(() =>
+      verifyApprovalEnvelope(
+        BROKER_SECRET,
+        `${payload}-tampered`,
+        { token, expiresAtMs: nowMs + 60_000 },
+        nowMs,
+      ),
+    );
+    expect(tampered.code).toBe('ERR_APPROVAL_MISMATCH');
+
+    const wrongSecret = captureError(() =>
+      verifyApprovalEnvelope(
+        'wrong_secret',
+        payload,
+        { token, expiresAtMs: nowMs + 60_000 },
+        nowMs,
+      ),
+    );
+    expect(wrongSecret.code).toBe('ERR_APPROVAL_MISMATCH');
+
+    const malformedExpiry = captureError(() =>
+      verifyApprovalEnvelope(BROKER_SECRET, payload, { token, expiresAtMs: Number.NaN }, nowMs),
+    );
+    expect(malformedExpiry.code).toBe('ERR_APPROVAL_MISMATCH');
+
+    const tooFarInFuture = captureError(() =>
+      verifyApprovalEnvelope(
+        BROKER_SECRET,
+        payload,
+        { token, expiresAtMs: nowMs + 10 * 60 * 1000 + 1 },
+        nowMs,
+      ),
+    );
+    expect(tooFarInFuture.code).toBe('ERR_APPROVAL_MISMATCH');
+
+    const expired = captureError(() =>
+      verifyApprovalEnvelope(BROKER_SECRET, payload, { token, expiresAtMs: nowMs }, nowMs),
+    );
+    expect(expired.code).toBe('ERR_APPROVAL_EXPIRED');
+  });
+
+  it('extracts listening ports from job output without inventing values', () => {
+    expect(
+      extractPortsFromOutput(
+        'ready at http://127.0.0.1:4173\nlistening on port 3000\nPORT=8080\nlocalhost:5173\n',
+      ),
+    ).toEqual([3000, 4173, 5173, 8080]);
+    expect(extractPortsFromOutput('all quiet')).toEqual([]);
+    expect(extractPortsFromOutput('http://localhost:99999')).toEqual([]);
+  });
+
+  it('verifies X-Ailora-Broker-Token and approval tokens on authenticated RPC routes', async () => {
+    const secret = BROKER_SECRET;
     expect(verifyBrokerToken(secret, secret)).toBe(true);
     expect(verifyBrokerToken('wrong', secret)).toBe(false);
     expect(verifyBrokerToken(undefined, secret)).toBe(false);
@@ -99,17 +441,32 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
       runner,
     });
     const server = createBrokerHttpServer({ runtime, brokerSecret: secret });
+    let baseUrl = '';
+    const post = (path: string, body: unknown, brokerToken: string | null = secret) =>
+      fetch(`${baseUrl}${path}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(brokerToken !== null ? { 'x-ailora-broker-token': brokerToken } : {}),
+        },
+        body: JSON.stringify(body),
+      });
 
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     try {
       const addr = server.address();
       if (!addr || typeof addr === 'string') throw new Error('Expected TCP address');
-      const base = `http://127.0.0.1:${addr.port}`;
+      baseUrl = `http://127.0.0.1:${addr.port}`;
 
-      const unauth = await fetch(`${base}/v1/health`);
+      const unauth = await fetch(`${baseUrl}/v1/health`);
       expect(unauth.status).toBe(401);
 
-      const health = await fetch(`${base}/v1/health`, {
+      const wrongBrokerToken = await fetch(`${baseUrl}/v1/health`, {
+        headers: { 'x-ailora-broker-token': 'wrong' },
+      });
+      expect(wrongBrokerToken.status).toBe(401);
+
+      const health = await fetch(`${baseUrl}/v1/health`, {
         headers: { 'x-ailora-broker-token': secret },
       });
       expect(health.status).toBe(200);
@@ -120,22 +477,403 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
         browser_active: false,
       });
 
-      const execRes = await fetch(`${base}/v1/jobs/exec`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-ailora-broker-token': secret,
-        },
-        body: JSON.stringify(validReq),
+      // Missing approval fields are rejected even with a valid broker token.
+      const missingApproval = await post('/v1/jobs/exec', baseExecInput);
+      expect(missingApproval.status).toBe(400);
+
+      const signedExec = makeExecRequest();
+      const badBrokerToken = await post('/v1/jobs/exec', signedExec, 'wrong');
+      expect(badBrokerToken.status).toBe(401);
+
+      // Tampered field (payload/signature mismatch) is rejected.
+      const tampered = await post('/v1/jobs/exec', {
+        ...signedExec,
+        command: ['node', 'other.js'],
       });
+      expect(tampered.status).toBe(403);
+      expect(((await tampered.json()) as { error: { code: string } }).error.code).toBe(
+        'ERR_APPROVAL_MISMATCH',
+      );
+
+      // Wrong signing secret is rejected.
+      const wrongSecret = await post(
+        '/v1/jobs/exec',
+        makeExecRequest({ secret: 'different_broker_secret_32_bytes' }),
+      );
+      expect(wrongSecret.status).toBe(403);
+
+      // Token format is validated; malformed tokens never pass schema validation.
+      const malformedToken = await post('/v1/jobs/exec', {
+        ...signedExec,
+        approval_token: 'not-hex',
+      });
+      expect(malformedToken.status).toBe(400);
+
+      const expired = await post(
+        '/v1/jobs/exec',
+        makeExecRequest({ expiresAtMs: Date.now() - 1000 }),
+      );
+      expect(expired.status).toBe(409);
+      expect(((await expired.json()) as { error: { code: string } }).error.code).toBe(
+        'ERR_APPROVAL_EXPIRED',
+      );
+
+      const tooLong = await post(
+        '/v1/jobs/exec',
+        makeExecRequest({ expiresAtMs: Date.now() + 10 * 60 * 1000 + 5000 }),
+      );
+      expect(tooLong.status).toBe(403);
+
+      expect(capturedArgs).toHaveLength(0);
+
+      const execRes = await post('/v1/jobs/exec', signedExec);
       expect(execRes.status).toBe(200);
       const execBody = (await execRes.json()) as { stdout: string; exit_code: number };
       expect(execBody.stdout).toBe('ok');
       expect(execBody.exit_code).toBe(0);
+      expect(capturedArgs).toHaveLength(1);
       expect(capturedArgs[0]).toContain('--network=none');
     } finally {
       runtime.shutdown();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('serves signed persistent job routes and rejects tampered or mismatched requests', async () => {
+    const fakeRunner = new FakePersistentRunner();
+    const runtime = new SandboxBrokerRuntime({
+      dataHostDir: '/var/lib/ailora',
+      runner: {
+        async runContainer() {
+          throw new Error('one-shot runner must not be used for persistent jobs');
+        },
+        async killContainer() {},
+      },
+      persistentRunner: fakeRunner,
+    });
+    const server = createBrokerHttpServer({ runtime, brokerSecret: BROKER_SECRET });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') throw new Error('Expected TCP address');
+      const baseUrl = `http://127.0.0.1:${addr.port}`;
+      const post = (path: string, body: unknown) =>
+        fetch(`${baseUrl}${path}`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-ailora-broker-token': BROKER_SECRET,
+          },
+          body: JSON.stringify(body),
+        });
+
+      const startReq = makeJobStartRequest();
+      const tamperedStart = await post('/v1/jobs/start', {
+        ...startReq,
+        command: ['sh', '-c', 'evil'],
+      });
+      expect(tamperedStart.status).toBe(403);
+      expect(fakeRunner.starts).toHaveLength(0);
+
+      const startRes = await post('/v1/jobs/start', startReq);
+      expect(startRes.status).toBe(200);
+      const startBody = (await startRes.json()) as {
+        job_id: string;
+        status: string;
+        started_at: string;
+        expires_at: string;
+      };
+      expect(startBody.job_id).toBe('job_persist_1');
+      expect(startBody.status).toBe('running');
+      expect(fakeRunner.starts).toHaveLength(1);
+      const handle = fakeRunner.handles[0]!;
+
+      const jobId = 'job_persist_1';
+      const runId = 'run_001';
+
+      // Poll route rejects tampered tokens and path/body job_id mismatch.
+      const pollReq = makeControlRequest('job_poll', { job_id: jobId, run_id: runId });
+      const tamperedPoll = await post(`/v1/jobs/${jobId}/poll`, {
+        ...pollReq,
+        approval_token: sign(BROKER_SECRET, 'wrong-payload'),
+      });
+      expect(tamperedPoll.status).toBe(403);
+
+      const wrongPathPoll = await post(
+        '/v1/jobs/job_other_1/poll',
+        makeControlRequest('job_poll', { job_id: jobId, run_id: runId }),
+      );
+      expect(wrongPathPoll.status).toBe(400);
+
+      handle.output = 'server listening at http://127.0.0.1:4173\n';
+      const pollRes = await post(`/v1/jobs/${jobId}/poll`, pollReq);
+      expect(pollRes.status).toBe(200);
+      const pollBody = (await pollRes.json()) as {
+        status: string;
+        output: string;
+        ports: number[];
+        output_bytes: number;
+      };
+      expect(pollBody.status).toBe('running');
+      expect(pollBody.output).toContain('4173');
+      expect(pollBody.ports).toEqual([4173]);
+      expect(pollBody.output_bytes).toBeGreaterThan(0);
+
+      // Write requires input_text and a correctly bound token.
+      const missingInput = await post(
+        `/v1/jobs/${jobId}/write`,
+        makeControlRequest('job_write', { job_id: jobId, run_id: runId }),
+      );
+      expect(missingInput.status).toBe(400);
+
+      const pollSignedRequest = makeControlRequest('job_poll', {
+        job_id: jobId,
+        run_id: runId,
+        input_text: 'echo hi\n',
+      });
+      const wrongOperation = await post(`/v1/jobs/${jobId}/write`, pollSignedRequest);
+      expect(wrongOperation.status).toBe(403);
+
+      const writeReq = makeControlRequest('job_write', {
+        job_id: jobId,
+        run_id: runId,
+        input_text: 'echo hi\n',
+      });
+      const writeRes = await post(`/v1/jobs/${jobId}/write`, writeReq);
+      expect(writeRes.status).toBe(200);
+      expect(await writeRes.json()).toEqual({
+        job_id: jobId,
+        written_bytes: Buffer.byteLength('echo hi\n', 'utf8'),
+      });
+      expect(handle.written).toEqual(['echo hi\n']);
+
+      const listReq = makeControlRequest('job_list', {
+        job_id: 'job_list_synthetic',
+        run_id: runId,
+      });
+      const listRes = await post('/v1/jobs/list', listReq);
+      expect(listRes.status).toBe(200);
+      const listBody = (await listRes.json()) as { jobs: Array<{ job_id: string }> };
+      expect(listBody.jobs.map((job) => job.job_id)).toEqual([jobId]);
+
+      const tamperedList = await post('/v1/jobs/list', {
+        ...listReq,
+        run_id: 'run_other',
+      });
+      expect(tamperedList.status).toBe(403);
+
+      const terminateReq = makeControlRequest('job_kill', { job_id: jobId, run_id: runId });
+      const terminateRes = await post(`/v1/jobs/${jobId}/terminate`, terminateReq);
+      expect(terminateRes.status).toBe(200);
+      expect(await terminateRes.json()).toEqual({
+        job_id: jobId,
+        killed: true,
+        status: 'killed',
+      });
+      expect(handle.killed).toBe(1);
+    } finally {
+      runtime.shutdown();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('starts, polls, writes, lists and kills persistent jobs via fake runner', async () => {
+    const fakeRunner = new FakePersistentRunner();
+    const runtime = new SandboxBrokerRuntime({
+      dataHostDir: '/var/lib/ailora',
+      persistentRunner: fakeRunner,
+    });
+    try {
+      const started = await runtime.startJob(
+        makeJobStartRequest({
+          overrides: { command: ['sh', '-c', 'cat'], ttl_ms: 60_000 },
+        }),
+      );
+      expect(started.status).toBe('running');
+      expect(started.job_id).toBe('job_persist_1');
+      expect(new Date(started.expires_at).getTime()).toBeGreaterThan(
+        new Date(started.started_at).getTime(),
+      );
+      expect(fakeRunner.starts).toHaveLength(1);
+      expect(fakeRunner.starts[0]!.dockerArgs).toContain('-i');
+      expect(fakeRunner.starts[0]!.dockerArgs).toContain('--network=none');
+      expect(fakeRunner.starts[0]!.dockerArgs).toContain('--read-only');
+      expect(fakeRunner.starts[0]!.dockerArgs).toContain('--cap-drop=ALL');
+
+      const handle = fakeRunner.handles[0]!;
+      handle.output = 'booting\nhttp://127.0.0.1:5173\n';
+      const polled = await runtime.pollJob(
+        makeControlRequest('job_poll', { job_id: 'job_persist_1', run_id: 'run_001' }),
+      );
+      expect(polled.status).toBe('running');
+      expect(polled.output).toContain('booting');
+      expect(polled.ports).toEqual([5173]);
+      expect(polled.exit_code).toBeNull();
+      expect(polled.ended_at).toBeNull();
+
+      // Ownership is enforced by run_id.
+      await captureRejection(
+        runtime.pollJob(
+          makeControlRequest('job_poll', { job_id: 'job_persist_1', run_id: 'run_other' }),
+        ),
+        'ERR_APPROVAL_MISMATCH',
+      );
+
+      const writeRes = await runtime.writeJob(
+        makeControlRequest('job_write', {
+          job_id: 'job_persist_1',
+          run_id: 'run_001',
+          input_text: 'echo hi\n',
+        }),
+      );
+      expect(writeRes).toEqual({
+        job_id: 'job_persist_1',
+        written_bytes: Buffer.byteLength('echo hi\n', 'utf8'),
+      });
+      expect(handle.written).toEqual(['echo hi\n']);
+
+      const second = await runtime.startJob(
+        makeJobStartRequest({
+          overrides: {
+            job_id: 'job_persist_2',
+            run_id: 'run_002',
+            workspace_subdir: 'tasks/run_002',
+          },
+        }),
+      );
+      expect(second.job_id).toBe('job_persist_2');
+
+      const list = await runtime.listPersistentJobs(
+        makeControlRequest('job_list', { job_id: 'job_list_syn', run_id: 'run_001' }),
+      );
+      expect(list.jobs.map((job) => job.job_id)).toEqual(['job_persist_1']);
+      expect(list.jobs[0]).toMatchObject({
+        job_id: 'job_persist_1',
+        run_id: 'run_001',
+        workspace_subdir: 'tasks/run_001',
+        status: 'running',
+      });
+
+      handle.output += 'done\n';
+      handle.exitCode = 0;
+      const exited = await runtime.pollJob(
+        makeControlRequest('job_poll', { job_id: 'job_persist_1', run_id: 'run_001' }),
+      );
+      expect(exited.status).toBe('exited');
+      expect(exited.exit_code).toBe(0);
+      expect(exited.ended_at).not.toBeNull();
+      await captureRejection(
+        runtime.writeJob(
+          makeControlRequest('job_write', {
+            job_id: 'job_persist_1',
+            run_id: 'run_001',
+            input_text: 'late\n',
+          }),
+        ),
+        'ERR_CONFLICT',
+      );
+
+      const killed = await runtime.killPersistentJob(
+        makeControlRequest('job_kill', { job_id: 'job_persist_2', run_id: 'run_002' }),
+      );
+      expect(killed).toEqual({
+        job_id: 'job_persist_2',
+        killed: true,
+        status: 'killed',
+      });
+      expect(fakeRunner.handles[1]!.killed).toBe(1);
+
+      const killedAgain = await runtime.killPersistentJob(
+        makeControlRequest('job_kill', { job_id: 'job_persist_2', run_id: 'run_002' }),
+      );
+      expect(killedAgain).toEqual({
+        job_id: 'job_persist_2',
+        killed: false,
+        status: 'killed',
+      });
+    } finally {
+      runtime.shutdown();
+    }
+  });
+
+  it('auto-kills persistent jobs at TTL expiry and lazily cleans expired records', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-15T00:00:00.000Z'));
+    const fakeRunner = new FakePersistentRunner();
+    const runtime = new SandboxBrokerRuntime({
+      dataHostDir: '/var/lib/ailora',
+      persistentRunner: fakeRunner,
+    });
+    try {
+      await runtime.startJob(makeJobStartRequest({ overrides: { ttl_ms: 5000 } }));
+      const handle = fakeRunner.handles[0]!;
+      expect(handle.killed).toBe(0);
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+      await vi.advanceTimersByTimeAsync(5001);
+      expect(handle.killed).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+
+      const polled = await runtime.pollJob(
+        makeControlRequest('job_poll', { job_id: 'job_persist_1', run_id: 'run_001' }),
+      );
+      expect(polled.status).toBe('killed');
+      expect(polled.ended_at).not.toBeNull();
+
+      await vi.advanceTimersByTimeAsync(PERSISTENT_JOB_EXPIRED_RETENTION_MS + 1);
+      const list = await runtime.listPersistentJobs(
+        makeControlRequest('job_list', { job_id: 'job_list_syn', run_id: 'run_001' }),
+      );
+      expect(list.jobs).toEqual([]);
+      await captureRejection(
+        runtime.pollJob(
+          makeControlRequest('job_poll', { job_id: 'job_persist_1', run_id: 'run_001' }),
+        ),
+        'ERR_NOT_FOUND',
+      );
+      expect(handle.killed).toBe(1);
+    } finally {
+      runtime.shutdown();
+    }
+  });
+
+  it('caps persistent job output, enforces concurrency limits and kills containers on shutdown', async () => {
+    vi.useFakeTimers();
+    const fakeRunner = new FakePersistentRunner();
+    const runtime = new SandboxBrokerRuntime({
+      dataHostDir: '/var/lib/ailora',
+      persistentRunner: fakeRunner,
+      maxConcurrentPersistentJobs: 1,
+    });
+    try {
+      await runtime.startJob(makeJobStartRequest());
+      const handle = fakeRunner.handles[0]!;
+      handle.output = 'x'.repeat(MAX_SANDBOX_OUTPUT_BYTES + 1024);
+      const polled = await runtime.pollJob(
+        makeControlRequest('job_poll', { job_id: 'job_persist_1', run_id: 'run_001' }),
+      );
+      expect(polled.output_truncated).toBe(true);
+      expect(Buffer.byteLength(polled.output, 'utf8')).toBe(MAX_SANDBOX_OUTPUT_BYTES);
+      expect(polled.output_bytes).toBe(MAX_SANDBOX_OUTPUT_BYTES);
+
+      const capError = await captureRejection(
+        runtime.startJob(makeJobStartRequest({ overrides: { job_id: 'job_persist_2' } })),
+        'ERR_CONFLICT',
+      );
+      expect(capError.httpStatus).toBe(429);
+      expect(fakeRunner.starts).toHaveLength(1);
+
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+      runtime.shutdown();
+      expect(handle.killed).toBe(1);
+      expect(fakeRunner.handles[0]!.killed).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+      const list = await runtime.listPersistentJobs(
+        makeControlRequest('job_list', { job_id: 'job_list_syn', run_id: 'run_001' }),
+      );
+      expect(list.jobs).toEqual([]);
+    } finally {
+      runtime.shutdown();
     }
   });
 

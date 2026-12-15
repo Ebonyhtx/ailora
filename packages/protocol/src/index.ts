@@ -9,3 +9,4 @@ export * from './agent.js';
 export * from './conduct.js';
 export * from './browser.js';
 export * from './hardening.js';
+export * from './tool-registry.js';

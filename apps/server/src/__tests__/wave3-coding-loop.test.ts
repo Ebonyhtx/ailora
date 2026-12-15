@@ -260,7 +260,7 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
     }
   });
 
-  it('exposes read-only git_status/git_diff and atomic unified apply_patch with dry-run, rollback and replay', async () => {
+  it('exposes a unified read-only git status/diff action and atomic apply_patch with dry-run, rollback and replay', async () => {
     const h = createHarness();
     try {
       const run = h.spawnRun({ key: 'w3:git' });
@@ -279,34 +279,43 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: workspace });
 
       const { tools } = h.makeTools(run.id);
-      const cleanStatus = (await execTool(tools, 'git_status', {})) as {
+      const cleanStatus = (await execTool(tools, 'git', { action: 'status' })) as {
         ok: boolean;
-        clean: boolean;
-        branch: string | null;
+        data?: {
+          clean: boolean;
+          branch: string | null;
+          changes: Array<{ status: string; path: string }>;
+        };
       };
       expect(cleanStatus.ok).toBe(true);
-      expect(cleanStatus.clean).toBe(true);
-      expect(cleanStatus.branch).toMatch(/main|master/);
+      expect(cleanStatus.data?.clean).toBe(true);
+      expect(cleanStatus.data?.branch).toMatch(/main|master/);
+      expect(cleanStatus.data?.changes).toEqual([]);
 
       writeFileSync(
         join(workspace, 'src/a.ts'),
         'export const a = 1;\nexport const pending = 9;\n',
         'utf8',
       );
-      const dirtyStatus = (await execTool(tools, 'git_status', {})) as {
+      const dirtyStatus = (await execTool(tools, 'git', { action: 'status' })) as {
         ok: boolean;
-        clean: boolean;
-        changes: Array<{ path: string }>;
+        data?: {
+          clean: boolean;
+          changes: Array<{ status: string; path: string }>;
+        };
       };
       expect(dirtyStatus.ok).toBe(true);
-      expect(dirtyStatus.clean).toBe(false);
-      expect(dirtyStatus.changes.some((c) => c.path.includes('src/a.ts'))).toBe(true);
-      const diffRes = (await execTool(tools, 'git_diff', { path: 'src/a.ts' })) as {
+      expect(dirtyStatus.data?.clean).toBe(false);
+      expect(dirtyStatus.data?.changes.some((c) => c.path.includes('src/a.ts'))).toBe(true);
+      const diffRes = (await execTool(tools, 'git', { action: 'diff', path: 'src/a.ts' })) as {
         ok: boolean;
-        diff: string;
+        stdout: string;
+        data?: { path: string | null; empty: boolean };
       };
       expect(diffRes.ok).toBe(true);
-      expect(diffRes.diff).toContain('+export const pending = 9;');
+      expect(diffRes.stdout).toContain('+export const pending = 9;');
+      expect(diffRes.data?.path).toBe('src/a.ts');
+      expect(diffRes.data?.empty).toBe(false);
 
       // Reset working file to committed content before patching.
       writeFileSync(
@@ -487,7 +496,7 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
         expected_hash: '0'.repeat(64),
       })) as { ok: boolean; error?: string };
       expect(hashBefore.ok).toBe(false);
-      expect(hashBefore.error).toContain('expected_hash mismatch');
+      expect(hashBefore.error).toContain('Content hash mismatch');
 
       const expectedHash = (await execTool(second.tools, 'read', { path: 'notes.md' })) as {
         content_hash: string;

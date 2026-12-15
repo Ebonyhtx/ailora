@@ -451,13 +451,19 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
 
       const ambiguousRestore = await exec('manage_collection_trash', { action: 'restore' });
       expect(ambiguousRestore['ok']).toBe(false);
+      const queryOnlyRestore = await exec('manage_collection_trash', {
+        action: 'restore',
+        query: '旧稿',
+      });
+      expect(queryOnlyRestore['ok']).toBe(false);
+      expect(queryOnlyRestore['error']).toContain('item_id');
       const stillTrashed = ctx.db
         .prepare('SELECT deleted_at FROM library_items WHERE id = ?')
         .get('lib_trash_explicit') as { deleted_at: string | null };
       expect(stillTrashed.deleted_at).not.toBeNull();
       const explicitRestore = await exec('manage_collection_trash', {
         action: 'restore',
-        query: '旧稿',
+        item_id: 'lib_trash_explicit',
       });
       expect(explicitRestore['ok']).toBe(true);
       const restored = ctx.db

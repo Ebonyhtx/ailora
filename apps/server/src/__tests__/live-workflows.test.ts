@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { APICallError, type ToolSet } from 'ai';
 import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
+import type { BrowserToolBridge } from '@ailora/protocol';
 import { describe, expect, it } from 'vitest';
 import { ApprovalGate } from '../approval/index.js';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
@@ -42,6 +43,161 @@ import {
   sanitizeAvatarSvg,
 } from '../steward/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
+
+const LIVE_MOCK_USAGE = {
+  inputTokens: { total: 20, noCache: 20, cacheRead: 0, cacheWrite: 0 },
+  outputTokens: { total: 12, text: 12, reasoning: 0 },
+};
+
+type LiveMockResponse = Awaited<ReturnType<MockLanguageModelV4['doGenerate']>>;
+
+function liveTextResponse(text: string): LiveMockResponse {
+  return {
+    content: [{ type: 'text', text }],
+    finishReason: { unified: 'stop', raw: 'stop' },
+    usage: LIVE_MOCK_USAGE,
+    warnings: [],
+  };
+}
+
+function liveToolCallResponse(toolName: string, input: unknown, id: string): LiveMockResponse {
+  return {
+    content: [
+      {
+        type: 'tool-call',
+        toolCallId: id,
+        toolName,
+        input: JSON.stringify(input),
+      },
+    ],
+    finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
+    usage: LIVE_MOCK_USAGE,
+    warnings: [],
+  };
+}
+
+interface LivePromptToolResult {
+  readonly toolName: string;
+  readonly ok: boolean;
+  readonly raw: string;
+}
+
+function liveToolResultOk(output: unknown): boolean {
+  if (output && typeof output === 'object') {
+    const wrapper = output as { readonly type?: unknown; readonly value?: unknown };
+    if (
+      (wrapper.type === 'json' || wrapper.type === 'text') &&
+      wrapper.value &&
+      typeof wrapper.value === 'object'
+    ) {
+      const ok = (wrapper.value as { readonly ok?: unknown }).ok;
+      if (typeof ok === 'boolean') return ok;
+    }
+    if (wrapper.type === 'text' && typeof wrapper.value === 'string') {
+      try {
+        const parsed = JSON.parse(wrapper.value) as { readonly ok?: unknown };
+        if (typeof parsed.ok === 'boolean') return parsed.ok;
+      } catch {
+        // Fall through to raw matching.
+      }
+    }
+  }
+  return !/"ok"\s*:\s*false\b/.test(JSON.stringify(output ?? null));
+}
+
+function inspectLivePrompt(prompt: unknown): {
+  readonly text: string;
+  readonly toolResults: readonly LivePromptToolResult[];
+} {
+  const textParts: string[] = [];
+  const toolResults: LivePromptToolResult[] = [];
+  if (!Array.isArray(prompt)) return { text: '', toolResults };
+  for (const message of prompt) {
+    if (!message || typeof message !== 'object') continue;
+    const content = (message as { readonly content?: unknown }).content;
+    if (typeof content === 'string') {
+      textParts.push(content);
+      continue;
+    }
+    if (!Array.isArray(content)) continue;
+    for (const part of content) {
+      if (!part || typeof part !== 'object') continue;
+      const entry = part as {
+        readonly type?: unknown;
+        readonly text?: unknown;
+        readonly toolName?: unknown;
+        readonly output?: unknown;
+      };
+      if (entry.type === 'text' && typeof entry.text === 'string') {
+        textParts.push(entry.text);
+      } else if (entry.type === 'tool-result' && typeof entry.toolName === 'string') {
+        toolResults.push({
+          toolName: entry.toolName,
+          ok: liveToolResultOk(entry.output),
+          raw: JSON.stringify(entry.output ?? null),
+        });
+      }
+    }
+  }
+  return { text: textParts.join('\n'), toolResults };
+}
+
+const LIVE_INTERACTIVE_APP_HTML = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body { margin: 0; padding: 24px; font-family: system-ui, sans-serif; background: #f5f1e8; color: #2a2620; }
+main { max-width: 360px; margin: 0 auto; display: grid; gap: 16px; }
+#display { padding: 16px; font-size: 28px; text-align: right; background: #fffdf8; border: 1px solid #d9d2c3; border-radius: 12px; }
+#keys { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+button { min-height: 44px; font-size: 18px; border-radius: 10px; border: 1px solid #cbbf9f; background: #fffdf8; color: #2a2620; cursor: pointer; }
+</style>
+</head>
+<body>
+<main>
+<h1>计算器</h1>
+<div id="display">0</div>
+<div id="keys">
+<button type="button" data-key="7">7</button>
+<button type="button" data-key="8">8</button>
+<button type="button" data-key="+">+</button>
+<button type="button" data-key="=">=</button>
+</div>
+</main>
+<script>
+(function () {
+  var display = document.getElementById('display');
+  var keys = document.getElementById('keys');
+  var expression = '';
+  function computeSum(text) {
+    var parts = text.split('+');
+    var total = 0;
+    for (var i = 0; i < parts.length; i += 1) {
+      var value = Number(parts[i]);
+      if (Number.isNaN(value)) return '0';
+      total += value;
+    }
+    return String(total);
+  }
+  keys.addEventListener('click', function (event) {
+    var target = event.target;
+    if (!target || !target.getAttribute) return;
+    var key = target.getAttribute('data-key');
+    if (!key) return;
+    if (key === '=') {
+      display.textContent = computeSum(expression || '0');
+      expression = '';
+      return;
+    }
+    expression += key;
+    display.textContent = expression;
+  });
+})();
+</script>
+</body>
+</html>`;
 
 function setupLiveHarness(options: { unlockVaultInitially?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ailora-live-'));
@@ -80,15 +236,50 @@ function setupLiveHarness(options: { unlockVaultInitially?: boolean } = {}) {
     },
     resolveLanguageModel: () =>
       new MockLanguageModelV4({
-        doGenerate: async () => ({
-          content: [{ type: 'text', text: '## 晨间小记\n一切井然有序。' }],
-          finishReason: { unified: 'stop', raw: 'stop' },
-          usage: {
-            inputTokens: { total: 20, noCache: 20, cacheRead: 0, cacheWrite: 0 },
-            outputTokens: { total: 12, text: 12, reasoning: 0 },
-          },
-          warnings: [],
-        }),
+        doGenerate: async (options) => {
+          const promptInfo = inspectLivePrompt(options.prompt);
+          const isInteractiveApp =
+            promptInfo.text.includes('INTERACTIVE APP SKILL') ||
+            promptInfo.text.includes('<interactive_app_skill');
+          if (!isInteractiveApp) {
+            return liveTextResponse('## 晨间小记\n一切井然有序。');
+          }
+          if (promptInfo.toolResults.some((result) => result.toolName === 'finish')) {
+            return liveTextResponse('应用已经做好，放到书签栏了。');
+          }
+          const writeResults = promptInfo.toolResults.filter(
+            (result) => result.toolName === 'write',
+          );
+          const lastWrite = writeResults.at(-1);
+          if (!lastWrite || !lastWrite.ok) {
+            return liveToolCallResponse(
+              'write',
+              { path: 'apps/app/index.html', content: LIVE_INTERACTIVE_APP_HTML },
+              'tc_app_write',
+            );
+          }
+          const goal = /Goal \/ Intent:\s*(.+)/.exec(promptInfo.text)?.[1]?.trim() ?? '';
+          const appTitle =
+            /关于\s*([^\s，,。]+)/.exec(goal)?.[1]?.trim() ||
+            /Task Title:\s*(.+)/.exec(promptInfo.text)?.[1]?.trim().slice(0, 60) ||
+            '我的应用';
+          return liveToolCallResponse(
+            'finish',
+            {
+              summary: '可交互应用已经做好，放到书签栏了。',
+              publish_boards: [
+                {
+                  deliverable_key: 'app',
+                  html_path: 'apps/app/index.html',
+                  title: appTitle.slice(0, 60),
+                  summary: '可交互应用，点击卡片即可打开使用。',
+                  app_mode: 'interactive',
+                },
+              ],
+            },
+            'tc_app_finish',
+          );
+        },
         doStream: async () => ({
           stream: simulateReadableStream({
             chunks: [
@@ -113,7 +304,29 @@ function setupLiveHarness(options: { unlockVaultInitially?: boolean } = {}) {
   const wsHub = new RealtimeWsHub(db);
   const runStore = new RunStore(db);
   const steward = new MemorySteward(db, gateway);
-  const worker = new BuiltInRunWorker(db, runStore, gateway, () => wsHub.flushPendingEvents());
+  const fakeBrowserBridge = {
+    openSession: async () => {
+      throw new Error('Browser sessions are not used in live workflow tests.');
+    },
+    performAction: async () => {
+      throw new Error('Browser actions are not used in live workflow tests.');
+    },
+    closeSession: async () => {
+      throw new Error('Browser sessions are not used in live workflow tests.');
+    },
+    verifyHtml: async () => ({
+      ok: true,
+      verifiable: true,
+      errors: [] as string[],
+      warnings: [] as string[],
+      smoke_tested_in_browser: true,
+      interactive_count: 1,
+    }),
+  } as unknown as BrowserToolBridge;
+  const worker = new BuiltInRunWorker(db, runStore, gateway, () => wsHub.flushPendingEvents(), {
+    dataDir: dir,
+    browserBroker: fakeBrowserBridge,
+  });
   const router = new DualModeTurnRouter(db, runStore, steward, gateway, wsHub);
 
   const { app } = createInteractionApp({
@@ -1299,13 +1512,23 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(clipRes.ok).toBe(true);
       expect(clipRes.block_types).toEqual(['video']);
 
-      // 2. Fallback calculator app contains zero Function()/eval(), passes syntax check, and keeps evalExpr parser
+      // 2. Interactive app generation fails closed without synthesizing a fallback template
       const offlineCtx = setupLiveHarness();
       try {
         const fallbackGw = new ModelGateway({
           db: offlineCtx.db,
           vault: offlineCtx.vault,
-          catalog: {},
+          catalog: {
+            deep: [
+              {
+                provider: 'openai',
+                modelId: 'plain-text-mock',
+                credentialHandle: 'cred://openai',
+                inputCostPer1M: 0.5,
+                outputCostPer1M: 1.0,
+              },
+            ],
+          },
           resolveLanguageModel: () =>
             new MockLanguageModelV4({
               doGenerate: async () => ({
@@ -1325,11 +1548,16 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
           purpose: '可交互四则计算器',
           traceId: 'tr_calc_fb',
         });
-        const calcDiskHtml = sanitizeBoardHtml(generated.html);
-        expect(containsCspBlockedEval(calcDiskHtml)).toBe(false);
-        expect(calcDiskHtml).toContain('evalExpr');
-        const verified = await verifyInteractiveAppHtml(calcDiskHtml, { runBrowserSmoke: false });
+        expect(generated.ok).toBe(false);
+        expect(generated.usedFallback).toBe(false);
+        expect(generated.html).toBe('');
+        expect(generated.error).toContain('did not produce valid CSP-safe HTML');
+        const verified = await verifyInteractiveAppHtml(LIVE_INTERACTIVE_APP_HTML, {
+          runBrowserSmoke: false,
+        });
+        expect(containsCspBlockedEval(LIVE_INTERACTIVE_APP_HTML)).toBe(false);
         expect(verified.ok).toBe(true);
+        expect(verified.errors).toEqual([]);
       } finally {
         offlineCtx.cleanup();
       }

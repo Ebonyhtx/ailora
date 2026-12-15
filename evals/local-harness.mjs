@@ -324,7 +324,7 @@ const gates = {
           stepEvents += 1;
         },
       };
-      const { tools } = createBuiltinWorkerTools(spec, ctx);
+      const { tools, state } = createBuiltinWorkerTools(spec, ctx);
       const writeRes = await tools.write.execute({
         path: 'essay.md',
         content: '夜色很好。\n\n第二段。',
@@ -339,6 +339,9 @@ const gates = {
       });
       const eventsAfterWebBlocked = stepEvents;
       const callsAfterWebBlocked = webFetchCalls;
+      // A suspended tool session blocks later calls until resumed; reset it here to probe
+      // independent tool availability/policy behavior in the same harness.
+      state.pendingApproval = null;
       const shellRes = await tools.shell.execute({
         command: 'python3 -c "print(1)"',
         timeout_sec: 30,

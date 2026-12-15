@@ -70,13 +70,29 @@ export const DelegateDeliverableSchema = z
   .strict();
 export type DelegateDeliverable = z.infer<typeof DelegateDeliverableSchema>;
 
+export const ProjectAppSpecSchema = z
+  .object({
+    key: z
+      .string()
+      .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/)
+      .describe('Stable deliverable key for this app (unique within the batch).'),
+    title: z.string().min(1).max(60),
+    goal: z.string().min(1).max(2000),
+    acceptance_criteria: z.array(z.string().min(1).max(300)).max(8).optional(),
+  })
+  .strict();
+export type ProjectAppSpec = z.infer<typeof ProjectAppSpecSchema>;
+
 /**
  * `delegate_worker` is a self-contained task brief. A Task never silently inherits the
  * whole conversation: goal + constraints + references + acceptance must stand on their own.
+ * `project_apps[]` lets Turn fan out N independent app Tasks (one durable run + workspace
+ * per app) through the Orchestrator without generating any HTML itself.
  */
 export const DelegateWorkerInputSchema = z
   .object({
     goal: z.string().min(1).max(4000),
+    project_apps: z.array(ProjectAppSpecSchema).min(1).max(8).optional(),
     constraints: z
       .array(z.string().min(1).max(300))
       .max(12)

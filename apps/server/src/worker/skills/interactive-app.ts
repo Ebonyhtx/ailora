@@ -1,4 +1,5 @@
 import { Script } from 'node:vm';
+import type { BrowserToolBridge } from '@ailora/protocol';
 import type { ModelGateway } from '../../llm/index.js';
 
 /**
@@ -102,18 +103,24 @@ export function extractCleanBoardHtml(rawText: string): string | null {
 
 export interface InteractiveAppVerification {
   readonly ok: boolean;
+  readonly verifiable: boolean;
   readonly errors: readonly string[];
   readonly warnings: readonly string[];
   readonly smokeTestedInBrowser: boolean;
 }
 
 /**
- * Validates interactive HTML micro-app syntax, CSP compliance, and optional headless
- * browser DOM interactivity before publishing onto the top bookmark ribbon.
+ * Validates interactive HTML micro-app syntax and CSP compliance statically, then (when
+ * requested) runs a DOM smoke check through the orchestrator-owned `BrowserToolBridge`
+ * (managed browser sidecar over CDP). Core never launches Chromium itself.
  */
 export async function verifyInteractiveAppHtml(
   html: string,
-  options: { readonly runBrowserSmoke?: boolean | undefined } = {},
+  options: {
+    readonly runBrowserSmoke?: boolean | undefined;
+    readonly browserBridge?: BrowserToolBridge | undefined;
+    readonly runId?: string | undefined;
+  } = {},
 ): Promise<InteractiveAppVerification> {
   const errors: string[] = [];
   const warnings: string[] = [];
@@ -140,38 +147,53 @@ export async function verifyInteractiveAppHtml(
     }
   });
 
-  if (errors.length > 0 || !options.runBrowserSmoke) {
-    return { ok: errors.length === 0, errors, warnings, smokeTestedInBrowser: false };
+  if (errors.length > 0) {
+    return { ok: false, verifiable: true, errors, warnings, smokeTestedInBrowser: false };
+  }
+  if (!options.runBrowserSmoke) {
+    return { ok: true, verifiable: true, errors, warnings, smokeTestedInBrowser: false };
   }
 
+  const bridge = options.browserBridge;
+  if (!bridge?.verifyHtml) {
+    return {
+      ok: false,
+      verifiable: false,
+      errors: ['Browser verification unavailable: no BrowserBroker attached.'],
+      warnings,
+      smokeTestedInBrowser: false,
+    };
+  }
+
+  let result;
   try {
-    const pw = await import('playwright-core');
-    const browser = await pw.chromium.launch({ headless: true });
-    try {
-      const page = await browser.newPage();
-      const runtimeErrors: string[] = [];
-      page.on('pageerror', (err) => runtimeErrors.push(err.message));
-      page.on('console', (msg) => {
-        if (msg.type() === 'error') runtimeErrors.push(msg.text());
-      });
-
-      const doc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"></head><body><script>window.__AILORA_BOARD_STATE__={};window.ailoraBoard={storage:{get:function(k,d){return d;},set:function(){},remove:function(){}},updateState:function(){},citeToChat:function(){}};</script>${sanitized}</body></html>`;
-      await page.setContent(doc, { waitUntil: 'domcontentloaded' });
-      const interactiveCount = await page.locator('button, input, select').count();
-      if (interactiveCount === 0) {
-        warnings.push('No interactive button/input elements detected in DOM.');
-      }
-      if (runtimeErrors.length > 0) {
-        errors.push(...runtimeErrors);
-      }
-      return { ok: errors.length === 0, errors, warnings, smokeTestedInBrowser: true };
-    } finally {
-      await browser.close();
-    }
-  } catch {
-    warnings.push('Browser smoke check skipped (Chromium binary unavailable in environment).');
-    return { ok: errors.length === 0, errors, warnings, smokeTestedInBrowser: false };
+    result = await bridge.verifyHtml({ runId: options.runId ?? 'verify', html: sanitized });
+  } catch (err) {
+    return {
+      ok: false,
+      verifiable: false,
+      errors: [
+        `Browser verification unavailable: ${
+          err instanceof Error && err.message ? err.message : 'browser verification failed.'
+        }`,
+      ],
+      warnings,
+      smokeTestedInBrowser: false,
+    };
   }
+
+  errors.push(...result.errors);
+  warnings.push(...result.warnings);
+  if (!result.verifiable && errors.length === 0) {
+    errors.push('Browser verification unavailable: browser verification did not run.');
+  }
+  return {
+    ok: errors.length === 0 && result.ok && result.verifiable,
+    verifiable: result.verifiable,
+    errors,
+    warnings,
+    smokeTestedInBrowser: result.smoke_tested_in_browser,
+  };
 }
 
 export interface GenerateBoardHtmlOutcome {
@@ -191,18 +213,22 @@ export async function generateBoardHtmlDetailed(params: {
 }): Promise<GenerateBoardHtmlOutcome> {
   const { gateway, title, purpose, existingHtml, traceId, runId } = params;
   const gatewayReady = gateway.isTierReady('deep') || gateway.isTierReady('balanced');
-  const fallbackHtml = sanitizeBoardHtml(buildFallbackBoardTemplate(title, purpose));
 
   if (!gatewayReady) {
     if (existingHtml) {
       return {
         html: sanitizeBoardHtml(existingHtml),
-        usedFallback: true,
+        usedFallback: false,
         ok: false,
         error: 'No LLM model configured to update existing app.',
       };
     }
-    return { html: fallbackHtml, usedFallback: true, ok: true };
+    return {
+      html: '',
+      usedFallback: false,
+      ok: false,
+      error: 'No LLM model configured to generate interactive app HTML.',
+    };
   }
 
   const systemPrompt = [
@@ -256,142 +282,17 @@ export async function generateBoardHtmlDetailed(params: {
   if (existingHtml) {
     return {
       html: sanitizeBoardHtml(existingHtml),
-      usedFallback: true,
+      usedFallback: false,
       ok: false,
       error:
         'Generated update did not produce valid CSP-safe HTML (contains dynamic eval or incomplete script).',
     };
   }
-  return { html: fallbackHtml, usedFallback: true, ok: true };
-}
-
-function buildFallbackBoardTemplate(title: string, purpose: string): string {
-  const lower = `${title} ${purpose}`.toLowerCase();
-  const esc = (s: string) =>
-    s.replace(/[<>&"']/g, (ch) => {
-      if (ch === '<') return '&lt;';
-      if (ch === '>') return '&gt;';
-      if (ch === '&') return '&amp;';
-      if (ch === '"') return '&quot;';
-      return '&#39;';
-    });
-
-  if (/计算器|calculator|calc|算术|汇率/.test(lower)) {
-    return `<style>
-  .calc-shell{max-width:340px;margin:8px auto;padding:18px;border-radius:18px;background:var(--surface-paper);border:1px solid var(--border-subtle)}
-  .calc-screen{padding:14px 16px;border-radius:12px;background:var(--surface-canvas);border:1px solid var(--border-subtle);text-align:right;margin-bottom:12px}
-  .calc-expr{min-height:18px;font-size:12px;color:var(--text-secondary)}
-  .calc-val{font-size:28px;font-weight:600;font-family:var(--ailora-font-mono,monospace);word-break:break-all}
-  .calc-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
-  .calc-btn{height:44px;border-radius:10px;border:1px solid var(--border-subtle);background:var(--surface-canvas);color:var(--text-primary);font-size:16px;cursor:pointer}
-  .calc-btn.eq{background:var(--accent-seal);color:#fff;border-color:transparent}
-  .calc-btn.op{background:var(--surface-elevated);font-weight:500}
-</style>
-<div class="calc-shell">
-  <div class="calc-screen">
-    <div class="calc-expr" id="calcExpr"></div>
-    <div class="calc-val" id="calcVal">0</div>
-  </div>
-  <div class="calc-grid">
-    <button type="button" class="calc-btn op" onclick="press('C')">C</button>
-    <button type="button" class="calc-btn op" onclick="press('(')">(</button>
-    <button type="button" class="calc-btn op" onclick="press(')')">)</button>
-    <button type="button" class="calc-btn op" onclick="press('/')">÷</button>
-    <button type="button" class="calc-btn" onclick="press('7')">7</button>
-    <button type="button" class="calc-btn" onclick="press('8')">8</button>
-    <button type="button" class="calc-btn" onclick="press('9')">9</button>
-    <button type="button" class="calc-btn op" onclick="press('*')">×</button>
-    <button type="button" class="calc-btn" onclick="press('4')">4</button>
-    <button type="button" class="calc-btn" onclick="press('5')">5</button>
-    <button type="button" class="calc-btn" onclick="press('6')">6</button>
-    <button type="button" class="calc-btn op" onclick="press('-')">-</button>
-    <button type="button" class="calc-btn" onclick="press('1')">1</button>
-    <button type="button" class="calc-btn" onclick="press('2')">2</button>
-    <button type="button" class="calc-btn" onclick="press('3')">3</button>
-    <button type="button" class="calc-btn op" onclick="press('+')">+</button>
-    <button type="button" class="calc-btn" onclick="press('0')">0</button>
-    <button type="button" class="calc-btn" onclick="press('.')">.</button>
-    <button type="button" class="calc-btn op" onclick="press('BK')">⌫</button>
-    <button type="button" class="calc-btn eq" onclick="press('=')">=</button>
-  </div>
-</div>
-<script>
-  var expr = '';
-  function tokenize(s){
-    var out=[], i=0;
-    while(i<s.length){
-      var c=s[i];
-      if(c===' '){i++;continue;}
-      if((c>='0'&&c<='9')||c==='.'||(c==='-'&&(out.length===0||typeof out[out.length-1]==='string'&&'+-*/('.indexOf(out[out.length-1])>=0))){
-        var j=i+(c==='-'?1:0);
-        while(j<s.length&&((s[j]>='0'&&s[j]<='9')||s[j]==='.')) j++;
-        var num=parseFloat(s.slice(i,j));
-        if(isNaN(num)) return null;
-        out.push(num); i=j;
-      } else if('+-*/()'.indexOf(c)>=0){ out.push(c); i++; }
-      else return null;
-    }
-    return out;
-  }
-  function evalExpr(s){
-    var tk=tokenize(s); if(!tk||!tk.length) return NaN;
-    var pos=0;
-    function parseE(){ var v=parseT(); while(pos<tk.length&&(tk[pos]==='+'||tk[pos]==='-')){ var op=tk[pos++]; var r=parseT(); v=op==='+'?v+r:v-r; } return v; }
-    function parseT(){ var v=parseF(); while(pos<tk.length&&(tk[pos]==='*'||tk[pos]==='/')){ var op=tk[pos++]; var r=parseF(); v=op==='*'?v*r:v/r; } return v; }
-    function parseF(){ if(tk[pos]==='('){ pos++; var v=parseE(); if(tk[pos]===')') pos++; return v; } return typeof tk[pos]==='number'?tk[pos++]:NaN; }
-    var res=parseE();
-    return pos===tk.length?res:NaN;
-  }
-  function press(k){
-    var exprEl=document.getElementById('calcExpr');
-    var valEl=document.getElementById('calcVal');
-    if(k==='C'){ expr=''; exprEl.textContent=''; valEl.textContent='0'; return; }
-    if(k==='BK'){ expr=expr.slice(0,-1); exprEl.textContent=expr; valEl.textContent=expr||'0'; return; }
-    if(k==='='){
-      var r=evalExpr(expr);
-      if(!isFinite(r)){ valEl.textContent='有误'; return; }
-      var clean=String(Math.round(r*1e10)/1e10);
-      exprEl.textContent=expr+' =';
-      valEl.textContent=clean;
-      expr=clean;
-      if(window.ailoraBoard&&window.ailoraBoard.updateState) window.ailoraBoard.updateState({lastResult:clean});
-      return;
-    }
-    expr+=k; exprEl.textContent=expr; valEl.textContent=expr;
-  }
-</script>`;
-  }
-
-  return `<article>
-  <p style="margin-top:0;color:var(--text-secondary)">${esc(purpose)}</p>
-  <div style="display:flex;gap:8px;margin:12px 0">
-    <input id="noteInput" type="text" placeholder="写下一条记录…" style="flex:1;padding:10px;border-radius:10px;border:1px solid var(--border-subtle);background:var(--surface-paper);color:var(--text-primary)" />
-    <button type="button" onclick="addEntry()">添上</button>
-  </div>
-  <ul id="entries" style="padding-left:18px;line-height:1.8"></ul>
-  <script>
-    var list = Array.isArray((window.__AILORA_BOARD_STATE__ || {}).entries) ? window.__AILORA_BOARD_STATE__.entries.slice() : [];
-    function renderEntries() {
-      var ul = document.getElementById('entries');
-      ul.innerHTML = '';
-      list.forEach(function(item) {
-        var li = document.createElement('li');
-        li.textContent = item;
-        ul.appendChild(li);
-      });
-    }
-    renderEntries();
-    function addEntry() {
-      var el = document.getElementById('noteInput');
-      var v = (el.value || '').trim();
-      if (!v) return;
-      list.push(v);
-      el.value = '';
-      renderEntries();
-      if (window.ailoraBoard && window.ailoraBoard.updateState) {
-        window.ailoraBoard.updateState({ entries: list });
-      }
-    }
-  </script>
-</article>`;
+  return {
+    html: '',
+    usedFallback: false,
+    ok: false,
+    error:
+      'Generated app did not produce valid CSP-safe HTML (contains dynamic eval or incomplete script).',
+  };
 }

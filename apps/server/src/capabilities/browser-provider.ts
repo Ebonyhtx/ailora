@@ -8,6 +8,10 @@ type PlaywrightPage = {
     url: string,
     options?: { readonly waitUntil?: string; readonly timeout?: number },
   ): Promise<{ readonly status: () => number } | null>;
+  setContent(
+    html: string,
+    options?: { readonly waitUntil?: string; readonly timeout?: number },
+  ): Promise<void>;
   url(): string;
   title(): Promise<string>;
   content(): Promise<string>;
@@ -23,13 +27,21 @@ type PlaywrightPage = {
   evaluate<R>(fn: () => R): Promise<R>;
   screenshot(options?: { readonly type?: 'png' | 'jpeg' }): Promise<Buffer>;
   on(event: 'download', listener: (download: PlaywrightDownload) => void): void;
+  on(event: 'pageerror', listener: (error: Error) => void): void;
+  on(event: 'console', listener: (message: PlaywrightConsoleMessage) => void): void;
   setDefaultTimeout(timeout: number): void;
+  close(): Promise<void>;
 };
 
 type PlaywrightDownload = {
   suggestedFilename(): string;
   path(): Promise<string | null>;
   cancel(): Promise<void>;
+};
+
+type PlaywrightConsoleMessage = {
+  type(): string;
+  text(): string;
 };
 
 type PlaywrightContext = {
@@ -72,6 +84,14 @@ export interface ManagedBrowserEngine {
   screenshot(sessionId: string): Promise<{ readonly data: Buffer; readonly mimeType: string }>;
   handback(sessionId: string): Promise<BrowserSnapshot>;
   close(sessionId: string): Promise<void>;
+  verifyHtml?(sessionId: string, html: string): Promise<BrowserHtmlEngineVerification>;
+}
+
+export interface BrowserHtmlEngineVerification {
+  readonly ok: boolean;
+  readonly errors: string[];
+  readonly warnings: string[];
+  readonly interactive_count: number;
 }
 
 interface ActivePageSession {
@@ -309,5 +329,37 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     this.sessions.delete(sessionId);
     await active.context.close().catch(() => undefined);
     await active.browser.close().catch(() => undefined);
+  }
+
+  async verifyHtml(sessionId: string, html: string): Promise<BrowserHtmlEngineVerification> {
+    const active = this.requireSession(sessionId);
+    const page = await active.context.newPage();
+    page.setDefaultTimeout(15_000);
+    const errors: string[] = [];
+    const warnings: string[] = [];
+    const onPageError = (error: Error): void => {
+      errors.push(error.message || 'Uncaught page error');
+    };
+    const onConsole = (message: PlaywrightConsoleMessage): void => {
+      if (message.type() === 'error') errors.push(message.text());
+    };
+    page.on('pageerror', onPageError);
+    page.on('console', onConsole);
+    try {
+      const doc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"></head><body><script>window.__AILORA_BOARD_STATE__={};window.ailoraBoard={storage:{get:function(k,d){return d;},set:function(){},remove:function(){}},updateState:function(){},citeToChat:function(){}};</script>${html}</body></html>`;
+      await page.setContent(doc, { waitUntil: 'domcontentloaded', timeout: 15_000 });
+      const interactiveCount = await page.locator('button, input, select').count();
+      if (interactiveCount === 0) {
+        warnings.push('No interactive button/input elements detected in DOM.');
+      }
+      return {
+        ok: errors.length === 0,
+        errors,
+        warnings,
+        interactive_count: interactiveCount,
+      };
+    } finally {
+      await page.close().catch(() => undefined);
+    }
   }
 }

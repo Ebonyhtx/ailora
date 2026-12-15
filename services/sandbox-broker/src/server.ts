@@ -9,6 +9,9 @@ const BrokerEnvSchema = z.object({
   AILORA_BROKER_SECRET: z.string().min(16),
   SANDBOX_IMAGE: z.string().min(1).default(DEFAULT_SANDBOX_IMAGE),
   AILORA_DATA_HOST_DIR: z.string().min(1).default('/var/lib/ailora'),
+  AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK: z.enum(['true', 'false']).default('false'),
+  AILORA_SANDBOX_PACKAGE_CACHE_DIR: z.string().min(1).default('/var/lib/ailora/cache/packages'),
+  AILORA_SANDBOX_PACKAGE_REGISTRY: z.string().url().optional(),
 });
 
 const parsed = BrokerEnvSchema.safeParse(process.env);
@@ -23,6 +26,11 @@ const env = parsed.data;
 const runtime = new SandboxBrokerRuntime({
   dataHostDir: env.AILORA_DATA_HOST_DIR,
   allowedImages: [env.SANDBOX_IMAGE],
+  allowPackageNetwork: env.AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK === 'true',
+  packageCacheHostDir: env.AILORA_SANDBOX_PACKAGE_CACHE_DIR,
+  ...(env.AILORA_SANDBOX_PACKAGE_REGISTRY
+    ? { packageRegistryUrl: env.AILORA_SANDBOX_PACKAGE_REGISTRY }
+    : {}),
 });
 
 const server = createBrokerHttpServer({

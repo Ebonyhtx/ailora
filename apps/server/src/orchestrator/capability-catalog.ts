@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   CapabilityDescriptorSchema,
   CapabilityDetailSchema,
+  allToolDefinitions,
   type CapabilityDescriptor,
   type CapabilityDetail,
 } from '@ailora/protocol';
@@ -66,7 +67,8 @@ function baseEntries(db: DatabaseSync, policyStore: PolicyStore): CatalogEntry[]
         '# BrowserBroker',
         '',
         '- Providers: `server-headless`, `extension-tab`, `mobile-viewer`, `local-headed`.',
-        '- Actions: `navigate`, `snapshot`, `click`, `type`, `scroll`, `screenshot`, `takeover`, `handback`, `close`.',
+        '- Actions: `inspect_url`, `smoke_test_html`, `navigate`, `snapshot`, `click`, `type`, `scroll`, `screenshot`, `takeover`, `handback`, `close`.',
+        '- HTML verification (`smoke_test_html`) runs on a transient BrowserBroker CDP page and fails closed with `verifiable: false` when no managed browser is available.',
         '- Live session cards stay alive when dismissed; only `停止` closes the session.',
         '- CAPTCHA/login pauses for user takeover; purchases require a range-bound pre-approval plus a fresh `once` approval.',
         '- Downloads are validated into `tasks/<run-id>/quarantine/`; 429 is a hard stop.',
@@ -77,6 +79,8 @@ function baseEntries(db: DatabaseSync, policyStore: PolicyStore): CatalogEntry[]
           action: {
             type: 'string',
             enum: [
+              'inspect_url',
+              'smoke_test_html',
               'navigate',
               'snapshot',
               'click',
@@ -86,7 +90,6 @@ function baseEntries(db: DatabaseSync, policyStore: PolicyStore): CatalogEntry[]
               'takeover',
               'handback',
               'close',
-              'inspect_url',
             ],
           },
           url: { type: 'string', format: 'uri' },
@@ -99,6 +102,8 @@ function baseEntries(db: DatabaseSync, policyStore: PolicyStore): CatalogEntry[]
         required: ['action'],
       },
       actions: [
+        'inspect_url',
+        'smoke_test_html',
         'navigate',
         'snapshot',
         'click',
@@ -130,15 +135,35 @@ function baseEntries(db: DatabaseSync, policyStore: PolicyStore): CatalogEntry[]
         id: 'connector:github',
         kind: 'connector',
         name: 'GitHub',
-        summary: 'GitHub 仓库与议题连接器（计划中，写操作需要审批）。',
-        status: 'planned',
-        policy: 'ask',
+        summary: 'GitHub 仓库连接器：受审批保护的分支创建、Pull Request 与文件提交推送。',
+        status: 'ready',
+        policy: describePolicy(policyStore, 'github'),
         schema_version: '1.0',
       }),
-      docs_md:
-        '# GitHub connector\n\nPlanned typed host connector. Mutating operations require approval.',
-      tool_schema: null,
-      actions: [],
+      docs_md: [
+        '# GitHub connector',
+        '',
+        'Typed host connector backed by `HostHttpConnector` (Vault surrogate injection, SSRF guard, response redaction and untrusted wrapping).',
+        '- Operations: `create_branch`, `create_pull_request`, `push_files` (Git Data API multi-file commit + ref update).',
+        '- Every write requires an explicit high-risk `github` approval grant bound to `api.github.com`; the grant is verified by `ActionAuthorizer` once per operation and re-validated on each internal REST call.',
+        '- Tokens stay in the sealed Vault behind `cred://` handles; models and workspaces never see raw credentials.',
+      ].join('\n'),
+      tool_schema: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['create_branch', 'create_pull_request', 'push_files'],
+          },
+          owner: { type: 'string' },
+          repo: { type: 'string' },
+          credential_handle: { type: 'string' },
+          branch: { type: 'string' },
+          approval_id: { type: 'string' },
+        },
+        required: ['action', 'owner', 'repo', 'credential_handle'],
+      },
+      actions: ['create_branch', 'create_pull_request', 'push_files'],
     },
     {
       descriptor: CapabilityDescriptorSchema.parse({
@@ -150,19 +175,69 @@ function baseEntries(db: DatabaseSync, policyStore: PolicyStore): CatalogEntry[]
         policy: describePolicy(policyStore, 'sandbox'),
         schema_version: '1.0',
       }),
-      docs_md:
-        '# Sandbox connector\n\nAll untrusted compute runs in the broker hard-isolated container with no network and a pinned image allowlist.',
+      docs_md: [
+        '# Sandbox connector',
+        '',
+        'All untrusted compute runs in the broker hard-isolated container with a pinned image allowlist.',
+        '- Every exec/job call is authorized by `ActionAuthorizer` in core and carries a short-lived HMAC approval token verified by sandbox-broker.',
+        '- Persistent jobs: `shell_job_start`, `shell_job_poll`, `shell_job_write`, `shell_job_kill`, `shell_job_list` (metadata persisted in `sandbox_jobs`).',
+        '- Project checks: `package_install` (only when broker package profile and cache are configured), `run_tests`, `run_build`, plus declared package.json checks.',
+        '- Default network is `none`; the optional `package` profile requires broker opt-in and mounts the shared package cache.',
+      ].join('\n'),
       tool_schema: {
         type: 'object',
         properties: {
           command: { type: 'string' },
           timeout_ms: { type: 'number' },
           approval_id: { type: 'string' },
+          use_case: { type: 'string' },
         },
         required: ['command'],
       },
-      actions: ['shell', 'acceptance_checks'],
+      actions: [
+        'shell',
+        'shell_job_start',
+        'shell_job_poll',
+        'shell_job_write',
+        'shell_job_kill',
+        'shell_job_list',
+        'package_install',
+        'run_tests',
+        'run_build',
+        'acceptance_checks',
+      ],
     },
+    (() => {
+      const workerTools = allToolDefinitions().filter((definition) =>
+        definition.metadata.profile.includes('durable'),
+      );
+      return {
+        descriptor: CapabilityDescriptorSchema.parse({
+          id: 'tool:worker-toolchain',
+          kind: 'tool',
+          name: 'Worker 通用工具链',
+          summary:
+            '单一协议注册表驱动的持久化 Worker 工具集：文件、检索、Git、快照、沙箱/后台任务、包与测试、浏览器、MCP 与子任务协作。',
+          status: 'ready',
+          policy: describePolicy(policyStore, 'sandbox'),
+          schema_version: '1.0',
+        }),
+        docs_md: [
+          '# Worker toolchain',
+          '',
+          'Generated from `@ailora/protocol` `TOOL_REGISTRY` (ADR-0034). Approval columns are enforced by `ActionAuthorizer` / `approval/`, never by optional tool arguments.',
+          '',
+          ...workerTools.map((definition) => {
+            const approval = definition.approval
+              ? `approval=${definition.approval.connector}:${definition.approval.use_case ?? definition.approval.conditional ?? 'always'}`
+              : 'approval=none';
+            return `- \`${definition.metadata.name}\`${definition.mutating ? ' (mutating)' : ' (read-only)'} — ${approval}; ${definition.description}`;
+          }),
+        ].join('\n'),
+        tool_schema: null,
+        actions: workerTools.map((definition) => definition.metadata.name),
+      };
+    })(),
   ];
 
   const mcpRows = db
@@ -179,13 +254,14 @@ function baseEntries(db: DatabaseSync, policyStore: PolicyStore): CatalogEntry[]
         policy: describePolicy(policyStore, `mcp:${row.id}`),
         schema_version: '1.0',
       }),
-      docs_md: `# MCP ${row.name}\n\nTransport: \`${row.transport}\`. Tool schemas load on demand via \`GET /api/capabilities/mcp:${row.id}\`; high-risk tools require approval.`,
+      docs_md: `# MCP ${row.name}\n\nTransport: \`${row.transport}\`. Discover tools with \`mcp_list_tools({ server_id })\` or \`GET /api/capabilities/mcp:${row.id}\`; non-read-only or non-low-risk tools always require approval.`,
       tool_schema: {
         server_id: row.id,
         transport: row.transport,
         call_via: 'mcp_call',
+        list_via: 'mcp_list_tools',
       },
-      actions: ['mcp_call', 'list_tools'],
+      actions: ['mcp_call', 'mcp_list_tools'],
     });
   }
 
@@ -211,9 +287,9 @@ function baseEntries(db: DatabaseSync, policyStore: PolicyStore): CatalogEntry[]
         policy: 'ask',
         schema_version: '1.0',
       }),
-      docs_md: `# Skill ${row.name}\n\nSlug: \`${row.slug}\` (${row.source}).\n\n${row.description}`,
+      docs_md: `# Skill ${row.name}\n\nSlug: \`${row.slug}\` (${row.source}).\n\n${row.description}\n\nLoad with \`read_skill({ slug })\`; while active, every tool call and egress domain is checked against the manifest's \`allowed_tools\` and \`egress_domains\`. Save reusable workflows through \`save_skill(...)\`.`,
       tool_schema: null,
-      actions: ['read'],
+      actions: ['read_skill', 'save_skill'],
     });
   }
 

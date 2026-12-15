@@ -4609,6 +4609,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     if (body.decision !== 'cancel') {
       const permissionMode = body.decision === 'allow_auto' ? 'auto' : 'ask';
       const created = routineScheduler.registerRoutine({
+        threadId: card.thread_id,
         title: params.title,
         cronExpr: params.cron_expr,
         sopId: params.sop_id,
@@ -4629,8 +4630,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       if (params.goal_id) {
         withImmediateTx(deps.db, () => {
           deps.db
-            .prepare('UPDATE goals SET routine_id = ?, updated_at = ? WHERE id = ?')
-            .run(created.id, nowIso, params.goal_id);
+            .prepare(
+              'UPDATE goals SET routine_id = ?, updated_at = ? WHERE id = ? AND thread_id = ?',
+            )
+            .run(created.id, nowIso, params.goal_id, card.thread_id);
           appendEventLog(deps.db, {
             eventType: 'goal.updated',
             entityType: 'goal',

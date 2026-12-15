@@ -26,6 +26,10 @@ export interface RunPlanStepRow {
   readonly status: PlanStepStatus;
   readonly acceptance_criterion: string | null;
   readonly evidence_json: string;
+  readonly depends_on_json?: string | undefined;
+  readonly owner_run_id?: string | null | undefined;
+  readonly artifact_refs_json?: string | undefined;
+  readonly parallel_group?: string | null | undefined;
   readonly started_at: string | null;
   readonly finished_at: string | null;
   readonly updated_at: string;
@@ -36,6 +40,10 @@ export interface PlanStepProposal {
   readonly title: string;
   readonly summary?: string | undefined;
   readonly acceptance_criterion?: string | undefined;
+  readonly depends_on?: readonly string[] | undefined;
+  readonly owner_run_id?: string | undefined;
+  readonly artifact_refs?: readonly string[] | undefined;
+  readonly parallel_group?: string | null | undefined;
   readonly status?: PlanStepStatus | undefined;
 }
 
@@ -43,6 +51,10 @@ export interface PlanStepAddition {
   readonly title: string;
   readonly summary?: string | undefined;
   readonly acceptance_criterion?: string | undefined;
+  readonly depends_on?: readonly string[] | undefined;
+  readonly owner_run_id?: string | undefined;
+  readonly artifact_refs?: readonly string[] | undefined;
+  readonly parallel_group?: string | null | undefined;
   /** Optional step id, 1-based index, or unique title to insert directly after. */
   readonly after?: string | undefined;
 }
@@ -53,6 +65,10 @@ export interface PlanStepPatch {
   readonly title?: string | undefined;
   readonly summary?: string | undefined;
   readonly acceptance_criterion?: string | undefined;
+  readonly depends_on?: readonly string[] | undefined;
+  readonly owner_run_id?: string | undefined;
+  readonly artifact_refs?: readonly string[] | undefined;
+  readonly parallel_group?: string | null | undefined;
   readonly status?: PlanStepStatus | undefined;
 }
 
@@ -133,6 +149,30 @@ function sanitizeCriterion(value: string | undefined): string | undefined {
   return criterion ? criterion : undefined;
 }
 
+function sanitizeRefList(
+  value: readonly string[] | undefined,
+  maxItems: number,
+): string[] | undefined {
+  if (value === undefined) return undefined;
+  return [...new Set(value.map((item) => String(item).trim().slice(0, 120)).filter(Boolean))].slice(
+    0,
+    maxItems,
+  );
+}
+
+function sanitizeParallelGroup(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  const clean = value.trim().slice(0, 80);
+  return clean ? clean : null;
+}
+
+function sanitizeOwnerRunId(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const clean = value.trim().slice(0, 80);
+  return clean ? clean : undefined;
+}
+
 function assertPlanStepStatus(value: unknown): PlanStepStatus {
   if (typeof value !== 'string' || !PLAN_STEP_STATUSES.has(value)) {
     throw new Error(`Invalid plan step status "${String(value)}"`);
@@ -152,11 +192,19 @@ function sanitizeSteps(steps: readonly PlanStepProposal[]): PlanStepProposal[] {
     const summary = sanitizeSummary(step.summary);
     const acceptanceCriterion = sanitizeCriterion(step.acceptance_criterion);
     const status = step.status !== undefined ? assertPlanStepStatus(step.status) : undefined;
+    const dependsOn = sanitizeRefList(step.depends_on, 20);
+    const ownerRunId = sanitizeOwnerRunId(step.owner_run_id);
+    const artifactRefs = sanitizeRefList(step.artifact_refs, 30);
+    const parallelGroup = sanitizeParallelGroup(step.parallel_group);
     return {
       ...(step.id?.trim() ? { id: step.id.trim() } : {}),
       title,
       ...(summary !== undefined ? { summary } : {}),
       ...(acceptanceCriterion !== undefined ? { acceptance_criterion: acceptanceCriterion } : {}),
+      ...(dependsOn !== undefined ? { depends_on: dependsOn } : {}),
+      ...(ownerRunId !== undefined ? { owner_run_id: ownerRunId } : {}),
+      ...(artifactRefs !== undefined ? { artifact_refs: artifactRefs } : {}),
+      ...(parallelGroup !== undefined ? { parallel_group: parallelGroup } : {}),
       ...(status !== undefined ? { status } : {}),
     };
   });
@@ -208,6 +256,10 @@ export function applyWorkerPlanUpdate(
         readonly title: string;
         readonly summary?: string | undefined;
         readonly acceptance_criterion?: string | undefined;
+        readonly depends_on?: readonly string[] | undefined;
+        readonly owner_run_id?: string | undefined;
+        readonly artifact_refs?: readonly string[] | undefined;
+        readonly parallel_group?: string | null | undefined;
         readonly status?: PlanStepStatus | undefined;
       },
     ): void => {
@@ -218,8 +270,9 @@ export function applyWorkerPlanUpdate(
       db.prepare(
         `INSERT INTO run_plan_steps (
            id, run_id, worker_id, parent_step_id, seq, title, summary, status,
-           acceptance_criterion, evidence_json, started_at, finished_at, updated_at
-         ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, '[]', ?, ?, ?)`,
+           acceptance_criterion, evidence_json, depends_on_json, owner_run_id,
+           artifact_refs_json, parallel_group, started_at, finished_at, updated_at
+         ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         id,
         params.runId,
@@ -229,6 +282,10 @@ export function applyWorkerPlanUpdate(
         proposal.summary ?? null,
         status,
         proposal.acceptance_criterion ?? null,
+        JSON.stringify(proposal.depends_on ?? []),
+        proposal.owner_run_id ?? null,
+        JSON.stringify(proposal.artifact_refs ?? []),
+        proposal.parallel_group ?? null,
         startedAt,
         finishedAt,
         nowIso,
@@ -383,6 +440,10 @@ export function applyWorkerPlanUpdate(
                SET seq = ?, title = ?,
                    summary = CASE WHEN ? THEN ? ELSE summary END,
                    acceptance_criterion = CASE WHEN ? THEN ? ELSE acceptance_criterion END,
+                   depends_on_json = CASE WHEN ? THEN ? ELSE depends_on_json END,
+                   owner_run_id = CASE WHEN ? THEN ? ELSE owner_run_id END,
+                   artifact_refs_json = CASE WHEN ? THEN ? ELSE artifact_refs_json END,
+                   parallel_group = CASE WHEN ? THEN ? ELSE parallel_group END,
                    updated_at = ?
                WHERE id = ? AND run_id = ?`,
             ).run(
@@ -392,6 +453,14 @@ export function applyWorkerPlanUpdate(
               proposal.summary ?? null,
               proposal.acceptance_criterion !== undefined ? 1 : 0,
               proposal.acceptance_criterion ?? null,
+              proposal.depends_on !== undefined ? 1 : 0,
+              JSON.stringify(proposal.depends_on ?? []),
+              proposal.owner_run_id !== undefined ? 1 : 0,
+              proposal.owner_run_id ?? null,
+              proposal.artifact_refs !== undefined ? 1 : 0,
+              JSON.stringify(proposal.artifact_refs ?? []),
+              proposal.parallel_group !== undefined ? 1 : 0,
+              proposal.parallel_group ?? null,
               nowIso,
               id,
               params.runId,
@@ -421,6 +490,18 @@ export function applyWorkerPlanUpdate(
           : {}),
         ...(sanitizeCriterion(step.acceptance_criterion) !== undefined
           ? { acceptance_criterion: sanitizeCriterion(step.acceptance_criterion) }
+          : {}),
+        ...(step.depends_on !== undefined
+          ? { depends_on: sanitizeRefList(step.depends_on, 20) ?? [] }
+          : {}),
+        ...(sanitizeOwnerRunId(step.owner_run_id) !== undefined
+          ? { owner_run_id: sanitizeOwnerRunId(step.owner_run_id) }
+          : {}),
+        ...(step.artifact_refs !== undefined
+          ? { artifact_refs: sanitizeRefList(step.artifact_refs, 30) ?? [] }
+          : {}),
+        ...(step.parallel_group !== undefined
+          ? { parallel_group: sanitizeParallelGroup(step.parallel_group) ?? null }
           : {}),
         ...(step.after !== undefined ? { after: step.after } : {}),
       }));
@@ -480,6 +561,10 @@ export function applyWorkerPlanUpdate(
            SET title = ?,
                summary = CASE WHEN ? THEN ? ELSE summary END,
                acceptance_criterion = CASE WHEN ? THEN ? ELSE acceptance_criterion END,
+               depends_on_json = CASE WHEN ? THEN ? ELSE depends_on_json END,
+               owner_run_id = CASE WHEN ? THEN ? ELSE owner_run_id END,
+               artifact_refs_json = CASE WHEN ? THEN ? ELSE artifact_refs_json END,
+               parallel_group = CASE WHEN ? THEN ? ELSE parallel_group END,
                updated_at = ?
            WHERE id = ? AND run_id = ?`,
         ).run(
@@ -488,6 +573,14 @@ export function applyWorkerPlanUpdate(
           summary ?? null,
           patch.acceptance_criterion !== undefined ? 1 : 0,
           criterion ?? null,
+          patch.depends_on !== undefined ? 1 : 0,
+          JSON.stringify(sanitizeRefList(patch.depends_on, 20) ?? []),
+          patch.owner_run_id !== undefined ? 1 : 0,
+          sanitizeOwnerRunId(patch.owner_run_id) ?? null,
+          patch.artifact_refs !== undefined ? 1 : 0,
+          JSON.stringify(sanitizeRefList(patch.artifact_refs, 30) ?? []),
+          patch.parallel_group !== undefined ? 1 : 0,
+          sanitizeParallelGroup(patch.parallel_group) ?? null,
           nowIso,
           target.id,
           params.runId,

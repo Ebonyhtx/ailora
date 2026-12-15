@@ -1,6 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import {
+  workerToolContracts,
+  workerToolDescriptions,
+  workerToolInputSchemas,
+} from '@ailora/protocol';
 import { resolveSafeDataPath } from '../config/workspace-fs.js';
 
 export interface ToolResultBudget {
@@ -21,127 +26,18 @@ export const DEFAULT_TOOL_RESULT_BUDGET: ToolResultBudget = {
   maxBytes: 51_200,
 };
 
-export const CORE_WORKER_TOOL_CONTRACTS: Readonly<Record<string, ToolContractMeta>> = {
-  read: {
-    name: 'read',
-    mutating: false,
-    requiresApproval: false,
-    idempotent: true,
-    resultBudget: DEFAULT_TOOL_RESULT_BUDGET,
-  },
-  write: {
-    name: 'write',
-    mutating: true,
-    requiresApproval: false,
-    idempotent: false,
-    resultBudget: DEFAULT_TOOL_RESULT_BUDGET,
-  },
-  edit: {
-    name: 'edit',
-    mutating: true,
-    requiresApproval: false,
-    idempotent: false,
-    resultBudget: DEFAULT_TOOL_RESULT_BUDGET,
-  },
-  glob: {
-    name: 'glob',
-    mutating: false,
-    requiresApproval: false,
-    idempotent: true,
-    resultBudget: DEFAULT_TOOL_RESULT_BUDGET,
-  },
-  grep: {
-    name: 'grep',
-    mutating: false,
-    requiresApproval: false,
-    idempotent: true,
-    resultBudget: DEFAULT_TOOL_RESULT_BUDGET,
-  },
-  shell: {
-    name: 'shell',
-    mutating: true,
-    requiresApproval: true,
-    idempotent: false,
-    resultBudget: DEFAULT_TOOL_RESULT_BUDGET,
-  },
-  web_fetch: {
-    name: 'web_fetch',
-    mutating: false,
-    requiresApproval: false,
-    idempotent: true,
-    resultBudget: DEFAULT_TOOL_RESULT_BUDGET,
-  },
-  web_search: {
-    name: 'web_search',
-    mutating: false,
-    requiresApproval: false,
-    idempotent: true,
-    resultBudget: DEFAULT_TOOL_RESULT_BUDGET,
-  },
-  browser: {
-    name: 'browser',
-    mutating: false,
-    requiresApproval: false,
-    idempotent: false,
-    resultBudget: DEFAULT_TOOL_RESULT_BUDGET,
-  },
-  mcp_call: {
-    name: 'mcp_call',
-    mutating: true,
-    requiresApproval: true,
-    idempotent: false,
-    resultBudget: DEFAULT_TOOL_RESULT_BUDGET,
-  },
-  spawn_subagent: {
-    name: 'spawn_subagent',
-    mutating: true,
-    requiresApproval: false,
-    idempotent: false,
-    resultBudget: DEFAULT_TOOL_RESULT_BUDGET,
-  },
-  ask_user: {
-    name: 'ask_user',
-    mutating: true,
-    requiresApproval: false,
-    idempotent: false,
-    resultBudget: DEFAULT_TOOL_RESULT_BUDGET,
-  },
-  git_status: {
-    name: 'git_status',
-    mutating: false,
-    requiresApproval: false,
-    idempotent: true,
-    resultBudget: DEFAULT_TOOL_RESULT_BUDGET,
-  },
-  git_diff: {
-    name: 'git_diff',
-    mutating: false,
-    requiresApproval: false,
-    idempotent: true,
-    resultBudget: DEFAULT_TOOL_RESULT_BUDGET,
-  },
-  apply_patch: {
-    name: 'apply_patch',
-    mutating: true,
-    requiresApproval: false,
-    idempotent: false,
-    resultBudget: DEFAULT_TOOL_RESULT_BUDGET,
-  },
-  update_plan: {
-    name: 'update_plan',
-    mutating: true,
-    requiresApproval: false,
-    idempotent: false,
-    resultBudget: DEFAULT_TOOL_RESULT_BUDGET,
-  },
-  finish: {
-    name: 'finish',
-    mutating: true,
-    requiresApproval: false,
-    idempotent: true,
-    resultBudget: DEFAULT_TOOL_RESULT_BUDGET,
-  },
-};
+/**
+ * Worker tool contracts are generated from the unified `@ailora/protocol` registry
+ * (ADR-0034) so approval requirements, idempotency and result budgets cannot drift from
+ * the registered tool set.
+ */
+export const CORE_WORKER_TOOL_CONTRACTS: Readonly<Record<string, ToolContractMeta>> =
+  Object.freeze(workerToolContracts());
+
+export const WORKER_TOOL_DESCRIPTIONS: Readonly<Record<string, string>> =
+  Object.freeze(workerToolDescriptions());
+
+export const WORKER_TOOL_INPUT_SCHEMAS = Object.freeze(workerToolInputSchemas());
 
 export interface SpillOutputResult {
   readonly spilled: boolean;

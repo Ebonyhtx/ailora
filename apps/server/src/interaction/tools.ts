@@ -749,7 +749,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     delegate_worker: tool({
       description:
-        'Hand off one self-contained Task: writing documents, building an explicitly requested app, research, code changes, or any multi-step work that needs files, commands, or browsing. One call creates one Task and at most one interactive app: when the user asks for two or more separate apps, call this tool once per app (separate self-contained briefs and titles) instead of packing several apps into one goal. The brief must stand alone because the Task does not inherit this conversation. `acceptance_criteria` are checks only — never ask the worker to add word counts, self-scores, or process notes to the deliverable. Never claim work was done unless this tool was actually called.',
+        'Hand off one self-contained Task: writing documents, building an explicitly requested app, research, code changes, or any multi-step work that needs files, commands, or browsing. One call creates one Task; for two or more separate apps either pass `project_apps[]` (each entry fans out an independent durable app Task with its own workspace, deliverable_key, verification and delivery) or call this tool once per app. Never pack multiple apps into one goal or merge multiple apps into one HTML file. The brief must stand alone because the Task does not inherit this conversation. `acceptance_criteria` are checks only — never ask the worker to add word counts, self-scores, or process notes to the deliverable. Never claim work was done unless this tool was actually called.',
       inputSchema: DelegateWorkerInputSchema,
       execute: async (input) => {
         const nowIso = new Date().toISOString();
@@ -796,133 +796,223 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           parentRunId = parent.id;
         }
 
-        const taskKind = inferDelegatedTaskKind(input);
-        const title = deriveDelegatedTitle(goal);
-        const briefLines = [goal];
-        if (normalizedConstraints.length > 0) {
-          briefLines.push(
-            '',
-            'Constraints (must not violate):',
-            ...normalizedConstraints.map((c) => `- ${c}`),
+        const spawnOne = (params: {
+          readonly goalText: string;
+          readonly runTitle: string;
+          readonly appKey?: string | undefined;
+          readonly extraCriteria?: readonly string[] | undefined;
+        }): {
+          readonly runId: string;
+          readonly status: string;
+          readonly title: string;
+          readonly taskKind:
+            'general' | 'interactive_app' | 'document' | 'avatar_pack' | 'research';
+          readonly deliverableKey?: string | undefined;
+        } => {
+          const goalText = params.goalText;
+          const appCriteriaRaw = (params.extraCriteria ?? []).filter(
+            (criterion) => !hasUnsupportedNumericLength(criterion, userText),
           );
-        }
-        if (acceptanceCriteria.length > 0) {
-          briefLines.push('', 'Acceptance criteria:', ...acceptanceCriteria.map((c) => `- ${c}`));
-        }
-        if (normalizedDeliverables.length > 0) {
-          briefLines.push(
-            '',
-            'Deliverables:',
-            ...normalizedDeliverables.map(
-              (d) =>
-                `- [${d.kind}] ${d.description}${d.path_hint ? ` (path hint: ${d.path_hint})` : ''}`,
-            ),
-          );
-        }
-        if (input.context_refs && input.context_refs.length > 0) {
-          briefLines.push('', `Context references: ${input.context_refs.join(', ')}`);
-        }
-        const intent = briefLines.join('\n');
-        const idempotencyKey = `delegate:${ctx.traceId}:${createHash('sha256')
-          .update(goal, 'utf8')
-          .digest('hex')
-          .slice(0, 16)}`;
-
-        const spawned = ctx.runStore.spawnRun(
-          {
-            schema_version: '1.0',
-            idempotency_key: idempotencyKey,
-            trace_id: ctx.traceId,
-            thread_id: ctx.threadId,
-            session_key: `ailora:web:${ctx.threadId}`,
-            title,
-            intent,
-            acceptance_criteria: acceptanceCriteria,
-            mode: 'react',
-            credential_scope: [],
-            constraints: {
-              max_rounds: 12,
-              max_cost_usd: 1.5,
-              timeout_ms: 3_600_000,
-              durability: 'async',
-            },
-            input_refs: input.context_refs ?? [],
-            worker_label: WORKER_ADAPTER_LABELS[workerProfile],
-            worker_role: 'lead',
-          },
-          nowIso,
-        );
-
-        withImmediateTx(ctx.db, () => {
-          if (parentRunId) {
-            ctx.db
-              .prepare('UPDATE runs SET parent_run_id = ?, updated_at = ? WHERE id = ?')
-              .run(parentRunId, nowIso, spawned.run.id);
-          }
-          ctx.db
-            .prepare(
-              `UPDATE runs
-               SET worker_adapter = ?, acceptance_criteria_json = ?, dispatch_mode = 'auto', updated_at = ?
-               WHERE id = ?`,
-            )
-            .run(workerProfile, JSON.stringify(acceptanceCriteria), nowIso, spawned.run.id);
-
-          ctx.db
-            .prepare(
-              `INSERT INTO run_context (run_id, key, value_json, updated_at)
-               VALUES (?, 'task_meta', ?, ?)
-               ON CONFLICT(run_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
-            )
-            .run(
-              spawned.run.id,
-              JSON.stringify({
-                task_kind: taskKind,
-                adapter: workerProfile,
-                intent,
-                input_refs: input.context_refs ?? [],
-                delegate: {
-                  goal,
-                  constraints: normalizedConstraints,
-                  acceptance_criteria: acceptanceCriteria,
-                  deliverables: normalizedDeliverables,
-                  context_refs: input.context_refs ?? [],
-                  parent_run_id: parentRunId,
-                },
-              }),
-              nowIso,
+          const combinedCriteria = [...acceptanceCriteria, ...appCriteriaRaw];
+          const taskKind = params.appKey
+            ? 'interactive_app'
+            : inferDelegatedTaskKind({
+                goal: goalText,
+                ...(input.deliverables ? { deliverables: input.deliverables } : {}),
+              });
+          const runTitle = params.runTitle;
+          const briefLines = [goalText];
+          if (normalizedConstraints.length > 0) {
+            briefLines.push(
+              '',
+              'Constraints (must not violate):',
+              ...normalizedConstraints.map((c) => `- ${c}`),
             );
-        });
+          }
+          if (combinedCriteria.length > 0) {
+            briefLines.push('', 'Acceptance criteria:', ...combinedCriteria.map((c) => `- ${c}`));
+          }
+          if (normalizedDeliverables.length > 0) {
+            briefLines.push(
+              '',
+              'Deliverables:',
+              ...normalizedDeliverables.map(
+                (d) =>
+                  `- [${d.kind}] ${d.description}${d.path_hint ? ` (path hint: ${d.path_hint})` : ''}`,
+              ),
+            );
+          }
+          if (input.context_refs && input.context_refs.length > 0) {
+            briefLines.push('', `Context references: ${input.context_refs.join(', ')}`);
+          }
+          const intent = briefLines.join('\n');
+          const idempotencyMaterial = `${goalText}:${params.appKey ?? ''}`;
+          const idempotencyKey = `delegate:${ctx.traceId}:${createHash('sha256')
+            .update(idempotencyMaterial, 'utf8')
+            .digest('hex')
+            .slice(0, 16)}`;
+          const deliverableKey =
+            params.appKey ?? (taskKind === 'interactive_app' ? 'app' : undefined);
 
-        enqueueRouterSignal(ctx.db, {
-          lane: 'normal',
-          sourceLayer: 'chat',
-          signalType: 'run.dispatch',
-          threadId: ctx.threadId,
-          runId: spawned.run.id,
-          dedupKey: `dispatch:${spawned.run.id}`,
-          payload: {
-            run_id: spawned.run.id,
-            task_kind: taskKind,
+          const spawned = ctx.runStore.spawnRun(
+            {
+              schema_version: '1.0',
+              idempotency_key: idempotencyKey,
+              trace_id: ctx.traceId,
+              thread_id: ctx.threadId,
+              session_key: `ailora:web:${ctx.threadId}`,
+              title: runTitle,
+              intent,
+              acceptance_criteria: combinedCriteria,
+              mode: 'react',
+              credential_scope: [],
+              constraints: {
+                max_rounds: 12,
+                max_cost_usd: 1.5,
+                timeout_ms: 3_600_000,
+                durability: 'async',
+              },
+              input_refs: input.context_refs ?? [],
+              worker_label: WORKER_ADAPTER_LABELS[workerProfile],
+              worker_role: 'lead',
+            },
+            nowIso,
+          );
+
+          withImmediateTx(ctx.db, () => {
+            if (parentRunId) {
+              ctx.db
+                .prepare('UPDATE runs SET parent_run_id = ?, updated_at = ? WHERE id = ?')
+                .run(parentRunId, nowIso, spawned.run.id);
+            }
+            ctx.db
+              .prepare(
+                `UPDATE runs
+                 SET worker_adapter = ?, acceptance_criteria_json = ?, dispatch_mode = 'auto', updated_at = ?
+                 WHERE id = ?`,
+              )
+              .run(workerProfile, JSON.stringify(combinedCriteria), nowIso, spawned.run.id);
+
+            ctx.db
+              .prepare(
+                `INSERT INTO run_context (run_id, key, value_json, updated_at)
+                 VALUES (?, 'task_meta', ?, ?)
+                 ON CONFLICT(run_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+              )
+              .run(
+                spawned.run.id,
+                JSON.stringify({
+                  task_kind: taskKind,
+                  adapter: workerProfile,
+                  intent,
+                  input_refs: input.context_refs ?? [],
+                  ...(deliverableKey ? { deliverable_key: deliverableKey } : {}),
+                  delegate: {
+                    goal: goalText,
+                    constraints: normalizedConstraints,
+                    acceptance_criteria: combinedCriteria,
+                    deliverables: normalizedDeliverables,
+                    context_refs: input.context_refs ?? [],
+                    parent_run_id: parentRunId,
+                    ...(params.appKey ? { project_app_key: params.appKey } : {}),
+                  },
+                }),
+                nowIso,
+              );
+          });
+
+          enqueueRouterSignal(ctx.db, {
+            lane: 'normal',
+            sourceLayer: 'chat',
+            signalType: 'run.dispatch',
+            threadId: ctx.threadId,
+            runId: spawned.run.id,
+            dedupKey: `dispatch:${spawned.run.id}`,
+            payload: {
+              run_id: spawned.run.id,
+              task_kind: taskKind,
+              adapter: workerProfile,
+              title: runTitle,
+            },
+            nowIso,
+          });
+
+          return {
+            runId: spawned.run.id,
+            status: spawned.run.status,
+            title: runTitle,
+            taskKind,
+            ...(deliverableKey ? { deliverableKey } : {}),
+          };
+        };
+
+        const projectApps = input.project_apps;
+        if (projectApps && projectApps.length > 0) {
+          const seenKeys = new Set<string>();
+          for (const app of projectApps) {
+            const key = app.key.trim().toLowerCase();
+            if (seenKeys.has(key)) {
+              return { ok: false, error: `Duplicate project_apps key "${app.key}".` };
+            }
+            seenKeys.add(key);
+          }
+          const spawnedApps = projectApps.map((app) => {
+            const appGoal = `${app.goal.trim()}\n\nOverall project request:\n${goal}`;
+            return spawnOne({
+              goalText: appGoal,
+              runTitle: app.title.trim().slice(0, 64),
+              appKey: app.key,
+              ...(app.acceptance_criteria ? { extraCriteria: app.acceptance_criteria } : {}),
+            });
+          });
+          ctx.onToolExecuted?.({
+            name: 'delegate_worker',
+            summary: `交办 ${spawnedApps.length} 个应用任务`,
+            ok: true,
+            meta: { run_ids: spawnedApps.map((a) => a.runId), task_kind: 'interactive_app' },
+          });
+          ctx.flushEvents();
+          ctx.onRunSpawned?.();
+          return {
+            ok: true,
+            project_apps: true,
+            run_id: spawnedApps[0]!.runId,
+            run_ids: spawnedApps.map((a) => a.runId),
+            runs: spawnedApps.map((a) => ({
+              run_id: a.runId,
+              status: a.status,
+              title: a.title,
+              deliverable_key: a.deliverableKey,
+              adapter: workerProfile,
+            })),
+            title: spawnedApps[0]!.title,
             adapter: workerProfile,
-            title,
-          },
-          nowIso,
-        });
+            ...(droppedCriteriaCount > 0
+              ? {
+                  note: `Removed ${droppedCriteriaCount} unstated numeric-length acceptance criterion${droppedCriteriaCount === 1 ? '' : 'a'} that the user never specified.`,
+                }
+              : {}),
+          };
+        }
 
+        const spawnedSingle = spawnOne({
+          goalText: goal,
+          runTitle: deriveDelegatedTitle(goal),
+        });
         ctx.onToolExecuted?.({
           name: 'delegate_worker',
-          summary: `交办台下处理：${title}`,
+          summary: `交办台下处理：${spawnedSingle.title}`,
           ok: true,
-          meta: { run_id: spawned.run.id, task_kind: taskKind },
+          meta: { run_id: spawnedSingle.runId, task_kind: spawnedSingle.taskKind },
         });
         ctx.flushEvents();
         ctx.onRunSpawned?.();
 
         return {
           ok: true,
-          run_id: spawned.run.id,
-          status: spawned.run.status,
-          title,
+          run_id: spawnedSingle.runId,
+          status: spawnedSingle.status,
+          title: spawnedSingle.title,
           adapter: workerProfile,
           ...(droppedCriteriaCount > 0
             ? {
@@ -1226,6 +1316,13 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         if (!target) {
           return { ok: false, error: '当前对话没有正在进行或排队的后台任务。' };
         }
+        const activeStatuses = ['queued', 'running', 'awaiting_approval', 'paused'];
+        if (!activeStatuses.includes(target.status)) {
+          return {
+            ok: false,
+            error: `任务「${target.title}」当前状态为 ${target.status}，已经不在进行中，无法${action === 'cancel' ? '取消' : '补充指引'}。`,
+          };
+        }
         if (action === 'steer' && (!instruction || !instruction.trim())) {
           return { ok: false, error: 'instruction is required when action is "steer".' };
         }
@@ -1330,14 +1427,14 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         if (scope === 'desk' || scope === 'all') {
           result['goals'] = ctx.db
             .prepare(
-              "SELECT id, title, subtitle, routine_id, status FROM goals WHERE status = 'active' ORDER BY updated_at DESC LIMIT 20",
+              "SELECT id, title, subtitle, routine_id, status FROM goals WHERE status = 'active' AND thread_id = ? ORDER BY updated_at DESC LIMIT 20",
             )
-            .all();
+            .all(ctx.threadId);
           result['routines'] = ctx.db
             .prepare(
-              'SELECT id, title, cron_expr, sop_id, enabled, next_run_at FROM routines WHERE enabled = 1 ORDER BY created_at DESC LIMIT 15',
+              'SELECT id, title, cron_expr, sop_id, enabled, next_run_at FROM routines WHERE enabled = 1 AND thread_id = ? ORDER BY created_at DESC LIMIT 15',
             )
-            .all();
+            .all(ctx.threadId);
           result['boards'] = ctx.db
             .prepare(
               'SELECT id, title, slug, pinned_to_rail FROM boards WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 15',
@@ -1476,17 +1573,21 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           };
         }
 
-        const q = query?.trim().toLowerCase();
-        const targetBoard = board_id
-          ? trashedBoards.find((b) => b.id === board_id)
-          : q
-            ? trashedBoards.find((b) => b.title.toLowerCase().includes(q))
-            : undefined;
-        const targetItem = item_id
-          ? trashedItems.find((i) => i.id === item_id)
-          : !targetBoard && q
-            ? trashedItems.find((i) => i.title.toLowerCase().includes(q))
-            : undefined;
+        // Restore always requires an explicit item_id or board_id; never guess from query text
+        // or default to the most recently deleted item.
+        if (!item_id && !board_id) {
+          return {
+            ok: false,
+            error:
+              'Restoring from trash requires an explicit item_id or board_id. List the trash first and pass the exact id you want to restore.',
+            candidates: {
+              items: trashedItems.map((i) => ({ id: i.id, title: i.title })),
+              apps: trashedBoards.map((b) => ({ id: b.id, title: b.title })),
+            },
+          };
+        }
+        const targetBoard = board_id ? trashedBoards.find((b) => b.id === board_id) : undefined;
+        const targetItem = item_id ? trashedItems.find((i) => i.id === item_id) : undefined;
 
         const nowIso = new Date().toISOString();
         if (targetBoard) {
@@ -1574,12 +1675,23 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             return { ok: false, error: 'title is required to create a Watch item.' };
           }
           const resolvedParent = action === 'add_subgoal' ? (parent_id ?? goal_id ?? null) : null;
+          if (resolvedParent) {
+            const parentRow = ctx.db
+              .prepare('SELECT id, thread_id FROM goals WHERE id = ?')
+              .get(resolvedParent) as { id: string; thread_id: string } | undefined;
+            if (!parentRow || parentRow.thread_id !== ctx.threadId) {
+              return {
+                ok: false,
+                error: 'Target parent Watch item was not found in this conversation.',
+              };
+            }
+          }
           if (!resolvedParent) {
             const existing = ctx.db
               .prepare(
-                "SELECT id, title, subtitle, status FROM goals WHERE status = 'active' AND parent_id IS NULL AND title = ?",
+                "SELECT id, title, subtitle, status FROM goals WHERE status = 'active' AND parent_id IS NULL AND title = ? AND thread_id = ?",
               )
-              .get(cleanTitle) as
+              .get(cleanTitle, ctx.threadId) as
               { id: string; title: string; subtitle: string | null; status: string } | undefined;
             if (existing) {
               if (subtitle !== undefined) {
@@ -1611,10 +1723,18 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           withImmediateTx(ctx.db, () => {
             ctx.db
               .prepare(
-                `INSERT INTO goals (id, kind, parent_id, title, subtitle, routine_id, status, created_at, updated_at)
-                 VALUES (?, 'goal', ?, ?, ?, NULL, 'active', ?, ?)`,
+                `INSERT INTO goals (id, kind, parent_id, title, subtitle, routine_id, status, thread_id, created_at, updated_at)
+                 VALUES (?, 'goal', ?, ?, ?, NULL, 'active', ?, ?, ?)`,
               )
-              .run(newId, resolvedParent, cleanTitle, subtitle?.trim() || null, nowIso, nowIso);
+              .run(
+                newId,
+                resolvedParent,
+                cleanTitle,
+                subtitle?.trim() || null,
+                ctx.threadId,
+                nowIso,
+                nowIso,
+              );
             appendEventLog(ctx.db, {
               eventType: 'goal.updated',
               entityType: 'goal',
@@ -1634,17 +1754,18 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         }
 
         const target = goal_id
-          ? (ctx.db.prepare('SELECT id, title FROM goals WHERE id = ?').get(goal_id) as
-              { id: string; title: string } | undefined)
+          ? (ctx.db
+              .prepare('SELECT id, title FROM goals WHERE id = ? AND thread_id = ?')
+              .get(goal_id, ctx.threadId) as { id: string; title: string } | undefined)
           : title?.trim()
             ? (ctx.db
                 .prepare(
-                  'SELECT id, title FROM goals WHERE title = ? ORDER BY updated_at DESC LIMIT 1',
+                  'SELECT id, title FROM goals WHERE title = ? AND thread_id = ? ORDER BY updated_at DESC LIMIT 1',
                 )
-                .get(title.trim()) as { id: string; title: string } | undefined)
+                .get(title.trim(), ctx.threadId) as { id: string; title: string } | undefined)
             : undefined;
         if (!target) {
-          return { ok: false, error: 'Target Watch item was not found.' };
+          return { ok: false, error: 'Target Watch item was not found in this conversation.' };
         }
 
         const nextStatus =
@@ -1719,9 +1840,20 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
         if (action === 'pause' || action === 'resume') {
           if (!routine_id) return { ok: false, error: 'routine_id is required to pause/resume.' };
+          const ownedRoutine = ctx.db
+            .prepare('SELECT id, thread_id FROM routines WHERE id = ?')
+            .get(routine_id) as { id: string; thread_id: string } | undefined;
+          if (!ownedRoutine || ownedRoutine.thread_id !== ctx.threadId) {
+            return {
+              ok: false,
+              error: 'Target commitment was not found in this conversation.',
+            };
+          }
           const enabled = action === 'resume' ? 1 : 0;
           withImmediateTx(ctx.db, () => {
-            ctx.db.prepare('UPDATE routines SET enabled = ? WHERE id = ?').run(enabled, routine_id);
+            ctx.db
+              .prepare('UPDATE routines SET enabled = ?, thread_id = ? WHERE id = ?')
+              .run(enabled, ctx.threadId, routine_id);
             appendEventLog(ctx.db, {
               eventType: 'routine.updated',
               entityType: 'routine',
@@ -1739,12 +1871,22 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         const intentText = reminder_text?.trim() || cleanTitle;
         const resolvedKind = kind === 'agent' ? 'agent' : 'reminder';
         const resolvedSopId = resolvedKind === 'agent' ? 'sop.agent.task' : 'sop.reminder.deliver';
+        if (goal_id) {
+          const ownedGoal = ctx.db
+            .prepare('SELECT id, thread_id FROM goals WHERE id = ?')
+            .get(goal_id) as { id: string; thread_id: string } | undefined;
+          if (!ownedGoal || ownedGoal.thread_id !== ctx.threadId) {
+            return { ok: false, error: 'Linked Watch item was not found in this conversation.' };
+          }
+        }
         const linkExplicitGoal = (routineId: string): string | undefined => {
           if (!goal_id) return undefined;
           withImmediateTx(ctx.db, () => {
             ctx.db
-              .prepare('UPDATE goals SET routine_id = ?, updated_at = ? WHERE id = ?')
-              .run(routineId, nowIso, goal_id);
+              .prepare(
+                'UPDATE goals SET routine_id = ?, updated_at = ? WHERE id = ? AND thread_id = ?',
+              )
+              .run(routineId, nowIso, goal_id, ctx.threadId);
             appendEventLog(ctx.db, {
               eventType: 'goal.updated',
               entityType: 'goal',
@@ -1875,6 +2017,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             });
           }
           const created = scheduler.registerRoutine({
+            threadId: ctx.threadId,
             title: cleanTitle,
             cronExpr: '@once',
             sopId: resolvedSopId,
@@ -1934,6 +2077,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         }
 
         const created = scheduler.registerRoutine({
+          threadId: ctx.threadId,
           title: cleanTitle,
           cronExpr: expr,
           sopId: resolvedSopId,
