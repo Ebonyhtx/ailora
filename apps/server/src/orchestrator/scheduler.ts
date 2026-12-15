@@ -28,6 +28,7 @@ export interface RoutineTickOutcome {
   readonly spawnedRun: RunRow | null;
   readonly skippedMisfire: boolean;
   readonly nextRunAt: string;
+  readonly errorCode?: string | undefined;
 }
 
 /**
@@ -72,18 +73,42 @@ export class RoutineScheduler {
     const outcomes: RoutineTickOutcome[] = [];
 
     for (const routine of due) {
-      const rawCfg = safeJsonParse<Record<string, unknown>>(routine.config_json);
-      const parsedCfg = RoutineConfigSchema.safeParse(rawCfg);
-      if (!parsedCfg.success) {
-        throw new AiloraError('ERR_VALIDATION', `Invalid routine config for "${routine.id}"`, {
-          details: { issues: parsedCfg.error.issues },
-        });
+      let cfg: RoutineConfig | null = null;
+      try {
+        const rawCfg = safeJsonParse<unknown>(routine.config_json);
+        const parsedCfg = RoutineConfigSchema.safeParse(rawCfg);
+        if (parsedCfg.success) cfg = parsedCfg.data;
+      } catch {
+        cfg = null;
       }
-      const cfg = parsedCfg.data;
+      if (!cfg) {
+        this.disableInvalidRoutine(routine.id, routine.next_run_at, 'invalid_config', nowIso);
+        outcomes.push({
+          routineId: routine.id,
+          spawnedRun: null,
+          skippedMisfire: false,
+          nextRunAt: routine.next_run_at,
+          errorCode: 'invalid_config',
+        });
+        continue;
+      }
       const isOneShot = cfg.one_shot || routine.cron_expr.trim() === '@once';
-      const nextRunAt = isOneShot
-        ? nowIso
-        : computeNextCronTimestamp(routine.cron_expr, nowMs, cfg.time_zone ?? 'UTC');
+      let nextRunAt: string;
+      try {
+        nextRunAt = isOneShot
+          ? nowIso
+          : computeNextCronTimestamp(routine.cron_expr, nowMs, cfg.time_zone ?? 'UTC');
+      } catch {
+        this.disableInvalidRoutine(routine.id, routine.next_run_at, 'invalid_schedule', nowIso);
+        outcomes.push({
+          routineId: routine.id,
+          spawnedRun: null,
+          skippedMisfire: false,
+          nextRunAt: routine.next_run_at,
+          errorCode: 'invalid_schedule',
+        });
+        continue;
+      }
       const dueMs = Date.parse(routine.next_run_at);
       // Treat >15 minutes behind schedule as misfire subject to misfire_policy.
       const isMisfire = Number.isFinite(dueMs) && nowMs - dueMs > 15 * 60_000;
@@ -148,23 +173,69 @@ export class RoutineScheduler {
         continue;
       }
 
-      const spawned = this.spawnRunForRoutine(
-        routine,
-        cfg,
-        routine.next_run_at,
-        nowIso,
-        options.threadId,
-      );
+      try {
+        const spawned = this.spawnRunForRoutine(
+          routine,
+          cfg,
+          routine.next_run_at,
+          nowIso,
+          options.threadId,
+        );
 
-      outcomes.push({
-        routineId: routine.id,
-        spawnedRun: spawned,
-        skippedMisfire: false,
-        nextRunAt,
-      });
+        outcomes.push({
+          routineId: routine.id,
+          spawnedRun: spawned,
+          skippedMisfire: false,
+          nextRunAt,
+        });
+      } catch {
+        withImmediateTx(this.db, () => {
+          this.db
+            .prepare('UPDATE routines SET last_status = ? WHERE id = ?')
+            .run('dispatch_failed', routine.id);
+          appendEventLog(this.db, {
+            eventType: 'routine.updated',
+            entityType: 'routine',
+            entityId: routine.id,
+            payload: { routine_id: routine.id, status: 'dispatch_failed' },
+            createdAt: nowIso,
+          });
+        });
+        outcomes.push({
+          routineId: routine.id,
+          spawnedRun: null,
+          skippedMisfire: false,
+          nextRunAt,
+          errorCode: 'dispatch_failed',
+        });
+      }
     }
 
     return outcomes;
+  }
+
+  /**
+   * One malformed routine row must never poison the whole scheduler tick. Disable it with an
+   * audited status so later due routines still run and the user can delete/repair it.
+   */
+  private disableInvalidRoutine(
+    routineId: string,
+    nextRunAt: string,
+    status: 'invalid_config' | 'invalid_schedule',
+    nowIso: string,
+  ): void {
+    withImmediateTx(this.db, () => {
+      this.db
+        .prepare('UPDATE routines SET enabled = 0, last_status = ? WHERE id = ?')
+        .run(status, routineId);
+      appendEventLog(this.db, {
+        eventType: 'routine.updated',
+        entityType: 'routine',
+        entityId: routineId,
+        payload: { routine_id: routineId, status, next_run_at: nextRunAt },
+        createdAt: nowIso,
+      });
+    });
   }
 
   /**

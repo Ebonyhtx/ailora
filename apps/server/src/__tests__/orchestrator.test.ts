@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockLanguageModelV4 } from 'ai/test';
@@ -867,6 +867,265 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports verified Collection and app-preview evidence without inventing delivery-group claims for mixed or workspace deliverables', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-accept-evidence-'));
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const worker = new BuiltInRunWorker(db, store, {} as ModelGateway, undefined, {
+        dataDir: dir,
+      });
+      const run = store.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'accept-evidence-mixed',
+        trace_id: 'tr-accept-evidence',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '混合产物',
+        intent: '交付报告、应用和草稿',
+        acceptance_criteria: ['交付完整'],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 3, max_cost_usd: 1, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+      }).run;
+      const nowIso = new Date().toISOString();
+      mkdirSync(join(dir, 'library'), { recursive: true });
+      mkdirSync(join(dir, 'tasks', run.id), { recursive: true });
+      writeFileSync(join(dir, 'library', 'lib_report.md'), '# 报告\n\n正文内容。\n', 'utf8');
+      writeFileSync(
+        join(dir, 'library', 'lib_app.html'),
+        '<html><body><h1>应用</h1></body></html>',
+        'utf8',
+      );
+      writeFileSync(
+        join(dir, 'library', 'lib_app2.html'),
+        '<html><body><h1>应用二</h1></body></html>',
+        'utf8',
+      );
+      writeFileSync(join(dir, 'tasks', run.id, 'notes.md'), '# 草稿\n\n仅在工作区。\n', 'utf8');
+      const longScript = `${'const line = "hello";\n'.repeat(650)}console.log("END_MARKER");\n`;
+      writeFileSync(join(dir, 'tasks', run.id, 'script.mjs'), longScript, 'utf8');
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO library_items (
+             id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?)`,
+        ).run(
+          'lib_report',
+          run.id,
+          '报告.md',
+          'markdown',
+          'text/markdown',
+          'a'.repeat(64),
+          'library/lib_report.md',
+          32,
+          nowIso,
+        );
+        db.prepare(
+          `INSERT INTO library_items (
+             id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?)`,
+        ).run(
+          'lib_app',
+          run.id,
+          '小应用',
+          'html_preview',
+          'text/html',
+          'b'.repeat(64),
+          'library/lib_app.html',
+          43,
+          nowIso,
+        );
+        db.prepare(
+          `INSERT INTO library_items (
+             id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?)`,
+        ).run(
+          'lib_app2',
+          run.id,
+          '小应用二',
+          'html_preview',
+          'text/html',
+          'c'.repeat(64),
+          'library/lib_app2.html',
+          44,
+          nowIso,
+        );
+        db.prepare(
+          `INSERT INTO boards (
+             id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id,
+             config_json, created_at, updated_at
+           ) VALUES ('brd_test', 'test-app', '测试应用', 'app', 'html_app', 1, 0, 'lib_app', '{}', ?, ?)`,
+        ).run(nowIso, nowIso);
+        db.prepare(
+          `INSERT INTO boards (
+             id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id,
+             config_json, created_at, updated_at
+           ) VALUES ('brd_test2', 'test-app-2', '测试应用二', 'app', 'html_app', 1, 1, 'lib_app2', '{}', ?, ?)`,
+        ).run(nowIso, nowIso);
+      });
+      const collectExcerpts = (
+        worker as unknown as {
+          collectAcceptanceDeliverableExcerpts: (
+            runId: string,
+            workspaceSubdir: string,
+            artifacts: readonly {
+              path: string;
+              title: string;
+              artifactKind: string;
+              mimeType: string;
+              libraryItemId?: string;
+            }[],
+          ) => Array<{ title: string; text: string; evidence?: string }>;
+        }
+      ).collectAcceptanceDeliverableExcerpts.bind(worker);
+      const excerpts = collectExcerpts(run.id, `tasks/${run.id}`, [
+        {
+          path: 'report.md',
+          title: '报告.md',
+          artifactKind: 'markdown',
+          mimeType: 'text/markdown',
+          libraryItemId: 'lib_report',
+        },
+        {
+          path: 'app.html',
+          title: '小应用',
+          artifactKind: 'html_preview',
+          mimeType: 'text/html',
+          libraryItemId: 'lib_app',
+        },
+        {
+          path: 'app2.html',
+          title: '小应用二',
+          artifactKind: 'html_preview',
+          mimeType: 'text/html',
+          libraryItemId: 'lib_app2',
+        },
+        {
+          path: 'notes.md',
+          title: '草稿.md',
+          artifactKind: 'markdown',
+          mimeType: 'text/markdown',
+        },
+      ]);
+      const report = excerpts.find((e) => e.title === '报告.md');
+      const app = excerpts.find((e) => e.title === '小应用');
+      const app2 = excerpts.find((e) => e.title === '小应用二');
+      const notes = excerpts.find((e) => e.title === '草稿.md');
+      expect(report?.evidence).toContain('Collection: stored and visible as "报告.md".');
+      expect(report?.evidence).toContain(
+        "Host delivery: shown as the run's single delivery-group card.",
+      );
+      expect(app?.evidence).toContain('Shown as an app preview for "测试应用".');
+      expect(app2?.evidence).toContain('Shown as an app preview for "测试应用二".');
+      expect(app?.evidence ?? '').not.toMatch(/delivery group/i);
+      expect(app2?.evidence ?? '').not.toMatch(/delivery group/i);
+      expect(notes?.evidence).toBe(
+        'Collection: not clearly published (file present in run workspace only).',
+      );
+      const scriptExcerpts = collectExcerpts(run.id, `tasks/${run.id}`, [
+        {
+          path: 'script.mjs',
+          title: 'script.mjs',
+          artifactKind: 'file',
+          mimeType: 'text/javascript',
+        },
+      ]);
+      const script = scriptExcerpts.find((e) => e.title === 'script.mjs');
+      expect(script?.evidence).toBe(
+        'Collection: not clearly published (file present in run workspace only).',
+      );
+      expect(script?.text).toContain('摘录裁剪');
+      expect(script?.text).toContain('END_MARKER');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      db.close();
+    }
+  });
+
+  it('disables a malformed due routine with an audit event and still dispatches later valid routines', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const scheduler = new RoutineScheduler(db, store);
+      const nowIso = new Date().toISOString();
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO routines (
+             id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
+             next_run_at, thread_id, goal_id, created_at
+           ) VALUES (?, ?, ?, ?, ?, 'run_once', 1, ?, 'thread_main', NULL, ?)`,
+        ).run(
+          'rtn_malformed_due',
+          '坏配置约定',
+          '0 9 * * *',
+          'sop.reminder.deliver',
+          JSON.stringify({ kind: 'reminder', intent: 'bad', unknown_field: true }),
+          nowIso,
+          nowIso,
+        );
+        db.prepare(
+          `INSERT INTO routines (
+             id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
+             next_run_at, thread_id, goal_id, created_at
+           ) VALUES (?, ?, '0 9 * * *', 'sop.reminder.deliver', '{not-json', 'run_once', 1, ?, 'thread_main', NULL, ?)`,
+        ).run('rtn_broken_json_due', '损坏 JSON 约定', nowIso, nowIso);
+        db.prepare(
+          `INSERT INTO routines (
+             id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
+             next_run_at, thread_id, goal_id, created_at
+           ) VALUES (?, ?, '@once', 'sop.reminder.deliver', ?, 'run_once', 1, ?, 'thread_main', NULL, ?)`,
+        ).run(
+          'rtn_valid_due',
+          '正常提醒',
+          JSON.stringify({
+            kind: 'reminder',
+            one_shot: true,
+            target_thread_id: 'thread_main',
+            intent: '正常提醒内容',
+            remind_at: nowIso,
+            time_zone: 'UTC',
+          }),
+          nowIso,
+          nowIso,
+        );
+      });
+      const ticks = scheduler.tickDueRoutines({
+        threadId: 'thread_main',
+        nowMs: Date.parse(nowIso) + 2_000,
+      });
+      const malformed = ticks.find((t) => t.routineId === 'rtn_malformed_due');
+      const brokenJson = ticks.find((t) => t.routineId === 'rtn_broken_json_due');
+      const valid = ticks.find((t) => t.routineId === 'rtn_valid_due');
+      expect(malformed?.spawnedRun).toBeNull();
+      expect(malformed?.errorCode).toBe('invalid_config');
+      expect(brokenJson?.spawnedRun).toBeNull();
+      expect(brokenJson?.errorCode).toBe('invalid_config');
+      expect(valid?.spawnedRun?.thread_id).toBe('thread_main');
+      const brokenRow = db
+        .prepare('SELECT enabled, last_status FROM routines WHERE id = ?')
+        .get('rtn_broken_json_due') as { enabled: number; last_status: string };
+      expect(brokenRow.enabled).toBe(0);
+      expect(brokenRow.last_status).toBe('invalid_config');
+      const badRow = db
+        .prepare('SELECT enabled, last_status FROM routines WHERE id = ?')
+        .get('rtn_malformed_due') as { enabled: number; last_status: string };
+      expect(badRow.enabled).toBe(0);
+      expect(badRow.last_status).toBe('invalid_config');
+      const event = db
+        .prepare(
+          "SELECT payload_json FROM event_log WHERE event_type = 'routine.updated' AND entity_id = 'rtn_malformed_due' ORDER BY seq DESC LIMIT 1",
+        )
+        .get() as { payload_json: string } | undefined;
+      expect(event?.payload_json).toContain('invalid_config');
+    } finally {
+      db.close();
     }
   });
 });

@@ -14,6 +14,7 @@ import { isThemeId } from '@ailora/design-tokens';
 import { AiloraError, safeJsonParse } from '@ailora/protocol';
 import { z } from 'zod';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+import { RoutineConfigSchema } from '../orchestrator/index.js';
 import { getWorkspaceStorageStats, loadCharacterState } from '../steward/index.js';
 import { resolveSafeDataPath, writeLibraryFile } from './library-fs.js';
 import { createZipArchive, normalizeZipPath, readZipArchive, type ZipInputEntry } from './zip.js';
@@ -888,6 +889,7 @@ export function planAndRestoreBackup(
       );
     }
 
+    const restoredRoutineIds = new Set<string>();
     for (const r of routines) {
       const rawConfigJson = String(r['config_json'] ?? '{}');
       let configObj: Record<string, unknown> | null = null;
@@ -899,22 +901,47 @@ export function planAndRestoreBackup(
       } catch {
         configObj = null;
       }
+      // Normalize legacy/tampered snapshots to the strict RoutineConfigSchema contract so the
+      // scheduler never picks up unknown fields or invalid bounds from a restored row.
+      const parsedConfig = configObj ? RoutineConfigSchema.safeParse(configObj) : null;
+      let normalizedConfig = parsedConfig?.success
+        ? parsedConfig.data
+        : RoutineConfigSchema.parse({});
+      if (configObj && !parsedConfig?.success) {
+        const candidate: Record<string, unknown> = {};
+        for (const key of [
+          'intent',
+          'kind',
+          'permission_mode',
+          'worker_adapter',
+          'goal_id',
+          'one_shot',
+          'target_thread_id',
+          'remind_at',
+          'time_zone',
+          'max_rounds',
+          'max_cost_usd',
+          'timeout_ms',
+          'credential_scope',
+        ] as const) {
+          if (key in configObj) candidate[key] = configObj[key];
+        }
+        const salvaged = RoutineConfigSchema.safeParse(candidate);
+        if (salvaged.success) normalizedConfig = salvaged.data;
+      }
       const configTargetThreadId =
-        configObj && typeof configObj['target_thread_id'] === 'string'
-          ? configObj['target_thread_id'].trim()
+        typeof normalizedConfig.target_thread_id === 'string'
+          ? normalizedConfig.target_thread_id.trim()
           : '';
       const resolvedThreadId =
         configTargetThreadId && threadExists(configTargetThreadId)
           ? configTargetThreadId
           : resolveRestoredThreadId(r['thread_id']);
-      if (configObj && (configTargetThreadId || 'target_thread_id' in configObj)) {
-        configObj['target_thread_id'] = resolvedThreadId;
-      }
       const rawGoalId =
         typeof r['goal_id'] === 'string'
           ? r['goal_id']
-          : configObj && typeof configObj['goal_id'] === 'string'
-            ? configObj['goal_id']
+          : typeof normalizedConfig.goal_id === 'string'
+            ? normalizedConfig.goal_id
             : null;
       const candidateGoal = rawGoalId
         ? (db.prepare('SELECT id, thread_id FROM goals WHERE id = ?').get(rawGoalId) as
@@ -922,11 +949,15 @@ export function planAndRestoreBackup(
         : undefined;
       const goalId =
         candidateGoal && candidateGoal.thread_id === resolvedThreadId ? candidateGoal.id : null;
-      if (configObj) {
-        if (goalId) configObj['goal_id'] = goalId;
-        else delete configObj['goal_id'];
+      const finalConfig: Record<string, unknown> = { ...normalizedConfig };
+      if (configTargetThreadId || (configObj && 'target_thread_id' in configObj)) {
+        finalConfig['target_thread_id'] = resolvedThreadId;
       }
-      const normalizedConfigJson = configObj ? JSON.stringify(configObj) : rawConfigJson;
+      if (goalId) finalConfig['goal_id'] = goalId;
+      else delete finalConfig['goal_id'];
+      const normalizedConfigJson = JSON.stringify(RoutineConfigSchema.parse(finalConfig));
+      const routineId = String(r['id']);
+      restoredRoutineIds.add(routineId);
       db.prepare(
         `INSERT INTO routines (
            id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
@@ -935,7 +966,7 @@ export function planAndRestoreBackup(
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO NOTHING`,
       ).run(
-        String(r['id']),
+        routineId,
         String(r['title'] ?? 'Restored Routine'),
         String(r['cron_expr'] ?? '0 8 * * *'),
         String(r['sop_id'] ?? 'sop.digest.daily'),
@@ -949,16 +980,23 @@ export function planAndRestoreBackup(
       );
     }
 
-    // Restore legacy single-routine pointers only when both sides exist in this restore scope.
+    // Restore legacy single-routine pointers only when both sides are in this restore scope,
+    // share a thread, and do not contradict an existing canonical routine.goal_id link.
     for (const g of goals) {
       const routineId = typeof g['routine_id'] === 'string' ? g['routine_id'] : null;
-      if (!routineId) continue;
-      if (db.prepare('SELECT 1 FROM routines WHERE id = ?').get(routineId)) {
-        db.prepare('UPDATE goals SET routine_id = ? WHERE id = ? AND routine_id IS NULL').run(
-          routineId,
-          String(g['id']),
-        );
-      }
+      if (!routineId || !restoredRoutineIds.has(routineId)) continue;
+      const goalId = String(g['id']);
+      const goalRow = db.prepare('SELECT thread_id FROM goals WHERE id = ?').get(goalId) as
+        { thread_id: string } | undefined;
+      const routineRow = db
+        .prepare('SELECT thread_id, goal_id FROM routines WHERE id = ?')
+        .get(routineId) as { thread_id: string; goal_id: string | null } | undefined;
+      if (!goalRow || !routineRow || goalRow.thread_id !== routineRow.thread_id) continue;
+      if (routineRow.goal_id !== null && routineRow.goal_id !== goalId) continue;
+      db.prepare('UPDATE goals SET routine_id = ? WHERE id = ? AND routine_id IS NULL').run(
+        routineId,
+        goalId,
+      );
     }
 
     // Restore subgoal parent links in a second pass so snapshot order never matters.

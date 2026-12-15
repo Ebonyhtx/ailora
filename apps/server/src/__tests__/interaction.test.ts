@@ -17,7 +17,12 @@ import {
   readZipArchive,
 } from '../interaction/index.js';
 import { ModelGateway } from '../llm/index.js';
-import { RoutineScheduler, RunStore, createRoutineWithWatchGoal } from '../orchestrator/index.js';
+import {
+  RoutineConfigSchema,
+  RoutineScheduler,
+  RunStore,
+  createRoutineWithWatchGoal,
+} from '../orchestrator/index.js';
 import {
   createInteractionAgentTools,
   deriveDelegatedTitle,
@@ -2680,8 +2685,97 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       const dueTick = ticks.find((tick) => tick.routineId === branchRoutine2.id);
       expect(dueTick?.spawnedRun?.thread_id).toBe('thread_main');
 
-      // Selective legacy restore with a deleted thread + stale routine goal/config must be repaired.
+      // Deleting a parent goal must also detach routines attached to cascade-deleted subgoals,
+      // including legacy config_json.goal_id-only references.
       const nowIso = new Date().toISOString();
+      const parentGoalRes = await ctx.app.request('/api/goals', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ title: '父目标级联删除测试' }),
+      });
+      expect(parentGoalRes.status).toBe(201);
+      const parentGoal = (await parentGoalRes.json()) as { id: string };
+      const childGoalRes = await ctx.app.request('/api/goals', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ title: '子目标关联约定', parent_id: parentGoal.id }),
+      });
+      expect(childGoalRes.status).toBe(201);
+      const childGoal = (await childGoalRes.json()) as { id: string };
+      const childRoutineRes = await ctx.app.request('/api/routines', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          title: '子目标约定',
+          cron_expr: '0 9 * * *',
+          kind: 'reminder',
+          sop_id: 'sop.reminder.deliver',
+          intent: '子目标提醒',
+          thread_id: 'thread_main',
+          goal_id: childGoal.id,
+        }),
+      });
+      expect(childRoutineRes.status).toBe(201);
+      const childRoutine = (await childRoutineRes.json()) as { id: string };
+      withImmediateTx(ctx.db, () => {
+        ctx.db
+          .prepare(
+            `INSERT INTO routines (
+               id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
+               next_run_at, thread_id, goal_id, created_at
+             ) VALUES ('rtn_child_cfg_only', '子目标配置约定', '0 9 * * *', 'sop.reminder.deliver',
+                       ?, 'run_once', 1, ?, 'thread_main', NULL, ?)`,
+          )
+          .run(
+            JSON.stringify({
+              kind: 'reminder',
+              intent: '配置关联子目标',
+              target_thread_id: 'thread_main',
+              goal_id: childGoal.id,
+            }),
+            nowIso,
+            nowIso,
+          );
+      });
+      const deleteParentRes = await ctx.app.request(`/api/goals/${parentGoal.id}`, {
+        method: 'DELETE',
+        headers: authHeaders,
+      });
+      expect(deleteParentRes.status).toBe(200);
+      expect(ctx.db.prepare('SELECT id FROM goals WHERE id = ?').get(childGoal.id)).toBeUndefined();
+      const detachedChildRoutine = ctx.db
+        .prepare('SELECT goal_id, config_json FROM routines WHERE id = ?')
+        .get(childRoutine.id) as { goal_id: string | null; config_json: string };
+      expect(detachedChildRoutine.goal_id).toBeNull();
+      expect(
+        (JSON.parse(detachedChildRoutine.config_json) as Record<string, unknown>)['goal_id'],
+      ).toBeUndefined();
+      const detachedConfigRoutine = ctx.db
+        .prepare('SELECT goal_id, config_json FROM routines WHERE id = ?')
+        .get('rtn_child_cfg_only') as { goal_id: string | null; config_json: string };
+      expect(detachedConfigRoutine.goal_id).toBeNull();
+      expect(
+        (JSON.parse(detachedConfigRoutine.config_json) as Record<string, unknown>)['goal_id'],
+      ).toBeUndefined();
+      const childRoutineEvents = (
+        ctx.db
+          .prepare(
+            "SELECT entity_id FROM event_log WHERE event_type = 'routine.updated' AND entity_id IN (?, 'rtn_child_cfg_only')",
+          )
+          .all(childRoutine.id) as Array<{ entity_id: string }>
+      ).map((row) => row.entity_id);
+      expect(childRoutineEvents).toContain(childRoutine.id);
+      expect(childRoutineEvents).toContain('rtn_child_cfg_only');
+
+      // Selective legacy restore with a deleted thread + stale routine goal/config must be repaired.
+      withImmediateTx(ctx.db, () => {
+        ctx.db
+          .prepare(
+            `INSERT INTO threads (id, kind, title, pinned, created_at, updated_at)
+             VALUES ('thread_restore_other', 'branch', '恢复跨线支线', 0, ?, ?)`,
+          )
+          .run(nowIso, nowIso);
+      });
       const restoreRes = await ctx.app.request('/api/backup/restore', {
         method: 'POST',
         headers: authHeaders,
@@ -2695,6 +2789,26 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
                 title: '悬空恢复目标',
                 status: 'active',
                 thread_id: 'thread_missing',
+                created_at: nowIso,
+                updated_at: nowIso,
+              },
+              {
+                id: 'gol_restore_same_thread',
+                kind: 'goal',
+                title: '同线恢复目标',
+                routine_id: 'rtn_restore_same_thread',
+                status: 'active',
+                thread_id: 'thread_main',
+                created_at: nowIso,
+                updated_at: nowIso,
+              },
+              {
+                id: 'gol_restore_cross_thread',
+                kind: 'goal',
+                title: '跨线恢复目标',
+                routine_id: 'rtn_restore_cross_thread',
+                status: 'active',
+                thread_id: 'thread_main',
                 created_at: nowIso,
                 updated_at: nowIso,
               },
@@ -2718,6 +2832,72 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
                 goal_id: 'gol_missing',
                 created_at: nowIso,
               },
+              {
+                id: 'rtn_restore_same_thread',
+                title: '同线恢复约定',
+                cron_expr: '0 9 * * *',
+                sop_id: 'sop.reminder.deliver',
+                config_json: JSON.stringify({
+                  kind: 'reminder',
+                  intent: '同线恢复',
+                  target_thread_id: 'thread_main',
+                  goal_id: 'gol_restore_same_thread',
+                }),
+                misfire_policy: 'run_once',
+                enabled: 1,
+                next_run_at: nowIso,
+                thread_id: 'thread_main',
+                goal_id: 'gol_restore_same_thread',
+                created_at: nowIso,
+              },
+              {
+                id: 'rtn_restore_cross_thread',
+                title: '跨线恢复约定',
+                cron_expr: '0 9 * * *',
+                sop_id: 'sop.reminder.deliver',
+                config_json: JSON.stringify({
+                  kind: 'reminder',
+                  intent: '跨线恢复',
+                  target_thread_id: 'thread_restore_other',
+                }),
+                misfire_policy: 'run_once',
+                enabled: 1,
+                next_run_at: nowIso,
+                thread_id: 'thread_restore_other',
+                goal_id: 'gol_restore_cross_thread',
+                created_at: nowIso,
+              },
+              {
+                id: 'rtn_restore_unknown_config',
+                title: '未知字段恢复约定',
+                cron_expr: '0 9 * * *',
+                sop_id: 'sop.reminder.deliver',
+                config_json: JSON.stringify({
+                  kind: 'reminder',
+                  intent: '保留有效意图',
+                  target_thread_id: 'thread_main',
+                  future_field: 'drop-me',
+                }),
+                misfire_policy: 'run_once',
+                enabled: 1,
+                next_run_at: nowIso,
+                thread_id: 'thread_main',
+                goal_id: null,
+                created_at: nowIso,
+              },
+              {
+                id: 'rtn_restore_bad_json',
+                title: '坏JSON恢复约定',
+                cron_expr: '0 9 * * *',
+                sop_id: 'sop.reminder.deliver',
+                config_json: '{not-json',
+                misfire_policy: 'run_once',
+                enabled: 1,
+                next_run_at: nowIso,
+                thread_id: 'thread_main',
+                goal_id: null,
+                created_at: nowIso,
+              },
             ],
           },
         }),
@@ -2739,6 +2919,35 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       const restoredConfig = JSON.parse(restoredRoutine.config_json) as Record<string, unknown>;
       expect(restoredConfig['goal_id']).toBeUndefined();
       expect(restoredConfig['target_thread_id']).toBe('thread_main');
+
+      const sameThreadGoal = ctx.db
+        .prepare('SELECT routine_id FROM goals WHERE id = ?')
+        .get('gol_restore_same_thread') as { routine_id: string | null };
+      expect(sameThreadGoal.routine_id).toBe('rtn_restore_same_thread');
+      const crossThreadGoal = ctx.db
+        .prepare('SELECT routine_id FROM goals WHERE id = ?')
+        .get('gol_restore_cross_thread') as { routine_id: string | null };
+      expect(crossThreadGoal.routine_id).toBeNull();
+      const crossThreadRoutine = ctx.db
+        .prepare('SELECT thread_id, goal_id FROM routines WHERE id = ?')
+        .get('rtn_restore_cross_thread') as { thread_id: string; goal_id: string | null };
+      expect(crossThreadRoutine.thread_id).toBe('thread_restore_other');
+      expect(crossThreadRoutine.goal_id).toBeNull();
+
+      const unknownCfgRoutine = ctx.db
+        .prepare('SELECT config_json FROM routines WHERE id = ?')
+        .get('rtn_restore_unknown_config') as { config_json: string };
+      const unknownCfg = JSON.parse(unknownCfgRoutine.config_json) as Record<string, unknown>;
+      expect(unknownCfg['future_field']).toBeUndefined();
+      expect(unknownCfg['intent']).toBe('保留有效意图');
+      expect(unknownCfg['target_thread_id']).toBe('thread_main');
+      const badJsonRoutine = ctx.db
+        .prepare('SELECT config_json, thread_id FROM routines WHERE id = ?')
+        .get('rtn_restore_bad_json') as { config_json: string; thread_id: string };
+      expect(() => JSON.parse(badJsonRoutine.config_json)).not.toThrow();
+      const badJsonCfg = JSON.parse(badJsonRoutine.config_json) as Record<string, unknown>;
+      expect(typeof badJsonCfg['kind']).toBe('string');
+      expect(() => RoutineConfigSchema.parse(badJsonCfg)).not.toThrow();
     } finally {
       ctx.cleanup();
     }

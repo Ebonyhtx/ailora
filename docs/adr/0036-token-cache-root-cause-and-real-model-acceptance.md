@@ -108,11 +108,13 @@ isolated prompt tweaks:
   JS data/rendering literals. Raw HTML is never sliced from the top.
 - Acceptance excerpts for HTML artifacts use this digest plus managed-browser smoke-test evidence,
   so JS-rendered apps are judged on their actual content instead of head CSS.
-- Each deliverable excerpt also carries deterministic host-verified metadata (`[Verified metadata:
-  ...]`) stating whether the Collection item is stored and visible under its title, whether the
-  run's deliverables share one delivery group, or whether a file exists only in the run workspace.
-  The acceptance judge uses these facts instead of re-deriving delivery state from prose, avoiding
-  false reopens that doubled run tokens.
+- Acceptance prompts include a separate host-verified metadata ledger derived from deterministic
+  host checks and the same delivery ledger used for the chat reply: it states whether a Collection
+  item is stored and visible, whether it is shown as an app preview, whether it is part of the
+  root run's delivery group (board preview entries and child runs are never falsely grouped), or
+  whether a file exists only in the run workspace. Deliverable titles/text/closing notes are
+  treated as untrusted content and any metadata-like marker they contain is neutralized, so the
+  judge cannot be tricked by forged metadata and does not reopen correctly delivered runs.
 
 ### 5. Record per-provider-step usage
 
@@ -178,15 +180,21 @@ observable behavior while reducing redundant context, tool calls, or cache inval
   cache-prefix preservation, the pricing smart-match fallback, and the Watch↔routine linkage are
   covered by unit/integration tests and the expanded fixed flow. With the user's dedicated
   `deepseek-v4.1-flash-1214` credentials in a gitignored local seed vault, the final
-  `agent-jy-final6` run passed A01–A16 16/16 with zero console/page errors and zero cache-gate
-  violations: 848,075 input / 91,457 output / 793,728 cache-read tokens (93.6% overall; long-run
-  warm hit A04 99.2%, A05 99.6%, A06 98.0%; chat prefix reuse 92.3%; every run with >=80k input
-  above the 97% floor), estimated catalog cost $0.0654. Earlier intermediate runs exposed the A04
+  `agent-jy-final7` run passed A01–A16 16/16 with zero console/page errors and zero cache-gate
+  violations: 820,155 input / 77,245 output / 763,648 cache-read tokens (93.1% overall; long-run
+  warm hit A04 99.1%, A05 99.1%, A06 98.7%; chat prefix reuse 91.9%; every run with >=80k input
+  above the 97% floor), estimated catalog cost $0.0571. Earlier intermediate runs exposed the A04
   raw tool-argument cache break (warm hit 94.1%), an A06 harness selector bug, an A03 false
   acceptance reopen caused by missing deterministic Collection/delivery-group metadata, and
   branch deletion leaving branch-owned goals/routines with dangling thread references; each was
-  fixed at the root with regression tests, and the branch-ownership and backup-restore repairs
-  are exercised by A14/A16 and server tests before the final run.
+  fixed at the root with regression tests. A follow-up independent review hardened the acceptance
+  evidence into a separate untrusted-content-safe host ledger derived from the real delivery
+  ledger (excluding board previews and child runs from false delivery-group claims), cascaded
+  goal deletion detachment, same-thread backup link validation and strict restored-config
+  normalization, per-row scheduler quarantine for malformed routines, migration JSON guards, and
+  generic model-price assertions in A14; A12 now validates the bare daily-briefing sentence
+  creates a Watch goal by default. These are covered by server tests (202 total) and the final
+  `agent-jy-final7` run.
 - Acceptance excerpts no longer truncate deliverables silently: the collector budgets 24k chars
   total / 12k per file with head+tail and an explicit `摘录裁剪` marker, and the Watch acceptance
   judge is instructed not to mistake an excerpt boundary for a truncated file. This fixed a

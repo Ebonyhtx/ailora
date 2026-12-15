@@ -2678,15 +2678,34 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const id = c.req.param('id');
     const nowIso = new Date().toISOString();
     withImmediateTx(deps.db, () => {
-      const goalRow = deps.db.prepare('SELECT id, routine_id FROM goals WHERE id = ?').get(id) as
-        { id: string; routine_id: string | null } | undefined;
-      if (!goalRow) throw new AiloraError('ERR_NOT_FOUND', `Goal "${id}" not found`);
+      const goalRows = deps.db
+        .prepare(
+          `WITH RECURSIVE goal_tree(id) AS (
+             SELECT ?
+             UNION ALL
+             SELECT g.id FROM goals g JOIN goal_tree t ON g.parent_id = t.id
+           )
+           SELECT id, routine_id FROM goals WHERE id IN (SELECT id FROM goal_tree)`,
+        )
+        .all(id) as Array<{ id: string; routine_id: string | null }>;
+      if (goalRows.length === 0) throw new AiloraError('ERR_NOT_FOUND', `Goal "${id}" not found`);
+      const goalIds = goalRows.map((row) => row.id);
+      const placeholders = goalIds.map(() => '?').join(',');
       const linkedRoutineIds = (
-        deps.db.prepare('SELECT id FROM routines WHERE goal_id = ?').all(id) as Array<{
-          id: string;
-        }>
-      ).map((r) => r.id);
-      if (goalRow.routine_id) linkedRoutineIds.push(goalRow.routine_id);
+        deps.db
+          .prepare(
+            `SELECT id FROM routines
+             WHERE goal_id IN (${placeholders})
+                OR (CASE WHEN json_valid(config_json) = 1
+                         THEN json_extract(config_json, '$.goal_id') END) IN (${placeholders})`,
+          )
+          .all(...goalIds, ...goalIds) as Array<{ id: string }>
+      ).map((row) => row.id);
+      for (const goalRow of goalRows) {
+        if (goalRow.routine_id) linkedRoutineIds.push(goalRow.routine_id);
+      }
+      // Subgoals are cascade-deleted with the parent, so detach every descendant's routine
+      // (including config-only goal references) before the delete clears their goal_id.
       for (const routineId of new Set(linkedRoutineIds)) {
         detachGoalFromRoutine(deps.db, routineId, nowIso);
       }

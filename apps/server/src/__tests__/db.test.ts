@@ -104,12 +104,18 @@ describe('apps/server SQLite DB & migrations', () => {
                (id, title, cron_expr, sop_id, config_json, misfire_policy, enabled, next_run_at, created_at)
              VALUES ('rtn_b', '约定 B', '0 9 * * *', 'sop.agent.task', ?, 'run_once', 1, ?, ?)`,
           ).run(JSON.stringify({ goal_id: 'gol_b' }), nowIso, nowIso);
+          db.prepare(
+            `INSERT INTO routines
+               (id, title, cron_expr, sop_id, config_json, misfire_policy, enabled, next_run_at, created_at)
+             VALUES ('rtn_bad_json', '坏 JSON 约定', '0 9 * * *', 'sop.agent.task', '{not-json', 'run_once', 1, ?, ?)`,
+          ).run(nowIso, nowIso);
 
           for (const [id, key, title] of [
             ['run_a', 'routine:rtn_a:2026-12-01T00:00:00.000Z', 'A 运行'],
             ['run_b', 'routine:rtn_b:manual:abc', 'B 运行'],
             ['run_c', 'manual:other', '手动运行'],
             ['run_d', 'manual:other2', '无目标运行'],
+            ['run_e', 'manual:broken-json', '坏元数据运行'],
           ] as const) {
             db.prepare(
               `INSERT INTO runs (
@@ -125,6 +131,10 @@ describe('apps/server SQLite DB & migrations', () => {
             `INSERT INTO run_context (run_id, key, value_json, updated_at)
              VALUES ('run_d', 'task_meta', ?, ?)`,
           ).run(JSON.stringify({ goal_id: 'gol_missing' }), nowIso);
+          db.prepare(
+            `INSERT INTO run_context (run_id, key, value_json, updated_at)
+             VALUES ('run_e', 'task_meta', '{not-json', ?)`,
+          ).run(nowIso);
         });
 
         const migrationSql = readFileSync(join(sourceDir, '0013_watch_routine_links.sql'), 'utf8');
@@ -138,6 +148,7 @@ describe('apps/server SQLite DB & migrations', () => {
         expect(routineLinks).toEqual([
           { id: 'rtn_a', goal_id: 'gol_a' },
           { id: 'rtn_b', goal_id: 'gol_b' },
+          { id: 'rtn_bad_json', goal_id: null },
         ]);
         const runLinks = db
           .prepare('SELECT id, routine_id, goal_id FROM runs ORDER BY id')
@@ -147,6 +158,7 @@ describe('apps/server SQLite DB & migrations', () => {
           { id: 'run_b', routine_id: 'rtn_b', goal_id: 'gol_b' },
           { id: 'run_c', routine_id: null, goal_id: 'gol_a' },
           { id: 'run_d', routine_id: null, goal_id: null },
+          { id: 'run_e', routine_id: null, goal_id: null },
         ]);
         const meta = db
           .prepare("SELECT value FROM system_meta WHERE key = 'schema_version'")

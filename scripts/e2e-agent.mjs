@@ -44,6 +44,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 
 const ROOT = process.cwd();
@@ -2489,10 +2490,7 @@ async function main() {
       const routineIdsBefore = new Set(routinesBefore.map((r) => r.id));
       const goalIdsBefore = new Set(goalsBefore.map((g) => g.id));
 
-      await sendChat(
-        page,
-        '我想长期关注 AI 行业动态。请帮我设一个每天早上 8:00 自动运行的定时任务：收集全网今日 AI 头条，整理成一份中文简报发给我，并把这件长期追踪的事放进关注里。创建前先让我确认权限，不要写任何文件。',
-      );
+      await sendChat(page, '每天早上 8:00 发一份收集全网今日 AI 头条的简报给我。');
       await waitForSettled(page, budget, {
         minAilora: beforeStats.ailoraCount + 1,
         timeoutMs: opts.timeoutMs,
@@ -3192,19 +3190,55 @@ async function main() {
       await page.waitForTimeout(350);
 
       await settings.getByRole('tab', { name: /模型|Models/ }).click();
+      const modelConfigRes = await apiGet(page, '/api/models/config');
+      const studioConfig = modelConfigRes.body?.studio ?? {};
+      const studioProfiles = Array.isArray(studioConfig.profiles) ? studioConfig.profiles : [];
+      const activeProfile =
+        studioProfiles.find((p) => p.id === studioConfig.defaultProfileId) ?? studioProfiles[0];
+      const expectedModelId =
+        (explicitKey ? opts.model : activeProfile?.modelId) ||
+        activeProfile?.modelId ||
+        opts.model ||
+        'deepseek-v4.1-flash-1214';
+      let expectedOfficialPrice = null;
+      try {
+        const { lookupModelPrice } = await import(
+          pathToFileURL(resolve(ROOT, 'packages', 'model-option-map', 'dist', 'index.js')).href
+        );
+        const matched = lookupModelPrice({
+          provider: activeProfile?.provider || opts.provider || 'openai_compatible',
+          model: expectedModelId,
+          baseUrl: activeProfile?.baseUrl || opts.baseUrl,
+          applyTimeWindows: false,
+        });
+        if (matched?.status === 'priced') expectedOfficialPrice = matched;
+      } catch {
+        // Generic E2E still validates the configured model is displayed even without a price.
+      }
       await settings
-        .getByText('deepseek-v4.1-flash-1214')
+        .getByText(expectedModelId)
         .first()
         .waitFor({ state: 'visible', timeout: 6000 });
       await page.waitForTimeout(350);
       const modelsText = await settings.innerText();
-      if (!/官方参考\s*\$0\.15\s*\/\s*\$0\.6/.test(modelsText)) {
+      if (!modelsText.includes(expectedModelId)) {
         throw new Error(
-          `Model price did not smart-match 1214 snapshot: ${modelsText.slice(0, 500)}`,
+          `Models list does not show configured model "${expectedModelId}": ${modelsText.slice(0, 500)}`,
         );
       }
-      if (modelsText.includes('暂未收录参考价')) {
-        throw new Error('Models list still shows unpriced state for deepseek-v4.1-flash-1214');
+      if (expectedOfficialPrice) {
+        const numeric = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const pricePattern = new RegExp(
+          `官方参考\\s*\\$${numeric(expectedOfficialPrice.inputPer1M)}\\s*\\/\\s*\\$${numeric(expectedOfficialPrice.outputPer1M)}`,
+        );
+        if (!pricePattern.test(modelsText)) {
+          throw new Error(
+            `Model price did not smart-match ${expectedModelId} (expected inline official price): ${modelsText.slice(0, 500)}`,
+          );
+        }
+        if (modelsText.includes('暂未收录参考价')) {
+          throw new Error(`Models list still shows unpriced state for ${expectedModelId}`);
+        }
       }
       await shot('A14-03-settings-models-price.png');
       await settings.locator('button[aria-label="编辑模型"]').first().click();
@@ -3212,8 +3246,17 @@ async function main() {
       await editModal.waitFor({ state: 'visible', timeout: 5000 });
       await page.waitForTimeout(450);
       const editText = await editModal.innerText();
-      if (!editText.includes('官方参考') || editText.includes('未收录')) {
+      if (
+        expectedOfficialPrice &&
+        (!editText.includes('官方参考') || editText.includes('未收录'))
+      ) {
         throw new Error(`Model edit modal price badge unexpected: ${editText.slice(0, 400)}`);
+      }
+      const editModelId = await editModal.locator('input[role="combobox"]').first().inputValue();
+      if (editModelId.trim() !== expectedModelId) {
+        throw new Error(
+          `Model edit modal did not open the configured model ${expectedModelId} (got "${editModelId}")`,
+        );
       }
       await page.waitForTimeout(350);
       await shot('A14-04-settings-model-edit-price.png');

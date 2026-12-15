@@ -23,13 +23,22 @@ WHERE goal_id IS NULL;
 
 -- 2. Backfill routines.goal_id from legacy config_json.goal_id when the goal exists.
 UPDATE routines
-SET goal_id = CAST(json_extract(config_json, '$.goal_id') AS TEXT)
+SET goal_id = CASE
+  WHEN json_valid(config_json) = 1
+  THEN CAST(json_extract(config_json, '$.goal_id') AS TEXT)
+END
 WHERE goal_id IS NULL
-  AND json_extract(config_json, '$.goal_id') IS NOT NULL
+  AND CASE
+    WHEN json_valid(config_json) = 1
+    THEN json_extract(config_json, '$.goal_id')
+  END IS NOT NULL
   AND EXISTS (
     SELECT 1
     FROM goals g
-    WHERE g.id = CAST(json_extract(routines.config_json, '$.goal_id') AS TEXT)
+    WHERE g.id = CASE
+      WHEN json_valid(routines.config_json) = 1
+      THEN CAST(json_extract(routines.config_json, '$.goal_id') AS TEXT)
+    END
   );
 
 -- 3. Backfill runs.routine_id from routine idempotency keys (`routine:<routine-id>:...`).
@@ -50,15 +59,24 @@ UPDATE runs
 SET goal_id = COALESCE(
   (SELECT r.goal_id FROM routines r WHERE r.id = runs.routine_id),
   (
-    SELECT CAST(json_extract(rc.value_json, '$.goal_id') AS TEXT)
+    SELECT CASE
+      WHEN json_valid(rc.value_json) = 1
+      THEN CAST(json_extract(rc.value_json, '$.goal_id') AS TEXT)
+    END
     FROM run_context rc
     WHERE rc.run_id = runs.id
       AND rc.key = 'task_meta'
-      AND json_extract(rc.value_json, '$.goal_id') IS NOT NULL
+      AND CASE
+        WHEN json_valid(rc.value_json) = 1
+        THEN json_extract(rc.value_json, '$.goal_id')
+      END IS NOT NULL
       AND EXISTS (
         SELECT 1
         FROM goals g
-        WHERE g.id = CAST(json_extract(rc.value_json, '$.goal_id') AS TEXT)
+        WHERE g.id = CASE
+          WHEN json_valid(rc.value_json) = 1
+          THEN CAST(json_extract(rc.value_json, '$.goal_id') AS TEXT)
+        END
       )
     LIMIT 1
   )

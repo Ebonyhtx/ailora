@@ -25,9 +25,13 @@ export const RoutineConfigSchema = z
 export type RoutineConfig = z.infer<typeof RoutineConfigSchema>;
 
 export function parseRoutineConfig(configJson: string): RoutineConfig {
-  const raw = safeJsonParse<Record<string, unknown>>(configJson);
-  const parsed = RoutineConfigSchema.safeParse(raw);
-  return parsed.success ? parsed.data : RoutineConfigSchema.parse({});
+  try {
+    const raw = safeJsonParse<Record<string, unknown>>(configJson);
+    const parsed = RoutineConfigSchema.safeParse(raw);
+    return parsed.success ? parsed.data : RoutineConfigSchema.parse({});
+  } catch {
+    return RoutineConfigSchema.parse({});
+  }
 }
 
 export interface RoutineRow {

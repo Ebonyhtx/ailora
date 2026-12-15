@@ -1723,10 +1723,39 @@ export class BuiltInRunWorker {
     }> = [];
     let totalChars = 0;
     const textLike = (mime: string, title: string) => isTextDeliverableForAcceptance(mime, title);
-    const deliveryGroupEvidence =
-      artifacts.length > 1
-        ? `Delivered together in one delivery group with ${artifacts.length} deliverables from this run.`
-        : "Delivered as this run's single deliverable.";
+    // Derive delivery-group facts from the same ledger that postRunReplyToThread uses. Board
+    // preview entries are excluded from the delivery group, and child runs never post their own
+    // group (the root run bundles the tree), so do not invent a group claim for those cases.
+    const runRow = this.db.prepare('SELECT parent_run_id FROM runs WHERE id = ?').get(runId) as
+      { parent_run_id: string | null } | undefined;
+    const isRootRun = !runRow?.parent_run_id;
+    const deliveryLedger = this.loadRunDeliveryLedger(runId, true);
+    const deliveryRowIds = new Set(deliveryLedger.deliveryRows.map((row) => row.id));
+    const boardTitleByEntryId = new Map(
+      deliveryLedger.boardRows
+        .filter((b) => typeof b.entry_library_item_id === 'string' && b.entry_library_item_id)
+        .map((b) => [b.entry_library_item_id as string, b.title] as const),
+    );
+    const deliveryGroupSize = deliveryLedger.deliveryRows.length;
+    const collectionEvidenceForItem = (
+      libraryItemId: string | undefined,
+      title: string,
+    ): string => {
+      if (!libraryItemId) {
+        return 'Collection: not clearly published (file present in run workspace only).';
+      }
+      const base = `Collection: stored and visible as "${title}".`;
+      const boardTitle = boardTitleByEntryId.get(libraryItemId);
+      if (boardTitle) {
+        return `${base} Shown as an app preview for "${boardTitle}".`;
+      }
+      if (isRootRun && deliveryRowIds.has(libraryItemId) && deliveryGroupSize > 0) {
+        return deliveryGroupSize > 1
+          ? `${base} Host delivery: grouped with ${deliveryGroupSize - 1} other Collection deliverables in one delivery group.`
+          : `${base} Host delivery: shown as the run's single delivery-group card.`;
+      }
+      return base;
+    };
     const pushExcerpt = (title: string, raw: string, evidence?: string) => {
       if (out.length >= 4 || totalChars >= 24_000) return;
       const text = raw.trim();
@@ -1789,7 +1818,7 @@ export class BuiltInRunWorker {
             text,
             artifact.mimeType,
             artifact.artifactKind,
-            `Collection: stored and visible as "${row?.title ?? artifact.title}". ${deliveryGroupEvidence}`,
+            collectionEvidenceForItem(artifact.libraryItemId, row?.title ?? artifact.title),
           );
         }
         continue;
@@ -1805,7 +1834,7 @@ export class BuiltInRunWorker {
           text,
           artifact.mimeType,
           artifact.artifactKind,
-          `Collection: not clearly published (file present in run workspace only). ${deliveryGroupEvidence}`,
+          collectionEvidenceForItem(undefined, artifact.title),
         );
       }
     }
@@ -1818,12 +1847,17 @@ export class BuiltInRunWorker {
              UNION ALL
              SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
            )
-           SELECT li.title, li.mime_type, li.storage_path
+           SELECT li.id, li.title, li.mime_type, li.storage_path
            FROM library_items li
            WHERE li.source_run_id IN (SELECT id FROM run_tree) AND li.deleted_at IS NULL
            ORDER BY li.created_at DESC LIMIT 6`,
         )
-        .all(runId) as Array<{ title: string; mime_type: string; storage_path: string }>;
+        .all(runId) as Array<{
+        id: string;
+        title: string;
+        mime_type: string;
+        storage_path: string;
+      }>;
       const seenTitles = new Set<string>();
       for (const row of rows) {
         if (!textLike(row.mime_type, row.title)) continue;
@@ -1831,11 +1865,7 @@ export class BuiltInRunWorker {
         seenTitles.add(row.title);
         const text = readStorage(row.storage_path);
         if (text) {
-          pushExcerpt(
-            row.title,
-            text,
-            `Collection: stored and visible as "${row.title}". ${deliveryGroupEvidence}`,
-          );
+          pushExcerpt(row.title, text, collectionEvidenceForItem(row.id, row.title));
         }
       }
     }
@@ -1897,14 +1927,7 @@ export class BuiltInRunWorker {
     return Boolean(row);
   }
 
-  private postRunReplyToThread(
-    threadId: string,
-    runId: string,
-    text: string,
-    nowIso = new Date().toISOString(),
-    options: { readonly includeDeliverables?: boolean | undefined } = {},
-  ): void {
-    const includeDeliverables = options.includeDeliverables !== false;
+  private loadRunDeliveryLedger(runId: string, includeDeliverables: boolean) {
     const libRowsAll = this.db
       .prepare(
         `WITH RECURSIVE run_tree(id) AS (
@@ -1955,7 +1978,8 @@ export class BuiltInRunWorker {
                AND (
                  (li.deleted_at IS NULL AND li.source_run_id IN (SELECT id FROM run_tree))
                  OR b.source_run_id IN (SELECT id FROM run_tree)
-                 OR json_extract(b.config_json, '$.source_run_id') IN (SELECT id FROM run_tree)
+                 OR (CASE WHEN json_valid(b.config_json) = 1
+                          THEN json_extract(b.config_json, '$.source_run_id') END) IN (SELECT id FROM run_tree)
                )
              ORDER BY b.updated_at ASC`,
           )
@@ -1973,6 +1997,21 @@ export class BuiltInRunWorker {
         .map((b) => b.entry_library_item_id)
         .filter((v): v is string => typeof v === 'string' && v.length > 0),
     );
+    const deliveryRows = includeDeliverables
+      ? libRows.filter((li) => !boardEntryLibIds.has(li.id))
+      : [];
+    return { libRows, boardRows, boardEntryLibIds, deliveryRows };
+  }
+
+  private postRunReplyToThread(
+    threadId: string,
+    runId: string,
+    text: string,
+    nowIso = new Date().toISOString(),
+    options: { readonly includeDeliverables?: boolean | undefined } = {},
+  ): void {
+    const includeDeliverables = options.includeDeliverables !== false;
+    const { boardRows, deliveryRows } = this.loadRunDeliveryLedger(runId, includeDeliverables);
     const runIntentRows = this.db
       .prepare(
         `WITH RECURSIVE run_tree(id) AS (
@@ -2010,9 +2049,6 @@ export class BuiltInRunWorker {
         ...(summary ? { summary } : {}),
       };
     });
-    const deliveryRows = includeDeliverables
-      ? libRows.filter((li) => !boardEntryLibIds.has(li.id))
-      : [];
     const attachments = deliveryRows.map((li) => ({
       library_item_id: li.id,
       title: li.title,
