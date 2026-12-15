@@ -439,7 +439,7 @@ export function startAiloraServer(
                 {
                   use_case: 'capability_sandbox_command',
                   risk_tier: 'medium',
-                  impact_summary: `Run sandbox command: ${command.slice(0, 140)}`,
+                  impact_summary: `在隔离沙箱中运行命令：${command.slice(0, 140)}`,
                   script_preview: command.slice(0, 800),
                   actor: 'interaction:capability-bridge',
                 },
@@ -556,10 +556,16 @@ export function startAiloraServer(
   pingInterval.unref?.();
 
   const routineInterval = setInterval(() => {
-    const ticks = scheduler.tickDueRoutines({ threadId: 'thread_main' });
-    if (ticks.length > 0) {
-      wsHub.flushPendingEvents();
-      triggerRunDrain();
+    try {
+      const ticks = scheduler.tickDueRoutines({ threadId: 'thread_main' });
+      if (ticks.length > 0) {
+        wsHub.flushPendingEvents();
+        triggerRunDrain();
+      }
+    } catch (err) {
+      // Never let a single malformed/dangling routine row take down the server; the data
+      // integrity fix is enforced at thread deletion and backup restore, this is defense-in-depth.
+      logger.warn({ err }, 'scheduler.tick_failed');
     }
   }, 2_000);
   routineInterval.unref?.();

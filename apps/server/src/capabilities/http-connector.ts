@@ -125,7 +125,7 @@ export class HostHttpConnector {
         ...(req.routineId ? { routine_id: req.routineId } : {}),
         ...(req.permissionMode ? { permission_mode: req.permissionMode } : {}),
         risk_tier: 'medium',
-        impact_summary: `Send ${method} request to ${parsedUrl.hostname} (${req.useCase})`,
+        impact_summary: `向 ${parsedUrl.hostname} 发送 ${method} 请求（${req.useCase}）`,
         actor: 'capabilities:http-connector',
       });
     }

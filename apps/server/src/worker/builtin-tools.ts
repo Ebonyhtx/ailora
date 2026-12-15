@@ -2372,7 +2372,9 @@ export function createBuiltinWorkerTools(
           engine: res.engine,
           truncated: res.truncated,
           files_searched: res.files_searched,
-          hits: res.hits.slice(0, 80),
+          // Keep only the single rendered `output` projection: duplicating a structured
+          // `hits` array on top of `output` doubled tool-result tokens and broke warm
+          // prompt-cache budgets for long runs.
           output: budgeted.text,
           ...(budgeted.spillRelPath ? { spill_path: budgeted.spillRelPath } : {}),
         };
@@ -2435,7 +2437,7 @@ export function createBuiltinWorkerTools(
               ...(ctx.routineId ? { routine_id: ctx.routineId } : {}),
               ...(ctx.permissionMode ? { permission_mode: ctx.permissionMode } : {}),
               risk_tier: 'medium',
-              impact_summary: `Run shell command in isolated task workspace: ${command.slice(0, 140)}`,
+              impact_summary: `在隔离的任务工作区运行命令：${command.slice(0, 140)}`,
               script_preview: command.slice(0, 800),
               actor: 'worker:builtin',
             },
@@ -2529,7 +2531,7 @@ export function createBuiltinWorkerTools(
             ...(ctx.routineId ? { routine_id: ctx.routineId } : {}),
             ...(ctx.permissionMode ? { permission_mode: ctx.permissionMode } : {}),
             risk_tier: 'medium',
-            impact_summary: `Start persistent sandbox shell job: ${(command || 'interactive shell').slice(0, 140)}`,
+            impact_summary: `启动持续运行的终端任务：${(command || '交互终端').slice(0, 140)}`,
             script_preview: command.slice(0, 700),
             actor: 'worker:builtin',
           });
@@ -2892,7 +2894,7 @@ export function createBuiltinWorkerTools(
           use_case: 'worker_package_install',
           command: cmd,
           timeoutMs: timeout_sec * 1000,
-          impactSummary: `Install project dependencies with ${pm}`,
+          impactSummary: `安装项目依赖（${pm}）`,
           stepName: `安装依赖（${pm}）`,
           ...(approval_id ? { approval_id } : {}),
           env_safe: {
@@ -2981,7 +2983,7 @@ export function createBuiltinWorkerTools(
           use_case: 'worker_test_run',
           command: fullCmd,
           timeoutMs: timeout_sec * 1000,
-          impactSummary: `Run project tests: ${cmd.slice(0, 140)}`,
+          impactSummary: `运行项目测试：${cmd.slice(0, 140)}`,
           stepName: `运行测试：${tc.package_manager}`,
           ...(approval_id ? { approval_id } : {}),
           env_safe: { CI: '1' },
@@ -3048,7 +3050,7 @@ export function createBuiltinWorkerTools(
           use_case: 'worker_build_run',
           command: fullCmd,
           timeoutMs: timeout_sec * 1000,
-          impactSummary: `Run project build: ${cmd}`,
+          impactSummary: `运行项目构建：${cmd}`,
           stepName: `构建项目：${tc.package_manager}`,
           ...(approval_id ? { approval_id } : {}),
           env_safe: { CI: '1' },
@@ -3074,7 +3076,7 @@ export function createBuiltinWorkerTools(
             connector: 'http',
             destination: host,
             use_case: 'worker_web_fetch',
-            impact_summary: `Read webpage ${host}`,
+            impact_summary: `读取网页 ${host}`,
             risk_tier: 'low',
           });
           if (suspended) return suspended;
@@ -3136,7 +3138,7 @@ export function createBuiltinWorkerTools(
             connector: 'http',
             destination: 'html.duckduckgo.com',
             use_case: 'worker_web_search',
-            impact_summary: 'Search public web results',
+            impact_summary: '搜索公开网页',
             risk_tier: 'low',
           });
           if (suspended) return suspended;

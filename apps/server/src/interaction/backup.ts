@@ -695,6 +695,19 @@ export function planAndRestoreBackup(
       );
     }
 
+    const threadExists = (threadId: string): boolean =>
+      Boolean(db.prepare('SELECT 1 FROM threads WHERE id = ?').get(threadId));
+    const fallbackThreadId = threadExists('thread_main')
+      ? 'thread_main'
+      : ((
+          db.prepare('SELECT id FROM threads ORDER BY created_at ASC LIMIT 1').get() as
+            { id: string } | undefined
+        )?.id ?? 'thread_main');
+    const resolveRestoredThreadId = (raw: unknown): string => {
+      const candidate = typeof raw === 'string' ? raw.trim() : '';
+      return candidate && threadExists(candidate) ? candidate : fallbackThreadId;
+    };
+
     for (const m of messages) {
       const msgId = String(m['id']);
       const threadId = String(m['thread_id'] ?? 'thread_main');
@@ -800,15 +813,19 @@ export function planAndRestoreBackup(
 
     for (const g of goals) {
       db.prepare(
-        `INSERT INTO goals (id, kind, parent_id, title, subtitle, routine_id, status, created_at, updated_at)
-         VALUES (?, ?, NULL, ?, ?, NULL, ?, ?, ?)
+        `INSERT INTO goals (
+           id, kind, parent_id, title, subtitle, notes_md, routine_id, status, thread_id, created_at, updated_at
+         )
+         VALUES (?, ?, NULL, ?, ?, ?, NULL, ?, ?, ?, ?)
          ON CONFLICT(id) DO NOTHING`,
       ).run(
         String(g['id']),
         String(g['kind'] ?? 'goal'),
         String(g['title']),
         (g['subtitle'] as string | null) ?? null,
+        (g['notes_md'] as string | null) ?? null,
         String(g['status'] ?? 'active'),
+        resolveRestoredThreadId(g['thread_id']),
         String(g['created_at'] ?? nowIso),
         String(g['updated_at'] ?? nowIso),
       );
@@ -872,20 +889,91 @@ export function planAndRestoreBackup(
     }
 
     for (const r of routines) {
+      const rawConfigJson = String(r['config_json'] ?? '{}');
+      let configObj: Record<string, unknown> | null = null;
+      try {
+        const parsed = JSON.parse(rawConfigJson) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          configObj = parsed as Record<string, unknown>;
+        }
+      } catch {
+        configObj = null;
+      }
+      const configTargetThreadId =
+        configObj && typeof configObj['target_thread_id'] === 'string'
+          ? configObj['target_thread_id'].trim()
+          : '';
+      const resolvedThreadId =
+        configTargetThreadId && threadExists(configTargetThreadId)
+          ? configTargetThreadId
+          : resolveRestoredThreadId(r['thread_id']);
+      if (configObj && (configTargetThreadId || 'target_thread_id' in configObj)) {
+        configObj['target_thread_id'] = resolvedThreadId;
+      }
+      const rawGoalId =
+        typeof r['goal_id'] === 'string'
+          ? r['goal_id']
+          : configObj && typeof configObj['goal_id'] === 'string'
+            ? configObj['goal_id']
+            : null;
+      const candidateGoal = rawGoalId
+        ? (db.prepare('SELECT id, thread_id FROM goals WHERE id = ?').get(rawGoalId) as
+            { id: string; thread_id: string } | undefined)
+        : undefined;
+      const goalId =
+        candidateGoal && candidateGoal.thread_id === resolvedThreadId ? candidateGoal.id : null;
+      if (configObj) {
+        if (goalId) configObj['goal_id'] = goalId;
+        else delete configObj['goal_id'];
+      }
+      const normalizedConfigJson = configObj ? JSON.stringify(configObj) : rawConfigJson;
       db.prepare(
-        `INSERT INTO routines (id, title, cron_expr, sop_id, config_json, misfire_policy, enabled, next_run_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO routines (
+           id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
+           next_run_at, thread_id, goal_id, created_at
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO NOTHING`,
       ).run(
         String(r['id']),
         String(r['title'] ?? 'Restored Routine'),
         String(r['cron_expr'] ?? '0 8 * * *'),
         String(r['sop_id'] ?? 'sop.digest.daily'),
-        String(r['config_json'] ?? '{}'),
+        normalizedConfigJson,
         String(r['misfire_policy'] ?? 'run_once'),
         Number(r['enabled'] ?? 1),
         String(r['next_run_at'] ?? nowIso),
+        resolvedThreadId,
+        goalId,
         String(r['created_at'] ?? nowIso),
+      );
+    }
+
+    // Restore legacy single-routine pointers only when both sides exist in this restore scope.
+    for (const g of goals) {
+      const routineId = typeof g['routine_id'] === 'string' ? g['routine_id'] : null;
+      if (!routineId) continue;
+      if (db.prepare('SELECT 1 FROM routines WHERE id = ?').get(routineId)) {
+        db.prepare('UPDATE goals SET routine_id = ? WHERE id = ? AND routine_id IS NULL').run(
+          routineId,
+          String(g['id']),
+        );
+      }
+    }
+
+    // Restore subgoal parent links in a second pass so snapshot order never matters.
+    for (const g of goals) {
+      const parentId = typeof g['parent_id'] === 'string' ? g['parent_id'] : null;
+      const goalId = String(g['id']);
+      if (!parentId || parentId === goalId) continue;
+      const parent = db.prepare('SELECT id, thread_id FROM goals WHERE id = ?').get(parentId) as
+        { id: string; thread_id: string } | undefined;
+      const child = db.prepare('SELECT thread_id FROM goals WHERE id = ?').get(goalId) as
+        { thread_id: string } | undefined;
+      if (!parent || !child || parent.thread_id !== child.thread_id) continue;
+      db.prepare('UPDATE goals SET parent_id = ? WHERE id = ? AND parent_id IS NULL').run(
+        parentId,
+        goalId,
       );
     }
 

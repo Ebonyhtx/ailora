@@ -4,6 +4,7 @@ import {
   PRICING_CATALOG_CHECKED_AT,
   estimateCatalogCostUsd,
   lookupModelPrice,
+  modelKeyCandidates,
   normalizeModelKey,
 } from '../index.js';
 
@@ -78,6 +79,82 @@ describe('@ailora/model-option-map built-in official pricing catalog', () => {
     });
     expect(peak.inputPer1M).toBeCloseTo(0.3, 5);
     expect(offPeak.inputPer1M).toBeCloseTo(0.15, 5);
+  });
+
+  it('matches MMDD snapshot aliases, namespaced IDs, and provider hints without mispricing unknown models', () => {
+    const offPeak = '2026-12-19T02:00:00.000Z';
+    const peak = '2026-12-16T02:00:00.000Z';
+    expect(modelKeyCandidates('deepseek-v4.1-flash-1214')).toContain('deepseek-v4-1-flash');
+    const lookup = lookupModelPrice({
+      provider: 'openai_compatible',
+      model: 'deepseek-v4.1-flash-1214',
+      timestamp: offPeak,
+    });
+    expect(lookup.status).toBe('priced');
+    expect(lookup.ruleId).toBe('deepseek-flash');
+    expect(lookup.inputPer1M).toBeCloseTo(0.15, 5);
+    expect(lookup.outputPer1M).toBeCloseTo(0.6, 5);
+    expect(lookup.cacheReadPer1M).toBeCloseTo(0.003, 5);
+
+    const peakLookup = lookupModelPrice({
+      provider: 'openai_compatible',
+      model: 'deepseek-v4.1-flash-1214',
+      timestamp: peak,
+    });
+    expect(peakLookup.inputPer1M).toBeCloseTo(0.3, 5);
+    expect(peakLookup.outputPer1M).toBeCloseTo(1.2, 5);
+    const reference = lookupModelPrice({
+      provider: 'openai_compatible',
+      model: 'deepseek-v4.1-flash-1214',
+      timestamp: peak,
+      applyTimeWindows: false,
+    });
+    expect(reference.inputPer1M).toBeCloseTo(0.15, 5);
+
+    for (const model of [
+      'deepseek-v4.1-flash-1017',
+      'deepseek/deepseek-v4.1-flash-1214',
+      'openrouter/deepseek/deepseek-v4.1-flash-1214',
+    ]) {
+      expect(
+        lookupModelPrice({ provider: 'openai_compatible', model, timestamp: offPeak }).ruleId,
+      ).toBe('deepseek-flash');
+    }
+    expect(
+      lookupModelPrice({
+        provider: 'openai_compatible',
+        model: 'deepseek-v4.1-flash-1214',
+        templateId: 'deepseek',
+        timestamp: offPeak,
+      }).status,
+    ).toBe('priced');
+
+    expect(
+      lookupModelPrice({
+        provider: 'openai_compatible',
+        model: 'deepseek-mystery-9',
+        timestamp: offPeak,
+      }).status,
+    ).toBe('unknown');
+    expect(
+      lookupModelPrice({
+        provider: 'openai_compatible',
+        model: 'mystery-model-9',
+        timestamp: offPeak,
+      }).status,
+    ).toBe('unknown');
+
+    const estimate = estimateCatalogCostUsd({
+      provider: 'openai_compatible',
+      model: 'deepseek-v4.1-flash-1214',
+      inputTokens: 1_000_000,
+      outputTokens: 100_000,
+      cacheReadTokens: 200_000,
+      timestamp: offPeak,
+    });
+    // 800k uncached*0.15 + 200k cached*0.003 + 100k output*0.6 per 1M
+    expect(estimate.status).toBe('priced');
+    expect(estimate.costUsd).toBeCloseTo(0.1806, 5);
   });
 
   it('marks local/free providers and returns explicit unknown fallback for unlisted models', () => {

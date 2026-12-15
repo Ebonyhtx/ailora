@@ -416,8 +416,14 @@ export function ModelEditModal({
   const officialPrice = useMemo(() => {
     const clean = modelId.trim();
     if (!clean) return null;
-    return lookupModelPrice({ provider: providerKind, model: clean });
-  }, [modelId, providerKind]);
+    return lookupModelPrice({
+      provider: providerKind,
+      model: clean,
+      templateId,
+      baseUrl,
+      applyTimeWindows: false,
+    });
+  }, [baseUrl, modelId, providerKind, templateId]);
   const formatUsd = (value: number) =>
     `$${new Intl.NumberFormat(isEn ? 'en-US' : 'zh-CN', { maximumFractionDigits: 4 }).format(value)}`;
   const hasCustomOverride = [
@@ -578,8 +584,8 @@ export function ModelEditModal({
                       ? 'Recognized specification · recommendations filled in automatically'
                       : 'Recognized specification · manual edits preserved'
                     : smartConfig
-                      ? 'Recommended specification · self-identified'
-                      : 'Recommended specification · manual edits kept'
+                      ? '已识别推荐规格 · 已自动补全参数'
+                      : '已识别推荐规格 · 已保留手动调整'
                   : isEn
                     ? smartConfig
                       ? 'Not in catalog · using family defaults; you can adjust below'

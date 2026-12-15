@@ -1258,6 +1258,7 @@ export class ModelGateway {
         inputTokens,
         outputTokens: 0,
         cacheReadTokens: 0,
+        timestamp: new Date().toISOString(),
       });
 
       this.recordUsageRow({
@@ -1741,7 +1742,10 @@ export class ModelGateway {
       return extractThinkBlocks(step.text).estimatedThinkingTokens;
     };
     if (steps.length <= 1) {
-      const costUsd = estimateCostUsd(candidate, totalTokens);
+      const costUsd = estimateCostUsd(candidate, {
+        ...totalTokens,
+        timestamp: new Date().toISOString(),
+      });
       const thinkingTokens =
         totalTokens.reasoningTokens > 0
           ? totalTokens.reasoningTokens
@@ -1778,7 +1782,10 @@ export class ModelGateway {
     const perStepLatency = Math.max(1, Math.round(params.latencyMs / steps.length));
     for (const step of steps) {
       const tokens = normalizeUsage(step.usage);
-      const costUsd = estimateCostUsd(candidate, tokens);
+      const costUsd = estimateCostUsd(candidate, {
+        ...tokens,
+        timestamp: new Date().toISOString(),
+      });
       const thinkingTokens =
         tokens.reasoningTokens > 0 ? tokens.reasoningTokens : thinkingFallback(step);
       totalCost += costUsd;

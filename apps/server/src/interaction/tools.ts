@@ -13,7 +13,9 @@ import {
 import { isWebFetchAllowed } from '../approval/index.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import {
-  RoutineScheduler,
+  createRoutineWithWatchGoal,
+  describeCronScheduleZh,
+  linkRoutineToGoal,
   projectRunFootprint,
   type RunRow,
   type RunStore,
@@ -54,8 +56,17 @@ export type RunControlFn = (input: {
   readonly action: 'pause' | 'resume';
 }) => RunControlResult | Promise<RunControlResult>;
 
-function deriveDelegatedTitle(goal: string): string {
+export function deriveDelegatedTitle(goal: string): string {
   let text = goal.split(/\n|[。！？!?]/)[0]?.trim() ?? goal;
+  // Strip machine identifiers and ID-only parentheticals so task titles stay human-readable.
+  text = text.replace(
+    /[（(][^（）()]*(?:\b(?:brd|lib|gol|rtn|run|msg|clm|req|crd)_[A-Za-z0-9_-]+)[^（）()]*[）)]/g,
+    '',
+  );
+  text = text
+    .replace(/\b(?:brd|lib|gol|rtn|run|msg|clm|req|crd)_[A-Za-z0-9_-]+\b/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
   text = text.replace(/^[#>*\-\s]+/, '');
   text = text.replace(
     /^(?:请|麻烦|帮我|替我|给我|你)?\s*(?:先|再)?\s*(?:写|撰写|起草|生成|创建|新建|做|整理|准备|输出|完成)\s*(?:一篇|一份|一个)?\s*/,
@@ -342,7 +353,6 @@ function latestUserMessageText(db: DatabaseSync, threadId: string): string {
 export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolSet {
   let emittedQuestionCardInTurn = false;
   let lastQuestionTitle = '';
-  const scheduler = new RoutineScheduler(ctx.db, ctx.runStore);
 
   const resolveUserTimezone = (): string => {
     const row = ctx.db.prepare('SELECT timezone FROM user_state WHERE id = 1').get() as
@@ -1798,16 +1808,39 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     manage_watch: tool({
       description:
-        'Create, update, add sub-goals, complete, or reopen ongoing Watch (关注) goals cleanly so they appear in Watch immediately without creating HTML files.',
+        'Create, update, add sub-goals, complete, or reopen ongoing Watch (关注) goals cleanly so they appear in Watch immediately without creating HTML files. Pass `routine_id` to attach an existing commitment in the same conversation to the goal (or to a new/updated goal).',
       inputSchema: z.object({
         action: z.enum(['create', 'add_subgoal', 'update', 'complete', 'reopen']).default('create'),
         goal_id: z.string().min(1).optional(),
         parent_id: z.string().min(1).optional(),
+        routine_id: z.string().min(1).optional(),
         title: z.string().min(1).max(160).optional(),
         subtitle: z.string().max(300).nullable().optional(),
       }),
-      execute: async ({ action, goal_id, parent_id, title, subtitle }) => {
+      execute: async ({ action, goal_id, parent_id, routine_id, title, subtitle }) => {
         const nowIso = new Date().toISOString();
+        if (routine_id) {
+          const ownedRoutine = ctx.db
+            .prepare('SELECT id FROM routines WHERE id = ? AND thread_id = ?')
+            .get(routine_id, ctx.threadId);
+          if (!ownedRoutine) {
+            return {
+              ok: false,
+              error: 'Target commitment was not found in this conversation.',
+            };
+          }
+        }
+        const attachRoutine = (goalId: string): void => {
+          if (!routine_id) return;
+          const linked = linkRoutineToGoal(ctx.db, {
+            routineId: routine_id,
+            goalId,
+            threadId: ctx.threadId,
+            nowIso,
+          });
+          if (!linked.ok) throw new Error(linked.error);
+        };
+
         if (action === 'create' || action === 'add_subgoal') {
           const cleanTitle = title?.trim();
           if (!cleanTitle) {
@@ -1833,16 +1866,23 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               .get(cleanTitle, ctx.threadId) as
               { id: string; title: string; subtitle: string | null; status: string } | undefined;
             if (existing) {
-              if (subtitle !== undefined) {
+              if (subtitle !== undefined || routine_id) {
                 withImmediateTx(ctx.db, () => {
-                  ctx.db
-                    .prepare('UPDATE goals SET subtitle = ?, updated_at = ? WHERE id = ?')
-                    .run(subtitle?.trim() || null, nowIso, existing.id);
+                  if (subtitle !== undefined) {
+                    ctx.db
+                      .prepare('UPDATE goals SET subtitle = ?, updated_at = ? WHERE id = ?')
+                      .run(subtitle?.trim() || null, nowIso, existing.id);
+                  }
+                  attachRoutine(existing.id);
                   appendEventLog(ctx.db, {
                     eventType: 'goal.updated',
                     entityType: 'goal',
                     entityId: existing.id,
-                    payload: { goal_id: existing.id, title: cleanTitle },
+                    payload: {
+                      goal_id: existing.id,
+                      title: cleanTitle,
+                      ...(routine_id ? { routine_id } : {}),
+                    },
                     createdAt: nowIso,
                   });
                 });
@@ -1854,6 +1894,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                 goal_id: existing.id,
                 title: cleanTitle,
                 updated_existing: true,
+                ...(routine_id ? { routine_id } : {}),
               };
             }
           }
@@ -1874,11 +1915,17 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                 nowIso,
                 nowIso,
               );
+            attachRoutine(newId);
             appendEventLog(ctx.db, {
               eventType: 'goal.updated',
               entityType: 'goal',
               entityId: newId,
-              payload: { goal_id: newId, title: cleanTitle, parent_id: resolvedParent },
+              payload: {
+                goal_id: newId,
+                title: cleanTitle,
+                parent_id: resolvedParent,
+                ...(routine_id ? { routine_id } : {}),
+              },
               createdAt: nowIso,
             });
           });
@@ -1889,7 +1936,13 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           });
           ctx.onDeskStateChanged?.();
           ctx.flushEvents();
-          return { ok: true, goal_id: newId, title: cleanTitle, status: 'active' };
+          return {
+            ok: true,
+            goal_id: newId,
+            title: cleanTitle,
+            status: 'active',
+            ...(routine_id ? { routine_id } : {}),
+          };
         }
 
         const target = goal_id
@@ -1925,11 +1978,16 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               .prepare('UPDATE goals SET status = ?, updated_at = ? WHERE id = ?')
               .run(nextStatus, nowIso, target.id);
           }
+          attachRoutine(target.id);
           appendEventLog(ctx.db, {
             eventType: 'goal.updated',
             entityType: 'goal',
             entityId: target.id,
-            payload: { goal_id: target.id, status: nextStatus },
+            payload: {
+              goal_id: target.id,
+              status: nextStatus,
+              ...(routine_id ? { routine_id } : {}),
+            },
             createdAt: nowIso,
           });
         });
@@ -1940,13 +1998,18 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         });
         ctx.onDeskStateChanged?.();
         ctx.flushEvents();
-        return { ok: true, goal_id: target.id, status: nextStatus ?? 'active' };
+        return {
+          ok: true,
+          goal_id: target.id,
+          status: nextStatus ?? 'active',
+          ...(routine_id ? { routine_id } : {}),
+        };
       },
     }),
 
     manage_commitment: tool({
       description:
-        'Create a one-shot timed reminder (e.g. delay_minutes=5), a recurring reminder, or a scheduled general agent task (`kind="agent"`, e.g. periodic web checks, monitoring, report generation) visible under Footprints -> Commitments (约定). Creating a `kind="agent"` task with `permission_mode="auto"` (or omitted) returns `pending_authorization: true` plus a confirmation slip for the user to choose automatic runs or ask-first; never claim it is scheduled until that slip is confirmed. When the user asks to confirm permission at creation time (for example "创建时先让我确认权限" or "创建前先问我"), use `permission_mode="auto"` so this slip is shown instead of creating silently. `permission_mode="ask"` creates immediately as an ask-each-time task and is only for a user who explicitly wants every run to ask later without a creation-time choice. A commitment belongs to a Watch (关注) item only when the user explicitly created it from that goal (pass goal_id); never invent a goal for a reminder. Recurring schedules do not auto-create goals. NEVER create HTML files for reminders.',
+        'Create a one-shot timed reminder (e.g. delay_minutes=5), a recurring reminder, or a scheduled general agent task (`kind="agent"`, e.g. periodic web checks, monitoring, report generation) visible under Footprints -> Commitments (约定). Creating a `kind="agent"` task with `permission_mode="auto"` (or omitted) returns `pending_authorization: true` plus a confirmation slip for the user to choose automatic runs or ask-first; never claim it is scheduled or that its Watch goal exists until that slip is confirmed. When the user asks to confirm permission at creation time (for example "创建时先让我确认权限" or "创建前先问我"), use `permission_mode="auto"` so this slip is shown instead of creating silently. `permission_mode="ask"` creates immediately as an ask-each-time task and is only for a user who explicitly wants every run to ask later without a creation-time choice. Plain reminders and one-shot commitments never auto-create Watch (关注) goals; pass goal_id only when attaching to an existing goal. Recurring `kind="agent"` commitments/tracking tasks create or reuse one Watch goal by default (`track_in_watch` defaults to true; pass false to opt out), with optional `goal_title`/`goal_subtitle`; reuse an existing same-title active goal instead of duplicating it. Pending slips must not create the routine or goal until out-of-band confirmation. NEVER create HTML files for reminders.',
       inputSchema: z.object({
         action: z
           .enum(['create_once', 'create_recurring', 'pause', 'resume'])
@@ -1960,6 +2023,9 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         cron_expr: z.string().min(3).max(64).optional(),
         goal_id: z.string().min(1).optional(),
         routine_id: z.string().min(1).optional(),
+        track_in_watch: z.boolean().optional(),
+        goal_title: z.string().min(1).max(160).optional(),
+        goal_subtitle: z.string().max(300).nullable().optional(),
       }),
       execute: async ({
         action = 'create_once',
@@ -1972,6 +2038,9 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         cron_expr,
         goal_id,
         routine_id,
+        track_in_watch,
+        goal_title,
+        goal_subtitle,
       }) => {
         const nowMs = Date.now();
         const nowIso = new Date(nowMs).toISOString();
@@ -2018,24 +2087,19 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             return { ok: false, error: 'Linked Watch item was not found in this conversation.' };
           }
         }
-        const linkExplicitGoal = (routineId: string): string | undefined => {
-          if (!goal_id) return undefined;
-          withImmediateTx(ctx.db, () => {
-            ctx.db
-              .prepare(
-                'UPDATE goals SET routine_id = ?, updated_at = ? WHERE id = ? AND thread_id = ?',
-              )
-              .run(routineId, nowIso, goal_id, ctx.threadId);
-            appendEventLog(ctx.db, {
-              eventType: 'goal.updated',
-              entityType: 'goal',
-              entityId: goal_id,
-              payload: { goal_id, routine_id: routineId },
-              createdAt: nowIso,
-            });
-          });
-          return goal_id;
-        };
+        const resolvedGoalTitle = goal_title?.trim() || cleanTitle;
+        const trimmedReminder = reminder_text?.trim();
+        const resolvedGoalSubtitle =
+          goal_subtitle !== undefined
+            ? goal_subtitle?.trim() || null
+            : trimmedReminder && trimmedReminder !== cleanTitle
+              ? trimmedReminder.slice(0, 300)
+              : null;
+        // Plain reminders and one-shot commitments never auto-create a goal.
+        // Recurring agent commitments create/reuse a Watch goal by default.
+        const autoTrackGoal =
+          resolvedKind === 'agent' && action === 'create_recurring' && track_in_watch !== false;
+        const willCreatePendingGoal = Boolean(autoTrackGoal && !goal_id);
 
         const emitRoutineSetupCard = (input: {
           readonly mode: 'once' | 'recurring';
@@ -2050,7 +2114,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           const promptText =
             input.mode === 'once'
               ? `到点后由 Ailora 自动办理「${cleanTitle}」吗？`
-              : `按「${input.cron_expr}」自动办理「${cleanTitle}」吗？`;
+              : `按「${describeCronScheduleZh(input.cron_expr)}」自动办理「${cleanTitle}」吗？`;
           const contentPayload = {
             id: msgId,
             card_id: cardId,
@@ -2071,6 +2135,9 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             goal_id: goal_id ?? null,
             time_zone: tz,
             one_shot: input.one_shot,
+            track_in_watch: autoTrackGoal,
+            goal_title: willCreatePendingGoal ? resolvedGoalTitle : null,
+            goal_subtitle: willCreatePendingGoal ? resolvedGoalSubtitle : null,
             ...(input.next_run_at ? { next_run_at: input.next_run_at } : {}),
             ...(input.remind_at ? { remind_at: input.remind_at } : {}),
           };
@@ -2128,7 +2195,11 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             name: 'manage_commitment',
             summary: `待确认约定：${cleanTitle}`,
             ok: true,
-            meta: { one_shot: input.one_shot, pending_authorization: true },
+            meta: {
+              one_shot: input.one_shot,
+              pending_authorization: true,
+              will_create_goal: willCreatePendingGoal,
+            },
           });
           ctx.flushEvents();
           return {
@@ -2139,7 +2210,12 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             title: cleanTitle,
             kind: resolvedKind,
             cron_expr: input.cron_expr,
-            note: 'A confirmation card is waiting for the user to allow automatic runs or ask first before the schedule is created.',
+            goal_id: goal_id ?? null,
+            will_create_goal: willCreatePendingGoal,
+            pending_goal: willCreatePendingGoal
+              ? { title: resolvedGoalTitle, subtitle: resolvedGoalSubtitle }
+              : null,
+            note: 'A confirmation card is waiting for the user to allow automatic runs or ask first before the schedule and its Watch goal are created.',
           };
         };
 
@@ -2155,7 +2231,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               one_shot: true,
             });
           }
-          const created = scheduler.registerRoutine({
+          const createdResult = createRoutineWithWatchGoal(ctx.db, {
             threadId: ctx.threadId,
             title: cleanTitle,
             cronExpr: '@once',
@@ -2163,6 +2239,8 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             misfirePolicy: 'run_once',
             nextRunAtIso: targetIso,
             nowMs,
+            goalId: goal_id ?? null,
+            trackInWatch: false,
             config: {
               kind: resolvedKind,
               permission_mode,
@@ -2171,25 +2249,24 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               target_thread_id: ctx.threadId,
               remind_at: targetIso,
               time_zone: tz,
-              ...(goal_id ? { goal_id } : {}),
             },
           });
-
-          // A commitment only belongs to 关注 when the user created it from that goal.
-          const linkedGoalId = linkExplicitGoal(created.id);
+          if (!createdResult.ok) return { ok: false, error: createdResult.error };
+          const created = createdResult.routine;
 
           ctx.onToolExecuted?.({
             name: 'manage_commitment',
             summary: `立下定时约定：${cleanTitle}`,
             ok: true,
-            meta: { one_shot: true },
+            meta: { one_shot: true, goal_id: createdResult.goalId },
           });
           ctx.onDeskStateChanged?.();
           ctx.flushEvents();
           return {
             ok: true,
             routine_id: created.id,
-            goal_id: linkedGoalId ?? null,
+            goal_id: createdResult.goalId,
+            goal_created: createdResult.goalCreated,
             kind: resolvedKind,
             title: created.title,
             cron_expr: created.cron_expr,
@@ -2215,13 +2292,17 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           });
         }
 
-        const created = scheduler.registerRoutine({
+        const createdResult = createRoutineWithWatchGoal(ctx.db, {
           threadId: ctx.threadId,
           title: cleanTitle,
           cronExpr: expr,
           sopId: resolvedSopId,
           misfirePolicy: 'run_once',
           nowMs,
+          goalId: goal_id ?? null,
+          trackInWatch: autoTrackGoal,
+          goalTitle: resolvedGoalTitle,
+          goalSubtitle: resolvedGoalSubtitle,
           config: {
             kind: resolvedKind,
             permission_mode,
@@ -2229,23 +2310,28 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             intent: intentText,
             target_thread_id: ctx.threadId,
             time_zone: tz,
-            ...(goal_id ? { goal_id } : {}),
           },
         });
-
-        const linkedGoalId = linkExplicitGoal(created.id);
+        if (!createdResult.ok) return { ok: false, error: createdResult.error };
+        const created = createdResult.routine;
 
         ctx.onToolExecuted?.({
           name: 'manage_commitment',
           summary: `立下周期约定：${cleanTitle}`,
           ok: true,
+          meta: {
+            goal_id: createdResult.goalId,
+            goal_created: createdResult.goalCreated,
+            one_shot: false,
+          },
         });
         ctx.onDeskStateChanged?.();
         ctx.flushEvents();
         return {
           ok: true,
           routine_id: created.id,
-          goal_id: linkedGoalId ?? null,
+          goal_id: createdResult.goalId,
+          goal_created: createdResult.goalCreated,
           kind: resolvedKind,
           title: created.title,
           cron_expr: created.cron_expr,

@@ -322,6 +322,27 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       const readRes = (await exec(tools.read!, { path: 'app.html' })) as { content: string };
       expect(readRes.content).toContain('<h1>Hi</h1>');
 
+      // Grep returns one compact rendered projection (no duplicated structured hits array)
+      // so large search results do not double tool-result tokens and break warm cache budgets.
+      const grepRes = (await exec(tools.grep!, {
+        query: 'Hi',
+        scope: 'task',
+        is_regex: false,
+        context_lines: 0,
+        multiline: false,
+        case_sensitive: false,
+        max_hits: 20,
+        symbols_only: false,
+      })) as {
+        ok: boolean;
+        output: string;
+        hits?: unknown;
+      };
+      expect(grepRes.ok).toBe(true);
+      expect(grepRes.output).toContain('app.html');
+      expect(grepRes.output).toContain('<h1>Hi</h1>');
+      expect(grepRes.hits).toBeUndefined();
+
       // Browser smoke check passes on clean HTML
       const smoke = (await exec(tools.browser!, {
         action: 'smoke_test_html',

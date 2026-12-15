@@ -70,10 +70,95 @@ export function normalizeModelKey(raw: string): string {
   return key;
 }
 
+/**
+ * Ordered canonical candidates for a model ID: exact canonical key first, then namespace and
+ * snapshot/date-suffix-stripped variants. Only suffixes that look like real dates/tags are
+ * stripped, and callers only accept a stripped candidate when it matches the catalog.
+ */
+export function modelKeyCandidates(raw: string): string[] {
+  const keys: string[] = [];
+  const add = (value: string) => {
+    const normalized = normalizeModelKey(value);
+    if (normalized && !keys.includes(normalized)) keys.push(normalized);
+  };
+  const rawLower = raw.trim().toLowerCase();
+  if (!rawLower) return keys;
+  add(rawLower);
+  if (rawLower.includes('/')) {
+    const segments = rawLower.split('/').filter(Boolean);
+    const last = segments[segments.length - 1];
+    if (last) add(last);
+  }
+  const seeds = [...keys];
+  for (const seed of seeds) {
+    let current = seed;
+    for (let i = 0; i < 3; i += 1) {
+      let next = current.replace(/@\d+$/, '');
+      next = next.replace(/-(latest|preview)$/, '');
+      const mmdd = /-(\d{2})(\d{2})$/.exec(next);
+      if (mmdd) {
+        const month = Number.parseInt(mmdd[1] ?? '', 10);
+        const day = Number.parseInt(mmdd[2] ?? '', 10);
+        if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+          next = next.slice(0, next.length - mmdd[0].length);
+        }
+      }
+      next = next.replace(/-+/g, '-').replace(/^-|-$/g, '');
+      if (!next || next === current) break;
+      add(next);
+      current = next;
+    }
+  }
+  return keys;
+}
+
 function inferFamilyFromToken(token: string | null | undefined): string | null {
   if (!token) return null;
   const clean = token.trim().toLowerCase();
   return PROVIDER_FAMILIES[clean] ?? null;
+}
+
+function inferFamilyFromHints(hints: {
+  readonly templateId?: string | undefined;
+  readonly baseUrl?: string | undefined;
+}): string | null {
+  const template = hints.templateId?.trim().toLowerCase();
+  if (template) {
+    const direct = PROVIDER_FAMILIES[template];
+    if (direct) return direct;
+    if (template.includes('deepseek')) return 'deepseek';
+    if (template.includes('anthropic') || template.includes('claude')) return 'anthropic';
+    if (template.includes('gemini') || template.includes('google')) return 'google';
+    if (template.includes('qwen') || template.includes('dashscope')) return 'qwen';
+    if (template.includes('glm') || template.includes('zhipu') || template.includes('bigmodel'))
+      return 'zhipu';
+    if (template.includes('kimi') || template.includes('moonshot')) return 'kimi';
+    if (template.includes('minimax')) return 'minimax';
+    if (template.includes('grok') || template.includes('xai')) return 'xai';
+  }
+  if (hints.baseUrl) {
+    try {
+      const host = new URL(hints.baseUrl).hostname.toLowerCase();
+      const rules: ReadonlyArray<readonly [string, string]> = [
+        ['deepseek.com', 'deepseek'],
+        ['openai.com', 'openai'],
+        ['anthropic.com', 'anthropic'],
+        ['googleapis.com', 'google'],
+        ['dashscope.aliyuncs.com', 'qwen'],
+        ['bigmodel.cn', 'zhipu'],
+        ['moonshot.cn', 'kimi'],
+        ['minimax.io', 'minimax'],
+        ['minimax.chat', 'minimax'],
+        ['x.ai', 'xai'],
+      ];
+      for (const [suffix, family] of rules) {
+        if (host === suffix || host.endsWith(`.${suffix}`)) return family;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 function inferFamilyFromModelKey(key: string): string | null {
@@ -105,9 +190,9 @@ function dateOnly(timestamp: string | undefined): string {
   return parsed.toISOString().slice(0, 10);
 }
 
-function matchesModel(rule: ModelPriceRule, modelKey: string): boolean {
-  if (normalizeModelKey(rule.model) === modelKey) return true;
-  return (rule.aliases ?? []).some((alias) => normalizeModelKey(alias) === modelKey);
+function matchesAnyModelKey(rule: ModelPriceRule, modelKeys: readonly string[]): boolean {
+  const ruleKeys = [normalizeModelKey(rule.model), ...(rule.aliases ?? []).map(normalizeModelKey)];
+  return modelKeys.some((key) => ruleKeys.includes(key));
 }
 
 function isWithinPeak(rule: ModelPriceRule, timestamp: string | undefined): number {
@@ -130,22 +215,37 @@ function resolveRule(
   provider: string,
   model: string,
   timestamp: string | undefined,
+  hints: {
+    readonly templateId?: string | undefined;
+    readonly baseUrl?: string | undefined;
+  } = {},
 ): { readonly rule: ModelPriceRule | null; readonly stale: boolean } {
   const rawModel = model.trim().toLowerCase();
   const slashIndex = rawModel.indexOf('/');
   const explicitPrefix = slashIndex > 0 ? rawModel.slice(0, slashIndex) : null;
-  const modelKey = normalizeModelKey(model);
+  const keys = modelKeyCandidates(model);
   const family =
     inferFamilyFromToken(explicitPrefix) ??
-    inferFamilyFromModelKey(modelKey) ??
+    keys.map((key) => inferFamilyFromModelKey(key)).find((value) => value !== null) ??
+    inferFamilyFromHints(hints) ??
     inferFamilyFromToken(provider);
 
-  let candidates = MODEL_PRICE_CATALOG.filter((rule) => matchesModel(rule, modelKey));
+  let candidates: readonly ModelPriceRule[] = [];
+  for (const key of keys) {
+    const exact = MODEL_PRICE_CATALOG.filter((rule) => matchesAnyModelKey(rule, [key]));
+    if (exact.length > 0) {
+      candidates = exact;
+      break;
+    }
+  }
   if (family) {
     const familyMatches = candidates.filter((rule) => rule.provider === family);
     if (familyMatches.length > 0) candidates = familyMatches;
   }
   if (candidates.length === 0) return { rule: null, stale: false };
+  if (!family && new Set(candidates.map((rule) => rule.provider)).size > 1) {
+    return { rule: null, stale: false };
+  }
 
   const date = dateOnly(timestamp);
   const active = candidates.filter(
@@ -168,12 +268,18 @@ export function lookupModelPrice(input: {
   readonly model: string;
   readonly inputTokens?: number | undefined;
   readonly timestamp?: string | undefined;
+  readonly templateId?: string | undefined;
+  readonly baseUrl?: string | undefined;
+  readonly applyTimeWindows?: boolean | undefined;
 }): ModelPriceLookup {
   if (isLocalProvider(input.provider) || isLocalModel(input.model)) {
     return { status: 'free', providerLabel: 'Local', model: input.model };
   }
 
-  const { rule, stale } = resolveRule(input.provider, input.model, input.timestamp);
+  const { rule, stale } = resolveRule(input.provider, input.model, input.timestamp, {
+    templateId: input.templateId,
+    baseUrl: input.baseUrl,
+  });
   if (!rule) {
     return { status: 'unknown', model: input.model };
   }
@@ -196,7 +302,7 @@ export function lookupModelPrice(input: {
     }
   }
 
-  const peakMultiplier = isWithinPeak(rule, input.timestamp);
+  const peakMultiplier = input.applyTimeWindows === false ? 1 : isWithinPeak(rule, input.timestamp);
   if (peakMultiplier !== 1) {
     inputPer1M *= peakMultiplier;
     outputPer1M *= peakMultiplier;
@@ -231,6 +337,9 @@ export function estimateCatalogCostUsd(input: {
   readonly outputTokens: number;
   readonly cacheReadTokens: number;
   readonly timestamp?: string | undefined;
+  readonly templateId?: string | undefined;
+  readonly baseUrl?: string | undefined;
+  readonly applyTimeWindows?: boolean | undefined;
 }): CatalogCostEstimate {
   const totalTokens = Math.max(0, input.inputTokens) + Math.max(0, input.outputTokens);
   const lookup = lookupModelPrice({
@@ -238,6 +347,9 @@ export function estimateCatalogCostUsd(input: {
     model: input.model,
     inputTokens: input.inputTokens,
     ...(input.timestamp ? { timestamp: input.timestamp } : {}),
+    ...(input.templateId ? { templateId: input.templateId } : {}),
+    ...(input.baseUrl ? { baseUrl: input.baseUrl } : {}),
+    ...(input.applyTimeWindows === false ? { applyTimeWindows: false } : {}),
   });
 
   if (lookup.status === 'free') {

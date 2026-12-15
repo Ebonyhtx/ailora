@@ -1,18 +1,22 @@
 #!/usr/bin/env node
-/* global document, window */
+/* global document, window, PointerEvent */
 /**
- * Ailora Fixed Real-Model Agent Acceptance Flow (A01–A11, one continuous session).
+ * Ailora Fixed Real-Model Agent Acceptance Flow (A01–A16, one continuous session).
  *
  * Boots an isolated Ailora server with a REAL model provider, runs the fixed,
  * non-trivial long-term real-user scenario flow continuously in one day/session
  * (companion memory, multi-article delivery group + adaptive downloads, app
  * generation from collection articles, app iteration, coding deliverable,
  * one-shot + recurring reminders, routine setup slip, approval gate,
- * long-term continuity), enforces hard USD/total/per-scenario token budgets,
- * audits the backend DB + logs (redacted), clicks through every footprint plan
- * step/evidence record and every request record in the foreground, captures
- * desktop/mobile screenshots, and enforces the warm prompt-cache floor (97%
- * default on long multi-call runs, cold first call excluded; ADR-0036). Writes:
+ * long-term continuity, Collection workbench, Watch×routine daily-briefing
+ * tracking + goal detail/controls/activity/completion, branch lifecycle,
+ * six Settings tabs with smart-matched official pricing, mobile touch menus,
+ * and full backend/UI audit), enforces hard USD/total/per-scenario token
+ * budgets, audits the backend DB + logs (redacted), clicks through every
+ * footprint plan step/evidence record and every request record in the
+ * foreground, captures desktop/mobile screenshots, and enforces the warm
+ * prompt-cache floor (97% default on long multi-call runs, cold first call
+ * excluded; ADR-0036). Writes:
  *
  *   - report.json / REPORT.md        scenario verdicts + failures
  *   - backend-audit.json             DB/log/data-flow snapshot
@@ -937,6 +941,9 @@ async function main() {
 
   const baseHttpUrl = `http://127.0.0.1:${opts.port}`;
   const dbPath = join(dataDir, 'data', 'ailora.db');
+  // Enable DB-backed active-run polling for every scenario (including follow-up child runs that
+  // /api/runs intentionally omits from the top-level footprint listing).
+  activeE2eDbPath = dbPath;
   const results = [];
   const metrics = [];
   const consoleErrors = [];
@@ -1607,19 +1614,88 @@ async function main() {
       const clickableArticleButtons = frame.locator('button, [role="tab"], nav a').filter({
         hasText: /冬晨的物候/,
       });
-      const switcherCount = await clickableArticleButtons.count();
-      let clickedVisibleSwitcher = false;
-      for (let i = 0; i < switcherCount; i += 1) {
-        const candidate = clickableArticleButtons.nth(i);
-        if (await candidate.isVisible()) {
-          await candidate.click({ timeout: 5000 });
-          clickedVisibleSwitcher = true;
-          break;
+      const isReachable = async (locator) =>
+        locator
+          .evaluate((el) => {
+            if (el.closest('[inert]')) return false;
+            const r = el.getBoundingClientRect();
+            if (r.width < 2 || r.height < 2) return false;
+            const cx = r.left + r.width / 2;
+            const cy = r.top + r.height / 2;
+            if (cx < 2 || cy < 2 || cx > window.innerWidth - 2 || cy > window.innerHeight - 2) {
+              return false;
+            }
+            const top = document.elementFromPoint(cx, cy);
+            return Boolean(top && (el === top || el.contains(top)));
+          })
+          .catch(() => false);
+      const clickVisibleSwitcher = async () => {
+        const count = await clickableArticleButtons.count();
+        for (let i = 0; i < count; i += 1) {
+          const candidate = clickableArticleButtons.nth(i);
+          if (!(await candidate.isVisible().catch(() => false))) continue;
+          if (!(await isReachable(candidate))) continue;
+          try {
+            await candidate.click({ timeout: 2000 });
+            return true;
+          } catch {
+            // Try another candidate or open the app's collapsible menu below.
+          }
+        }
+        return false;
+      };
+      let clickedVisibleSwitcher = await clickVisibleSwitcher();
+      if (!clickedVisibleSwitcher) {
+        // Many valid reading apps keep their article switch list inside a collapsible menu/drawer.
+        const buttonsForMenu = frame.locator('button, [role="button"]');
+        const menuButtonCount = await buttonsForMenu.count();
+        let opened = false;
+        for (let i = 0; i < menuButtonCount; i += 1) {
+          const opener = buttonsForMenu.nth(i);
+          if (!(await opener.isVisible().catch(() => false))) continue;
+          if (!(await isReachable(opener))) continue;
+          const aria = (await opener.getAttribute('aria-label')) ?? '';
+          const text = (await opener.innerText().catch(() => '')).trim();
+          const label = `${aria} ${text}`;
+          if (/关闭|收起|close/i.test(label)) continue;
+          if (!/打开|展开|篇目|目录|菜单|Menu|Contents/i.test(label)) continue;
+          try {
+            await opener.click({ timeout: 2000 });
+            opened = true;
+            break;
+          } catch {
+            // Try the next reachable opener.
+          }
+        }
+        if (!opened) {
+          // Fallback: the first reachable icon-only button in the app shell (common hamburger toggle).
+          const buttons = frame.locator('button');
+          const buttonCount = await buttons.count();
+          for (let i = 0; i < buttonCount; i += 1) {
+            const btn = buttons.nth(i);
+            if (!(await btn.isVisible().catch(() => false))) continue;
+            if (!(await isReachable(btn))) continue;
+            const aria = (await btn.getAttribute('aria-label')) ?? '';
+            if (/关闭|收起|close/i.test(aria)) continue;
+            if (/打开|目录|篇目|菜单|menu|contents|sidebar/i.test(aria)) {
+              try {
+                await btn.click({ timeout: 2000 });
+                opened = true;
+                break;
+              } catch {
+                // Try the next reachable control.
+              }
+            }
+          }
+        }
+        if (opened) {
+          await page.waitForTimeout(400);
+          clickedVisibleSwitcher = await clickVisibleSwitcher();
         }
       }
       if (!clickedVisibleSwitcher) {
         throw new Error(
-          'App has no visible clickable article switcher for 冬晨的物候; interaction could not be verified',
+          'App has no reachable clickable article switcher for 冬晨的物候; interaction could not be verified',
         );
       }
       await page.waitForTimeout(450);
@@ -1757,28 +1833,47 @@ async function main() {
       assertLatestRunHealthy(dbPath, 'A06');
       const lib = (await apiGet(page, '/api/library')).body?.items ?? [];
       const newItems = lib.filter((it) => !beforeIds.has(it.id));
-      const scriptItem = newItems.find(
-        (it) => /\.m?js$/i.test(String(it.title)) || /ledger/i.test(String(it.title)),
+      // Collection titles can be semantic (e.g. README displayed as "ledger.mjs —— 命令行记账小工具"),
+      // so classify by content + exact filename rather than trusting list order.
+      const detailedNewItems = [];
+      for (const item of newItems) {
+        const raw = (await apiGet(page, `/api/library/${encodeURIComponent(item.id)}/raw`)).text;
+        detailedNewItems.push({ item, raw });
+      }
+      const scriptMatch =
+        detailedNewItems.find(
+          ({ item }) =>
+            /\.m?js$/i.test(String(item.title).trim()) ||
+            /javascript|ecmascript/i.test(String(item.mime_type ?? '')),
+        ) ??
+        detailedNewItems.find(
+          ({ raw }) =>
+            /^#!/.test(raw.trim()) ||
+            (/ledger\.json/.test(raw) && /function|const |import /.test(raw)),
+        );
+      const readmeMatch = detailedNewItems.find(
+        ({ item, raw }) =>
+          item.id !== scriptMatch?.item.id &&
+          /ledger\.mjs/.test(raw) &&
+          (/^#\s/m.test(raw) || /readme|说明/i.test(String(item.title))),
       );
-      const readmeItem = newItems.find(
-        (it) => /readme/i.test(String(it.title)) || /说明/.test(String(it.title)),
-      );
-      if (!scriptItem || !readmeItem) {
+      if (!scriptMatch || !readmeMatch) {
         throw new Error(
-          `Expected ledger script + README deliverable, got ${JSON.stringify(newItems.map((i) => i.title))}`,
+          `Expected ledger script + README deliverable, got ${JSON.stringify(detailedNewItems.map(({ item }) => item.title))}`,
         );
       }
-      const scriptRaw = (
-        await apiGet(page, `/api/library/${encodeURIComponent(scriptItem.id)}/raw`)
-      ).text;
-      const readmeRaw = (
-        await apiGet(page, `/api/library/${encodeURIComponent(readmeItem.id)}/raw`)
-      ).text;
+      const scriptItem = scriptMatch.item;
+      const scriptRaw = scriptMatch.raw;
+      const readmeItem = readmeMatch.item;
+      const readmeRaw = readmeMatch.raw;
       if (!/ledger\.json/.test(scriptRaw) || !/add/.test(scriptRaw) || !/list/.test(scriptRaw)) {
         throw new Error('Delivered ledger script is missing add/list/ledger.json behavior');
       }
       if (scriptRaw.length < 300 || readmeRaw.length < 80) {
         throw new Error('Delivered code/README content unexpectedly short');
+      }
+      if (!/ledger\.mjs/.test(readmeRaw) || !/add/.test(readmeRaw) || !/list/.test(readmeRaw)) {
+        throw new Error('Delivered README is missing ledger.mjs usage / add / list docs');
       }
       // Static syntax validation only; never execute model-generated code in the harness.
       const tmpDir = mkdtempSync(join(tmpdir(), 'ailora-ledger-check-'));
@@ -1983,7 +2078,7 @@ async function main() {
       await page.waitForTimeout(350);
       const requestBtn = openAside
         .locator('ul button')
-        .filter({ hasText: /18:00|整理收藏/ })
+        .filter({ hasText: /18:00|收藏|整理|每日/ })
         .first();
       if ((await requestBtn.count()) === 0) {
         const reqList = (await apiGet(page, '/api/requests')).body?.items ?? [];
@@ -2051,7 +2146,7 @@ async function main() {
       try {
         await sendChat(
           page,
-          '请把这个任务交给后台 worker 执行，不要自己直接读网页：让 worker 用 web_fetch 工具打开 https://example.com 并总结页面内容。',
+          '请把这件事交给后台任务去办：仅通过读取网页的方式打开 https://example.com 并总结页面内容，不要使用浏览器；如果需要我批准，就先停在请示里。不要在对话里直接读。',
         );
         // Wait until an approval is pending or the turn settles with a clear failure.
         const deadline = Date.now() + opts.timeoutMs;
@@ -2218,8 +2313,1093 @@ async function main() {
       };
     });
 
-    // A11: Full backend data-flow audit + click every footprint/request/self record + final UI audit
-    await recordScenario('A11', '全量后台审计 · 足迹/请示/自述逐项点开验收', async () => {
+    // A11: Collection workbench deep — upload/filter/view/edit/search/trash restore/device files
+    await recordScenario('A11', '收藏工作台 · 上传筛选/编辑分栏/搜索/回收站/设备文件', async () => {
+      await page.setViewportSize({ width: 1360, height: 860 });
+      await ensureDialogueView(page);
+      await ensureRibbonOpen(page);
+      await page.locator('nav.bookmark-ribbon button[aria-label="收藏"]').click();
+      const col = page.locator('.workspace-surface');
+      await col.waitFor({ state: 'visible', timeout: 10_000 });
+      await page.waitForTimeout(350);
+
+      const notePath = join(fixturesDir, 'E2E 案头便笺.md');
+      writeFileSync(notePath, '# E2E 案头便笺\n\n第一行用于验证收藏阅读与编辑。\n', 'utf8');
+      const pngPath = join(fixturesDir, 'e2e-photo.png');
+      writeFileSync(
+        pngPath,
+        Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAG/wH+P0l9WQAAAABJRU5ErkJggg==',
+          'base64',
+        ),
+      );
+      const uploadInput = col.locator('input[type="file"]').first();
+      await uploadInput.setInputFiles(notePath);
+      await page.waitForTimeout(900);
+      let libItems = (await apiGet(page, '/api/library')).body?.items ?? [];
+      const uploadedNote = libItems.find((it) => String(it.title).includes('E2E 案头便笺'));
+      if (!uploadedNote) {
+        throw new Error(
+          `Uploaded markdown note not found in Collection: ${JSON.stringify(libItems.map((i) => i.title))}`,
+        );
+      }
+      await uploadInput.setInputFiles(pngPath);
+      await page.waitForTimeout(900);
+      libItems = (await apiGet(page, '/api/library')).body?.items ?? [];
+      const uploadedImage = libItems.find((it) => String(it.mime_type ?? '').startsWith('image/'));
+      if (!uploadedImage) {
+        throw new Error('Uploaded image not found in Collection');
+      }
+
+      // Filter chips + grid/list toggle.
+      await col.getByRole('button', { name: '文档', exact: true }).click();
+      await page.waitForTimeout(300);
+      const noteCard = col
+        .locator('.collection-card')
+        .filter({ hasText: /E2E 案头便笺/ })
+        .first();
+      await noteCard.waitFor({ state: 'visible', timeout: 5000 });
+      await col.getByRole('button', { name: '列表视图', exact: true }).click();
+      await page.waitForTimeout(250);
+      await shot('A11-01-collection-list-view.png');
+      await col.getByRole('button', { name: '网格视图', exact: true }).click();
+      await page.waitForTimeout(250);
+
+      // Open markdown reader -> edit -> split preview -> save -> verify raw content.
+      await noteCard.locator('button').first().click();
+      await page.waitForTimeout(400);
+      await col.getByRole('button', { name: '编辑', exact: true }).click();
+      const editor = col.locator('textarea').first();
+      await editor.waitFor({ state: 'visible', timeout: 5000 });
+      const revised = '# E2E 案头便笺\n\n第一行用于验证收藏阅读与编辑。\n\n- E2E 校订完成\n';
+      await editor.fill(revised);
+      await col.getByRole('button', { name: '分栏对照' }).click();
+      await page.waitForTimeout(300);
+      await shot('A11-02-collection-markdown-split-editor.png');
+      await col.getByRole('button', { name: '保存', exact: true }).click();
+      let rawText = '';
+      for (let i = 0; i < 12; i += 1) {
+        await page.waitForTimeout(250);
+        rawText = (await apiGet(page, `/api/library/${encodeURIComponent(uploadedNote.id)}/raw`))
+          .text;
+        if (rawText.includes('E2E 校订完成')) break;
+      }
+      if (!rawText.includes('E2E 校订完成')) {
+        throw new Error('Markdown edit/save did not persist revised content');
+      }
+      await col.getByRole('button', { name: '返回', exact: true }).click();
+      await page.waitForTimeout(300);
+
+      // Image filter + viewer preview.
+      await col.getByRole('button', { name: '图片', exact: true }).click();
+      await page.waitForTimeout(300);
+      const imageCard = col.locator('.collection-card[data-library-kind="image"]').first();
+      await imageCard.waitFor({ state: 'visible', timeout: 5000 });
+      await imageCard.locator('button').first().click();
+      await page.waitForTimeout(400);
+      const stageImg = col.locator('.collection-stage img').first();
+      await stageImg.waitFor({ state: 'visible', timeout: 5000 });
+      const imageLoaded = await stageImg.evaluate((el) => el.complete && el.naturalWidth > 0);
+      if (!imageLoaded) throw new Error('Collection image preview did not render');
+      await shot('A11-03-collection-image-preview.png');
+      await col.getByRole('button', { name: '返回', exact: true }).click();
+      await page.waitForTimeout(250);
+      await col.getByRole('button', { name: '全部', exact: true }).click();
+      await page.waitForTimeout(250);
+
+      // Unified search result click-through for Collection.
+      await page.keyboard.press('Control+K');
+      const searchDlg = page.locator('dialog[aria-label="翻找"][open]');
+      await searchDlg.waitFor({ state: 'visible', timeout: 5000 });
+      await searchDlg.locator('input[type="text"]').fill('E2E 案头便笺');
+      await searchDlg.getByRole('button', { name: '翻找', exact: true }).click();
+      await searchDlg.getByText('收藏与文件').waitFor({ state: 'visible', timeout: 8000 });
+      await searchDlg
+        .getByText(/E2E 案头便笺/)
+        .first()
+        .waitFor({ state: 'visible', timeout: 8000 });
+      await shot('A11-04-collection-search-result.png');
+      await searchDlg.getByRole('button', { name: '收合' }).click();
+      await page.waitForTimeout(250);
+
+      // Trash + restore (regression: restoring a Collection item must never white-screen).
+      const targetCard = col
+        .locator('.collection-card')
+        .filter({ hasText: /E2E 案头便笺/ })
+        .first();
+      await targetCard.locator('button[aria-label="删除"]').click();
+      await page.waitForTimeout(850);
+      let activeItems = (await apiGet(page, '/api/library')).body?.items ?? [];
+      if (activeItems.some((it) => it.id === uploadedNote.id)) {
+        throw new Error('Collection item stayed active after delete');
+      }
+      await col.getByRole('button', { name: /回收站/ }).click();
+      await page.waitForTimeout(450);
+      const trashEntry = col
+        .locator('div.rounded-2xl')
+        .filter({ hasText: /E2E 案头便笺/ })
+        .last();
+      await trashEntry.waitFor({ state: 'visible', timeout: 5000 });
+      await shot('A11-05-collection-trash.png');
+      await trashEntry.getByRole('button', { name: '放回收藏' }).click();
+      await page.waitForTimeout(900);
+      activeItems = (await apiGet(page, '/api/library')).body?.items ?? [];
+      if (!activeItems.some((it) => it.id === uploadedNote.id)) {
+        throw new Error('Restoring Collection item from trash failed');
+      }
+      const pageCrash = await page.evaluate(() => ({
+        hasRoot: Boolean(document.querySelector('#root') ?? document.body),
+        textLen: document.body.innerText.length,
+      }));
+      if (!pageCrash.hasRoot || pageCrash.textLen < 20) {
+        throw new Error(`Page appears blank after trash restore: ${JSON.stringify(pageCrash)}`);
+      }
+      await col
+        .getByRole('button', { name: '返回', exact: true })
+        .click()
+        .catch(() => undefined);
+      await page.waitForTimeout(300);
+
+      // Device files tree preview.
+      await col.getByRole('button', { name: /设备文件|Device Files/ }).click();
+      await page.waitForTimeout(500);
+      const devicesText = await col.innerText();
+      if (!/设备|文件|tasks|workspace|项目|目录/.test(devicesText)) {
+        throw new Error(`Device files tree rendered empty: ${devicesText.slice(0, 200)}`);
+      }
+      await shot('A11-06-device-files.png');
+      await ensureDialogueView(page);
+
+      return {
+        uploadedNote: { id: uploadedNote.id, title: uploadedNote.title },
+        uploadedImage: { id: uploadedImage.id, title: uploadedImage.title },
+        edited: true,
+        searchVerified: true,
+        trashRestored: true,
+        deviceFiles: true,
+      };
+    });
+
+    // A12: Watch × routine link — daily AI briefing commitment creates a linked 关注 goal
+    await recordScenario('A12', '关注×约定联动 · 每日 AI 头条简报与追踪目标', async () => {
+      await ensureDialogueView(page);
+      const beforeStats = await messageStats(page);
+      const routinesBefore = (await apiGet(page, '/api/routines')).body?.routines ?? [];
+      const goalsBefore = (await apiGet(page, '/api/goals')).body?.items ?? [];
+      const routineIdsBefore = new Set(routinesBefore.map((r) => r.id));
+      const goalIdsBefore = new Set(goalsBefore.map((g) => g.id));
+
+      await sendChat(
+        page,
+        '我想长期关注 AI 行业动态。请帮我设一个每天早上 8:00 自动运行的定时任务：收集全网今日 AI 头条，整理成一份中文简报发给我，并把这件长期追踪的事放进关注里。创建前先让我确认权限，不要写任何文件。',
+      );
+      await waitForSettled(page, budget, {
+        minAilora: beforeStats.ailoraCount + 1,
+        timeoutMs: opts.timeoutMs,
+      });
+
+      // A pending routine_setup card must exist, and neither the routine nor goal may exist yet.
+      const pendingCard = dbQuery(
+        dbPath,
+        `SELECT id, title, status, questions_json, created_at
+         FROM interaction_cards
+         WHERE card_kind = 'routine_setup' AND status = 'pending'
+         ORDER BY created_at DESC LIMIT 1`,
+      )[0];
+      if (!pendingCard) {
+        const allCards = dbQuery(
+          dbPath,
+          `SELECT id, title, status FROM interaction_cards
+           WHERE card_kind = 'routine_setup' ORDER BY created_at DESC LIMIT 5`,
+        );
+        throw new Error(
+          `Expected a pending routine_setup confirmation slip for the daily briefing: ${JSON.stringify(allCards)}`,
+        );
+      }
+      let setupParams;
+      try {
+        setupParams = JSON.parse(String(pendingCard.questions_json));
+      } catch {
+        throw new Error('Routine setup card payload is not valid JSON');
+      }
+      if (setupParams.track_in_watch !== true) {
+        throw new Error(
+          `Daily AI briefing routine did not request Watch goal tracking: ${JSON.stringify(setupParams)}`,
+        );
+      }
+      if (String(setupParams.cron_expr) !== '0 8 * * *') {
+        throw new Error(`Expected daily 08:00 cron "0 8 * * *", got "${setupParams.cron_expr}"`);
+      }
+      if (!setupParams.goal_title || String(setupParams.goal_title).trim().length === 0) {
+        throw new Error('Routine setup card is missing the Watch goal title draft');
+      }
+      if (!setupParams.goal_subtitle || String(setupParams.goal_subtitle).trim().length === 0) {
+        throw new Error('Routine setup card is missing the Watch goal subtitle draft');
+      }
+
+      // Pending slip must not create the routine or goal before an out-of-band decision.
+      const routinesWhilePending = (await apiGet(page, '/api/routines')).body?.routines ?? [];
+      const goalsWhilePending = (await apiGet(page, '/api/goals')).body?.items ?? [];
+      if (routinesWhilePending.some((r) => !routineIdsBefore.has(r.id))) {
+        throw new Error('Pending routine_setup card already created a routine before confirmation');
+      }
+      if (goalsWhilePending.some((g) => !goalIdsBefore.has(g.id))) {
+        throw new Error(
+          'Pending routine_setup card already created a Watch goal before confirmation',
+        );
+      }
+
+      const slip = page
+        .locator('.slip-card')
+        .filter({ hasText: String(pendingCard.title) })
+        .last();
+      if ((await slip.count()) === 0) {
+        throw new Error(`Expected routine_setup slip "${pendingCard.title}" in chat DOM`);
+      }
+      await slip.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(300);
+      await shot('A12-01-daily-briefing-setup-slip.png');
+
+      // Approve the slip in the foreground: creates routine + linked Watch goal atomically.
+      const approveBtn = slip.getByRole('button', { name: '允许并创建', exact: true });
+      await approveBtn.click();
+      let createdRoutine = null;
+      let createdGoal = null;
+      let detail = null;
+      for (let i = 0; i < 30; i += 1) {
+        await page.waitForTimeout(250);
+        const routinesNow = (await apiGet(page, '/api/routines')).body?.routines ?? [];
+        const goalsNow = (await apiGet(page, '/api/goals')).body?.items ?? [];
+        createdRoutine = routinesNow.find((r) => !routineIdsBefore.has(r.id)) ?? null;
+        if (createdRoutine) {
+          createdGoal =
+            goalsNow.find((g) => g.id === createdRoutine.goal_id) ??
+            goalsNow.find((g) => !goalIdsBefore.has(g.id)) ??
+            null;
+          if (createdGoal) {
+            detail = (await apiGet(page, `/api/goals/${encodeURIComponent(createdGoal.id)}/detail`))
+              .body;
+            if (detail?.routines?.some((r) => r.id === createdRoutine.id)) break;
+          }
+        }
+      }
+      if (!createdRoutine) {
+        throw new Error('Approving routine setup did not create the daily briefing routine');
+      }
+      if (createdRoutine.kind !== 'agent' || createdRoutine.permission_mode !== 'auto') {
+        throw new Error(
+          `Expected an auto agent routine, got kind=${createdRoutine.kind} permission_mode=${createdRoutine.permission_mode}`,
+        );
+      }
+      if (!createdRoutine.goal_id) {
+        throw new Error('Created daily briefing routine is not linked to a Watch goal');
+      }
+      if (!createdGoal) {
+        throw new Error('Approving routine setup did not create the linked Watch goal');
+      }
+      if (createdGoal.title !== setupParams.goal_title) {
+        throw new Error(
+          `Linked goal title drifted from draft: "${createdGoal.title}" vs "${setupParams.goal_title}"`,
+        );
+      }
+      if (!createdGoal.subtitle || !String(createdGoal.subtitle).trim()) {
+        throw new Error('Linked Watch goal has no subtitle');
+      }
+      if (!detail) throw new Error('Goal detail endpoint returned empty after setup decision');
+      if (!detail.routines?.some((r) => r.id === createdRoutine.id)) {
+        throw new Error('Goal detail does not list the linked routine');
+      }
+      if (detail.derived_status !== 'scheduled') {
+        throw new Error(
+          `Expected fresh linked goal derived_status=scheduled, got ${detail.derived_status}`,
+        );
+      }
+      if (!detail.next_run_at) {
+        throw new Error('Linked goal detail has no derived next_run_at');
+      }
+      if (!Array.isArray(detail.activity) || detail.activity.length !== 0) {
+        throw new Error('Fresh linked goal should have no activity before any run');
+      }
+
+      contextState.briefingGoal = createdGoal;
+      contextState.briefingRoutine = createdRoutine;
+
+      // Open 关注 and verify the goal card + detail reflect the linked automation.
+      await ensureRibbonOpen(page);
+      await page.locator('nav.bookmark-ribbon button[aria-label="关注"]').click();
+      const watchSurface = page.locator('.workspace-surface');
+      await watchSurface.waitFor({ state: 'visible', timeout: 10_000 });
+      await page.waitForTimeout(450);
+      const goalButton = watchSurface
+        .locator('li button')
+        .filter({ hasText: createdGoal.title })
+        .first();
+      await goalButton.waitFor({ state: 'visible', timeout: 5000 });
+      const listText = await watchSurface.innerText();
+      assertNoBannedLabelsInText('A12 watch list', listText);
+      await shot('A12-02-watch-linked-goal-list.png');
+
+      await goalButton.click();
+      const goalDialog = page.getByRole('dialog', { name: createdGoal.title, exact: true });
+      await goalDialog.waitFor({ state: 'visible', timeout: 6000 });
+      await page.waitForTimeout(400);
+      const detailText = await goalDialog.innerText();
+      assertHumanText('A12 goal detail', detailText);
+      if (!detailText.includes(createdRoutine.title)) {
+        throw new Error(`Goal detail does not show linked routine "${createdRoutine.title}"`);
+      }
+      if (!detailText.includes('下次') || !detailText.includes('最近运行')) {
+        throw new Error('Goal detail missing derived next-run or activity section');
+      }
+      if (!detailText.includes('还没有运行记录') && !detailText.includes('第一次')) {
+        throw new Error('Fresh goal detail missing first-run empty state for activity');
+      }
+      const linkedRoutineBtn = goalDialog.locator(
+        `button[aria-label="查看约定 ${createdRoutine.title}"]`,
+      );
+      await linkedRoutineBtn.waitFor({ state: 'visible', timeout: 4000 });
+      await shot('A12-03-watch-goal-detail-linked-routine.png');
+
+      // Mobile width sanity for the goal detail.
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.waitForTimeout(350);
+      const mobileGoalOverflow = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      if (mobileGoalOverflow.scrollWidth > mobileGoalOverflow.innerWidth + 4) {
+        throw new Error(
+          `Goal detail overflows mobile viewport: ${JSON.stringify(mobileGoalOverflow)}`,
+        );
+      }
+      await shot('A12-04-watch-goal-detail-mobile.png');
+      await page.setViewportSize({ width: 1360, height: 860 });
+      await page.waitForTimeout(250);
+
+      await goalDialog.locator('button[aria-label="收合"]').click();
+      await page.waitForTimeout(250);
+      await ensureDialogueView(page);
+      return {
+        goal: {
+          id: createdGoal.id,
+          title: createdGoal.title,
+          subtitle: createdGoal.subtitle,
+        },
+        routine: {
+          id: createdRoutine.id,
+          title: createdRoutine.title,
+          cron: createdRoutine.cron_expr,
+          kind: createdRoutine.kind,
+          permission_mode: createdRoutine.permission_mode,
+        },
+        pending_created_nothing: true,
+        derived_status: detail.derived_status,
+        next_run_at: detail.next_run_at,
+      };
+    });
+
+    // A13: Watch deep — sub-goals, linked routine controls, run history/activity, completion flow
+    await recordScenario('A13', '关注深用 · 子目标/约定控制/运行活动/完成归档', async () => {
+      const createdGoal = contextState.briefingGoal;
+      const briefingRoutine = contextState.briefingRoutine;
+      if (!createdGoal || !briefingRoutine) {
+        throw new Error('A12 did not provide the linked briefing goal/routine');
+      }
+      await ensureRibbonOpen(page);
+      await page.locator('nav.bookmark-ribbon button[aria-label="关注"]').click();
+      const watchSurface = page.locator('.workspace-surface');
+      await watchSurface.waitFor({ state: 'visible', timeout: 10_000 });
+      await page.waitForTimeout(400);
+      await watchSurface
+        .locator('li button')
+        .filter({ hasText: createdGoal.title })
+        .first()
+        .click();
+      const goalDialog = page.getByRole('dialog', { name: createdGoal.title, exact: true });
+      await goalDialog.waitFor({ state: 'visible', timeout: 6000 });
+      await page.waitForTimeout(350);
+
+      // Add a sub-goal from the detail dialog and verify persistence.
+      const subTitle = '每天筛选 5 条核心头条';
+      await goalDialog.locator('input[placeholder="添一项子目标…"]').fill(subTitle);
+      await goalDialog.getByRole('button', { name: '新增子目标', exact: true }).click();
+      await page.waitForTimeout(600);
+      let detail = (await apiGet(page, `/api/goals/${encodeURIComponent(createdGoal.id)}/detail`))
+        .body;
+      let subgoal = detail?.subgoals?.find((s) => s.title === subTitle);
+      if (!subgoal) throw new Error('Sub-goal was not persisted from goal detail form');
+      await goalDialog.getByRole('button', { name: subTitle, exact: true }).click();
+      await page.waitForTimeout(500);
+      detail = (await apiGet(page, `/api/goals/${encodeURIComponent(createdGoal.id)}/detail`)).body;
+      if (detail?.subgoals?.find((s) => s.id === subgoal.id)?.status !== 'done') {
+        throw new Error('Sub-goal done toggle did not persist');
+      }
+      const subRow = goalDialog.locator('li').filter({ hasText: subTitle }).first();
+      await subRow.locator('button[aria-label="删除"]').click();
+      await page.waitForTimeout(500);
+      detail = (await apiGet(page, `/api/goals/${encodeURIComponent(createdGoal.id)}/detail`)).body;
+      if (detail?.subgoals?.some((s) => s.id === subgoal.id)) {
+        throw new Error('Sub-goal delete did not persist');
+      }
+
+      // Add a daily routine attached to this goal via the goal detail form.
+      const reminderTitle = '晚间 AI 简报提醒';
+      await goalDialog.locator('input[placeholder="添一个每日约定…"]').fill(reminderTitle);
+      await goalDialog.locator('input[aria-label="提醒时间"]').fill('21:00');
+      await goalDialog.getByRole('button', { name: '添加定时约定', exact: true }).click();
+      await page.waitForTimeout(650);
+      const routinesNow = (await apiGet(page, '/api/routines')).body?.routines ?? [];
+      const linkedReminder = routinesNow.find(
+        (r) =>
+          r.title === reminderTitle && r.goal_id === createdGoal.id && r.cron_expr === '0 21 * * *',
+      );
+      if (!linkedReminder) {
+        throw new Error(
+          `Goal-detail routine form did not create a linked 21:00 routine: ${JSON.stringify(
+            routinesNow.map((r) => [r.title, r.cron_expr, r.goal_id]),
+          )}`,
+        );
+      }
+      contextState.watchReminderRoutine = linkedReminder;
+      detail = (await apiGet(page, `/api/goals/${encodeURIComponent(createdGoal.id)}/detail`)).body;
+      if (!detail?.routines?.some((r) => r.id === linkedReminder.id)) {
+        throw new Error('Goal detail does not include the newly added linked routine');
+      }
+      await page.waitForTimeout(300);
+      await shot('A13-01-watch-goal-detail-subgoal-routines.png');
+
+      // Inspect the linked briefing routine in CommitmentDetailDialog: permission + enable controls.
+      const briefingBtn = goalDialog.locator(
+        `button[aria-label="查看约定 ${briefingRoutine.title}"]`,
+      );
+      await briefingBtn.click();
+      const commitmentDialog = page.locator('dialog.ailora-dialog-commitment[open]');
+      await commitmentDialog.waitFor({ state: 'visible', timeout: 6000 });
+      await page.waitForTimeout(350);
+      const commitmentText = await commitmentDialog.innerText();
+      assertHumanText('A13 commitment dialog', commitmentText);
+      if (!commitmentText.includes('按时自动执行')) {
+        throw new Error('Briefing routine dialog missing auto permission label');
+      }
+      if (!commitmentText.includes('运行记录') || !commitmentText.includes('立即运行')) {
+        throw new Error('Briefing routine dialog missing history or run-now controls');
+      }
+      // Switch permission auto -> ask -> auto and verify persisted.
+      const permBtn = commitmentDialog.getByRole('button', { name: /按时自动执行|涉及动作先请示/ });
+      await permBtn.click();
+      await page.waitForTimeout(550);
+      const detailAsk = (
+        await apiGet(page, `/api/routines/${encodeURIComponent(briefingRoutine.id)}/detail`)
+      ).body;
+      if (detailAsk?.config?.permission_mode !== 'ask') {
+        throw new Error(
+          `Permission toggle did not switch to ask: ${JSON.stringify(detailAsk?.config)}`,
+        );
+      }
+      await commitmentDialog.getByRole('button', { name: /涉及动作先请示/ }).click();
+      await page.waitForTimeout(550);
+      const detailAuto = (
+        await apiGet(page, `/api/routines/${encodeURIComponent(briefingRoutine.id)}/detail`)
+      ).body;
+      if (detailAuto?.config?.permission_mode !== 'auto') {
+        throw new Error('Permission toggle did not switch back to auto');
+      }
+      // Toggle enabled off -> on and verify persistence.
+      const enabledSwitch = commitmentDialog.getByRole('switch', { name: '已启用' });
+      await enabledSwitch.click();
+      await page.waitForTimeout(550);
+      let routineAfterPause = (await apiGet(page, '/api/routines')).body?.routines ?? [];
+      if (routineAfterPause.find((r) => r.id === briefingRoutine.id)?.enabled !== 0) {
+        throw new Error('Routine enabled toggle did not pause the routine');
+      }
+      await commitmentDialog.getByRole('switch', { name: '已启用' }).click();
+      await page.waitForTimeout(550);
+      routineAfterPause = (await apiGet(page, '/api/routines')).body?.routines ?? [];
+      if (routineAfterPause.find((r) => r.id === briefingRoutine.id)?.enabled !== 1) {
+        throw new Error('Routine enabled toggle did not resume the routine');
+      }
+      await shot('A13-02-commitment-dialog-controls.png');
+      await commitmentDialog.locator('button[aria-label="收合"]').click();
+      await page.waitForTimeout(300);
+
+      // Open the linked reminder routine, trigger it from the dialog, inspect run history.
+      const reminderBtn = goalDialog.locator(`button[aria-label="查看约定 ${reminderTitle}"]`);
+      await reminderBtn.waitFor({ state: 'visible', timeout: 5000 });
+      await reminderBtn.click();
+      const reminderDialog = page.locator('dialog.ailora-dialog-commitment[open]');
+      await reminderDialog.waitFor({ state: 'visible', timeout: 6000 });
+      await page.waitForTimeout(350);
+      const reminderDialogText = await reminderDialog.innerText();
+      if (!reminderDialogText.includes('还没有触发记录')) {
+        throw new Error('Fresh linked reminder routine should show empty run history');
+      }
+      await reminderDialog.getByRole('button', { name: '立即运行', exact: true }).click();
+      let reminderRun = null;
+      let routineDetail = null;
+      for (let i = 0; i < 60; i += 1) {
+        await page.waitForTimeout(300);
+        const runsNow = (await apiGet(page, '/api/runs')).body?.items ?? [];
+        reminderRun =
+          runsNow.find(
+            (r) =>
+              r.idempotency_key?.startsWith(`routine:${linkedReminder.id}:`) ||
+              r.routine_id === linkedReminder.id,
+          ) ?? null;
+        if (reminderRun && reminderRun.status === 'completed') {
+          routineDetail = (
+            await apiGet(page, `/api/routines/${encodeURIComponent(linkedReminder.id)}/detail`)
+          ).body;
+          if (routineDetail?.history?.some((h) => h.id === reminderRun.id)) break;
+        }
+      }
+      if (!reminderRun || reminderRun.status !== 'completed') {
+        throw new Error(
+          `Manual linked reminder run did not complete: ${JSON.stringify(reminderRun)}`,
+        );
+      }
+      if (!routineDetail?.history?.some((h) => h.id === reminderRun.id)) {
+        throw new Error('Linked routine detail history did not record the triggered run');
+      }
+      // The open dialog must refresh from run.updated events and show the finished run,
+      // not stay stuck on "执行中" from the immediate post-trigger detail fetch.
+      await reminderDialog
+        .locator('button')
+        .filter({ hasText: /已送达 · 手动触发/ })
+        .first()
+        .waitFor({ state: 'visible', timeout: 6000 });
+      await page.waitForTimeout(300);
+      await shot('A13-03-commitment-dialog-after-run.png');
+      // Click the history entry to open the run detail dialog.
+      const historyBtn = reminderDialog
+        .locator('button')
+        .filter({ hasText: /手动触发/ })
+        .first();
+      await historyBtn.click();
+      const runDialog = page.locator('dialog.ailora-dialog-footprint[open]');
+      await runDialog.waitFor({ state: 'visible', timeout: 6000 });
+      await page.waitForTimeout(350);
+      const runDialogText = await runDialog.innerText();
+      assertHumanText('A13 linked run detail', runDialogText, { allowEmpty: true });
+      await shot('A13-04-linked-run-detail.png');
+      await runDialog.locator('button[aria-label="收合"]').click();
+      await page.waitForTimeout(300);
+
+      // Reopen the goal detail and verify the recent activity now lists the linked run.
+      detail = (await apiGet(page, `/api/goals/${encodeURIComponent(createdGoal.id)}/detail`)).body;
+      if (!detail?.activity?.some((item) => (item.run_id ?? item.id) === reminderRun.id)) {
+        throw new Error('Goal detail API activity is missing the linked reminder run');
+      }
+      if (await goalDialog.isVisible().catch(() => false)) {
+        await goalDialog
+          .locator('button[aria-label="收合"]')
+          .click()
+          .catch(() => undefined);
+        await page.waitForTimeout(200);
+      }
+      await watchSurface
+        .locator('li button')
+        .filter({ hasText: createdGoal.title })
+        .first()
+        .click();
+      const goalDialog2 = page.getByRole('dialog', { name: createdGoal.title, exact: true });
+      await goalDialog2.waitFor({ state: 'visible', timeout: 6000 });
+      await page.waitForTimeout(450);
+      const activityBtn = goalDialog2
+        .locator('button[aria-label^="查看运行"]')
+        .filter({ hasText: new RegExp(reminderTitle) })
+        .first();
+      await activityBtn.waitFor({ state: 'visible', timeout: 5000 });
+      await shot('A13-05-watch-goal-detail-activity.png');
+      await goalDialog2.locator('button[aria-label="收合"]').click();
+      await page.waitForTimeout(300);
+
+      // Goal lifecycle: mark done -> appears under 已完成 -> restore active.
+      await watchSurface
+        .getByRole('button', { name: `完成 ${createdGoal.title}`, exact: true })
+        .click();
+      let goalStatus = '';
+      for (let i = 0; i < 20; i += 1) {
+        await page.waitForTimeout(250);
+        const goalsNow = (await apiGet(page, '/api/goals')).body?.items ?? [];
+        goalStatus = goalsNow.find((g) => g.id === createdGoal.id)?.status ?? '';
+        if (goalStatus === 'done') break;
+      }
+      if (goalStatus !== 'done') throw new Error('Marking Watch goal done did not persist');
+      const completedToggle = watchSurface.getByRole('button', { name: /已完成 \(1\)/ });
+      await completedToggle.waitFor({ state: 'visible', timeout: 5000 });
+      await completedToggle.click();
+      await page.waitForTimeout(450);
+      const restoreBtn = watchSurface.getByRole('button', {
+        name: `恢复关注 ${createdGoal.title}`,
+        exact: true,
+      });
+      await restoreBtn.waitFor({ state: 'visible', timeout: 5000 });
+      await shot('A13-06-watch-completed-view.png');
+      await restoreBtn.click();
+      for (let i = 0; i < 20; i += 1) {
+        await page.waitForTimeout(250);
+        const goalsNow = (await apiGet(page, '/api/goals')).body?.items ?? [];
+        goalStatus = goalsNow.find((g) => g.id === createdGoal.id)?.status ?? '';
+        if (goalStatus === 'active') break;
+      }
+      if (goalStatus !== 'active') throw new Error('Restoring Watch goal to active failed');
+      await ensureDialogueView(page);
+      return {
+        goal_id: createdGoal.id,
+        subgoal_added_toggled_deleted: true,
+        linked_reminder: { id: linkedReminder.id, cron: linkedReminder.cron_expr },
+        permission_toggled: true,
+        enabled_toggled: true,
+        run_id: reminderRun.id,
+        activity_listed: true,
+        completed_and_restored: true,
+      };
+    });
+
+    // A14: Branch lifecycle + unified search + six Settings tabs inspection
+    await recordScenario('A14', '支线生命周期 · 统一翻找 · 设置六页巡检', async () => {
+      await page.setViewportSize({ width: 1360, height: 860 });
+      await ensureDialogueView(page);
+      await ensureRibbonOpen(page);
+      const readThreads = async () =>
+        (await apiGet(page, '/api/threads?include_archived=1')).body?.items ?? [];
+      const threadsBefore = await readThreads();
+      const beforeThreadIds = new Set(threadsBefore.map((t) => t.id));
+      const openBranchPopover = async () => {
+        await ensureRibbonOpen(page);
+        const popover = page.locator('.anchored-popover');
+        if (!(await popover.isVisible().catch(() => false))) {
+          await page.locator('nav.bookmark-ribbon button[aria-label="对话"]').click();
+          await popover.waitFor({ state: 'visible', timeout: 4000 });
+          await page.waitForTimeout(220);
+        }
+      };
+      await openBranchPopover();
+      await page
+        .locator('.anchored-popover')
+        .getByRole('button', { name: '开启新支线', exact: true })
+        .click();
+      await page.waitForTimeout(550);
+      const threadsAfterCreate = await readThreads();
+      const newBranch = threadsAfterCreate.find(
+        (t) => !beforeThreadIds.has(t.id) && t.kind === 'branch',
+      );
+      if (!newBranch) {
+        throw new Error(
+          `Creating a new branch did not add a branch thread: ${JSON.stringify(threadsAfterCreate.map((t) => [t.id, t.kind, t.title]))}`,
+        );
+      }
+      await page.locator('#ailoraComposer').waitFor({ state: 'visible', timeout: 10_000 });
+
+      await openBranchPopover();
+      let branchRow = page
+        .locator('.branch-list-quiet li')
+        .filter({ hasText: newBranch.title })
+        .first();
+      await branchRow.hover();
+      await branchRow.locator('button[aria-label="重命名"]').click();
+      const renameInput = page
+        .locator('.anchored-popover .branch-list-quiet li input[type="text"]')
+        .first();
+      await renameInput.waitFor({ state: 'visible', timeout: 5000 });
+      await renameInput.fill('E2E 调研支线');
+      await page
+        .locator('.anchored-popover .branch-list-quiet li')
+        .filter({ has: page.locator('input[type="text"]') })
+        .getByRole('button', { name: '保存', exact: true })
+        .click();
+      await page.waitForTimeout(450);
+      let threadsNow = await readThreads();
+      if (!threadsNow.some((t) => t.id === newBranch.id && t.title === 'E2E 调研支线')) {
+        throw new Error('Branch rename did not persist');
+      }
+
+      await openBranchPopover();
+      branchRow = page
+        .locator('.branch-list-quiet li')
+        .filter({ hasText: /E2E 调研支线/ })
+        .first();
+      await branchRow.hover();
+      await branchRow.locator('button[aria-label="置顶"]').click();
+      await page.waitForTimeout(450);
+      threadsNow = await readThreads();
+      if (!threadsNow.some((t) => t.id === newBranch.id && Number(t.pinned ?? 0) === 1)) {
+        throw new Error('Branch pin did not persist');
+      }
+
+      await openBranchPopover();
+      branchRow = page
+        .locator('.branch-list-quiet li')
+        .filter({ hasText: /E2E 调研支线/ })
+        .first();
+      await branchRow.hover();
+      await branchRow.locator('button[aria-label="归档"]').click();
+      await page.waitForTimeout(550);
+      const archivedBtn = page.locator('.anchored-popover').getByRole('button', {
+        name: /已归档支线 \(1\)/,
+      });
+      await archivedBtn.waitFor({ state: 'visible', timeout: 4000 });
+      await archivedBtn.click();
+      await page.waitForTimeout(250);
+      const archivedRow = page
+        .locator('.anchored-popover ul li')
+        .filter({ hasText: /E2E 调研支线/ })
+        .last();
+      await archivedRow.getByRole('button', { name: '恢复' }).click();
+      await page.waitForTimeout(500);
+      threadsNow = await readThreads();
+      if (!threadsNow.some((t) => t.id === newBranch.id && !t.archived_at)) {
+        throw new Error('Archived branch restore did not persist');
+      }
+
+      // Branch-owned Watch goal + linked routine must survive branch deletion by moving to main.
+      const branchGoalRes = await apiSend(page, 'POST', '/api/goals', {
+        title: '支线关注巡检',
+        subtitle: '删除支线后应平滑迁回主线',
+        thread_id: newBranch.id,
+      });
+      if (branchGoalRes.status !== 201 || !branchGoalRes.body?.id) {
+        throw new Error(
+          `Failed to create branch Watch goal: ${branchGoalRes.status} ${branchGoalRes.text.slice(0, 200)}`,
+        );
+      }
+      const branchGoalId = String(branchGoalRes.body.id);
+      const branchRoutineRes = await apiSend(page, 'POST', '/api/routines', {
+        title: '支线巡检约定',
+        cron_expr: '0 9 * * *',
+        kind: 'reminder',
+        sop_id: 'sop.reminder.deliver',
+        intent: '提醒我检查支线巡检结果',
+        thread_id: newBranch.id,
+        goal_id: branchGoalId,
+      });
+      if (branchRoutineRes.status !== 201 || !branchRoutineRes.body?.id) {
+        throw new Error(
+          `Failed to create branch linked routine: ${branchRoutineRes.status} ${branchRoutineRes.text.slice(0, 200)}`,
+        );
+      }
+      const branchRoutineId = String(branchRoutineRes.body.id);
+
+      await openBranchPopover();
+      branchRow = page
+        .locator('.branch-list-quiet li')
+        .filter({ hasText: /E2E 调研支线/ })
+        .first();
+      await branchRow.hover();
+      await branchRow.locator('button[aria-label="删除"]').click();
+      await page.waitForTimeout(250);
+      await page
+        .locator('.anchored-popover .branch-list-quiet li button')
+        .filter({ hasText: '删除' })
+        .first()
+        .click();
+      await page.waitForTimeout(550);
+      threadsNow = await readThreads();
+      if (threadsNow.some((t) => t.id === newBranch.id)) {
+        throw new Error('Branch delete did not remove the thread');
+      }
+      const goalsAfterBranchDelete = (await apiGet(page, '/api/goals')).body?.items ?? [];
+      const movedBranchGoal = goalsAfterBranchDelete.find((g) => g.id === branchGoalId);
+      if (!movedBranchGoal || movedBranchGoal.thread_id !== 'thread_main') {
+        throw new Error(
+          `Branch deletion did not reassign owned goal to main: ${JSON.stringify(movedBranchGoal)}`,
+        );
+      }
+      const routinesAfterBranchDelete = (await apiGet(page, '/api/routines')).body?.routines ?? [];
+      const movedBranchRoutine = routinesAfterBranchDelete.find((r) => r.id === branchRoutineId);
+      if (
+        !movedBranchRoutine ||
+        movedBranchRoutine.thread_id !== 'thread_main' ||
+        movedBranchRoutine.goal_id !== branchGoalId
+      ) {
+        throw new Error(
+          `Branch deletion did not reassign linked routine: ${JSON.stringify(movedBranchRoutine)}`,
+        );
+      }
+      const danglingGoalsAfterBranchDelete = dbQuery(
+        dbPath,
+        'SELECT id FROM goals WHERE thread_id NOT IN (SELECT id FROM threads)',
+      );
+      const danglingRoutinesAfterBranchDelete = dbQuery(
+        dbPath,
+        'SELECT id FROM routines WHERE thread_id NOT IN (SELECT id FROM threads)',
+      );
+      if (
+        danglingGoalsAfterBranchDelete.length > 0 ||
+        danglingRoutinesAfterBranchDelete.length > 0
+      ) {
+        throw new Error(
+          `Branch deletion left dangling thread refs: ${JSON.stringify({
+            danglingGoalsAfterBranchDelete,
+            danglingRoutinesAfterBranchDelete,
+          })}`,
+        );
+      }
+      const mainBtn = page
+        .locator('.anchored-popover')
+        .getByRole('button', { name: /主线/ })
+        .first();
+      if (await mainBtn.isVisible().catch(() => false)) {
+        await mainBtn.click();
+        await page.waitForTimeout(300);
+      } else {
+        await page.keyboard.press('Escape');
+      }
+      await ensureDialogueView(page);
+
+      // Unified search: query a known Collection article and inspect grouped results.
+      await page.keyboard.press('Control+K');
+      const searchDlg = page.locator('dialog[aria-label="翻找"][open]');
+      await searchDlg.waitFor({ state: 'visible', timeout: 5000 });
+      await searchDlg.locator('input[type="text"]').fill('留一盏灯');
+      await Promise.all([
+        page.waitForResponse(
+          (res) => res.url().includes('/api/search') && res.request().method() === 'GET',
+          { timeout: 8000 },
+        ),
+        searchDlg.getByRole('button', { name: '翻找', exact: true }).click(),
+      ]);
+      await searchDlg.getByText('收藏与文件').waitFor({ state: 'visible', timeout: 8000 });
+      await page.waitForTimeout(250);
+      const searchText = await searchDlg.innerText();
+      if (!searchText.includes('留一盏灯')) {
+        throw new Error('Unified search did not return 留一盏灯 result');
+      }
+      await page.waitForTimeout(200);
+      await shot('A14-01-unified-search.png');
+      await searchDlg.getByRole('button', { name: '收合' }).click();
+      await page.waitForTimeout(250);
+
+      // Settings six tabs: appearance theme/font persistence + model official price + usage ranges + security/device surfaces.
+      await page.locator('button[aria-label="设置"]').click();
+      const settings = page.locator('dialog.ailora-dialog-settings[open]');
+      await settings.waitFor({ state: 'visible', timeout: 8000 });
+      await page.waitForTimeout(300);
+      await settings.getByRole('button', { name: /青瓷 · 晴昼/ }).click();
+      await page.waitForTimeout(400);
+      if ((await page.evaluate(() => document.documentElement.dataset.theme)) !== 'celadon-mist') {
+        throw new Error('Theme switch to celadon-mist did not apply');
+      }
+      await shot('A14-02-settings-celadon.png');
+      await settings.getByRole('button', { name: /棉纸 · 暖灯/ }).click();
+      await page.waitForTimeout(350);
+      await settings.getByRole('button', { name: '宽大', exact: true }).click();
+      await page.waitForTimeout(350);
+      if ((await page.evaluate(() => document.documentElement.dataset.fontScale)) !== 'large') {
+        throw new Error('Font scale switch to large did not apply');
+      }
+      await settings.getByRole('button', { name: '舒展', exact: true }).click();
+      await page.waitForTimeout(350);
+
+      await settings.getByRole('tab', { name: /模型|Models/ }).click();
+      await settings
+        .getByText('deepseek-v4.1-flash-1214')
+        .first()
+        .waitFor({ state: 'visible', timeout: 6000 });
+      await page.waitForTimeout(350);
+      const modelsText = await settings.innerText();
+      if (!/官方参考\s*\$0\.15\s*\/\s*\$0\.6/.test(modelsText)) {
+        throw new Error(
+          `Model price did not smart-match 1214 snapshot: ${modelsText.slice(0, 500)}`,
+        );
+      }
+      if (modelsText.includes('暂未收录参考价')) {
+        throw new Error('Models list still shows unpriced state for deepseek-v4.1-flash-1214');
+      }
+      await shot('A14-03-settings-models-price.png');
+      await settings.locator('button[aria-label="编辑模型"]').first().click();
+      const editModal = page.locator('[aria-label="编辑模型配置"]').first();
+      await editModal.waitFor({ state: 'visible', timeout: 5000 });
+      await page.waitForTimeout(450);
+      const editText = await editModal.innerText();
+      if (!editText.includes('官方参考') || editText.includes('未收录')) {
+        throw new Error(`Model edit modal price badge unexpected: ${editText.slice(0, 400)}`);
+      }
+      await page.waitForTimeout(350);
+      await shot('A14-04-settings-model-edit-price.png');
+      await editModal.getByRole('button', { name: '取消', exact: true }).click();
+      await page.waitForTimeout(250);
+
+      await settings.getByRole('tab', { name: /分寸|Memory/ }).click();
+      await settings.getByText('夜间静谧时段').waitFor({ state: 'visible', timeout: 5000 });
+      await shot('A14-05-settings-rhythm.png');
+
+      await settings.getByRole('tab', { name: /凭据|Security/ }).click();
+      await settings.getByText('安全存储').waitFor({ state: 'visible', timeout: 5000 });
+      const securityText = await settings.innerText();
+      if (securityText.includes('隔离运行') || securityText.includes('cred://')) {
+        throw new Error('Security tab leaked internal sandbox/handle text');
+      }
+      const webSwitch = settings.getByRole('switch', { name: /自动读网页/ });
+      await webSwitch.click();
+      await settings.getByText(/关闭自动读网页/).waitFor({ state: 'visible', timeout: 4000 });
+      await settings.getByRole('button', { name: '取消', exact: true }).click();
+      await shot('A14-06-settings-security.png');
+
+      await settings.getByRole('tab', { name: /用量|Usage/ }).click();
+      await settings.getByText('每日用量走势').waitFor({ state: 'visible', timeout: 5000 });
+      await settings.getByRole('button', { name: /近 7 天/ }).click();
+      await page.waitForTimeout(500);
+      await settings.getByRole('button', { name: /全部/ }).first().click();
+      await page.waitForTimeout(500);
+      const usageText = await settings.innerText();
+      if (usageText.includes('未定价') && !usageText.includes('次调用未收录价格')) {
+        // All captured usage uses the catalog-priced model; an unpriced warning means matching failed.
+        throw new Error('Usage tab unexpectedly flags calls as unpriced');
+      }
+      await shot('A14-07-settings-usage.png');
+
+      await settings.getByRole('tab', { name: /备份|Devices/ }).click();
+      await settings
+        .getByText('选择性备份 (.zip) 与恢复')
+        .waitFor({ state: 'visible', timeout: 5000 });
+      await shot('A14-08-settings-devices.png');
+      await settings.locator('button[aria-label="收合"]').click();
+      await page.waitForTimeout(250);
+      await ensureDialogueView(page);
+      return {
+        branchLifecycle: true,
+        searchVerified: true,
+        themeSwitch: true,
+        modelPriceMatched: true,
+        settingsTabs: ['外观', '模型', '分寸', '权限与凭据', '用量', '设备与备份'],
+      };
+    });
+
+    // A15: Mobile touch long-press menu and responsive layout
+    await recordScenario('A15', '移动端触摸 · 长按消息菜单与交付下载 · 响应式巡检', async () => {
+      const browserInstance = page.context().browser();
+      if (!browserInstance) throw new Error('Browser instance unavailable');
+      const mobileCtx = await browserInstance.newContext({
+        viewport: { width: 390, height: 844 },
+        hasTouch: true,
+        isMobile: true,
+      });
+      await mobileCtx.addCookies(await page.context().cookies());
+      const mobile = await mobileCtx.newPage();
+      try {
+        await mobile.goto(baseHttpUrl, { waitUntil: 'domcontentloaded' });
+        await mobile.locator('#ailoraComposer').waitFor({ state: 'visible', timeout: 15_000 });
+        await mobile.waitForTimeout(600);
+        const overflow = await mobile.evaluate(() => ({
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+        }));
+        if (overflow.scrollWidth > overflow.innerWidth + 4) {
+          throw new Error(`Mobile desk overflows horizontally: ${JSON.stringify(overflow)}`);
+        }
+
+        const dispatchTouchLongPress = async (selector) => {
+          await mobile.evaluate((sel) => {
+            const els = Array.from(document.querySelectorAll(sel));
+            const el = els[els.length - 1];
+            if (!el) throw new Error(`No element for ${sel}`);
+            el.scrollIntoView({ block: 'center' });
+            const rect = el.getBoundingClientRect();
+            el.dispatchEvent(
+              new PointerEvent('pointerdown', {
+                bubbles: true,
+                cancelable: true,
+                pointerType: 'touch',
+                clientX: rect.left + 16,
+                clientY: rect.top + 16,
+              }),
+            );
+          }, selector);
+        };
+
+        await dispatchTouchLongPress('.bubble-row[data-role="ailora"] .bubble-paper');
+        const messageMenu = mobile.locator('.message-menu').first();
+        await messageMenu.waitFor({ state: 'visible', timeout: 3000 });
+        const messageMenuText = await messageMenu.innerText();
+        if (!messageMenuText.includes('复制') || !messageMenuText.includes('回复')) {
+          throw new Error(`Touch message menu incomplete: ${messageMenuText}`);
+        }
+        await mobile.waitForTimeout(250);
+        await shot('A15-01-mobile-longpress-menu.png', mobile);
+        await mobile.keyboard.press('Escape');
+        await mobile.waitForTimeout(250);
+
+        const hasDeliveryBubble =
+          (await mobile.locator('.bubble-row[data-role="ailora"] .delivery-group').count()) > 0;
+        if (!hasDeliveryBubble) {
+          throw new Error('No delivery bubble available for mobile download menu check');
+        }
+        await dispatchTouchLongPress(
+          '.bubble-row[data-role="ailora"]:has(.delivery-group) .bubble-paper',
+        );
+        const deliveryMenu = mobile.locator('.message-menu').first();
+        await deliveryMenu.waitFor({ state: 'visible', timeout: 3000 });
+        await deliveryMenu.getByRole('menuitem', { name: '下载成果' }).click();
+        const downloadMenu = mobile.getByRole('menu', { name: '下载成果' });
+        await downloadMenu.waitFor({ state: 'visible', timeout: 4000 });
+        const downloadLabels = await downloadMenu.getByRole('menuitem').allInnerTexts();
+        if (downloadLabels.length === 0) {
+          throw new Error('Mobile delivery download menu has no format options');
+        }
+        await mobile.waitForTimeout(250);
+        await shot('A15-02-mobile-download-menu.png', mobile);
+        await mobile.keyboard.press('Escape');
+
+        // Mobile companion panel opens and shows 足迹/请示/性格 tabs without overflow.
+        const trigger = mobile.locator('#topCompanionTrigger').first();
+        if (await trigger.isVisible().catch(() => false)) {
+          await trigger.click();
+          await mobile.waitForTimeout(250);
+          if (
+            (await mobile
+              .locator('aside[aria-label="Companion Panel"]')
+              .getAttribute('data-open')) !== 'true'
+          ) {
+            await trigger.click();
+            await mobile.waitForTimeout(300);
+          }
+          const panel = mobile.locator('aside[aria-label="Companion Panel"][data-open="true"]');
+          await panel.waitFor({ state: 'visible', timeout: 4000 });
+          const panelTabs = await panel
+            .getByRole('tab')
+            .evaluateAll((els) => els.map((el) => el.getAttribute('aria-label') ?? ''));
+          for (const pattern of [/足迹|Footprints/, /请示|Requests/, /性格|Personality/]) {
+            if (!panelTabs.some((label) => pattern.test(label))) {
+              throw new Error(
+                `Mobile companion panel missing tab ${pattern}: ${JSON.stringify(panelTabs)}`,
+              );
+            }
+          }
+          await panel
+            .getByRole('tab', { name: /请示|Requests/ })
+            .first()
+            .click();
+          await mobile.waitForTimeout(250);
+          await panel
+            .getByRole('tab', { name: /性格|Personality/ })
+            .first()
+            .click();
+          await mobile.waitForTimeout(250);
+          await panel
+            .getByRole('tab', { name: /足迹|Footprints/ })
+            .first()
+            .click();
+          await mobile.waitForTimeout(250);
+          const mobilePanelOverflow = await mobile.evaluate(() => ({
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+          }));
+          if (mobilePanelOverflow.scrollWidth > mobilePanelOverflow.innerWidth + 4) {
+            throw new Error(
+              `Mobile companion panel overflows: ${JSON.stringify(mobilePanelOverflow)}`,
+            );
+          }
+          await shot('A15-03-mobile-companion-panel.png', mobile);
+        }
+        return { touchMenu: true, downloadLabels, mobileOverflow: overflow };
+      } finally {
+        await mobileCtx.close();
+      }
+    });
+
+    // A16: Full backend data-flow audit + click every footprint/request/self record + final UI audit
+    await recordScenario('A16', '全量后台审计 · 足迹/请示/自述逐项点开验收', async () => {
       budget.check();
       const dbPathLocal = join(dataDir, 'data', 'ailora.db');
       activeE2eDbPath = dbPathLocal;
@@ -2255,9 +3435,71 @@ async function main() {
       // Backend data-flow invariants.
       const runs = dbQuery(
         dbPathLocal,
-        `SELECT id, title, status, current_round, max_rounds, worker_adapter, created_at, updated_at
+        `SELECT id, title, status, current_round, max_rounds, worker_adapter, routine_id, goal_id, created_at, updated_at
          FROM runs ORDER BY created_at ASC`,
       );
+      const goalsRows = dbQuery(
+        dbPathLocal,
+        `SELECT id, parent_id, title, subtitle, status, thread_id, updated_at
+         FROM goals ORDER BY created_at ASC`,
+      );
+      if (goalsRows.length < 1) {
+        throw new Error('Real flow created no Watch goal for the tracked daily briefing');
+      }
+      const linkedRoutines = dbQuery(
+        dbPathLocal,
+        'SELECT id, title, goal_id, cron_expr FROM routines WHERE goal_id IS NOT NULL ORDER BY created_at ASC',
+      );
+      if (linkedRoutines.length < 1) {
+        throw new Error('Real flow left no routine linked to a Watch goal');
+      }
+      const orphanRoutineGoals = dbQuery(
+        dbPathLocal,
+        `SELECT r.id FROM routines r LEFT JOIN goals g ON g.id = r.goal_id
+         WHERE r.goal_id IS NOT NULL AND g.id IS NULL`,
+      );
+      if (orphanRoutineGoals.length > 0) {
+        throw new Error(`Routines referenced missing goals: ${JSON.stringify(orphanRoutineGoals)}`);
+      }
+      const danglingGoalThreads = dbQuery(
+        dbPathLocal,
+        'SELECT id FROM goals WHERE thread_id NOT IN (SELECT id FROM threads)',
+      );
+      const danglingRoutineThreads = dbQuery(
+        dbPathLocal,
+        'SELECT id FROM routines WHERE thread_id NOT IN (SELECT id FROM threads)',
+      );
+      if (danglingGoalThreads.length > 0 || danglingRoutineThreads.length > 0) {
+        throw new Error(
+          `Goals/routines reference missing threads: ${JSON.stringify({
+            danglingGoalThreads,
+            danglingRoutineThreads,
+          })}`,
+        );
+      }
+      const danglingRoutineTargets = dbQuery(
+        dbPathLocal,
+        `SELECT id FROM routines
+         WHERE json_valid(config_json) = 1
+           AND json_extract(config_json, '$.target_thread_id') IS NOT NULL
+           AND json_extract(config_json, '$.target_thread_id') NOT IN (SELECT id FROM threads)`,
+      );
+      if (danglingRoutineTargets.length > 0) {
+        throw new Error(
+          `Routines target missing threads in config: ${JSON.stringify(danglingRoutineTargets)}`,
+        );
+      }
+      const linkedGoalRuns = dbQuery(
+        dbPathLocal,
+        `SELECT r.id, r.routine_id, r.goal_id, g.id AS resolved_goal_id
+         FROM runs r LEFT JOIN goals g ON g.id = r.goal_id
+         WHERE r.goal_id IS NOT NULL`,
+      );
+      if (linkedGoalRuns.length < 1 || linkedGoalRuns.some((r) => !r.resolved_goal_id)) {
+        throw new Error(
+          `Routine-linked runs missing goal lineage: ${JSON.stringify(linkedGoalRuns)}`,
+        );
+      }
       const loopGuardSteps = dbQuery(
         dbPathLocal,
         "SELECT run_id, name, capability FROM run_steps WHERE capability = 'worker.loop_guard'",
@@ -2332,6 +3574,7 @@ async function main() {
          FROM model_usage ORDER BY rowid ASC`,
       );
       const usageByRun = new Map();
+      const usageByRunId = new Map();
       let allInput = 0;
       let allOutput = 0;
       let allCache = 0;
@@ -2349,6 +3592,11 @@ async function main() {
         const groupKey = `${runId}::${plane}`;
         if (!usageByRun.has(groupKey)) usageByRun.set(groupKey, { runId, plane, rows: [] });
         usageByRun.get(groupKey).rows.push(row);
+        if (row.run_id) {
+          const rid = String(row.run_id);
+          if (!usageByRunId.has(rid)) usageByRunId.set(rid, []);
+          usageByRunId.get(rid).push(row);
+        }
       }
       const cacheViolations = [];
       // Small/quick tasks and short turn-by-turn chat have an unavoidable uncached tail relative
@@ -2357,30 +3605,48 @@ async function main() {
       // must preserve their cached prefix (>=90%) so prefix-invalidating regressions (steward
       // memory updates used to drop to ~68%) are still caught.
       const shortGroupCacheFloor = 0.9;
-      const cacheAudit = [...usageByRun.values()].map(({ runId, plane, rows }) => {
+      // Warm-cache ratio for a run: aggregate every plane so a worker miss cannot hide behind an
+      // orchestrator/auxiliary row, but drop each plane's first big provider call as that
+      // conversation prefix's cold start (e.g. a small orchestrator planning call).
+      const computeWarmStats = (rows) => {
+        const rowsByPlane = new Map();
+        for (const row of rows) {
+          const plane = String(row.plane ?? 'unknown');
+          if (!rowsByPlane.has(plane)) rowsByPlane.set(plane, []);
+          rowsByPlane.get(plane).push(row);
+        }
+        const warmRows = [];
+        for (const planeRows of rowsByPlane.values()) {
+          const bigPlaneRows = planeRows.filter((r) => Number(r.input_tokens ?? 0) >= 1024);
+          if (bigPlaneRows.length >= 2) warmRows.push(...bigPlaneRows.slice(1));
+        }
+        const warmInput = warmRows.reduce((sum, r) => sum + Number(r.input_tokens ?? 0), 0);
+        const warmCache = warmRows.reduce((sum, r) => sum + Number(r.cache_read_tokens ?? 0), 0);
+        return {
+          warmRows,
+          warmInput,
+          warmCache,
+          warmHit: warmInput > 0 ? warmCache / warmInput : 1,
+        };
+      };
+      const runCacheAudit = [...usageByRunId.entries()].map(([runId, rows]) => {
         const input = rows.reduce((sum, r) => sum + Number(r.input_tokens ?? 0), 0);
         const output = rows.reduce((sum, r) => sum + Number(r.output_tokens ?? 0), 0);
         const cacheRead = rows.reduce((sum, r) => sum + Number(r.cache_read_tokens ?? 0), 0);
         const cost = rows.reduce((sum, r) => sum + Number(r.cost_usd ?? 0), 0);
+        const planes = [...new Set(rows.map((r) => String(r.plane ?? 'unknown')))];
         const bigRows = rows.filter((r) => Number(r.input_tokens ?? 0) >= 1024);
-        const warmRows = bigRows.length >= 2 ? bigRows.slice(1) : bigRows;
-        const warmInput = warmRows.reduce((sum, r) => sum + Number(r.input_tokens ?? 0), 0);
-        const warmCache = warmRows.reduce((sum, r) => sum + Number(r.cache_read_tokens ?? 0), 0);
-        const warmHit = warmInput > 0 ? warmCache / warmInput : 1;
-        const isRunGroup = runId !== '__interaction__';
-        const isLongRun = isRunGroup && bigRows.length >= 2 && input >= 80_000;
-        const isShortChatGroup =
-          !isRunGroup && plane === 'interaction' && bigRows.length >= 2 && input >= 20_000;
+        const warm = computeWarmStats(rows);
+        const isLongRun = bigRows.length >= 2 && input >= 80_000;
         let violation = null;
-        if (isLongRun && warmHit < opts.minWarmCacheHit) {
-          violation = `${runId}/${plane}: warm cache hit ${(warmHit * 100).toFixed(1)}% < ${(opts.minWarmCacheHit * 100).toFixed(1)}%`;
-        } else if (isShortChatGroup && warmHit < shortGroupCacheFloor) {
-          violation = `${runId}/${plane}: short-chat prefix cache reuse ${(warmHit * 100).toFixed(1)}% < ${(shortGroupCacheFloor * 100).toFixed(1)}%`;
+        if (isLongRun && warm.warmHit < opts.minWarmCacheHit) {
+          violation = `${runId}: warm cache hit ${(warm.warmHit * 100).toFixed(1)}% < ${(opts.minWarmCacheHit * 100).toFixed(1)}% (run input ${input} across ${rows.length} calls, planes ${planes.join('+')})`;
         }
         if (violation) cacheViolations.push(violation);
         return {
           run_id: runId,
-          plane,
+          plane: 'all',
+          planes,
           provider_calls: rows.length,
           input_tokens: input,
           output_tokens: output,
@@ -2388,18 +3654,54 @@ async function main() {
           cost_usd: Number(cost.toFixed(6)),
           cache_hit_rate: input > 0 ? Number((cacheRead / input).toFixed(4)) : 0,
           long_run: isLongRun,
-          short_chat_group: isShortChatGroup,
-          warm_cache_hit_rate: Number(warmHit.toFixed(4)),
-          floor_applied: isLongRun
-            ? opts.minWarmCacheHit
-            : isShortChatGroup
-              ? shortGroupCacheFloor
-              : null,
+          short_chat_group: false,
+          warm_cache_hit_rate: Number(warm.warmHit.toFixed(4)),
+          floor_applied: isLongRun ? opts.minWarmCacheHit : null,
           gate_status: violation ? violation : 'ok',
-          is_scheduler_or_interaction: runId === '__interaction__',
+          is_scheduler_or_interaction: false,
         };
       });
+      const interactionCacheAudit = [...usageByRun.values()]
+        .filter(({ runId }) => runId === '__interaction__')
+        .map(({ runId, plane, rows }) => {
+          const input = rows.reduce((sum, r) => sum + Number(r.input_tokens ?? 0), 0);
+          const output = rows.reduce((sum, r) => sum + Number(r.output_tokens ?? 0), 0);
+          const cacheRead = rows.reduce((sum, r) => sum + Number(r.cache_read_tokens ?? 0), 0);
+          const cost = rows.reduce((sum, r) => sum + Number(r.cost_usd ?? 0), 0);
+          const bigRows = rows.filter((r) => Number(r.input_tokens ?? 0) >= 1024);
+          const warm = computeWarmStats(rows);
+          const isShortChatGroup =
+            plane === 'interaction' && bigRows.length >= 2 && input >= 20_000;
+          let violation = null;
+          if (isShortChatGroup && warm.warmHit < shortGroupCacheFloor) {
+            violation = `${runId}/${plane}: short-chat prefix cache reuse ${(warm.warmHit * 100).toFixed(1)}% < ${(shortGroupCacheFloor * 100).toFixed(1)}%`;
+          }
+          if (violation) cacheViolations.push(violation);
+          return {
+            run_id: runId,
+            plane,
+            planes: [plane],
+            provider_calls: rows.length,
+            input_tokens: input,
+            output_tokens: output,
+            cache_read_tokens: cacheRead,
+            cost_usd: Number(cost.toFixed(6)),
+            cache_hit_rate: input > 0 ? Number((cacheRead / input).toFixed(4)) : 0,
+            long_run: false,
+            short_chat_group: isShortChatGroup,
+            warm_cache_hit_rate: Number(warm.warmHit.toFixed(4)),
+            floor_applied: isShortChatGroup ? shortGroupCacheFloor : null,
+            gate_status: violation ? violation : 'ok',
+            is_scheduler_or_interaction: true,
+          };
+        });
+      const cacheAudit = [...runCacheAudit, ...interactionCacheAudit];
       const overallCacheHit = allInput > 0 ? Number((allCache / allInput).toFixed(4)) : 0;
+      if (allInput > 0 && allCost <= 0) {
+        throw new Error(
+          'model_usage cost stayed zero despite real provider token usage; catalog pricing fallback failed',
+        );
+      }
 
       // Save structured backend audit (redacted/summarised; no raw secrets).
       const backendAudit = {
@@ -2448,9 +3750,11 @@ async function main() {
         ),
         routines: dbQuery(
           dbPathLocal,
-          `SELECT id, title, cron_expr, sop_id, enabled, next_run_at, last_run_at, last_status, config_json, created_at
+          `SELECT id, title, cron_expr, sop_id, enabled, next_run_at, last_run_at, last_status, goal_id, config_json, created_at
            FROM routines ORDER BY created_at ASC`,
         ),
+        goals: goalsRows,
+        linked_routine_runs: linkedGoalRuns,
         approvals: dbQuery(
           dbPathLocal,
           `SELECT id, run_id, connector, destination, use_case, impact_summary, risk_tier, scope, status, created_at, decided_at
@@ -2487,7 +3791,7 @@ async function main() {
             'orchestrator -> worker ReAct loop -> canonical tools (read_library cache, write/finish, manage_commitment, web_fetch approval)',
             'worker deliverables -> library_items + delivery_group message -> Collection/delivery cards/download menu',
             'board publish -> boards + board_preview message -> sandboxed iframe app',
-            'routines -> scheduler/setup slip -> 约定/请示; approvals -> approval gate -> fail-closed cancel',
+            'routines -> scheduler/setup slip -> 约定/请示 + linked Watch goal/derived status/activity; approvals -> approval gate -> fail-closed cancel',
           ],
         },
       };
@@ -2503,14 +3807,14 @@ async function main() {
       await page.locator('#ailoraComposer').waitFor({ state: 'visible', timeout: 15_000 });
       await page.waitForTimeout(450);
       const finalChatText = await page.locator('#chatScroll').innerText();
-      assertNoBannedLabelsInText('A10 final chat', finalChatText);
+      assertNoBannedLabelsInText('A16 final chat', finalChatText);
       const finalIntegrity = await assertChatDomIntegrity(page);
       if (finalIntegrity.overlaps.length > 0 || finalIntegrity.horizOverflow > 4) {
         throw new Error(
           `Final chat layout violation after reload: ${JSON.stringify(finalIntegrity)}`,
         );
       }
-      await shot('A11-01-desk-reloaded.png');
+      await shot('A16-01-desk-reloaded.png');
 
       // 1) Footprint audit: open every run, click every plan step/record, expand every evidence row.
       await openCompanionPanel(page);
@@ -2647,7 +3951,7 @@ async function main() {
       if (requestButtons === 0 && requestList.length > 0) {
         throw new Error(`请示 panel renders no entries while API has ${requestList.length}`);
       }
-      await shot('A11-02-requests-panel.png');
+      await shot('A16-02-requests-panel.png');
       for (let i = 0; i < requestButtons; i += 1) {
         const panel = page.locator('aside[aria-label="Companion Panel"][data-open="true"]');
         if ((await panel.count()) === 0) await openCompanionPanel(page);
@@ -2727,7 +4031,7 @@ async function main() {
       if (mobilePanelOverflow.scrollWidth > mobilePanelOverflow.innerWidth + 4) {
         throw new Error(`Mobile companion panel overflows: ${JSON.stringify(mobilePanelOverflow)}`);
       }
-      await shot('A11-03-companion-mobile.png');
+      await shot('A16-03-companion-mobile.png');
       await page.setViewportSize({ width: 1360, height: 860 });
       await page.waitForTimeout(200);
       await closeCompanionPanel(page);
@@ -2763,12 +4067,12 @@ async function main() {
       }
       effLines.push('', '## Per-Run Prompt Cache Audit', '');
       effLines.push(
-        '| Run | Plane | Long run | Calls | Input | Cache read | Hit | Warm hit | Floor | Gate |',
+        '| Run | Planes | Long run | Calls | Input | Cache read | Hit | Warm hit | Floor | Gate |',
       );
       effLines.push('| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |');
       for (const entry of cacheAudit) {
         effLines.push(
-          `| ${entry.run_id} | ${entry.plane} | ${entry.long_run ? 'yes' : entry.short_chat_group ? 'chat' : 'no'} | ${entry.provider_calls} | ${entry.input_tokens} | ${entry.cache_read_tokens} | ${(entry.cache_hit_rate * 100).toFixed(1)}% | ${(entry.warm_cache_hit_rate * 100).toFixed(1)}% | ${entry.floor_applied ? `${(entry.floor_applied * 100).toFixed(0)}%` : '—'} | ${entry.gate_status === 'ok' ? 'ok' : entry.gate_status} |`,
+          `| ${entry.run_id} | ${(entry.planes ?? [entry.plane]).join(', ')} | ${entry.long_run ? 'yes' : entry.short_chat_group ? 'chat' : 'no'} | ${entry.provider_calls} | ${entry.input_tokens} | ${entry.cache_read_tokens} | ${(entry.cache_hit_rate * 100).toFixed(1)}% | ${(entry.warm_cache_hit_rate * 100).toFixed(1)}% | ${entry.floor_applied ? `${(entry.floor_applied * 100).toFixed(0)}%` : '—'} | ${entry.gate_status === 'ok' ? 'ok' : entry.gate_status} |`,
         );
       }
       effLines.push('', '## Observations & Optimisation Opportunities', '');

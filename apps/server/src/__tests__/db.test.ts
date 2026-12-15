@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -29,6 +29,7 @@ describe('apps/server SQLite DB & migrations', () => {
         '0010',
         '0011',
         '0012',
+        '0013',
       ]);
 
       const second = runMigrations(db);
@@ -38,7 +39,7 @@ describe('apps/server SQLite DB & migrations', () => {
         key: string;
         value: string;
       }>;
-      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0012');
+      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0013');
 
       const mainThread = db.prepare("SELECT id, kind FROM threads WHERE kind = 'main'").get() as
         { id: string; kind: string } | undefined;
@@ -61,6 +62,101 @@ describe('apps/server SQLite DB & migrations', () => {
       );
     } finally {
       db.close();
+    }
+  });
+
+  it('backfills 0013 routine.goal_id and run routine/goal links from legacy data', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-mig-0013-'));
+    try {
+      const sourceDir = join(process.cwd(), 'src/db/migrations');
+      const fullDir = join(dir, 'migrations');
+      mkdirSync(fullDir, { recursive: true });
+      const files = readdirSync(sourceDir)
+        .filter((name) => /^\d{4}_.+\.sql$/.test(name))
+        .sort();
+      for (const name of files) {
+        if (name.startsWith('0013_')) continue;
+        writeFileSync(join(fullDir, name), readFileSync(join(sourceDir, name), 'utf8'), 'utf8');
+      }
+
+      const db = openAiloraDatabase({ dbPath: ':memory:' });
+      try {
+        runMigrations(db, fullDir);
+        const nowIso = '2026-12-01T00:00:00.000Z';
+        withImmediateTx(db, () => {
+          db.prepare(
+            `INSERT INTO goals (id, kind, parent_id, title, status, created_at, updated_at)
+             VALUES ('gol_a', 'goal', NULL, '目标 A', 'active', ?, ?)`,
+          ).run(nowIso, nowIso);
+          db.prepare(
+            `INSERT INTO routines
+               (id, title, cron_expr, sop_id, config_json, misfire_policy, enabled, next_run_at, created_at)
+             VALUES ('rtn_a', '约定 A', '0 8 * * *', 'sop.agent.task', '{}', 'run_once', 1, ?, ?)`,
+          ).run(nowIso, nowIso);
+          db.prepare(`UPDATE goals SET routine_id = 'rtn_a' WHERE id = 'gol_a'`).run();
+
+          db.prepare(
+            `INSERT INTO goals (id, kind, parent_id, title, status, created_at, updated_at)
+             VALUES ('gol_b', 'goal', NULL, '目标 B', 'active', ?, ?)`,
+          ).run(nowIso, nowIso);
+          db.prepare(
+            `INSERT INTO routines
+               (id, title, cron_expr, sop_id, config_json, misfire_policy, enabled, next_run_at, created_at)
+             VALUES ('rtn_b', '约定 B', '0 9 * * *', 'sop.agent.task', ?, 'run_once', 1, ?, ?)`,
+          ).run(JSON.stringify({ goal_id: 'gol_b' }), nowIso, nowIso);
+
+          for (const [id, key, title] of [
+            ['run_a', 'routine:rtn_a:2026-12-01T00:00:00.000Z', 'A 运行'],
+            ['run_b', 'routine:rtn_b:manual:abc', 'B 运行'],
+            ['run_c', 'manual:other', '手动运行'],
+            ['run_d', 'manual:other2', '无目标运行'],
+          ] as const) {
+            db.prepare(
+              `INSERT INTO runs (
+                 id, thread_id, idempotency_key, trace_id, title, mode, status, created_at, updated_at
+               ) VALUES (?, 'thread_main', ?, 'tr_test', ?, 'sop', 'completed', ?, ?)`,
+            ).run(id, key, title, nowIso, nowIso);
+          }
+          db.prepare(
+            `INSERT INTO run_context (run_id, key, value_json, updated_at)
+             VALUES ('run_c', 'task_meta', ?, ?)`,
+          ).run(JSON.stringify({ goal_id: 'gol_a' }), nowIso);
+          db.prepare(
+            `INSERT INTO run_context (run_id, key, value_json, updated_at)
+             VALUES ('run_d', 'task_meta', ?, ?)`,
+          ).run(JSON.stringify({ goal_id: 'gol_missing' }), nowIso);
+        });
+
+        const migrationSql = readFileSync(join(sourceDir, '0013_watch_routine_links.sql'), 'utf8');
+        writeFileSync(join(fullDir, '0013_watch_routine_links.sql'), migrationSql, 'utf8');
+        const applied = runMigrations(db, fullDir);
+        expect(applied.map((m) => m.version)).toEqual(['0013']);
+
+        const routineLinks = db
+          .prepare('SELECT id, goal_id FROM routines ORDER BY id')
+          .all() as Array<{ id: string; goal_id: string | null }>;
+        expect(routineLinks).toEqual([
+          { id: 'rtn_a', goal_id: 'gol_a' },
+          { id: 'rtn_b', goal_id: 'gol_b' },
+        ]);
+        const runLinks = db
+          .prepare('SELECT id, routine_id, goal_id FROM runs ORDER BY id')
+          .all() as Array<{ id: string; routine_id: string | null; goal_id: string | null }>;
+        expect(runLinks).toEqual([
+          { id: 'run_a', routine_id: 'rtn_a', goal_id: 'gol_a' },
+          { id: 'run_b', routine_id: 'rtn_b', goal_id: 'gol_b' },
+          { id: 'run_c', routine_id: null, goal_id: 'gol_a' },
+          { id: 'run_d', routine_id: null, goal_id: null },
+        ]);
+        const meta = db
+          .prepare("SELECT value FROM system_meta WHERE key = 'schema_version'")
+          .get() as { value: string };
+        expect(meta.value).toBe('0013');
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

@@ -84,6 +84,26 @@ export function isTextDeliverableForAcceptance(mime: string, title: string): boo
   );
 }
 
+/**
+ * Bounds a deliverable excerpt for the acceptance judge while making excerpt clipping
+ * explicit. Head+tail keeps both opening structure and closing entrypoints visible, and the
+ * marker prevents the judge from mistaking an excerpt cut for a truncated/incomplete file
+ * (a real-world false rejection that used to trigger needless acceptance reopens).
+ */
+export function buildAcceptanceExcerpt(raw: string, room: number): string {
+  const text = raw.trim();
+  const safeRoom = Math.max(1, Math.floor(room));
+  if (text.length <= safeRoom) return text;
+  if (safeRoom <= 200) return text.slice(0, safeRoom);
+  const usable = safeRoom - 200;
+  const headLen = Math.floor(usable * 0.7);
+  const tailLen = usable - headLen;
+  const omitted = Math.max(0, text.length - headLen - tailLen);
+  const marker = `\n\n[摘录裁剪：中间省略 ${omitted} 个字符，原文共 ${text.length} 个字符（文件本身完整）]\n\n`;
+  const combined = `${text.slice(0, headLen)}${marker}${tailLen > 0 ? text.slice(-tailLen) : ''}`;
+  return combined.length <= safeRoom ? combined : combined.slice(0, safeRoom);
+}
+
 export const BUILT_IN_SOPS: readonly BuiltInSopCatalogItem[] = [
   {
     id: 'sop.digest.daily',
@@ -1695,17 +1715,26 @@ export class BuiltInRunWorker {
       readonly mimeType: string;
       readonly libraryItemId?: string | undefined;
     }[],
-  ): Array<{ readonly title: string; readonly text: string }> {
-    const out: Array<{ readonly title: string; readonly text: string }> = [];
+  ): Array<{ readonly title: string; readonly text: string; readonly evidence?: string }> {
+    const out: Array<{
+      readonly title: string;
+      readonly text: string;
+      readonly evidence?: string;
+    }> = [];
     let totalChars = 0;
     const textLike = (mime: string, title: string) => isTextDeliverableForAcceptance(mime, title);
-    const pushExcerpt = (title: string, raw: string) => {
-      if (out.length >= 4 || totalChars >= 14_000) return;
+    const deliveryGroupEvidence =
+      artifacts.length > 1
+        ? `Delivered together in one delivery group with ${artifacts.length} deliverables from this run.`
+        : "Delivered as this run's single deliverable.";
+    const pushExcerpt = (title: string, raw: string, evidence?: string) => {
+      if (out.length >= 4 || totalChars >= 24_000) return;
       const text = raw.trim();
       if (!text) return;
-      const room = Math.min(6_000, 14_000 - totalChars);
-      const clipped = text.slice(0, room);
-      out.push({ title, text: clipped });
+      const room = Math.min(12_000, 24_000 - totalChars);
+      if (room <= 200) return;
+      const clipped = buildAcceptanceExcerpt(text, room);
+      out.push({ title, text: clipped, ...(evidence ? { evidence } : {}) });
       totalChars += clipped.length;
     };
     const readStorage = (storagePath: string): string | null => {
@@ -1737,12 +1766,13 @@ export class BuiltInRunWorker {
       raw: string,
       mime: string,
       artifactKind: string,
+      evidence: string,
     ) => {
       if (isHtmlArtifact(mime, title, artifactKind)) {
-        pushExcerpt(title, `${summarizeHtmlForAcceptance(raw)}${browserEvidence}`);
+        pushExcerpt(title, `${summarizeHtmlForAcceptance(raw)}${browserEvidence}`, evidence);
         return;
       }
-      pushExcerpt(title, raw);
+      pushExcerpt(title, raw, evidence);
     };
     for (const artifact of artifacts) {
       if (!textLike(artifact.mimeType, artifact.title)) continue;
@@ -1759,6 +1789,7 @@ export class BuiltInRunWorker {
             text,
             artifact.mimeType,
             artifact.artifactKind,
+            `Collection: stored and visible as "${row?.title ?? artifact.title}". ${deliveryGroupEvidence}`,
           );
         }
         continue;
@@ -1768,7 +1799,15 @@ export class BuiltInRunWorker {
       const storageRel =
         rel.startsWith('tasks/') || rel.startsWith('library/') ? rel : `${workspaceSubdir}/${rel}`;
       const text = readStorage(storageRel);
-      if (text) pushArtifactExcerpt(artifact.title, text, artifact.mimeType, artifact.artifactKind);
+      if (text) {
+        pushArtifactExcerpt(
+          artifact.title,
+          text,
+          artifact.mimeType,
+          artifact.artifactKind,
+          `Collection: not clearly published (file present in run workspace only). ${deliveryGroupEvidence}`,
+        );
+      }
     }
 
     if (out.length === 0) {
@@ -1791,7 +1830,13 @@ export class BuiltInRunWorker {
         if (seenTitles.has(row.title)) continue;
         seenTitles.add(row.title);
         const text = readStorage(row.storage_path);
-        if (text) pushExcerpt(row.title, text);
+        if (text) {
+          pushExcerpt(
+            row.title,
+            text,
+            `Collection: stored and visible as "${row.title}". ${deliveryGroupEvidence}`,
+          );
+        }
       }
     }
     return out;

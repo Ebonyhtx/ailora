@@ -165,6 +165,16 @@ describe('@ailora/model-option-map 5-tier catalog & option compiler', () => {
     expect(dsFlash.reasoningLevels).toEqual(['disabled', 'low', 'high', 'max']);
     expect(dsFlash.reasoningParamMap).toContain('reasoningLevel == "disabled"');
 
+    const dsFlash1214 = resolveModelMeta({
+      provider: 'openai_compatible',
+      baseUrl: 'https://tokenrhythm.studio/v1',
+      apiProtocol: 'openai_chat',
+      modelId: 'deepseek-v4.1-flash-1214',
+    });
+    expect(dsFlash1214.matchedEntryId).toBeTruthy();
+    expect(dsFlash1214.contextWindow).toBe(1_000_000);
+    expect(dsFlash1214.maxOutputTokens).toBe(384_000);
+
     const dsAlias = resolveModelMeta({
       provider: 'openai_compatible',
       templateId: 'deepseek',

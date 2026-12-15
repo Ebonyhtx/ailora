@@ -67,6 +67,16 @@ isolated prompt tweaks:
   `interactive-app` playbook and in-place-update runs preload the current app HTML. The playbook
   scope is active from the first tool call. This removes avoidable tool rounds and early
   uncached-tool-result misses without weakening read-before-modify or skill scope enforcement.
+- OpenAI-compatible provider routes preserve the exact raw `function.arguments` JSON string the
+  model emitted across steps/rounds: the gateway wraps the model with
+  `wrapOpenAICompatibleRawToolInput` (`llm/catalog.ts`), stashes the raw string in provider
+  metadata, and restores it on the next request. The AI SDK otherwise parses tool arguments into
+  an object and reserializes them, which changes whitespace/escapes and breaks the provider
+  KV-cache prefix right after the reasoning block on large tool calls (e.g. 20 KB HTML writes).
+- Worker planning guidance asks the model to create `update_plan` as part of its first
+  substantive work step (combined with the first write/action) rather than burning a separate
+  planning-only model round, cutting latency/tokens and avoiding a cold-suffix replay while the
+  provider cache is still materializing.
 
 ### 2. Bound provider output budgets
 
@@ -98,6 +108,11 @@ isolated prompt tweaks:
   JS data/rendering literals. Raw HTML is never sliced from the top.
 - Acceptance excerpts for HTML artifacts use this digest plus managed-browser smoke-test evidence,
   so JS-rendered apps are judged on their actual content instead of head CSS.
+- Each deliverable excerpt also carries deterministic host-verified metadata (`[Verified metadata:
+  ...]`) stating whether the Collection item is stored and visible under its title, whether the
+  run's deliverables share one delivery group, or whether a file exists only in the run workspace.
+  The acceptance judge uses these facts instead of re-deriving delivery state from prose, avoiding
+  false reopens that doubled run tokens.
 
 ### 5. Record per-provider-step usage
 
@@ -110,16 +125,25 @@ isolated prompt tweaks:
 ### 6. Fixed continuous real-model acceptance flow
 
 - `pnpm e2e:agent` (`scripts/e2e-agent.mjs`) boots an isolated server with a real provider and
-  managed browser sidecar and runs A01–A11 continuously in one session/day: onboarding/model
-  readiness, memory/name preference, three-article delivery group + adaptive ZIP downloads,
-  app-from-articles generation, app iteration, coding deliverable, one-shot + recurring reminders,
-  unattended routine setup slip, approval-gate deny/stop, long-term continuity, and full backend
-  + UI audit.
+  managed browser sidecar and runs A01–A16 continuously in one session/day: onboarding/model
+  readiness; memory/name preference; three-article delivery group + adaptive ZIP downloads;
+  app-from-articles generation; app iteration; coding deliverable; one-shot + recurring reminders;
+  unattended routine setup slip; approval-gate deny/stop; long-term continuity; Collection
+  workbench (upload/filter/reader/split editor/unified search/trash restore/device files);
+  Watch×routine linkage for a daily AI headline briefing (pending slip creates nothing, approval
+  creates one linked goal + agent routine, detail shows derived status/next run/linked routine/
+  activity); Watch deep usage (sub-goals, linked routine permission/enable controls, manual run
+  history and activity, completion/restore); branch lifecycle + six Settings tabs including
+  smart-matched official model pricing; mobile touch long-press menus and responsive checks; and
+  the full backend + UI audit (every footprint plan step/evidence row, request ledger entry, and
+  personality card).
 - The flow enforces hard USD and total/per-scenario token caps, scenario timeouts, and records
   token/cache metrics for every surface from per-provider-step usage rows. Substantial long task
-  runs (>=80k provider input across multiple calls, excluding the cold first call) must keep
-  their warm prompt-cache hit rate at or above 97% by default; cache/token regressions fail the
-  flow. Small/quick tasks and short turn-by-turn chat have an unavoidable uncached tail (new
+  runs (>=80k aggregate provider input across all planes of the run and multiple calls, with each
+  plane's cold first call excluded) must keep their warm prompt-cache hit rate at or above 97% by
+  default; aggregating the run across planes prevents plane splitting (or a small auxiliary
+  orchestrator/scheduler row) from masking worker misses. Cache/token regressions fail the flow.
+  Small/quick tasks and short turn-by-turn chat have an unavoidable uncached tail (new
   user/assistant/tool messages) relative to their small 12-40k prompt, so they are still reported
   and chat groups are held to a 90% prefix-reuse floor that catches prefix-invalidating
   regressions (steward memory updates previously dropped reuse to ~68%) without penalizing
@@ -150,13 +174,27 @@ observable behavior while reducing redundant context, tool calls, or cache inval
   full1 passed 10/11 with 1,714,742 input / 148,928 output tokens and 95.8% overall cache hit;
   full3 passed 9/11 with 1,059,172 input / 85,525 output tokens and 95.7% overall cache hit, and
   exposed A04/A05 warm-hit at 96.3% plus the A08 routine-slip issue.
-- The context-preloading change (library refs, app playbook, existing app HTML) and the review
-  fixes are covered by unit/integration tests; full3's remaining failures and the full4 rerun
-  (blocked after A03 by the seeded provider key returning `Insufficient Balance`) are NOT claimed
-  as passing. A clean A01–A11 pass of the fixed flow still requires rerunning with the user's
-  dedicated `deepseek-v4.1-flash-1214` key once configured in `.env.e2e-agent`.
+- The context-preloading change (library refs, app playbook, existing app HTML), raw tool-call
+  cache-prefix preservation, the pricing smart-match fallback, and the Watch↔routine linkage are
+  covered by unit/integration tests and the expanded fixed flow. With the user's dedicated
+  `deepseek-v4.1-flash-1214` credentials in a gitignored local seed vault, the final
+  `agent-jy-final6` run passed A01–A16 16/16 with zero console/page errors and zero cache-gate
+  violations: 848,075 input / 91,457 output / 793,728 cache-read tokens (93.6% overall; long-run
+  warm hit A04 99.2%, A05 99.6%, A06 98.0%; chat prefix reuse 92.3%; every run with >=80k input
+  above the 97% floor), estimated catalog cost $0.0654. Earlier intermediate runs exposed the A04
+  raw tool-argument cache break (warm hit 94.1%), an A06 harness selector bug, an A03 false
+  acceptance reopen caused by missing deterministic Collection/delivery-group metadata, and
+  branch deletion leaving branch-owned goals/routines with dangling thread references; each was
+  fixed at the root with regression tests, and the branch-ownership and backup-restore repairs
+  are exercised by A14/A16 and server tests before the final run.
+- Acceptance excerpts no longer truncate deliverables silently: the collector budgets 24k chars
+  total / 12k per file with head+tail and an explicit `摘录裁剪` marker, and the Watch acceptance
+  judge is instructed not to mistake an excerpt boundary for a truncated file. This fixed a
+  false-reject/reopen loop on legitimate ~10 KB script deliverables (A06 previously exhausted its
+  token cap after an unwarranted reopen).
 - Interaction cache reuse stays stable across steward memory reconciliation; long-run cache
-  floors are measurable per provider call instead of per generateText aggregate.
+  floors are measurable per provider call instead of per generateText aggregate and are evaluated
+  on the task run's provider-call aggregate.
 - `model_usage` row counts increase for multi-step tool loops (expected; totals and cost remain
   additive). Audit scripts and UI usage counts should treat rows as provider calls.
 - The frozen prompt baseline is per-thread; an explicit identity/soul edit or Day-0 reset causes

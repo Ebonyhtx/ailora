@@ -23,14 +23,22 @@ import {
   X,
 } from '@phosphor-icons/react';
 import { ailoraApi } from '../lib/api.js';
-import { formatCommitmentCadence, formatCommitmentNextRun, type CopyBundle } from '../lib/i18n.js';
+import {
+  formatCommitmentCadence,
+  formatCommitmentNextRun,
+  formatDeskDate,
+  type CopyBundle,
+} from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { handleDialogBackdropDismiss } from '../lib/motion.js';
 import type {
   ComposerContextRef,
+  GoalDerivedStatus,
   GoalDetailPayload,
   GoalRecord,
   LocaleCode,
+  RoutineRecord,
+  RunRecord,
 } from '../lib/types.js';
 
 export interface WatchWorkspaceProps {
@@ -40,6 +48,8 @@ export interface WatchWorkspaceProps {
   readonly docked: boolean;
   readonly allowDockSplit?: boolean | undefined;
   readonly goals: readonly GoalRecord[];
+  readonly routines?: readonly RoutineRecord[] | undefined;
+  readonly runs?: readonly RunRecord[] | undefined;
   readonly focusGoal?: { readonly goalId: string; readonly nonce: number } | null | undefined;
   readonly onFocusConsumed?: (() => void) | undefined;
   readonly onToggleDock: () => void;
@@ -49,6 +59,7 @@ export interface WatchWorkspaceProps {
     title: string;
     subtitle?: string | null | undefined;
     parent_id?: string | null | undefined;
+    thread_id?: string | undefined;
   }) => Promise<void>;
   readonly onPatchGoal: (
     id: string,
@@ -59,7 +70,14 @@ export interface WatchWorkspaceProps {
     },
   ) => Promise<void>;
   readonly onDeleteGoal: (id: string) => Promise<void>;
-  readonly onCreateRoutine: (input: { title: string; cron_expr: string }) => Promise<void>;
+  readonly onCreateRoutine: (input: {
+    title: string;
+    cron_expr: string;
+    goal_id?: string | undefined;
+    thread_id?: string | undefined;
+  }) => Promise<void>;
+  readonly onInspectRoutine?: ((routineId: string) => void) | undefined;
+  readonly onInspectRun?: ((runId: string) => void) | undefined;
 }
 
 const WATCH_CATEGORY_ICONS: Readonly<Record<string, typeof Sparkles>> = {
@@ -89,6 +107,8 @@ export function WatchWorkspace({
   docked,
   allowDockSplit = true,
   goals,
+  routines,
+  runs,
   focusGoal,
   onFocusConsumed,
   onToggleDock,
@@ -98,6 +118,8 @@ export function WatchWorkspace({
   onPatchGoal,
   onDeleteGoal,
   onCreateRoutine,
+  onInspectRoutine,
+  onInspectRun,
 }: WatchWorkspaceProps) {
   const isEn = locale === 'en-US';
   const [showCompleted, setShowCompleted] = useState(false);
@@ -148,7 +170,7 @@ export function WatchWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [detailGoalId, goals]);
+  }, [detailGoalId, goals, routines, runs]);
 
   useEffect(() => {
     const el = detailDialogRef.current;
@@ -181,7 +203,14 @@ export function WatchWorkspace({
   const handleAddSubgoal = async (parentId: string, titleRaw: string) => {
     const title = titleRaw.trim();
     if (!title) return;
-    await onCreateGoal({ title, parent_id: parentId });
+    const parentGoal =
+      goals.find((g) => g.id === parentId) ??
+      (detailData?.goal.id === parentId ? detailData.goal : undefined);
+    await onCreateGoal({
+      title,
+      parent_id: parentId,
+      ...(parentGoal?.thread_id ? { thread_id: parentGoal.thread_id } : {}),
+    });
     if (detailGoalId === parentId) {
       const refreshed = await ailoraApi.getGoalDetail(parentId).catch(() => null);
       if (refreshed) setDetailData(refreshed);
@@ -195,13 +224,89 @@ export function WatchWorkspace({
     const hh = String(Math.min(23, Math.max(0, Number.parseInt(hhRaw, 10) || 9)));
     const mm = String(Math.min(59, Math.max(0, Number.parseInt(mmRaw, 10) || 0)));
     await onCreateRoutine({
-      title: `${detailData.goal.title} · ${detailRoutineTitle.trim()}`,
+      title: detailRoutineTitle.trim(),
       cron_expr: `${mm} ${hh} * * *`,
+      goal_id: detailData.goal.id,
+      ...(detailData.goal.thread_id ? { thread_id: detailData.goal.thread_id } : {}),
     });
     setDetailRoutineTitle('');
     const refreshed = await ailoraApi.getGoalDetail(detailData.goal.id).catch(() => null);
     if (refreshed) setDetailData(refreshed);
   };
+
+  const lifecycleLabel = (status: GoalRecord['status']): string => {
+    if (status === 'done') return isEn ? 'Done' : '已完成';
+    if (status === 'archived') return isEn ? 'Archived' : '已归档';
+    return isEn ? 'Tracking' : '追踪中';
+  };
+
+  const derivedStatusLabel = (status: GoalDerivedStatus): string => {
+    if (status === 'running') return isEn ? 'Running' : '执行中';
+    if (status === 'awaiting_approval') return isEn ? 'Waiting' : '等你点头';
+    if (status === 'scheduled') return isEn ? 'Scheduled' : '已排期';
+    if (status === 'paused') return isEn ? 'Paused' : '已暂停';
+    if (status === 'done') return isEn ? 'Done' : '已完成';
+    if (status === 'archived') return isEn ? 'Archived' : '已归档';
+    return isEn ? 'Tracking' : '追踪中';
+  };
+
+  const routineBadgeLabel = (rt: RoutineRecord): string => {
+    if (rt.enabled === 1) return isEn ? 'Enabled' : '已启用';
+    if (rt.cron_expr.trim() === '@once') return isEn ? 'Completed' : '已完成';
+    return isEn ? 'Paused' : '已暂停';
+  };
+
+  const routineLastStatusLabel = (status: string): string => {
+    if (status === 'completed') return isEn ? 'Last completed' : '上次已完成';
+    if (status === 'dispatched' || status === 'running')
+      return isEn ? 'Last running' : '上次执行中';
+    if (status === 'manual') return isEn ? 'Last manual' : '上次手动运行';
+    if (status === 'skipped_misfire') return isEn ? 'Last skipped' : '上次已略过';
+    if (status === 'failed') return isEn ? 'Last interrupted' : '上次未完成';
+    return status;
+  };
+
+  const activityStatusMeta = (status: string): { readonly dot: string; readonly label: string } => {
+    if (status === 'completed') {
+      return { dot: 'var(--ailora-accent-sage)', label: isEn ? 'Completed' : '已完成' };
+    }
+    if (status === 'running' || status === 'queued') {
+      return { dot: 'var(--ailora-accent-indigo)', label: isEn ? 'Running' : '执行中' };
+    }
+    if (status === 'awaiting_approval') {
+      return { dot: 'var(--ailora-accent-amber)', label: isEn ? 'Waiting' : '等你点头' };
+    }
+    if (status === 'cancelled') {
+      return { dot: 'var(--ailora-text-muted)', label: isEn ? 'Stopped' : '已停止' };
+    }
+    return { dot: 'var(--ailora-accent-danger)', label: isEn ? 'Interrupted' : '未完成' };
+  };
+
+  const resolveDerivedStatus = (data: GoalDetailPayload): GoalDerivedStatus => {
+    if (data.derived_status) return data.derived_status;
+    if (data.goal.status === 'done') return 'done';
+    if (data.goal.status === 'archived') return 'archived';
+    if (data.activity.some((a) => a.status === 'running' || a.status === 'queued')) {
+      return 'running';
+    }
+    if (data.activity.some((a) => a.status === 'awaiting_approval')) return 'awaiting_approval';
+    if (data.routines.some((r) => r.enabled === 1)) return 'scheduled';
+    if (data.routines.some((r) => r.cron_expr.trim() !== '@once')) return 'paused';
+    return 'active';
+  };
+
+  const resolveNextRunAt = (data: GoalDetailPayload): string | null => {
+    if (data.next_run_at) return data.next_run_at;
+    const times = data.routines
+      .filter((r) => r.enabled === 1)
+      .map((r) => r.next_run_at)
+      .filter((value) => Boolean(value))
+      .sort();
+    return times[0] ?? null;
+  };
+
+  const detailDerivedStatus = detailData ? resolveDerivedStatus(detailData) : null;
+  const detailNextRunAt = detailData ? resolveNextRunAt(detailData) : null;
 
   const visibleList = showCompleted ? completedGoals : activeGoals;
   const dialogProps: Record<string, unknown> = { closedby: 'any' };
@@ -677,6 +782,38 @@ export function WatchWorkspace({
                     {detailData.goal.subtitle}
                   </p>
                 ) : null}
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span
+                    className="inline-flex items-center rounded-full px-2 py-0.5 font-medium"
+                    style={{
+                      background: 'var(--ailora-surface-subtle)',
+                      color: 'var(--ailora-text-secondary)',
+                    }}
+                  >
+                    {lifecycleLabel(detailData.goal.status)}
+                  </span>
+                  {detailDerivedStatus &&
+                  detailDerivedStatus !== 'active' &&
+                  detailDerivedStatus !== detailData.goal.status ? (
+                    <span
+                      className="inline-flex items-center rounded-full px-2 py-0.5 font-medium"
+                      style={{
+                        background: 'var(--ailora-surface-elevated)',
+                        border: '1px solid var(--ailora-border-subtle)',
+                        color: 'var(--ailora-text-secondary)',
+                      }}
+                    >
+                      {derivedStatusLabel(detailDerivedStatus)}
+                    </span>
+                  ) : null}
+                  {detailNextRunAt ? (
+                    <span style={{ color: 'var(--ailora-text-muted)' }}>
+                      {isEn
+                        ? `Next ${formatCommitmentNextRun(detailNextRunAt, true, locale, timezone)}`
+                        : `下次 ${formatCommitmentNextRun(detailNextRunAt, true, locale, timezone)}`}
+                    </span>
+                  ) : null}
+                </div>
               </div>
               <div className="flex items-center gap-1 shrink-0">
                 <button
@@ -817,36 +954,91 @@ export function WatchWorkspace({
                 </div>
                 {detailData.routines.length > 0 ? (
                   <ul className="space-y-1.5 list-none p-0 m-0">
-                    {detailData.routines.map((rt) => (
-                      <li
-                        key={rt.id}
-                        className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
-                        style={{ background: 'var(--ailora-surface-elevated)' }}
-                      >
-                        <span className="inline-flex items-center gap-1.5 min-w-0">
-                          <Clock size={12} aria-hidden="true" className="shrink-0" />
-                          <span className="truncate">{rt.title}</span>
-                        </span>
-                        <span className="shrink-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                          {formatCommitmentNextRun(
-                            rt.next_run_at,
-                            rt.enabled === 1,
-                            locale,
-                            timezone,
-                          )}{' '}
-                          · {formatCommitmentCadence(rt.cron_expr, locale)}
-                        </span>
-                      </li>
-                    ))}
+                    {detailData.routines.map((rt) => {
+                      const isEnabled = rt.enabled === 1;
+                      const nextRunLabel = formatCommitmentNextRun(
+                        rt.next_run_at,
+                        isEnabled,
+                        locale,
+                        timezone,
+                      );
+                      const cadenceLabel = formatCommitmentCadence(rt.cron_expr, locale);
+                      const lastStatusLabel = rt.last_status
+                        ? routineLastStatusLabel(rt.last_status)
+                        : null;
+                      return (
+                        <li key={rt.id}>
+                          <button
+                            type="button"
+                            onClick={() => onInspectRoutine?.(rt.id)}
+                            aria-label={isEn ? `Open routine ${rt.title}` : `查看约定 ${rt.title}`}
+                            className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs border-0 cursor-pointer transition-colors"
+                            style={{ background: 'var(--ailora-surface-elevated)' }}
+                          >
+                            <span className="min-w-0 flex-1 space-y-0.5">
+                              <span className="flex items-center gap-1.5 min-w-0">
+                                <Clock
+                                  size={12}
+                                  aria-hidden="true"
+                                  className="shrink-0"
+                                  style={{ color: 'var(--ailora-text-muted)' }}
+                                />
+                                <span
+                                  className="truncate font-medium"
+                                  style={{ color: 'var(--ailora-text-primary)' }}
+                                >
+                                  {rt.title}
+                                </span>
+                                <span
+                                  className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                                  style={{
+                                    background: isEnabled
+                                      ? 'var(--ailora-surface-paper)'
+                                      : 'var(--ailora-surface-subtle)',
+                                    color: isEnabled
+                                      ? 'var(--ailora-text-secondary)'
+                                      : 'var(--ailora-text-muted)',
+                                  }}
+                                >
+                                  {routineBadgeLabel(rt)}
+                                </span>
+                              </span>
+                              <span
+                                className="block pl-[18px] text-[11px]"
+                                style={{ color: 'var(--ailora-text-muted)' }}
+                              >
+                                {cadenceLabel}
+                                {isEnabled
+                                  ? ` · ${isEn ? `Next ${nextRunLabel}` : `下次 ${nextRunLabel}`}`
+                                  : ''}
+                                {lastStatusLabel ? ` · ${lastStatusLabel}` : ''}
+                              </span>
+                            </span>
+                            {onInspectRoutine ? (
+                              <ChevronRight
+                                size={14}
+                                aria-hidden="true"
+                                className="shrink-0"
+                                style={{ color: 'var(--ailora-text-muted)' }}
+                              />
+                            ) : null}
+                          </button>
+                        </li>
+                      );
+                    })}
                   </ul>
-                ) : null}
+                ) : (
+                  <p className="text-xs px-1 m-0" style={{ color: 'var(--ailora-text-muted)' }}>
+                    {isEn ? 'No routines attached yet.' : '还没有挂上的约定。'}
+                  </p>
+                )}
 
                 <form onSubmit={(e) => void handleAddDetailRoutine(e)} className="flex gap-2">
                   <input
                     type="text"
                     value={detailRoutineTitle}
                     onChange={(e) => setDetailRoutineTitle(e.target.value)}
-                    placeholder={isEn ? 'Daily check reminder…' : '添一个每日提醒约定…'}
+                    placeholder={isEn ? 'Daily check routine…' : '添一个每日约定…'}
                     className="flex-1 min-w-0 rounded-xl px-3 py-2 text-xs"
                     style={{
                       background: 'var(--ailora-surface-elevated)',
@@ -868,12 +1060,84 @@ export function WatchWorkspace({
                   />
                   <button
                     type="submit"
-                    aria-label={isEn ? 'Add daily reminder' : '添加提醒约定'}
+                    aria-label={isEn ? 'Add daily routine' : '添加定时约定'}
                     className="icon-btn min-w-[36px] min-h-[36px]"
                   >
                     <Plus size={14} aria-hidden="true" />
                   </button>
                 </form>
+              </section>
+
+              {/* Activity / Run history */}
+              <section className="space-y-2">
+                <div className="text-xs font-medium" style={{ color: 'var(--ailora-text-muted)' }}>
+                  {isEn ? 'Recent activity' : '最近运行'}
+                </div>
+                {detailData.activity.length === 0 ? (
+                  <p className="text-xs px-1 m-0" style={{ color: 'var(--ailora-text-muted)' }}>
+                    {isEn
+                      ? 'No runs yet — the first scheduled run will appear here.'
+                      : '还没有运行记录，第一次约定到点后会记在这里。'}
+                  </p>
+                ) : (
+                  <ul className="space-y-1.5 list-none p-0 m-0">
+                    {detailData.activity.map((item) => {
+                      const meta = activityStatusMeta(item.status);
+                      const runId = item.run_id ?? item.id;
+                      const heading = item.routine_title || item.title || item.summary;
+                      const sourceLabel =
+                        item.trigger_source === 'manual'
+                          ? isEn
+                            ? 'manual'
+                            : '手动触发'
+                          : isEn
+                            ? 'scheduled'
+                            : '按时触发';
+                      return (
+                        <li key={item.id}>
+                          <button
+                            type="button"
+                            onClick={() => onInspectRun?.(runId)}
+                            aria-label={isEn ? `Open run ${heading}` : `查看运行 ${heading}`}
+                            className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs border-0 cursor-pointer transition-colors"
+                            style={{ background: 'var(--ailora-surface-elevated)' }}
+                          >
+                            <span className="inline-flex items-center gap-2 min-w-0">
+                              <span
+                                className="inline-block rounded-full shrink-0"
+                                style={{ width: 6, height: 6, background: meta.dot }}
+                                aria-hidden="true"
+                              />
+                              <span className="min-w-0">
+                                <span
+                                  className="block truncate font-medium"
+                                  style={{ color: 'var(--ailora-text-primary)' }}
+                                >
+                                  {heading}
+                                </span>
+                                <span
+                                  className="block text-[11px]"
+                                  style={{ color: 'var(--ailora-text-muted)' }}
+                                >
+                                  {meta.label} · {sourceLabel} ·{' '}
+                                  {formatDeskDate(item.created_at, locale, timezone)}
+                                </span>
+                              </span>
+                            </span>
+                            {onInspectRun ? (
+                              <ChevronRight
+                                size={14}
+                                aria-hidden="true"
+                                className="shrink-0"
+                                style={{ color: 'var(--ailora-text-muted)' }}
+                              />
+                            ) : null}
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
               </section>
             </div>
           </div>

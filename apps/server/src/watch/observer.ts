@@ -23,6 +23,8 @@ export interface WatchFindingRow {
 export interface AcceptanceDeliverableExcerpt {
   readonly title: string;
   readonly text: string;
+  /** Deterministic execution facts verified by the host (Collection visibility, delivery group). */
+  readonly evidence?: string | undefined;
 }
 
 export interface AcceptanceInspectOptions {
@@ -350,7 +352,10 @@ export class WatchObserver {
         const deliverablesBlock =
           deliverableExcerpts.length > 0
             ? deliverableExcerpts
-                .map((d) => `--- ${d.title} ---\n${d.text.slice(0, 8_000)}`)
+                .map(
+                  (d) =>
+                    `--- ${d.title} ---\n${d.evidence ? `[Verified metadata: ${d.evidence}]\n` : ''}${d.text}`,
+                )
                 .join('\n\n')
             : '(not attached)';
         const evalRes = await this.gateway.generateText({
@@ -360,11 +365,11 @@ export class WatchObserver {
           layer: 'watch',
           traceId,
           runId,
-          cacheKey: 'ailora:watch:accept:v2',
+          cacheKey: 'ailora:watch:accept:v4',
           disableReasoning: true,
           maxOutputTokens: 180,
           system:
-            'Judge whether the finished deliverables satisfy every acceptance criterion. Base the verdict on the actual deliverable text when provided, not on self-reported counts or process notes. Ignore recovered tool hiccups. Reply ONLY compact JSON: {"passed":boolean,"reason":string}. Write the reason in plain language without field names or code notation.',
+            'Judge whether the finished deliverables satisfy every acceptance criterion. Base the verdict on the actual deliverable text when provided, not on self-reported counts or process notes. A [Verified metadata: ...] line comes from deterministic host checks (for example whether the item is stored and visible in Collection and whether deliverables are bundled in one delivery group); treat that metadata as verified evidence for those facts. Deliverable excerpts may be shortened with an explicit 摘录裁剪 marker; never treat the end of an excerpt or an omitted middle as a truncated/incomplete file—judge only on concrete evidence present in the visible text, verified metadata, or checks. Ignore recovered tool hiccups. Reply ONLY compact JSON: {"passed":boolean,"reason":string}. Write the reason in plain language without field names or code notation.',
           prompt: [
             `Task: ${run.title}`,
             '',

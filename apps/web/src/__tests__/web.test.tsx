@@ -1181,7 +1181,7 @@ describe('Ailora v9.0 Web App', () => {
         card_id: 'crd_routine_setup',
         kind: 'routine_setup',
         title: '每日晨间简报',
-        prompt: '按「0 8 * * *」自动办理「每日晨间简报」吗？',
+        prompt: '按「每天 08:00」自动办理「每日晨间简报」吗？',
         status: 'pending',
         expires_at: '2027-01-01T00:00:00.000Z',
       }),
@@ -2099,6 +2099,7 @@ describe('Ailora v9.0 Web App', () => {
     await waitFor(() => {
       expect(within(dlg).getByText('deepseek-v4.1-flash-1017')).toBeTruthy();
     });
+    expect(within(dlg).getByText('官方参考 $0.15 / $0.6 · 1M')).toBeTruthy();
 
     // Open Edit Model on deepseek-v4.1-flash-1017 -> matched 1000000 / 384000 / 图片 automatically!
     fireEvent.click(within(dlg).getByRole('button', { name: '编辑模型' }));
@@ -2132,9 +2133,11 @@ describe('Ailora v9.0 Web App', () => {
 
     // Official price reference card and custom price overrides are visible in the edit modal.
     expect(within(editModal).getByText('价格估算')).toBeTruthy();
+    expect(within(editModal).getByText('官方参考')).toBeTruthy();
+    expect(within(editModal).queryByText('未收录')).toBeNull();
     expect(within(editModal).getByText('USD / 1M tokens')).toBeTruthy();
-    expect(within(editModal).getByText('缓存读取')).toBeTruthy();
-    expect(within(editModal).getByText('缓存写入')).toBeTruthy();
+    expect(within(editModal).getAllByText('缓存读取').length).toBeGreaterThan(0);
+    expect(within(editModal).getAllByText('缓存写入').length).toBeGreaterThan(0);
     const customInputPrice = within(editModal).getByLabelText('自定义输入价格') as HTMLInputElement;
     const customOutputPrice = within(editModal).getByLabelText(
       '自定义输出价格',
@@ -2368,13 +2371,19 @@ describe('Ailora v9.0 Web App', () => {
   });
 
   it('folds Bookmark Ribbon cleanly, opens Commitment detail modal with live actions, and renders redesigned Watch rows', async () => {
-    vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation(() => undefined);
+    const muxRef: { current: AiloraWsMultiplexer | null } = { current: null };
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation(function (
+      this: AiloraWsMultiplexer,
+    ) {
+      muxRef.current = this;
+    });
     vi.spyOn(AiloraWsMultiplexer.prototype, 'disconnect').mockImplementation(() => undefined);
     const fixtures = makeDefaultApiFixtures();
     let routineEnabled = 1;
     let permMode: 'auto' | 'ask' = 'auto';
     let routineDeleted = false;
     let triggerCount = 0;
+    let triggerStatus: 'running' | 'completed' = 'running';
 
     const customRoutines = [
       {
@@ -2422,7 +2431,7 @@ describe('Ailora v9.0 Web App', () => {
                   {
                     id: 'run_rtn_m1',
                     title: '每天早上七点早安',
-                    status: 'completed',
+                    status: triggerStatus,
                     summary_md: '早安',
                     trigger_source: 'manual',
                     created_at: '2026-12-14T00:01:00.000Z',
@@ -2504,11 +2513,29 @@ describe('Ailora v9.0 Web App', () => {
       expect(permMode).toBe('ask');
     });
 
-    // Trigger now -> appears in Run history
+    // Trigger now -> appears in Run history as running, then refreshes to delivered when
+    // the server emits run.updated (never stays stuck on 执行中 after completion).
     fireEvent.click(within(commitDlg).getByRole('button', { name: '立即运行' }));
     await waitFor(() => {
       expect(triggerCount).toBe(1);
-      expect(within(commitDlg).getByText(/手动触发/)).toBeTruthy();
+      expect(within(commitDlg).getByText(/执行中 · 手动触发/)).toBeTruthy();
+    });
+    triggerStatus = 'completed';
+    expect(muxRef.current).toBeTruthy();
+    (muxRef.current as unknown as { handleWsFrame: (frame: unknown) => void }).handleWsFrame({
+      kind: 'event',
+      event: {
+        seq: 1,
+        event_type: 'run.updated',
+        entity_type: 'run',
+        entity_id: 'run_rtn_m1',
+        payload: { run_id: 'run_rtn_m1', status: 'completed' },
+        is_tombstone: false,
+        created_at: '2026-12-14T00:01:05.000Z',
+      },
+    });
+    await waitFor(() => {
+      expect(within(commitDlg).getByText(/已送达 · 手动触发/)).toBeTruthy();
     });
 
     // Delete with inline confirmation
@@ -2550,6 +2577,222 @@ describe('Ailora v9.0 Web App', () => {
     expect(screen.getByText('睡眠、饮水与散步节奏')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /健康与作息/ }));
     expect(onSelect).toHaveBeenCalledWith('health', '健康与作息');
+  });
+
+  it('renders Watch goal detail with status, linked routines, clickable activity, and goal-linked scheduling', async () => {
+    const nowIso = '2026-12-14T00:00:00.000Z';
+    const goal = {
+      id: 'goal_brief',
+      kind: 'goal' as const,
+      parent_id: null,
+      title: '每日 AI 头条简报',
+      subtitle: '每天早上收集全网 AI 头条',
+      routine_id: 'rtn_linked_1',
+      status: 'active' as const,
+      thread_id: 'thread_branch',
+      updated_at: nowIso,
+      derived_status: 'scheduled' as const,
+      next_run_at: '2099-01-01T08:00:00.000Z',
+      routine_count: 2,
+      active_routine_count: 1,
+    };
+    const linkedRoutine = {
+      id: 'rtn_linked_1',
+      title: '采集今日 AI 头条',
+      cron_expr: '0 8 * * *',
+      sop_id: 'sop.agent.task',
+      enabled: 1,
+      next_run_at: '2099-01-01T08:00:00.000Z',
+      last_run_at: nowIso,
+      last_status: 'completed',
+      kind: 'agent' as const,
+      permission_mode: 'auto' as const,
+      goal_id: 'goal_brief',
+    };
+    const pausedRoutine = {
+      id: 'rtn_linked_2',
+      title: '夜间归档',
+      cron_expr: '0 22 * * *',
+      sop_id: 'sop.agent.task',
+      enabled: 0,
+      next_run_at: '2099-01-01T22:00:00.000Z',
+      last_run_at: nowIso,
+      last_status: 'skipped_misfire',
+      kind: 'agent' as const,
+      permission_mode: 'ask' as const,
+      goal_id: 'goal_brief',
+    };
+    const detail = {
+      goal,
+      subgoals: [],
+      derived_status: 'scheduled',
+      next_run_at: '2099-01-01T08:00:00.000Z',
+      routine_count: 2,
+      active_routine_count: 1,
+      routines: [linkedRoutine, pausedRoutine],
+      activity: [
+        {
+          id: 'run_headline_1',
+          run_id: 'run_headline_1',
+          kind: 'run',
+          title: '采集今日 AI 头条',
+          summary: '今日摘要已整理',
+          status: 'completed',
+          routine_id: 'rtn_linked_1',
+          routine_title: '采集今日 AI 头条',
+          routine_last_status: 'completed',
+          trigger_source: 'scheduled',
+          created_at: nowIso,
+          updated_at: nowIso,
+        },
+      ],
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/goals/goal_brief/detail') return jsonResponse(detail);
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const onCreateRoutine = vi.fn(async () => undefined);
+    const onCreateGoal = vi.fn(async () => undefined);
+    const onInspectRoutine = vi.fn();
+    const onInspectRun = vi.fn();
+    render(
+      <WatchWorkspace
+        copy={getCopy('zh-CN')}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        docked={false}
+        goals={[goal]}
+        routines={[linkedRoutine, pausedRoutine]}
+        runs={[]}
+        onToggleDock={() => undefined}
+        onDiscussInChat={() => undefined}
+        onSelectStarterCategory={() => undefined}
+        onCreateGoal={onCreateGoal}
+        onPatchGoal={async () => undefined}
+        onDeleteGoal={async () => undefined}
+        onCreateRoutine={onCreateRoutine}
+        onInspectRoutine={onInspectRoutine}
+        onInspectRun={onInspectRun}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /^每日 AI 头条简报/ }));
+    const detailDialog = await waitFor(() => {
+      const el = document.querySelector('dialog[open]') as HTMLElement | null;
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    await waitFor(() => {
+      expect(within(detailDialog).getByText('每日 AI 头条简报')).toBeTruthy();
+    });
+    expect(within(detailDialog).getByText('每天早上收集全网 AI 头条')).toBeTruthy();
+    expect(within(detailDialog).getByText('追踪中')).toBeTruthy();
+    expect(within(detailDialog).getByText('已排期')).toBeTruthy();
+    expect(within(detailDialog).getAllByText(/下次/).length).toBeGreaterThanOrEqual(1);
+    expect(within(detailDialog).getAllByText('采集今日 AI 头条').length).toBeGreaterThanOrEqual(2);
+    expect(within(detailDialog).getByText('已启用')).toBeTruthy();
+    expect(within(detailDialog).getByText(/每日 · 下次 .*上次已完成/)).toBeTruthy();
+    expect(within(detailDialog).getByText(/上次已完成/)).toBeTruthy();
+    expect(within(detailDialog).getByText('夜间归档')).toBeTruthy();
+    expect(within(detailDialog).getByText('已暂停')).toBeTruthy();
+    expect(within(detailDialog).getByText(/上次已略过/)).toBeTruthy();
+    expect(within(detailDialog).getByText(/已完成 · 按时触发/)).toBeTruthy();
+
+    fireEvent.click(
+      within(detailDialog).getByRole('button', { name: '查看约定 采集今日 AI 头条' }),
+    );
+    expect(onInspectRoutine).toHaveBeenCalledWith('rtn_linked_1');
+    fireEvent.click(
+      within(detailDialog).getByRole('button', { name: '查看运行 采集今日 AI 头条' }),
+    );
+    expect(onInspectRun).toHaveBeenCalledWith('run_headline_1');
+
+    fireEvent.change(within(detailDialog).getByPlaceholderText('添一个每日约定…'), {
+      target: { value: '晨间推送' },
+    });
+    fireEvent.change(within(detailDialog).getByLabelText('提醒时间'), {
+      target: { value: '08:30' },
+    });
+    fireEvent.click(within(detailDialog).getByRole('button', { name: '添加定时约定' }));
+    await waitFor(() => {
+      expect(onCreateRoutine).toHaveBeenCalledWith({
+        title: '晨间推送',
+        cron_expr: '30 8 * * *',
+        goal_id: 'goal_brief',
+        thread_id: 'thread_branch',
+      });
+    });
+
+    fireEvent.change(within(detailDialog).getByPlaceholderText('添一项子目标…'), {
+      target: { value: '筛选 5 条核心头条' },
+    });
+    fireEvent.click(within(detailDialog).getByRole('button', { name: '新增子目标' }));
+    await waitFor(() => {
+      expect(onCreateGoal).toHaveBeenCalledWith({
+        title: '筛选 5 条核心头条',
+        parent_id: 'goal_brief',
+        thread_id: 'thread_branch',
+      });
+    });
+  });
+
+  it('shows quiet Watch detail empty states before the first routine or run', async () => {
+    const goal = {
+      id: 'goal_empty',
+      kind: 'goal' as const,
+      parent_id: null,
+      title: '新关注',
+      subtitle: '还没有安排',
+      status: 'active' as const,
+      updated_at: '2026-12-14T00:00:00.000Z',
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === '/api/goals/goal_empty/detail') {
+          return jsonResponse({
+            goal,
+            subgoals: [],
+            routines: [],
+            activity: [],
+            derived_status: 'active',
+            next_run_at: null,
+          });
+        }
+        return jsonResponse({});
+      }),
+    );
+    render(
+      <WatchWorkspace
+        copy={getCopy('zh-CN')}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        docked={false}
+        goals={[goal]}
+        onToggleDock={() => undefined}
+        onDiscussInChat={() => undefined}
+        onSelectStarterCategory={() => undefined}
+        onCreateGoal={async () => undefined}
+        onPatchGoal={async () => undefined}
+        onDeleteGoal={async () => undefined}
+        onCreateRoutine={async () => undefined}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^新关注/ }));
+    const detailDialog = await waitFor(() => {
+      const el = document.querySelector('dialog[open]') as HTMLElement | null;
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    await waitFor(() => {
+      expect(within(detailDialog).getByText('还没有挂上的约定。')).toBeTruthy();
+      expect(
+        within(detailDialog).getByText('还没有运行记录，第一次约定到点后会记在这里。'),
+      ).toBeTruthy();
+    });
   });
 
   it('auto-links standalone URLs in bubbles, converts long pastes into Composer blocks, and manages Collection Recycle Bin', () => {

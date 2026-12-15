@@ -42,7 +42,6 @@ import {
   safeJsonParse,
   type McpOAuthStartResponse,
 } from '@ailora/protocol';
-import { lookupModelPrice } from '@ailora/model-option-map';
 import {
   ConnectorPolicyStore,
   PreapprovalStore,
@@ -62,10 +61,16 @@ import {
 import {
   BUILT_IN_SOPS,
   RoutineScheduler,
+  createRoutineWithWatchGoal,
+  deriveGoalStatus,
+  detachGoalFromRoutine,
   getCapabilityDetail,
+  linkRoutineToGoal,
   listCapabilities,
+  nextEnabledRunAt,
   parseRoutineConfig,
   projectRunFootprint,
+  reassignThreadOwnedGoalsAndRoutines,
   type BrowserBroker,
   type RunStore,
 } from '../orchestrator/index.js';
@@ -131,6 +136,145 @@ function friendlyConnectorLabel(connector: string): string {
     mcp: '外部工具',
   };
   return labels[key] ?? connector;
+}
+
+interface GoalRouteRow {
+  readonly id: string;
+  readonly kind: string;
+  readonly parent_id: string | null;
+  readonly title: string;
+  readonly subtitle: string | null;
+  readonly notes_md?: string | null | undefined;
+  readonly routine_id: string | null;
+  readonly status: string;
+  readonly thread_id?: string | undefined;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+interface RoutineRouteRow {
+  readonly id: string;
+  readonly title: string;
+  readonly cron_expr: string;
+  readonly sop_id: string;
+  readonly config_json: string;
+  readonly misfire_policy: string;
+  readonly enabled: number;
+  readonly next_run_at: string;
+  readonly last_run_at: string | null;
+  readonly last_status: string | null;
+  readonly thread_id: string;
+  readonly goal_id: string | null;
+  readonly created_at: string;
+}
+
+interface GoalActivityDbRow {
+  readonly id: string;
+  readonly title: string;
+  readonly status: string;
+  readonly summary_md: string | null;
+  readonly idempotency_key: string;
+  readonly routine_id: string | null;
+  readonly goal_id: string | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+  readonly routine_title: string | null;
+  readonly routine_last_status: string | null;
+}
+
+interface GoalActivityView {
+  readonly id: string;
+  readonly run_id: string;
+  readonly kind: 'run';
+  readonly title: string;
+  readonly summary: string;
+  readonly status: string;
+  readonly routine_id: string | null;
+  readonly routine_title: string | null;
+  readonly routine_last_status: string | null;
+  readonly trigger_source: 'manual' | 'scheduled';
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+function loadGoalRoutines(db: DatabaseSync, goal: GoalRouteRow): RoutineRouteRow[] {
+  return db
+    .prepare(
+      `SELECT * FROM routines
+       WHERE goal_id = ? OR id = ?
+       ORDER BY enabled DESC, created_at DESC`,
+    )
+    .all(goal.id, goal.routine_id) as unknown as RoutineRouteRow[];
+}
+
+function decorateRoutineRow(raw: RoutineRouteRow): Record<string, unknown> {
+  const cfg = parseRoutineConfig(raw.config_json);
+  return {
+    ...raw,
+    kind: cfg.kind,
+    permission_mode: cfg.permission_mode,
+    intent: cfg.intent,
+    goal_id: raw.goal_id ?? null,
+  };
+}
+
+function loadGoalActivity(db: DatabaseSync, goal: GoalRouteRow, limit = 20): GoalActivityView[] {
+  const rows = db
+    .prepare(
+      `SELECT runs.id, runs.title, runs.status, runs.summary_md, runs.idempotency_key,
+              runs.routine_id, runs.goal_id, runs.created_at, runs.updated_at,
+              routines.title AS routine_title,
+              routines.last_status AS routine_last_status
+       FROM runs
+       LEFT JOIN routines ON routines.id = runs.routine_id
+       WHERE runs.goal_id = ?
+       ORDER BY runs.created_at DESC
+       LIMIT ?`,
+    )
+    .all(goal.id, limit) as unknown as GoalActivityDbRow[];
+  return rows.map((r) => ({
+    id: r.id,
+    run_id: r.id,
+    kind: 'run' as const,
+    title: r.title,
+    summary: r.summary_md?.trim() || r.title,
+    status: r.status,
+    routine_id: r.routine_id,
+    routine_title: r.routine_title,
+    routine_last_status: r.routine_last_status,
+    trigger_source:
+      r.idempotency_key.includes(':manual:') ||
+      (!r.routine_id && !r.idempotency_key.startsWith('routine:'))
+        ? 'manual'
+        : 'scheduled',
+    created_at: r.created_at,
+    updated_at: r.updated_at,
+  }));
+}
+
+function buildGoalRuntimeSummary(
+  goal: GoalRouteRow,
+  routines: readonly RoutineRouteRow[],
+  activity: readonly GoalActivityView[],
+): {
+  readonly derived_status: ReturnType<typeof deriveGoalStatus>;
+  readonly next_run_at: string | null;
+  readonly routine_count: number;
+  readonly active_routine_count: number;
+  readonly last_activity_at: string | null;
+} {
+  const activeCount = routines.filter((r) => r.enabled === 1).length;
+  return {
+    derived_status: deriveGoalStatus({
+      goalStatus: goal.status,
+      routines,
+      runs: activity,
+    }),
+    next_run_at: nextEnabledRunAt(routines),
+    routine_count: routines.length,
+    active_routine_count: activeCount,
+    last_activity_at: activity[0]?.updated_at ?? null,
+  };
 }
 
 type HonoEnv = {
@@ -216,6 +360,9 @@ const RoutineSetupParamsSchema = z
     goal_id: z.string().min(1).max(128).nullable(),
     time_zone: z.string().min(1).max(80),
     one_shot: z.boolean(),
+    track_in_watch: z.boolean().optional(),
+    goal_title: z.string().min(1).max(160).nullable().optional(),
+    goal_subtitle: z.string().max(300).nullable().optional(),
     next_run_at: z.string().datetime({ offset: true }).optional(),
     remind_at: z.string().datetime({ offset: true }).optional(),
   })
@@ -380,6 +527,7 @@ const GoalCreateSchema = z
     kind: z.enum(['tracker', 'goal']).default('goal'),
     parent_id: z.string().min(1).nullable().optional(),
     routine_id: z.string().min(1).nullable().optional(),
+    thread_id: z.string().min(1).max(128).optional(),
   })
   .strict();
 
@@ -891,6 +1039,14 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     }
     withImmediateTx(deps.db, () => {
       const nowIso = new Date().toISOString();
+      // Thread-scoped Watch goals/routines have no DB FK to threads; move them to the main
+      // companion thread before deleting the branch so scheduler ticks never spawn runs against
+      // a deleted thread_id (which would fail the runs.thread_id FK and throw).
+      reassignThreadOwnedGoalsAndRoutines(deps.db, {
+        fromThreadId: id,
+        toThreadId: 'thread_main',
+        nowIso,
+      });
       const orphanCards = deps.db
         .prepare(
           "SELECT id, message_id FROM interaction_cards WHERE thread_id = ? AND status = 'pending'",
@@ -2370,27 +2526,60 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   });
 
   app.get('/api/goals', (c) => {
-    const rows = deps.db.prepare('SELECT * FROM goals ORDER BY updated_at DESC').all();
-    return c.json({ items: rows });
+    const rows = deps.db
+      .prepare('SELECT * FROM goals ORDER BY updated_at DESC')
+      .all() as unknown as GoalRouteRow[];
+    const items = rows.map((goal) => {
+      const linkedRoutines = loadGoalRoutines(deps.db, goal);
+      const activity = loadGoalActivity(deps.db, goal, 8);
+      return {
+        ...goal,
+        ...buildGoalRuntimeSummary(goal, linkedRoutines, activity),
+      };
+    });
+    return c.json({ items });
   });
 
   app.post('/api/goals', async (c) => {
     const body = await parseJsonRequest(c, GoalCreateSchema);
     const id = `gol_${randomUUID()}`;
     const nowIso = new Date().toISOString();
+    let requestedThreadId = body.thread_id?.trim() || null;
+    let parentId: string | null = null;
+    if (body.parent_id) {
+      const parent = deps.db
+        .prepare('SELECT id, thread_id FROM goals WHERE id = ?')
+        .get(body.parent_id) as { id: string; thread_id: string } | undefined;
+      if (!parent) {
+        throw new AiloraError('ERR_VALIDATION', 'Parent Watch item was not found.');
+      }
+      if (requestedThreadId && requestedThreadId !== parent.thread_id) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          'Subgoal must belong to the same conversation as its parent.',
+        );
+      }
+      requestedThreadId = parent.thread_id;
+      parentId = parent.id;
+    }
+    const threadId = requestedThreadId ?? 'thread_main';
+    if (!deps.db.prepare('SELECT id FROM threads WHERE id = ?').get(threadId)) {
+      throw new AiloraError('ERR_VALIDATION', 'Target conversation was not found.');
+    }
     withImmediateTx(deps.db, () => {
       deps.db
         .prepare(
-          `INSERT INTO goals (id, kind, parent_id, title, subtitle, routine_id, status, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+          `INSERT INTO goals (id, kind, parent_id, title, subtitle, routine_id, status, thread_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
         )
         .run(
           id,
           body.kind ?? 'goal',
-          body.parent_id ?? null,
+          parentId,
           body.title.trim(),
           body.subtitle ?? null,
           body.routine_id ?? null,
+          threadId,
           nowIso,
           nowIso,
         );
@@ -2398,9 +2587,23 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         eventType: 'goal.updated',
         entityType: 'goal',
         entityId: id,
-        payload: { goal_id: id, title: body.title.trim(), parent_id: body.parent_id ?? null },
+        payload: {
+          goal_id: id,
+          title: body.title.trim(),
+          parent_id: parentId,
+          thread_id: threadId,
+        },
         createdAt: nowIso,
       });
+      if (body.routine_id) {
+        const linked = linkRoutineToGoal(deps.db, {
+          routineId: body.routine_id,
+          goalId: id,
+          threadId,
+          nowIso,
+        });
+        if (!linked.ok) throw new AiloraError('ERR_VALIDATION', linked.error);
+      }
     });
     deps.wsHub.flushPendingEvents();
     return c.json(deps.db.prepare('SELECT * FROM goals WHERE id = ?').get(id), 201);
@@ -2411,7 +2614,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const body = await parseJsonRequest(c, GoalPatchSchema);
     const nowIso = new Date().toISOString();
     withImmediateTx(deps.db, () => {
-      const existing = deps.db.prepare('SELECT id FROM goals WHERE id = ?').get(id);
+      const existing = deps.db
+        .prepare('SELECT id, thread_id, routine_id FROM goals WHERE id = ?')
+        .get(id) as { id: string; thread_id: string; routine_id: string | null } | undefined;
       if (!existing) throw new AiloraError('ERR_NOT_FOUND', `Goal "${id}" not found`);
       if (body.title !== undefined) {
         deps.db
@@ -2434,9 +2639,28 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           .run(body.status, nowIso, id);
       }
       if (body.routine_id !== undefined) {
-        deps.db
-          .prepare('UPDATE goals SET routine_id = ?, updated_at = ? WHERE id = ?')
-          .run(body.routine_id, nowIso, id);
+        if (body.routine_id === null) {
+          const linkedRoutineIds = (
+            deps.db.prepare('SELECT id FROM routines WHERE goal_id = ?').all(id) as Array<{
+              id: string;
+            }>
+          ).map((r) => r.id);
+          if (existing.routine_id) linkedRoutineIds.push(existing.routine_id);
+          for (const routineId of new Set(linkedRoutineIds)) {
+            detachGoalFromRoutine(deps.db, routineId, nowIso);
+          }
+          deps.db
+            .prepare('UPDATE goals SET routine_id = NULL, updated_at = ? WHERE id = ?')
+            .run(nowIso, id);
+        } else {
+          const linked = linkRoutineToGoal(deps.db, {
+            routineId: body.routine_id,
+            goalId: id,
+            threadId: existing.thread_id,
+            nowIso,
+          });
+          if (!linked.ok) throw new AiloraError('ERR_VALIDATION', linked.error);
+        }
       }
       appendEventLog(deps.db, {
         eventType: 'goal.updated',
@@ -2452,7 +2676,20 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
   app.delete('/api/goals/:id', (c) => {
     const id = c.req.param('id');
+    const nowIso = new Date().toISOString();
     withImmediateTx(deps.db, () => {
+      const goalRow = deps.db.prepare('SELECT id, routine_id FROM goals WHERE id = ?').get(id) as
+        { id: string; routine_id: string | null } | undefined;
+      if (!goalRow) throw new AiloraError('ERR_NOT_FOUND', `Goal "${id}" not found`);
+      const linkedRoutineIds = (
+        deps.db.prepare('SELECT id FROM routines WHERE goal_id = ?').all(id) as Array<{
+          id: string;
+        }>
+      ).map((r) => r.id);
+      if (goalRow.routine_id) linkedRoutineIds.push(goalRow.routine_id);
+      for (const routineId of new Set(linkedRoutineIds)) {
+        detachGoalFromRoutine(deps.db, routineId, nowIso);
+      }
       const res = deps.db.prepare('DELETE FROM goals WHERE id = ?').run(id);
       if (res.changes === 0) throw new AiloraError('ERR_NOT_FOUND', `Goal "${id}" not found`);
       appendEventLog(deps.db, {
@@ -2470,39 +2707,24 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   app.get('/api/goals/:id/detail', (c) => {
     const id = c.req.param('id');
     const goal = deps.db.prepare('SELECT * FROM goals WHERE id = ?').get(id) as
-      { id: string; title: string; routine_id: string | null } | undefined;
+      GoalRouteRow | undefined;
     if (!goal) throw new AiloraError('ERR_NOT_FOUND', `Goal "${id}" not found`);
 
     const subgoals = deps.db
       .prepare('SELECT * FROM goals WHERE parent_id = ? ORDER BY created_at ASC')
       .all(id);
-    const allRoutines = deps.db
-      .prepare('SELECT * FROM routines ORDER BY created_at DESC')
-      .all() as Array<{ id: string; title: string; config_json: string }>;
-    const linkedRoutines = allRoutines.filter(
-      (r) =>
-        (goal.routine_id && r.id === goal.routine_id) ||
-        r.config_json.includes(id) ||
-        r.title.includes(goal.title),
-    );
-    const recentRuns = deps.db
-      .prepare('SELECT id, title, status, updated_at FROM runs ORDER BY created_at DESC LIMIT 30')
-      .all() as Array<{ id: string; title: string; status: string; updated_at: string }>;
-    const activity = recentRuns
-      .filter(
-        (r) =>
-          r.title.includes(goal.title) || linkedRoutines.some((rt) => r.title.includes(rt.title)),
-      )
-      .slice(0, 12)
-      .map((r) => ({
-        id: r.id,
-        kind: 'run',
-        summary: r.title,
-        status: r.status,
-        created_at: r.updated_at,
-      }));
+    const linkedRoutineRows = loadGoalRoutines(deps.db, goal);
+    const linkedRoutines = linkedRoutineRows.map((r) => decorateRoutineRow(r));
+    const activity = loadGoalActivity(deps.db, goal, 20);
+    const summary = buildGoalRuntimeSummary(goal, linkedRoutineRows, activity);
 
-    return c.json({ goal, subgoals, routines: linkedRoutines, activity });
+    return c.json({
+      goal,
+      subgoals,
+      routines: linkedRoutines,
+      activity,
+      ...summary,
+    });
   });
 
   app.get('/api/boards', (c) => {
@@ -4851,10 +5073,6 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     }
 
     const baseUrl = body.base_url?.trim() ? body.base_url.trim() : undefined;
-    const catalogPrice = lookupModelPrice({
-      provider: body.provider,
-      model: body.model_id.trim(),
-    });
     const candidate = {
       provider: body.provider,
       modelId: body.model_id.trim(),
@@ -4863,14 +5081,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       ...(body.allow_private_host ? { allowPrivateHost: true } : {}),
       ...(body.api_protocol !== undefined ? { apiProtocol: body.api_protocol } : {}),
       ...(body.reasoning_effort !== undefined ? { reasoningEffort: body.reasoning_effort } : {}),
-      inputCostPer1M: catalogPrice.status === 'priced' ? (catalogPrice.inputPer1M ?? 0) : 0,
-      outputCostPer1M: catalogPrice.status === 'priced' ? (catalogPrice.outputPer1M ?? 0) : 0,
-      ...(catalogPrice.status === 'priced' && catalogPrice.cacheReadPer1M !== undefined
-        ? { cacheReadCostPer1M: catalogPrice.cacheReadPer1M }
-        : {}),
-      ...(catalogPrice.status === 'priced' && catalogPrice.cacheWritePer1M !== undefined
-        ? { cacheWriteCostPer1M: catalogPrice.cacheWritePer1M }
-        : {}),
+      // Leave custom overrides empty so runtime/UI use the live catalog (effective dates and
+      // peak-hour windows) instead of freezing a snapshot as a custom override.
+      inputCostPer1M: 0,
+      outputCostPer1M: 0,
     };
     const nextCatalog = {
       ...deps.gateway.getCatalog(),
@@ -5126,86 +5340,88 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   app.post('/api/routines/setup/:cardId/decide', async (c) => {
     const cardId = c.req.param('cardId');
     const body = await parseJsonRequest(c, RoutineSetupDecideSchema);
-    const card = deps.db
-      .prepare(
-        `SELECT id, thread_id, message_id, title, questions_json, status
-         FROM interaction_cards WHERE id = ? AND card_kind = 'routine_setup'`,
-      )
-      .get(cardId) as
-      | {
-          id: string;
-          thread_id: string;
-          message_id: string;
-          title: string;
-          questions_json: string;
-          status: string;
-        }
-      | undefined;
-    if (!card) throw new AiloraError('ERR_NOT_FOUND', `Routine setup card "${cardId}" not found`);
-    if (card.status !== 'pending') {
-      throw new AiloraError('ERR_CONFLICT', 'This routine setup card was already decided');
-    }
-    let rawParams: unknown;
-    try {
-      rawParams = JSON.parse(card.questions_json);
-    } catch {
-      throw new AiloraError('ERR_VALIDATION', 'Malformed routine setup card payload');
-    }
-    const parsedParams = RoutineSetupParamsSchema.safeParse(rawParams);
-    if (!parsedParams.success) {
-      throw new AiloraError('ERR_VALIDATION', 'Invalid routine setup card payload');
-    }
-    const params = parsedParams.data;
-    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
     let createdRoutineId: string | null = null;
-
-    if (body.decision !== 'cancel') {
-      const permissionMode = body.decision === 'allow_auto' ? 'auto' : 'ask';
-      const created = routineScheduler.registerRoutine({
-        threadId: card.thread_id,
-        title: params.title,
-        cronExpr: params.cron_expr,
-        sopId: params.sop_id,
-        misfirePolicy: 'run_once',
-        ...(params.next_run_at ? { nextRunAtIso: params.next_run_at } : {}),
-        config: {
-          kind: 'agent',
-          permission_mode: permissionMode,
-          one_shot: params.one_shot,
-          intent: params.intent,
-          target_thread_id: card.thread_id,
-          time_zone: params.time_zone,
-          ...(params.goal_id ? { goal_id: params.goal_id } : {}),
-          ...(params.remind_at ? { remind_at: params.remind_at } : {}),
-        },
-      });
-      createdRoutineId = created.id;
-      if (params.goal_id) {
-        withImmediateTx(deps.db, () => {
-          deps.db
-            .prepare(
-              'UPDATE goals SET routine_id = ?, updated_at = ? WHERE id = ? AND thread_id = ?',
-            )
-            .run(created.id, nowIso, params.goal_id, card.thread_id);
-          appendEventLog(deps.db, {
-            eventType: 'goal.updated',
-            entityType: 'goal',
-            entityId: params.goal_id!,
-            payload: { goal_id: params.goal_id, routine_id: created.id },
-            createdAt: nowIso,
-          });
-        });
-      }
-    }
+    let resolvedGoalId: string | null = null;
+    let goalCreated = false;
 
     withImmediateTx(deps.db, () => {
-      deps.db
+      // Re-read the card inside BEGIN IMMEDIATE so a duplicate/concurrent decision cannot
+      // create a second routine or goal.
+      const card = deps.db
+        .prepare(
+          `SELECT id, thread_id, message_id, title, questions_json, status
+           FROM interaction_cards WHERE id = ? AND card_kind = 'routine_setup'`,
+        )
+        .get(cardId) as
+        | {
+            id: string;
+            thread_id: string;
+            message_id: string;
+            title: string;
+            questions_json: string;
+            status: string;
+          }
+        | undefined;
+      if (!card) {
+        throw new AiloraError('ERR_NOT_FOUND', `Routine setup card "${cardId}" not found`);
+      }
+      if (card.status !== 'pending') {
+        throw new AiloraError('ERR_CONFLICT', 'This routine setup card was already decided');
+      }
+      let rawParams: unknown;
+      try {
+        rawParams = JSON.parse(card.questions_json);
+      } catch {
+        throw new AiloraError('ERR_VALIDATION', 'Malformed routine setup card payload');
+      }
+      const parsedParams = RoutineSetupParamsSchema.safeParse(rawParams);
+      if (!parsedParams.success) {
+        throw new AiloraError('ERR_VALIDATION', 'Invalid routine setup card payload');
+      }
+      const params = parsedParams.data;
+
+      if (body.decision !== 'cancel') {
+        const permissionMode = body.decision === 'allow_auto' ? 'auto' : 'ask';
+        const created = createRoutineWithWatchGoal(deps.db, {
+          threadId: card.thread_id,
+          title: params.title,
+          cronExpr: params.cron_expr,
+          sopId: params.sop_id,
+          misfirePolicy: 'run_once',
+          ...(params.next_run_at ? { nextRunAtIso: params.next_run_at } : {}),
+          nowMs,
+          goalId: params.goal_id ?? null,
+          trackInWatch: params.track_in_watch === true,
+          goalTitle: params.goal_title ?? params.title,
+          goalSubtitle: params.goal_subtitle ?? null,
+          config: {
+            kind: 'agent',
+            permission_mode: permissionMode,
+            one_shot: params.one_shot,
+            intent: params.intent,
+            target_thread_id: card.thread_id,
+            time_zone: params.time_zone,
+            ...(params.remind_at ? { remind_at: params.remind_at } : {}),
+          },
+        });
+        if (!created.ok) throw new AiloraError('ERR_VALIDATION', created.error);
+        createdRoutineId = created.routine.id;
+        resolvedGoalId = created.goalId;
+        goalCreated = created.goalCreated;
+      }
+
+      const cardUpdate = deps.db
         .prepare(
           `UPDATE interaction_cards
            SET status = 'answered', resolved_at = COALESCE(resolved_at, ?), updated_at = ?
-           WHERE id = ?`,
+           WHERE id = ? AND status = 'pending'`,
         )
         .run(nowIso, nowIso, card.id);
+      if (cardUpdate.changes !== 1) {
+        throw new AiloraError('ERR_CONFLICT', 'This routine setup card was already decided');
+      }
       const msgRow = deps.db
         .prepare("SELECT content_json FROM messages WHERE id = ? AND role = 'card'")
         .get(card.message_id) as { content_json: string } | undefined;
@@ -5218,6 +5434,8 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
               status: 'answered',
               selected_value: body.decision,
               decided_at: nowIso,
+              ...(createdRoutineId ? { routine_id: createdRoutineId } : {}),
+              ...(resolvedGoalId ? { goal_id: resolvedGoalId } : {}),
             }),
             card.message_id,
           );
@@ -5235,28 +5453,27 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           thread_id: card.thread_id,
           status: 'answered',
           decision: body.decision,
+          ...(createdRoutineId ? { routine_id: createdRoutineId } : {}),
+          ...(resolvedGoalId ? { goal_id: resolvedGoalId } : {}),
         },
         createdAt: nowIso,
       });
     });
     deps.wsHub.flushPendingEvents();
-    return c.json({ ok: true, decision: body.decision, routine_id: createdRoutineId });
+    return c.json({
+      ok: true,
+      decision: body.decision,
+      routine_id: createdRoutineId,
+      goal_id: resolvedGoalId,
+      goal_created: goalCreated,
+    });
   });
 
   app.get('/api/routines', (c) => {
     const rawRoutines = deps.db
       .prepare('SELECT * FROM routines ORDER BY created_at DESC')
-      .all() as Array<Record<string, unknown> & { config_json: string }>;
-    const routines = rawRoutines.map((r) => {
-      const cfg = parseRoutineConfig(r.config_json);
-      return {
-        ...r,
-        kind: cfg.kind,
-        permission_mode: cfg.permission_mode,
-        intent: cfg.intent,
-        goal_id: cfg.goal_id ?? null,
-      };
-    });
+      .all() as unknown as RoutineRouteRow[];
+    const routines = rawRoutines.map((r) => decorateRoutineRow(r));
     return c.json({
       built_in_sops: BUILT_IN_SOPS.map((s) => ({
         sop_id: s.id,
@@ -5271,25 +5488,19 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   app.get('/api/routines/:id/detail', (c) => {
     const id = c.req.param('id');
     const raw = deps.db.prepare('SELECT * FROM routines WHERE id = ?').get(id) as
-      (Record<string, unknown> & { config_json: string }) | undefined;
+      RoutineRouteRow | undefined;
     if (!raw) throw new AiloraError('ERR_NOT_FOUND', `Routine "${id}" not found`);
     const cfg = parseRoutineConfig(raw.config_json);
-    const routine = {
-      ...raw,
-      kind: cfg.kind,
-      permission_mode: cfg.permission_mode,
-      intent: cfg.intent,
-      goal_id: cfg.goal_id ?? null,
-    };
+    const routine = decorateRoutineRow(raw);
     const runs = deps.db
       .prepare(
         `SELECT id, title, status, summary_md, idempotency_key, created_at, updated_at
          FROM runs
-         WHERE idempotency_key LIKE ?
+         WHERE routine_id = ? OR idempotency_key LIKE ?
          ORDER BY created_at DESC
          LIMIT 25`,
       )
-      .all(`routine:${id}:%`) as Array<{
+      .all(id, `routine:${id}:%`) as Array<{
       id: string;
       title: string;
       status: string;
@@ -5326,12 +5537,19 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           permission_mode: z.enum(['auto', 'ask']).optional(),
           misfire_policy: z.enum(['skip', 'run_once']).optional(),
           delay_minutes: z.number().min(0.25).max(10080).optional(),
+          goal_id: z.string().min(1).max(128).nullable().optional(),
+          thread_id: z.string().min(1).max(128).optional(),
         })
         .strict(),
     );
     const userTzRow = deps.db.prepare('SELECT timezone FROM user_state WHERE id = 1').get() as
       { timezone: string } | undefined;
     const tz = userTzRow?.timezone && userTzRow.timezone !== 'local' ? userTzRow.timezone : 'UTC';
+    const threadId = body.thread_id?.trim() || 'thread_main';
+    const threadRow = deps.db.prepare('SELECT id FROM threads WHERE id = ?').get(threadId);
+    if (!threadRow) {
+      throw new AiloraError('ERR_VALIDATION', 'Target conversation was not found.');
+    }
     const isOneShot = body.cron_expr.trim() === '@once' || body.delay_minutes !== undefined;
     const nextRunAtIso =
       body.delay_minutes !== undefined
@@ -5341,12 +5559,15 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       body.kind ?? (body.sop_id?.startsWith('sop.reminder') ? 'reminder' : 'sop');
     const resolvedSopId =
       body.sop_id ?? (resolvedKind === 'agent' ? 'sop.agent.task' : 'sop.reminder.deliver');
-    const created = routineScheduler.registerRoutine({
+    const createdResult = createRoutineWithWatchGoal(deps.db, {
+      threadId,
       title: body.title,
       cronExpr: isOneShot ? '@once' : body.cron_expr,
       sopId: resolvedSopId,
-      misfirePolicy: body.misfire_policy,
-      nextRunAtIso,
+      ...(body.misfire_policy ? { misfirePolicy: body.misfire_policy } : {}),
+      ...(nextRunAtIso ? { nextRunAtIso } : {}),
+      goalId: body.goal_id ?? null,
+      trackInWatch: false,
       config: {
         kind: resolvedKind,
         permission_mode: body.permission_mode ?? 'auto',
@@ -5356,7 +5577,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         ...(nextRunAtIso ? { remind_at: nextRunAtIso } : {}),
       },
     });
+    if (!createdResult.ok) throw new AiloraError('ERR_VALIDATION', createdResult.error);
     deps.wsHub.flushPendingEvents();
+    const created = decorateRoutineRow(createdResult.routine);
     return c.json(created, 201);
   });
 
@@ -5411,18 +5634,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       });
     });
     deps.wsHub.flushPendingEvents();
-    const updated = deps.db.prepare('SELECT * FROM routines WHERE id = ?').get(id) as Record<
-      string,
-      unknown
-    > & { config_json: string };
-    const cfg = parseRoutineConfig(updated.config_json);
-    return c.json({
-      ...updated,
-      kind: cfg.kind,
-      permission_mode: cfg.permission_mode,
-      intent: cfg.intent,
-      goal_id: cfg.goal_id ?? null,
-    });
+    const updated = deps.db.prepare('SELECT * FROM routines WHERE id = ?').get(id) as
+      RoutineRouteRow | undefined;
+    if (!updated) throw new AiloraError('ERR_NOT_FOUND', `Routine "${id}" not found`);
+    return c.json(decorateRoutineRow(updated));
   });
 
   app.post('/api/routines/:id/trigger', (c) => {

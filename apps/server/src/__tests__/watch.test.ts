@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import type { ModelGateway } from '../llm/index.js';
-import { RunStore } from '../orchestrator/index.js';
+import { RunStore, buildAcceptanceExcerpt } from '../orchestrator/index.js';
 import { WatchObserver } from '../watch/index.js';
 
 describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations)', () => {
@@ -227,6 +227,78 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
       expect(capturedPrompt).not.toContain('failed_steps');
       expect(verdict.passed).toBe(false);
       expect(verdict.note).not.toContain('failed_steps');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('passes long deliverables intact and marks excerpt clipping explicitly instead of truncating silently', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const run = store.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'watch-long-deliverable',
+        trace_id: 'tr-watch-long',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '长脚本交付',
+        intent: '写一个长脚本',
+        acceptance_criteria: ['脚本完整可运行'],
+        mode: 'react',
+        credential_scope: [],
+        constraints: {
+          max_rounds: 6,
+          max_cost_usd: 1.0,
+          timeout_ms: 120_000,
+          durability: 'async',
+        },
+        input_refs: [],
+      }).run;
+      store.transitionRun(run.id, 'running');
+      withImmediateTx(db, () => {
+        db.prepare('UPDATE runs SET summary_md = ? WHERE id = ?').run('已写好脚本。', run.id);
+      });
+      store.transitionRun(run.id, 'completed');
+
+      const fullScript = `${'const line = "hello";\n'.repeat(450)}console.log("END_MARKER");\n`;
+      expect(fullScript.length).toBeGreaterThan(9_000);
+      let capturedPrompt = '';
+      const fakeGateway = {
+        isScenarioReady: () => true,
+        generateText: async (opts: { prompt?: string; system?: string }) => {
+          capturedPrompt = `${opts.system ?? ''}\n${opts.prompt ?? ''}`;
+          return { text: '{"passed":true,"reason":"ok"}' };
+        },
+      } as unknown as ModelGateway;
+      const observer = new WatchObserver(db, { gateway: fakeGateway });
+      const verdict = await observer.inspectAcceptance(run.id, 'tr-watch-long-deliverable', {
+        deliverableExcerpts: [
+          {
+            title: 'script.mjs',
+            text: fullScript,
+            evidence:
+              'Collection: stored and visible as "script.mjs". Delivered together in one delivery group with 2 deliverables from this run.',
+          },
+        ],
+      });
+      expect(verdict.passed).toBe(true);
+      // The acceptance judge must receive the complete tail (not an 8k silent slice).
+      expect(capturedPrompt).toContain('END_MARKER');
+      expect(capturedPrompt).toContain('摘录裁剪');
+      expect(capturedPrompt).toContain('[Verified metadata: Collection: stored and visible');
+      expect(capturedPrompt).toContain('one delivery group');
+
+      // When room really is tight, the helper emits an explicit marker with head+tail.
+      const bounded = buildAcceptanceExcerpt(fullScript, 600);
+      expect(bounded.length).toBeLessThanOrEqual(600);
+      expect(bounded).toContain('摘录裁剪');
+      expect(bounded).toContain('END_MARKER');
+      expect(bounded).toContain('const line = "hello"');
+      // A file that fits the budget is returned complete with no marker.
+      const complete = 'short complete script';
+      expect(buildAcceptanceExcerpt(complete, 600)).toBe(complete);
     } finally {
       db.close();
     }

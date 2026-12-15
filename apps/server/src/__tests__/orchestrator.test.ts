@@ -17,6 +17,7 @@ import {
   RunStore,
   SopDagRunner,
   computeNextCronTimestamp,
+  describeCronScheduleZh,
   enforceWatchdogFindings,
   inspectActiveRunsReadOnly,
   orderSopSteps,
@@ -328,6 +329,11 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
       // Cron scheduler misfire skip vs run_once
       const nextDaily = computeNextCronTimestamp('@daily', Date.parse('2026-12-12T06:00:00.000Z'));
       expect(nextDaily).toBe('2026-12-12T08:00:00.000Z');
+      expect(describeCronScheduleZh('0 8 * * *')).toBe('每天 08:00');
+      expect(describeCronScheduleZh('30 22 * * *')).toBe('每天 22:30');
+      expect(describeCronScheduleZh('0 9 * * 1')).toBe('每周一 09:00');
+      expect(describeCronScheduleZh('*/15 * * * *')).toBe('每 15 分钟');
+      expect(describeCronScheduleZh('@once')).toBe('仅此一次');
 
       const scheduler = new RoutineScheduler(db, store);
       const tInit = Date.parse('2026-12-12T06:00:00.000Z');
@@ -611,6 +617,8 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
           target_thread_id: 'thread_main',
         },
       });
+      expect(rtn.goal_id).toBe('gol_watch_1');
+      expect(rtn.thread_id).toBe('thread_main');
 
       const ticks = scheduler.tickDueRoutines({
         threadId: 'thread_main',
@@ -619,6 +627,18 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
       expect(ticks).toHaveLength(1);
       const spawned = ticks[0]?.spawnedRun;
       expect(spawned?.mode).toBe('react');
+      const spawnedLinkRow = db
+        .prepare('SELECT routine_id, goal_id, thread_id FROM runs WHERE id = ?')
+        .get(spawned!.id) as {
+        routine_id: string | null;
+        goal_id: string | null;
+        thread_id: string;
+      };
+      expect(spawnedLinkRow).toEqual({
+        routine_id: rtn.id,
+        goal_id: 'gol_watch_1',
+        thread_id: 'thread_main',
+      });
       const taskMetaRow = db
         .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
         .get(spawned!.id) as { value_json: string } | undefined;
@@ -645,6 +665,10 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
       });
       expect(manualRun.mode).toBe('react');
       expect(manualRun.idempotency_key).toContain(`routine:${rtn.id}:manual:`);
+      const manualLinkRow = db
+        .prepare('SELECT routine_id, goal_id FROM runs WHERE id = ?')
+        .get(manualRun.id) as { routine_id: string | null; goal_id: string | null };
+      expect(manualLinkRow).toEqual({ routine_id: rtn.id, goal_id: 'gol_watch_1' });
       const nextAfterManual = (
         db.prepare('SELECT next_run_at FROM routines WHERE id = ?').get(rtn.id) as {
           next_run_at: string;

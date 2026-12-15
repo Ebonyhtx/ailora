@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { APICallError, jsonSchema, tool } from 'ai';
+import { APICallError, generateText, jsonSchema, stepCountIs, tool } from 'ai';
 import { MockEmbeddingModelV4, MockLanguageModelV4, simulateReadableStream } from 'ai/test';
 import { describe, expect, it, vi } from 'vitest';
 import { AiloraError } from '@ailora/protocol';
@@ -15,6 +15,7 @@ import {
   buildProviderOptionsForRoute,
   compileProvidersV2ToStudio,
   createLanguageModelForRoute,
+  estimateCostUsd,
   extractThinkBlocks,
   inferModelCapabilities,
   normalizeAssistantReasoningParts,
@@ -23,6 +24,7 @@ import {
   sanitizeMessagesForCrossProtocolSwitch,
   sanitizeModelText,
   synthesizeProvidersV2FromStudio,
+  wrapOpenAICompatibleRawToolInput,
   type TierCatalog,
 } from '../llm/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
@@ -848,6 +850,33 @@ describe('apps/server Gateway protocols, capability matrix, caching & scenario r
     }
   });
 
+  it('prices snapshot-suffixed models dynamically via the shared catalog matcher', () => {
+    const route = {
+      provider: 'openai_compatible' as const,
+      templateId: 'deepseek',
+      apiProtocol: 'openai_chat' as const,
+      modelId: 'deepseek-v4.1-flash-1214',
+      credentialHandle: 'cred://deepseek',
+      baseUrl: 'https://tokenrhythm.studio/v1',
+      inputCostPer1M: 0,
+      outputCostPer1M: 0,
+    };
+    const offPeak = estimateCostUsd(route, {
+      inputTokens: 1_000_000,
+      outputTokens: 100_000,
+      cacheReadTokens: 200_000,
+      timestamp: '2026-12-19T02:00:00.000Z',
+    });
+    expect(offPeak).toBeCloseTo(0.1806, 5);
+    const peak = estimateCostUsd(route, {
+      inputTokens: 1_000_000,
+      outputTokens: 100_000,
+      cacheReadTokens: 200_000,
+      timestamp: '2026-12-16T02:00:00.000Z',
+    });
+    expect(peak).toBeCloseTo(0.3612, 5);
+  });
+
   it('scrubs U+FFFD replacement runes, buffers UTF-16 surrogates across stream chunks, and slices UTF-8 on codepoint boundaries', () => {
     expect(sanitizeModelText('那个端口上开着的东\uFFFD西就值得确认一下')).toBe(
       '那个端口上开着的东西就值得确认一下',
@@ -1155,5 +1184,70 @@ describe('apps/server usage pricing fallback & breakdown', () => {
     } finally {
       db.close();
     }
+  });
+});
+
+describe('apps/server OpenAI-compatible raw tool-call cache prefix', () => {
+  it('restores the exact raw tool-call arguments string on the next provider step', async () => {
+    // JSON whitespace and \u escapes parse to the same object, but reserializing the parsed
+    // object changes bytes right after the reasoning block and breaks provider prefix caching.
+    const rawArgs = '{ "msg" : "hi\\n\\u4f60\\u597d" }';
+    const model = new MockLanguageModelV4({
+      provider: 'ailoraCompatible',
+      modelId: 'deepseek-v4.1-flash-1214',
+      doGenerate: [
+        {
+          content: [
+            { type: 'reasoning', text: 'thinking about the write tool' },
+            {
+              type: 'tool-call',
+              toolCallId: 'tc_raw_1',
+              toolName: 'write',
+              input: rawArgs,
+            },
+          ],
+          finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+          usage: {
+            inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 },
+            outputTokens: { total: 20, text: 5, reasoning: 15 },
+          },
+          warnings: [],
+        },
+        {
+          content: [{ type: 'text', text: 'done' }],
+          finishReason: { unified: 'stop', raw: 'stop' },
+          usage: {
+            inputTokens: { total: 200, noCache: 50, cacheRead: 150, cacheWrite: 0 },
+            outputTokens: { total: 10, text: 10, reasoning: 0 },
+          },
+          warnings: [],
+        },
+      ],
+    });
+    const wrapped = wrapOpenAICompatibleRawToolInput(model);
+    const result = await generateText({
+      model: wrapped,
+      prompt: 'write a file',
+      stopWhen: stepCountIs(2),
+      tools: {
+        write: tool({
+          description: 'Write a file',
+          inputSchema: jsonSchema({
+            type: 'object',
+            properties: { msg: { type: 'string' } },
+            required: ['msg'],
+          }),
+          execute: async () => ({ ok: true }),
+        }),
+      },
+    });
+    expect(result.text).toBe('done');
+    expect(model.doGenerateCalls).toHaveLength(2);
+    const secondPrompt = model.doGenerateCalls[1]?.prompt ?? [];
+    const assistant = secondPrompt.find((message) => message.role === 'assistant');
+    expect(assistant).toBeTruthy();
+    const toolPart = assistant?.content.find((part) => part.type === 'tool-call');
+    expect(toolPart?.type).toBe('tool-call');
+    expect(toolPart && 'input' in toolPart ? toolPart.input : undefined).toBe(rawArgs);
   });
 });

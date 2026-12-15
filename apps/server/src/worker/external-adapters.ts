@@ -182,7 +182,7 @@ export class ExternalCliWorkerAdapter implements WorkerAdapter {
           ...(ctx.routineId ? { routine_id: ctx.routineId } : {}),
           ...(ctx.permissionMode ? { permission_mode: ctx.permissionMode } : {}),
           risk_tier: 'high',
-          impact_summary: `Run external CLI agent ${this.label} inside isolated sandbox for "${spec.title}"`,
+          impact_summary: `在隔离沙箱中运行外部 CLI 代理 ${this.label}，处理「${spec.title}」`,
           script_preview: `${this.binaryName} ${this.buildArgs(fullPrompt).join(' ').slice(0, 700)}`,
           actor: 'worker:external-cli',
         },

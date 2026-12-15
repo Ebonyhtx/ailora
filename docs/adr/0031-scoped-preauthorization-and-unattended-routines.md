@@ -3,7 +3,7 @@
 - **Status**: Accepted (2026-12-15)
 - **Domains**: Approval / Interaction / Orchestrator / Worker / Web UI / Protocol / DB
 - **Related**: ADR-0005, ADR-0023, ADR-0029, ADR-0030
-- **Schema changes**: Migration `0011_scoped_preapprovals.sql` adds `routine_id`, `max_actions`, `used_count` to `approval_preapprovals` and admits `routine_setup` cards in `interaction_cards`.
+- **Schema changes**: Migration `0011_scoped_preapprovals.sql` adds `routine_id`, `max_actions`, `used_count` to `approval_preapprovals` and admits `routine_setup` cards in `interaction_cards`. Follow-up migration `0013_watch_routine_links.sql` adds `routines.goal_id` and `runs.routine_id` / `runs.goal_id` (FKs `ON DELETE SET NULL`) with backfill for legacy goal/config/idempotency links.
 
 ## Context
 
@@ -18,9 +18,10 @@
 
 ### 1. Creation-time consent slip for autonomous scheduled tasks
 
-- `manage_commitment` creates reminders synchronously as before. When it is asked to create a `kind="agent"` task in `permission_mode="auto"`, it does not insert the routine yet. It persists a `routine_setup` card in the thread and returns `pending_authorization: true` with the card/message ids, so the model cannot truthfully claim the schedule exists until the user decides.
-- The card is a fixed-frame ephemeral slip with three choices: **允许并创建** (`allow_auto`), **只创建，每次先问我** (`ask_first`), and **取消** (`cancel`). Decision is accepted only by the authenticated `POST /api/routines/setup/:cardId/decide` endpoint; chat text or model output is never parsed as consent. The endpoint creates the routine (with `permission_mode` `auto` or `ask`), links an explicitly supplied Watch goal, resolves the card/message, and emits audit/event logs. Calling it twice returns `ERR_CONFLICT`.
-- `permission_mode="ask"` creations remain synchronous and create an ask-first routine with no extra card.
+- `manage_commitment` creates reminders synchronously as before. When it is asked to create a `kind="agent"` task in `permission_mode="auto"`, it does not insert the routine yet. It persists a `routine_setup` card in the thread (including `track_in_watch`, `goal_title`, `goal_subtitle` draft fields) and returns `pending_authorization: true` with the card/message ids plus `will_create_goal` / `pending_goal` preview, so the model cannot truthfully claim the schedule or Watch goal exists until the user decides.
+- The card is a fixed-frame ephemeral slip with three choices: **允许并创建** (`allow_auto`), **只创建，每次先问我** (`ask_first`), and **取消** (`cancel`). Decision is accepted only by the authenticated `POST /api/routines/setup/:cardId/decide` endpoint; chat text or model output is never parsed as consent. Inside one `BEGIN IMMEDIATE` transaction the endpoint re-checks the pending card, creates the routine (with `permission_mode` `auto` or `ask`), links an explicitly supplied Watch goal or materializes/reuses the drafted Watch goal for tracked recurring agent work, resolves the card/message, and emits event logs. Cancelling creates neither routine nor goal; calling it twice returns `ERR_CONFLICT`.
+- Plain reminders and one-shot commitments never auto-create Watch goals; recurring `kind="agent"` commitments create or reuse a same-thread active goal by default (`track_in_watch=false` opts out), and never duplicate an existing same-title goal.
+- `permission_mode="ask"` creations remain synchronous and create an ask-first routine with no extra card; tracked recurring agent tasks create/link their Watch goal atomically in the same transaction.
 
 ### 2. Routine-bound scoped pre-approvals
 

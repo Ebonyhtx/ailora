@@ -261,7 +261,7 @@ export async function runWorkspaceChecks(params: {
       risk_tier: 'medium',
       impact_summary:
         params.impactSummary ??
-        `Run ${params.checks.length} declared project check(s): ${params.checks.map((c) => c.name).join(', ')}`,
+        `运行 ${params.checks.length} 项项目检查：${params.checks.map((c) => c.name).join('、')}`,
       actor: 'worker:acceptance',
     });
   }
@@ -289,7 +289,7 @@ export async function runWorkspaceChecks(params: {
               ...(params.routineId ? { routine_id: params.routineId } : {}),
               ...(params.permissionMode ? { permission_mode: params.permissionMode } : {}),
               risk_tier: 'medium',
-              impact_summary: params.impactSummary ?? `Run project check ${check.name}`,
+              impact_summary: params.impactSummary ?? `运行项目检查：${check.name}`,
               actor: 'worker:acceptance',
             });
       const combined = [job.stdout, job.stderr].filter(Boolean).join('\n');

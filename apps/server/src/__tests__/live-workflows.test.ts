@@ -687,6 +687,18 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(quickRes.status).toBe(200);
       const quickText = await quickRes.text();
       expect(quickText).not.toContain('sk-quick-setup-sealed-secret');
+      const quickJson = JSON.parse(quickText) as {
+        catalog: {
+          balanced: Array<{ inputCostPer1M?: number; outputCostPer1M?: number }>;
+          deep: Array<{ inputCostPer1M?: number; outputCostPer1M?: number }>;
+        };
+      };
+      // Quick-setup must not freeze catalog prices into custom overrides; leave 0 so the live
+      // catalog (effective dates and peak-time windows) remains the pricing authority.
+      expect(quickJson.catalog.balanced[0]?.inputCostPer1M).toBe(0);
+      expect(quickJson.catalog.balanced[0]?.outputCostPer1M).toBe(0);
+      expect(quickJson.catalog.deep[0]?.inputCostPer1M).toBe(0);
+      expect(quickJson.catalog.deep[0]?.outputCostPer1M).toBe(0);
 
       const testRes = await ctx.app.request('/api/models/test', {
         method: 'POST',

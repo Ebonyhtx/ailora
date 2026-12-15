@@ -421,6 +421,7 @@ export function App() {
   const highlightTimerRef = useRef<number | null>(null);
   const refreshTimersRef = useRef<Map<string, number>>(new Map());
   const inspectRunIdRef = useRef<string | null>(null);
+  const inspectRoutineIdRef = useRef<string | null>(null);
   const activeThreadIdRef = useRef(activeThreadId);
   const activeSendsRef = useRef(activeSends);
   const activeSendMutationsByThreadRef = useRef<Map<string, Set<string>>>(new Map());
@@ -443,6 +444,10 @@ export function App() {
   useEffect(() => {
     inspectRunIdRef.current = inspectRunDetail?.run.id ?? null;
   }, [inspectRunDetail]);
+
+  useEffect(() => {
+    inspectRoutineIdRef.current = inspectRoutineDetail?.routine.id ?? null;
+  }, [inspectRoutineDetail]);
 
   const showTransientNote = useCallback(
     (
@@ -1047,6 +1052,19 @@ export function App() {
               .catch(() => undefined);
           });
         }
+        const openRoutineId = inspectRoutineIdRef.current;
+        if (openRoutineId) {
+          scheduleCoalescedRefresh(`routineDetail:${openRoutineId}`, () => {
+            void ailoraApi
+              .getRoutineDetail(openRoutineId)
+              .then((detail) => {
+                if (inspectRoutineIdRef.current === openRoutineId) {
+                  setInspectRoutineDetail(detail);
+                }
+              })
+              .catch(() => undefined);
+          });
+        }
       } else if (t === 'card.updated' || t === 'capsule.updated') {
         scheduleCoalescedRefresh('requests', () => {
           void ailoraApi
@@ -1100,6 +1118,19 @@ export function App() {
             .then((r) => setRoutines(r.routines))
             .catch(() => undefined);
         });
+        const openRoutineId = inspectRoutineIdRef.current;
+        if (openRoutineId) {
+          scheduleCoalescedRefresh(`routineDetail:${openRoutineId}`, () => {
+            void ailoraApi
+              .getRoutineDetail(openRoutineId)
+              .then((detail) => {
+                if (inspectRoutineIdRef.current === openRoutineId) {
+                  setInspectRoutineDetail(detail);
+                }
+              })
+              .catch(() => undefined);
+          });
+        }
       } else if (t === 'board.updated') {
         scheduleCoalescedRefresh('boards', () => {
           void ailoraApi
@@ -2460,13 +2491,18 @@ export function App() {
             docked={isSplit}
             allowDockSplit={isDesktopViewport}
             goals={goals}
+            routines={routines}
+            runs={runs}
             focusGoal={watchFocusRequest}
             onFocusConsumed={() => setWatchFocusRequest(null)}
             onToggleDock={() => runCalmViewTransition(() => setSplitDocked((v) => !v))}
             onDiscussInChat={handleCiteToChat}
             onSelectStarterCategory={handleSelectWatchStarter}
             onCreateGoal={async (input) => {
-              const created = await ailoraApi.createGoal(input);
+              const created = await ailoraApi.createGoal({
+                thread_id: activeThreadId,
+                ...input,
+              });
               setGoals((prev) => [created, ...prev]);
             }}
             onPatchGoal={async (id, input) => {
@@ -2480,6 +2516,18 @@ export function App() {
             onCreateRoutine={async (input) => {
               const created = await ailoraApi.createRoutine(input);
               setRoutines((prev) => [created, ...prev]);
+            }}
+            onInspectRoutine={(routineId) => {
+              void ailoraApi
+                .getRoutineDetail(routineId)
+                .then((detail) => setInspectRoutineDetail(detail))
+                .catch(() => undefined);
+            }}
+            onInspectRun={(runId) => {
+              void ailoraApi
+                .getRunDetails(runId)
+                .then((detail) => setInspectRunDetail(detail))
+                .catch(() => undefined);
             }}
           />
         ) : null}

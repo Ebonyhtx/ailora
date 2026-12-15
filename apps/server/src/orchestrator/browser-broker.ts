@@ -682,7 +682,20 @@ export class BrowserBroker implements BrowserToolBridge {
         ...(input.routine_id ? { routine_id: input.routine_id } : {}),
         ...(input.permission_mode ? { permission_mode: input.permission_mode } : {}),
         risk_tier: 'medium',
-        impact_summary: `Browser action "${action}" on ${destination}`,
+        impact_summary: `在 ${destination} 执行浏览器操作：${
+          {
+            inspect_url: '读取页面',
+            navigate: '打开页面',
+            snapshot: '读取页面',
+            click: '点击',
+            type: '输入',
+            scroll: '滚动',
+            screenshot: '截图',
+            takeover: '接管',
+            handback: '交还',
+            close: '关闭',
+          }[action] ?? action
+        }`,
         actor: 'orchestrator:browser-broker',
       });
     }

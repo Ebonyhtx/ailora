@@ -3,6 +3,23 @@ export * from './sop-runner.js';
 export * from './react-runner.js';
 export * from './watchdog.js';
 export * from './scheduler.js';
+export {
+  createRoutineWithWatchGoal,
+  deriveGoalStatus,
+  describeCronScheduleZh,
+  detachGoalFromRoutine,
+  findOrCreateWatchGoal,
+  getOwnedGoal,
+  insertRoutineRecord,
+  linkRoutineToGoal,
+  nextEnabledRunAt,
+  reassignThreadOwnedGoalsAndRoutines,
+  type CreateRoutineWithGoalInput,
+  type CreateRoutineWithGoalResult,
+  type GoalDerivedStatus,
+  type GoalLinkRow,
+  type LinkRoutineToGoalResult,
+} from './routine-service.js';
 export * from './built-in-sops.js';
 export * from './signal-bus.js';
 export * from './sop-dag.js';

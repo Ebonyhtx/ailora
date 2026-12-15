@@ -317,11 +317,12 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   manage_watch: conversationTool({
     name: 'manage_watch',
     description:
-      'Create, update, add sub-goals, complete, or reopen ongoing Watch (关注) goals cleanly so they appear in Watch immediately without creating HTML files.',
+      'Create, update, add sub-goals, complete, or reopen ongoing Watch (关注) goals cleanly so they appear in Watch immediately without creating HTML files. Pass `routine_id` to attach an existing commitment in the same conversation to the goal.',
     inputSchema: z.object({
       action: z.enum(['create', 'add_subgoal', 'update', 'complete', 'reopen']).default('create'),
       goal_id: z.string().min(1).optional(),
       parent_id: z.string().min(1).optional(),
+      routine_id: z.string().min(1).optional(),
       title: z.string().min(1).max(160).optional(),
       subtitle: z.string().max(300).nullable().optional(),
     }),
@@ -337,7 +338,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   manage_commitment: conversationTool({
     name: 'manage_commitment',
     description:
-      'Create a one-shot timed reminder (e.g. delay_minutes=5), a recurring reminder, or a scheduled general agent task (`kind="agent"`, e.g. periodic web checks, monitoring, report generation) visible under Footprints -> Commitments (约定). Creating a `kind="agent"` task with `permission_mode="auto"` returns `pending_authorization: true` plus a confirmation slip for the user to choose automatic runs or ask-first; never claim it is scheduled until that slip is confirmed. `permission_mode="ask"` creates immediately as an ask-each-time task. A commitment belongs to a Watch (关注) item only when the user explicitly created it from that goal (pass goal_id); never invent a goal for a reminder. Recurring schedules do not auto-create goals. NEVER create HTML files for reminders.',
+      'Create a one-shot timed reminder (e.g. delay_minutes=5), a recurring reminder, or a scheduled general agent task (`kind="agent"`, e.g. periodic web checks, monitoring, report generation) visible under Footprints -> Commitments (约定). Creating a `kind="agent"` task with `permission_mode="auto"` returns `pending_authorization: true` plus a confirmation slip for the user to choose automatic runs or ask-first; never claim it is scheduled or that its Watch goal exists until that slip is confirmed. `permission_mode="ask"` creates immediately as an ask-each-time task. Plain reminders and one-shot commitments never auto-create Watch (关注) goals; pass goal_id only to attach an existing goal. Recurring `kind="agent"` commitments/tracking tasks create or reuse one Watch goal by default (track_in_watch defaults to true; pass false to opt out), with optional goal_title/goal_subtitle, reusing an existing same-title active goal instead of duplicating it. Pending slips must not create the routine or goal until out-of-band confirmation. NEVER create HTML files for reminders.',
     inputSchema: z.object({
       action: z.enum(['create_once', 'create_recurring', 'pause', 'resume']).default('create_once'),
       kind: z.enum(['reminder', 'agent']).default('reminder'),
@@ -349,6 +350,9 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
       cron_expr: z.string().min(3).max(64).optional(),
       goal_id: z.string().min(1).optional(),
       routine_id: z.string().min(1).optional(),
+      track_in_watch: z.boolean().optional(),
+      goal_title: z.string().min(1).max(160).optional(),
+      goal_subtitle: z.string().max(300).nullable().optional(),
     }),
     execution: 'inline',
     read_only: false,

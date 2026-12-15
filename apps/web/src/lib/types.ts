@@ -184,6 +184,9 @@ export interface ComposerContextRef {
   readonly path?: string | undefined;
 }
 
+export type GoalDerivedStatus =
+  'running' | 'awaiting_approval' | 'scheduled' | 'paused' | 'active' | 'done' | 'archived';
+
 export interface GoalRecord {
   readonly id: string;
   readonly kind: 'tracker' | 'goal';
@@ -191,7 +194,14 @@ export interface GoalRecord {
   readonly title: string;
   readonly subtitle: string | null;
   readonly notes_md?: string | null | undefined;
+  readonly routine_id?: string | null | undefined;
   readonly status: 'active' | 'done' | 'archived';
+  readonly thread_id?: string | undefined;
+  readonly derived_status?: GoalDerivedStatus | undefined;
+  readonly next_run_at?: string | null | undefined;
+  readonly routine_count?: number | undefined;
+  readonly active_routine_count?: number | undefined;
+  readonly last_activity_at?: string | null | undefined;
   readonly updated_at: string;
 }
 
@@ -392,17 +402,31 @@ export interface RunDetailPayload {
   } | null;
 }
 
+export interface GoalActivityEntry {
+  readonly id: string;
+  readonly run_id?: string | undefined;
+  readonly kind: string;
+  readonly title?: string | undefined;
+  readonly summary: string;
+  readonly status: string;
+  readonly routine_id?: string | null | undefined;
+  readonly routine_title?: string | null | undefined;
+  readonly routine_last_status?: string | null | undefined;
+  readonly trigger_source?: 'manual' | 'scheduled' | undefined;
+  readonly created_at: string;
+  readonly updated_at?: string | undefined;
+}
+
 export interface GoalDetailPayload {
   readonly goal: GoalRecord;
   readonly subgoals: readonly GoalRecord[];
   readonly routines: readonly RoutineRecord[];
-  readonly activity: ReadonlyArray<{
-    readonly id: string;
-    readonly kind: string;
-    readonly summary: string;
-    readonly status: string;
-    readonly created_at: string;
-  }>;
+  readonly activity: readonly GoalActivityEntry[];
+  readonly derived_status?: GoalDerivedStatus | undefined;
+  readonly next_run_at?: string | null | undefined;
+  readonly routine_count?: number | undefined;
+  readonly active_routine_count?: number | undefined;
+  readonly last_activity_at?: string | null | undefined;
 }
 
 export interface RequestEntry {

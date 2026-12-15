@@ -279,6 +279,7 @@ export const ailoraApi = {
     kind?: 'tracker' | 'goal' | undefined;
     parent_id?: string | null | undefined;
     routine_id?: string | null | undefined;
+    thread_id?: string | undefined;
   }): Promise<GoalRecord> {
     return requestJson('/api/goals', {
       method: 'POST',
@@ -958,6 +959,8 @@ export const ailoraApi = {
     sop_id?: BuiltInSopId | undefined;
     kind?: 'sop' | 'reminder' | 'agent' | undefined;
     intent?: string | undefined;
+    goal_id?: string | null | undefined;
+    thread_id?: string | undefined;
   }): Promise<RoutineRecord> {
     return requestJson('/api/routines', {
       method: 'POST',
@@ -967,6 +970,8 @@ export const ailoraApi = {
         ...(input.sop_id ? { sop_id: input.sop_id } : {}),
         ...(input.kind ? { kind: input.kind } : {}),
         ...(input.intent ? { intent: input.intent } : {}),
+        ...(input.goal_id ? { goal_id: input.goal_id } : {}),
+        ...(input.thread_id ? { thread_id: input.thread_id } : {}),
       }),
     });
   },

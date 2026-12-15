@@ -198,7 +198,7 @@ export class SopDagRunner {
               connector: step.capability,
               destination: `sop:${input.spec.sop_id}`,
               use_case: step.human_gate.use_case,
-              impact_summary: `SOP step "${step.name}" requires confirmation`,
+              impact_summary: `流程步骤「${step.name}」需要你确认`,
               risk_tier: step.human_gate.risk_tier,
               allowed_scopes: step.human_gate.risk_tier === 'high' ? ['once'] : ['once', 'run'],
             },

@@ -1297,6 +1297,9 @@ export function ModelsSection({
                       const officialPrice = lookupModelPrice({
                         provider: selectedProvider.providerKind,
                         model: m.modelId,
+                        templateId: selectedProvider.templateId,
+                        baseUrl: selectedProvider.baseUrl,
+                        applyTimeWindows: false,
                       });
                       const hasCustomPrice =
                         (m.inputCostPer1M ?? 0) > 0 || (m.outputCostPer1M ?? 0) > 0;

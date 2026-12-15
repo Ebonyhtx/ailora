@@ -5,8 +5,10 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import {
   APICallError,
   LoadAPIKeyError,
+  wrapLanguageModel,
   type EmbeddingModel,
   type LanguageModel,
+  type LanguageModelMiddleware,
   type JSONValue,
 } from 'ai';
 import {
@@ -258,6 +260,7 @@ export interface TokenCostInput {
   readonly inputTokens: number;
   readonly outputTokens: number;
   readonly cacheReadTokens: number;
+  readonly timestamp?: string | undefined;
 }
 
 export function estimateCostUsd(route: ModelRouteCandidate, usage: TokenCostInput): number {
@@ -270,6 +273,9 @@ export function estimateCostUsd(route: ModelRouteCandidate, usage: TokenCostInpu
       inputTokens: usage.inputTokens,
       outputTokens: usage.outputTokens,
       cacheReadTokens: usage.cacheReadTokens,
+      ...(usage.timestamp ? { timestamp: usage.timestamp } : {}),
+      ...(route.templateId ? { templateId: route.templateId } : {}),
+      ...(route.baseUrl ? { baseUrl: route.baseUrl } : {}),
     });
     if (fallback.status === 'priced') {
       return fallback.costUsd;
@@ -457,6 +463,116 @@ export interface CreateLanguageModelRuntimeOptions {
   readonly stripBodyFields?: ReadonlySet<string> | undefined;
 }
 
+const RAW_TOOL_INPUT_METADATA_KEY = 'ailoraRawToolInput';
+
+interface RawToolCallPartLike {
+  type?: unknown;
+  input?: unknown;
+  providerOptions?: unknown;
+  providerMetadata?: unknown;
+}
+
+function readRawToolInputMarker(providerOptions: unknown): string | undefined {
+  if (!providerOptions || typeof providerOptions !== 'object') return undefined;
+  const marker = (providerOptions as Record<string, unknown>)[RAW_TOOL_INPUT_METADATA_KEY];
+  if (!marker || typeof marker !== 'object') return undefined;
+  const raw = (marker as Record<string, unknown>)['raw'];
+  return typeof raw === 'string' && raw.length > 0 ? raw : undefined;
+}
+
+function isJsonText(value: string): boolean {
+  try {
+    JSON.parse(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function attachRawToolInputMarker<T extends object>(part: T): T {
+  const record = part as RawToolCallPartLike;
+  if (
+    record.type !== 'tool-call' ||
+    typeof record.input !== 'string' ||
+    record.input.length === 0
+  ) {
+    return part;
+  }
+  const existing =
+    record.providerMetadata && typeof record.providerMetadata === 'object'
+      ? (record.providerMetadata as Record<string, unknown>)
+      : {};
+  return {
+    ...part,
+    providerMetadata: {
+      ...existing,
+      [RAW_TOOL_INPUT_METADATA_KEY]: { raw: record.input },
+    },
+  } as T;
+}
+
+/**
+ * Preserve byte-identical assistant tool-call arguments across provider steps/rounds.
+ *
+ * The AI SDK parses streamed `function.arguments` into an object for tool execution and
+ * reserializes that object for the next provider request. Even semantically identical JSON can
+ * differ in whitespace/escaping from what the model emitted, which breaks the provider KV-cache
+ * prefix right after the reasoning block and turns the whole tool call payload into a cache miss
+ * (observed on large HTML app writes). OpenAI-compatible chat accepts the raw JSON string as
+ * tool-call input, so we stash the emitted string in provider metadata and restore it on the
+ * next request. Other providers keep their own conversion semantics.
+ */
+export function wrapOpenAICompatibleRawToolInput(
+  model: Exclude<LanguageModel, string>,
+): LanguageModel {
+  const middleware: LanguageModelMiddleware = {
+    specificationVersion: 'v4',
+    transformParams: async ({ params }) => {
+      const prompt = (params as unknown as { prompt?: unknown }).prompt;
+      if (!Array.isArray(prompt)) return params;
+      let changed = false;
+      const nextPrompt = prompt.map((message) => {
+        if (!message || typeof message !== 'object') return message;
+        const record = message as { role?: unknown; content?: unknown };
+        if (record.role !== 'assistant' || !Array.isArray(record.content)) return message;
+        let contentChanged = false;
+        const nextContent = record.content.map((part) => {
+          if (!part || typeof part !== 'object') return part;
+          const toolPart = part as RawToolCallPartLike;
+          if (toolPart.type !== 'tool-call') return part;
+          const raw = readRawToolInputMarker(toolPart.providerOptions);
+          if (!raw || !isJsonText(raw) || toolPart.input === raw) return part;
+          contentChanged = true;
+          return { ...toolPart, input: raw };
+        });
+        if (!contentChanged) return message;
+        changed = true;
+        return { ...record, content: nextContent };
+      });
+      return changed ? ({ ...params, prompt: nextPrompt } as typeof params) : params;
+    },
+    wrapGenerate: async ({ doGenerate }) => {
+      const result = await doGenerate();
+      return {
+        ...result,
+        content: result.content.map((part) => attachRawToolInputMarker(part)),
+      };
+    },
+    wrapStream: async ({ doStream }) => {
+      const result = await doStream();
+      const stream = result.stream.pipeThrough(
+        new TransformStream({
+          transform(chunk, controller) {
+            controller.enqueue(attachRawToolInputMarker(chunk as object));
+          },
+        }),
+      );
+      return { ...result, stream };
+    },
+  };
+  return wrapLanguageModel({ model, middleware });
+}
+
 export async function createLanguageModelWithSecret(
   route: ModelRouteCandidate,
   apiKey: string,
@@ -511,7 +627,7 @@ export async function createLanguageModelWithSecret(
             }
           : {}),
       });
-      return provider(route.modelId);
+      return wrapOpenAICompatibleRawToolInput(provider(route.modelId));
     }
     case 'anthropic_messages': {
       const provider = createAnthropic({

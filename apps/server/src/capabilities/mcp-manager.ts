@@ -539,7 +539,7 @@ export class McpRuntimeManager {
         ...(authContext?.routineId ? { routine_id: authContext.routineId } : {}),
         ...(authContext?.permissionMode ? { permission_mode: authContext.permissionMode } : {}),
         risk_tier: 'high',
-        impact_summary: `Run sandboxed stdio MCP server ${entry.name} (${method})`,
+        impact_summary: `在隔离环境中运行 MCP 服务 ${entry.name}（${method}）`,
         actor: 'capabilities:mcp-manager',
       },
     );
@@ -727,7 +727,7 @@ export class McpRuntimeManager {
           ...(input.routineId ? { routine_id: input.routineId } : {}),
           ...(input.permissionMode ? { permission_mode: input.permissionMode } : {}),
           risk_tier: policy.riskTier,
-          impact_summary: `Call ${policy.riskTier}-risk MCP tool ${entry.name}.${input.toolName}`,
+          impact_summary: `调用${policy.riskTier === 'high' ? '高' : policy.riskTier === 'medium' ? '中' : '低'}风险 MCP 工具 ${entry.name}.${input.toolName}`,
           actor: 'capabilities:mcp-manager',
         });
       }

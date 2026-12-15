@@ -34,6 +34,21 @@ export function withImmediateTx<T>(db: DatabaseSync, fn: () => T): T {
   }
 }
 
+export function isInImmediateTx(db: DatabaseSync): boolean {
+  return activeImmediateTx.has(db);
+}
+
+/**
+ * Joins the active `BEGIN IMMEDIATE` transaction when one is open, or opens a new one.
+ * Shared helpers use this so callers can compose them atomically without nesting transactions.
+ */
+export function withImmediateTxIfNeeded<T>(db: DatabaseSync, fn: () => T): T {
+  if (activeImmediateTx.has(db)) {
+    return fn();
+  }
+  return withImmediateTx(db, fn);
+}
+
 export function assertInImmediateTx(db: DatabaseSync): void {
   if (!activeImmediateTx.has(db)) {
     throw new AiloraError(

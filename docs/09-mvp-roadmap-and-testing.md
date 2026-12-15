@@ -46,11 +46,11 @@
 | E2E smoke (12/12) + workspace test suites | shipped | `scripts/e2e-live.mjs`, `**/__tests__` |
 
 ### 1.3 Tests
-- Server: 23 suites (`apps/server/src/__tests__/`, including `browser-verify.test.ts`, `longhorizon-modules.test.ts`, `skills-runtime-auth.test.ts`, `wave6-preapprovals.test.ts`, `wave5-browser-hardening.test.ts`).
-- Web: 3 suites (`apps/web/src/__tests__/web.test.tsx`, `errors.test.ts`, `memory-autonomy.test.tsx`).
+- Server: 25 suites / 199 tests (`apps/server/src/__tests__/`, including `browser-verify.test.ts`, `longhorizon-modules.test.ts`, `skills-runtime-auth.test.ts`, `wave6-preapprovals.test.ts`, `wave5-browser-hardening.test.ts`).
+- Web: 3 suites / 36 tests (`apps/web/src/__tests__/web.test.tsx`, `errors.test.ts`, `memory-autonomy.test.tsx`).
 - Packages + broker: core tests; broker 2 suites including 1 Docker-gated `node --version` integration test skipped when no daemon/image.
 - E2E: `node scripts/e2e-live.mjs --mode=smoke` (S01–S12, includes mobile `390×844`).
-- Real-model continuous agent acceptance: `pnpm e2e:agent` (A01–A11 in one session/day against a real provider with USD/total/per-scenario token caps, browser sidecar, DB/log/UI click-through audits, desktop/mobile screenshots, per-step token/cache ledger and 97% long-run warm-cache floor; ADR-0036). Credentials come only from gitignored `.env.e2e-agent` or process env vars (`AILORA_AGENT_E2E_API_KEY` overrides seeded vault credentials with optional provider/base URL/protocol/model).
+- Real-model continuous agent acceptance: `pnpm e2e:agent` (A01–A16 in one session/day against a real provider with USD/total/per-scenario token caps, browser sidecar, DB/log/UI click-through audits, desktop/mobile screenshots, per-step token/cache ledger and 97% long-run warm-cache floor; ADR-0036). The flow also covers the Collection workbench (upload/edit/split preview/unified search/trash restore/device files), shared Watch×routine lifecycle (daily AI briefing goal, sub-goals, linked routine controls/run history/activity, completion/restore), branch lifecycle + six Settings tabs with model official pricing, and mobile touch long-press menus/responsive checks. Credentials come only from gitignored `.env.e2e-agent` or process env vars (`AILORA_AGENT_E2E_API_KEY` overrides seeded vault credentials with optional provider/base URL/protocol/model).
 
 ---
 

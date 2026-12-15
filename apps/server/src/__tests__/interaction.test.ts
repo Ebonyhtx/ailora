@@ -17,8 +17,12 @@ import {
   readZipArchive,
 } from '../interaction/index.js';
 import { ModelGateway } from '../llm/index.js';
-import { RunStore } from '../orchestrator/index.js';
-import { createInteractionAgentTools, type RunControlFn } from '../interaction/tools.js';
+import { RoutineScheduler, RunStore, createRoutineWithWatchGoal } from '../orchestrator/index.js';
+import {
+  createInteractionAgentTools,
+  deriveDelegatedTitle,
+  type RunControlFn,
+} from '../interaction/tools.js';
 import {
   AttentionTriageEngine,
   IdentityAndMarkdownProjector,
@@ -1055,7 +1059,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         (db.prepare('SELECT COUNT(*) AS cnt FROM library_items').get() as { cnt: number }).cnt,
       ).toBe(0);
 
-      // 3. Recurring commitments also stay out of Watch unless explicitly attached to a goal.
+      // 3. Recurring agent commitments create/reuse a Watch goal by default and persist both links.
       const recurringOut = (await (tools.manage_commitment as ExecTool).execute!(
         {
           action: 'create_recurring',
@@ -1066,13 +1070,98 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
           reminder_text: '每天早上八点巡检项目仓库动态并汇总',
         },
         {},
-      )) as { ok: boolean; routine_id: string; goal_id: string | null; kind: string };
+      )) as {
+        ok: boolean;
+        routine_id: string;
+        goal_id: string | null;
+        goal_created: boolean;
+        kind: string;
+      };
       expect(recurringOut.ok).toBe(true);
       expect(recurringOut.kind).toBe('agent');
-      expect(recurringOut.goal_id).toBeNull();
+      expect(recurringOut.goal_id).toBeTruthy();
+      expect(recurringOut.goal_created).toBe(true);
       expect((db.prepare('SELECT COUNT(*) AS cnt FROM goals').get() as { cnt: number }).cnt).toBe(
-        1,
+        2,
       );
+      const recurringGoal = db
+        .prepare('SELECT title, subtitle, routine_id, thread_id FROM goals WHERE id = ?')
+        .get(recurringOut.goal_id!) as {
+        title: string;
+        subtitle: string | null;
+        routine_id: string | null;
+        thread_id: string;
+      };
+      expect(recurringGoal.title).toBe('每日巡检主线进展');
+      expect(recurringGoal.subtitle).toContain('每天早上八点巡检项目仓库动态并汇总');
+      expect(recurringGoal.routine_id).toBe(recurringOut.routine_id);
+      expect(recurringGoal.thread_id).toBe('thread_main');
+      const recurringRoutine = db
+        .prepare('SELECT goal_id, config_json FROM routines WHERE id = ?')
+        .get(recurringOut.routine_id) as { goal_id: string | null; config_json: string };
+      expect(recurringRoutine.goal_id).toBe(recurringOut.goal_id);
+      expect(JSON.parse(recurringRoutine.config_json).goal_id).toBe(recurringOut.goal_id);
+
+      // A second recurring agent task with the same title reuses the existing goal (no duplicate).
+      const recurringReuse = (await (tools.manage_commitment as ExecTool).execute!(
+        {
+          action: 'create_recurring',
+          kind: 'agent',
+          permission_mode: 'ask',
+          title: '每日巡检主线进展',
+          cron_expr: '30 8 * * *',
+        },
+        {},
+      )) as { ok: boolean; routine_id: string; goal_id: string | null; goal_created: boolean };
+      expect(recurringReuse.ok).toBe(true);
+      expect(recurringReuse.goal_id).toBe(recurringOut.goal_id);
+      expect(recurringReuse.goal_created).toBe(false);
+      expect((db.prepare('SELECT COUNT(*) AS cnt FROM goals').get() as { cnt: number }).cnt).toBe(
+        2,
+      );
+
+      // Recurring reminders and one-shot agent tasks still never auto-create goals.
+      const recurringReminder = (await (tools.manage_commitment as ExecTool).execute!(
+        {
+          action: 'create_recurring',
+          kind: 'reminder',
+          title: '每日喝水提醒',
+          cron_expr: '0 9 * * *',
+        },
+        {},
+      )) as { ok: boolean; routine_id: string; goal_id: string | null };
+      expect(recurringReminder.ok).toBe(true);
+      expect(recurringReminder.goal_id).toBeNull();
+      const oneShotAgent = (await (tools.manage_commitment as ExecTool).execute!(
+        {
+          action: 'create_once',
+          kind: 'agent',
+          permission_mode: 'ask',
+          title: '一小时后整理书桌',
+          delay_minutes: 60,
+        },
+        {},
+      )) as { ok: boolean; routine_id: string; goal_id: string | null };
+      expect(oneShotAgent.ok).toBe(true);
+      expect(oneShotAgent.goal_id).toBeNull();
+      expect((db.prepare('SELECT COUNT(*) AS cnt FROM goals').get() as { cnt: number }).cnt).toBe(
+        2,
+      );
+
+      // track_in_watch=false opts out of automatic goal creation.
+      const optedOut = (await (tools.manage_commitment as ExecTool).execute!(
+        {
+          action: 'create_recurring',
+          kind: 'agent',
+          permission_mode: 'ask',
+          title: '后台静默巡检',
+          cron_expr: '0 */3 * * *',
+          track_in_watch: false,
+        },
+        {},
+      )) as { ok: boolean; routine_id: string; goal_id: string | null };
+      expect(optedOut.ok).toBe(true);
+      expect(optedOut.goal_id).toBeNull();
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
@@ -1631,11 +1720,24 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
           reminder_text: '每天早上整理公开新闻要览',
         },
         {},
-      )) as { ok: boolean; pending_authorization?: boolean; card_id: string; message_id: string };
+      )) as {
+        ok: boolean;
+        pending_authorization?: boolean;
+        card_id: string;
+        message_id: string;
+        will_create_goal?: boolean;
+        pending_goal?: { title: string; subtitle: string | null } | null;
+      };
       expect(pending.ok).toBe(true);
       expect(pending.pending_authorization).toBe(true);
+      expect(pending.will_create_goal).toBe(true);
+      expect(pending.pending_goal?.title).toBe('每日晨间简报');
+      // Pending slip must create neither routine nor goal before out-of-band confirmation.
       expect(
         (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM routines').get() as { cnt: number }).cnt,
+      ).toBe(0);
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM goals').get() as { cnt: number }).cnt,
       ).toBe(0);
 
       const allowRes = await ctx.app.request(
@@ -1647,12 +1749,43 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         },
       );
       expect(allowRes.status).toBe(200);
-      const allowed = (await allowRes.json()) as { routine_id: string | null };
+      const allowed = (await allowRes.json()) as {
+        routine_id: string | null;
+        goal_id: string | null;
+        goal_created: boolean;
+      };
       expect(allowed.routine_id).toBeTruthy();
+      expect(allowed.goal_id).toBeTruthy();
+      expect(allowed.goal_created).toBe(true);
       const routineRow = ctx.db
-        .prepare('SELECT config_json FROM routines WHERE id = ?')
-        .get(allowed.routine_id!) as { config_json: string };
+        .prepare('SELECT config_json, goal_id, thread_id FROM routines WHERE id = ?')
+        .get(allowed.routine_id!) as {
+        config_json: string;
+        goal_id: string | null;
+        thread_id: string;
+      };
       expect(JSON.parse(routineRow.config_json).permission_mode).toBe('auto');
+      expect(routineRow.goal_id).toBe(allowed.goal_id);
+      expect(routineRow.thread_id).toBe('thread_main');
+      const createdGoal = ctx.db
+        .prepare('SELECT id, title, subtitle, routine_id, thread_id FROM goals WHERE id = ?')
+        .get(allowed.goal_id!) as {
+        id: string;
+        title: string;
+        subtitle: string | null;
+        routine_id: string | null;
+        thread_id: string;
+      };
+      expect(createdGoal.title).toBe('每日晨间简报');
+      expect(createdGoal.subtitle).toBe('每天早上整理公开新闻要览');
+      expect(createdGoal.routine_id).toBe(allowed.routine_id);
+      expect(createdGoal.thread_id).toBe('thread_main');
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM routines').get() as { cnt: number }).cnt,
+      ).toBe(1);
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM goals').get() as { cnt: number }).cnt,
+      ).toBe(1);
 
       const repeatRes = await ctx.app.request(
         `/api/routines/setup/${encodeURIComponent(pending.card_id)}/decide`,
@@ -1663,6 +1796,12 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         },
       );
       expect(repeatRes.status).toBe(409);
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM routines').get() as { cnt: number }).cnt,
+      ).toBe(1);
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM goals').get() as { cnt: number }).cnt,
+      ).toBe(1);
 
       const askPending = (await (tools.manage_commitment as ExecTool).execute!(
         {
@@ -1683,24 +1822,928 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         },
       );
       expect(askRes.status).toBe(200);
-      const asked = (await askRes.json()) as { routine_id: string | null };
+      const asked = (await askRes.json()) as {
+        routine_id: string | null;
+        goal_id: string | null;
+        goal_created: boolean;
+      };
+      expect(asked.routine_id).toBeTruthy();
+      expect(asked.goal_id).toBeTruthy();
+      expect(asked.goal_created).toBe(true);
       const askRow = ctx.db
-        .prepare('SELECT config_json FROM routines WHERE id = ?')
-        .get(asked.routine_id!) as { config_json: string };
+        .prepare('SELECT config_json, goal_id FROM routines WHERE id = ?')
+        .get(asked.routine_id!) as { config_json: string; goal_id: string | null };
       expect(JSON.parse(askRow.config_json).permission_mode).toBe('ask');
+      expect(askRow.goal_id).toBe(asked.goal_id);
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM routines').get() as { cnt: number }).cnt,
+      ).toBe(2);
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM goals').get() as { cnt: number }).cnt,
+      ).toBe(2);
 
-      // Reminder routines still create immediately without an extra card.
+      // Cancel creates neither routine nor goal.
+      const cancelPending = (await (tools.manage_commitment as ExecTool).execute!(
+        {
+          action: 'create_recurring',
+          kind: 'agent',
+          title: '将被取消的巡检',
+          cron_expr: '0 10 * * *',
+        },
+        {},
+      )) as { card_id: string };
+      const cancelRes = await ctx.app.request(
+        `/api/routines/setup/${encodeURIComponent(cancelPending.card_id)}/decide`,
+        {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ decision: 'cancel' }),
+        },
+      );
+      expect(cancelRes.status).toBe(200);
+      expect((await cancelRes.json()) as Record<string, unknown>).toMatchObject({
+        decision: 'cancel',
+        routine_id: null,
+        goal_id: null,
+      });
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM routines').get() as { cnt: number }).cnt,
+      ).toBe(2);
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM goals').get() as { cnt: number }).cnt,
+      ).toBe(2);
+
+      // Reminder routines still create immediately without an extra card or goal.
       const reminder = (await (tools.manage_commitment as ExecTool).execute!(
         { action: 'create_once', title: '十分钟后起身', delay_minutes: 10 },
         {},
-      )) as { ok: boolean; routine_id?: string; pending_authorization?: boolean };
+      )) as {
+        ok: boolean;
+        routine_id?: string;
+        goal_id?: string | null;
+        pending_authorization?: boolean;
+      };
       expect(reminder.ok).toBe(true);
       expect(reminder.routine_id).toBeTruthy();
+      expect(reminder.goal_id).toBeNull();
       expect(reminder.pending_authorization).toBeUndefined();
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM goals').get() as { cnt: number }).cnt,
+      ).toBe(2);
     } finally {
       ctx.cleanup();
     }
   });
+  it('durably links routines, goals, runs and goal detail activity with ownership and delete semantics', async () => {
+    const ctx = createTestServer();
+    try {
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'Watch Links', platform: 'web' });
+      const authHeaders = {
+        authorization: `Bearer ${creds.deviceToken}`,
+        'content-type': 'application/json',
+      };
+      type ExecTool = {
+        execute?: (args: Record<string, unknown>, opts: unknown) => Promise<unknown>;
+      };
+      const tools = createInteractionAgentTools({
+        db: ctx.db,
+        runStore: ctx.runStore,
+        threadId: 'thread_main',
+        traceId: 'tr_watch_links',
+        flushEvents: () => undefined,
+      });
+      const mainWatch = (await (tools.manage_watch as ExecTool).execute!(
+        { action: 'create', title: '每日 AI 头条简报', subtitle: '每天早间速览' },
+        {},
+      )) as { ok: boolean; goal_id: string };
+      expect(mainWatch.ok).toBe(true);
+
+      // Pending slip previews an existing explicit goal link without creating anything.
+      const pending = (await (tools.manage_commitment as ExecTool).execute!(
+        {
+          action: 'create_recurring',
+          kind: 'agent',
+          title: '早间资讯推送',
+          cron_expr: '0 8 * * *',
+          reminder_text: '每天早上整理全网 AI 头条',
+          goal_id: mainWatch.goal_id,
+        },
+        {},
+      )) as {
+        ok: boolean;
+        pending_authorization?: boolean;
+        card_id: string;
+        goal_id: string | null;
+        will_create_goal: boolean;
+        pending_goal: unknown;
+      };
+      expect(pending.ok).toBe(true);
+      expect(pending.pending_authorization).toBe(true);
+      expect(pending.goal_id).toBe(mainWatch.goal_id);
+      expect(pending.will_create_goal).toBe(false);
+      expect(pending.pending_goal).toBeNull();
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM goals').get() as { cnt: number }).cnt,
+      ).toBe(1);
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM routines').get() as { cnt: number }).cnt,
+      ).toBe(0);
+
+      const allowRes = await ctx.app.request(
+        `/api/routines/setup/${encodeURIComponent(pending.card_id)}/decide`,
+        {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ decision: 'allow_auto' }),
+        },
+      );
+      expect(allowRes.status).toBe(200);
+      const allowed = (await allowRes.json()) as {
+        routine_id: string;
+        goal_id: string;
+        goal_created: boolean;
+      };
+      expect(allowed.goal_id).toBe(mainWatch.goal_id);
+      expect(allowed.goal_created).toBe(false);
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM goals').get() as { cnt: number }).cnt,
+      ).toBe(1);
+
+      // POST /api/routines accepts goal_id on the same thread and persists the relation.
+      const apiRoutineRes = await ctx.app.request('/api/routines', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          title: '头条简报邮件整理',
+          cron_expr: '0 8 * * *',
+          kind: 'agent',
+          goal_id: mainWatch.goal_id,
+        }),
+      });
+      expect(apiRoutineRes.status).toBe(201);
+      const apiRoutine = (await apiRoutineRes.json()) as {
+        id: string;
+        goal_id: string | null;
+      };
+      expect(apiRoutine.goal_id).toBe(mainWatch.goal_id);
+      const apiRoutineRow = ctx.db
+        .prepare('SELECT goal_id, config_json FROM routines WHERE id = ?')
+        .get(apiRoutine.id) as { goal_id: string | null; config_json: string };
+      expect(apiRoutineRow.goal_id).toBe(mainWatch.goal_id);
+      expect(JSON.parse(apiRoutineRow.config_json).goal_id).toBe(mainWatch.goal_id);
+
+      // A routine title-sharing but unlinked routine must never appear in goal detail.
+      const unlinkedRoutineRes = await ctx.app.request('/api/routines', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          title: '每日 AI 头条简报',
+          cron_expr: '0 7 * * *',
+          kind: 'agent',
+        }),
+      });
+      expect(unlinkedRoutineRes.status).toBe(201);
+
+      // Another conversation's goal cannot be linked from POST /api/routines unless the
+      // request names that same thread.
+      withImmediateTx(ctx.db, () => {
+        ctx.db
+          .prepare(
+            `INSERT INTO threads (id, kind, title, created_at, updated_at)
+             VALUES ('thread_branch', 'branch', '支线', ?, ?)`,
+          )
+          .run('2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z');
+      });
+      const branchTools = createInteractionAgentTools({
+        db: ctx.db,
+        runStore: ctx.runStore,
+        threadId: 'thread_branch',
+        traceId: 'tr_watch_links_branch',
+        flushEvents: () => undefined,
+      });
+      const branchGoal = (await (branchTools.manage_watch as ExecTool).execute!(
+        { action: 'create', title: '支线关注' },
+        {},
+      )) as { ok: boolean; goal_id: string };
+      expect(branchGoal.ok).toBe(true);
+      const crossThreadRes = await ctx.app.request('/api/routines', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          title: '跨线程尝试',
+          cron_expr: '0 9 * * *',
+          kind: 'agent',
+          goal_id: branchGoal.goal_id,
+        }),
+      });
+      expect(crossThreadRes.status).toBe(400);
+      const sameThreadBranchRes = await ctx.app.request('/api/routines', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          title: '支线巡检',
+          cron_expr: '0 9 * * *',
+          kind: 'agent',
+          goal_id: branchGoal.goal_id,
+          thread_id: 'thread_branch',
+        }),
+      });
+      expect(sameThreadBranchRes.status).toBe(201);
+      const branchRoutine = (await sameThreadBranchRes.json()) as {
+        id: string;
+        goal_id: string | null;
+        thread_id: string;
+      };
+      expect(branchRoutine.goal_id).toBe(branchGoal.goal_id);
+      expect(branchRoutine.thread_id).toBe('thread_branch');
+
+      // Trigger a run and verify lineage + activity independent of titles.
+      withImmediateTx(ctx.db, () => {
+        ctx.db
+          .prepare('UPDATE routines SET next_run_at = ? WHERE id = ?')
+          .run('2099-01-02T00:00:00.000Z', allowed.routine_id);
+        ctx.db
+          .prepare('UPDATE routines SET next_run_at = ? WHERE id = ?')
+          .run('2099-01-01T00:00:00.000Z', apiRoutine.id);
+      });
+      const trigRes = await ctx.app.request(`/api/routines/${apiRoutine.id}/trigger`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${creds.deviceToken}` },
+      });
+      expect(trigRes.status).toBe(201);
+      const trigJson = (await trigRes.json()) as { run: { id: string } };
+      const linkedRunId = trigJson.run.id;
+      const linkedRunRow = ctx.db
+        .prepare('SELECT routine_id, goal_id, thread_id FROM runs WHERE id = ?')
+        .get(linkedRunId) as {
+        routine_id: string | null;
+        goal_id: string | null;
+        thread_id: string;
+      };
+      expect(linkedRunRow.routine_id).toBe(apiRoutine.id);
+      expect(linkedRunRow.goal_id).toBe(mainWatch.goal_id);
+      expect(linkedRunRow.thread_id).toBe('thread_main');
+
+      withImmediateTx(ctx.db, () => {
+        ctx.db
+          .prepare('UPDATE runs SET title = ?, summary_md = ? WHERE id = ?')
+          .run('完全不同的运行标题', '整理完毕', linkedRunId);
+        ctx.db
+          .prepare(
+            `INSERT INTO runs (
+               id, thread_id, idempotency_key, trace_id, title, mode, status, created_at, updated_at
+             ) VALUES ('run_unlinked_goal_title', 'thread_main', 'manual:unlinked-goal-title',
+               'tr_unlinked', '每日 AI 头条简报', 'sop', 'completed', ?, ?)`,
+          )
+          .run('2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z');
+      });
+
+      const detailRes = await ctx.app.request(`/api/goals/${mainWatch.goal_id}/detail`, {
+        headers: { authorization: `Bearer ${creds.deviceToken}` },
+      });
+      expect(detailRes.status).toBe(200);
+      const detail = (await detailRes.json()) as {
+        derivative?: unknown;
+        derived_status: string;
+        next_run_at: string | null;
+        routine_count: number;
+        active_routine_count: number;
+        routines: Array<{
+          id: string;
+          goal_id: string | null;
+          enabled: number;
+          next_run_at: string;
+          last_status: string | null;
+        }>;
+        activity: Array<{
+          id: string;
+          routine_id: string | null;
+          routine_title: string | null;
+          title: string;
+          summary: string;
+          status: string;
+          trigger_source: string;
+          created_at: string;
+          updated_at: string;
+        }>;
+      };
+      expect(detail.routine_count).toBe(2);
+      expect(detail.active_routine_count).toBe(2);
+      expect(detail.next_run_at).toBe('2099-01-01T00:00:00.000Z');
+      expect(detail.routines.map((r) => r.id).sort()).toEqual(
+        [allowed.routine_id, apiRoutine.id].sort(),
+      );
+      expect(detail.routines.every((r) => r.goal_id === mainWatch.goal_id)).toBe(true);
+      expect(detail.activity.map((a) => a.id)).toEqual([linkedRunId]);
+      expect(detail.activity[0]).toMatchObject({
+        routine_id: apiRoutine.id,
+        routine_title: '头条简报邮件整理',
+        title: '完全不同的运行标题',
+        summary: '整理完毕',
+        trigger_source: 'manual',
+      });
+      expect(detail.derived_status).toBe('running');
+
+      withImmediateTx(ctx.db, () => {
+        ctx.db.prepare("UPDATE runs SET status = 'completed' WHERE id = ?").run(linkedRunId);
+        ctx.db
+          .prepare("UPDATE routines SET last_status = 'completed' WHERE id = ?")
+          .run(apiRoutine.id);
+      });
+      const scheduledDetail = (await (
+        await ctx.app.request(`/api/goals/${mainWatch.goal_id}/detail`, {
+          headers: { authorization: `Bearer ${creds.deviceToken}` },
+        })
+      ).json()) as { derived_status: string; next_run_at: string | null };
+      expect(scheduledDetail.derived_status).toBe('scheduled');
+      expect(scheduledDetail.next_run_at).toBe('2099-01-01T00:00:00.000Z');
+
+      // Pausing all routines derives paused with no next run.
+      for (const routineId of [allowed.routine_id, apiRoutine.id]) {
+        const patch = await ctx.app.request(`/api/routines/${routineId}`, {
+          method: 'PATCH',
+          headers: authHeaders,
+          body: JSON.stringify({ enabled: false }),
+        });
+        expect(patch.status).toBe(200);
+      }
+      const pausedDetail = (await (
+        await ctx.app.request(`/api/goals/${mainWatch.goal_id}/detail`, {
+          headers: { authorization: `Bearer ${creds.deviceToken}` },
+        })
+      ).json()) as { derived_status: string; next_run_at: string | null };
+      expect(pausedDetail.derived_status).toBe('paused');
+      expect(pausedDetail.next_run_at).toBeNull();
+
+      // Goal list includes useful runtime summary.
+      const listJson = (await (
+        await ctx.app.request('/api/goals', {
+          headers: { authorization: `Bearer ${creds.deviceToken}` },
+        })
+      ).json()) as {
+        items: Array<{
+          id: string;
+          routine_count?: number;
+          derived_status?: string;
+          next_run_at?: string | null;
+        }>;
+      };
+      expect(listJson.items.find((g) => g.id === mainWatch.goal_id)).toMatchObject({
+        routine_count: 2,
+        derived_status: 'paused',
+        next_run_at: null,
+      });
+
+      // manage_watch can attach an existing routine to a new goal.
+      const standaloneReminder = (await (tools.manage_commitment as ExecTool).execute!(
+        { action: 'create_once', title: '十分钟后喝水', delay_minutes: 10 },
+        {},
+      )) as { ok: boolean; routine_id: string; goal_id: string | null };
+      expect(standaloneReminder.goal_id).toBeNull();
+      const attachedGoal = (await (tools.manage_watch as ExecTool).execute!(
+        {
+          action: 'create',
+          title: '健康作息',
+          routine_id: standaloneReminder.routine_id,
+        },
+        {},
+      )) as { ok: boolean; goal_id: string; routine_id?: string };
+      expect(attachedGoal.ok).toBe(true);
+      const attachedRow = ctx.db
+        .prepare('SELECT goal_id FROM routines WHERE id = ?')
+        .get(standaloneReminder.routine_id) as { goal_id: string | null };
+      expect(attachedRow.goal_id).toBe(attachedGoal.goal_id);
+      const attachedGoalRow = ctx.db
+        .prepare('SELECT routine_id FROM goals WHERE id = ?')
+        .get(attachedGoal.goal_id) as { routine_id: string | null };
+      expect(attachedGoalRow.routine_id).toBe(standaloneReminder.routine_id);
+
+      // Delete routine: run keeps goal_id but loses routine_id; activity still joins via goal_id.
+      const delRoutineRes = await ctx.app.request(`/api/routines/${apiRoutine.id}`, {
+        method: 'DELETE',
+        headers: { authorization: `Bearer ${creds.deviceToken}` },
+      });
+      expect(delRoutineRes.status).toBe(200);
+      const runAfterRoutineDelete = ctx.db
+        .prepare('SELECT routine_id, goal_id FROM runs WHERE id = ?')
+        .get(linkedRunId) as { routine_id: string | null; goal_id: string | null };
+      expect(runAfterRoutineDelete.routine_id).toBeNull();
+      expect(runAfterRoutineDelete.goal_id).toBe(mainWatch.goal_id);
+      const detailAfterRoutineDelete = (await (
+        await ctx.app.request(`/api/goals/${mainWatch.goal_id}/detail`, {
+          headers: { authorization: `Bearer ${creds.deviceToken}` },
+        })
+      ).json()) as {
+        routines: Array<{ id: string }>;
+        activity: Array<{ id: string; routine_title: string | null }>;
+      };
+      expect(detailAfterRoutineDelete.routines.map((r) => r.id)).toEqual([allowed.routine_id]);
+      expect(detailAfterRoutineDelete.activity.find((a) => a.id === linkedRunId)).toBeTruthy();
+      expect(
+        detailAfterRoutineDelete.activity.find((a) => a.id === linkedRunId)?.routine_title,
+      ).toBeNull();
+
+      // Delete goal: FK sets routines.goal_id and runs.goal_id to NULL, config draft is cleared.
+      const delGoalRes = await ctx.app.request(`/api/goals/${mainWatch.goal_id}`, {
+        method: 'DELETE',
+        headers: { authorization: `Bearer ${creds.deviceToken}` },
+      });
+      expect(delGoalRes.status).toBe(200);
+      const routineAfterGoalDelete = ctx.db
+        .prepare('SELECT goal_id, config_json FROM routines WHERE id = ?')
+        .get(allowed.routine_id) as { goal_id: string | null; config_json: string };
+      expect(routineAfterGoalDelete.goal_id).toBeNull();
+      expect(JSON.parse(routineAfterGoalDelete.config_json).goal_id).toBeUndefined();
+      const runAfterGoalDelete = ctx.db
+        .prepare('SELECT goal_id FROM runs WHERE id = ?')
+        .get(linkedRunId) as { goal_id: string | null };
+      expect(runAfterGoalDelete.goal_id).toBeNull();
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('canonically detaches/relinks goal routines, enforces thread ownership, and preserves links across backup restore', async () => {
+    const ctx = createTestServer();
+    try {
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'Watch Ownership', platform: 'web' });
+      const authHeaders = {
+        authorization: `Bearer ${creds.deviceToken}`,
+        'content-type': 'application/json',
+      };
+      const branchRes = await ctx.app.request('/api/threads', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ title: '关注支线' }),
+      });
+      expect(branchRes.status).toBe(201);
+      const branch = (await branchRes.json()) as { id: string };
+
+      const branchGoalRes = await ctx.app.request('/api/goals', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ title: '支线目标', thread_id: branch.id }),
+      });
+      expect(branchGoalRes.status).toBe(201);
+      const branchGoal = (await branchGoalRes.json()) as { id: string; thread_id: string };
+      expect(branchGoal.thread_id).toBe(branch.id);
+
+      const crossThreadSubRes = await ctx.app.request('/api/goals', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          title: '跨线子目标',
+          parent_id: branchGoal.id,
+          thread_id: 'thread_main',
+        }),
+      });
+      expect(crossThreadSubRes.status).toBe(400);
+      const inheritedSubRes = await ctx.app.request('/api/goals', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ title: '同线子目标', parent_id: branchGoal.id }),
+      });
+      expect(inheritedSubRes.status).toBe(201);
+      const inheritedSub = (await inheritedSubRes.json()) as {
+        id: string;
+        parent_id: string | null;
+        thread_id: string;
+      };
+      expect(inheritedSub.parent_id).toBe(branchGoal.id);
+      expect(inheritedSub.thread_id).toBe(branch.id);
+      const unknownThreadRes = await ctx.app.request('/api/goals', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ title: '未知会话目标', thread_id: 'thread_missing' }),
+      });
+      expect(unknownThreadRes.status).toBe(400);
+
+      const goalARes = await ctx.app.request('/api/goals', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ title: '目标甲' }),
+      });
+      const goalBRes = await ctx.app.request('/api/goals', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ title: '目标乙' }),
+      });
+      const goalA = (await goalARes.json()) as { id: string; thread_id: string };
+      const goalB = (await goalBRes.json()) as { id: string; thread_id: string };
+      expect(goalA.thread_id).toBe('thread_main');
+
+      const routineRes = await ctx.app.request('/api/routines', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          title: '甲约定',
+          cron_expr: '0 8 * * *',
+          kind: 'agent',
+          goal_id: goalA.id,
+        }),
+      });
+      expect(routineRes.status).toBe(201);
+      const routine = (await routineRes.json()) as { id: string };
+
+      // Detach via PATCH routine_id=null clears BOTH canonical goal_id/config and legacy pointer.
+      const seqBeforeDetach = (
+        ctx.db.prepare('SELECT COALESCE(MAX(seq), 0) AS seq FROM event_log').get() as {
+          seq: number;
+        }
+      ).seq;
+      const detachRes = await ctx.app.request(`/api/goals/${goalA.id}`, {
+        method: 'PATCH',
+        headers: authHeaders,
+        body: JSON.stringify({ routine_id: null }),
+      });
+      expect(detachRes.status).toBe(200);
+      const detachedRoutine = ctx.db
+        .prepare('SELECT goal_id, config_json FROM routines WHERE id = ?')
+        .get(routine.id) as { goal_id: string | null; config_json: string };
+      expect(detachedRoutine.goal_id).toBeNull();
+      expect(JSON.parse(detachedRoutine.config_json).goal_id).toBeUndefined();
+      expect(
+        (
+          ctx.db.prepare('SELECT routine_id FROM goals WHERE id = ?').get(goalA.id) as {
+            routine_id: string | null;
+          }
+        ).routine_id,
+      ).toBeNull();
+      const detachEvents = ctx.db
+        .prepare(
+          `SELECT event_type, entity_type, entity_id, payload_json
+           FROM event_log WHERE seq > ? ORDER BY seq ASC`,
+        )
+        .all(seqBeforeDetach) as Array<{
+        event_type: string;
+        entity_type: string;
+        entity_id: string;
+        payload_json: string;
+      }>;
+      expect(
+        detachEvents.some(
+          (e) =>
+            e.event_type === 'routine.updated' &&
+            e.entity_id === routine.id &&
+            JSON.parse(e.payload_json).goal_id === null,
+        ),
+      ).toBe(true);
+      expect(
+        detachEvents.some(
+          (e) =>
+            e.event_type === 'goal.updated' &&
+            e.entity_id === goalA.id &&
+            JSON.parse(e.payload_json).routine_id === null,
+        ),
+      ).toBe(true);
+
+      // Relink A -> B clears A's legacy pointer and updates canonical fields on the routine.
+      const relinkARes = await ctx.app.request(`/api/goals/${goalA.id}`, {
+        method: 'PATCH',
+        headers: authHeaders,
+        body: JSON.stringify({ routine_id: routine.id }),
+      });
+      expect(relinkARes.status).toBe(200);
+      expect(
+        (
+          ctx.db.prepare('SELECT routine_id FROM goals WHERE id = ?').get(goalA.id) as {
+            routine_id: string | null;
+          }
+        ).routine_id,
+      ).toBe(routine.id);
+      const moveToBRes = await ctx.app.request(`/api/goals/${goalB.id}`, {
+        method: 'PATCH',
+        headers: authHeaders,
+        body: JSON.stringify({ routine_id: routine.id }),
+      });
+      expect(moveToBRes.status).toBe(200);
+      const movedRoutine = ctx.db
+        .prepare('SELECT goal_id, config_json FROM routines WHERE id = ?')
+        .get(routine.id) as { goal_id: string | null; config_json: string };
+      expect(movedRoutine.goal_id).toBe(goalB.id);
+      expect(JSON.parse(movedRoutine.config_json).goal_id).toBe(goalB.id);
+      expect(
+        (
+          ctx.db.prepare('SELECT routine_id FROM goals WHERE id = ?').get(goalA.id) as {
+            routine_id: string | null;
+          }
+        ).routine_id,
+      ).toBeNull();
+      expect(
+        (
+          ctx.db.prepare('SELECT routine_id FROM goals WHERE id = ?').get(goalB.id) as {
+            routine_id: string | null;
+          }
+        ).routine_id,
+      ).toBe(routine.id);
+
+      // Export with linked goal/routine/subgoal, delete, then restore: links and thread
+      // ownership survive backup restore intact.
+      const exportRes = await ctx.app.request('/api/backup/export', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          scopes: ['conversations', 'memories', 'routines'],
+          format: 'zip',
+        }),
+      });
+      expect(exportRes.status).toBe(200);
+      const zipBuf = Buffer.from(await exportRes.arrayBuffer());
+      expect(
+        (
+          await ctx.app.request(`/api/routines/${routine.id}`, {
+            method: 'DELETE',
+            headers: authHeaders,
+          })
+        ).status,
+      ).toBe(200);
+      for (const goalId of [branchGoal.id, goalA.id, goalB.id]) {
+        expect(
+          (
+            await ctx.app.request(`/api/goals/${goalId}`, {
+              method: 'DELETE',
+              headers: authHeaders,
+            })
+          ).status,
+        ).toBe(200);
+      }
+      expect(ctx.db.prepare('SELECT COUNT(*) AS cnt FROM goals').get()).toEqual({ cnt: 0 });
+
+      const restoreRes = await ctx.app.request('/api/backup/restore', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${creds.deviceToken}`,
+          'content-type': 'application/zip',
+        },
+        body: new Uint8Array(zipBuf),
+      });
+      expect(restoreRes.status).toBe(200);
+      const restoredRoutine = ctx.db
+        .prepare('SELECT goal_id, config_json FROM routines WHERE id = ?')
+        .get(routine.id) as { goal_id: string | null; config_json: string };
+      expect(restoredRoutine.goal_id).toBe(goalB.id);
+      expect(JSON.parse(restoredRoutine.config_json).goal_id).toBe(goalB.id);
+      const restoredBranchGoal = ctx.db
+        .prepare('SELECT thread_id FROM goals WHERE id = ?')
+        .get(branchGoal.id) as { thread_id: string };
+      expect(restoredBranchGoal.thread_id).toBe(branch.id);
+      const restoredSub = ctx.db
+        .prepare('SELECT parent_id, thread_id FROM goals WHERE id = ?')
+        .get(inheritedSub.id) as { parent_id: string | null; thread_id: string };
+      expect(restoredSub.parent_id).toBe(branchGoal.id);
+      expect(restoredSub.thread_id).toBe(branch.id);
+      const restoredGoalB = ctx.db
+        .prepare('SELECT routine_id FROM goals WHERE id = ?')
+        .get(goalB.id) as { routine_id: string | null };
+      expect(restoredGoalB.routine_id).toBe(routine.id);
+      const detailRes = await ctx.app.request(`/api/goals/${goalB.id}/detail`, {
+        headers: { authorization: `Bearer ${creds.deviceToken}` },
+      });
+      expect(detailRes.status).toBe(200);
+      const detail = (await detailRes.json()) as {
+        routines: Array<{ id: string }>;
+      };
+      expect(detail.routines.map((r) => r.id)).toEqual([routine.id]);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('reassigns branch-owned Watch goals/routines on branch delete and repairs dangling restored threads', async () => {
+    const ctx = createTestServer();
+    try {
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'Branch Delete QA', platform: 'web' });
+      const authHeaders = {
+        authorization: `Bearer ${creds.deviceToken}`,
+        'content-type': 'application/json',
+      };
+      const branchRes = await ctx.app.request('/api/threads', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ title: '待删除支线' }),
+      });
+      expect(branchRes.status).toBe(201);
+      const branch = (await branchRes.json()) as { id: string };
+
+      const goalRes = await ctx.app.request('/api/goals', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          title: '支线追踪目标',
+          subtitle: '删除支线后保留在主线的追踪',
+          thread_id: branch.id,
+        }),
+      });
+      expect(goalRes.status).toBe(201);
+      const branchGoal = (await goalRes.json()) as { id: string; thread_id: string };
+      expect(branchGoal.thread_id).toBe(branch.id);
+      const subRes = await ctx.app.request('/api/goals', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ title: '支线子目标', parent_id: branchGoal.id }),
+      });
+      expect(subRes.status).toBe(201);
+      const branchSub = (await subRes.json()) as { id: string; thread_id: string };
+      expect(branchSub.thread_id).toBe(branch.id);
+
+      const routineRes = await ctx.app.request('/api/routines', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          title: '支线巡检约定',
+          cron_expr: '0 9 * * *',
+          kind: 'reminder',
+          sop_id: 'sop.reminder.deliver',
+          intent: '支线巡检提醒',
+          thread_id: branch.id,
+          goal_id: branchGoal.id,
+        }),
+      });
+      expect(routineRes.status).toBe(201);
+      const branchRoutine = (await routineRes.json()) as { id: string };
+
+      // A second routine whose effective target thread lives in config_json must also be repaired.
+      const routine2Res = await ctx.app.request('/api/routines', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          title: '支线配置目标约定',
+          cron_expr: '0 9 * * *',
+          kind: 'reminder',
+          sop_id: 'sop.reminder.deliver',
+          intent: '配置目标巡检',
+          thread_id: branch.id,
+        }),
+      });
+      expect(routine2Res.status).toBe(201);
+      const branchRoutine2 = (await routine2Res.json()) as { id: string; config_json: string };
+      const routine2Config = {
+        ...(JSON.parse(branchRoutine2.config_json) as Record<string, unknown>),
+        target_thread_id: branch.id,
+      };
+      ctx.db
+        .prepare('UPDATE routines SET config_json = ?, next_run_at = ? WHERE id = ?')
+        .run(
+          JSON.stringify(routine2Config),
+          new Date(Date.now() - 60_000).toISOString(),
+          branchRoutine2.id,
+        );
+
+      // Minor contract: createRoutineWithWatchGoal resolves config.goal_id even without goalId arg.
+      const mainGoalRes = await ctx.app.request('/api/goals', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ title: '配置内目标联动' }),
+      });
+      expect(mainGoalRes.status).toBe(201);
+      const mainGoal = (await mainGoalRes.json()) as { id: string };
+      const configLinked = createRoutineWithWatchGoal(ctx.db, {
+        title: '配置内目标约定',
+        cronExpr: '0 9 * * *',
+        sopId: 'sop.reminder.deliver',
+        config: {
+          kind: 'reminder',
+          intent: '配置内目标巡检',
+          target_thread_id: 'thread_main',
+          goal_id: mainGoal.id,
+        },
+      });
+      expect(configLinked.ok).toBe(true);
+      if (configLinked.ok) {
+        expect(configLinked.goalId).toBe(mainGoal.id);
+        const linkedRow = ctx.db
+          .prepare('SELECT goal_id FROM routines WHERE id = ?')
+          .get(configLinked.routine.id) as { goal_id: string | null };
+        expect(linkedRow.goal_id).toBe(mainGoal.id);
+        const goalRow = ctx.db
+          .prepare('SELECT routine_id FROM goals WHERE id = ?')
+          .get(mainGoal.id) as { routine_id: string | null };
+        expect(goalRow.routine_id).toBe(configLinked.routine.id);
+      }
+
+      const deleteRes = await ctx.app.request(`/api/threads/${branch.id}`, {
+        method: 'DELETE',
+        headers: authHeaders,
+      });
+      expect(deleteRes.status).toBe(200);
+      expect(ctx.db.prepare('SELECT id FROM threads WHERE id = ?').get(branch.id)).toBeUndefined();
+
+      const movedGoal = ctx.db
+        .prepare('SELECT thread_id, routine_id FROM goals WHERE id = ?')
+        .get(branchGoal.id) as { thread_id: string; routine_id: string | null };
+      expect(movedGoal.thread_id).toBe('thread_main');
+      expect(movedGoal.routine_id).toBe(branchRoutine.id);
+      const movedSub = ctx.db
+        .prepare('SELECT parent_id, thread_id FROM goals WHERE id = ?')
+        .get(branchSub.id) as { parent_id: string | null; thread_id: string };
+      expect(movedSub.parent_id).toBe(branchGoal.id);
+      expect(movedSub.thread_id).toBe('thread_main');
+
+      const movedRoutine1 = ctx.db
+        .prepare('SELECT thread_id, goal_id, config_json FROM routines WHERE id = ?')
+        .get(branchRoutine.id) as {
+        thread_id: string;
+        goal_id: string | null;
+        config_json: string;
+      };
+      expect(movedRoutine1.thread_id).toBe('thread_main');
+      expect(movedRoutine1.goal_id).toBe(branchGoal.id);
+      expect(JSON.parse(movedRoutine1.config_json).goal_id).toBe(branchGoal.id);
+      const movedRoutine2 = ctx.db
+        .prepare('SELECT thread_id, config_json FROM routines WHERE id = ?')
+        .get(branchRoutine2.id) as { thread_id: string; config_json: string };
+      expect(movedRoutine2.thread_id).toBe('thread_main');
+      expect(JSON.parse(movedRoutine2.config_json).target_thread_id).toBe('thread_main');
+
+      expect(
+        (
+          ctx.db
+            .prepare(
+              'SELECT COUNT(*) AS cnt FROM goals WHERE thread_id NOT IN (SELECT id FROM threads)',
+            )
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(0);
+      expect(
+        (
+          ctx.db
+            .prepare(
+              'SELECT COUNT(*) AS cnt FROM routines WHERE thread_id NOT IN (SELECT id FROM threads)',
+            )
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(0);
+
+      // The due routine now spawns cleanly into thread_main instead of throwing an FK error.
+      const scheduler = new RoutineScheduler(ctx.db, ctx.runStore);
+      const ticks = scheduler.tickDueRoutines({ threadId: 'thread_main' });
+      const dueTick = ticks.find((tick) => tick.routineId === branchRoutine2.id);
+      expect(dueTick?.spawnedRun?.thread_id).toBe('thread_main');
+
+      // Selective legacy restore with a deleted thread + stale routine goal/config must be repaired.
+      const nowIso = new Date().toISOString();
+      const restoreRes = await ctx.app.request('/api/backup/restore', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          scopes: ['memories', 'routines'],
+          data: {
+            goals: [
+              {
+                id: 'gol_restored_dangling',
+                kind: 'goal',
+                title: '悬空恢复目标',
+                status: 'active',
+                thread_id: 'thread_missing',
+                created_at: nowIso,
+                updated_at: nowIso,
+              },
+            ],
+            routines: [
+              {
+                id: 'rtn_restored_dangling',
+                title: '悬空恢复约定',
+                cron_expr: '0 9 * * *',
+                sop_id: 'sop.reminder.deliver',
+                config_json: JSON.stringify({
+                  kind: 'reminder',
+                  intent: '悬空恢复',
+                  target_thread_id: 'thread_missing',
+                  goal_id: 'gol_missing',
+                }),
+                misfire_policy: 'run_once',
+                enabled: 1,
+                next_run_at: nowIso,
+                thread_id: 'thread_missing',
+                goal_id: 'gol_missing',
+                created_at: nowIso,
+              },
+            ],
+          },
+        }),
+      });
+      expect(restoreRes.status).toBe(200);
+      const restoredGoal = ctx.db
+        .prepare('SELECT thread_id FROM goals WHERE id = ?')
+        .get('gol_restored_dangling') as { thread_id: string };
+      expect(restoredGoal.thread_id).toBe('thread_main');
+      const restoredRoutine = ctx.db
+        .prepare('SELECT thread_id, goal_id, config_json FROM routines WHERE id = ?')
+        .get('rtn_restored_dangling') as {
+        thread_id: string;
+        goal_id: string | null;
+        config_json: string;
+      };
+      expect(restoredRoutine.thread_id).toBe('thread_main');
+      expect(restoredRoutine.goal_id).toBeNull();
+      const restoredConfig = JSON.parse(restoredRoutine.config_json) as Record<string, unknown>;
+      expect(restoredConfig['goal_id']).toBeUndefined();
+      expect(restoredConfig['target_thread_id']).toBe('thread_main');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
   it('searches claims, messages with snippets, library items, boards, goals, and workspace files', async () => {
     const ctx = createTestServer();
     try {
@@ -2074,5 +3117,19 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
     } finally {
       ctx.cleanup();
     }
+  });
+});
+
+describe('deriveDelegatedTitle', () => {
+  it('strips internal machine IDs and ID-only clauses from user-visible task titles', () => {
+    expect(
+      deriveDelegatedTitle(
+        '请在原应用「灯下三篇」（应用 ID: brd_16b43594-39d，收藏项 lib_e250f938-c000-498e-85c5-c121ee97d8d5）上做一次原地升级。',
+      ),
+    ).toBe('请在原应用「灯下三篇」上做一次原地升级');
+    expect(deriveDelegatedTitle('清理 lib_abcdef 和 gol_123456 的引用')).toBe('清理 和 的引用');
+    expect(deriveDelegatedTitle('把《留一盏灯》做成阅读应用（应用 ID: brd_16b4）')).toBe(
+      '把《留一盏灯》做成阅读应用',
+    );
   });
 });
