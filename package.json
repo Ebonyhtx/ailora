@@ -28,6 +28,7 @@
     "check:adr": "node scripts/check-adr-index.mjs",
     "generate:theme-css": "node scripts/generate-theme-css.mjs",
     "check:theme-css": "node scripts/generate-theme-css.mjs --check",
+    "audit:ui": "node scripts/audit-ui.mjs",
     "stage:website": "node scripts/stage-website.mjs",
     "deploy:website": "node scripts/stage-website.mjs && npx -y cf@1.1.0 deploy _site",
     "verify": "node scripts/check-public-repo.mjs && node scripts/check-adr-index.mjs && node scripts/generate-theme-css.mjs --check && node scripts/check-boundaries.mjs && node scripts/check-foundation.mjs",

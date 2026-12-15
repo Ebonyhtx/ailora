@@ -36,6 +36,9 @@ describe('@ailora/design-tokens palette & themes', () => {
     expect(lightVars['--ailora-accent-seal']).toBe('#a54738');
     expect(lightVars['--ailora-motion-micro']).toBe('100ms');
     expect(lightVars['--ailora-motion-wing']).toBe('480ms');
+    expect(lightVars['--ailora-z-panel']).toBe('40');
+    expect(lightVars['--ailora-z-popover']).toBe('60');
+    expect(lightVars['--ailora-breakpoint-mobile']).toBe('640px');
     expect(lightVars['--ailora-action-bg']).toBeTruthy();
     expect(lightVars['--ailora-selection-bg']).toBeTruthy();
     expect(lightVars['--ailora-scrollbar-thumb']).toBeTruthy();

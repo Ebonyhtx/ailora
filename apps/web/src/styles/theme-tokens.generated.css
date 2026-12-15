@@ -28,6 +28,22 @@
   --ailora-motion-base: 240ms;
   --ailora-motion-gentle: 360ms;
   --ailora-motion-wing: 480ms;
+  --ailora-z-content: 1;
+  --ailora-z-sticky: 10;
+  --ailora-z-raised: 20;
+  --ailora-z-ribbon: 35;
+  --ailora-z-panel: 40;
+  --ailora-z-popover: 60;
+  --ailora-z-grain: 65;
+  --ailora-z-modal: 80;
+  --ailora-z-toast: 90;
+  --ailora-z-lightbox: 95;
+  --ailora-z-skip-link: 120;
+  --ailora-z-popup: 160;
+  --ailora-z-popup-top: 170;
+  --ailora-breakpoint-mobile: 640px;
+  --ailora-breakpoint-tablet: 768px;
+  --ailora-breakpoint-desktop: 1024px;
   --ailora-easing-spring: linear(
     0,
     0.009,

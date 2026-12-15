@@ -1,6 +1,6 @@
 # 19 · Ailora 前端 UI/UX 审计与改造方案（提案）
 
-> **Status**: In Progress · 2026-12-16 · W0 第一段（配色、单一令牌源与首屏主题引导、对比度矩阵、可变宋体、动效时长统一）已落地（见 ADR-0037）；W0 其余项（`@layer`/`@theme` 桥接、z-index/断点、`audit-ui`）及 W1–W4 待推进
+> **Status**: In Progress · 2026-12-16 · W0 已完成（配色、单一令牌源与首屏主题引导、对比度矩阵、可变宋体、动效时长统一、`@layer`/`@theme` 桥接、z-index 令牌与 `audit-ui` 脚本，见 ADR-0037）；W1–W4 待推进
 >
 > **Scope**: `apps/web` + `packages/design-tokens`（Web/PWA；不改 `server` / `protocol` / DB / 信息架构）
 >

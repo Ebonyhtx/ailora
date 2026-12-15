@@ -47,6 +47,12 @@ The Design System v2 audit found several user-visible rough edges behind the fou
 - Reference MIT open-source Phosphor motion recipes (e.g. `ln-dev7/icons-animated`, `smammar100/Iconimate`) only as copy-in inspiration or adapted components with license notices; do not add a second icon family, auto-loop motion, or a new runtime dependency in this ADR. Any copied source must keep MIT notices in `THIRD_PARTY_NOTICES` and be verified against Motion 15 public APIs.
 - All icon motion must respect `prefers-reduced-motion`, preserve 44×44px hit targets, never auto-play, and keep initial JS within the 250KB gzip budget (CSS/WAAPI for initial chrome; Motion stays in lazy chunks where possible).
 
+### 6. Cascade layering, Tailwind theme bridge, z-index scale & UI audit
+
+- `desk.css` declares an `@theme inline` bridge so Tailwind `font-sans/serif/mono`, `text-xs…2xl`, radius, semantic color and easing utilities consume Ailora tokens instead of Tailwind defaults. Custom component styles after the token root blocks live in `@layer components`, letting Tailwind utilities win predictably (fixing defeated `border-0`/`p-0`/`min-w-*` overrides) and removing duplicate `.ailora-switch` definitions and the overridden mobile Settings width rule.
+- `zIndex` and `breakpoint` token groups are added to `theme.tokens.json` and emitted as `--ailora-z-*` / `--ailora-breakpoint-*` variables; structural layers (grain, top chrome, companion panel, popovers, modal/lightbox/toast, portalled popups) consume the semantic scale.
+- `scripts/audit-ui.mjs` (`pnpm audit:ui`) boots an isolated server against the built web app and audits the real UI across four themes, desktop/tablet/mobile widths and all six Settings tabs: visible text <12px, runtime contrast, token contrast, 44px hit targets, icon-button labels, decorative SVG `aria-hidden`, horizontal overflow, first-paint theme variables, retired labels, Settings tab count, and JS/CSS/font budgets. It writes `report.json`, `report.md` and screenshots under `.ailora-ui-audit/`; `--strict` turns threshold failures into a non-zero exit.
+
 ## Consequences
 
 - Themes read calmer and more legible in both light and dark modes; contrast failures become CI-visible instead of shipping silently.

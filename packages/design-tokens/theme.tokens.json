@@ -468,6 +468,76 @@
       "$description": "Subtle organic paper grain overlay opacity in dark mode"
     }
   },
+  "zIndex": {
+    "$type": "number",
+    "content": {
+      "$value": 1,
+      "$description": "In-flow nested content above local backgrounds"
+    },
+    "sticky": {
+      "$value": 10,
+      "$description": "Sticky table/section headers inside scroll regions"
+    },
+    "raised": {
+      "$value": 20,
+      "$description": "Composer dock and floating in-page actions"
+    },
+    "ribbon": {
+      "$value": 35,
+      "$description": "Top companion anchor and top-right chrome"
+    },
+    "panel": {
+      "$value": 40,
+      "$description": "Non-pushing companion overlay panel"
+    },
+    "popover": {
+      "$value": 60,
+      "$description": "Anchored popovers and branch menus"
+    },
+    "grain": {
+      "$value": 65,
+      "$description": "Paper grain overlay (pointer-events none)"
+    },
+    "modal": {
+      "$value": 80,
+      "$description": "Custom modal layers above page chrome"
+    },
+    "toast": {
+      "$value": 90,
+      "$description": "Message menus, toasts and delivery overlays"
+    },
+    "lightbox": {
+      "$value": 95,
+      "$description": "Content lightbox / full-screen media viewer"
+    },
+    "skipLink": {
+      "$value": 120,
+      "$description": "Accessible skip-to-content link"
+    },
+    "popup": {
+      "$value": 160,
+      "$description": "Portalled Base UI select popups inside dialogs"
+    },
+    "popupTop": {
+      "$value": 170,
+      "$description": "Portalled Base UI time popups inside dialogs"
+    }
+  },
+  "breakpoint": {
+    "$type": "dimension",
+    "mobile": {
+      "$value": "640px",
+      "$description": "Mobile / narrow PWA boundary"
+    },
+    "tablet": {
+      "$value": "768px",
+      "$description": "Tablet / compact desktop boundary"
+    },
+    "desktop": {
+      "$value": "1024px",
+      "$description": "Desktop split-pane boundary"
+    }
+  },
   "easing": {
     "$type": "string",
     "spring": {
