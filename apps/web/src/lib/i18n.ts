@@ -135,6 +135,27 @@ export interface CopyBundle {
   readonly searchPlaceholder: string;
   readonly searchClaimsHeading: string;
   readonly searchMessagesHeading: string;
+  readonly searchLibraryHeading: string;
+  readonly searchBoardsHeading: string;
+  readonly searchGoalsHeading: string;
+  readonly searchFilesHeading: string;
+  readonly searchEmptyHint: string;
+  readonly searchShortcutHint: string;
+  readonly searchClearLabel: string;
+  readonly collectionSelectBtn: string;
+  readonly collectionSelectDoneBtn: string;
+  readonly collectionSelectAllBtn: string;
+  readonly collectionClearSelectionBtn: string;
+  readonly collectionSelectedPrefix: string;
+  readonly collectionBulkTrashBtn: string;
+  readonly collectionBulkRestoreBtn: string;
+  readonly collectionBulkDeleteForeverBtn: string;
+  readonly collectionBulkConfirmDeleteBtn: string;
+  readonly collectionBulkCancelBtn: string;
+  readonly collectionBulkConfirmDeleteHint: string;
+  readonly collectionBulkTrashDone: string;
+  readonly collectionBulkRestoreDone: string;
+  readonly collectionBulkDeleteDone: string;
   readonly presenceLabels: Record<PresenceState, string>;
 }
 
@@ -281,9 +302,30 @@ const ZH: CopyBundle = {
   collectionMovedToTrash: '已移入回收站，30 天内可随时找回。',
   collectionUndoBtn: '撤回',
   collectionTrashRestored: '已放回收藏。',
-  searchPlaceholder: '在记忆与旧信里翻找…',
+  searchPlaceholder: '在记忆、旧信与收藏里翻找…',
   searchClaimsHeading: '记住的事',
   searchMessagesHeading: '过往对谈',
+  searchLibraryHeading: '收藏与文件',
+  searchBoardsHeading: '应用',
+  searchGoalsHeading: '关注',
+  searchFilesHeading: '工作区文件',
+  searchEmptyHint: '输入关键词后按回车开始翻找。',
+  searchShortcutHint: '⌘K / Ctrl+K 打开翻找 · Esc 关闭',
+  searchClearLabel: '清除搜索',
+  collectionSelectBtn: '选择',
+  collectionSelectDoneBtn: '完成',
+  collectionSelectAllBtn: '全选',
+  collectionClearSelectionBtn: '清除选择',
+  collectionSelectedPrefix: '已选',
+  collectionBulkTrashBtn: '移入回收站',
+  collectionBulkRestoreBtn: '放回收藏',
+  collectionBulkDeleteForeverBtn: '彻底删掉',
+  collectionBulkConfirmDeleteBtn: '确认彻底删除',
+  collectionBulkCancelBtn: '取消',
+  collectionBulkConfirmDeleteHint: '彻底删除后无法恢复，确定要清理这些项目吗？',
+  collectionBulkTrashDone: '已把选中的项目移入回收站。',
+  collectionBulkRestoreDone: '已把选中的项目放回收藏。',
+  collectionBulkDeleteDone: '已彻底清理选中的项目。',
   presenceLabels: {
     idle: '在侧静候',
     listening: '正细听你说',
@@ -439,9 +481,30 @@ const EN: CopyBundle = {
   collectionMovedToTrash: 'Moved to Trash for 30 days.',
   collectionUndoBtn: 'Undo',
   collectionTrashRestored: 'Restored to Collection.',
-  searchPlaceholder: 'Search memories and past letters…',
+  searchPlaceholder: 'Search memories, letters, and Library…',
   searchClaimsHeading: 'Remembered Facts',
   searchMessagesHeading: 'Past Conversations',
+  searchLibraryHeading: 'Library & Files',
+  searchBoardsHeading: 'Apps',
+  searchGoalsHeading: 'Watch',
+  searchFilesHeading: 'Workspace Files',
+  searchEmptyHint: 'Type a keyword and press Enter to search.',
+  searchShortcutHint: '⌘K / Ctrl+K opens Search · Esc closes',
+  searchClearLabel: 'Clear search',
+  collectionSelectBtn: 'Select',
+  collectionSelectDoneBtn: 'Done',
+  collectionSelectAllBtn: 'Select all',
+  collectionClearSelectionBtn: 'Clear selection',
+  collectionSelectedPrefix: 'Selected',
+  collectionBulkTrashBtn: 'Move to Trash',
+  collectionBulkRestoreBtn: 'Restore',
+  collectionBulkDeleteForeverBtn: 'Delete Forever',
+  collectionBulkConfirmDeleteBtn: 'Confirm Delete',
+  collectionBulkCancelBtn: 'Cancel',
+  collectionBulkConfirmDeleteHint: 'Permanent deletion cannot be undone. Remove these items?',
+  collectionBulkTrashDone: 'Moved selected items to Trash.',
+  collectionBulkRestoreDone: 'Restored selected items.',
+  collectionBulkDeleteDone: 'Permanently removed selected items.',
   presenceLabels: {
     idle: 'Quietly Present',
     listening: 'Listening Closely',

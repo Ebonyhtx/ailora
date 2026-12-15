@@ -6,6 +6,7 @@ import {
   AiloraError,
   BoardManifestSchema,
   DEFAULT_SANDBOX_IMAGE,
+  MAX_BOARD_HTML_BYTES,
   SopSpecSchema,
   type BrowserToolBridge,
   type SopSpec,
@@ -262,6 +263,13 @@ export function createSqliteFallbackDeskBridge(
     applyAvatarPack: () => ({ packId: 'fallback', displayName: 'Ailora' }),
     publishBoard: (input) => {
       const nowIso = new Date().toISOString();
+      const boardHtmlBytes = Buffer.byteLength(input.html, 'utf8');
+      if (boardHtmlBytes > MAX_BOARD_HTML_BYTES) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Board HTML exceeds the 1 MiB limit (${boardHtmlBytes} bytes).`,
+        );
+      }
       type ExistingBoardRow = {
         id: string;
         slug: string;

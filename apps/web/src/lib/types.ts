@@ -667,6 +667,44 @@ export interface SearchResultPayload {
     readonly role: string;
     readonly content_json: string;
     readonly created_at: string;
+    readonly snippet?: string | undefined;
+    readonly thread_title?: string | undefined;
+  }>;
+  readonly library_items?: ReadonlyArray<{
+    readonly id: string;
+    readonly title: string;
+    readonly artifact_kind: string;
+    readonly mime_type: string;
+    readonly bytes: number;
+    readonly tags_json?: string | null | undefined;
+    readonly created_at: string;
+    readonly snippet?: string | undefined;
+  }>;
+  readonly boards?: ReadonlyArray<{
+    readonly id: string;
+    readonly slug: string;
+    readonly title: string;
+    readonly kind: string;
+    readonly summary?: string | undefined;
+    readonly updated_at: string;
+    readonly snippet?: string | undefined;
+  }>;
+  readonly goals?: ReadonlyArray<{
+    readonly id: string;
+    readonly kind: string;
+    readonly parent_id: string | null;
+    readonly title: string;
+    readonly subtitle: string | null;
+    readonly status: string;
+    readonly updated_at: string;
+    readonly snippet?: string | undefined;
+  }>;
+  readonly workspace_files?: ReadonlyArray<{
+    readonly path: string;
+    readonly name: string;
+    readonly size: number;
+    readonly modified_at: string;
+    readonly mime_type: string;
   }>;
 }
 

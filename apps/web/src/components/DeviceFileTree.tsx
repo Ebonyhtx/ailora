@@ -24,9 +24,10 @@ function formatBytesHuman(bytes: number): string {
 export interface DeviceFileTreeProps {
   readonly copy: CopyBundle;
   readonly onCiteFile: (ref: string | ComposerContextRef) => void;
+  readonly focusTarget?: { readonly path: string; readonly nonce: number } | null | undefined;
 }
 
-export function DeviceFileTree({ copy, onCiteFile }: DeviceFileTreeProps) {
+export function DeviceFileTree({ copy, onCiteFile, focusTarget }: DeviceFileTreeProps) {
   const isEn = copy.backLabel === 'Back';
   const [cwd, setCwd] = useState('/');
   const [rootLabel, setRootLabel] = useState('workspace');
@@ -49,8 +50,38 @@ export function DeviceFileTree({ copy, onCiteFile }: DeviceFileTreeProps) {
   };
 
   useEffect(() => {
-    void loadDir('/');
+    if (!focusTarget?.path) void loadDir('/');
   }, []);
+
+  useEffect(() => {
+    const targetPath = focusTarget?.path;
+    if (!targetPath) return;
+    let cancelled = false;
+    const openTarget = async () => {
+      const parentDir = targetPath.slice(0, targetPath.lastIndexOf('/')) || '/';
+      setLoading(true);
+      try {
+        const res = await ailoraApi.listFsTree(parentDir);
+        if (cancelled) return;
+        setRootLabel(res.root_label);
+        setCwd(res.path);
+        setEntries(res.entries);
+        const fileRes = await ailoraApi.readFsPreview(targetPath);
+        if (cancelled) return;
+        setPreview(fileRes);
+        setRawCodeMode(false);
+        setCopied(false);
+      } catch {
+        // Missing/deleted target: stay on the parent directory listing if loaded.
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    void openTarget();
+    return () => {
+      cancelled = true;
+    };
+  }, [focusTarget?.nonce]);
 
   const openEntry = async (entry: FsEntryRecord) => {
     if (entry.kind === 'dir') {

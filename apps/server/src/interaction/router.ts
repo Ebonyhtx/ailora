@@ -31,7 +31,7 @@ import {
 import { resolveLegacySemanticRoute } from './legacy-semantic-router.js';
 import { createReplyStreamSanitizer, stripReplyTimestamps } from './reply-hygiene.js';
 import { toolRequiresRecordedRun, toolsForProfile } from './tool-metadata.js';
-import { createInteractionAgentTools, type DeferredTurnCard } from './tools.js';
+import { createInteractionAgentTools, type DeferredTurnCard, type RunControlFn } from './tools.js';
 import { resolveTurnControl } from './turn-control.js';
 import {
   buildClaimCorrectionPrompt,
@@ -176,10 +176,18 @@ function nextCausalIso(afterIso: string): string {
   return new Date(safeMs).toISOString();
 }
 
+function isConversationalPauseIntent(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  return /^(?:先停(?:一下|下)?|停一下|暂停(?:任务)?|先暂停(?:任务)?|等一下?)(?:吧|啦|啊|了)?[。！!.?？]*$/i.test(
+    t,
+  );
+}
+
 function isConversationalStopIntent(text: string): boolean {
   const t = text.trim();
   if (!t) return false;
-  return /^(?:停|停下|停一下|先停(?:下|一下)?|停止|别做了|先别做了|不用做了|先这样|取消(?:这个|当前)?任务|暂停(?:任务)?|stop|cancel)(?:吧|啦|啊|了)?[。！!.?？]*$/i.test(
+  return /^(?:停|停下|停止|别做了|先别做了|不用做了|先这样|取消(?:这个|当前)?任务|stop|cancel)(?:吧|啦|啊|了)?[。！!.?？]*$/i.test(
     t,
   );
 }
@@ -256,6 +264,7 @@ export class DualModeTurnRouter {
   private runtimeProjector?: IdentityAndMarkdownProjector | undefined;
   private capabilityBridge?: CapabilityBridge | undefined;
   private readonly legacySemanticRouter: boolean;
+  private readonly runControl?: RunControlFn | undefined;
   private readonly compactor: ThreadCompactor;
   private donePresenceTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -272,12 +281,14 @@ export class DualModeTurnRouter {
       readonly capabilityBridge?: CapabilityBridge | undefined;
       readonly compactor?: ThreadCompactor | undefined;
       readonly legacySemanticRouter?: boolean | undefined;
+      readonly runControl?: RunControlFn | undefined;
     },
   ) {
     this.runtimeDataDir = options?.dataDir ?? mkdtempSync(join(tmpdir(), 'ailora-router-data-'));
     this.runtimeProjector = options?.projector;
     this.capabilityBridge = options?.capabilityBridge;
     this.legacySemanticRouter = options?.legacySemanticRouter ?? false;
+    this.runControl = options?.runControl;
     this.compactor = options?.compactor ?? new ThreadCompactor(db, gateway);
   }
 
@@ -391,11 +402,12 @@ export class DualModeTurnRouter {
     // Check active runs or active stream for natural conversational interruption/stop
     const activeRuns = this.db
       .prepare(
-        `SELECT id FROM runs
-         WHERE thread_id = ? AND status IN ('queued', 'running', 'paused')
+        `SELECT id, title, status FROM runs
+         WHERE thread_id = ? AND parent_run_id IS NULL
+           AND status IN ('queued', 'running', 'awaiting_approval', 'paused')
          ORDER BY updated_at DESC LIMIT 6`,
       )
-      .all(input.threadId) as Array<{ id: string }>;
+      .all(input.threadId) as Array<{ id: string; title: string; status: string }>;
 
     const control = resolveTurnControl(
       cleanText || displayFallbackText,
@@ -404,8 +416,134 @@ export class DualModeTurnRouter {
 
     if (
       (control.kind === 'stop' || isConversationalStopIntent(cleanText)) &&
-      (activeRuns.length > 0 || this.activeThreadAbort.has(input.threadId))
+      activeRuns.length === 0 &&
+      this.activeThreadAbort.has(input.threadId)
     ) {
+      this.stopThreadGeneration(input.threadId, userCreatedAt);
+      const stopIso = nextCausalIso(userCreatedAt);
+      const replyMsg = this.insertMessage(
+        input.threadId,
+        'ailora',
+        { text: '好，已经帮你停下来了。' },
+        { nowIso: stopIso },
+      );
+      this.wsHub?.emitPresence('idle', stopIso);
+      this.wsHub?.flushPendingEvents();
+      return {
+        deduplicated: false,
+        kind: 'direct_reply',
+        userMessage: userMsg,
+        replyMessage: replyMsg,
+      };
+    }
+
+    const wantsPause = isConversationalPauseIntent(cleanText);
+    if (
+      (wantsPause || control.kind === 'stop' || isConversationalStopIntent(cleanText)) &&
+      activeRuns.length > 0
+    ) {
+      const isExplicitSlashStop = control.kind === 'stop';
+      if (wantsPause) {
+        const pauseIso = nextCausalIso(userCreatedAt);
+        if (activeRuns.length > 1) {
+          const list = activeRuns.map((r, idx) => `${idx + 1}. ${r.title}`).join('\n');
+          const replyMsg = this.insertMessage(
+            input.threadId,
+            'ailora',
+            { text: `现在有几件事同时在忙：\n${list}\n你想先停哪一件？` },
+            { nowIso: pauseIso },
+          );
+          this.wsHub?.emitPresence('idle', pauseIso);
+          this.wsHub?.flushPendingEvents();
+          return {
+            deduplicated: false,
+            kind: 'direct_reply',
+            userMessage: userMsg,
+            replyMessage: replyMsg,
+          };
+        }
+        const target = activeRuns[0]!;
+        if (target.status === 'paused') {
+          const replyMsg = this.insertMessage(
+            input.threadId,
+            'ailora',
+            { text: '这件事已经先停着呢，想接着做时告诉我一声。' },
+            { nowIso: pauseIso },
+          );
+          this.wsHub?.emitPresence('idle', pauseIso);
+          this.wsHub?.flushPendingEvents();
+          return {
+            deduplicated: false,
+            kind: 'direct_reply',
+            userMessage: userMsg,
+            replyMessage: replyMsg,
+          };
+        }
+        let pausedOk = false;
+        if (this.runControl) {
+          const res = await this.runControl({ runId: target.id, action: 'pause' });
+          pausedOk = res.ok;
+        } else if (target.status === 'queued') {
+          try {
+            this.runStore.transitionRun(target.id, 'paused', {
+              reason: 'user_paused',
+              nextStep: 'resume_worker',
+              checkpointState: { paused_reason: 'user_paused', paused_at: pauseIso },
+              nowIso: pauseIso,
+            });
+            pausedOk = true;
+          } catch {
+            pausedOk = false;
+          }
+        }
+        const replyMsg = this.insertMessage(
+          input.threadId,
+          'ailora',
+          {
+            text: pausedOk
+              ? '好，先停在这儿；要接着做的时候说一声就行。'
+              : target.status === 'awaiting_approval'
+                ? '这件事正等你确认，暂时没法再暂停；要取消的话告诉我。'
+                : '这件事现在没法暂停，你可以说“取消”来停下它。',
+          },
+          { nowIso: pauseIso },
+        );
+        this.wsHub?.emitPresence('idle', pauseIso);
+        this.wsHub?.flushPendingEvents();
+        return {
+          deduplicated: false,
+          kind: 'direct_reply',
+          userMessage: userMsg,
+          replyMessage: replyMsg,
+        };
+      }
+
+      if (
+        !isExplicitSlashStop &&
+        activeRuns.length > 1 &&
+        this.activeThreadAbort.has(input.threadId)
+      ) {
+        // Reply stream can be stopped immediately, but ambiguous task cancellation asks first.
+        this.stopThreadGeneration(input.threadId, userCreatedAt);
+      }
+      if (!isExplicitSlashStop && activeRuns.length > 1) {
+        const stopIso = nextCausalIso(userCreatedAt);
+        const list = activeRuns.map((r, idx) => `${idx + 1}. ${r.title}`).join('\n');
+        const replyMsg = this.insertMessage(
+          input.threadId,
+          'ailora',
+          { text: `现在有几件事同时在忙：\n${list}\n你想停哪一件？` },
+          { nowIso: stopIso },
+        );
+        this.wsHub?.emitPresence('idle', stopIso);
+        this.wsHub?.flushPendingEvents();
+        return {
+          deduplicated: false,
+          kind: 'direct_reply',
+          userMessage: userMsg,
+          replyMessage: replyMsg,
+        };
+      }
       if (this.activeThreadAbort.has(input.threadId)) {
         this.stopThreadGeneration(input.threadId, userCreatedAt);
       }
@@ -734,6 +872,7 @@ export class DualModeTurnRouter {
         capabilityBridge: this.capabilityBridge,
         projector: this.runtimeProjector,
         onRunSpawned: this.onRunSpawned,
+        runControl: this.runControl,
         deferCardPersistence: true,
         onDeferredCard: (card) => {
           pendingTurnCards.push(card);

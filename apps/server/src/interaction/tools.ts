@@ -43,6 +43,17 @@ export interface DeferredTurnCard {
   readonly expiresAt: string | null;
 }
 
+export interface RunControlResult {
+  readonly ok: boolean;
+  readonly status?: string | undefined;
+  readonly error?: string | undefined;
+}
+
+export type RunControlFn = (input: {
+  readonly runId: string;
+  readonly action: 'pause' | 'resume';
+}) => RunControlResult | Promise<RunControlResult>;
+
 function deriveDelegatedTitle(goal: string): string {
   let text = goal.split(/\n|[。！？!?]/)[0]?.trim() ?? goal;
   text = text.replace(/^[#>*\-\s]+/, '');
@@ -91,6 +102,7 @@ export interface InteractionToolsContext {
   readonly flushEvents: () => void;
   readonly capabilityBridge?: CapabilityBridge | undefined;
   readonly onRunSpawned?: (() => void) | undefined;
+  readonly runControl?: RunControlFn | undefined;
   readonly onBlocksEmitted?: ((blocks: readonly ContentBlock[]) => void) | undefined;
   readonly onToolExecuted?:
     | ((info: {
@@ -1294,29 +1306,140 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     steer_worker: tool({
       description:
-        'Send mid-flight updated instructions or cancellation cleanly to an active or queued Worker run.',
+        'Control an active or queued Worker run: send mid-flight updated instructions (steer), pause at a checkpoint (pause), resume a paused run (resume), or cancel. If multiple runs are active, pass run_id or ask the user which task they mean; omitting run_id with multiple active runs returns an ambiguity error instead of guessing.',
       inputSchema: z.object({
         run_id: z.string().min(1).optional(),
-        action: z.enum(['steer', 'cancel']).default('steer'),
+        action: z.enum(['steer', 'cancel', 'pause', 'resume']).default('steer'),
         instruction: z.string().max(2000).optional(),
       }),
       execute: async ({ run_id, action, instruction }) => {
-        const target = run_id
-          ? (ctx.db
-              .prepare('SELECT * FROM runs WHERE id = ? AND thread_id = ?')
-              .get(run_id, ctx.threadId) as RunRow | undefined)
-          : (ctx.db
-              .prepare(
-                `SELECT * FROM runs
-                 WHERE thread_id = ? AND status IN ('queued', 'running', 'awaiting_approval', 'paused')
-                 ORDER BY updated_at DESC LIMIT 1`,
-              )
-              .get(ctx.threadId) as RunRow | undefined);
+        const activeStatuses = ['queued', 'running', 'awaiting_approval', 'paused'];
+        let target: RunRow | undefined;
+        if (run_id) {
+          target = ctx.db
+            .prepare('SELECT * FROM runs WHERE id = ? AND thread_id = ?')
+            .get(run_id, ctx.threadId) as RunRow | undefined;
+          if (!target) {
+            return {
+              ok: false,
+              error: `任务「${run_id}」不属于当前对话，或不存在。`,
+            };
+          }
+        } else {
+          const active = ctx.db
+            .prepare(
+              `SELECT * FROM runs
+               WHERE thread_id = ? AND parent_run_id IS NULL
+                 AND status IN ('queued', 'running', 'awaiting_approval', 'paused')
+               ORDER BY updated_at DESC LIMIT 10`,
+            )
+            .all(ctx.threadId) as unknown as RunRow[];
+          if (active.length === 0) {
+            return { ok: false, error: '当前对话没有正在进行或排队的后台任务。' };
+          }
+          if (active.length > 1) {
+            return {
+              ok: false,
+              ambiguous: true,
+              error:
+                '当前有多个进行中的任务。请指定 run_id，或先向用户确认要操作哪一个，不要猜测。',
+              active_runs: active.map((r) => ({
+                run_id: r.id,
+                title: r.title,
+                status: r.status,
+              })),
+            };
+          }
+          target = active[0];
+        }
 
         if (!target) {
           return { ok: false, error: '当前对话没有正在进行或排队的后台任务。' };
         }
-        const activeStatuses = ['queued', 'running', 'awaiting_approval', 'paused'];
+        if (!run_id && !activeStatuses.includes(target.status)) {
+          return {
+            ok: false,
+            error: `任务「${target.title}」当前状态为 ${target.status}，已经不在进行中。`,
+          };
+        }
+
+        const nowIso = new Date().toISOString();
+        if (action === 'pause' || action === 'resume') {
+          let result: RunControlResult;
+          if (ctx.runControl) {
+            result = await ctx.runControl({ runId: target.id, action });
+          } else if (action === 'pause') {
+            if (target.status === 'paused') {
+              result = { ok: true, status: 'paused' };
+            } else if (target.status === 'queued') {
+              const paused = ctx.runStore.transitionRun(target.id, 'paused', {
+                reason: 'user_paused',
+                nextStep: 'resume_worker',
+                checkpointState: { paused_reason: 'user_paused', paused_at: nowIso },
+                nowIso,
+              });
+              result = { ok: true, status: paused.status };
+            } else if (target.status === 'running') {
+              result = {
+                ok: false,
+                error: '运行控制服务尚未连接，无法安全暂停正在执行的任务。',
+              };
+            } else {
+              result = {
+                ok: false,
+                error: `任务「${target.title}」当前状态为 ${target.status}，无法暂停。`,
+              };
+            }
+          } else if (target.status === 'paused') {
+            const resumed = ctx.runStore.transitionRun(target.id, 'running', {
+              reason: 'user_resumed',
+              leaseOwner: 'resume_pending',
+              leaseExpiresAt: new Date(Date.now() + 120_000).toISOString(),
+              nowIso,
+            });
+            result = { ok: true, status: resumed.status };
+          } else if (target.status === 'running' || target.status === 'queued') {
+            result = { ok: true, status: target.status };
+          } else {
+            result = {
+              ok: false,
+              error: `任务「${target.title}」当前状态为 ${target.status}，无法继续。`,
+            };
+          }
+          if (!result.ok) {
+            return {
+              ok: false,
+              run_id: target.id,
+              action,
+              error: result.error ?? '任务控制失败。',
+            };
+          }
+          withImmediateTx(ctx.db, () => {
+            appendAuditLog(ctx.db, {
+              actor: 'user',
+              plane: 'interaction',
+              action: `worker.${action}`,
+              targetRef: target!.id,
+              metadata: { via: 'steer_worker' },
+              timestamp: nowIso,
+            });
+          });
+          ctx.onToolExecuted?.({
+            name: 'steer_worker',
+            summary: `${action === 'pause' ? '暂停任务' : '继续任务'}：${target.title}`,
+            ok: true,
+          });
+          ctx.flushEvents();
+          if (action === 'resume') ctx.onRunSpawned?.();
+          return {
+            ok: true,
+            run_id: target.id,
+            action,
+            title: target.title,
+            status: result.status ?? target.status,
+          };
+        }
+
         if (!activeStatuses.includes(target.status)) {
           return {
             ok: false,
@@ -1327,9 +1450,25 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           return { ok: false, error: 'instruction is required when action is "steer".' };
         }
 
-        const nowIso = new Date().toISOString();
         if (action === 'cancel') {
           ctx.runStore.requestExplicitStop(target.id);
+          const descendantRows = ctx.db
+            .prepare(
+              `WITH RECURSIVE run_tree(id) AS (
+                 SELECT id FROM runs WHERE parent_run_id = ?
+                 UNION ALL
+                 SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
+               )
+               SELECT id FROM run_tree`,
+            )
+            .all(target.id) as Array<{ id: string }>;
+          for (const child of descendantRows) {
+            try {
+              ctx.runStore.requestExplicitStop(child.id);
+            } catch {
+              // Ignore already-terminal children
+            }
+          }
         }
 
         const signalId = enqueueRouterSignal(ctx.db, {
@@ -1351,7 +1490,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             actor: 'user',
             plane: 'interaction',
             action: `worker.${action}`,
-            targetRef: target.id,
+            targetRef: target!.id,
             metadata: { signal_id: signalId },
             timestamp: nowIso,
           });

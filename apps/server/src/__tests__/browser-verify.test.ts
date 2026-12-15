@@ -249,6 +249,13 @@ describe('verifyInteractiveAppHtml', () => {
     }
   });
 
+  it('rejects HTML documents above the 1 MiB limit', async () => {
+    const oversized = `<button type="button">ok</button><p>${'a'.repeat(1_048_576)}</p>`;
+    const result = await verifyInteractiveAppHtml(oversized);
+    expect(result.ok).toBe(false);
+    expect(result.errors.some((error) => error.includes('1 MiB'))).toBe(true);
+  });
+
   it('fails closed when smoke verification is requested without a BrowserBroker', async () => {
     const result = await verifyInteractiveAppHtml(VALID_APP_HTML, { runBrowserSmoke: true });
     expect(result.ok).toBe(false);

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,7 +18,7 @@ import {
 } from '../interaction/index.js';
 import { ModelGateway } from '../llm/index.js';
 import { RunStore } from '../orchestrator/index.js';
-import { createInteractionAgentTools } from '../interaction/tools.js';
+import { createInteractionAgentTools, type RunControlFn } from '../interaction/tools.js';
 import {
   AttentionTriageEngine,
   IdentityAndMarkdownProjector,
@@ -26,7 +26,7 @@ import {
 } from '../steward/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 
-function createTestServer() {
+function createTestServer(options: { readonly runControl?: RunControlFn | undefined } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ailora-http-'));
   const db = openAiloraDatabase({ dbPath: ':memory:' });
   runMigrations(db);
@@ -99,7 +99,15 @@ function createTestServer() {
 
   const auth = new AuthAndPairingService(db);
   const wsHub = new RealtimeWsHub(db);
-  const router = new DualModeTurnRouter(db, runStore, steward, gateway, wsHub);
+  const router = new DualModeTurnRouter(
+    db,
+    runStore,
+    steward,
+    gateway,
+    wsHub,
+    undefined,
+    options.runControl ? { runControl: options.runControl } : undefined,
+  );
   const { app, injectWebSocket } = createInteractionApp({
     db,
     auth,
@@ -111,6 +119,8 @@ function createTestServer() {
     projector,
     triage,
     gateway,
+    dataDir: dir,
+    ...(options.runControl ? { runControl: options.runControl } : {}),
   });
 
   return {
@@ -118,6 +128,7 @@ function createTestServer() {
     db,
     vault,
     gateway,
+    router,
     runStore,
     auth,
     wsHub,
@@ -1668,6 +1679,332 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(reminder.ok).toBe(true);
       expect(reminder.routine_id).toBeTruthy();
       expect(reminder.pending_authorization).toBeUndefined();
+    } finally {
+      ctx.cleanup();
+    }
+  });
+  it('searches claims, messages with snippets, library items, boards, goals, and workspace files', async () => {
+    const ctx = createTestServer();
+    try {
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'Search QA', platform: 'web' });
+      const authHeaders = { authorization: `Bearer ${creds.deviceToken}` };
+      const nowIso = new Date().toISOString();
+      withImmediateTx(ctx.db, () => {
+        ctx.db
+          .prepare(
+            `INSERT INTO threads (id, kind, title, created_at, updated_at)
+             VALUES ('thread_search', 'branch', '旧信搜索支线', ?, ?)`,
+          )
+          .run(nowIso, nowIso);
+        ctx.db
+          .prepare(
+            `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+             VALUES ('msg_search_1', 'thread_search', 'user', ?, ?)`,
+          )
+          .run(JSON.stringify({ text: '周末一起整理「星河」计划' }), nowIso);
+        ctx.db
+          .prepare(
+            `INSERT INTO library_items
+               (id, title, artifact_kind, mime_type, storage_path, content_hash, bytes, tags_json, created_at)
+             VALUES ('lib_search_1', '星河计划书', 'markdown', 'text/markdown', 'library/x.md', 'h', 10, '["星河","计划"]', ?)`,
+          )
+          .run(nowIso);
+        ctx.db
+          .prepare(
+            `INSERT INTO boards (id, slug, title, icon, kind, config_json, created_at, updated_at)
+             VALUES ('brd_search_1', 'xinghe-board', '星河便笺', 'layout-grid', 'html_app', ?, ?, ?)`,
+          )
+          .run(JSON.stringify({ summary: '记录星河进度' }), nowIso, nowIso);
+        ctx.db
+          .prepare(
+            `INSERT INTO goals (id, kind, title, subtitle, status, created_at, updated_at)
+             VALUES ('goal_search_1', 'tracker', '星河追踪', '每晚复盘', 'active', ?, ?)`,
+          )
+          .run(nowIso, nowIso);
+      });
+      mkdirSync(ctx.dir, { recursive: true });
+      writeFileSync(join(ctx.dir, '星河笔记.md'), 'hello', 'utf8');
+
+      const res = await ctx.app.request(`/api/search?q=${encodeURIComponent('星河')}`, {
+        headers: authHeaders,
+      });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        claims: unknown[];
+        messages: Array<{ id: string; snippet: string; thread_title: string }>;
+        library_items: Array<{ id: string; snippet: string }>;
+        boards: Array<{ id: string; snippet: string }>;
+        goals: Array<{ id: string; snippet: string }>;
+        workspace_files: Array<{ path: string; name: string }>;
+      };
+      const msg = body.messages.find((m) => m.id === 'msg_search_1');
+      expect(msg?.thread_title).toBe('旧信搜索支线');
+      expect(msg?.snippet).toContain('星河');
+      expect(body.library_items.map((i) => i.id)).toContain('lib_search_1');
+      expect(body.boards.map((b) => b.id)).toContain('brd_search_1');
+      expect(body.goals.map((g) => g.id)).toContain('goal_search_1');
+      expect(body.workspace_files.some((f) => f.path.endsWith('/星河笔记.md'))).toBe(true);
+
+      const wildcard = await ctx.app.request(`/api/search?q=${encodeURIComponent('%')}`, {
+        headers: authHeaders,
+      });
+      expect(wildcard.status).toBe(200);
+      const wildcardBody = (await wildcard.json()) as {
+        messages: unknown[];
+        library_items: unknown[];
+        goals: unknown[];
+      };
+      expect(wildcardBody.library_items).toEqual([]);
+      expect(wildcardBody.goals).toEqual([]);
+      expect(wildcardBody.messages).toEqual([]);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('supports bulk trash, restore, and permanent delete for Library items and boards', async () => {
+    const ctx = createTestServer();
+    try {
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'Bulk QA', platform: 'web' });
+      const authHeaders = {
+        authorization: `Bearer ${creds.deviceToken}`,
+        'content-type': 'application/json',
+      };
+      const nowIso = new Date().toISOString();
+      withImmediateTx(ctx.db, () => {
+        for (const id of ['lib_bulk_1', 'lib_bulk_2']) {
+          ctx.db
+            .prepare(
+              `INSERT INTO library_items
+                 (id, title, artifact_kind, mime_type, storage_path, content_hash, bytes, created_at)
+               VALUES (?, ?, 'file', 'text/plain', ?, 'h', 1, ?)`,
+            )
+            .run(id, `批量文件 ${id}`, `library/${id}.txt`, nowIso);
+        }
+        ctx.db
+          .prepare(
+            `INSERT INTO boards (id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id, config_json, created_at, updated_at)
+             VALUES ('brd_bulk_1', 'bulk-board', '批量应用', 'layout-grid', 'html_app', 1, 0, 'lib_bulk_1', '{}', ?, ?)`,
+          )
+          .run(nowIso, nowIso);
+      });
+
+      const emptyRes = await ctx.app.request('/api/library/bulk', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ action: 'trash' }),
+      });
+      expect(emptyRes.status).toBe(400);
+
+      const trashRes = await ctx.app.request('/api/library/bulk', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          action: 'trash',
+          board_ids: ['brd_bulk_1'],
+          library_item_ids: ['lib_bulk_2'],
+        }),
+      });
+      expect(trashRes.status).toBe(200);
+      const trashed = (await trashRes.json()) as { ok: boolean; succeeded: number; failed: number };
+      expect(trashed).toMatchObject({ ok: true, succeeded: 2, failed: 0 });
+      const trashedBoard = ctx.db
+        .prepare('SELECT deleted_at FROM boards WHERE id = ?')
+        .get('brd_bulk_1') as { deleted_at: string | null };
+      const trashedItem = ctx.db
+        .prepare('SELECT deleted_at FROM library_items WHERE id = ?')
+        .get('lib_bulk_2') as { deleted_at: string | null };
+      expect(trashedBoard.deleted_at).not.toBeNull();
+      expect(trashedItem.deleted_at).not.toBeNull();
+      const trashListRes = await ctx.app.request('/api/library/trash', {
+        headers: authHeaders,
+      });
+      expect(trashListRes.status).toBe(200);
+      const trashList = (await trashListRes.json()) as {
+        library_items: Array<{ id: string; days_remaining: number }>;
+        boards: Array<{ id: string }>;
+      };
+      expect(trashList.library_items.some((i) => i.id === 'lib_bulk_2')).toBe(true);
+      expect(trashList.boards.some((b) => b.id === 'brd_bulk_1')).toBe(true);
+
+      const restoreRes = await ctx.app.request('/api/library/bulk', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          action: 'restore',
+          board_ids: ['brd_bulk_1'],
+          library_item_ids: ['lib_bulk_2'],
+        }),
+      });
+      expect(restoreRes.status).toBe(200);
+      expect(
+        (
+          ctx.db.prepare('SELECT deleted_at FROM boards WHERE id = ?').get('brd_bulk_1') as {
+            deleted_at: string | null;
+          }
+        ).deleted_at,
+      ).toBeNull();
+      expect(
+        (
+          ctx.db.prepare('SELECT deleted_at FROM library_items WHERE id = ?').get('lib_bulk_2') as {
+            deleted_at: string | null;
+          }
+        ).deleted_at,
+      ).toBeNull();
+
+      const deleteRes = await ctx.app.request('/api/library/bulk', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          action: 'permanent_delete',
+          board_ids: ['brd_bulk_1'],
+          library_item_ids: ['lib_bulk_2'],
+        }),
+      });
+      expect(deleteRes.status).toBe(200);
+      const removed = (await deleteRes.json()) as { succeeded: number };
+      expect(removed.succeeded).toBe(2);
+      expect(
+        ctx.db.prepare('SELECT id FROM boards WHERE id = ?').get('brd_bulk_1'),
+      ).toBeUndefined();
+      expect(
+        ctx.db.prepare('SELECT id FROM library_items WHERE id = ?').get('lib_bulk_2'),
+      ).toBeUndefined();
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('pauses and resumes runs through public endpoints with injected run control and fallback transitions', async () => {
+    const calls: Array<{ runId: string; action: 'pause' | 'resume' }> = [];
+    let ctrl: ReturnType<typeof createTestServer> | null = null;
+    const ctx = createTestServer({
+      runControl: (input) => {
+        calls.push({ runId: input.runId, action: input.action });
+        const store = ctrl!.runStore;
+        if (input.action === 'pause') {
+          store.transitionRun(input.runId, 'paused', {
+            reason: 'user_paused',
+            nextStep: 'resume_worker',
+          });
+          return { ok: true, status: 'paused' };
+        }
+        store.transitionRun(input.runId, 'running', {
+          reason: 'user_resumed',
+          leaseOwner: 'resume_pending',
+        });
+        return { ok: true, status: 'running' };
+      },
+    });
+    ctrl = ctx;
+    try {
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'Run Control QA', platform: 'web' });
+      const authHeaders = { authorization: `Bearer ${creds.deviceToken}` };
+      const spawned = ctx.runStore.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'http_control_run',
+        trace_id: 'tr_http_control',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '暂停测试任务',
+        intent: 'control plane test',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: {
+          max_rounds: 4,
+          max_cost_usd: 1,
+          timeout_ms: 60_000,
+          durability: 'async',
+        },
+        input_refs: [],
+      });
+      const pauseRes = await ctx.app.request(`/api/runs/${spawned.run.id}/pause`, {
+        method: 'POST',
+        headers: authHeaders,
+      });
+      expect(pauseRes.status).toBe(200);
+      expect(((await pauseRes.json()) as { run: { status: string } }).run.status).toBe('paused');
+      const resumeRes = await ctx.app.request(`/api/runs/${spawned.run.id}/resume`, {
+        method: 'POST',
+        headers: authHeaders,
+      });
+      expect(resumeRes.status).toBe(200);
+      expect(((await resumeRes.json()) as { run: { status: string } }).run.status).toBe('running');
+      expect(calls).toEqual([
+        { runId: spawned.run.id, action: 'pause' },
+        { runId: spawned.run.id, action: 'resume' },
+      ]);
+
+      // Terminal runs reject pause/resume with a conflict.
+      ctx.runStore.transitionRun(spawned.run.id, 'cancelled', { reason: 'test_done' });
+      const conflict = await ctx.app.request(`/api/runs/${spawned.run.id}/pause`, {
+        method: 'POST',
+        headers: authHeaders,
+      });
+      expect(conflict.status).toBe(409);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('guards ambiguous natural-language pause/stop across multiple runs and pauses a single run', async () => {
+    const ctx = createTestServer();
+    try {
+      const baseRun = {
+        schema_version: '1.0' as const,
+        trace_id: 'tr_nl_control',
+        acceptance_criteria: [],
+        mode: 'react' as const,
+        credential_scope: [],
+        constraints: {
+          max_rounds: 4,
+          max_cost_usd: 1,
+          timeout_ms: 60_000,
+          durability: 'async' as const,
+        },
+        input_refs: [],
+      };
+      const first = ctx.runStore.spawnRun({
+        ...baseRun,
+        idempotency_key: 'nl_first',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '任务甲',
+        intent: 'first',
+      });
+      const second = ctx.runStore.spawnRun({
+        ...baseRun,
+        idempotency_key: 'nl_second',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '任务乙',
+        intent: 'second',
+      });
+      const multiPause = await ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '先停一下',
+      });
+      expect(multiPause.kind).toBe('direct_reply');
+      expect(JSON.parse(multiPause.replyMessage!.content_json).text).toContain('任务甲');
+      expect(ctx.runStore.requireRun(first.run.id).status).toBe('queued');
+      expect(ctx.runStore.requireRun(second.run.id).status).toBe('queued');
+
+      const multiStop = await ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '停止',
+      });
+      expect(multiStop.kind).toBe('direct_reply');
+      expect(JSON.parse(multiStop.replyMessage!.content_json).text).toContain('你想停哪一件');
+      expect(ctx.runStore.requireRun(first.run.id).status).toBe('queued');
+
+      ctx.runStore.transitionRun(second.run.id, 'cancelled', { reason: 'cleanup' });
+      const singlePause = await ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '先停一下',
+      });
+      expect(JSON.parse(singlePause.replyMessage!.content_json).text).toContain('先停在这儿');
+      expect(ctx.runStore.requireRun(first.run.id).status).toBe('paused');
     } finally {
       ctx.cleanup();
     }

@@ -334,6 +334,10 @@ export function App() {
   });
   const [activeBoardId, setActiveBoardId] = useState<string | null>(null);
   const [selectedLibraryItemId, setSelectedLibraryItemId] = useState<string | null>(null);
+  const [filesTreeRequest, setFilesTreeRequest] = useState<{
+    readonly path?: string | undefined;
+    readonly nonce: number;
+  } | null>(null);
 
   // Domain datasets
   const [deskHydrated, setDeskHydrated] = useState(false);
@@ -458,6 +462,82 @@ export function App() {
     [],
   );
 
+  const openCollectionFile = useCallback((path?: string) => {
+    setActiveBoardId(null);
+    setSelectedLibraryItemId(null);
+    setFilesTreeRequest((prev) => {
+      const nonce = (prev?.nonce ?? 0) + 1;
+      return path ? { path, nonce } : { nonce };
+    });
+    runCalmViewTransition(() => setWorkspaceView('collection'));
+  }, []);
+
+  const handleStopActiveStream = useCallback(() => {
+    const threadId = activeThreadIdRef.current;
+    void ailoraApi
+      .stopThread(threadId)
+      .then(() => {
+        setStreamingByThread((prev) => {
+          if (!(threadId in prev)) return prev;
+          const next = { ...prev };
+          delete next[threadId];
+          return next;
+        });
+        showTransientNote(locale === 'en-US' ? 'Stopped the current reply.' : '已停下当前回复。');
+      })
+      .catch(() => undefined);
+  }, [locale, showTransientNote]);
+
+  const handleOpenSettings = useCallback(() => {
+    setSettingsOpen(true);
+    void ailoraApi
+      .listDevices()
+      .then((r) => setDevices(r.items))
+      .catch(() => undefined);
+    void ailoraApi
+      .getVaultCredentials()
+      .then((v) => setVaultCredentials(v))
+      .catch(() => undefined);
+    void ailoraApi
+      .getApprovalPolicy()
+      .then((p) => setApprovalPolicy(p))
+      .catch(() => undefined);
+    void ailoraApi
+      .listApprovals()
+      .then((a) => setApprovalsList(a.items))
+      .catch(() => undefined);
+    void ailoraApi
+      .listPreapprovals()
+      .then((p) => setPreapprovals(Array.isArray(p?.items) ? p.items : []))
+      .catch(() => undefined);
+    void ailoraApi
+      .getUsageBreakdown(usageRange)
+      .then((u) => setUsageBreakdown(u))
+      .catch(() => undefined);
+    void ailoraApi
+      .getSettingsCatalog()
+      .then((c) => setBundledCatalog(c))
+      .catch(() => undefined);
+    void ailoraApi
+      .getProvidersV2()
+      .then((p) => setProvidersState(p))
+      .catch(() => undefined);
+    void ailoraApi
+      .listPersonalVault()
+      .then((pv) => setPersonalVault(pv))
+      .catch(() => undefined);
+    void ailoraApi
+      .listMcpServers()
+      .then((ms) => {
+        if (Array.isArray(ms?.items)) setMcpServers(ms.items);
+      })
+      .catch(() => undefined);
+    void ailoraApi
+      .previewBackup()
+      .then((bp) => setBackupPreview(bp))
+      .catch(() => undefined);
+  }, [usageRange]);
+
   const scheduleCoalescedRefresh = useCallback((key: string, fn: () => void, delayMs = 80) => {
     const existing = refreshTimersRef.current.get(key);
     if (existing !== undefined) {
@@ -527,23 +607,32 @@ export function App() {
     };
   }, [themePref]);
 
-  // Global Escape key: dismiss hover tooltips cleanly (WCAG 1.4.13) & close non-modal companion drawer
+  // Global Escape key: dismiss hover tooltips cleanly (WCAG 1.4.13), close non-modal
+  // companion drawer, or stop the active assistant stream when no dialog is open.
   useEffect(() => {
     const onKeyDown = (evt: KeyboardEvent) => {
       if (evt.key !== 'Escape') return;
+      if (evt.isComposing || evt.defaultPrevented) return;
       document.documentElement.dataset.dismissTips = 'true';
       const clearDismiss = () => {
         delete document.documentElement.dataset.dismissTips;
       };
       window.addEventListener('pointermove', clearDismiss, { once: true });
-      if (
-        companionPanelOpen &&
-        !searchOpen &&
-        !settingsOpen &&
-        !openDocKey &&
-        !inspectRunDetail &&
-        !inspectRoutineDetail
-      ) {
+      const anyModalOpen =
+        searchOpen ||
+        settingsOpen ||
+        openDocKey !== null ||
+        inspectRunDetail !== null ||
+        inspectRoutineDetail !== null ||
+        inspectRequestDetail !== null ||
+        inspectBrowserSession !== null;
+      if (anyModalOpen) return;
+      if (streamingText !== null) {
+        evt.preventDefault();
+        handleStopActiveStream();
+        return;
+      }
+      if (companionPanelOpen) {
         runCalmViewTransition(() => setCompanionPanelOpen(false));
       }
     };
@@ -553,12 +642,53 @@ export function App() {
     };
   }, [
     companionPanelOpen,
+    handleStopActiveStream,
+    inspectBrowserSession,
+    inspectRequestDetail,
     inspectRoutineDetail,
     inspectRunDetail,
     openDocKey,
     searchOpen,
     settingsOpen,
+    streamingText,
   ]);
+
+  // Desktop keyboard shortcuts: Cmd/Ctrl+K search, Cmd/Ctrl+, settings, Cmd/Ctrl+Shift+P quick files.
+  useEffect(() => {
+    const onKeyDown = (evt: KeyboardEvent) => {
+      if (evt.isComposing || evt.defaultPrevented) return;
+      if (!(evt.metaKey || evt.ctrlKey) || evt.altKey) return;
+      const target = evt.target as HTMLElement | null;
+      if (
+        target &&
+        (target.isContentEditable ||
+          target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      const key = evt.key.toLowerCase();
+      if (key === 'k' && !evt.shiftKey) {
+        evt.preventDefault();
+        setSearchOpen(true);
+        return;
+      }
+      if (key === ',' && !evt.shiftKey) {
+        evt.preventDefault();
+        handleOpenSettings();
+        return;
+      }
+      if (key === 'p' && evt.shiftKey) {
+        evt.preventDefault();
+        openCollectionFile();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [handleOpenSettings, openCollectionFile]);
 
   const loadMessagesForThread = useCallback(
     async (threadId: string, options?: { readonly clearStreamOnSettled?: boolean | undefined }) => {
@@ -2121,55 +2251,7 @@ export function App() {
         }}
         onWhisperCreateApp={() => seedComposerIdempotent(copy.whisperCreateApp)}
         onOpenSearch={() => setSearchOpen(true)}
-        onOpenSettings={() => {
-          setSettingsOpen(true);
-          void ailoraApi
-            .listDevices()
-            .then((r) => setDevices(r.items))
-            .catch(() => undefined);
-          void ailoraApi
-            .getVaultCredentials()
-            .then((v) => setVaultCredentials(v))
-            .catch(() => undefined);
-          void ailoraApi
-            .getApprovalPolicy()
-            .then((p) => setApprovalPolicy(p))
-            .catch(() => undefined);
-          void ailoraApi
-            .listApprovals()
-            .then((a) => setApprovalsList(a.items))
-            .catch(() => undefined);
-          void ailoraApi
-            .listPreapprovals()
-            .then((p) => setPreapprovals(Array.isArray(p?.items) ? p.items : []))
-            .catch(() => undefined);
-          void ailoraApi
-            .getUsageBreakdown(usageRange)
-            .then((u) => setUsageBreakdown(u))
-            .catch(() => undefined);
-          void ailoraApi
-            .getSettingsCatalog()
-            .then((c) => setBundledCatalog(c))
-            .catch(() => undefined);
-          void ailoraApi
-            .getProvidersV2()
-            .then((p) => setProvidersState(p))
-            .catch(() => undefined);
-          void ailoraApi
-            .listPersonalVault()
-            .then((pv) => setPersonalVault(pv))
-            .catch(() => undefined);
-          void ailoraApi
-            .listMcpServers()
-            .then((ms) => {
-              if (Array.isArray(ms?.items)) setMcpServers(ms.items);
-            })
-            .catch(() => undefined);
-          void ailoraApi
-            .previewBackup()
-            .then((bp) => setBackupPreview(bp))
-            .catch(() => undefined);
-        }}
+        onOpenSettings={handleOpenSettings}
         onSelectThread={handleSelectThread}
         onCreateBranch={handleCreateBranch}
         onRenameBranch={handleRenameBranch}
@@ -2560,6 +2642,81 @@ export function App() {
               setSelectedLibraryItemId(null);
               setActiveBoardId(board.id);
             }}
+            filesTreeRequest={filesTreeRequest}
+            onBulkTrash={async ({ boardIds, libraryItemIds }) => {
+              const res = await ailoraApi.bulkLibrary({
+                action: 'trash',
+                board_ids: [...boardIds],
+                library_item_ids: [...libraryItemIds],
+              });
+              const [br, lib, tr] = await Promise.all([
+                ailoraApi.listBoards(),
+                ailoraApi.listLibrary(),
+                ailoraApi.listLibraryTrash(),
+              ]);
+              setBoards(br.items);
+              setLibraryItems(lib.items);
+              setLibraryTrash(tr);
+              if (activeBoardId && boardIds.includes(activeBoardId)) setActiveBoardId(null);
+              if (selectedLibraryItemId && libraryItemIds.includes(selectedLibraryItemId)) {
+                setSelectedLibraryItemId(null);
+              }
+              const suffix =
+                res.failed > 0
+                  ? locale === 'en-US'
+                    ? ` (${res.failed} failed)`
+                    : `（${res.failed} 项未完成）`
+                  : '';
+              showTransientNote(`${copy.collectionBulkTrashDone}${suffix}`);
+            }}
+            onBulkRestore={async ({ boardIds, libraryItemIds }) => {
+              const res = await ailoraApi.bulkLibrary({
+                action: 'restore',
+                board_ids: [...boardIds],
+                library_item_ids: [...libraryItemIds],
+              });
+              const [br, lib, tr] = await Promise.all([
+                ailoraApi.listBoards(),
+                ailoraApi.listLibrary(),
+                ailoraApi.listLibraryTrash(),
+              ]);
+              setBoards(br.items);
+              setLibraryItems(lib.items);
+              setLibraryTrash(tr);
+              const suffix =
+                res.failed > 0
+                  ? locale === 'en-US'
+                    ? ` (${res.failed} failed)`
+                    : `（${res.failed} 项未完成）`
+                  : '';
+              showTransientNote(`${copy.collectionBulkRestoreDone}${suffix}`);
+            }}
+            onBulkPermanentDelete={async ({ boardIds, libraryItemIds }) => {
+              const res = await ailoraApi.bulkLibrary({
+                action: 'permanent_delete',
+                board_ids: [...boardIds],
+                library_item_ids: [...libraryItemIds],
+              });
+              const [br, lib, tr] = await Promise.all([
+                ailoraApi.listBoards(),
+                ailoraApi.listLibrary(),
+                ailoraApi.listLibraryTrash(),
+              ]);
+              setBoards(br.items);
+              setLibraryItems(lib.items);
+              setLibraryTrash(tr);
+              if (activeBoardId && boardIds.includes(activeBoardId)) setActiveBoardId(null);
+              if (selectedLibraryItemId && libraryItemIds.includes(selectedLibraryItemId)) {
+                setSelectedLibraryItemId(null);
+              }
+              const suffix =
+                res.failed > 0
+                  ? locale === 'en-US'
+                    ? ` (${res.failed} failed)`
+                    : `（${res.failed} 项未完成）`
+                  : '';
+              showTransientNote(`${copy.collectionBulkDeleteDone}${suffix}`);
+            }}
           />
         ) : null}
       </div>
@@ -2595,6 +2752,22 @@ export function App() {
         onClose={() => setSearchOpen(false)}
         onRunSearch={(q) => ailoraApi.search(q)}
         onSelectThread={handleSelectThread}
+        onSelectLibraryItem={(itemId) => {
+          setActiveBoardId(null);
+          setSelectedLibraryItemId(itemId);
+          runCalmViewTransition(() => setWorkspaceView('collection'));
+        }}
+        onSelectBoard={(boardId) => {
+          setSelectedLibraryItemId(null);
+          setActiveBoardId(boardId);
+          runCalmViewTransition(() => setWorkspaceView('collection'));
+        }}
+        onSelectGoal={() => {
+          setActiveBoardId(null);
+          setSelectedLibraryItemId(null);
+          runCalmViewTransition(() => setWorkspaceView('watch'));
+        }}
+        onSelectFile={(path) => openCollectionFile(path)}
       />
 
       {/* Quiet Settings Modal */}

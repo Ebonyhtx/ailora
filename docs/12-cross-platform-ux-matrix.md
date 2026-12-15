@@ -25,7 +25,7 @@ Every Ailora surface shares:
 | :--- | :--- | :--- | :--- | :--- |
 | **Primary Chrome** | Cotton-paper canvas; **top-center** Living Companion + pure-icon bookmark ribbon; top-right exactly `翻找` + `设置` | Frameless titlebar + OS tray portrait/status + the same web ribbon/panel | Zero bottom tab bar on Home; translucent header with `82px` framed portrait + `Ailora`/status; `翻找` + `设置` | `390px` docked companion mirroring the mobile header and typography |
 | **Companion Panel** | Overlay `.companion-panel` (never pushes dialogue); `足迹` / `请示` / `性格`; at `<=640px` only, a fourth `浏览` tab lists browser sessions and opens the clean session dialog (screenshot / 接管 / 交回 / 停止) | Identical overlay + persistent window bounds | Half/tall frosted bottom sheet (`86dvh`), horizontal header + labeled tabs, full bottom scroll clearance | Same bottom sheet + 1-click webpage quote (`带进 Ailora 聊聊`) |
-| **Workspaces** | `关注` / `收藏` (30-day `回收站`, `设备文件`, `并排对照`) / `应用` | Same + native file drop | Full-screen sub-pages with `‹` back navigation | Compact collection/search surface |
+| **Workspaces** | `关注` / `收藏` (30-day `回收站`, multi-select bulk trash/restore/permanent delete, `设备文件`, `并排对照`) / `应用` | Same + native file drop | Full-screen sub-pages with `‹` back navigation | Compact collection/search surface |
 | **Bubbles & Slips** | Serif bubbles (**no avatars/copy chrome/timestamps**); desktop hover copy/reply bar outside the bubble on the matching side with copy-check/reply-press feedback + native right-click; fixed-frame `.slip-card` slips (header / hidden-scrollbar soft-scroll body / pinned actions) | Same as web | Thumb-spaced serif bubbles + long-press copy/reply menu; full-width fixed slip cards with `46px` buttons | Compact serif bubbles + quote slip |
 | **Voice & Quick Entry** | Local-first opt-in voice in the composer + attach | OS-wide Quick-Whisper (`⌥Space` / `Alt+Space`) | Local-first push/tap voice + haptics | Local-first voice + selection quote |
 | **High-Risk Approvals** | Plain-language paper slip + explicit confirm | Same | Full-width `48px` buttons + OS FaceID/TouchID (`expo-local-authentication`) | Inline confirm slip |
@@ -39,9 +39,13 @@ Every Ailora surface shares:
 | Shortcut | Action | Scope |
 | :--- | :--- | :--- |
 | `Cmd/Ctrl + K` | Open `翻找` global search | Web & Desktop |
+| `Cmd/Ctrl + ,` | Open `设置` Settings | Web & Desktop |
+| `Cmd/Ctrl + Shift + P` | Open Collection `设备文件` quick file view | Web & Desktop |
 | `Alt / Opt + Space` | Summon Quick-Whisper | Desktop (v1.1) |
 | `Enter` / `Shift + Enter` | Send message / insert newline | Web & Desktop |
-| `Esc` | Dismiss active `<dialog>`, popover, or panel | Web & Desktop |
+| `Esc` | Dismiss active `<dialog>`, popover, panel, or stop the active reply stream when no dialog is open | Web & Desktop |
+
+Shortcuts are ignored while focus is inside editable controls (`input`, `textarea`, `select`, `contenteditable`), except native dialog cancellation.
 
 ---
 

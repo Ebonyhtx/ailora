@@ -511,6 +511,64 @@ describe('Ailora v9.0 Web App', () => {
       }
       if (url === '/api/boards') return jsonResponse({ items: fixtures.boards });
       if (url === '/api/library') return jsonResponse({ items: fixtures.library });
+      if (url.startsWith('/api/search')) {
+        return jsonResponse({
+          claims: [],
+          messages: [
+            {
+              id: 'msg_2',
+              thread_id: 'thread_main',
+              role: 'user',
+              content_json: JSON.stringify({ text: '帮我记着周末买白毫银针。' }),
+              created_at: '2026-12-12T08:00:00.000Z',
+              snippet: '帮我记着周末买白毫银针。',
+              thread_title: '主线',
+            },
+          ],
+          library_items: [
+            {
+              id: 'lib_1',
+              title: 'autumn-notes.md',
+              artifact_kind: 'markdown',
+              mime_type: 'text/markdown',
+              bytes: 128,
+              created_at: '2026-12-12T08:00:00.000Z',
+              snippet: 'autumn-notes.md',
+            },
+          ],
+          boards: [
+            {
+              id: 'board_1',
+              slug: 'tea-notes',
+              title: '茶单小看板',
+              kind: 'html_app',
+              updated_at: '2026-12-12T08:00:00.000Z',
+              snippet: '茶席记录',
+            },
+          ],
+          goals: [
+            {
+              id: 'goal_1',
+              kind: 'goal',
+              parent_id: null,
+              title: '追踪新版发布时间',
+              subtitle: '留意仓库 Release 页面与更新日志',
+              status: 'active',
+              updated_at: '2026-12-12T08:00:00.000Z',
+              snippet: '追踪新版发布时间 · 留意仓库 Release 页面与更新日志',
+            },
+          ],
+          workspace_files: [
+            {
+              path: '/notes/a.md',
+              name: 'a.md',
+              size: 10,
+              modified_at: '2026-12-12T08:00:00.000Z',
+              mime_type: 'text/markdown',
+            },
+          ],
+        });
+      }
       if (url === '/api/identity/files') return jsonResponse({ items: fixtures.identityDocs });
       if (url === '/api/devices') return jsonResponse({ items: fixtures.devices });
       if (url === '/api/models/config') return jsonResponse(fixtures.modelConfig);
@@ -807,6 +865,48 @@ describe('Ailora v9.0 Web App', () => {
     fireEvent.click(within(settingsDlg).getByRole('button', { name: '查看配对编号与口令' }));
     expect(within(settingsDlg).getByText('配对编号')).toBeTruthy();
     expect(within(settingsDlg).getByText('一次性口令')).toBeTruthy();
+
+    // Desktop shortcuts: Cmd/Ctrl+K opens unified Search, Ctrl+Shift+P opens quick files,
+    // editable targets ignore shortcuts, and Cmd/Ctrl+, opens Settings.
+    fireEvent.click(within(settingsDlg).getByRole('button', { name: '收合' }));
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const searchDlg = await waitFor(() => {
+      const el = document.querySelector('dialog[aria-label="翻找"][open]');
+      expect(el).toBeTruthy();
+      return el as HTMLDialogElement;
+    });
+    expect(within(searchDlg).getByText(/Ctrl\+K/)).toBeTruthy();
+    fireEvent.change(within(searchDlg).getByPlaceholderText('在记忆、旧信与收藏里翻找…'), {
+      target: { value: '星河' },
+    });
+    fireEvent.click(within(searchDlg).getByRole('button', { name: '翻找' }));
+    await waitFor(() => {
+      expect(within(searchDlg).getByText('茶单小看板')).toBeTruthy();
+      expect(within(searchDlg).getByText('追踪新版发布时间')).toBeTruthy();
+      expect(within(searchDlg).getByText('/notes/a.md')).toBeTruthy();
+    });
+    fireEvent.click(within(searchDlg).getByText('茶单小看板'));
+    await waitFor(() => {
+      expect(document.querySelector('dialog[aria-label="翻找"][open]')).toBeNull();
+      const iframe = document.querySelector(
+        'iframe[sandbox="allow-scripts"]',
+      ) as HTMLIFrameElement | null;
+      expect(iframe?.getAttribute('srcdoc')).toContain('Tea Journal Board');
+    });
+    fireEvent.keyDown(window, { key: 'p', ctrlKey: true, shiftKey: true });
+    await waitFor(() => {
+      expect(screen.getByText('notes')).toBeTruthy();
+    });
+    const editable = document.createElement('input');
+    document.body.appendChild(editable);
+    editable.focus();
+    fireEvent.keyDown(editable, { key: 'k', ctrlKey: true });
+    expect(document.querySelector('dialog[aria-label="翻找"][open]')).toBeNull();
+    editable.remove();
+    fireEvent.keyDown(window, { key: ',', ctrlKey: true });
+    await waitFor(() => {
+      expect(document.querySelector('dialog.ailora-dialog-settings[open]')).toBeTruthy();
+    });
   });
 
   it('guides Day-0 unpaired visitors through companion naming into quick model setup', async () => {
@@ -3265,5 +3365,138 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
     expect(onDecideProposal).toHaveBeenCalledWith('pp_1', 'approve');
     fireEvent.click(within(pDialog).getByRole('button', { name: '暂不改动' }));
     expect(onDecideProposal).toHaveBeenCalledWith('pp_1', 'reject');
+  });
+  it('bulk-selects Collection and Trash items for trash, restore, and confirmed permanent delete', async () => {
+    const onBulkTrash = vi.fn(async () => undefined);
+    const onBulkRestore = vi.fn(async () => undefined);
+    const onBulkPermanentDelete = vi.fn(async () => undefined);
+    const nowIso = '2026-12-14T00:00:00.000Z';
+    const board = {
+      id: 'brd_bulk_1',
+      slug: 'bulk-board',
+      title: '案头便笺',
+      icon: 'layout-grid',
+      kind: 'html_app' as const,
+      pinned_to_rail: 0,
+      sort_order: 0,
+      config_json: '{}',
+      archived_to_home_at: null,
+      updated_at: nowIso,
+    };
+    const item = {
+      id: 'lib_bulk_1',
+      source_run_id: null,
+      title: '整理稿.md',
+      artifact_kind: 'markdown' as const,
+      mime_type: 'text/markdown',
+      bytes: 128,
+      created_at: nowIso,
+    };
+    const commonProps = {
+      copy: getCopy('zh-CN'),
+      locale: 'zh-CN' as const,
+      timezone: 'Asia/Shanghai',
+      resolvedTheme: 'cotton-paper' as const,
+      docked: false,
+      selectedBoardId: null,
+      onSelectBoard: () => undefined,
+      onToggleDock: () => undefined,
+      onCiteToChat: () => undefined,
+      onUploadFile: async () => undefined,
+      onUpdateLibraryItem: async () => undefined,
+      onDeleteLibraryItem: async () => undefined,
+      onPatchBoard: async () => undefined,
+      onReorderBoards: async () => undefined,
+      onDeleteBoard: async () => undefined,
+      onBulkTrash,
+      onBulkRestore,
+      onBulkPermanentDelete,
+    };
+
+    const landing = render(
+      <CollectionWorkspace {...commonProps} boards={[board]} libraryItems={[item]} />,
+    );
+    fireEvent.click(within(landing.container).getByRole('button', { name: '选择' }));
+    fireEvent.click(within(landing.container).getByText('案头便笺'));
+    fireEvent.click(within(landing.container).getByText('整理稿.md'));
+    expect(within(landing.container).getByText('已选 2')).toBeTruthy();
+    const trashBtn = landing.container.querySelector(
+      '[data-bulk-action="trash"]',
+    ) as HTMLButtonElement;
+    expect(trashBtn.disabled).toBe(false);
+    fireEvent.click(trashBtn);
+    await waitFor(() => {
+      expect(onBulkTrash).toHaveBeenCalledWith({
+        boardIds: ['brd_bulk_1'],
+        libraryItemIds: ['lib_bulk_1'],
+      });
+    });
+    cleanup();
+
+    const trashRender = render(
+      <CollectionWorkspace
+        {...commonProps}
+        boards={[]}
+        libraryItems={[item]}
+        trash={{
+          retention_days: 30,
+          boards: [
+            {
+              ...board,
+              deleted_at: '2026-12-13T00:00:00.000Z',
+              days_remaining: 29,
+            },
+          ],
+          library_items: [
+            {
+              ...item,
+              deleted_at: '2026-12-13T00:00:00.000Z',
+              days_remaining: 29,
+            },
+          ],
+        }}
+      />,
+    );
+    fireEvent.click(within(trashRender.container).getByRole('button', { name: /回收站/ }));
+    fireEvent.click(within(trashRender.container).getByRole('button', { name: '选择' }));
+    fireEvent.click(within(trashRender.container).getByText('案头便笺'));
+    fireEvent.click(within(trashRender.container).getByText('整理稿.md'));
+    const restoreBtn = trashRender.container.querySelector(
+      '[data-bulk-action="restore"]',
+    ) as HTMLButtonElement;
+    fireEvent.click(restoreBtn);
+    await waitFor(() => {
+      expect(onBulkRestore).toHaveBeenCalledWith({
+        boardIds: ['brd_bulk_1'],
+        libraryItemIds: ['lib_bulk_1'],
+      });
+    });
+    // Selection exits after a bulk action; re-enter select mode and confirm permanent delete.
+    await waitFor(() => {
+      expect(within(trashRender.container).getByRole('button', { name: '选择' })).toBeTruthy();
+    });
+    fireEvent.click(within(trashRender.container).getByRole('button', { name: '选择' }));
+    fireEvent.click(within(trashRender.container).getByText('案头便笺'));
+    fireEvent.click(within(trashRender.container).getByText('整理稿.md'));
+    fireEvent.click(
+      trashRender.container.querySelector(
+        '[data-bulk-action="permanent_delete"]',
+      ) as HTMLButtonElement,
+    );
+    expect(
+      within(trashRender.container).getByText('彻底删除后无法恢复，确定要清理这些项目吗？'),
+    ).toBeTruthy();
+    expect(onBulkPermanentDelete).not.toHaveBeenCalled();
+    fireEvent.click(
+      trashRender.container.querySelector(
+        '[data-bulk-action="confirm_delete"]',
+      ) as HTMLButtonElement,
+    );
+    await waitFor(() => {
+      expect(onBulkPermanentDelete).toHaveBeenCalledWith({
+        boardIds: ['brd_bulk_1'],
+        libraryItemIds: ['lib_bulk_1'],
+      });
+    });
   });
 });

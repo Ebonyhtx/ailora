@@ -23,7 +23,7 @@ export const TERMINAL_RUN_STATUSES: ReadonlySet<RunStatus> = new Set([
 ]);
 
 export const ALLOWED_RUN_TRANSITIONS: Readonly<Record<RunStatus, readonly RunStatus[]>> = {
-  queued: ['running', 'cancelled'],
+  queued: ['running', 'cancelled', 'paused'],
   running: ['awaiting_approval', 'completed', 'failed', 'escalated', 'cancelled', 'paused'],
   awaiting_approval: ['running', 'cancelled', 'escalated'],
   failed: ['running', 'escalated', 'cancelled'],

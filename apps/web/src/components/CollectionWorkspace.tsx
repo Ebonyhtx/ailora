@@ -102,6 +102,31 @@ export interface CollectionWorkspaceProps {
   readonly onPermanentDeleteLibraryItem?: ((id: string) => Promise<void>) | undefined;
   readonly onPermanentDeleteBoard?: ((id: string) => Promise<void>) | undefined;
   readonly onEmptyTrash?: (() => Promise<void>) | undefined;
+  readonly filesTreeRequest?:
+    | {
+        readonly path?: string | undefined;
+        readonly nonce: number;
+      }
+    | null
+    | undefined;
+  readonly onBulkTrash?:
+    | ((input: {
+        readonly boardIds: readonly string[];
+        readonly libraryItemIds: readonly string[];
+      }) => Promise<void>)
+    | undefined;
+  readonly onBulkRestore?:
+    | ((input: {
+        readonly boardIds: readonly string[];
+        readonly libraryItemIds: readonly string[];
+      }) => Promise<void>)
+    | undefined;
+  readonly onBulkPermanentDelete?:
+    | ((input: {
+        readonly boardIds: readonly string[];
+        readonly libraryItemIds: readonly string[];
+      }) => Promise<void>)
+    | undefined;
 }
 
 type CategoryFilter = 'all' | 'apps' | 'docs' | 'images' | 'videos' | 'files';
@@ -256,6 +281,10 @@ export function CollectionWorkspace({
   onPermanentDeleteLibraryItem,
   onPermanentDeleteBoard,
   onEmptyTrash,
+  filesTreeRequest,
+  onBulkTrash,
+  onBulkRestore,
+  onBulkPermanentDelete,
 }: CollectionWorkspaceProps) {
   const isEn = locale === 'en-US';
   const [filter, setFilter] = useState<CategoryFilter>('all');
@@ -264,6 +293,15 @@ export function CollectionWorkspace({
   const [viewingTrash, setViewingTrash] = useState(false);
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
   const [trashBusyId, setTrashBusyId] = useState<string | null>(null);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedBoardIds, setSelectedBoardIds] = useState<string[]>([]);
+  const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [filesFocusTarget, setFilesFocusTarget] = useState<{
+    readonly path: string;
+    readonly nonce: number;
+  } | null>(null);
   const [internalSelectedItemId, setInternalSelectedItemId] = useState<string | null>(null);
   const selectedItemId =
     externalSelectedItemId !== undefined ? externalSelectedItemId : internalSelectedItemId;
@@ -384,9 +422,32 @@ export function CollectionWorkspace({
   useEffect(() => {
     if (activeItem) {
       setViewingTrash(false);
+      setViewingFilesTree(false);
     }
     setRenamingDetail(false);
   }, [activeItem?.id]);
+
+  useEffect(() => {
+    if (!filesTreeRequest) return;
+    onSelectBoard(null);
+    setSelectedItemId(null);
+    setViewingTrash(false);
+    setConfirmEmptyTrash(false);
+    setSelectMode(false);
+    setSelectedBoardIds([]);
+    setSelectedItemIds([]);
+    setViewingFilesTree(true);
+    setFilesFocusTarget(
+      filesTreeRequest.path ? { path: filesTreeRequest.path, nonce: filesTreeRequest.nonce } : null,
+    );
+  }, [filesTreeRequest?.nonce]);
+
+  useEffect(() => {
+    setSelectedBoardIds([]);
+    setSelectedItemIds([]);
+    setSelectMode(false);
+    setConfirmBulkDelete(false);
+  }, [viewingTrash]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -618,6 +679,60 @@ export function CollectionWorkspace({
   });
   const filteredBoards = filter === 'all' || filter === 'apps' ? boards : [];
 
+  const toggleBoardSelected = (id: string) => {
+    setSelectedBoardIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  };
+  const toggleItemSelected = (id: string) => {
+    setSelectedItemIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  };
+  const selectableBoardIds = viewingTrash
+    ? (trash?.boards ?? []).map((b) => b.id)
+    : filteredBoards.map((b) => b.id);
+  const selectableItemIds = viewingTrash
+    ? (trash?.library_items ?? []).map((i) => i.id)
+    : filteredItems.map((i) => i.id);
+  const selectedCount = selectedBoardIds.length + selectedItemIds.length;
+  const allVisibleSelected =
+    selectableBoardIds.length + selectableItemIds.length > 0 &&
+    selectableBoardIds.every((id) => selectedBoardIds.includes(id)) &&
+    selectableItemIds.every((id) => selectedItemIds.includes(id));
+  const toggleSelectAll = () => {
+    if (allVisibleSelected) {
+      setSelectedBoardIds([]);
+      setSelectedItemIds([]);
+      return;
+    }
+    setSelectedBoardIds(selectableBoardIds);
+    setSelectedItemIds(selectableItemIds);
+  };
+  const exitSelectMode = () => {
+    setSelectMode(false);
+    setSelectedBoardIds([]);
+    setSelectedItemIds([]);
+    setConfirmBulkDelete(false);
+  };
+  const runBulkAction = async (action: 'trash' | 'restore' | 'permanent_delete') => {
+    if (selectedCount === 0 || bulkBusy) return;
+    const callback =
+      action === 'trash'
+        ? onBulkTrash
+        : action === 'restore'
+          ? onBulkRestore
+          : onBulkPermanentDelete;
+    if (!callback) return;
+    setBulkBusy(true);
+    try {
+      await callback({ boardIds: selectedBoardIds, libraryItemIds: selectedItemIds });
+      exitSelectMode();
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
   const trashCount = (trash?.boards?.length ?? 0) + (trash?.library_items?.length ?? 0);
   const isViewingDetail = Boolean(activeBoard || activeItem || viewingFilesTree || viewingTrash);
   const docDirty = rawText !== savedRawText;
@@ -830,6 +945,7 @@ export function CollectionWorkspace({
                     onSelectBoard(null);
                     setSelectedItemId(null);
                     setViewingTrash(false);
+                    setFilesFocusTarget(null);
                     setViewingFilesTree(true);
                   }}
                   className="rounded-full px-3.5 py-1.5 text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors"
@@ -873,56 +989,114 @@ export function CollectionWorkspace({
                     </span>
                   ) : null}
                 </button>
-              </>
-            ) : viewingTrash ? (
-              trashCount > 0 && onEmptyTrash ? (
-                confirmEmptyTrash ? (
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setConfirmEmptyTrash(false)}
-                      className="rounded-full px-3 py-1.5 text-xs border-0 cursor-pointer"
-                      style={{
-                        background: 'var(--ailora-surface-subtle)',
-                        color: 'var(--ailora-text-secondary)',
-                      }}
-                    >
-                      {isEn ? 'Cancel' : '取消'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={trashBusyId === 'empty'}
-                      onClick={() => {
-                        setTrashBusyId('empty');
-                        void onEmptyTrash()
-                          .then(() => setConfirmEmptyTrash(false))
-                          .finally(() => setTrashBusyId(null));
-                      }}
-                      className="rounded-full px-3.5 py-1.5 text-xs font-medium border-0 cursor-pointer disabled:opacity-50"
-                      style={{
-                        background: 'var(--ailora-accent-danger)',
-                        color: '#ffffff',
-                      }}
-                    >
-                      {isEn ? 'Confirm Empty' : '确认清空'}
-                    </button>
-                  </div>
-                ) : (
+                {filteredBoards.length > 0 || filteredItems.length > 0 ? (
                   <button
                     type="button"
-                    onClick={() => setConfirmEmptyTrash(true)}
-                    className="rounded-full px-3.5 py-1.5 text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                    aria-pressed={selectMode}
+                    onClick={() => {
+                      if (selectMode) {
+                        exitSelectMode();
+                      } else {
+                        setSelectMode(true);
+                      }
+                    }}
+                    className="rounded-full px-3.5 py-1.5 text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                     style={{
-                      background: 'var(--ailora-surface-elevated)',
+                      background: selectMode
+                        ? 'var(--ailora-accent-seal)'
+                        : 'var(--ailora-surface-elevated)',
                       border: '1px solid var(--ailora-border-subtle)',
-                      color: 'var(--ailora-accent-danger)',
+                      color: selectMode
+                        ? 'var(--ailora-accent-seal-ink)'
+                        : 'var(--ailora-text-primary)',
                     }}
                   >
-                    <Trash2 size={13} aria-hidden="true" />
-                    <span>{copy.collectionEmptyTrashBtn}</span>
+                    <Check size={13} aria-hidden="true" />
+                    <span>
+                      {selectMode ? copy.collectionSelectDoneBtn : copy.collectionSelectBtn}
+                    </span>
                   </button>
-                )
-              ) : null
+                ) : null}
+              </>
+            ) : viewingTrash ? (
+              <>
+                {trashCount > 0 ? (
+                  <button
+                    type="button"
+                    aria-pressed={selectMode}
+                    onClick={() => {
+                      if (selectMode) {
+                        exitSelectMode();
+                      } else {
+                        setSelectMode(true);
+                      }
+                    }}
+                    className="rounded-full px-3.5 py-1.5 text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                    style={{
+                      background: selectMode
+                        ? 'var(--ailora-accent-seal)'
+                        : 'var(--ailora-surface-elevated)',
+                      border: '1px solid var(--ailora-border-subtle)',
+                      color: selectMode
+                        ? 'var(--ailora-accent-seal-ink)'
+                        : 'var(--ailora-text-primary)',
+                    }}
+                  >
+                    <Check size={13} aria-hidden="true" />
+                    <span>
+                      {selectMode ? copy.collectionSelectDoneBtn : copy.collectionSelectBtn}
+                    </span>
+                  </button>
+                ) : null}
+                {trashCount > 0 && onEmptyTrash ? (
+                  confirmEmptyTrash ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmEmptyTrash(false)}
+                        className="rounded-full px-3 py-1.5 text-xs border-0 cursor-pointer"
+                        style={{
+                          background: 'var(--ailora-surface-subtle)',
+                          color: 'var(--ailora-text-secondary)',
+                        }}
+                      >
+                        {isEn ? 'Cancel' : '取消'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={trashBusyId === 'empty'}
+                        onClick={() => {
+                          setTrashBusyId('empty');
+                          void onEmptyTrash()
+                            .then(() => setConfirmEmptyTrash(false))
+                            .finally(() => setTrashBusyId(null));
+                        }}
+                        className="rounded-full px-3.5 py-1.5 text-xs font-medium border-0 cursor-pointer disabled:opacity-50"
+                        style={{
+                          background: 'var(--ailora-accent-danger)',
+                          color: '#ffffff',
+                        }}
+                      >
+                        {isEn ? 'Confirm Empty' : '确认清空'}
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmEmptyTrash(true)}
+                      className="rounded-full px-3.5 py-1.5 text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                      style={{
+                        background: 'var(--ailora-surface-elevated)',
+                        border: '1px solid var(--ailora-border-subtle)',
+                        color: 'var(--ailora-accent-danger)',
+                      }}
+                    >
+                      <Trash2 size={13} aria-hidden="true" />
+                      <span>{copy.collectionEmptyTrashBtn}</span>
+                    </button>
+                  )
+                ) : null}
+              </>
             ) : activeBoard && activeBoardCfg ? (
               <>
                 {onEditAppInChat ? (
@@ -1318,6 +1492,128 @@ export function CollectionWorkspace({
           </div>
         </header>
 
+        {selectMode && (viewingTrash || !isViewingDetail) ? (
+          <div
+            className="rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+            style={{
+              background: 'var(--ailora-surface-paper)',
+              border: '1px solid var(--ailora-border-subtle)',
+            }}
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-bulk-action="select_all"
+                onClick={toggleSelectAll}
+                className="rounded-full px-3 py-1.5 text-xs border-0 cursor-pointer"
+                style={{
+                  background: 'var(--ailora-surface-elevated)',
+                  color: 'var(--ailora-text-primary)',
+                }}
+              >
+                {allVisibleSelected
+                  ? copy.collectionClearSelectionBtn
+                  : copy.collectionSelectAllBtn}
+              </button>
+              <span className="text-xs tabular-nums" style={{ color: 'var(--ailora-text-muted)' }}>
+                {copy.collectionSelectedPrefix} {selectedCount}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {confirmBulkDelete ? (
+                <>
+                  <span className="text-xs" style={{ color: 'var(--ailora-text-secondary)' }}>
+                    {copy.collectionBulkConfirmDeleteHint}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={bulkBusy}
+                    onClick={() => setConfirmBulkDelete(false)}
+                    className="rounded-full px-3 py-1.5 text-xs border-0 cursor-pointer disabled:opacity-50"
+                    style={{
+                      background: 'var(--ailora-surface-subtle)',
+                      color: 'var(--ailora-text-secondary)',
+                    }}
+                  >
+                    {copy.collectionBulkCancelBtn}
+                  </button>
+                  <button
+                    type="button"
+                    data-bulk-action="confirm_delete"
+                    disabled={bulkBusy || selectedCount === 0}
+                    onClick={() => void runBulkAction('permanent_delete')}
+                    className="rounded-full px-3.5 py-1.5 text-xs font-medium border-0 cursor-pointer disabled:opacity-50"
+                    style={{
+                      background: 'var(--ailora-accent-danger)',
+                      color: '#ffffff',
+                    }}
+                  >
+                    {copy.collectionBulkConfirmDeleteBtn}
+                  </button>
+                </>
+              ) : viewingTrash ? (
+                <>
+                  <button
+                    type="button"
+                    data-bulk-action="restore"
+                    disabled={bulkBusy || selectedCount === 0 || !onBulkRestore}
+                    onClick={() => void runBulkAction('restore')}
+                    className="rounded-full px-3.5 py-1.5 text-xs font-medium inline-flex items-center gap-1 border-0 cursor-pointer disabled:opacity-50"
+                    style={{
+                      background: 'var(--ailora-surface-elevated)',
+                      color: 'var(--ailora-text-primary)',
+                    }}
+                  >
+                    <RotateCcw size={12} aria-hidden="true" />
+                    <span>{copy.collectionBulkRestoreBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-bulk-action="permanent_delete"
+                    disabled={bulkBusy || selectedCount === 0 || !onBulkPermanentDelete}
+                    onClick={() => setConfirmBulkDelete(true)}
+                    className="rounded-full px-3 py-1.5 text-xs border-0 cursor-pointer disabled:opacity-50"
+                    style={{
+                      background: 'transparent',
+                      color: 'var(--ailora-accent-danger)',
+                    }}
+                  >
+                    {copy.collectionBulkDeleteForeverBtn}
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  data-bulk-action="trash"
+                  disabled={bulkBusy || selectedCount === 0 || !onBulkTrash}
+                  onClick={() => void runBulkAction('trash')}
+                  className="rounded-full px-3.5 py-1.5 text-xs font-medium inline-flex items-center gap-1 border-0 cursor-pointer disabled:opacity-50"
+                  style={{
+                    background: 'var(--ailora-surface-subtle)',
+                    color: 'var(--ailora-text-primary)',
+                  }}
+                >
+                  <Trash2 size={12} aria-hidden="true" />
+                  <span>{copy.collectionBulkTrashBtn}</span>
+                </button>
+              )}
+              {!confirmBulkDelete ? (
+                <button
+                  type="button"
+                  onClick={exitSelectMode}
+                  className="rounded-full px-3 py-1.5 text-xs border-0 cursor-pointer"
+                  style={{
+                    background: 'transparent',
+                    color: 'var(--ailora-text-muted)',
+                  }}
+                >
+                  {copy.collectionBulkCancelBtn}
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
         {/* Recycle Bin (30-day retention) */}
         {viewingTrash ? (
           trashCount === 0 ? (
@@ -1338,38 +1634,73 @@ export function CollectionWorkspace({
                   ? `${tb.days_remaining}d left`
                   : `保留 ${tb.days_remaining} 天`;
                 const busy = trashBusyId === tb.id;
+                const selected = selectedBoardIds.includes(tb.id);
                 return (
                   <div
                     key={tb.id}
                     className="rounded-2xl p-4 space-y-3"
+                    onClick={() => {
+                      if (selectMode) toggleBoardSelected(tb.id);
+                    }}
                     style={{
                       background: 'var(--ailora-surface-paper)',
-                      border: '1px solid var(--ailora-border-subtle)',
+                      border: selected
+                        ? '1px solid var(--ailora-accent-seal)'
+                        : '1px solid var(--ailora-border-subtle)',
+                      cursor: selectMode ? 'pointer' : undefined,
                     }}
                   >
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="ailora-serif text-sm font-medium truncate">
-                          {tb.title}
-                        </span>
-                        <span
-                          className="rounded-full px-2 py-0.5 text-[10px] shrink-0"
+                    <div className="flex items-start gap-2.5">
+                      {selectMode ? (
+                        <button
+                          type="button"
+                          aria-label={copy.collectionSelectedPrefix}
+                          aria-pressed={selected}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleBoardSelected(tb.id);
+                          }}
+                          className="mt-0.5 w-5 h-5 rounded-md shrink-0 flex items-center justify-center cursor-pointer"
                           style={{
-                            background: 'var(--ailora-surface-subtle)',
-                            color: 'var(--ailora-accent-seal)',
+                            background: selected
+                              ? 'var(--ailora-accent-seal)'
+                              : 'var(--ailora-surface-elevated)',
+                            border: selected
+                              ? '1px solid var(--ailora-accent-seal)'
+                              : '1px solid var(--ailora-border-strong)',
+                            color: 'var(--ailora-accent-seal-ink)',
                           }}
                         >
-                          {isEn ? 'App' : '应用'}
-                        </span>
-                      </div>
-                      <div
-                        className="text-[11px] tabular-nums"
-                        style={{ color: 'var(--ailora-text-muted)' }}
-                      >
-                        {daysText} · {formatDeskDate(tb.deleted_at, locale, timezone)}
+                          {selected ? <Check size={12} aria-hidden="true" /> : null}
+                        </button>
+                      ) : null}
+                      <div className="space-y-1 min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="ailora-serif text-sm font-medium truncate">
+                            {tb.title}
+                          </span>
+                          <span
+                            className="rounded-full px-2 py-0.5 text-[10px] shrink-0"
+                            style={{
+                              background: 'var(--ailora-surface-subtle)',
+                              color: 'var(--ailora-accent-seal)',
+                            }}
+                          >
+                            {isEn ? 'App' : '应用'}
+                          </span>
+                        </div>
+                        <div
+                          className="text-[11px] tabular-nums"
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                        >
+                          {daysText} · {formatDeskDate(tb.deleted_at, locale, timezone)}
+                        </div>
                       </div>
                     </div>
-                    <div className="flex items-center justify-between gap-2 pt-1">
+                    <div
+                      className="flex items-center justify-between gap-2 pt-1"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       <button
                         type="button"
                         disabled={busy || !onRestoreBoard}
@@ -1413,38 +1744,73 @@ export function CollectionWorkspace({
                   ? `${ti.days_remaining}d left`
                   : `保留 ${ti.days_remaining} 天`;
                 const busy = trashBusyId === ti.id;
+                const selected = selectedItemIds.includes(ti.id);
                 return (
                   <div
                     key={ti.id}
                     className="rounded-2xl p-4 space-y-3"
+                    onClick={() => {
+                      if (selectMode) toggleItemSelected(ti.id);
+                    }}
                     style={{
                       background: 'var(--ailora-surface-paper)',
-                      border: '1px solid var(--ailora-border-subtle)',
+                      border: selected
+                        ? '1px solid var(--ailora-accent-seal)'
+                        : '1px solid var(--ailora-border-subtle)',
+                      cursor: selectMode ? 'pointer' : undefined,
                     }}
                   >
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="ailora-serif text-sm font-medium truncate">
-                          {formatDisplayTitle(ti.title, isEn, ti.mime_type)}
-                        </span>
-                        <span
-                          className="rounded-full px-2 py-0.5 text-[10px] shrink-0"
+                    <div className="flex items-start gap-2.5">
+                      {selectMode ? (
+                        <button
+                          type="button"
+                          aria-label={copy.collectionSelectedPrefix}
+                          aria-pressed={selected}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleItemSelected(ti.id);
+                          }}
+                          className="mt-0.5 w-5 h-5 rounded-md shrink-0 flex items-center justify-center cursor-pointer"
                           style={{
-                            background: 'var(--ailora-surface-subtle)',
-                            color: 'var(--ailora-text-secondary)',
+                            background: selected
+                              ? 'var(--ailora-accent-seal)'
+                              : 'var(--ailora-surface-elevated)',
+                            border: selected
+                              ? '1px solid var(--ailora-accent-seal)'
+                              : '1px solid var(--ailora-border-strong)',
+                            color: 'var(--ailora-accent-seal-ink)',
                           }}
                         >
-                          {formatBytesHuman(ti.bytes)}
-                        </span>
-                      </div>
-                      <div
-                        className="text-[11px] tabular-nums"
-                        style={{ color: 'var(--ailora-text-muted)' }}
-                      >
-                        {daysText} · {formatDeskDate(ti.deleted_at, locale, timezone)}
+                          {selected ? <Check size={12} aria-hidden="true" /> : null}
+                        </button>
+                      ) : null}
+                      <div className="space-y-1 min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="ailora-serif text-sm font-medium truncate">
+                            {formatDisplayTitle(ti.title, isEn, ti.mime_type)}
+                          </span>
+                          <span
+                            className="rounded-full px-2 py-0.5 text-[10px] shrink-0"
+                            style={{
+                              background: 'var(--ailora-surface-subtle)',
+                              color: 'var(--ailora-text-secondary)',
+                            }}
+                          >
+                            {formatBytesHuman(ti.bytes)}
+                          </span>
+                        </div>
+                        <div
+                          className="text-[11px] tabular-nums"
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                        >
+                          {daysText} · {formatDeskDate(ti.deleted_at, locale, timezone)}
+                        </div>
                       </div>
                     </div>
-                    <div className="flex items-center justify-between gap-2 pt-1">
+                    <div
+                      className="flex items-center justify-between gap-2 pt-1"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       <button
                         type="button"
                         disabled={busy || !onRestoreLibraryItem}
@@ -1487,7 +1853,7 @@ export function CollectionWorkspace({
             </div>
           )
         ) : viewingFilesTree ? (
-          <DeviceFileTree copy={copy} onCiteFile={onCiteToChat} />
+          <DeviceFileTree copy={copy} onCiteFile={onCiteToChat} focusTarget={filesFocusTarget} />
         ) : activeBoard && activeBoardCfg ? (
           /* Sandboxed App Fullscreen / Split-Docked Viewer */
           <iframe
@@ -2325,6 +2691,7 @@ export function CollectionWorkspace({
                     const isPinned = board.pinned_to_rail === 1 && !board.archived_to_home_at;
                     const isRenaming = renamingBoardId === board.id;
                     const CardBoardIcon = resolveCollectionBoardIcon(board.title);
+                    const selected = selectedBoardIds.includes(board.id);
 
                     return (
                       <div
@@ -2334,9 +2701,15 @@ export function CollectionWorkspace({
                             ? 'group rounded-2xl p-4 flex flex-col justify-between gap-3 transition-all duration-150 hover:-translate-y-0.5 hover:shadow-[0_8px_24px_rgba(38,34,29,0.06)]'
                             : 'group rounded-2xl px-4 py-3 flex items-center justify-between gap-3 transition-colors'
                         }
+                        onClick={() => {
+                          if (selectMode) toggleBoardSelected(board.id);
+                        }}
                         style={{
                           background: 'var(--ailora-surface-paper)',
-                          border: '1px solid var(--ailora-border-subtle)',
+                          border: selected
+                            ? '1px solid var(--ailora-accent-seal)'
+                            : '1px solid var(--ailora-border-subtle)',
+                          cursor: selectMode ? 'pointer' : undefined,
                         }}
                       >
                         {isRenaming ? (
@@ -2363,7 +2736,14 @@ export function CollectionWorkspace({
                         ) : (
                           <button
                             type="button"
-                            onClick={() => onSelectBoard(board.id)}
+                            onClick={(e) => {
+                              if (selectMode) {
+                                e.stopPropagation();
+                                toggleBoardSelected(board.id);
+                              } else {
+                                onSelectBoard(board.id);
+                              }
+                            }}
                             className={
                               viewMode === 'grid'
                                 ? 'text-left border-0 bg-transparent p-0 cursor-pointer flex items-start gap-3 min-w-0'
@@ -2409,69 +2789,111 @@ export function CollectionWorkspace({
                           </button>
                         )}
 
-                        <div className="collection-card-actions flex items-center justify-between pt-0.5 shrink-0 gap-1">
-                          <div className="flex items-center gap-0.5">
-                            <button
-                              type="button"
-                              aria-label={isPinned ? copy.moveToCollection : copy.pinToRibbon}
-                              data-tooltip={isPinned ? copy.moveToCollection : copy.pinToRibbon}
-                              onClick={() =>
-                                void onPatchBoard(board.id, {
-                                  pinned_to_rail: !isPinned,
-                                  archived_to_home_at: isPinned ? new Date().toISOString() : null,
-                                })
-                              }
-                              className="icon-btn min-w-[28px] min-h-[28px]"
-                            >
-                              {isPinned ? (
-                                <PinOff size={13} aria-hidden="true" />
-                              ) : (
-                                <Pin size={13} aria-hidden="true" />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={copy.branchRename}
-                              data-tooltip={copy.branchRename}
-                              onClick={() => {
-                                setRenamingBoardId(board.id);
-                                setRenameBoardTitle(board.title);
+                        {selectMode ? (
+                          <div
+                            className="flex items-center justify-between gap-2 pt-0.5 shrink-0"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <span
+                              className="text-[11px]"
+                              style={{
+                                color: selected
+                                  ? 'var(--ailora-accent-seal)'
+                                  : 'var(--ailora-text-muted)',
                               }}
-                              className="icon-btn min-w-[28px] min-h-[28px]"
                             >
-                              <Pencil size={13} aria-hidden="true" />
-                            </button>
+                              {selected
+                                ? isEn
+                                  ? 'Selected'
+                                  : '已选中'
+                                : isEn
+                                  ? 'Tap to select'
+                                  : '点击选择'}
+                            </span>
                             <button
                               type="button"
-                              disabled={bIdx === 0}
-                              aria-label={isEn ? 'Move earlier' : '前移'}
-                              data-tooltip={isEn ? 'Move earlier' : '前移'}
-                              onClick={() => void handleMoveBoard(board.id, -1)}
-                              className="icon-btn min-w-[28px] min-h-[28px] disabled:opacity-35"
+                              aria-label={copy.collectionSelectedPrefix}
+                              aria-pressed={selected}
+                              onClick={() => toggleBoardSelected(board.id)}
+                              className="w-5 h-5 rounded-md flex items-center justify-center cursor-pointer"
+                              style={{
+                                background: selected
+                                  ? 'var(--ailora-accent-seal)'
+                                  : 'var(--ailora-surface-elevated)',
+                                border: selected
+                                  ? '1px solid var(--ailora-accent-seal)'
+                                  : '1px solid var(--ailora-border-strong)',
+                                color: 'var(--ailora-accent-seal-ink)',
+                              }}
                             >
-                              <ArrowUp size={13} aria-hidden="true" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={bIdx === filteredBoards.length - 1}
-                              aria-label={isEn ? 'Move later' : '后移'}
-                              data-tooltip={isEn ? 'Move later' : '后移'}
-                              onClick={() => void handleMoveBoard(board.id, 1)}
-                              className="icon-btn min-w-[28px] min-h-[28px] disabled:opacity-35"
-                            >
-                              <ArrowDown size={13} aria-hidden="true" />
+                              {selected ? <Check size={12} aria-hidden="true" /> : null}
                             </button>
                           </div>
-                          <button
-                            type="button"
-                            aria-label={copy.branchDelete}
-                            data-tooltip={copy.branchDelete}
-                            onClick={() => void onDeleteBoard(board.id)}
-                            className="icon-btn min-w-[28px] min-h-[28px]"
-                          >
-                            <Trash2 size={13} aria-hidden="true" />
-                          </button>
-                        </div>
+                        ) : (
+                          <div className="collection-card-actions flex items-center justify-between pt-0.5 shrink-0 gap-1">
+                            <div className="flex items-center gap-0.5">
+                              <button
+                                type="button"
+                                aria-label={isPinned ? copy.moveToCollection : copy.pinToRibbon}
+                                data-tooltip={isPinned ? copy.moveToCollection : copy.pinToRibbon}
+                                onClick={() =>
+                                  void onPatchBoard(board.id, {
+                                    pinned_to_rail: !isPinned,
+                                    archived_to_home_at: isPinned ? new Date().toISOString() : null,
+                                  })
+                                }
+                                className="icon-btn min-w-[28px] min-h-[28px]"
+                              >
+                                {isPinned ? (
+                                  <PinOff size={13} aria-hidden="true" />
+                                ) : (
+                                  <Pin size={13} aria-hidden="true" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={copy.branchRename}
+                                data-tooltip={copy.branchRename}
+                                onClick={() => {
+                                  setRenamingBoardId(board.id);
+                                  setRenameBoardTitle(board.title);
+                                }}
+                                className="icon-btn min-w-[28px] min-h-[28px]"
+                              >
+                                <Pencil size={13} aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={bIdx === 0}
+                                aria-label={isEn ? 'Move earlier' : '前移'}
+                                data-tooltip={isEn ? 'Move earlier' : '前移'}
+                                onClick={() => void handleMoveBoard(board.id, -1)}
+                                className="icon-btn min-w-[28px] min-h-[28px] disabled:opacity-35"
+                              >
+                                <ArrowUp size={13} aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={bIdx === filteredBoards.length - 1}
+                                aria-label={isEn ? 'Move later' : '后移'}
+                                data-tooltip={isEn ? 'Move later' : '后移'}
+                                onClick={() => void handleMoveBoard(board.id, 1)}
+                                className="icon-btn min-w-[28px] min-h-[28px] disabled:opacity-35"
+                              >
+                                <ArrowDown size={13} aria-hidden="true" />
+                              </button>
+                            </div>
+                            <button
+                              type="button"
+                              aria-label={copy.branchDelete}
+                              data-tooltip={copy.branchDelete}
+                              onClick={() => void onDeleteBoard(board.id)}
+                              className="icon-btn min-w-[28px] min-h-[28px]"
+                            >
+                              <Trash2 size={13} aria-hidden="true" />
+                            </button>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -2522,6 +2944,7 @@ export function CollectionWorkspace({
                                   ? Presentation
                                   : FileText;
 
+                  const selected = selectedItemIds.includes(item.id);
                   return (
                     <div
                       key={item.id}
@@ -2531,14 +2954,27 @@ export function CollectionWorkspace({
                           ? 'collection-card group rounded-2xl p-3.5 flex flex-col justify-between gap-2.5 transition-all duration-150 hover:-translate-y-0.5 hover:shadow-[0_8px_24px_rgba(38,34,29,0.06)]'
                           : 'collection-card group rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3 transition-colors'
                       }
+                      onClick={() => {
+                        if (selectMode) toggleItemSelected(item.id);
+                      }}
                       style={{
                         background: 'var(--ailora-surface-paper)',
-                        border: '1px solid var(--ailora-border-subtle)',
+                        border: selected
+                          ? '1px solid var(--ailora-accent-seal)'
+                          : '1px solid var(--ailora-border-subtle)',
+                        cursor: selectMode ? 'pointer' : undefined,
                       }}
                     >
                       <button
                         type="button"
-                        onClick={() => setSelectedItemId(item.id)}
+                        onClick={(e) => {
+                          if (selectMode) {
+                            e.stopPropagation();
+                            toggleItemSelected(item.id);
+                          } else {
+                            setSelectedItemId(item.id);
+                          }
+                        }}
                         title={item.title}
                         className={
                           viewMode === 'grid'
@@ -2617,62 +3053,104 @@ export function CollectionWorkspace({
                         </div>
                       </button>
 
-                      <div className="flex items-center justify-between gap-2 text-[11px] shrink-0">
-                        {viewMode === 'grid' ? (
+                      {selectMode ? (
+                        <div
+                          className="flex items-center justify-between gap-2 shrink-0"
+                          onClick={(e) => e.stopPropagation()}
+                        >
                           <span
-                            className="flex items-center gap-1.5 truncate"
-                            style={{ color: 'var(--ailora-text-muted)' }}
+                            className="text-[11px]"
+                            style={{
+                              color: selected
+                                ? 'var(--ailora-accent-seal)'
+                                : 'var(--ailora-text-muted)',
+                            }}
                           >
-                            {fromChat ? (
-                              <span
-                                className="rounded-full px-1.5 py-0.5 text-[10px]"
-                                style={{
-                                  background: 'var(--ailora-surface-subtle)',
-                                  color: 'var(--ailora-text-secondary)',
-                                }}
-                              >
-                                {isEn ? 'From chat' : '来自对话'}
-                              </span>
-                            ) : kind === 'html' ? (
-                              <span
-                                className="rounded-full px-1.5 py-0.5 text-[10px]"
-                                style={{
-                                  background: 'var(--ailora-surface-subtle)',
-                                  color: 'var(--ailora-accent-seal)',
-                                }}
-                              >
-                                {isEn ? 'Web App' : '网页应用'}
-                              </span>
-                            ) : null}
-                            <span>{formatBytesHuman(item.bytes)}</span>
-                            <span>·</span>
-                            <span>{formatDeskDate(item.created_at, locale, timezone)}</span>
+                            {selected
+                              ? isEn
+                                ? 'Selected'
+                                : '已选中'
+                              : isEn
+                                ? 'Tap to select'
+                                : '点击选择'}
                           </span>
-                        ) : null}
-
-                        <div className="collection-card-actions flex items-center gap-0.5">
-                          {kind === 'html' && onPromoteLibraryToBoard ? (
-                            <button
-                              type="button"
-                              aria-label={copy.pinToRibbon}
-                              data-tooltip={copy.pinToRibbon}
-                              onClick={() => void onPromoteLibraryToBoard(item.id)}
-                              className="icon-btn min-w-[28px] min-h-[28px]"
-                            >
-                              <Pin size={13} aria-hidden="true" />
-                            </button>
-                          ) : null}
                           <button
                             type="button"
-                            aria-label={copy.branchDelete}
-                            data-tooltip={copy.branchDelete}
-                            onClick={() => void onDeleteLibraryItem(item.id)}
-                            className="icon-btn min-w-[28px] min-h-[28px]"
+                            aria-label={copy.collectionSelectedPrefix}
+                            aria-pressed={selected}
+                            onClick={() => toggleItemSelected(item.id)}
+                            className="w-5 h-5 rounded-md flex items-center justify-center cursor-pointer"
+                            style={{
+                              background: selected
+                                ? 'var(--ailora-accent-seal)'
+                                : 'var(--ailora-surface-elevated)',
+                              border: selected
+                                ? '1px solid var(--ailora-accent-seal)'
+                                : '1px solid var(--ailora-border-strong)',
+                              color: 'var(--ailora-accent-seal-ink)',
+                            }}
                           >
-                            <Trash2 size={13} aria-hidden="true" />
+                            {selected ? <Check size={12} aria-hidden="true" /> : null}
                           </button>
                         </div>
-                      </div>
+                      ) : (
+                        <div className="flex items-center justify-between gap-2 text-[11px] shrink-0">
+                          {viewMode === 'grid' ? (
+                            <span
+                              className="flex items-center gap-1.5 truncate"
+                              style={{ color: 'var(--ailora-text-muted)' }}
+                            >
+                              {fromChat ? (
+                                <span
+                                  className="rounded-full px-1.5 py-0.5 text-[10px]"
+                                  style={{
+                                    background: 'var(--ailora-surface-subtle)',
+                                    color: 'var(--ailora-text-secondary)',
+                                  }}
+                                >
+                                  {isEn ? 'From chat' : '来自对话'}
+                                </span>
+                              ) : kind === 'html' ? (
+                                <span
+                                  className="rounded-full px-1.5 py-0.5 text-[10px]"
+                                  style={{
+                                    background: 'var(--ailora-surface-subtle)',
+                                    color: 'var(--ailora-accent-seal)',
+                                  }}
+                                >
+                                  {isEn ? 'Web App' : '网页应用'}
+                                </span>
+                              ) : null}
+                              <span>{formatBytesHuman(item.bytes)}</span>
+                              <span>·</span>
+                              <span>{formatDeskDate(item.created_at, locale, timezone)}</span>
+                            </span>
+                          ) : null}
+
+                          <div className="collection-card-actions flex items-center gap-0.5">
+                            {kind === 'html' && onPromoteLibraryToBoard ? (
+                              <button
+                                type="button"
+                                aria-label={copy.pinToRibbon}
+                                data-tooltip={copy.pinToRibbon}
+                                onClick={() => void onPromoteLibraryToBoard(item.id)}
+                                className="icon-btn min-w-[28px] min-h-[28px]"
+                              >
+                                <Pin size={13} aria-hidden="true" />
+                              </button>
+                            ) : null}
+                            <button
+                              type="button"
+                              aria-label={copy.branchDelete}
+                              data-tooltip={copy.branchDelete}
+                              onClick={() => void onDeleteLibraryItem(item.id)}
+                              className="icon-btn min-w-[28px] min-h-[28px]"
+                            >
+                              <Trash2 size={13} aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}

@@ -102,6 +102,8 @@ import {
 import { createAiloraLogger } from './logger.js';
 import {
   buildRangedFileResponse,
+  guessMimeType,
+  isBlockedFsPath,
   listSafeDirectory,
   readSafeFilePreview,
   resolveSafeDataPath,
@@ -110,6 +112,7 @@ import {
 } from './library-fs.js';
 import { buildOfficeOrTextPreview } from './office-preview.js';
 import type { DualModeTurnRouter } from './router.js';
+import type { RunControlFn } from './tools.js';
 import type { RealtimeWsHub, WsSendSink } from './ws-hub.js';
 
 export const SESSION_COOKIE_NAME = 'ailora_session';
@@ -184,6 +187,7 @@ export interface CreateInteractionAppDeps {
       }>)
     | undefined;
   readonly onRunSpawned?: (() => void) | undefined;
+  readonly runControl?: RunControlFn | undefined;
   readonly onApprovalDecided?: ((approval: { readonly status: string }) => void) | undefined;
 }
 
@@ -476,6 +480,17 @@ const RollbackBodySchema = z
     reason: z.string().max(240).optional(),
   })
   .strict();
+
+const LibraryBulkBodySchema = z
+  .object({
+    action: z.enum(['trash', 'restore', 'permanent_delete']),
+    board_ids: z.array(z.string().min(1).max(128)).max(100).optional(),
+    library_item_ids: z.array(z.string().min(1).max(128)).max(100).optional(),
+  })
+  .strict()
+  .refine((val) => (val.board_ids?.length ?? 0) + (val.library_item_ids?.length ?? 0) > 0, {
+    message: 'Select at least one Collection item or app',
+  });
 
 async function parseJsonRequest<S extends z.ZodTypeAny>(
   c: { req: { text(): Promise<string> } },
@@ -2258,6 +2273,59 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     return c.json(stopped);
   });
 
+  app.post('/api/runs/:id/pause', async (c) => {
+    const id = c.req.param('id');
+    const run = deps.runStore.requireRun(id);
+    if (run.status === 'paused') {
+      return c.json({ ok: true, run });
+    }
+    if (run.status !== 'running' && run.status !== 'queued') {
+      throw new AiloraError('ERR_CONFLICT', `Run "${id}" is ${run.status} and cannot be paused`);
+    }
+    if (deps.runControl) {
+      const res = await deps.runControl({ runId: id, action: 'pause' });
+      if (!res.ok) {
+        throw new AiloraError('ERR_CONFLICT', res.error ?? `Failed to pause run "${id}"`);
+      }
+    } else if (run.status === 'queued') {
+      deps.runStore.transitionRun(id, 'paused', {
+        reason: 'user_paused',
+        nextStep: 'resume_worker',
+        checkpointState: { paused_reason: 'user_paused', paused_at: new Date().toISOString() },
+      });
+    } else {
+      throw new AiloraError('ERR_CONFLICT', 'Run control service is unavailable');
+    }
+    deps.wsHub.flushPendingEvents();
+    return c.json({ ok: true, run: deps.runStore.requireRun(id) });
+  });
+
+  app.post('/api/runs/:id/resume', async (c) => {
+    const id = c.req.param('id');
+    const run = deps.runStore.requireRun(id);
+    if (run.status === 'running' || run.status === 'queued') {
+      return c.json({ ok: true, run });
+    }
+    if (run.status !== 'paused') {
+      throw new AiloraError('ERR_CONFLICT', `Run "${id}" is ${run.status} and cannot be resumed`);
+    }
+    if (deps.runControl) {
+      const res = await deps.runControl({ runId: id, action: 'resume' });
+      if (!res.ok) {
+        throw new AiloraError('ERR_CONFLICT', res.error ?? `Failed to resume run "${id}"`);
+      }
+    } else {
+      deps.runStore.transitionRun(id, 'running', {
+        reason: 'user_resumed',
+        leaseOwner: 'resume_pending',
+        leaseExpiresAt: new Date(Date.now() + 120_000).toISOString(),
+      });
+    }
+    deps.wsHub.flushPendingEvents();
+    deps.onRunSpawned?.();
+    return c.json({ ok: true, run: deps.runStore.requireRun(id) });
+  });
+
   app.post('/api/runs/:id/steer', async (c) => {
     const run = deps.runStore.requireRun(c.req.param('id'));
     const body = await parseJsonRequest(
@@ -2759,6 +2827,264 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     });
   });
 
+  app.post('/api/library/bulk', async (c) => {
+    const body = await parseJsonRequest(c, LibraryBulkBodySchema);
+    const nowIso = new Date().toISOString();
+    const boardIds = Array.from(new Set(body.board_ids ?? []));
+    const itemIds = Array.from(new Set(body.library_item_ids ?? []));
+    const boardResults: Array<{ id: string; ok: boolean; error?: string }> = [];
+    const itemResults: Array<{ id: string; ok: boolean; error?: string }> = [];
+    const purgePaths = new Set<string>();
+
+    withImmediateTx(deps.db, () => {
+      if (body.action === 'trash') {
+        for (const id of boardIds) {
+          const row = deps.db
+            .prepare('SELECT id, entry_library_item_id, deleted_at FROM boards WHERE id = ?')
+            .get(id) as
+            | { id: string; entry_library_item_id: string | null; deleted_at: string | null }
+            | undefined;
+          if (!row || row.deleted_at !== null) {
+            boardResults.push({ id, ok: false, error: 'Board not found or already in Trash' });
+            continue;
+          }
+          deps.db
+            .prepare('UPDATE boards SET deleted_at = ?, updated_at = ? WHERE id = ?')
+            .run(nowIso, nowIso, id);
+          const linkedRows = deps.db
+            .prepare(
+              `SELECT id FROM library_items
+               WHERE deleted_at IS NULL AND (id = ? OR storage_path = ?)`,
+            )
+            .all(row.entry_library_item_id ?? '', `library/${id}.html`) as Array<{ id: string }>;
+          for (const libRow of linkedRows) {
+            deps.db
+              .prepare(
+                'UPDATE library_items SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL',
+              )
+              .run(nowIso, libRow.id);
+            appendEventLog(deps.db, {
+              eventType: 'library.updated',
+              entityType: 'library_item',
+              entityId: libRow.id,
+              payload: { id: libRow.id },
+              isTombstone: true,
+              createdAt: nowIso,
+            });
+          }
+          appendEventLog(deps.db, {
+            eventType: 'board.updated',
+            entityType: 'board',
+            entityId: id,
+            payload: { board_id: id, bulk: true },
+            isTombstone: true,
+            createdAt: nowIso,
+          });
+          boardResults.push({ id, ok: true });
+        }
+        for (const id of itemIds) {
+          const row = deps.db
+            .prepare('SELECT id, deleted_at FROM library_items WHERE id = ?')
+            .get(id) as { id: string; deleted_at: string | null } | undefined;
+          if (!row || row.deleted_at !== null) {
+            itemResults.push({ id, ok: false, error: 'Item not found or already in Trash' });
+            continue;
+          }
+          deps.db
+            .prepare('UPDATE library_items SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL')
+            .run(nowIso, id);
+          const linkedBoards = deps.db
+            .prepare('SELECT id FROM boards WHERE entry_library_item_id = ? AND deleted_at IS NULL')
+            .all(id) as Array<{ id: string }>;
+          for (const brd of linkedBoards) {
+            deps.db
+              .prepare('UPDATE boards SET deleted_at = ?, updated_at = ? WHERE id = ?')
+              .run(nowIso, nowIso, brd.id);
+            appendEventLog(deps.db, {
+              eventType: 'board.updated',
+              entityType: 'board',
+              entityId: brd.id,
+              payload: { board_id: brd.id, bulk: true },
+              isTombstone: true,
+              createdAt: nowIso,
+            });
+          }
+          appendEventLog(deps.db, {
+            eventType: 'library.updated',
+            entityType: 'library_item',
+            entityId: id,
+            payload: { id, bulk: true },
+            isTombstone: true,
+            createdAt: nowIso,
+          });
+          itemResults.push({ id, ok: true });
+        }
+      } else if (body.action === 'restore') {
+        for (const id of boardIds) {
+          const row = deps.db
+            .prepare('SELECT id, entry_library_item_id FROM boards WHERE id = ?')
+            .get(id) as { id: string; entry_library_item_id: string | null } | undefined;
+          if (!row) {
+            boardResults.push({ id, ok: false, error: 'Board not found' });
+            continue;
+          }
+          deps.db
+            .prepare('UPDATE boards SET deleted_at = NULL, updated_at = ? WHERE id = ?')
+            .run(nowIso, id);
+          const linkedRows = deps.db
+            .prepare(
+              `SELECT id FROM library_items
+               WHERE deleted_at IS NOT NULL AND (id = ? OR storage_path = ?)`,
+            )
+            .all(row.entry_library_item_id ?? '', `library/${id}.html`) as Array<{ id: string }>;
+          for (const libRow of linkedRows) {
+            deps.db
+              .prepare('UPDATE library_items SET deleted_at = NULL WHERE id = ?')
+              .run(libRow.id);
+            appendEventLog(deps.db, {
+              eventType: 'library.updated',
+              entityType: 'library_item',
+              entityId: libRow.id,
+              payload: { id: libRow.id, restored: true },
+              createdAt: nowIso,
+            });
+          }
+          appendEventLog(deps.db, {
+            eventType: 'board.updated',
+            entityType: 'board',
+            entityId: id,
+            payload: { board_id: id, restored: true, bulk: true },
+            createdAt: nowIso,
+          });
+          boardResults.push({ id, ok: true });
+        }
+        for (const id of itemIds) {
+          const row = deps.db.prepare('SELECT id FROM library_items WHERE id = ?').get(id) as
+            { id: string } | undefined;
+          if (!row) {
+            itemResults.push({ id, ok: false, error: 'Item not found' });
+            continue;
+          }
+          deps.db.prepare('UPDATE library_items SET deleted_at = NULL WHERE id = ?').run(id);
+          const linkedBoards = deps.db
+            .prepare(
+              'SELECT id FROM boards WHERE entry_library_item_id = ? AND deleted_at IS NOT NULL',
+            )
+            .all(id) as Array<{ id: string }>;
+          for (const brd of linkedBoards) {
+            deps.db
+              .prepare('UPDATE boards SET deleted_at = NULL, updated_at = ? WHERE id = ?')
+              .run(nowIso, brd.id);
+            appendEventLog(deps.db, {
+              eventType: 'board.updated',
+              entityType: 'board',
+              entityId: brd.id,
+              payload: { board_id: brd.id, restored: true },
+              createdAt: nowIso,
+            });
+          }
+          appendEventLog(deps.db, {
+            eventType: 'library.updated',
+            entityType: 'library_item',
+            entityId: id,
+            payload: { id, restored: true },
+            createdAt: nowIso,
+          });
+          itemResults.push({ id, ok: true });
+        }
+      } else {
+        for (const id of boardIds) {
+          const row = deps.db
+            .prepare('SELECT id, entry_library_item_id FROM boards WHERE id = ?')
+            .get(id) as { id: string; entry_library_item_id: string | null } | undefined;
+          if (!row) {
+            boardResults.push({ id, ok: false, error: 'Board not found' });
+            continue;
+          }
+          const linkedRows = deps.db
+            .prepare(
+              `SELECT id, storage_path FROM library_items
+               WHERE id = ? OR storage_path = ?`,
+            )
+            .all(row.entry_library_item_id ?? '', `library/${id}.html`) as Array<{
+            id: string;
+            storage_path: string;
+          }>;
+          deps.db.prepare('DELETE FROM boards WHERE id = ?').run(id);
+          for (const libRow of linkedRows) {
+            const del = deps.db.prepare('DELETE FROM library_items WHERE id = ?').run(libRow.id);
+            if (del.changes > 0) {
+              if (libRow.storage_path) purgePaths.add(libRow.storage_path);
+              appendEventLog(deps.db, {
+                eventType: 'library.updated',
+                entityType: 'library_item',
+                entityId: libRow.id,
+                payload: { id: libRow.id, permanent: true },
+                isTombstone: true,
+                createdAt: nowIso,
+              });
+            }
+          }
+          appendEventLog(deps.db, {
+            eventType: 'board.updated',
+            entityType: 'board',
+            entityId: id,
+            payload: { board_id: id, permanent: true },
+            isTombstone: true,
+            createdAt: nowIso,
+          });
+          boardResults.push({ id, ok: true });
+        }
+        for (const id of itemIds) {
+          const existing = deps.db
+            .prepare('SELECT id, storage_path FROM library_items WHERE id = ?')
+            .get(id) as { id: string; storage_path: string } | undefined;
+          if (!existing) {
+            itemResults.push({ id, ok: false, error: 'Item not found' });
+            continue;
+          }
+          deps.db.prepare('DELETE FROM boards WHERE entry_library_item_id = ?').run(id);
+          deps.db.prepare('DELETE FROM library_items WHERE id = ?').run(id);
+          if (existing.storage_path) purgePaths.add(existing.storage_path);
+          appendEventLog(deps.db, {
+            eventType: 'library.updated',
+            entityType: 'library_item',
+            entityId: id,
+            payload: { id, permanent: true },
+            isTombstone: true,
+            createdAt: nowIso,
+          });
+          itemResults.push({ id, ok: true });
+        }
+      }
+    });
+
+    for (const relPath of purgePaths) {
+      try {
+        const safe = resolveSafeDataPath(workspaceDataDir, relPath);
+        if (existsSync(safe.absPath) && statSync(safe.absPath).isFile()) {
+          unlinkSync(safe.absPath);
+        }
+      } catch {
+        // Ignore transient cleanup failure; URL is already gone from DB.
+      }
+    }
+
+    deps.wsHub.flushPendingEvents();
+    const succeeded =
+      boardResults.filter((r) => r.ok).length + itemResults.filter((r) => r.ok).length;
+    const failed =
+      boardResults.filter((r) => !r.ok).length + itemResults.filter((r) => !r.ok).length;
+    return c.json({
+      ok: failed === 0,
+      action: body.action,
+      succeeded,
+      failed,
+      boards: boardResults,
+      library_items: itemResults,
+    });
+  });
+
   app.get('/api/library', (c) => {
     const rows = deps.db
       .prepare(
@@ -2818,6 +3144,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       retention_days: retentionDays,
       total_count: items.length + boards.length,
       items,
+      library_items: items,
       boards,
     });
   });
@@ -3572,11 +3899,19 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   });
 
   app.get('/api/search', (c) => {
-    const q = (c.req.query('q') ?? '').trim();
+    const q = (c.req.query('q') ?? '').trim().slice(0, 120);
     if (!q) {
-      return c.json({ claims: [], messages: [] });
+      return c.json({
+        claims: [],
+        messages: [],
+        library_items: [],
+        boards: [],
+        goals: [],
+        workspace_files: [],
+      });
     }
     const escapedLike = `%${q.replace(/[\\%_]/g, (m) => `\\${m}`)}%`;
+    const qLower = q.toLowerCase();
 
     const claimCandidates = deps.steward.recallClaims({ query: q, limit: 15 });
     const likeClaimRows = deps.db
@@ -3603,8 +3938,8 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     for (const entry of claimCandidates) {
       if (claimSeen.has(entry.claim.id)) continue;
       if (
-        entry.claim.text.toLowerCase().includes(q.toLowerCase()) ||
-        entry.claim.source_quote.toLowerCase().includes(q.toLowerCase()) ||
+        entry.claim.text.toLowerCase().includes(qLower) ||
+        entry.claim.source_quote.toLowerCase().includes(qLower) ||
         entry.score >= 0.35
       ) {
         claimSeen.add(entry.claim.id);
@@ -3663,9 +3998,191 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       if (!msgMap.has(row.id)) msgMap.set(row.id, row);
     }
 
+    const threadRows = deps.db.prepare('SELECT id, title FROM threads').all() as Array<{
+      id: string;
+      title: string;
+    }>;
+    const threadTitles = new Map(threadRows.map((t) => [t.id, t.title]));
+    const makeSnippet = (raw: string): string => {
+      let text = raw;
+      try {
+        const parsed = JSON.parse(raw) as { text?: unknown };
+        if (typeof parsed.text === 'string') text = parsed.text;
+      } catch {
+        // fall back to raw JSON text
+      }
+      const compact = text.replace(/\s+/g, ' ').trim();
+      if (!compact) return '';
+      const idx = compact.toLowerCase().indexOf(qLower);
+      if (idx < 0) return compact.slice(0, 160);
+      const startIdx = Math.max(0, idx - 52);
+      const endIdx = Math.min(compact.length, idx + q.length + 96);
+      return `${startIdx > 0 ? '…' : ''}${compact.slice(startIdx, endIdx)}${endIdx < compact.length ? '…' : ''}`;
+    };
+
+    const messages = Array.from(msgMap.values())
+      .slice(0, 15)
+      .map((m) => ({
+        ...m,
+        snippet: makeSnippet(m.content_json),
+        thread_title: threadTitles.get(m.thread_id) ?? '',
+      }));
+
+    const libraryRows = deps.db
+      .prepare(
+        `SELECT id, title, artifact_kind, mime_type, bytes, tags_json, created_at
+         FROM library_items
+         WHERE deleted_at IS NULL
+           AND (title LIKE ? ESCAPE '\\' OR tags_json LIKE ? ESCAPE '\\')
+         ORDER BY created_at DESC
+         LIMIT 15`,
+      )
+      .all(escapedLike, escapedLike) as Array<{
+      id: string;
+      title: string;
+      artifact_kind: string;
+      mime_type: string;
+      bytes: number;
+      tags_json: string | null;
+      created_at: string;
+    }>;
+    const libraryItems = libraryRows.map((row) => ({
+      ...row,
+      snippet: row.title.toLowerCase().includes(qLower)
+        ? row.title
+        : (row.tags_json ?? '')
+            .replace(/[[\]"']/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 160),
+    }));
+
+    const boardRows = deps.db
+      .prepare(
+        `SELECT id, slug, title, kind, config_json, updated_at
+         FROM boards
+         WHERE deleted_at IS NULL
+         ORDER BY updated_at DESC
+         LIMIT 300`,
+      )
+      .all() as Array<{
+      id: string;
+      slug: string;
+      title: string;
+      kind: string;
+      config_json: string;
+      updated_at: string;
+    }>;
+    const boards: Array<Record<string, unknown>> = [];
+    for (const row of boardRows) {
+      let summary = '';
+      try {
+        const cfg = JSON.parse(row.config_json) as { summary?: unknown };
+        if (typeof cfg.summary === 'string') summary = cfg.summary;
+      } catch {
+        summary = '';
+      }
+      if (row.title.toLowerCase().includes(qLower) || summary.toLowerCase().includes(qLower)) {
+        boards.push({
+          id: row.id,
+          slug: row.slug,
+          title: row.title,
+          kind: row.kind,
+          summary: summary.slice(0, 180),
+          updated_at: row.updated_at,
+          snippet: row.title.toLowerCase().includes(qLower) ? row.title : summary.slice(0, 160),
+        });
+        if (boards.length >= 15) break;
+      }
+    }
+
+    const goalRows = deps.db
+      .prepare(
+        `SELECT id, kind, parent_id, title, subtitle, status, updated_at
+         FROM goals
+         WHERE title LIKE ? ESCAPE '\\' OR subtitle LIKE ? ESCAPE '\\'
+         ORDER BY updated_at DESC
+         LIMIT 15`,
+      )
+      .all(escapedLike, escapedLike) as Array<{
+      id: string;
+      kind: string;
+      parent_id: string | null;
+      title: string;
+      subtitle: string | null;
+      status: string;
+      updated_at: string;
+    }>;
+    const goals = goalRows.map((row) => ({
+      ...row,
+      snippet: row.subtitle ? `${row.title} · ${row.subtitle}` : row.title,
+    }));
+
+    const workspaceFiles: Array<{
+      path: string;
+      name: string;
+      size: number;
+      modified_at: string;
+      mime_type: string;
+    }> = [];
+    const skipDirs = new Set([
+      'vault',
+      'data',
+      'cache',
+      'logs',
+      'library',
+      'memory',
+      '.snapshots',
+      'quarantine',
+      'node_modules',
+      '.git',
+      'dist',
+    ]);
+    let visitedEntries = 0;
+    const walk = (absDir: string, relDir: string, depth: number): void => {
+      if (depth > 5 || visitedEntries > 500 || workspaceFiles.length >= 20) return;
+      let entries;
+      try {
+        entries = readdirSync(absDir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const ent of entries) {
+        if (workspaceFiles.length >= 20 || visitedEntries > 500) return;
+        visitedEntries += 1;
+        if (ent.name.startsWith('.') || isBlockedFsPath(ent.name)) continue;
+        const rel = relDir ? `${relDir}/${ent.name}` : ent.name;
+        const abs = join(absDir, ent.name);
+        if (ent.isDirectory()) {
+          if (skipDirs.has(ent.name.toLowerCase())) continue;
+          walk(abs, rel, depth + 1);
+          continue;
+        }
+        if (!ent.isFile()) continue;
+        if (!ent.name.toLowerCase().includes(qLower)) continue;
+        try {
+          const st = statSync(abs);
+          workspaceFiles.push({
+            path: `/${rel}`,
+            name: ent.name,
+            size: st.size,
+            modified_at: st.mtime.toISOString(),
+            mime_type: guessMimeType(ent.name),
+          });
+        } catch {
+          // ignore transient file
+        }
+      }
+    };
+    walk(workspaceDataDir, '', 0);
+
     return c.json({
       claims: claims.slice(0, 15),
-      messages: Array.from(msgMap.values()).slice(0, 15),
+      messages,
+      library_items: libraryItems,
+      boards,
+      goals,
+      workspace_files: workspaceFiles,
     });
   });
 

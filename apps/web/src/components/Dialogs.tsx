@@ -85,16 +85,25 @@ export function SearchDialog({
   onClose,
   onRunSearch,
   onSelectThread,
+  onSelectLibraryItem,
+  onSelectBoard,
+  onSelectGoal,
+  onSelectFile,
 }: {
   open: boolean;
   copy: CopyBundle;
   onClose: () => void;
   onRunSearch: (q: string) => Promise<SearchResultPayload>;
   onSelectThread: (threadId: string) => void;
+  onSelectLibraryItem?: ((itemId: string) => void) | undefined;
+  onSelectBoard?: ((boardId: string) => void) | undefined;
+  onSelectGoal?: ((goalId: string) => void) | undefined;
+  onSelectFile?: ((path: string) => void) | undefined;
 }) {
   const [query, setQuery] = useState('');
   const [result, setResult] = useState<SearchResultPayload | null>(null);
   const [searching, setSearching] = useState(false);
+  const isEn = copy.backLabel === 'Back';
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -109,9 +118,14 @@ export function SearchDialog({
     }
   };
 
+  const libraryResults = result?.library_items ?? [];
+  const boardResults = result?.boards ?? [];
+  const goalResults = result?.goals ?? [];
+  const fileResults = result?.workspace_files ?? [];
+
   return (
     <ModalShell open={open} title={copy.navSearch} onClose={onClose} closeLabel={copy.closeLabel}>
-      <form onSubmit={(e) => void handleSearch(e)} className="flex gap-2 mb-4">
+      <form onSubmit={(e) => void handleSearch(e)} className="flex gap-2 mb-2">
         <div className="relative flex-1 min-w-0">
           <input
             type="text"
@@ -129,7 +143,7 @@ export function SearchDialog({
           {query ? (
             <button
               type="button"
-              aria-label={copy.closeLabel}
+              aria-label={copy.searchClearLabel}
               onClick={() => {
                 setQuery('');
                 setResult(null);
@@ -153,6 +167,13 @@ export function SearchDialog({
           {copy.navSearch}
         </button>
       </form>
+      <div
+        className="text-[11px] mb-3 flex flex-wrap items-center justify-between gap-2"
+        style={{ color: 'var(--ailora-text-muted)' }}
+      >
+        <span>{result ? copy.searchShortcutHint : copy.searchEmptyHint}</span>
+        {!result ? <span className="hidden sm:inline">{copy.searchShortcutHint}</span> : null}
+      </div>
 
       {result ? (
         <div className="space-y-5">
@@ -162,7 +183,7 @@ export function SearchDialog({
             </h3>
             {result.claims.length === 0 ? (
               <p className="text-xs m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                {copy.backLabel === 'Back' ? 'No matching memories yet.' : '没有找到相关的记忆片段'}
+                {isEn ? 'No matching memories yet.' : '没有找到相关的记忆片段'}
               </p>
             ) : (
               <ul className="space-y-2 list-none p-0 m-0">
@@ -196,7 +217,7 @@ export function SearchDialog({
             </h3>
             {result.messages.length === 0 ? (
               <p className="text-xs m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                {copy.backLabel === 'Back' ? 'No matching messages found.' : '没有翻到匹配的对话'}
+                {isEn ? 'No matching messages found.' : '没有翻到匹配的对话'}
               </p>
             ) : (
               <ul className="space-y-1.5 list-none p-0 m-0">
@@ -221,7 +242,15 @@ export function SearchDialog({
                           color: 'var(--ailora-text-primary)',
                         }}
                       >
-                        <div className="line-clamp-2">{txt}</div>
+                        {m.thread_title ? (
+                          <div
+                            className="text-[10px] mb-1 font-sans"
+                            style={{ color: 'var(--ailora-text-muted)' }}
+                          >
+                            {m.thread_title}
+                          </div>
+                        ) : null}
+                        <div className="line-clamp-2">{m.snippet || txt}</div>
                       </button>
                     </li>
                   );
@@ -229,6 +258,158 @@ export function SearchDialog({
               </ul>
             )}
           </section>
+
+          {libraryResults.length > 0 ? (
+            <section>
+              <h3
+                className="text-xs font-medium mb-2"
+                style={{ color: 'var(--ailora-text-muted)' }}
+              >
+                {copy.searchLibraryHeading}
+              </h3>
+              <ul className="space-y-1.5 list-none p-0 m-0">
+                {libraryResults.map((item) => (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectLibraryItem?.(item.id);
+                        onClose();
+                      }}
+                      className="w-full rounded-xl p-3 text-left text-sm border-0 cursor-pointer"
+                      style={{
+                        background: 'var(--ailora-surface-elevated)',
+                        color: 'var(--ailora-text-primary)',
+                      }}
+                    >
+                      <div className="ailora-serif font-medium truncate">{item.title}</div>
+                      <div
+                        className="text-[11px] mt-0.5 truncate"
+                        style={{ color: 'var(--ailora-text-muted)' }}
+                      >
+                        {item.mime_type} · {item.snippet || item.artifact_kind}
+                      </div>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+
+          {boardResults.length > 0 ? (
+            <section>
+              <h3
+                className="text-xs font-medium mb-2"
+                style={{ color: 'var(--ailora-text-muted)' }}
+              >
+                {copy.searchBoardsHeading}
+              </h3>
+              <ul className="space-y-1.5 list-none p-0 m-0">
+                {boardResults.map((board) => (
+                  <li key={board.id}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectBoard?.(board.id);
+                        onClose();
+                      }}
+                      className="w-full rounded-xl p-3 text-left text-sm border-0 cursor-pointer"
+                      style={{
+                        background: 'var(--ailora-surface-elevated)',
+                        color: 'var(--ailora-text-primary)',
+                      }}
+                    >
+                      <div className="ailora-serif font-medium truncate">{board.title}</div>
+                      {board.snippet ? (
+                        <div
+                          className="text-[11px] mt-0.5 line-clamp-2"
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                        >
+                          {board.snippet}
+                        </div>
+                      ) : null}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+
+          {goalResults.length > 0 ? (
+            <section>
+              <h3
+                className="text-xs font-medium mb-2"
+                style={{ color: 'var(--ailora-text-muted)' }}
+              >
+                {copy.searchGoalsHeading}
+              </h3>
+              <ul className="space-y-1.5 list-none p-0 m-0">
+                {goalResults.map((goal) => (
+                  <li key={goal.id}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectGoal?.(goal.id);
+                        onClose();
+                      }}
+                      className="w-full rounded-xl p-3 text-left text-sm border-0 cursor-pointer"
+                      style={{
+                        background: 'var(--ailora-surface-elevated)',
+                        color: 'var(--ailora-text-primary)',
+                      }}
+                    >
+                      <div className="ailora-serif font-medium truncate">{goal.title}</div>
+                      {goal.snippet ? (
+                        <div
+                          className="text-[11px] mt-0.5 truncate"
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                        >
+                          {goal.snippet}
+                        </div>
+                      ) : null}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+
+          {fileResults.length > 0 ? (
+            <section>
+              <h3
+                className="text-xs font-medium mb-2"
+                style={{ color: 'var(--ailora-text-muted)' }}
+              >
+                {copy.searchFilesHeading}
+              </h3>
+              <ul className="space-y-1.5 list-none p-0 m-0">
+                {fileResults.map((file) => (
+                  <li key={file.path}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectFile?.(file.path);
+                        onClose();
+                      }}
+                      className="w-full rounded-xl p-3 text-left text-sm border-0 cursor-pointer"
+                      style={{
+                        background: 'var(--ailora-surface-elevated)',
+                        color: 'var(--ailora-text-primary)',
+                      }}
+                    >
+                      <div className="ailora-serif font-medium truncate">{file.name}</div>
+                      <div
+                        className="text-[11px] mt-0.5 truncate"
+                        style={{ color: 'var(--ailora-text-muted)' }}
+                      >
+                        {file.path}
+                      </div>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
         </div>
       ) : null}
     </ModalShell>

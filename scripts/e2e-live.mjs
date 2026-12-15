@@ -1949,8 +1949,115 @@ async function main() {
         throw new Error(`Image viewer renders too small: ${JSON.stringify(sizing)}`);
       }
       await page.screenshot({ path: join(screenshotsDir, 'S12-02-image-viewer.png') });
+
+      // ADR-0035 surfaces: unified search dialog + Collection/Trash bulk selection.
+      await col.getByRole('button', { name: '返回' }).click();
+      await page.waitForTimeout(300);
+      await page.keyboard.press('Control+K');
+      const searchDlg = page.locator('dialog[aria-label="翻找"][open]');
+      await searchDlg.waitFor({ state: 'visible', timeout: 5_000 });
+      const searchInput = searchDlg.locator('input[type="text"]');
+      const query = imageTitles[0].replace(/\.[a-z0-9]+$/i, '').slice(0, 6);
+      await searchInput.fill(query);
+      await searchDlg.getByRole('button', { name: '翻找', exact: true }).click();
+      await searchDlg.getByText('收藏与文件').waitFor({ state: 'visible', timeout: 8_000 });
+      await searchDlg.getByText(imageTitles[0], { exact: false }).first().waitFor({
+        state: 'visible',
+        timeout: 8_000,
+      });
+      await page.screenshot({ path: join(screenshotsDir, 'S12-03-search-results.png') });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: join(screenshotsDir, 'S12-03b-search-results-mobile.png') });
+      await page.setViewportSize({ width: 1360, height: 860 });
+      await page.waitForTimeout(200);
+      await searchDlg.getByRole('button', { name: '收合' }).click();
+      await page.waitForTimeout(250);
+
+      await col.getByRole('button', { name: '选择', exact: true }).click();
+      const bulkTrashBtn = col.locator('[data-bulk-action="trash"]');
+      await bulkTrashBtn.waitFor({ state: 'visible', timeout: 5_000 });
+      await col.locator('[data-bulk-action="select_all"]').click();
+      await col.getByText(/已选\s+\d+/).waitFor({ state: 'visible', timeout: 5_000 });
+      await page.screenshot({ path: join(screenshotsDir, 'S12-04-bulk-select-desktop.png') });
+
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.waitForTimeout(350);
+      const mobileBulkOverflow = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      if (mobileBulkOverflow.scrollWidth > mobileBulkOverflow.innerWidth + 1) {
+        throw new Error(
+          `Bulk toolbar overflows mobile viewport: ${JSON.stringify(mobileBulkOverflow)}`,
+        );
+      }
+      await page.screenshot({ path: join(screenshotsDir, 'S12-05-bulk-select-mobile.png') });
+      await page.setViewportSize({ width: 1360, height: 860 });
+      await page.waitForTimeout(250);
+
+      const libBeforeTrash = await page.evaluate(async () => {
+        const res = await fetch('/api/library', { credentials: 'include' });
+        return await res.json();
+      });
+      const imageCountBeforeTrash = (libBeforeTrash.items ?? []).filter((it) =>
+        String(it.mime_type ?? '').startsWith('image/'),
+      ).length;
+      await bulkTrashBtn.click();
+      await page.waitForTimeout(900);
+      const libAfterTrash = await page.evaluate(async () => {
+        const res = await fetch('/api/library', { credentials: 'include' });
+        return await res.json();
+      });
+      const imageCountAfterTrash = (libAfterTrash.items ?? []).filter((it) =>
+        String(it.mime_type ?? '').startsWith('image/'),
+      ).length;
+      if (!(imageCountAfterTrash < imageCountBeforeTrash)) {
+        throw new Error(
+          `Bulk trash did not move images: before=${imageCountBeforeTrash} after=${imageCountAfterTrash}`,
+        );
+      }
+
+      await col.getByRole('button', { name: /回收站/ }).click();
+      await page.waitForTimeout(500);
+      await col.getByRole('button', { name: '选择', exact: true }).click();
+      await col.locator('[data-bulk-action="select_all"]').click();
+      await col.getByText(/已选\s+\d+/).waitFor({ state: 'visible', timeout: 5_000 });
+      await page.screenshot({ path: join(screenshotsDir, 'S12-06-trash-bulk.png') });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.waitForTimeout(300);
+      const mobileTrashOverflow = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      if (mobileTrashOverflow.scrollWidth > mobileTrashOverflow.innerWidth + 1) {
+        throw new Error(`Trash bulk view overflows mobile: ${JSON.stringify(mobileTrashOverflow)}`);
+      }
+      await page.screenshot({ path: join(screenshotsDir, 'S12-06b-trash-bulk-mobile.png') });
+      await page.setViewportSize({ width: 1360, height: 860 });
+      await page.waitForTimeout(200);
+      await col.locator('[data-bulk-action="restore"]').click();
+      await page.waitForTimeout(900);
+      const libAfterRestore = await page.evaluate(async () => {
+        const res = await fetch('/api/library', { credentials: 'include' });
+        return await res.json();
+      });
+      const imageCountAfterRestore = (libAfterRestore.items ?? []).filter((it) =>
+        String(it.mime_type ?? '').startsWith('image/'),
+      ).length;
+      if (imageCountAfterRestore !== imageCountBeforeTrash) {
+        throw new Error(
+          `Bulk restore did not restore images: before=${imageCountBeforeTrash} after=${imageCountAfterRestore}`,
+        );
+      }
+
       await ensureDialogueView(page).catch(() => undefined);
-      return { imageTitles, sizing };
+      return {
+        imageTitles,
+        sizing,
+        searchQuery: query,
+        bulk: { imageCountBeforeTrash, imageCountAfterTrash, imageCountAfterRestore },
+      };
     });
   } finally {
     if (browser) {

@@ -20,7 +20,7 @@ Use this playbook whenever the task asks for an interactive micro-app, dashboard
    - Persist state via `window.ailoraBoard.storage.get(key, fallback)`, `.set(key, value)`, `.remove(key)` or `window.ailoraBoard.updateState(obj)`.
    - Offer `window.ailoraBoard.citeToChat(text)` where citing a result into conversation is useful.
    - Keep content scrollable above fixed bottom bars with at least 96px bottom padding.
-5. **Design**: calm warm paper aesthetic using CSS variables (`--surface-canvas`, `--surface-paper`, `--surface-elevated`, `--text-primary`, `--text-secondary`, `--accent-seal`, `--border-subtle`). Build real interactive UI with clear empty/loaded states, not static mockups.
+5. **Design & accessibility**: use the injected Ailora DTCG CSS variables (`--surface-canvas`, `--surface-paper`, `--surface-elevated`, `--text-primary`, `--text-secondary`, `--text-muted`, `--accent-seal`, `--accent-indigo`, `--border-subtle`) instead of hard-coded white/black palettes. Keep `:focus-visible` outlines intact and text contrast >= 4.5:1. Use inline SVG with `currentColor` for icons; never use emoji as UI icons. Do not embed base64 media; keep the whole HTML document under 1 MiB (`1,048,576` bytes). Build real interactive UI with clear empty/loaded states, not static mockups.
 6. **Verify before finish**: run `browser({ action: "smoke_test_html", html_path })` for every app and fix reported errors. Verification is fail-closed: if no managed browser is available, do not publish an unverified app.
 7. **Publish**: call `finish` once with `publish_boards` listing every verified app:
 

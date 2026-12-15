@@ -4,6 +4,9 @@ import { z } from 'zod';
  * Rich multi-modal content blocks rendered natively inside the dialogue stream
  * without cluttering message bubbles with chrome buttons or raw engineering logs.
  */
+/** Maximum self-contained HTML size accepted for a published interactive app. */
+export const MAX_BOARD_HTML_BYTES = 1_048_576;
+
 export const ContentBlockSchema = z.discriminatedUnion('type', [
   z
     .object({

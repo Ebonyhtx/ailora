@@ -225,10 +225,10 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   steer_worker: conversationTool({
     name: 'steer_worker',
     description:
-      'Send mid-flight updated instructions or cancellation cleanly to an active or queued Worker run.',
+      'Control an active or queued Worker run: send mid-flight updated instructions (`steer`), pause at a checkpoint (`pause`), resume a paused run (`resume`), or cancel (`cancel`). If multiple runs are active, pass `run_id` or ask the user which task they mean; omitting `run_id` with multiple active runs returns an ambiguity error instead of guessing.',
     inputSchema: z.object({
       run_id: z.string().min(1).optional(),
-      action: z.enum(['steer', 'cancel']).default('steer'),
+      action: z.enum(['steer', 'cancel', 'pause', 'resume']).default('steer'),
       instruction: z.string().max(2000).optional(),
     }),
     execution: 'inline',

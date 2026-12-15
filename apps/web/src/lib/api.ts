@@ -636,6 +636,24 @@ export const ailoraApi = {
     return requestJson(`/api/search?${qs.toString()}`);
   },
 
+  bulkLibrary(input: {
+    action: 'trash' | 'restore' | 'permanent_delete';
+    board_ids?: readonly string[] | undefined;
+    library_item_ids?: readonly string[] | undefined;
+  }): Promise<{
+    ok: boolean;
+    action: 'trash' | 'restore' | 'permanent_delete';
+    succeeded: number;
+    failed: number;
+    boards: ReadonlyArray<{ id: string; ok: boolean; error?: string | undefined }>;
+    library_items: ReadonlyArray<{ id: string; ok: boolean; error?: string | undefined }>;
+  }> {
+    return requestJson('/api/library/bulk', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
   getSettings(): Promise<{
     user_state: UserStateRecord;
     theme_id: string;

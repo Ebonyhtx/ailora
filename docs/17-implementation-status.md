@@ -9,7 +9,7 @@
 
 | 层/底座 | 状态 | 一句话 |
 | :--- | :--- | :--- |
-| `interaction/` | shipped | 对话、One Agent Core（Turn profile / `delegate_worker` / 回合后校验 / inline memory，ADR-0021 Wave 1）、消息/收藏/备份 HTTP、WSS 回放、会话鉴权；Wave 2 增加 `GET /api/requests/:id` 与 `/api/runs` 计划/worker 投影；Wave 4 增加 `USER.md` 编辑/历史/撤销、inbox 确认、claim explain、alignment、Attention 反馈与 Day-0 reset 预览；Wave 5 增加 browser session live cards/API、connector policy、pre-approval、capability catalog、receipt、encrypted backup、drain/resume。 |
+| `interaction/` | shipped | 对话、One Agent Core（Turn profile / `delegate_worker` / 回合后校验 / inline memory，ADR-0021 Wave 1）、消息/收藏/备份 HTTP、WSS 回放、会话鉴权；Wave 2 增加 `GET /api/requests/:id` 与 `/api/runs` 计划/worker 投影；Wave 4 增加 `USER.md` 编辑/历史/撤销、inbox 确认、claim explain、alignment、Attention 反馈与 Day-0 reset 预览；Wave 5 增加 browser session live cards/API、connector policy、pre-approval、capability catalog、receipt、encrypted backup、drain/resume；Wave 7（ADR-0035）增加 `/api/runs/:id/pause|resume`、`/api/library/bulk`、统一 `/api/search` 分类结果，并修正回收站响应同时返回 `library_items`。 |
 | `orchestrator/` | shipped | Run 状态机、计划状态机（`run_plan_steps`）、worker 归属、`delivery_group` 交付组、SOP/DAG、调度、checkpointer、watchdog、ConcurrentRunPool；Wave 3 增加硬/建议验收门；Wave 5 增加 `BrowserBroker`（会话状态机/接管/审批/429 硬停/付费确认/下载隔离/卡片/Footprint）、`BrowserExtensionBridge` 与 capability catalog；Wave 6 增加 1:N keyed app 发布（`boards.source_run_id + deliverable_key`）、`delegate_worker.project_apps[]` fan-out、`finish.publish_boards[]` 与 fail-closed 的 `BrowserBroker.verifyHtml`。 |
 | `worker/` | shipped | 统一工具注册表（`packages/protocol/src/tool-registry.ts`，ADR-0034）驱动 37 个持久 Worker 工具：`read`/`read_library`/`read_skill`/`save_skill`/`write`/`edit`/`apply_patch`/`glob`/`grep`/`git`/`github`/`workspace_checkpoint`/`workspace_restore`/`workspace_diff`/`shell`/`shell_job_start`/`shell_job_poll`/`shell_job_write`/`shell_job_kill`/`shell_job_list`/`package_install`/`run_tests`/`run_build`/`web_fetch`/`web_search`/`browser`/`mcp_call`/`mcp_list_tools`/`spawn_subagent`/`list_children`/`wait_subagent`/`collect_subagent`/`steer_subagent`/`cancel_subagent`/`update_plan`/`ask_user`/`finish`（`git_status`/`git_diff` 已退役，统一为 `git`）；严格工作区边界（`tasks/<run-id>/` 词法+realpath/symlink 检查，跨 run/`memory/`/`notes/`/`library/` 路径拒绝，收藏仅经只读 `read_library`）；共享 `file-ops.ts`（read-hash/幂等/原子写与回滚）；`read` 返回确定性整文件 `stats`；`shell`/持久 job/package/test/build/验收/外部 adapter/MCP stdio 全部经 `ActionAuthorizer` 授权并由 broker 校验 HMAC `approval_token`（默认 60s，上限 10m），无 broker 时立即返回 `{ok:false, unavailable:true}` 且不写失败步骤；外部 CLI adapter（`codex`/`claude_code`/`acp`）仅在 sandbox-broker 内执行并真实扫描产物/验收；`read_skill`/`save_skill` 替换 `skill:` 路径并在运行时由 `assertSkillAuthorized` 校验 `allowed_tools`/`egress_domains`；Wave 3 的 read hash / loop / 幂等、工具转录、repo map、fuzzy diff 保留；Wave 5 `browser` 走 `BrowserToolBridge`；Wave 6 增加 workspace snapshots、`context-compaction.ts`、ripgrep `search-engine.ts`、`mcp_list_tools` 与子任务生命周期工具。 |
 | `watch/` | shipped | 只读观察、计划/证据/worker 投影（`plan-projection.ts`）；`inspectAcceptance` 已接入 run 完成前，读取 worker 持久化的 `acceptance_result` 作确定性判定，并接收 orchestrator 传入的成品原文摘录作语义验收（忽略已绕过的工具失败，ADR-0027）。 |
@@ -116,6 +116,18 @@ Wave 3 后 Ailora 已形成**编程闭环**：读后写与 stale 拒写、显式
 | Turn 归属与默认值修复 | `interaction/tools.ts`、`interaction/app.ts` | `steer_worker`/`inspect_worker` 显式 `run_id` 必须属于当前 `thread_id`，cancel 要求 run 处于活跃状态；`manage_collection_trash restore` 必须显式给 `item_id`/`board_id`；`manage_watch`/`manage_commitment` 只操作当前线程拥有的 goals/routines。 |
 | 长程运行时原语 | `worker/workspace-snapshots.ts`、`worker/git-tool.ts`、`worker/context-compaction.ts`、`worker/search-engine.ts`、`services/sandbox-broker/src/*` | 持久沙箱 job + `sandbox_jobs`；受控包缓存 `/cache` 与默认关闭的 opt-in package network profile；`run_tests`/`run_build`；workspace snapshots 与 `workspace_checkpoint`/`workspace_restore`/`workspace_diff`；统一 `git` 工具；`worker_rolling_summary` 滚动压缩与相关摘录检索；ripgrep/TS 回退搜索；`mcp_list_tools`。 |
 
+### 2.7 Wave 7 任务控制、统一搜索、收藏批量操作与生成应用护栏（shipped，ADR-0035）
+
+| 能力 | 锚点 | 实际行为 |
+| :--- | :--- | :--- |
+| 多任务歧义保护 | `interaction/tools.ts`、`interaction/router.ts` | `steer_worker` 省略 `run_id` 且当前线程有多个活跃顶层任务时不再猜测，返回 `{ok:false, ambiguous:true, active_runs}`；自然语言暂停/停止在多顶层任务时先询问用户；子 Run 不参与顶层歧义判断，取消父 Run 会级联取消后代。 |
+| 任务暂停/恢复控制面 | `orchestrator/pool.ts`、`packages/protocol/src/runs.ts`、`interaction/app.ts`、`interaction/tools.ts`、`main.ts` | `queued -> paused` 加入合法迁移；`steer_worker.action` 支持 `pause`/`resume`；`POST /api/runs/:id/pause` 经注入的 `runControl`（`ConcurrentRunPool.interruptRun`）或 queued 回退迁移暂停并保存 `resume_worker` checkpoint；`POST /api/runs/:id/resume` 以 `resume_pending` 恢复并触发 drain；worker 中断期间保留 paused 状态。 |
+| 统一搜索 | `interaction/app.ts`、`web/Dialogs.tsx` | `GET /api/search` 在原有 `claims`/`messages` 基础上新增消息 `snippet`/`thread_title` 与 `library_items`/`boards`/`goals`/`workspace_files`；SQL LIKE 通配符转义，分类限流；`SearchDialog` 分区展示并跳转对应对话/收藏项/应用/关注/设备文件。 |
+| 桌面快捷键 | `web/App.tsx` | `Cmd/Ctrl+K` 打开翻找、`Cmd/Ctrl+,` 打开设置、`Cmd/Ctrl+Shift+P` 打开收藏的设备文件、无弹窗时 `Esc` 停止当前回复流；可编辑控件内忽略快捷键；搜索弹窗展示快捷键提示。 |
+| 收藏/回收站批量管理 | `interaction/app.ts`、`web/CollectionWorkspace.tsx`、`web/lib/api.ts` | `POST /api/library/bulk` 支持 `trash\|restore\|permanent_delete` 批量操作（每类最多 100 个 ID，逐项结果）；收藏与回收站支持 `选择` 多选、全选/清除、批量移入回收站/放回收藏与二次确认彻底删除。 |
+| 生成应用护栏 | `packages/protocol/src/runtime-v2.ts`、`worker/skills/interactive-app.ts`、`orchestrator/built-in-sops.ts`、`docs/skills/interactive-app/SKILL.md` | 发布/验证生成的 HTML 超过 `1 MiB` 直接拒绝；技能规则要求使用注入的 DTCG CSS 变量、保留 `:focus-visible` 与 4.5:1 对比度、以内联 SVG `currentColor` 替代 emoji UI 图标并禁止内联 base64 媒体。 |
+| 仍待后续 | — | 自定义技能 sandbox 试跑/canary 激活、MCP `approval_gated` elicitation 的宿主 UI 回调、目标级 `files/`/`hidden_files/` 与应用声明动作/定时自刷新仍按 `docs/09` 的 Phase 2/3 计划保留（本轮未改安全边界）。 |
+
 ---
 
 ## 3. 已上线但常被误传为“已完成”的项
@@ -141,11 +153,12 @@ Wave 3 后 Ailora 已形成**编程闭环**：读后写与 stale 拒写、显式
 
 ```text
 pnpm build / typecheck / lint / test        全绿
-server: 23 suites（含 browser-verify / longhorizon-modules / skills-runtime-auth / wave6-preapprovals）
-web:    3 suites
+server: 25 suites / 174 tests（含 browser-verify / longhorizon-modules / skills-runtime-auth / wave6-preapprovals）
+web:    3 suites / 28 tests
 packages + broker: core tests; broker 2 suites (1 Docker-gated node --version integration test skipped without daemon)
 pnpm verify: public-repo / adr-index / boundaries / foundation 全绿
-E2E smoke: 12/12, 0 console/page errors
+pnpm eval: 18/18 offline runtime-contract gates
+E2E smoke: 12/12, 0 console/page errors（S12 覆盖 SearchDialog 与收藏/回收站批量选择，桌面与 390px 截图）
 ```
 
 新增功能必须同时更新本表与 `docs/09` 的状态，不允许只改代码不改账。

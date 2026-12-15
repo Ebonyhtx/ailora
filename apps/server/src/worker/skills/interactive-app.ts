@@ -1,5 +1,5 @@
 import { Script } from 'node:vm';
-import type { BrowserToolBridge } from '@ailora/protocol';
+import { MAX_BOARD_HTML_BYTES, type BrowserToolBridge } from '@ailora/protocol';
 import type { ModelGateway } from '../../llm/index.js';
 
 /**
@@ -129,6 +129,13 @@ export async function verifyInteractiveAppHtml(
   if (sanitized.length < 24) {
     errors.push('HTML deliverable is unexpectedly empty.');
   }
+  const rawBytes = Buffer.byteLength(html, 'utf8');
+  const sanitizedBytes = Buffer.byteLength(sanitized, 'utf8');
+  if (rawBytes > MAX_BOARD_HTML_BYTES || sanitizedBytes > MAX_BOARD_HTML_BYTES) {
+    errors.push(
+      `HTML deliverable exceeds the 1 MiB limit (${rawBytes} bytes raw, ${sanitizedBytes} bytes sanitized).`,
+    );
+  }
   if (containsCspBlockedEval(sanitized)) {
     errors.push('CSP violation: eval(), Function(), or string timers are forbidden.');
   }
@@ -236,7 +243,7 @@ export async function generateBoardHtmlDetailed(params: {
     'Keep CSS clean and concise (under 40 compact CSS rules, total HTML under 220 lines) so full HTML markup and complete <script> always fit well inside output limits.',
     'Never include external CDN links, external scripts, or external URLs, and NEVER call .focus() on initial page load (sandboxed iframes block unactivated autofocus).',
     'CRITICAL CSP RULE: Sandboxed micro-apps forbid eval(), new Function(), Function(...), and string setTimeout/setInterval. ALWAYS write pure JavaScript parsers and functions directly — NEVER use eval or Function constructors.',
-    'Design with calm warm paper aesthetics using CSS vars --surface-canvas, --surface-paper, --surface-elevated, --text-primary, --text-secondary, --accent-seal, --border-subtle.',
+    'Design with calm warm paper aesthetics using injected CSS vars --surface-canvas, --surface-paper, --surface-elevated, --text-primary, --text-secondary, --text-muted, --accent-seal, --accent-indigo, --border-subtle; never hard-code a white/black palette. Keep focus-visible styles and text contrast >= 4.5:1, use inline SVG with currentColor instead of emoji UI icons, and avoid inline base64 media.',
     'Persist interactive data automatically using window.ailoraBoard.storage.get(key, fallback) / .set(key, val) / .remove(key) (or window.ailoraBoard.updateState(obj) / standard localStorage, which is transparently bridged to persistent server storage), and allow citing results into dialogue via window.ailoraBoard.citeToChat(text).',
     'Do NOT rely on native <form> submission (sandboxed iframes omit allow-forms); wire button type="button" click handlers and Enter keydown listeners directly.',
     'For calculators/evaluators, typing a fresh digit immediately after = starts a new entry cleanly rather than concatenating onto the previous result.',

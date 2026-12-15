@@ -48,6 +48,7 @@ import {
   createInteractionApp,
   type CapabilityBridge,
 } from './interaction/index.js';
+import type { RunControlFn } from './interaction/tools.js';
 import {
   BuiltinGeneralWorkerAdapter,
   WorkerRegistry,
@@ -459,11 +460,44 @@ export function startAiloraServer(
       : {}),
   };
 
+  const runControl: RunControlFn = (input) => {
+    const existing = runStore.getRunById(input.runId);
+    if (!existing) return { ok: false, error: 'Task no longer exists.' };
+    if (!runWorker) return { ok: false, error: 'Run worker is not initialized yet.' };
+    const pool = runWorker.getPool();
+    if (input.action === 'pause') {
+      if (existing.status === 'paused') {
+        return { ok: true, status: existing.status };
+      }
+      if (existing.status !== 'running' && existing.status !== 'queued') {
+        return {
+          ok: false,
+          error: `Task is ${existing.status} and cannot be paused.`,
+        };
+      }
+      const paused = pool.interruptRun(existing.id, 'user_paused');
+      return { ok: true, status: paused.status };
+    }
+    if (existing.status === 'running' || existing.status === 'queued') {
+      return { ok: true, status: existing.status };
+    }
+    if (existing.status !== 'paused') {
+      return {
+        ok: false,
+        error: `Task is ${existing.status} and cannot be resumed.`,
+      };
+    }
+    const resumed = pool.resumeRun(existing.id, 'user_resumed');
+    triggerRunDrain();
+    return { ok: true, status: resumed.status };
+  };
+
   const router = new DualModeTurnRouter(db, runStore, steward, gateway, wsHub, triggerRunDrain, {
     dataDir: config.dataDir,
     projector,
     capabilityBridge,
     legacySemanticRouter: config.legacySemanticRouter,
+    runControl,
   });
 
   const moduleDir = dirname(fileURLToPath(import.meta.url));
@@ -499,6 +533,7 @@ export function startAiloraServer(
     mcpOAuthStart: (serverId, redirectUri) => mcpManager.startOAuth(serverId, redirectUri),
     mcpOAuthComplete: (serverId, input) => mcpManager.completeOAuth(serverId, input),
     onRunSpawned: triggerRunDrain,
+    runControl,
     onApprovalDecided: triggerRunDrain,
     onDrain: () => {
       setImmediate(() => {

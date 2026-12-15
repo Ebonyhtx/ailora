@@ -475,6 +475,138 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     }
   });
 
+  it('refuses ambiguous multi-run steering and routes pause/resume through run control', async () => {
+    const ctx = createAgentTestCtx({ streams: [] });
+    try {
+      const store = new RunStore(ctx.db);
+      const baseRun = {
+        schema_version: '1.0' as const,
+        trace_id: 'tr_ambiguous',
+        acceptance_criteria: [],
+        mode: 'react' as const,
+        credential_scope: [],
+        constraints: {
+          max_rounds: 4,
+          max_cost_usd: 1,
+          timeout_ms: 60_000,
+          durability: 'async' as const,
+        },
+        input_refs: [],
+      };
+      const first = store.spawnRun({
+        ...baseRun,
+        idempotency_key: 'amb_first',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '任务一',
+        intent: 'first task',
+      });
+      const second = store.spawnRun({
+        ...baseRun,
+        idempotency_key: 'amb_second',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '任务二',
+        intent: 'second task',
+      });
+      const calls: Array<{ runId: string; action: 'pause' | 'resume' }> = [];
+      const tools = createInteractionAgentTools({
+        db: ctx.db,
+        runStore: store,
+        threadId: 'thread_main',
+        traceId: 'tr_ambiguous_tools',
+        dataDir: ctx.dir,
+        flushEvents: () => undefined,
+        runControl: (input) => {
+          calls.push({ runId: input.runId, action: input.action });
+          return { ok: true, status: input.action === 'pause' ? 'paused' : 'running' };
+        },
+      });
+      type Exec = (
+        input: Record<string, unknown>,
+        options: unknown,
+      ) => Promise<Record<string, unknown>>;
+      const exec = (name: string, input: Record<string, unknown>) =>
+        (tools[name] as unknown as { execute: Exec }).execute(input, {});
+
+      for (const action of ['pause', 'cancel', 'steer']) {
+        const ambiguous = await exec('steer_worker', {
+          action,
+          ...(action === 'steer' ? { instruction: '换个方向' } : {}),
+        });
+        expect(ambiguous['ok']).toBe(false);
+        expect(ambiguous['ambiguous']).toBe(true);
+        expect(
+          (ambiguous['active_runs'] as Array<{ run_id: string }>).map((r) => r.run_id).sort(),
+        ).toEqual([first.run.id, second.run.id].sort());
+      }
+      expect(calls).toHaveLength(0);
+
+      const paused = await exec('steer_worker', { run_id: first.run.id, action: 'pause' });
+      expect(paused['ok']).toBe(true);
+      expect(paused['status']).toBe('paused');
+      expect(calls).toEqual([{ runId: first.run.id, action: 'pause' }]);
+
+      const resumed = await exec('steer_worker', { run_id: first.run.id, action: 'resume' });
+      expect(resumed['ok']).toBe(true);
+      expect(resumed['status']).toBe('running');
+      expect(calls[1]).toEqual({ runId: first.run.id, action: 'resume' });
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('falls back to safe queued pause and paused resume transitions without run control', async () => {
+    const ctx = createAgentTestCtx({ streams: [] });
+    try {
+      const store = new RunStore(ctx.db);
+      const spawned = store.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'fallback_control',
+        trace_id: 'tr_fallback_control',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '可暂停任务',
+        intent: 'fallback control',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: {
+          max_rounds: 4,
+          max_cost_usd: 1,
+          timeout_ms: 60_000,
+          durability: 'async',
+        },
+        input_refs: [],
+      });
+      const tools = createInteractionAgentTools({
+        db: ctx.db,
+        runStore: store,
+        threadId: 'thread_main',
+        traceId: 'tr_fallback_tools',
+        dataDir: ctx.dir,
+        flushEvents: () => undefined,
+      });
+      type Exec = (
+        input: Record<string, unknown>,
+        options: unknown,
+      ) => Promise<Record<string, unknown>>;
+      const exec = (name: string, input: Record<string, unknown>) =>
+        (tools[name] as unknown as { execute: Exec }).execute(input, {});
+
+      const paused = await exec('steer_worker', { run_id: spawned.run.id, action: 'pause' });
+      expect(paused['ok']).toBe(true);
+      expect(store.requireRun(spawned.run.id).status).toBe('paused');
+      const resumed = await exec('steer_worker', { run_id: spawned.run.id, action: 'resume' });
+      expect(resumed['ok']).toBe(true);
+      const after = store.requireRun(spawned.run.id);
+      expect(after.status).toBe('running');
+      expect(after.lease_owner).toBe('resume_pending');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
   it('rejects a completion claim with no tool evidence and replaces it with an honest reply', async () => {
     const ctx = createAgentTestCtx({
       streams: [textStream('写好了，三份文档已经存入收藏里的《春》《夏》《秋》。')],
