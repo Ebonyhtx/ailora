@@ -220,6 +220,7 @@ export interface WorkerExecutionContext {
         readonly adapter?: WorkerAdapterKind | undefined;
         readonly agentRole?: SubagentRole | undefined;
         readonly acceptanceCriteria?: readonly string[] | undefined;
+        readonly verificationBrief?: import('@ailora/protocol').VerificationBrief | undefined;
       }) => Promise<{ readonly runId: string; readonly status: string }>)
     | undefined;
   readonly listChildTasks?:

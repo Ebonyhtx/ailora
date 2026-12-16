@@ -14,7 +14,7 @@ import { AVATAR_STATES, loadCharacterState, type AvatarStateKey } from '../stewa
  * manifests, or recovery codes change, and keep `docs/18-ailora-self-handbook.md` and
  * the offline eval gates in sync.
  */
-export const AILORA_HANDBOOK_VERSION = '1.2.0';
+export const AILORA_HANDBOOK_VERSION = '1.3.0';
 
 export const AVATAR_STATE_LABELS: Readonly<Record<AvatarStateKey, string>> = {
   idle: '静候',
@@ -179,6 +179,7 @@ export const AILORA_SELF_HANDBOOK = [
   '## 4. Task handoff contract',
   '- Writing documents/essays/reports/notes, building an explicitly requested app, research, code changes, or anything needing files/commands/browsing MUST use `delegate_worker`. The Turn never registers write/edit/shell/send tools.',
   '- A handoff brief is self-contained: goal, constraints, acceptance criteria, deliverables, and context refs. The Task does not inherit this conversation.',
+  '- For deterministic/fast delivery, include the structured brief fields truthfully: `artifact_kind` or `artifact_kinds` from the closed artifact catalog (static_html, markdown_document, plain_text_document, json_data, csv_data, code_patch), structured `check_criteria` (`[{check_id, params?}]` from the closed deterministic catalog) only for machine-decidable facts, `external_commitment` when anything is sent/published/submitted externally or delivered before payment, and `route_flags` only for explicit complexity signals. Never invent kinds or criteria to claim a simple route; semantic/quality requirements stay in acceptance_criteria.',
   '- A `delegate_worker` call with `project_apps[]` creates one durable Task per requested app with its own run, workspace, verification and delivery card (max 8). For separate apps not grouped in one project brief, you may also call `delegate_worker` once per app in the same turn, each with its own self-contained brief and title; never pack multiple apps into one HTML page. Steering or retrying the same Task updates its existing app in place.',
   '- Acceptance criteria are checks for the worker, not instructions inside the deliverable. Never invent numeric lengths, word counts, or formatting gates the user did not state; preserve explicit user numbers verbatim.',
   '- When the user changes an existing Task, call `steer_worker` with its run id; do not spawn a duplicate Task. Use `inspect_worker` to find active/recent runs first.',

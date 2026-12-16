@@ -51,6 +51,7 @@ async function spawnEvalRun(db, key, overrides = {}) {
       durability: 'async',
     },
     input_refs: [],
+    ...(overrides.verification_brief ? { verification_brief: overrides.verification_brief } : {}),
   });
   return { store, run: spawned.run };
 }
@@ -667,71 +668,142 @@ const gates = {
 
   async acceptance_reads_deliverables() {
     return withMemoryDb(async (db) => {
+      const fs = await import('node:fs');
       const { WatchObserver } = await importServer('watch/observer.js');
-      const { store, run } = await spawnEvalRun(db, 'eval-acceptance', {
-        title: '中文随笔散文',
-        intent: '写一篇文章',
-        acceptance_criteria: ['成品是一篇完整随笔，字数在 650–800 字之间'],
-      });
-      store.transitionRun(run.id, 'running');
-      db.prepare(
-        `INSERT INTO run_steps (
-           id, run_id, step_index, name, capability, idempotency_key, status,
-           detail_md, started_at, finished_at
-         ) VALUES ('eval_shell_fail', ?, 0, '运行命令(需请示)', 'worker.shell', 'wk_eval_shell',
-           'failed', '需要确认授权后才可运行本条本地命令。', ?, ?)`,
-      ).run(run.id, '2026-12-15T00:00:00.000Z', '2026-12-15T00:00:00.001Z');
-      db.prepare('UPDATE runs SET summary_md = ? WHERE id = ?').run(
-        '文章写好了，放在收藏里。',
-        run.id,
-      );
-      store.transitionRun(run.id, 'completed');
-      const deterministic = await new WatchObserver(db).inspectAcceptance(run.id, 'tr-eval-det');
-
-      let capturedPrompt = '';
-      const fakeGateway = {
-        isScenarioReady: () => true,
-        generateText: async (opts) => {
-          capturedPrompt = opts.prompt ?? '';
-          return {
-            text: '{"passed":false,"reason":"成品结尾仓促，\\"failed_steps\\":2 存在未通过步骤"}',
-          };
-        },
-      };
-      const judge = new WatchObserver(db, { gateway: fakeGateway });
-      const verdict = await judge.inspectAcceptance(run.id, 'tr-eval-judge', {
-        deliverableExcerpts: [
-          {
-            title: '灯亮着的时候.md',
-            text: '夜里十一点多，台灯还亮着。茶杯上的水汽只剩一圈浅雾。',
+      const dir = mkdtempSync(join(tmpdir(), 'ailora-eval-acceptance-'));
+      try {
+        const criteria = [
+          { check_id: 'doc.file_exists' },
+          { check_id: 'doc.non_empty' },
+          { check_id: 'doc.encoding_format_parseable' },
+          { check_id: 'doc.links_reachable' },
+        ];
+        fs.mkdirSync(join(dir, 'library'), { recursive: true });
+        fs.writeFileSync(
+          join(dir, 'library', 'eval_report.md'),
+          '# 灯亮着的时候\n\n夜里十一点多，台灯还亮着。茶杯上的水汽只剩一圈浅雾。\n',
+          'utf8',
+        );
+        const now = '2026-12-16T00:00:00.000Z';
+        const { store, run } = await spawnEvalRun(db, 'eval-acceptance', {
+          title: '中文随笔散文',
+          intent: '写一篇文章',
+          acceptance_criteria: ['成品是一篇完整随笔'],
+          verification_brief: {
+            deliverable_count: 1,
+            artifact_kind: 'markdown_document',
+            artifact_kinds: ['markdown_document'],
+            check_criteria: criteria,
           },
-        ],
-      });
-      const { run: failedPlanRun } = await spawnEvalRun(db, 'eval-acceptance-plan', {
-        title: '失败步骤样例',
-        acceptance_criteria: ['有成品'],
-      });
-      store.transitionRun(failedPlanRun.id, 'running');
-      db.prepare('UPDATE runs SET summary_md = ? WHERE id = ?').run('已完成。', failedPlanRun.id);
-      db.prepare(
-        `INSERT INTO run_plan_steps (
-           id, run_id, seq, title, status, evidence_json, updated_at
-         ) VALUES ('ps_eval_failed', ?, 0, '写正文', 'failed', '[]', ?)`,
-      ).run(failedPlanRun.id, '2026-12-15T00:00:00.000Z');
-      store.transitionRun(failedPlanRun.id, 'completed');
-      const failedPlanVerdict = await new WatchObserver(db).inspectAcceptance(
-        failedPlanRun.id,
-        'tr-eval-plan',
-      );
+        });
+        db.prepare(
+          `INSERT INTO library_items (
+             id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at
+           ) VALUES ('lib_eval_report', ?, '灯亮着的时候.md', 'markdown', 'text/markdown', ?, 'library/eval_report.md', ?, '[]', ?)`,
+        ).run(run.id, 'a'.repeat(64), 40, now);
+        store.transitionRun(run.id, 'running');
+        db.prepare('UPDATE runs SET summary_md = ? WHERE id = ?').run(
+          '文章写好了，放在收藏里。',
+          run.id,
+        );
+        store.transitionRun(run.id, 'completed');
 
-      return {
-        deterministic_ignores_recovered_shell: deterministic.passed,
-        prompt_has_deliverable_excerpt: capturedPrompt.includes('夜里十一点多，台灯还亮着'),
-        prompt_has_no_failed_steps: !capturedPrompt.includes('failed_steps'),
-        verdict_sanitized: !verdict.note.includes('failed_steps'),
-        failed_plan_step_blocks: !failedPlanVerdict.passed,
-        verdict_passed: verdict.passed,
-      };
+        let modelCalls = 0;
+        const fakeGateway = {
+          isScenarioReady: () => true,
+          generateText: async () => {
+            modelCalls += 1;
+            return { text: '{"passed":false,"reason":"should never be called"}' };
+          },
+        };
+        const judge = new WatchObserver(db, { dataDir: dir, gateway: fakeGateway });
+        // Legacy semantic options are accepted for compatibility but must be ignored.
+        const verdict = await judge.inspectAcceptance(run.id, 'tr-eval-judge', {
+          deliverableExcerpts: [
+            {
+              title: '灯亮着的时候.md',
+              text: '夜里十一点多，台灯还亮着。茶杯上的水汽只剩一圈浅雾。',
+            },
+          ],
+        });
+
+        const { store: store2, run: missingRun } = await spawnEvalRun(
+          db,
+          'eval-acceptance-missing',
+          {
+            title: '缺失成品样例',
+            intent: '写一篇文章',
+            verification_brief: {
+              deliverable_count: 1,
+              artifact_kind: 'markdown_document',
+              artifact_kinds: ['markdown_document'],
+              check_criteria: criteria,
+            },
+          },
+        );
+        store2.transitionRun(missingRun.id, 'running');
+        store2.transitionRun(missingRun.id, 'completed');
+        const missing = await new WatchObserver(db, { dataDir: dir }).inspectAcceptance(
+          missingRun.id,
+          'tr-eval-missing',
+        );
+
+        const { store: store3, run: sandboxRun } = await spawnEvalRun(
+          db,
+          'eval-acceptance-sandbox',
+          {
+            title: '沙箱失败样例',
+            intent: '写一篇文章',
+            acceptance_criteria: ['测试必须通过'],
+            verification_brief: {
+              deliverable_count: 1,
+              artifact_kind: 'markdown_document',
+              artifact_kinds: ['markdown_document'],
+              check_criteria: criteria,
+            },
+          },
+        );
+        db.prepare(
+          `INSERT INTO library_items (
+             id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at
+           ) VALUES ('lib_eval_report_sandbox', ?, '灯亮着的时候.md', 'markdown', 'text/markdown', ?, 'library/eval_report.md', ?, '[]', ?)`,
+        ).run(sandboxRun.id, 'b'.repeat(64), 40, now);
+        db.prepare(
+          `INSERT INTO run_context (run_id, key, value_json, updated_at)
+           VALUES (?, 'acceptance_result', ?, ?)`,
+        ).run(
+          sandboxRun.id,
+          JSON.stringify({
+            passed: false,
+            checks_run: 1,
+            mode: 'hard',
+            note: 'tests failed',
+            checks: [{ name: 'unit_tests', ok: false }],
+          }),
+          now,
+        );
+        store3.transitionRun(sandboxRun.id, 'running');
+        store3.transitionRun(sandboxRun.id, 'completed');
+        const sandboxFailed = await new WatchObserver(db, { dataDir: dir }).inspectAcceptance(
+          sandboxRun.id,
+          'tr-eval-sandbox',
+        );
+
+        return {
+          deterministic_passed: verdict.passed === true && verdict.status === 'passed',
+          model_calls: modelCalls,
+          excerpts_ignored: verdict.passed === true,
+          missing_artifact_blocks:
+            missing.passed === false && missing.failure_class === 'missing_artifact',
+          sandbox_failure_blocks:
+            sandboxFailed.passed === false &&
+            sandboxFailed.status === 'failed' &&
+            sandboxFailed.failure_class === 'deliverable_defect',
+          criteria_checks_present: verdict.checks.length === 4,
+        };
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
     });
   },
 };

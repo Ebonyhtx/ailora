@@ -73,6 +73,9 @@ function createHarness(script: MockResponse[] = []) {
   const captured: unknown[] = [];
   const mockModel = new MockLanguageModelV4({
     doGenerate: async (options) => {
+      if (JSON.stringify(options).includes('Ailora Verifier')) {
+        return textResponse('{"verdict":"pass","reasons":["ok"],"required_changes":[]}');
+      }
       captured.push(options);
       return reversed.shift() ?? textResponse('done');
     },
@@ -717,7 +720,8 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
         .get(run.id) as { status: string; acceptance_status: string; summary_md: string };
       expect(row.status).toBe('completed');
       expect(row.acceptance_status).toBe('passed');
-      expect(row.summary_md).toContain('已修复测试');
+      // Main presentation replaces raw worker prose with the runtime-safe fallback.
+      expect(row.summary_md).toBe('「coding task」已经重新整理好，成品放在下面的卡片里。');
       expect(readFileSync(join(workspace, 'src.js'), 'utf8')).toContain('value = 2');
       expect(sandboxRequests).toHaveLength(2);
       expect(JSON.stringify(h.captured)).toContain('<acceptance_feedback');
@@ -914,7 +918,7 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       ).cnt;
       expect(reopens).toBe(1);
 
-      // 2. Fail twice -> fail closed after exactly one reopen.
+      // 2. Fail always -> fail closed after exactly MAX_AUTO_ACCEPTANCE_RETRIES (2) retries.
       const failRun = h.spawnRun({ key: 'w3:failclosed', criteria: ['tests pass'] });
       behavior = () => false;
       await worker.drainQueuedRuns(3);
@@ -925,12 +929,28 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
         acceptance_status: string;
         summary_md: string;
       };
-      expect(callsByRun.get(failRun.id)).toBe(2);
+      expect(callsByRun.get(failRun.id)).toBe(3);
       expect(failRow.status).toBe('failed');
       expect(failRow.acceptance_status).toBe('failed');
-      expect(failRow.summary_md).toContain('这次没能把');
-      expect(failRow.summary_md).toContain('检查未通过');
+      expect(failRow.summary_md).toBe(
+        '这次「coding task」没能顺利完成。我先停在这里，没把半成品当成结果交给你；你说一声，我再接着处理。',
+      );
       expect(failRow.summary_md).not.toContain('failed_steps');
+      const failState = h.db
+        .prepare(
+          'SELECT repair_attempts, idempotency_keys_json FROM task_acceptance_state WHERE root_run_id = ?',
+        )
+        .get(failRun.id) as { repair_attempts: number; idempotency_keys_json: string } | undefined;
+      expect(failState?.repair_attempts).toBe(2);
+      expect((JSON.parse(failState?.idempotency_keys_json ?? '[]') as string[]).length).toBe(2);
+      const failReopens = (
+        h.db
+          .prepare(
+            "SELECT COUNT(*) AS cnt FROM run_checkpoints WHERE run_id = ? AND next_step = 'reopen'",
+          )
+          .get(failRun.id) as { cnt: number }
+      ).cnt;
+      expect(failReopens).toBe(2);
       const failedChatRows = h.db
         .prepare(
           "SELECT content_json FROM messages WHERE role = 'ailora' AND run_id = ? ORDER BY created_at ASC",
@@ -1159,7 +1179,9 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
         .prepare('SELECT status, summary_md FROM runs WHERE id = ?')
         .get(run.id) as { status: string; summary_md: string };
       expect(failRow.status).toBe('failed');
-      expect(failRow.summary_md).toContain('这次没能把应用做好');
+      expect(failRow.summary_md).toBe(
+        '这次「做一个应用」我还没能稳妥地做完，不想把没整理好的东西直接塞给你。我先停在这里；你说一声，我再重新整理一版。',
+      );
       expect(failRow.summary_md).not.toContain('已经完成的部分');
       const chatRows = h.db
         .prepare(

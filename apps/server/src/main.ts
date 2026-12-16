@@ -5,7 +5,11 @@ import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { loadServerConfig, type ServerConfig } from './config/env.js';
 import { configureOutboundProxy } from './config/network-proxy.js';
-import { prepareSandboxWorkspaceDir, sandboxShellCommand } from './config/workspace-fs.js';
+import {
+  prepareSandboxWorkspaceDir,
+  resolveSafeDataPath,
+  sandboxShellCommand,
+} from './config/workspace-fs.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from './db/index.js';
 import { SealedVault, SecretRedactor } from './vault/index.js';
 import { ApprovalGate, ConnectorPolicyStore, PreapprovalStore } from './approval/index.js';
@@ -51,11 +55,10 @@ import {
   AuthAndPairingService,
   DualModeTurnRouter,
   RealtimeWsHub,
-  composeAiloraRunReply,
   createAiloraLogger,
   createBrowserCardCallbacks,
   createInteractionApp,
-  sanitizeReplyText,
+  presentMainAcceptance,
   type CapabilityBridge,
 } from './interaction/index.js';
 import type { RunControlFn } from './interaction/tools.js';
@@ -237,7 +240,6 @@ export function startAiloraServer(
   const auth = new AuthAndPairingService(db);
   const wsHub = new RealtimeWsHub(db);
   const scheduler = new RoutineScheduler(db, runStore);
-  const watchObserver = new WatchObserver(db, { gateway });
 
   let runWorker: BuiltInRunWorker | null = null;
   const triggerRunDrain = () => {
@@ -308,6 +310,30 @@ export function startAiloraServer(
     logger.warn({ err }, 'browser.startup_recovery_failed');
   }
 
+  const watchObserver = new WatchObserver(db, {
+    dataDir: config.dataDir,
+    browserBridge: browserBroker,
+    linkChecker: async (url) => {
+      try {
+        const response = await httpConnector.execute({
+          url,
+          method: 'GET',
+          runId: 'watch:link-check',
+          useCase: 'check_links',
+          maxBytes: 512,
+          abortSignal: AbortSignal.timeout(4_000),
+        });
+        return { ok: response.status < 400, status: response.status };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'link_unreachable';
+        const timeout = /timeout|abort/i.test(err instanceof Error ? err.name : '');
+        return timeout
+          ? { ok: false, unavailable: true, error: message.slice(0, 120) }
+          : { ok: false, error: message.slice(0, 120) };
+      }
+    },
+  });
+
   const workerRegistry = new WorkerRegistry();
   workerRegistry.register(new BuiltinGeneralWorkerAdapter());
   for (const extAdapter of createDefaultExternalAdapters()) {
@@ -362,80 +388,142 @@ export function startAiloraServer(
       watchObserver,
       workerRegistry,
       onSlotAvailable: triggerRunDrain,
-      onBeforePostRunReply: async ({
-        run,
-        summary,
-        isRoutine,
-        status,
-        acceptancePassed,
-        isInteractiveApp,
-        hasDeliverables,
-      }) => {
-        const explicitReminder = run.sop_id === 'sop.reminder.deliver';
-        let deliveredSummary = sanitizeReplyText(summary);
-        if (!explicitReminder) {
-          // Worker reports (success or failure) are private execution data. Ailora's presenter
-          // is the sole author of the user-facing reply; internal vocabulary never reaches chat.
-          deliveredSummary = await composeAiloraRunReply({
-            gateway,
-            db,
-            threadId: run.thread_id,
-            runId: run.id,
-            title: run.title,
-            internalSummary: summary,
-            status,
-            acceptancePassed,
-            isInteractiveApp: isInteractiveApp === true,
-            hasDeliverables: hasDeliverables === true,
-            traceId: run.trace_id,
-          });
-        }
-        const override = deliveredSummary !== summary ? { overrideSummary: deliveredSummary } : {};
+      onApprovalPresentation: (input) => {
+        workerDeskBridge.emitApprovalCard(input);
+      },
+      onPresentation: async (request) => {
+        const explicitReminder = request.isReminder;
+        const presented = await presentMainAcceptance({
+          gateway,
+          traceId: request.run.trace_id,
+          runId: request.run.id,
+          route: request.routeDecision.route,
+          handoff: request.handoff,
+          verification: request.verification,
+          runtimeAction: request.runtimeAction,
+          runtimeSafeSummaryKey: request.runtimeSafeSummaryKey,
+          includeDeliverables: request.includeDeliverables,
+          isRoutine: request.isRoutine,
+          isReminder: explicitReminder,
+          ...(request.reminderDetail ? { reminderDetail: request.reminderDetail } : {}),
+          readArtifact: async ({ runId, artifactId, pathRef, offset, maxChars }) => {
+            try {
+              const row = db
+                .prepare(
+                  `WITH RECURSIVE run_tree(id) AS (
+                     SELECT ?
+                     UNION ALL
+                     SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
+                   )
+                   SELECT li.storage_path, li.bytes
+                   FROM library_items li
+                   WHERE li.id = ? AND li.source_run_id IN (SELECT id FROM run_tree)
+                     AND li.deleted_at IS NULL
+                   LIMIT 1`,
+                )
+                .get(runId, artifactId) as { storage_path: string; bytes: number } | undefined;
+              let relPath = row?.storage_path;
+              if (!relPath && pathRef) {
+                const normalized = pathRef.replace(/\\/g, '/').replace(/^\/+/, '');
+                relPath =
+                  normalized.startsWith('tasks/') || normalized.startsWith('library/')
+                    ? normalized
+                    : `tasks/${runId}/${normalized}`;
+              }
+              if (!relPath) return { ok: false, error: 'artifact_not_found' };
+              const resolved = resolveSafeDataPath(config.dataDir, relPath);
+              if (!existsSync(resolved.absPath)) return { ok: false, error: 'artifact_missing' };
+              const bytes = readFileSync(resolved.absPath);
+              const capped = bytes.subarray(0, 256 * 1024).toString('utf8');
+              const start = Math.min(Math.max(0, offset), capped.length);
+              const text = capped.slice(start, start + Math.min(maxChars, 4000));
+              return {
+                ok: true,
+                bytes: bytes.byteLength,
+                text,
+                truncated:
+                  start > 0 ||
+                  start + Math.min(maxChars, 4000) < capped.length ||
+                  bytes.byteLength > 256 * 1024,
+              };
+            } catch {
+              return { ok: false, error: 'artifact_read_failed' };
+            }
+          },
+        });
+        const needsAttention =
+          presented.action === 'report_verifier_unavailable' ||
+          presented.action === 'pause_billing' ||
+          presented.action === 'ask_user';
+        const handoffStatus = request.handoff.status === 'completed' ? 'completed' : 'failed';
+        const acceptance =
+          request.handoff.status === 'completed' && !request.handoff.failure ? 'passed' : 'failed';
         try {
-          const { envelope } = handoffStore.createForRun({
-            runId: run.id,
-            parentRunId: run.parent_run_id,
-            threadId: run.thread_id,
-            goal: run.title || deliveredSummary.slice(0, 80),
-            status,
-            summaryMd: deliveredSummary,
-            acceptance:
-              acceptancePassed === undefined ? 'unknown' : acceptancePassed ? 'passed' : 'failed',
+          const envelope = handoffStore.updatePresentationForRun({
+            runId: request.run.id,
+            handoffId: request.handoff.handoff_id,
+            parentRunId: request.run.parent_run_id,
+            threadId: request.run.thread_id,
+            goal:
+              request.handoff.presentation_context.title ||
+              request.run.title ||
+              presented.presentationText.slice(0, 80),
+            status: handoffStatus,
+            summaryMd: presented.presentationText,
+            acceptance,
+            structuredHandoff: request.handoff,
           });
-          if (isRoutine && status !== 'failed' && !explicitReminder) {
+          if (
+            request.isRoutine &&
+            !explicitReminder &&
+            handoffStatus === 'completed' &&
+            !needsAttention
+          ) {
             const preference = await evaluateMainPreferenceGate({
               gateway,
               db,
               dataDir: config.dataDir,
-              runId: run.id,
-              traceId: run.trace_id,
+              runId: request.run.id,
+              traceId: request.run.trace_id,
               goal: envelope.goal,
-              summaryMd: deliveredSummary,
-              status,
-              isRoutine,
+              summaryMd: presented.presentationText,
+              status: handoffStatus,
+              isRoutine: request.isRoutine,
               userRequested: false,
             });
             if (!preference.deliver) {
               handoffStore.suppressByPreference(envelope.id);
-              return { deliverToChat: false, ...override };
+              return {
+                deliverToChat: false,
+                action: presented.action,
+                safeSummaryKey: presented.safeSummaryKey,
+                presentationText: presented.presentationText,
+                includeDeliverables: presented.includeDeliverables,
+              };
             }
           }
           const decision = handoffStore.decideDelivery(envelope, {
-            isRoutine,
-            userRequested: explicitReminder,
+            isRoutine: request.isRoutine,
+            userRequested: explicitReminder || needsAttention,
             gate: triage.attentionGate,
           });
           return {
             deliverToChat: decision.deliverToChat,
-            ...override,
+            action: presented.action,
+            safeSummaryKey: presented.safeSummaryKey,
+            presentationText: presented.presentationText,
+            includeDeliverables: presented.includeDeliverables,
           };
         } catch (err) {
           logger.warn({ err }, 'run_worker.handoff_gate_failed');
           return {
-            // Explicit user-requested reminders must still fire even if an auxiliary gate
-            // fails; routine proactive results stay fail-closed; interactive tasks deliver.
-            deliverToChat: explicitReminder || !isRoutine,
-            ...override,
+            // Explicit reminders and attention notices must still reach the user; routine
+            // proactive results stay fail-closed; interactive tasks deliver.
+            deliverToChat: explicitReminder || needsAttention || !request.isRoutine,
+            action: presented.action,
+            safeSummaryKey: presented.safeSummaryKey,
+            presentationText: presented.presentationText,
+            includeDeliverables: presented.includeDeliverables,
           };
         }
       },

@@ -4,6 +4,7 @@ import {
   AiloraError,
   SpawnRunCommandSchema,
   StepExecutionResultSchema,
+  deriveRouteDecision,
   isValidRunTransition,
   safeJsonParse,
   shouldEscalateIncident,
@@ -46,6 +47,13 @@ export interface RunRow {
   readonly worker_label?: string | null | undefined;
   readonly worker_role?: string | null | undefined;
   readonly agent_role?: string | null | undefined;
+  readonly verification_route?: string | undefined;
+  readonly route_rule_id?: string | null | undefined;
+  readonly route_artifact_kind?: string | null | undefined;
+  readonly route_criterion_check_ids_json?: string | undefined;
+  readonly route_reason_codes_json?: string | undefined;
+  readonly route_mapping_version?: string | null | undefined;
+  readonly verification_brief_json?: string | undefined;
   readonly plan_version?: number | undefined;
   readonly acceptance_status?: string | undefined;
   readonly created_at: string;
@@ -141,14 +149,34 @@ export class RunStore {
       });
 
       const id = `run_${randomUUID()}`;
+      const brief = cmd.verification_brief ?? {};
+      // ADR-0041 §3: the server derives and persists RouteDecision from the structured brief;
+      // free-text intent/acceptance can never downgrade the route.
+      const routeDecision = deriveRouteDecision({
+        ...(brief.deliverable_count !== undefined
+          ? { deliverable_count: brief.deliverable_count }
+          : cmd.agent_role === 'verifier'
+            ? { deliverable_count: 0 }
+            : {}),
+        ...(brief.artifact_kind !== undefined ? { artifact_kind: brief.artifact_kind } : {}),
+        ...(brief.artifact_kinds !== undefined ? { artifact_kinds: brief.artifact_kinds } : {}),
+        acceptance_criteria: cmd.acceptance_criteria,
+        ...(brief.check_criteria !== undefined ? { check_criteria: brief.check_criteria } : {}),
+        ...(brief.external_commitment !== undefined
+          ? { external_commitment: brief.external_commitment }
+          : {}),
+        ...(brief.flags !== undefined ? { flags: brief.flags } : {}),
+      });
       this.db
         .prepare(
           `INSERT INTO runs (
              id, thread_id, idempotency_key, trace_id, title, mode, sop_id,
              status, current_round, max_rounds, max_cost_usd, timeout_ms, durability,
              credential_scope_json, acceptance_criteria_json, worker_id, worker_label, worker_role,
-             parent_run_id, agent_role, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             parent_run_id, agent_role, verification_route, route_rule_id, route_artifact_kind,
+             route_criterion_check_ids_json, route_reason_codes_json, route_mapping_version,
+             verification_brief_json, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -169,6 +197,13 @@ export class RunStore {
           cmd.worker_role ?? (cmd.parent_run_id ? 'subagent' : 'lead'),
           cmd.parent_run_id ?? null,
           dispatch.childRole,
+          routeDecision.route,
+          routeDecision.matched_rule_id,
+          routeDecision.artifact_kind ?? null,
+          JSON.stringify(routeDecision.criterion_check_ids),
+          JSON.stringify(routeDecision.reason_codes),
+          routeDecision.mapping_version,
+          JSON.stringify(brief),
           nowIso,
           nowIso,
         );
@@ -178,6 +213,8 @@ export class RunStore {
         acceptance_criteria: cmd.acceptance_criteria,
         input_refs: cmd.input_refs,
         session_key: cmd.session_key,
+        verification_route: routeDecision.route,
+        route_decision: routeDecision,
       };
 
       this.db
@@ -204,6 +241,8 @@ export class RunStore {
           title: cmd.title,
           status: 'queued',
           mode: cmd.mode,
+          verification_route: routeDecision.route,
+          route_rule_id: routeDecision.matched_rule_id,
         },
         createdAt: nowIso,
       });
@@ -219,6 +258,9 @@ export class RunStore {
           sop_id: cmd.sop_id ?? null,
           agent_role: dispatch.childRole,
           parent_run_id: cmd.parent_run_id ?? null,
+          verification_route: routeDecision.route,
+          route_rule_id: routeDecision.matched_rule_id,
+          route_mapping_version: routeDecision.mapping_version,
         },
         timestamp: nowIso,
       });

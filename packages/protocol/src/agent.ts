@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { AiloraError } from './errors.js';
+import { RouteBriefFlagsSchema } from './verification.js';
 
 /**
  * One Agent Core execution contracts (`docs/adr/0021-one-agent-core-turn-task.md`):
@@ -137,6 +138,13 @@ export const DelegateDeliverableSchema = z
         'The finished artifact the user will receive. Describe only the requested content, never meta additions such as word-count lines, self-reviews, or process notes.',
       ),
     path_hint: z.string().min(1).max(240).optional(),
+    artifact_kind: z
+      .string()
+      .max(64)
+      .optional()
+      .describe(
+        'ADR-0042 declared artifact kind (e.g. static_html, markdown_document, plain_text_document, json_data, csv_data, code_patch). Leave undeclared when unsure; unknown/missing kinds fail closed to verification.',
+      ),
   })
   .strict();
 export type DelegateDeliverable = z.infer<typeof DelegateDeliverableSchema>;
@@ -179,6 +187,32 @@ export const DelegateWorkerInputSchema = z
         'Objective completion checks only. Include only requirements the user stated or that are inherent to the requested artifact; never invent fixed numeric length ranges (for example 400-600 words) when the user was vague or gave no limit.',
       ),
     deliverables: z.array(DelegateDeliverableSchema).max(12).optional(),
+    artifact_kind: z
+      .string()
+      .max(64)
+      .optional()
+      .describe(
+        'Declared ADR-0042 artifact kind for a single-deliverable brief (static_html, markdown_document, plain_text_document, json_data, csv_data, code_patch). Required to prove check_only; never invent a kind you cannot prove.',
+      ),
+    artifact_kinds: z
+      .array(z.string().max(64))
+      .max(24)
+      .optional()
+      .describe('Declared artifact kinds for multi-deliverable briefs, aligned with deliverables.'),
+    check_criteria: z
+      .array(z.unknown())
+      .max(24)
+      .optional()
+      .describe(
+        'Structured deterministic acceptance predicates from the closed ADR-0042 catalog: [{check_id, params?}]. Use only for concrete machine-decidable facts; semantic/quality requirements stay in acceptance_criteria.',
+      ),
+    external_commitment: z
+      .boolean()
+      .optional()
+      .describe(
+        'True when the task sends/publishes/submits externally or delivers content before payment. Forces external_commitment verification; never check_only.',
+      ),
+    route_flags: RouteBriefFlagsSchema.optional(),
     context_refs: z.array(z.string().min(1).max(200)).max(12).optional(),
     worker_profile: z
       .enum(['builtin', 'codex', 'claude_code', 'acp', 'http_agent'])

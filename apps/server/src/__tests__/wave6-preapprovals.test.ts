@@ -280,12 +280,15 @@ describe('ADR-0031 scoped routine pre-approvals', () => {
 
       const registry = new WorkerRegistry();
       registry.register(new BuiltinGeneralWorkerAdapter());
+      const deskBridge = createSqliteFallbackDeskBridge(db, dir, () => undefined);
       const worker = new BuiltInRunWorker(db, runStore, gateway, undefined, {
         dataDir: dir,
         approvalGate,
         preapprovalStore,
         httpConnector: fakeHttp,
-        deskBridge: createSqliteFallbackDeskBridge(db, dir, () => undefined),
+        deskBridge,
+        // Main-owned presentation exit: worker code never emits approval cards directly.
+        onApprovalPresentation: (input) => deskBridge.emitApprovalCard(input),
         workerRegistry: registry,
       });
 

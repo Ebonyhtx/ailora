@@ -33,6 +33,7 @@ describe('apps/server SQLite DB & migrations', () => {
         '0014',
         '0015',
         '0016',
+        '0017',
       ]);
 
       const second = runMigrations(db);
@@ -42,7 +43,7 @@ describe('apps/server SQLite DB & migrations', () => {
         key: string;
         value: string;
       }>;
-      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0016');
+      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0017');
       const seededState = db
         .prepare('SELECT interruption_budget_daily FROM user_state WHERE id = 1')
         .get() as { interruption_budget_daily: number };
@@ -196,7 +197,9 @@ describe('apps/server SQLite DB & migrations', () => {
         .filter((name) => /^\d{4}_.+\.sql$/.test(name))
         .sort();
       for (const name of files) {
-        if (name.startsWith('0015_') || name.startsWith('0016_')) continue;
+        if (name.startsWith('0015_') || name.startsWith('0016_') || name.startsWith('0017_')) {
+          continue;
+        }
         writeFileSync(join(fullDir, name), readFileSync(join(sourceDir, name), 'utf8'), 'utf8');
       }
       const db = openAiloraDatabase({ dbPath: ':memory:' });
@@ -210,11 +213,15 @@ describe('apps/server SQLite DB & migrations', () => {
              ) VALUES ('run_legacy_role', 'thread_main', 'k_legacy_role', 'tr_legacy', 'Legacy', 'react', 'completed', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`,
           ).run();
         });
-        for (const name of ['0015_attention_budget_default.sql', '0016_agent_roles.sql']) {
+        for (const name of [
+          '0015_attention_budget_default.sql',
+          '0016_agent_roles.sql',
+          '0017_handoff_verification_acceptance.sql',
+        ]) {
           writeFileSync(join(fullDir, name), readFileSync(join(sourceDir, name), 'utf8'), 'utf8');
         }
         const applied = runMigrations(db, fullDir);
-        expect(applied.map((m) => m.version)).toEqual(['0015', '0016']);
+        expect(applied.map((m) => m.version)).toEqual(['0015', '0016', '0017']);
         const state = db
           .prepare('SELECT interruption_budget_daily FROM user_state WHERE id = 1')
           .get() as { interruption_budget_daily: number };
@@ -223,10 +230,14 @@ describe('apps/server SQLite DB & migrations', () => {
           .prepare("SELECT agent_role FROM runs WHERE id = 'run_legacy_role'")
           .get() as { agent_role: string };
         expect(legacyRun.agent_role).toBe('worker');
+        const legacyRoute = db
+          .prepare("SELECT verification_route FROM runs WHERE id = 'run_legacy_role'")
+          .get() as { verification_route: string };
+        expect(legacyRoute.verification_route).toBe('none');
         const schemaVersion = db
           .prepare("SELECT value FROM system_meta WHERE key = 'schema_version'")
           .get() as { value: string };
-        expect(schemaVersion.value).toBe('0016');
+        expect(schemaVersion.value).toBe('0017');
         expect(runMigrations(db, fullDir)).toEqual([]);
       } finally {
         db.close();

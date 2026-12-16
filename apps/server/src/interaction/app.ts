@@ -73,6 +73,7 @@ import {
   parseRoutineConfig,
   projectRunFootprint,
   reassignThreadOwnedGoalsAndRoutines,
+  summarizeRouteMetrics,
   setGoalLifecycleStatus,
   type BrowserBroker,
   type RunStore,
@@ -3150,9 +3151,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
                   (SELECT rs.name FROM run_steps rs WHERE rs.run_id = r.id ORDER BY rs.step_index DESC LIMIT 1)
                 ) AS active_step_name,
                 (SELECT COUNT(*) FROM run_steps rs WHERE rs.run_id = r.id) AS step_count,
-                (SELECT COUNT(*) FROM runs cr WHERE cr.parent_run_id = r.id) AS child_run_count
+                (SELECT COUNT(*) FROM runs cr WHERE cr.parent_run_id = r.id AND cr.agent_role <> 'verifier') AS child_run_count
          FROM runs r
-         WHERE r.parent_run_id IS NULL
+         WHERE r.parent_run_id IS NULL AND r.agent_role <> 'verifier'
          ORDER BY r.created_at DESC
          LIMIT 100`,
       )
@@ -3203,7 +3204,11 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         .all(run.id),
     );
     const childRunRows = deps.db
-      .prepare('SELECT * FROM runs WHERE parent_run_id = ? ORDER BY created_at ASC')
+      .prepare(
+        `SELECT * FROM runs
+         WHERE parent_run_id = ? AND agent_role <> 'verifier'
+         ORDER BY created_at ASC`,
+      )
       .all(run.id) as Array<{ id: string } & Record<string, unknown>>;
     const childStepsStmt = deps.db.prepare(
       'SELECT * FROM run_steps WHERE run_id = ? ORDER BY step_index ASC, started_at ASC',
@@ -5664,13 +5669,22 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     return c.json({ ok: true, report });
   });
 
+  app.get('/api/steward/route-metrics', (c) => {
+    return c.json(summarizeRouteMetrics(deps.db));
+  });
+
   app.get('/api/steward/entropy', (c) => {
     return c.json(getEntropyMetrics(deps.db, workspaceDataDir));
   });
 
   app.get('/api/steward/handoffs', (c) => {
     const threadId = c.req.query('thread_id') ?? 'thread_main';
-    return c.json({ items: new HandoffStore(deps.db).listForThread(threadId) });
+    const items = new HandoffStore(deps.db).listForThread(threadId).map((item) => {
+      const rest: Record<string, unknown> = { ...item };
+      delete rest['structured_json'];
+      return rest;
+    });
+    return c.json({ items });
   });
 
   app.get('/api/skills', (c) => {

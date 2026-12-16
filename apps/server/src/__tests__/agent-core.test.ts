@@ -385,6 +385,59 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     }
   });
 
+  it('resolves unique near-match library context refs and fails closed on unknown refs', async () => {
+    const ctx = createAgentTestCtx({ streams: [] });
+    try {
+      const realId = 'lib_4907398e-2373-4d79-804d-de29cb1ad5dc';
+      ctx.db
+        .prepare(
+          `INSERT INTO library_items (
+             id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at
+           ) VALUES (?, ?, 'markdown', 'text/markdown', 'hash', 'library/test.md', 10, '[]', ?)`,
+        )
+        .run(realId, '冬晨的物候', new Date().toISOString());
+      const tools = createInteractionAgentTools({
+        db: ctx.db,
+        runStore: new RunStore(ctx.db),
+        threadId: 'thread_main',
+        traceId: 'tr_context_refs',
+        dataDir: ctx.dir,
+        flushEvents: () => undefined,
+      });
+      const delegate = tools.delegate_worker as unknown as {
+        execute: (
+          input: Record<string, unknown>,
+          options: Record<string, unknown>,
+        ) => Promise<{ ok: boolean; run_id?: string; error_code?: string; error?: string }>;
+      };
+      const typo = 'lib_4907398e-2373-4d79-8044-de29cb1ad5dc';
+      const resolved = await delegate.execute(
+        { goal: '把原文收进应用', context_refs: [typo, realId] },
+        { toolCallId: 'tc_refs_ok', messages: [] },
+      );
+      expect(resolved.ok).toBe(true);
+      const metaRow = ctx.db
+        .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+        .get(resolved.run_id!) as { value_json: string };
+      const meta = JSON.parse(metaRow.value_json) as {
+        input_refs: string[];
+        delegate: { context_refs: string[] };
+      };
+      expect(meta.input_refs).toEqual([realId]);
+      expect(meta.delegate.context_refs).toEqual([realId]);
+
+      const unknown = await delegate.execute(
+        { goal: '把原文收进应用', context_refs: ['lib_totally_unknown_item'] },
+        { toolCallId: 'tc_refs_bad', messages: [] },
+      );
+      expect(unknown.ok).toBe(false);
+      expect(unknown.error_code).toBe('ERR_VALIDATION');
+      expect(unknown.error).toContain('lib_totally_unknown_item');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
   it('detects multi-app wording in delegated task kind inference', async () => {
     const ctx = createAgentTestCtx({ streams: [] });
     try {

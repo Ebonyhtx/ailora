@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { SubagentRoleSchema } from './agent.js';
+import { VerificationBriefSchema } from './verification.js';
 
 /**
  * Durable Run lifecycle states (`docs/03-protocols-and-contracts.md` Section 2).
@@ -84,6 +85,8 @@ export const SpawnRunCommandSchema = z
     agent_role: SubagentRoleSchema.optional(),
     /** Parent Run when this Run is dispatched as a subagent; depth/edges are validated by run creation. */
     parent_run_id: z.string().min(1).max(80).optional(),
+    /** Structured ADR-0041 brief used by the server to derive and persist RouteDecision. */
+    verification_brief: VerificationBriefSchema.optional(),
   })
   .strict()
   .superRefine((val, ctx) => {

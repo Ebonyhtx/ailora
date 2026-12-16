@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { SubagentHandoffSchema, type SubagentHandoff } from '@ailora/protocol';
 import { appendEventLog, withImmediateTx } from '../db/index.js';
 import type { AttentionGate, AttentionQueueRow } from './attention-gate.js';
 
@@ -25,6 +26,7 @@ export interface HandoffEnvelope {
   readonly delivery_status: HandoffDeliveryStatus;
   readonly decided_at: string | null;
   readonly delivered_at: string | null;
+  readonly structured_json?: string | undefined;
   readonly created_at: string;
   readonly updated_at: string;
 }
@@ -42,6 +44,23 @@ export interface CreateHandoffInput {
   readonly suggestedDelivery?: 'inline' | 'digest' | 'archive' | 'silent' | undefined;
   readonly validForMs?: number | undefined;
   readonly sources?: readonly string[] | undefined;
+  readonly nowIso?: string | undefined;
+  readonly handoffId?: string | undefined;
+  readonly structuredJson?: string | undefined;
+}
+
+export interface UpdateHandoffPresentationInput {
+  readonly runId: string;
+  readonly handoffId?: string | undefined;
+  readonly parentRunId?: string | null | undefined;
+  readonly threadId: string;
+  readonly goal: string;
+  readonly status: string;
+  readonly summaryMd: string;
+  readonly acceptance: 'passed' | 'failed' | 'unknown';
+  readonly structuredHandoff?: SubagentHandoff | undefined;
+  readonly suggestedDelivery?: 'inline' | 'digest' | 'archive' | 'silent' | undefined;
+  readonly validForMs?: number | undefined;
   readonly nowIso?: string | undefined;
 }
 
@@ -83,7 +102,7 @@ export class HandoffStore {
       .get(input.runId) as HandoffEnvelope | undefined;
     if (existing) return { envelope: existing, created: false };
 
-    const id = `hnd_${randomUUID()}`;
+    const id = input.handoffId ?? `hnd_${randomUUID()}`;
     const acceptance = input.acceptance ?? 'unknown';
     const suggested =
       input.suggestedDelivery ??
@@ -106,8 +125,8 @@ export class HandoffStore {
           `INSERT INTO run_handoffs (
              id, run_id, parent_run_id, thread_id, goal, status, summary_md, content_hash,
              artifacts_json, evidence_json, acceptance, freshness_json, suggested_delivery,
-             decision, delivery_status, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'pending', ?, ?)`,
+             decision, delivery_status, structured_json, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'pending', ?, ?, ?)`,
         )
         .run(
           id,
@@ -123,6 +142,7 @@ export class HandoffStore {
           acceptance,
           freshness,
           suggested,
+          input.structuredJson ?? '',
           nowIso,
           nowIso,
         );
@@ -147,6 +167,122 @@ export class HandoffStore {
     return row ?? null;
   }
 
+  /** Reads the persisted structured SubagentHandoff (ADR-0041); legacy empty rows return null. */
+  getStructuredByRun(runId: string): SubagentHandoff | null {
+    const row = this.getByRun(runId);
+    if (!row?.structured_json) return null;
+    try {
+      const parsed = SubagentHandoffSchema.safeParse(JSON.parse(row.structured_json));
+      return parsed.success ? parsed.data : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Updates/creates the handoff envelope for a new-protocol Run with the main Agent's final
+   * presentation summary and structured handoff. Decision/delivery fields are preserved when
+   * the row already exists so the Attention Gate can decide delivery exactly once.
+   */
+  updatePresentationForRun(input: UpdateHandoffPresentationInput): HandoffEnvelope {
+    const nowIso = input.nowIso ?? new Date().toISOString();
+    const validForMs = input.validForMs ?? 24 * 60 * 60 * 1000;
+    const contentHash = hashSummary(input.summaryMd);
+    const freshness = JSON.stringify({
+      produced_at: nowIso,
+      valid_until: new Date((Date.parse(nowIso) || Date.now()) + validForMs).toISOString(),
+      sources: [input.runId],
+    });
+    const existing = this.getByRun(input.runId);
+    const structuredJson = input.structuredHandoff
+      ? JSON.stringify(input.structuredHandoff)
+      : (existing?.structured_json ?? '');
+    const suggested =
+      input.suggestedDelivery ??
+      (input.status === 'completed'
+        ? input.acceptance === 'failed'
+          ? 'digest'
+          : 'inline'
+        : input.status === 'failed'
+          ? 'inline'
+          : 'archive');
+    if (existing) {
+      withImmediateTx(this.db, () => {
+        this.db
+          .prepare(
+            `UPDATE run_handoffs
+             SET parent_run_id = COALESCE(?, parent_run_id), goal = ?, status = ?,
+                 summary_md = ?, content_hash = ?, artifacts_json = ?, evidence_json = ?,
+                 acceptance = ?, freshness_json = ?, suggested_delivery = ?,
+                 structured_json = ?, updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(
+            input.parentRunId ?? null,
+            input.goal,
+            input.status,
+            input.summaryMd,
+            contentHash,
+            JSON.stringify(input.structuredHandoff?.artifacts ?? []),
+            JSON.stringify(input.structuredHandoff?.acceptance_evidence ?? []),
+            input.acceptance,
+            freshness,
+            suggested,
+            structuredJson,
+            nowIso,
+            existing.id,
+          );
+      });
+      const updated = this.getById(existing.id);
+      if (!updated) throw new Error('Missing handoff after presentation update');
+      return updated;
+    }
+    const id = input.handoffId ?? `hnd_${randomUUID()}`;
+    withImmediateTx(this.db, () => {
+      this.db
+        .prepare(
+          `INSERT INTO run_handoffs (
+             id, run_id, parent_run_id, thread_id, goal, status, summary_md, content_hash,
+             artifacts_json, evidence_json, acceptance, freshness_json, suggested_delivery,
+             decision, delivery_status, structured_json, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'pending', ?, ?, ?)`,
+        )
+        .run(
+          id,
+          input.runId,
+          input.parentRunId ?? null,
+          input.threadId,
+          input.goal,
+          input.status,
+          input.summaryMd,
+          contentHash,
+          JSON.stringify(input.structuredHandoff?.artifacts ?? []),
+          JSON.stringify(input.structuredHandoff?.acceptance_evidence ?? []),
+          input.acceptance,
+          freshness,
+          suggested,
+          structuredJson,
+          nowIso,
+          nowIso,
+        );
+      appendEventLog(this.db, {
+        eventType: 'handoff.created',
+        entityType: 'handoff',
+        entityId: id,
+        payload: {
+          handoff_id: id,
+          run_id: input.runId,
+          thread_id: input.threadId,
+          structured: Boolean(input.structuredHandoff),
+        },
+        createdAt: nowIso,
+      });
+    });
+    const created = this.getById(id);
+    if (!created) throw new Error('Missing handoff after presentation insert');
+    return created;
+  }
+
   getById(id: string): HandoffEnvelope | null {
     const row = this.db.prepare('SELECT * FROM run_handoffs WHERE id = ?').get(id) as
       HandoffEnvelope | undefined;
@@ -155,7 +291,9 @@ export class HandoffStore {
 
   listForThread(threadId: string, limit = 50): readonly HandoffEnvelope[] {
     return this.db
-      .prepare('SELECT * FROM run_handoffs WHERE thread_id = ? ORDER BY created_at DESC LIMIT ?')
+      .prepare(
+        'SELECT * FROM run_handoffs WHERE thread_id = ? AND parent_run_id IS NULL ORDER BY created_at DESC LIMIT ?',
+      )
       .all(threadId, limit) as unknown as HandoffEnvelope[];
   }
 

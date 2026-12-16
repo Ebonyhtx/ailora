@@ -60,15 +60,30 @@ function createHarness() {
     },
     resolveLanguageModel: () =>
       new MockLanguageModelV4({
-        doGenerate: async () => ({
-          content: [{ type: 'text', text: '好的。' }],
-          finishReason: { unified: 'stop', raw: 'stop' },
-          usage: {
-            inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
-            outputTokens: { total: 4, text: 4, reasoning: 0 },
-          },
-          warnings: [],
-        }),
+        doGenerate: async (options) => {
+          if (JSON.stringify(options).includes('Ailora Verifier')) {
+            return {
+              content: [
+                { type: 'text', text: '{"verdict":"pass","reasons":["ok"],"required_changes":[]}' },
+              ],
+              finishReason: { unified: 'stop', raw: 'stop' },
+              usage: {
+                inputTokens: { total: 20, noCache: 20, cacheRead: 0, cacheWrite: 0 },
+                outputTokens: { total: 8, text: 8, reasoning: 0 },
+              },
+              warnings: [],
+            };
+          }
+          return {
+            content: [{ type: 'text', text: '好的。' }],
+            finishReason: { unified: 'stop', raw: 'stop' },
+            usage: {
+              inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+              outputTokens: { total: 4, text: 4, reasoning: 0 },
+            },
+            warnings: [],
+          };
+        },
         doStream: async () => {
           throw new Error('unused in wave2 harness');
         },
@@ -464,7 +479,7 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
             },
         )
         .find((p) => p.blocks === undefined);
-      expect(textOnly?.text).toBe('三份文档都写好了。');
+      expect(textOnly?.text).toBe('「写三份文档」已经做好了，成品放在下面的卡片里。');
       expect(textOnly?.attachments).toBeUndefined();
       expect(payload.text).toBe('');
 
@@ -510,12 +525,14 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
         input_refs: [],
       });
       let publishCalls = 0;
+      let executeCalls = 0;
       const adapter: WorkerAdapter = {
         kind: 'builtin',
         label: 'Drafting Worker',
         isAvailable: () => true,
         execute: async (spec, ctx) => {
           publishCalls += 1;
+          executeCalls += 1;
           const content = Buffer.from(`# 随笔\n\n第 ${publishCalls} 稿。\n`, 'utf8');
           const pub = ctx.deskBridge?.publishLibraryItem({
             runId: spec.runId,
@@ -552,7 +569,28 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
         watchObserver: {
           inspectAcceptance: async () => ({
             passed: false,
+            status: 'failed' as const,
             note: '第三篇字数略少，还没达到约定要求',
+            acceptance_evidence: [
+              {
+                check_id: 'doc.non_empty',
+                kind: 'deterministic' as const,
+                status: 'failed' as const,
+                summary_ref: '第三篇字数略少，还没达到约定要求',
+              },
+            ],
+            checks: [
+              {
+                check_id: 'doc.non_empty',
+                kind: 'deterministic' as const,
+                status: 'failed' as const,
+                summary_ref: '第三篇字数略少，还没达到约定要求',
+                failure_class: 'deliverable_defect' as const,
+              },
+            ],
+            failure_class: 'deliverable_defect' as const,
+            static_floor_used: false,
+            smoke_tested_in_browser: false,
           }),
         },
       });
@@ -564,8 +602,27 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
         summary_md: string;
       };
       expect(runRow.status).toBe('failed');
-      expect(runRow.summary_md).toContain('已经写好了');
-      expect(runRow.summary_md).toContain('第三篇字数略少');
+      expect(runRow.summary_md).toBe(
+        '「三篇彼此完全无关的短篇随笔（中文）」已经做好了一部分，成品放在下面的卡片里；还有一处没能完全达到约定，我先如实停在这里。',
+      );
+      // Internal check notes never leak into the user-facing presentation.
+      expect(runRow.summary_md).not.toContain('第三篇字数略少');
+      // ADR-0041/0042: failed deterministic check -> dispatcher repair (max 2) -> then degrade.
+      expect(executeCalls).toBe(3);
+      const taskState = h.db
+        .prepare(
+          'SELECT repair_attempts, idempotency_keys_json FROM task_acceptance_state WHERE root_run_id = ?',
+        )
+        .get(spawned.run.id) as
+        { repair_attempts: number; idempotency_keys_json: string } | undefined;
+      expect(taskState?.repair_attempts).toBe(2);
+      expect((JSON.parse(taskState?.idempotency_keys_json ?? '[]') as string[]).length).toBe(2);
+      const repairDecisions = h.db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM acceptance_decisions WHERE run_id = ? AND action = 'repair'",
+        )
+        .get(spawned.run.id) as { cnt: number };
+      expect(repairDecisions.cnt).toBe(2);
       const rows = h.db
         .prepare(
           "SELECT content_json FROM messages WHERE role = 'ailora' AND run_id = ? ORDER BY created_at ASC",
@@ -573,7 +630,7 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
         .all(spawned.run.id) as Array<{ content_json: string }>;
       expect(rows).toHaveLength(2);
       const textPayload = JSON.parse(rows[0]!.content_json) as { text?: string };
-      expect(textPayload.text).toContain('已经写好了');
+      expect(textPayload.text).toContain('已经做好了一部分');
       const deliveryPayload = JSON.parse(rows[1]!.content_json) as {
         blocks?: Array<{ type: string; items?: Array<{ title: string }> }>;
         attachments?: unknown[];

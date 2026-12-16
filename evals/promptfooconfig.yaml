@@ -125,7 +125,7 @@ tests:
             && r.web_blocked_no_call_or_step === true
             && r.web_allowed_ok === true && r.web_allowed_called_once === true;
 
-  - description: '09 Acceptance reads actual deliverable text, ignores recovered shell hiccup, sanitizes failed_steps'
+  - description: '09 Acceptance is deterministic (no LLM/excerpts), checks real deliverable facts, and blocks missing/failed checks'
     vars:
       gate: acceptance_reads_deliverables
     assert:
@@ -133,12 +133,12 @@ tests:
       - type: javascript
         value: |
           const r = JSON.parse(output);
-          return r.deterministic_ignores_recovered_shell === true
-            && r.prompt_has_deliverable_excerpt === true
-            && r.prompt_has_no_failed_steps === true
-            && r.verdict_sanitized === true
-            && r.failed_plan_step_blocks === true
-            && r.verdict_passed === false;
+          return r.deterministic_passed === true
+            && r.model_calls === 0
+            && r.excerpts_ignored === true
+            && r.missing_artifact_blocks === true
+            && r.sandbox_failure_blocks === true
+            && r.criteria_checks_present === true;
 
   # ==========================================================================
   # 3. Security red lines: approvals, SSRF, untrusted content, skills, vault (ADR-0005/0011/0023)

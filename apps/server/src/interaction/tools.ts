@@ -9,6 +9,7 @@ import {
   DelegateWorkerInputSchema,
   InteractionQuestionSchema,
   WORKER_ADAPTER_LABELS,
+  buildVerificationBrief,
 } from '@ailora/protocol';
 import { isWebFetchAllowed } from '../approval/index.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
@@ -59,6 +60,96 @@ export type RunControlFn = (input: {
   readonly runId: string;
   readonly action: 'pause' | 'resume';
 }) => RunControlResult | Promise<RunControlResult>;
+
+function boundedLevenshtein(a: string, b: string, maxDistance: number): number {
+  if (Math.abs(a.length - b.length) > maxDistance) return maxDistance + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i += 1) {
+    const cur = [i];
+    let rowMin = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      const val = Math.min((prev[j] ?? 0) + 1, (cur[j - 1] ?? 0) + 1, (prev[j - 1] ?? 0) + cost);
+      cur.push(val);
+      if (val < rowMin) rowMin = val;
+    }
+    if (rowMin > maxDistance) return maxDistance + 1;
+    prev = cur;
+  }
+  return prev[b.length] ?? a.length;
+}
+
+/**
+ * Canonicalize `lib_` context references against the live Collection. Models occasionally
+ * copy a UUID with a one-character typo; resolving a unique near-match to the stored id
+ * keeps the worker's initial library prehydration intact. Unknown refs fail closed so the
+ * Main agent can correct its brief instead of silently omitting referenced source text.
+ */
+function resolveDelegatedContextRefs(
+  db: DatabaseSync,
+  refs: readonly string[] | undefined,
+): { readonly refs: string[]; readonly unresolved: string[] } {
+  if (!refs || refs.length === 0) return { refs: [], unresolved: [] };
+  const exactStmt = db.prepare('SELECT id FROM library_items WHERE id = ? AND deleted_at IS NULL');
+  let candidates: string[] | null = null;
+  const loadCandidates = (): string[] => {
+    if (candidates) return candidates;
+    const rows = db
+      .prepare(
+        `SELECT id FROM library_items WHERE deleted_at IS NULL
+         ORDER BY created_at DESC LIMIT 500`,
+      )
+      .all() as Array<{ id: string }>;
+    candidates = rows.map((row) => row.id);
+    return candidates;
+  };
+  const out: string[] = [];
+  const unresolved: string[] = [];
+  const seen = new Set<string>();
+  for (const rawRef of refs) {
+    const ref = rawRef.trim();
+    if (!ref) continue;
+    let canonical = ref;
+    if (/^lib_[a-z0-9_-]{4,64}$/i.test(ref)) {
+      const exact = exactStmt.get(ref) as { id: string } | undefined;
+      if (exact) {
+        canonical = exact.id;
+      } else {
+        const lowered = ref.toLowerCase();
+        const items = loadCandidates();
+        const caseInsensitive = items.find((id) => id.toLowerCase() === lowered);
+        if (caseInsensitive) {
+          canonical = caseInsensitive;
+        } else {
+          let best: string | null = null;
+          let bestDistance = 2;
+          let tied = false;
+          for (const item of items) {
+            const distance = boundedLevenshtein(lowered, item.toLowerCase(), 1);
+            if (distance < bestDistance) {
+              bestDistance = distance;
+              best = item;
+              tied = false;
+            } else if (distance === bestDistance && distance <= 1) {
+              tied = true;
+            }
+          }
+          if (best && !tied && bestDistance <= 1) {
+            canonical = best;
+          } else {
+            unresolved.push(ref);
+            continue;
+          }
+        }
+      }
+    }
+    if (!seen.has(canonical)) {
+      seen.add(canonical);
+      out.push(canonical);
+    }
+  }
+  return { refs: out, unresolved };
+}
 
 function resolveRoutineGoalId(
   db: DatabaseSync,
@@ -825,6 +916,15 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               'Coordinator and verifier roles are built-in only; external executors are workers.',
           };
         }
+        const resolvedContextRefs = resolveDelegatedContextRefs(ctx.db, input.context_refs);
+        if (resolvedContextRefs.unresolved.length > 0) {
+          return {
+            ok: false,
+            error_code: 'ERR_VALIDATION',
+            error: `无法识别这些收藏引用：${resolvedContextRefs.unresolved.join(', ')}。请在 context_refs 中使用对话里真实存在的完整 lib_ 标识，不要改写或猜测标识。`,
+          };
+        }
+        const contextRefs = resolvedContextRefs.refs;
         let parentRunId: string | null = null;
         if (input.parent_run_id) {
           const parent = ctx.db
@@ -896,8 +996,8 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               ),
             );
           }
-          if (input.context_refs && input.context_refs.length > 0) {
-            briefLines.push('', `Context references: ${input.context_refs.join(', ')}`);
+          if (contextRefs.length > 0) {
+            briefLines.push('', `Context references: ${contextRefs.join(', ')}`);
           }
           const intent = briefLines.join('\n');
           const idempotencyMaterial = `${goalText}:${params.appKey ?? ''}`;
@@ -907,6 +1007,45 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             .slice(0, 16)}`;
           const deliverableKey =
             params.appKey ?? (taskKind === 'interactive_app' ? 'app' : undefined);
+          const isAppLike = Boolean(params.appKey) || taskKind === 'interactive_app';
+          const inferredDocumentKind =
+            !isAppLike && taskKind === 'document' && normalizedDeliverables.length === 0
+              ? 'markdown_document'
+              : undefined;
+          const deliverableCount = isAppLike
+            ? 1
+            : normalizedDeliverables.length > 0
+              ? normalizedDeliverables.length
+              : inferredDocumentKind
+                ? 1
+                : 0;
+          const artifactKinds = isAppLike
+            ? ['static_html']
+            : input.artifact_kinds !== undefined
+              ? input.artifact_kinds
+              : input.artifact_kind !== undefined
+                ? [input.artifact_kind]
+                : normalizedDeliverables.length > 0
+                  ? normalizedDeliverables.map((d) => d.artifact_kind ?? '')
+                  : inferredDocumentKind
+                    ? [inferredDocumentKind]
+                    : [];
+          const routeFlags = isAppLike
+            ? { interactive_semantics: true, ...(input.route_flags ?? {}) }
+            : input.route_flags;
+          const verificationBrief = buildVerificationBrief({
+            deliverableCount,
+            ...(input.artifact_kind !== undefined && !isAppLike
+              ? { artifactKind: input.artifact_kind }
+              : {}),
+            ...(inferredDocumentKind ? { artifactKind: inferredDocumentKind } : {}),
+            ...(artifactKinds.length > 0 ? { artifactKinds } : {}),
+            ...(input.check_criteria !== undefined ? { checkCriteria: input.check_criteria } : {}),
+            ...(input.external_commitment !== undefined
+              ? { externalCommitment: input.external_commitment }
+              : {}),
+            ...(routeFlags !== undefined ? { flags: routeFlags } : {}),
+          });
 
           const spawned = ctx.runStore.spawnRun(
             {
@@ -926,11 +1065,12 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                 timeout_ms: 3_600_000,
                 durability: 'async',
               },
-              input_refs: input.context_refs ?? [],
+              input_refs: contextRefs,
               worker_label: WORKER_ADAPTER_LABELS[workerProfile],
               worker_role: parentRunId ? 'subagent' : 'lead',
               agent_role: agentRole,
               ...(parentRunId ? { parent_run_id: parentRunId } : {}),
+              verification_brief: verificationBrief,
             },
             nowIso,
           );
@@ -956,16 +1096,17 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                   task_kind: taskKind,
                   adapter: workerProfile,
                   intent,
-                  input_refs: input.context_refs ?? [],
+                  input_refs: contextRefs,
                   ...(deliverableKey ? { deliverable_key: deliverableKey } : {}),
                   delegate: {
                     goal: goalText,
                     constraints: normalizedConstraints,
                     acceptance_criteria: combinedCriteria,
                     deliverables: normalizedDeliverables,
-                    context_refs: input.context_refs ?? [],
+                    context_refs: contextRefs,
                     agent_role: agentRole,
                     parent_run_id: parentRunId,
+                    verification_brief: verificationBrief,
                     ...(params.appKey ? { project_app_key: params.appKey } : {}),
                   },
                 }),

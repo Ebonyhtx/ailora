@@ -17,9 +17,32 @@ import {
   PresenceStateSchema,
   SUBAGENT_DISPATCH_MATRIX,
   SkillManifestSchema,
+  CHECK_CATALOG_VERSION,
+  CHECK_ONLY_ARTIFACT_KINDS,
+  CHECK_IDS_BY_FAMILY,
+  AcceptanceEvidenceSchema,
+  CheckCriterionSchema,
+  CheckStatusSchema,
+  MAIN_ACCEPTANCE_MAX_OUTPUT_TOKENS,
+  MAIN_ACCEPTANCE_TIMEOUT_MS,
+  MAIN_SIMPLE_PRESENTATION_MAX_OUTPUT_TOKENS,
+  MAIN_SIMPLE_PRESENTATION_TIMEOUT_MS,
+  MAX_AUTO_ACCEPTANCE_RETRIES,
+  MAX_RETRY_COST_USD,
+  ROUTE_MAPPING_VERSION,
+  RouteDecisionSchema,
   SpawnRunCommandSchema,
   SubagentDispatchSchema,
+  SubagentHandoffSchema,
   SubagentRoleSchema,
+  VerificationDecisionSchema,
+  VERIFIER_MAX_OUTPUT_TOKENS,
+  VERIFIER_MAX_TOOL_CALLS,
+  VERIFIER_TIMEOUT_MS,
+  WORKER_FAILURE_RETRY_MAX,
+  WORKER_HEARTBEAT_INTERVAL_MS,
+  WORKER_STALL_TIMEOUT_MS,
+  deriveRouteDecision,
   WorkerAdapterKindSchema,
   assertSubagentDispatchAllowed,
   assertToolAllowedForRole,
@@ -639,5 +662,378 @@ describe('@ailora/protocol ADR-0040 agent roles, dispatch matrix & tool profiles
     expect(
       SpawnRunCommandSchema.safeParse({ ...sopBase, parent_run_id: 'run_parent' }).success,
     ).toBe(false);
+  });
+});
+
+describe('@ailora/protocol ADR-0041/0042 verification contracts', () => {
+  const docCriteria = [
+    { check_id: 'doc.file_exists' },
+    { check_id: 'doc.non_empty' },
+    { check_id: 'doc.encoding_format_parseable' },
+    { check_id: 'doc.links_reachable' },
+  ];
+
+  it('freezes numeric caps, versions, artifact kinds, and check catalog ids', () => {
+    expect(ROUTE_MAPPING_VERSION).toBe('2026-12-16.v1');
+    expect(CHECK_CATALOG_VERSION).toBe('2026-12-16.v1');
+    expect(MAX_AUTO_ACCEPTANCE_RETRIES).toBe(2);
+    expect(MAX_RETRY_COST_USD).toBe(0.5);
+    expect(WORKER_FAILURE_RETRY_MAX).toBe(1);
+    expect(VERIFIER_TIMEOUT_MS).toBe(90_000);
+    expect(VERIFIER_MAX_TOOL_CALLS).toBe(12);
+    expect(VERIFIER_MAX_OUTPUT_TOKENS).toBe(1200);
+    expect(MAIN_SIMPLE_PRESENTATION_TIMEOUT_MS).toBe(30_000);
+    expect(MAIN_SIMPLE_PRESENTATION_MAX_OUTPUT_TOKENS).toBe(300);
+    expect(MAIN_ACCEPTANCE_TIMEOUT_MS).toBe(60_000);
+    expect(MAIN_ACCEPTANCE_MAX_OUTPUT_TOKENS).toBe(600);
+    expect(WORKER_HEARTBEAT_INTERVAL_MS).toBe(30_000);
+    expect(WORKER_STALL_TIMEOUT_MS).toBe(120_000);
+    expect([...CHECK_ONLY_ARTIFACT_KINDS]).toEqual([
+      'static_html',
+      'markdown_document',
+      'plain_text_document',
+      'json_data',
+      'csv_data',
+    ]);
+    expect(CHECK_IDS_BY_FAMILY.web_app).toHaveLength(5);
+    expect(CHECK_IDS_BY_FAMILY.document).toHaveLength(4);
+    expect(CHECK_IDS_BY_FAMILY.data_result).toHaveLength(4);
+    expect(CheckStatusSchema.safeParse('skipped').success).toBe(false);
+  });
+
+  it('derives routes with fixed precedence EXT > NONE > SIMPLE > FC > COMPLEX-02 > COMPLEX-01', () => {
+    const ext = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'static_html',
+      artifact_kinds: ['static_html'],
+      check_criteria: [{ check_id: 'web.file_exists_readable' }],
+      external_commitment: true,
+    });
+    expect(ext.route).toBe('external_commitment');
+    expect(ext.matched_rule_id).toBe('R-EXT-01');
+    expect(ext.reason_codes).toEqual(['external_commitment']);
+    expect(ext.route).not.toBe('check_only');
+
+    const none = deriveRouteDecision({
+      deliverable_count: 0,
+      acceptance_criteria: ['写得好一点'],
+      external_commitment: false,
+    });
+    expect(none.route).toBe('none');
+    expect(none.matched_rule_id).toBe('R-NONE-01');
+    expect(none.reason_codes).toEqual(['no_deliverable_no_external_commitment']);
+
+    const simpleDoc = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'markdown_document',
+      artifact_kinds: ['markdown_document'],
+      check_criteria: docCriteria,
+    });
+    expect(simpleDoc.route).toBe('check_only');
+    expect(simpleDoc.matched_rule_id).toBe('R-SIMPLE-01');
+    expect(simpleDoc.artifact_kind).toBe('markdown_document');
+    expect(simpleDoc.criterion_check_ids).toEqual([
+      'doc.file_exists',
+      'doc.non_empty',
+      'doc.encoding_format_parseable',
+      'doc.links_reachable',
+    ]);
+    expect(simpleDoc.reason_codes).toEqual(['single_allowlisted_artifact_all_criteria_mapped']);
+
+    const simpleHtml = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'static_html',
+      artifact_kinds: ['static_html'],
+      check_criteria: CHECK_IDS_BY_FAMILY.web_app.map((check_id) => ({ check_id })),
+    });
+    expect(simpleHtml.route).toBe('check_only');
+    expect(simpleHtml.matched_rule_id).toBe('R-SIMPLE-01');
+
+    const simpleJson = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'json_data',
+      artifact_kinds: ['json_data'],
+      check_criteria: CHECK_IDS_BY_FAMILY.data_result.map((check_id) => ({ check_id })),
+    });
+    expect(simpleJson.route).toBe('check_only');
+
+    const semantic = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'markdown_document',
+      artifact_kinds: ['markdown_document'],
+      acceptance_criteria: ['文笔自然、内容准确'],
+    });
+    expect(semantic.route).toBe('check_plus_verifier');
+    expect(semantic.matched_rule_id).toBe('R-COMPLEX-01');
+    expect(semantic.reason_codes).toContain('semantic_criteria');
+
+    const interactive = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'static_html',
+      artifact_kinds: ['static_html'],
+      flags: { interactive_semantics: true },
+    });
+    expect(interactive.route).toBe('check_plus_verifier');
+    expect(interactive.matched_rule_id).toBe('R-COMPLEX-01');
+    expect(interactive.reason_codes).toEqual(['interactive_semantics']);
+
+    const userIntent = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'plain_text_document',
+      artifact_kinds: ['plain_text_document'],
+      flags: { user_intent_alignment: true },
+    });
+    expect(userIntent.matched_rule_id).toBe('R-COMPLEX-01');
+    expect(userIntent.reason_codes).toEqual(['user_intent_alignment']);
+
+    const multi = deriveRouteDecision({
+      deliverable_count: 3,
+      artifact_kinds: ['markdown_document', 'markdown_document', 'markdown_document'],
+      acceptance_criteria: [],
+    });
+    expect(multi.route).toBe('check_plus_verifier');
+    expect(multi.matched_rule_id).toBe('R-COMPLEX-02');
+    expect(multi.reason_codes).toContain('multi_artifact');
+
+    const codePatch = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'code_patch',
+      artifact_kinds: ['code_patch'],
+    });
+    expect(codePatch.route).toBe('check_plus_verifier');
+    expect(codePatch.matched_rule_id).toBe('R-COMPLEX-02');
+    expect(codePatch.reason_codes).toEqual(['artifact_kind_not_allowlisted']);
+
+    const flagsComplex02 = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'markdown_document',
+      artifact_kinds: ['markdown_document'],
+      flags: { cross_artifact_consistency: true, external_fact_check: true, dynamic_content: true },
+    });
+    expect(flagsComplex02.matched_rule_id).toBe('R-COMPLEX-02');
+    expect(flagsComplex02.reason_codes).toEqual([
+      'cross_artifact_consistency',
+      'external_fact_check',
+      'dynamic_content',
+    ]);
+
+    const unknownKind = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'mystery_binary',
+      artifact_kinds: ['mystery_binary'],
+      acceptance_criteria: ['something'],
+    });
+    expect(unknownKind.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(unknownKind.reason_codes).toEqual(['unknown_artifact_kind']);
+
+    const incompleteManifest = deriveRouteDecision({
+      deliverable_count: 2,
+      artifact_kind: 'markdown_document',
+      artifact_kinds: ['markdown_document'],
+    });
+    expect(incompleteManifest.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(incompleteManifest.reason_codes).toEqual(['incomplete_manifest']);
+
+    const missingManifest = deriveRouteDecision({
+      deliverable_count: 1,
+      acceptance_criteria: ['something'],
+    });
+    expect(missingManifest.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(missingManifest.reason_codes).toEqual(['missing_field']);
+
+    const invalidCheckId = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'markdown_document',
+      artifact_kinds: ['markdown_document'],
+      check_criteria: [{ check_id: 'web.syntax_parse' }],
+    });
+    expect(invalidCheckId.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(invalidCheckId.reason_codes).toEqual(['unmapped_criterion']);
+
+    const unknownCheckId = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'markdown_document',
+      artifact_kinds: ['markdown_document'],
+      check_criteria: [{ check_id: 'doc.invented_check' }],
+    });
+    expect(unknownCheckId.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(unknownCheckId.reason_codes).toEqual(['unmapped_criterion']);
+
+    const missingCriteria = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'markdown_document',
+      artifact_kinds: ['markdown_document'],
+    });
+    expect(missingCriteria.route).toBe('check_plus_verifier');
+    expect(missingCriteria.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(missingCriteria.reason_codes).toEqual(['missing_field']);
+  });
+
+  it('validates RouteDecision, VerificationDecision, and structured SubagentHandoff shapes', () => {
+    const validRoute = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'markdown_document',
+      artifact_kinds: ['markdown_document'],
+      check_criteria: docCriteria,
+    });
+    expect(RouteDecisionSchema.safeParse(validRoute).success).toBe(true);
+    expect(
+      RouteDecisionSchema.safeParse({
+        ...validRoute,
+        criterion_check_ids: [],
+      }).success,
+    ).toBe(false);
+    expect(
+      RouteDecisionSchema.safeParse({
+        ...validRoute,
+        route: 'check_plus_verifier',
+        matched_rule_id: 'R-EXT-01',
+      }).success,
+    ).toBe(false);
+
+    const now = new Date().toISOString();
+    const verification = {
+      verification_id: 'ver_1',
+      run_id: 'run_1',
+      handoff_id: 'hnd_1',
+      verdict: 'unavailable',
+      reasons: ['verifier_unavailable:timeout'],
+      evidence_refs: [],
+      required_changes: [],
+      checked_at: now,
+      verifier_profile: 'verifier:builtin',
+    };
+    expect(VerificationDecisionSchema.safeParse(verification).success).toBe(true);
+    expect(
+      VerificationDecisionSchema.safeParse({ ...verification, verdict: 'skipped' }).success,
+    ).toBe(false);
+
+    const handoff = {
+      handoff_id: 'hnd_1',
+      run_id: 'run_1',
+      role: 'worker' as const,
+      status: 'completed' as const,
+      brief: {
+        goal: '写一份报告',
+        constraints: [],
+        expected_deliverables: [],
+        acceptance_criteria: [],
+        workspace_ref: 'tasks/run_1',
+        verification_route: 'check_only' as const,
+        trigger_reasons: ['single_allowlisted_artifact_all_criteria_mapped' as const],
+      },
+      artifacts: [],
+      acceptance_evidence: [
+        {
+          check_id: 'doc.non_empty',
+          kind: 'deterministic' as const,
+          status: 'passed' as const,
+          summary_ref: 'non_empty',
+        },
+      ],
+      unresolved: [],
+      retry: { attempt: 0, max_attempts: 2, cost_usd: 0, idempotency_keys: [] },
+      resume_state: { completed_steps: [], artifacts_so_far: [] },
+      presentation_context: {
+        title: '报告',
+        deliverable_titles: ['报告.md'],
+        has_deliverables: true,
+        is_interactive_app: false,
+        user_safe_notes: [],
+      },
+    };
+    expect(SubagentHandoffSchema.safeParse(handoff).success).toBe(true);
+    expect(
+      SubagentHandoffSchema.safeParse({
+        ...handoff,
+        presentation_context: { ...handoff.presentation_context, raw_error: 'ERR_BOOM' },
+      }).success,
+    ).toBe(false);
+    expect(
+      SubagentHandoffSchema.safeParse({
+        ...handoff,
+        brief: { ...handoff.brief, trigger_reasons: ['made_up_reason'] },
+      }).success,
+    ).toBe(false);
+    expect(SubagentHandoffSchema.safeParse({ ...handoff, role: 'verifier' }).success).toBe(false);
+  });
+
+  it('rejects route criteria and acceptance evidence outside the closed ADR-0042 catalog', () => {
+    expect(CheckCriterionSchema.safeParse({ check_id: 'doc.non_empty' }).success).toBe(true);
+    expect(CheckCriterionSchema.safeParse({ check_id: 'doc.made_up' }).success).toBe(false);
+    expect(
+      CheckCriterionSchema.safeParse({ check_id: 'doc.non_empty', params: 'bad' }).success,
+    ).toBe(false);
+    const baseRoute = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'markdown_document',
+      artifact_kinds: ['markdown_document'],
+      check_criteria: docCriteria,
+    });
+    expect(
+      RouteDecisionSchema.safeParse({
+        ...baseRoute,
+        criterion_check_ids: ['doc.made_up'],
+      }).success,
+    ).toBe(false);
+    expect(
+      RouteDecisionSchema.safeParse({ ...baseRoute, mapping_version: '2026-01-01.v1' }).success,
+    ).toBe(false);
+    expect(
+      AcceptanceEvidenceSchema.safeParse({
+        check_id: 'doc.made_up',
+        kind: 'deterministic',
+        status: 'passed',
+        summary_ref: 'x',
+      }).success,
+    ).toBe(false);
+    expect(
+      AcceptanceEvidenceSchema.safeParse({
+        check_id: 'doc.non_empty',
+        kind: 'verifier',
+        status: 'passed',
+        summary_ref: 'x',
+      }).success,
+    ).toBe(false);
+    expect(
+      AcceptanceEvidenceSchema.safeParse({
+        check_id: 'verifier.semantic_review',
+        kind: 'verifier',
+        status: 'passed',
+        summary_ref: 'x',
+      }).success,
+    ).toBe(true);
+    expect(
+      AcceptanceEvidenceSchema.safeParse({
+        check_id: 'arbitrary.check',
+        kind: 'sandbox',
+        status: 'passed',
+        summary_ref: 'x',
+      }).success,
+    ).toBe(false);
+    expect(
+      AcceptanceEvidenceSchema.safeParse({
+        check_id: 'sandbox.unit_tests',
+        kind: 'sandbox',
+        status: 'passed',
+        summary_ref: 'x',
+      }).success,
+    ).toBe(true);
+    expect(
+      AcceptanceEvidenceSchema.safeParse({
+        check_id: 'web.made_up',
+        kind: 'browser',
+        status: 'passed',
+        summary_ref: 'x',
+      }).success,
+    ).toBe(false);
+    expect(
+      AcceptanceEvidenceSchema.safeParse({
+        check_id: 'web.browser_render_smoke',
+        kind: 'browser',
+        status: 'passed',
+        summary_ref: 'x',
+      }).success,
+    ).toBe(true);
   });
 });

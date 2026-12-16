@@ -909,13 +909,26 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         content: '# 慢慢来\n\n从手边的小事开始。',
       })) as { ok: boolean };
       expect(finishWrite.ok).toBe(true);
+      // A README whose H1 collides with a sibling script basename gets a unique fallback title.
+      const readmeWrite = (await (tools.write!.execute as Exec)({
+        path: 'README.md',
+        content: '# ledger.mjs\n\n账本脚本说明。',
+      })) as { ok: boolean };
+      expect(readmeWrite.ok).toBe(true);
+      const scriptWrite = (await (tools.write!.execute as Exec)({
+        path: 'ledger.mjs',
+        content: 'console.log("ledger");\n',
+      })) as { ok: boolean };
+      expect(scriptWrite.ok).toBe(true);
       const finishOut = (await (tools.finish!.execute as Exec)({
         summary: '写好了。',
-        deliverable_paths: ['finish-path.md'],
+        deliverable_paths: ['finish-path.md', 'README.md', 'ledger.mjs'],
       })) as { ok: boolean };
       expect(finishOut.ok).toBe(true);
       expect(publishedTitles).toContain('慢慢来');
       expect(publishedTitles).not.toContain('finish-path.md');
+      expect(publishedTitles).toContain('README');
+      expect(publishedTitles.filter((title) => title === 'ledger.mjs')).toHaveLength(1);
     } finally {
       h.cleanup();
     }

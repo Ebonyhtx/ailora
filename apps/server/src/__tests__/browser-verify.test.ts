@@ -9,11 +9,9 @@ import { openAiloraDatabase, runMigrations } from '../db/index.js';
 import type { ModelGateway } from '../llm/index.js';
 import { BrowserBroker } from '../orchestrator/browser-broker.js';
 import { guessMimeType } from '../config/workspace-fs.js';
-import { isTextDeliverableForAcceptance } from '../orchestrator/built-in-sops.js';
 import {
   generateBoardHtmlDetailed,
   sanitizeBoardHtml,
-  summarizeHtmlForAcceptance,
   verifyInteractiveAppHtml,
 } from '../worker/skills/interactive-app.js';
 
@@ -457,32 +455,6 @@ describe('generateBoardHtmlDetailed fail-closed behavior', () => {
     expect(sanitizeBoardHtml(outcome.html)).toBe('');
   });
 
-  it('summarizes large HTML deliverables by complete structure and visible text, never a head-CSS slice', () => {
-    const bigStyle = 'body{color:#222;background:#fbf7ee;line-height:1.8}'.repeat(600);
-    const html = [
-      '<!doctype html><html><head><title>三篇短文</title>',
-      `<style>${bigStyle}</style></head><body>`,
-      '<h1>留一盏灯</h1><p>夜深了，客厅的灯先关掉，只留玄关那一盏。</p>',
-      '<h1>冬晨的物候</h1><p>六点半，天还没亮透。</p>',
-      '<h1>开始这件小事</h1><p>新本子买回来在抽屉里放了些日子。</p>',
-      '<button type="button" id="prev">上一篇</button><button type="button" id="next">下一篇</button>',
-      '<script>var articles = [{ title: "留一盏灯", body: "夜深了，客厅的灯先关掉，只留玄关那一盏。全文在脚本里渲染。" }];',
-      'document.querySelector("#next").addEventListener("click", function () { renderArticle(0); });</script>',
-      '</body></html>',
-    ].join('');
-    const digest = summarizeHtmlForAcceptance(html);
-    expect(digest).toContain('complete structural summary');
-    expect(digest).toContain('Title: 三篇短文');
-    expect(digest).toContain('Headings (3): 留一盏灯 | 冬晨的物候 | 开始这件小事');
-    expect(digest).toContain('2 button(s)');
-    expect(digest).toContain('1 inline script block(s)');
-    expect(digest).toContain('1 event listener(s)');
-    expect(digest).toContain('Script-embedded text/content');
-    expect(digest).toContain('全文在脚本里渲染');
-    expect(digest).not.toContain('body{color:#222');
-    expect(digest).not.toContain('<script>');
-  });
-
   it('returns sanitized existing HTML but ok:false when updating without a model', async () => {
     const gateway = { isTierReady: () => false } as unknown as ModelGateway;
     const outcome = await generateBoardHtmlDetailed({
@@ -501,23 +473,10 @@ describe('generateBoardHtmlDetailed fail-closed behavior', () => {
   });
 });
 
-describe('code deliverable MIME & acceptance visibility', () => {
-  it('classifies ESM and other source files as text so acceptance can inspect them', () => {
+describe('code deliverable MIME classification', () => {
+  it('classifies ESM and other source files as text', () => {
     expect(guessMimeType('ledger.mjs')).toContain('text/javascript');
     expect(guessMimeType('script.py')).toContain('text/');
     expect(guessMimeType('run.sh')).toContain('text/');
-    expect(isTextDeliverableForAcceptance('application/octet-stream', 'ledger.mjs')).toBe(true);
-    expect(isTextDeliverableForAcceptance('application/octet-stream', 'main.py')).toBe(true);
-    expect(isTextDeliverableForAcceptance('text/javascript; charset=utf-8', 'ledger')).toBe(true);
-    expect(isTextDeliverableForAcceptance('image/png', 'preview.png')).toBe(false);
-  });
-
-  describe('HTML acceptance digest entity boundary handling', () => {
-    it('does not throw on out-of-range numeric character entities', () => {
-      const html = '<main><h1>标题</h1><p>&#1114112; &#x110000; &#xD800; 有效 &#x4E2D;</p></main>';
-      const digest = summarizeHtmlForAcceptance(html);
-      expect(digest).toContain('标题');
-      expect(digest).toContain('中');
-    });
   });
 });

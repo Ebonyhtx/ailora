@@ -6,8 +6,10 @@ import { z } from 'zod';
 import {
   AiloraError,
   DEFAULT_SANDBOX_IMAGE,
+  VERIFIER_MAX_TOOL_CALLS,
   assertSubagentDispatchAllowed,
   assertToolAllowedForRole,
+  buildVerificationBrief,
   toolsForProfileNames,
   type AgentToolProfile,
   type BrowserActionName,
@@ -59,6 +61,8 @@ import {
 import { sanitizeBoardHtml, verifyInteractiveAppHtml } from './skills/interactive-app.js';
 
 const SKIP_WALK_DIRS = new Set(['node_modules', '.git', 'dist', 'vault', 'logs']);
+/** Keep verifier read-only tool previews small so context/cache tokens stay bounded. */
+const VERIFIER_TOOL_OUTPUT_MAX_CHARS = 3_600;
 
 export interface ApplyPatchHunk {
   readonly target: string;
@@ -747,6 +751,7 @@ export interface WorkerToolsSessionState {
   finishAccepted: boolean;
   pendingApproval: WorkerApprovalRequest | null;
   activeSkillScope: SkillAccessScope | null;
+  toolCalls: number;
 }
 
 /**
@@ -768,6 +773,7 @@ export function createBuiltinWorkerTools(
     finishAccepted: false,
     pendingApproval: null,
     activeSkillScope: null,
+    toolCalls: 0,
   };
 
   const ensurePreMutationSnapshot = (): void => {
@@ -859,6 +865,27 @@ export function createBuiltinWorkerTools(
       ...(explicitKey ? { explicitKey } : {}),
       material,
     });
+
+  const wrapUntrustedArtifactText = (text: string, source: string): string => {
+    if (spec.agentRole !== 'verifier') return text;
+    const safeSource = source.replace(/[<>"]/g, '_').slice(0, 160);
+    const escaped = text.replace(/<\s*\/\s*untrusted_artifact/gi, '<\\/untrusted_artifact');
+    return `<untrusted_artifact trust="untrusted-data" source="${safeSource}">
+${escaped}
+</untrusted_artifact>`;
+  };
+
+  const clipVerifierToolOutput = (
+    text: string,
+  ): { readonly text: string; readonly clipped: boolean } => {
+    if (spec.agentRole !== 'verifier' || text.length <= VERIFIER_TOOL_OUTPUT_MAX_CHARS) {
+      return { text, clipped: false };
+    }
+    return {
+      text: `${text.slice(0, VERIFIER_TOOL_OUTPUT_MAX_CHARS)}\n…[verifier preview clipped; narrow the query or range]`,
+      clipped: true,
+    };
+  };
 
   const cachedIdempotentResult = (
     key: string,
@@ -1100,6 +1127,13 @@ export function createBuiltinWorkerTools(
           toolName: 'read',
           content: sliced,
         });
+        // Verifiers run under a strict output/token budget; cap per-call tool previews so a
+        // 48KB HTML artifact cannot balloon verifier context/cache-miss tokens across tool steps.
+        const verifierClipped =
+          spec.agentRole === 'verifier' && budgeted.text.length > VERIFIER_TOOL_OUTPUT_MAX_CHARS;
+        const readText = verifierClipped
+          ? `${budgeted.text.slice(0, VERIFIER_TOOL_OUTPUT_MAX_CHARS)}\n…[verifier preview clipped; use a narrower line range or grep]`
+          : budgeted.text;
         endStep(
           sid,
           `读取 ${path}`,
@@ -1117,7 +1151,8 @@ export function createBuiltinWorkerTools(
           content_hash: hash,
           spilled: budgeted.spilled,
           ...(budgeted.spillRelPath ? { spill_path: budgeted.spillRelPath } : {}),
-          content: budgeted.text,
+          ...(verifierClipped ? { verifier_clipped: true } : {}),
+          content: wrapUntrustedArtifactText(readText, resolved.relPosix),
         };
       },
     }),
@@ -1198,7 +1233,11 @@ export function createBuiltinWorkerTools(
             return { ok: false, error: `Library item "${item_id}" file is missing.` };
           }
           const raw = readFileSync(safe.absPath, 'utf8');
-          const content = raw.slice(0, max_chars);
+          const effectiveMaxChars =
+            spec.agentRole === 'verifier'
+              ? Math.min(max_chars, VERIFIER_TOOL_OUTPUT_MAX_CHARS)
+              : max_chars;
+          const content = raw.slice(0, effectiveMaxChars);
           rememberLibraryRead(ctx.db, spec.runId, {
             item_id: row.id,
             title: row.title,
@@ -1226,7 +1265,7 @@ export function createBuiltinWorkerTools(
             source_uri: `library://${row.id}`,
             created_at: row.created_at,
             truncated: raw.length > content.length,
-            content,
+            content: wrapUntrustedArtifactText(content, `library://${row.id}`),
           };
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Unable to read library item.';
@@ -2297,10 +2336,17 @@ export function createBuiltinWorkerTools(
           { pattern, scope, count: matches.length },
           { pattern, scope },
         );
+        const globText = budgeted.spilled ? budgeted.text : matches.join('\n');
+        const clippedGlob = clipVerifierToolOutput(globText);
         return {
           ok: true,
           count: matches.length,
-          files: budgeted.spilled ? budgeted.text.split('\n') : matches,
+          files: clippedGlob.clipped
+            ? clippedGlob.text.split('\n')
+            : budgeted.spilled
+              ? budgeted.text.split('\n')
+              : matches,
+          ...(clippedGlob.clipped ? { verifier_clipped: true } : {}),
           ...(budgeted.spillRelPath ? { spill_path: budgeted.spillRelPath } : {}),
         };
       },
@@ -2390,16 +2436,18 @@ export function createBuiltinWorkerTools(
           { query, count: res.hits.length, engine: res.engine, truncated: res.truncated },
           { query },
         );
+        const clippedGrep = clipVerifierToolOutput(budgeted.text);
         return {
           ok: true,
           count: res.hits.length,
           engine: res.engine,
-          truncated: res.truncated,
+          truncated: res.truncated || clippedGrep.clipped,
           files_searched: res.files_searched,
           // Keep only the single rendered `output` projection: duplicating a structured
           // `hits` array on top of `output` doubled tool-result tokens and broke warm
           // prompt-cache budgets for long runs.
-          output: budgeted.text,
+          output: clippedGrep.text,
+          ...(clippedGrep.clipped ? { verifier_clipped: true } : {}),
           ...(budgeted.spillRelPath ? { spill_path: budgeted.spillRelPath } : {}),
         };
       },
@@ -3569,9 +3617,21 @@ export function createBuiltinWorkerTools(
         intent: z.string().min(1).max(2000),
         agent_role: z.enum(['worker', 'verifier']).default('worker'),
         acceptance_criteria: z.array(z.string().min(1).max(300)).max(8).optional(),
+        artifact_kind: z.string().max(64).optional(),
+        check_criteria: z.array(z.unknown()).max(24).optional(),
+        external_commitment: z.boolean().optional(),
         idempotency_key: z.string().min(1).max(128).optional(),
       }),
-      execute: async ({ title, intent, agent_role, acceptance_criteria, idempotency_key }) => {
+      execute: async ({
+        title,
+        intent,
+        agent_role,
+        acceptance_criteria,
+        artifact_kind,
+        check_criteria,
+        external_commitment,
+        idempotency_key,
+      }) => {
         const parentRole: AgentToolProfile = spec.agentRole ?? 'worker';
         if (parentRole !== 'coordinator') {
           return {
@@ -3628,6 +3688,19 @@ export function createBuiltinWorkerTools(
 ${intent}`,
         );
         let child: { readonly runId: string; readonly status: string };
+        const verificationBrief =
+          agent_role === 'verifier'
+            ? buildVerificationBrief({ deliverableCount: 0 })
+            : buildVerificationBrief({
+                // Coordinator-dispatched worker subtasks produce a deliverable unless the
+                // structured brief explicitly declares otherwise (fail-closed route proof).
+                deliverableCount: 1,
+                ...(artifact_kind !== undefined ? { artifactKind: artifact_kind } : {}),
+                ...(check_criteria !== undefined ? { checkCriteria: check_criteria } : {}),
+                ...(external_commitment !== undefined
+                  ? { externalCommitment: external_commitment }
+                  : {}),
+              });
         try {
           child = await ctx.spawnChildTask({
             parentRunId: spec.runId,
@@ -3636,6 +3709,7 @@ ${intent}`,
             intent,
             agentRole: agent_role,
             acceptanceCriteria: acceptance_criteria,
+            verificationBrief,
           });
         } catch (err) {
           const code = err instanceof AiloraError ? err.code : 'ERR_VALIDATION';
@@ -4276,6 +4350,11 @@ ${intent}`,
         }
 
         if (deliverable_paths && ctx.deskBridge) {
+          const allFinishBasenames = new Set(
+            deliverable_paths.map((p) => p.replace(/\\/g, '/').split('/').at(-1) ?? p),
+          );
+          const usedFinishTitles = new Set(state.deliverables.map((d) => d.title));
+          const chosenFinishTitles = new Map<string, string>();
           for (const relPath of deliverable_paths) {
             const normRequested = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
             if (publishedBoardPaths.has(relPath) || publishedBoardPaths.has(normRequested))
@@ -4300,12 +4379,31 @@ ${intent}`,
                   ? 'media'
                   : 'file';
             const markdownText = kind === 'markdown' ? bytes.toString('utf8') : '';
-            const deliverableTitle = derivePublishedCollectionTitle(
+            const preferredTitle = derivePublishedCollectionTitle(
               normRel,
               markdownText,
               undefined,
               kind,
             );
+            const baseName = normRel.split('/').at(-1) ?? normRel;
+            const titleCollidesWithSibling =
+              baseName !== preferredTitle &&
+              allFinishBasenames.has(preferredTitle) &&
+              !chosenFinishTitles.has(preferredTitle);
+            let deliverableTitle = preferredTitle;
+            if (usedFinishTitles.has(deliverableTitle) || titleCollidesWithSibling) {
+              deliverableTitle =
+                kind === 'markdown' && /^readme(?:\.|$)/i.test(baseName)
+                  ? baseName.replace(/\.(?:md|markdown)$/i, '')
+                  : baseName;
+            }
+            if (usedFinishTitles.has(deliverableTitle)) {
+              let suffix = 2;
+              while (usedFinishTitles.has(`${deliverableTitle} (${suffix})`)) suffix += 1;
+              deliverableTitle = `${deliverableTitle} (${suffix})`;
+            }
+            usedFinishTitles.add(deliverableTitle);
+            chosenFinishTitles.set(deliverableTitle, normRel);
             const pub = ctx.deskBridge.publishLibraryItem({
               runId: spec.runId,
               title: deliverableTitle,
@@ -4388,6 +4486,16 @@ ${intent}`,
       execute: async (...args: unknown[]) => {
         // Defense in depth: every invocation is authorized against the caller's role profile.
         assertToolAllowedForRole(role, name);
+        if (role === 'verifier') {
+          if (state.toolCalls >= VERIFIER_MAX_TOOL_CALLS) {
+            return {
+              ok: false,
+              error_code: 'ERR_VERIFIER_TOOL_LIMIT',
+              error: `Verifier read-only tool call limit (${VERIFIER_MAX_TOOL_CALLS}) reached; provide the final JSON verdict now.`,
+            };
+          }
+          state.toolCalls += 1;
+        }
         if (state.pendingApproval) {
           return {
             ok: false,

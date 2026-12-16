@@ -42,3 +42,7 @@ export {
 export * from './browser-broker.js';
 export * from './browser-bridge.js';
 export * from './capability-catalog.js';
+export {
+  summarizeRouteMetrics,
+  listVerificationDecisionsForRunTree,
+} from './acceptance-pipeline.js';

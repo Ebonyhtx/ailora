@@ -790,12 +790,12 @@ export class ModelGateway {
     if (!runId) return;
     const run = this.options.db.prepare('SELECT max_cost_usd FROM runs WHERE id = ?').get(runId) as
       { max_cost_usd: number } | undefined;
-    if (!run || run.max_cost_usd <= 0) return;
+    if (!run) return;
 
     const spentRow = this.options.db
       .prepare('SELECT total_cost_usd FROM v_run_cost WHERE run_id = ?')
       .get(runId) as { total_cost_usd: number } | undefined;
-    if (spentRow && spentRow.total_cost_usd >= run.max_cost_usd) {
+    if (run.max_cost_usd > 0 && spentRow && spentRow.total_cost_usd >= run.max_cost_usd) {
       throw new AiloraError(
         'ERR_CONFLICT',
         `Run "${runId}" cost budget exceeded ($${spentRow.total_cost_usd.toFixed(4)} / $${run.max_cost_usd.toFixed(4)})`,
@@ -808,6 +808,41 @@ export class ModelGateway {
           },
         },
       );
+    }
+    const guardRow = this.options.db
+      .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'repair_cost_guard'")
+      .get(runId) as { value_json: string } | undefined;
+    if (guardRow) {
+      try {
+        const guard = JSON.parse(guardRow.value_json) as {
+          baseline_run_cost_usd?: unknown;
+          remaining_usd?: unknown;
+        };
+        const baseline =
+          typeof guard.baseline_run_cost_usd === 'number' ? guard.baseline_run_cost_usd : 0;
+        const remaining = typeof guard.remaining_usd === 'number' ? guard.remaining_usd : 0;
+        const runSpentRow = this.options.db
+          .prepare('SELECT COALESCE(SUM(cost_usd), 0) AS cost FROM model_usage WHERE run_id = ?')
+          .get(runId) as { cost: number } | undefined;
+        const runSpent = typeof runSpentRow?.cost === 'number' ? runSpentRow.cost : 0;
+        if (remaining <= 1e-9 || runSpent - baseline >= remaining - 1e-9) {
+          throw new AiloraError(
+            'ERR_CONFLICT',
+            `Repair retry budget exhausted for run "${runId}"`,
+            {
+              traceId,
+              details: {
+                reason: 'retry_budget_exceeded',
+                spent_since_repair_usd: Math.max(0, runSpent - baseline),
+                remaining_usd: remaining,
+              },
+            },
+          );
+        }
+      } catch (err) {
+        if (err instanceof AiloraError) throw err;
+        // malformed guard never crashes the model call; normal run budget still applies
+      }
     }
   }
 

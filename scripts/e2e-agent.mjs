@@ -1914,7 +1914,9 @@ async function main() {
         writeFileSync(checkFile, scriptRaw, 'utf8');
         const check = spawnSync(process.execPath, ['--check', checkFile], { encoding: 'utf8' });
         if (check.status !== 0) {
-          throw new Error(`Delivered ledger.mjs failed node --check: ${check.stderr}`);
+          throw new Error(
+            `Delivered ledger.mjs failed node --check: status=${String(check.status)} signal=${String(check.signal)} error=${check.error?.message ?? 'none'} stdout=${String(check.stdout ?? '').slice(0, 300)} stderr=${String(check.stderr ?? '').slice(0, 600)}`,
+          );
         }
       } finally {
         rmSync(tmpDir, { recursive: true, force: true });
@@ -3806,6 +3808,9 @@ async function main() {
         'goals',
         'capability_grants',
         'run_handoffs',
+        'verification_decisions',
+        'acceptance_decisions',
+        'task_acceptance_state',
         'claims',
         'identity_docs',
         'event_log',
@@ -3927,6 +3932,117 @@ async function main() {
       );
       if (maxRunTreeDepth > 2) {
         throw new Error(`Run tree exceeded MAX_SUBAGENT_DEPTH=2 (max depth ${maxRunTreeDepth})`);
+      }
+      // ADR-0041/0042 Phase 2 graded verification & acceptance invariants over the real flow:
+      // - persisted routes/rule ids/mapping version are from the closed contract;
+      // - check_only runs never have a verifier decision;
+      // - completed routed root runs persist a valid structured SubagentHandoff;
+      // - verifier unavailable never coexists with an auto-passed acceptance;
+      // - a failed deterministic check evidence row is never paired with a verifier pass;
+      // - acceptance decisions only use the frozen action/safe-key catalogs;
+      // - reminder runs never trigger verifier decisions.
+      const invalidRouteRuns = dbQuery(
+        dbPathLocal,
+        `SELECT id, verification_route, route_rule_id, route_mapping_version
+         FROM runs
+         WHERE verification_route NOT IN ('none', 'check_only', 'check_plus_verifier', 'external_commitment')
+            OR (route_rule_id IS NOT NULL AND route_rule_id NOT IN (
+              'R-NONE-01','R-EXT-01','R-SIMPLE-01','R-COMPLEX-01','R-COMPLEX-02','R-COMPLEX-FC-01'
+            ))
+            OR (route_mapping_version IS NOT NULL AND route_mapping_version <> '2026-12-16.v1')
+            OR (verification_route = 'check_only' AND (
+              route_rule_id <> 'R-SIMPLE-01'
+              OR json_valid(route_criterion_check_ids_json) = 0
+              OR json_array_length(route_criterion_check_ids_json) = 0
+            ))`,
+      );
+      if (invalidRouteRuns.length > 0) {
+        throw new Error(
+          `Invalid persisted route decisions in real flow: ${JSON.stringify(invalidRouteRuns)}`,
+        );
+      }
+      const checkOnlyWithVerifier = dbQuery(
+        dbPathLocal,
+        `SELECT r.id FROM runs r
+         WHERE r.verification_route = 'check_only'
+           AND EXISTS (SELECT 1 FROM verification_decisions v WHERE v.run_id = r.id)`,
+      );
+      if (checkOnlyWithVerifier.length > 0) {
+        throw new Error(
+          `check_only runs dispatched a verifier despite zero-verifier contract: ${JSON.stringify(checkOnlyWithVerifier)}`,
+        );
+      }
+      const missingStructuredHandoff = dbQuery(
+        dbPathLocal,
+        `SELECT r.id FROM runs r
+         LEFT JOIN run_handoffs h ON h.run_id = r.id
+         WHERE r.parent_run_id IS NULL
+           AND r.agent_role = 'worker'
+           AND r.sop_id IS NULL
+           AND r.verification_route <> 'none'
+           AND r.status = 'completed'
+           AND (h.structured_json IS NULL OR h.structured_json = '' OR json_valid(h.structured_json) = 0)`,
+      );
+      if (missingStructuredHandoff.length > 0) {
+        throw new Error(
+          `Completed routed runs missing valid structured SubagentHandoff: ${JSON.stringify(missingStructuredHandoff)}`,
+        );
+      }
+      const unavailableAutoPassed = dbQuery(
+        dbPathLocal,
+        `SELECT r.id, r.status, r.acceptance_status FROM runs r
+         WHERE r.acceptance_status = 'passed'
+           AND EXISTS (
+             SELECT 1 FROM verification_decisions v
+             WHERE v.run_id = r.id AND v.verdict = 'unavailable'
+           )`,
+      );
+      if (unavailableAutoPassed.length > 0) {
+        throw new Error(
+          `Verifier unavailable run was auto-passed: ${JSON.stringify(unavailableAutoPassed)}`,
+        );
+      }
+      const failedCheckOverridden = dbQuery(
+        dbPathLocal,
+        `SELECT DISTINCT r.id FROM runs r
+         JOIN run_handoffs h ON h.run_id = r.id
+         JOIN verification_decisions v ON v.run_id = r.id AND v.verdict = 'pass'
+         WHERE json_valid(h.structured_json) = 1
+           AND EXISTS (
+             SELECT 1 FROM json_each(json_extract(h.structured_json, '$.acceptance_evidence')) e
+             WHERE json_extract(e.value, '$.kind') = 'deterministic'
+               AND json_extract(e.value, '$.status') = 'failed'
+           )`,
+      );
+      if (failedCheckOverridden.length > 0) {
+        throw new Error(
+          `Verifier passed a run with failed deterministic check evidence: ${JSON.stringify(failedCheckOverridden)}`,
+        );
+      }
+      const invalidAcceptanceDecisions = dbQuery(
+        dbPathLocal,
+        `SELECT id, action, safe_summary_key FROM acceptance_decisions
+         WHERE action NOT IN (
+           'deliver','repair','retry','degrade','ask_user','pause_billing','report_verifier_unavailable'
+         )
+            OR safe_summary_key IS NULL OR safe_summary_key = ''`,
+      );
+      if (invalidAcceptanceDecisions.length > 0) {
+        throw new Error(
+          `Invalid acceptance decisions persisted: ${JSON.stringify(invalidAcceptanceDecisions)}`,
+        );
+      }
+      const reminderWithVerifier = dbQuery(
+        dbPathLocal,
+        `SELECT r.id FROM runs r
+         WHERE r.sop_id = 'sop.reminder.deliver'
+           AND (r.verification_route <> 'none'
+             OR EXISTS (SELECT 1 FROM verification_decisions v WHERE v.run_id = r.id))`,
+      );
+      if (reminderWithVerifier.length > 0) {
+        throw new Error(
+          `Reminder runs violated no-verifier contract: ${JSON.stringify(reminderWithVerifier)}`,
+        );
       }
       const flowLoopGuardSteps = dbQuery(
         dbPathLocal,
