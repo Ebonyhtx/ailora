@@ -733,9 +733,11 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       ]);
 
       let capturedBody = '';
+      let httpCalls = 0;
       const httpAdapter = new HttpAgentWorkerAdapter('https://agent.example.com/hook');
       const fakeHttp = {
         execute: async (opts: { body?: string }) => {
+          httpCalls += 1;
           capturedBody = opts.body ?? '';
           return {
             status: 200,
@@ -746,22 +748,23 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         },
       } as unknown as HostHttpConnector;
 
-      const extRes = await httpAdapter.execute(
-        {
-          runId: h.runId,
-          threadId: 'thread_main',
-          traceId: 'tr_ext',
-          title: 'External Run',
-          intent: 'Delegate to webhook agent',
-          mode: 'react',
-          adapter: 'http_agent',
-          acceptanceCriteria: ['Return summary'],
-          workspaceSubdir: `tasks/${h.runId}`,
-          maxRounds: 2,
-          maxCostUsd: 0.5,
-          timeoutMs: 30_000,
-          inputRefs: [],
-        },
+      const httpSpec = {
+        runId: h.runId,
+        threadId: 'thread_main',
+        traceId: 'tr_ext',
+        title: 'External Run',
+        intent: 'Delegate to webhook agent',
+        mode: 'react' as const,
+        adapter: 'http_agent' as const,
+        acceptanceCriteria: ['Return summary'],
+        workspaceSubdir: `tasks/${h.runId}`,
+        maxRounds: 2,
+        maxCostUsd: 0.5,
+        timeoutMs: 30_000,
+        inputRefs: [],
+      };
+      const deniedExternal = await httpAdapter.execute(
+        { ...httpSpec, agentRole: 'verifier' },
         {
           db: h.db,
           dataDir: h.dir,
@@ -772,8 +775,22 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           drainSteers: () => [],
         },
       );
+      expect(deniedExternal.status).toBe('failed');
+      expect(deniedExternal.errorCode).toBe('ERR_AUTH_FORBIDDEN');
+      expect(httpCalls).toBe(0);
+
+      const extRes = await httpAdapter.execute(httpSpec, {
+        db: h.db,
+        dataDir: h.dir,
+        gateway: h.gateway,
+        approvalGate: h.approvalGate,
+        httpConnector: fakeHttp,
+        abortSignal: new AbortController().signal,
+        drainSteers: () => [],
+      });
       expect(extRes.status).toBe('completed');
       expect(extRes.summary).toBe('External done.');
+      expect(httpCalls).toBe(1);
       expect(JSON.parse(capturedBody).title).toBe('External Run');
     } finally {
       h.cleanup();

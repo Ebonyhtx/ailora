@@ -787,6 +787,23 @@ export class BuiltInRunWorker {
       readonly drainSteers?: (() => readonly WorkerSteerMessage[]) | undefined;
     },
   ): Promise<void> {
+    const agentRole = normalizeRunAgentRole(run.agent_role);
+    if (agentRole !== 'worker' && run.mode === 'sop') {
+      // ADR-0040 Phase 1: coordinator/verifier never enter built-in SOP fast paths
+      // (reminders/digest/library workflows write user-visible output or artifacts).
+      if (run.status !== 'running') {
+        this.store.transitionRun(run.id, 'running', {
+          leaseOwner: 'worker-pool',
+          leaseExpiresAt: new Date(Date.now() + 180_000).toISOString(),
+        });
+      }
+      this.store.transitionRun(run.id, 'failed', {
+        reason: `role_sop_forbidden:${agentRole}`,
+        acceptanceStatus: 'not_applicable',
+      });
+      this.onEventsFlushed?.();
+      return;
+    }
     const sopItem = run.sop_id ? SOP_LOOKUP.get(run.sop_id) : undefined;
     if (run.mode === 'sop' && sopItem) {
       await this.executeBuiltInSop(run, sopItem, helpers);
@@ -1448,6 +1465,19 @@ export class BuiltInRunWorker {
         return;
       }
 
+      if (
+        normalizeRunAgentRole(latestRun.agent_role) !== 'worker' &&
+        res.status === 'interrupted' &&
+        res.interruption?.awaiting === 'approval'
+      ) {
+        // ADR-0040 Phase 1: coordinator/verifier never present approval cards directly.
+        this.store.transitionRun(run.id, 'failed', {
+          reason: `role_approval_forbidden:${normalizeRunAgentRole(latestRun.agent_role)}`,
+          acceptanceStatus: 'not_applicable',
+        });
+        this.onEventsFlushed?.();
+        return;
+      }
       if (res.status === 'interrupted' && res.interruption?.awaiting === 'approval') {
         const req = res.interruption.approval_request;
         const gate = this.options?.approvalGate;
@@ -1631,6 +1661,11 @@ export class BuiltInRunWorker {
     }
 
     const isChildRun = Boolean(latestRun.parent_run_id);
+    // ADR-0040 Phase 1: only legacy worker root runs may use the transitional
+    // handoff→chat path; coordinator/verifier (root or child) never emit user bubbles/cards.
+    // Phase 2 replaces worker root presentation with main's sole presentation exit.
+    const canPresentRunOutcome =
+      !isChildRun && normalizeRunAgentRole(latestRun.agent_role) === 'worker';
     const isRoutineRun = Boolean(run.idempotency_key?.startsWith('routine:'));
     const isNoReplySilent = /^\s*\[NO_REPLY\]/i.test(res.summary);
     const effectiveSummary = isNoReplySilent ? '本次巡检未见新变化，已静默记入足迹。' : res.summary;
@@ -1644,7 +1679,7 @@ export class BuiltInRunWorker {
         reason: 'worker_completed',
         acceptanceStatus: res.acceptancePassed ? 'passed' : 'failed',
       });
-      if (!isChildRun && !isNoReplySilent) {
+      if (canPresentRunOutcome && !isNoReplySilent) {
         const isInteractiveAppRun = this.readRunTaskKind(run.id) === 'interactive_app';
         const hasDeliverables = this.runHasDeliverables(run.id);
         const handoffDecision = this.options?.onBeforePostRunReply
@@ -1676,7 +1711,7 @@ export class BuiltInRunWorker {
         reason: res.errorMessage ?? 'worker_failed',
         acceptanceStatus: 'failed',
       });
-      if (!isChildRun) {
+      if (canPresentRunOutcome) {
         const isInteractiveAppRun = this.readRunTaskKind(run.id) === 'interactive_app';
         const hasDeliverables = !isInteractiveAppRun && this.runHasDeliverables(run.id);
         const failureSummary =

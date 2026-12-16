@@ -3640,6 +3640,15 @@ ${intent}`,
         } catch (err) {
           const code = err instanceof AiloraError ? err.code : 'ERR_VALIDATION';
           const message = err instanceof Error ? err.message : 'Subagent dispatch was rejected.';
+          endStep(
+            sid,
+            `派发子任务失败：${title}`,
+            'worker.spawn_subagent',
+            false,
+            message,
+            { title, agentRole: agent_role },
+            { title },
+          );
           return { ok: false, error_code: code, error: message };
         }
         endStep(

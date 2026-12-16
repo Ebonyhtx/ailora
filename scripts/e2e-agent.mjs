@@ -3885,7 +3885,7 @@ async function main() {
         dbPathLocal,
         `SELECT m.id, m.role, m.run_id FROM messages m
          JOIN runs r ON r.id = m.run_id
-         WHERE r.parent_run_id IS NOT NULL`,
+         WHERE r.parent_run_id IS NOT NULL OR r.agent_role <> 'worker'`,
       );
       if (childRunMessages.length > 0) {
         throw new Error(
@@ -3896,7 +3896,7 @@ async function main() {
         dbPathLocal,
         `SELECT c.id, c.run_id FROM interaction_cards c
          JOIN runs r ON r.id = c.run_id
-         WHERE r.parent_run_id IS NOT NULL`,
+         WHERE r.parent_run_id IS NOT NULL OR r.agent_role <> 'worker'`,
       );
       if (childRunCards.length > 0) {
         throw new Error(
@@ -3907,11 +3907,11 @@ async function main() {
         dbPathLocal,
         `SELECT c.id AS child_id, p.id AS parent_id
          FROM runs c JOIN runs p ON p.id = c.parent_run_id
-         WHERE p.agent_role = 'worker'`,
+         WHERE p.agent_role <> 'coordinator'`,
       );
       if (workerDispatchedChildren.length > 0) {
         throw new Error(
-          `Worker role dispatched child runs despite ADR-0040 matrix: ${JSON.stringify(workerDispatchedChildren)}`,
+          `Non-coordinator role dispatched child runs despite ADR-0040 matrix: ${JSON.stringify(workerDispatchedChildren)}`,
         );
       }
       const maxRunTreeDepth = Number(

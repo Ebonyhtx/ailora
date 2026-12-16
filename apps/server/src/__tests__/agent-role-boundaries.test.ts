@@ -241,6 +241,126 @@ describe('ADR-0040 Phase 1 E2E — coordinator-dispatched verifier and single pr
     }
   });
 
+  it('never lets main-dispatched root coordinator/verifier post user bubbles/cards and fails SOP roles closed', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-role-root-'));
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const vault = new SealedVault(join(dir, 'vault.enc'), new SecretRedactor());
+      vault.create('role-root-master-key-1234');
+      vault.setSecret('cred://openai', 'sk-role-root');
+      const gateway = new ModelGateway({
+        db,
+        vault,
+        catalog: {
+          balanced: [
+            {
+              provider: 'openai',
+              modelId: 'role-root-scripted',
+              credentialHandle: 'cred://openai',
+              inputCostPer1M: 0,
+              outputCostPer1M: 0,
+            },
+          ],
+        },
+        resolveLanguageModel: () =>
+          new MockLanguageModelV4({
+            doGenerate: async (options) => {
+              const promptText = callPromptText(options);
+              const isCoordinator = promptText.includes('Ailora Coordinator');
+              const isVerifier = promptText.includes('Ailora Verifier');
+              if (!isCoordinator && !isVerifier) return textResponse('unexpected role');
+              // The failure cases return empty text so the loop fails without producing work.
+              if (promptText.includes('root-verifier-empty')) return textResponse('');
+              if (isVerifier) return textResponse('pass: 只读核验未发现问题。');
+              if (promptText.includes('root-coordinator-empty')) return textResponse('');
+              return toolCallResponse(
+                'finish',
+                { summary: '协调完成：已汇总子任务摘要。', wait_for_children: true },
+                'tc_root_coord_finish',
+              );
+            },
+          }),
+      });
+      const store = new RunStore(db);
+      const worker = new BuiltInRunWorker(db, store, gateway, undefined, { dataDir: dir });
+      const base = (key: string) => ({
+        schema_version: '1.0' as const,
+        idempotency_key: key,
+        trace_id: `tr_${key}`,
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: key,
+        intent: 'Main-dispatched root role presentation check',
+        acceptance_criteria: [],
+        mode: 'react' as const,
+        credential_scope: [],
+        constraints: {
+          max_rounds: 4,
+          max_cost_usd: 0.5,
+          timeout_ms: 60_000,
+          durability: 'async' as const,
+        },
+        input_refs: [],
+      });
+
+      const rootRuns: Array<{ id: string; role: 'coordinator' | 'verifier'; expect: string }> = [
+        { id: 'root-verifier-ok', role: 'verifier', expect: 'completed' },
+        { id: 'root-verifier-empty', role: 'verifier', expect: 'failed' },
+        { id: 'root-coordinator-ok', role: 'coordinator', expect: 'completed' },
+        { id: 'root-coordinator-empty', role: 'coordinator', expect: 'failed' },
+      ];
+      for (const entry of rootRuns) {
+        const spawned = store.spawnRun({
+          ...base(entry.id),
+          title: entry.id,
+          agent_role: entry.role,
+        }).run;
+        expect(spawned.parent_run_id).toBeNull();
+        await worker.drainQueuedRuns(1);
+        const after = store.getRunById(spawned.id);
+        expect(after?.status).toBe(entry.expect);
+        const msgs = db
+          .prepare('SELECT id FROM messages WHERE run_id = ?')
+          .all(spawned.id) as Array<{ id: string }>;
+        expect(msgs, `${entry.id} must not post user bubbles`).toHaveLength(0);
+        const cards = db
+          .prepare('SELECT id FROM interaction_cards WHERE run_id = ?')
+          .all(spawned.id) as Array<{ id: string }>;
+        expect(cards, `${entry.id} must not emit cards`).toHaveLength(0);
+      }
+
+      // Defense-in-depth: a malformed/manual verifier SOP row must fail closed at execution,
+      // even though RunStore.spawnRun also rejects SOP + non-worker roles at creation.
+      const sopId = 'root-verifier-sop';
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO runs (
+             id, thread_id, idempotency_key, trace_id, title, mode, sop_id, status,
+             agent_role, created_at, updated_at
+           ) VALUES (?, 'thread_main', ?, 'tr_root_sop', 'SOP verifier', 'sop',
+             'sop.reminder.deliver', 'queued', 'verifier',
+             '2026-12-12T00:00:00Z', '2026-12-12T00:00:00Z')`,
+        ).run(sopId, 'k_root_verifier_sop');
+      });
+      await worker.drainQueuedRuns(1);
+      expect(store.getRunById(sopId)?.status).toBe('failed');
+      expect(
+        (
+          db.prepare('SELECT COUNT(*) AS cnt FROM messages WHERE run_id = ?').get(sopId) as {
+            cnt: number;
+          }
+        ).cnt,
+      ).toBe(0);
+      expect(
+        (db.prepare('SELECT COUNT(*) AS cnt FROM library_items').get() as { cnt: number }).cnt,
+      ).toBe(0);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('rejects worker dispatch and depth-3 run creation through the real RunStore', () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {

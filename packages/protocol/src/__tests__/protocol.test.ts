@@ -619,5 +619,22 @@ describe('@ailora/protocol ADR-0040 agent roles, dispatch matrix & tool profiles
       }).success,
     ).toBe(true);
     expect(SpawnRunCommandSchema.safeParse({ ...base, agent_role: 'main' }).success).toBe(false);
+
+    // ADR-0040 Phase 1: built-in SOP runs are worker-role only.
+    const sopBase = {
+      ...base,
+      mode: 'sop',
+      sop_id: 'sop.reminder.deliver',
+    };
+    expect(SpawnRunCommandSchema.safeParse(sopBase).success).toBe(true);
+    expect(SpawnRunCommandSchema.safeParse({ ...sopBase, agent_role: 'worker' }).success).toBe(
+      true,
+    );
+    expect(SpawnRunCommandSchema.safeParse({ ...sopBase, agent_role: 'coordinator' }).success).toBe(
+      false,
+    );
+    expect(SpawnRunCommandSchema.safeParse({ ...sopBase, agent_role: 'verifier' }).success).toBe(
+      false,
+    );
   });
 });

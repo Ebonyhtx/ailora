@@ -544,6 +544,14 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       drainSteers: () => [],
     };
     try {
+      const roleDenied = await adapter.execute(
+        { ...specFor(runId), agentRole: 'verifier' },
+        baseCtx,
+      );
+      expect(roleDenied.status).toBe('failed');
+      expect(roleDenied.errorCode).toBe('ERR_AUTH_FORBIDDEN');
+      expect(rig.execRequests).toHaveLength(0);
+
       const noBroker = await adapter.execute(specFor(runId), {
         ...baseCtx,
         sandboxClient: undefined,

@@ -94,6 +94,14 @@ export const SpawnRunCommandSchema = z
         message: 'sop_id is required when mode is "sop"',
       });
     }
+    if (val.mode === 'sop' && val.agent_role && val.agent_role !== 'worker') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['agent_role'],
+        message:
+          'Built-in SOP runs are worker-role only; coordinator/verifier cannot run SOP paths',
+      });
+    }
   });
 
 export type SpawnRunCommand = z.infer<typeof SpawnRunCommandSchema>;

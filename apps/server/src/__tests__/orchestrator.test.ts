@@ -1259,6 +1259,30 @@ describe('ADR-0040 run-creation role and depth enforcement', () => {
         () => store.spawnRun(baseCommand('role_main_invalid', { agent_role: 'main' })),
         /ERR_VALIDATION|Invalid SpawnRunCommand/,
       );
+
+      // Built-in SOP runs are worker-role only (no coordinator/verifier SOP fast path).
+      expectRejected(
+        () =>
+          store.spawnRun(
+            baseCommand('role_sop_verifier', {
+              mode: 'sop',
+              sop_id: 'sop.reminder.deliver',
+              agent_role: 'verifier',
+            }),
+          ),
+        /ERR_VALIDATION|Built-in SOP/,
+      );
+      expectRejected(
+        () =>
+          store.spawnRun(
+            baseCommand('role_sop_coordinator', {
+              mode: 'sop',
+              sop_id: 'sop.reminder.deliver',
+              agent_role: 'coordinator',
+            }),
+          ),
+        /ERR_VALIDATION|Built-in SOP/,
+      );
     } finally {
       db.close();
     }

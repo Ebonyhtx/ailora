@@ -339,6 +339,52 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     }
   });
 
+  it('dispatches non-worker delegated roles only through built-in profiles', async () => {
+    const ctx = createAgentTestCtx({ streams: [] });
+    try {
+      const tools = createInteractionAgentTools({
+        db: ctx.db,
+        runStore: new RunStore(ctx.db),
+        threadId: 'thread_main',
+        traceId: 'tr_role_delegate',
+        dataDir: ctx.dir,
+        flushEvents: () => undefined,
+      });
+      const delegate = tools.delegate_worker as unknown as {
+        execute: (
+          input: Record<string, unknown>,
+          options: Record<string, unknown>,
+        ) => Promise<{
+          ok: boolean;
+          run_id?: string;
+          error_code?: string;
+          agent_role?: string;
+        }>;
+      };
+      const externalDenied = await delegate.execute(
+        { goal: '核实交付物', agent_role: 'verifier', worker_profile: 'codex' },
+        { toolCallId: 'tc_role_ext_denied', messages: [] },
+      );
+      expect(externalDenied.ok).toBe(false);
+      expect(externalDenied.error_code).toBe('ERR_VALIDATION');
+      expect(externalDenied.run_id).toBeUndefined();
+
+      const verifier = await delegate.execute(
+        { goal: '只读核实交付物是否满足约定', agent_role: 'verifier' },
+        { toolCallId: 'tc_role_verifier', messages: [] },
+      );
+      expect(verifier.ok).toBe(true);
+      expect(verifier.agent_role).toBe('verifier');
+      const row = ctx.db
+        .prepare('SELECT agent_role, parent_run_id FROM runs WHERE id = ?')
+        .get(verifier.run_id!) as { agent_role: string; parent_run_id: string | null };
+      expect(row.agent_role).toBe('verifier');
+      expect(row.parent_run_id).toBeNull();
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
   it('detects multi-app wording in delegated task kind inference', async () => {
     const ctx = createAgentTestCtx({ streams: [] });
     try {
