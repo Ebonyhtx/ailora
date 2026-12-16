@@ -9,6 +9,7 @@ import {
   MAX_BOARD_HTML_BYTES,
   SopSpecSchema,
   type BrowserToolBridge,
+  type SubagentRole,
   type SopSpec,
   type WorkerAdapterKind,
 } from '@ailora/protocol';
@@ -46,6 +47,7 @@ import {
 } from '../worker/index.js';
 import { WatchObserver } from '../watch/index.js';
 import type { RunRow, RunStore } from './checkpointer.js';
+import { normalizeRunAgentRole } from './agent-roles.js';
 import { ConcurrentRunPool } from './pool.js';
 import { RouterSignalBus } from './signal-bus.js';
 import { SopDagRunner } from './sop-runner.js';
@@ -610,52 +612,6 @@ export function createSqliteFallbackDeskBridge(
       });
       return { libraryItemId: libId, storagePath };
     },
-    emitInteractionCard: (input) => {
-      const msgId = `msg_${randomUUID()}`;
-      const cardId = `crd_${randomUUID().slice(0, 12)}`;
-      const nowIso = new Date().toISOString();
-      const payload = {
-        id: msgId,
-        card_id: cardId,
-        kind: input.cardKind === 'question' ? 'choice' : input.cardKind,
-        card_kind: input.cardKind,
-        title: input.title ?? input.questions[0]?.prompt ?? '请确认',
-        questions: input.questions,
-        status: 'pending',
-      };
-      withImmediateTx(db, () => {
-        db.prepare(
-          `INSERT INTO interaction_cards (
-             id, thread_id, message_id, run_id, card_kind, title, questions_json,
-             status, blocks_presence, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
-        ).run(
-          cardId,
-          input.threadId,
-          msgId,
-          input.runId ?? null,
-          input.cardKind,
-          payload.title,
-          JSON.stringify(input.questions),
-          input.blocksPresence ? 1 : 0,
-          nowIso,
-          nowIso,
-        );
-        db.prepare(
-          `INSERT INTO messages (
-             id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at
-           ) VALUES (?, ?, 'card', ?, NULL, ?, 1, ?)`,
-        ).run(msgId, input.threadId, JSON.stringify(payload), input.runId ?? null, nowIso);
-        appendEventLog(db, {
-          eventType: 'card.updated',
-          entityType: 'card',
-          entityId: cardId,
-          payload: { card_id: cardId, message_id: msgId, thread_id: input.threadId },
-          createdAt: nowIso,
-        });
-      });
-      return { cardId, messageId: msgId };
-    },
     emitApprovalCard: (input) => {
       const cardId = `crd_${randomUUID().slice(0, 12)}`;
       const nowIso = new Date().toISOString();
@@ -1208,6 +1164,17 @@ export class BuiltInRunWorker {
     }
 
     const adapterKind = (run.worker_adapter ?? 'builtin') as WorkerAdapterKind;
+    const agentRole = normalizeRunAgentRole(run.agent_role);
+    if (agentRole !== 'worker' && adapterKind !== 'builtin') {
+      // Coordinator/verifier boundaries are enforced by the built-in role profiles; external
+      // execution runtimes have workspace write/exec capabilities and are workers only.
+      this.store.transitionRun(run.id, 'failed', {
+        reason: `role_adapter_mismatch:${agentRole}:${adapterKind}`,
+        acceptanceStatus: 'not_applicable',
+      });
+      this.onEventsFlushed?.();
+      return;
+    }
     const adapter = this.workerRegistry.get(adapterKind);
     if (!adapter) {
       this.store.transitionRun(run.id, 'failed', { reason: `Missing adapter ${adapterKind}` });
@@ -1244,6 +1211,7 @@ export class BuiltInRunWorker {
       mode: run.mode,
       sopId: run.sop_id,
       adapter: adapterKind,
+      agentRole: normalizeRunAgentRole(run.agent_role),
       acceptanceCriteria: criteria,
       workspaceSubdir,
       maxRounds: run.max_rounds,
@@ -1304,8 +1272,11 @@ export class BuiltInRunWorker {
         readonly title: string;
         readonly intent: string;
         readonly adapter?: WorkerAdapterKind | undefined;
+        readonly agentRole?: SubagentRole | undefined;
         readonly acceptanceCriteria?: readonly string[] | undefined;
       }) => {
+        // ADR-0040: run creation validates the parent's role/depth and persists
+        // parent_run_id + agent_role atomically (no post-insert parent rewrite).
         const spawned = this.store.spawnRun({
           schema_version: '1.0',
           idempotency_key: `child:${child.parentRunId}:${randomUUID().slice(0, 8)}`,
@@ -1326,16 +1297,19 @@ export class BuiltInRunWorker {
           input_refs: [],
           worker_label: child.title.slice(0, 120) || '子智能体',
           worker_role: 'subagent',
+          agent_role: child.agentRole ?? 'worker',
+          parent_run_id: child.parentRunId,
         });
         withImmediateTx(this.db, () => {
-          this.db
-            .prepare('UPDATE runs SET parent_run_id = ? WHERE id = ?')
-            .run(child.parentRunId, spawned.run.id);
           appendEventLog(this.db, {
             eventType: 'run.updated',
             entityType: 'run',
             entityId: child.parentRunId,
-            payload: { run_id: child.parentRunId, child_run_id: spawned.run.id },
+            payload: {
+              run_id: child.parentRunId,
+              child_run_id: spawned.run.id,
+              agent_role: spawned.run.agent_role ?? child.agentRole ?? 'worker',
+            },
             createdAt: new Date().toISOString(),
           });
         });

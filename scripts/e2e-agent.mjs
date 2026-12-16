@@ -3867,6 +3867,67 @@ async function main() {
           `Provider control markup leaked into persisted flow text: ${JSON.stringify(leakedMarkup)}`,
         );
       }
+      // ADR-0040 Phase 1 role-boundary invariants over the real flow:
+      // - every Run carries a valid subagent role;
+      // - no child run / non-main role ever produces a user bubble or card;
+      // - workers never dispatch children and the run tree depth never exceeds 2.
+      const invalidRunRoles = dbQuery(
+        dbPathLocal,
+        `SELECT id, agent_role FROM runs
+         WHERE agent_role IS NULL OR agent_role NOT IN ('worker', 'coordinator', 'verifier')`,
+      );
+      if (invalidRunRoles.length > 0) {
+        throw new Error(
+          `Invalid run agent_role values persisted: ${JSON.stringify(invalidRunRoles)}`,
+        );
+      }
+      const childRunMessages = dbQuery(
+        dbPathLocal,
+        `SELECT m.id, m.role, m.run_id FROM messages m
+         JOIN runs r ON r.id = m.run_id
+         WHERE r.parent_run_id IS NOT NULL`,
+      );
+      if (childRunMessages.length > 0) {
+        throw new Error(
+          `Non-main child run produced direct user bubbles/cards: ${JSON.stringify(childRunMessages)}`,
+        );
+      }
+      const childRunCards = dbQuery(
+        dbPathLocal,
+        `SELECT c.id, c.run_id FROM interaction_cards c
+         JOIN runs r ON r.id = c.run_id
+         WHERE r.parent_run_id IS NOT NULL`,
+      );
+      if (childRunCards.length > 0) {
+        throw new Error(
+          `Non-main child run produced direct interaction cards: ${JSON.stringify(childRunCards)}`,
+        );
+      }
+      const workerDispatchedChildren = dbQuery(
+        dbPathLocal,
+        `SELECT c.id AS child_id, p.id AS parent_id
+         FROM runs c JOIN runs p ON p.id = c.parent_run_id
+         WHERE p.agent_role = 'worker'`,
+      );
+      if (workerDispatchedChildren.length > 0) {
+        throw new Error(
+          `Worker role dispatched child runs despite ADR-0040 matrix: ${JSON.stringify(workerDispatchedChildren)}`,
+        );
+      }
+      const maxRunTreeDepth = Number(
+        dbQuery(
+          dbPathLocal,
+          `WITH RECURSIVE run_tree(id, depth) AS (
+             SELECT id, 1 FROM runs WHERE parent_run_id IS NULL
+             UNION ALL
+             SELECT r.id, t.depth + 1 FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
+           )
+           SELECT COALESCE(MAX(depth), 0) AS max_depth FROM run_tree`,
+        )[0]?.max_depth ?? 0,
+      );
+      if (maxRunTreeDepth > 2) {
+        throw new Error(`Run tree exceeded MAX_SUBAGENT_DEPTH=2 (max depth ${maxRunTreeDepth})`);
+      }
       const flowLoopGuardSteps = dbQuery(
         dbPathLocal,
         `SELECT id FROM run_steps

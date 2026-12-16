@@ -99,12 +99,12 @@ const gates = {
     const names = Object.keys(metadata.CHAT_TOOL_METADATA);
     const filtered = metadata.toolsForProfile(
       { read_webpage: {}, write: {}, shell: {}, update_preference: {} },
-      'conversation',
+      'main',
     );
     const externalConversationTools = Object.values(metadata.CHAT_TOOL_METADATA)
       .filter(
         (meta) =>
-          meta.profile.includes('conversation') &&
+          meta.profile.includes('main') &&
           (meta.side_effect_scope === 'external' || meta.side_effect_scope === 'payment'),
       )
       .map((meta) => meta.name);
@@ -136,7 +136,7 @@ const gates = {
       valid_brief: valid.success,
       rejects_unknown_field: !unknownField.success,
       rejects_empty_goal: !emptyGoal.success,
-      max_task_depth: protocol.MAX_TASK_NESTING_DEPTH,
+      max_task_depth: protocol.MAX_SUBAGENT_DEPTH,
     };
   },
 

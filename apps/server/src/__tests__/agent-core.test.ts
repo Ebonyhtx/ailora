@@ -1097,7 +1097,7 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     }
   });
 
-  it('exposes only the conversation profile to Turns (no write/bash/email tools) and enforces metadata', () => {
+  it('exposes only the main role profile to Turns (no write/shell/spawn tools) and enforces metadata', () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     const dir = mkdtempSync(join(tmpdir(), 'ailora-tools-profile-'));
     try {
@@ -1111,7 +1111,7 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
           dataDir: dir,
           flushEvents: () => undefined,
         }),
-        'conversation',
+        'main',
       );
       const names = Object.keys(tools);
       expect(names).toContain('delegate_worker');

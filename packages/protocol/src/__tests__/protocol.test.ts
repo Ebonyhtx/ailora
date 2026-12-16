@@ -1,25 +1,38 @@
 import { describe, expect, it } from 'vitest';
 import {
   AiloraError,
+  AgentRoleSchema,
+  AgentToolProfileSchema,
   ApiErrorEnvelopeSchema,
   BoardBridgeEnvelopeSchema,
   CharacterConfigSchema,
   ContentBlockSchema,
+  DelegateWorkerInputSchema,
   DeliveryIntentSchema,
   InteractionCardPayloadSchema,
   InterruptSpecSchema,
+  MAX_SUBAGENT_DEPTH,
   McpServerRegistrySchema,
   PersonalVaultItemSchema,
   PresenceStateSchema,
+  SUBAGENT_DISPATCH_MATRIX,
   SkillManifestSchema,
   SpawnRunCommandSchema,
+  SubagentDispatchSchema,
+  SubagentRoleSchema,
   WorkerAdapterKindSchema,
+  assertSubagentDispatchAllowed,
+  assertToolAllowedForRole,
   isApprovalGrantActiveForRequest,
+  isSubagentDispatchAllowed,
+  isToolAllowedForRole,
   isValidRunTransition,
   safeJsonParse,
   shouldEscalateIncident,
   shouldSurfaceAttention,
+  toolsForProfileNames,
   type ApprovalRecord,
+  type SubagentDispatch,
 } from '../index.js';
 
 describe('@ailora/protocol errors & safeJsonParse', () => {
@@ -375,5 +388,236 @@ describe('@ailora/protocol manifests & focus mode', () => {
         updated_at: '2026-12-13T10:00:00Z',
       }).success,
     ).toBe(true);
+  });
+});
+
+describe('@ailora/protocol ADR-0040 agent roles, dispatch matrix & tool profiles', () => {
+  it('defines exactly the four closed roles and the two-level dispatch matrix', () => {
+    expect(AgentRoleSchema.options).toEqual(['main', 'coordinator', 'worker', 'verifier']);
+    expect(AgentToolProfileSchema.options).toEqual(AgentRoleSchema.options);
+    expect(SubagentRoleSchema.options).toEqual(['worker', 'coordinator', 'verifier']);
+    expect(MAX_SUBAGENT_DEPTH).toBe(2);
+    expect(SUBAGENT_DISPATCH_MATRIX).toEqual({
+      main: ['worker', 'coordinator', 'verifier'],
+      coordinator: ['worker', 'verifier'],
+      worker: [],
+      verifier: [],
+    });
+  });
+
+  it('validates dispatch edges and depth at protocol level', () => {
+    const valid: SubagentDispatch[] = [
+      { parent_role: 'main', parent_depth: 0, child_role: 'worker' },
+      { parent_role: 'main', parent_depth: 0, child_role: 'coordinator' },
+      { parent_role: 'main', parent_depth: 0, child_role: 'verifier' },
+      { parent_role: 'coordinator', parent_depth: 1, child_role: 'worker' },
+      { parent_role: 'coordinator', parent_depth: 1, child_role: 'verifier' },
+    ];
+    for (const dispatch of valid) {
+      expect(SubagentDispatchSchema.safeParse(dispatch).success).toBe(true);
+      expect(
+        isSubagentDispatchAllowed(dispatch.parent_role, dispatch.parent_depth, dispatch.child_role),
+      ).toBe(true);
+      const childDepth = assertSubagentDispatchAllowed(dispatch);
+      expect(childDepth).toBe(dispatch.parent_depth + 1);
+      expect(childDepth).toBeLessThanOrEqual(MAX_SUBAGENT_DEPTH);
+    }
+    const invalid = [
+      { parent_role: 'main', parent_depth: 1, child_role: 'worker' },
+      { parent_role: 'main', parent_depth: 0, child_role: 'main' },
+      { parent_role: 'coordinator', parent_depth: 0, child_role: 'worker' },
+      { parent_role: 'coordinator', parent_depth: 1, child_role: 'coordinator' },
+      { parent_role: 'coordinator', parent_depth: 2, child_role: 'worker' },
+      { parent_role: 'worker', parent_depth: 1, child_role: 'worker' },
+      { parent_role: 'verifier', parent_depth: 1, child_role: 'verifier' },
+    ];
+    for (const dispatch of invalid) {
+      expect(SubagentDispatchSchema.safeParse(dispatch).success).toBe(false);
+      expect(() => assertSubagentDispatchAllowed(dispatch as never)).toThrowError(AiloraError);
+    }
+  });
+
+  it('splits the unified tool registry into closed role profiles', () => {
+    const mainTools = toolsForProfileNames('main').sort();
+    const coordinatorTools = toolsForProfileNames('coordinator').sort();
+    const workerTools = toolsForProfileNames('worker').sort();
+    const verifierTools = toolsForProfileNames('verifier').sort();
+
+    expect(mainTools).toEqual(
+      [
+        'present_question',
+        'present_media',
+        'delegate_worker',
+        'steer_worker',
+        'inspect_worker',
+        'read_webpage',
+        'recall_messages',
+        'manage_collection_trash',
+        'manage_watch',
+        'manage_commitment',
+        'update_preference',
+        'update_companion_name',
+        'tidy_memory',
+        'propose_personality_edit',
+      ].sort(),
+    );
+    expect(workerTools).toEqual(
+      expect.arrayContaining([
+        'read',
+        'read_library',
+        'read_skill',
+        'save_skill',
+        'write',
+        'edit',
+        'apply_patch',
+        'glob',
+        'grep',
+        'git',
+        'github',
+        'shell',
+        'shell_job_start',
+        'package_install',
+        'run_tests',
+        'run_build',
+        'web_fetch',
+        'web_search',
+        'browser',
+        'mcp_call',
+        'mcp_list_tools',
+        'update_plan',
+        'finish',
+      ]),
+    );
+    for (const denied of [
+      'spawn_subagent',
+      'list_children',
+      'wait_subagent',
+      'collect_subagent',
+      'steer_subagent',
+      'cancel_subagent',
+      'ask_user',
+      'present_media',
+      'present_question',
+      'update_preference',
+      'update_companion_name',
+      'tidy_memory',
+      'propose_personality_edit',
+    ]) {
+      expect(workerTools).not.toContain(denied);
+    }
+    expect(coordinatorTools).toEqual(
+      expect.arrayContaining([
+        'read',
+        'read_library',
+        'read_skill',
+        'glob',
+        'grep',
+        'workspace_diff',
+        'spawn_subagent',
+        'list_children',
+        'wait_subagent',
+        'collect_subagent',
+        'steer_subagent',
+        'cancel_subagent',
+        'update_plan',
+        'finish',
+      ]),
+    );
+    for (const denied of [
+      'present_media',
+      'present_question',
+      'write',
+      'edit',
+      'apply_patch',
+      'shell',
+      'run_tests',
+      'web_fetch',
+      'browser',
+      'mcp_call',
+      'github',
+      'update_preference',
+    ]) {
+      expect(coordinatorTools).not.toContain(denied);
+    }
+    expect(verifierTools).toEqual(['glob', 'grep', 'read', 'read_library']);
+    expect(workerTools).not.toContain('git_status');
+    expect(workerTools).not.toContain('git_diff');
+  });
+
+  it('authorizes every tool call against the caller role with a structured protocol error', () => {
+    expect(isToolAllowedForRole('main', 'present_media')).toBe(true);
+    expect(isToolAllowedForRole('coordinator', 'spawn_subagent')).toBe(true);
+    expect(isToolAllowedForRole('verifier', 'read')).toBe(true);
+    expect(isToolAllowedForRole('worker', 'present_media')).toBe(false);
+    expect(isToolAllowedForRole('worker', 'spawn_subagent')).toBe(false);
+
+    const denied: Array<[Parameters<typeof assertToolAllowedForRole>[0], string]> = [
+      ['worker', 'present_media'],
+      ['worker', 'spawn_subagent'],
+      ['verifier', 'write'],
+      ['verifier', 'shell'],
+      ['verifier', 'web_fetch'],
+      ['verifier', 'spawn_subagent'],
+      ['coordinator', 'present_question'],
+      ['coordinator', 'write'],
+      ['coordinator', 'shell'],
+      ['main', 'write'],
+      ['main', 'spawn_subagent'],
+    ];
+    for (const [role, tool] of denied) {
+      let caught: unknown;
+      try {
+        assertToolAllowedForRole(role, tool);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(AiloraError);
+      expect((caught as AiloraError).code).toBe('ERR_AUTH_FORBIDDEN');
+      expect((caught as AiloraError).details?.['role']).toBe(role);
+      expect((caught as AiloraError).details?.['tool']).toBe(tool);
+    }
+    expect(() => assertToolAllowedForRole('worker', 'definitely_not_a_tool')).toThrowError(
+      /Unknown tool/,
+    );
+    expect(() => assertToolAllowedForRole('worker', 'ask_user')).toThrowError(/Unknown tool/);
+    expect(() => assertToolAllowedForRole('main', 'present_media')).not.toThrow();
+    expect(() => assertToolAllowedForRole('coordinator', 'steer_subagent')).not.toThrow();
+    expect(() => assertToolAllowedForRole('verifier', 'grep')).not.toThrow();
+  });
+
+  it('accepts only subagent roles in delegate_worker and SpawnRunCommand', () => {
+    const valid = DelegateWorkerInputSchema.safeParse({
+      goal: '整理三篇文档',
+      agent_role: 'coordinator',
+    });
+    expect(valid.success).toBe(true);
+    expect(
+      DelegateWorkerInputSchema.safeParse({ goal: '核实', agent_role: 'verifier' }).success,
+    ).toBe(true);
+    expect(
+      DelegateWorkerInputSchema.safeParse({ goal: '自我派发', agent_role: 'main' }).success,
+    ).toBe(false);
+    const base = {
+      schema_version: '1.0',
+      idempotency_key: 'role-001',
+      trace_id: 'tr-role',
+      thread_id: 'thread_main',
+      session_key: 'ailora:web:thread_main',
+      title: 'Role spawn',
+      intent: 'Check role schema',
+      acceptance_criteria: [],
+      mode: 'react',
+      credential_scope: [],
+      constraints: { max_rounds: 4, max_cost_usd: 1, timeout_ms: 60_000, durability: 'async' },
+      input_refs: [],
+    };
+    expect(
+      SpawnRunCommandSchema.safeParse({
+        ...base,
+        agent_role: 'verifier',
+        parent_run_id: 'run_parent',
+      }).success,
+    ).toBe(true);
+    expect(SpawnRunCommandSchema.safeParse({ ...base, agent_role: 'main' }).success).toBe(false);
   });
 });

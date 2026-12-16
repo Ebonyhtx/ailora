@@ -284,7 +284,13 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         },
       );
 
-      expect(Object.keys(tools).sort()).toEqual(toolsForProfileNames('durable').sort());
+      expect(Object.keys(tools).sort()).toEqual(toolsForProfileNames('worker').sort());
+      expect(Object.keys(tools)).not.toContain('spawn_subagent');
+      expect(Object.keys(tools)).not.toContain('wait_subagent');
+      expect(Object.keys(tools)).not.toContain('ask_user');
+      expect(Object.keys(tools)).not.toContain('present_media');
+      expect(Object.keys(tools)).not.toContain('update_preference');
+      expect(Object.keys(tools)).not.toContain('propose_personality_edit');
       expect(Object.keys(tools)).not.toContain('git_status');
       expect(Object.keys(tools)).not.toContain('git_diff');
       expect(Object.keys(tools)).toEqual(
@@ -358,32 +364,30 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       expect(fin.ok).toBe(true);
       expect(state.finishAccepted).toBe(true);
       expect(existsSync(join(h.dir, `tasks/${h.runId}/RESULT.md`))).toBe(true);
+    } finally {
+      h.cleanup();
+    }
+  });
 
-      // Depth-2 subagent limit guard
-      withImmediateTx(h.db, () => {
-        h.db
-          .prepare(
-            `INSERT INTO runs (
-               id, thread_id, parent_run_id, idempotency_key, trace_id, title, mode,
-               status, current_round, max_rounds, created_at, updated_at
-             ) VALUES
-             ('run_d1', 'thread_main', ?, 'k_d1', 'tr1', 'd1', 'react', 'running', 0, 4, '2026-12-12T00:00:00Z', '2026-12-12T00:00:00Z'),
-             ('run_d2', 'thread_main', 'run_d1', 'k_d2', 'tr2', 'd2', 'react', 'running', 0, 4, '2026-12-12T00:00:00Z', '2026-12-12T00:00:00Z')`,
-          )
-          .run(h.runId);
-      });
+  it('enforces ADR-0040 role tool profiles, coordinator verifier dispatch, and the depth cap', async () => {
+    const h = setupWorkerHarness();
+    try {
+      type Exec = (input: unknown) => Promise<unknown>;
+      const exec = (t: { execute?: unknown }, input: unknown) => (t.execute as Exec)(input);
 
-      const deepTools = createBuiltinWorkerTools(
+      // Worker: no spawn/child lifecycle/presentation/memory tools.
+      const worker = createBuiltinWorkerTools(
         {
-          runId: 'run_d2',
+          runId: h.runId,
           threadId: 'thread_main',
-          traceId: 'tr2',
-          title: 'Depth2',
-          intent: 'Try nesting beyond depth 2',
+          traceId: 'tr_role_worker',
+          title: 'Worker Role',
+          intent: 'Work only',
           mode: 'react',
           adapter: 'builtin',
+          agentRole: 'worker',
           acceptanceCriteria: [],
-          workspaceSubdir: 'tasks/run_d2',
+          workspaceSubdir: `tasks/${h.runId}`,
           maxRounds: 4,
           maxCostUsd: 1.0,
           timeoutMs: 60_000,
@@ -396,15 +400,192 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           approvalGate: h.approvalGate,
           abortSignal: new AbortController().signal,
           drainSteers: () => [],
-          spawnChildTask: async ({ title }) => ({ runId: `child_${title}`, status: 'queued' }),
         },
       );
-      const blockedSub = (await exec(deepTools.tools.spawn_subagent!, {
+      expect(Object.keys(worker.tools).sort()).toEqual(toolsForProfileNames('worker').sort());
+      for (const denied of [
+        'spawn_subagent',
+        'list_children',
+        'wait_subagent',
+        'collect_subagent',
+        'steer_subagent',
+        'cancel_subagent',
+        'ask_user',
+        'present_media',
+        'present_question',
+        'update_preference',
+        'update_companion_name',
+        'tidy_memory',
+        'propose_personality_edit',
+      ]) {
+        expect(worker.tools[denied]).toBeUndefined();
+      }
+
+      // Coordinator: read-only inspection + worker/verifier dispatch + worker steering; no
+      // presentation, write, shell, or external tools. Dispatches a verifier child.
+      const spawnedChildren: Array<{ agentRole?: string; title: string }> = [];
+      const coordinatorSpec = {
+        runId: h.runId,
+        threadId: 'thread_main',
+        traceId: 'tr_role_coord',
+        title: 'Coordinator Role',
+        intent: 'Coordinate a large task',
+        mode: 'react' as const,
+        adapter: 'builtin' as const,
+        agentRole: 'coordinator' as const,
+        acceptanceCriteria: [],
+        workspaceSubdir: `tasks/${h.runId}`,
+        maxRounds: 4,
+        maxCostUsd: 1.0,
+        timeoutMs: 60_000,
+        inputRefs: [],
+      };
+      const coordinator = createBuiltinWorkerTools(coordinatorSpec, {
+        db: h.db,
+        dataDir: h.dir,
+        gateway: h.gateway,
+        approvalGate: h.approvalGate,
+        abortSignal: new AbortController().signal,
+        drainSteers: () => [],
+        spawnChildTask: async (input) => {
+          spawnedChildren.push({
+            title: input.title,
+            ...(input.agentRole ? { agentRole: input.agentRole } : {}),
+          });
+          return { runId: `run_child_${spawnedChildren.length}`, status: 'queued' };
+        },
+      });
+      expect(Object.keys(coordinator.tools).sort()).toEqual(
+        toolsForProfileNames('coordinator').sort(),
+      );
+      for (const denied of [
+        'present_media',
+        'present_question',
+        'write',
+        'edit',
+        'apply_patch',
+        'shell',
+        'run_tests',
+        'web_fetch',
+        'browser',
+        'mcp_call',
+        'update_preference',
+      ]) {
+        expect(coordinator.tools[denied]).toBeUndefined();
+      }
+      expect(coordinator.tools.spawn_subagent).toBeTruthy();
+      expect(coordinator.tools.steer_subagent).toBeTruthy();
+
+      const spawnedVerifier = (await exec(coordinator.tools.spawn_subagent!, {
+        title: '核实产物',
+        intent: '只读语义核验',
+        agent_role: 'verifier',
+      })) as { ok: boolean; run_id?: string; agent_role?: string };
+      expect(spawnedVerifier.ok).toBe(true);
+      expect(spawnedVerifier.agent_role).toBe('verifier');
+      expect(spawnedChildren).toHaveLength(1);
+      expect(spawnedChildren[0]?.agentRole).toBe('verifier');
+
+      const rejectedCoordinatorChild = (await exec(coordinator.tools.spawn_subagent!, {
+        title: '非法再派协调者',
+        intent: 'coordinator cannot dispatch coordinator',
+        agent_role: 'coordinator',
+      })) as { ok: boolean; error_code?: string; error?: string };
+      expect(rejectedCoordinatorChild.ok).toBe(false);
+      expect(rejectedCoordinatorChild.error_code).toBe('ERR_AUTH_FORBIDDEN');
+      expect(spawnedChildren).toHaveLength(1);
+
+      // Depth cap: a coordinator already at depth 2 may not create depth 3.
+      const parentRootId = 'run_depth1_parent';
+      withImmediateTx(h.db, () => {
+        h.db
+          .prepare(
+            `INSERT INTO runs (
+               id, thread_id, idempotency_key, trace_id, title, mode, status, agent_role,
+               created_at, updated_at
+             ) VALUES (?, 'thread_main', 'k_depth1_parent', 'tr_depth', 'Depth 1', 'react', 'running', 'coordinator', '2026-12-12T00:00:00Z', '2026-12-12T00:00:00Z')`,
+          )
+          .run(parentRootId);
+        h.db.prepare(`UPDATE runs SET parent_run_id = ? WHERE id = ?`).run(parentRootId, h.runId);
+      });
+      const deepCoordinator = createBuiltinWorkerTools(coordinatorSpec, {
+        db: h.db,
+        dataDir: h.dir,
+        gateway: h.gateway,
+        approvalGate: h.approvalGate,
+        abortSignal: new AbortController().signal,
+        drainSteers: () => [],
+        spawnChildTask: async (input) => {
+          spawnedChildren.push({ title: input.title });
+          return { runId: 'run_unexpected', status: 'queued' };
+        },
+      });
+      const blockedDepth = (await exec(deepCoordinator.tools.spawn_subagent!, {
         title: 'depth3',
         intent: 'should block',
+        agent_role: 'worker',
       })) as { ok: boolean; error?: string };
-      expect(blockedSub.ok).toBe(false);
-      expect(blockedSub.error).toContain('depth');
+      expect(blockedDepth.ok).toBe(false);
+      expect(blockedDepth.error).toContain('depth');
+      expect(spawnedChildren).toHaveLength(1);
+
+      // Verifier: closed read-only allowlist; no write/exec/external/payment/spawn/finish.
+      const verifier = createBuiltinWorkerTools(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_role_verifier',
+          title: 'Verifier Role',
+          intent: 'Verify deliverable',
+          mode: 'react',
+          adapter: 'builtin',
+          agentRole: 'verifier',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 4,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+        },
+      );
+      expect(Object.keys(verifier.tools).sort()).toEqual(toolsForProfileNames('verifier').sort());
+      expect(Object.keys(verifier.tools).sort()).toEqual(['glob', 'grep', 'read', 'read_library']);
+      for (const denied of [
+        'write',
+        'edit',
+        'apply_patch',
+        'shell',
+        'shell_job_start',
+        'package_install',
+        'run_tests',
+        'run_build',
+        'github',
+        'git',
+        'web_fetch',
+        'web_search',
+        'browser',
+        'mcp_call',
+        'mcp_list_tools',
+        'spawn_subagent',
+        'list_children',
+        'steer_subagent',
+        'cancel_subagent',
+        'ask_user',
+        'present_media',
+        'present_question',
+        'finish',
+        'update_plan',
+      ]) {
+        expect(verifier.tools[denied]).toBeUndefined();
+      }
     } finally {
       h.cleanup();
     }
@@ -481,7 +662,6 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
               return { boardId: 'brd_calc', libraryItemId: 'lib_calc', slug: 'calc' };
             },
             publishLibraryItem: () => ({ libraryItemId: 'lib_x', storagePath: 'library/x.md' }),
-            emitInteractionCard: () => ({ cardId: 'crd_x', messageId: 'msg_x' }),
             emitApprovalCard: () => undefined,
             flushEvents: () => undefined,
           },
@@ -1303,7 +1483,6 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
               libraryItemId: 'lib_md_doc',
               storagePath: 'library/doc.md',
             }),
-            emitInteractionCard: () => ({ cardId: 'crd_x', messageId: 'msg_x' }),
             emitApprovalCard: () => undefined,
             flushEvents: () => undefined,
           },

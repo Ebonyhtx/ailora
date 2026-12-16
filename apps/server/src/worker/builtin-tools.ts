@@ -6,7 +6,10 @@ import { z } from 'zod';
 import {
   AiloraError,
   DEFAULT_SANDBOX_IMAGE,
-  InteractionQuestionSchema,
+  assertSubagentDispatchAllowed,
+  assertToolAllowedForRole,
+  toolsForProfileNames,
+  type AgentToolProfile,
   type BrowserActionName,
 } from '@ailora/protocol';
 import {
@@ -3560,14 +3563,23 @@ export function createBuiltinWorkerTools(
 
     spawn_subagent: tool({
       description:
-        'Spawn a bounded child subtask (max nesting depth 2) and return immediately with its run handle.',
+        'Coordinator-only: dispatch a bounded child subtask as a worker or read-only verifier (max nesting depth 2) and return immediately with its run handle.',
       inputSchema: z.object({
         title: z.string().min(1).max(120),
         intent: z.string().min(1).max(2000),
+        agent_role: z.enum(['worker', 'verifier']).default('worker'),
         acceptance_criteria: z.array(z.string().min(1).max(300)).max(8).optional(),
         idempotency_key: z.string().min(1).max(128).optional(),
       }),
-      execute: async ({ title, intent, acceptance_criteria, idempotency_key }) => {
+      execute: async ({ title, intent, agent_role, acceptance_criteria, idempotency_key }) => {
+        const parentRole: AgentToolProfile = spec.agentRole ?? 'worker';
+        if (parentRole !== 'coordinator') {
+          return {
+            ok: false,
+            error_code: 'ERR_AUTH_FORBIDDEN',
+            error: `Role "${parentRole}" may not spawn subagents.`,
+          };
+        }
         if (!ctx.spawnChildTask) {
           return {
             ok: false,
@@ -3577,48 +3589,73 @@ export function createBuiltinWorkerTools(
         const idemKey = toolIdemKey('spawn_subagent', idempotency_key, {
           title,
           intent,
+          agent_role,
           acceptance_criteria: acceptance_criteria ?? [],
         });
         const replayed = cachedIdempotentResult(idemKey);
         if (replayed) return replayed;
-        // Enforce depth <= 2 cleanly via parent_run_id lookup
-        let depth = 0;
+        // ADR-0040: coordinator lives at depth 1; children are depth 2. Anything deeper
+        // (including a malformed/legacy deep coordinator row) is rejected before dispatch.
+        let parentDepth = 1;
         let cursor: string | null = spec.runId;
-        while (cursor && depth < 4) {
+        const seen = new Set<string>();
+        while (cursor) {
+          if (seen.has(cursor)) break;
+          seen.add(cursor);
           const row = ctx.db.prepare('SELECT parent_run_id FROM runs WHERE id = ?').get(cursor) as
             { parent_run_id: string | null } | undefined;
           if (!row?.parent_run_id) break;
-          depth += 1;
+          parentDepth += 1;
           cursor = row.parent_run_id;
         }
-        if (depth >= 2) {
-          return { ok: false, error: 'Subagent maximum nesting depth (2) exceeded.' };
+        try {
+          assertSubagentDispatchAllowed({
+            parent_role: parentRole,
+            parent_depth: parentDepth,
+            child_role: agent_role,
+          });
+        } catch (err) {
+          if (err instanceof AiloraError) {
+            return { ok: false, error_code: err.code, error: err.message };
+          }
+          throw err;
         }
         const sid = startStep(
           `正在派发子任务：${title}`,
           'worker.spawn_subagent',
-          `任务：${title}\n\n${intent}`,
+          `任务：${title}
+
+${intent}`,
         );
-        const child = await ctx.spawnChildTask({
-          parentRunId: spec.runId,
-          threadId: spec.threadId,
-          title,
-          intent,
-          acceptanceCriteria: acceptance_criteria,
-        });
+        let child: { readonly runId: string; readonly status: string };
+        try {
+          child = await ctx.spawnChildTask({
+            parentRunId: spec.runId,
+            threadId: spec.threadId,
+            title,
+            intent,
+            agentRole: agent_role,
+            acceptanceCriteria: acceptance_criteria,
+          });
+        } catch (err) {
+          const code = err instanceof AiloraError ? err.code : 'ERR_VALIDATION';
+          const message = err instanceof Error ? err.message : 'Subagent dispatch was rejected.';
+          return { ok: false, error_code: code, error: message };
+        }
         endStep(
           sid,
           `已启动子智能体处理：${title}`,
           'worker.spawn_subagent',
           true,
           `已将「${title}」交由子智能体在独立上下文中执行。`,
-          { title, childRunId: child.runId },
+          { title, childRunId: child.runId, agentRole: agent_role },
           { title },
         );
         const result = {
           ok: true,
-          background_result: `<background-result status="${child.status}" run_id="${child.runId}" />`,
+          background_result: `<background-result status="${child.status}" run_id="${child.runId}" agent_role="${agent_role}" />`,
           run_id: child.runId,
+          agent_role,
         };
         rememberIdempotentResult(idemKey, 'spawn_subagent', result);
         return result;
@@ -3958,52 +3995,6 @@ export function createBuiltinWorkerTools(
             error: err instanceof Error ? err.message : String(err),
           };
         }
-      },
-    }),
-
-    ask_user: tool({
-      description: 'Send a structured multi-question slip or approval request to the user.',
-      inputSchema: z.object({
-        title: z.string().max(120).optional(),
-        questions: z.array(InteractionQuestionSchema).min(1).max(4),
-        idempotency_key: z.string().min(1).max(128).optional(),
-      }),
-      execute: async ({ title, questions, idempotency_key }) => {
-        if (!ctx.deskBridge) {
-          return { ok: false, error: 'Desk interaction bridge unavailable.' };
-        }
-        const idemKey = toolIdemKey('ask_user', idempotency_key, { title, questions });
-        const replayed = cachedIdempotentResult(idemKey);
-        if (replayed) return replayed;
-        let emitted: { readonly cardId: string; readonly messageId: string };
-        try {
-          emitted = ctx.deskBridge.emitInteractionCard({
-            threadId: spec.threadId,
-            runId: spec.runId,
-            cardKind: questions.length > 1 ? 'form' : 'question',
-            ...(title ? { title } : {}),
-            questions,
-            blocksPresence: false,
-          });
-        } catch {
-          endStep(undefined, `向用户确认`, 'worker.ask_user', false, '确认单暂时无法递出', {
-            title,
-          });
-          return { ok: false, error: 'Confirmation card could not be delivered.' };
-        }
-        ctx.deskBridge.flushEvents();
-        endStep(
-          undefined,
-          `向用户确认`,
-          'worker.ask_user',
-          true,
-          `已递出一张确认单：${title ?? questions[0]?.prompt ?? '请确认'}`,
-          { title },
-          { title },
-        );
-        const result = { ok: true, card_id: emitted.cardId, message_id: emitted.messageId };
-        rememberIdempotentResult(idemKey, 'ask_user', result);
-        return result;
       },
     }),
 
@@ -4368,8 +4359,13 @@ export function createBuiltinWorkerTools(
     }),
   };
 
+  const role: AgentToolProfile = spec.agentRole ?? 'worker';
+  const allowedToolNames = new Set(toolsForProfileNames(role));
   const guarded: Record<string, unknown> = {};
   for (const [name, entry] of Object.entries(tools)) {
+    // ADR-0040 structural profile boundary: tools outside the role profile are neither
+    // exposed to the model nor callable through this session.
+    if (!allowedToolNames.has(name)) continue;
     const toolEntry = entry as {
       readonly execute?: (...args: unknown[]) => Promise<unknown>;
     };
@@ -4381,6 +4377,8 @@ export function createBuiltinWorkerTools(
     guarded[name] = {
       ...toolEntry,
       execute: async (...args: unknown[]) => {
+        // Defense in depth: every invocation is authorized against the caller's role profile.
+        assertToolAllowedForRole(role, name);
         if (state.pendingApproval) {
           return {
             ok: false,

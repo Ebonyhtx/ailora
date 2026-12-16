@@ -126,7 +126,11 @@ function createHarness() {
   return { dir, db, vault, gateway, runStore, approvalGate, spawnRun, cleanup };
 }
 
-function specFor(runId: string, metadata: Record<string, unknown> = {}): WorkerTaskSpec {
+function specFor(
+  runId: string,
+  metadata: Record<string, unknown> = {},
+  agentRole?: 'worker' | 'coordinator' | 'verifier',
+): WorkerTaskSpec {
   return {
     runId,
     threadId: 'thread_main',
@@ -135,6 +139,7 @@ function specFor(runId: string, metadata: Record<string, unknown> = {}): WorkerT
     intent: 'Exercise hardened runtime contracts',
     mode: 'react',
     adapter: 'builtin',
+    ...(agentRole ? { agentRole } : {}),
     acceptanceCriteria: [],
     workspaceSubdir: `tasks/${runId}`,
     maxRounds: 4,
@@ -150,8 +155,9 @@ function makeWorkerTools(
   runId: string,
   ctxExtra: Record<string, unknown> = {},
   metadata: Record<string, unknown> = {},
+  agentRole?: 'worker' | 'coordinator' | 'verifier',
 ) {
-  const spec = specFor(runId, metadata);
+  const spec = specFor(runId, metadata, agentRole);
   return createBuiltinWorkerTools(spec, {
     db: h.db,
     dataDir: h.dir,
@@ -299,13 +305,19 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
   it('derives Turn metadata, Worker contracts, runtime tool names and capability catalog from one registry', () => {
     const h = createHarness();
     try {
-      const conversation = toolsForProfileNames('conversation').sort();
-      const durable = toolsForProfileNames('durable').sort();
-      expect(Object.keys(CHAT_TOOL_METADATA).sort()).toEqual(conversation);
-      expect(Object.keys(CORE_WORKER_TOOL_CONTRACTS).sort()).toEqual(durable);
-      expect(durable).not.toContain('git_status');
-      expect(durable).not.toContain('git_diff');
-      expect(durable).toEqual(
+      const mainTools = toolsForProfileNames('main').sort();
+      const workerTools = toolsForProfileNames('worker').sort();
+      const coordinatorTools = toolsForProfileNames('coordinator').sort();
+      const verifierTools = toolsForProfileNames('verifier').sort();
+      expect(Object.keys(CHAT_TOOL_METADATA).sort()).toEqual(mainTools);
+      expect(Object.keys(CORE_WORKER_TOOL_CONTRACTS).sort()).toEqual(workerTools);
+      expect(workerTools).not.toContain('git_status');
+      expect(workerTools).not.toContain('git_diff');
+      expect(workerTools).not.toContain('spawn_subagent');
+      expect(workerTools).not.toContain('wait_subagent');
+      expect(workerTools).not.toContain('ask_user');
+      expect(workerTools).not.toContain('present_media');
+      expect(workerTools).toEqual(
         expect.arrayContaining([
           'read_library',
           'read_skill',
@@ -316,12 +328,30 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
           'run_tests',
           'run_build',
           'mcp_list_tools',
-          'wait_subagent',
+          'finish',
         ]),
       );
+      expect(coordinatorTools).toEqual(
+        expect.arrayContaining([
+          'spawn_subagent',
+          'list_children',
+          'wait_subagent',
+          'collect_subagent',
+          'steer_subagent',
+          'cancel_subagent',
+          'read',
+          'read_library',
+          'finish',
+        ]),
+      );
+      expect(coordinatorTools).not.toContain('present_media');
+      expect(coordinatorTools).not.toContain('write');
+      expect(coordinatorTools).not.toContain('shell');
+      expect(coordinatorTools).not.toContain('web_fetch');
+      expect(verifierTools).toEqual(['glob', 'grep', 'read', 'read_library']);
 
       const { tools } = makeWorkerTools(h, h.spawnRun());
-      expect(Object.keys(tools).sort()).toEqual(durable);
+      expect(Object.keys(tools).sort()).toEqual(workerTools);
       expect(CORE_WORKER_TOOL_CONTRACTS.shell?.requiresApproval).toBe(true);
       for (const name of [
         'shell',
@@ -336,7 +366,7 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
 
       const policyStore = new ConnectorPolicyStore(h.db);
       const toolDetail = getCapabilityDetail(h.db, policyStore, 'tool:worker-toolchain');
-      expect(toolDetail?.actions.slice().sort()).toEqual(durable);
+      expect(toolDetail?.actions.slice().sort()).toEqual(workerTools);
       expect(toolDetail?.docs_md).toContain('`shell`');
       const sandboxDetail = getCapabilityDetail(h.db, policyStore, 'connector:sandbox');
       expect(sandboxDetail?.actions).toEqual(
@@ -706,7 +736,7 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
         .run(otherParentId, foreignChildId);
     });
     try {
-      const { tools } = makeWorkerTools(h, parentId);
+      const { tools } = makeWorkerTools(h, parentId, {}, {}, 'coordinator');
       const blocked = await exec(tools.finish!, { summary: '准备结束。' });
       expect(blocked['ok']).toBe(false);
       expect(String(blocked['error'])).toContain('Cannot finish');

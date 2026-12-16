@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SubagentRoleSchema } from './agent.js';
 
 /**
  * Durable Run lifecycle states (`docs/03-protocols-and-contracts.md` Section 2).
@@ -79,6 +80,10 @@ export const SpawnRunCommandSchema = z
     worker_id: z.string().min(1).max(120).optional(),
     worker_label: z.string().min(1).max(120).optional(),
     worker_role: z.enum(['lead', 'subagent', 'scheduled', 'sop']).optional(),
+    /** ADR-0040 role profile for this Run (subagents only; `main` is the Turn, not a Run). */
+    agent_role: SubagentRoleSchema.optional(),
+    /** Parent Run when this Run is dispatched as a subagent; depth/edges are validated by run creation. */
+    parent_run_id: z.string().min(1).max(80).optional(),
   })
   .strict()
   .superRefine((val, ctx) => {

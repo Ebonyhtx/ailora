@@ -2,9 +2,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import type {
   ApprovalScope,
   BrowserToolBridge,
-  InteractionCardKind,
-  InteractionQuestion,
   RiskTier,
+  SubagentRole,
   WorkerAdapterKind,
 } from '@ailora/protocol';
 import type { ActionAuthorizer, ApprovalGate, PreapprovalStore } from '../approval/index.js';
@@ -53,6 +52,7 @@ export interface WorkerTaskSpec {
   readonly mode: 'sop' | 'react';
   readonly sopId?: string | null | undefined;
   readonly adapter: WorkerAdapterKind;
+  readonly agentRole?: SubagentRole | undefined;
   readonly acceptanceCriteria: readonly string[];
   readonly workspaceSubdir: string;
   readonly maxRounds: number;
@@ -97,15 +97,6 @@ export interface WorkerDeskBridge {
     readonly storageFilename?: string | undefined;
     readonly sourcePath?: string | undefined;
   }) => { readonly libraryItemId: string; readonly storagePath: string };
-
-  readonly emitInteractionCard: (input: {
-    readonly threadId: string;
-    readonly runId?: string | undefined;
-    readonly cardKind: InteractionCardKind;
-    readonly title?: string | undefined;
-    readonly questions: readonly InteractionQuestion[];
-    readonly blocksPresence?: boolean | undefined;
-  }) => { readonly cardId: string; readonly messageId: string };
 
   readonly emitApprovalCard: (input: {
     readonly threadId: string;
@@ -227,6 +218,7 @@ export interface WorkerExecutionContext {
         readonly title: string;
         readonly intent: string;
         readonly adapter?: WorkerAdapterKind | undefined;
+        readonly agentRole?: SubagentRole | undefined;
         readonly acceptanceCriteria?: readonly string[] | undefined;
       }) => Promise<{ readonly runId: string; readonly status: string }>)
     | undefined;

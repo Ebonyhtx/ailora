@@ -1131,3 +1131,136 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
     }
   });
 });
+
+describe('ADR-0040 run-creation role and depth enforcement', () => {
+  const baseCommand = (key: string, overrides: Record<string, unknown> = {}) => ({
+    schema_version: '1.0' as const,
+    idempotency_key: key,
+    trace_id: `tr_${key}`,
+    thread_id: 'thread_main',
+    session_key: 'ailora:web:thread_main',
+    title: `Role test ${key}`,
+    intent: 'Exercise role and depth validation',
+    acceptance_criteria: [],
+    mode: 'react' as const,
+    credential_scope: [],
+    constraints: {
+      max_rounds: 4,
+      max_cost_usd: 0.5,
+      timeout_ms: 60_000,
+      durability: 'async' as const,
+    },
+    input_refs: [],
+    ...overrides,
+  });
+
+  it('persists agent_role/parent_run_id and enforces closed dispatch edges and depth <= 2', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const roots = store.spawnRun(baseCommand('role_root_worker'));
+      expect(roots.run.agent_role).toBe('worker');
+      expect(roots.run.parent_run_id).toBeNull();
+
+      const coordinator = store.spawnRun(
+        baseCommand('role_root_coord', { agent_role: 'coordinator' }),
+      );
+      expect(coordinator.run.agent_role).toBe('coordinator');
+      expect(coordinator.run.parent_run_id).toBeNull();
+
+      const childWorker = store.spawnRun(
+        baseCommand('role_child_worker', {
+          parent_run_id: coordinator.run.id,
+          agent_role: 'worker',
+        }),
+      );
+      expect(childWorker.run.agent_role).toBe('worker');
+      expect(childWorker.run.parent_run_id).toBe(coordinator.run.id);
+      expect(childWorker.run.worker_role).toBe('subagent');
+
+      const childVerifier = store.spawnRun(
+        baseCommand('role_child_verifier', {
+          parent_run_id: coordinator.run.id,
+          agent_role: 'verifier',
+        }),
+      );
+      expect(childVerifier.run.agent_role).toBe('verifier');
+      expect(childVerifier.run.parent_run_id).toBe(coordinator.run.id);
+
+      const expectRejected = (fn: () => unknown, pattern: RegExp) => {
+        const countBefore = (
+          db.prepare('SELECT COUNT(*) AS cnt FROM runs').get() as { cnt: number }
+        ).cnt;
+        let caught: unknown;
+        try {
+          fn();
+        } catch (err) {
+          caught = err;
+        }
+        expect(caught).toBeInstanceOf(AiloraError);
+        expect(`${(caught as AiloraError).code} ${(caught as AiloraError).message}`).toMatch(
+          pattern,
+        );
+        const countAfter = (db.prepare('SELECT COUNT(*) AS cnt FROM runs').get() as { cnt: number })
+          .cnt;
+        expect(countAfter).toBe(countBefore);
+      };
+
+      // Worker and verifier may never spawn, and coordinator may not spawn coordinator.
+      expectRejected(
+        () => store.spawnRun(baseCommand('role_worker_child', { parent_run_id: roots.run.id })),
+        /ERR_AUTH_FORBIDDEN|not permitted|denied/,
+      );
+      expectRejected(
+        () =>
+          store.spawnRun(
+            baseCommand('role_verifier_child', {
+              parent_run_id: childVerifier.run.id,
+              agent_role: 'worker',
+            }),
+          ),
+        /ERR_AUTH_FORBIDDEN|not permitted|denied/,
+      );
+      expectRejected(
+        () =>
+          store.spawnRun(
+            baseCommand('role_coord_child_coord', {
+              parent_run_id: coordinator.run.id,
+              agent_role: 'coordinator',
+            }),
+          ),
+        /ERR_AUTH_FORBIDDEN|not permitted|denied/,
+      );
+
+      // Depth > 2: simulate a malformed depth-2 coordinator row, then reject its child.
+      const deepId = 'run_malformed_depth2_coord';
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO runs (
+             id, thread_id, parent_run_id, idempotency_key, trace_id, title, mode, status,
+             agent_role, created_at, updated_at
+           ) VALUES (?, 'thread_main', ?, 'k_malformed_depth2', 'tr_deep', 'Depth 2 coord', 'react', 'running', 'coordinator', '2026-12-12T00:00:00Z', '2026-12-12T00:00:00Z')`,
+        ).run(deepId, coordinator.run.id);
+      });
+      expectRejected(
+        () =>
+          store.spawnRun(
+            baseCommand('role_depth3_child', {
+              parent_run_id: deepId,
+              agent_role: 'worker',
+            }),
+          ),
+        /ERR_AUTH_FORBIDDEN|depth/i,
+      );
+
+      // `main` is a Turn role, never a Run role.
+      expectRejected(
+        () => store.spawnRun(baseCommand('role_main_invalid', { agent_role: 'main' })),
+        /ERR_VALIDATION|Invalid SpawnRunCommand/,
+      );
+    } finally {
+      db.close();
+    }
+  });
+});

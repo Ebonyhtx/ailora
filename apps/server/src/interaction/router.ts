@@ -892,7 +892,7 @@ export class DualModeTurnRouter {
           executedToolDetails.push(info);
         },
       }),
-      'conversation',
+      'main',
     );
 
     const routeMeta = this.gateway.getPrimaryRouteMeta('dialogue', 'balanced');

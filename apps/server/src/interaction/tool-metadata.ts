@@ -1,11 +1,12 @@
 import { chatToolMetadata, type AgentToolProfile, type ToolMetadata } from '@ailora/protocol';
 
 /**
- * Tool metadata is the executable contract for the Turn profile (`ADR-0021`, `ADR-0034`).
- * A Turn registers only tools whose `profile` contains `conversation`; any tool that
- * writes files, runs commands, or reaches the outside world must be `durable` and can
- * only run inside a Task. The single source of truth is `@ailora/protocol`'s
- * `TOOL_REGISTRY`; this module exposes the conversation-profile projection.
+ * Tool metadata is the executable contract for the `main` role profile (`ADR-0021`,
+ * `ADR-0034`, `ADR-0040`). A Turn registers only tools whose `profile` contains `main`;
+ * presentation, dispatch and inline-memory tools belong exclusively to `main`. Worker-layer
+ * roles (`coordinator` / `worker` / `verifier`) use their own closed tool profiles. The
+ * single source of truth is `@ailora/protocol`'s `TOOL_REGISTRY`; this module exposes the
+ * `main`-profile projection.
  */
 export const CHAT_TOOL_METADATA: Readonly<Record<string, ToolMetadata>> =
   Object.freeze(chatToolMetadata());

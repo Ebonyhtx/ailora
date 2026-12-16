@@ -1,16 +1,19 @@
 import { z } from 'zod';
 import {
   type AgentToolProfile,
+  AgentToolProfileSchema,
   DelegateWorkerInputSchema,
   type ToolMetadata,
   type ToolSideEffectScope,
 } from './agent.js';
+import { AiloraError } from './errors.js';
 import { ContentBlockSchema, InteractionQuestionSchema } from './runtime-v2.js';
 
 /**
  * Unified tool registry (`docs/adr/0034-toolchain-hardening-unified-registry-and-long-horizon-runtime.md`
- * section 5): the single source of truth for every Turn (`conversation` profile) and Worker
- * (`durable` profile) tool's schema, description, metadata, approval policy and result budget.
+ * section 5, role profiles frozen by ADR-0040): the single source of truth for every tool's
+ * schema, description, metadata, approval policy, result budget and role profile
+ * (`main` / `coordinator` / `worker` / `verifier`).
  */
 
 export interface RegistryApprovalPolicy {
@@ -104,7 +107,7 @@ function conversationTool(input: {
       side_effect_scope: input.side_effect_scope,
       max_output_bytes: input.max_output_bytes,
       idempotency: input.idempotency,
-      profile: ['conversation'],
+      profile: ['main'],
     },
     description: input.description,
     inputSchema: input.inputSchema,
@@ -123,6 +126,7 @@ function workerTool(input: {
   readonly side_effect_scope: ToolSideEffectScope;
   readonly idempotency?: ToolMetadata['idempotency'] | undefined;
   readonly approval?: RegistryApprovalPolicy | undefined;
+  readonly profiles?: readonly AgentToolProfile[] | undefined;
 }): RegistryToolDefinition {
   return defineTool({
     metadata: {
@@ -134,7 +138,7 @@ function workerTool(input: {
       side_effect_scope: input.side_effect_scope,
       max_output_bytes: WORKER_MAX_OUTPUT_BYTES,
       idempotency: input.idempotency ?? 'optional',
-      profile: ['durable'],
+      profile: [...(input.profiles ?? ['worker'])],
     },
     description: input.description,
     inputSchema: input.inputSchema,
@@ -211,7 +215,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   delegate_worker: conversationTool({
     name: 'delegate_worker',
     description:
-      'Hand off one self-contained Task: writing documents, building an explicitly requested app, research, code changes, or any multi-step work that needs files, commands, or browsing. One call creates one Task; for two or more separate apps either pass `project_apps[]` (each entry fans out an independent durable app Task with its own workspace, deliverable_key, verification and delivery) or call this tool once per app. Never pack multiple apps into one goal or merge multiple apps into one HTML file. The brief must stand alone because the Task does not inherit this conversation. `acceptance_criteria` are checks only — never ask the worker to add word counts, self-scores, or process notes to the deliverable. Never claim work was done unless this tool was actually called.',
+      'Hand off one self-contained Task: writing documents, building an explicitly requested app, research, code changes, or any multi-step work that needs files, commands, or browsing. One call creates one Task; for two or more separate apps either pass `project_apps[]` (each entry fans out an independent durable app Task with its own workspace, deliverable_key, verification and delivery) or call this tool once per app. Never pack multiple apps into one goal or merge multiple apps into one HTML file. Use the default `agent_role: "worker"` for normal tasks; use `coordinator` only for large multi-step/parallel work and `verifier` only for read-only semantic verification. The brief must stand alone because the Task does not inherit this conversation. `acceptance_criteria` are checks only — never ask the worker to add word counts, self-scores, or process notes to the deliverable. Never claim work was done unless this tool was actually called.',
     inputSchema: DelegateWorkerInputSchema,
     execution: 'inline',
     read_only: false,
@@ -448,6 +452,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     requires_approval: false,
     risk_tier: 'low',
     side_effect_scope: 'workspace',
+    profiles: ['worker', 'coordinator', 'verifier'],
   }),
 
   read_library: workerTool({
@@ -463,6 +468,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     requires_approval: false,
     risk_tier: 'low',
     side_effect_scope: 'workspace',
+    profiles: ['worker', 'coordinator', 'verifier'],
   }),
 
   read_skill: workerTool({
@@ -478,6 +484,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     requires_approval: false,
     risk_tier: 'low',
     side_effect_scope: 'workspace',
+    profiles: ['worker', 'coordinator'],
   }),
 
   save_skill: workerTool({
@@ -574,6 +581,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     requires_approval: false,
     risk_tier: 'low',
     side_effect_scope: 'workspace',
+    profiles: ['worker', 'coordinator', 'verifier'],
   }),
 
   grep: workerTool({
@@ -597,6 +605,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     requires_approval: false,
     risk_tier: 'low',
     side_effect_scope: 'workspace',
+    profiles: ['worker', 'coordinator', 'verifier'],
   }),
 
   // ---------------------------------------------------------------------------
@@ -722,6 +731,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     requires_approval: false,
     risk_tier: 'low',
     side_effect_scope: 'workspace',
+    profiles: ['worker', 'coordinator'],
   }),
 
   // ---------------------------------------------------------------------------
@@ -1037,10 +1047,11 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   spawn_subagent: workerTool({
     name: 'spawn_subagent',
     description:
-      'Spawn a bounded child subtask (max nesting depth 2) and return immediately with its run handle.',
+      'Coordinator-only: dispatch a bounded child subtask as a worker or read-only verifier (max nesting depth 2) and return immediately with its run handle. Workers and verifiers cannot spawn subagents.',
     inputSchema: z.object({
       title: z.string().min(1).max(120),
       intent: z.string().min(1).max(2000),
+      agent_role: z.enum(['worker', 'verifier']).default('worker'),
       acceptance_criteria: z.array(z.string().min(1).max(300)).max(8).optional(),
       idempotency_key: z.string().min(1).max(128).optional(),
     }),
@@ -1049,6 +1060,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     requires_approval: false,
     risk_tier: 'medium',
     side_effect_scope: 'workspace',
+    profiles: ['coordinator'],
   }),
 
   list_children: workerTool({
@@ -1063,6 +1075,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     requires_approval: false,
     risk_tier: 'low',
     side_effect_scope: 'none',
+    profiles: ['coordinator'],
   }),
 
   wait_subagent: workerTool({
@@ -1078,6 +1091,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     requires_approval: false,
     risk_tier: 'low',
     side_effect_scope: 'none',
+    profiles: ['coordinator'],
   }),
 
   collect_subagent: workerTool({
@@ -1092,6 +1106,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     requires_approval: false,
     risk_tier: 'low',
     side_effect_scope: 'none',
+    profiles: ['coordinator'],
   }),
 
   steer_subagent: workerTool({
@@ -1106,6 +1121,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     requires_approval: false,
     risk_tier: 'medium',
     side_effect_scope: 'workspace',
+    profiles: ['coordinator'],
   }),
 
   cancel_subagent: workerTool({
@@ -1119,6 +1135,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     requires_approval: false,
     risk_tier: 'medium',
     side_effect_scope: 'workspace',
+    profiles: ['coordinator'],
   }),
 
   update_plan: workerTool({
@@ -1189,21 +1206,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     requires_approval: false,
     risk_tier: 'low',
     side_effect_scope: 'none',
-  }),
-
-  ask_user: workerTool({
-    name: 'ask_user',
-    description: 'Send a structured multi-question slip or approval request to the user.',
-    inputSchema: z.object({
-      title: z.string().max(120).optional(),
-      questions: z.array(InteractionQuestionSchema).min(1).max(4),
-      idempotency_key: z.string().min(1).max(128).optional(),
-    }),
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'none',
+    profiles: ['worker', 'coordinator'],
   }),
 
   finish: workerTool({
@@ -1229,6 +1232,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     risk_tier: 'low',
     side_effect_scope: 'workspace',
     idempotency: 'required',
+    profiles: ['worker', 'coordinator'],
   }),
 };
 
@@ -1243,7 +1247,7 @@ export function allToolDefinitions(): RegistryToolDefinition[] {
 export function chatToolMetadata(): Record<string, ToolMetadata> {
   const out: Record<string, ToolMetadata> = {};
   for (const definition of allToolDefinitions()) {
-    if (definition.metadata.profile.includes('conversation')) {
+    if (definition.metadata.profile.includes('main')) {
       out[definition.metadata.name] = definition.metadata;
     }
   }
@@ -1253,7 +1257,7 @@ export function chatToolMetadata(): Record<string, ToolMetadata> {
 export function workerToolContracts(): Record<string, WorkerToolContract> {
   const out: Record<string, WorkerToolContract> = {};
   for (const definition of allToolDefinitions()) {
-    if (!definition.metadata.profile.includes('durable')) continue;
+    if (!definition.metadata.profile.includes('worker')) continue;
     out[definition.metadata.name] = {
       name: definition.metadata.name,
       mutating: definition.mutating,
@@ -1271,7 +1275,7 @@ export function workerToolContracts(): Record<string, WorkerToolContract> {
 export function workerToolDescriptions(): Record<string, string> {
   const out: Record<string, string> = {};
   for (const definition of allToolDefinitions()) {
-    if (definition.metadata.profile.includes('durable')) {
+    if (definition.metadata.profile.includes('worker')) {
       out[definition.metadata.name] = definition.description;
     }
   }
@@ -1281,7 +1285,7 @@ export function workerToolDescriptions(): Record<string, string> {
 export function workerToolInputSchemas(): Record<string, z.ZodTypeAny> {
   const out: Record<string, z.ZodTypeAny> = {};
   for (const definition of allToolDefinitions()) {
-    if (definition.metadata.profile.includes('durable')) {
+    if (definition.metadata.profile.includes('worker')) {
       out[definition.metadata.name] = definition.inputSchema;
     }
   }
@@ -1292,4 +1296,41 @@ export function toolsForProfileNames(profile: AgentToolProfile): string[] {
   return allToolDefinitions()
     .filter((definition) => definition.metadata.profile.includes(profile))
     .map((definition) => definition.metadata.name);
+}
+
+export function isToolAllowedForRole(role: AgentToolProfile, toolName: string): boolean {
+  const definition = getToolDefinition(toolName);
+  return Boolean(definition && definition.metadata.profile.includes(role));
+}
+
+/**
+ * Authorizes one tool call against the caller's role profile. Calling a tool outside the
+ * profile fails with a structured protocol error (`ERR_AUTH_FORBIDDEN`), never silently.
+ */
+export function assertToolAllowedForRole(role: AgentToolProfile, toolName: string): void {
+  const parsedRole = AgentToolProfileSchema.safeParse(role);
+  if (!parsedRole.success) {
+    throw new AiloraError('ERR_AUTH_FORBIDDEN', `Unknown agent role profile`, {
+      details: { role, tool: toolName },
+    });
+  }
+  const definition = getToolDefinition(toolName);
+  if (!definition) {
+    throw new AiloraError('ERR_NOT_FOUND', `Unknown tool "${toolName}"`, {
+      details: { role, tool: toolName },
+    });
+  }
+  if (!definition.metadata.profile.includes(parsedRole.data)) {
+    throw new AiloraError(
+      'ERR_AUTH_FORBIDDEN',
+      `Tool "${toolName}" is not permitted for role "${parsedRole.data}"`,
+      {
+        details: {
+          role: parsedRole.data,
+          tool: toolName,
+          allowed_profiles: definition.metadata.profile,
+        },
+      },
+    );
+  }
 }

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AiloraError } from './errors.js';
 
 /**
  * One Agent Core execution contracts (`docs/adr/0021-one-agent-core-turn-task.md`):
@@ -23,8 +24,78 @@ export type ToolRiskTier = z.infer<typeof ToolRiskTierSchema>;
 export const ToolIdempotencySchema = z.enum(['required', 'optional']);
 export type ToolIdempotency = z.infer<typeof ToolIdempotencySchema>;
 
-export const AgentToolProfileSchema = z.enum(['conversation', 'durable']);
-export type AgentToolProfile = z.infer<typeof AgentToolProfileSchema>;
+/**
+ * Frozen agent role taxonomy (ADR-0040): `main` is the sole user-facing role and
+ * presentation exit; `coordinator` / `worker` / `verifier` are subagent roles.
+ * Tool profiles use the same closed set so role and tool authorization cannot drift.
+ */
+export const AgentRoleSchema = z.enum(['main', 'coordinator', 'worker', 'verifier']);
+export type AgentRole = z.infer<typeof AgentRoleSchema>;
+
+export const AgentToolProfileSchema = AgentRoleSchema;
+export type AgentToolProfile = AgentRole;
+
+/** Roles that a durable Run may hold (subagents only; `main` is the Turn, never a Run). */
+export const SubagentRoleSchema = z.enum(['worker', 'coordinator', 'verifier']);
+export type SubagentRole = z.infer<typeof SubagentRoleSchema>;
+
+/** Frozen two-level subagent cap (ADR-0040/ADR-0041): main=0, main children=1, coordinator children=2. */
+export const MAX_SUBAGENT_DEPTH = 2;
+
+/** Closed dispatch-edge matrix (ADR-0040). Any edge not listed is forbidden. */
+export const SUBAGENT_DISPATCH_MATRIX: Readonly<Record<AgentRole, readonly SubagentRole[]>> =
+  Object.freeze({
+    main: ['worker', 'coordinator', 'verifier'],
+    coordinator: ['worker', 'verifier'],
+    worker: [],
+    verifier: [],
+  });
+
+export function isSubagentDispatchAllowed(
+  parentRole: AgentRole,
+  parentDepth: number,
+  childRole: SubagentRole,
+): boolean {
+  if (!Number.isInteger(parentDepth) || parentDepth < 0) return false;
+  if (!SUBAGENT_DISPATCH_MATRIX[parentRole].includes(childRole)) return false;
+  if (parentRole === 'main' && parentDepth !== 0) return false;
+  if (parentRole === 'coordinator' && parentDepth !== 1) return false;
+  return parentDepth + 1 <= MAX_SUBAGENT_DEPTH;
+}
+
+export const SubagentDispatchSchema = z
+  .object({
+    parent_role: AgentRoleSchema,
+    parent_depth: z.number().int().min(0).max(MAX_SUBAGENT_DEPTH),
+    child_role: SubagentRoleSchema,
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (!isSubagentDispatchAllowed(val.parent_role, val.parent_depth, val.child_role)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['child_role'],
+        message: `Subagent dispatch denied: ${val.parent_role}@depth${val.parent_depth} may not dispatch ${val.child_role} (max depth ${MAX_SUBAGENT_DEPTH})`,
+      });
+    }
+  });
+export type SubagentDispatch = z.infer<typeof SubagentDispatchSchema>;
+
+export function assertSubagentDispatchAllowed(dispatch: {
+  readonly parent_role: AgentRole;
+  readonly parent_depth: number;
+  readonly child_role: SubagentRole;
+}): number {
+  const parsed = SubagentDispatchSchema.safeParse(dispatch);
+  if (!parsed.success) {
+    throw new AiloraError(
+      'ERR_AUTH_FORBIDDEN',
+      parsed.error.issues[0]?.message ?? 'Subagent dispatch denied by role/depth boundary',
+      { details: { dispatch, issues: parsed.error.issues } },
+    );
+  }
+  return parsed.data.parent_depth + 1;
+}
 
 export const ToolMetadataSchema = z
   .object({
@@ -112,6 +183,9 @@ export const DelegateWorkerInputSchema = z
     worker_profile: z
       .enum(['builtin', 'codex', 'claude_code', 'acp', 'http_agent'])
       .default('builtin'),
+    agent_role: SubagentRoleSchema.optional().describe(
+      'Role of the dispatched subagent: worker (default), coordinator (large tasks only), or verifier (read-only).',
+    ),
     parent_run_id: z.string().min(1).max(80).optional(),
   })
   .strict();
@@ -123,5 +197,3 @@ export type DelegateWorkerInput = z.infer<typeof DelegateWorkerInputSchema>;
  */
 export const TurnDispositionSchema = z.enum(['answer', 'task_control', 'memory_update']);
 export type TurnDisposition = z.infer<typeof TurnDispositionSchema>;
-
-export const MAX_TASK_NESTING_DEPTH = 2;

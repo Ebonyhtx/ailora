@@ -128,6 +128,16 @@ export class ExternalCliWorkerAdapter implements WorkerAdapter {
   }
 
   async execute(spec: WorkerTaskSpec, ctx: WorkerExecutionContext): Promise<WorkerRunResult> {
+    if (spec.agentRole && spec.agentRole !== 'worker') {
+      return {
+        status: 'failed',
+        summary: 'Only the built-in worker role may use an external executor.',
+        artifacts: [],
+        acceptancePassed: false,
+        errorCode: 'ERR_AUTH_FORBIDDEN',
+        errorMessage: 'External executors are restricted to the worker role',
+      };
+    }
     if (!ctx.sandboxClient) {
       return {
         status: 'failed',
@@ -311,6 +321,16 @@ export class HttpAgentWorkerAdapter implements WorkerAdapter {
   }
 
   async execute(spec: WorkerTaskSpec, ctx: WorkerExecutionContext): Promise<WorkerRunResult> {
+    if (spec.agentRole && spec.agentRole !== 'worker') {
+      return {
+        status: 'failed',
+        summary: 'Only the built-in worker role may use an external executor.',
+        artifacts: [],
+        acceptancePassed: false,
+        errorCode: 'ERR_AUTH_FORBIDDEN',
+        errorMessage: 'External executors are restricted to the worker role',
+      };
+    }
     const endpoint =
       (typeof spec.metadata?.['endpoint_url'] === 'string'
         ? spec.metadata['endpoint_url']

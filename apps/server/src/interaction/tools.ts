@@ -4,10 +4,10 @@ import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 import type { ContentBlock, InteractionCardKind, InteractionQuestion } from '@ailora/protocol';
 import {
+  AiloraError,
   ContentBlockSchema,
   DelegateWorkerInputSchema,
   InteractionQuestionSchema,
-  MAX_TASK_NESTING_DEPTH,
   WORKER_ADAPTER_LABELS,
 } from '@ailora/protocol';
 import { isWebFetchAllowed } from '../approval/index.js';
@@ -17,6 +17,7 @@ import {
   describeCronScheduleZh,
   linkRoutineToGoal,
   projectRunFootprint,
+  resolveRunDispatch,
   setGoalLifecycleStatus,
   type RunRow,
   type RunStore,
@@ -796,7 +797,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     delegate_worker: tool({
       description:
-        'Hand off one self-contained Task: writing documents, building an explicitly requested app, research, code changes, or any multi-step work that needs files, commands, or browsing. One call creates one Task; for two or more separate apps either pass `project_apps[]` (each entry fans out an independent durable app Task with its own workspace, deliverable_key, verification and delivery) or call this tool once per app. Never pack multiple apps into one goal or merge multiple apps into one HTML file. The brief must stand alone because the Task does not inherit this conversation. `acceptance_criteria` are checks only — never ask the worker to add word counts, self-scores, or process notes to the deliverable. Never claim work was done unless this tool was actually called.',
+        'Hand off one self-contained Task: writing documents, building an explicitly requested app, research, code changes, or any multi-step work that needs files, commands, or browsing. One call creates one Task; for two or more separate apps either pass `project_apps[]` (each entry fans out an independent durable app Task with its own workspace, deliverable_key, verification and delivery) or call this tool once per app. Never pack multiple apps into one goal or merge multiple apps into one HTML file. Use the default `agent_role: "worker"` for normal tasks; use `coordinator` only for large multi-step/parallel work and `verifier` only for read-only semantic verification. The brief must stand alone because the Task does not inherit this conversation. `acceptance_criteria` are checks only — never ask the worker to add word counts, self-scores, or process notes to the deliverable. Never claim work was done unless this tool was actually called.',
       inputSchema: DelegateWorkerInputSchema,
       execute: async (input) => {
         const nowIso = new Date().toISOString();
@@ -815,32 +816,38 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           description: softenUnsupportedLengthBounds(d.description, userText),
         }));
         const workerProfile = input.worker_profile ?? 'builtin';
+        const agentRole = input.agent_role ?? 'worker';
+        if (agentRole !== 'worker' && workerProfile !== 'builtin') {
+          return {
+            ok: false,
+            error_code: 'ERR_VALIDATION',
+            error:
+              'Coordinator and verifier roles are built-in only; external executors are workers.',
+          };
+        }
         let parentRunId: string | null = null;
         if (input.parent_run_id) {
           const parent = ctx.db
-            .prepare('SELECT id, thread_id, parent_run_id FROM runs WHERE id = ?')
-            .get(input.parent_run_id) as
-            { id: string; thread_id: string; parent_run_id: string | null } | undefined;
+            .prepare('SELECT id, thread_id FROM runs WHERE id = ?')
+            .get(input.parent_run_id) as { id: string; thread_id: string } | undefined;
           if (!parent || parent.thread_id !== ctx.threadId) {
             return { ok: false, error: '找不到要接续的那个任务。' };
           }
-          let depth = 0;
-          let cursor: string | null = parent.id;
-          while (cursor && depth <= MAX_TASK_NESTING_DEPTH) {
-            const row = ctx.db
-              .prepare('SELECT parent_run_id FROM runs WHERE id = ?')
-              .get(cursor) as { parent_run_id: string | null } | undefined;
-            if (!row?.parent_run_id) break;
-            depth += 1;
-            cursor = row.parent_run_id;
-          }
-          if (depth >= MAX_TASK_NESTING_DEPTH) {
-            return {
-              ok: false,
-              error: '任务嵌套已经到最深处了，请把这一步交给当前任务自己完成。',
-            };
-          }
           parentRunId = parent.id;
+        }
+        // ADR-0040: `main` dispatches at depth 1, and any nested dispatch must pass the
+        // closed role-edge matrix and MAX_SUBAGENT_DEPTH=2 before a run is created.
+        try {
+          resolveRunDispatch(ctx.db, {
+            parentRunId,
+            childRole: agentRole,
+            threadId: ctx.threadId,
+          });
+        } catch (err) {
+          if (err instanceof AiloraError) {
+            return { ok: false, error_code: err.code, error: err.message };
+          }
+          throw err;
         }
 
         const spawnOne = (params: {
@@ -921,17 +928,14 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               },
               input_refs: input.context_refs ?? [],
               worker_label: WORKER_ADAPTER_LABELS[workerProfile],
-              worker_role: 'lead',
+              worker_role: parentRunId ? 'subagent' : 'lead',
+              agent_role: agentRole,
+              ...(parentRunId ? { parent_run_id: parentRunId } : {}),
             },
             nowIso,
           );
 
           withImmediateTx(ctx.db, () => {
-            if (parentRunId) {
-              ctx.db
-                .prepare('UPDATE runs SET parent_run_id = ?, updated_at = ? WHERE id = ?')
-                .run(parentRunId, nowIso, spawned.run.id);
-            }
             ctx.db
               .prepare(
                 `UPDATE runs
@@ -960,6 +964,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                     acceptance_criteria: combinedCriteria,
                     deliverables: normalizedDeliverables,
                     context_refs: input.context_refs ?? [],
+                    agent_role: agentRole,
                     parent_run_id: parentRunId,
                     ...(params.appKey ? { project_app_key: params.appKey } : {}),
                   },
@@ -1031,6 +1036,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               title: a.title,
               deliverable_key: a.deliverableKey,
               adapter: workerProfile,
+              agent_role: agentRole,
             })),
             title: spawnedApps[0]!.title,
             adapter: workerProfile,
@@ -1061,6 +1067,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           status: spawnedSingle.status,
           title: spawnedSingle.title,
           adapter: workerProfile,
+          agent_role: agentRole,
           ...(droppedCriteriaCount > 0
             ? {
                 note: `Removed ${droppedCriteriaCount} unstated numeric-length acceptance criterion${droppedCriteriaCount === 1 ? '' : 'a'} that the user never specified.`,

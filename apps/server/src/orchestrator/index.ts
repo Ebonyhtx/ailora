@@ -1,4 +1,5 @@
 export * from './checkpointer.js';
+export * from './agent-roles.js';
 export * from './sop-runner.js';
 export * from './react-runner.js';
 export * from './watchdog.js';

@@ -32,6 +32,7 @@ describe('apps/server SQLite DB & migrations', () => {
         '0013',
         '0014',
         '0015',
+        '0016',
       ]);
 
       const second = runMigrations(db);
@@ -41,11 +42,18 @@ describe('apps/server SQLite DB & migrations', () => {
         key: string;
         value: string;
       }>;
-      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0015');
+      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0016');
       const seededState = db
         .prepare('SELECT interruption_budget_daily FROM user_state WHERE id = 1')
         .get() as { interruption_budget_daily: number };
       expect(seededState.interruption_budget_daily).toBe(3);
+      const runColumns = db.prepare('PRAGMA table_info(runs)').all() as Array<{
+        name: string;
+        dflt_value: string | null;
+      }>;
+      const agentRoleColumn = runColumns.find((c) => c.name === 'agent_role');
+      expect(agentRoleColumn).toBeTruthy();
+      expect(agentRoleColumn?.dflt_value).toContain('worker');
 
       const mainThread = db.prepare("SELECT id, kind FROM threads WHERE kind = 'main'").get() as
         { id: string; kind: string } | undefined;
@@ -178,7 +186,7 @@ describe('apps/server SQLite DB & migrations', () => {
     }
   });
 
-  it('upgrades legacy interruption_budget_daily=12 to 3 via 0015 and records schema_version 0015', () => {
+  it('upgrades legacy interruption_budget_daily=12 to 3 via 0015 and defaults agent_role via 0016', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ailora-mig-0015-'));
     try {
       const sourceDir = join(process.cwd(), 'src/db/migrations');
@@ -188,7 +196,7 @@ describe('apps/server SQLite DB & migrations', () => {
         .filter((name) => /^\d{4}_.+\.sql$/.test(name))
         .sort();
       for (const name of files) {
-        if (name.startsWith('0015_')) continue;
+        if (name.startsWith('0015_') || name.startsWith('0016_')) continue;
         writeFileSync(join(fullDir, name), readFileSync(join(sourceDir, name), 'utf8'), 'utf8');
       }
       const db = openAiloraDatabase({ dbPath: ':memory:' });
@@ -196,22 +204,29 @@ describe('apps/server SQLite DB & migrations', () => {
         runMigrations(db, fullDir);
         withImmediateTx(db, () => {
           db.prepare('UPDATE user_state SET interruption_budget_daily = 12 WHERE id = 1').run();
+          db.prepare(
+            `INSERT INTO runs (
+               id, thread_id, idempotency_key, trace_id, title, mode, status, created_at, updated_at
+             ) VALUES ('run_legacy_role', 'thread_main', 'k_legacy_role', 'tr_legacy', 'Legacy', 'react', 'completed', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`,
+          ).run();
         });
-        writeFileSync(
-          join(fullDir, '0015_attention_budget_default.sql'),
-          readFileSync(join(sourceDir, '0015_attention_budget_default.sql'), 'utf8'),
-          'utf8',
-        );
+        for (const name of ['0015_attention_budget_default.sql', '0016_agent_roles.sql']) {
+          writeFileSync(join(fullDir, name), readFileSync(join(sourceDir, name), 'utf8'), 'utf8');
+        }
         const applied = runMigrations(db, fullDir);
-        expect(applied.map((m) => m.version)).toEqual(['0015']);
+        expect(applied.map((m) => m.version)).toEqual(['0015', '0016']);
         const state = db
           .prepare('SELECT interruption_budget_daily FROM user_state WHERE id = 1')
           .get() as { interruption_budget_daily: number };
         expect(state.interruption_budget_daily).toBe(3);
+        const legacyRun = db
+          .prepare("SELECT agent_role FROM runs WHERE id = 'run_legacy_role'")
+          .get() as { agent_role: string };
+        expect(legacyRun.agent_role).toBe('worker');
         const schemaVersion = db
           .prepare("SELECT value FROM system_meta WHERE key = 'schema_version'")
           .get() as { value: string };
-        expect(schemaVersion.value).toBe('0015');
+        expect(schemaVersion.value).toBe('0016');
         expect(runMigrations(db, fullDir)).toEqual([]);
       } finally {
         db.close();

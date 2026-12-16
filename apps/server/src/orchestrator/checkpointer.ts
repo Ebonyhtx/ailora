@@ -11,6 +11,7 @@ import {
   type SpawnRunCommand,
   type StepExecutionResult,
 } from '@ailora/protocol';
+import { resolveRunDispatch } from './agent-roles.js';
 import {
   appendAuditLog,
   appendEventLog,
@@ -44,6 +45,7 @@ export interface RunRow {
   readonly worker_id?: string | null | undefined;
   readonly worker_label?: string | null | undefined;
   readonly worker_role?: string | null | undefined;
+  readonly agent_role?: string | null | undefined;
   readonly plan_version?: number | undefined;
   readonly acceptance_status?: string | undefined;
   readonly created_at: string;
@@ -129,6 +131,15 @@ export class RunStore {
         return { run: existing, created: false };
       }
 
+      const childRole = cmd.agent_role ?? 'worker';
+      // ADR-0040: enforce the closed dispatch-edge matrix and MAX_SUBAGENT_DEPTH = 2 at
+      // run creation, in addition to protocol validation and tool authorization.
+      const dispatch = resolveRunDispatch(this.db, {
+        parentRunId: cmd.parent_run_id ?? null,
+        childRole,
+        threadId: cmd.thread_id,
+      });
+
       const id = `run_${randomUUID()}`;
       this.db
         .prepare(
@@ -136,8 +147,8 @@ export class RunStore {
              id, thread_id, idempotency_key, trace_id, title, mode, sop_id,
              status, current_round, max_rounds, max_cost_usd, timeout_ms, durability,
              credential_scope_json, acceptance_criteria_json, worker_id, worker_label, worker_role,
-             created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             parent_run_id, agent_role, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -155,7 +166,9 @@ export class RunStore {
           JSON.stringify(cmd.acceptance_criteria),
           cmd.worker_id ?? id,
           cmd.worker_label ?? null,
-          cmd.worker_role ?? 'lead',
+          cmd.worker_role ?? (cmd.parent_run_id ? 'subagent' : 'lead'),
+          cmd.parent_run_id ?? null,
+          dispatch.childRole,
           nowIso,
           nowIso,
         );
@@ -204,6 +217,8 @@ export class RunStore {
           trace_id: cmd.trace_id,
           mode: cmd.mode,
           sop_id: cmd.sop_id ?? null,
+          agent_role: dispatch.childRole,
+          parent_run_id: cmd.parent_run_id ?? null,
         },
         timestamp: nowIso,
       });

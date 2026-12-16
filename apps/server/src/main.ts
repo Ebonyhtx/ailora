@@ -6,13 +6,7 @@ import { serve } from '@hono/node-server';
 import { loadServerConfig, type ServerConfig } from './config/env.js';
 import { configureOutboundProxy } from './config/network-proxy.js';
 import { prepareSandboxWorkspaceDir, sandboxShellCommand } from './config/workspace-fs.js';
-import {
-  appendAuditLog,
-  appendEventLog,
-  openAiloraDatabase,
-  runMigrations,
-  withImmediateTx,
-} from './db/index.js';
+import { openAiloraDatabase, runMigrations, withImmediateTx } from './db/index.js';
 import { SealedVault, SecretRedactor } from './vault/index.js';
 import { ApprovalGate, ConnectorPolicyStore, PreapprovalStore } from './approval/index.js';
 import {
@@ -341,125 +335,6 @@ export function startAiloraServer(
           : {}),
       });
       return { packId: input.packId ?? 'custom', displayName: res.character.display_name };
-    },
-    emitInteractionCard: (input) => {
-      const nowIso = new Date().toISOString();
-      const cardTitle = input.title ?? input.questions[0]?.prompt ?? '轻声确认';
-      const attentionExpiresAt = new Date(
-        Date.parse(nowIso) + 30 * 24 * 60 * 60 * 1000,
-      ).toISOString();
-      // Worker-initiated question cards (ask_user) are recorded through the same Attention
-      // Gate as every other proactive surface so dedupe/budget/audit stay unified. If the
-      // gate fails or suppresses the card, fail closed instead of persisting it directly.
-      let attention;
-      try {
-        attention = triage.evaluateAndEnqueue({
-          kind: 'run_alert',
-          refId: input.runId ?? input.threadId,
-          title: cardTitle,
-          urgency: 0.9,
-          actionability: 0.95,
-          requiresExplicitApproval: true,
-          dedupeKey: `worker_card:${input.runId ?? 'turn'}:${cardTitle.slice(0, 80)}`,
-          expiresAt: attentionExpiresAt,
-          nowIso,
-        });
-      } catch (err) {
-        logger.warn({ err }, 'worker_card.attention_record_failed');
-        try {
-          appendAuditLog(db, {
-            actor: 'system:attention-gate',
-            plane: 'steward',
-            action: 'worker_card.attention_failed',
-            targetRef: input.runId ?? input.threadId,
-            metadata: { card_kind: input.cardKind, title: cardTitle.slice(0, 120) },
-            timestamp: nowIso,
-          });
-        } catch {
-          // Best-effort audit; never emit the card without a gate row.
-        }
-        throw new Error('Attention gate unavailable; confirmation card was not delivered.');
-      }
-      if (attention.surface_target !== 'capsule') {
-        try {
-          appendAuditLog(db, {
-            actor: 'system:attention-gate',
-            plane: 'steward',
-            action: 'worker_card.attention_suppressed',
-            targetRef: attention.id,
-            metadata: {
-              card_kind: input.cardKind,
-              title: cardTitle.slice(0, 120),
-              surface_target: attention.surface_target,
-              suppressed_reason: attention.suppressed_reason ?? null,
-            },
-            timestamp: nowIso,
-          });
-        } catch {
-          // Best-effort audit; still fail closed.
-        }
-        throw new Error('Confirmation card was suppressed by the Attention Gate.');
-      }
-      const msgId = `msg_${randomUUID()}`;
-      const cardId = `crd_${randomUUID().slice(0, 12)}`;
-      const payload = {
-        id: msgId,
-        card_id: cardId,
-        kind: input.cardKind === 'question' ? 'choice' : input.cardKind,
-        card_kind: input.cardKind,
-        title: cardTitle,
-        questions: input.questions,
-        status: 'pending',
-        expires_at: attentionExpiresAt,
-        attention_id: attention.id,
-      };
-      withImmediateTx(db, () => {
-        db.prepare(
-          `INSERT INTO interaction_cards (
-             id, thread_id, message_id, run_id, card_kind, title, questions_json,
-             status, blocks_presence, expires_at, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
-        ).run(
-          cardId,
-          input.threadId,
-          msgId,
-          input.runId ?? null,
-          input.cardKind,
-          payload.title,
-          JSON.stringify(input.questions),
-          input.blocksPresence ? 1 : 0,
-          attentionExpiresAt,
-          nowIso,
-          nowIso,
-        );
-        db.prepare(
-          `INSERT INTO messages (
-             id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at
-           ) VALUES (?, ?, 'card', ?, NULL, ?, 1, ?)`,
-        ).run(msgId, input.threadId, JSON.stringify(payload), input.runId ?? null, nowIso);
-        appendEventLog(db, {
-          eventType: 'card.updated',
-          entityType: 'card',
-          entityId: cardId,
-          payload: { card_id: cardId, message_id: msgId, thread_id: input.threadId },
-          createdAt: nowIso,
-        });
-        appendAuditLog(db, {
-          actor: 'system:interaction',
-          plane: 'steward',
-          action: 'worker_card.emitted',
-          targetRef: attention.id,
-          metadata: {
-            card_id: cardId,
-            message_id: msgId,
-            run_id: input.runId ?? null,
-            card_kind: input.cardKind,
-            attention_id: attention.id,
-          },
-          timestamp: nowIso,
-        });
-      });
-      return { cardId, messageId: msgId };
     },
     flushEvents: () => {
       wsHub.flushPendingEvents();
