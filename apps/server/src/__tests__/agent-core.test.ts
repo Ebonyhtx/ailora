@@ -1460,6 +1460,71 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     }
   });
 
+  it('keeps whitespace-only lines, timestamps, and summary tags identical across streaming and persistence', async () => {
+    const cases: Array<{ replyText: string; expected: string; chunked: boolean }> = [
+      { replyText: '第一段\n  \n第二段', expected: '第一段\n\n第二段', chunked: true },
+      { replyText: '第一段\n\t\n第二段', expected: '第一段\n\n第二段', chunked: false },
+      {
+        replyText: '开头\n  [2026-12-17 10:00] 事件',
+        expected: '开头\n  事件',
+        chunked: true,
+      },
+      {
+        replyText: '今天是 [2026-12-17]。',
+        expected: '今天是 [2026-12-17]。',
+        chunked: true,
+      },
+      {
+        replyText: '事件 [2026-12-17 10:00]\n下一行',
+        expected: '事件 下一行',
+        chunked: true,
+      },
+      { replyText: 'a <summary>b</summary>', expected: 'a <summary>b', chunked: true },
+    ];
+    for (const testCase of cases) {
+      const rawJson = JSON.stringify({ action_claims: [], reply_text: testCase.replyText });
+      const frames: Array<Record<string, unknown>> = [];
+      const manual = testCase.chunked ? createManualStream() : undefined;
+      const ctx = createAgentTestCtx(
+        manual
+          ? { streams: [], openStream: async () => manual.stream }
+          : { streams: [rawTextStream(rawJson)] },
+      );
+      const originalBroadcast = ctx.wsHub.broadcastFrame.bind(ctx.wsHub);
+      ctx.wsHub.broadcastFrame = (frame) => {
+        frames.push(frame as unknown as Record<string, unknown>);
+        originalBroadcast(frame);
+      };
+      try {
+        const turnPromise = ctx.router.handleUserTurn({
+          threadId: 'thread_main',
+          text: '测试文本归一化。',
+        });
+        if (manual) {
+          const valueStart = rawJson.indexOf('"reply_text":"') + '"reply_text":"'.length;
+          const splitAt = valueStart + 1;
+          manual.push({ type: 'text-start', id: 't1' });
+          manual.push({ type: 'text-delta', id: 't1', delta: rawJson.slice(0, splitAt) });
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          manual.push({ type: 'text-delta', id: 't1', delta: rawJson.slice(splitAt) });
+          manual.push({ type: 'text-end', id: 't1' });
+          for (const chunk of finishChunks()) manual.push(chunk);
+          manual.close();
+        }
+        const outcome = await turnPromise;
+        const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
+        expect(reply.text).toBe(testCase.expected);
+        const joined = frames
+          .filter((frame) => frame['kind'] === 'chat.delta')
+          .map((frame) => String(frame['text'] ?? ''))
+          .join('');
+        expect(joined).toBe(testCase.expected);
+      } finally {
+        ctx.cleanup();
+      }
+    }
+  });
+
   it('updates PROACTIVE_PREFERENCES.md inline for a preference change without creating a Run', async () => {
     const ctx = createAgentTestCtx({
       streams: [

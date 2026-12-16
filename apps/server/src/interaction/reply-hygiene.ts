@@ -12,6 +12,7 @@ import { stripModelControlMarkup } from '../llm/text-hygiene.js';
 const LEADING_TIMESTAMP = /^(\s*)\[\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?\]\s*/;
 const INLINE_TIMESTAMP = /\[\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?\]\s*/g;
 const STREAM_TIMESTAMP_PREFIX = /^\[\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?\]\s*/;
+const STREAM_INLINE_TIMESTAMP_PREFIX = /^\[\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?\]/;
 
 export function stripReplyTimestamps(text: string): string {
   return text
@@ -56,8 +57,6 @@ class ModelMarkupStreamFilter {
   private pendingSummary = '';
   private pendingWhitespace = '';
   private suppressed = false;
-  private emittedSummaryOpens = 0;
-  private emittedSummaryCloses = 0;
 
   private isControlTag(tag: string): boolean {
     return (
@@ -67,15 +66,8 @@ class ModelMarkupStreamFilter {
     );
   }
 
-  private recordEmittedSummaryTags(markup: string): void {
-    if (!markup) return;
-    this.emittedSummaryOpens += markup.match(/<\s*summary\b[^>]*>/gi)?.length ?? 0;
-    this.emittedSummaryCloses += markup.match(/<\/\s*summary\s*>/gi)?.length ?? 0;
-  }
-
   private emitPending(out: string): string {
     const emitted = out + this.pendingSummary + this.pendingWhitespace;
-    this.recordEmittedSummaryTags(this.pendingSummary);
     this.pendingSummary = '';
     this.pendingWhitespace = '';
     return emitted;
@@ -144,20 +136,10 @@ class ModelMarkupStreamFilter {
       out = this.emitPending(out) + tag;
     }
     if (this.pendingSummary) {
-      const pending = this.pendingSummary;
-      const whitespace = this.pendingWhitespace;
+      // Any trailing summary tag/whitespace at end-of-stream is stripped to match the
+      // final `stripModelControlMarkup` trailing-summary rule.
       this.pendingSummary = '';
       this.pendingWhitespace = '';
-      const trimmed = pending.trim();
-      // Preserve a properly paired closing summary (normal HTML); drop only malformed
-      // trailing summary wrappers (e.g. leaked `</summary>` before a DSML fragment/end).
-      if (
-        /^<\s*\/\s*summary\s*>$/i.test(trimmed) &&
-        this.emittedSummaryOpens > this.emittedSummaryCloses
-      ) {
-        out += pending + whitespace;
-        this.recordEmittedSummaryTags(pending);
-      }
     }
     return out;
   }
@@ -170,6 +152,8 @@ class ModelMarkupStreamFilter {
 export class ReplyStreamSanitizer {
   private mode: 'line-start' | 'potential' | 'potential-inline' | 'after-timestamp' | 'normal' =
     'line-start';
+  private afterTimestampKind: 'line' | 'inline' = 'line';
+  private inlineConsumedNewline = false;
   private pending = '';
   private readonly markFilter = new ModelMarkupStreamFilter();
 
@@ -190,10 +174,33 @@ export class ReplyStreamSanitizer {
       }
 
       if (this.mode === 'after-timestamp') {
+        if (this.afterTimestampKind === 'inline') {
+          if (/\s/.test(ch)) {
+            if (ch === '\n') this.inlineConsumedNewline = true;
+            continue;
+          }
+          if (this.inlineConsumedNewline && ch === '[') {
+            // Next non-whitespace begins an original line that still went through the
+            // line-leading timestamp pass in the non-streaming pipeline.
+            this.inlineConsumedNewline = false;
+            this.pending = ch;
+            this.mode = 'potential';
+            continue;
+          }
+          this.inlineConsumedNewline = false;
+          out += ch;
+          this.mode = 'normal';
+          continue;
+        }
         if (ch === ' ' || ch === '\t' || ch === '\r') continue;
         if (ch === '\n') {
           out += '\n';
           this.mode = 'line-start';
+          continue;
+        }
+        if (ch === '[') {
+          this.pending = ch;
+          this.mode = 'potential';
           continue;
         }
         out += ch;
@@ -204,11 +211,12 @@ export class ReplyStreamSanitizer {
       if (this.mode === 'potential-inline') {
         this.pending += ch;
         if (ch === ']' || ch === '\n' || this.pending.length >= 28) {
-          const cleaned = this.pending.replace(STREAM_TIMESTAMP_PREFIX, '');
+          const cleaned = this.pending.replace(STREAM_INLINE_TIMESTAMP_PREFIX, '');
           if (cleaned !== this.pending) {
             this.pending = '';
-            this.mode = ch === '\n' ? 'line-start' : 'after-timestamp';
-            if (ch === '\n') out += '\n';
+            this.afterTimestampKind = 'inline';
+            this.inlineConsumedNewline = false;
+            this.mode = 'after-timestamp';
           } else {
             out += this.pending;
             this.pending = '';
@@ -220,7 +228,10 @@ export class ReplyStreamSanitizer {
 
       if (this.mode === 'line-start') {
         if (ch === '\n') {
-          out += ch;
+          // Mirror final `[ \t]+\n` normalization: drop trailing spaces/tabs before a newline,
+          // while preserving CRLF whitespace content like the non-streaming regex does.
+          out += this.pending.replace(/[ \t]+$/, '') + '\n';
+          this.pending = '';
           continue;
         }
         if (ch === ' ' || ch === '\t' || ch === '\r') {
@@ -246,10 +257,14 @@ export class ReplyStreamSanitizer {
         this.mode = 'line-start';
         continue;
       }
-      if (ch === ']' || this.pending.length >= 30) {
+      if (ch === ']' || this.pending.length >= 80) {
         const trimmed = this.pending.trimStart();
+        const leadingWhitespace = this.pending.slice(0, this.pending.length - trimmed.length);
         if (STREAM_TIMESTAMP_PREFIX.test(trimmed)) {
+          // LEADING_TIMESTAMP preserves leading indentation while removing the marker.
+          out += leadingWhitespace;
           this.pending = '';
+          this.afterTimestampKind = 'line';
           this.mode = 'after-timestamp';
         } else {
           out += this.pending;
@@ -265,6 +280,8 @@ export class ReplyStreamSanitizer {
     const rest = this.pending + this.markFilter.flush();
     this.pending = '';
     this.mode = 'line-start';
+    this.afterTimestampKind = 'line';
+    this.inlineConsumedNewline = false;
     return stripReplyTimestamps(rest);
   }
 }

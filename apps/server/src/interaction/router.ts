@@ -1136,7 +1136,9 @@ export class DualModeTurnRouter {
           receiptLedger.list(),
           receiptContext,
         );
+        let validationRetried = false;
         if (!validation.ok) {
+          validationRetried = true;
           try {
             const correctionMessages: ModelMessage[] = [
               ...context.modelMessages,
@@ -1183,10 +1185,17 @@ export class DualModeTurnRouter {
 
         let validatedReply = '';
         if (validation.ok && validation.response) {
-          validatedReply = formatFinalTurnReply(
+          const sanitizedReply = formatFinalTurnReply(
             sanitizeReplyText(validation.response.reply_text),
             receiptLedger.list(),
           );
+          // First-pass pure-chat streaming already emitted the canonical text to the user;
+          // persist exactly that user-visible text so streamed deltas and stored message
+          // can never diverge or be appended twice.
+          validatedReply =
+            !actionTurn && !validationRetried && replyText.trim().length > 0
+              ? replyText
+              : sanitizedReply;
         } else {
           validatedReply = buildSafeTurnFallback(receiptLedger.list());
         }
@@ -1201,9 +1210,6 @@ export class DualModeTurnRouter {
           } else if (validatedReply.startsWith(comparableEmitted)) {
             const suffix = validatedReply.slice(comparableEmitted.length);
             if (suffix) emitVisibleDelta(suffix);
-            replyText = validatedReply;
-          } else if (comparableEmitted.startsWith(validatedReply)) {
-            // Final sanitization only trimmed differences; never append the reply a second time.
             replyText = validatedReply;
           } else {
             // No `chat.delta.replace` exists anymore: never retract streamed pure-chat text.

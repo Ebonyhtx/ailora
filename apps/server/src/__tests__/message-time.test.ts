@@ -80,11 +80,37 @@ describe('interaction message timestamps and read-only recall', () => {
     );
 
     const paired = createReplyStreamSanitizer();
-    expect(paired.push('<summary>展开</summary>') + paired.flush()).toBe('<summary>展开</summary>');
+    const pairedRaw = '<summary>展开</summary>';
+    expect(paired.push(pairedRaw) + paired.flush()).toBe(sanitizeReplyText(pairedRaw));
 
     for (const plain of ['<div data-dsml="1">hello</div>', '我们可以用 < b 说明 dsml > 这个词']) {
       const safe = createReplyStreamSanitizer();
       expect(safe.push(plain.slice(0, 9)) + safe.push(plain.slice(9)) + safe.flush()).toBe(plain);
+    }
+  });
+
+  it('keeps streamed sanitization byte-identical to final sanitizeReplyText across edge cases', () => {
+    const cases: Array<[string, string]> = [
+      ['第一段\n  \n第二段', '第一段\n\n第二段'],
+      ['第一段\n\t\n第二段', '第一段\n\n第二段'],
+      ['第一段\r\n  \r\n第二段', '第一段\r\n  \r\n第二段'],
+      ['开头\n  [2026-12-17 10:00] 事件', '开头\n  事件'],
+      ['开头\n  [2026-12-17 10:00]  [2026-12-17 11:00] 事件', '开头\n  事件'],
+      ['今天是 [2026-12-17]。', '今天是 [2026-12-17]。'],
+      ['[2026-12-17] 事件', '事件'],
+      ['事件 [2026-12-17 10:00]\n下一行', '事件 下一行'],
+      ['事件 [2026-12-17 10:00]\n  \n下一行', '事件 下一行'],
+      ['a <summary>b</summary>', 'a <summary>b'],
+    ];
+    for (const [raw, expected] of cases) {
+      expect(sanitizeReplyText(raw)).toBe(expected);
+      const whole = createReplyStreamSanitizer();
+      expect(whole.push(raw) + whole.flush()).toBe(expected);
+      const charByChar = createReplyStreamSanitizer();
+      let streamed = '';
+      for (const ch of raw) streamed += charByChar.push(ch);
+      streamed += charByChar.flush();
+      expect(streamed).toBe(expected);
     }
   });
 
