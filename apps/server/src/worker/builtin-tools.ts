@@ -792,11 +792,49 @@ export function createBuiltinWorkerTools(
     }
   };
 
+  const findPublishedDeliverableBySource = (relNoSlash: string): WorkerDeliverable | undefined => {
+    const sourceTag = `worker_source_path:${relNoSlash}`;
+    const rows = ctx.db
+      .prepare(
+        `SELECT id, title, artifact_kind, mime_type, tags_json
+         FROM library_items
+         WHERE source_run_id = ? AND deleted_at IS NULL
+         ORDER BY created_at ASC`,
+      )
+      .all(spec.runId) as Array<{
+      id: string;
+      title: string;
+      artifact_kind: string;
+      mime_type: string;
+      tags_json: string;
+    }>;
+    for (const row of rows) {
+      try {
+        const tags = JSON.parse(row.tags_json) as unknown;
+        if (!Array.isArray(tags) || !tags.includes(sourceTag)) continue;
+        const kind = row.artifact_kind;
+        const artifactKind: WorkerDeliverable['artifactKind'] =
+          kind === 'markdown' || kind === 'html_preview' || kind === 'file' ? kind : 'file';
+        return {
+          path: relNoSlash,
+          title: row.title,
+          artifactKind,
+          mimeType: row.mime_type,
+          bytes: 0,
+          libraryItemId: row.id,
+        };
+      } catch {
+        // Ignore malformed legacy tags and keep scanning.
+      }
+    }
+    return undefined;
+  };
+
   /**
-   * Keeps a Collection item in sync when a file that was already published (or lives
-   * under /library/) is changed by edit/apply_patch. publishLibraryItem upserts by
-   * (runId, sourcePath), so the same card is updated in place instead of forcing the
-   * model to rewrite the whole file just to refresh the Collection.
+   * Keeps a Collection item in sync when a file that was already published in this run
+   * (including a prior repair attempt) is changed by edit/apply_patch. publishLibraryItem
+   * upserts by (runId, sourcePath), so the same card is updated in place instead of forcing
+   * the model to rewrite the whole file just to refresh the Collection.
    */
   const republishPublishedDeliverable = (input: {
     readonly relPosix: string;
@@ -811,8 +849,8 @@ export function createBuiltinWorkerTools(
     );
     const existing = existingIndex >= 0 ? state.deliverables[existingIndex] : undefined;
     if (existing?.boardId || existing?.isBoard) return undefined;
-    const isLibraryPath = normalized.startsWith('/library/');
-    if (!existing?.libraryItemId && !isLibraryPath) return undefined;
+    const prior = existing?.libraryItemId ? existing : findPublishedDeliverableBySource(relNoSlash);
+    if (!prior?.libraryItemId) return undefined;
     if (!existsSync(input.absPath) || !statSync(input.absPath).isFile()) return undefined;
     const content = input.content ?? readFileSync(input.absPath, 'utf8');
     const bytes = Buffer.from(content, 'utf8');
@@ -823,8 +861,7 @@ export function createBuiltinWorkerTools(
         ? 'markdown'
         : 'file';
     const title =
-      existing?.title ??
-      derivePublishedCollectionTitle(relNoSlash, content, undefined, artifactKind);
+      prior.title ?? derivePublishedCollectionTitle(relNoSlash, content, undefined, artifactKind);
     const pub = ctx.deskBridge.publishLibraryItem({
       runId: spec.runId,
       title,

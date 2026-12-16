@@ -981,6 +981,96 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     }
   });
 
+  it('republishes a previously published file from a fresh repair-attempt tool session', async () => {
+    const h = setupWorkerHarness();
+    try {
+      const bridge = createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined);
+      const spec = {
+        runId: h.runId,
+        threadId: 'thread_main',
+        traceId: 'tr_repair_republish',
+        title: 'Repair Republish Test',
+        intent: 'Edit a previously published document during a repair attempt',
+        mode: 'react' as const,
+        adapter: 'builtin' as const,
+        acceptanceCriteria: [],
+        workspaceSubdir: `tasks/${h.runId}`,
+        maxRounds: 4,
+        maxCostUsd: 1.0,
+        timeoutMs: 60_000,
+        inputRefs: [],
+      };
+      type Exec = (input: unknown) => Promise<unknown>;
+      const first = createBuiltinWorkerTools(spec, {
+        db: h.db,
+        dataDir: h.dir,
+        gateway: h.gateway,
+        approvalGate: h.approvalGate,
+        abortSignal: new AbortController().signal,
+        drainSteers: () => [],
+        deskBridge: bridge,
+      });
+      const wOut = (await (first.tools.write!.execute as Exec)({
+        path: 'repair-notes.md',
+        content: '# 修复稿\n\n第一版。',
+        artifact_title: '修复稿.md',
+        publish_to_collection: true,
+      })) as { ok: boolean; published_library_item_id?: string };
+      expect(wOut.ok).toBe(true);
+      const publishedId = wOut.published_library_item_id ?? '';
+      expect(publishedId).toBeTruthy();
+      const firstRow = h.db
+        .prepare('SELECT tags_json FROM library_items WHERE id = ?')
+        .get(publishedId) as { tags_json: string };
+      expect(JSON.parse(firstRow.tags_json)).toContain(
+        `worker_source_path:tasks/${h.runId}/repair-notes.md`,
+      );
+
+      // A repair attempt builds a fresh tool session with empty in-memory deliverables, but the
+      // already-published Collection item from the same run must still update in place.
+      const publishedIds: string[] = [];
+      const second = createBuiltinWorkerTools(spec, {
+        db: h.db,
+        dataDir: h.dir,
+        gateway: h.gateway,
+        approvalGate: h.approvalGate,
+        abortSignal: new AbortController().signal,
+        drainSteers: () => [],
+        deskBridge: {
+          ...bridge,
+          publishLibraryItem: (input) => {
+            const res = bridge.publishLibraryItem(input);
+            publishedIds.push(res.libraryItemId);
+            return res;
+          },
+        },
+      });
+      const readOut = (await (second.tools.read!.execute as Exec)({
+        path: 'repair-notes.md',
+      })) as { ok: boolean };
+      expect(readOut.ok).toBe(true);
+      const editOut = (await (second.tools.edit!.execute as Exec)({
+        path: 'repair-notes.md',
+        hunks: [{ target: '第一版。', replacement: '第二版，已按意见修订。' }],
+      })) as { ok: boolean; published_library_item_id?: string };
+      expect(editOut.ok).toBe(true);
+      expect(editOut.published_library_item_id).toBe(publishedId);
+      expect(publishedIds).toEqual([publishedId]);
+      const rows = h.db
+        .prepare(
+          'SELECT id, title, bytes FROM library_items WHERE source_run_id = ? AND deleted_at IS NULL',
+        )
+        .all(h.runId) as Array<{ id: string; title: string; bytes: number }>;
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.id).toBe(publishedId);
+      expect(rows[0]?.title).toBe('修复稿');
+      const repairedContent = '# 修复稿\n\n第二版，已按意见修订。';
+      expect(rows[0]?.bytes).toBe(Buffer.byteLength(repairedContent, 'utf8'));
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it('reuses one board and keeps one app deliverable when an interactive app run executes twice', async () => {
     const appHtml = validAppHtml('静心清单');
     const capture: unknown[] = [];

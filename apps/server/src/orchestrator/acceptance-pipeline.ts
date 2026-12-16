@@ -1043,6 +1043,36 @@ function resolveHandoffId(db: DatabaseSync, runId: string): string {
   return `hnd_${sha256Hex(runId).slice(0, 24)}`;
 }
 
+function maxVerificationDecisionSeqForTree(db: DatabaseSync, runId: string): number {
+  const row = db
+    .prepare(
+      `WITH RECURSIVE run_tree(id) AS (
+         SELECT ?
+         UNION ALL
+         SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
+       )
+       SELECT MAX(rowid) AS max_seq FROM verification_decisions
+       WHERE run_id IN (SELECT id FROM run_tree)
+          OR verifier_run_id IN (SELECT id FROM run_tree)`,
+    )
+    .get(runId) as { max_seq: number | null } | undefined;
+  return Number(row?.max_seq ?? 0);
+}
+
+function maxRunRowSeqForTree(db: DatabaseSync, runId: string): number {
+  const row = db
+    .prepare(
+      `WITH RECURSIVE run_tree(id) AS (
+         SELECT ?
+         UNION ALL
+         SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
+       )
+       SELECT MAX(rowid) AS max_seq FROM runs WHERE id IN (SELECT id FROM run_tree)`,
+    )
+    .get(runId) as { max_seq: number | null } | undefined;
+  return Number(row?.max_seq ?? 0);
+}
+
 function nextVerificationId(): string {
   return `ver_${randomUUID()}`;
 }
@@ -3719,6 +3749,8 @@ async function runCoordinatorAcceptance(
   res: WorkerRunResult,
   brief: BriefJson,
   roundsDelta: number,
+  initialRepairCutoffSeq = 0,
+  initialRepairRunCutoffSeq = 0,
 ): Promise<RunAcceptancePipelineResult> {
   const { db, dataDir, store, run } = input;
   let routeDecision = loadRouteDecision(run, input.criteria);
@@ -3755,6 +3787,16 @@ async function runCoordinatorAcceptance(
         const retryRes = await input.executeAttempt({ idempotencyKey: retryReservation.key });
         effectiveRounds += 1;
         if (retryRes.status === 'completed') {
+          // A worker-failure retry invalidates every verifier decision/run from before it; a
+          // recursive acceptance pass must not reset the freshness cutoffs to zero.
+          const retryDecisionCutoff = Math.max(
+            initialRepairCutoffSeq,
+            maxVerificationDecisionSeqForTree(db, run.id),
+          );
+          const retryRunCutoff = Math.max(
+            initialRepairRunCutoffSeq,
+            maxRunRowSeqForTree(db, run.id),
+          );
           return runCoordinatorAcceptance(
             { ...input, res: retryRes },
             handoffId,
@@ -3763,6 +3805,8 @@ async function runCoordinatorAcceptance(
             retryRes,
             brief,
             effectiveRounds,
+            retryDecisionCutoff,
+            retryRunCutoff,
           );
         }
         effectiveRes = retryRes;
@@ -3893,6 +3937,7 @@ async function runCoordinatorAcceptance(
     verifier_run_id: string | null;
     created_at: string;
     row_seq: number;
+    verifier_run_seq: number;
   };
   const parseJsonStringArray = (raw: string | null | undefined): string[] => {
     if (!raw) return [];
@@ -3915,13 +3960,15 @@ async function runCoordinatorAcceptance(
            UNION ALL
            SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
          )
-         SELECT verification_id, run_id, handoff_id, verdict, reasons_json, evidence_refs_json,
-                required_changes_json, checked_at, verifier_profile, verifier_run_id, created_at,
-                rowid AS row_seq
-         FROM verification_decisions
-         WHERE run_id IN (SELECT id FROM run_tree)
-            OR verifier_run_id IN (SELECT id FROM run_tree)
-         ORDER BY created_at DESC, rowid DESC LIMIT 256`,
+         SELECT vd.verification_id, vd.run_id, vd.handoff_id, vd.verdict, vd.reasons_json,
+                vd.evidence_refs_json, vd.required_changes_json, vd.checked_at, vd.verifier_profile,
+                vd.verifier_run_id, vd.created_at, vd.rowid AS row_seq,
+                COALESCE(vr.rowid, 0) AS verifier_run_seq
+         FROM verification_decisions vd
+         LEFT JOIN runs vr ON vr.id = vd.verifier_run_id
+         WHERE vd.run_id IN (SELECT id FROM run_tree)
+            OR vd.verifier_run_id IN (SELECT id FROM run_tree)
+         ORDER BY vd.created_at DESC, vd.rowid DESC LIMIT 256`,
       )
       .all(run.id) as CoordinatorVerificationRow[];
     const seenSubjects = new Set<string>();
@@ -3933,21 +3980,8 @@ async function runCoordinatorAcceptance(
     }
     return latest;
   };
-  const maxVerificationDecisionSeq = (): number => {
-    const row = db
-      .prepare(
-        `WITH RECURSIVE run_tree(id) AS (
-           SELECT ?
-           UNION ALL
-           SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
-         )
-         SELECT MAX(rowid) AS max_seq FROM verification_decisions
-         WHERE run_id IN (SELECT id FROM run_tree)
-            OR verifier_run_id IN (SELECT id FROM run_tree)`,
-      )
-      .get(run.id) as { max_seq: number | null } | undefined;
-    return Number(row?.max_seq ?? 0);
-  };
+  const maxVerificationDecisionSeq = (): number => maxVerificationDecisionSeqForTree(db, run.id);
+  const maxRunRowSeq = (): number => maxRunRowSeqForTree(db, run.id);
   const verificationRowToDecision = (row: CoordinatorVerificationRow): VerificationDecision => ({
     verification_id: row.verification_id,
     run_id: row.run_id,
@@ -4071,9 +4105,12 @@ async function runCoordinatorAcceptance(
   let unresolved: string[] = [];
   let failureInternalCode: string | undefined = childFailureCode;
   let taskStateNow = getOrCreateTaskState(db, run.id);
-  // Any coordinator repair invalidates verifier decisions created at or before the repair
-  // completed; a passing decision must be strictly newer than the last repair generation.
-  let coordinatorRepairCutoffSeq = 0;
+  // Any coordinator repair/retry invalidates verifier decisions created at or before it
+  // completed; a passing decision must be strictly newer than the last repair generation and
+  // must come from a verifier run created after that repair settled (a pre-repair verifier
+  // child that finishes late must not satisfy).
+  let coordinatorRepairCutoffSeq = initialRepairCutoffSeq;
+  let coordinatorRepairRunCutoffSeq = initialRepairRunCutoffSeq;
 
   if (childFailure === 'verifier_unavailable') {
     status = 'blocked_needs_user';
@@ -4240,9 +4277,14 @@ async function runCoordinatorAcceptance(
             input.adapterKind === 'builtin' ? costDelta : Math.max(costDelta, costCap);
           taskStateNow = settleRepairCost(db, run.id, charged);
         }
-        // Capture the cutoff after the repair attempt settles: passes that existed before (or
-        // arrived concurrently with) the repair verified the old artifact and are stale.
-        coordinatorRepairCutoffSeq = maxVerificationDecisionSeq();
+        // Capture both cutoffs after the repair attempt settles: passes that existed before (or
+        // arrived concurrently with) the repair verified the old artifact and are stale, and a
+        // pre-repair verifier child finishing later is stale by its run creation sequence.
+        coordinatorRepairCutoffSeq = Math.max(
+          coordinatorRepairCutoffSeq,
+          maxVerificationDecisionSeq(),
+        );
+        coordinatorRepairRunCutoffSeq = Math.max(coordinatorRepairRunCutoffSeq, maxRunRowSeq());
         roundsDelta += 1;
         return { reserved: true as const, repairRes };
       });
@@ -4397,9 +4439,11 @@ async function runCoordinatorAcceptance(
       allEvidence = evidenceFromInspection(coordinatorInspection.acceptance_evidence, allEvidence);
       verificationRows = loadLatestVerificationRows();
       appendLatestVerifierEvidence();
-      const freshVerificationRows = verificationRows.filter(
-        (row) => row.row_seq > coordinatorRepairCutoffSeq,
-      );
+      const isFreshVerificationRow = (row: CoordinatorVerificationRow): boolean =>
+        row.row_seq > coordinatorRepairCutoffSeq &&
+        (coordinatorRepairRunCutoffSeq === 0 ||
+          row.verifier_run_seq > coordinatorRepairRunCutoffSeq);
+      const freshVerificationRows = verificationRows.filter(isFreshVerificationRow);
       const latestFreshCoordinatorRow = freshVerificationRows.find((row) => row.run_id === run.id);
       let latestCoordinatorRow = verificationRows.find((row) => row.run_id === run.id);
       const latestCoordinatorDecision = latestCoordinatorRow
@@ -4611,7 +4655,10 @@ async function runCoordinatorAcceptance(
       verificationRows = loadLatestVerificationRows();
       appendLatestVerifierEvidence();
       const freshFinalRows = verificationRows.filter(
-        (row) => row.row_seq > coordinatorRepairCutoffSeq,
+        (row) =>
+          row.row_seq > coordinatorRepairCutoffSeq &&
+          (coordinatorRepairRunCutoffSeq === 0 ||
+            row.verifier_run_seq > coordinatorRepairRunCutoffSeq),
       );
       const latestFreshCoordinatorRow = freshFinalRows.find((row) => row.run_id === run.id);
       const anyFailedVerifier = verificationRows.some(hasFailedVerifierVerdict);

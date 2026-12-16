@@ -547,7 +547,7 @@ const COMPACTED_HISTORICAL_TOOL_FIELD_CHARS = 1_200;
 function compactHistoricalToolInputValue(value: unknown): unknown {
   if (typeof value === 'string') {
     if (value.length <= COMPACTED_HISTORICAL_TOOL_FIELD_CHARS) return value;
-    return `[omitted ${value.length} chars from prior tool-call history; the tool result below confirms it was saved/processed; use read or the workspace tools if you need the full content again]`;
+    return `[omitted ${value.length} chars from prior tool-call history; use read or the workspace tools if you need the full content again]`;
   }
   if (Array.isArray(value)) {
     return value.map((entry) => compactHistoricalToolInputValue(entry));
