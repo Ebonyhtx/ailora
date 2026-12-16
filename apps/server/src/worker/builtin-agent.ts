@@ -341,7 +341,7 @@ export function ensureCollectionDeliverablePublished(
         ? normalized.slice(workspacePrefix.length)
         : normalized;
     })
-    .filter((p) => !/\/result\.md$/i.test(p))
+    .filter((p) => !/(?:^|\/)result\.md$/i.test(p))
     .filter((p) => allowAnyDocFile || /\.(?:md|pdf|docx|xlsx|pptx|csv)$/i.test(p))
     .map((p) => ({
       relPosix: p,

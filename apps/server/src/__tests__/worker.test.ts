@@ -1108,16 +1108,31 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       expect(writeOut.ok).toBe(true);
       // Simulate the end-of-attempt auto-publish path; writtenPaths holds the leading-slash
       // workspace-relative path returned by resolveWorkerFile.
-      expect([...first.state.writtenPaths]).toContain(`/tasks/${h.runId}/auto-notes.md`);
+      const canonicalPath = `tasks/${h.runId}/auto-notes.md`;
+      expect([...first.state.writtenPaths]).toContain(`/${canonicalPath}`);
+      // A same-session deliverable already keyed by the canonical path must be replaced in
+      // place, never duplicated under a differently normalized path.
+      first.state.deliverables.push({
+        path: canonicalPath,
+        title: 'auto-notes.md',
+        artifactKind: 'markdown',
+        mimeType: 'text/markdown',
+        bytes: 0,
+      });
       ensureCollectionDeliverablePublished(spec, ctx, first.state);
-      const published = first.state.deliverables.find((d) => Boolean(d.libraryItemId));
+      expect(first.state.deliverables).toHaveLength(1);
+      const published = first.state.deliverables[0];
+      expect(published?.path).toBe(canonicalPath);
       const publishedId = published?.libraryItemId ?? '';
       expect(publishedId).toBeTruthy();
+      // Auto-publishing again once the Collection item exists is a no-op.
+      ensureCollectionDeliverablePublished(spec, ctx, first.state);
+      expect(first.state.deliverables).toHaveLength(1);
       const row = h.db
         .prepare('SELECT tags_json FROM library_items WHERE id = ?')
         .get(publishedId) as { tags_json: string };
       const tagged = JSON.parse(row.tags_json) as string[];
-      expect(tagged).toContain(`worker_source_path:tasks/${h.runId}/auto-notes.md`);
+      expect(tagged).toContain(`worker_source_path:${canonicalPath}`);
 
       // Older auto-published rows may still carry a leading-slash source tag; the repair
       // lookup must normalize both sides and still update that same Collection item.
@@ -1580,6 +1595,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       writeFileSync(join(workspace, 'essay.md'), '# 茶烟\n\n一盏淡茶。', 'utf8');
       writeFileSync(join(workspace, 'deck.html'), '<html><body>deck</body></html>', 'utf8');
       writeFileSync(join(workspace, 'data.csv'), 'day,water\n1,8', 'utf8');
+      writeFileSync(join(workspace, 'RESULT.md'), '# 内部记录\n\n不该自动发布。', 'utf8');
 
       const state = {
         deliverables: [] as Array<{
@@ -1590,7 +1606,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           bytes: number;
           libraryItemId?: string;
         }>,
-        writtenPaths: new Set(['essay.md', 'deck.html', 'data.csv']),
+        writtenPaths: new Set(['essay.md', 'deck.html', 'data.csv', `/tasks/${h.runId}/RESULT.md`]),
       };
 
       ensureCollectionDeliverablePublished(
