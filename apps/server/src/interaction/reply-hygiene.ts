@@ -43,8 +43,118 @@ export function normalizeReplyWhitespace(text: string): string {
   return text.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n');
 }
 
+const DSML_STREAM_RE = /<\/?(?:antml:)?DSML\b|<[|｜]{1,4}\s*DSML\b|(?:[|｜]{2}\s*DSML\b)/i;
+const RAW_SPECIAL_STREAM_RE = /<[|｜][^<>\n]{0,80}[|｜]>/;
+const RAW_SPECIAL_STREAM_RE_GLOBAL = /<[|｜][^<>\n]{0,80}[|｜]>/g;
+
+function isPotentialControlPrefix(suffix: string): boolean {
+  if (!suffix) return false;
+  if (suffix[0] === '<') {
+    if (suffix.length >= 2 && (suffix[1] === '|' || suffix[1] === '｜')) {
+      const afterOpeningPipe = suffix.slice(2);
+      return afterOpeningPipe.length <= 81 && !/[<>\n]/.test(afterOpeningPipe);
+    }
+    let rest = suffix.slice(1);
+    if (rest.startsWith('/')) rest = rest.slice(1);
+    const lower = rest.toLowerCase();
+    if ('antml:dsml'.startsWith(lower) || 'dsml'.startsWith(lower)) return true;
+    const pipeMatch = /^[|｜]{1,4}/.exec(rest);
+    if (pipeMatch) {
+      const afterPipes = rest.slice(pipeMatch[0].length);
+      let index = 0;
+      while (index < afterPipes.length && /\s/.test(afterPipes[index]!)) index += 1;
+      const tail = afterPipes.slice(index).toLowerCase();
+      return 'dsml'.startsWith(tail);
+    }
+    return false;
+  }
+  if (suffix[0] === '|' || suffix[0] === '｜') {
+    if (!/^[|｜]{2}/.test(suffix)) return suffix.length === 1;
+    const afterPipes = suffix.slice(2);
+    let index = 0;
+    while (index < afterPipes.length && /\s/.test(afterPipes[index]!)) index += 1;
+    const tail = afterPipes.slice(index).toLowerCase();
+    return 'dsml'.startsWith(tail);
+  }
+  return false;
+}
+
 /**
- * Streaming guard for provider control markup. Ordered `pendingTail` keeps multiple
+ * Streaming detector for unwrapped DSML markers and raw special tokens. A DSML marker
+ * truncates everything from its start (including when wrapped inside malformed tags), while
+ * `<|...|>` tokens are removed in place. Potential prefixes are held until disambiguated.
+ */
+class ControlMarkupGuard {
+  private buffer = '';
+  private suppressed = false;
+
+  push(text: string): string {
+    if (this.suppressed) return '';
+    if (!text) return '';
+    this.buffer += text;
+    return this.drain(false);
+  }
+
+  flush(): string {
+    if (this.suppressed) {
+      this.buffer = '';
+      return '';
+    }
+    const out = this.drain(true);
+    const rest = this.buffer;
+    this.buffer = '';
+    return out + rest;
+  }
+
+  private drain(final: boolean): string {
+    let out = '';
+    while (this.buffer.length > 0) {
+      const dsml = DSML_STREAM_RE.exec(this.buffer);
+      let dsmlIndex = dsml?.index ?? -1;
+      if (dsml && dsmlIndex >= 0) {
+        const matchEnd = dsmlIndex + dsml[0].length;
+        if (!final && matchEnd === this.buffer.length) {
+          // Word-boundary at end-of-buffer might be invalidated by a following word char;
+          // hold from this point via the potential-suffix path below.
+          dsmlIndex = -1;
+        }
+      }
+      if (dsmlIndex >= 0) {
+        const prefix = this.buffer.slice(0, dsmlIndex).replace(RAW_SPECIAL_STREAM_RE_GLOBAL, '');
+        this.buffer = '';
+        this.suppressed = true;
+        return out + prefix;
+      }
+      const raw = RAW_SPECIAL_STREAM_RE.exec(this.buffer);
+      if (raw && raw.index !== undefined) {
+        out += this.buffer.slice(0, raw.index);
+        this.buffer = this.buffer.slice(raw.index + raw[0].length);
+        continue;
+      }
+      let holdIndex = -1;
+      for (let index = 0; index < this.buffer.length; index += 1) {
+        const ch = this.buffer[index]!;
+        if (ch !== '<' && ch !== '|' && ch !== '｜') continue;
+        if (isPotentialControlPrefix(this.buffer.slice(index))) {
+          holdIndex = index;
+          break;
+        }
+      }
+      if (holdIndex < 0) {
+        out += this.buffer;
+        this.buffer = '';
+        return out;
+      }
+      if (holdIndex > 0) out += this.buffer.slice(0, holdIndex);
+      this.buffer = this.buffer.slice(holdIndex);
+      return out;
+    }
+    return out;
+  }
+}
+
+/**
+ * Streaming guard for provider control markup. Ordered `pendingHead` keeps multiple
  * `<summary>` tags and intervening whitespace byte-identical until following content arrives;
  * a trailing summary tail at flush is dropped like `stripModelControlMarkup`.
  */
@@ -212,11 +322,12 @@ export class ReplyStreamSanitizer {
   private outputPendingWhitespace = '';
   private emittedOutput = false;
   private readonly markFilter = new ModelMarkupStreamFilter();
+  private readonly controlGuard = new ControlMarkupGuard();
 
   push(chunk: string): string {
     const filtered = this.markFilter.push(chunk);
     if (!filtered) return '';
-    return this.normalizeOutput(this.pushTimestamp(filtered));
+    return this.normalizeOutput(this.controlGuard.push(this.pushTimestamp(filtered)));
   }
 
   private pushTimestamp(text: string): string {
@@ -256,7 +367,7 @@ export class ReplyStreamSanitizer {
         continue;
       }
       if (this.mode === 'after-line-ts') {
-        if (ch === ' ' || ch === '\t' || ch === '\r') continue;
+        if (/\s/.test(ch) && ch !== '\n') continue;
         if (ch === '\n') {
           out += '\n';
           this.mode = 'line-start';
@@ -279,7 +390,7 @@ export class ReplyStreamSanitizer {
           this.lineIndent = '';
           continue;
         }
-        if (ch === ' ' || ch === '\t' || ch === '\r') {
+        if (/\s/.test(ch) && ch !== '\n') {
           this.lineIndent += ch;
           continue;
         }
@@ -372,7 +483,8 @@ export class ReplyStreamSanitizer {
     this.mode = 'line-start';
     this.candidateKind = 'line';
     this.inlineConsumedNewline = false;
-    const out = this.normalizeOutput(raw);
+    const guarded = this.controlGuard.push(raw) + this.controlGuard.flush();
+    const out = this.normalizeOutput(guarded);
     this.outputPendingWhitespace = '';
     this.emittedOutput = false;
     return out;

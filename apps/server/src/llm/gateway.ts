@@ -1662,7 +1662,14 @@ export class ModelGateway {
             activeResult.totalUsage,
             activeResult.steps,
           ]);
-          const text = stripModelControlMarkup(sanitizeModelText(rawFinalText, allowReplacement));
+          const sanitizedFinalText = sanitizeModelText(rawFinalText, allowReplacement);
+          // Structured direct-turn responses are one raw JSON envelope; content-level markup
+          // hygiene runs after parsing on `reply_text` in interaction/reply-hygiene so control
+          // markers inside the JSON string never corrupt the envelope before validation.
+          const text =
+            req.outputSchema !== undefined
+              ? sanitizedFinalText
+              : stripModelControlMarkup(sanitizedFinalText);
           const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
           const tokens = normalizeUsage(usage);
           const usageRecord = this.recordStepUsages({

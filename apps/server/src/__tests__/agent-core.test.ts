@@ -1554,6 +1554,13 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         expected: 'a <summary>b</summary> <summary>c',
         chunked: true,
       },
+      {
+        replyText: '已经做好。｜｜DSML｜｜ parameter name="x">["a"]',
+        expected: '已经做好。',
+        chunked: true,
+      },
+      { replyText: 'a <foo <|x|> b', expected: 'a <foo  b', chunked: true },
+      { replyText: '\u3000[2026-12-17] 事件', expected: '事件', chunked: true },
       { replyText: 'a <summary>b</summary>', expected: 'a <summary>b', chunked: true },
     ];
     for (const testCase of cases) {

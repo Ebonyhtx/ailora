@@ -104,6 +104,13 @@ describe('interaction message timestamps and read-only recall', () => {
       ['x [2026-12-17 10:00][2026-12-17 11:00] y', 'x y'],
       ['[[2026-12-17 10:00] y', '[y'],
       ['a\n  [2026-12-17 10:00]\n  \t<div>', 'a\n\n  \t<div>'],
+      ['\u3000[2026-12-17] 事件', '事件'],
+      ['a\n[2026-12-17 10:00]\u3000x', 'a\nx'],
+      ['x [2026-12-17 10:00]\u3000[2026-12-17 11:00]\u3000y', 'x y'],
+      ['已经做好。｜｜DSML｜｜ parameter name="x">["a"]', '已经做好。'],
+      ['a < b ｜｜DSML｜｜ y', 'a < b'],
+      ['a <foo <｜｜DSML｜｜x> b', 'a <foo'],
+      ['a <foo <|x|> b', 'a <foo  b'],
       ['a <summary>b</summary>', 'a <summary>b'],
       ['a <summary>b</summary> <summary>c</summary>', 'a <summary>b</summary> <summary>c'],
       [
