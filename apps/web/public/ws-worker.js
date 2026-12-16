@@ -149,8 +149,14 @@ self.onconnect = (event) => {
   port.onmessage = (msg) => {
     const data = msg.data || {};
     if (data.type === 'connect') {
-      if (typeof data.sinceSeq === 'number' && data.sinceSeq > currentSinceSeq) {
-        currentSinceSeq = data.sinceSeq;
+      if (typeof data.sinceSeq === 'number') {
+        if (data.sinceSeq > currentSinceSeq) {
+          currentSinceSeq = data.sinceSeq;
+        } else if (data.sinceSeq < currentSinceSeq) {
+          // A newly attached tab is behind the shared socket's cursor; ask it to replay the
+          // missed event_log range so its SyncCursorTracker does not stall on the next live seq.
+          port.postMessage({ type: 'gap_hint', sinceSeq: data.sinceSeq });
+        }
       }
       desiredConnected = true;
       void openConnection();

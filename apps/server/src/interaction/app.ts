@@ -57,6 +57,8 @@ import {
   ProvidersConfigV2Schema,
   ReasoningEffortSchema,
   TierCatalogSchema,
+  inferModelCapabilities,
+  synthesizeStudioFromCatalog,
   type ModelGateway,
 } from '../llm/index.js';
 import {
@@ -6029,6 +6031,12 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     }
 
     const baseUrl = body.base_url?.trim() ? body.base_url.trim() : undefined;
+    const inferred = inferModelCapabilities({
+      provider: body.provider,
+      modelId: body.model_id.trim(),
+      ...(baseUrl ? { baseUrl } : {}),
+      ...(body.api_protocol !== undefined ? { apiProtocol: body.api_protocol } : {}),
+    });
     const candidate = {
       provider: body.provider,
       modelId: body.model_id.trim(),
@@ -6037,6 +6045,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       ...(body.allow_private_host ? { allowPrivateHost: true } : {}),
       ...(body.api_protocol !== undefined ? { apiProtocol: body.api_protocol } : {}),
       ...(body.reasoning_effort !== undefined ? { reasoningEffort: body.reasoning_effort } : {}),
+      contextWindow: inferred.contextWindow,
+      maxOutputTokens: inferred.maxOutputTokens,
+      capabilities: inferred.capabilities,
       // Leave custom overrides empty so runtime/UI use the live catalog (effective dates and
       // peak-hour windows) instead of freezing a snapshot as a custom override.
       inputCostPer1M: 0,
@@ -6048,12 +6059,15 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       fast_cheap: [candidate],
       deep: [candidate],
     };
-    const saved = await deps.gateway.updateCatalog(nextCatalog);
+    // Keep the editable studio profiles in sync with the onboarding quick-setup choice,
+    // including inferred model metadata (context window / output budget / capabilities) so
+    // readiness checks and worker runs use the selected model instead of stale Day-0 defaults.
+    const saved = await deps.gateway.updateStudioConfig(synthesizeStudioFromCatalog(nextCatalog));
     return c.json({
       ok: true,
       ...deps.gateway.getVaultStatus(),
-      catalog: saved,
-      studio: deps.gateway.getStudioConfig(),
+      catalog: saved.catalog,
+      studio: saved.studio,
     });
   });
 

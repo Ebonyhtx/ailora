@@ -693,7 +693,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         body: JSON.stringify({
           provider: 'openai_compatible',
           api_key: 'sk-quick-setup-sealed-secret',
-          model_id: 'deepseek-chat',
+          model_id: 'deepseek-v4.1-flash-1214',
           base_url: 'https://api.deepseek.com/v1',
         }),
       });
@@ -705,6 +705,17 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
           balanced: Array<{ inputCostPer1M?: number; outputCostPer1M?: number }>;
           deep: Array<{ inputCostPer1M?: number; outputCostPer1M?: number }>;
         };
+        studio?: {
+          defaultProfileId?: string | null;
+          profiles?: Array<{
+            id?: string;
+            provider?: string;
+            modelId?: string;
+            credentialHandle?: string;
+            contextWindow?: number;
+            maxOutputTokens?: number;
+          }>;
+        };
       };
       // Quick-setup must not freeze catalog prices into custom overrides; leave 0 so the live
       // catalog (effective dates and peak-time windows) remains the pricing authority.
@@ -712,6 +723,22 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(quickJson.catalog.balanced[0]?.outputCostPer1M).toBe(0);
       expect(quickJson.catalog.deep[0]?.inputCostPer1M).toBe(0);
       expect(quickJson.catalog.deep[0]?.outputCostPer1M).toBe(0);
+
+      // Onboarding quick-setup must replace synthesized Day-0 studio profiles so readiness and
+      // worker runs use the selected model/credential instead of stale default profiles.
+      const quickProfile = quickJson.studio?.profiles?.find(
+        (p) => p.id === quickJson.studio?.defaultProfileId,
+      );
+      expect(quickProfile?.provider).toBe('openai_compatible');
+      expect(quickProfile?.modelId).toBe('deepseek-v4.1-flash-1214');
+      expect(quickProfile?.credentialHandle).toBe('cred://custom');
+      expect(quickProfile?.contextWindow).toBe(1_000_000);
+      expect(quickProfile?.maxOutputTokens).toBe(384_000);
+      const configRes = await ctx.app.request('/api/models/config', { headers: ctx.headers });
+      const configJson = (await configRes.json()) as {
+        studio?: { defaultProfileId?: string | null; profiles?: Array<{ id?: string }> };
+      };
+      expect(configJson.studio?.defaultProfileId).toBe(quickProfile?.id);
 
       const testRes = await ctx.app.request('/api/models/test', {
         method: 'POST',

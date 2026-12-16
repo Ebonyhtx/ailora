@@ -33,6 +33,8 @@ export class AiloraWsMultiplexer {
   private directReconnectTimer: number | null = null;
   private directStopped = false;
   private directAttempt = 0;
+  private gapRecovery: Promise<void> | null = null;
+  private gapTargetSeq = 0;
 
   constructor(callbacks: WsMuxCallbacks) {
     this.callbacks = callbacks;
@@ -143,6 +145,10 @@ export class AiloraWsMultiplexer {
       this.callbacks.onCursorExpired();
       return;
     }
+    if (msg.type === 'gap_hint') {
+      void this.recoverGap();
+      return;
+    }
     if (msg.type === 'ws_frame') {
       this.handleWsFrame(msg.frame);
     }
@@ -157,6 +163,10 @@ export class AiloraWsMultiplexer {
       const applied = this.cursor.applyBatch([frame.event]);
       for (const evt of applied.accepted) {
         this.callbacks.onEvent(evt);
+      }
+      if (applied.gapDetected) {
+        this.gapTargetSeq = Math.max(this.gapTargetSeq, frame.event.seq);
+        void this.recoverGap();
       }
       return;
     }
@@ -176,6 +186,63 @@ export class AiloraWsMultiplexer {
       });
       this.callbacks.onStreamUpdate(assembled);
     }
+  }
+
+  /**
+   * Self-heal a cursor gap (e.g. a SharedWorker already opened the socket with a newer cursor
+   * than a freshly mounted tab) by replaying the retained event_log range over HTTP before
+   * resuming live WS frames. Without this a single missed seq would permanently stall UI sync.
+   */
+  private recoverGap(): Promise<void> {
+    if (this.gapRecovery) return this.gapRecovery;
+    this.gapRecovery = (async () => {
+      try {
+        for (let pass = 0; pass < 20; pass += 1) {
+          if (this.directStopped) return;
+          const sinceSeq = this.cursor.currentSeq;
+          const res = await fetch(
+            `/api/sync/events?since_seq=${encodeURIComponent(String(sinceSeq))}`,
+            {
+              credentials: 'include',
+              headers: { 'x-ailora-client': 'web-pwa' },
+            },
+          );
+          if (this.directStopped || !res.ok) return;
+          const payload = (await res.json()) as {
+            items?: unknown;
+            next_seq?: unknown;
+          };
+          if (this.directStopped) return;
+          const items = Array.isArray(payload.items) ? (payload.items as EventLogEntry[]) : [];
+          if (items.length === 0) return;
+          const applied = this.cursor.applyBatch(items);
+          for (const evt of applied.accepted) {
+            this.callbacks.onEvent(evt);
+          }
+          if (applied.gapDetected || this.cursor.currentSeq <= sinceSeq) return;
+          const nextSeq =
+            typeof payload.next_seq === 'number' && Number.isFinite(payload.next_seq)
+              ? payload.next_seq
+              : this.cursor.currentSeq;
+          // `/api/sync/events` caps each page at 200 rows: keep paging while a full page keeps
+          // advancing the cursor (or while a live frame has already advertised a newer target),
+          // and stop once we caught up to both next_seq and the highest observed gap frame.
+          if (
+            items.length < 200 &&
+            this.cursor.currentSeq >= nextSeq &&
+            this.cursor.currentSeq >= this.gapTargetSeq
+          ) {
+            this.gapTargetSeq = 0;
+            return;
+          }
+        }
+      } catch {
+        // The next live WS frame or reconnect hint will retry the HTTP catch-up.
+      }
+    })().finally(() => {
+      this.gapRecovery = null;
+    });
+    return this.gapRecovery;
   }
 
   private async openDirectSocket(): Promise<void> {
