@@ -29,7 +29,7 @@ tests:
             && r.run_kind === 'run' && r.run_intent === '整理三份仓库报告'
             && r.stop_kind === 'stop' && r.ordinary_kind === 'direct';
 
-  - description: '02 Action receipt contract rejects forged/failed claims and malformed output with runtime safe copy'
+  - description: '02 Action receipt contract rejects forged/failed/awaiting/wrong-owner/mismatched claims and malformed output with runtime safe copy'
     vars:
       gate: action_receipt_contract
     assert:
@@ -40,6 +40,9 @@ tests:
           return r.valid_ok === true
             && r.forged_rejected === true
             && r.failed_status_rejected === true
+            && r.awaiting_status_rejected === true
+            && r.wrong_owner_rejected === true
+            && r.claim_kind_mismatch_rejected === true
             && r.malformed_rejected === true
             && r.runtime_confirmation === true
             && r.fallback_safe === true;

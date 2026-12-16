@@ -1130,9 +1130,10 @@ describe('ADR-0041 §7 action receipts & structured direct-turn response', () =>
     expect(ActionReceiptSchema.safeParse({ ...receipt, extra: true }).success).toBe(false);
   });
 
-  it('validates MainTurnResponse and defaults absent action_claims to []', () => {
-    const parsed = MainTurnResponseSchema.parse({ reply_text: '好的。' });
+  it('requires both MainTurnResponse fields for strict provider schemas', () => {
+    const parsed = MainTurnResponseSchema.parse({ action_claims: [], reply_text: '好的。' });
     expect(parsed.action_claims).toEqual([]);
+    expect(MainTurnResponseSchema.safeParse({ reply_text: '好的。' }).success).toBe(false);
     expect(
       MainTurnResponseSchema.safeParse({
         reply_text: '好的。',

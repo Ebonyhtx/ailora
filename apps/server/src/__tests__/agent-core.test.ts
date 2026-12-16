@@ -1,8 +1,9 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { asSchema } from 'ai';
 import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
-import type { ActionReceipt } from '@ailora/protocol';
+import { MainTurnResponseSchema, type ActionReceipt } from '@ailora/protocol';
 import { describe, expect, it } from 'vitest';
 import { ApprovalGate } from '../approval/index.js';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
@@ -65,7 +66,7 @@ function textStream(
   text: string,
   actionClaims: readonly { receipt_id: string; claim_kind: string }[] = [],
 ): StreamChunkList {
-  return rawTextStream(JSON.stringify({ reply_text: text, action_claims: actionClaims }));
+  return rawTextStream(JSON.stringify({ action_claims: actionClaims, reply_text: text }));
 }
 
 function toolCallStream(toolName: string, input: unknown): StreamChunkList {
@@ -970,7 +971,11 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         text: '今天天气怎么样？',
       });
       manual.push({ type: 'text-start', id: 't1' });
-      manual.push({ type: 'text-delta', id: 't1', delta: '{"reply_text":"今天天气' });
+      manual.push({
+        type: 'text-delta',
+        id: 't1',
+        delta: '{"action_claims":[],"reply_text":"今天天气',
+      });
       await waitForCondition(() =>
         frames.some(
           (frame) =>
@@ -1005,6 +1010,74 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM action_receipts').get() as { cnt: number })
           .cnt,
       ).toBe(0);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('emits an OpenAI-strict MainTurnResponse generation schema with both fields required and no defaults', () => {
+    const jsonSchema = asSchema(MainTurnResponseSchema).jsonSchema as {
+      properties?: Record<string, unknown>;
+      required?: string[];
+      default?: unknown;
+    };
+    expect(Object.keys(jsonSchema.properties ?? {})).toEqual(['action_claims', 'reply_text']);
+    expect([...(jsonSchema.required ?? [])].sort()).toEqual(['action_claims', 'reply_text']);
+    expect(JSON.stringify(jsonSchema)).not.toContain('"default"');
+  });
+
+  it('buffers reply-first envelopes so forged claims never leak before validation', async () => {
+    const manual = createManualStream();
+    const ctx = createAgentTestCtx({
+      streams: [],
+      openStream: async (callIndex) => {
+        if (callIndex === 0) return manual.stream;
+        return simulateReadableStream({
+          chunks: rawTextStream(
+            JSON.stringify({
+              action_claims: [],
+              reply_text: '抱歉，我刚才还没有真正记下，请再跟我说一次。',
+            }),
+          ) as never,
+        }) as unknown as ReadableStream;
+      },
+    });
+    const frames: Array<Record<string, unknown>> = [];
+    const originalBroadcast = ctx.wsHub.broadcastFrame.bind(ctx.wsHub);
+    ctx.wsHub.broadcastFrame = (frame) => {
+      frames.push(frame as unknown as Record<string, unknown>);
+      originalBroadcast(frame);
+    };
+    try {
+      const turnPromise = ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '帮我记住我喜欢暖纸色。',
+      });
+      manual.push({ type: 'text-start', id: 't1' });
+      manual.push({
+        type: 'text-delta',
+        id: 't1',
+        delta: '{"reply_text":"已经记下你的偏好了。","action_claims":[{"receipt_id":"rcpt_forged"',
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(frames.filter((frame) => frame['kind'] === 'chat.delta')).toHaveLength(0);
+      manual.push({
+        type: 'text-delta',
+        id: 't1',
+        delta: ',"claim_kind":"preference_updated"}]}',
+      });
+      manual.push({ type: 'text-end', id: 't1' });
+      for (const chunk of finishChunks()) manual.push(chunk);
+      manual.close();
+
+      const outcome = await turnPromise;
+      const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
+      expect(reply.text).toBe('抱歉，我刚才还没有真正记下，请再跟我说一次。');
+      const deltas = frames
+        .filter((frame) => frame['kind'] === 'chat.delta')
+        .map((frame) => String(frame['text'] ?? ''));
+      expect(deltas.join('')).not.toContain('已经记下你的偏好了');
+      expect(ctx.llmCalls()).toBe(2);
     } finally {
       ctx.cleanup();
     }
@@ -1049,7 +1122,7 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       manual.push({
         type: 'text-delta',
         id: 't2',
-        delta: '{"reply_text":"好，以后早上 8 点前不打扰你。"}',
+        delta: '{"action_claims":[],"reply_text":"好，以后早上 8 点前不打扰你。"}',
       });
       await new Promise((resolve) => setTimeout(resolve, 30));
       expect(frames.filter((frame) => frame['kind'] === 'chat.delta')).toHaveLength(0);

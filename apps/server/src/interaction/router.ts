@@ -83,36 +83,71 @@ export interface HandleTurnOutcome {
   readonly streamId?: string | undefined;
 }
 
+type ClaimsFirstPrefixState = 'pending' | 'pure' | 'blocked';
+
+/**
+ * Structurally verifies the streaming envelope prefix before any reply text may be emitted.
+ * Pure-chat streaming is allowed only once the object starts with the closed empty claim list
+ * followed by the reply key: `{"action_claims":[],"reply_text":`. Reply-first, non-empty, or
+ * otherwise non-compliant envelopes fail closed to full buffering.
+ */
+function classifyClaimsFirstPrefix(raw: string): ClaimsFirstPrefixState {
+  const source = raw.trimStart();
+  if (!source) return 'pending';
+  if (!source.startsWith('{')) return 'blocked';
+  let index = 1;
+  const skipWhitespace = () => {
+    while (index < source.length && /\s/.test(source[index]!)) index += 1;
+  };
+  const consumeLiteral = (literal: string): 'ok' | 'partial' | 'mismatch' => {
+    for (let offset = 0; offset < literal.length; offset += 1) {
+      if (index + offset >= source.length) return 'partial';
+      if (source[index + offset] !== literal[offset]) return 'mismatch';
+    }
+    index += literal.length;
+    return 'ok';
+  };
+  for (const token of ['"action_claims"', ':', '[', ']', ',', '"reply_text"', ':']) {
+    skipWhitespace();
+    const result = consumeLiteral(token);
+    if (result === 'partial') return 'pending';
+    if (result === 'mismatch') return 'blocked';
+  }
+  return 'pure';
+}
+
 interface PartialTurnEnvelope {
   readonly replyText: string;
-  readonly hasClaims: boolean;
+  readonly prefixState: ClaimsFirstPrefixState;
 }
 
 /**
- * Extracts the partial `reply_text` and structured claim presence from a streaming
- * MainTurnResponse JSON envelope. Non-empty/partial `action_claims` fail closed to buffering so
- * a pure-chat stream never publishes text alongside an unvalidated action claim.
+ * Extracts partial `reply_text` only after the claims-first pure-chat prefix is structurally
+ * closed and empty. Any reply-first or claim-bearing envelope never publishes partial text.
  */
 async function inspectPartialTurnEnvelope(raw: string): Promise<PartialTurnEnvelope> {
-  const trimmed = raw.trimStart();
-  if (!trimmed.startsWith('{')) return { replyText: '', hasClaims: false };
+  const prefixState = classifyClaimsFirstPrefix(raw);
+  if (prefixState !== 'pure') return { replyText: '', prefixState };
   try {
-    const parsed = await parsePartialJson(trimmed);
+    const parsed = await parsePartialJson(raw.trimStart());
     const value = parsed.value;
     if (value && typeof value === 'object' && !Array.isArray(value)) {
       const record = value as Record<string, unknown>;
       const claims = record['action_claims'];
-      const hasClaims = Array.isArray(claims) ? claims.length > 0 : claims !== undefined;
+      const isEmptyArray = Array.isArray(claims) && claims.length === 0;
       const reply = record['reply_text'];
+      if (!isEmptyArray) {
+        return { replyText: '', prefixState: 'blocked' };
+      }
       return {
         replyText: typeof reply === 'string' ? reply : '',
-        hasClaims,
+        prefixState,
       };
     }
   } catch {
     // Partial JSON may be temporarily unparseable across chunk boundaries; wait for more text.
   }
-  return { replyText: '', hasClaims: false };
+  return { replyText: '', prefixState };
 }
 
 function dismissPendingNonBlockingCards(
@@ -1069,8 +1104,8 @@ export class DualModeTurnRouter {
         rawModelText += delta;
         if (actionTurn) continue;
         const partialEnvelope = await inspectPartialTurnEnvelope(rawModelText);
-        if (partialEnvelope.hasClaims) streamBlockedByClaims = true;
-        if (streamBlockedByClaims) continue;
+        if (partialEnvelope.prefixState === 'blocked') streamBlockedByClaims = true;
+        if (streamBlockedByClaims || partialEnvelope.prefixState !== 'pure') continue;
         if (
           partialEnvelope.replyText.length > streamedPartialText.length &&
           partialEnvelope.replyText.startsWith(streamedPartialText)

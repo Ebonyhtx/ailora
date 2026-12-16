@@ -287,7 +287,7 @@ function setupLiveHarness(options: { unlockVaultInitially?: boolean } = {}) {
               {
                 type: 'text-delta',
                 id: 't1',
-                delta: JSON.stringify({ reply_text: '早安，案头已经备好。' }),
+                delta: JSON.stringify({ action_claims: [], reply_text: '早安，案头已经备好。' }),
               },
               { type: 'text-end', id: 't1' },
               {

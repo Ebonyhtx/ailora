@@ -1,11 +1,12 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { APICallError, generateText, jsonSchema, stepCountIs, tool } from 'ai';
+import { APICallError, Output, generateText, jsonSchema, stepCountIs, streamText, tool } from 'ai';
 import { MockEmbeddingModelV4, MockLanguageModelV4, simulateReadableStream } from 'ai/test';
 import { describe, expect, it, vi } from 'vitest';
-import { AiloraError } from '@ailora/protocol';
+import { AiloraError, MainTurnResponseSchema } from '@ailora/protocol';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
+import { createOpenAI } from '@ai-sdk/openai';
 import {
   ModelGateway,
   OtelGenAiAdapter,
@@ -912,6 +913,8 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
       let toolPrimaryCalls = 0;
       let toolBackupCalls = 0;
       let toolRuns = 0;
+      let toolRunsAtStart = -1;
+      const toolStarts: Array<{ toolName: string; input?: unknown }> = [];
       const toolGateway = new ModelGateway({
         db,
         vault: tv.vault,
@@ -974,6 +977,13 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
         plane: 'interaction',
         traceId: 'tr-async-tool',
         prompt: 'hello',
+        onToolExecutionStart: (info) => {
+          toolRunsAtStart = toolRuns;
+          toolStarts.push({
+            toolName: info.toolName,
+            ...(info.input !== undefined ? { input: info.input } : {}),
+          });
+        },
         tools: {
           echo: tool({
             description: 'Echo',
@@ -1000,6 +1010,8 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
       expect(toolStreamed).toBe('');
       expect(toolFailed).toBe(true);
       expect(toolRuns).toBe(1);
+      expect(toolStarts).toEqual([{ toolName: 'echo', input: { msg: 'hi' } }]);
+      expect(toolRunsAtStart).toBe(0);
       expect(toolPrimaryCalls).toBe(2);
       expect(toolBackupCalls).toBe(0);
     } finally {
@@ -1525,6 +1537,52 @@ describe('apps/server Gateway protocols, capability matrix, caching & scenario r
     const sliced = safeSliceUtf8Bytes(Buffer.from('你好世界', 'utf8'), 7);
     expect(sliced).toBe('你好');
     expect(sliced).not.toContain('\uFFFD');
+  });
+});
+
+describe('apps/server ModelGateway strict output schema providers', () => {
+  it('sends MainTurnResponse strict schema with both fields required to OpenAI Responses', async () => {
+    let requestBody: unknown;
+    const provider = createOpenAI({
+      apiKey: 'test-key',
+      baseURL: 'https://api.openai.com/v1',
+      fetch: async (_input, init) => {
+        if (typeof init?.body === 'string') requestBody = JSON.parse(init.body) as unknown;
+        return new Response(
+          JSON.stringify({
+            error: {
+              message: 'stop after capture',
+              type: 'invalid_request_error',
+              param: null,
+              code: null,
+            },
+          }),
+          { status: 400, headers: { 'content-type': 'application/json' } },
+        );
+      },
+    });
+    const result = streamText({
+      model: provider.responses('gpt-5-mini'),
+      prompt: 'hello',
+      maxRetries: 0,
+      output: Output.object({
+        schema: MainTurnResponseSchema,
+        name: 'main_turn_response',
+        description: 'test',
+      }),
+    });
+    await result.text.catch(() => undefined);
+    const format = (
+      requestBody as {
+        text?: {
+          format?: { type?: string; strict?: boolean; schema?: { required?: string[] } };
+        };
+      }
+    ).text?.format;
+    expect(format?.type).toBe('json_schema');
+    expect(format?.strict).toBe(true);
+    expect([...(format?.schema?.required ?? [])].sort()).toEqual(['action_claims', 'reply_text']);
+    expect(JSON.stringify(format?.schema ?? {})).not.toContain('"default"');
   });
 });
 

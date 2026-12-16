@@ -52,7 +52,7 @@ export const MainTurnResponseSchema = z
   .object({
     // `action_claims` is declared first so JSON-schema providers emit claims before reply_text,
     // letting the runtime distinguish pure chat from action turns before streaming reply_text.
-    action_claims: z.array(MainTurnActionClaimSchema).max(24).default([]),
+    action_claims: z.array(MainTurnActionClaimSchema).max(24),
     reply_text: z.string(),
   })
   .strict();

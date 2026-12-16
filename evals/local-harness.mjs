@@ -111,19 +111,38 @@ const gates = {
       [{ ...receipt, status: 'failed' }],
       context,
     );
+    const awaiting = validateMainTurnResponse(
+      wrap([{ receipt_id: 'rcpt_1', claim_kind: 'preference_updated' }]),
+      [{ ...receipt, status: 'awaiting_approval' }],
+      context,
+    );
+    const wrongOwner = validateMainTurnResponse(
+      wrap([{ receipt_id: 'rcpt_1', claim_kind: 'preference_updated' }]),
+      [{ ...receipt, thread_id: 'thread_other' }],
+      context,
+    );
+    const kindMismatch = validateMainTurnResponse(
+      wrap([{ receipt_id: 'rcpt_1', claim_kind: 'companion_renamed' }]),
+      [receipt],
+      context,
+    );
     const malformed = validateMainTurnResponse('已经帮你写好了。', [receipt], context);
     const formatted = formatFinalTurnReply('好的。', [receipt]);
     const fallback = buildSafeTurnFallback([]);
+    const issueStartsWith = (result, prefix) =>
+      result.ok === false &&
+      Array.isArray(result.issues) &&
+      result.issues.some((issue) => String(issue).startsWith(prefix));
     return {
       valid_ok: valid.ok === true,
       forged_rejected:
         forged.ok === false &&
         Array.isArray(forged.issues) &&
         forged.issues.includes('unknown_receipt:rcpt_forged'),
-      failed_status_rejected:
-        failed.ok === false &&
-        Array.isArray(failed.issues) &&
-        failed.issues.some((issue) => String(issue).startsWith('receipt_not_ok:')),
+      failed_status_rejected: issueStartsWith(failed, 'receipt_not_ok:'),
+      awaiting_status_rejected: issueStartsWith(awaiting, 'receipt_not_ok:'),
+      wrong_owner_rejected: issueStartsWith(wrongOwner, 'wrong_owner:'),
+      claim_kind_mismatch_rejected: issueStartsWith(kindMismatch, 'claim_kind_mismatch:'),
       malformed_rejected:
         malformed.ok === false &&
         Array.isArray(malformed.issues) &&
