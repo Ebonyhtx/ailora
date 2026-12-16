@@ -1945,6 +1945,87 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM goals').get() as { cnt: number }).cnt,
       ).toBe(0);
 
+      // The routine setup slip already presents the permission choice; a second question slip
+      // in the same turn must be deduplicated instead of showing two conflicting cards.
+      const duplicateQuestion = (await (tools.present_question as ExecTool).execute!(
+        {
+          card_kind: 'question',
+          title: '重复权限询问',
+          prompt: '希望它怎么运行？',
+          options: [
+            { id: 'auto', label: '自动运行' },
+            { id: 'ask', label: '运行前问我' },
+          ],
+        },
+        {},
+      )) as { ok: boolean; deduplicated?: boolean };
+      expect(duplicateQuestion.ok).toBe(false);
+      expect(duplicateQuestion.deduplicated).toBe(true);
+      expect(
+        (
+          ctx.db
+            .prepare("SELECT COUNT(*) AS cnt FROM interaction_cards WHERE card_kind = 'question'")
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(0);
+
+      // Reverse tool order: when a structured question card was already emitted this turn,
+      // routine setup must not create a second conflicting slip or any routine/goal rows.
+      const reverseTools = createInteractionAgentTools({
+        db: ctx.db,
+        runStore: ctx.runStore,
+        threadId: 'thread_main',
+        traceId: 'tr_routine_card_reverse',
+        flushEvents: () => undefined,
+      });
+      const questionFirst = (await (reverseTools.present_question as ExecTool).execute!(
+        {
+          card_kind: 'question',
+          title: '先确认方向',
+          prompt: '希望它怎么运行？',
+          options: [
+            { id: 'auto', label: '自动运行' },
+            { id: 'ask', label: '运行前问我' },
+          ],
+        },
+        {},
+      )) as { ok: boolean };
+      expect(questionFirst.ok).toBe(true);
+      const reverseDuplicate = (await (reverseTools.manage_commitment as ExecTool).execute!(
+        {
+          action: 'create_recurring',
+          kind: 'agent',
+          title: '另一条自动约定',
+          cron_expr: '30 9 * * *',
+          reminder_text: '每天整理另一份简报',
+        },
+        {},
+      )) as { ok: boolean; deduplicated?: boolean };
+      expect(reverseDuplicate.ok).toBe(false);
+      expect(reverseDuplicate.deduplicated).toBe(true);
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM routines').get() as { cnt: number }).cnt,
+      ).toBe(0);
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM goals').get() as { cnt: number }).cnt,
+      ).toBe(0);
+      expect(
+        (
+          ctx.db
+            .prepare(
+              "SELECT COUNT(*) AS cnt FROM interaction_cards WHERE card_kind = 'routine_setup'",
+            )
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(1);
+      expect(
+        (
+          ctx.db
+            .prepare("SELECT COUNT(*) AS cnt FROM interaction_cards WHERE card_kind = 'question'")
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(1);
+
       const allowRes = await ctx.app.request(
         `/api/routines/setup/${encodeURIComponent(pending.card_id)}/decide`,
         {
@@ -5394,6 +5475,205 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         .run(leaseIso, nowIso);
       const blockedRes = await ctx.app.request('/api/skills/audit', { method: 'POST', headers });
       expect(blockedRes.status).toBe(409);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('projects legacy stored message/summary markup at read boundaries without mutating DB rows', async () => {
+    const ctx = createTestServer();
+    try {
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'Projection QA', platform: 'cli' });
+      const headers = { authorization: `Bearer ${creds.deviceToken}` };
+      const legacyAilora = JSON.stringify({
+        text: '[2026-12-17 10:00] 旧答复。</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]',
+      });
+      const legacyUser = JSON.stringify({ text: '<summary>用户原文</summary>' });
+      const run = ctx.runStore.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'run_projection_legacy',
+        trace_id: 'tr_projection_legacy',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '旧任务',
+        intent: '旧任务',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 4, max_cost_usd: 1.0, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+      }).run;
+      const legacySummary = '旧摘要。</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]';
+      const legacyChildSummary = '子摘要。</summary>\n<｜｜DSML｜｜ parameter name="x">["b"]';
+      const childRun = ctx.runStore.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'run_projection_legacy_child',
+        trace_id: 'tr_projection_legacy_child',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '旧子任务',
+        intent: '旧子任务',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 4, max_cost_usd: 1.0, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+      }).run;
+      const legacyHandoff = '旧交付。</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]';
+      const legacyStepName = '旧步骤。</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]';
+      const legacyStepDetail = '旧详情。</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]';
+      const legacyEventContent = {
+        text: '事件旧答复。</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]',
+      };
+      withImmediateTx(ctx.db, () => {
+        ctx.db
+          .prepare(
+            `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+             VALUES ('msg_proj_ailora', 'thread_main', 'ailora', ?, '2026-12-17T01:00:00.000Z')`,
+          )
+          .run(legacyAilora);
+        ctx.db
+          .prepare(
+            `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+             VALUES ('msg_proj_user', 'thread_main', 'user', ?, '2026-12-17T01:01:00.000Z')`,
+          )
+          .run(legacyUser);
+        ctx.db.prepare('UPDATE runs SET summary_md = ? WHERE id = ?').run(legacySummary, run.id);
+        ctx.db
+          .prepare(
+            "UPDATE runs SET parent_run_id = ?, agent_role = 'worker', summary_md = ? WHERE id = ?",
+          )
+          .run(run.id, legacyChildSummary, childRun.id);
+        ctx.db
+          .prepare(
+            `INSERT INTO run_steps (
+               id, run_id, step_index, name, capability, status, idempotency_key,
+               started_at, finished_at, detail_md
+             ) VALUES ('step_proj_legacy', ?, 0, ?, 'worker.read', 'succeeded', 'idem_proj_legacy', ?, ?, ?)`,
+          )
+          .run(
+            run.id,
+            legacyStepName,
+            '2026-12-17T01:00:00.000Z',
+            '2026-12-17T01:00:01.000Z',
+            legacyStepDetail,
+          );
+        ctx.db
+          .prepare(
+            `INSERT INTO run_handoffs (
+               id, run_id, parent_run_id, thread_id, goal, status, summary_md, content_hash,
+               artifacts_json, evidence_json, acceptance, freshness_json, suggested_delivery,
+               decision, delivery_status, created_at, updated_at
+             ) VALUES ('hnd_proj_legacy', ?, NULL, 'thread_main', '旧交付', 'completed', ?, 'hash_proj',
+                       '[]', '[]', 'passed', '{}', 'inline', 'send', 'delivered', ?, ?)`,
+          )
+          .run(run.id, legacyHandoff, '2026-12-17T01:02:00.000Z', '2026-12-17T01:02:00.000Z');
+        ctx.db
+          .prepare(
+            `INSERT INTO event_log (event_type, entity_type, entity_id, payload_json, is_tombstone, created_at)
+             VALUES ('message.created', 'message', 'msg_proj_event', ?, 0, '2026-12-17T01:03:00.000Z')`,
+          )
+          .run(
+            JSON.stringify({
+              message_id: 'msg_proj_event',
+              thread_id: 'thread_main',
+              role: 'ailora',
+              content: legacyEventContent,
+            }),
+          );
+      });
+
+      const messagesRes = await ctx.app.request('/api/threads/thread_main/messages', {
+        headers,
+      });
+      expect(messagesRes.status).toBe(200);
+      const messagesJson = (await messagesRes.json()) as {
+        items: Array<{ id: string; role: string; content_json: string }>;
+      };
+      const ailoraRow = messagesJson.items.find((row) => row.id === 'msg_proj_ailora');
+      expect(JSON.parse(ailoraRow!.content_json).text).toBe('旧答复。');
+      const userRow = messagesJson.items.find((row) => row.id === 'msg_proj_user');
+      expect(JSON.parse(userRow!.content_json).text).toBe('<summary>用户原文</summary>');
+
+      const runsRes = await ctx.app.request('/api/runs', { headers });
+      const runsJson = (await runsRes.json()) as {
+        items: Array<{ id: string; summary_md?: string | null; active_step_name?: string | null }>;
+      };
+      const listedRun = runsJson.items.find((row) => row.id === run.id);
+      expect(listedRun?.summary_md).toBe('旧摘要。');
+      expect(listedRun?.active_step_name).toBe('旧步骤。');
+      const runDetailRes = await ctx.app.request(`/api/runs/${run.id}`, { headers });
+      const runDetailJson = (await runDetailRes.json()) as {
+        run: { summary_md?: string | null };
+        steps: Array<{ id: string; name?: string; detail_md?: string | null }>;
+        child_runs: Array<{ run: { id: string; summary_md?: string | null } }>;
+      };
+      expect(runDetailJson.run.summary_md).toBe('旧摘要。');
+      const detailStep = runDetailJson.steps.find((step) => step.id === 'step_proj_legacy');
+      expect(detailStep?.name).toBe('旧步骤。');
+      expect(detailStep?.detail_md).toBe('旧详情。');
+      const childDetail = runDetailJson.child_runs.find((item) => item.run.id === childRun.id);
+      expect(childDetail?.run.summary_md).toBe('子摘要。');
+
+      const handoffsRes = await ctx.app.request('/api/steward/handoffs?thread_id=thread_main', {
+        headers,
+      });
+      const handoffsJson = (await handoffsRes.json()) as {
+        items: Array<{ id: string; summary_md: string }>;
+      };
+      expect(handoffsJson.items.find((item) => item.id === 'hnd_proj_legacy')?.summary_md).toBe(
+        '旧交付。',
+      );
+
+      const searchRes = await ctx.app.request(`/api/search?q=${encodeURIComponent('旧答复')}`, {
+        headers,
+      });
+      expect(searchRes.status).toBe(200);
+      const searchJson = (await searchRes.json()) as {
+        messages: Array<{ id: string; snippet: string }>;
+      };
+      const snippet =
+        searchJson.messages.find((item) => item.id === 'msg_proj_ailora')?.snippet ?? '';
+      expect(snippet).toContain('旧答复');
+      expect(snippet).not.toContain('DSML');
+
+      const maxEventSeq = ctx.db.prepare('SELECT MAX(seq) AS max_seq FROM event_log').get() as {
+        max_seq: number;
+      };
+      const syncRes = await ctx.app.request(
+        `/api/sync/events?since_seq=${maxEventSeq.max_seq - 1}`,
+        {
+          headers,
+        },
+      );
+      expect(syncRes.status).toBe(200);
+      const syncJson = (await syncRes.json()) as {
+        items: Array<{ entity_id: string; payload: { content?: { text?: string } } }>;
+      };
+      const replayed = syncJson.items.find((item) => item.entity_id === 'msg_proj_event');
+      expect(replayed?.payload.content?.text).toBe('事件旧答复。');
+
+      // Read-only adapter: legacy rows in SQLite remain untouched.
+      const rawMsg = ctx.db
+        .prepare("SELECT content_json FROM messages WHERE id = 'msg_proj_ailora'")
+        .get() as { content_json: string };
+      expect(rawMsg.content_json).toBe(legacyAilora);
+      const rawRun = ctx.db.prepare('SELECT summary_md FROM runs WHERE id = ?').get(run.id) as {
+        summary_md: string;
+      };
+      expect(rawRun.summary_md).toBe(legacySummary);
+      const rawChildRun = ctx.db
+        .prepare('SELECT summary_md FROM runs WHERE id = ?')
+        .get(childRun.id) as { summary_md: string };
+      expect(rawChildRun.summary_md).toBe(legacyChildSummary);
+      const rawHandoff = ctx.db
+        .prepare("SELECT summary_md FROM run_handoffs WHERE id = 'hnd_proj_legacy'")
+        .get() as { summary_md: string };
+      expect(rawHandoff.summary_md).toBe(legacyHandoff);
+      const rawStep = ctx.db
+        .prepare("SELECT name, detail_md FROM run_steps WHERE id = 'step_proj_legacy'")
+        .get() as { name: string; detail_md: string };
+      expect(rawStep).toEqual({ name: legacyStepName, detail_md: legacyStepDetail });
     } finally {
       ctx.cleanup();
     }

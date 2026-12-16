@@ -85,7 +85,7 @@ tests:
             && r.long_horizon_state === true && r.truthful_reporting === true
             && r.acceptance_criteria_check_only === true && r.principle_count === 7;
 
-  - description: '06 Recall-only timestamps: reply scrubber removes leaked markers, keeps normal dates'
+  - description: '06 Recall-only timestamps + single projection boundary: reply projector removes leaked markers/control markup, keeps normal dates'
     vars:
       gate: timestamp_hygiene
     assert:
@@ -94,7 +94,9 @@ tests:
         value: |
           const r = JSON.parse(output);
           return r.stripped_clean === true && r.streamed_clean === true
-            && r.ordinary_date_preserved === true;
+            && r.ordinary_date_preserved === true
+            && r.control_markup_clean === true
+            && r.reply_projection_clean === true;
 
   # ==========================================================================
   # 2. Living plans, worker text tooling & acceptance review (ADR-0027/0028)

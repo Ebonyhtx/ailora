@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { WORKER_ADAPTER_LABELS, type WorkerAdapterKind } from '@ailora/protocol';
+import { projectModelText } from '../llm/index.js';
 
 /**
  * Read-only WATCH projection (`apps/server/src/watch/`): projects Run plan steps and
@@ -132,6 +133,14 @@ interface EvidenceRow {
   readonly output_ref: string | null;
 }
 
+function projectDisplayText(value: string): string {
+  return projectModelText(value);
+}
+
+function optionalProjectDisplayText(value: string | null): string | null {
+  return value === null ? null : projectDisplayText(value);
+}
+
 function adapterLabel(adapter: string | null): string {
   if (adapter && adapter in WORKER_ADAPTER_LABELS) {
     return WORKER_ADAPTER_LABELS[adapter as WorkerAdapterKind];
@@ -188,11 +197,11 @@ function listEvidence(db: DatabaseSync, runId: string, label: string | null): Pr
   return dedupeEvidenceRows(rows).map((row) => ({
     id: row.id,
     step_index: row.step_index,
-    name: row.name,
+    name: projectDisplayText(row.name),
     capability: row.capability,
     tool_name: row.tool_name ?? row.capability,
     status: row.status,
-    detail_md: row.detail_md,
+    detail_md: optionalProjectDisplayText(row.detail_md),
     started_at: row.started_at,
     finished_at: row.finished_at,
     worker_id: row.worker_id ?? null,
@@ -228,11 +237,11 @@ function projectPlan(
       dedupeEvidenceRows(rows).map((row) => ({
         id: row.id,
         step_index: row.step_index,
-        name: row.name,
+        name: projectDisplayText(row.name),
         capability: row.capability,
         tool_name: row.tool_name ?? row.capability,
         status: row.status,
-        detail_md: row.detail_md,
+        detail_md: optionalProjectDisplayText(row.detail_md),
         started_at: row.started_at,
         finished_at: row.finished_at,
         worker_id: row.worker_id,
@@ -250,11 +259,11 @@ function projectPlan(
     return {
       id: step.id,
       seq: step.seq,
-      title: step.title,
-      summary: step.summary,
+      title: projectDisplayText(step.title),
+      summary: optionalProjectDisplayText(step.summary),
       status,
       raw_status: step.status,
-      acceptance_criterion: step.acceptance_criterion,
+      acceptance_criterion: optionalProjectDisplayText(step.acceptance_criterion),
       started_at: step.started_at,
       finished_at: step.finished_at,
       updated_at: step.updated_at,

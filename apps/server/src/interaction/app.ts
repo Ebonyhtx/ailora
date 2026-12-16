@@ -50,7 +50,10 @@ import {
   type ApprovalPolicyState,
 } from '../approval/index.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
-import { sanitizeReplyText } from './reply-hygiene.js';
+import {
+  projectMessageContentJsonForRole,
+  projectStoredSummaryText,
+} from './message-projection.js';
 import {
   ApiProtocolSchema,
   ModelStudioConfigSchema,
@@ -58,6 +61,7 @@ import {
   ReasoningEffortSchema,
   TierCatalogSchema,
   inferModelCapabilities,
+  projectModelText,
   synthesizeStudioFromCatalog,
   type ModelGateway,
 } from '../llm/index.js';
@@ -279,7 +283,8 @@ function loadGoalActivity(db: DatabaseSync, goal: GoalRouteRow, limit = 20): Goa
     kind: 'run' as const,
     title: r.title,
     summary:
-      (typeof r.summary_md === 'string' ? sanitizeReplyText(r.summary_md).trim() : '') || r.title,
+      (typeof r.summary_md === 'string' ? projectStoredSummaryText(r.summary_md).trim() : '') ||
+      r.title,
     status: r.status,
     routine_id: r.routine_id,
     routine_title: r.routine_title,
@@ -642,7 +647,7 @@ function deriveGoalCurrentState(
   }
   const latestHandoff = runtime.latestHandoff ?? null;
   const handoffSnippet = latestHandoff
-    ? sanitizeReplyText(latestHandoff.summary_md).replace(/\s+/g, ' ').trim().slice(0, 140)
+    ? projectStoredSummaryText(latestHandoff.summary_md).replace(/\s+/g, ' ').trim().slice(0, 140)
     : '';
   const nowMs = Date.now();
   const recentOutput = activity.find((item) => {
@@ -1767,16 +1772,12 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
     const last = rows.at(-1);
     const items = [...rows].reverse().map((row) => {
-      if (row['role'] !== 'ailora' || typeof row['content_json'] !== 'string') return row;
-      try {
-        const content = JSON.parse(row['content_json']) as Record<string, unknown>;
-        if (typeof content['text'] !== 'string') return row;
-        const cleanText = sanitizeReplyText(content['text']);
-        if (cleanText === content['text']) return row;
-        return { ...row, content_json: JSON.stringify({ ...content, text: cleanText }) };
-      } catch {
-        return row;
-      }
+      if (typeof row['content_json'] !== 'string') return row;
+      const cleanJson = projectMessageContentJsonForRole(
+        typeof row['role'] === 'string' ? row['role'] : '',
+        row['content_json'],
+      );
+      return cleanJson === row['content_json'] ? row : { ...row, content_json: cleanJson };
     });
     return c.json({
       items,
@@ -1798,7 +1799,20 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       forceDurableRun: body.force_durable_run,
       deliveryIntent: body.delivery_intent,
     });
-    return c.json(outcome, outcome.deduplicated ? 200 : 201);
+    const projectedOutcome =
+      outcome.replyMessage && typeof outcome.replyMessage.content_json === 'string'
+        ? {
+            ...outcome,
+            replyMessage: {
+              ...outcome.replyMessage,
+              content_json: projectMessageContentJsonForRole(
+                'ailora',
+                outcome.replyMessage.content_json,
+              ),
+            },
+          }
+        : outcome;
+    return c.json(projectedOutcome, outcome.deduplicated ? 200 : 201);
   });
 
   app.post('/api/threads/:id/stop', (c) => {
@@ -2069,7 +2083,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         .get(runId) as Record<string, unknown> | undefined;
       if (!row) return null;
       return typeof row['summary_md'] === 'string'
-        ? { ...row, summary_md: sanitizeReplyText(row['summary_md']) }
+        ? { ...row, summary_md: projectStoredSummaryText(row['summary_md']) }
         : row;
     };
     const loadThread = (threadId: string | null | undefined) => {
@@ -3031,7 +3045,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       text?: string;
       attachments?: Array<Record<string, unknown>>;
       refs?: Array<{ url?: string }>;
-    }>(row.content_json);
+    }>(projectMessageContentJsonForRole(row.role, row.content_json));
     let citedIds: string[] = [];
     try {
       const rawIds = JSON.parse(row.cited_claim_ids_json) as unknown;
@@ -3168,7 +3182,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       return {
         ...row,
         ...(typeof row['summary_md'] === 'string'
-          ? { summary_md: sanitizeReplyText(row['summary_md']) }
+          ? { summary_md: projectStoredSummaryText(row['summary_md']) }
+          : {}),
+        ...(typeof row['active_step_name'] === 'string'
+          ? { active_step_name: projectModelText(row['active_step_name']) }
           : {}),
         has_plan: projection?.has_plan ?? false,
         plan: projection?.plan ?? null,
@@ -3199,11 +3216,19 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           chosen.set(key, row);
         }
       }
-      return [...chosen.values()].sort(
-        (a, b) =>
-          Number(a['step_index'] ?? 0) - Number(b['step_index'] ?? 0) ||
-          String(a['started_at'] ?? '').localeCompare(String(b['started_at'] ?? '')),
-      );
+      return [...chosen.values()]
+        .sort(
+          (a, b) =>
+            Number(a['step_index'] ?? 0) - Number(b['step_index'] ?? 0) ||
+            String(a['started_at'] ?? '').localeCompare(String(b['started_at'] ?? '')),
+        )
+        .map((row) => ({
+          ...row,
+          ...(typeof row['name'] === 'string' ? { name: projectModelText(row['name']) } : {}),
+          ...(typeof row['detail_md'] === 'string'
+            ? { detail_md: projectModelText(row['detail_md']) }
+            : {}),
+        }));
     };
     const steps = dedupeRunSteps(
       deps.db
@@ -3224,7 +3249,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       label:
         (typeof cr['worker_label'] === 'string' && cr['worker_label']) ||
         `子智能体 ${String(idx + 1).padStart(2, '0')}`,
-      run: cr,
+      run:
+        typeof cr['summary_md'] === 'string'
+          ? { ...cr, summary_md: projectStoredSummaryText(cr['summary_md']) }
+          : cr,
       steps: dedupeRunSteps(childStepsStmt.all(cr.id)),
     }));
     const relatedIds = [run.id, ...childRunRows.map((cr) => cr.id)];
@@ -3258,7 +3286,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       run: {
         ...run,
         ...(typeof run.summary_md === 'string'
-          ? { summary_md: sanitizeReplyText(run.summary_md) }
+          ? { summary_md: projectStoredSummaryText(run.summary_md) }
           : {}),
         plan_version: footprint?.plan_version ?? run.plan_version ?? 0,
         acceptance_status: footprint?.acceptance_status ?? 'unknown',
@@ -4515,7 +4543,8 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         .get(item.source_run_id) as { content_json: string } | undefined;
       if (msg) {
         try {
-          const parsed = JSON.parse(msg.content_json) as { text?: string };
+          const projected = projectMessageContentJsonForRole('ailora', msg.content_json);
+          const parsed = JSON.parse(projected) as { text?: string };
           if (parsed.text) {
             return new Response(parsed.text, {
               status: 200,
@@ -5160,10 +5189,11 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       title: string;
     }>;
     const threadTitles = new Map(threadRows.map((t) => [t.id, t.title]));
-    const makeSnippet = (raw: string): string => {
-      let text = raw;
+    const makeSnippet = (raw: string, role: string): string => {
+      const projected = projectMessageContentJsonForRole(role, raw);
+      let text = projected;
       try {
-        const parsed = JSON.parse(raw) as { text?: unknown };
+        const parsed = JSON.parse(projected) as { text?: unknown };
         if (typeof parsed.text === 'string') text = parsed.text;
       } catch {
         // fall back to raw JSON text
@@ -5179,11 +5209,15 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
     const messages = Array.from(msgMap.values())
       .slice(0, 15)
-      .map((m) => ({
-        ...m,
-        snippet: makeSnippet(m.content_json),
-        thread_title: threadTitles.get(m.thread_id) ?? '',
-      }));
+      .map((m) => {
+        const contentJson = projectMessageContentJsonForRole(m.role, m.content_json);
+        return {
+          ...m,
+          content_json: contentJson,
+          snippet: makeSnippet(contentJson, m.role),
+          thread_title: threadTitles.get(m.thread_id) ?? '',
+        };
+      });
 
     const libraryRows = deps.db
       .prepare(
@@ -5689,6 +5723,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const items = new HandoffStore(deps.db).listForThread(threadId).map((item) => {
       const rest: Record<string, unknown> = { ...item };
       delete rest['structured_json'];
+      if (typeof rest['summary_md'] === 'string') {
+        rest['summary_md'] = projectStoredSummaryText(rest['summary_md']);
+      }
       return rest;
     });
     return c.json({ items });
@@ -6484,7 +6521,8 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       id: r.id,
       title: r.title,
       status: r.status,
-      summary_md: typeof r.summary_md === 'string' ? sanitizeReplyText(r.summary_md) : r.summary_md,
+      summary_md:
+        typeof r.summary_md === 'string' ? projectStoredSummaryText(r.summary_md) : r.summary_md,
       trigger_source: r.idempotency_key.includes(':manual:') ? 'manual' : 'scheduled',
       created_at: r.created_at,
       updated_at: r.updated_at,

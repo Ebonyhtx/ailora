@@ -23,7 +23,7 @@ import {
   sandboxShellCommand,
 } from '../config/workspace-fs.js';
 import { ActionAuthorizer, isWebFetchAllowed } from '../approval/index.js';
-import { stripModelControlMarkup } from '../llm/text-hygiene.js';
+import { projectModelText } from '../llm/projection.js';
 import { appendAuditLog, applyWorkerPlanUpdate, withImmediateTx } from '../db/index.js';
 import type {
   WorkerApprovalRequest,
@@ -1571,7 +1571,7 @@ ${escaped}
 
     write: tool({
       description:
-        'Write or overwrite a file atomically inside the task workspace. Existing files require a prior read unless `expected_hash` matches the current disk hash or `overwrite: true` is explicit.',
+        'Write or overwrite a file atomically inside the task workspace. Existing files require a prior read unless `expected_hash` matches the current disk hash or `overwrite: true` is explicit. After a successful write, the exact content is already in context: never immediately `read` the same file back to verify it (only read again if you must make further edits or debug a failed check).',
       inputSchema: z.object({
         path: z.string().min(1),
         content: z.string(),
@@ -1704,6 +1704,7 @@ ${escaped}
           content_hash: newHash,
           content_stats: computeWorkspaceTextStats(content),
           ...(publishedLibItemId ? { published_library_item_id: publishedLibItemId } : {}),
+          note: 'Exact content is already in context. Do not read this file back just to verify it; only read again if you need further edits or a check failed.',
         };
         rememberIdempotentResult(idemKey, 'write', result);
         return result;
@@ -4144,7 +4145,10 @@ ${intent}`,
               runId: row.id,
               title: row.title,
               status: row.status,
-              summary: (row.summary_md ?? '').slice(0, 1200),
+              summary: projectModelText(row.summary_md ?? '', { stripXmlTags: true }).slice(
+                0,
+                1200,
+              ),
               updatedAt: row.updated_at,
               artifacts: [],
             }));
@@ -4195,7 +4199,10 @@ ${intent}`,
               runId: row.id,
               title: row.title,
               status: row.status,
-              summary: (row.summary_md ?? '').slice(0, 1200),
+              summary: projectModelText(row.summary_md ?? '', { stripXmlTags: true }).slice(
+                0,
+                1200,
+              ),
               updatedAt: row.updated_at,
               artifacts: [],
             }));
@@ -4238,7 +4245,10 @@ ${intent}`,
                 runId: row.id,
                 title: row.title,
                 status: row.status,
-                summary: (row.summary_md ?? '').slice(0, 1200),
+                summary: projectModelText(row.summary_md ?? '', { stripXmlTags: true }).slice(
+                  0,
+                  1200,
+                ),
                 updatedAt: row.updated_at,
                 artifacts: [],
               };
@@ -4506,7 +4516,7 @@ ${intent}`,
         publish_boards,
         publish_board,
       }) => {
-        const cleanSummary = stripModelControlMarkup(summary, { stripXmlTags: true });
+        const cleanSummary = projectModelText(summary, { stripXmlTags: true });
         if (wait_for_children !== false) {
           const activeStatuses = new Set(['queued', 'running', 'awaiting_approval', 'paused']);
           const children = ctx.listChildTasks
@@ -4529,7 +4539,10 @@ ${intent}`,
                 runId: row.id,
                 title: row.title,
                 status: row.status,
-                summary: (row.summary_md ?? '').slice(0, 1200),
+                summary: projectModelText(row.summary_md ?? '', { stripXmlTags: true }).slice(
+                  0,
+                  1200,
+                ),
                 updatedAt: row.updated_at,
                 artifacts: [],
               }));

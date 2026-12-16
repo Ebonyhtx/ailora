@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { safeJsonParse } from '@ailora/protocol';
 import { appendAuditLog, withImmediateTx } from '../db/index.js';
-import type { ModelGateway } from '../llm/index.js';
+import { projectModelText, type ModelGateway } from '../llm/index.js';
 
 export interface CompactionMessageRow {
   readonly rowid: number;
@@ -48,9 +48,18 @@ export function estimateTextTokens(text: string): number {
   return Math.ceil(nonAscii * 1.15 + ascii / 3.8);
 }
 
-function extractReadableText(contentJson: string): string {
-  const parsed = safeJsonParse<{ text?: string }>(contentJson);
-  return (parsed.text ?? '').replace(/\s+/g, ' ').trim();
+function extractReadableText(contentJson: string, role: string): string {
+  const parsed = safeJsonParse<{ text?: string; preserve_replacement_char?: boolean }>(contentJson);
+  const rawText = parsed.text ?? '';
+  // Legacy stored Ailora rows are projected on read through the canonical boundary while
+  // explicit U+FFFD mentions marked at write time keep their literal replacement character.
+  const text =
+    role === 'ailora'
+      ? projectModelText(rawText, {
+          allowReplacementChar: parsed.preserve_replacement_char === true,
+        })
+      : rawText;
+  return text.replace(/\s+/g, ' ').trim();
 }
 
 function buildExtractiveFallbackSummary(
@@ -146,10 +155,10 @@ export class ThreadCompactor {
   assessThreadBudget(threadId: string, contextWindow = 128_000): ThreadBudgetAssessment {
     const { priorSummary, rows } = this.loadUncompactedState(threadId);
     let estimatedTokens = priorSummary?.summary_md
-      ? estimateTextTokens(priorSummary.summary_md) + 12
+      ? estimateTextTokens(projectModelText(priorSummary.summary_md)) + 12
       : 0;
     for (const row of rows) {
-      estimatedTokens += estimateTextTokens(extractReadableText(row.content_json)) + 6;
+      estimatedTokens += estimateTextTokens(extractReadableText(row.content_json, row.role)) + 6;
     }
 
     const safeWindow = Math.max(8_192, contextWindow);
@@ -197,7 +206,7 @@ export class ThreadCompactor {
     const normalizedSpan = spanToCompact
       .map((r) => ({
         role: r.role,
-        text: extractReadableText(r.content_json),
+        text: extractReadableText(r.content_json, r.role),
         createdAt: r.created_at,
       }))
       .filter((r) => r.text.length > 0);
@@ -210,7 +219,9 @@ export class ThreadCompactor {
       .join('\n')
       .slice(0, 28_000);
 
-    const priorMd = priorSummary?.summary_md?.trim() ?? '';
+    const priorMd = priorSummary?.summary_md
+      ? projectModelText(priorSummary.summary_md).trim()
+      : '';
     let mergedSummary = buildExtractiveFallbackSummary(priorMd, normalizedSpan);
 
     if (this.gateway && this.gateway.isTierReady('fast_cheap') && fullTranscript.length > 0) {
@@ -238,7 +249,7 @@ export class ThreadCompactor {
             ].join(' '),
             prompt: `${priorMd ? `Prior summary:\n${priorMd}\n\n` : ''}Newer turns to fold in:\n${slicedTranscript}`,
           });
-          const cleaned = gen.text.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '').trim();
+          const cleaned = gen.text.trim();
           if (cleaned.length >= 24) {
             mergedSummary = cleaned.slice(0, 4800);
           }
@@ -254,8 +265,9 @@ export class ThreadCompactor {
       }
     }
 
+    const finalSummary = projectModelText(mergedSummary).trim();
     const summaryId = `sum_${randomUUID()}`;
-    const summaryTokenCount = estimateTextTokens(mergedSummary);
+    const summaryTokenCount = estimateTextTokens(finalSummary);
     const nowIso = input.nowIso ?? new Date().toISOString();
 
     withImmediateTx(this.db, () => {
@@ -264,7 +276,7 @@ export class ThreadCompactor {
           `INSERT INTO thread_summaries (id, thread_id, up_to_message_id, summary_md, token_count, created_at)
            VALUES (?, ?, ?, ?, ?, ?)`,
         )
-        .run(summaryId, input.threadId, upToRow.id, mergedSummary, summaryTokenCount, nowIso);
+        .run(summaryId, input.threadId, upToRow.id, finalSummary, summaryTokenCount, nowIso);
 
       appendAuditLog(this.db, {
         actor: 'system:compactor',

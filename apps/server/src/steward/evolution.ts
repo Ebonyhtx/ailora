@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+import { projectModelText } from '../llm/index.js';
 
 export type EvolutionProposalType = 'prompt_patch' | 'sop' | 'skill' | 'memory_merge';
 export type EvolutionStatus =
@@ -56,7 +57,9 @@ export class EvolutionSteward {
         proposal: {
           kind: 'review_failure',
           run_id: run.id,
-          failure_summary: (run.summary_md ?? '').slice(0, 500),
+          failure_summary: projectModelText(run.summary_md ?? '', {
+            stripXmlTags: true,
+          }).slice(0, 500),
           suggested_change: '补充失败原因与验证步骤，等待评估后决定是否进入 canary。',
           requires_user_approval: true,
         },

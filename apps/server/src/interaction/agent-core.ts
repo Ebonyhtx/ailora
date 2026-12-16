@@ -11,7 +11,7 @@ import {
   type MemorySteward,
 } from '../steward/index.js';
 import { resolveSafeDataPath } from './library-fs.js';
-import { sanitizeReplyText } from './reply-hygiene.js';
+import { projectMessageTextForRole, projectStoredSummaryText } from './message-projection.js';
 import { AILORA_SELF_HANDBOOK, buildSelfManifestText } from './self-handbook.js';
 
 export interface MessageAttachmentRef {
@@ -159,14 +159,19 @@ export function buildQuotedMessageBlock(
   let resolved = false;
   if (quote.message_id) {
     const row = db
-      .prepare('SELECT content_json FROM messages WHERE id = ? AND thread_id = ?')
-      .get(quote.message_id, threadId) as { content_json: string } | undefined;
+      .prepare('SELECT role, content_json FROM messages WHERE id = ? AND thread_id = ?')
+      .get(quote.message_id, threadId) as { role: string; content_json: string } | undefined;
     if (row) {
       resolved = true;
       try {
-        const parsed = JSON.parse(row.content_json) as { text?: unknown };
+        const parsed = JSON.parse(row.content_json) as {
+          text?: unknown;
+          preserve_replacement_char?: unknown;
+        };
         if (typeof parsed.text === 'string' && parsed.text.trim()) {
-          excerpt = parsed.text.trim();
+          excerpt = projectMessageTextForRole(row.role, parsed.text, {
+            allowReplacementChar: parsed.preserve_replacement_char === true,
+          }).trim();
         }
       } catch {
         // Keep the client-provided excerpt when the stored payload is unreadable.
@@ -562,12 +567,15 @@ export function loadTurnAgentContext(
   for (const row of historyRows) {
     const parsed = safeJsonParse<{
       text?: string;
+      preserve_replacement_char?: boolean;
       quote?: MessageQuote;
       attachments?: MessageAttachmentRef[];
       refs?: ComposerContextRef[];
     }>(row.content_json);
     const rawText = parsed.text ?? '';
-    const txt = (row.role === 'ailora' ? sanitizeReplyText(rawText) : rawText).trim();
+    const txt = projectMessageTextForRole(row.role, rawText, {
+      allowReplacementChar: parsed.preserve_replacement_char === true,
+    }).trim();
     const refsList = Array.isArray(parsed.refs) ? parsed.refs : undefined;
     if (
       !txt &&
@@ -716,7 +724,9 @@ export function loadTurnAgentContext(
       'Ailora quiet desk companion.',
     toolSchemasJson,
     pinnedCoreMemory,
-    threadSummary: summaryRow?.summary_md,
+    threadSummary: summaryRow?.summary_md
+      ? projectStoredSummaryText(summaryRow.summary_md)
+      : undefined,
     localDate: localDateStr,
     focusMode,
     activeRunDelta: workspaceSnapshot,

@@ -822,7 +822,6 @@ export class MemorySteward {
     });
 
     const cleanedJson = gen.text
-      .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '')
       .replace(/^```(?:json)?[ \t]*\r?\n?/i, '')
       .replace(/\r?\n?```[ \t]*$/i, '')
       .trim();

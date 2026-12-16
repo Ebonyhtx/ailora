@@ -296,11 +296,16 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       withImmediateTx(db, () => {
         for (let i = 1; i <= 16; i += 1) {
           const role = i % 2 === 1 ? 'user' : 'ailora';
-          const text = `第 ${i} 轮：${'长期记录与茶席安排细节 '.repeat(36)}`;
+          const explicitReplacement = i === 5;
+          const text = explicitReplacement
+            ? `第 ${i} 轮：显式提及 \uFFFD 保留 ${'长期记录与茶席安排细节 '.repeat(36)}`
+            : `第 ${i} 轮：${'长期记录与茶席安排细节 '.repeat(36)}`;
           insertMsg.run(
             `m_c_${String(i).padStart(2, '0')}`,
             role,
-            JSON.stringify({ text }),
+            JSON.stringify(
+              explicitReplacement ? { text, preserve_replacement_char: true } : { text },
+            ),
             `2026-12-12T10:${String(i).padStart(2, '0')}:00.000Z`,
           );
         }
@@ -331,7 +336,7 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
                 content: [
                   {
                     type: 'text',
-                    text: '### 对话摘要\n- 确认保留全部历史消息\n- 茶席日程已对齐',
+                    text: '### 对话摘要\n- 确认保留全部历史消息\n- 茶席日程已对齐</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]',
                   },
                 ],
                 finishReason: { unified: 'stop', raw: 'stop' },
@@ -363,6 +368,7 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       expect(res1.upToMessageId).toBe('m_c_10');
       // The LLM sees each folded turn's absolute UTC time, not a bare role transcript.
       expect(capturedCompactPrompt).toContain('[2026-12-12 10:01 UTC]');
+      expect(capturedCompactPrompt).toContain('显式提及 \uFFFD 保留');
 
       const totalMessages = (
         db.prepare(`SELECT COUNT(*) AS c FROM messages WHERE thread_id = 'thread_main'`).get() as {
@@ -373,6 +379,27 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
 
       const budgetAfter = compactor.assessThreadBudget('thread_main', 8_192);
       expect(budgetAfter.uncompactedCount).toBe(6);
+
+      const firstStoredSummary = db
+        .prepare(
+          "SELECT summary_md FROM thread_summaries WHERE thread_id = 'thread_main' ORDER BY rowid ASC LIMIT 1",
+        )
+        .get() as { summary_md: string };
+      expect(firstStoredSummary.summary_md).toContain('确认保留全部历史消息');
+      expect(firstStoredSummary.summary_md).not.toContain('</summary>');
+      expect(firstStoredSummary.summary_md).not.toContain('DSML');
+
+      // Simulate a legacy persisted summary carrying provider markup; the next compaction must
+      // project it before merging and persist only canonical text.
+      withImmediateTx(db, () => {
+        db.prepare(
+          `UPDATE thread_summaries
+           SET summary_md = ?
+           WHERE thread_id = 'thread_main'`,
+        ).run(
+          '### 对话摘要\n- 确认保留全部历史消息\n- 茶席日程已对齐</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]',
+        );
+      });
 
       // Offline extractive fallback without gateway appends a second folded summary
       withImmediateTx(db, () => {
@@ -402,9 +429,13 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       expect(summaries).toHaveLength(2);
       expect(summaries[1]?.summary_md).toContain('确认保留全部历史消息');
       expect(summaries[1]?.summary_md).toContain('后续补充内容');
+      expect(summaries[1]?.summary_md).not.toContain('</summary>');
+      expect(summaries[1]?.summary_md).not.toContain('DSML');
       // Extractive fallback keeps the covered time range plus per-turn dates.
       expect(summaries[1]?.summary_md).toContain('覆盖时间');
       expect(summaries[1]?.summary_md).toContain('2026-12-12');
+      // Legacy first-row markup is projected for budget/merge reads but never rewritten in place.
+      expect(summaries[0]?.summary_md).toContain('DSML');
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
@@ -786,6 +817,16 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
           `INSERT INTO messages (id, thread_id, role, content_json, unread, created_at)
            VALUES ('msg_legacy_fffd', 'thread_main', 'ailora', ?, 0, ?)`,
         ).run(JSON.stringify({ text: '端口上的东\uFFFD西要查一下' }), recentIso);
+        db.prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, unread, created_at)
+           VALUES ('msg_explicit_fffd', 'thread_main', 'ailora', ?, 0, ?)`,
+        ).run(
+          JSON.stringify({
+            text: '端口上的东\uFFFD西要保留',
+            preserve_replacement_char: true,
+          }),
+          recentIso,
+        );
       });
 
       const steward = new MemorySteward(db);
@@ -808,6 +849,13 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
         .prepare('SELECT content_json FROM messages WHERE id = ?')
         .get('msg_legacy_fffd') as { content_json: string };
       expect(JSON.parse(cleanedMsg.content_json).text).toBe('端口上的东西要查一下');
+      const explicitMsg = db
+        .prepare('SELECT content_json FROM messages WHERE id = ?')
+        .get('msg_explicit_fffd') as { content_json: string };
+      expect(JSON.parse(explicitMsg.content_json)).toEqual({
+        text: '端口上的东\uFFFD西要保留',
+        preserve_replacement_char: true,
+      });
 
       const rem = await runMemoryDreaming({ db, dataDir, mode: 'rem' });
       expect(rem.status).toBe('completed');
@@ -890,6 +938,27 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
           JSON.stringify({ text: '凌晨想起还有摄影胶片没有归档' }),
           '2026-12-12T16:30:00.000Z',
         );
+        db.prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+           VALUES (?, 'thread_main', ?, ?, ?)`,
+        ).run(
+          'msg_tz_ailora_explicit',
+          'ailora',
+          JSON.stringify({
+            text: '显式提及 \uFFFD 保留',
+            preserve_replacement_char: true,
+          }),
+          '2026-12-12T16:20:00.000Z',
+        );
+        db.prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+           VALUES (?, 'thread_main', ?, ?, ?)`,
+        ).run(
+          'msg_tz_ailora_noise',
+          'ailora',
+          JSON.stringify({ text: '旧噪声东\uFFFD西' }),
+          '2026-12-12T16:25:00.000Z',
+        );
       });
 
       steward.upsertClaim({
@@ -914,6 +983,9 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       expect(daily).toContain('# 2026-12-13');
       expect(daily).toContain('凌晨想起还有摄影胶片没有归档');
       expect(daily).toContain('用户凌晨整理摄影胶片');
+      expect(daily).toContain('显式提及 \uFFFD 保留');
+      expect(daily).toContain('旧噪声东西');
+      expect(daily).not.toContain('旧噪声东\uFFFD西');
       expect(daily).toContain('00:30');
       expect(daily).not.toContain('上班前把书桌收一下');
       expect(daily).not.toContain('用户上班前会收书桌');

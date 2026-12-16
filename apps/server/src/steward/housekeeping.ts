@@ -498,6 +498,14 @@ export function runNightlyHousekeeping(input: {
       )
       .all() as Array<{ id: string; content_json: string }>;
     for (const msg of brokenMsgRows) {
+      try {
+        const parsedGuard = JSON.parse(msg.content_json) as {
+          preserve_replacement_char?: unknown;
+        };
+        if (parsedGuard?.preserve_replacement_char === true) continue;
+      } catch {
+        // Malformed JSON falls through to the legacy scrubber below.
+      }
       const cleaned = msg.content_json.replace(
         /([\u4e00-\u9fffA-Za-z0-9])\uFFFD([\u4e00-\u9fffA-Za-z0-9])/g,
         '$1$2',

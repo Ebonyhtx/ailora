@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { SubagentHandoffSchema, type SubagentHandoff } from '@ailora/protocol';
 import { appendEventLog, withImmediateTx } from '../db/index.js';
+import { projectModelText } from '../llm/index.js';
 import type { AttentionGate, AttentionQueueRow } from './attention-gate.js';
 
 export type HandoffDecision = 'pending' | 'send' | 'skip' | 'nothing_to_do';
@@ -96,7 +97,8 @@ export class HandoffStore {
     const nowIso = input.nowIso ?? new Date().toISOString();
     const validForMs = input.validForMs ?? 24 * 60 * 60 * 1000;
     const validUntil = new Date((Date.parse(nowIso) || Date.now()) + validForMs).toISOString();
-    const contentHash = hashSummary(input.summaryMd);
+    const canonicalSummaryMd = projectModelText(input.summaryMd);
+    const contentHash = hashSummary(canonicalSummaryMd);
     const existing = this.db
       .prepare('SELECT * FROM run_handoffs WHERE run_id = ?')
       .get(input.runId) as HandoffEnvelope | undefined;
@@ -135,7 +137,7 @@ export class HandoffStore {
           input.threadId,
           input.goal,
           input.status,
-          input.summaryMd,
+          canonicalSummaryMd,
           contentHash,
           JSON.stringify(input.artifacts ?? []),
           JSON.stringify(input.evidence ?? []),
@@ -187,7 +189,8 @@ export class HandoffStore {
   updatePresentationForRun(input: UpdateHandoffPresentationInput): HandoffEnvelope {
     const nowIso = input.nowIso ?? new Date().toISOString();
     const validForMs = input.validForMs ?? 24 * 60 * 60 * 1000;
-    const contentHash = hashSummary(input.summaryMd);
+    const canonicalSummaryMd = projectModelText(input.summaryMd);
+    const contentHash = hashSummary(canonicalSummaryMd);
     const freshness = JSON.stringify({
       produced_at: nowIso,
       valid_until: new Date((Date.parse(nowIso) || Date.now()) + validForMs).toISOString(),
@@ -221,7 +224,7 @@ export class HandoffStore {
             input.parentRunId ?? null,
             input.goal,
             input.status,
-            input.summaryMd,
+            canonicalSummaryMd,
             contentHash,
             JSON.stringify(input.structuredHandoff?.artifacts ?? []),
             JSON.stringify(input.structuredHandoff?.acceptance_evidence ?? []),
@@ -254,7 +257,7 @@ export class HandoffStore {
           input.threadId,
           input.goal,
           input.status,
-          input.summaryMd,
+          canonicalSummaryMd,
           contentHash,
           JSON.stringify(input.structuredHandoff?.artifacts ?? []),
           JSON.stringify(input.structuredHandoff?.acceptance_evidence ?? []),

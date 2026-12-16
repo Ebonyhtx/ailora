@@ -4,6 +4,7 @@ import {
   CheckCriterionSchema,
   WORKER_STALL_TIMEOUT_MS,
   allowedCheckIdsForArtifactKind,
+  deriveRouteDecision,
   isCheckOnlyArtifactKind,
   type AcceptanceEvidence,
   type BrowserToolBridge,
@@ -100,6 +101,7 @@ interface AcceptanceRunRow {
   readonly status: string;
   readonly verification_route: string | null;
   readonly route_artifact_kind: string | null;
+  readonly route_criterion_check_ids_json: string | null;
   readonly verification_brief_json: string | null;
 }
 
@@ -297,7 +299,8 @@ export class WatchObserver {
     const run = this.db
       .prepare(
         `SELECT id, thread_id, title, summary_md, acceptance_criteria_json, status,
-                verification_route, route_artifact_kind, verification_brief_json
+                verification_route, route_artifact_kind, route_criterion_check_ids_json,
+                verification_brief_json
          FROM runs WHERE id = ?`,
       )
       .get(runId) as AcceptanceRunRow | undefined;
@@ -352,6 +355,14 @@ export class WatchObserver {
       artifact_kind?: string;
       artifact_kinds?: string[];
       check_criteria?: unknown[];
+      external_commitment?: boolean;
+      flags?: {
+        cross_artifact_consistency?: boolean;
+        external_fact_check?: boolean;
+        dynamic_content?: boolean;
+        interactive_semantics?: boolean;
+        user_intent_alignment?: boolean;
+      };
     } = {};
     try {
       const parsed = JSON.parse(run.verification_brief_json ?? '{}') as unknown;
@@ -498,10 +509,74 @@ export class WatchObserver {
       }
     }
 
-    const criteriaFromBrief = Array.isArray(brief.check_criteria)
-      ? brief.check_criteria
-      : undefined;
-    const checkCriteria = options.checkCriteria ?? criteriaFromBrief;
+    const rawBriefCriteria = Array.isArray(brief.check_criteria) ? brief.check_criteria : undefined;
+    // Non-check_only routes already failed closed to `check_plus_verifier` when the brief
+    // declared an invalid/unmapped criterion. That malformed entry is a brief defect recorded
+    // on RouteDecision, not an artifact defect: feeding it back into the deterministic catalog
+    // would fail every repair attempt on the same immutable brief. Only consume brief criteria
+    // that the server-derived RouteDecision actually accepted (with their params); otherwise
+    // let the catalog derive the default family checks.
+    let routeCriterionIds: string[] = [];
+    try {
+      const parsedIds = JSON.parse(run.route_criterion_check_ids_json ?? '[]') as unknown;
+      if (Array.isArray(parsedIds)) {
+        routeCriterionIds = parsedIds.filter((id): id is string => typeof id === 'string');
+      }
+    } catch {
+      routeCriterionIds = [];
+    }
+    if (
+      route !== 'check_only' &&
+      routeCriterionIds.length === 0 &&
+      rawBriefCriteria &&
+      rawBriefCriteria.length > 0
+    ) {
+      // Legacy rows may predate persisted route criterion ids; re-derive them server-side from
+      // the brief instead of trusting raw criteria or silently dropping valid constraints.
+      try {
+        const derived = deriveRouteDecision({
+          ...(typeof brief.deliverable_count === 'number'
+            ? { deliverable_count: brief.deliverable_count }
+            : {}),
+          ...(typeof brief.artifact_kind === 'string'
+            ? { artifact_kind: brief.artifact_kind }
+            : {}),
+          ...(Array.isArray(brief.artifact_kinds) ? { artifact_kinds: brief.artifact_kinds } : {}),
+          check_criteria: rawBriefCriteria,
+          ...(typeof brief.external_commitment === 'boolean'
+            ? { external_commitment: brief.external_commitment }
+            : {}),
+          ...(brief.flags ? { flags: brief.flags } : {}),
+        });
+        routeCriterionIds = [...derived.criterion_check_ids];
+      } catch {
+        routeCriterionIds = [];
+      }
+    }
+    const singleTargetKind = expectedKind ?? (targets.length === 1 ? targets[0]?.kind : undefined);
+    const allowedCriteriaForKind = singleTargetKind
+      ? allowedCheckIdsForArtifactKind(singleTargetKind)
+      : null;
+    const criteriaFromBrief =
+      route === 'check_only'
+        ? rawBriefCriteria
+        : rawBriefCriteria?.filter((item) => {
+            const parsedCriterion = CheckCriterionSchema.safeParse(item);
+            if (!parsedCriterion.success) return false;
+            const checkId = parsedCriterion.data.check_id;
+            if (!routeCriterionIds.includes(checkId)) return false;
+            if (
+              allowedCriteriaForKind &&
+              allowedCriteriaForKind.length > 0 &&
+              !(allowedCriteriaForKind as readonly string[]).includes(checkId)
+            ) {
+              return false;
+            }
+            return true;
+          });
+    const checkCriteria =
+      options.checkCriteria ??
+      (criteriaFromBrief && criteriaFromBrief.length > 0 ? criteriaFromBrief : undefined);
 
     const explicitTargetCriteria =
       targets.length === 1 && targets[0]?.checks && targets[0]!.checks.length > 0

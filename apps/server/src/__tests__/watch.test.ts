@@ -751,6 +751,74 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
     }
   });
 
+  it('projects legacy plan and step markup in the read-only footprint projection without mutating rows', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const run = store.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'watch-footprint-legacy-plan',
+        trace_id: 'tr_fp_plan_projection',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '旧计划投影',
+        intent: '投影旧计划',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 4, max_cost_usd: 1.0, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+      }).run;
+      const nowIso = '2026-12-17T01:00:00.000Z';
+      const legacyTitle = '计划标题。</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]';
+      const legacySummary = '计划说明。</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]';
+      const legacyCriterion = '验收条件。</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]';
+      const legacyName = '读取文件。</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]';
+      const legacyDetail = '步骤详情。</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]';
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO run_plan_steps (
+             id, run_id, seq, title, summary, status, acceptance_criterion, updated_at
+           ) VALUES ('plan_proj_1', ?, 1, ?, ?, 'done', ?, ?)`,
+        ).run(run.id, legacyTitle, legacySummary, legacyCriterion, nowIso);
+        db.prepare(
+          `INSERT INTO run_steps (
+             id, run_id, step_index, name, capability, status, idempotency_key,
+             started_at, finished_at, detail_md, plan_step_id
+           ) VALUES ('step_proj_1', ?, 0, ?, 'worker.read', 'succeeded', 'idem_plan_proj_1', ?, ?, ?, 'plan_proj_1')`,
+        ).run(run.id, legacyName, nowIso, nowIso, legacyDetail);
+      });
+
+      const projection = projectRunFootprint(db, run.id);
+      expect(projection?.has_plan).toBe(true);
+      expect(projection?.steps[0]?.title).toBe('计划标题。');
+      expect(projection?.steps[0]?.summary).toBe('计划说明。');
+      expect(projection?.steps[0]?.acceptance_criterion).toBe('验收条件。');
+      expect(projection?.steps[0]?.evidence[0]?.name).toBe('读取文件。');
+      expect(projection?.steps[0]?.evidence[0]?.detail_md).toBe('步骤详情。');
+      expect(projection?.legacy_steps[0]?.name).toBe('读取文件。');
+      expect(projection?.legacy_steps[0]?.detail_md).toBe('步骤详情。');
+
+      const rawPlan = db
+        .prepare(
+          "SELECT title, summary, acceptance_criterion FROM run_plan_steps WHERE id = 'plan_proj_1'",
+        )
+        .get() as { title: string; summary: string; acceptance_criterion: string };
+      expect(rawPlan).toEqual({
+        title: legacyTitle,
+        summary: legacySummary,
+        acceptance_criterion: legacyCriterion,
+      });
+      const rawStep = db
+        .prepare("SELECT name, detail_md FROM run_steps WHERE id = 'step_proj_1'")
+        .get() as { name: string; detail_md: string };
+      expect(rawStep).toEqual({ name: legacyName, detail_md: legacyDetail });
+    } finally {
+      db.close();
+    }
+  });
+
   it('fails closed on missing or malformed structured data check params', async () => {
     const target = {
       title: 'rows.json',
@@ -864,6 +932,133 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
       expect(manyLinks.checks.find((c) => c.check_id === 'doc.links_reachable')?.status).toBe(
         'failed',
       );
+    } finally {
+      db.close();
+    }
+  });
+
+  it('re-derives legacy non-check_only route criteria from the brief and rejects mismatched artifact families', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const criteria = [
+        { check_id: 'data.parse_ok' },
+        {
+          check_id: 'data.schema_valid',
+          params: { schema: { type: 'object', required: ['value'] } },
+        },
+      ];
+      const run = store.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'watch-legacy-route-criteria',
+        trace_id: 'tr_legacy_route',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '旧路由数据文件',
+        intent: '生成数据 JSON',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 3, max_cost_usd: 1.0, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+        verification_brief: {
+          deliverable_count: 1,
+          artifact_kind: 'json_data',
+          artifact_kinds: ['json_data'],
+          check_criteria: criteria,
+          flags: { dynamic_content: true },
+        },
+      }).run;
+      expect(run.verification_route).toBe('check_plus_verifier');
+      store.transitionRun(run.id, 'running');
+      store.transitionRun(run.id, 'completed');
+      // Simulate a legacy row whose server-derived criterion ids were not persisted yet.
+      withImmediateTx(db, () => {
+        db.prepare("UPDATE runs SET route_criterion_check_ids_json = '[]' WHERE id = ?").run(
+          run.id,
+        );
+      });
+      const observer = new WatchObserver(db);
+      const inspection = await observer.inspectAcceptance(run.id, 'tr_legacy_route', {
+        artifacts: [{ title: 'data.json', kind: 'json_data', content: '{"value":1}\n' }],
+      });
+      expect(inspection.passed).toBe(true);
+      expect(inspection.checks.map((check) => check.check_id)).toEqual([
+        'data.parse_ok',
+        'data.schema_valid',
+      ]);
+      expect(
+        inspection.checks.find((check) => check.check_id === 'data.schema_valid')?.status,
+      ).toBe('passed');
+
+      // Even when persisted route ids mention a check from another family, the expected target
+      // kind filters it out and falls back to the target family defaults.
+      const mismatched = await observer.inspectAcceptance(run.id, 'tr_kind_mismatch', {
+        expectedArtifactKind: 'markdown_document',
+        artifacts: [{ title: 'report.md', kind: 'markdown_document', content: '# 报告\n\n正文\n' }],
+      });
+      expect(mismatched.passed).toBe(true);
+      expect(mismatched.checks.some((check) => check.check_id === 'data.parse_ok')).toBe(false);
+      expect(mismatched.checks.some((check) => check.check_id === 'data.schema_valid')).toBe(false);
+      expect(mismatched.checks.every((check) => check.check_id.startsWith('doc.'))).toBe(true);
+      expect(mismatched.checks.find((check) => check.check_id === 'doc.file_exists')?.status).toBe(
+        'passed',
+      );
+    } finally {
+      db.close();
+    }
+  });
+
+  it('routes an unmapped brief criterion fail-closed without treating it as a repairable artifact defect', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const run = store.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'watch-unmapped-brief-criterion',
+        trace_id: 'tr_unmapped',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '未映射 criteria 应用',
+        intent: '做一个静态应用',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 3, max_cost_usd: 1.0, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+        verification_brief: {
+          deliverable_count: 1,
+          artifact_kind: 'static_html',
+          artifact_kinds: ['static_html'],
+          check_criteria: [{ check_id: 'static_html_self_contained' }],
+          flags: { interactive_semantics: true },
+        },
+      }).run;
+      expect(run.verification_route).toBe('check_plus_verifier');
+      expect(run.route_rule_id).toBe('R-COMPLEX-FC-01');
+      expect(JSON.parse(run.route_criterion_check_ids_json ?? '[]')).toEqual([]);
+      store.transitionRun(run.id, 'running');
+      store.transitionRun(run.id, 'completed');
+
+      const goodHtml =
+        '<!doctype html><html><body><button id="b" type="button">Add</button>' +
+        '<script>document.getElementById("b").addEventListener("click", function () {});</script></body></html>';
+      const observer = new WatchObserver(db);
+      const inspection = await observer.inspectAcceptance(run.id, 'tr_unmapped', {
+        artifacts: [{ title: 'app.html', kind: 'static_html', content: goodHtml }],
+      });
+      expect(inspection.passed).toBe(true);
+      expect(inspection.status).toBe('passed');
+      expect(inspection.checks.some((c) => c.summary_ref === 'invalid_check_criteria')).toBe(false);
+      expect(inspection.checks.map((c) => c.check_id)).toEqual([
+        'web.file_exists_readable',
+        'web.size_within_limit',
+        'web.syntax_parse',
+        'web.static_self_contained_csp',
+        'web.browser_render_smoke',
+      ]);
     } finally {
       db.close();
     }

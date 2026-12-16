@@ -53,7 +53,7 @@ import {
 } from './skill-catalog.js';
 import { executeAvatarPackSkill } from './skills/avatar-pack.js';
 import { sanitizeBoardHtml } from './skills/interactive-app.js';
-import { stripModelControlMarkup } from '../llm/text-hygiene.js';
+import { projectModelText } from '../llm/projection.js';
 
 const BUILTIN_WORKER_SYSTEM_PREFIX = [
   'You are Ailora Built-in General Worker, a focused, self-reliant autonomous execution agent.',
@@ -108,7 +108,7 @@ const VERIFIER_SYSTEM_PREFIX = [
   '- Verify content correctness, requirement/acceptance consistency, factual/numeric self-consistency, and delivery completeness within the given brief. Do not repeat machine-decidable existence/format checks and never override a failed deterministic check.',
   '- Tool note: `grep.query` is a literal substring unless `is_regex:true`; use focused single-keyword literal greps with `max_hits` <= 20 (avoid broad multi-branch regexes), and read only small non-overlapping line ranges (<= 80 lines) needed for the criteria.',
   '- Efficiency budget: usually 3-6 focused tool calls are enough. Do not re-read or re-grep an area already inspected, never overlap read ranges, and do not perform exhaustive line-by-line code review. Stop as soon as the acceptance criteria are evidenced and return the final compact JSON verdict immediately.',
-  `- Do not modify any artifact. You may make at most ${VERIFIER_MAX_TOOL_CALLS} read-only tool calls and output at most ${VERIFIER_MAX_OUTPUT_TOKENS} tokens. End your work with one final assistant message that is ONLY a compact JSON object (no markdown fence, no prose, at most 300 characters total): {"verdict":"pass"|"needs_fix"|"reject"|"unavailable","reasons":["..."],"required_changes":["..."]}. Use at most 3 reasons and at most 3 required_changes; keep each string under 80 characters. Output that JSON immediately after your inspection; there is no finish tool for verifier.`,
+  `- Do not modify any artifact. You may make at most ${VERIFIER_MAX_TOOL_CALLS} read-only tool calls and output at most ${VERIFIER_MAX_OUTPUT_TOKENS} tokens; keep inspection to 3-6 focused calls whenever possible (hard cap ${VERIFIER_MAX_TOOL_CALLS}, no repeated or overlapping reads). End your work with one final assistant message that is ONLY a compact JSON object (no markdown fence, no prose, at most 300 characters total): {"verdict":"pass"|"needs_fix"|"reject"|"unavailable","reasons":["..."],"required_changes":["..."]}. Use at most 3 reasons and at most 3 required_changes; keep each string under 80 characters. Output that JSON immediately after your inspection; there is no finish tool for verifier.`,
   '- Registered verifier-role tools (authoritative registry): ' +
     toolsForProfileNames('verifier')
       .map((name) => '`' + name + '`')
@@ -412,7 +412,7 @@ export function sanitizeWorkerSummary(
   title: string,
   deliverables: readonly WorkerDeliverable[],
 ): string {
-  const trimmed = stripModelControlMarkup(raw, { stripXmlTags: true });
+  const trimmed = projectModelText(raw, { stripXmlTags: true });
   if (
     !trimmed ||
     /(?:^|\n)\s*(?:Now let me|Let me |Shell\/node execution is blocked|Collection publish produced|I will |I'll )/i.test(
@@ -1400,7 +1400,7 @@ ${escaped}
               : []),
             ...(resumed
               ? [
-                  'The previous attempt conversation and its tool results are already in your context. Reuse existing file contents instead of re-reading unchanged files; apply only the required fixes and call finish again.',
+                  'Your previous attempt conversation is in context, but oversized historical write payloads may have been compacted. Do not re-read the entire file: locate the reported issue with a targeted grep and read only the specific range needed for the minimal fix, apply it, and call finish again.',
                 ]
               : []),
             '</acceptance_feedback>',
@@ -1518,10 +1518,7 @@ ${escaped}
     };
 
     const parseVerifierJsonVerdict = (raw: string): string | null => {
-      const cleaned = stripModelControlMarkup(
-        raw.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, ''),
-        { stripXmlTags: false },
-      )
+      const cleaned = projectModelText(raw)
         .replace(/^```(?:json)?\s*/i, '')
         .replace(/\s*```$/i, '')
         .trim();

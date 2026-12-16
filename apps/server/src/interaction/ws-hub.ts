@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { projectEventPayloadForRead } from './message-projection.js';
 import {
   AiloraError,
   safeJsonParse,
@@ -110,7 +111,7 @@ export class RealtimeWsHub {
       event_type: row.event_type,
       entity_type: row.entity_type,
       entity_id: row.entity_id,
-      payload: safeJsonParse<Record<string, unknown>>(row.payload_json),
+      payload: projectEventPayloadForRead(safeJsonParse<Record<string, unknown>>(row.payload_json)),
       is_tombstone: row.is_tombstone === 1,
       created_at: row.created_at,
     }));

@@ -26,8 +26,7 @@ import type {
 } from '../capabilities/index.js';
 import { resolveSafeDataPath } from '../config/workspace-fs.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
-import type { ModelGateway } from '../llm/index.js';
-import { stripModelControlMarkup } from '../llm/index.js';
+import { projectModelText, type ModelGateway } from '../llm/index.js';
 import {
   BuiltinGeneralWorkerAdapter,
   WorkerRegistry,
@@ -653,7 +652,7 @@ function summarizeChildTask(
     runId: row.id,
     title: row.title,
     status: row.status,
-    summary: (row.summary_md ?? '').slice(0, 1200),
+    summary: projectModelText(row.summary_md ?? '', { stripXmlTags: true }).slice(0, 1200),
     updatedAt: row.updated_at,
     artifacts: artifacts.map((a) => ({
       title: a.title,
@@ -712,7 +711,9 @@ export class BuiltInRunWorker {
       await this.executeRun(run, helpers);
       const latest = this.store.getRunById(run.id);
       return {
-        summaryMd: latest?.summary_md ?? undefined,
+        summaryMd: latest?.summary_md
+          ? projectModelText(latest.summary_md, { stripXmlTags: true })
+          : undefined,
       };
     }, limit);
   }
@@ -800,7 +801,7 @@ export class BuiltInRunWorker {
           withImmediateTx(this.db, () => {
             this.db
               .prepare('UPDATE runs SET summary_md = ?, updated_at = ? WHERE id = ?')
-              .run(presented.presentationText.slice(0, 2000), nowIso, run.id);
+              .run(projectModelText(presented.presentationText).slice(0, 2000), nowIso, run.id);
           });
           return {
             step_id: step.step_id,
@@ -971,7 +972,7 @@ export class BuiltInRunWorker {
       withImmediateTx(this.db, () => {
         this.db
           .prepare('UPDATE runs SET summary_md = ?, updated_at = ? WHERE id = ?')
-          .run(presented.presentationText.slice(0, 2000), nowIso, run.id);
+          .run(projectModelText(presented.presentationText).slice(0, 2000), nowIso, run.id);
       });
     }
 
@@ -1383,7 +1384,7 @@ export class BuiltInRunWorker {
       withImmediateTx(this.db, () => {
         this.db
           .prepare('UPDATE runs SET summary_md = ?, updated_at = ? WHERE id = ?')
-          .run(text, new Date().toISOString(), run.id);
+          .run(projectModelText(text), new Date().toISOString(), run.id);
       });
     };
 
@@ -1917,7 +1918,7 @@ export class BuiltInRunWorker {
           }
         : null;
     const blocks = [...boardBlocks, ...(deliveryGroup ? [deliveryGroup] : [])];
-    const trimmedText = stripModelControlMarkup(text.trim());
+    const trimmedText = projectModelText(text.trim());
     const outgoing: Array<{
       readonly text: string;
       readonly attachments?: typeof attachments | undefined;

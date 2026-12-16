@@ -13,6 +13,7 @@ import {
 } from '@ailora/protocol';
 import { isWebFetchAllowed } from '../approval/index.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+import { projectModelText } from '../llm/index.js';
 import {
   createRoutineWithWatchGoal,
   describeCronScheduleZh,
@@ -37,6 +38,7 @@ import {
   type IdentityAndMarkdownProjector,
 } from '../steward/index.js';
 import type { CapabilityBridge } from './workspace-tools.js';
+import { projectStoredSummaryText } from './message-projection.js';
 import { recallMessages } from './message-recall.js';
 import { resolveAvatarAssetManifest } from './self-handbook.js';
 
@@ -469,6 +471,7 @@ function latestUserMessageText(db: DatabaseSync, threadId: string): string {
 
 export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolSet {
   let emittedQuestionCardInTurn = false;
+  let lastQuestionKind: 'question' | 'routine_setup' | null = null;
   let lastQuestionTitle = '';
 
   const resolveUserTimezone = (): string => {
@@ -609,6 +612,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         if (ctx.deferCardPersistence && ctx.onDeferredCard) {
           ctx.onDeferredCard(deferredCard);
           emittedQuestionCardInTurn = true;
+          lastQuestionKind = 'question';
           lastQuestionTitle = displayTitle;
           ctx.onToolExecuted?.({
             name: 'present_question',
@@ -678,6 +682,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         });
 
         emittedQuestionCardInTurn = true;
+        lastQuestionKind = 'question';
         lastQuestionTitle = displayTitle;
         ctx.onToolExecuted?.({
           name: 'present_question',
@@ -1786,8 +1791,18 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                 )
                 .all(visibleRunId)
             : [];
-          result['runs'] = runs;
-          if (steps.length > 0) result['steps'] = steps;
+          result['runs'] = (runs as Array<Record<string, unknown>>).map((row) =>
+            typeof row['summary_md'] === 'string'
+              ? { ...row, summary_md: projectStoredSummaryText(row['summary_md']) }
+              : row,
+          );
+          if (steps.length > 0) {
+            result['steps'] = (steps as Array<Record<string, unknown>>).map((step) =>
+              typeof step['name'] === 'string'
+                ? { ...step, name: projectModelText(step['name']) }
+                : step,
+            );
+          }
           if (visibleRunId) {
             const footprint = projectRunFootprint(ctx.db, visibleRunId);
             if (footprint) {
@@ -2398,6 +2413,13 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           readonly one_shot: boolean;
           readonly remind_at?: string | undefined;
         }): Record<string, unknown> => {
+          if (emittedQuestionCardInTurn && lastQuestionKind === 'question') {
+            return {
+              ok: false,
+              deduplicated: true,
+              note: `A structured card ("${lastQuestionTitle}") was already emitted this turn. Do not create a second slip for the same decision; let the user answer the existing card or proceed in prose.`,
+            };
+          }
           const msgId = `msg_${randomUUID()}`;
           const cardId = `crd_${randomUUID().slice(0, 12)}`;
           const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
@@ -2492,6 +2514,9 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             },
           });
           ctx.flushEvents();
+          emittedQuestionCardInTurn = true;
+          lastQuestionKind = 'routine_setup';
+          lastQuestionTitle = cleanTitle;
           return {
             ok: true,
             pending_authorization: true,
@@ -2505,7 +2530,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             pending_goal: willCreatePendingGoal
               ? { title: resolvedGoalTitle, subtitle: resolvedGoalSubtitle }
               : null,
-            note: 'A confirmation card is waiting for the user to allow automatic runs or ask first before the schedule and its Watch goal are created.',
+            note: 'A confirmation card is already shown and waiting for the user to allow automatic runs or ask first before the schedule and its Watch goal are created. Do not call present_question or present_media for this same decision; reply briefly and wait for the user to choose on that card.',
           };
         };
 

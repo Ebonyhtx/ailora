@@ -220,23 +220,44 @@ const gates = {
   },
 
   async timestamp_hygiene() {
-    const { stripReplyTimestamps, createReplyStreamSanitizer } = await importServer(
-      'interaction/reply-hygiene.js',
+    const { stripReplyTimestamps, createReplyTextProjector, projectReplyText } = await importServer(
+      'interaction/reply-projection.js',
     );
+    const { projectModelText } = await importServer('llm/projection.js');
     const stripped = stripReplyTimestamps(
       '[2026-12-15 09:05] 早上好\n正文里 [2026-12-15 09:06] 继续',
     );
-    const sanitizer = createReplyStreamSanitizer();
+    const sanitizer = createReplyTextProjector();
     let streamed = '';
     for (const chunk of ['[2026-12-', '15 09:05] ', '早上好', '\n[2026-12-15 09:06] 继续']) {
       streamed += sanitizer.push(chunk);
     }
     streamed += sanitizer.flush();
+    const markupSanitizer = createReplyTextProjector();
+    let streamedMarkup = '';
+    for (const chunk of [
+      '[2026-12-',
+      '15 09:05] <thi',
+      'nk>internal</think>',
+      '早上好',
+      '</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]',
+    ]) {
+      streamedMarkup += markupSanitizer.push(chunk);
+    }
+    streamedMarkup += markupSanitizer.flush();
     const ordinary = stripReplyTimestamps('2026-12-15 是你的生日');
+    const projected = projectModelText(
+      '<think>internal</think>可见</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]',
+    );
     return {
       stripped_clean: stripped === '早上好\n正文里 继续',
       streamed_clean: streamed === '早上好\n继续',
       ordinary_date_preserved: ordinary === '2026-12-15 是你的生日',
+      control_markup_clean: projected === '可见' && streamedMarkup === '早上好',
+      reply_projection_clean:
+        projectReplyText(
+          '[2026-12-15 09:05] <think>internal</think>早上好</summary>\n<｜｜DSML｜｜x',
+        ) === '早上好',
     };
   },
 

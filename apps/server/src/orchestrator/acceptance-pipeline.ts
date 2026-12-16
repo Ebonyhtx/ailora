@@ -28,8 +28,7 @@ import {
   WARN_BROWSER_SMOKE_UNAVAILABLE,
 } from '@ailora/protocol';
 import { appendEventLog, reopenLastPlanStepForAcceptance, withImmediateTx } from '../db/index.js';
-import type { ModelGateway } from '../llm/index.js';
-import { stripModelControlMarkup } from '../llm/index.js';
+import { projectModelText, type ModelGateway } from '../llm/index.js';
 import {
   BuiltinGeneralWorkerAdapter,
   type WorkerAdapter,
@@ -183,11 +182,7 @@ function parseBrief(run: RunRow): BriefJson {
 
 function safeText(raw: unknown, max: number, fallback = ''): string {
   if (typeof raw !== 'string') return fallback;
-  const cleaned = stripModelControlMarkup(raw)
-    .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, max);
+  const cleaned = projectModelText(raw).replace(/\s+/g, ' ').trim().slice(0, max);
   return cleaned || fallback;
 }
 
@@ -1176,7 +1171,8 @@ function persistStructuredHandoffRow(
 ): void {
   const existing = db.prepare('SELECT id FROM run_handoffs WHERE run_id = ?').get(meta.runId) as
     { id: string } | undefined;
-  const contentHash = sha256Hex(normalizeSummary(meta.summaryMd));
+  const canonicalSummaryMd = projectModelText(meta.summaryMd);
+  const contentHash = sha256Hex(normalizeSummary(canonicalSummaryMd));
   const freshness = JSON.stringify({
     produced_at: meta.nowIso,
     valid_until: new Date(Date.parse(meta.nowIso) + 24 * 60 * 60 * 1000).toISOString(),
@@ -1204,7 +1200,7 @@ function persistStructuredHandoffRow(
         meta.parentRunId,
         meta.goal,
         meta.status,
-        meta.summaryMd,
+        canonicalSummaryMd,
         contentHash,
         JSON.stringify(handoff.artifacts),
         JSON.stringify(handoff.acceptance_evidence),
@@ -1229,7 +1225,7 @@ function persistStructuredHandoffRow(
         meta.threadId,
         meta.goal,
         meta.status,
-        meta.summaryMd,
+        canonicalSummaryMd,
         contentHash,
         JSON.stringify(handoff.artifacts),
         JSON.stringify(handoff.acceptance_evidence),
@@ -1637,7 +1633,7 @@ function parseVerifierVerdictFromText(raw: string): {
   readonly reasons: string[];
   readonly requiredChanges: string[];
 } {
-  const stripped = stripModelControlMarkup(raw.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, ''))
+  const stripped = projectModelText(raw)
     .replace(/^```(?:json)?\s*|\s*```$/gi, '')
     .trim();
   if (!stripped)

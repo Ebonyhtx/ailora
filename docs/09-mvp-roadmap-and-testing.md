@@ -31,7 +31,7 @@
 | Coding quality loop (sandbox image, tool transcript, acceptance gate, read-hash/loop/idempotency, repo map, git/diff/apply_patch, delivery completeness) | shipped (Wave 3; `git_status`/`git_diff` retired in Wave 6 → unified `git`) | `worker/acceptance.ts`, `worker/run-state.ts`, `worker/repo-map.ts`, `worker/builtin-tools.ts`, `watch/observer.ts`, `orchestrator/built-in-sops.ts` |
 | Toolchain hardening & long-horizon runtime (ADR-0034): unified protocol tool registry (37 durable worker tools), strict workspace boundary + `read_library`, shared file-ops kernel, HMAC sandbox approval tokens verified by broker, sandbox-only CLI adapters, real `read_skill`/`save_skill` runtime authorization, 1:N keyed app delivery (`project_apps[]`/`publish_boards[]`), BrowserBroker HTML verification (static floor when sidecar unavailable, real errors still fail; ADR-0037), Turn ownership fixes, child lifecycle, persistent jobs/package cache/tests-build, workspace snapshots + unified `git`, context compaction, ripgrep search, `mcp_list_tools` | shipped (Wave 6, 2026-12-15) | `packages/protocol/src/tool-registry.ts`, `worker/builtin-tools.ts`, `worker/file-ops.ts`, `worker/external-adapters.ts`, `worker/git-tool.ts`, `worker/workspace-snapshots.ts`, `worker/context-compaction.ts`, `worker/search-engine.ts`, `capabilities/sandbox-client.ts`, `capabilities/github-connector.ts`, `services/sandbox-broker/src/*`, `orchestrator/browser-broker.ts`, `orchestrator/built-in-sops.ts`, migration `0012` |
 | 30-day trash + restore + nightly purge | shipped | `interaction/app.ts`, `interaction/library-fs.ts`, `steward/housekeeping.ts`, migration `0004` |
-| UTF-16 stream hygiene + auto-linked bubbles | shipped | `llm/text-hygiene.ts`, `web/src/lib/markdown.tsx` |
+| UTF-16/control-markup text projection + auto-linked bubbles | shipped (Phase 4, 2026-12-17: single `llm/projection.ts` boundary + display timestamp formatter) | `llm/projection.ts`, `interaction/reply-projection.ts`, `interaction/message-projection.ts`, `web/src/lib/markdown.tsx` |
 | Composer reference blocks (links / snippets / files / media) | shipped | `web/src/components/ComposerDock.tsx` |
 | On-demand `SKILL.md` catalog | shipped | `worker/skill-catalog.ts` |
 | MCP StreamableHTTP manager | shipped (HTTP only) | `capabilities/mcp-manager.ts` |
@@ -49,9 +49,9 @@
 | E2E smoke (13/13) + workspace test suites | shipped | `scripts/e2e-live.mjs`, `**/__tests__` |
 
 ### 1.3 Tests
-- Server: 27 suites / 284 tests (`apps/server/src/__tests__/`, including `phase2-acceptance.test.ts`, `browser-verify.test.ts`, `longhorizon-modules.test.ts`, `skills-runtime-auth.test.ts`, `wave6-preapprovals.test.ts`, `wave5-browser-hardening.test.ts`, plus 2026-12-16 audit regressions in `interaction.test.ts`, `audit-hardening.test.ts`, `steward.test.ts`, and `config.test.ts`).
-- Protocol: 1 suite / 19 tests (`packages/protocol/src/__tests__/protocol.test.ts`).
-- Web: 3 suites / 40 tests (`apps/web/src/__tests__/web.test.tsx`, `errors.test.ts`, `memory-autonomy.test.tsx`).
+- Server: 28 suites / 322 tests (`apps/server/src/__tests__/`, including `phase2-acceptance.test.ts`, `projection.test.ts`, `browser-verify.test.ts`, `longhorizon-modules.test.ts`, `skills-runtime-auth.test.ts`, `wave6-preapprovals.test.ts`, `wave5-browser-hardening.test.ts`, plus 2026-12-16 audit regressions in `interaction.test.ts`, `audit-hardening.test.ts`, `steward.test.ts`, and `config.test.ts`).
+- Protocol: 1 suite / 22 tests (`packages/protocol/src/__tests__/protocol.test.ts`).
+- Web: 4 suites / 42 tests (`apps/web/src/__tests__/web.test.tsx`, `errors.test.ts`, `memory-autonomy.test.tsx`, `ws-multiplexer.test.ts`).
 - Packages + broker: core tests; broker 2 suites including 1 Docker-gated `node --version` integration test skipped when no daemon/image.
 - E2E: `node scripts/e2e-live.mjs --mode=smoke` (S01–S13, includes mobile `390×844`). S13 covers Watch archive/unarchive + delete-pause routine lifecycle and a real capability preapproval row + `恢复默认权限` reset verified via Settings UI/API; S10 asserts Settings capability switches only and no legacy approval history/command rows.
 - Deterministic Phase 2 runtime E2E: `pnpm e2e:phase2` (`scripts/e2e-phase2-invariants.mjs`, runs the built server runtime against a scripted model, no credentials/network) — 4/4 non-vacuous assertions: check_only zero verifier + structured handoff; failed deterministic check never verifier-overridden with repairs capped at 2; verifier unavailable never auto-passes and explicitly tells the user; depth >2 / invalid role edges rejected with zero non-main user bubbles/cards.
@@ -180,7 +180,7 @@ The architecture reform is tracked by [`ADR-0021`](adr/0021-one-agent-core-turn-
 ## 5. Verification Pyramid
 
 - **Static & boundary**: `pnpm build && pnpm typecheck && pnpm lint`; `scripts/check-{public-repo,boundaries,foundation}.mjs`.
-- **Unit/contract**: Vitest across server/web/packages/broker (server 27 suites / 284 tests, web 3 suites / 40 tests, protocol 1 suite / 19 tests, core 4 tests, broker 2 suites with 1 Docker-gated skipped).
+- **Unit/contract**: Vitest across server/web/packages/broker (server 28 suites / 322 tests, web 4 suites / 42 tests, protocol 1 suite / 22 tests, core 4 tests, broker 2 suites with 1 Docker-gated skipped).
 - **Live E2E**: `node scripts/e2e-live.mjs --mode=smoke` (13/13, zero console/page errors) and `--mode=live` with a real provider.
 - **Phase 2 runtime boundary E2E**: `pnpm e2e:phase2` (4/4 deterministic assertions over the built runtime; requires `pnpm build`).
 - **Deterministic evals**: `pnpm eval` / `evals/promptfooconfig.yaml` (18 offline runtime-contract gates; ADR-0028/0029) before changing prompts/routing/models.

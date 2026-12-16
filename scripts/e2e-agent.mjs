@@ -818,13 +818,41 @@ async function assertChatDomIntegrity(page) {
   });
 }
 
+// Retired UI labels that are also common Chinese words must not false-positive on natural
+// prose ("不用惦记着这件事"). `惦记` is allowed only in recognizable prose usage; `身份`/`旁聊`
+// are retired product labels in every context, including compound labels.
+const PROSE_ALLOWED_LABELS = new Set(['惦记']);
+
+function isNaturalMemorizeUse(haystack, index) {
+  const before = haystack.slice(Math.max(0, index - 6), index);
+  const after = haystack.slice(index + 2, index + 8);
+  const proseBefore = /(?:不用|别|不必|不要|不用再|不必再|一直|总是?|还|心里|时常|常常)$/.test(
+    before,
+  );
+  const proseAfter = /^(?:着|了|过|这|那|你|他|她|它|什么|起|上|与否|不)/.test(after);
+  return proseBefore || proseAfter;
+}
+
+function includesRetiredLabel(text, banned) {
+  const haystack = String(text ?? '');
+  if (!PROSE_ALLOWED_LABELS.has(banned)) return haystack.includes(banned);
+  let index = haystack.indexOf(banned);
+  while (index >= 0) {
+    if (!isNaturalMemorizeUse(haystack, index)) return true;
+    index = haystack.indexOf(banned, index + 1);
+  }
+  return false;
+}
+
 function assertHumanText(label, text, { allowEmpty = false } = {}) {
   const trimmed = String(text ?? '').trim();
   if (!allowEmpty && trimmed.length === 0) {
     throw new Error(`${label}: readable text is empty`);
   }
   for (const banned of BANNED_LABELS) {
-    if (trimmed.includes(banned)) throw new Error(`${label}: retired label "${banned}" leaked`);
+    if (includesRetiredLabel(trimmed, banned)) {
+      throw new Error(`${label}: retired label "${banned}" leaked`);
+    }
   }
   for (const jargon of BANNED_JARGON) {
     if (trimmed.includes(jargon)) throw new Error(`${label}: backend jargon "${jargon}" leaked`);
@@ -848,7 +876,7 @@ async function chromeOnlyText(locator) {
 
 function assertNoBannedLabelsInText(label, text) {
   for (const banned of BANNED_LABELS) {
-    if (String(text).includes(banned)) {
+    if (includesRetiredLabel(text, banned)) {
       throw new Error(`${label}: retired label "${banned}" leaked`);
     }
   }

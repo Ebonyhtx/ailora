@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { withImmediateTx } from '../db/index.js';
+import { projectModelText } from '../llm/index.js';
 import type { WorkerSteerMessage } from '../worker/index.js';
 import type { RunRow, RunStore } from './checkpointer.js';
 import type { RouterSignalBus } from './signal-bus.js';
@@ -127,7 +128,7 @@ export class ConcurrentRunPool {
               withImmediateTx(this.db, () => {
                 this.db
                   .prepare('UPDATE runs SET summary_md = ?, updated_at = ? WHERE id = ?')
-                  .run(outcome.summaryMd!, new Date().toISOString(), run.id);
+                  .run(projectModelText(outcome.summaryMd!), new Date().toISOString(), run.id);
               });
             }
           }

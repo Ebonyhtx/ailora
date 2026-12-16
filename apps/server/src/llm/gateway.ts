@@ -55,11 +55,12 @@ import {
 } from './config-store.js';
 import { OtelGenAiAdapter } from './otel-adapter.js';
 import {
-  StreamUtf16Buffer,
+  TransportTextProjector,
+  createModelTextProjector,
+  projectModelText,
+  projectTransportText,
   requestMentionsReplacementChar,
-  sanitizeModelText,
-  stripModelControlMarkup,
-} from './text-hygiene.js';
+} from './projection.js';
 import { extractThinkBlocks } from './thinking-bridge.js';
 
 export type ServerPlane = 'interaction' | 'orchestrator' | 'capabilities' | 'steward';
@@ -1247,9 +1248,13 @@ export class ModelGateway {
           }
 
           const allowReplacement = requestMentionsReplacementChar(req.messages, req.prompt);
-          const cleanText = stripModelControlMarkup(
-            sanitizeModelText(result.text, allowReplacement),
-          );
+          // ADR-0041 §8: generateText projects all unstructured model output through the single
+          // canonical boundary. Structured JSON envelopes stay transport-safe until parsed so
+          // control markers inside the JSON string never corrupt the envelope.
+          const cleanText =
+            req.outputSchema !== undefined
+              ? projectTransportText(result.text, allowReplacement)
+              : projectModelText(result.text, { allowReplacementChar: allowReplacement });
           const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
           const tokens = normalizeUsage(result.totalUsage);
           const usageRecord = this.recordStepUsages({
@@ -1358,6 +1363,10 @@ export class ModelGateway {
     const layer = resolveLayerFromRequest(req.layer, req.plane);
     const startedAt = performance.now();
     const allowReplacement = requestMentionsReplacementChar(req.messages, req.prompt);
+    const createStreamProjector = (): { push(chunk: string): string; flush(): string } =>
+      req.outputSchema !== undefined
+        ? new TransportTextProjector(allowReplacement)
+        : createModelTextProjector({ allowReplacementChar: allowReplacement });
     let candidateIndex = 0;
     let sawStepActivity = false;
     const failedSignatures = new Set<string>();
@@ -1537,7 +1546,7 @@ export class ModelGateway {
         let retriedOn400 = false;
         let flushedRemainder = false;
         let innerIter = activeResult.textStream[Symbol.asyncIterator]();
-        let utf16Buffer = new StreamUtf16Buffer(allowReplacement);
+        let streamProjector = createStreamProjector();
 
         const advanceCandidate = async (): Promise<boolean> => {
           if (innerIter.return) {
@@ -1561,7 +1570,7 @@ export class ModelGateway {
               activeResult = await nextSlot.open(nextSlot.stripFields);
               activeSlot = nextSlot;
               innerIter = activeResult.textStream[Symbol.asyncIterator]();
-              utf16Buffer = new StreamUtf16Buffer(allowReplacement);
+              streamProjector = createStreamProjector();
               retriedOn400 = false;
               flushedRemainder = false;
               sawStepActivity = false;
@@ -1586,14 +1595,14 @@ export class ModelGateway {
                   }
                   if (!flushedRemainder) {
                     flushedRemainder = true;
-                    const tail = utf16Buffer.flush();
+                    const tail = streamProjector.flush();
                     if (tail) {
                       return { value: tail, done: false };
                     }
                   }
                   return { value: undefined, done: true };
                 }
-                const sanitizedDelta = utf16Buffer.push(step.value ?? '');
+                const sanitizedDelta = streamProjector.push(step.value ?? '');
                 if (!sanitizedDelta) {
                   continue;
                 }
@@ -1618,7 +1627,7 @@ export class ModelGateway {
                   try {
                     activeResult = await activeSlot.open(activeSlot.stripFields);
                     innerIter = activeResult.textStream[Symbol.asyncIterator]();
-                    utf16Buffer = new StreamUtf16Buffer(allowReplacement);
+                    streamProjector = createStreamProjector();
                     flushedRemainder = false;
                     continue;
                   } catch (retryErr) {
@@ -1662,14 +1671,13 @@ export class ModelGateway {
             activeResult.totalUsage,
             activeResult.steps,
           ]);
-          const sanitizedFinalText = sanitizeModelText(rawFinalText, allowReplacement);
-          // Structured direct-turn responses are one raw JSON envelope; content-level markup
-          // hygiene runs after parsing on `reply_text` in interaction/reply-hygiene so control
+          // Structured direct-turn responses are one raw JSON envelope; content-level
+          // projection runs after parsing on `reply_text` through llm/projection so control
           // markers inside the JSON string never corrupt the envelope before validation.
           const text =
             req.outputSchema !== undefined
-              ? sanitizedFinalText
-              : stripModelControlMarkup(sanitizedFinalText);
+              ? projectTransportText(rawFinalText, allowReplacement)
+              : projectModelText(rawFinalText, { allowReplacementChar: allowReplacement });
           const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
           const tokens = normalizeUsage(usage);
           const usageRecord = this.recordStepUsages({

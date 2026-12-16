@@ -3,11 +3,11 @@ import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.
 import { recallMessages } from '../interaction/message-recall.js';
 import { formatMessageLocalTime } from '../interaction/message-time.js';
 import {
-  createReplyStreamSanitizer,
+  createReplyTextProjector,
   stripReplyTimestamps,
-  sanitizeReplyText,
-} from '../interaction/reply-hygiene.js';
-import { stripModelControlMarkup } from '../llm/index.js';
+  projectReplyText,
+} from '../interaction/reply-projection.js';
+import { projectModelText } from '../llm/index.js';
 
 describe('interaction message timestamps and read-only recall', () => {
   it('formats fixed absolute local times for explicit recall across time zones', () => {
@@ -29,7 +29,7 @@ describe('interaction message timestamps and read-only recall', () => {
       '今天是 2026-12-14，记下了。',
     );
 
-    const sanitizer = createReplyStreamSanitizer();
+    const sanitizer = createReplyTextProjector();
     const chunks = [
       '[2026-12-14 23:09] 「小萝」',
       '——好。\n[2026-12',
@@ -43,23 +43,23 @@ describe('interaction message timestamps and read-only recall', () => {
   it('strips malformed DSML control markup and stray summary wrappers from model prose', () => {
     const leaked =
       '「三篇短文」已经做好，打开就能读。</summary>\n<｜｜DSML｜｜ parameter name="deliverable_paths" string="false">["apps/app/index.html"]';
-    expect(stripModelControlMarkup(leaked)).toBe('「三篇短文」已经做好，打开就能读。');
-    expect(sanitizeReplyText(leaked)).toBe('「三篇短文」已经做好，打开就能读。');
-    expect(stripModelControlMarkup('摘要</summary>')).toBe('摘要');
-    expect(stripModelControlMarkup('<summary>摘要</summary>', { stripXmlTags: true })).toBe('摘要');
-    expect(stripModelControlMarkup('<details><summary>展开</summary><p>正文</p></details>')).toBe(
+    expect(projectModelText(leaked)).toBe('「三篇短文」已经做好，打开就能读。');
+    expect(projectReplyText(leaked)).toBe('「三篇短文」已经做好，打开就能读。');
+    expect(projectModelText('摘要</summary>')).toBe('摘要');
+    expect(projectModelText('<summary>摘要</summary>', { stripXmlTags: true })).toBe('摘要');
+    expect(projectModelText('<details><summary>展开</summary><p>正文</p></details>')).toBe(
       '<details><summary>展开</summary><p>正文</p></details>',
     );
-    expect(stripModelControlMarkup('<div data-dsml="1">hello</div>')).toBe(
+    expect(projectModelText('<div data-dsml="1">hello</div>')).toBe(
       '<div data-dsml="1">hello</div>',
     );
-    expect(stripModelControlMarkup('我们可以用 < b 说明 dsml > 这个词')).toBe(
+    expect(projectModelText('我们可以用 < b 说明 dsml > 这个词')).toBe(
       '我们可以用 < b 说明 dsml > 这个词',
     );
   });
 
   it('suppresses split DSML fragments and trailing summary tags in streamed replies', () => {
-    const sanitizer = createReplyStreamSanitizer();
+    const sanitizer = createReplyTextProjector();
     const chunks = [
       '「三篇短文」已经做好。</summ',
       'ary>\n<｜｜DS',
@@ -68,28 +68,28 @@ describe('interaction message timestamps and read-only recall', () => {
     const streamed = chunks.map((chunk) => sanitizer.push(chunk)).join('') + sanitizer.flush();
     expect(streamed).toBe('「三篇短文」已经做好。');
 
-    const trailing = createReplyStreamSanitizer();
+    const trailing = createReplyTextProjector();
     expect(trailing.push('已经做好。') + trailing.push('</summary>') + trailing.flush()).toBe(
       '已经做好。',
     );
 
-    const html = createReplyStreamSanitizer();
+    const html = createReplyTextProjector();
     const normal = '<details><summary>展开</summary><p>正文</p></details>';
     expect(html.push(normal.slice(0, 18)) + html.push(normal.slice(18)) + html.flush()).toBe(
       normal,
     );
 
-    const paired = createReplyStreamSanitizer();
+    const paired = createReplyTextProjector();
     const pairedRaw = '<summary>展开</summary>';
-    expect(paired.push(pairedRaw) + paired.flush()).toBe(sanitizeReplyText(pairedRaw));
+    expect(paired.push(pairedRaw) + paired.flush()).toBe(projectReplyText(pairedRaw));
 
     for (const plain of ['<div data-dsml="1">hello</div>', '我们可以用 < b 说明 dsml > 这个词']) {
-      const safe = createReplyStreamSanitizer();
+      const safe = createReplyTextProjector();
       expect(safe.push(plain.slice(0, 9)) + safe.push(plain.slice(9)) + safe.flush()).toBe(plain);
     }
   });
 
-  it('keeps streamed sanitization byte-identical to final sanitizeReplyText across edge cases', () => {
+  it('keeps streamed sanitization byte-identical to final projectReplyText across edge cases', () => {
     const cases: Array<[string, string]> = [
       ['第一段\n  \n第二段', '第一段\n\n第二段'],
       ['第一段\n\t\n第二段', '第一段\n\n第二段'],
@@ -119,10 +119,10 @@ describe('interaction message timestamps and read-only recall', () => {
       ],
     ];
     for (const [raw, expected] of cases) {
-      expect(sanitizeReplyText(raw)).toBe(expected);
-      const whole = createReplyStreamSanitizer();
+      expect(projectReplyText(raw)).toBe(expected);
+      const whole = createReplyTextProjector();
       expect(whole.push(raw) + whole.flush()).toBe(expected);
-      const charByChar = createReplyStreamSanitizer();
+      const charByChar = createReplyTextProjector();
       let streamed = '';
       for (const ch of raw) streamed += charByChar.push(ch);
       streamed += charByChar.flush();

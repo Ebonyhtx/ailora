@@ -14,6 +14,7 @@ import {
 } from '@ailora/protocol';
 import { appendEventLog, withImmediateTx } from '../db/index.js';
 import { type ModelGateway } from '../llm/index.js';
+import { requestMentionsReplacementChar } from '../llm/projection.js';
 import { type RunRow, type RunStore } from '../orchestrator/index.js';
 import {
   ThreadCompactor,
@@ -43,10 +44,11 @@ import {
   validateMainTurnResponse,
 } from './receipt-invariants.js';
 import {
-  createReplyStreamSanitizer,
+  createReplyTextProjector,
   normalizeReplyWhitespace,
-  sanitizeReplyText,
-} from './reply-hygiene.js';
+  projectReplyText,
+} from './reply-projection.js';
+import { projectMessageContentForWrite } from './message-projection.js';
 import { toolMetadataFor, toolRequiresRecordedRun, toolsForProfile } from './tool-metadata.js';
 import { createInteractionAgentTools, type DeferredTurnCard, type RunControlFn } from './tools.js';
 import { resolveTurnControl } from './turn-control.js';
@@ -1025,6 +1027,10 @@ export class DualModeTurnRouter {
     ]
       .filter(Boolean)
       .join('\n\n');
+    const allowReplacementChar = requestMentionsReplacementChar(
+      context.modelMessages,
+      cleanText || displayFallbackText,
+    );
 
     let replyText = '';
     let chunkSeq = 0;
@@ -1056,7 +1062,7 @@ export class DualModeTurnRouter {
         abortSignal: abortController.signal,
       });
 
-      const sanitizer = createReplyStreamSanitizer();
+      const sanitizer = createReplyTextProjector({ allowReplacementChar });
       const emitVisibleDelta = (delta: string) => {
         if (!delta || abortController.signal.aborted) return;
         if (chunkSeq === 0) {
@@ -1186,7 +1192,7 @@ export class DualModeTurnRouter {
         let validatedReply = '';
         if (validation.ok && validation.response) {
           const sanitizedReply = formatFinalTurnReply(
-            sanitizeReplyText(validation.response.reply_text),
+            projectReplyText(validation.response.reply_text, { allowReplacementChar }),
             receiptLedger.list(),
           );
           // First-pass pure-chat streaming already emitted the canonical text to the user;
@@ -1319,6 +1325,7 @@ export class DualModeTurnRouter {
           nowIso: doneIso,
           runId: resolvedDirectRunId,
           citedClaimIds: context.recalledClaimIds,
+          allowReplacementChar,
         },
       );
       // Persist turn-emitted interactive cards strictly AFTER Ailora's prose reply
@@ -1519,7 +1526,6 @@ export class DualModeTurnRouter {
         prompt: seedText.slice(0, 400),
       });
       const refined = res.text
-        .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '')
         .replace(/^["'「『【]+|["'」』】.。!！?？\n]+$/g, '')
         .trim()
         .slice(0, 24);
@@ -1553,11 +1559,16 @@ export class DualModeTurnRouter {
       readonly runId?: string | undefined;
       readonly nowIso?: string | undefined;
       readonly citedClaimIds?: readonly string[] | undefined;
+      readonly allowReplacementChar?: boolean | undefined;
     } = {},
   ): MessageRow {
     const id = `msg_${randomUUID()}`;
     const nowIso = options.nowIso ?? new Date().toISOString();
-    const bodyText = typeof content['text'] === 'string' ? content['text'] : '';
+    // ADR-0041 §8: canonical message-write projection; reads use the same boundary adapter.
+    const projectedContent = projectMessageContentForWrite(role, content, {
+      ...(options.allowReplacementChar === true ? { allowReplacementChar: true } : {}),
+    });
+    const bodyText = typeof projectedContent['text'] === 'string' ? projectedContent['text'] : '';
 
     return withImmediateTx(this.db, () => {
       this.db
@@ -1571,7 +1582,7 @@ export class DualModeTurnRouter {
           id,
           threadId,
           role,
-          JSON.stringify(content),
+          JSON.stringify(projectedContent),
           options.clientMutationId ?? null,
           options.runId ?? null,
           nowIso,
@@ -1594,7 +1605,7 @@ export class DualModeTurnRouter {
           message_id: id,
           thread_id: threadId,
           role,
-          content,
+          content: projectedContent,
           ...(options.runId ? { run_id: options.runId } : {}),
         },
         createdAt: nowIso,

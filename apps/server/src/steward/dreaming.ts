@@ -211,7 +211,7 @@ export async function runMemoryDreaming(input: {
             ].join(' '),
             prompt: sourceBullets,
           });
-          const cleaned = gen.text.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '').trim();
+          const cleaned = gen.text.trim();
           if (cleaned.length >= 16) {
             reflectionBody = cleaned;
           }
@@ -261,10 +261,7 @@ export async function runMemoryDreaming(input: {
             ].join(' '),
             prompt: sourceBullets,
           });
-          const alignClean = alignGen.text
-            .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '')
-            .trim()
-            .slice(0, 600);
+          const alignClean = alignGen.text.trim().slice(0, 600);
           if (alignClean.length >= 16) {
             alignmentSummary = alignClean;
           }

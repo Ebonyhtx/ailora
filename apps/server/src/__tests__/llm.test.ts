@@ -10,7 +10,7 @@ import { createOpenAI } from '@ai-sdk/openai';
 import {
   ModelGateway,
   OtelGenAiAdapter,
-  StreamUtf16Buffer,
+  TransportTextProjector,
   applyProviderCacheHints,
   buildPrefixStablePrompt,
   buildProviderOptionsForRoute,
@@ -23,7 +23,7 @@ import {
   resolveApiProtocol,
   safeSliceUtf8Bytes,
   sanitizeMessagesForCrossProtocolSwitch,
-  sanitizeModelText,
+  projectTransportText,
   synthesizeProvidersV2FromStudio,
   wrapOpenAICompatibleRawToolInput,
   type TierCatalog,
@@ -1522,12 +1522,12 @@ describe('apps/server Gateway protocols, capability matrix, caching & scenario r
   });
 
   it('scrubs U+FFFD replacement runes, buffers UTF-16 surrogates across stream chunks, and slices UTF-8 on codepoint boundaries', () => {
-    expect(sanitizeModelText('那个端口上开着的东\uFFFD西就值得确认一下')).toBe(
+    expect(projectTransportText('那个端口上开着的东\uFFFD西就值得确认一下')).toBe(
       '那个端口上开着的东西就值得确认一下',
     );
-    expect(sanitizeModelText('这是测试 \\uFFFD 字符串: \uFFFD', true)).toContain('\uFFFD');
+    expect(projectTransportText('这是测试 \\uFFFD 字符串: \uFFFD', true)).toContain('\uFFFD');
 
-    const buf = new StreamUtf16Buffer();
+    const buf = new TransportTextProjector();
     const part1 = buf.push('Hello \uD83D');
     expect(part1).toBe('Hello ');
     const part2 = buf.push('\uDE00 东\uFFFD西');

@@ -1048,16 +1048,25 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
         },
         '2026-12-14T08:00:00.000Z',
       ).run;
+      const legacyFailureSummary = '验收未通过。</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]';
       withImmediateTx(h.db, () => {
         h.db
           .prepare(
-            "UPDATE runs SET status = 'failed', acceptance_status = 'failed', summary_md = '验收未通过', updated_at = ? WHERE id = ?",
+            "UPDATE runs SET status = 'failed', acceptance_status = 'failed', summary_md = ?, updated_at = ? WHERE id = ?",
           )
-          .run('2026-12-14T08:05:00.000Z', run.id);
+          .run(legacyFailureSummary, '2026-12-14T08:05:00.000Z', run.id);
       });
       const evo = new EvolutionSteward(h.db);
       const created = evo.scanFailures('2026-12-14T09:00:00.000Z');
       expect(created.length).toBeGreaterThanOrEqual(1);
+      const failureProposal = JSON.parse(created[0]!.proposal_json) as {
+        failure_summary?: string;
+      };
+      expect(failureProposal.failure_summary).toBe('验收未通过。');
+      const rawFailureSummary = h.db
+        .prepare('SELECT summary_md FROM runs WHERE id = ?')
+        .get(run.id) as { summary_md: string };
+      expect(rawFailureSummary.summary_md).toBe(legacyFailureSummary);
       // Re-scan is idempotent for the same failure.
       expect(evo.scanFailures('2026-12-14T09:01:00.000Z')).toHaveLength(0);
       const proposal = created[0]!;

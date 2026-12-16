@@ -13,8 +13,7 @@ import {
   type VerificationDecision,
   type VerificationRoute,
 } from '@ailora/protocol';
-import type { ModelGateway } from '../llm/index.js';
-import { stripModelControlMarkup } from '../llm/index.js';
+import { projectModelText, type ModelGateway } from '../llm/index.js';
 import { AILORA_SELF_KNOWLEDGE_CONTRACT } from './agent-core.js';
 import { containsInternalFailureLeak } from './run-feedback.js';
 
@@ -31,9 +30,9 @@ function pickPresentationTier(gateway: ModelGateway): PresentationTier | null {
 }
 
 function cleanPresentationText(rawText: string): string {
-  return stripModelControlMarkup(rawText.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, ''))
-    .trim()
-    .slice(0, 800);
+  // Parsed structured reply_text is still model output; route it through the canonical
+  // projection boundary before the final leak guard / ledger-grounded presentation checks.
+  return projectModelText(rawText).slice(0, 800);
 }
 
 // Internal identifiers/paths must never surface as a user-facing title, but product vocabulary
@@ -43,10 +42,7 @@ const INTERNAL_TITLE_IDENTIFIER_RE =
   /(?:ERR_[A-Z_]+|\b(?:run|brd|lib|gol|rtn|msg|thread|card|dg|tr)_[A-Za-z0-9-]{4,}\b|\b(?:tasks|library|memory|notes|vault|workspace|logs)\/[^\s]+)/i;
 
 export function sanitizePresentationTitle(rawTitle: string): string {
-  const cleaned = stripModelControlMarkup(rawTitle.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, ''))
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 80);
+  const cleaned = projectModelText(rawTitle).replace(/\s+/g, ' ').trim().slice(0, 80);
   if (!cleaned || INTERNAL_TITLE_IDENTIFIER_RE.test(cleaned)) return '这件事';
   return cleaned;
 }
@@ -114,7 +110,7 @@ export interface MainAcceptancePresentationResult {
 function sanitizeSafeNote(raw: string): string | null {
   // Trusted presentation facts (deliverable titles, safe notes, reminder detail). Keep control
   // markup/whitespace normalization; never run the model-prose leak guard on these inputs.
-  const cleaned = stripModelControlMarkup(raw).replace(/\s+/g, ' ').trim();
+  const cleaned = projectModelText(raw).replace(/\s+/g, ' ').trim();
   if (!cleaned) return null;
   return cleaned.slice(0, 200);
 }
@@ -303,10 +299,7 @@ function parseModelDecisionPayload(rawText: string): {
   safeSummaryKey: AcceptanceSafeSummaryKey;
   replyText: string;
 } | null {
-  const stripped = rawText
-    .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '')
-    .replace(/^```(?:json)?\s*|\s*```$/gi, '')
-    .trim();
+  const stripped = rawText.replace(/^```(?:json)?\s*|\s*```$/gi, '').trim();
   if (!stripped.startsWith('{')) return null;
   try {
     const parsed = modelDecisionSchema().safeParse(JSON.parse(stripped));

@@ -1,6 +1,7 @@
 import { Script } from 'node:vm';
 import { MAX_BOARD_HTML_BYTES, type BrowserToolBridge } from '@ailora/protocol';
 import type { ModelGateway } from '../../llm/index.js';
+import { projectModelText } from '../../llm/projection.js';
 
 /**
  * Strips potentially unsafe external script references or nested frames before rendering
@@ -23,18 +24,8 @@ export function containsCspBlockedEval(html: string): boolean {
 }
 
 export function extractCleanBoardHtml(rawText: string): string | null {
-  let text = rawText.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '').trim();
-
-  if (/^<think\b/i.test(text)) {
-    const htmlStart = text.search(
-      /<!doctype\b|<html\b|<style\b|<article\b|<section\b|<div\b|<main\b/i,
-    );
-    if (htmlStart > 0) {
-      text = text.slice(htmlStart).trim();
-    } else {
-      return null;
-    }
-  }
+  let text = projectModelText(rawText).trim();
+  if (!text) return null;
 
   const openFenceMatch = text.match(/```(?:html|htm)?[ \t]*\r?\n?/i);
   if (openFenceMatch && openFenceMatch.index !== undefined) {
