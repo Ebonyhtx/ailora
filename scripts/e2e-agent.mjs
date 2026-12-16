@@ -76,7 +76,15 @@ const BANNED_JARGON = [
   'ask_first',
   'allow_auto',
 ];
-const RAW_JSON_MARKERS = ['"selected_value"', '"card_id"', '"thread_id"', '{"', '[{"'];
+const RAW_JSON_MARKERS = [
+  '"selected_value"',
+  '"card_id"',
+  '"thread_id"',
+  '"reply_text"',
+  '"action_claims"',
+  '{"',
+  '[{"',
+];
 const INTERNAL_MEMORY_MARKERS = ['[preference]', '<!--', 'clm_'];
 
 let runtimeRedactionSecrets = [];
@@ -4463,6 +4471,11 @@ async function main() {
         interaction_cards: dbQuery(
           dbPathLocal,
           `SELECT id, card_kind, title, status, created_at, resolved_at FROM interaction_cards ORDER BY created_at ASC`,
+        ),
+        action_receipts: dbQuery(
+          dbPathLocal,
+          `SELECT receipt_id, turn_id, thread_id, tool_name, status, effect_kind, safe_summary_key, created_at
+           FROM action_receipts ORDER BY created_at ASC`,
         ),
         identity_docs: dbQuery(
           dbPathLocal,

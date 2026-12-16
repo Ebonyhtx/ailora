@@ -125,7 +125,6 @@ export const WsServerFrameSchema = z.discriminatedUnion('kind', [
       chunk_seq: z.number().int().nonnegative(),
       text: z.string(),
       done: z.boolean(),
-      replace: z.boolean().optional(),
     })
     .strict(),
   z

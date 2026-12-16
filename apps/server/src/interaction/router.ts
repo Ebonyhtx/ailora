@@ -3,9 +3,10 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import type { ModelMessage, ToolSet } from 'ai';
+import { parsePartialJson, type ModelMessage } from 'ai';
 import {
   AiloraError,
+  MainTurnResponseSchema,
   WORKER_ADAPTER_LABELS,
   type ContentBlock,
   type DeliveryIntent,
@@ -29,16 +30,17 @@ import {
   type MessageQuote,
 } from './agent-core.js';
 import { resolveLegacySemanticRoute } from './legacy-semantic-router.js';
+import { ActionReceiptLedger, wrapToolsWithActionReceipts } from './action-receipts.js';
+import {
+  buildSafeTurnFallback,
+  buildStructuredTurnCorrectionPrompt,
+  formatFinalTurnReply,
+  validateMainTurnResponse,
+} from './receipt-invariants.js';
 import { createReplyStreamSanitizer, sanitizeReplyText } from './reply-hygiene.js';
 import { toolRequiresRecordedRun, toolsForProfile } from './tool-metadata.js';
 import { createInteractionAgentTools, type DeferredTurnCard, type RunControlFn } from './tools.js';
 import { resolveTurnControl } from './turn-control.js';
-import {
-  buildClaimCorrectionPrompt,
-  buildHonestFallbackReply,
-  findUnbackedCompletionClaims,
-  type TurnClaim,
-} from './turn-validator.js';
 import type { CapabilityBridge } from './workspace-tools.js';
 import type { RealtimeWsHub } from './ws-hub.js';
 
@@ -74,6 +76,26 @@ export interface HandleTurnOutcome {
   readonly replyMessage?: MessageRow | undefined;
   readonly run?: RunRow | undefined;
   readonly streamId?: string | undefined;
+}
+
+/**
+ * Extracts the partial `reply_text` string from a streaming MainTurnResponse JSON envelope.
+ * Returns an empty string until the envelope starts with `{` and exposes a string reply_text.
+ */
+async function extractPartialReplyText(raw: string): Promise<string> {
+  const trimmed = raw.trimStart();
+  if (!trimmed.startsWith('{')) return '';
+  try {
+    const parsed = await parsePartialJson(trimmed);
+    const value = parsed.value;
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const reply = (value as Record<string, unknown>)['reply_text'];
+      if (typeof reply === 'string') return reply;
+    }
+  } catch {
+    // Partial JSON may be temporarily unparseable across chunk boundaries; wait for more text.
+  }
+  return '';
 }
 
 function dismissPendingNonBlockingCards(
@@ -866,8 +888,14 @@ export class DualModeTurnRouter {
       readonly ok: boolean;
       readonly meta?: Readonly<Record<string, unknown>> | undefined;
     }> = [];
+    let actionTurn = false;
+    const receiptLedger = new ActionReceiptLedger({
+      db: this.db,
+      turnId: streamId,
+      threadId: input.threadId,
+    });
 
-    const tools = toolsForProfile(
+    const mainTools = toolsForProfile(
       createInteractionAgentTools({
         db: this.db,
         runStore: this.runStore,
@@ -895,6 +923,11 @@ export class DualModeTurnRouter {
       }),
       'main',
     );
+    const tools = wrapToolsWithActionReceipts(mainTools, receiptLedger, {
+      onSideEffectTool: () => {
+        actionTurn = true;
+      },
+    });
 
     const routeMeta = this.gateway.getPrimaryRouteMeta('dialogue', 'balanced');
     const budget = this.compactor.assessThreadBudget(
@@ -946,6 +979,7 @@ export class DualModeTurnRouter {
         system: systemPrompt,
         messages: context.modelMessages,
         tools,
+        outputSchema: MainTurnResponseSchema,
         maxSteps: 6,
         onStepFinish: ({ toolNames }) => {
           if (toolNames.length > 0) {
@@ -981,51 +1015,116 @@ export class DualModeTurnRouter {
         chunkSeq += 1;
       };
 
-      // Buffer the draft until the turn is finalized and validated so no unbacked completion
-      // claim ever reaches the client stream and needs to be retracted with `replace: true`.
-      let pendingReply = '';
+      // ADR-0041 §7 dual-mode streaming:
+      // - Pure chat (no side-effect tool executed): extract partial reply_text from the structured
+      //   JSON stream and emit immediately (zero full-envelope buffering).
+      // - Action turn (a side-effect tool actually invoked): stop streaming and buffer the final
+      //   validated response + runtime confirmation segment until receipts are persisted.
+      let rawModelText = '';
+      let streamedPartialText = '';
       for await (const delta of handle.textStream) {
         if (abortController.signal.aborted) break;
-        pendingReply += sanitizer.push(delta);
-      }
-      pendingReply += sanitizer.flush();
-
-      let validatedReply = '';
-      if (!abortController.signal.aborted) {
-        const finalized = await handle.finalize();
-        validatedReply = sanitizeReplyText(pendingReply || finalized.text || '');
-      }
-
-      if (!abortController.signal.aborted && validatedReply.trim()) {
-        const collectEvidence = () =>
-          executedToolDetails.map((entry) => ({ name: entry.name, ok: entry.ok }));
-        let claimCheck = findUnbackedCompletionClaims(validatedReply, collectEvidence(), {
-          userText: displayFallbackText,
-        });
-        if (claimCheck.suspicious) {
-          const repaired = await this.repairUnbackedClaims({
-            replyText: validatedReply,
-            claims: claimCheck.claims,
-            systemPrompt,
-            modelMessages: context.modelMessages,
-            tools,
-            traceId,
-            abortSignal: abortController.signal,
-          });
-          if (repaired && repaired !== validatedReply) {
-            validatedReply = sanitizeReplyText(repaired);
-          }
-          claimCheck = findUnbackedCompletionClaims(validatedReply, collectEvidence(), {
-            userText: displayFallbackText,
-          });
-          if (claimCheck.suspicious) {
-            validatedReply = buildHonestFallbackReply(claimCheck.claims);
-          }
+        rawModelText += delta;
+        if (actionTurn) continue;
+        const partialReply = await extractPartialReplyText(rawModelText);
+        if (
+          partialReply.length > streamedPartialText.length &&
+          partialReply.startsWith(streamedPartialText)
+        ) {
+          const nextRaw = partialReply.slice(streamedPartialText.length);
+          streamedPartialText = partialReply;
+          const visible = sanitizer.push(nextRaw);
+          if (visible) emitVisibleDelta(visible);
         }
       }
+      if (!actionTurn) {
+        const tail = sanitizer.flush();
+        if (tail) emitVisibleDelta(tail);
+      }
 
-      if (!abortController.signal.aborted && validatedReply.trim()) {
-        emitVisibleDelta(validatedReply);
+      if (!abortController.signal.aborted) {
+        const finalized = await handle.finalize();
+        const preliminaryText = finalized.text.trim() ? finalized.text : rawModelText;
+        const receiptContext = {
+          turnId: streamId,
+          threadId: input.threadId,
+        };
+        let validation = validateMainTurnResponse(
+          preliminaryText,
+          receiptLedger.list(),
+          receiptContext,
+        );
+        if (!validation.ok) {
+          try {
+            const correctionMessages: ModelMessage[] = [
+              ...context.modelMessages,
+              ...(preliminaryText.trim()
+                ? [{ role: 'assistant' as const, content: preliminaryText }]
+                : []),
+              {
+                role: 'user' as const,
+                content: buildStructuredTurnCorrectionPrompt(
+                  validation.issues,
+                  receiptLedger.list(),
+                ),
+              },
+            ];
+            const retryHandle = await this.gateway.streamText({
+              tier: 'balanced',
+              scenario: 'dialogue',
+              plane: 'interaction',
+              traceId,
+              cacheKey: `ailora:${input.threadId}:${context.promptParts.prefixSha256.slice(0, 16)}`,
+              system: systemPrompt,
+              messages: correctionMessages,
+              outputSchema: MainTurnResponseSchema,
+              maxSteps: 1,
+              abortSignal: abortController.signal,
+            });
+            let retryRawText = '';
+            for await (const delta of retryHandle.textStream) {
+              if (abortController.signal.aborted) break;
+              retryRawText += delta;
+            }
+            if (!abortController.signal.aborted) {
+              const retryFinalized = await retryHandle.finalize();
+              validation = validateMainTurnResponse(
+                retryRawText.trim() ? retryRawText : retryFinalized.text,
+                receiptLedger.list(),
+                receiptContext,
+              );
+            }
+          } catch {
+            validation = { ok: false, issues: ['correction_retry_failed'] };
+          }
+        }
+
+        let validatedReply = '';
+        if (validation.ok && validation.response) {
+          validatedReply = formatFinalTurnReply(
+            sanitizeReplyText(validation.response.reply_text),
+            receiptLedger.list(),
+          );
+        } else {
+          validatedReply = buildSafeTurnFallback(receiptLedger.list());
+        }
+        if (!validatedReply.trim()) {
+          validatedReply = buildSafeTurnFallback(receiptLedger.list());
+        }
+
+        const alreadyEmitted = replyText;
+        const trimmedEmitted = alreadyEmitted.trimEnd();
+        if (alreadyEmitted.trim()) {
+          if (validatedReply.startsWith(trimmedEmitted)) {
+            const suffix = validatedReply.slice(trimmedEmitted.length);
+            if (suffix) emitVisibleDelta(suffix);
+          } else {
+            // No `chat.delta.replace` exists anymore: never retract streamed pure-chat text.
+            emitVisibleDelta(`\n\n${validatedReply}`);
+          }
+        } else {
+          emitVisibleDelta(validatedReply);
+        }
       }
 
       this.wsHub?.broadcastFrame({
@@ -1114,16 +1213,11 @@ export class DualModeTurnRouter {
 
       const resolvedDirectRunId = recordedRunId ?? directRunId;
 
-      const fallbackToolSummary =
-        !wasAborted && !replyText.trim() && executedTools.length > 0
-          ? '好，已经照你的意思理好并更新妥当了。'
-          : '';
-
       const replyMsg = this.insertMessage(
         input.threadId,
         'ailora',
         {
-          text: replyText || fallbackToolSummary || (wasAborted ? '（已暂停回复）' : ''),
+          text: replyText || (wasAborted ? '（已暂停回复）' : ''),
           ...(emittedBlocks.length > 0 ? { blocks: emittedBlocks } : {}),
         },
         {
@@ -1309,38 +1403,6 @@ export class DualModeTurnRouter {
       if (this.threadTurnLocks.get(input.threadId) === chainedTail) {
         this.threadTurnLocks.delete(input.threadId);
       }
-    }
-  }
-
-  private async repairUnbackedClaims(params: {
-    readonly replyText: string;
-    readonly claims: readonly TurnClaim[];
-    readonly systemPrompt: string;
-    readonly modelMessages: readonly ModelMessage[];
-    readonly tools: ToolSet;
-    readonly traceId: string;
-    readonly abortSignal: AbortSignal;
-  }): Promise<string> {
-    try {
-      const res = await this.gateway.generateText({
-        tier: 'balanced',
-        scenario: 'dialogue',
-        plane: 'interaction',
-        traceId: params.traceId,
-        cacheKey: `ailora:validator:${params.traceId}`,
-        system: params.systemPrompt,
-        messages: [
-          ...params.modelMessages,
-          { role: 'assistant', content: params.replyText },
-          { role: 'user', content: buildClaimCorrectionPrompt(params.claims) },
-        ],
-        tools: params.tools,
-        maxSteps: 3,
-        abortSignal: params.abortSignal,
-      });
-      return res.text.trim();
-    } catch {
-      return '';
     }
   }
 

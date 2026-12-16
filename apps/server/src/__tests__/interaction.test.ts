@@ -91,8 +91,8 @@ function createTestServer(options: { readonly runControl?: RunControlFn | undefi
           stream: simulateReadableStream({
             chunks: [
               { type: 'text-start', id: 'm1' },
-              { type: 'text-delta', id: 'm1', delta: 'Good morning, ' },
-              { type: 'text-delta', id: 'm1', delta: 'desk is quiet.' },
+              { type: 'text-delta', id: 'm1', delta: '{"reply_text":"Good morning, ' },
+              { type: 'text-delta', id: 'm1', delta: 'desk is quiet."}' },
               { type: 'text-end', id: 'm1' },
               {
                 type: 'finish',
@@ -1015,7 +1015,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
                     {
                       type: 'text-delta',
                       id: 'm_order',
-                      delta: '好的，卡片放在下面，你随时点一下。',
+                      delta: JSON.stringify({ reply_text: '好的，卡片放在下面，你随时点一下。' }),
                     },
                     { type: 'text-end', id: 'm_order' },
                     {
@@ -1729,7 +1729,11 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
                 stream: simulateReadableStream({
                   chunks: [
                     { type: 'text-start', id: 'm_time' },
-                    { type: 'text-delta', id: 'm_time', delta: '是三月一日上午发的。' },
+                    {
+                      type: 'text-delta',
+                      id: 'm_time',
+                      delta: JSON.stringify({ reply_text: '是三月一日上午发的。' }),
+                    },
                     { type: 'text-end', id: 'm_time' },
                     {
                       type: 'finish',

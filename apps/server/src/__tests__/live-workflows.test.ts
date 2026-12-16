@@ -283,8 +283,21 @@ function setupLiveHarness(options: { unlockVaultInitially?: boolean } = {}) {
         doStream: async () => ({
           stream: simulateReadableStream({
             chunks: [
-              { type: 'text-delta', id: '1', delta: '早安，' },
-              { type: 'text-delta', id: '2', delta: '案头已经备好。' },
+              { type: 'text-start', id: 't1' },
+              {
+                type: 'text-delta',
+                id: 't1',
+                delta: JSON.stringify({ reply_text: '早安，案头已经备好。' }),
+              },
+              { type: 'text-end', id: 't1' },
+              {
+                type: 'finish',
+                finishReason: { unified: 'stop', raw: 'stop' },
+                usage: {
+                  inputTokens: { total: 40, noCache: 40, cacheRead: 0, cacheWrite: 0 },
+                  outputTokens: { total: 12, text: 12, reasoning: 0 },
+                },
+              },
             ],
           }),
         }),
@@ -1085,7 +1098,11 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
               stream: simulateReadableStream({
                 chunks: [
                   { type: 'text-start', id: 't1' },
-                  { type: 'text-delta', id: 't1', delta: '写好了，已经存入收藏里的《深夜随笔》。' },
+                  {
+                    type: 'text-delta',
+                    id: 't1',
+                    delta: JSON.stringify({ reply_text: '写好了，已经存入收藏里的《深夜随笔》。' }),
+                  },
                   { type: 'text-end', id: 't1' },
                   {
                     type: 'finish',

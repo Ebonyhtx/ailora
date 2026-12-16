@@ -34,6 +34,7 @@ describe('apps/server SQLite DB & migrations', () => {
         '0015',
         '0016',
         '0017',
+        '0018',
       ]);
 
       const second = runMigrations(db);
@@ -43,7 +44,7 @@ describe('apps/server SQLite DB & migrations', () => {
         key: string;
         value: string;
       }>;
-      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0017');
+      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0018');
       const seededState = db
         .prepare('SELECT interruption_budget_daily FROM user_state WHERE id = 1')
         .get() as { interruption_budget_daily: number };
@@ -75,6 +76,88 @@ describe('apps/server SQLite DB & migrations', () => {
       expect(() => db.prepare('DELETE FROM audit_logs WHERE id = ?').run(auditId)).toThrowError(
         /append-only/,
       );
+    } finally {
+      db.close();
+    }
+  });
+
+  it('creates STRICT action_receipts with closed status/effect constraints and indexes in 0018', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const columns = db.prepare('PRAGMA table_info(action_receipts)').all() as Array<{
+        name: string;
+        notnull: number;
+      }>;
+      expect(columns.map((c) => c.name)).toEqual([
+        'receipt_id',
+        'turn_id',
+        'thread_id',
+        'tool_name',
+        'tool_call_id',
+        'status',
+        'effect_kind',
+        'target_ref',
+        'safe_summary_key',
+        'run_id',
+        'created_at',
+      ]);
+      const indexes = db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'action_receipts'",
+        )
+        .all() as Array<{ name: string }>;
+      expect(
+        indexes
+          .map((row) => row.name)
+          .filter((name) => !name.startsWith('sqlite_autoindex_'))
+          .sort(),
+      ).toEqual(['idx_action_receipts_thread', 'idx_action_receipts_turn']);
+      const insert = db.prepare(
+        `INSERT INTO action_receipts (
+           receipt_id, turn_id, thread_id, tool_name, tool_call_id, status,
+           effect_kind, safe_summary_key, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      expect(() =>
+        insert.run(
+          'rcpt_1',
+          'turn_1',
+          'thread_main',
+          'tidy_memory',
+          'tc_1',
+          'ok',
+          'memory_tidied',
+          'memory_tidied',
+          '2026-12-17T00:00:00.000Z',
+        ),
+      ).not.toThrow();
+      expect(() =>
+        insert.run(
+          'rcpt_2',
+          'turn_1',
+          'thread_main',
+          'tidy_memory',
+          'tc_2',
+          'skipped',
+          'memory_tidied',
+          'memory_tidied',
+          '2026-12-17T00:00:00.000Z',
+        ),
+      ).toThrow();
+      expect(() =>
+        insert.run(
+          'rcpt_3',
+          'turn_1',
+          'thread_main',
+          'tidy_memory',
+          'tc_3',
+          'ok',
+          'made_up',
+          'memory_tidied',
+          '2026-12-17T00:00:00.000Z',
+        ),
+      ).toThrow();
     } finally {
       db.close();
     }
@@ -197,7 +280,12 @@ describe('apps/server SQLite DB & migrations', () => {
         .filter((name) => /^\d{4}_.+\.sql$/.test(name))
         .sort();
       for (const name of files) {
-        if (name.startsWith('0015_') || name.startsWith('0016_') || name.startsWith('0017_')) {
+        if (
+          name.startsWith('0015_') ||
+          name.startsWith('0016_') ||
+          name.startsWith('0017_') ||
+          name.startsWith('0018_')
+        ) {
           continue;
         }
         writeFileSync(join(fullDir, name), readFileSync(join(sourceDir, name), 'utf8'), 'utf8');
@@ -217,11 +305,12 @@ describe('apps/server SQLite DB & migrations', () => {
           '0015_attention_budget_default.sql',
           '0016_agent_roles.sql',
           '0017_handoff_verification_acceptance.sql',
+          '0018_action_receipts.sql',
         ]) {
           writeFileSync(join(fullDir, name), readFileSync(join(sourceDir, name), 'utf8'), 'utf8');
         }
         const applied = runMigrations(db, fullDir);
-        expect(applied.map((m) => m.version)).toEqual(['0015', '0016', '0017']);
+        expect(applied.map((m) => m.version)).toEqual(['0015', '0016', '0017', '0018']);
         const state = db
           .prepare('SELECT interruption_budget_daily FROM user_state WHERE id = 1')
           .get() as { interruption_budget_daily: number };
@@ -237,7 +326,7 @@ describe('apps/server SQLite DB & migrations', () => {
         const schemaVersion = db
           .prepare("SELECT value FROM system_meta WHERE key = 'schema_version'")
           .get() as { value: string };
-        expect(schemaVersion.value).toBe('0017');
+        expect(schemaVersion.value).toBe('0018');
         expect(runMigrations(db, fullDir)).toEqual([]);
       } finally {
         db.close();

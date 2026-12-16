@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  Output,
   embed,
   generateText,
   stepCountIs,
@@ -13,6 +14,7 @@ import {
   type StopCondition,
   type ToolSet,
 } from 'ai';
+import type { ZodTypeAny } from 'zod';
 import { AiloraError, CredentialHandleSchema } from '@ailora/protocol';
 import { estimateCatalogCostUsd, PRICING_CATALOG_CHECKED_AT } from '@ailora/model-option-map';
 import { appendAuditLog, withImmediateTx } from '../db/index.js';
@@ -106,6 +108,8 @@ export interface GenerateChatRequest {
   readonly prompt?: string | undefined;
   readonly messages?: ModelMessage[] | undefined;
   readonly tools?: ToolSet | undefined;
+  /** Optional structured final-output schema (ADR-0041 MainTurnResponse contract). */
+  readonly outputSchema?: ZodTypeAny | undefined;
   readonly toolChoice?: 'auto' | 'none' | 'required' | undefined;
   readonly maxSteps?: number | undefined;
   readonly onStepFinish?: ((step: { readonly toolNames: readonly string[] }) => void) | undefined;
@@ -1402,6 +1406,16 @@ export class ModelGateway {
           allowSystemInMessages: true,
           maxRetries: 0,
           ...(hinted.system !== undefined ? { system: hinted.system } : {}),
+          ...(req.outputSchema !== undefined
+            ? {
+                output: Output.object({
+                  schema: req.outputSchema,
+                  name: 'main_turn_response',
+                  description:
+                    'Structured direct-turn response with conversational reply_text and receipt-backed action_claims.',
+                }),
+              }
+            : {}),
           ...(req.tools !== undefined
             ? {
                 tools: req.tools,

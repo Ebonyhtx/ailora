@@ -173,7 +173,6 @@ export class AiloraWsMultiplexer {
         chunkSeq: frame.chunk_seq,
         text: frame.text,
         done: frame.done,
-        replace: frame.replace === true,
       });
       this.callbacks.onStreamUpdate(assembled);
     }

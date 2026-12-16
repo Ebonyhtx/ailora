@@ -2,14 +2,17 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
+import type { ActionReceipt } from '@ailora/protocol';
 import { describe, expect, it } from 'vitest';
 import { ApprovalGate } from '../approval/index.js';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
 import {
+  ActionReceiptLedger,
   AuthAndPairingService,
   DualModeTurnRouter,
   RealtimeWsHub,
   createInteractionApp,
+  wrapToolsWithActionReceipts,
 } from '../interaction/index.js';
 import { loadTurnAgentContext } from '../interaction/agent-core.js';
 import { toolsForProfile } from '../interaction/tool-metadata.js';
@@ -21,9 +24,11 @@ import {
   resolveAvatarAssetManifest,
 } from '../interaction/self-handbook.js';
 import {
-  buildClaimCorrectionPrompt,
-  findUnbackedCompletionClaims,
-} from '../interaction/turn-validator.js';
+  buildSafeTurnFallback,
+  buildStructuredTurnCorrectionPrompt,
+  formatFinalTurnReply,
+  validateMainTurnResponse,
+} from '../interaction/receipt-invariants.js';
 import { resolveTurnControl } from '../interaction/turn-control.js';
 import { ModelGateway } from '../llm/index.js';
 import { RunStore } from '../orchestrator/index.js';
@@ -36,7 +41,7 @@ import { SealedVault, SecretRedactor } from '../vault/index.js';
 
 type StreamChunkList = Array<Record<string, unknown>>;
 
-function textStream(text: string): StreamChunkList {
+function rawTextStream(text: string): StreamChunkList {
   return [
     { type: 'text-start', id: 't1' },
     { type: 'text-delta', id: 't1', delta: text },
@@ -50,6 +55,13 @@ function textStream(text: string): StreamChunkList {
       },
     },
   ];
+}
+
+function textStream(
+  text: string,
+  actionClaims: readonly { receipt_id: string; claim_kind: string }[] = [],
+): StreamChunkList {
+  return rawTextStream(JSON.stringify({ reply_text: text, action_claims: actionClaims }));
 }
 
 function toolCallStream(toolName: string, input: unknown): StreamChunkList {
@@ -92,9 +104,55 @@ function multiToolCallStream(
   ];
 }
 
+function createManualStream(): {
+  readonly stream: ReadableStream;
+  push(chunk: unknown): void;
+  close(): void;
+} {
+  let controller!: ReadableStreamDefaultController<unknown>;
+  const stream = new ReadableStream<unknown>({
+    start(ctrl) {
+      controller = ctrl;
+    },
+  });
+  return {
+    stream: stream as unknown as ReadableStream,
+    push(chunk) {
+      controller.enqueue(chunk);
+    },
+    close() {
+      controller.close();
+    },
+  };
+}
+
+function finishChunks(): Record<string, unknown>[] {
+  return [
+    {
+      type: 'finish',
+      finishReason: { unified: 'stop', raw: 'stop' },
+      usage: {
+        inputTokens: { total: 20, noCache: 20, cacheRead: 0, cacheWrite: 0 },
+        outputTokens: { total: 5, text: 5, reasoning: 0 },
+      },
+    },
+  ];
+}
+
+async function waitForCondition(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
+  const start = Date.now();
+  while (!predicate()) {
+    if (Date.now() - start > timeoutMs) {
+      throw new Error('Timed out waiting for test condition');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 function createAgentTestCtx(options: {
   readonly streams: readonly StreamChunkList[];
   readonly generates?: readonly string[];
+  readonly openStream?: (callIndex: number) => Promise<ReadableStream>;
 }) {
   const dir = mkdtempSync(join(tmpdir(), 'ailora-agent-core-'));
   const db = openAiloraDatabase({ dbPath: ':memory:' });
@@ -105,6 +163,7 @@ function createAgentTestCtx(options: {
 
   let streamIndex = 0;
   const generateQueue = [...(options.generates ?? [])];
+  const streamRequests: unknown[] = [];
   let llmCalls = 0;
 
   const gateway = new ModelGateway({
@@ -145,10 +204,16 @@ function createAgentTestCtx(options: {
             warnings: [],
           };
         },
-        doStream: async () => {
+        doStream: async (request: unknown) => {
           llmCalls += 1;
-          const chunks = options.streams[streamIndex] ?? textStream('好的。');
+          streamRequests.push(request);
+          const callIndex = streamIndex;
           streamIndex += 1;
+          if (options.openStream) {
+            const stream = await options.openStream(callIndex);
+            return { stream: stream as never };
+          }
+          const chunks = options.streams[callIndex] ?? textStream('好的。');
           return {
             stream: simulateReadableStream({ chunks: chunks as never }),
           };
@@ -190,6 +255,7 @@ function createAgentTestCtx(options: {
     projector,
     steward,
     wsHub,
+    streamRequests,
     llmCalls: () => llmCalls,
     cleanup: () => {
       vault.lock();
@@ -275,6 +341,28 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       expect(meta.intent).toContain('Acceptance criteria:');
       expect(meta.intent).toContain('Deliverables:');
       expect(meta.intent).toContain('春.md');
+      const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
+      expect(reply.text).toBe('好，我这就去写，写完放进收藏里。\n\n已经交办到台下了。');
+      const receipt = ctx.db
+        .prepare(
+          'SELECT tool_name, status, effect_kind, run_id, safe_summary_key, turn_id FROM action_receipts',
+        )
+        .get() as {
+        tool_name: string;
+        status: string;
+        effect_kind: string;
+        run_id: string;
+        safe_summary_key: string;
+        turn_id: string;
+      };
+      expect(receipt).toEqual({
+        tool_name: 'delegate_worker',
+        status: 'ok',
+        effect_kind: 'task_delegated',
+        run_id: runs[0]!.id,
+        safe_summary_key: 'task_delegated',
+        turn_id: outcome.streamId,
+      });
     } finally {
       ctx.cleanup();
     }
@@ -785,10 +873,12 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     }
   });
 
-  it('rejects a completion claim with no tool evidence and replaces it with an honest reply', async () => {
+  it('handles non-JSON direct output via structured retry without regex claim guessing', async () => {
     const ctx = createAgentTestCtx({
-      streams: [textStream('写好了，三份文档已经存入收藏里的《春》《夏》《秋》。')],
-      generates: ['抱歉，我刚才还没有真正开始写，要我现在就安排吗？'],
+      streams: [
+        rawTextStream('写好了，三份文档已经存入收藏里的《春》《夏》《秋》。'),
+        textStream('抱歉，我刚才还没有真正开始写，要我现在就安排吗？'),
+      ],
     });
     const broadcastFrames: Array<Record<string, unknown>> = [];
     const originalBroadcast = ctx.wsHub.broadcastFrame.bind(ctx.wsHub);
@@ -807,6 +897,8 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM runs').get() as { cnt: number }).cnt,
       ).toBe(0);
       expect(ctx.llmCalls()).toBe(2);
+      const correctionRequest = JSON.stringify(ctx.streamRequests[1]);
+      expect(correctionRequest).toContain('<turn_response_correction>');
       const deltas = broadcastFrames.filter((frame) => frame['kind'] === 'chat.delta');
       expect(deltas.every((frame) => frame['replace'] !== true)).toBe(true);
       expect(JSON.stringify(deltas)).not.toContain('三份文档已经存入收藏');
@@ -815,10 +907,9 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     }
   });
 
-  it('falls back to an explicit not-done message when the repair attempt also claims without tools', async () => {
+  it('falls back to a safe runtime reply when the structured retry is also malformed', async () => {
     const ctx = createAgentTestCtx({
-      streams: [textStream('已经写好了，都放进收藏了。')],
-      generates: ['已经写好了，都放进收藏了。'],
+      streams: [rawTextStream('已经写好了，都放进收藏了。'), rawTextStream('还是不对。')],
     });
     try {
       const outcome = await ctx.router.handleUserTurn({
@@ -826,10 +917,11 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         text: '写一份报告。',
       });
       const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
-      expect(reply.text).toContain('还没有真正交到台下');
+      expect(reply.text).toBe('抱歉，这次没能整理好回复，请再跟我说一次。');
       expect(
         (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM runs').get() as { cnt: number }).cnt,
       ).toBe(0);
+      expect(ctx.llmCalls()).toBe(2);
     } finally {
       ctx.cleanup();
     }
@@ -853,6 +945,265 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       ).toBe(0);
     } finally {
       ctx.cleanup();
+    }
+  });
+
+  it('streams pure chat reply_text zero-buffer before the stream finishes and never sends chat.delta.replace', async () => {
+    const manual = createManualStream();
+    const ctx = createAgentTestCtx({
+      streams: [],
+      openStream: async () => manual.stream,
+    });
+    const frames: Array<Record<string, unknown>> = [];
+    const originalBroadcast = ctx.wsHub.broadcastFrame.bind(ctx.wsHub);
+    ctx.wsHub.broadcastFrame = (frame) => {
+      frames.push(frame as unknown as Record<string, unknown>);
+      originalBroadcast(frame);
+    };
+    try {
+      const turnPromise = ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '今天天气怎么样？',
+      });
+      manual.push({ type: 'text-start', id: 't1' });
+      manual.push({ type: 'text-delta', id: 't1', delta: '{"reply_text":"今天天气' });
+      await waitForCondition(() =>
+        frames.some(
+          (frame) =>
+            frame['kind'] === 'chat.delta' &&
+            typeof frame['text'] === 'string' &&
+            frame['text'].length > 0,
+        ),
+      );
+      const earlyDeltas = frames
+        .filter((frame) => frame['kind'] === 'chat.delta')
+        .map((frame) => frame['text']);
+      expect(earlyDeltas.join('')).toContain('今天天气');
+      const active = ctx.db
+        .prepare('SELECT status FROM active_streams ORDER BY rowid DESC LIMIT 1')
+        .get() as { status: string };
+      expect(active.status).toBe('streaming');
+
+      manual.push({ type: 'text-delta', id: 't1', delta: '很好。"}' });
+      manual.push({ type: 'text-end', id: 't1' });
+      for (const chunk of finishChunks()) manual.push(chunk);
+      manual.close();
+
+      const outcome = await turnPromise;
+      const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
+      expect(reply.text).toBe('今天天气很好。');
+      const deltas = frames.filter((frame) => frame['kind'] === 'chat.delta');
+      expect(deltas.every((frame) => frame['replace'] !== true)).toBe(true);
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM action_receipts').get() as { cnt: number })
+          .cnt,
+      ).toBe(0);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('buffers action-turn output and renders runtime confirmation from safe_summary_key only after receipt validation', async () => {
+    const manual = createManualStream();
+    const ctx = createAgentTestCtx({
+      streams: [],
+      openStream: async (callIndex) => {
+        if (callIndex === 0) {
+          return simulateReadableStream({
+            chunks: toolCallStream('update_preference', {
+              key: '提醒时间',
+              value: '不要在早上 8 点前提醒我。',
+            }) as never,
+          }) as unknown as ReadableStream;
+        }
+        return manual.stream;
+      },
+    });
+    const frames: Array<Record<string, unknown>> = [];
+    const originalBroadcast = ctx.wsHub.broadcastFrame.bind(ctx.wsHub);
+    ctx.wsHub.broadcastFrame = (frame) => {
+      frames.push(frame as unknown as Record<string, unknown>);
+      originalBroadcast(frame);
+    };
+    try {
+      const turnPromise = ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '以后别在早上 8 点前提醒我。',
+      });
+      await waitForCondition(
+        () =>
+          (
+            ctx.db.prepare('SELECT COUNT(*) AS cnt FROM action_receipts').get() as {
+              cnt: number;
+            }
+          ).cnt === 1,
+      );
+      manual.push({ type: 'text-start', id: 't2' });
+      manual.push({
+        type: 'text-delta',
+        id: 't2',
+        delta: '{"reply_text":"好，以后早上 8 点前不打扰你。"}',
+      });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(frames.filter((frame) => frame['kind'] === 'chat.delta')).toHaveLength(0);
+
+      manual.push({ type: 'text-end', id: 't2' });
+      for (const chunk of finishChunks()) manual.push(chunk);
+      manual.close();
+
+      const outcome = await turnPromise;
+      const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
+      expect(reply.text).toBe('好，以后早上 8 点前不打扰你。\n\n已经记下你的偏好。');
+      const deltas = frames.filter((frame) => frame['kind'] === 'chat.delta');
+      expect(deltas.every((frame) => frame['replace'] !== true)).toBe(true);
+      const receipt = ctx.db
+        .prepare(
+          'SELECT receipt_id, turn_id, thread_id, tool_name, status, effect_kind, target_ref, safe_summary_key FROM action_receipts',
+        )
+        .get() as {
+        receipt_id: string;
+        turn_id: string;
+        thread_id: string;
+        tool_name: string;
+        status: string;
+        effect_kind: string;
+        target_ref: string;
+        safe_summary_key: string;
+      };
+      expect(receipt).toMatchObject({
+        turn_id: outcome.streamId,
+        thread_id: 'thread_main',
+        tool_name: 'update_preference',
+        status: 'ok',
+        effect_kind: 'preference_updated',
+        target_ref: '提醒时间',
+        safe_summary_key: 'preference_saved',
+      });
+      expect(receipt.receipt_id).toMatch(/^rcpt_/);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('retries a forged receipt claim with structured receipts context and accepts only real same-turn receipt references', async () => {
+    const ctx = createAgentTestCtx({
+      streams: [],
+      openStream: async (callIndex) => {
+        if (callIndex === 0) {
+          return simulateReadableStream({
+            chunks: toolCallStream('update_preference', {
+              key: '提醒时间',
+              value: '晚上十点后再提醒。',
+            }) as never,
+          }) as unknown as ReadableStream;
+        }
+        if (callIndex === 1) {
+          return simulateReadableStream({
+            chunks: textStream('好，我记下了。', [
+              { receipt_id: 'rcpt_forged', claim_kind: 'preference_updated' },
+            ]) as never,
+          }) as unknown as ReadableStream;
+        }
+        const requestText = JSON.stringify(ctx.streamRequests[2] ?? {});
+        const realReceiptId =
+          /receipt_id=(rcpt_[a-z0-9-]+) status=ok effect_kind=preference_updated/i.exec(
+            requestText,
+          )?.[1];
+        expect(realReceiptId).toBeTruthy();
+        return simulateReadableStream({
+          chunks: textStream('好，我记下了。', [
+            { receipt_id: realReceiptId!, claim_kind: 'preference_updated' },
+          ]) as never,
+        }) as unknown as ReadableStream;
+      },
+    });
+    try {
+      const outcome = await ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '以后晚上十点后再提醒我。',
+      });
+      expect(ctx.llmCalls()).toBe(3);
+      expect(JSON.stringify(ctx.streamRequests[2])).toContain('<turn_response_correction>');
+      expect(JSON.stringify(ctx.streamRequests[2])).toContain('unknown_receipt:rcpt_forged');
+      const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
+      expect(reply.text).toBe('好，我记下了。\n\n已经记下你的偏好。');
+      const receipts = ctx.db
+        .prepare('SELECT receipt_id, status, effect_kind FROM action_receipts')
+        .all() as Array<{ receipt_id: string; status: string; effect_kind: string }>;
+      expect(receipts).toHaveLength(1);
+      expect(receipts[0]).toMatchObject({
+        status: 'ok',
+        effect_kind: 'preference_updated',
+      });
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('renders failed and awaiting-approval receipt states instead of success copy', async () => {
+    const failedCtx = createAgentTestCtx({
+      streams: [
+        toolCallStream('update_companion_name', { display_name: ' ' }),
+        textStream('好，我这就改。'),
+      ],
+    });
+    try {
+      const outcome = await failedCtx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '以后叫你晚晴。',
+      });
+      const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
+      expect(reply.text).toBe('好，我这就改。\n\n刚才这一步没能完成，请再试一次。');
+      expect(reply.text).not.toContain('已经改好称呼');
+      const receipt = failedCtx.db
+        .prepare('SELECT status, safe_summary_key FROM action_receipts')
+        .get() as { status: string; safe_summary_key: string };
+      expect(receipt).toEqual({ status: 'failed', safe_summary_key: 'action_failed' });
+    } finally {
+      failedCtx.cleanup();
+    }
+
+    const pendingCtx = createAgentTestCtx({
+      streams: [
+        toolCallStream('propose_personality_edit', {
+          doc_key: 'SOUL.md',
+          proposed_content_md: '# 心性\n\n更安静。\n',
+          reason: '用户希望我安静一点',
+        }),
+        textStream('我写了一份提案，等你确认后才会生效。'),
+      ],
+    });
+    try {
+      const headers = await getAuthHeaders(pendingCtx.app);
+      const offRes = await pendingCtx.app.request('/api/settings', {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ auto_approve_personality_edits: false }),
+      });
+      expect(offRes.status).toBe(200);
+      const outcome = await pendingCtx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '把你的心性改得更安静一点。',
+      });
+      const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
+      expect(reply.text).toBe('我写了一份提案，等你确认后才会生效。\n\n这处修改还在等你确认。');
+      expect(reply.text).not.toContain('已经把这处想法写进手稿');
+      const receipt = pendingCtx.db
+        .prepare('SELECT tool_name, status, effect_kind, safe_summary_key FROM action_receipts')
+        .get() as {
+        tool_name: string;
+        status: string;
+        effect_kind: string;
+        safe_summary_key: string;
+      };
+      expect(receipt).toEqual({
+        tool_name: 'propose_personality_edit',
+        status: 'awaiting_approval',
+        effect_kind: 'personality_proposed',
+        safe_summary_key: 'personality_pending',
+      });
+    } finally {
+      pendingCtx.cleanup();
     }
   });
 
@@ -938,7 +1289,67 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       ).toBe(0);
       const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
       expect(reply.text).toContain('归拢');
+      expect(reply.text).toContain('记忆已经整理好了。');
       expect(ctx.llmCalls()).toBe(2);
+      const receipt = ctx.db
+        .prepare('SELECT tool_name, status, effect_kind, safe_summary_key FROM action_receipts')
+        .get() as {
+        tool_name: string;
+        status: string;
+        effect_kind: string;
+        safe_summary_key: string;
+      };
+      expect(receipt).toEqual({
+        tool_name: 'tidy_memory',
+        status: 'ok',
+        effect_kind: 'memory_tidied',
+        safe_summary_key: 'memory_tidied',
+      });
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('records commitment_set receipt and runtime confirmation for a one-shot reminder', async () => {
+    const ctx = createAgentTestCtx({
+      streams: [
+        toolCallStream('manage_commitment', {
+          action: 'create_once',
+          kind: 'reminder',
+          title: '喝水提醒',
+          delay_minutes: 5,
+        }),
+        textStream('好，五分钟后提醒你喝水。'),
+      ],
+    });
+    try {
+      const outcome = await ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '五分钟后提醒我喝水。',
+      });
+      const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
+      expect(reply.text).toBe('好，五分钟后提醒你喝水。\n\n已经替你安排好了。');
+      const receipt = ctx.db
+        .prepare(
+          'SELECT tool_name, status, effect_kind, safe_summary_key, target_ref FROM action_receipts',
+        )
+        .get() as {
+        tool_name: string;
+        status: string;
+        effect_kind: string;
+        safe_summary_key: string;
+        target_ref: string;
+      };
+      expect(receipt).toMatchObject({
+        tool_name: 'manage_commitment',
+        status: 'ok',
+        effect_kind: 'commitment_set',
+        safe_summary_key: 'commitment_set',
+      });
+      expect(receipt.target_ref).toMatch(/^rtn_/);
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM routines').get() as { cnt: number }).cnt,
+      ).toBe(1);
     } finally {
       ctx.cleanup();
     }
@@ -946,8 +1357,10 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
 
   it('grounds avatar/media presentation requests on present_media and falls back honestly otherwise', async () => {
     const failCtx = createAgentTestCtx({
-      streams: [textStream('这就是我现在的样子。')],
-      generates: ['抱歉，我刚才说快了：这份内容还没有真正呈现在对话里。要我现在放给你看吗？'],
+      streams: [
+        rawTextStream('这就是我现在的样子。'),
+        textStream('抱歉，我刚才说快了：这份内容还没有真正呈现在对话里。要我现在放给你看吗？'),
+      ],
     });
     try {
       const outcome = await failCtx.router.handleUserTurn({
@@ -975,6 +1388,22 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
       expect(reply.text).toBe('这就是我现在的样子。');
       expect(outcome.replyMessage!.content_json).toContain('image');
+      const receipts = okCtx.db
+        .prepare('SELECT tool_name, status, effect_kind, turn_id FROM action_receipts')
+        .all() as Array<{
+        tool_name: string;
+        status: string;
+        effect_kind: string;
+        turn_id: string;
+      }>;
+      expect(receipts).toEqual([
+        {
+          tool_name: 'present_media',
+          status: 'ok',
+          effect_kind: 'other',
+          turn_id: outcome.streamId,
+        },
+      ]);
     } finally {
       okCtx.cleanup();
     }
@@ -1393,139 +1822,193 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     }
   });
 
-  it('unit-validates claims, negation, correction prompts, and control parsing', () => {
-    expect(findUnbackedCompletionClaims('还没写好，我先整理材料。', []).suspicious).toBe(false);
-    // Capability introductions must never be mistaken for completion claims (the
-    // 2026-12-16 “你能干什么” stream replacement bug).
+  it('enforces MainTurnResponse receipt invariants and runtime safe copy without regex claim guessing', () => {
+    const baseReceipt: ActionReceipt = {
+      receipt_id: 'rcpt_turn_1',
+      turn_id: 'turn_1',
+      thread_id: 'thread_main',
+      tool_name: 'update_preference',
+      tool_call_id: 'tc_1',
+      status: 'ok',
+      effect_kind: 'preference_updated',
+      target_ref: '提醒时间',
+      safe_summary_key: 'preference_saved',
+      created_at: '2026-12-17T00:00:00.000Z',
+    };
+    const context = { turnId: 'turn_1', threadId: 'thread_main' };
+    const wrap = (parsed: unknown) => JSON.stringify(parsed);
+
     expect(
-      findUnbackedCompletionClaims(
-        '我可以帮你写好文章、做好应用、整理好资料；也能帮你安排提醒、放进收藏。',
-        [],
-      ).suspicious,
-    ).toBe(false);
-    expect(
-      findUnbackedCompletionClaims(
-        '我能帮你做好应用、写好文档，还可以帮你把文件放进收藏，需要时也可以给你展示图片。',
-        [],
-      ).suspicious,
-    ).toBe(false);
-    expect(
-      findUnbackedCompletionClaims('要不要我帮你写好这份文档？我可以做成网页应用。', []).suspicious,
-    ).toBe(false);
-    expect(findUnbackedCompletionClaims('这道题我已经做完了，下一题吧。', []).suspicious).toBe(
-      false,
-    );
-    expect(findUnbackedCompletionClaims('我帮你写好了，已经放进收藏。', []).missing).toContain(
-      'delegate',
-    );
-    for (const claim of [
-      '我帮你写好了。',
-      '我把文章写完了。',
-      '文章写完了，请查收。',
-      '报告做完了。',
-      '我帮你做好了应用。',
-      '我帮你写好文章了。',
-      '我帮你写好一篇短文了。',
-      '给你做好应用了。',
-      '已经帮你写好了呢。',
-      '已经帮你做好了吧。',
-      '已经帮你写好了吧！',
-    ]) {
-      expect(findUnbackedCompletionClaims(claim, []).suspicious, claim).toBe(true);
-    }
-    for (const question of [
-      '文章做好了吗？',
-      '应用做好了吗？要我帮你做一个吗？',
-      '文章做好了没？',
-      '文章做好了没有？',
-      '文章做好了嘛？',
-      '文章做好了吗。',
-      '文章做好了呢？',
-      '文章做好了吧？',
-    ]) {
-      expect(findUnbackedCompletionClaims(question, []).suspicious, question).toBe(false);
-    }
-    for (const claim of [
-      '我帮你写好了，你看看行不行？',
-      '我已经帮你写好文章了，还需要我改哪里吗？',
-      '报告做完了，要我发给你吗？',
-      '文章写完了，你觉得怎么样？',
-    ]) {
-      expect(findUnbackedCompletionClaims(claim, []).suspicious, claim).toBe(true);
-    }
-    for (const capability of [
-      '帮你写好文章、做好应用，这些都可以。',
-      '帮你写好文章、做好应用都可以。',
-      '帮你写好文章、做好应用都没问题。',
-      '帮你写好文章、做好应用，这些都可以吧。',
-      '之前给你做的阅读应用已经做好了。',
-      '之前给你做的阅读应用已经放进收藏了。',
-      '之前给你做的阅读应用已经做好了，你可以打开看看。',
-      '上次帮你写的文章已经保存好了。',
-      '帮你写好文章、做好应用、安排好日程。',
-      '我帮你写好文章。',
-      '给你做好应用。',
-    ]) {
-      expect(findUnbackedCompletionClaims(capability, []).suspicious, capability).toBe(false);
-    }
-    // An exempt question must not mask a later unbacked completion claim in the same reply.
-    expect(findUnbackedCompletionClaims('文章做好了吗？文章做好了。', []).suspicious).toBe(true);
-    // A past-work clause must not exempt a new completion claim later in the same sentence.
-    expect(
-      findUnbackedCompletionClaims('之前给你做的应用已经做好了，这次又给你写好了新的文档。', [])
-        .suspicious,
+      validateMainTurnResponse(
+        wrap({ reply_text: '好的。', action_claims: [] }),
+        [baseReceipt],
+        context,
+      ).ok,
     ).toBe(true);
     expect(
-      findUnbackedCompletionClaims('帮我做好了吗？我已经帮你做好应用了。', []).suspicious,
+      validateMainTurnResponse(
+        '```json\n{"reply_text":"好的","action_claims":[{"receipt_id":"rcpt_turn_1","claim_kind":"preference_updated"}]}\n```',
+        [baseReceipt],
+        context,
+      ).ok,
     ).toBe(true);
-    // A capability cue in an earlier sentence must not leak across the sentence boundary.
+
+    // Plain-text or malformed output is rejected as contract violation, never parsed by regex.
+    expect(validateMainTurnResponse('已经写好了。', [baseReceipt], context)).toMatchObject({
+      ok: false,
+      issues: ['malformed_json'],
+    });
+    expect(validateMainTurnResponse('{"reply_text":', [], context).ok).toBe(false);
     expect(
-      findUnbackedCompletionClaims('我可以帮你写好文章。帮你做好应用了。', []).suspicious,
-    ).toBe(true);
+      validateMainTurnResponse(
+        wrap({
+          reply_text: '好的',
+          action_claims: [{ receipt_id: 'rcpt_forged', claim_kind: 'preference_updated' }],
+        }),
+        [baseReceipt],
+        context,
+      ),
+    ).toMatchObject({ ok: false, issues: ['unknown_receipt:rcpt_forged'] });
     expect(
-      findUnbackedCompletionClaims('我可以帮你写好文章，也可以帮你把文件放进收藏。', []).suspicious,
-    ).toBe(false);
-    expect(findUnbackedCompletionClaims('下次需要我做网页应用时告诉我。', []).suspicious).toBe(
-      false,
+      validateMainTurnResponse(
+        wrap({
+          reply_text: '好的',
+          action_claims: [{ receipt_id: 'rcpt_turn_1', claim_kind: 'preference_updated' }],
+        }),
+        [{ ...baseReceipt, turn_id: 'turn_other' }],
+        context,
+      ),
+    ).toMatchObject({ ok: false, issues: ['wrong_owner:rcpt_turn_1'] });
+    expect(
+      validateMainTurnResponse(
+        wrap({
+          reply_text: '好的',
+          action_claims: [{ receipt_id: 'rcpt_turn_1', claim_kind: 'preference_updated' }],
+        }),
+        [{ ...baseReceipt, thread_id: 'thread_other' }],
+        context,
+      ),
+    ).toMatchObject({ ok: false, issues: ['wrong_owner:rcpt_turn_1'] });
+    expect(
+      validateMainTurnResponse(
+        wrap({
+          reply_text: '好的',
+          action_claims: [{ receipt_id: 'rcpt_turn_1', claim_kind: 'preference_updated' }],
+        }),
+        [{ ...baseReceipt, status: 'failed' }],
+        context,
+      ),
+    ).toMatchObject({ ok: false, issues: ['receipt_not_ok:rcpt_turn_1:failed'] });
+    expect(
+      validateMainTurnResponse(
+        wrap({
+          reply_text: '好的',
+          action_claims: [{ receipt_id: 'rcpt_turn_1', claim_kind: 'preference_updated' }],
+        }),
+        [{ ...baseReceipt, status: 'awaiting_approval' }],
+        context,
+      ),
+    ).toMatchObject({ ok: false, issues: ['receipt_not_ok:rcpt_turn_1:awaiting_approval'] });
+    expect(
+      validateMainTurnResponse(
+        wrap({
+          reply_text: '好的',
+          action_claims: [{ receipt_id: 'rcpt_turn_1', claim_kind: 'companion_renamed' }],
+        }),
+        [baseReceipt],
+        context,
+      ),
+    ).toMatchObject({ ok: false, issues: ['claim_kind_mismatch:rcpt_turn_1'] });
+
+    const correction = buildStructuredTurnCorrectionPrompt(
+      ['unknown_receipt:rcpt_forged'],
+      [baseReceipt],
     );
-    expect(findUnbackedCompletionClaims('写好了，已经放进收藏。', []).missing).toContain(
-      'delegate',
+    expect(correction).toContain('unknown_receipt:rcpt_forged');
+    expect(correction).toContain('rcpt_turn_1');
+    expect(correction).toContain('effect_kind=preference_updated');
+
+    expect(formatFinalTurnReply('已经处理好了。', [baseReceipt])).toBe(
+      '已经处理好了。\n\n已经记下你的偏好。',
     );
-    expect(
-      findUnbackedCompletionClaims('写好了，已经放进收藏。', [
-        { name: 'delegate_worker', ok: true },
-      ]).suspicious,
-    ).toBe(false);
-    expect(buildClaimCorrectionPrompt([{ category: 'delegate', text: '写好了' }])).toContain(
-      'delegate_worker',
+    expect(formatFinalTurnReply('已经记下你的偏好。', [baseReceipt])).toBe('已经记下你的偏好。');
+    const failedReceipt: ActionReceipt = {
+      ...baseReceipt,
+      receipt_id: 'rcpt_failed',
+      status: 'failed',
+      safe_summary_key: 'action_failed',
+    };
+    expect(formatFinalTurnReply('', [failedReceipt])).toBe('刚才这一步没能完成，请再试一次。');
+    expect(buildSafeTurnFallback([failedReceipt])).toBe('刚才这一步没能完成，请再试一次。');
+    const pendingReceipt: ActionReceipt = {
+      ...baseReceipt,
+      receipt_id: 'rcpt_pending',
+      tool_name: 'manage_commitment',
+      effect_kind: 'commitment_set',
+      status: 'awaiting_approval',
+      safe_summary_key: 'commitment_pending',
+    };
+    expect(formatFinalTurnReply('好的。', [pendingReceipt])).toBe(
+      '好的。\n\n这件事还在等你确认，确认之后才会开始。',
     );
-    expect(
-      findUnbackedCompletionClaims('这就是我现在的样子。', [], { userText: '让我看看你的形象' })
-        .missing,
-    ).toContain('presentation');
-    expect(
-      findUnbackedCompletionClaims('这是我现在的样子。', [{ name: 'present_media', ok: false }], {
-        userText: '让我看看你的形象',
-      }).suspicious,
-    ).toBe(true);
-    expect(
-      findUnbackedCompletionClaims('这是我现在的样子。', [{ name: 'present_media', ok: true }], {
-        userText: '让我看看你的形象',
-      }).suspicious,
-    ).toBe(false);
-    expect(
-      findUnbackedCompletionClaims('已把称呼改为晚晴。', [
-        { name: 'update_companion_name', ok: true },
-      ]).suspicious,
-    ).toBe(false);
-    expect(
-      findUnbackedCompletionClaims('我整理好记忆了。', [{ name: 'tidy_memory', ok: true }])
-        .suspicious,
-    ).toBe(false);
+    expect(buildSafeTurnFallback([])).toBe('抱歉，这次没能整理好回复，请再跟我说一次。');
+
     expect(resolveTurnControl('/spark hello')).toEqual({ kind: 'spark', text: 'hello' });
     expect(resolveTurnControl('/run 做一件事')).toEqual({ kind: 'run', intent: '做一件事' });
     expect(resolveTurnControl('/stop')).toEqual({ kind: 'stop' });
     expect(resolveTurnControl('普通聊天')).toEqual({ kind: 'direct' });
+  });
+
+  it('records a failed ActionReceipt and rethrows when a wrapped main tool execution throws', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    runMigrations(db);
+    try {
+      const ledger = new ActionReceiptLedger({
+        db,
+        turnId: 'turn_throw',
+        threadId: 'thread_main',
+      });
+      const wrapped = wrapToolsWithActionReceipts(
+        {
+          tidy_memory: {
+            execute: async () => {
+              throw new Error('boom');
+            },
+          },
+        } as never,
+        ledger,
+      );
+      const tool = wrapped['tidy_memory'] as unknown as {
+        execute: (input: unknown, options: unknown) => Promise<unknown>;
+      };
+      await expect(tool.execute({}, { toolCallId: 'tc_throw' })).rejects.toThrow('boom');
+      const row = db
+        .prepare(
+          'SELECT receipt_id, turn_id, thread_id, tool_name, tool_call_id, status, effect_kind, safe_summary_key FROM action_receipts',
+        )
+        .get() as {
+        receipt_id: string;
+        turn_id: string;
+        thread_id: string;
+        tool_name: string;
+        tool_call_id: string;
+        status: string;
+        effect_kind: string;
+        safe_summary_key: string;
+      };
+      expect(row).toMatchObject({
+        turn_id: 'turn_throw',
+        thread_id: 'thread_main',
+        tool_name: 'tidy_memory',
+        tool_call_id: 'tc_throw',
+        status: 'failed',
+        effect_kind: 'memory_tidied',
+        safe_summary_key: 'action_failed',
+      });
+      expect(row.receipt_id).toMatch(/^rcpt_/);
+    } finally {
+      db.close();
+    }
   });
 });
 

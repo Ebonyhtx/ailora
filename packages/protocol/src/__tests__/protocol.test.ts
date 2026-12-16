@@ -21,6 +21,9 @@ import {
   CHECK_ONLY_ARTIFACT_KINDS,
   CHECK_IDS_BY_FAMILY,
   AcceptanceDecisionSchema,
+  ActionReceiptSchema,
+  MainTurnResponseSchema,
+  WsServerFrameSchema,
   AcceptanceEvidenceSchema,
   CheckCriterionSchema,
   CheckStatusSchema,
@@ -1100,5 +1103,76 @@ describe('@ailora/protocol ADR-0041/0042 verification contracts', () => {
     expect(
       AcceptanceDecisionSchema.safeParse({ ...base, safe_summary_key: 'made_up_key' }).success,
     ).toBe(false);
+  });
+});
+
+describe('ADR-0041 §7 action receipts & structured direct-turn response', () => {
+  it('validates runtime ActionReceipt records strictly', () => {
+    const receipt = {
+      receipt_id: 'rcpt_1',
+      turn_id: 'turn_1',
+      thread_id: 'thread_main',
+      tool_name: 'update_preference',
+      tool_call_id: 'tc_1',
+      status: 'ok',
+      effect_kind: 'preference_updated',
+      target_ref: '提醒时间',
+      safe_summary_key: 'preference_saved',
+      run_id: 'run_1',
+      created_at: '2026-12-17T00:00:00.000Z',
+    };
+    expect(ActionReceiptSchema.safeParse(receipt).success).toBe(true);
+    expect(ActionReceiptSchema.safeParse({ ...receipt, status: 'skipped' }).success).toBe(false);
+    expect(ActionReceiptSchema.safeParse({ ...receipt, effect_kind: 'made_up' }).success).toBe(
+      false,
+    );
+    expect(ActionReceiptSchema.safeParse({ ...receipt, receipt_id: '' }).success).toBe(false);
+    expect(ActionReceiptSchema.safeParse({ ...receipt, extra: true }).success).toBe(false);
+  });
+
+  it('validates MainTurnResponse and defaults absent action_claims to []', () => {
+    const parsed = MainTurnResponseSchema.parse({ reply_text: '好的。' });
+    expect(parsed.action_claims).toEqual([]);
+    expect(
+      MainTurnResponseSchema.safeParse({
+        reply_text: '好的。',
+        action_claims: [{ receipt_id: 'rcpt_1', claim_kind: 'preference_updated' }],
+      }).success,
+    ).toBe(true);
+    expect(
+      MainTurnResponseSchema.safeParse({
+        reply_text: '好的。',
+        action_claims: [{ receipt_id: 'rcpt_1', claim_kind: 'made_up' }],
+      }).success,
+    ).toBe(false);
+    expect(
+      MainTurnResponseSchema.safeParse({
+        reply_text: '好的。',
+        action_claims: [{ receipt_id: 'rcpt_1', extra: 'x', claim_kind: 'preference_updated' }],
+      }).success,
+    ).toBe(false);
+    expect(
+      MainTurnResponseSchema.safeParse({
+        reply_text: '好的。',
+        action_claims: Array.from({ length: 25 }, (_, i) => ({
+          receipt_id: `rcpt_${i}`,
+          claim_kind: 'other',
+        })),
+      }).success,
+    ).toBe(false);
+  });
+
+  it('forbids chat.delta.replace on the wire contract', () => {
+    const base = {
+      kind: 'chat.delta',
+      stream_id: 'str_1',
+      thread_id: 'thread_main',
+      chunk_seq: 0,
+      text: 'hi',
+      done: false,
+    };
+    expect(WsServerFrameSchema.safeParse(base).success).toBe(true);
+    expect(WsServerFrameSchema.safeParse({ ...base, replace: true }).success).toBe(false);
+    expect(WsServerFrameSchema.safeParse({ ...base, replace: false }).success).toBe(false);
   });
 });

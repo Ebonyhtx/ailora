@@ -122,6 +122,25 @@ describe('@ailora/core ResumableStreamAssembler', () => {
       done: false,
     });
     expect(assembler.markStopped('st-2')?.status).toBe('stopped');
+
+    // Legacy `replace` frames no longer exist; any stray field is ignored and chunks only append.
+    const noReplace = new ResumableStreamAssembler();
+    noReplace.push({
+      streamId: 'st-3',
+      threadId: 'th-main',
+      chunkSeq: 0,
+      text: 'base',
+      done: false,
+    });
+    const appended = noReplace.push({
+      streamId: 'st-3',
+      threadId: 'th-main',
+      chunkSeq: 1,
+      text: ' + more',
+      done: true,
+      replace: true,
+    } as never);
+    expect(appended.text).toBe('base + more');
   });
 });
 

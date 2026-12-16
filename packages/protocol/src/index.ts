@@ -7,6 +7,7 @@ export * from './broker.js';
 export * from './runtime-v2.js';
 export * from './agent.js';
 export * from './verification.js';
+export * from './action-receipts.js';
 export * from './conduct.js';
 export * from './browser.js';
 export * from './hardening.js';
