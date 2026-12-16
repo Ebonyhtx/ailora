@@ -383,6 +383,71 @@ describe('Wave 5 — BrowserBroker sessions, takeover, policy and purchase safet
     }
   });
 
+  it('never projects user-visible live browser cards for child or non-worker runs', async () => {
+    const h = createHarness();
+    try {
+      const nowIso = new Date(h.clock.now).toISOString();
+      withImmediateTx(h.db, () => {
+        h.db
+          .prepare(
+            `INSERT INTO runs (
+               id, thread_id, parent_run_id, idempotency_key, trace_id, title, mode, status,
+               agent_role, created_at, updated_at
+             ) VALUES ('run_web_child', 'thread_main', 'run_web_1', 'idem-wave5-child-run',
+               'tr-wave5-child', 'Child worker browser', 'react', 'running', 'worker', ?, ?)`,
+          )
+          .run(nowIso, nowIso);
+        h.db
+          .prepare(
+            `INSERT INTO runs (
+               id, thread_id, idempotency_key, trace_id, title, mode, status, agent_role,
+               created_at, updated_at
+             ) VALUES ('run_web_verifier', 'thread_main', 'idem-wave5-verifier-run',
+               'tr-wave5-verifier', 'Root verifier browser', 'react', 'running', 'verifier', ?, ?)`,
+          )
+          .run(nowIso, nowIso);
+      });
+
+      const countFor = (runId: string) => ({
+        messages: (
+          h.db.prepare('SELECT COUNT(*) AS cnt FROM messages WHERE run_id = ?').get(runId) as {
+            cnt: number;
+          }
+        ).cnt,
+        cards: (
+          h.db
+            .prepare('SELECT COUNT(*) AS cnt FROM interaction_cards WHERE run_id = ?')
+            .get(runId) as { cnt: number }
+        ).cnt,
+      });
+
+      for (const runId of ['run_web_child', 'run_web_verifier']) {
+        const session = await h.broker.openSession({
+          runId,
+          threadId: 'thread_main',
+          provider: 'server-headless',
+          allowedDomains: ['example.com'],
+        });
+        expect(session.state).toBe('agent_control');
+        expect(session.card_id).toBeNull();
+        expect(session.card_message_id).toBeNull();
+        expect(countFor(runId)).toEqual({ messages: 0, cards: 0 });
+      }
+
+      // Root worker sessions still get the transitional live card.
+      const rootSession = await h.broker.openSession({
+        runId: 'run_web_1',
+        threadId: 'thread_main',
+        provider: 'server-headless',
+        allowedDomains: ['example.com'],
+      });
+      expect(rootSession.card_id).toBeTruthy();
+      expect(rootSession.card_message_id).toBeTruthy();
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it('pauses for CAPTCHA/login takeover, resumes only after clean handback, and hard-stops 429 for every actor', async () => {
     const h = createHarness();
     try {

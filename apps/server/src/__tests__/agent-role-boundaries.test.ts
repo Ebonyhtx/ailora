@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { MockLanguageModelV4 } from 'ai/test';
 import { describe, expect, it } from 'vitest';
 import { AiloraError, toolsForProfileNames } from '@ailora/protocol';
+import { ApprovalGate } from '../approval/index.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import { ModelGateway } from '../llm/index.js';
 import { BuiltInRunWorker, RunStore } from '../orchestrator/index.js';
@@ -310,12 +311,14 @@ describe('ADR-0040 Phase 1 E2E — coordinator-dispatched verifier and single pr
         { id: 'root-coordinator-ok', role: 'coordinator', expect: 'completed' },
         { id: 'root-coordinator-empty', role: 'coordinator', expect: 'failed' },
       ];
+      const createdRootIds: string[] = [];
       for (const entry of rootRuns) {
         const spawned = store.spawnRun({
           ...base(entry.id),
           title: entry.id,
           agent_role: entry.role,
         }).run;
+        createdRootIds.push(spawned.id);
         expect(spawned.parent_run_id).toBeNull();
         await worker.drainQueuedRuns(1);
         const after = store.getRunById(spawned.id);
@@ -355,6 +358,145 @@ describe('ADR-0040 Phase 1 E2E — coordinator-dispatched verifier and single pr
       expect(
         (db.prepare('SELECT COUNT(*) AS cnt FROM library_items').get() as { cnt: number }).cnt,
       ).toBe(0);
+
+      // Defense-in-depth: even a malformed child worker SOP row must fail closed without
+      // putting reminder/library output in front of the user.
+      const childSopId = 'child-worker-sop';
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO runs (
+             id, thread_id, parent_run_id, idempotency_key, trace_id, title, mode, sop_id, status,
+             agent_role, created_at, updated_at
+           ) VALUES (?, 'thread_main', ?, 'k_child_worker_sop', 'tr_child_sop', 'Child SOP',
+             'sop', 'sop.reminder.deliver', 'queued', 'worker',
+             '2026-12-12T00:00:00Z', '2026-12-12T00:00:00Z')`,
+        ).run(childSopId, createdRootIds[0]!);
+      });
+      await worker.drainQueuedRuns(1);
+      expect(store.getRunById(childSopId)?.status).toBe('failed');
+      expect(
+        (
+          db.prepare('SELECT COUNT(*) AS cnt FROM messages WHERE run_id = ?').get(childSopId) as {
+            cnt: number;
+          }
+        ).cnt,
+      ).toBe(0);
+      expect(
+        (db.prepare('SELECT COUNT(*) AS cnt FROM library_items').get() as { cnt: number }).cnt,
+      ).toBe(0);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed on child worker approval interruption without cards, bubbles, or approval rows', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-child-approval-'));
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      withImmediateTx(db, () => {
+        const nowIso = new Date().toISOString();
+        db.prepare(
+          `INSERT INTO system_meta (key, value, updated_at) VALUES ('approval_policy_v1', ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+        ).run(
+          JSON.stringify({
+            web_fetch: 'ask',
+            external_message: 'always_ask',
+            payment_and_delete: 'always_once',
+          }),
+          nowIso,
+        );
+      });
+      const vault = new SealedVault(join(dir, 'vault.enc'), new SecretRedactor());
+      vault.create('child-approval-master-key-1234');
+      vault.setSecret('cred://openai', 'sk-child-approval');
+      let workerCalls = 0;
+      const gateway = new ModelGateway({
+        db,
+        vault,
+        catalog: {
+          balanced: [
+            {
+              provider: 'openai',
+              modelId: 'child-approval-scripted',
+              credentialHandle: 'cred://openai',
+              inputCostPer1M: 0,
+              outputCostPer1M: 0,
+            },
+          ],
+        },
+        resolveLanguageModel: () =>
+          new MockLanguageModelV4({
+            doGenerate: async (options) => {
+              const promptText = callPromptText(options);
+              if (!promptText.includes('Ailora Built-in General Worker')) {
+                return textResponse('unexpected role');
+              }
+              workerCalls += 1;
+              if (workerCalls === 1) {
+                return toolCallResponse(
+                  'web_fetch',
+                  { url: 'https://example.com/approval-child', max_chars: 500 },
+                  'tc_child_web_fetch',
+                );
+              }
+              return textResponse('读取请求已挂起，等待确认。');
+            },
+          }),
+      });
+      const store = new RunStore(db);
+      const worker = new BuiltInRunWorker(db, store, gateway, undefined, {
+        dataDir: dir,
+        approvalGate: new ApprovalGate(db),
+      });
+      const base = (key: string) => ({
+        schema_version: '1.0' as const,
+        idempotency_key: key,
+        trace_id: `tr_${key}`,
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: key,
+        intent: 'Child approval boundary check',
+        acceptance_criteria: [],
+        mode: 'react' as const,
+        credential_scope: [],
+        constraints: {
+          max_rounds: 4,
+          max_cost_usd: 0.5,
+          timeout_ms: 60_000,
+          durability: 'async' as const,
+        },
+        input_refs: [],
+      });
+      const parent = store.spawnRun({
+        ...base('child-approval-parent'),
+        agent_role: 'coordinator',
+      }).run;
+      store.transitionRun(parent.id, 'running');
+      store.transitionRun(parent.id, 'completed');
+      const child = store.spawnRun({
+        ...base('child-approval-worker'),
+        parent_run_id: parent.id,
+        agent_role: 'worker',
+      }).run;
+      expect(child.worker_role).toBe('subagent');
+
+      await worker.drainQueuedRuns(1);
+      expect(workerCalls).toBeGreaterThanOrEqual(1);
+      const after = store.getRunById(child.id);
+      expect(after?.status).toBe('failed');
+      expect(after?.summary_md ?? '').toContain('等你确认');
+      const countFor = (table: 'messages' | 'interaction_cards' | 'approvals') =>
+        (
+          db.prepare(`SELECT COUNT(*) AS cnt FROM ${table} WHERE run_id = ?`).get(child.id) as {
+            cnt: number;
+          }
+        ).cnt;
+      expect(countFor('messages')).toBe(0);
+      expect(countFor('interaction_cards')).toBe(0);
+      expect(countFor('approvals')).toBe(0);
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });

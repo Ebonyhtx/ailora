@@ -102,6 +102,13 @@ export const SpawnRunCommandSchema = z
           'Built-in SOP runs are worker-role only; coordinator/verifier cannot run SOP paths',
       });
     }
+    if (val.mode === 'sop' && val.parent_run_id) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['parent_run_id'],
+        message: 'Built-in SOP runs are root worker runs only; child runs cannot run SOP paths',
+      });
+    }
   });
 
 export type SpawnRunCommand = z.infer<typeof SpawnRunCommandSchema>;

@@ -434,6 +434,20 @@ export class BrowserBroker implements BrowserToolBridge {
     return this.requireRow(sessionId);
   }
 
+  /**
+   * ADR-0040 Phase 1: only a root worker Run may project a user-visible live browser card.
+   * Child runs and coordinator/verifier runs keep sessions internal; direct user sessions
+   * without a Run id remain card-eligible.
+   */
+  private liveCardAllowedForRun(runId: string | null | undefined): boolean {
+    if (!runId) return true;
+    const row = this.options.db
+      .prepare('SELECT parent_run_id, agent_role FROM runs WHERE id = ?')
+      .get(runId) as { parent_run_id: string | null; agent_role: string | null } | undefined;
+    if (!row) return false;
+    return row.parent_run_id === null && (row.agent_role ?? 'worker') === 'worker';
+  }
+
   async openSession(input: BrowserSessionOpenInput): Promise<BrowserSessionRecord> {
     const policy = this.options.connectorPolicy.assertNotDenied('browser');
     const provider: BrowserProvider =
@@ -522,7 +536,7 @@ export class BrowserBroker implements BrowserToolBridge {
         },
         nowIso,
       );
-      if (input.threadId && this.options.liveCards) {
+      if (input.threadId && this.options.liveCards && this.liveCardAllowedForRun(input.runId)) {
         const created = this.options.liveCards.create({
           session: rowToSession(row),
           threadId: input.threadId,

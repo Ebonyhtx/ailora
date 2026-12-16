@@ -788,8 +788,8 @@ export class BuiltInRunWorker {
     },
   ): Promise<void> {
     const agentRole = normalizeRunAgentRole(run.agent_role);
-    if (agentRole !== 'worker' && run.mode === 'sop') {
-      // ADR-0040 Phase 1: coordinator/verifier never enter built-in SOP fast paths
+    if (run.mode === 'sop' && (run.parent_run_id || agentRole !== 'worker')) {
+      // ADR-0040 Phase 1: only root worker runs may enter built-in SOP fast paths
       // (reminders/digest/library workflows write user-visible output or artifacts).
       if (run.status !== 'running') {
         this.store.transitionRun(run.id, 'running', {
@@ -798,7 +798,7 @@ export class BuiltInRunWorker {
         });
       }
       this.store.transitionRun(run.id, 'failed', {
-        reason: `role_sop_forbidden:${agentRole}`,
+        reason: `role_sop_forbidden:${run.parent_run_id ? 'child:' : ''}${agentRole}`,
         acceptanceStatus: 'not_applicable',
       });
       this.onEventsFlushed?.();
@@ -1466,13 +1466,17 @@ export class BuiltInRunWorker {
       }
 
       if (
-        normalizeRunAgentRole(latestRun.agent_role) !== 'worker' &&
         res.status === 'interrupted' &&
-        res.interruption?.awaiting === 'approval'
+        res.interruption?.awaiting === 'approval' &&
+        (latestRun.parent_run_id || normalizeRunAgentRole(latestRun.agent_role) !== 'worker')
       ) {
-        // ADR-0040 Phase 1: coordinator/verifier never present approval cards directly.
+        // ADR-0040 Phase 1: only root worker runs keep the transitional approval card;
+        // child runs and coordinator/verifier never present approval cards directly.
+        const role = normalizeRunAgentRole(latestRun.agent_role);
         this.store.transitionRun(run.id, 'failed', {
-          reason: `role_approval_forbidden:${normalizeRunAgentRole(latestRun.agent_role)}`,
+          reason: latestRun.parent_run_id
+            ? `child_approval_forbidden:${role}`
+            : `role_approval_forbidden:${role}`,
           acceptanceStatus: 'not_applicable',
         });
         this.onEventsFlushed?.();

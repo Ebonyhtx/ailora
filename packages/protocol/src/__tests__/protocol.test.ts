@@ -636,5 +636,8 @@ describe('@ailora/protocol ADR-0040 agent roles, dispatch matrix & tool profiles
     expect(SpawnRunCommandSchema.safeParse({ ...sopBase, agent_role: 'verifier' }).success).toBe(
       false,
     );
+    expect(
+      SpawnRunCommandSchema.safeParse({ ...sopBase, parent_run_id: 'run_parent' }).success,
+    ).toBe(false);
   });
 });

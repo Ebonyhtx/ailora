@@ -1283,6 +1283,18 @@ describe('ADR-0040 run-creation role and depth enforcement', () => {
           ),
         /ERR_VALIDATION|Built-in SOP/,
       );
+      expectRejected(
+        () =>
+          store.spawnRun(
+            baseCommand('role_sop_child_worker', {
+              mode: 'sop',
+              sop_id: 'sop.reminder.deliver',
+              agent_role: 'worker',
+              parent_run_id: coordinator.run.id,
+            }),
+          ),
+        /ERR_VALIDATION|Built-in SOP/,
+      );
     } finally {
       db.close();
     }
