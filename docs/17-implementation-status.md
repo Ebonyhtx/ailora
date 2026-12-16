@@ -159,7 +159,7 @@ Wave 3 后 Ailora 已形成**编程闭环**：读后写与 stale 拒写、显式
 
 ```text
 pnpm build / typecheck / lint / test        全绿
-server: 27 suites / 304 tests（含 phase2-acceptance / browser-verify / longhorizon-modules / skills-runtime-auth / wave6-preapprovals / 2026-12-16 audit regressions）
+server: 27 suites / 305 tests（含 phase2-acceptance / browser-verify / longhorizon-modules / skills-runtime-auth / wave6-preapprovals / 2026-12-16 audit regressions）
 protocol: 1 suite / 22 tests
 web:    3 suites / 40 tests
 packages + broker: core tests; broker 2 suites (1 Docker-gated node --version integration test skipped without daemon)

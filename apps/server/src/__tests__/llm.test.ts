@@ -1571,7 +1571,11 @@ describe('apps/server ModelGateway strict output schema providers', () => {
         description: 'test',
       }),
     });
-    await result.text.catch(() => undefined);
+    try {
+      await result.text;
+    } catch {
+      // Expected: the fake provider returns 400 after capturing the request body.
+    }
     const format = (
       requestBody as {
         text?: {

@@ -42,7 +42,11 @@ import {
   formatFinalTurnReply,
   validateMainTurnResponse,
 } from './receipt-invariants.js';
-import { createReplyStreamSanitizer, sanitizeReplyText } from './reply-hygiene.js';
+import {
+  createReplyStreamSanitizer,
+  normalizeReplyWhitespace,
+  sanitizeReplyText,
+} from './reply-hygiene.js';
 import { toolMetadataFor, toolRequiresRecordedRun, toolsForProfile } from './tool-metadata.js';
 import { createInteractionAgentTools, type DeferredTurnCard, type RunControlFn } from './tools.js';
 import { resolveTurnControl } from './turn-control.js';
@@ -1096,6 +1100,7 @@ export class DualModeTurnRouter {
           combined = combined.slice(0, trailing.index);
         }
         if (!combined) return;
+        combined = normalizeReplyWhitespace(combined);
         if (!replyText) combined = combined.replace(/^\s+/, '');
         if (combined) emitVisibleDelta(combined);
       };
@@ -1189,12 +1194,16 @@ export class DualModeTurnRouter {
           validatedReply = buildSafeTurnFallback(receiptLedger.list());
         }
 
-        const alreadyEmitted = replyText;
-        const trimmedEmitted = alreadyEmitted.trim();
-        if (trimmedEmitted) {
-          if (validatedReply.startsWith(trimmedEmitted)) {
-            const suffix = validatedReply.slice(trimmedEmitted.length);
+        const comparableEmitted = normalizeReplyWhitespace(replyText).trim();
+        if (comparableEmitted) {
+          if (validatedReply === comparableEmitted) {
+            replyText = validatedReply;
+          } else if (validatedReply.startsWith(comparableEmitted)) {
+            const suffix = validatedReply.slice(comparableEmitted.length);
             if (suffix) emitVisibleDelta(suffix);
+            replyText = validatedReply;
+          } else if (comparableEmitted.startsWith(validatedReply)) {
+            // Final sanitization only trimmed differences; never append the reply a second time.
             replyText = validatedReply;
           } else {
             // No `chat.delta.replace` exists anymore: never retract streamed pure-chat text.

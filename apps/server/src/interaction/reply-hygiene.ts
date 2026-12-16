@@ -38,6 +38,14 @@ export function sanitizeReplyText(text: string): string {
 }
 
 /**
+ * Mirrors the final `stripModelControlMarkup` whitespace normalization so incremental
+ * stream output and the persisted/sanitized reply stay byte-identical.
+ */
+export function normalizeReplyWhitespace(text: string): string {
+  return text.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n');
+}
+
+/**
  * Streaming guard for provider control markup: buffers potential `<...>` tags so raw
  * DSML fragments are detected even when split across chunks. Once a DSML marker appears,
  * all remaining stream output is suppressed (it is tool-call control data). A trailing

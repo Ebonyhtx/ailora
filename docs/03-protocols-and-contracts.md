@@ -261,8 +261,9 @@ interface ActionReceipt {
 }
 
 interface MainTurnResponse {
-  reply_text: string;
+  // Claims-first property order is part of the streaming contract.
   action_claims: Array<{ receipt_id: string; claim_kind: ActionReceipt['effect_kind'] }>;
+  reply_text: string;
 }
 ```
 

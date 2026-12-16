@@ -140,7 +140,7 @@ export function buildStructuredTurnCorrectionPrompt(
     'Your previous output did not satisfy the required strict JSON MainTurnResponse contract.',
     ...issues.slice(0, 8).map((issue) => `- ${issue}`),
     'Return one raw JSON object only, with no markdown fences or prose outside it:',
-    '{"reply_text":"<conversational text only>","action_claims":[{"receipt_id":"<same-turn action_receipt.receipt_id>","claim_kind":"<action_receipt.effect_kind>"}]}',
+    '{"action_claims":[{"receipt_id":"<same-turn action_receipt.receipt_id>","claim_kind":"<action_receipt.effect_kind>"}],"reply_text":"<conversational text only>"}',
     'Only reference same-turn ok action_receipt ids returned by tools. Never claim an action without a matching receipt, and never put action completion assertions in reply_text.',
     ...(receiptLines.length > 0
       ? ['Same-turn receipts available (runtime-generated, never invent others):', ...receiptLines]

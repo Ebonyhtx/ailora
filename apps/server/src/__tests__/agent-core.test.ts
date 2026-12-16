@@ -1416,6 +1416,50 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     }
   });
 
+  it('keeps blank-line and trailing-space normalization identical across streaming and persistence', async () => {
+    const rawJson = JSON.stringify({
+      action_claims: [],
+      reply_text: '第一段\n\n\n第二段  \n你好 \n世界',
+    });
+    const splitAt = rawJson.indexOf('第二段') + '第二段'.length;
+    const manual = createManualStream();
+    const ctx = createAgentTestCtx({
+      streams: [],
+      openStream: async () => manual.stream,
+    });
+    const frames: Array<Record<string, unknown>> = [];
+    const originalBroadcast = ctx.wsHub.broadcastFrame.bind(ctx.wsHub);
+    ctx.wsHub.broadcastFrame = (frame) => {
+      frames.push(frame as unknown as Record<string, unknown>);
+      originalBroadcast(frame);
+    };
+    try {
+      const turnPromise = ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '说两段话。',
+      });
+      manual.push({ type: 'text-start', id: 't1' });
+      manual.push({ type: 'text-delta', id: 't1', delta: rawJson.slice(0, splitAt) });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      manual.push({ type: 'text-delta', id: 't1', delta: rawJson.slice(splitAt) });
+      manual.push({ type: 'text-end', id: 't1' });
+      for (const chunk of finishChunks()) manual.push(chunk);
+      manual.close();
+
+      const outcome = await turnPromise;
+      const expected = '第一段\n\n第二段\n你好\n世界';
+      const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
+      expect(reply.text).toBe(expected);
+      const joined = frames
+        .filter((frame) => frame['kind'] === 'chat.delta')
+        .map((frame) => String(frame['text'] ?? ''))
+        .join('');
+      expect(joined).toBe(expected);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
   it('updates PROACTIVE_PREFERENCES.md inline for a preference change without creating a Run', async () => {
     const ctx = createAgentTestCtx({
       streams: [
@@ -2136,6 +2180,13 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     expect(correction).toContain('unknown_receipt:rcpt_forged');
     expect(correction).toContain('rcpt_turn_1');
     expect(correction).toContain('effect_kind=preference_updated');
+    const correctionExample = correction
+      .split('\n')
+      .find((line) => line.startsWith('{"action_claims"'));
+    expect(correctionExample).toBeDefined();
+    expect(correctionExample!.indexOf('"action_claims"')).toBeLessThan(
+      correctionExample!.indexOf('"reply_text"'),
+    );
 
     expect(formatFinalTurnReply('已经处理好了。', [baseReceipt])).toBe(
       '已经处理好了。\n\n已经记下你的偏好。',
