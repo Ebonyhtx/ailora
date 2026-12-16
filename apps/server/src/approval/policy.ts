@@ -45,6 +45,44 @@ export function isWebFetchAllowed(db: DatabaseSync): boolean {
   return loadApprovalPolicy(db).web_fetch === 'auto';
 }
 
+export interface PolicyGatedLinkCheckResult {
+  readonly ok: boolean;
+  readonly status?: number;
+  readonly unavailable?: boolean;
+  readonly error?: string;
+}
+
+/**
+ * Watch link checking shares the `web_fetch` approval policy with every other outbound HTTP
+ * surface: when the policy is `ask`, no request is made and the check reports unavailable.
+ */
+export function createPolicyGatedLinkChecker(
+  db: DatabaseSync,
+  request: (url: string, abortSignal: AbortSignal) => Promise<{ readonly status: number }>,
+): (url: string) => Promise<PolicyGatedLinkCheckResult> {
+  return async (url: string): Promise<PolicyGatedLinkCheckResult> => {
+    if (!isWebFetchAllowed(db)) {
+      return {
+        ok: false,
+        unavailable: true,
+        error: 'web_fetch_policy_requires_approval',
+      };
+    }
+    try {
+      const response = await request(url, AbortSignal.timeout(4_000));
+      return { ok: response.status < 400, status: response.status };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'link_unreachable';
+      const timeout =
+        /timeout|abort/i.test(err instanceof Error ? err.name : '') ||
+        /timeout|abort|timed out/i.test(message);
+      return timeout
+        ? { ok: false, unavailable: true, error: message.slice(0, 120) }
+        : { ok: false, error: message.slice(0, 120) };
+    }
+  };
+}
+
 interface ConnectorPolicyRow {
   connector: string;
   mode: ConnectorPolicyMode;

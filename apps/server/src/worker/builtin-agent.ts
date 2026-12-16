@@ -1364,6 +1364,8 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
     const appSystemSection = options.appMode
       ? 'INTERACTIVE APP SKILL: Write apps/<deliverable_key>/index.html using generic file tools, smoke-test via browser(action="smoke_test_html"), and publish all verified apps with finish.publish_boards[]. Never use eval/Function, external scripts or data: URLs, and never merge multiple apps into one HTML file. If smoke_test_html reports offline static fallback (browser_unavailable: true), treat verification as passed and finish immediately; never probe shell/npm/jsdom or repeat the same check. After smoke_test_html passes, call finish immediately without re-reading or re-grepping the HTML; do not run browser smoke_test_html and grep in parallel.'
       : '';
+    const toolDispatchedVerifier =
+      role === 'verifier' && spec.metadata?.['tool_dispatched_verifier'] === true;
     const wrapVerifierUntrusted = (text: string, source: string): string => {
       if (role !== 'verifier') return text;
       const safeSource = source.replace(/[<>"]/g, '_').slice(0, 80);
@@ -1401,7 +1403,9 @@ ${escaped}
         : [];
     const introLines = [
       `Task Title: ${wrapVerifierUntrusted(spec.title, 'task-title')}`,
-      `Goal / Intent: ${spec.intent}`,
+      `Goal / Intent: ${
+        toolDispatchedVerifier ? wrapVerifierUntrusted(spec.intent, 'goal-intent') : spec.intent
+      }`,
       ...appSection,
       ...(preloadedExistingHtml
         ? [
@@ -1427,7 +1431,16 @@ ${escaped}
         : []),
       ...(initialResumeSection.trim() ? ['', initialResumeSection] : []),
       ...(spec.acceptanceCriteria.length > 0
-        ? ['', 'Acceptance Criteria:', ...spec.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`)]
+        ? role === 'verifier'
+          ? [
+              '',
+              'Acceptance Criteria:',
+              wrapVerifierUntrusted(
+                spec.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`).join('\n'),
+                'acceptance-criteria',
+              ),
+            ]
+          : ['', 'Acceptance Criteria:', ...spec.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`)]
         : []),
       ...(role === 'verifier' && spec.metadata?.['verification_packet']
         ? [

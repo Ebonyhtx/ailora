@@ -197,6 +197,16 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
       expect(noBrowser.checks.find((c) => c.check_id === id)?.status).toBe('passed');
     }
 
+    const smokeOnly = await runDeterministicAcceptance({
+      runId: 'run_web_smoke_only',
+      targets: [{ title: 'app.html', kind: 'static_html', content: goodHtml }],
+      checkCriteria: [{ check_id: 'web.browser_render_smoke' }],
+    });
+    expect(smokeOnly.passed).toBe(false);
+    expect(smokeOnly.status).toBe('unavailable');
+    expect(smokeOnly.static_floor_used).toBe(false);
+    expect(smokeOnly.note).toContain('deterministic_checks_unavailable');
+
     const browserOk = await runDeterministicAcceptance({
       runId: 'run_web_browser_ok',
       targets: [{ title: 'app.html', kind: 'static_html', content: goodHtml }],

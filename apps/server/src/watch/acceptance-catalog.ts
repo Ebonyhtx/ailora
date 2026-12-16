@@ -1104,8 +1104,30 @@ export async function runDeterministicAcceptance(
   }
 
   const failed = checks.filter((c) => c.status === 'failed');
+  const requiredWebStaticFloor = [
+    'web.file_exists_readable',
+    'web.size_within_limit',
+    'web.syntax_parse',
+    'web.static_self_contained_csp',
+  ] as const;
+  const staticFloorPassedFor = (c: CheckExecutionResult): boolean => {
+    if (!c.evidence_ref) return false;
+    return requiredWebStaticFloor.every((checkId) =>
+      checks.some(
+        (other) =>
+          other.evidence_ref === c.evidence_ref &&
+          other.check_id === checkId &&
+          other.status === 'passed',
+      ),
+    );
+  };
+  // The offline browser-smoke warning only permits passing when the full web static floor was
+  // actually evaluated and passed for that artifact. A brief that only declares
+  // web.browser_render_smoke (without the floor checks) fails closed as unavailable.
   const permittedUnavailable = (c: CheckExecutionResult): boolean =>
-    c.status === 'unavailable' && c.warning_code === WARN_BROWSER_SMOKE_UNAVAILABLE;
+    c.status === 'unavailable' &&
+    c.warning_code === WARN_BROWSER_SMOKE_UNAVAILABLE &&
+    staticFloorPassedFor(c);
   const blockingUnavailable = checks.filter(
     (c) => c.status === 'unavailable' && !permittedUnavailable(c),
   );
@@ -1170,7 +1192,14 @@ export async function runDeterministicAcceptance(
     acceptance_evidence: evidence,
     checks,
     ...(failureClass ? { failure_class: failureClass } : {}),
-    static_floor_used: staticFloorUsed && !failed.some((c) => c.check_id.startsWith('web.')),
+    static_floor_used:
+      staticFloorUsed &&
+      checks
+        .filter(
+          (c) => c.status === 'unavailable' && c.warning_code === WARN_BROWSER_SMOKE_UNAVAILABLE,
+        )
+        .every(staticFloorPassedFor) &&
+      !failed.some((c) => c.check_id.startsWith('web.')),
     smoke_tested_in_browser: browserSmokeTested,
   };
 }

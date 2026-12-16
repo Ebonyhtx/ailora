@@ -724,6 +724,22 @@ describe('@ailora/protocol ADR-0041/0042 verification contracts', () => {
     expect(none.matched_rule_id).toBe('R-NONE-01');
     expect(none.reason_codes).toEqual(['no_deliverable_no_external_commitment']);
 
+    const zeroCountWithArtifact = deriveRouteDecision({
+      deliverable_count: 0,
+      artifact_kind: 'markdown_document',
+    });
+    expect(zeroCountWithArtifact.route).toBe('check_plus_verifier');
+    expect(zeroCountWithArtifact.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(zeroCountWithArtifact.reason_codes).toEqual(['incomplete_manifest']);
+
+    const zeroCountWithCriteria = deriveRouteDecision({
+      deliverable_count: 0,
+      check_criteria: [{ check_id: 'doc.non_empty' }],
+    });
+    expect(zeroCountWithCriteria.route).toBe('check_plus_verifier');
+    expect(zeroCountWithCriteria.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(zeroCountWithCriteria.reason_codes).toEqual(['incomplete_manifest']);
+
     const simpleDoc = deriveRouteDecision({
       deliverable_count: 1,
       artifact_kind: 'markdown_document',

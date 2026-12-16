@@ -1096,7 +1096,13 @@ export class BuiltInRunWorker {
     }, WORKER_HEARTBEAT_INTERVAL_MS);
     leaseHeartbeat.unref();
 
-    const workspaceSubdir = `tasks/${run.id}`;
+    const workspaceSubdir =
+      agentRole === 'verifier' &&
+      typeof taskMeta['workspace_subdir'] === 'string' &&
+      run.parent_run_id !== null &&
+      taskMeta['workspace_subdir'] === `tasks/${run.parent_run_id}`
+        ? taskMeta['workspace_subdir']
+        : `tasks/${run.id}`;
     const buildSpec = () => ({
       runId: run.id,
       threadId: run.thread_id,
@@ -1188,6 +1194,7 @@ export class BuiltInRunWorker {
         readonly agentRole?: SubagentRole | undefined;
         readonly acceptanceCriteria?: readonly string[] | undefined;
         readonly verificationBrief?: import('@ailora/protocol').VerificationBrief | undefined;
+        readonly metadata?: Record<string, unknown> | undefined;
       }) => {
         // ADR-0040: run creation validates the parent's role/depth and persists
         // parent_run_id + agent_role atomically (no post-insert parent rewrite).
@@ -1215,7 +1222,17 @@ export class BuiltInRunWorker {
           parent_run_id: child.parentRunId,
           ...(child.verificationBrief ? { verification_brief: child.verificationBrief } : {}),
         });
+        const childTaskMeta = {
+          intent: child.intent,
+          ...(child.metadata ?? {}),
+        };
         withImmediateTx(this.db, () => {
+          this.db
+            .prepare(
+              `INSERT OR REPLACE INTO run_context (run_id, key, value_json, updated_at)
+               VALUES (?, 'task_meta', ?, ?)`,
+            )
+            .run(spawned.run.id, JSON.stringify(childTaskMeta), new Date().toISOString());
           appendEventLog(this.db, {
             eventType: 'run.updated',
             entityType: 'run',

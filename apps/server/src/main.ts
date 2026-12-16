@@ -12,7 +12,12 @@ import {
 } from './config/workspace-fs.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from './db/index.js';
 import { SealedVault, SecretRedactor } from './vault/index.js';
-import { ApprovalGate, ConnectorPolicyStore, PreapprovalStore } from './approval/index.js';
+import {
+  ApprovalGate,
+  ConnectorPolicyStore,
+  PreapprovalStore,
+  createPolicyGatedLinkChecker,
+} from './approval/index.js';
 import {
   GitHubConnector,
   HostHttpConnector,
@@ -310,28 +315,20 @@ export function startAiloraServer(
     logger.warn({ err }, 'browser.startup_recovery_failed');
   }
 
+  const watchLinkChecker = createPolicyGatedLinkChecker(db, (url, abortSignal) =>
+    httpConnector.execute({
+      url,
+      method: 'GET',
+      runId: 'watch:link-check',
+      useCase: 'check_links',
+      maxBytes: 512,
+      abortSignal,
+    }),
+  );
   const watchObserver = new WatchObserver(db, {
     dataDir: config.dataDir,
     browserBridge: browserBroker,
-    linkChecker: async (url) => {
-      try {
-        const response = await httpConnector.execute({
-          url,
-          method: 'GET',
-          runId: 'watch:link-check',
-          useCase: 'check_links',
-          maxBytes: 512,
-          abortSignal: AbortSignal.timeout(4_000),
-        });
-        return { ok: response.status < 400, status: response.status };
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'link_unreachable';
-        const timeout = /timeout|abort/i.test(err instanceof Error ? err.name : '');
-        return timeout
-          ? { ok: false, unavailable: true, error: message.slice(0, 120) }
-          : { ok: false, error: message.slice(0, 120) };
-      }
-    },
+    linkChecker: watchLinkChecker,
   });
 
   const workerRegistry = new WorkerRegistry();
@@ -455,9 +452,66 @@ export function startAiloraServer(
           presented.action === 'report_verifier_unavailable' ||
           presented.action === 'pause_billing' ||
           presented.action === 'ask_user';
-        const handoffStatus = request.handoff.status === 'completed' ? 'completed' : 'failed';
+        const deliveredPartial =
+          presented.action === 'degrade' &&
+          presented.includeDeliverables &&
+          request.handoff.artifacts.length > 0;
+        const handoffStatus =
+          presented.action === 'degrade'
+            ? deliveredPartial
+              ? 'partial'
+              : 'failed'
+            : presented.action === 'ask_user' ||
+                presented.action === 'report_verifier_unavailable' ||
+                presented.action === 'pause_billing'
+              ? 'blocked_needs_user'
+              : request.handoff.status === 'completed'
+                ? 'completed'
+                : request.handoff.status === 'partial'
+                  ? 'partial'
+                  : 'failed';
+        const hasFailedVerifierEvidence = request.handoff.acceptance_evidence.some(
+          (entry) => entry.kind === 'verifier' && entry.status === 'failed',
+        );
         const acceptance =
-          request.handoff.status === 'completed' && !request.handoff.failure ? 'passed' : 'failed';
+          presented.action === 'deliver' &&
+          handoffStatus === 'completed' &&
+          !request.handoff.failure &&
+          !hasFailedVerifierEvidence
+            ? 'passed'
+            : 'failed';
+        const structuredHandoffForRow =
+          presented.action === 'degrade'
+            ? {
+                ...request.handoff,
+                status: deliveredPartial ? ('partial' as const) : ('failed' as const),
+                failure: {
+                  failure_class: 'deliverable_defect' as const,
+                  user_safe_summary_key: presented.safeSummaryKey,
+                  retryable: false,
+                  next_action_hint: 'degrade' as const,
+                },
+                presentation_context: {
+                  ...request.handoff.presentation_context,
+                  has_deliverables: deliveredPartial,
+                },
+              }
+            : presented.action === 'ask_user'
+              ? {
+                  ...request.handoff,
+                  status: 'blocked_needs_user' as const,
+                  failure: {
+                    failure_class: 'needs_user_decision' as const,
+                    user_safe_summary_key: presented.safeSummaryKey,
+                    retryable: false,
+                    next_action_hint: 'ask_user' as const,
+                  },
+                  presentation_context: {
+                    ...request.handoff.presentation_context,
+                    has_deliverables: false,
+                  },
+                }
+              : request.handoff;
         try {
           const envelope = handoffStore.updatePresentationForRun({
             runId: request.run.id,
@@ -471,7 +525,7 @@ export function startAiloraServer(
             status: handoffStatus,
             summaryMd: presented.presentationText,
             acceptance,
-            structuredHandoff: request.handoff,
+            structuredHandoff: structuredHandoffForRow,
           });
           if (
             request.isRoutine &&

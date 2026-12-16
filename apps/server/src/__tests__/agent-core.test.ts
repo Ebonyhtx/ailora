@@ -389,6 +389,78 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     }
   });
 
+  it('forces interactive route flags and counts declared artifact kinds in delegate_worker', async () => {
+    const ctx = createAgentTestCtx({ streams: [] });
+    try {
+      const tools = createInteractionAgentTools({
+        db: ctx.db,
+        runStore: new RunStore(ctx.db),
+        threadId: 'thread_main',
+        traceId: 'tr_route_flag_delegate',
+        dataDir: ctx.dir,
+        flushEvents: () => undefined,
+      });
+      const delegate = tools.delegate_worker as unknown as {
+        execute: (
+          input: Record<string, unknown>,
+          options: Record<string, unknown>,
+        ) => Promise<{ ok: boolean; run_id?: string; error_code?: string; error?: string }>;
+      };
+      const app = await delegate.execute(
+        {
+          goal: '创建一个应用「读书清单」：记录想读的书。',
+          deliverables: [{ kind: 'app', description: '读书清单' }],
+          route_flags: { interactive_semantics: false },
+        },
+        { toolCallId: 'tc_route_flag_app', messages: [] },
+      );
+      expect(app.ok).toBe(true);
+      expect(app.run_id).toBeTruthy();
+      const appRun = ctx.db
+        .prepare(
+          'SELECT verification_route, route_rule_id, route_reason_codes_json, verification_brief_json FROM runs WHERE id = ?',
+        )
+        .get(app.run_id!) as {
+        verification_route: string;
+        route_rule_id: string;
+        route_reason_codes_json: string;
+        verification_brief_json: string;
+      };
+      expect(appRun.verification_route).toBe('check_plus_verifier');
+      expect(appRun.route_rule_id).toBe('R-COMPLEX-01');
+      expect(JSON.parse(appRun.route_reason_codes_json)).toContain('interactive_semantics');
+      const appBrief = JSON.parse(appRun.verification_brief_json) as {
+        flags?: { interactive_semantics?: boolean };
+      };
+      expect(appBrief.flags?.interactive_semantics).toBe(true);
+
+      const declared = await delegate.execute(
+        { goal: '整理一份结果', artifact_kind: 'json_data' },
+        { toolCallId: 'tc_route_flag_artifact_kind', messages: [] },
+      );
+      expect(declared.ok).toBe(true);
+      const declaredRun = ctx.db
+        .prepare(
+          'SELECT verification_route, route_rule_id, verification_brief_json FROM runs WHERE id = ?',
+        )
+        .get(declared.run_id!) as {
+        verification_route: string;
+        route_rule_id: string;
+        verification_brief_json: string;
+      };
+      const declaredBrief = JSON.parse(declaredRun.verification_brief_json) as {
+        deliverable_count?: number;
+        artifact_kind?: string;
+      };
+      expect(declaredBrief.deliverable_count).toBe(1);
+      expect(declaredBrief.artifact_kind).toBe('json_data');
+      expect(declaredRun.verification_route).toBe('check_plus_verifier');
+      expect(declaredRun.route_rule_id).toBe('R-COMPLEX-FC-01');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
   it('resolves unique near-match library context refs and fails closed on unknown refs', async () => {
     const ctx = createAgentTestCtx({ streams: [] });
     try {

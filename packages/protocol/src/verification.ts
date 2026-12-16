@@ -431,6 +431,15 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
   }
 
   if (count <= 0) {
+    if (kindsRaw.length > 0 || rawCriteria.length > 0) {
+      return {
+        ...base,
+        route: 'check_plus_verifier',
+        matched_rule_id: 'R-COMPLEX-FC-01',
+        criterion_check_ids: validateStructuredCriteria(rawCriteria, '').ids,
+        reason_codes: ['incomplete_manifest'],
+      };
+    }
     return {
       ...base,
       route: 'none',

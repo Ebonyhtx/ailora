@@ -2071,5 +2071,112 @@ describe('apps/server OpenAI-compatible raw tool-call cache prefix', () => {
         db.close();
       }
     });
+
+    it('excludes pre-existing concurrent sibling runs from the repair cost guard', async () => {
+      const db = openAiloraDatabase({ dbPath: ':memory:' });
+      const tv = createTempVault();
+      try {
+        runMigrations(db);
+        tv.vault.setSecret('cred://budget', 'sk-budget-test');
+        const nowIso = new Date().toISOString();
+        withImmediateTx(db, () => {
+          db.prepare(
+            `INSERT INTO runs (
+             id, thread_id, idempotency_key, trace_id, title,
+             mode, status, current_round, max_rounds, max_cost_usd, timeout_ms, durability,
+             created_at, updated_at
+           ) VALUES ('run_sib_root', 'thread_main', 'ik_sib_root', 'tr_sib_root', 'Root',
+                     'react', 'running', 1, 4, 10, 60000, 'async', ?, ?)`,
+          ).run(nowIso, nowIso);
+          db.prepare(
+            `INSERT INTO runs (
+             id, thread_id, parent_run_id, agent_role, idempotency_key, trace_id, title,
+             mode, status, current_round, max_rounds, max_cost_usd, timeout_ms, durability,
+             created_at, updated_at
+           ) VALUES ('run_sib_target', 'thread_main', 'run_sib_root', 'worker',
+                     'ik_sib_target', 'tr_sib_target', 'Target',
+                     'react', 'running', 1, 4, 10, 60000, 'async', ?, ?)`,
+          ).run(nowIso, nowIso);
+          db.prepare(
+            `INSERT INTO runs (
+             id, thread_id, parent_run_id, agent_role, idempotency_key, trace_id, title,
+             mode, status, current_round, max_rounds, max_cost_usd, timeout_ms, durability,
+             created_at, updated_at
+           ) VALUES ('run_sib_sibling', 'thread_main', 'run_sib_root', 'worker',
+                     'ik_sib_sibling', 'tr_sib_sibling', 'Sibling',
+                     'react', 'running', 1, 4, 1000, 60000, 'async', ?, ?)`,
+          ).run(nowIso, nowIso);
+          db.prepare(
+            `INSERT INTO run_context (run_id, key, value_json, updated_at)
+           VALUES ('run_sib_root', 'repair_cost_guard', ?, ?)`,
+          ).run(
+            JSON.stringify({
+              baseline_run_cost_usd: 0,
+              remaining_usd: 5,
+              target_run_id: 'run_sib_target',
+              excluded_run_ids: ['run_sib_sibling'],
+            }),
+            nowIso,
+          );
+          db.prepare(
+            `INSERT INTO model_usage (
+               id, run_id, plane, layer, provider, model,
+               input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+               thinking_tokens, cache_status, latency_ms, cost_usd, created_at
+             ) VALUES ('mu_sib_existing', 'run_sib_sibling', 'capabilities', 'worker', 'fake', 'fake',
+                       100, 10, 0, 0, 0, 'miss', 10, 100, ?)`,
+          ).run(nowIso);
+        });
+        let siblingCalls = 0;
+        let seenCap: number | undefined;
+        const siblingGateway = new ModelGateway({
+          db,
+          vault: tv.vault,
+          catalog: {
+            balanced: [
+              {
+                provider: 'openai_compatible',
+                apiProtocol: 'openai_chat',
+                modelId: 'sibling-model',
+                credentialHandle: 'cred://budget',
+                baseUrl: 'https://budget.example.com/v1',
+                inputCostPer1M: 0,
+                outputCostPer1M: 1_000_000,
+              },
+            ],
+          },
+          resolveLanguageModel: () =>
+            new MockLanguageModelV4({
+              doGenerate: async (options) => {
+                siblingCalls += 1;
+                seenCap = (options as { maxOutputTokens?: number }).maxOutputTokens;
+                return {
+                  content: [{ type: 'text', text: 'sibling ok' }],
+                  finishReason: { unified: 'stop', raw: 'stop' },
+                  usage: {
+                    inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+                    outputTokens: { total: 8, text: 8, reasoning: 0 },
+                  },
+                  warnings: [],
+                };
+              },
+            }),
+        });
+        const result = await siblingGateway.generateText({
+          tier: 'balanced',
+          plane: 'capabilities',
+          traceId: 'tr_sibling_guard',
+          runId: 'run_sib_sibling',
+          prompt: 'continue unrelated sibling work',
+          maxSteps: 1,
+        });
+        expect(result.text).toBe('sibling ok');
+        expect(siblingCalls).toBe(1);
+        expect(seenCap).toBeGreaterThan(5);
+      } finally {
+        tv.cleanup();
+        db.close();
+      }
+    });
   });
 });

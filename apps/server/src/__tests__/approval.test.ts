@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AiloraError } from '@ailora/protocol';
-import { ApprovalGate } from '../approval/index.js';
+import { ApprovalGate, createPolicyGatedLinkChecker } from '../approval/index.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 
 function seedRunAndDevice(
@@ -158,6 +158,67 @@ describe('apps/server ApprovalGate', () => {
       ).toThrowError(AiloraError);
 
       expect(gate.getById(pending.id)?.status).toBe('expired');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('gates Watch link checks behind the web_fetch approval policy and classifies timeouts', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      withImmediateTx(db, () => {
+        db.prepare(
+          "INSERT OR REPLACE INTO system_meta (key, value, updated_at) VALUES ('approval_policy_v1', ?, ?)",
+        ).run(
+          JSON.stringify({
+            web_fetch: 'ask',
+            external_message: 'always_ask',
+            payment_and_delete: 'always_once',
+          }),
+          new Date().toISOString(),
+        );
+      });
+      let requests = 0;
+      const blockedChecker = createPolicyGatedLinkChecker(db, async () => {
+        requests += 1;
+        return { status: 200 };
+      });
+      expect(await blockedChecker('https://example.com')).toMatchObject({
+        ok: false,
+        unavailable: true,
+        error: 'web_fetch_policy_requires_approval',
+      });
+      expect(requests).toBe(0);
+
+      withImmediateTx(db, () => {
+        db.prepare(
+          "INSERT OR REPLACE INTO system_meta (key, value, updated_at) VALUES ('approval_policy_v1', ?, ?)",
+        ).run(
+          JSON.stringify({
+            web_fetch: 'auto',
+            external_message: 'always_ask',
+            payment_and_delete: 'always_once',
+          }),
+          new Date().toISOString(),
+        );
+      });
+      const timeoutChecker = createPolicyGatedLinkChecker(db, async () => {
+        const err = new Error('upstream timed out');
+        err.name = 'Error';
+        throw err;
+      });
+      expect(await timeoutChecker('https://example.com')).toMatchObject({
+        ok: false,
+        unavailable: true,
+      });
+      const okChecker = createPolicyGatedLinkChecker(db, async () => ({ status: 200 }));
+      expect(await okChecker('https://example.com')).toMatchObject({ ok: true, status: 200 });
+      const notFoundChecker = createPolicyGatedLinkChecker(db, async () => ({ status: 404 }));
+      expect(await notFoundChecker('https://example.com/missing')).toMatchObject({
+        ok: false,
+        status: 404,
+      });
     } finally {
       db.close();
     }

@@ -853,6 +853,9 @@ export class ModelGateway {
         const excludedRunIds = Array.isArray(guard.excluded_run_ids)
           ? guard.excluded_run_ids.filter((id): id is string => typeof id === 'string')
           : [];
+        // Pre-existing concurrent siblings are excluded from this repair's cost accounting;
+        // they must not inherit the repair budget cap or fail with retry_budget_exceeded.
+        if (excludedRunIds.includes(runId)) continue;
         return {
           runId: guardRunId,
           baselineRunCostUsd,

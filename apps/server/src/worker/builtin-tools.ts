@@ -10,6 +10,7 @@ import {
   assertSubagentDispatchAllowed,
   assertToolAllowedForRole,
   buildVerificationBrief,
+  RouteBriefFlagsSchema,
   toolsForProfileNames,
   type AgentToolProfile,
   type BrowserActionName,
@@ -1201,28 +1202,28 @@ ${escaped}
               : undefined;
           const artifacts = packetObj ? packetObj['artifacts'] : undefined;
           const contextIds = packetObj ? packetObj['context_library_item_ids'] : undefined;
-          if (Array.isArray(artifacts) || Array.isArray(contextIds)) {
-            const allowedIds = new Set<string>();
-            if (Array.isArray(artifacts)) {
-              for (const entry of artifacts) {
-                const id =
-                  entry && typeof entry === 'object'
-                    ? (entry as Record<string, unknown>)['library_item_id']
-                    : null;
-                if (typeof id === 'string' && id.length > 0) allowedIds.add(id);
-              }
+          const allowedIds = new Set<string>();
+          if (Array.isArray(artifacts)) {
+            for (const entry of artifacts) {
+              const id =
+                entry && typeof entry === 'object'
+                  ? (entry as Record<string, unknown>)['library_item_id']
+                  : null;
+              if (typeof id === 'string' && id.length > 0) allowedIds.add(id);
             }
-            if (Array.isArray(contextIds)) {
-              for (const id of contextIds) {
-                if (typeof id === 'string' && id.length > 0) allowedIds.add(id);
-              }
+          }
+          if (Array.isArray(contextIds)) {
+            for (const id of contextIds) {
+              if (typeof id === 'string' && id.length > 0) allowedIds.add(id);
             }
-            if (!allowedIds.has(item_id)) {
-              return {
-                ok: false,
-                error: 'Library item is outside the verification manifest.',
-              };
-            }
+          }
+          // Fail closed: verifier library access is deny-all unless the runtime manifest
+          // explicitly scopes an item (artifact or context reference).
+          if (allowedIds.size === 0 || !allowedIds.has(item_id)) {
+            return {
+              ok: false,
+              error: 'Library item is outside the verification manifest.',
+            };
           }
         }
         const row = ctx.db
@@ -3695,6 +3696,7 @@ ${escaped}
         artifact_kind: z.string().max(64).optional(),
         check_criteria: z.array(z.unknown()).max(24).optional(),
         external_commitment: z.boolean().optional(),
+        route_flags: RouteBriefFlagsSchema.optional(),
         idempotency_key: z.string().min(1).max(128).optional(),
       }),
       execute: async ({
@@ -3705,6 +3707,7 @@ ${escaped}
         artifact_kind,
         check_criteria,
         external_commitment,
+        route_flags,
         idempotency_key,
       }) => {
         const parentRole: AgentToolProfile = spec.agentRole ?? 'worker';
@@ -3726,6 +3729,7 @@ ${escaped}
           intent,
           agent_role,
           acceptance_criteria: acceptance_criteria ?? [],
+          route_flags: route_flags ?? null,
         });
         const replayed = cachedIdempotentResult(idemKey);
         if (replayed) return replayed;
@@ -3763,6 +3767,15 @@ ${escaped}
 ${intent}`,
         );
         let child: { readonly runId: string; readonly status: string };
+        const routedFlags =
+          agent_role === 'verifier'
+            ? undefined
+            : route_flags !== undefined || artifact_kind === 'static_html'
+              ? {
+                  ...(route_flags ?? {}),
+                  ...(artifact_kind === 'static_html' ? { interactive_semantics: true } : {}),
+                }
+              : undefined;
         const verificationBrief =
           agent_role === 'verifier'
             ? buildVerificationBrief({ deliverableCount: 0 })
@@ -3775,7 +3788,155 @@ ${intent}`,
                 ...(external_commitment !== undefined
                   ? { externalCommitment: external_commitment }
                   : {}),
+                ...(routedFlags !== undefined ? { flags: routedFlags } : {}),
               });
+        // Tool-dispatched verifier children receive the same runtime-built manifest and scoped
+        // context as pipeline verifiers; raw coordinator intent/criteria stay untrusted data.
+        const verifierMetadata = (() => {
+          if (agent_role !== 'verifier') return undefined;
+          const safeCriteria = [...(acceptance_criteria ?? spec.acceptanceCriteria ?? [])].map(
+            (item) => String(item),
+          );
+          try {
+            const parentMetaRow = ctx.db
+              .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+              .get(spec.runId) as { value_json: string } | undefined;
+            let parentMeta: Record<string, unknown> = {};
+            if (parentMetaRow) {
+              try {
+                const parsed = JSON.parse(parentMetaRow.value_json) as unknown;
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                  parentMeta = parsed as Record<string, unknown>;
+                }
+              } catch {
+                parentMeta = {};
+              }
+            }
+            const parentRow = ctx.db
+              .prepare('SELECT title, verification_route FROM runs WHERE id = ?')
+              .get(spec.runId) as { title: string; verification_route: string | null } | undefined;
+            const libRows = ctx.db
+              .prepare(
+                `WITH RECURSIVE run_tree(id) AS (
+                   SELECT ?
+                   UNION ALL
+                   SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
+                 )
+                 SELECT li.id, li.title, li.artifact_kind, li.mime_type
+                 FROM library_items li
+                 WHERE li.source_run_id IN (SELECT id FROM run_tree) AND li.deleted_at IS NULL
+                 ORDER BY li.created_at ASC, li.id ASC LIMIT 64`,
+              )
+              .all(spec.runId) as Array<{
+              id: string;
+              title: string;
+              artifact_kind: string;
+              mime_type: string;
+            }>;
+            const inferPacketKind = (
+              title: string,
+              mimeType: string,
+              artifactKind: string,
+            ): string => {
+              const mime = mimeType.toLowerCase();
+              const lower = title.toLowerCase();
+              if (
+                mime.includes('html') ||
+                /\.x?html?$/.test(lower) ||
+                artifactKind === 'html_preview'
+              ) {
+                return 'static_html';
+              }
+              if (
+                mime.includes('markdown') ||
+                /\.(?:md|markdown)$/.test(lower) ||
+                artifactKind === 'markdown'
+              ) {
+                return 'markdown_document';
+              }
+              if (mime.includes('json') || /\.json$/.test(lower)) return 'json_data';
+              if (mime.includes('csv') || /\.csv$/.test(lower)) return 'csv_data';
+              if (artifactKind === 'code_diff' || /\.(?:patch|diff)$/.test(lower)) {
+                return 'code_patch';
+              }
+              if (mime.startsWith('text/') || /\.txt$/.test(lower)) return 'plain_text_document';
+              return artifactKind || 'unknown';
+            };
+            const contextIds = (() => {
+              const rows = ctx.db
+                .prepare(
+                  `WITH RECURSIVE run_tree(id) AS (
+                     SELECT ?
+                     UNION ALL
+                     SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
+                   )
+                   SELECT value_json FROM run_context
+                   WHERE key = 'task_meta' AND run_id IN (SELECT id FROM run_tree)`,
+                )
+                .all(spec.runId) as Array<{ value_json: string }>;
+              const ids = new Set<string>();
+              for (const row of rows) {
+                try {
+                  const parsed = JSON.parse(row.value_json) as { input_refs?: unknown };
+                  if (!Array.isArray(parsed.input_refs)) continue;
+                  for (const id of parsed.input_refs) {
+                    if (typeof id === 'string' && id.trim().startsWith('lib_')) {
+                      ids.add(id.trim());
+                    }
+                  }
+                } catch {
+                  // ignore malformed task_meta entries
+                }
+              }
+              return [...ids].slice(0, 24);
+            })();
+            const parentGoal =
+              typeof parentMeta['intent'] === 'string' && parentMeta['intent'].trim()
+                ? parentMeta['intent'].trim()
+                : (parentRow?.title ?? spec.title);
+            const parentRoute = parentRow?.verification_route;
+            const verificationRoute =
+              parentRoute === 'external_commitment' ||
+              parentRoute === 'check_plus_verifier' ||
+              parentRoute === 'check_only' ||
+              parentRoute === 'none'
+                ? parentRoute
+                : 'check_plus_verifier';
+            return {
+              tool_dispatched_verifier: true,
+              subject_run_id: spec.runId,
+              workspace_subdir: spec.workspaceSubdir,
+              verification_packet: {
+                goal: parentGoal.slice(0, 1800),
+                criteria: safeCriteria,
+                artifacts: libRows.map((row) => ({
+                  title: row.title,
+                  kind: inferPacketKind(row.title, row.mime_type, row.artifact_kind),
+                  library_item_id: row.id,
+                  path_ref: null,
+                  mime_type: row.mime_type || null,
+                })),
+                context_library_item_ids: contextIds,
+                deterministic_evidence: [],
+                verification_route: verificationRoute,
+              },
+            };
+          } catch {
+            return {
+              tool_dispatched_verifier: true,
+              subject_run_id: spec.runId,
+              workspace_subdir: spec.workspaceSubdir,
+              verification_packet: {
+                goal: spec.title,
+                criteria: safeCriteria,
+                artifacts: [],
+                context_library_item_ids: [],
+                deterministic_evidence: [],
+                verification_route: 'check_plus_verifier',
+              },
+            };
+          }
+        })();
         try {
           child = await ctx.spawnChildTask({
             parentRunId: spec.runId,
@@ -3785,6 +3946,7 @@ ${intent}`,
             agentRole: agent_role,
             acceptanceCriteria: acceptance_criteria,
             verificationBrief,
+            ...(verifierMetadata ? { metadata: verifierMetadata } : {}),
           });
         } catch (err) {
           const code = err instanceof AiloraError ? err.code : 'ERR_VALIDATION';

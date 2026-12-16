@@ -1607,57 +1607,39 @@ function parseVerifierVerdictFromText(raw: string): {
   readonly reasons: string[];
   readonly requiredChanges: string[];
 } {
-  const cleaned = stripModelControlMarkup(raw.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, ''))
+  const stripped = stripModelControlMarkup(raw.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, ''))
     .replace(/^```(?:json)?\s*|\s*```$/gi, '')
     .trim();
-  if (!cleaned)
+  if (!stripped)
     return { verdict: 'unavailable', reasons: ['empty_verifier_output'], requiredChanges: [] };
-  if (cleaned.startsWith('{')) {
-    try {
-      const parsed = JSON.parse(cleaned) as Record<string, unknown>;
-      const rawVerdict = String(parsed['verdict'] ?? parsed['result'] ?? '')
-        .toLowerCase()
-        .replace(/[\s-]+/g, '_');
-      const verdict: VerificationVerdict =
-        rawVerdict === 'pass' ||
-        rawVerdict === 'needs_fix' ||
-        rawVerdict === 'reject' ||
-        rawVerdict === 'unavailable'
-          ? rawVerdict
-          : 'unavailable';
-      const reasons = Array.isArray(parsed['reasons'])
-        ? parsed['reasons'].map((item) => String(item))
-        : typeof parsed['reasons'] === 'string'
-          ? [parsed['reasons']]
-          : typeof parsed['reason'] === 'string'
-            ? [parsed['reason']]
-            : [];
-      const reqRaw = parsed['required_changes'] ?? parsed['requiredChanges'];
-      const requiredChanges = Array.isArray(reqRaw)
-        ? reqRaw.map((item) => String(item))
-        : typeof reqRaw === 'string'
-          ? [reqRaw]
-          : [];
-      return {
-        verdict,
-        reasons: reasons.slice(0, 16).map((r) => r.slice(0, 500)),
-        requiredChanges: requiredChanges.slice(0, 16).map((r) => r.slice(0, 500)),
-      };
-    } catch {
-      // fall through to prefix parsing
-    }
-  }
-  const prefixMatch = /^\s*(pass|needs[_\s-]?fix|reject|unavailable)\b[\s:：-]*([\s\S]*)$/i.exec(
-    cleaned,
-  );
-  if (!prefixMatch) {
+  if (!stripped.startsWith('{')) {
     return {
       verdict: 'unavailable',
-      reasons: [`unparseable_verifier_output:${cleaned.slice(0, 200)}`],
+      reasons: [`unparseable_verifier_output:${stripped.slice(0, 200)}`],
       requiredChanges: [],
     };
   }
-  const rawVerdict = prefixMatch[1]!.toLowerCase().replace(/[\s-]+/g, '_');
+  let parsed: Record<string, unknown>;
+  try {
+    const value = JSON.parse(stripped) as unknown;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      return {
+        verdict: 'unavailable',
+        reasons: [`unparseable_verifier_output:${stripped.slice(0, 200)}`],
+        requiredChanges: [],
+      };
+    }
+    parsed = value as Record<string, unknown>;
+  } catch {
+    return {
+      verdict: 'unavailable',
+      reasons: [`unparseable_verifier_output:${stripped.slice(0, 200)}`],
+      requiredChanges: [],
+    };
+  }
+  const rawVerdict = String(parsed['verdict'] ?? '')
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
   const verdict: VerificationVerdict =
     rawVerdict === 'pass' ||
     rawVerdict === 'needs_fix' ||
@@ -1665,12 +1647,15 @@ function parseVerifierVerdictFromText(raw: string): {
     rawVerdict === 'unavailable'
       ? rawVerdict
       : 'unavailable';
-  const rest = (prefixMatch[2] ?? '').trim();
-  const reasons = rest ? [rest.slice(0, 1000)] : [];
+  const reasons = Array.isArray(parsed['reasons'])
+    ? parsed['reasons'].map((item) => String(item))
+    : [];
+  const reqRaw = parsed['required_changes'];
+  const requiredChanges = Array.isArray(reqRaw) ? reqRaw.map((item) => String(item)) : [];
   return {
     verdict,
-    reasons,
-    requiredChanges: verdict === 'needs_fix' || verdict === 'reject' ? reasons : [],
+    reasons: reasons.slice(0, 16).map((r) => r.slice(0, 500)),
+    requiredChanges: requiredChanges.slice(0, 16).map((r) => r.slice(0, 500)),
   };
 }
 
@@ -2117,6 +2102,33 @@ export async function presentStructuredOutcome(
   let action = input.action;
   let safeSummaryKey = input.safeSummaryKey;
   let includeDeliverables = silentNoReply ? false : input.includeDeliverables;
+  let effectiveEnvelopeStatus = input.handoff.status;
+  let effectiveAcceptanceEnvelope = input.acceptanceEnvelope;
+  // Defense in depth: a completed/passed handoff may never carry a failed verifier row while
+  // remaining a successful delivery. Downgrade fail-closed before any presentation.
+  if (
+    !silentNoReply &&
+    input.handoff.status === 'completed' &&
+    input.handoff.acceptance_evidence.some(
+      (entry) => entry.kind === 'verifier' && entry.status === 'failed',
+    )
+  ) {
+    input.handoff.status = 'failed';
+    input.handoff.failure = failureObject({
+      failureClass: 'deliverable_defect',
+      safeKey: 'delivery_failed',
+      hint: 'degrade',
+    });
+    input.handoff.presentation_context = {
+      ...input.handoff.presentation_context,
+      has_deliverables: false,
+    };
+    action = 'degrade';
+    safeSummaryKey = 'delivery_failed';
+    includeDeliverables = false;
+    effectiveEnvelopeStatus = 'failed';
+    effectiveAcceptanceEnvelope = 'failed';
+  }
 
   // Persist the structured handoff row first so the main callback / HandoffStore can update the
   // same row in place (stable handoff_id for verification/acceptance decisions).
@@ -2125,8 +2137,8 @@ export async function presentStructuredOutcome(
     parentRunId: input.run.parent_run_id,
     threadId: input.run.thread_id,
     goal: safeText(input.handoff.presentation_context.title, 120, '这件事'),
-    status: input.runEnvelopeStatus,
-    acceptance: input.acceptanceEnvelope,
+    status: effectiveEnvelopeStatus,
+    acceptance: effectiveAcceptanceEnvelope,
     summaryMd: fallbackText,
     ...(silentNoReply ? { suggestedDelivery: 'silent' as const } : {}),
     nowIso: input.nowIso,
@@ -2151,9 +2163,9 @@ export async function presentStructuredOutcome(
         routeDecision: input.routeDecision,
         handoff: input.handoff,
         verification: input.verification,
-        runtimeAction: input.action,
-        runtimeSafeSummaryKey: input.safeSummaryKey,
-        includeDeliverables: input.includeDeliverables,
+        runtimeAction: action,
+        runtimeSafeSummaryKey: safeSummaryKey,
+        includeDeliverables,
         isRoutine: input.isRoutine,
         isReminder: input.isReminder,
         ...(input.reminderDetail ? { reminderDetail: input.reminderDetail } : {}),
@@ -2170,8 +2182,8 @@ export async function presentStructuredOutcome(
           parentRunId: input.run.parent_run_id,
           threadId: input.run.thread_id,
           goal: safeText(input.handoff.presentation_context.title, 120, '这件事'),
-          status: input.runEnvelopeStatus,
-          acceptance: input.acceptanceEnvelope,
+          status: effectiveEnvelopeStatus,
+          acceptance: effectiveAcceptanceEnvelope,
           summaryMd: presentationText,
           nowIso: new Date().toISOString(),
         });
@@ -2187,6 +2199,48 @@ export async function presentStructuredOutcome(
     presentationText = NO_REPLY_SILENT_SUMMARY;
     deliverToChat = false;
     includeDeliverables = false;
+  } else if (action !== input.action) {
+    // Main may only downgrade a runtime deliver to degrade/ask_user; align the structured
+    // handoff, persisted envelope status and acceptance with that final presented action.
+    if (action === 'degrade') {
+      const deliveredPartial = includeDeliverables && input.handoff.artifacts.length > 0;
+      input.handoff.status = deliveredPartial ? 'partial' : 'failed';
+      input.handoff.failure = failureObject({
+        failureClass: 'deliverable_defect',
+        safeKey: safeSummaryKey,
+        hint: 'degrade',
+      });
+      input.handoff.presentation_context = {
+        ...input.handoff.presentation_context,
+        has_deliverables: deliveredPartial,
+      };
+      effectiveEnvelopeStatus = input.handoff.status;
+      effectiveAcceptanceEnvelope = 'failed';
+    } else if (action === 'ask_user') {
+      input.handoff.status = 'blocked_needs_user';
+      input.handoff.failure = failureObject({
+        failureClass: 'needs_user_decision',
+        safeKey: 'needs_user_decision',
+        hint: 'ask_user',
+      });
+      input.handoff.presentation_context = {
+        ...input.handoff.presentation_context,
+        has_deliverables: false,
+      };
+      effectiveEnvelopeStatus = 'blocked_needs_user';
+      effectiveAcceptanceEnvelope = 'failed';
+      includeDeliverables = false;
+    }
+    persistStructuredHandoffRow(input.db, input.handoff, {
+      runId: input.run.id,
+      parentRunId: input.run.parent_run_id,
+      threadId: input.run.thread_id,
+      goal: safeText(input.handoff.presentation_context.title, 120, '这件事'),
+      status: effectiveEnvelopeStatus,
+      acceptance: effectiveAcceptanceEnvelope,
+      summaryMd: presentationText,
+      nowIso: new Date().toISOString(),
+    });
   }
 
   persistAcceptanceDecision(input.db, {
@@ -3400,7 +3454,11 @@ async function runWorkerAcceptancePipeline(
       res: res.status === 'failed' ? { ...res, summary: presented.presentationText } : res,
       runStatus: res.status === 'failed' ? 'failed' : 'completed',
       acceptanceStatus:
-        acceptanceStatus === 'passed' && res.status === 'completed' ? 'passed' : 'failed',
+        acceptanceStatus === 'passed' &&
+        res.status === 'completed' &&
+        presented.action === 'deliver'
+          ? 'passed'
+          : 'failed',
       handoff,
       routeDecision,
       verification,
@@ -3812,25 +3870,74 @@ async function runCoordinatorAcceptance(
       childHandoffs.set(child.id, null);
     }
   }
-  const verificationRows = db
-    .prepare(
-      `WITH RECURSIVE run_tree(id) AS (
-         SELECT ?
-         UNION ALL
-         SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
-       )
-       SELECT * FROM verification_decisions
-       WHERE run_id IN (SELECT id FROM run_tree)
-          OR verifier_run_id IN (SELECT id FROM run_tree)
-       ORDER BY created_at DESC LIMIT 128`,
-    )
-    .all(run.id) as Array<{
+  type CoordinatorVerificationRow = {
     verification_id: string;
     run_id: string;
+    handoff_id: string;
     verdict: string;
     reasons_json: string;
-  }>;
+    evidence_refs_json: string;
+    required_changes_json: string;
+    checked_at: string;
+    verifier_profile: string;
+    verifier_run_id: string | null;
+    created_at: string;
+  };
+  const parseJsonStringArray = (raw: string | null | undefined): string[] => {
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      return Array.isArray(parsed) ? parsed.map((item) => String(item)) : [];
+    } catch {
+      return [];
+    }
+  };
+  const normalizeVerificationVerdict = (raw: string): VerificationVerdict =>
+    raw === 'pass' || raw === 'needs_fix' || raw === 'reject' || raw === 'unavailable'
+      ? raw
+      : 'unavailable';
+  const loadLatestVerificationRows = (): CoordinatorVerificationRow[] => {
+    const rows = db
+      .prepare(
+        `WITH RECURSIVE run_tree(id) AS (
+           SELECT ?
+           UNION ALL
+           SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
+         )
+         SELECT verification_id, run_id, handoff_id, verdict, reasons_json, evidence_refs_json,
+                required_changes_json, checked_at, verifier_profile, verifier_run_id, created_at,
+                rowid AS row_seq
+         FROM verification_decisions
+         WHERE run_id IN (SELECT id FROM run_tree)
+            OR verifier_run_id IN (SELECT id FROM run_tree)
+         ORDER BY created_at DESC, rowid DESC LIMIT 256`,
+      )
+      .all(run.id) as Array<CoordinatorVerificationRow & { row_seq: number }>;
+    const seenSubjects = new Set<string>();
+    const latest: CoordinatorVerificationRow[] = [];
+    for (const row of rows) {
+      if (seenSubjects.has(row.run_id)) continue;
+      seenSubjects.add(row.run_id);
+      latest.push(row);
+    }
+    return latest;
+  };
+  const verificationRowToDecision = (row: CoordinatorVerificationRow): VerificationDecision => ({
+    verification_id: row.verification_id,
+    run_id: row.run_id,
+    handoff_id: row.handoff_id || resolveHandoffId(db, row.run_id),
+    verdict: normalizeVerificationVerdict(row.verdict),
+    reasons: parseJsonStringArray(row.reasons_json).slice(0, 32),
+    evidence_refs: parseJsonStringArray(row.evidence_refs_json).slice(0, 64),
+    required_changes: parseJsonStringArray(row.required_changes_json).slice(0, 32),
+    checked_at: row.checked_at || row.created_at,
+    verifier_profile: row.verifier_profile || 'verifier:builtin',
+  });
+  let verificationRows = loadLatestVerificationRows();
   const verifierUnavailable = verificationRows.some((row) => row.verdict === 'unavailable');
+  const hasFailedVerifierVerdict = (row: CoordinatorVerificationRow): boolean =>
+    row.verdict === 'needs_fix' || row.verdict === 'reject';
+  const failedLatestVerification = verificationRows.find(hasFailedVerifierVerdict);
   let childFailure: FailureClass | null = null;
   let childFailureCode: string | undefined;
   for (const child of childRuns) {
@@ -3863,8 +3970,18 @@ async function runCoordinatorAcceptance(
   if (verifierUnavailable && childFailure !== 'verifier_unavailable') {
     childFailure = 'verifier_unavailable';
   }
+  // Any unsuperseded needs_fix/reject verifier decision in the coordinator tree is a
+  // deliverable defect, never a satisfied check. Child-subject failures fail closed here;
+  // coordinator-subject failures enter the coordinator repair loop below.
+  if (
+    failedLatestVerification &&
+    failedLatestVerification.run_id !== run.id &&
+    (childFailure === null || childFailure === 'worker_failed')
+  ) {
+    childFailure = 'deliverable_defect';
+  }
 
-  const verificationRefs = verificationRows.map((row) => row.verification_id).slice(0, 64);
+  let verificationRefs = verificationRows.map((row) => row.verification_id).slice(0, 64);
   const interactive =
     isInteractiveAppRun(db, run.id, artifacts) ||
     artifacts.some((artifact) => Boolean(artifact.boardId));
@@ -3880,18 +3997,29 @@ async function runCoordinatorAcceptance(
       allEvidence.push(entry);
     }
   }
-  // Aggregate child semantic evidence as verifier entries (references only).
-  for (const row of verificationRows) {
-    const verdict =
-      row.verdict === 'pass' ? 'passed' : row.verdict === 'unavailable' ? 'unavailable' : 'failed';
-    allEvidence.push({
-      check_id: 'verifier.semantic_review',
-      kind: 'verifier',
-      status: verdict,
-      summary_ref: row.verification_id,
-      evidence_ref: 'verifier:builtin',
-    });
-  }
+  // Aggregate child semantic evidence as verifier entries (latest-per-subject references only).
+  const appendLatestVerifierEvidence = (): void => {
+    verificationRefs = verificationRows.map((row) => row.verification_id).slice(0, 64);
+    allEvidence = [
+      ...allEvidence.filter((entry) => entry.kind !== 'verifier'),
+      ...verificationRows.map((row): AcceptanceEvidence => {
+        const verdict: AcceptanceEvidence['status'] =
+          row.verdict === 'pass'
+            ? 'passed'
+            : row.verdict === 'unavailable'
+              ? 'unavailable'
+              : 'failed';
+        return {
+          check_id: 'verifier.semantic_review',
+          kind: 'verifier',
+          status: verdict,
+          summary_ref: row.verification_id,
+          evidence_ref: 'verifier:builtin',
+        };
+      }),
+    ];
+  };
+  appendLatestVerifierEvidence();
   // Static floor warnings from child handoffs propagate as explicit safe notes.
   let childStaticWarning = false;
   for (const childHandoff of childHandoffs.values()) {
@@ -4162,10 +4290,32 @@ async function runCoordinatorAcceptance(
       }
     };
 
-    const initialChildVerificationCount = verificationRefs.length;
     let coordinatorVerifierAttempt = 0;
     let coordinatorVerifierSatisfied = false;
     let coordinatorSafeLoopGuard = 0;
+    const handledCoordinatorVerificationIds = new Set<string>();
+    const markCoordinatorVerifierBlocked = (decision: VerificationDecision): void => {
+      const verifierBilling = decision.reasons.some((reason) =>
+        /billing_quota|insufficient[\s_-]*(?:balance|funds|credits?)|quota|余额不足|请充值/i.test(
+          reason,
+        ),
+      );
+      if (verifierBilling) {
+        failureClass = 'billing_quota';
+        setTaskPausedReason(db, run.id, 'billing_quota', 'billing_quota');
+        status = 'blocked_needs_user';
+        action = 'pause_billing';
+        safeSummaryKey = 'billing_pause';
+      } else {
+        failureClass = 'verifier_unavailable';
+        status = 'blocked_needs_user';
+        action = 'report_verifier_unavailable';
+        safeSummaryKey = 'verifier_unavailable';
+      }
+      includeDeliverables = false;
+      acceptanceStatus = 'failed';
+      unresolved = decision.reasons.slice(0, 8);
+    };
     while (!failureClass && !coordinatorVerifierSatisfied && coordinatorSafeLoopGuard < 12) {
       coordinatorSafeLoopGuard += 1;
       if (coordinatorInspection.status === 'unavailable') {
@@ -4210,24 +4360,128 @@ async function runCoordinatorAcceptance(
         continue;
       }
 
-      // Deterministic checks passed or not applicable: aggregate factual evidence.
+      // Deterministic checks passed or not applicable: aggregate factual evidence and refresh
+      // latest-per-subject verifier decisions (tool-dispatched or pipeline).
       allEvidence = evidenceFromInspection(coordinatorInspection.acceptance_evidence, allEvidence);
+      verificationRows = loadLatestVerificationRows();
+      appendLatestVerifierEvidence();
+      let latestCoordinatorRow = verificationRows.find((row) => row.run_id === run.id);
+      const latestCoordinatorDecision = latestCoordinatorRow
+        ? verificationRowToDecision(latestCoordinatorRow)
+        : null;
+      const latestFailedRow = verificationRows.find(hasFailedVerifierVerdict);
+      const latestUnavailableRow = verificationRows.find(
+        (row) => normalizeVerificationVerdict(row.verdict) === 'unavailable',
+      );
       const needsVerifier =
         routeDecision.route === 'check_plus_verifier' ||
         routeDecision.route === 'external_commitment';
-      const mustAggregateCoordinatorVerifier =
-        needsVerifier &&
-        (routeDecision.matched_rule_id === 'R-COMPLEX-02' ||
-          routeDecision.reason_codes.some(
-            (reason) => reason === 'multi_artifact' || reason === 'cross_artifact_consistency',
-          ));
+
+      // Child-subject failed verifier: never deliver; fail closed.
+      if (latestFailedRow && latestFailedRow.run_id !== run.id) {
+        const failedDecision = verificationRowToDecision(latestFailedRow);
+        failureClass = 'deliverable_defect';
+        failureInternalCode = 'ERR_VERIFIER_FAILED';
+        status = 'failed';
+        action = failureActionFor('deliverable_defect');
+        safeSummaryKey = mapFailureToSafeKey('deliverable_defect');
+        includeDeliverables = false;
+        acceptanceStatus = 'failed';
+        unresolved = [...failedDecision.required_changes, ...failedDecision.reasons].slice(0, 12);
+        break;
+      }
+
+      if (latestUnavailableRow) {
+        const unavailableDecision = verificationRowToDecision(latestUnavailableRow);
+        if (latestUnavailableRow.run_id === run.id) {
+          markCoordinatorVerifierBlocked(unavailableDecision);
+        } else {
+          failureClass = 'verifier_unavailable';
+          failureInternalCode = 'ERR_CHECK_UNAVAILABLE';
+          action = 'report_verifier_unavailable';
+          safeSummaryKey = 'verifier_unavailable';
+          status = 'blocked_needs_user';
+          includeDeliverables = false;
+          acceptanceStatus = 'failed';
+          unresolved = unavailableDecision.reasons.slice(0, 8);
+        }
+        break;
+      }
+
+      // Latest coordinator-subject needs_fix/reject enters the coordinator repair/decision-table
+      // loop once per decision (shared repair caps + idempotency keys). Only pass satisfies.
       if (
-        !needsVerifier ||
-        (!mustAggregateCoordinatorVerifier &&
-          initialChildVerificationCount > 0 &&
-          coordinatorVerifierAttempt === 0)
+        latestCoordinatorRow &&
+        latestCoordinatorDecision &&
+        hasFailedVerifierVerdict(latestCoordinatorRow) &&
+        !handledCoordinatorVerificationIds.has(latestCoordinatorRow.verification_id)
+      ) {
+        const verificationForRepair = latestCoordinatorDecision;
+        handledCoordinatorVerificationIds.add(latestCoordinatorRow.verification_id);
+        failureClass = 'deliverable_defect';
+        const repairOutcome = await coordinatorReservedRepair({
+          failureClass,
+          verification: verificationForRepair,
+        });
+        if (!repairOutcome.reserved) {
+          setCoordinatorDegraded([
+            ...verificationForRepair.required_changes.slice(0, 8),
+            ...verificationForRepair.reasons.slice(0, 4),
+          ]);
+          break;
+        }
+        const outcome = handleCoordinatorRepairResult(repairOutcome.repairRes);
+        if (outcome.stop) break;
+        coordinatorInspection = await runCoordinatorDeterministic(artifacts);
+        failureClass = null;
+        failureInternalCode = undefined;
+        unresolved = [];
+        continue;
+      }
+
+      // A pass from the coordinator's own verifier always satisfies (unless vetoed above).
+      if (
+        latestCoordinatorRow &&
+        normalizeVerificationVerdict(latestCoordinatorRow.verdict) === 'pass'
       ) {
         coordinatorVerifierSatisfied = true;
+        verification = verificationRowToDecision(latestCoordinatorRow);
+        status = 'completed';
+        action = 'deliver';
+        acceptanceStatus = 'passed';
+        setCoordinatorSuccessKey();
+        break;
+      }
+
+      if (!needsVerifier) {
+        coordinatorVerifierSatisfied = true;
+        status = 'completed';
+        action = 'deliver';
+        acceptanceStatus = 'passed';
+        setCoordinatorSuccessKey();
+        break;
+      }
+
+      const mustAggregateCoordinatorVerifier =
+        routeDecision.matched_rule_id === 'R-COMPLEX-02' ||
+        routeDecision.reason_codes.some(
+          (reason) => reason === 'multi_artifact' || reason === 'cross_artifact_consistency',
+        );
+      const childPassExists = verificationRows.some(
+        (row) => row.run_id !== run.id && normalizeVerificationVerdict(row.verdict) === 'pass',
+      );
+      // Existing latest child pass may satisfy only when no coordinator verification decision
+      // has ever existed and no aggregate cross-artifact verifier is required.
+      if (
+        !mustAggregateCoordinatorVerifier &&
+        coordinatorVerifierAttempt === 0 &&
+        !latestCoordinatorRow &&
+        childPassExists
+      ) {
+        coordinatorVerifierSatisfied = true;
+        status = 'completed';
+        action = 'deliver';
+        acceptanceStatus = 'passed';
         setCoordinatorSuccessKey();
         break;
       }
@@ -4259,11 +4513,10 @@ async function runCoordinatorAcceptance(
       });
       coordinatorVerifierAttempt += 1;
       verification = verifierOutcome.decision;
-      verificationRefs.push(verification.verification_id);
-      allEvidence = [
-        ...allEvidence.filter((entry) => entry.kind !== 'verifier'),
-        verifierEvidence(verification),
-      ];
+      verificationRows = loadLatestVerificationRows();
+      latestCoordinatorRow =
+        verificationRows.find((row) => row.run_id === run.id) ?? latestCoordinatorRow;
+      appendLatestVerifierEvidence();
       if (verification.verdict === 'pass') {
         failureClass = null;
         failureInternalCode = undefined;
@@ -4276,32 +4529,14 @@ async function runCoordinatorAcceptance(
         break;
       }
       if (verification.verdict === 'unavailable') {
-        const verifierBilling = verification.reasons.some((reason) =>
-          /billing_quota|insufficient[\s_-]*(?:balance|funds|credits?)|quota|余额不足|请充值/i.test(
-            reason,
-          ),
-        );
-        if (verifierBilling) {
-          failureClass = 'billing_quota';
-          setTaskPausedReason(db, run.id, 'billing_quota', 'billing_quota');
-          status = 'blocked_needs_user';
-          action = 'pause_billing';
-          safeSummaryKey = 'billing_pause';
-        } else {
-          failureClass = 'verifier_unavailable';
-          status = 'blocked_needs_user';
-          action = 'report_verifier_unavailable';
-          safeSummaryKey = 'verifier_unavailable';
-        }
-        includeDeliverables = false;
-        acceptanceStatus = 'failed';
-        unresolved = verification.reasons.slice(0, 8);
+        markCoordinatorVerifierBlocked(verification);
         break;
       }
 
       // needs_fix / reject: coordinator applies the failure decision table (repair under shared
       // task caps), then reruns deterministic checks and re-verifies.
       const verificationForRepair = verification;
+      handledCoordinatorVerificationIds.add(verificationForRepair.verification_id);
       failureClass = 'deliverable_defect';
       const repairOutcome = await coordinatorReservedRepair({
         failureClass,
@@ -4331,6 +4566,51 @@ async function runCoordinatorAcceptance(
       includeDeliverables = false;
       acceptanceStatus = 'failed';
       unresolved = ['coordinator_acceptance_loop_exhausted'];
+    }
+    // Final delivery invariant: a coordinator handoff may never be completed/passed while an
+    // unsuperseded failed verifier row remains in its evidence, and complex/external routes may
+    // never deliver without a passing latest verifier decision.
+    if (!failureClass && status === 'completed') {
+      verificationRows = loadLatestVerificationRows();
+      appendLatestVerifierEvidence();
+      const latestCoordinatorRow = verificationRows.find((row) => row.run_id === run.id);
+      const anyFailedVerifier = verificationRows.some(hasFailedVerifierVerdict);
+      const evidenceHasFailedVerifier = allEvidence.some(
+        (entry) => entry.kind === 'verifier' && entry.status === 'failed',
+      );
+      const needsVerifierFinal =
+        routeDecision.route === 'check_plus_verifier' ||
+        routeDecision.route === 'external_commitment';
+      const mustAggregateFinal =
+        routeDecision.matched_rule_id === 'R-COMPLEX-02' ||
+        routeDecision.reason_codes.some(
+          (reason) => reason === 'multi_artifact' || reason === 'cross_artifact_consistency',
+        );
+      const coordinatorPass =
+        latestCoordinatorRow !== undefined &&
+        normalizeVerificationVerdict(latestCoordinatorRow.verdict) === 'pass';
+      const anyPass = verificationRows.some(
+        (row) => normalizeVerificationVerdict(row.verdict) === 'pass',
+      );
+      if (anyFailedVerifier || evidenceHasFailedVerifier) {
+        failureClass = 'deliverable_defect';
+        failureInternalCode = 'ERR_VERIFIER_FAILED';
+        status = 'failed';
+        action = failureActionFor('deliverable_defect');
+        safeSummaryKey = mapFailureToSafeKey('deliverable_defect');
+        includeDeliverables = false;
+        acceptanceStatus = 'failed';
+        unresolved = ['verifier_needs_fix'];
+      } else if (needsVerifierFinal && !(mustAggregateFinal ? coordinatorPass : anyPass)) {
+        failureClass = 'verifier_unavailable';
+        failureInternalCode = 'ERR_CHECK_UNAVAILABLE';
+        status = 'blocked_needs_user';
+        action = 'report_verifier_unavailable';
+        safeSummaryKey = 'verifier_unavailable';
+        includeDeliverables = false;
+        acceptanceStatus = 'failed';
+        unresolved = ['verifier_unavailable'];
+      }
     }
   }
 
@@ -4406,7 +4686,10 @@ async function runCoordinatorAcceptance(
   return {
     res,
     runStatus: status === 'failed' ? 'failed' : 'completed',
-    acceptanceStatus: status === 'failed' || status === 'blocked_needs_user' ? 'failed' : 'passed',
+    acceptanceStatus:
+      acceptanceStatus === 'passed' && status === 'completed' && presented.action === 'deliver'
+        ? 'passed'
+        : 'failed',
     handoff,
     routeDecision,
     verification,

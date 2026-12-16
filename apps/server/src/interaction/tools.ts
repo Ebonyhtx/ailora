@@ -1017,16 +1017,21 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             params.appKey ?? (taskKind === 'interactive_app' ? 'app' : undefined);
           const isAppLike = Boolean(params.appKey) || taskKind === 'interactive_app';
           const inferredDocumentKind =
-            !isAppLike && taskKind === 'document' && normalizedDeliverables.length === 0
+            !isAppLike &&
+            taskKind === 'document' &&
+            normalizedDeliverables.length === 0 &&
+            input.artifact_kind === undefined &&
+            input.artifact_kinds === undefined
               ? 'markdown_document'
               : undefined;
-          const deliverableCount = isAppLike
-            ? 1
-            : normalizedDeliverables.length > 0
-              ? normalizedDeliverables.length
-              : inferredDocumentKind
-                ? 1
-                : 0;
+          const declaredKinds =
+            input.artifact_kinds !== undefined
+              ? input.artifact_kinds.filter(
+                  (kind): kind is string => typeof kind === 'string' && kind.trim().length > 0,
+                )
+              : input.artifact_kind !== undefined && input.artifact_kind.trim().length > 0
+                ? [input.artifact_kind]
+                : [];
           const artifactKinds = isAppLike
             ? ['static_html']
             : input.artifact_kinds !== undefined
@@ -1038,8 +1043,17 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                   : inferredDocumentKind
                     ? [inferredDocumentKind]
                     : [];
+          const deliverableCount = isAppLike
+            ? 1
+            : normalizedDeliverables.length > 0
+              ? normalizedDeliverables.length
+              : declaredKinds.length > 0
+                ? declaredKinds.length
+                : inferredDocumentKind
+                  ? 1
+                  : 0;
           const routeFlags = isAppLike
-            ? { interactive_semantics: true, ...(input.route_flags ?? {}) }
+            ? { ...(input.route_flags ?? {}), interactive_semantics: true }
             : input.route_flags;
           const verificationBrief = buildVerificationBrief({
             deliverableCount,
