@@ -216,8 +216,12 @@ interface RouteDecision {
   artifact_kind?: string;
   criterion_check_ids: string[];
   reason_codes: string[]; // closed RouteReasonCode values
-  mapping_version: string; // frozen initial value: '2026-12-16.v1'
+  mapping_version: string; // = ROUTE_MAPPING_VERSION
 }
+```
+
+```ts
+export const ROUTE_MAPPING_VERSION = '2026-12-16.v1';
 ```
 
 `RouteDecision` is derived, validated, and persisted by the server from the structured brief and
@@ -229,8 +233,20 @@ the closed mapping table. Neither `main` nor a worker can bypass it with free-te
 | `R-EXT-01` | Structured `external_commitment=true` | `external_commitment` | Email/message to a client, publishing a page, submitting a form/booking, deliverable before payment; even a single file never enters `check_only` |
 | `R-SIMPLE-01` | Exactly 1 artifact; artifact kind in closed `CHECK_ONLY_ARTIFACT_KINDS`; every acceptance criterion is an allowed structured `check_id` predicate from ADR-0042; no free-text/semantic criterion; no external commitment | `check_only` (no verifier) | One self-contained static HTML page whose criteria are only file-exists, syntax/static CSP passes, renderable — no aesthetics/interaction/content semantics; one provided text converted to Markdown/text checked for existence/non-empty/encoding/links; one CSV→JSON conversion checked for parse/schema/fields/value ranges |
 | `R-COMPLEX-01` | Deliverable exists with a free-text/semantic criterion, open-ended quality requirement, interactive semantics, or user-intent alignment | `check_plus_verifier` | Industry report or creative copy requiring "professional, concise, on-brand"; interactive to-do web app; data analysis with conclusions/recommendations; single file requiring "content accurate / copy appropriate / flow usable" |
-| `R-COMPLEX-02` | Multiple artifacts, cross-artifact consistency, external fact checking, dynamic content, or artifact kind outside the whitelist | `check_plus_verifier` | Report + chart + summary with numbers that must agree; research requiring external fact verification and citations; multi-file app/code changes |
-| `R-COMPLEX-FC-01` | Missing field, unknown artifact kind, incomplete manifest, or acceptance criteria that cannot all map to closed `check_id`s; cannot prove `R-SIMPLE-01` | `check_plus_verifier` (fail-closed) | New artifact kind not in the ADR whitelist; natural-language criterion with no check_id mapping; incomplete artifact manifest |
+| `R-COMPLEX-02` | Multiple artifacts, cross-artifact consistency, external fact checking, dynamic content, or a **known** artifact kind outside the `check_only` whitelist | `check_plus_verifier` | Report + chart + summary with numbers that must agree; research requiring external fact verification and citations; multi-file app/code changes; known kind such as `interactive_html_app` |
+| `R-COMPLEX-FC-01` | Missing field, **unknown/undeclared** artifact kind, incomplete manifest, or acceptance criteria that cannot all map to closed `check_id`s; cannot prove `R-SIMPLE-01` | `check_plus_verifier` (fail-closed) | New artifact kind not declared in the ADR catalog; natural-language criterion with no check_id mapping; incomplete artifact manifest |
+
+Rule evaluation order is fixed so `matched_rule_id` is unique and deterministic (first match wins):
+1. `R-EXT-01` when structured `external_commitment=true`;
+2. `R-NONE-01` when there is no deliverable and no external commitment;
+3. `R-SIMPLE-01` when every simple-deliverable condition holds;
+4. `R-COMPLEX-FC-01` if any required field is missing, the artifact kind is unknown/undeclared, the
+   manifest is incomplete, or any acceptance criterion cannot map to a closed `check_id`;
+5. `R-COMPLEX-02` if there are multiple artifacts, cross-artifact consistency requirements,
+   external fact checking, dynamic content, or a known artifact kind outside the `check_only`
+   whitelist;
+6. `R-COMPLEX-01` otherwise (single artifact with semantic/aesthetic/accuracy/interaction/
+   user-intent criteria).
 
 Server validation rules (hard, not prompt conventions):
 
@@ -275,7 +291,7 @@ tests; "bounded/appropriate/as needed" is not acceptable.
 | `MAX_SUBAGENT_DEPTH` | `2` | `main`=0; `main` children=1; coordinator children=2; spawning beyond depth 2 rejected |
 | `MAX_AUTO_ACCEPTANCE_RETRIES` | `2` | Automatic repair retries after the initial attempt for `deliverable_defect`/`missing_artifact`; `retry.attempt` starts at `0`; `retry.max_attempts=2`; cumulative task-level across coordinator workers and persisted |
 | `MAX_RETRY_COST_USD` | `0.50` | Maximum cumulative auto-retry cost per task; also never exceeds the run's `max_cost_usd`; persisted across restarts |
-| `WORKER_FAILURE_RETRY_MAX` | `1` | Silent retry once for worker failure/missing artifact before degrading/failing; separate counter from acceptance repair retries and persisted |
+| `WORKER_FAILURE_RETRY_MAX` | `1` | Silent retry once for `worker_failed` (worker execution/tool/source failure) before degrading/failing; separate counter from acceptance repair retries and persisted; does **not** apply to `missing_artifact` (handled by the repair path) |
 | `VERIFIER_TIMEOUT_MS` | `90_000` | Hard timeout for one verifier subagent run |
 | `VERIFIER_MAX_TOOL_CALLS` | `12` | Maximum read-only tool calls per verifier run |
 | `VERIFIER_MAX_OUTPUT_TOKENS` | `1200` | Maximum verifier output tokens |
@@ -285,6 +301,7 @@ tests; "bounded/appropriate/as needed" is not acceptable.
 | `MAIN_ACCEPTANCE_MAX_OUTPUT_TOKENS` | `600` | Output-token cap for the combined acceptance/presentation turn on complex/external paths |
 | `WORKER_HEARTBEAT_INTERVAL_MS` | `30_000` | Worker heartbeat write interval |
 | `WORKER_STALL_TIMEOUT_MS` | `120_000` | Stall detection threshold before the dispatcher may close a stuck child and continue with its persisted state |
+| `ROUTE_MAPPING_VERSION` | `'2026-12-16.v1'` | Initial route mapping version stored in `RouteDecision.mapping_version`; bumped only by an ADR mapping expansion |
 | Restart recovery scan | immediate on startup | On startup immediately scan unfinished runs; mark unfinished runs `interrupted`, retain persisted artifacts/handoff, let `main` resume with completed state or redo (never restore old behavior paths) |
 | Legacy data compatibility window | release N → N+1 | Release N: read-only adapter for old data shapes; N+1: delete all old adapters, old field reads, old compat tests after backfill/archive; any extension requires a new ADR |
 
@@ -301,8 +318,8 @@ for direct tasks, `coordinator` for its workers) decides; a rejection is not a t
 
 | Failure class | Dispatcher action | User sees |
 | :--- | :--- | :--- |
-| `deliverable_defect` (artifact defective/repairable: deterministic check failed, wrong content, broken link, wrong format) | Dispatch worker repair (prefer resuming the original worker with context; if reclaimed, a new worker receives the check/verification feedback). Rerun deterministic checks, then re-verify. Auto-retry cap `MAX_AUTO_ACCEPTANCE_RETRIES = 2`, cost cap `MAX_RETRY_COST_USD = 0.50` (and `<= run.max_cost_usd`), idempotency keys per retry. | Nothing; final qualified delivery. Explain only after retry caps are exceeded. |
-| `missing_artifact` / `worker_failed` (tool failure, source unreachable) | Silent retry once (`WORKER_FAILURE_RETRY_MAX = 1`) or change approach (different source, degraded delivery); if still failed, state honestly + next step. | One plain-language sentence, no internal error codes. |
+| `deliverable_defect` / `missing_artifact` (artifact defective or expected artifact missing: deterministic check failed, wrong content, broken link, wrong format, or expected file absent after a worker attempt) | Dispatch worker repair (prefer resuming the original worker with context; if reclaimed, a new worker receives the check/verification feedback). Rerun deterministic checks, then re-verify. Auto-retry cap `MAX_AUTO_ACCEPTANCE_RETRIES = 2`, cost cap `MAX_RETRY_COST_USD = 0.50` (and `<= run.max_cost_usd`), idempotency keys per retry. | Nothing; final qualified delivery. Explain only after retry caps are exceeded. |
+| `worker_failed` (worker execution failure: tool failure, source unreachable) | Silent retry once (`WORKER_FAILURE_RETRY_MAX = 1`) or change approach (different source, degraded delivery); if still failed, state honestly + next step. | One plain-language sentence, no internal error codes. |
 | `needs_user_decision` (missing information, choice needed, irreversible risk) | Stop; `main` presents a card/question; continue after the user's decision. | One card or one question. |
 | `approval_required` | Stop; `main` presents the out-of-band approval slip; resume only after authenticated decision. | One approval slip; never auto-approve. |
 | `verifier_unavailable` (verifier model down, quota insufficient, timeout) | Explicitly tell the user verification is unavailable and ask whether to accept the risk or retry later; **never auto-pass**. | Explicit notice; no silent exemption. |
@@ -343,18 +360,19 @@ for direct tasks, `coordinator` for its workers) decides; a rejection is not a t
   model. Recoverable failures are retried/repaired/degraded first; the user sees only the final
   result or one plain-language sentence. On large tasks `main` receives only the coordinator's
   one-page summary and does not read each worker's raw text.
-- **Removal/retirement (Phase 2):**
-  - Delete `composeAiloraRunReply` / `composeAiloraSuccessReply` / `composeAiloraFailureReply`
-    free-text rewriter paths from the main path and replace with the acceptance/presentation flow
-    above.
+- **Removal/retirement (Phase 1 and Phase 2):**
+  - **Phase 1 (with ADR-0040):** `present_media`/message/card emission tools exist only in the
+    `main` profile; worker, verifier, and coordinator lose all presentation/card capabilities
+    structurally.
+  - **Phase 2:** delete `composeAiloraRunReply` / `composeAiloraSuccessReply` /
+    `composeAiloraFailureReply` free-text rewriter paths from the main path and replace with the
+    acceptance/presentation flow above.
   - `composeAiloraFailureReply` is removed; failure voice is generated from the main Agent's
     decision result.
   - `sop.reminder.deliver` no longer writes messages directly; it produces an internal
     reminder candidate/handoff → `main` sole presentation exit. Explicit reminders remain exempt
     from silence/budget policies, still pass through the main exit and audit/dedupe, and never
     trigger a verifier.
-  - `present_media`/message/card emission tools exist only in the `main` profile; worker,
-    verifier, and coordinator have none.
   - `containsInternalFailureLeak` is demoted from primary defense to a **last-resort fail-closed
     guard** on final output only; its vocabulary list is not expanded. A new leak means the
     upstream handoff/presentation boundary failed: fix the boundary with a regression test. A
@@ -544,17 +562,17 @@ non-regression reason.
 
 | Current module/file | Target replacement | Deletion/retirement |
 | :--- | :--- | :--- |
-| `interaction/run-feedback.ts` | `interaction/acceptance-presentation.ts` (main acceptance decision/presentation); `check_only` direct delivery; complex/external verifier → single acceptance/presentation turn | Free-text rewriters `composeAiloraRunReply` / `composeAiloraSuccessReply` / `composeAiloraFailureReply` (Phase 2); `containsInternalFailureLeak` demoted to last-resort guard |
+| `interaction/run-feedback.ts` | `interaction/acceptance-presentation.ts` (main acceptance decision/presentation); `check_only` direct delivery; complex/external verifier → single acceptance/presentation turn | Free-text rewriters `composeAiloraRunReply` / `composeAiloraSuccessReply` / `composeAiloraFailureReply` (Phase 2); `containsInternalFailureLeak` demoted to last-resort guard (Phase 2) |
 | `interaction/turn-validator.ts` | `interaction/receipt-invariants.ts` + structured turn response validation | `CLAIM_PATTERNS` Chinese sentence table, `findUnbackedCompletionClaims`, `repairUnbackedClaims` regex repair (Phase 3); no renamed guesser |
-| `interaction/router.ts` | ActionReceipt wiring; dual-mode streaming (pure chat zero-buffer; action turn buffers claims/confirmation after receipt validation); never `replace` | Universal buffering of first token for all chat; sentence-based claim check/repair (Phase 3) |
+| `interaction/router.ts` | ActionReceipt wiring; dual-mode streaming (pure chat zero-buffer; action turn buffers claims/confirmation after receipt validation); never `replace` | Universal buffering of first token for all chat (Phase 3); sentence-based claim check/repair (Phase 3) |
 | `interaction/reply-hygiene.ts` | Converged into single canonical message projection; timestamp format stays as UI display formatter | Repeated control-markup sanitize calls (Phase 4) |
 | `llm/text-hygiene.ts` | Evolve into `llm/projection.ts` single projection boundary (stream/generate/store/read) | Scattered business-layer `stripModelControlMarkup` call sites (Phase 4) |
-| `watch/` (`WatchObserver.inspectAcceptance`) | Retain deterministic acceptance hard gate per ADR-0042: fact-only, report-only; runs before verifier; failures go to decision table | Semantic/LLM quality judgment and patch-style repair logic in check; new checks require ADR-0042 |
+| `watch/` (`WatchObserver.inspectAcceptance`) | Retain deterministic acceptance hard gate per ADR-0042: fact-only, report-only; runs before verifier; failures go to decision table | Semantic/LLM quality judgment and patch-style repair logic in check (Phase 2); new checks require ADR-0042 |
 | `main.ts` (`onBeforePostRunReply`) | handoff → deterministic check → `needsVerifier` route → verifier (complex/external) → main acceptance/presentation; reminders via main exit | Direct `composeAiloraRunReply` user-result path (Phase 2) |
 | `orchestrator/built-in-sops.ts` | Worker structured handoff; reminder SOP creates internal candidate/handoff; failure classes route to main | Direct summary posting / direct reminder message posting (Phase 2) |
-| `worker/builtin-tools.ts` / `builtin-agent.ts` | Role profiles `main`/`coordinator`/`worker`/`verifier`; worker loses `spawn_subagent`, memory writes, presentation; verifier read-only; coordinator dispatches worker/verifier | Worker subagent dispatch, worker memory/preference writes, scattered summary sanitize (Phase 1/4) |
-| `orchestrator/` (run, pool, checkpoint, scheduler) | Depth cap 2; coordinator/verifier roles/lifecycle; server-validated `VerificationRoute`/`RouteDecision`; coordinator acceptance flow; state persistence/recovery scan; retry/cost counters; billing pause/resume; visible progress events | Unbounded subagent dispatch; vague runtime defaults; worker self-declared routing (Phase 1/2/5) |
-| `steward/` / Attention / WATCH | Remain system maintenance: write state/candidates/audit only; no direct user messages; no commanding subagents; read-only observation without user copy | Any steward/worker direct-write user message path; semantic/repair logic in WATCH (Phase 1/2) |
+| `worker/builtin-tools.ts` / `builtin-agent.ts` | Role profiles `main`/`coordinator`/`worker`/`verifier`; worker loses `spawn_subagent`, memory writes, presentation; verifier read-only; coordinator dispatches worker/verifier | Worker subagent dispatch, worker memory/preference writes (Phase 1); scattered summary sanitize (Phase 4) |
+| `orchestrator/` (run, pool, checkpoint, scheduler) | Depth cap 2; coordinator/verifier roles/lifecycle; server-validated `VerificationRoute`/`RouteDecision`; coordinator acceptance flow; state persistence/recovery scan; retry/cost counters; billing pause/resume; visible progress events | Unbounded subagent dispatch (Phase 1); vague runtime defaults and worker self-declared routing (Phase 2); visible progress events (Phase 5) |
+| `steward/` / Attention / WATCH | Remain system maintenance: write state/candidates/audit only; no direct user messages; no commanding subagents; read-only observation without user copy | Any steward/worker direct-write user message path (Phase 1 structural, Phase 2 SOP reminder migration); semantic/repair logic in WATCH (Phase 2) |
 | DB/schema | Add/extend `subagent_handoffs` (or extend `run_handoffs`), `verification_decisions`, `action_receipts`, route/recovery state fields; forward migration ADR | Free-text handoff as sole source of truth; old behavior dual-write/fallback (Phase 2/3) |
 | `packages/protocol` | New schemas: `SubagentHandoff`, `VerificationDecision`, `RouteDecision`, `ActionReceipt`, `MainTurnResponse`, `VerificationRoute`, check catalog/status, failure class, role/profile tool constraints, visible state events | Old models treating internal errors/natural-language completion claims as ordinary fields (Phase 1–3) |
 | Legacy read adapters (messages/`run_handoffs`/boards) | Version N: read-only projection of old shapes; backfill/archive completed | Version N+1: delete adapters, old field reads, old compatibility tests (Phase 5, release-gated) |

@@ -45,9 +45,10 @@ behavior.
   `skipped` is forbidden (it must never mask unavailability). Static fallback must carry an
   explicit warning code (`WARN_BROWSER_SMOKE_UNAVAILABLE`) and follow ADR-0037.
 - Evidence is recorded in the handoff's `acceptance_evidence` (ADR-0041) with
-  `{ check_id, kind, status, summary_ref, evidence_ref?, warning_code? }`, where `kind` is
-  `deterministic | sandbox | browser | static`. `verifier` evidence is separate and can never
-  overwrite a failed deterministic check.
+  `{ check_id, kind, status, summary_ref, evidence_ref?, warning_code? }`. Deterministic check
+  evidence uses `kind: 'deterministic' | 'sandbox' | 'browser' | 'static'`; verifier semantic
+  evidence uses `kind: 'verifier'` (referencing its `VerificationDecision`) in the same evidence
+  array or `verification_refs` and can never overwrite a failed deterministic check.
 - A deterministic check failure maps to `failure_class: 'deliverable_defect'` (missing artifact
   maps to `'missing_artifact'`). There is **no** `check_failed` failure class. The check layer
   does not repair and does not decide retries; the dispatcher applies the ADR-0041 decision table
@@ -58,13 +59,14 @@ behavior.
 
 `CHECK_CATALOG_VERSION = '2026-12-16.v1'`.
 
-Artifact families and their closed check lists (facts only, no runtime selection):
+Artifact families and their closed check lists (facts only, no runtime selection). The family
+identifiers are exactly `web_app`, `document`, and `data_result`:
 
 | Artifact family | Artifact kinds (`artifact_kind`) | Deterministic check IDs | Fact decided |
 | :--- | :--- | :--- | :--- |
-| Web page / app | `static_html` (only kind eligible for `check_only`) | `web.file_exists_readable`, `web.size_within_limit`, `web.syntax_parse`, `web.static_self_contained_csp`, `web.browser_render_smoke` | File exists/readable; ≤ 1 MiB (1,048,576 bytes raw and sanitized); HTML/JS syntax parse; self-contained + CSP-safe (no `eval`/`Function`/string timers); opens/renders with zero console/page errors when a browser sidecar/CDP is available |
-| Document | `markdown_document`, `plain_text_document` | `doc.file_exists`, `doc.non_empty`, `doc.encoding_format_parseable`, `doc.links_reachable` | File exists; non-empty; encoding/format parseable; links reachable (reachability only, never content quality) |
-| Data result | `json_data`, `csv_data` | `data.parse_ok`, `data.schema_valid`, `data.required_fields_types`, `data.value_ranges_constraints` | Parse succeeds; schema valid; required fields/types present; numeric ranges/contract constraints hold |
+| `web_app` (web page / app) | `static_html` (the only `web_app` kind eligible for `check_only`) | `web.file_exists_readable`, `web.size_within_limit`, `web.syntax_parse`, `web.static_self_contained_csp`, `web.browser_render_smoke` | File exists/readable; ≤ 1 MiB (1,048,576 bytes raw and sanitized); HTML/JS syntax parse; self-contained + CSP-safe (no `eval`/`Function`/string timers); opens/renders with zero console/page errors when a browser sidecar/CDP is available |
+| `document` | `markdown_document`, `plain_text_document` | `doc.file_exists`, `doc.non_empty`, `doc.encoding_format_parseable`, `doc.links_reachable` | File exists; non-empty; encoding/format parseable; links reachable (reachability only, never content quality) |
+| `data_result` | `json_data`, `csv_data` | `data.parse_ok`, `data.schema_valid`, `data.required_fields_types`, `data.value_ranges_constraints` | Parse succeeds; schema valid; required fields/types present; numeric ranges/contract constraints hold |
 
 Closed whitelist:
 
@@ -149,8 +151,13 @@ regression tests):
 | `R-SIMPLE-01` | One `markdown_document`/`plain_text_document` converted from provided text; criteria are `doc.file_exists`, `doc.non_empty`, `doc.encoding_format_parseable`, `doc.links_reachable` | `check_only`, 0 verifier calls |
 | `R-SIMPLE-01` | One `json_data`/`csv_data` conversion with concrete schema/fields/ranges mapped to `data.parse_ok`, `data.schema_valid`, `data.required_fields_types`, `data.value_ranges_constraints` | `check_only`, 0 verifier calls |
 | `R-COMPLEX-01` | Single `static_html` file with criteria requiring aesthetics, brand tone, accuracy, or usability; interactive to-do app; industry report/creative copy; data analysis with conclusions | `check_plus_verifier`: check → verifier → single main acceptance/presentation turn (60s / 600 tokens) |
-| `R-COMPLEX-02` | Report + chart + summary whose numbers must agree; research requiring external fact verification with citations; multi-file app/code change; dynamic content; artifact kind not in whitelist | `check_plus_verifier` |
-| `R-COMPLEX-FC-01` | Unknown/new artifact kind; natural-language criterion with no check_id mapping; missing manifest/brief field | `check_plus_verifier` (fail-closed) |
+| `R-COMPLEX-02` | Report + chart + summary whose numbers must agree; research requiring external fact verification with citations; multi-file app/code change; dynamic content; known artifact kind not in the `check_only` whitelist | `check_plus_verifier` |
+| `R-COMPLEX-FC-01` | Unknown/undeclared artifact kind; natural-language criterion with no check_id mapping; missing manifest/brief field | `check_plus_verifier` (fail-closed) |
+
+Rule matching precedence is fixed by ADR-0041 §3 (`R-EXT-01` → `R-NONE-01` → `R-SIMPLE-01` →
+`R-COMPLEX-FC-01` → `R-COMPLEX-02` → `R-COMPLEX-01`; first match wins) so `matched_rule_id` is
+unique and deterministic. A known artifact kind that is not in the `check_only` whitelist maps to
+`R-COMPLEX-02`; an unknown/undeclared kind maps to `R-COMPLEX-FC-01`.
 | `R-EXT-01` | External send/publish/submit/booking, or deliverable before payment — even one small file | `external_commitment`, never `check_only`; approval remains independent and per-action |
 | `R-NONE-01` | Chat, Q&A, pure reminder, artifact-less lightweight action (even with acceptance text) | `none`, no verifier |
 

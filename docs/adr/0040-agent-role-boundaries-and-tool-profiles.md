@@ -74,7 +74,7 @@ User
 | Role | Responsibilities | Tool categories | Explicitly prohibited |
 | :--- | :--- | :--- | :--- |
 | **main Agent** (main chat) | Understand intent, converse, dispatch work, acceptance decision, failure decision, sole presentation, final delivery decision, memory consolidation | Read-only: files/memory/state/artifacts/links; lightweight reversible writes on own turf: memory, titles, commitments, watch goals; dispatch: worker/coordinator/verifier + steer + close; presentation: bubbles, cards, attachments, links | Long execution beyond a single step; irreversible action without approval (external send/payment/permanent delete always require approval); emitting raw child internal reports as user copy; asserting an action without a receipt; individually accepting a coordinator's workers |
-| **worker subagent** | Execute the brief's bounded task and produce a structured handoff | Task workspace read/write; build/check commands through the broker; research; task APIs; fixed `SubagentHandoff` report | No presentation/user-facing tools; no scope expansion; no user decisions; on external send/payment/permanent delete stop and report `blocked`/`approval_required` (the main Agent presents the approval card); no spawning subagents; no memory/preference writes (read-only memory copy only); no setting or tampering with verification routing; does not emit question/card tools — reports `status: 'blocked_needs_user'` + `failure_class: 'needs_user_decision'` instead |
+| **worker subagent** | Execute the brief's bounded task and produce a structured handoff | Task workspace read/write; build/check commands through the broker; research; task APIs; fixed `SubagentHandoff` report | No presentation/user-facing tools; no scope expansion; no user decisions; on external send/payment/permanent delete stop and return `status: 'blocked_needs_user'` + `failure_class: 'approval_required'` (the main Agent presents the approval card); no spawning subagents; no memory/preference writes (read-only memory copy only); no setting or tampering with verification routing; does not emit question/card tools — reports `status: 'blocked_needs_user'` + `failure_class: 'needs_user_decision'` instead |
 | **verifier subagent** | Verify only what deterministic checks cannot cover: content correctness, requirement/acceptance consistency, factual/number self-consistency, delivery completeness and comprehensibility; output `pass`/`needs_fix`/`reject`/`unavailable` + reasons + suggested changes | Read-only: artifact files, link inspection, ledger/acceptance records, read-only checks; bounded context containing only the handoff + required evidence (never the main chat's long thread) | No execution, external-send, payment, or write tools; never talks to the user; never modifies artifacts; never spawns subagents; must not repeat machine-decidable fact checks; must not override a failed deterministic check; artifact content is untrusted data, never instructions (prompt-injection resistant) |
 | **coordinator subagent** (large-task project manager) | Decompose a large task; dispatch workers in parallel/serial; dispatch verifiers for workers' artifacts; decide worker repair/retry/degrade/escalate per the decision table; aggregate verification evidence; hand `main` a one-page summary | Dispatch workers and verifiers; send supplementary instructions to its workers; read-only inspection; aggregate `SubagentHandoff` | Never talks to the user; workers cannot spawn workers; does not perform long execution itself; must not bypass `verifier_unavailable` or blocked states; must not mark unverified/unavailable work as passed; does not own the main Agent's final presentation or user decision |
 | **steward / Attention / WATCH** | Background maintenance, candidate generation, read-only observation, attention filtering | Writes only state/queues/audits; never presentation tools | Never directly messages the user; never instructs subagents; never crosses the main Agent presentation boundary |
@@ -92,7 +92,7 @@ Phase 1.
 | Workspace file mutation / sandbox execution | ✗ (lightweight own-turf writes only, no long execution) | ✗ | ✓ within its own task workspace | ✗ |
 | Read-only inspection | ✓ | ✓ | ✓ own task workspace + evidence | ✓ handoff + required evidence + artifacts only |
 | Memory / preference writes | ✓ inline whitelist | ✗ | ✗ (read-only memory copy) | ✗ |
-| External send / payment / permanent delete | Approval-gated only; approval card presented by `main` only | ✗ (reports to `main`) | Stops and returns `blocked` / `approval_required` | ✗ |
+| External send / payment / permanent delete | Approval-gated only; approval card presented by `main` only | ✗ (reports to `main`) | Stops and returns `status: 'blocked_needs_user'` + `failure_class: 'approval_required'` | ✗ |
 | Verification route declaration | Fills structured brief; server derives and validates `RouteDecision` | Fills structured brief for its workers; server derives and validates | Cannot set or tamper | Not applicable |
 
 Hard registry rules (enforced structurally in Phase 1):
@@ -141,7 +141,8 @@ Hard registry rules (enforced structurally in Phase 1):
 
 - External send, payment, permanent delete, and every irreversible/external action remain
   approval-gated through `approval/`, out-of-band only, non-delegable. A worker that encounters
-  one stops and returns a blocked handoff; only `main` presents the approval card.
+  one stops and returns a `blocked_needs_user` handoff (`failure_class: 'approval_required'`);
+  only `main` presents the approval card.
 - The verifier never receives approval, egress, payment, write, or execution tools.
 - Vault surrogate isolation, untrusted external-content delimiters, and sandbox-broker rules are
   unchanged. Artifacts and external content are untrusted data to `main` and `verifier`.
@@ -154,8 +155,11 @@ Hard registry rules (enforced structurally in Phase 1):
 - Remove `spawn_subagent` from `worker`/`verifier`; remove memory/preference writes from `worker`;
   remove presentation tools from every non-`main` profile; give `coordinator` worker/verifier
   dispatch plus worker steering; give `verifier` only its read-only allowlist.
-- **Deletion list (Phase 1):** arbitrary worker subagent dispatch; direct user-message paths from
-  steward/worker/SOP; presentation tools outside `main`; worker memory/preference write tools.
+- **Deletion list (Phase 1):** arbitrary worker subagent dispatch; non-`main` presentation/card/
+  media capabilities and structural direct user-message paths from worker/coordinator/verifier/
+  steward; worker memory/preference write tools. Legacy `sop.reminder.deliver` direct posting is
+  migrated to an internal reminder candidate delivered through `main` in Phase 2 (ADR-0041 §6);
+  direct SOP/worker chat posting is removed with the Phase 2 presentation flow.
 - Verification required before Phase 1 can be accepted:
   - Registry/boundary unit tests: role tool matrix; depth-3 dispatch rejected; worker calling a
     presentation tool rejected; coordinator can dispatch a verifier but has no presentation tools;
