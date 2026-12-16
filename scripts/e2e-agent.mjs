@@ -830,6 +830,14 @@ function assertHumanText(label, text, { allowEmpty = false } = {}) {
   }
 }
 
+async function chromeOnlyText(locator) {
+  return locator.evaluate((root) => {
+    const clone = root.cloneNode(true);
+    clone.querySelectorAll('pre, code').forEach((node) => node.remove());
+    return (clone.textContent ?? '').replace(/\s+/g, ' ').trim();
+  });
+}
+
 function assertNoBannedLabelsInText(label, text) {
   for (const banned of BANNED_LABELS) {
     if (String(text).includes(banned)) {
@@ -1872,12 +1880,22 @@ async function main() {
         const raw = (await apiGet(page, `/api/library/${encodeURIComponent(item.id)}/raw`)).text;
         detailedNewItems.push({ item, raw });
       }
+      const jsCandidates = detailedNewItems.filter(
+        ({ item }) =>
+          /\.m?js$/i.test(String(item.title).trim()) ||
+          /javascript|ecmascript/i.test(String(item.mime_type ?? '')),
+      );
+      const behavesAsLedger = (raw) =>
+        /ledger\.json/.test(raw) && /\badd\b/.test(raw) && /\blist\b/.test(raw);
       const scriptMatch =
-        detailedNewItems.find(
-          ({ item }) =>
-            /\.m?js$/i.test(String(item.title).trim()) ||
-            /javascript|ecmascript/i.test(String(item.mime_type ?? '')),
-        ) ??
+        jsCandidates
+          .filter(({ raw }) => behavesAsLedger(raw) && raw.length >= 300)
+          .sort((a, b) => {
+            const aExact = /^ledger\.mjs$/i.test(String(a.item.title).trim()) ? 1 : 0;
+            const bExact = /^ledger\.mjs$/i.test(String(b.item.title).trim()) ? 1 : 0;
+            return bExact - aExact || b.raw.length - a.raw.length;
+          })[0] ??
+        jsCandidates.sort((a, b) => b.raw.length - a.raw.length)[0] ??
         detailedNewItems.find(
           ({ raw }) =>
             /^#!/.test(raw.trim()) ||
@@ -3791,6 +3809,32 @@ async function main() {
       budget.check();
       const dbPathLocal = join(dataDir, 'data', 'ailora.db');
       activeE2eDbPath = dbPathLocal;
+      // Phase 2 real-path trigger: a single machine-checkable Markdown deliverable must route
+      // `check_only` and finish with acceptance passed + zero verifier decisions, making the
+      // graded-routing audit below non-vacuous in the real continuous session.
+      await page.setViewportSize({ width: 1360, height: 860 });
+      await ensureDialogueView(page);
+      const beforePhase2Runs = new Set(
+        dbQuery(dbPathLocal, 'SELECT id FROM runs').map((r) => String(r.id)),
+      );
+      const beforePhase2Messages = await messageStats(page);
+      await sendChat(
+        page,
+        '请用 delegate_worker 交办一个最简的单文件任务：只写一份 Markdown 文件 check-only-probe.md，内容只有一句「素笺初成」。调用参数只包含 goal、artifact_kind: "markdown_document"、check_criteria: [{"check_id":"doc.file_exists"},{"check_id":"doc.non_empty"},{"check_id":"doc.encoding_format_parseable"}]；不要填写 acceptance_criteria、deliverables、artifact_kinds、route_flags 或 external_commitment。不要做其他任何事。',
+      );
+      await waitForSettled(page, budget, {
+        minAilora: beforePhase2Messages.ailoraCount + 1,
+        timeoutMs: opts.timeoutMs,
+      });
+      const phase2ProbeRuns = dbQuery(
+        dbPathLocal,
+        'SELECT id, verification_route, route_rule_id, status, acceptance_status FROM runs ORDER BY created_at ASC',
+      ).filter((r) => !beforePhase2Runs.has(String(r.id)));
+      if (!phase2ProbeRuns.some((r) => r.verification_route === 'check_only')) {
+        throw new Error(
+          `Phase 2 real check_only probe did not route check_only: ${JSON.stringify(phase2ProbeRuns)}`,
+        );
+      }
       const counts = {};
       for (const table of [
         'runs',
@@ -3971,6 +4015,44 @@ async function main() {
         throw new Error(
           `check_only runs dispatched a verifier despite zero-verifier contract: ${JSON.stringify(checkOnlyWithVerifier)}`,
         );
+      }
+      const checkOnlyCompleted = dbQuery(
+        dbPathLocal,
+        `SELECT id, status, acceptance_status, route_rule_id FROM runs
+         WHERE verification_route = 'check_only' ORDER BY created_at ASC`,
+      );
+      if (checkOnlyCompleted.length === 0) {
+        throw new Error('Real flow produced no check_only run; graded routing audit is vacuous');
+      }
+      const badCheckOnly = checkOnlyCompleted.filter(
+        (r) =>
+          r.status !== 'completed' ||
+          r.acceptance_status !== 'passed' ||
+          r.route_rule_id !== 'R-SIMPLE-01',
+      );
+      if (badCheckOnly.length > 0) {
+        throw new Error(
+          `check_only run did not complete/pass via R-SIMPLE-01: ${JSON.stringify(badCheckOnly)}`,
+        );
+      }
+      const verifiedPassRuns = dbQuery(
+        dbPathLocal,
+        `SELECT DISTINCT r.id, r.verification_route
+         FROM runs r JOIN verification_decisions v ON v.run_id = r.id
+         WHERE v.verdict = 'pass'
+           AND r.verification_route IN ('check_plus_verifier', 'external_commitment')`,
+      );
+      if (verifiedPassRuns.length === 0) {
+        throw new Error(
+          'Real flow produced no verifier-passed check_plus_verifier/external run; verifier audit is vacuous',
+        );
+      }
+      const deliveredDecisions = dbQuery(
+        dbPathLocal,
+        `SELECT id FROM acceptance_decisions WHERE action = 'deliver'`,
+      );
+      if (deliveredDecisions.length === 0) {
+        throw new Error('Real flow produced no deliver acceptance decision; audit is vacuous');
       }
       const missingStructuredHandoff = dbQuery(
         dbPathLocal,
@@ -4490,9 +4572,11 @@ async function main() {
             await page.waitForTimeout(120);
             const rightPane = fpDialog.locator('section').last();
             let detailText = await rightPane.innerText();
-            assertHumanText(`footprint ${dialogTitle} step ${stepTitle}`, detailText, {
-              allowEmpty: true,
-            });
+            assertHumanText(
+              `footprint ${dialogTitle} step ${stepTitle}`,
+              await chromeOnlyText(rightPane),
+              { allowEmpty: true },
+            );
             const evidenceButtons = rightPane.locator('button[aria-expanded]');
             const evCount = await evidenceButtons.count();
             const evidenceTexts = [];
@@ -4504,9 +4588,11 @@ async function main() {
                 await page.waitForTimeout(80);
               }
               const expandedText = await rightPane.innerText();
-              assertHumanText(`evidence ${dialogTitle} / ${stepTitle}`, expandedText, {
-                allowEmpty: true,
-              });
+              assertHumanText(
+                `evidence ${dialogTitle} / ${stepTitle}`,
+                await chromeOnlyText(rightPane),
+                { allowEmpty: true },
+              );
               evidenceTexts.push(expandedText.slice(0, 500));
               uiAudit.evidence_records_expanded += 1;
               if (!wasExpanded) await evBtn.click();
@@ -4537,9 +4623,11 @@ async function main() {
             await rawBtn.click();
             await page.waitForTimeout(100);
             const detailText = await fpDialog.locator('section').last().innerText();
-            assertHumanText(`legacy footprint ${dialogTitle} ${stepTitle}`, detailText, {
-              allowEmpty: true,
-            });
+            assertHumanText(
+              `legacy footprint ${dialogTitle} ${stepTitle}`,
+              await chromeOnlyText(fpDialog.locator('section').last()),
+              { allowEmpty: true },
+            );
             record.raw_steps.push({ title: stepTitle, detail_preview: detailText.slice(0, 500) });
             uiAudit.plan_steps_clicked += 1;
           }

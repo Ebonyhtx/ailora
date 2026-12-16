@@ -741,6 +741,52 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
     }
   });
 
+  it('fails closed on missing or malformed structured data check params', async () => {
+    const target = {
+      title: 'rows.json',
+      kind: 'json_data' as const,
+      content: JSON.stringify([{ name: 'Ada', age: 36 }]),
+    };
+    const missingSchema = await runDeterministicAcceptance({
+      runId: 'run_data_missing_schema',
+      targets: [target],
+      checkCriteria: [{ check_id: 'data.schema_valid' }],
+    });
+    expect(missingSchema.passed).toBe(false);
+    expect(missingSchema.status).toBe('failed');
+    expect(missingSchema.checks.some((c) => c.summary_ref === 'invalid_check_criteria')).toBe(true);
+
+    const cases = [
+      [{ check_id: 'data.schema_valid', params: { schema: {} } }],
+      [{ check_id: 'data.required_fields_types' }],
+      [{ check_id: 'data.required_fields_types', params: { fields: { name: 'unknown_type' } } }],
+      [{ check_id: 'data.value_ranges_constraints' }],
+      [
+        {
+          check_id: 'data.value_ranges_constraints',
+          params: { value_ranges: { age: { min: 'low' } } },
+        },
+      ],
+    ];
+    for (const [index, criteria] of cases.entries()) {
+      const result = await runDeterministicAcceptance({
+        runId: `run_data_bad_params_${index}`,
+        targets: [target],
+        checkCriteria: criteria,
+      });
+      expect(result.passed).toBe(false);
+      expect(result.status).toBe('failed');
+      expect(result.checks.some((c) => c.summary_ref === 'invalid_check_criteria')).toBe(true);
+    }
+
+    const defaultJson = await runDeterministicAcceptance({
+      runId: 'run_data_default_criteria',
+      targets: [target],
+    });
+    expect(defaultJson.passed).toBe(true);
+    expect(defaultJson.checks.map((c) => c.check_id)).toEqual(['data.parse_ok']);
+  });
+
   it('fails malformed check_only criteria closed and evaluates every document link up to the cap', async () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {

@@ -1,0 +1,588 @@
+#!/usr/bin/env node
+/**
+ * Deterministic Phase 2 (ADR-0040/0041/0042) runtime E2E invariant harness.
+ *
+ * Runs the built server runtime (SQLite migrations, RunStore, BuiltInRunWorker,
+ * WatchObserver deterministic gate, graded verification/acceptance pipeline, main
+ * presentation exit and Gateway) against a scripted model, and asserts the four hard
+ * agent-boundary invariants with non-vacuous triggers:
+ *
+ *   1. check_only routes dispatch zero verifiers and produce one structured handoff;
+ *   2. a failed deterministic check is never overridden by a verifier (repairs cap at 2);
+ *   3. verifier unavailable never auto-passes and explicitly tells the user;
+ *   4. subagent/non-main roles emit zero direct user bubbles/cards, and dispatch beyond
+ *      MAX_SUBAGENT_DEPTH=2 (or outside the role edge matrix) is rejected.
+ *
+ * Requires `pnpm build` first. No credentials, network, or real model calls are used.
+ */
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const ROOT = process.cwd();
+const serverRequire = createRequire(join(ROOT, 'apps/server/package.json'));
+const dist = (relative) => import(pathToFileURL(join(ROOT, 'apps/server/dist', relative)).href);
+const importResolved = (specifier) => import(pathToFileURL(serverRequire.resolve(specifier)).href);
+
+const { MockLanguageModelV4 } = await importResolved('ai/test');
+const { assertSubagentDispatchAllowed } = await importResolved('@ailora/protocol');
+const { openAiloraDatabase, runMigrations } = await dist('db/index.js');
+const { ModelGateway } = await dist('llm/index.js');
+const { BuiltInRunWorker, RunStore, resolveRunDispatch } = await dist('orchestrator/index.js');
+const { buildSafePresentationFallback } = await dist('interaction/acceptance-presentation.js');
+const { SealedVault, SecretRedactor } = await dist('vault/index.js');
+const { WorkerRegistry } = await dist('worker/index.js');
+
+const USAGE = {
+  inputTokens: { total: 20, noCache: 20, cacheRead: 0, cacheWrite: 0 },
+  outputTokens: { total: 8, text: 8, reasoning: 0 },
+};
+
+function textResponse(text) {
+  return {
+    content: [{ type: 'text', text }],
+    finishReason: { unified: 'stop', raw: 'stop' },
+    usage: USAGE,
+    warnings: [],
+  };
+}
+
+function createHarness(handler) {
+  const dir = mkdtempSync(join(tmpdir(), 'ailora-phase2-e2e-'));
+  const db = openAiloraDatabase({ dbPath: ':memory:' });
+  runMigrations(db);
+  const vault = new SealedVault(join(dir, 'vault.enc'), new SecretRedactor());
+  vault.create('phase2-e2e-harness-master-key-32-bytes');
+  vault.setSecret('cred://openai', 'sk-phase2-e2e-fake');
+  const mockModel = new MockLanguageModelV4({
+    doGenerate: async (options) => handler(options),
+    doStream: async () => {
+      throw new Error('unexpected stream in deterministic Phase 2 harness');
+    },
+  });
+  const gateway = new ModelGateway({
+    db,
+    vault,
+    catalog: {
+      balanced: [
+        {
+          provider: 'openai',
+          modelId: 'phase2-e2e-mock',
+          credentialHandle: 'cred://openai',
+          inputCostPer1M: 0.5,
+          outputCostPer1M: 1.0,
+        },
+      ],
+    },
+    resolveLanguageModel: () => mockModel,
+  });
+  const store = new RunStore(db);
+  return {
+    dir,
+    db,
+    vault,
+    gateway,
+    store,
+    cleanup() {
+      vault.lock();
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+function spawnRun(store, overrides) {
+  return store.spawnRun({
+    schema_version: '1.0',
+    idempotency_key: overrides.key,
+    trace_id: `tr_${overrides.key}`,
+    thread_id: 'thread_main',
+    session_key: 'ailora:web:thread_main',
+    title: overrides.title ?? '写一份简单文档',
+    intent: overrides.intent ?? overrides.title ?? '写一份简单文档',
+    acceptance_criteria: [...(overrides.criteria ?? [])],
+    mode: 'react',
+    credential_scope: [],
+    constraints: { max_rounds: 8, max_cost_usd: 1.0, timeout_ms: 120_000, durability: 'async' },
+    input_refs: [],
+    ...(overrides.agentRole ? { agent_role: overrides.agentRole } : {}),
+    ...(overrides.parentRunId ? { parent_run_id: overrides.parentRunId } : {}),
+    ...(overrides.brief ? { verification_brief: overrides.brief } : {}),
+  }).run;
+}
+
+function makeMarkdownAdapter(state) {
+  return {
+    kind: 'builtin',
+    label: 'Phase2 E2E Worker',
+    isAvailable: () => true,
+    execute: async (spec, ctx) => {
+      state.calls += 1;
+      const title = '周报.md';
+      const content = state.empty ? '' : '# 周报\n\n这是完整内容。\n';
+      const bytes = Buffer.from(content, 'utf8');
+      const pub = ctx.deskBridge?.publishLibraryItem({
+        runId: spec.runId,
+        title,
+        artifactKind: 'markdown',
+        mimeType: 'text/markdown',
+        bytes,
+        tags: ['worker_deliverable'],
+        sourcePath: title,
+      });
+      ctx.deskBridge?.flushEvents();
+      const artifacts = pub
+        ? [
+            {
+              path: pub.storagePath,
+              title,
+              artifactKind: 'markdown',
+              mimeType: 'text/markdown',
+              bytes: bytes.byteLength,
+              libraryItemId: pub.libraryItemId,
+            },
+          ]
+        : [];
+      return {
+        status: 'completed',
+        summary: 'Worker raw report run_secret tasks/run_secret/app.md',
+        artifacts,
+        acceptancePassed: true,
+      };
+    },
+  };
+}
+
+const DOC_CHECK_CRITERIA = [
+  { check_id: 'doc.file_exists' },
+  { check_id: 'doc.non_empty' },
+  { check_id: 'doc.encoding_format_parseable' },
+  { check_id: 'doc.links_reachable' },
+];
+
+function fallbackPresenter(records) {
+  return async (request) => {
+    records.push(request);
+    return {
+      deliverToChat: true,
+      action: request.runtimeAction,
+      safeSummaryKey: request.runtimeSafeSummaryKey,
+      includeDeliverables: request.includeDeliverables,
+      presentationText: buildSafePresentationFallback({
+        safeSummaryKey: request.runtimeSafeSummaryKey,
+        title: request.handoff.presentation_context.title,
+        hasDeliverables: request.handoff.presentation_context.has_deliverables,
+        isInteractiveApp: request.handoff.presentation_context.is_interactive_app,
+        userSafeNotes: request.handoff.presentation_context.user_safe_notes,
+      }),
+    };
+  };
+}
+
+const checks = [];
+async function scenario(name, fn) {
+  const startedAt = Date.now();
+  try {
+    const details = await fn();
+    checks.push({ name, status: 'passed', ms: Date.now() - startedAt, details });
+    process.stdout.write(`PASS ${name}\n`);
+  } catch (err) {
+    checks.push({
+      name,
+      status: 'failed',
+      ms: Date.now() - startedAt,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    process.stderr.write(`FAIL ${name}: ${err instanceof Error ? err.stack : String(err)}\n`);
+  }
+}
+
+let modelCalls = 0;
+const probe = createHarness((options) => {
+  modelCalls += 1;
+  const raw = JSON.stringify(options);
+  if (raw.includes('Ailora Verifier')) {
+    throw new Error('verifier must never be invoked for a check_only run');
+  }
+  if (raw.includes('Main-Agent acceptance/presentation turn')) {
+    return textResponse('「周报」已经做好了。');
+  }
+  throw new Error('unexpected model call in check_only scenario');
+});
+try {
+  const adapterState = { calls: 0 };
+  const registry = new WorkerRegistry();
+  registry.register(makeMarkdownAdapter(adapterState));
+  const records = [];
+  const worker = new BuiltInRunWorker(probe.db, probe.store, probe.gateway, undefined, {
+    dataDir: probe.dir,
+    workerRegistry: registry,
+    onPresentation: fallbackPresenter(records),
+  });
+  const run = spawnRun(probe.store, {
+    key: 'e2e:check-only',
+    title: '写一份简单文档',
+    brief: {
+      deliverable_count: 1,
+      artifact_kind: 'markdown_document',
+      artifact_kinds: ['markdown_document'],
+      check_criteria: DOC_CHECK_CRITERIA,
+    },
+  });
+  await worker.drainQueuedRuns(3);
+  await scenario('check_only: zero verifier, structured handoff, delivered', async () => {
+    assert.equal(run.verification_route, 'check_only');
+    assert.equal(run.route_rule_id, 'R-SIMPLE-01');
+    assert.equal(adapterState.calls, 1);
+    assert.equal(modelCalls, 0);
+    assert.equal(
+      probe.db.prepare('SELECT COUNT(*) AS cnt FROM verification_decisions').get().cnt,
+      0,
+    );
+    const after = probe.store.requireRun(run.id);
+    assert.equal(after.status, 'completed');
+    assert.equal(after.acceptance_status, 'passed');
+    const decisions = probe.db
+      .prepare('SELECT action, safe_summary_key FROM acceptance_decisions WHERE run_id = ?')
+      .all(run.id);
+    assert.deepEqual(
+      decisions.map((d) => ({ action: d.action, key: d.safe_summary_key })),
+      [{ action: 'deliver', key: 'delivered' }],
+    );
+    const handoff = probe.db
+      .prepare('SELECT structured_json, acceptance FROM run_handoffs WHERE run_id = ?')
+      .get(run.id);
+    assert.ok(handoff && handoff.structured_json);
+    const parsed = JSON.parse(handoff.structured_json);
+    assert.equal(handoff.acceptance, 'passed');
+    assert.equal(parsed.status, 'completed');
+    assert.equal(parsed.brief.verification_route, 'check_only');
+    assert.equal(parsed.verification_refs, undefined);
+    assert.ok(
+      parsed.acceptance_evidence.some(
+        (ev) => ev.check_id === 'doc.non_empty' && ev.status === 'passed',
+      ),
+    );
+    assert.equal(records.length, 1);
+    assert.equal(records[0].runtimeAction, 'deliver');
+    assert.equal(records[0].verification, null);
+    const nonMainBubbles = probe.db
+      .prepare(
+        `SELECT m.id FROM messages m JOIN runs r ON r.id = m.run_id
+         WHERE r.parent_run_id IS NOT NULL OR r.agent_role <> 'worker'`,
+      )
+      .all();
+    assert.equal(nonMainBubbles.length, 0);
+    const nonMainCards = probe.db
+      .prepare(
+        `SELECT c.id FROM interaction_cards c JOIN runs r ON r.id = c.run_id
+         WHERE r.parent_run_id IS NOT NULL OR r.agent_role <> 'worker'`,
+      )
+      .all();
+    assert.equal(nonMainCards.length, 0);
+    return {
+      run_id: run.id,
+      route: after.verification_route,
+      adapter_calls: adapterState.calls,
+      model_calls: modelCalls,
+    };
+  });
+} finally {
+  probe.cleanup();
+}
+
+let failingCheckModelCalls = 0;
+const failing = createHarness(() => {
+  failingCheckModelCalls += 1;
+  throw new Error('no verifier/model call allowed after a failed deterministic check');
+});
+try {
+  const adapterState = { calls: 0, empty: true };
+  const registry = new WorkerRegistry();
+  registry.register(makeMarkdownAdapter(adapterState));
+  const records = [];
+  const worker = new BuiltInRunWorker(failing.db, failing.store, failing.gateway, undefined, {
+    dataDir: failing.dir,
+    workerRegistry: registry,
+    onPresentation: fallbackPresenter(records),
+  });
+  const run = spawnRun(failing.store, {
+    key: 'e2e:failed-check',
+    title: '坏掉的文档',
+    criteria: ['内容准确'],
+    brief: {
+      deliverable_count: 1,
+      artifact_kind: 'markdown_document',
+      artifact_kinds: ['markdown_document'],
+      check_criteria: DOC_CHECK_CRITERIA,
+    },
+  });
+  await worker.drainQueuedRuns(3);
+  await scenario(
+    'failed deterministic check: never verifier-overridden, repairs cap at 2',
+    async () => {
+      assert.equal(run.verification_route, 'check_plus_verifier');
+      assert.equal(adapterState.calls, 3);
+      assert.equal(failingCheckModelCalls, 0);
+      assert.equal(
+        failing.db.prepare('SELECT COUNT(*) AS cnt FROM verification_decisions').get().cnt,
+        0,
+      );
+      const after = failing.store.requireRun(run.id);
+      assert.equal(after.status, 'failed');
+      assert.equal(after.acceptance_status, 'failed');
+      const decisions = failing.db
+        .prepare(
+          'SELECT action, safe_summary_key FROM acceptance_decisions WHERE run_id = ? ORDER BY created_at ASC, id ASC',
+        )
+        .all(run.id);
+      assert.deepEqual(
+        decisions.map((d) => d.action),
+        ['repair', 'repair', 'degrade'],
+      );
+      assert.equal(decisions[2].safe_summary_key, 'degraded_delivered');
+      const handoff = JSON.parse(
+        failing.db.prepare('SELECT structured_json FROM run_handoffs WHERE run_id = ?').get(run.id)
+          .structured_json,
+      );
+      assert.equal(handoff.status, 'partial');
+      assert.equal(handoff.failure.failure_class, 'deliverable_defect');
+      assert.ok(
+        handoff.acceptance_evidence.some(
+          (ev) =>
+            ev.kind === 'deterministic' &&
+            ev.status === 'failed' &&
+            ev.check_id === 'doc.non_empty',
+        ),
+      );
+      const state = failing.db
+        .prepare('SELECT repair_attempts FROM task_acceptance_state WHERE root_run_id = ?')
+        .get(run.id);
+      assert.equal(state.repair_attempts, 2);
+      assert.equal(records.length, 1);
+      assert.equal(records[0].verification, null);
+      return {
+        run_id: run.id,
+        adapter_calls: adapterState.calls,
+        decisions: decisions.map((d) => d.action),
+        failed_checks: handoff.acceptance_evidence
+          .filter((ev) => ev.status === 'failed')
+          .map((ev) => ev.check_id),
+      };
+    },
+  );
+} finally {
+  failing.cleanup();
+}
+
+let verifierCalls = 0;
+const unavailable = createHarness((options) => {
+  const raw = JSON.stringify(options);
+  if (raw.includes('Ailora Verifier')) {
+    verifierCalls += 1;
+    return textResponse('this is not a json verdict');
+  }
+  throw new Error('unexpected model call outside verifier');
+});
+try {
+  const adapterState = { calls: 0 };
+  const registry = new WorkerRegistry();
+  registry.register(makeMarkdownAdapter(adapterState));
+  const records = [];
+  const worker = new BuiltInRunWorker(
+    unavailable.db,
+    unavailable.store,
+    unavailable.gateway,
+    undefined,
+    {
+      dataDir: unavailable.dir,
+      workerRegistry: registry,
+      onPresentation: fallbackPresenter(records),
+    },
+  );
+  const run = spawnRun(unavailable.store, {
+    key: 'e2e:verifier-unavailable',
+    title: '深度报告',
+    criteria: ['内容准确'],
+    brief: {
+      deliverable_count: 1,
+      artifact_kind: 'markdown_document',
+      artifact_kinds: ['markdown_document'],
+    },
+  });
+  await worker.drainQueuedRuns(3);
+  await scenario(
+    'verifier unavailable: never auto-passes, tells user, zero verifier bubbles',
+    async () => {
+      assert.equal(run.verification_route, 'check_plus_verifier');
+      assert.equal(adapterState.calls, 1);
+      assert.equal(verifierCalls, 2);
+      const verification = unavailable.db
+        .prepare(
+          'SELECT verdict, reasons_json, verifier_run_id FROM verification_decisions WHERE run_id = ?',
+        )
+        .get(run.id);
+      assert.equal(verification.verdict, 'unavailable');
+      assert.match(verification.reasons_json, /unparseable_verifier_output/);
+      assert.ok(verification.verifier_run_id);
+      assert.equal(unavailable.store.requireRun(verification.verifier_run_id).status, 'failed');
+      const after = unavailable.store.requireRun(run.id);
+      assert.equal(after.acceptance_status, 'failed');
+      const decision = unavailable.db
+        .prepare('SELECT action, safe_summary_key FROM acceptance_decisions WHERE run_id = ?')
+        .get(run.id);
+      assert.equal(decision.action, 'report_verifier_unavailable');
+      assert.equal(decision.safe_summary_key, 'verifier_unavailable');
+      assert.equal(
+        unavailable.db
+          .prepare("SELECT COUNT(*) AS cnt FROM acceptance_decisions WHERE action = 'deliver'")
+          .get().cnt,
+        0,
+      );
+      const handoff = JSON.parse(
+        unavailable.db
+          .prepare('SELECT structured_json FROM run_handoffs WHERE run_id = ?')
+          .get(run.id).structured_json,
+      );
+      assert.equal(handoff.status, 'blocked_needs_user');
+      assert.equal(handoff.failure.failure_class, 'verifier_unavailable');
+      assert.equal(handoff.presentation_context.has_deliverables, false);
+      const messages = unavailable.db
+        .prepare(
+          "SELECT content_json, run_id FROM messages WHERE role = 'ailora' ORDER BY created_at ASC",
+        )
+        .all();
+      assert.ok(messages.length >= 1);
+      const text = messages.map((m) => JSON.parse(m.content_json).text ?? '').join('\n');
+      assert.match(text, /没能完成最后一道核对/);
+      assert.match(text, /再试一次/);
+      assert.ok(!text.includes('Worker raw report'));
+      assert.ok(!text.includes('delivery_group'));
+      const verifierRun = unavailable.store.requireRun(verification.verifier_run_id);
+      const verifierMessages = unavailable.db
+        .prepare('SELECT id FROM messages WHERE run_id = ?')
+        .all(verifierRun.id);
+      const verifierCards = unavailable.db
+        .prepare('SELECT id FROM interaction_cards WHERE run_id = ?')
+        .all(verifierRun.id);
+      assert.equal(verifierMessages.length, 0);
+      assert.equal(verifierCards.length, 0);
+      const nonMainMessages = unavailable.db
+        .prepare(
+          `SELECT m.id FROM messages m JOIN runs r ON r.id = m.run_id
+         WHERE r.agent_role <> 'worker' AND r.agent_role <> 'coordinator'`,
+        )
+        .all();
+      assert.equal(nonMainMessages.length, 0);
+      return {
+        run_id: run.id,
+        verifier_run_id: verifierRun.id,
+        decision: decision.action,
+        user_text: text.slice(0, 120),
+      };
+    },
+  );
+} finally {
+  unavailable.cleanup();
+}
+
+const depth = createHarness(() => textResponse('unused'));
+try {
+  await scenario('depth & role boundaries: depth >2 and invalid spawn edges rejected', async () => {
+    const rootCoord = spawnRun(depth.store, {
+      key: 'e2e:depth-root',
+      title: '协调根任务',
+      agentRole: 'coordinator',
+    });
+    const resolved = resolveRunDispatch(depth.db, {
+      parentRunId: rootCoord.id,
+      childRole: 'worker',
+    });
+    assert.equal(resolved.parentRole, 'coordinator');
+    assert.equal(resolved.childDepth, 2);
+    const depth2 = spawnRun(depth.store, {
+      key: 'e2e:depth-child',
+      title: '深度二 worker',
+      agentRole: 'worker',
+      parentRunId: rootCoord.id,
+    });
+    assert.throws(
+      () => resolveRunDispatch(depth.db, { parentRunId: depth2.id, childRole: 'worker' }),
+      /Subagent dispatch denied/,
+    );
+    assert.throws(
+      () =>
+        spawnRun(depth.store, {
+          key: 'e2e:depth-grandchild',
+          title: '非法深度三',
+          agentRole: 'worker',
+          parentRunId: depth2.id,
+        }),
+      /Subagent dispatch denied|ERR_FORBIDDEN|ERR_VALIDATION/,
+    );
+    assert.throws(
+      () =>
+        assertSubagentDispatchAllowed({
+          parent_role: 'coordinator',
+          parent_depth: 2,
+          child_role: 'worker',
+        }),
+      /Subagent dispatch denied/,
+    );
+    assert.throws(
+      () =>
+        resolveRunDispatch(depth.db, {
+          parentRunId: depth2.id,
+          childRole: 'verifier',
+        }),
+      /Subagent dispatch denied/,
+    );
+    assert.throws(
+      () =>
+        resolveRunDispatch(depth.db, {
+          parentRunId: rootCoord.id,
+          childRole: 'coordinator',
+        }),
+      /Subagent dispatch denied/,
+    );
+    const maxDepth = depth.db
+      .prepare(
+        `WITH RECURSIVE run_tree(id, depth) AS (
+           SELECT id, 1 FROM runs WHERE parent_run_id IS NULL
+           UNION ALL
+           SELECT r.id, t.depth + 1 FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
+         )
+         SELECT COALESCE(MAX(depth), 0) AS max_depth FROM run_tree`,
+      )
+      .get().max_depth;
+    assert.ok(maxDepth <= 2);
+    assert.equal(
+      depth.db.prepare('SELECT COUNT(*) AS cnt FROM runs WHERE agent_role = ?').get('verifier').cnt,
+      0,
+    );
+    return {
+      root_id: rootCoord.id,
+      depth2_id: depth2.id,
+      max_depth_observed: maxDepth,
+    };
+  });
+} finally {
+  depth.cleanup();
+}
+
+const failed = checks.filter((c) => c.status !== 'passed');
+const summary = {
+  generated_at: new Date().toISOString(),
+  mode: 'deterministic-phase2-runtime-e2e',
+  mapping_version: '2026-12-16.v1',
+  passed: checks.length - failed.length,
+  failed: failed.length,
+  checks,
+};
+process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
+if (failed.length > 0) {
+  process.exitCode = 1;
+}

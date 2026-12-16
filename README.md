@@ -75,10 +75,11 @@ pnpm install
 pnpm build          # 构建全部 workspace
 pnpm typecheck      # TypeScript 严格检查
 pnpm lint           # ESLint + Prettier
-pnpm test           # Vitest（server 27 suites / 256 tests + web 3 suites / 40 tests + protocol 19 tests + packages/broker）
+pnpm test           # Vitest（server 27 suites / 270 tests + web 3 suites / 40 tests + protocol 19 tests + packages/broker）
 pnpm eval           # Promptfoo 18 项离线运行时契约门禁
 pnpm run verify     # 公开仓脱敏、分层边界与地基规格
 pnpm e2e:smoke      # Playwright 13 场景实机验收 S01–S13（含 390×844 移动端）
+pnpm e2e:phase2     # ADR-0040/0041/0042 确定性运行时四不变量门禁（需先 pnpm build）
 pnpm e2e:agent      # 真实模型连续验收 A01–A17（密钥仅放 gitignored .env.e2e-agent）
 ```
 
@@ -86,7 +87,7 @@ pnpm e2e:agent      # 真实模型连续验收 A01–A17（密钥仅放 gitignor
 
 - **产品展示页**：[`docs/ailora-landing.html`](docs/ailora-landing.html)（含亮暗纸墨徽标切换与四端简介）
 - **历史交互原型**：[`docs/prototype/ailora-ui-v4-preview.html`](docs/prototype/ailora-ui-v4-preview.html)（早期四端/四主题预览；文案以 [`docs/06-ui-ux-spec.md`](docs/06-ui-ux-spec.md) 为准）
-- **工程宪法与设计系统**：[`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/README.md`](docs/README.md)（架构文档 `01`–`18`、迁移 `0001`–`0014`、Schema 与 ADR `0001`–`0039`）
+- **工程宪法与设计系统**：[`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/README.md`](docs/README.md)（架构文档 `01`–`18`、迁移 `0001`–`0017`、Schema 与 ADR `0001`–`0042`）
 
 ## 参与贡献与许可
 

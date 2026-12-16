@@ -754,9 +754,31 @@ describe('@ailora/protocol ADR-0041/0042 verification contracts', () => {
       deliverable_count: 1,
       artifact_kind: 'json_data',
       artifact_kinds: ['json_data'],
-      check_criteria: CHECK_IDS_BY_FAMILY.data_result.map((check_id) => ({ check_id })),
+      check_criteria: [
+        { check_id: 'data.parse_ok' },
+        {
+          check_id: 'data.schema_valid',
+          params: { schema: { type: 'object', required: ['name'] } },
+        },
+        {
+          check_id: 'data.required_fields_types',
+          params: { required_fields: ['name'] },
+        },
+        {
+          check_id: 'data.value_ranges_constraints',
+          params: { value_ranges: { age: { min: 0, max: 120 } } },
+        },
+      ],
     });
     expect(simpleJson.route).toBe('check_only');
+    const missingParamsJson = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'json_data',
+      artifact_kinds: ['json_data'],
+      check_criteria: [{ check_id: 'data.schema_valid' }],
+    });
+    expect(missingParamsJson.route).toBe('check_plus_verifier');
+    expect(missingParamsJson.matched_rule_id).toBe('R-COMPLEX-FC-01');
 
     const semantic = deriveRouteDecision({
       deliverable_count: 1,

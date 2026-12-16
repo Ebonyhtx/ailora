@@ -888,7 +888,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     delegate_worker: tool({
       description:
-        'Hand off one self-contained Task: writing documents, building an explicitly requested app, research, code changes, or any multi-step work that needs files, commands, or browsing. One call creates one Task; for two or more separate apps either pass `project_apps[]` (each entry fans out an independent durable app Task with its own workspace, deliverable_key, verification and delivery) or call this tool once per app. Never pack multiple apps into one goal or merge multiple apps into one HTML file. Use the default `agent_role: "worker"` for normal tasks; use `coordinator` only for large multi-step/parallel work and `verifier` only for read-only semantic verification. The brief must stand alone because the Task does not inherit this conversation. `acceptance_criteria` are checks only — never ask the worker to add word counts, self-scores, or process notes to the deliverable. Never claim work was done unless this tool was actually called.',
+        'Hand off one self-contained Task: writing documents, building an explicitly requested app, research, code changes, or any multi-step work that needs files, commands, or browsing. One call creates one Task; for two or more separate apps either pass `project_apps[]` (each entry fans out an independent durable app Task with its own workspace, deliverable_key, verification and delivery) or call this tool once per app. Never pack multiple apps into one goal or merge multiple apps into one HTML file. Use the default `agent_role: "worker"` for normal tasks; use `coordinator` only for large multi-step/parallel work. Never dispatch a standalone `verifier`: the acceptance pipeline spawns bounded read-only verifiers automatically against a task manifest. The brief must stand alone because the Task does not inherit this conversation. `acceptance_criteria` are checks only — never ask the worker to add word counts, self-scores, or process notes to the deliverable. Never claim work was done unless this tool was actually called.',
       inputSchema: DelegateWorkerInputSchema,
       execute: async (input) => {
         const nowIso = new Date().toISOString();
@@ -948,6 +948,14 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             return { ok: false, error_code: err.code, error: err.message };
           }
           throw err;
+        }
+        if (agentRole === 'verifier' && !parentRunId) {
+          return {
+            ok: false,
+            error_code: 'ERR_VALIDATION',
+            error:
+              'Verifier runs are dispatched automatically by the acceptance pipeline against a subject task manifest; main cannot dispatch a standalone verifier.',
+          };
         }
 
         const spawnOne = (params: {
@@ -1522,7 +1530,9 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         let target: RunRow | undefined;
         if (run_id) {
           target = ctx.db
-            .prepare('SELECT * FROM runs WHERE id = ? AND thread_id = ?')
+            .prepare(
+              "SELECT * FROM runs WHERE id = ? AND thread_id = ? AND COALESCE(agent_role, 'worker') <> 'verifier'",
+            )
             .get(run_id, ctx.threadId) as RunRow | undefined;
           if (!target) {
             return {
@@ -1535,6 +1545,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             .prepare(
               `SELECT * FROM runs
                WHERE thread_id = ? AND parent_run_id IS NULL
+                 AND COALESCE(agent_role, 'worker') <> 'verifier'
                  AND status IN ('queued', 'running', 'awaiting_approval', 'paused')
                ORDER BY updated_at DESC LIMIT 10`,
             )
@@ -1733,14 +1744,16 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                 .prepare(
                   `SELECT id, title, status, worker_adapter, worker_id, worker_label, worker_role,
                           plan_version, acceptance_status, summary_md, updated_at
-                   FROM runs WHERE id = ? AND thread_id = ?`,
+                   FROM runs WHERE id = ? AND thread_id = ?
+                     AND COALESCE(agent_role, 'worker') <> 'verifier'`,
                 )
                 .all(run_id, ctx.threadId)
             : ctx.db
                 .prepare(
                   `SELECT id, title, status, worker_adapter, worker_id, worker_label, worker_role,
                           plan_version, acceptance_status, summary_md, updated_at
-                   FROM runs WHERE thread_id = ? ORDER BY updated_at DESC LIMIT 12`,
+                   FROM runs WHERE thread_id = ? AND COALESCE(agent_role, 'worker') <> 'verifier'
+                   ORDER BY updated_at DESC LIMIT 12`,
                 )
                 .all(ctx.threadId);
           const visibleRunId = run_id && runs.length > 0 ? run_id : undefined;

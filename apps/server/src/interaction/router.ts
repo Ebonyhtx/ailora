@@ -404,6 +404,7 @@ export class DualModeTurnRouter {
       .prepare(
         `SELECT id, title, status FROM runs
          WHERE thread_id = ? AND parent_run_id IS NULL
+           AND COALESCE(agent_role, 'worker') <> 'verifier'
            AND status IN ('queued', 'running', 'awaiting_approval', 'paused')
          ORDER BY updated_at DESC LIMIT 6`,
       )

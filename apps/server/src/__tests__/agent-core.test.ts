@@ -373,13 +373,17 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         { goal: '只读核实交付物是否满足约定', agent_role: 'verifier' },
         { toolCallId: 'tc_role_verifier', messages: [] },
       );
-      expect(verifier.ok).toBe(true);
-      expect(verifier.agent_role).toBe('verifier');
-      const row = ctx.db
-        .prepare('SELECT agent_role, parent_run_id FROM runs WHERE id = ?')
-        .get(verifier.run_id!) as { agent_role: string; parent_run_id: string | null };
-      expect(row.agent_role).toBe('verifier');
-      expect(row.parent_run_id).toBeNull();
+      // Standalone verifier tool dispatch is rejected: verifier runs are created by the
+      // acceptance pipeline against a subject run/manifest, never as orphan root tasks.
+      expect(verifier.ok).toBe(false);
+      expect(verifier.error_code).toBe('ERR_VALIDATION');
+      expect(verifier.run_id).toBeUndefined();
+      const runCount = (
+        ctx.db.prepare("SELECT COUNT(*) AS cnt FROM runs WHERE agent_role = 'verifier'").get() as {
+          cnt: number;
+        }
+      ).cnt;
+      expect(runCount).toBe(0);
     } finally {
       ctx.cleanup();
     }
@@ -1566,6 +1570,54 @@ describe('Interaction prompt cache stability across steward memory updates', () 
       expect(refreshed.promptParts.dynamicSuffix).not.toContain('<memory_update');
       expect(refreshed.promptParts.immutablePrefix).toContain('长记忆条目 35');
       expect(refreshed.promptParts.immutablePrefix).toContain('长记忆条目 0');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('hides verifier subagent runs from run detail and excludes them from parent run payloads', async () => {
+    const ctx = createAgentTestCtx({ streams: [] });
+    try {
+      const store = new RunStore(ctx.db);
+      const headers = await getAuthHeaders(ctx.app);
+      const parent = store.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'agent-core-verifier-parent',
+        trace_id: 'tr_agent_core_verifier_parent',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '协调父任务',
+        intent: '协调父任务',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 4, max_cost_usd: 1.0, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+        agent_role: 'coordinator',
+      }).run;
+      const verifier = store.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'agent-core-verifier-child',
+        trace_id: 'tr_agent_core_verifier_parent',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '隐藏核验子任务',
+        intent: '隐藏核验子任务',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 4, max_cost_usd: 0.25, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+        parent_run_id: parent.id,
+        agent_role: 'verifier',
+      }).run;
+      const hiddenRes = await ctx.app.request(`/api/runs/${verifier.id}`, { headers });
+      expect(hiddenRes.status).toBe(404);
+      const parentRes = await ctx.app.request(`/api/runs/${parent.id}`, { headers });
+      expect(parentRes.status).toBe(200);
+      const parentText = await parentRes.text();
+      expect(parentText).not.toContain(verifier.id);
+      expect(parentText).not.toContain('隐藏核验子任务');
     } finally {
       ctx.cleanup();
     }

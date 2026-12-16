@@ -143,7 +143,7 @@ export const DelegateDeliverableSchema = z
       .max(64)
       .optional()
       .describe(
-        'ADR-0042 declared artifact kind (e.g. static_html, markdown_document, plain_text_document, json_data, csv_data, code_patch). Leave undeclared when unsure; unknown/missing kinds fail closed to verification.',
+        'ADR-0042 declared artifact kind (static_html, markdown_document, plain_text_document, json_data, csv_data, code_patch). Use code_patch ONLY for a unified diff/patch file (.patch/.diff); source-code files such as .js/.mjs/.ts/.py use plain_text_document, README/docs use markdown_document, apps use static_html. Leave undeclared when unsure; unknown/missing kinds fail closed to verification.',
       ),
   })
   .strict();
@@ -192,7 +192,7 @@ export const DelegateWorkerInputSchema = z
       .max(64)
       .optional()
       .describe(
-        'Declared ADR-0042 artifact kind for a single-deliverable brief (static_html, markdown_document, plain_text_document, json_data, csv_data, code_patch). Required to prove check_only; never invent a kind you cannot prove.',
+        'Declared ADR-0042 artifact kind for a single-deliverable brief (static_html, markdown_document, plain_text_document, json_data, csv_data, code_patch). code_patch is ONLY for unified diff/patch files; source-code files (.js/.mjs/.ts/.py/etc.) are plain_text_document. Required to prove check_only; never invent a kind you cannot prove.',
       ),
     artifact_kinds: z
       .array(z.string().max(64))

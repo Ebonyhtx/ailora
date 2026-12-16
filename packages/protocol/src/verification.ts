@@ -146,6 +146,122 @@ export function allowedCheckIdsForArtifactKind(kind: string): readonly Determini
 export const CheckStatusSchema = z.enum(['passed', 'failed', 'unavailable', 'not_applicable']);
 export type CheckStatus = z.infer<typeof CheckStatusSchema>;
 
+const CHECK_PARAM_FIELD_TYPES = new Set([
+  'string',
+  'number',
+  'integer',
+  'boolean',
+  'array',
+  'object',
+  'null',
+]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Validates the closed parameter contract for deterministic checks whose predicate cannot be
+ * decided without concrete params. Returns a human-readable reason or null when valid.
+ */
+export function validateCheckCriterionParams(checkId: string, params: unknown): string | null {
+  if (params !== undefined && !isPlainObject(params)) {
+    return `${checkId} params must be a plain object`;
+  }
+  const obj = (params ?? {}) as Record<string, unknown>;
+  if (checkId === 'data.schema_valid') {
+    const schema = obj['schema'];
+    if (!isPlainObject(schema) || Object.keys(schema).length === 0) {
+      return 'data.schema_valid requires non-empty object params.schema';
+    }
+    return null;
+  }
+  if (checkId === 'data.required_fields_types') {
+    const requiredRaw = obj['required_fields'] ?? obj['required'];
+    const required =
+      Array.isArray(requiredRaw) &&
+      requiredRaw.every((item) => typeof item === 'string' && item.trim())
+        ? requiredRaw
+        : [];
+    const fields = obj['fields'];
+    if (fields !== undefined) {
+      if (!isPlainObject(fields) || Object.keys(fields).length === 0) {
+        return 'data.required_fields_types params.fields must be a non-empty object';
+      }
+      for (const [field, spec] of Object.entries(fields)) {
+        if (!field.trim()) return 'data.required_fields_types field name must be non-empty';
+        const type =
+          typeof spec === 'string'
+            ? spec
+            : isPlainObject(spec) && typeof spec['type'] === 'string'
+              ? spec['type']
+              : '';
+        if (!CHECK_PARAM_FIELD_TYPES.has(type)) {
+          return `data.required_fields_types field "${field}" has invalid type`;
+        }
+      }
+    }
+    const requiredFieldsObj = obj['required_fields'];
+    const hasFieldsObj =
+      isPlainObject(requiredFieldsObj) && Object.keys(requiredFieldsObj).length > 0;
+    if (required.length === 0 && fields === undefined && !hasFieldsObj) {
+      return 'data.required_fields_types requires required_fields or fields';
+    }
+    return null;
+  }
+  if (checkId === 'data.value_ranges_constraints') {
+    let count = 0;
+    const rawRanges = obj['value_ranges'] ?? obj['ranges'];
+    if (rawRanges !== undefined) {
+      if (!isPlainObject(rawRanges) || Object.keys(rawRanges).length === 0) {
+        return 'data.value_ranges_constraints value_ranges must be a non-empty object';
+      }
+      for (const [field, spec] of Object.entries(rawRanges)) {
+        if (!field.trim()) return 'data.value_ranges_constraints field must be non-empty';
+        if (typeof spec === 'number') {
+          if (!Number.isFinite(spec)) return `invalid range for ${field}`;
+        } else if (Array.isArray(spec)) {
+          if (
+            spec.length !== 2 ||
+            !spec.every((bound) => typeof bound === 'number' && Number.isFinite(bound))
+          ) {
+            return `invalid range for ${field}`;
+          }
+        } else if (isPlainObject(spec)) {
+          const bounds = ['min', 'max', 'gt', 'lt', 'gte', 'lte'];
+          if (!bounds.some((key) => typeof spec[key] === 'number' && Number.isFinite(spec[key]))) {
+            return `invalid range for ${field}`;
+          }
+        } else {
+          return `invalid range for ${field}`;
+        }
+        count += 1;
+      }
+    }
+    const constraints = obj['constraints'];
+    if (constraints !== undefined) {
+      if (!Array.isArray(constraints) || constraints.length === 0) {
+        return 'data.value_ranges_constraints constraints must be a non-empty array';
+      }
+      for (const item of constraints) {
+        if (!isPlainObject(item) || typeof item['field'] !== 'string' || !item['field'].trim()) {
+          return 'data.value_ranges_constraints constraint requires field';
+        }
+        const bounds = ['min', 'max', 'gt', 'lt', 'gte', 'lte'];
+        if (!bounds.some((key) => typeof item[key] === 'number' && Number.isFinite(item[key]))) {
+          return `invalid range for ${String(item['field'])}`;
+        }
+        count += 1;
+      }
+    }
+    if (count === 0) {
+      return 'data.value_ranges_constraints requires value_ranges or constraints';
+    }
+    return null;
+  }
+  return null;
+}
+
 export const CheckCriterionSchema = z
   .object({
     check_id: z
@@ -157,7 +273,17 @@ export const CheckCriterionSchema = z
       }),
     params: z.record(z.string(), z.unknown()).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((value, ctx) => {
+    const paramError = validateCheckCriterionParams(value.check_id, value.params);
+    if (paramError) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['params'],
+        message: paramError,
+      });
+    }
+  });
 export type CheckCriterion = z.infer<typeof CheckCriterionSchema>;
 
 export const RouteBriefFlagsSchema = z
@@ -262,7 +388,8 @@ function validateStructuredCriteria(
       !checkId ||
       !isKnownCheckId(checkId) ||
       (params !== undefined &&
-        (params === null || typeof params !== 'object' || Array.isArray(params)))
+        (params === null || typeof params !== 'object' || Array.isArray(params))) ||
+      validateCheckCriterionParams(checkId, params) !== null
     ) {
       invalid = true;
       continue;

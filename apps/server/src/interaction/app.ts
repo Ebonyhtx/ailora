@@ -266,7 +266,7 @@ function loadGoalActivity(db: DatabaseSync, goal: GoalRouteRow, limit = 20): Goa
        FROM runs
        LEFT JOIN routines ON routines.id = runs.routine_id
        LEFT JOIN run_handoffs rh ON rh.run_id = runs.id
-       WHERE runs.goal_id = ?
+       WHERE runs.goal_id = ? AND COALESCE(runs.agent_role, 'worker') <> 'verifier'
        ORDER BY runs.created_at DESC
        LIMIT ?`,
     )
@@ -299,6 +299,7 @@ function loadGoalActivity(db: DatabaseSync, goal: GoalRouteRow, limit = 20): Goa
        FROM library_items li
        JOIN runs r ON r.id = li.source_run_id
        WHERE r.goal_id = ? AND li.deleted_at IS NULL
+         AND COALESCE(r.agent_role, 'worker') <> 'verifier'
        ORDER BY li.created_at DESC
        LIMIT ?`,
     )
@@ -316,6 +317,7 @@ function loadGoalActivity(db: DatabaseSync, goal: GoalRouteRow, limit = 20): Goa
        FROM boards b
        JOIN runs r ON r.id = b.source_run_id
        WHERE r.goal_id = ? AND b.deleted_at IS NULL
+         AND COALESCE(r.agent_role, 'worker') <> 'verifier'
        ORDER BY b.updated_at DESC
        LIMIT ?`,
     )
@@ -2060,7 +2062,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       const row = deps.db
         .prepare(
           `SELECT id, title, status, worker_label, worker_adapter, summary_md, thread_id
-           FROM runs WHERE id = ?`,
+           FROM runs WHERE id = ? AND COALESCE(agent_role, 'worker') <> 'verifier'`,
         )
         .get(runId) as Record<string, unknown> | undefined;
       if (!row) return null;
@@ -3178,6 +3180,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
   app.get('/api/runs/:id', (c) => {
     const run = deps.runStore.requireRun(c.req.param('id'));
+    if (run.agent_role === 'verifier') {
+      throw new AiloraError('ERR_NOT_FOUND', `Run "${run.id}" not found`);
+    }
     const dedupeRunSteps = (rows: unknown[]): unknown[] => {
       const chosen = new Map<string, Record<string, unknown>>();
       for (const raw of rows) {
@@ -6447,7 +6452,8 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       .prepare(
         `SELECT id, title, status, summary_md, idempotency_key, created_at, updated_at
          FROM runs
-         WHERE routine_id = ? OR idempotency_key LIKE ?
+         WHERE (routine_id = ? OR idempotency_key LIKE ?)
+           AND COALESCE(agent_role, 'worker') <> 'verifier'
          ORDER BY created_at DESC
          LIMIT 25`,
       )

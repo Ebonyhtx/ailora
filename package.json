@@ -32,7 +32,8 @@
     "e2e:live": "node scripts/e2e-live.mjs --mode=live",
     "e2e:smoke": "node scripts/e2e-live.mjs --mode=smoke",
     "e2e:agent": "node scripts/e2e-agent.mjs",
-    "eval": "pnpm build && npx -y promptfoo@latest eval -c evals/promptfooconfig.yaml"
+    "eval": "pnpm build && npx -y promptfoo@latest eval -c evals/promptfooconfig.yaml",
+    "e2e:phase2": "node scripts/e2e-phase2-invariants.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",

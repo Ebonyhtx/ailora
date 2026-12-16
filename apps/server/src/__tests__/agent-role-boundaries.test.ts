@@ -105,7 +105,9 @@ describe('ADR-0040 Phase 1 E2E — coordinator-dispatched verifier and single pr
               const promptText = callPromptText(options);
               if (promptText.includes('Ailora Verifier')) {
                 captured.push({ role: 'verifier', options });
-                return textResponse('pass: 已核对交付物，符合约定。');
+                return textResponse(
+                  '{"verdict":"pass","reasons":["已核对交付物，符合约定"],"required_changes":[]}',
+                );
               }
               if (promptText.includes('Ailora Coordinator')) {
                 captured.push({ role: 'coordinator', options });
@@ -273,7 +275,10 @@ describe('ADR-0040 Phase 1 E2E — coordinator-dispatched verifier and single pr
               if (!isCoordinator && !isVerifier) return textResponse('unexpected role');
               // The failure cases return empty text so the loop fails without producing work.
               if (promptText.includes('root-verifier-empty')) return textResponse('');
-              if (isVerifier) return textResponse('pass: 只读核验未发现问题。');
+              if (isVerifier)
+                return textResponse(
+                  '{"verdict":"pass","reasons":["只读核验未发现问题"],"required_changes":[]}',
+                );
               if (promptText.includes('root-coordinator-empty')) return textResponse('');
               return toolCallResponse(
                 'finish',

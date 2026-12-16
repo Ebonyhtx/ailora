@@ -5,6 +5,7 @@ import {
   WARN_BROWSER_SMOKE_UNAVAILABLE,
   allowedCheckIdsForArtifactKind,
   isKnownCheckId,
+  validateCheckCriterionParams,
   type AcceptanceEvidence,
   type BrowserToolBridge,
   type CheckStatus,
@@ -166,8 +167,15 @@ function parseCriteriaForTarget(
     target.checks ??
     (singleTarget && fallbackCriteria && fallbackCriteria.length > 0 ? fallbackCriteria : []);
   if (raw.length === 0) {
+    // Data schema/field/range predicates are undecidable without explicit brief params; when
+    // no criteria were supplied only the parse check is auto-derived (never a silent pass of a
+    // parameter-dependent predicate).
+    const defaults =
+      target.kind === 'json_data' || target.kind === 'csv_data'
+        ? (['data.parse_ok'] as const)
+        : allowedCheckIdsForArtifactKind(target.kind);
     return {
-      criteria: allowedCheckIdsForArtifactKind(target.kind).map((check_id) => ({ check_id })),
+      criteria: defaults.map((check_id) => ({ check_id })),
       invalid: false,
     };
   }
@@ -186,7 +194,8 @@ function parseCriteriaForTarget(
       !isKnownCheckId(checkId) ||
       (allowed.size > 0 && !allowed.has(checkId)) ||
       (params !== undefined &&
-        (params === null || typeof params !== 'object' || Array.isArray(params)))
+        (params === null || typeof params !== 'object' || Array.isArray(params))) ||
+      validateCheckCriterionParams(checkId, params) !== null
     ) {
       invalid = true;
       continue;
@@ -349,7 +358,7 @@ function typeMatches(value: unknown, expected: string): boolean {
     case 'null':
       return value === null;
     default:
-      return value !== undefined;
+      return false;
   }
 }
 
@@ -359,8 +368,15 @@ function validateJsonSchema(
   path = '$',
   errors: string[] = [],
 ): string[] {
-  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return errors;
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
+    errors.push(`${path}: schema must be a non-empty JSON object`);
+    return errors;
+  }
   const s = schema as Record<string, unknown>;
+  if (Object.keys(s).length === 0) {
+    errors.push(`${path}: schema must be a non-empty JSON object`);
+    return errors;
+  }
   const type = typeof s['type'] === 'string' ? s['type'] : undefined;
   if (type && !typeMatches(value, type)) {
     errors.push(`${path}: expected ${type}`);
@@ -428,28 +444,42 @@ function checkRequiredFieldsAndTypes(
     : Array.isArray(params?.['required'])
       ? (params!['required'] as unknown[]).map(String)
       : [];
+  const rawFields = params?.['fields'];
+  const rawRequiredFields = params?.['required_fields'];
   const fieldsObj =
-    params?.['fields'] && typeof params['fields'] === 'object' && !Array.isArray(params['fields'])
-      ? (params['fields'] as Record<string, unknown>)
-      : params?.['required_fields'] &&
-          typeof params['required_fields'] === 'object' &&
-          !Array.isArray(params['required_fields'])
-        ? (params['required_fields'] as Record<string, unknown>)
+    rawFields && typeof rawFields === 'object' && !Array.isArray(rawFields)
+      ? (rawFields as Record<string, unknown>)
+      : rawRequiredFields &&
+          typeof rawRequiredFields === 'object' &&
+          !Array.isArray(rawRequiredFields)
+        ? (rawRequiredFields as Record<string, unknown>)
         : {};
-  const fieldTypes: Array<[string, string]> = [
-    ...Object.entries(fieldsObj).map(([field, spec]) => {
-      if (typeof spec === 'string') return [field, spec] as [string, string];
-      if (
-        spec &&
-        typeof spec === 'object' &&
-        typeof (spec as Record<string, unknown>)['type'] === 'string'
-      ) {
-        return [field, String((spec as Record<string, unknown>)['type'])] as [string, string];
+  if (required.length === 0 && Object.keys(fieldsObj).length === 0) {
+    return ['required_fields_constraint_missing'];
+  }
+  const fieldTypes: Array<[string, string]> = [];
+  for (const [field, spec] of Object.entries(fieldsObj)) {
+    if (typeof spec === 'string') {
+      if (!['string', 'number', 'integer', 'boolean', 'array', 'object', 'null'].includes(spec)) {
+        return [`invalid_field_type:${field}`];
       }
-      return [field, ''] as [string, string];
-    }),
-    ...required.map((field) => [field, ''] as [string, string]),
-  ];
+      fieldTypes.push([field, spec]);
+    } else if (
+      spec &&
+      typeof spec === 'object' &&
+      !Array.isArray(spec) &&
+      typeof (spec as Record<string, unknown>)['type'] === 'string'
+    ) {
+      const type = String((spec as Record<string, unknown>)['type']);
+      if (!['string', 'number', 'integer', 'boolean', 'array', 'object', 'null'].includes(type)) {
+        return [`invalid_field_type:${field}`];
+      }
+      fieldTypes.push([field, type]);
+    } else {
+      return [`invalid_fields_constraint:${field}`];
+    }
+  }
+  for (const field of required) fieldTypes.push([field, '']);
   const seen = new Set<string>();
   for (const [field, type] of fieldTypes) {
     const marker = `${field}:${type}`;
@@ -491,25 +521,57 @@ function checkValueRanges(
   const errors: string[] = [];
   const constraints: Array<Record<string, unknown>> = [];
   const rawRanges = params?.['value_ranges'] ?? params?.['ranges'];
-  if (rawRanges && typeof rawRanges === 'object' && !Array.isArray(rawRanges)) {
+  if (rawRanges !== undefined) {
+    if (!rawRanges || typeof rawRanges !== 'object' || Array.isArray(rawRanges)) {
+      return ['invalid_value_range_constraint'];
+    }
     for (const [field, spec] of Object.entries(rawRanges as Record<string, unknown>)) {
-      if (typeof spec === 'number') {
+      if (!field.trim()) return ['invalid_value_range_constraint'];
+      if (typeof spec === 'number' && Number.isFinite(spec)) {
         constraints.push({ field, min: spec, max: spec });
-      } else if (Array.isArray(spec) && spec.length === 2) {
+      } else if (
+        Array.isArray(spec) &&
+        spec.length === 2 &&
+        spec.every((bound) => typeof bound === 'number' && Number.isFinite(bound))
+      ) {
         constraints.push({ field, min: spec[0], max: spec[1] });
-      } else if (spec && typeof spec === 'object') {
+      } else if (
+        spec &&
+        typeof spec === 'object' &&
+        !Array.isArray(spec) &&
+        ['min', 'max', 'gt', 'lt', 'gte', 'lte'].some(
+          (key) =>
+            typeof (spec as Record<string, unknown>)[key] === 'number' &&
+            Number.isFinite((spec as Record<string, unknown>)[key]),
+        )
+      ) {
         constraints.push({ field, ...(spec as Record<string, unknown>) });
+      } else {
+        return [`invalid_value_range_constraint:${field}`];
       }
     }
   }
-  if (Array.isArray(params?.['constraints'])) {
+  if (params?.['constraints'] !== undefined) {
+    if (!Array.isArray(params['constraints']) || params['constraints'].length === 0) {
+      return ['invalid_value_range_constraint'];
+    }
     for (const item of params['constraints']) {
-      if (item && typeof item === 'object' && !Array.isArray(item)) {
-        constraints.push({ ...(item as Record<string, unknown>) });
+      if (
+        !item ||
+        typeof item !== 'object' ||
+        Array.isArray(item) ||
+        typeof (item as Record<string, unknown>)['field'] !== 'string' ||
+        !(item as Record<string, unknown>)['field'] ||
+        !['min', 'max', 'gt', 'lt', 'gte', 'lte'].some(
+          (key) => typeof (item as Record<string, unknown>)[key] === 'number',
+        )
+      ) {
+        return ['invalid_value_range_constraint'];
       }
+      constraints.push({ ...(item as Record<string, unknown>) });
     }
   }
-  if (constraints.length === 0) return errors;
+  if (constraints.length === 0) return ['value_range_constraint_missing'];
   const rows = csvRows ?? (Array.isArray(parsed) ? parsed : [parsed]);
   for (const constraint of constraints) {
     const field = typeof constraint['field'] === 'string' ? constraint['field'] : '';
@@ -934,10 +996,17 @@ export async function runDeterministicAcceptance(
             );
           } else if (checkId === 'data.schema_valid') {
             const schema = params?.['schema'];
-            if (schema === undefined) {
+            if (
+              schema === undefined ||
+              schema === null ||
+              typeof schema !== 'object' ||
+              Array.isArray(schema) ||
+              Object.keys(schema as Record<string, unknown>).length === 0
+            ) {
               checks.push(
-                result(checkId, 'deterministic', 'passed', 'no_schema_constraint', {
+                result(checkId, 'deterministic', 'failed', 'schema_constraint_missing', {
                   evidence_ref: evidenceRef,
+                  failure_class: 'deliverable_defect',
                 }),
               );
             } else {

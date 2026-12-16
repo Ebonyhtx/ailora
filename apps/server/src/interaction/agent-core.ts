@@ -301,7 +301,8 @@ export function buildLiveWorkspaceSnapshot(db: DatabaseSync): string {
   const activeRuns = db
     .prepare(
       `SELECT id, title, status, worker_adapter FROM runs
-       WHERE status IN ('queued', 'running', 'awaiting_approval', 'paused')
+       WHERE COALESCE(agent_role, 'worker') <> 'verifier'
+         AND status IN ('queued', 'running', 'awaiting_approval', 'paused')
        ORDER BY updated_at DESC LIMIT 8`,
     )
     .all() as Array<{ id: string; title: string; status: string; worker_adapter: string }>;

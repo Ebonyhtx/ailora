@@ -888,7 +888,9 @@ export function createBuiltinWorkerTools(
   };
 
   const escapeUntrustedArtifactMarkup = (text: string): string =>
-    text.replace(/<\s*\/\s*untrusted_artifact/gi, '<\\/untrusted_artifact');
+    text
+      .replace(/<\s*\/\s*untrusted_artifact/gi, '<\\/untrusted_artifact')
+      .replace(/<\s*untrusted_artifact/gi, '&lt;untrusted_artifact');
 
   const wrapUntrustedArtifactText = (text: string, source: string): string => {
     if (spec.agentRole !== 'verifier') return text;
@@ -1169,12 +1171,14 @@ ${escaped}
         );
         return {
           ok: true,
-          path: resolved.relPosix,
+          path: wrapUntrustedArtifactText(resolved.relPosix, 'path'),
           total_lines: allLines.length,
           stats: computeWorkspaceTextStats(rawText),
           content_hash: hash,
           spilled: budgeted.spilled,
-          ...(budgeted.spillRelPath ? { spill_path: budgeted.spillRelPath } : {}),
+          ...(budgeted.spillRelPath
+            ? { spill_path: wrapUntrustedArtifactText(budgeted.spillRelPath, 'spill-path') }
+            : {}),
           ...(verifierClipped ? { verifier_clipped: true } : {}),
           content: wrapUntrustedArtifactText(readText, resolved.relPosix),
         };
@@ -1189,6 +1193,38 @@ ${escaped}
         max_chars: z.number().int().min(200).max(120_000).default(24_000),
       }),
       execute: async ({ item_id, max_chars }) => {
+        if (spec.agentRole === 'verifier') {
+          const packet = spec.metadata?.['verification_packet'];
+          const packetObj =
+            packet && typeof packet === 'object' && !Array.isArray(packet)
+              ? (packet as Record<string, unknown>)
+              : undefined;
+          const artifacts = packetObj ? packetObj['artifacts'] : undefined;
+          const contextIds = packetObj ? packetObj['context_library_item_ids'] : undefined;
+          if (Array.isArray(artifacts) || Array.isArray(contextIds)) {
+            const allowedIds = new Set<string>();
+            if (Array.isArray(artifacts)) {
+              for (const entry of artifacts) {
+                const id =
+                  entry && typeof entry === 'object'
+                    ? (entry as Record<string, unknown>)['library_item_id']
+                    : null;
+                if (typeof id === 'string' && id.length > 0) allowedIds.add(id);
+              }
+            }
+            if (Array.isArray(contextIds)) {
+              for (const id of contextIds) {
+                if (typeof id === 'string' && id.length > 0) allowedIds.add(id);
+              }
+            }
+            if (!allowedIds.has(item_id)) {
+              return {
+                ok: false,
+                error: 'Library item is outside the verification manifest.',
+              };
+            }
+          }
+        }
         const row = ctx.db
           .prepare(
             `SELECT id, title, artifact_kind, mime_type, storage_path, bytes, source_run_id, created_at
@@ -1234,7 +1270,7 @@ ${escaped}
           return {
             ok: true,
             item_id: row.id,
-            title: row.title,
+            title: wrapUntrustedArtifactText(row.title, 'library-title'),
             artifact_kind: row.artifact_kind,
             mime_type: row.mime_type,
             bytes: row.bytes,
@@ -1282,7 +1318,7 @@ ${escaped}
           return {
             ok: true,
             item_id: row.id,
-            title: row.title,
+            title: wrapUntrustedArtifactText(row.title, 'library-title'),
             artifact_kind: row.artifact_kind,
             mime_type: row.mime_type,
             bytes: row.bytes,
@@ -2372,13 +2408,15 @@ ${escaped}
           count: matches.length,
           files:
             spec.agentRole === 'verifier'
-              ? renderedGlobFiles.map(escapeUntrustedArtifactMarkup)
+              ? renderedGlobFiles.map((file) => wrapUntrustedArtifactText(file, 'glob'))
               : renderedGlobFiles,
           ...(spec.agentRole === 'verifier'
             ? { output: wrapUntrustedArtifactText(globText, 'glob') }
             : {}),
           ...(clippedGlob.clipped ? { verifier_clipped: true } : {}),
-          ...(budgeted.spillRelPath ? { spill_path: budgeted.spillRelPath } : {}),
+          ...(budgeted.spillRelPath
+            ? { spill_path: wrapUntrustedArtifactText(budgeted.spillRelPath, 'spill-path') }
+            : {}),
         };
       },
     }),
@@ -2483,7 +2521,9 @@ ${escaped}
               ? wrapUntrustedArtifactText(clippedGrep.text, `grep:${query.slice(0, 80)}`)
               : clippedGrep.text,
           ...(clippedGrep.clipped ? { verifier_clipped: true } : {}),
-          ...(budgeted.spillRelPath ? { spill_path: budgeted.spillRelPath } : {}),
+          ...(budgeted.spillRelPath
+            ? { spill_path: wrapUntrustedArtifactText(budgeted.spillRelPath, 'spill-path') }
+            : {}),
         };
       },
     }),
@@ -3839,28 +3879,31 @@ ${intent}`,
         const deadline = Date.now() + timeout_ms;
         const terminal = new Set(['completed', 'failed', 'cancelled']);
         for (;;) {
-          const children = (
-            ctx.db
-              .prepare(
-                `SELECT id, title, status, summary_md, updated_at FROM runs
-                 WHERE parent_run_id = ? AND COALESCE(agent_role, 'worker') <> 'verifier' ${run_id ? 'AND id = ?' : ''} ORDER BY created_at ASC LIMIT 50`,
-              )
-              .all(...(run_id ? [spec.runId, run_id] : [spec.runId])) as Array<{
-              id: string;
-              title: string;
-              status: string;
-              summary_md: string | null;
-              updated_at: string;
-            }>
-          ).map((row) => ({
-            runId: row.id,
-            title: row.title,
-            status: row.status,
-            summary: (row.summary_md ?? '').slice(0, 1200),
-            updatedAt: row.updated_at,
-            artifacts: [],
-          }));
-          const pending = children.some((c) => !terminal.has(c.status));
+          const rows = ctx.db
+            .prepare(
+              `SELECT id, title, status, summary_md, updated_at, COALESCE(agent_role, 'worker') AS agent_role FROM runs
+               WHERE parent_run_id = ? ${run_id ? 'AND id = ?' : ''} ORDER BY created_at ASC LIMIT 50`,
+            )
+            .all(...(run_id ? [spec.runId, run_id] : [spec.runId])) as Array<{
+            id: string;
+            title: string;
+            status: string;
+            summary_md: string | null;
+            updated_at: string;
+            agent_role: string;
+          }>;
+          const children = rows
+            .filter((row) => row.agent_role !== 'verifier')
+            .map((row) => ({
+              runId: row.id,
+              title: row.title,
+              status: row.status,
+              summary: (row.summary_md ?? '').slice(0, 1200),
+              updatedAt: row.updated_at,
+              artifacts: [],
+            }));
+          // Verifier children are hidden from the list but still gate pending.
+          const pending = rows.some((c) => !terminal.has(c.status));
           if (!pending || Date.now() >= deadline || ctx.abortSignal.aborted) {
             return { ok: true, pending, children };
           }
@@ -4194,15 +4237,31 @@ ${intent}`,
                 artifacts: [],
               }));
           const active = children.filter((c) => activeStatuses.has(c.status));
-          if (active.length > 0) {
+          const activeVerifierChildren = ctx.db
+            .prepare(
+              `SELECT id, title, status FROM runs
+               WHERE parent_run_id = ? AND COALESCE(agent_role, 'worker') = 'verifier'
+                 AND status IN ('queued', 'running', 'awaiting_approval', 'paused')
+               ORDER BY created_at ASC LIMIT 50`,
+            )
+            .all(spec.runId) as Array<{ id: string; title: string; status: string }>;
+          const activeTotal = active.length + activeVerifierChildren.length;
+          if (activeTotal > 0) {
             return {
               ok: false,
-              error: `Cannot finish while ${active.length} child subtask(s) are still active. Call wait_subagent to wait for them (or cancel_subagent for unneeded ones), then finish again.`,
-              active_children: active.map((c) => ({
-                run_id: c.runId,
-                title: c.title,
-                status: c.status,
-              })),
+              error: `Cannot finish while ${activeTotal} child subtask(s) are still active. Call wait_subagent to wait for them (or cancel_subagent for unneeded ones), then finish again.`,
+              active_children: [
+                ...active.map((c) => ({
+                  run_id: c.runId,
+                  title: c.title,
+                  status: c.status,
+                })),
+                ...activeVerifierChildren.map((c) => ({
+                  run_id: c.id,
+                  title: c.title,
+                  status: c.status,
+                })),
+              ],
               children: children.map((c) => ({
                 run_id: c.runId,
                 title: c.title,
@@ -4505,6 +4564,26 @@ ${intent}`,
 
   const role: AgentToolProfile = spec.agentRole ?? 'worker';
   const allowedToolNames = new Set(toolsForProfileNames(role));
+  // Side-effecting tools that do not own an explicit idempotency_key cache still bind to the
+  // per-session repair ordinal slots so an approval resume/replay cannot repeat their effects.
+  const repairReplayToolNames = new Set([
+    'save_skill',
+    'git',
+    'workspace_checkpoint',
+    'workspace_restore',
+    'shell_job_start',
+    'shell_job_poll',
+    'shell_job_write',
+    'shell_job_kill',
+    'package_install',
+    'run_tests',
+    'run_build',
+    'browser',
+    'steer_subagent',
+    'cancel_subagent',
+    'update_plan',
+    'finish',
+  ]);
   const guarded: Record<string, unknown> = {};
   for (const [name, entry] of Object.entries(tools)) {
     // ADR-0040 structural profile boundary: tools outside the role profile are neither
@@ -4550,6 +4629,20 @@ ${intent}`,
               error: skillDenied,
             };
           }
+        }
+        if (role !== 'verifier' && repairIdempotencyKey && repairReplayToolNames.has(name)) {
+          const idemKey = toolIdemKey(name, undefined, {});
+          const replayed = cachedIdempotentResult(idemKey);
+          if (replayed) return replayed;
+          const result = await originalExecute(...args);
+          if (
+            result &&
+            typeof result === 'object' &&
+            (result as Record<string, unknown>)['ok'] !== false
+          ) {
+            rememberIdempotentResult(idemKey, name, result as Record<string, unknown>);
+          }
+          return result;
         }
         return originalExecute(...args);
       },

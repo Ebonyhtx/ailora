@@ -803,19 +803,26 @@ export class ModelGateway {
     return cursor;
   }
 
-  private getRunTreeCostUsd(rootRunId: string): number {
-    const row = this.options.db
+  private getRepairWindowCostUsd(rootRunId: string, excludedRunIds: readonly string[]): number {
+    const excluded = new Set(excludedRunIds);
+    const rows = this.options.db
       .prepare(
         `WITH RECURSIVE run_tree(id) AS (
            SELECT ?
            UNION ALL
            SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
          )
-         SELECT COALESCE(SUM(cost_usd), 0) AS cost FROM model_usage
-         WHERE run_id IN (SELECT id FROM run_tree)`,
+         SELECT run_id, COALESCE(SUM(cost_usd), 0) AS cost FROM model_usage
+         WHERE run_id IN (SELECT id FROM run_tree)
+         GROUP BY run_id`,
       )
-      .get(rootRunId) as { cost: number } | undefined;
-    return typeof row?.cost === 'number' && Number.isFinite(row.cost) ? row.cost : 0;
+      .all(rootRunId) as Array<{ run_id: string; cost: number }>;
+    let total = 0;
+    for (const row of rows) {
+      if (excluded.has(row.run_id)) continue;
+      if (typeof row.cost === 'number' && Number.isFinite(row.cost)) total += row.cost;
+    }
+    return total;
   }
 
   private readRepairCostGuard(runId: string | undefined): {
@@ -838,15 +845,19 @@ export class ModelGateway {
         const guard = JSON.parse(guardRow.value_json) as {
           baseline_run_cost_usd?: unknown;
           remaining_usd?: unknown;
+          excluded_run_ids?: unknown;
         };
         const baselineRunCostUsd =
           typeof guard.baseline_run_cost_usd === 'number' ? guard.baseline_run_cost_usd : 0;
         const remainingUsd = typeof guard.remaining_usd === 'number' ? guard.remaining_usd : 0;
+        const excludedRunIds = Array.isArray(guard.excluded_run_ids)
+          ? guard.excluded_run_ids.filter((id): id is string => typeof id === 'string')
+          : [];
         return {
           runId: guardRunId,
           baselineRunCostUsd,
           remainingUsd,
-          treeCostUsd: this.getRunTreeCostUsd(guardRunId),
+          treeCostUsd: this.getRepairWindowCostUsd(guardRunId, excludedRunIds),
         };
       } catch {
         // malformed guard never crashes the model call; normal run budget still applies

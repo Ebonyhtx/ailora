@@ -46,6 +46,7 @@ import type { RunRow, RunStore } from './checkpointer.js';
 import {
   persistApprovalBlockedHandoff,
   presentSopOutcome,
+  recordToolDispatchedVerifierDecision,
   runAcceptancePipeline,
   type AcceptancePresentationCallback,
 } from './acceptance-pipeline.js';
@@ -1114,7 +1115,25 @@ export class BuiltInRunWorker {
       inputRefs: Array.isArray(taskMeta['input_refs'])
         ? taskMeta['input_refs'].map((r) => String(r))
         : [],
-      metadata: taskMeta,
+      metadata: {
+        ...taskMeta,
+        ...(() => {
+          try {
+            const row = this.db
+              .prepare(
+                "SELECT value_json FROM run_context WHERE run_id = ? AND key = 'active_attempt_idempotency_key'",
+              )
+              .get(run.id) as { value_json: string } | undefined;
+            if (!row) return {};
+            const parsed = JSON.parse(row.value_json) as { key?: unknown };
+            return typeof parsed.key === 'string' && parsed.key.trim()
+              ? { repair_idempotency_key: parsed.key.trim() }
+              : {};
+          } catch {
+            return {};
+          }
+        })(),
+      },
     });
     const buildContext = () => ({
       db: this.db,
@@ -1238,12 +1257,14 @@ export class BuiltInRunWorker {
         for (;;) {
           const ids = this.db
             .prepare(
-              `SELECT id FROM runs WHERE parent_run_id = ? AND COALESCE(agent_role, 'worker') <> 'verifier' ORDER BY created_at ASC LIMIT 50`,
+              `SELECT id, status, COALESCE(agent_role, 'worker') AS agent_role FROM runs
+               WHERE parent_run_id = ? ORDER BY created_at ASC LIMIT 50`,
             )
-            .all(input.parentRunId) as Array<{ id: string }>;
+            .all(input.parentRunId) as Array<{ id: string; status: string; agent_role: string }>;
           const wanted = input.runIds && input.runIds.length > 0 ? new Set(input.runIds) : null;
-          children = ids
-            .filter((row) => !wanted || wanted.has(row.id))
+          const selected = ids.filter((row) => !wanted || wanted.has(row.id));
+          children = selected
+            .filter((row) => row.agent_role !== 'verifier')
             .map((row) => summarizeChildTask(this.db, row.id, input.parentRunId))
             .filter((item): item is NonNullable<typeof item> => item !== null)
             .map((item) => ({
@@ -1254,7 +1275,9 @@ export class BuiltInRunWorker {
               updatedAt: item.updatedAt,
               artifacts: item.artifacts,
             }));
-          const pending = children.some((child) => !terminal.has(child.status));
+          // Verifier children stay hidden from the returned child list but are included in the
+          // pending predicate so a coordinator cannot finish before their decision is persisted.
+          const pending = selected.some((row) => !terminal.has(row.status));
           if (!pending || Date.now() >= deadline || abortSignal.aborted) {
             return { children, pending };
           }
@@ -1457,13 +1480,26 @@ export class BuiltInRunWorker {
       const role = normalizeRunAgentRole(activeRun.agent_role);
       if (role === 'verifier') {
         // Verifier runs are bounded read-only subagents; they never enter the user-facing
-        // acceptance/presentation pipeline and never produce user bubbles/cards.
-        if (res.status === 'completed') {
-          persistSummary(res.summary);
+        // acceptance/presentation pipeline and never produce user bubbles/cards. Their verdict
+        // is persisted as a unified VerificationDecision consumed by the dispatcher.
+        const decision = recordToolDispatchedVerifierDecision({
+          db: this.db,
+          verifierRun: activeRun,
+          status:
+            res.status === 'completed'
+              ? 'completed'
+              : res.status === 'cancelled'
+                ? 'cancelled'
+                : 'failed',
+          summary: res.summary ?? '',
+          ...(res.errorCode ? { errorCode: res.errorCode } : {}),
+        });
+        if (res.status === 'completed' && decision.verdict !== 'unavailable') {
+          persistSummary(`verifier_decision:${decision.verdict}`);
           this.store.transitionRun(run.id, 'completed', {
             currentRound: Math.max(1, roundsSeen),
             reason: 'verifier_completed',
-            acceptanceStatus: res.acceptancePassed ? 'passed' : 'failed',
+            acceptanceStatus: decision.verdict === 'pass' ? 'passed' : 'failed',
           });
         } else if (res.status === 'cancelled') {
           this.store.transitionRun(run.id, 'cancelled', {
@@ -1472,7 +1508,9 @@ export class BuiltInRunWorker {
           });
         } else {
           this.store.transitionRun(run.id, 'failed', {
-            reason: res.errorMessage ?? 'verifier_failed',
+            reason:
+              res.errorMessage ??
+              (decision.verdict === 'unavailable' ? 'verifier_unavailable' : 'verifier_failed'),
             acceptanceStatus: 'failed',
           });
         }

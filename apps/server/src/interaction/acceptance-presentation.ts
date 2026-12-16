@@ -119,6 +119,22 @@ function sanitizeSafeNote(raw: string): string | null {
   return cleaned.slice(0, 200);
 }
 
+const INTERNAL_CHECK_TOKEN_RE = /\b(?:web|doc|data)\.[a-z0-9_]+\b/gi;
+const INTERNAL_WARNING_TOKEN_RE = /\bWARN_[A-Z0-9_]+\b/g;
+
+function sanitizeVerificationNote(raw: string): string | null {
+  const base = sanitizeSafeNote(raw);
+  if (!base) return null;
+  const cleaned = base
+    .replace(INTERNAL_CHECK_TOKEN_RE, '核对项')
+    .replace(INTERNAL_WARNING_TOKEN_RE, '提示')
+    .replace(/\bERR_[A-Z0-9_]+\b/g, '错误')
+    .replace(INTERNAL_TITLE_IDENTIFIER_RE, '相关项')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned ? cleaned.slice(0, 240) : null;
+}
+
 export function buildSafePresentationFallback(input: {
   readonly safeSummaryKey: AcceptanceSafeSummaryKey;
   readonly title: string;
@@ -366,10 +382,14 @@ export async function presentMainAcceptance(
     verification: input.verification
       ? {
           verdict: input.verification.verdict,
-          reasons: input.verification.reasons.slice(0, 6).map((r) => r.slice(0, 240)),
+          reasons: input.verification.reasons
+            .slice(0, 6)
+            .map((reason) => sanitizeVerificationNote(reason))
+            .filter((reason): reason is string => Boolean(reason)),
           required_changes: input.verification.required_changes
             .slice(0, 6)
-            .map((r) => r.slice(0, 240)),
+            .map((change) => sanitizeVerificationNote(change))
+            .filter((change): change is string => Boolean(change)),
         }
       : null,
     ...(input.isReminder && input.reminderDetail
