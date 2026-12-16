@@ -137,10 +137,11 @@ interface CheckCriterion {
 4. No external commitment;
 5. Manifest is complete and no required brief field is missing.
 
-Any deviation fails closed: multiple artifacts, free-text/unmapped criteria, non-whitelisted or
-unknown artifact kind, incomplete manifest, or external commitment upgrades to
-`check_plus_verifier` / `external_commitment` (ADR-0041 §3). The server re-derives and validates
-`RouteDecision`; the worker/main cannot declare simplicity in free text.
+Any deviation fails closed: multiple artifacts, semantic/free-text criteria (R-COMPLEX-01),
+non-whitelisted known kinds (R-COMPLEX-02), unknown/undeclared kinds, invalid/missing declared
+`check_id`s or incomplete manifests (R-COMPLEX-FC-01), or external commitment (`external_commitment`)
+upgrades the route (ADR-0041 §3). The server re-derives and validates `RouteDecision`; the
+worker/main cannot declare simplicity in free text.
 
 Route examples frozen as part of the contract (new examples/entries require an ADR amendment plus
 regression tests):
@@ -150,16 +151,19 @@ regression tests):
 | `R-SIMPLE-01` | One `static_html` deliverable; criteria are `web.file_exists_readable`, `web.size_within_limit`, `web.syntax_parse`, `web.static_self_contained_csp`, `web.browser_render_smoke`; no aesthetics/interaction/content semantics | `check_only`: deterministic checks pass → single main presentation turn (30s / 300 tokens), **0 verifier calls** |
 | `R-SIMPLE-01` | One `markdown_document`/`plain_text_document` converted from provided text; criteria are `doc.file_exists`, `doc.non_empty`, `doc.encoding_format_parseable`, `doc.links_reachable` | `check_only`, 0 verifier calls |
 | `R-SIMPLE-01` | One `json_data`/`csv_data` conversion with concrete schema/fields/ranges mapped to `data.parse_ok`, `data.schema_valid`, `data.required_fields_types`, `data.value_ranges_constraints` | `check_only`, 0 verifier calls |
-| `R-COMPLEX-01` | Single `static_html` file with criteria requiring aesthetics, brand tone, accuracy, or usability; interactive to-do app; industry report/creative copy; data analysis with conclusions | `check_plus_verifier`: check → verifier → single main acceptance/presentation turn (60s / 600 tokens) |
-| `R-COMPLEX-02` | Report + chart + summary whose numbers must agree; research requiring external fact verification with citations; multi-file app/code change; dynamic content; known artifact kind not in the `check_only` whitelist | `check_plus_verifier` |
-| `R-COMPLEX-FC-01` | Unknown/undeclared artifact kind; natural-language criterion with no check_id mapping; missing manifest/brief field | `check_plus_verifier` (fail-closed) |
+| `R-COMPLEX-01` | Single `static_html` file with criteria requiring aesthetics, brand tone, accuracy, or usability; interactive to-do app (single HTML artifact); industry report/creative copy; data analysis with conclusions; any natural-language semantic/free-text criterion | `check_plus_verifier`: check → verifier → single main acceptance/presentation turn (60s / 600 tokens) |
+| `R-COMPLEX-02` | Report + chart + summary whose numbers must agree; research requiring external fact verification with citations; multi-file app/code change; dynamic content; known/declared artifact kind not in the `check_only` whitelist (e.g. `code_patch`) | `check_plus_verifier` |
+| `R-COMPLEX-FC-01` | Unknown/undeclared artifact kind; a declared structured check criterion with missing/invalid/unknown `check_id`; missing manifest/brief field | `check_plus_verifier` (fail-closed) |
+| `R-EXT-01` | External send/publish/submit/booking, or deliverable before payment — even one small file | `external_commitment`, never `check_only`; approval remains independent and per-action |
+| `R-NONE-01` | Chat, Q&A, pure reminder, artifact-less lightweight action (even with acceptance text) | `none`, no verifier |
 
 Rule matching precedence is fixed by ADR-0041 §3 (`R-EXT-01` → `R-NONE-01` → `R-SIMPLE-01` →
 `R-COMPLEX-FC-01` → `R-COMPLEX-02` → `R-COMPLEX-01`; first match wins) so `matched_rule_id` is
-unique and deterministic. A known artifact kind that is not in the `check_only` whitelist maps to
-`R-COMPLEX-02`; an unknown/undeclared kind maps to `R-COMPLEX-FC-01`.
-| `R-EXT-01` | External send/publish/submit/booking, or deliverable before payment — even one small file | `external_commitment`, never `check_only`; approval remains independent and per-action |
-| `R-NONE-01` | Chat, Q&A, pure reminder, artifact-less lightweight action (even with acceptance text) | `none`, no verifier |
+unique and deterministic. A known/declared artifact kind that is not in the `check_only` whitelist
+maps to `R-COMPLEX-02`; an unknown/undeclared kind, missing field/manifest, or a declared
+structured criterion with an invalid/missing `check_id` maps to `R-COMPLEX-FC-01`. Natural-language
+semantic/free-text requirements are intentional semantic criteria and map to `R-COMPLEX-01`, not
+`R-COMPLEX-FC-01`.
 
 ### 5. Failure classification and check layer red lines
 

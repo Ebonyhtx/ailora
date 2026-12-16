@@ -232,28 +232,32 @@ the closed mapping table. Neither `main` nor a worker can bypass it with free-te
 | `R-NONE-01` | No deliverable and no external commitment (even if acceptance-criteria text exists) | `none` (no verifier) | Chat, Q&A, pure reminder, artifact-less lightweight action |
 | `R-EXT-01` | Structured `external_commitment=true` | `external_commitment` | Email/message to a client, publishing a page, submitting a form/booking, deliverable before payment; even a single file never enters `check_only` |
 | `R-SIMPLE-01` | Exactly 1 artifact; artifact kind in closed `CHECK_ONLY_ARTIFACT_KINDS`; every acceptance criterion is an allowed structured `check_id` predicate from ADR-0042; no free-text/semantic criterion; no external commitment | `check_only` (no verifier) | One self-contained static HTML page whose criteria are only file-exists, syntax/static CSP passes, renderable — no aesthetics/interaction/content semantics; one provided text converted to Markdown/text checked for existence/non-empty/encoding/links; one CSV→JSON conversion checked for parse/schema/fields/value ranges |
-| `R-COMPLEX-01` | Deliverable exists with a free-text/semantic criterion, open-ended quality requirement, interactive semantics, or user-intent alignment | `check_plus_verifier` | Industry report or creative copy requiring "professional, concise, on-brand"; interactive to-do web app; data analysis with conclusions/recommendations; single file requiring "content accurate / copy appropriate / flow usable" |
-| `R-COMPLEX-02` | Multiple artifacts, cross-artifact consistency, external fact checking, dynamic content, or a **known** artifact kind outside the `check_only` whitelist | `check_plus_verifier` | Report + chart + summary with numbers that must agree; research requiring external fact verification and citations; multi-file app/code changes; known kind such as `interactive_html_app` |
-| `R-COMPLEX-FC-01` | Missing field, **unknown/undeclared** artifact kind, incomplete manifest, or acceptance criteria that cannot all map to closed `check_id`s; cannot prove `R-SIMPLE-01` | `check_plus_verifier` (fail-closed) | New artifact kind not declared in the ADR catalog; natural-language criterion with no check_id mapping; incomplete artifact manifest |
+| `R-COMPLEX-01` | Deliverable exists with a free-text/semantic criterion, open-ended quality requirement, interactive semantics, or user-intent alignment (including natural-language criteria that are intentionally semantic, not malformed structured predicates) | `check_plus_verifier` | Industry report or creative copy requiring "professional, concise, on-brand"; interactive to-do web app (single HTML artifact); data analysis with conclusions/recommendations; single file requiring "content accurate / copy appropriate / flow usable" |
+| `R-COMPLEX-02` | Multiple artifacts, cross-artifact consistency, external fact checking, dynamic content, or a **known/declared** artifact kind outside the `check_only` whitelist | `check_plus_verifier` | Report + chart + summary with numbers that must agree; research requiring external fact verification and citations; multi-file app/code changes; known non-whitelisted kind such as `code_patch` |
+| `R-COMPLEX-FC-01` | Structured brief defect that prevents route proof: missing required field, **unknown/undeclared** artifact kind, incomplete artifact manifest, or a criterion declared as a structured check predicate whose `check_id` is missing/invalid/not in the closed catalog | `check_plus_verifier` (fail-closed) | Artifact kind undeclared in the ADR catalog; a declared structured criterion references an unknown/invalid `check_id`; missing required brief field or incomplete artifact manifest |
 
 Rule evaluation order is fixed so `matched_rule_id` is unique and deterministic (first match wins):
 1. `R-EXT-01` when structured `external_commitment=true`;
 2. `R-NONE-01` when there is no deliverable and no external commitment;
 3. `R-SIMPLE-01` when every simple-deliverable condition holds;
-4. `R-COMPLEX-FC-01` if any required field is missing, the artifact kind is unknown/undeclared, the
-   manifest is incomplete, or any acceptance criterion cannot map to a closed `check_id`;
+4. `R-COMPLEX-FC-01` if any required structured field is missing, the artifact kind is
+   unknown/undeclared, the manifest is incomplete, or a declared structured check criterion has a
+   missing/invalid/unknown `check_id` (structured brief defect);
 5. `R-COMPLEX-02` if there are multiple artifacts, cross-artifact consistency requirements,
-   external fact checking, dynamic content, or a known artifact kind outside the `check_only`
-   whitelist;
-6. `R-COMPLEX-01` otherwise (single artifact with semantic/aesthetic/accuracy/interaction/
-   user-intent criteria).
+   external fact checking, dynamic content, or a known/declared artifact kind outside the
+   `check_only` whitelist;
+6. `R-COMPLEX-01` otherwise (single artifact with free-text/semantic/aesthetic/accuracy/
+   interaction/user-intent criteria; natural-language semantic criteria belong here, not in
+   `R-COMPLEX-FC-01`).
 
 Server validation rules (hard, not prompt conventions):
 
 - `check_only` requires artifact count = 1; every criterion carries an allowed `check_id`
-  structured predicate; any multiple artifacts, free-text/unmapped criterion, artifact kind outside
-  the whitelist, or external commitment upgrades the route to `check_plus_verifier` /
-  `external_commitment`.
+  structured predicate. Any multiple artifacts, semantic/free-text criterion (→ `R-COMPLEX-01`),
+  known/declared artifact kind outside the whitelist (→ `R-COMPLEX-02`), missing field/unknown
+  kind/incomplete manifest/declared structured criterion with invalid or missing `check_id`
+  (→ `R-COMPLEX-FC-01`), or external commitment (→ `R-EXT-01`) upgrades the route to
+  `check_plus_verifier` / `external_commitment`.
 - `main` must fill the structured brief truthfully; the server re-derives and cross-checks the
   route; any mismatch takes the **stricter** side. `external_commitment` is never `check_only`.
 - Boundary decisions are frozen: single file + semantic/aesthetic/accuracy requirement = complex;
@@ -367,16 +371,16 @@ for direct tasks, `coordinator` for its workers) decides; a rejection is not a t
   - **Phase 2:** delete `composeAiloraRunReply` / `composeAiloraSuccessReply` /
     `composeAiloraFailureReply` free-text rewriter paths from the main path and replace with the
     acceptance/presentation flow above.
-  - `composeAiloraFailureReply` is removed; failure voice is generated from the main Agent's
-    decision result.
-  - `sop.reminder.deliver` no longer writes messages directly; it produces an internal
-    reminder candidate/handoff → `main` sole presentation exit. Explicit reminders remain exempt
-    from silence/budget policies, still pass through the main exit and audit/dedupe, and never
-    trigger a verifier.
-  - `containsInternalFailureLeak` is demoted from primary defense to a **last-resort fail-closed
-    guard** on final output only; its vocabulary list is not expanded. A new leak means the
-    upstream handoff/presentation boundary failed: fix the boundary with a regression test. A
-    temporary backstop must record technical debt and a deletion condition.
+  - **(Phase 2)** `composeAiloraFailureReply` is removed; failure voice is generated from the main
+    Agent's decision result.
+  - **(Phase 2)** `sop.reminder.deliver` no longer writes messages directly; it produces an
+    internal reminder candidate/handoff → `main` sole presentation exit. Explicit reminders
+    remain exempt from silence/budget policies, still pass through the main exit and
+    audit/dedupe, and never trigger a verifier.
+  - **(Phase 2)** `containsInternalFailureLeak` is demoted from primary defense to a **last-resort
+    fail-closed guard** on final output only; its vocabulary list is not expanded. A new leak
+    means the upstream handoff/presentation boundary failed: fix the boundary with a regression
+    test. A temporary backstop must record technical debt and a deletion condition.
 
 ### 7. Action receipts and dual-mode streaming for direct turns
 
@@ -570,7 +574,7 @@ non-regression reason.
 | `watch/` (`WatchObserver.inspectAcceptance`) | Retain deterministic acceptance hard gate per ADR-0042: fact-only, report-only; runs before verifier; failures go to decision table | Semantic/LLM quality judgment and patch-style repair logic in check (Phase 2); new checks require ADR-0042 |
 | `main.ts` (`onBeforePostRunReply`) | handoff → deterministic check → `needsVerifier` route → verifier (complex/external) → main acceptance/presentation; reminders via main exit | Direct `composeAiloraRunReply` user-result path (Phase 2) |
 | `orchestrator/built-in-sops.ts` | Worker structured handoff; reminder SOP creates internal candidate/handoff; failure classes route to main | Direct summary posting / direct reminder message posting (Phase 2) |
-| `worker/builtin-tools.ts` / `builtin-agent.ts` | Role profiles `main`/`coordinator`/`worker`/`verifier`; worker loses `spawn_subagent`, memory writes, presentation; verifier read-only; coordinator dispatches worker/verifier | Worker subagent dispatch, worker memory/preference writes (Phase 1); scattered summary sanitize (Phase 4) |
+| `worker/builtin-tools.ts` / `builtin-agent.ts` | Role profiles `main`/`coordinator`/`worker`/`verifier`; worker loses `spawn_subagent`, memory writes, presentation; verifier read-only; coordinator dispatches worker/verifier | Worker subagent dispatch (Phase 1), worker memory/preference writes (Phase 1), worker presentation tool removal (Phase 1), scattered summary sanitize (Phase 4) |
 | `orchestrator/` (run, pool, checkpoint, scheduler) | Depth cap 2; coordinator/verifier roles/lifecycle; server-validated `VerificationRoute`/`RouteDecision`; coordinator acceptance flow; state persistence/recovery scan; retry/cost counters; billing pause/resume; visible progress events | Unbounded subagent dispatch (Phase 1); vague runtime defaults and worker self-declared routing (Phase 2); visible progress events (Phase 5) |
 | `steward/` / Attention / WATCH | Remain system maintenance: write state/candidates/audit only; no direct user messages; no commanding subagents; read-only observation without user copy | Any steward/worker direct-write user message path (Phase 1 structural, Phase 2 SOP reminder migration); semantic/repair logic in WATCH (Phase 2) |
 | DB/schema | Add/extend `subagent_handoffs` (or extend `run_handoffs`), `verification_decisions`, `action_receipts`, route/recovery state fields; forward migration ADR | Free-text handoff as sole source of truth; old behavior dual-write/fallback (Phase 2/3) |
@@ -591,7 +595,7 @@ verification sections).
 | Roles/depth | main→coordinator→worker; main→worker; worker tries to spawn; worker calls presentation tool; coordinator dispatches verifier | Depth >2 rejected; zero non-main user messages; verifier has no write/external tools; coordinator can only dispatch worker/verifier, cannot present |
 | Coordinator acceptance ownership | Large task with 3+ workers including check failure and repair; coordinator dispatches verifier and retries | Main does not individually accept workers; coordinator consumes retry cap with idempotency keys; main finally delivers/rejects; verifier unavailable is reported by coordinator and told by main |
 | Deterministic checks | Web syntax/static fail; real browser error; no-browser static fallback; empty doc/broken link; data schema/range error; check reports only | Check failure → `deliverable_defect`/`missing_artifact` → worker repair → rerun; check never alters artifacts/calls LLM/judges semantics; no sidecar returns warning; real browser error fails; check `unavailable` not silently pass; **verifier cannot override failed check**; **check runs before verifier** |
-| Graded verification & route examples | Simple static HTML/text/data with all criteria mapped to check_ids; complex single-file semantics/aesthetics/interactive app/report; multi-artifact/cross-artifact/external facts; external commitment even single file; no deliverable; unknown kind/missing field/unmapped criterion | Simple `check_only`: 0 verifier calls + single main presentation turn; complex/external: verifier + single main turn; no-deliverable/chat/reminder no verifier; free-text/multi/unknown fail closed to complex; server generates/validates `RouteDecision`; `external_commitment` never `check_only` |
+| Graded verification & route examples | Simple static HTML/text/data with all criteria mapped to check_ids; complex single-file semantics/aesthetics/interactive app/report; multi-artifact/cross-artifact/external facts; external commitment even single file; no deliverable; unknown kind/missing field/declared check_id invalid | Simple `check_only`: 0 verifier calls + single main presentation turn; complex/external: verifier + single main turn; no-deliverable/chat/reminder no verifier; free-text/semantic and multi/unknown fail closed to complex; server generates/validates `RouteDecision`; `external_commitment` never `check_only` |
 | Route observation/evolution | 7-day misclassification sample >20%; sample review; ADR expansion; runtime model override/auto-tune attempt | `RouteDecision` persisted/queryable by rule/reason/version; >20% triggers ADR expansion evaluation; expansion adds examples/check_ids/regression tests and bumps `mapping_version`; no ADR = no downgrade, no runtime tuning, no model override |
 | Delivery acceptance | Bad content, broken link, missing file, check fail, repair success, retry exceeded | Bad → repair → re-verify → deliver; user sees final result only; explain only past cap; ≤2 retries/cost/idempotency correct; simple/complex budgets enforced |
 | Verifier unavailable | Verifier timeout / model quota | `unavailable`; main explicitly asks user; zero auto delivery/auto-pass |

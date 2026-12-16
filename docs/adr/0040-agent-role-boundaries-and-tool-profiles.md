@@ -156,10 +156,10 @@ Hard registry rules (enforced structurally in Phase 1):
   remove presentation tools from every non-`main` profile; give `coordinator` worker/verifier
   dispatch plus worker steering; give `verifier` only its read-only allowlist.
 - **Deletion list (Phase 1):** arbitrary worker subagent dispatch; non-`main` presentation/card/
-  media capabilities and structural direct user-message paths from worker/coordinator/verifier/
-  steward; worker memory/preference write tools. Legacy `sop.reminder.deliver` direct posting is
-  migrated to an internal reminder candidate delivered through `main` in Phase 2 (ADR-0041 §6);
-  direct SOP/worker chat posting is removed with the Phase 2 presentation flow.
+  media capabilities (structural removal of direct user-message channels for worker/coordinator/
+  verifier/steward); worker memory/preference write tools. **Phase 2 (with ADR-0041 §6):** remove
+  the legacy presenter/SOP direct-posting implementation and migrate `sop.reminder.deliver` to an
+  internal reminder candidate delivered through `main`.
 - Verification required before Phase 1 can be accepted:
   - Registry/boundary unit tests: role tool matrix; depth-3 dispatch rejected; worker calling a
     presentation tool rejected; coordinator can dispatch a verifier but has no presentation tools;
