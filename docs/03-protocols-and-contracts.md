@@ -66,7 +66,7 @@ Assistant message content blocks also include **`board_preview`** (with optional
 }
 ```
 
-Turn conversation tools (registered only for the `conversation` profile; ADR-0021/ADR-0033):
+Turn conversation tools (registered only for the `main` role profile; ADR-0021/ADR-0033; legacy `conversation` profile label is transitional and replaced in Phase 1 per ADR-0040):
 - `present_media({ blocks?, library_item_ids?, asset_ids?, asset_paths? })` — the single generic rich-media presentation tool (images, galleries, video, audio, files, tables, charts, board previews, citations, avatar media). `library_item_ids` are auto-typed from MIME (`html_preview` → `board_preview` with `library_item_id`); `asset_ids` accept `avatar:all`, `avatar:<idle|listening|thinking|working|wait|done|quiet>`, and preset `avatar:working-enter|loop|exit`; `asset_paths` accept safe manifest paths. Unknown IDs fail with `{ ok:false, available_asset_ids, available_asset_paths, recent_library_items }` so the model can self-correct. There is no separate avatar-only presentation tool.
 - Inline memory tools: `update_preference` (`PROACTIVE_PREFERENCES.md`), `update_companion_name({ display_name })` (updates character config + identity notes), `tidy_memory({ dry_run? })` (managed gentle housekeeping), and `propose_personality_edit` (auto-approve or diffed proposal per `auto_approve_personality_edits`).
 - `delegate_worker(...)` spawns one durable Run for a single deliverable, or fans out one independent durable app Run per entry via optional `project_apps[]` (max 8, each with its own workspace, `deliverable_key`, state, verification and delivery); callers may also call it once per separate app in the same turn, and must never pack multiple apps into one Task/HTML file. `present_question`, `manage_watch`, `manage_commitment`, `steer_worker`, `inspect_worker`, `read_webpage`, `recall_messages`, `manage_collection_trash` complete the profile. Turn ownership rules (ADR-0034): `steer_worker`/`inspect_worker` only address `run_id`s belonging to the current `thread_id`, and `steer_worker cancel` requires an active run (`queued|running|awaiting_approval|paused`); `manage_collection_trash restore` requires an explicit `item_id` or `board_id` (empty/query-only returns candidates instead of guessing); `manage_watch` and `manage_commitment` only operate on goals/routines owned by the current thread (`goals.thread_id` / `routines.thread_id`). Watch/routine integration (migration `0013`): `manage_watch` accepts optional `routine_id` to attach an existing routine; `manage_commitment` accepts `track_in_watch` (default true for recurring `kind="agent"`, false for reminders/one-shot), `goal_title`, and `goal_subtitle`, creates or reuses one same-thread active Watch goal by default, and pending `routine_setup` slips create neither routine nor goal until the authenticated decision endpoint confirms; `POST /api/routines` accepts optional same-thread `goal_id`; `GET /api/goals/:id/detail` returns linked routines, goal-linked run activity (`runs.goal_id` with routine metadata), derived status, next run, unified activity (`kind: run|deliverable|board`), and a separate `events` timeline (including detached-routine history via `goal_id`/`previous_goal_id`; initial creation/link bookkeeping at goal creation is hidden so fresh goals keep their first-run empty state). Task control clarity (ADR-0035): `steer_worker.action` supports `steer|cancel|pause|resume`; when `run_id` is omitted and multiple top-level runs are active, the tool returns `{ ok:false, ambiguous:true, active_runs:[...] }` instead of guessing; natural-language pause (`暂停`/`先停一下`) pauses a single active root run while ambiguous stop/pause across multiple root runs asks the user which task they mean. Goal lifecycle (ADR-0038): `POST/PATCH/DELETE /api/goals` and `manage_watch` share `setGoalLifecycleStatus`/`deleteGoalTree`; `PATCH {status}` returns `paused_routine_ids`, `DELETE` returns `{ ok:true, paused_routine_ids }` and detaches linked routines (enabled=0, goal_id=null); sub-goals are one level only; `goals.kind` supports `goal|tracker`; `GET /api/goals`/`detail` include derived `current_state` (`code`, localized labels, reason, `attention`, provenance), `attention_marker`, `next_run_at`, routine counts, and unified `activity` (`kind: run|deliverable|board`).
@@ -74,7 +74,7 @@ Turn conversation tools (registered only for the `conversation` profile; ADR-002
 
 Prose and deliverables are written as **separate assistant messages**: a completed run posts the prose closing note in one bubble and the `delivery_group` / `board_preview` blocks in a separate delivery bubble (the delivery bubble stands alone when there is no prose). Reopened attempts keep only the newest item per `(worker_label, title)`. Migration `0012` makes delivery 1:N per run: `boards.source_run_id + boards.deliverable_key` (unique per non-deleted board) lets one run own multiple keyed boards while retries/reopens update the matching key in place; `finish.publish_boards[]` (max 8, each with `deliverable_key`, `html_path`, `title`, `summary`, `app_mode`) verifies every app before publishing, publishes partial successes with per-app status, and reports explicit partial failure instead of merging apps. Failed interactive-app runs post only their natural failure note with no `delivery_group` / `board_preview` blocks (ADR-0027/ADR-0033/ADR-0034). `GET /api/runs/:id` dedupes `run_steps` by `(step_index, capability)` keeping the latest attempt; interactive apps run through the generic Worker tool loop and fail closed with `ERR_INTERACTIVE_APP_INVALID` unless an explicit accepted `finish.publish_boards[]` publishes at least one browser-verified app.
 
-Worker tool contracts (unified registry in `packages/protocol/src/tool-registry.ts`, ADR-0034; 37 durable tools):
+Worker tool contracts (unified registry in `packages/protocol/src/tool-registry.ts`, ADR-0034; frozen role-profile split `main` / `coordinator` / `worker` / `verifier` with `MAX_SUBAGENT_DEPTH = 2` in ADR-0040, Phase 1; 37 durable tools currently):
 - **Registry contract**: `TOOL_REGISTRY` in `packages/protocol/src/tool-registry.ts` is the single source of truth for every Turn/Worker tool — name, profile, execution kind, description, Zod input schema, read-only/mutating flags, side-effect scope, approval requirement/use case/risk tier, idempotency policy and result budget. Turn metadata (`CHAT_TOOL_METADATA`), `CORE_WORKER_TOOL_CONTRACTS`, capability catalog entries and the Worker prompt tool list are generated from it; runtime consistency tests verify that the registered tool names and contracts match `builtin-tools.ts` and `interaction/tools.ts`. Registered durable tools: `read`, `read_library`, `read_skill`, `save_skill`, `write`, `edit`, `apply_patch`, `glob`, `grep`, `git`, `github`, `workspace_checkpoint`, `workspace_restore`, `workspace_diff`, `shell`, `shell_job_start`, `shell_job_poll`, `shell_job_write`, `shell_job_kill`, `shell_job_list`, `package_install`, `run_tests`, `run_build`, `web_fetch`, `web_search`, `browser`, `mcp_call`, `mcp_list_tools`, `spawn_subagent`, `list_children`, `wait_subagent`, `collect_subagent`, `steer_subagent`, `cancel_subagent`, `update_plan`, `ask_user`, `finish`. `git_status`/`git_diff` are retired.
 - **Workspace files**: `read(path, start_line?, end_line?)` (also returns deterministic whole-file `stats`: `chars`, `non_whitespace_chars`, `cjk_chars`, `words`, `lines`, `paragraphs`, so length/paragraph checks need no shell), `read_library(item_id, max_chars?)` (only path to Collection content: bounded text/metadata + source URI), `read_skill({ slug, activate? })`, `save_skill({ slug, name, description, instructions_md, allowed_tools?, egress_domains? })`, `write(path, content, artifact_title?, publish_to_collection?, expected_hash?, overwrite?, idempotency_key?)`, `edit(path, hunks[], expected_hash?, fuzzy?=false, idempotency_key?)`, `apply_patch(patch, dry_run?=false, expected_hashes?, idempotency_key?)`, `glob(pattern, scope)`, `grep(query, is_regex, scope, include?, exclude?, context_lines?, multiline?, case_sensitive?, max_hits?)`. Every path is strictly confined to the current task workspace (`tasks/<run-id>/`): cross-task `tasks/<other>`, `memory/`, `notes/`, `library/`, traversal/absolute paths and symlink/junction escapes are rejected for read and write. Shared `worker/file-ops.ts` supplies the read-hash guard, idempotency cache and atomic write/rollback for `write`/`edit`/`apply_patch`.
 - **Git & snapshots**: unified `git({ action: 'status'|'diff'|'init'|'add'|'commit'|'branch'|'checkout'|'merge'|'log'|'show'|'worktree', path?, paths?, message?, staged?, branch?, ref?, limit?, worktree_path?, no_ff? })` replaces `git_status`/`git_diff`; read actions are bounded, mutations stay workspace-confined with safe argument validation and are recorded in the durable step audit. `github({ action: 'create_branch'|'create_pull_request'|'push_files', owner, repo, credential_handle, approval_id?, ... })` calls the typed GitHub host connector; every write requires an explicit high-risk `github` approval grant bound to `api.github.com`, which is authorized once through `ActionAuthorizer` and re-validated on each internal REST call by `HostHttpConnector.executeWithGrant` (Vault surrogate injection, SSRF guard, redaction and untrusted wrapping). `workspace_checkpoint({label})`, `workspace_restore({snapshot_id})`, `workspace_diff({snapshot_id})` use the lightweight snapshot store under `tasks/<run-id>/.snapshots/` and `workspace_snapshots` table (a pre-mutation snapshot is initialized before the first mutation). `apply_patch` accepts unified diffs (`---`/`+++`/`@@`) with workspace-relative paths only, read-hash guards, atomic multi-file write + rollback.
@@ -86,7 +86,191 @@ Worker tool contracts (unified registry in `packages/protocol/src/tool-registry.
 - Durable worker context keys (`run_context`): `worker_read_hashes` (path → SHA-256), `worker_loop_state` (`{round, step_index, updated_at}`), `worker_workspace_version` (`{version}`), `acceptance_result` (`{mode, passed, checks_run, checks[], note, recorded_at}`), `acceptance_feedback` (`{note, failed_checks?, attempt, recorded_at}`), `worker_rolling_summary` (rolling summary + deduped evidence index), `tool_idem:<key>`.
 - Cross-round transcript & context compaction: `worker/run-state.ts` projects `run_steps` into a bounded `<tool_transcript>` message (`tool`, sanitized `input`, bounded `output`, optional `output_ref`); large outputs are spilled to `tasks/<run-id>/tool-outputs/`. `worker/context-compaction.ts` compacts completed steps into `worker_rolling_summary` and retrieves relevant file/step excerpts on later rounds/resume; `search-engine.ts` uses ripgrep when available with deterministic TypeScript fallback.
 - **Browser verification**: `BrowserBroker.verifyHtml` (also exposed as `browser(action="smoke_test_html")` and used by `finish.publish_boards[]`) returns `{ ok, verifiable, errors, warnings, smoke_tested_in_browser }`. When the managed browser/sidecar/CDP is unavailable, a CSP-safe parseable self-contained app passes the deterministic static floor (`verifyInteractiveAppHtml`) and is deliverable with `smokeTestedInBrowser: false` plus an explicit warning; a browser that actually runs and reports errors still fails delivery (ADR-0037).
-- Acceptance gate: `BuiltInRunWorker` calls `WatchObserver.inspectAcceptance(runId, traceId, { deliverableExcerpts })` after a completed attempt when `acceptance_criteria` is non-empty. The orchestrator passes bounded excerpts of the actual deliverable files so semantic review reads the finished work rather than only the closing note; recovered approval-gated tool failures do not fail the task, and internal field names (such as `failed_steps`) never enter stored/user-facing summaries. Failure writes `acceptance_feedback`, reopens the last plan step, records a checkpoint with `next_step='reopen'`, and re-executes the same plan once; a second failure transitions to `failed` with `ERR_ACCEPTANCE_FAILED` and a natural plain-language note.
+- Acceptance gate (transitional Wave 3 with frozen target ADR-0041/0042): currently `BuiltInRunWorker` calls `WatchObserver.inspectAcceptance(runId, traceId, { deliverableExcerpts })` after a completed attempt when `acceptance_criteria` is non-empty; the orchestrator passes bounded excerpts of the actual deliverable files so semantic review reads the finished work rather than only the closing note; recovered approval-gated tool failures do not fail the task, and internal field names (such as `failed_steps`) never enter stored/user-facing summaries; failure writes `acceptance_feedback`, reopens the last plan step, records a `next_step='reopen'` checkpoint, and re-executes the same plan once; a second failure transitions to `failed` with `ERR_ACCEPTANCE_FAILED` and a natural plain-language note. **Frozen target (Phase 2):** the acceptance path is structured handoff → closed deterministic check catalog (fact-only, no LLM, read-only, runs before verifier; check failure maps `deliverable_defect`/`missing_artifact` into the decision table) → dispatcher repair (≤2 retries, `$0.50` cumulative cap ≤ run `max_cost_usd`, idempotency keys) → rerun check → graded read-only verifier only when `needsVerifier = hasExternalCommitment || hasComplexDeliverable` → dispatcher decision → `main` single acceptance/presentation turn. The LLM semantic-evaluation call inside `WatchObserver.inspectAcceptance` and the single-reopen-only hard gate are deleted/replaced in Phase 2.
+
+### 1.3 Agent Boundary & Delivery Contracts (ADR-0040/0041/0042 — frozen 2026-12-16, implemented Phases 1–5)
+
+**Roles, profiles, and depth.** `AgentRoleSchema = z.enum(['main', 'coordinator', 'worker', 'verifier'])`; `AgentToolProfileSchema` uses the same four values. `MAX_SUBAGENT_DEPTH = 2` (main=0; main children=1; coordinator children=2; spawning beyond depth 2 rejected). Allowed dispatch edges: `main→worker|coordinator|verifier`, `coordinator→worker|verifier`, `worker/verifier→none`. Depth is enforced at protocol validation, tool authorization, and run creation. Presentation tools (`present_media`, bubbles, cards, attachments, question slips) exist only in `main`; dispatch tools exist only in `main`/`coordinator`; `worker` has no `spawn_subagent`, no memory/preference writes (read-only memory copy), and no presentation/user-card tools (user decisions return as `blocked_needs_user` handoff; `main` presents the card); `verifier` has a bounded read-only semantic allowlist with no write/exec/external/payment/spawn tools and no user talk. `main` is the sole presentation exit; zero non-main user bubbles/cards is an E2E invariant. Deterministic checks and steward/Attention/WATCH are not subagents (steward/Attention/WATCH write state/queues/candidates/audits only, no user messages, no subagent instructions).
+
+**Numeric contract constants (frozen; configuration schema + tests):**
+
+| Constant | Value |
+| :--- | :--- |
+| `MAX_SUBAGENT_DEPTH` | `2` |
+| `MAX_AUTO_ACCEPTANCE_RETRIES` | `2` (retry `attempt` starts at 0; `max_attempts=2`; task-level cumulative, persisted) |
+| `MAX_RETRY_COST_USD` | `0.50` (also `<= run.max_cost_usd`; task-level cumulative, persisted) |
+| `WORKER_FAILURE_RETRY_MAX` | `1` (separate from acceptance repair counter; persisted) |
+| `VERIFIER_TIMEOUT_MS` | `90_000` |
+| `VERIFIER_MAX_TOOL_CALLS` | `12` |
+| `VERIFIER_MAX_OUTPUT_TOKENS` | `1200` |
+| `MAIN_SIMPLE_PRESENTATION_TIMEOUT_MS` | `30_000` |
+| `MAIN_SIMPLE_PRESENTATION_MAX_OUTPUT_TOKENS` | `300` |
+| `MAIN_ACCEPTANCE_TIMEOUT_MS` | `60_000` |
+| `MAIN_ACCEPTANCE_MAX_OUTPUT_TOKENS` | `600` |
+| `WORKER_HEARTBEAT_INTERVAL_MS` | `30_000` |
+| `WORKER_STALL_TIMEOUT_MS` | `120_000` |
+| Restart scan | immediate on startup; unfinished Runs marked `interrupted` with artifacts/handoff preserved |
+| Legacy compatibility | release N read-only data adapter; release N+1 deletes all adapters/old field reads/old compat tests |
+| `CHECK_CATALOG_VERSION` | `2026-12-16.v1` |
+| `ROUTE_MAPPING_VERSION` | `2026-12-16.v1` |
+
+**Structured handoff (`SubagentHandoff`, ADR-0041):**
+
+```ts
+type VerificationRoute = 'none' | 'check_only' | 'check_plus_verifier' | 'external_commitment';
+
+interface SubagentHandoff {
+  handoff_id: string;
+  run_id: string;
+  parent_run_id?: string;
+  role: 'worker' | 'coordinator';
+  status: 'completed' | 'failed' | 'blocked_needs_user' | 'partial';
+  brief: {
+    goal: string;
+    constraints: string[];
+    expected_deliverables: string[];
+    acceptance_criteria: string[];
+    workspace_ref: string;
+    verification_route: VerificationRoute; // server-derived/validated, never worker-set
+    trigger_reasons: string[]; // closed RouteReasonCode values
+  };
+  artifacts: Array<{
+    artifact_id: string;
+    title: string;
+    kind: string;
+    library_item_id?: string;
+    board_id?: string;
+    path_ref?: string;
+    mime_type?: string;
+    sha256?: string;
+    bytes?: number;
+  }>;
+  acceptance_evidence: Array<{
+    check_id: string;
+    kind: 'deterministic' | 'sandbox' | 'browser' | 'static' | 'verifier';
+    status: 'passed' | 'failed' | 'unavailable' | 'not_applicable';
+    summary_ref: string;
+    evidence_ref?: string;
+    warning_code?: string;
+  }>;
+  failure?: {
+    failure_class:
+      | 'deliverable_defect'
+      | 'missing_artifact'
+      | 'worker_failed'
+      | 'needs_user_decision'
+      | 'approval_required'
+      | 'verifier_unavailable'
+      | 'billing_quota'
+      | 'transient_provider';
+    internal_code?: string;
+    user_safe_summary_key: string;
+    retryable: boolean;
+    next_action_hint?: 'repair' | 'retry' | 'degrade' | 'ask_user' | 'pause_for_billing';
+  };
+  unresolved: string[];
+  retry: { attempt: number; max_attempts: number; cost_usd: number; idempotency_keys: string[] };
+  resume_state: {
+    completed_steps: Array<{ step_id: string; summary: string; evidence_ref?: string }>;
+    current_step?: string;
+    resume_token?: string;
+    artifacts_so_far: string[];
+  };
+  verification_refs?: string[];
+  internal_report_ref?: string;
+  presentation_context: {
+    title: string;
+    deliverable_titles: string[];
+    has_deliverables: boolean;
+    is_interactive_app: boolean;
+    user_safe_notes: string[];
+  };
+}
+```
+
+Closed `RouteReasonCode` values: `no_deliverable_no_external_commitment`, `external_commitment`, `single_allowlisted_artifact_all_criteria_mapped`, `semantic_criteria`, `interactive_semantics`, `user_intent_alignment`, `multi_artifact`, `cross_artifact_consistency`, `external_fact_check`, `dynamic_content`, `artifact_kind_not_allowlisted`, `missing_field`, `unknown_artifact_kind`, `incomplete_manifest`, `unmapped_criterion`. `internal_code`, raw errors, tool names, paths, and stack traces never enter `presentation_context`; deterministic-check failures classify as `deliverable_defect` (missing artifact as `missing_artifact`), never a `check_failed` class.
+
+**Verification and route contracts (ADR-0041):**
+
+```ts
+interface VerificationDecision {
+  verification_id: string;
+  run_id: string;
+  handoff_id: string;
+  verdict: 'pass' | 'needs_fix' | 'reject' | 'unavailable';
+  reasons: string[];
+  evidence_refs: string[];
+  required_changes: string[];
+  checked_at: string;
+  verifier_profile: string;
+}
+
+interface RouteDecision {
+  route: VerificationRoute;
+  matched_rule_id:
+    | 'R-NONE-01'
+    | 'R-EXT-01'
+    | 'R-SIMPLE-01'
+    | 'R-COMPLEX-01'
+    | 'R-COMPLEX-02'
+    | 'R-COMPLEX-FC-01';
+  artifact_kind?: string;
+  criterion_check_ids: string[];
+  reason_codes: string[];
+  mapping_version: string; // '2026-12-16.v1'
+}
+
+interface CheckCriterion {
+  check_id: string; // must exist in the ADR-0042 closed catalog
+  params?: Record<string, unknown>;
+}
+```
+
+- **Frozen trigger predicate:** `needsVerifier = hasExternalCommitment || hasComplexDeliverable` (OR). `check_only` = exactly 1 artifact in `CHECK_ONLY_ARTIFACT_KINDS` + every acceptance criterion a closed `check_id` structured predicate + no external commitment → deterministic checks pass → single `main` presentation turn (30s / 300 output tokens), **zero verifier calls**. No deliverable / chat / Q&A / reminders → no verifier. Unknown/unprovable simplicity fails closed to `check_plus_verifier`; `external_commitment` is never `check_only`.
+- **Closed route mapping table:** `R-NONE-01` (no deliverable + no external commitment, even with acceptance text) → `none`; `R-EXT-01` (`external_commitment=true`) → `external_commitment`; `R-SIMPLE-01` (single whitelisted kind + all criteria mapped to closed check_ids + no external commitment) → `check_only`; `R-COMPLEX-01` (deliverable with semantic/free-text/aesthetic/accuracy/interactive/user-intent criterion) → `check_plus_verifier`; `R-COMPLEX-02` (multi-artifact, cross-artifact consistency, external fact check, dynamic content, non-whitelisted kind) → `check_plus_verifier`; `R-COMPLEX-FC-01` (missing field/unknown kind/incomplete manifest/unmapped criteria) → `check_plus_verifier` fail-closed. The server re-derives and validates `RouteDecision` from the structured brief; mismatches take the stricter side; it is persisted by `matched_rule_id`/`reason_codes`/`mapping_version`.
+- **7-day observation & evolution:** first-release continuous 7-day metrics by rule/reason/version, `R-COMPLEX-FC-01` share, simple/complex latency & cost, main/verifier tokens; weekly read-only sample review of ≥20 complex routes (all if fewer); confirmed complex-misclassification rate **>20%** in the 7-day window requires an ADR to evaluate expanding the mapping table/whitelist; expansion adds examples, `check_id` mappings, regression tests, and bumps `mapping_version`; no runtime auto-tuning, model overrides, or silent complex→simple downgrade.
+- **Failure decision table:** `deliverable_defect`/`missing_artifact` → worker repair (≤2 retries, `$0.50` cap ≤ run `max_cost_usd`, idempotency keys, rerun checks, re-verify); `worker_failed` → silent retry once (`WORKER_FAILURE_RETRY_MAX=1`) or degrade; `needs_user_decision`/`approval_required` → stop, `main` presents card/slip; `verifier_unavailable` → verdict `unavailable`, explicit user notice, **never auto-pass**; `billing_quota` → pause subagent, persist state, tell user, resume after recharge; `transient_provider` → gateway failover with malformed output blocked at projection boundary.
+- **Main acceptance/presentation:** `check_only` single presentation turn; complex/external `check_plus_verifier`/`external_commitment` runs verifier then one combined controlled `main` acceptance/presentation turn (60s / 600 output tokens) with `AcceptanceDecision` action union `deliver | repair | retry | degrade | ask_user | pause_billing | report_verifier_unavailable`. Inputs are structured decision + `presentation_context` + verified artifact/ledger facts; raw worker/SOP report is never user copy; cards/attachments come from the ledger/manifest. `composeAiloraRunReply`/`composeAiloraSuccessReply`/`composeAiloraFailureReply` free-text rewriters are deleted in Phase 2; `sop.reminder.deliver` no longer direct-posts (internal candidate/handoff via `main` exit, still exempt from silence/budget, no verifier, audited/deduped).
+
+**Action receipts & dual-mode streaming (ADR-0041, Phase 3):**
+
+```ts
+interface ActionReceipt {
+  receipt_id: string; // runtime-generated, unforgeable
+  turn_id: string;
+  thread_id: string;
+  tool_name: string;
+  tool_call_id: string;
+  status: 'ok' | 'failed' | 'awaiting_approval';
+  effect_kind:
+    | 'preference_updated'
+    | 'companion_renamed'
+    | 'memory_tidied'
+    | 'personality_proposed'
+    | 'commitment_set'
+    | 'watch_updated'
+    | 'task_delegated'
+    | 'run_reply_ready'
+    | 'other';
+  target_ref?: string;
+  safe_summary_key: string;
+  run_id?: string;
+  created_at: string;
+}
+
+interface MainTurnResponse {
+  reply_text: string;
+  action_claims: Array<{ receipt_id: string; claim_kind: ActionReceipt['effect_kind'] }>;
+}
+```
+
+- Same-turn receipt existence/ownership/status must match; `failed`/`awaiting_approval` never support success claims; no receipt ⇒ no action assertion; confirmation copy is runtime-rendered from `safe_summary_key`. Pure chat/no side-effect tool turns stream `reply_text` zero-buffer (no waiting for envelope/validation, no added first-token latency); action turns (detected by actual runtime side-effect tool event, never user-sentence regex) may stream `reply_text` but buffer `action_claims`/confirmation until tool result + receipt validation. Never send `chat.delta.replace`. `turn-validator.ts` `CLAIM_PATTERNS`/`findUnbackedCompletionClaims`/`repairUnbackedClaims` are deleted (Phase 3); only receipt-reference invariants (`assertReceiptRefs`) remain — no renamed sentence guesser.
+
+**Deterministic check catalog (ADR-0042, Phase 2):** `WatchObserver.inspectAcceptance` is read-only/fact-only/no-LLM, report-only (no repair/retry/suppression/artifact mutation), runs before verifier; verifier cannot override a failed check. Statuses `passed | failed | unavailable | not_applicable` (no `skipped`). Closed `check_id` catalog: web_app (`web.file_exists_readable`, `web.size_within_limit`, `web.syntax_parse`, `web.static_self_contained_csp`, `web.browser_render_smoke`), document (`doc.file_exists`, `doc.non_empty`, `doc.encoding_format_parseable`, `doc.links_reachable`), data_result (`data.parse_ok`, `data.schema_valid`, `data.required_fields_types`, `data.value_ranges_constraints`). `CHECK_ONLY_ARTIFACT_KINDS = ['static_html','markdown_document','plain_text_document','json_data','csv_data']`. `web.browser_render_smoke` unavailable without sidecar records `WARN_BROWSER_SMOKE_UNAVAILABLE` + `smokeTestedInBrowser:false`, and only passes eligibility via the explicit ADR-0037 static floor (never rewritten to `passed`); real browser errors/throws fail closed; other unavailable checks never silently pass. New checks require an ADR-0042 amendment with fact/why-machine-decidable/failure class/examples/regression tests and version bump.
+
+**Text projection & progress states:** Phase 4 adds one canonical `llm/projection.ts` boundary across stream/generate/persist/read, removing business-layer `stripModelControlMarkup` calls; timestamp display formatting may stay a non-security formatter; `containsInternalFailureLeak` is a last-resort fail-closed guard only. Runtime-driven visible progress states: `working` (dispatch/worker/repair/retry without failure flash), `checking` (deterministic check/verifier), `awaiting_user` (decision/approval slip), `needs_attention` (billing pause/verifier unavailable/user action needed; explicit `main` text), `idle` (delivered/cancelled/reclaimed/chat); debounced, system chrome (not subagent copy).
+
+**Legacy compatibility window:** no behavior fallback for new Runs and no legacy protocol switch; old `run_handoffs`/messages/board payload shapes are readable only through a read-only adapter in release N (old writes disabled, no dual-write); release N+1 deletes all adapters, old field reads, and old compat tests under a release gate; upgraded unfinished legacy Runs are marked `interrupted` with artifacts/handoff retained read-only and handled by `main` via the new protocol. Any extension requires a new ADR with covered data and deletion version.
 
 ### 1.2 Step Execution & Interrupt Contract (`Capabilities → Orchestrator`)
 ```typescript
@@ -193,7 +377,7 @@ Authentication is enforced according to client surface trust boundaries (never p
 | **Delta Sync** | `GET /api/sync/events?since_seq=N` | Replays `event_log` deltas (`410 SyncCursorExpired` if >30d) |
 
 ### 3.2 Multiplexed WebSocket (`GET /ws?since_seq=N`)
-- **Ephemeral Presence & Streams**: `presence.state` (`idle | listening | working | wait | quiet | done`), `avatar.updated`, `chat.delta` (direct-turn replies are buffered through sanitization and the post-turn validator, then emitted once as validated text; the server never streams an unvalidated draft or a `replace` retraction frame), `ping` / `pong` (`25s`).
+- **Ephemeral Presence & Streams**: `presence.state` (`idle | listening | working | wait | quiet | done`), `avatar.updated`, `chat.delta` (frozen target ADR-0041 Phase 3: pure chat/no side-effect tool turns stream `reply_text` zero-buffer; action turns may stream `reply_text` while buffering `action_claims`/action-confirmation until tool result + `ActionReceipt` validation, then render runtime-generated confirmation from `safe_summary_key`; the server **never** sends `chat.delta.replace`; until Phase 3 the legacy buffered-through-validator single-emit path remains transitional and must not be extended), `ping` / `pong` (`25s`). Visible progress states (`working | checking | awaiting_user | needs_attention | idle`) are runtime-event-driven system chrome mapped onto existing avatar/presence visuals, never subagent copy (ADR-0041 §10).
 - **Sequenced `event_log` Events**: `{ seq, event_type, entity_type, entity_id, payload, is_tombstone }` covering `message.created`, `card.updated`, `capsule.updated`, `spark.updated`, `run.updated`, `run.step.updated`, `goal.updated`, `library.updated`, `board.updated`, `identity.updated`, `claim.updated`, `focus.updated`, `settings.updated`, `device.revoked`, `handoff.created`, `skill.updated`, `evolution.updated`, `browser.session.updated`. Note: `run.step.updated` updates active step progress inside expanded `足迹` views without polluting main chat.
 
 #### 3.2.1 Resumable Streams, AG-UI Event Alignment & Multi-Tab `SharedWorker` Sync (`ADR-0014`)
@@ -218,7 +402,7 @@ Authentication is enforced according to client surface trust boundaries (never p
 - **Memory v2**: four standing files `IDENTITY.md`, `SOUL.md`, `USER.md` (user-owned), `MEMORY.md`; daily timeline `memory/YYYY-MM-DD.md`, people/groups notes, inferred `memory/ALIGNMENT.md` + `memory/dreams/YYYY-MM-DD.md`, isolated `memory/reflections/*.md`, and inbox claim confirmation.
 - **Skill & Evolution Stewards**: `skill_registry` tracks pinned manifests (sha256, explicit `allowed_tools`, egress domains, verification status, lifecycle); system skills are read-only. `evolution_proposals` and `steward/evolution.ts` retain deterministic proposal helpers, but production only exposes read-only `GET /api/steward/evolution` and intentionally does not schedule auto-scanning or expose activation/rollback HTTP routes; no unattended self-modification loop.
 - **Hygiene & Retention**: `steward_jobs` leases each nightly job (idempotent, optional `dryRun` with zero deletions/DB writes); 30-day recycle-bin expiry creates proactive `reminder` cards in `请示` (`restore` / `mute` / `let_expire`).
-- **Capability grants & attention (ADR-0037/0038)**: `GET /api/capability-grants` returns active merged grants `{ items: CapabilityGrant[] }` (`id`, `connector`, `destination`, `use_case`, `source_approval_id`, `granted_by_device_id`, `use_count`, `last_used_at`, timestamps); `POST /api/capability-grants/:id/revoke` marks `revoked_at` and audits `capability_grant.revoked`; `POST /api/permissions/reset` revokes every active capability grant and routine pre-approval, deletes `approval_policy_v1` and all connector policies (each audited), and returns `{ ok: true, revoked_capability_grants, revoked_preapprovals, reset_connector_policies, approval_policy }`. `POST /api/approvals/:id/decide` accepts optional `remember_scope: true` on non-high-risk approved decisions to create/merge a capability grant only for the explicit read-only allowlist (`worker_web_fetch`, `worker_web_search`, `interaction_web_read`, `read_docs`, `read_feed`; rejected for high-risk/all other scopes; deny never creates grants); supplying both `remember_scope` and `remember_for_routine` in one decision is rejected with `ERR_VALIDATION` (400). Approval slips carry `allow_scope_grant` only when eligible. `GET /api/attention/capsule` returns `{ user_state (effective interruption_budget_daily), capsule_items, digest_items, look_candidates, pending_approvals, unreviewed_sparks_count }`; `GET /api/attention/digest` returns `{ items, generated_at, delivery_note }`; `GET /api/attention/look-candidates` returns `{ latest }` (`slot`, `date_key`, `prepared_at`, `readonly_note`, `candidates[]`). `GET /api/runs/:id` includes `watch_findings` and `watch_signals` (read-only observations). Run reply copy (success and failure) is owned by Ailora's presenter (`composeAiloraRunReply` → `composeAiloraSuccessReply`/`composeAiloraFailureReply`, ADR-0039); raw worker reports/error strings/tool jargon are prohibited. Model calls fail over across configured candidate profile routes on auth/billing/quota errors, with stream failover only before visible output or tool-step activity; Chinese balance messages classify as billing. The semantic main-chat preference gate fails closed (silence/digest) on missing fast model, timeout, model error, or unparseable verdict; explicit user reminders and failed runs bypass.
+- **Capability grants & attention (ADR-0037/0038)**: `GET /api/capability-grants` returns active merged grants `{ items: CapabilityGrant[] }` (`id`, `connector`, `destination`, `use_case`, `source_approval_id`, `granted_by_device_id`, `use_count`, `last_used_at`, timestamps); `POST /api/capability-grants/:id/revoke` marks `revoked_at` and audits `capability_grant.revoked`; `POST /api/permissions/reset` revokes every active capability grant and routine pre-approval, deletes `approval_policy_v1` and all connector policies (each audited), and returns `{ ok: true, revoked_capability_grants, revoked_preapprovals, reset_connector_policies, approval_policy }`. `POST /api/approvals/:id/decide` accepts optional `remember_scope: true` on non-high-risk approved decisions to create/merge a capability grant only for the explicit read-only allowlist (`worker_web_fetch`, `worker_web_search`, `interaction_web_read`, `read_docs`, `read_feed`; rejected for high-risk/all other scopes; deny never creates grants); supplying both `remember_scope` and `remember_for_routine` in one decision is rejected with `ERR_VALIDATION` (400). Approval slips carry `allow_scope_grant` only when eligible. `GET /api/attention/capsule` returns `{ user_state (effective interruption_budget_daily), capsule_items, digest_items, look_candidates, pending_approvals, unreviewed_sparks_count }`; `GET /api/attention/digest` returns `{ items, generated_at, delivery_note }`; `GET /api/attention/look-candidates` returns `{ latest }` (`slot`, `date_key`, `prepared_at`, `readonly_note`, `candidates[]`). `GET /api/runs/:id` includes `watch_findings` and `watch_signals` (read-only observations). Run reply copy (success and failure) is transitioning from Ailora's presenter (`composeAiloraRunReply` → `composeAiloraSuccessReply`/`composeAiloraFailureReply`, ADR-0039; deleted as the main path in Phase 2, not extended) to the frozen target (ADR-0040/0041/0042): worker/coordinator structured `SubagentHandoff` → closed deterministic check catalog (fact-only, no LLM, runs before verifier) → graded read-only verifier only when `needsVerifier = hasExternalCommitment || hasComplexDeliverable` → single `main` acceptance/presentation turn (`AcceptanceDecision`: `deliver | repair | retry | degrade | ask_user | pause_billing | report_verifier_unavailable`; `check_only` 30s/300 tokens with zero verifier; complex/external 60s/600 tokens). Raw worker reports/error strings/tool jargon/internal IDs and paths are prohibited in user copy; only release-N read-only data-shape adapters are allowed (no legacy behavior fallback; N+1 deletes them). Failures follow the decision table (repair ≤2 retries / `$0.50` cap / idempotency keys; worker retry 1; `verifier_unavailable` never auto-passes and is explicitly told by `main`; `billing_quota` pauses with persisted state; `needs_user_decision`/`approval_required` cards presented by `main` only). Model calls fail over across configured candidate profile routes on auth/billing/quota errors, with stream failover only before visible output or tool-step activity; Chinese balance messages classify as billing. The semantic main-chat preference gate fails closed (silence/digest) on missing fast model, timeout, model error, or unparseable verdict; explicit user reminders and failed runs bypass.
 - **Day-0 Reset**: `GET /api/system/reset/preview` inventories everything to be erased; `POST /api/system/reset` defaults to `keep_models=false, keep_vault=false`, clears all user tables/files/caches/vault credentials, recreates the four identity docs, preserves devices/audit_logs/schema_migrations, and appends one content-free audit row.
 
 ### 3.6 Wave 5 Browser, MCP, Encryption, Receipt & Drain Contracts
