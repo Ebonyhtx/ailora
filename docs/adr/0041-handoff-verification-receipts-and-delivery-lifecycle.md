@@ -564,9 +564,9 @@ non-regression reason.
 Each phase runs the full gate (`pnpm build`, `typecheck`, `lint`, `test`, `verify`, `eval`,
 `e2e:smoke`, real-model `e2e:agent` when credentials exist) and reports behavior changes and
 deletions. Test counts may decrease; invariant coverage takes precedence. Independent review of a
-phase MUST use a different provider/credential from the implementation run; if no independent
-reviewer is available, the phase stops and asks the user explicitly — blockers are never
-auto-waived (see also ADR-0040/0042 verification sections).
+phase uses a fresh ordinary review subagent; if no independent reviewer is available, the phase
+stops and asks the user explicitly — blockers are never auto-waived (see also ADR-0040/0042
+verification sections).
 
 | Category | Mandatory scenarios | Assertions |
 | :--- | :--- | :--- |
