@@ -888,11 +888,58 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         publish_to_collection: true,
       })) as { ok: boolean; published_library_item_id?: string };
       expect(wOut.ok).toBe(true);
-      expect(wOut.published_library_item_id).toBeTruthy();
+      const publishedId = wOut.published_library_item_id ?? '';
+      expect(publishedId).toBeTruthy();
       expect(publishedItems).toHaveLength(1);
       // A Markdown display title copied from the filename has its extension stripped.
       expect(publishedTitles).toEqual(['窗边茶烟']);
       expect(state.deliverables.some((d) => Boolean(d.libraryItemId))).toBe(true);
+
+      // Editing an already-published file updates the same Collection item in place so the
+      // worker never needs to rewrite the whole document just to refresh the deliverable.
+      const editOut = (await (tools.edit!.execute as Exec)({
+        path: '窗边茶烟.md',
+        hunks: [{ target: '一盏淡茶。', replacement: '一盏淡茶，半窗晴光。' }],
+      })) as { ok: boolean; published_library_item_id?: string; content_hash?: string };
+      expect(editOut.ok).toBe(true);
+      expect(editOut.published_library_item_id).toBe(publishedId);
+      expect(publishedItems).toHaveLength(2);
+      expect(publishedTitles).toEqual(['窗边茶烟', '窗边茶烟']);
+      const editedRow = h.db
+        .prepare('SELECT storage_path, bytes, title FROM library_items WHERE id = ?')
+        .get(publishedId) as {
+        storage_path: string;
+        bytes: number;
+        title: string;
+      };
+      const editedContent = '# 窗边茶烟\n\n一盏淡茶，半窗晴光。';
+      expect(editedRow.title).toBe('窗边茶烟');
+      expect(editedRow.bytes).toBe(Buffer.byteLength(editedContent, 'utf8'));
+      expect(readFileSync(join(h.dir, editedRow.storage_path), 'utf8')).toBe(editedContent);
+      const updatedDeliverable = state.deliverables.find((d) => d.path.endsWith('窗边茶烟.md'));
+      expect(updatedDeliverable?.bytes).toBe(Buffer.byteLength(editedContent, 'utf8'));
+      expect(updatedDeliverable?.libraryItemId).toBe(publishedId);
+
+      // apply_patch on a published file follows the same in-place Collection sync path.
+      const patchOut = (await (tools.apply_patch!.execute as Exec)({
+        patch: [
+          '--- a/窗边茶烟.md',
+          '+++ b/窗边茶烟.md',
+          '@@ -1,3 +1,3 @@',
+          ' # 窗边茶烟',
+          ' ',
+          '-一盏淡茶，半窗晴光。',
+          '+一盏淡茶，半窗晴光，一夜安眠。',
+        ].join('\n'),
+      })) as {
+        ok: boolean;
+        files?: Array<{ path?: string; published_library_item_id?: string }>;
+      };
+      expect(patchOut.ok).toBe(true);
+      expect(patchOut.files?.[0]?.published_library_item_id).toBe(publishedId);
+      const patchedContent = '# 窗边茶烟\n\n一盏淡茶，半窗晴光，一夜安眠。';
+      expect(readFileSync(join(h.dir, editedRow.storage_path), 'utf8')).toBe(patchedContent);
+      expect(publishedItems).toHaveLength(3);
 
       // Without artifact_title, a Markdown deliverable takes its user-facing title from the H1.
       const slugOut = (await (tools.write!.execute as Exec)({

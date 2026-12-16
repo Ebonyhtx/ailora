@@ -410,11 +410,12 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
     .filter((item) => item.length > 0);
   const rawCriteria = input.check_criteria ?? [];
   const declaredCount = input.deliverable_count;
-  const kindsRaw = input.artifact_kinds
-    ? input.artifact_kinds.map((kind) => (typeof kind === 'string' ? kind.trim() : ''))
-    : input.artifact_kind && input.artifact_kind.trim()
-      ? [input.artifact_kind.trim()]
-      : [];
+  const kindsRaw =
+    input.artifact_kinds && input.artifact_kinds.length > 0
+      ? input.artifact_kinds.map((kind) => (typeof kind === 'string' ? kind.trim() : ''))
+      : input.artifact_kind && input.artifact_kind.trim()
+        ? [input.artifact_kind.trim()]
+        : [];
   const count = declaredCount ?? (kindsRaw.length > 0 ? kindsRaw.length : 0);
   const singleKind = count === 1 && kindsRaw.length === 1 && kindsRaw[0] ? kindsRaw[0] : undefined;
   const base = { mapping_version: ROUTE_MAPPING_VERSION } as const;

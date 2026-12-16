@@ -435,7 +435,7 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       expect(appBrief.flags?.interactive_semantics).toBe(true);
 
       const declared = await delegate.execute(
-        { goal: '整理一份结果', artifact_kind: 'json_data' },
+        { goal: '整理一份结果', artifact_kind: ' json_data ' },
         { toolCallId: 'tc_route_flag_artifact_kind', messages: [] },
       );
       expect(declared.ok).toBe(true);

@@ -1016,30 +1016,38 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           const deliverableKey =
             params.appKey ?? (taskKind === 'interactive_app' ? 'app' : undefined);
           const isAppLike = Boolean(params.appKey) || taskKind === 'interactive_app';
+          const normalizedArtifactKind =
+            typeof input.artifact_kind === 'string' && input.artifact_kind.trim().length > 0
+              ? input.artifact_kind.trim()
+              : undefined;
+          const normalizedArtifactKinds =
+            input.artifact_kinds !== undefined
+              ? input.artifact_kinds.map((kind) => kind.trim()).filter((kind) => kind.length > 0)
+              : undefined;
           const inferredDocumentKind =
             !isAppLike &&
             taskKind === 'document' &&
             normalizedDeliverables.length === 0 &&
-            input.artifact_kind === undefined &&
-            input.artifact_kinds === undefined
+            normalizedArtifactKind === undefined &&
+            normalizedArtifactKinds === undefined
               ? 'markdown_document'
               : undefined;
           const declaredKinds =
-            input.artifact_kinds !== undefined
-              ? input.artifact_kinds.filter(
-                  (kind): kind is string => typeof kind === 'string' && kind.trim().length > 0,
-                )
-              : input.artifact_kind !== undefined && input.artifact_kind.trim().length > 0
-                ? [input.artifact_kind]
+            normalizedArtifactKinds !== undefined && normalizedArtifactKinds.length > 0
+              ? normalizedArtifactKinds
+              : normalizedArtifactKind !== undefined
+                ? [normalizedArtifactKind]
                 : [];
           const artifactKinds = isAppLike
             ? ['static_html']
-            : input.artifact_kinds !== undefined
-              ? input.artifact_kinds
-              : input.artifact_kind !== undefined
-                ? [input.artifact_kind]
+            : normalizedArtifactKinds !== undefined && normalizedArtifactKinds.length > 0
+              ? normalizedArtifactKinds
+              : normalizedArtifactKind !== undefined
+                ? [normalizedArtifactKind]
                 : normalizedDeliverables.length > 0
-                  ? normalizedDeliverables.map((d) => d.artifact_kind ?? '')
+                  ? normalizedDeliverables
+                      .map((d) => (d.artifact_kind ?? '').trim())
+                      .filter((kind) => kind.length > 0)
                   : inferredDocumentKind
                     ? [inferredDocumentKind]
                     : [];
@@ -1057,8 +1065,8 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             : input.route_flags;
           const verificationBrief = buildVerificationBrief({
             deliverableCount,
-            ...(input.artifact_kind !== undefined && !isAppLike
-              ? { artifactKind: input.artifact_kind }
+            ...(normalizedArtifactKind !== undefined && !isAppLike
+              ? { artifactKind: normalizedArtifactKind }
               : {}),
             ...(inferredDocumentKind ? { artifactKind: inferredDocumentKind } : {}),
             ...(artifactKinds.length > 0 ? { artifactKinds } : {}),

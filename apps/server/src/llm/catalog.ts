@@ -9,6 +9,7 @@ import {
   type EmbeddingModel,
   type LanguageModel,
   type LanguageModelMiddleware,
+  type ModelMessage,
   type JSONValue,
 } from 'ai';
 import {
@@ -538,6 +539,90 @@ function attachRawToolInputMarker<T extends object>(part: T): T {
       [RAW_TOOL_INPUT_METADATA_KEY]: { raw: record.input },
     },
   } as T;
+}
+
+const OVERSIZED_HISTORICAL_TOOL_INPUT_CHARS = 8_000;
+const COMPACTED_HISTORICAL_TOOL_FIELD_CHARS = 1_200;
+
+function compactHistoricalToolInputValue(value: unknown): unknown {
+  if (typeof value === 'string') {
+    if (value.length <= COMPACTED_HISTORICAL_TOOL_FIELD_CHARS) return value;
+    return `[omitted ${value.length} chars from prior tool-call history; the tool result below confirms it was saved/processed; use read or the workspace tools if you need the full content again]`;
+  }
+  if (Array.isArray(value)) {
+    return value.map((entry) => compactHistoricalToolInputValue(entry));
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = compactHistoricalToolInputValue(entry);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Keeps historical OpenAI-compatible tool-call prompts cache-friendly across multi-step
+ * runs. A very large tool payload (for example a ~27KB `write` HTML body) is replaced by a
+ * compact deterministic placeholder while prior assistant reasoning stays intact so provider
+ * prefix-cache matching of the generated reasoning/tool-call sequence is preserved. Persisted
+ * conversation records stay untouched and the model can re-read the workspace file whenever it
+ * actually needs the content again.
+ */
+export function compactOversizedRawToolInputHistory(messages: ModelMessage[]): ModelMessage[] {
+  let changed = false;
+  const nextMessages = messages.map((message) => {
+    if (message.role !== 'assistant' || !Array.isArray(message.content)) return message;
+    let contentChanged = false;
+    const nextContent: typeof message.content = [];
+    for (const part of message.content) {
+      if (!part || typeof part !== 'object') {
+        nextContent.push(part);
+        continue;
+      }
+      if (part.type !== 'tool-call') {
+        nextContent.push(part);
+        continue;
+      }
+      const record = part as unknown as {
+        readonly providerOptions?: Record<string, unknown> | undefined;
+        readonly input?: unknown;
+      };
+      const rawMarker = readRawToolInputMarker(record.providerOptions);
+      let serializedLength = 0;
+      try {
+        serializedLength = Buffer.byteLength(JSON.stringify(record.input ?? {}), 'utf8');
+      } catch {
+        serializedLength = 0;
+      }
+      if (
+        (rawMarker?.length ?? 0) <= OVERSIZED_HISTORICAL_TOOL_INPUT_CHARS &&
+        serializedLength <= OVERSIZED_HISTORICAL_TOOL_INPUT_CHARS
+      ) {
+        nextContent.push(part);
+        continue;
+      }
+      contentChanged = true;
+      let nextProviderOptions: Record<string, unknown> | undefined;
+      if (record.providerOptions && typeof record.providerOptions === 'object') {
+        const rest = { ...record.providerOptions };
+        delete rest[RAW_TOOL_INPUT_METADATA_KEY];
+        if (Object.keys(rest).length > 0) nextProviderOptions = rest;
+      }
+      const nextPart = { ...(part as unknown as Record<string, unknown>) };
+      delete nextPart['providerOptions'];
+      nextContent.push({
+        ...nextPart,
+        input: compactHistoricalToolInputValue(record.input),
+        ...(nextProviderOptions ? { providerOptions: nextProviderOptions } : {}),
+      } as (typeof message.content)[number]);
+    }
+    if (!contentChanged) return message;
+    changed = true;
+    return { ...message, content: nextContent } as ModelMessage;
+  });
+  return changed ? nextMessages : messages;
 }
 
 /**

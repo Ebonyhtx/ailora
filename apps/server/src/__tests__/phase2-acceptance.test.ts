@@ -10,7 +10,11 @@ import {
 } from '@ailora/protocol';
 import { ApprovalGate } from '../approval/index.js';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
-import { buildSafePresentationFallback, presentMainAcceptance } from '../interaction/index.js';
+import {
+  alignPresentedHandoffOutcome,
+  buildSafePresentationFallback,
+  presentMainAcceptance,
+} from '../interaction/index.js';
 import { sanitizePresentationTitle } from '../interaction/acceptance-presentation.js';
 import { buildLiveWorkspaceSnapshot } from '../interaction/agent-core.js';
 import { createInteractionAgentTools } from '../interaction/tools.js';
@@ -30,6 +34,7 @@ import {
   persistApprovalBlockedHandoff,
   presentSopOutcome,
   presentStructuredOutcome,
+  recordToolDispatchedVerifierDecision,
   runAcceptancePipeline,
   summarizeRouteMetrics,
 } from '../orchestrator/acceptance-pipeline.js';
@@ -2085,6 +2090,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       mkdirSync(join(dir, `tasks/${runRecover.id}`), { recursive: true });
       const recoveryRequests: Array<{
         readonly tools?: unknown;
+        readonly toolChoice?: unknown;
         readonly maxSteps?: number;
         readonly messages?: readonly unknown[];
       }> = [];
@@ -2092,6 +2098,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
         isTierReady: () => true,
         generateText: async (req: {
           readonly tools?: unknown;
+          readonly toolChoice?: unknown;
           readonly maxSteps?: number;
           readonly messages?: readonly unknown[];
         }) => {
@@ -2140,7 +2147,8 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       );
       expect(recoveryRequests).toHaveLength(2);
       expect(recoveryRequests[0]?.tools).toBeDefined();
-      expect(recoveryRequests[1]?.tools).toBeUndefined();
+      expect(recoveryRequests[1]?.tools).toBeDefined();
+      expect(recoveryRequests[1]?.toolChoice).toBe('none');
       expect(recoveryRequests[1]?.maxSteps).toBe(1);
       expect(JSON.stringify(recoveryRequests[1]?.messages ?? [])).toContain('verifier_final_json');
       expect(recovered.status).toBe('completed');
@@ -2204,8 +2212,8 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
     let finalizeSawNoTools = false;
     const h = createPhase2Harness((options) => {
       modelCalls += 1;
-      const tools = (options as { tools?: unknown }).tools;
-      if (!tools) {
+      const toolChoice = (options as { toolChoice?: { type?: string } }).toolChoice;
+      if (toolChoice?.type === 'none') {
         finalizeSawNoTools = true;
         return textResponse(
           '{"verdict":"pass","reasons":["预算耗尽前已完成核验"],"required_changes":[]}',
@@ -4210,7 +4218,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
         title: '做应用',
         intent: '创建一个读书清单应用',
         agent_role: 'worker',
-        artifact_kind: 'static_html',
+        artifact_kind: ' static_html ',
         route_flags: { interactive_semantics: false },
       });
       expect(workerRes['ok']).toBe(true);
@@ -4798,6 +4806,561 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
         .prepare('SELECT status, acceptance FROM run_handoffs WHERE run_id = ?')
         .get(evidenceRun.id) as { status: string; acceptance: string };
       expect(evidenceRow).toEqual({ status: 'failed', acceptance: 'failed' });
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('requires a fresh verifier pass after a coordinator deterministic repair', async () => {
+    let verifierCalls = 0;
+    const h = createPhase2Harness((options) => {
+      const raw = JSON.stringify(options);
+      if (raw.includes('Ailora Verifier')) {
+        verifierCalls += 1;
+        return textResponse('{"verdict":"pass","reasons":["fresh pass"],"required_changes":[]}');
+      }
+      return textResponse('unexpected model call');
+    });
+    try {
+      const run = spawnPhase2Run(h.store, {
+        key: 'p2:coord-stale-pass',
+        title: '协调修复报告',
+        criteria: ['内容准确、结论清晰'],
+        agentRole: 'coordinator',
+        brief: {
+          deliverable_count: 1,
+          artifact_kind: 'markdown_document',
+          artifact_kinds: ['markdown_document'],
+        },
+      });
+      h.store.transitionRun(run.id, 'running');
+      const storagePath = `library/${run.id}-report.md`;
+      mkdirSync(join(h.dir, 'library'), { recursive: true });
+      writeFileSync(join(h.dir, storagePath), '', 'utf8');
+      const nowIso = new Date().toISOString();
+      h.db
+        .prepare(
+          `INSERT INTO library_items (
+             id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at
+           ) VALUES (?, ?, '报告.md', 'markdown', 'text/markdown', ?, ?, 0, '[]', ?)`,
+        )
+        .run(`lib_${run.id}`, run.id, 'b'.repeat(64), storagePath, nowIso);
+      h.db
+        .prepare(
+          `INSERT INTO verification_decisions (
+             verification_id, run_id, handoff_id, verdict, reasons_json, evidence_refs_json,
+             required_changes_json, checked_at, verifier_profile, verifier_run_id, created_at
+           ) VALUES (?, ?, ?, 'pass', '[]', '[]', '[]', ?, 'verifier:builtin', NULL, ?)`,
+        )
+        .run(`ver_${run.id}_stale_pass`, run.id, `hnd_${run.id}`, nowIso, nowIso);
+      let repairs = 0;
+      const outcome = await runAcceptancePipeline({
+        db: h.db,
+        dataDir: h.dir,
+        store: h.store,
+        gateway: h.gateway,
+        run: h.store.requireRun(run.id),
+        agentRole: 'coordinator',
+        adapter: {
+          kind: 'builtin',
+          label: 'Fake Coordinator',
+          isAvailable: () => true,
+          execute: async () => ({
+            status: 'completed',
+            summary: '',
+            artifacts: [],
+            acceptancePassed: true,
+          }),
+        },
+        adapterKind: 'builtin',
+        executeAttempt: async () => {
+          repairs += 1;
+          writeFileSync(join(h.dir, storagePath), '# 报告\n\n修复后的完整内容。\n', 'utf8');
+          return {
+            status: 'completed',
+            summary: '已修复',
+            artifacts: [
+              {
+                path: storagePath,
+                title: '报告.md',
+                artifactKind: 'markdown',
+                mimeType: 'text/markdown',
+                bytes: 42,
+                libraryItemId: `lib_${run.id}`,
+              },
+            ],
+            acceptancePassed: true,
+          };
+        },
+        persistSummary: () => {},
+        res: { status: 'completed', summary: '', artifacts: [], acceptancePassed: true },
+        criteria: ['内容准确、结论清晰'],
+        taskMeta: {},
+        workspaceSubdir: `tasks/${run.id}`,
+        abortSignal: new AbortController().signal,
+        watchObserver: new WatchObserver(h.db, { dataDir: h.dir }),
+        isRoutine: false,
+        onPresentation: async (request) => ({
+          deliverToChat: false,
+          action: request.runtimeAction,
+          safeSummaryKey: request.runtimeSafeSummaryKey,
+          includeDeliverables: request.includeDeliverables,
+          presentationText: buildSafePresentationFallback({
+            safeSummaryKey: request.runtimeSafeSummaryKey,
+            title: request.handoff.presentation_context.title,
+            hasDeliverables: request.handoff.presentation_context.has_deliverables,
+            isInteractiveApp: request.handoff.presentation_context.is_interactive_app,
+            userSafeNotes: request.handoff.presentation_context.user_safe_notes,
+          }),
+        }),
+      });
+      expect(repairs).toBe(1);
+      expect(verifierCalls).toBe(1);
+      expect(outcome.acceptanceStatus).toBe('passed');
+      const rows = h.db
+        .prepare('SELECT verdict FROM verification_decisions WHERE run_id = ? ORDER BY rowid ASC')
+        .all(run.id) as Array<{ verdict: string }>;
+      expect(rows.length).toBe(2);
+      expect(rows[1]?.verdict).toBe('pass');
+      expect(outcome.handoff.verification_refs).toEqual([
+        expect.not.stringMatching(`ver_${run.id}_stale_pass`),
+      ]);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('preserves runtime failure classes and internal codes when main keeps degrade/ask_user', () => {
+    const base = makeHandoffForToolTest();
+    const workerFailedHandoff = SubagentHandoffSchema.parse({
+      ...base,
+      status: 'failed',
+      failure: {
+        failure_class: 'worker_failed',
+        internal_code: 'ERR_LLM_TIMEOUT',
+        user_safe_summary_key: 'degraded_delivered',
+        retryable: true,
+        next_action_hint: 'degrade',
+      },
+    });
+    const degraded = alignPresentedHandoffOutcome({
+      runtimeAction: 'degrade',
+      presentedAction: 'degrade',
+      presentedSafeSummaryKey: 'degraded_delivered',
+      presentedIncludeDeliverables: true,
+      handoff: workerFailedHandoff,
+    });
+    expect(degraded.handoffStatus).toBe('failed');
+    expect(degraded.acceptance).toBe('failed');
+    expect(degraded.structuredHandoff).toBe(workerFailedHandoff);
+    expect(degraded.structuredHandoff.failure).toEqual({
+      failure_class: 'worker_failed',
+      internal_code: 'ERR_LLM_TIMEOUT',
+      user_safe_summary_key: 'degraded_delivered',
+      retryable: true,
+      next_action_hint: 'degrade',
+    });
+
+    const missingArtifactHandoff = SubagentHandoffSchema.parse({
+      ...base,
+      status: 'partial',
+      failure: {
+        failure_class: 'missing_artifact',
+        internal_code: 'ERR_ACCEPTANCE_FAILED',
+        user_safe_summary_key: 'degraded_delivered',
+        retryable: false,
+        next_action_hint: 'degrade',
+      },
+    });
+    const missingPartial = alignPresentedHandoffOutcome({
+      runtimeAction: 'degrade',
+      presentedAction: 'degrade',
+      presentedSafeSummaryKey: 'degraded_delivered',
+      presentedIncludeDeliverables: true,
+      handoff: missingArtifactHandoff,
+    });
+    expect(missingPartial.handoffStatus).toBe('partial');
+    expect(missingPartial.structuredHandoff).toBe(missingArtifactHandoff);
+    expect(missingPartial.structuredHandoff.failure?.failure_class).toBe('missing_artifact');
+    expect(missingPartial.structuredHandoff.failure?.internal_code).toBe('ERR_ACCEPTANCE_FAILED');
+
+    const approvalHandoff = SubagentHandoffSchema.parse({
+      ...base,
+      status: 'blocked_needs_user',
+      failure: {
+        failure_class: 'approval_required',
+        internal_code: 'ERR_APPROVAL_REQUIRED',
+        user_safe_summary_key: 'approval_required',
+        retryable: false,
+        next_action_hint: 'ask_user',
+      },
+    });
+    const approval = alignPresentedHandoffOutcome({
+      runtimeAction: 'ask_user',
+      presentedAction: 'ask_user',
+      presentedSafeSummaryKey: 'approval_required',
+      presentedIncludeDeliverables: false,
+      handoff: approvalHandoff,
+    });
+    expect(approval.handoffStatus).toBe('blocked_needs_user');
+    expect(approval.acceptance).toBe('failed');
+    expect(approval.structuredHandoff).toBe(approvalHandoff);
+    expect(approval.structuredHandoff.failure).toMatchObject({
+      failure_class: 'approval_required',
+      internal_code: 'ERR_APPROVAL_REQUIRED',
+    });
+
+    const deliverHandoff = SubagentHandoffSchema.parse({ ...base, status: 'completed' });
+    const mainDegrade = alignPresentedHandoffOutcome({
+      runtimeAction: 'deliver',
+      presentedAction: 'degrade',
+      presentedSafeSummaryKey: 'degraded_delivered',
+      presentedIncludeDeliverables: true,
+      handoff: deliverHandoff,
+    });
+    expect(mainDegrade.handoffStatus).toBe('partial');
+    expect(mainDegrade.structuredHandoff.failure?.failure_class).toBe('deliverable_defect');
+    const mainAsk = alignPresentedHandoffOutcome({
+      runtimeAction: 'deliver',
+      presentedAction: 'ask_user',
+      presentedSafeSummaryKey: 'needs_user_decision',
+      presentedIncludeDeliverables: false,
+      handoff: deliverHandoff,
+    });
+    expect(mainAsk.handoffStatus).toBe('blocked_needs_user');
+    expect(mainAsk.structuredHandoff.failure?.failure_class).toBe('needs_user_decision');
+    expect(mainAsk.structuredHandoff.presentation_context.has_deliverables).toBe(false);
+  });
+
+  it('uses the failure fallback and never persists a success claim when the defense downgrade presentation fails', async () => {
+    const h = createPhase2Harness(() => textResponse('unexpected'));
+    try {
+      const baseHandoff = makeHandoffForToolTest();
+      const routeDecision = deriveRouteDecision({
+        deliverable_count: 1,
+        artifact_kind: 'markdown_document',
+        artifact_kinds: ['markdown_document'],
+        acceptance_criteria: ['内容准确'],
+      });
+      for (const mode of ['throw', 'empty'] as const) {
+        const run = spawnPhase2Run(h.store, {
+          key: `p2:defense-fallback-${mode}`,
+          title: '未通过核验',
+        });
+        h.store.transitionRun(run.id, 'running');
+        const handoff = SubagentHandoffSchema.parse({
+          ...baseHandoff,
+          handoff_id: `hnd_${run.id}`,
+          run_id: run.id,
+          brief: { ...baseHandoff.brief, workspace_ref: `tasks/${run.id}` },
+          acceptance_evidence: [
+            ...baseHandoff.acceptance_evidence,
+            {
+              check_id: 'verifier.semantic_review',
+              kind: 'verifier',
+              status: 'failed',
+              summary_ref: 'ver_failed_defense',
+            },
+          ],
+        });
+        const presented = await presentStructuredOutcome({
+          db: h.db,
+          run: h.store.requireRun(run.id),
+          agentRole: 'worker',
+          handoffId: handoff.handoff_id,
+          handoff,
+          routeDecision,
+          verification: null,
+          action: 'deliver',
+          safeSummaryKey: 'delivered',
+          includeDeliverables: true,
+          fallbackTitle: '未通过核验',
+          hasDeliverables: true,
+          isInteractiveApp: false,
+          isRoutine: false,
+          isReminder: false,
+          onPresentation: async (request) => {
+            expect(request.runtimeAction).toBe('degrade');
+            expect(request.runtimeSafeSummaryKey).toBe('delivery_failed');
+            if (mode === 'throw') throw new Error('presenter offline');
+            return {
+              deliverToChat: true,
+              action: request.runtimeAction,
+              safeSummaryKey: request.runtimeSafeSummaryKey,
+              includeDeliverables: request.includeDeliverables,
+              presentationText: '',
+            };
+          },
+          canPresentViaMain: true,
+          canPostWithoutMain: true,
+          taskState: {
+            root_run_id: run.id,
+            repair_attempts: 0,
+            repair_cost_usd: 0,
+            worker_failure_retries: 0,
+            idempotency_keys_json: '[]',
+            paused_reason: null,
+            last_failure_class: null,
+            updated_at: new Date().toISOString(),
+          },
+          rootRunId: run.id,
+          messageRunId: null,
+          runEnvelopeStatus: 'completed',
+          acceptanceEnvelope: 'passed',
+          nowIso: new Date().toISOString(),
+        });
+        expect(presented.action).toBe('degrade');
+        expect(presented.safeSummaryKey).toBe('delivery_failed');
+        expect(presented.presentationText).toContain('没能顺利完成');
+        expect(presented.presentationText).not.toContain('已经做好了');
+        const row = h.db
+          .prepare('SELECT summary_md, status, acceptance FROM run_handoffs WHERE run_id = ?')
+          .get(run.id) as { summary_md: string; status: string; acceptance: string };
+        expect(row.status).toBe('failed');
+        expect(row.acceptance).toBe('failed');
+        expect(row.summary_md).toContain('没能顺利完成');
+        expect(row.summary_md).not.toContain('已经做好了');
+      }
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('parses persisted verifier verdicts strictly as JSON without prose prefixes or result aliases', () => {
+    const h = createPhase2Harness(() => textResponse('unexpected'));
+    try {
+      const makeVerifierRun = (key: string) =>
+        h.store.spawnRun({
+          schema_version: '1.0',
+          idempotency_key: key,
+          trace_id: `tr_${key}`,
+          thread_id: 'thread_main',
+          session_key: 'ailora:web:thread_main',
+          title: '严格解析核验',
+          intent: '核验',
+          acceptance_criteria: [],
+          mode: 'react',
+          credential_scope: [],
+          constraints: {
+            max_rounds: 4,
+            max_cost_usd: 0.25,
+            timeout_ms: 60_000,
+            durability: 'async',
+          },
+          input_refs: [],
+          agent_role: 'verifier',
+        }).run;
+      const proseRun = makeVerifierRun('p2:strict-prose');
+      const prose = recordToolDispatchedVerifierDecision({
+        db: h.db,
+        verifierRun: h.store.requireRun(proseRun.id),
+        status: 'completed',
+        summary: 'pass - looks great',
+      });
+      expect(prose.verdict).toBe('unavailable');
+      const aliasRun = makeVerifierRun('p2:strict-alias');
+      const alias = recordToolDispatchedVerifierDecision({
+        db: h.db,
+        verifierRun: h.store.requireRun(aliasRun.id),
+        status: 'completed',
+        summary: '{"result":"pass","reasons":[]}',
+      });
+      expect(alias.verdict).toBe('unavailable');
+      const validRun = makeVerifierRun('p2:strict-valid');
+      const valid = recordToolDispatchedVerifierDecision({
+        db: h.db,
+        verifierRun: h.store.requireRun(validRun.id),
+        status: 'completed',
+        summary: '{"verdict":"pass","reasons":["ok"],"required_changes":[]}',
+      });
+      expect(valid.verdict).toBe('pass');
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('repairs and re-verifies a real tool-dispatched verifier needs_fix child through coordinator acceptance', async () => {
+    let pipelineVerifierCalls = 0;
+    const h = createPhase2Harness((options) => {
+      const raw = JSON.stringify(options);
+      if (raw.includes('Ailora Verifier')) {
+        pipelineVerifierCalls += 1;
+        return textResponse('{"verdict":"pass","reasons":["已补充"],"required_changes":[]}');
+      }
+      return textResponse('unexpected model call');
+    });
+    try {
+      const coordinator = spawnPhase2Run(h.store, {
+        key: 'p2:coord-real-verifier-needs-fix',
+        title: '协调修复报告',
+        criteria: ['内容准确、结论清晰'],
+        agentRole: 'coordinator',
+        brief: {
+          deliverable_count: 1,
+          artifact_kind: 'markdown_document',
+          artifact_kinds: ['markdown_document'],
+        },
+      });
+      h.store.transitionRun(coordinator.id, 'running');
+      const storagePath = `library/${coordinator.id}-report.md`;
+      mkdirSync(join(h.dir, 'library'), { recursive: true });
+      writeFileSync(join(h.dir, storagePath), '# 报告\n\n原始内容。\n', 'utf8');
+      const nowIso = new Date().toISOString();
+      h.db
+        .prepare(
+          `INSERT INTO library_items (
+             id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at
+           ) VALUES (?, ?, '报告.md', 'markdown', 'text/markdown', ?, ?, 42, '[]', ?)`,
+        )
+        .run(`lib_${coordinator.id}`, coordinator.id, '9'.repeat(64), storagePath, nowIso);
+      const child = h.store.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'p2:coord-real-verifier-child',
+        trace_id: 'tr_coord_real_verifier_child',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '核验子任务',
+        intent: '核对交付物',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: {
+          max_rounds: 4,
+          max_cost_usd: 0.25,
+          timeout_ms: 60_000,
+          durability: 'async',
+        },
+        input_refs: [],
+        parent_run_id: coordinator.id,
+        agent_role: 'verifier',
+      }).run;
+      h.db
+        .prepare(
+          `INSERT OR REPLACE INTO run_context (run_id, key, value_json, updated_at)
+           VALUES (?, 'task_meta', ?, ?)`,
+        )
+        .run(
+          child.id,
+          JSON.stringify({
+            intent: '核对交付物',
+            tool_dispatched_verifier: true,
+            subject_run_id: coordinator.id,
+            workspace_subdir: `tasks/${coordinator.id}`,
+            verification_packet: {
+              goal: '核对交付物',
+              criteria: ['内容完整'],
+              artifacts: [],
+              context_library_item_ids: [],
+              deterministic_evidence: [],
+              verification_route: 'check_plus_verifier',
+            },
+          }),
+          nowIso,
+        );
+      const registry = new WorkerRegistry();
+      registry.register({
+        kind: 'builtin',
+        label: 'Tool Verifier Needs Fix Adapter',
+        isAvailable: () => true,
+        execute: async (spec) => {
+          if (spec.agentRole !== 'verifier') {
+            throw new Error('unexpected coordinator execution');
+          }
+          return {
+            status: 'completed',
+            summary:
+              '{"verdict":"needs_fix","reasons":["缺少说明"],"required_changes":["补充说明"]}',
+            artifacts: [],
+            acceptancePassed: true,
+          };
+        },
+      });
+      const worker = new BuiltInRunWorker(h.db, h.store, h.gateway, undefined, {
+        dataDir: h.dir,
+        workerRegistry: registry,
+      });
+      await worker.drainQueuedRuns(2);
+      const toolDecision = h.db
+        .prepare(
+          'SELECT run_id, verdict, verifier_run_id FROM verification_decisions WHERE verifier_run_id = ?',
+        )
+        .get(child.id) as { run_id: string; verdict: string; verifier_run_id: string } | undefined;
+      expect(toolDecision).toEqual({
+        run_id: coordinator.id,
+        verdict: 'needs_fix',
+        verifier_run_id: child.id,
+      });
+      let repairs = 0;
+      const outcome = await runAcceptancePipeline({
+        db: h.db,
+        dataDir: h.dir,
+        store: h.store,
+        gateway: h.gateway,
+        run: h.store.requireRun(coordinator.id),
+        agentRole: 'coordinator',
+        adapter: {
+          kind: 'builtin',
+          label: 'Fake Coordinator',
+          isAvailable: () => true,
+          execute: async () => ({
+            status: 'completed',
+            summary: '',
+            artifacts: [],
+            acceptancePassed: true,
+          }),
+        },
+        adapterKind: 'builtin',
+        executeAttempt: async () => {
+          repairs += 1;
+          writeFileSync(join(h.dir, storagePath), '# 报告\n\n已经补充说明。\n', 'utf8');
+          return {
+            status: 'completed',
+            summary: '已补充说明',
+            artifacts: [
+              {
+                path: storagePath,
+                title: '报告.md',
+                artifactKind: 'markdown',
+                mimeType: 'text/markdown',
+                bytes: 42,
+                libraryItemId: `lib_${coordinator.id}`,
+              },
+            ],
+            acceptancePassed: true,
+          };
+        },
+        persistSummary: () => {},
+        res: { status: 'completed', summary: '', artifacts: [], acceptancePassed: true },
+        criteria: ['内容准确、结论清晰'],
+        taskMeta: {},
+        workspaceSubdir: `tasks/${coordinator.id}`,
+        abortSignal: new AbortController().signal,
+        watchObserver: new WatchObserver(h.db, { dataDir: h.dir }),
+        isRoutine: false,
+        onPresentation: async (request) => ({
+          deliverToChat: false,
+          action: request.runtimeAction,
+          safeSummaryKey: request.runtimeSafeSummaryKey,
+          includeDeliverables: request.includeDeliverables,
+          presentationText: buildSafePresentationFallback({
+            safeSummaryKey: request.runtimeSafeSummaryKey,
+            title: request.handoff.presentation_context.title,
+            hasDeliverables: request.handoff.presentation_context.has_deliverables,
+            isInteractiveApp: request.handoff.presentation_context.is_interactive_app,
+            userSafeNotes: request.handoff.presentation_context.user_safe_notes,
+          }),
+        }),
+      });
+      expect(repairs).toBe(1);
+      expect(pipelineVerifierCalls).toBe(1);
+      expect(outcome.acceptanceStatus).toBe('passed');
+      expect(outcome.action).toBe('deliver');
+      const latest = h.db
+        .prepare(
+          'SELECT verdict FROM verification_decisions WHERE run_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1',
+        )
+        .get(coordinator.id) as { verdict: string } | undefined;
+      expect(latest?.verdict).toBe('pass');
     } finally {
       h.cleanup();
     }

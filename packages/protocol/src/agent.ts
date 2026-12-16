@@ -218,7 +218,7 @@ export const DelegateWorkerInputSchema = z
       .enum(['builtin', 'codex', 'claude_code', 'acp', 'http_agent'])
       .default('builtin'),
     agent_role: SubagentRoleSchema.optional().describe(
-      'Role of the dispatched subagent: worker (default), coordinator (large tasks only), or verifier (read-only).',
+      'Role of the dispatched subagent: worker (default) or coordinator (large tasks only). Standalone verifier dispatch is rejected; verifiers are spawned by the acceptance pipeline against a task manifest.',
     ),
     parent_run_id: z.string().min(1).max(80).optional(),
   })

@@ -102,7 +102,7 @@ pnpm e2e:phase2                         # ADR-0040/0041/0042 确定性运行时�
 - Node 24 LTS（仓库锁定 `.nvmrc`），pnpm 10。
 - 数据库是 `node:sqlite` + FTS5；没有 Postgres/Redis/外部向量库。
 - `pnpm dev` 起开发服务；E2E 会自起隔离实例，不需要手工造数据。
-- 当前测试基线：server 27 suites / 278 tests，web 3 suites / 40 tests，core 4 tests，protocol 1 suite / 19 tests，design-tokens 5 tests，model-option-map 2 suites / 11 tests，broker 2 files（11 passed + 1 个需本机 Docker daemon 的集成测试，缺环境时 skip），`pnpm eval` 18/18，`pnpm verify` 全绿，E2E 13/13，`pnpm e2e:phase2` 4/4 确定性运行时边界门禁，真实模型连续验收 A01–A17。
+- 当前测试基线：server 27 suites / 284 tests，web 3 suites / 40 tests，core 4 tests，protocol 1 suite / 19 tests，design-tokens 5 tests，model-option-map 2 suites / 11 tests，broker 2 files（11 passed + 1 个需本机 Docker daemon 的集成测试，缺环境时 skip），`pnpm eval` 18/18，`pnpm verify` 全绿，E2E 13/13，`pnpm e2e:phase2` 4/4 确定性运行时边界门禁，真实模型连续验收 A01–A17。
 
 ---
 

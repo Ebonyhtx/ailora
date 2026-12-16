@@ -63,7 +63,7 @@ import { sanitizeBoardHtml, verifyInteractiveAppHtml } from './skills/interactiv
 
 const SKIP_WALK_DIRS = new Set(['node_modules', '.git', 'dist', 'vault', 'logs']);
 /** Keep verifier read-only tool previews small so context/cache tokens stay bounded. */
-const VERIFIER_TOOL_OUTPUT_MAX_CHARS = 3_600;
+const VERIFIER_TOOL_OUTPUT_MAX_CHARS = 2_400;
 
 export interface ApplyPatchHunk {
   readonly target: string;
@@ -790,6 +790,62 @@ export function createBuiltinWorkerTools(
     } catch {
       // Snapshotting is best-effort; explicit workspace_checkpoint remains available.
     }
+  };
+
+  /**
+   * Keeps a Collection item in sync when a file that was already published (or lives
+   * under /library/) is changed by edit/apply_patch. publishLibraryItem upserts by
+   * (runId, sourcePath), so the same card is updated in place instead of forcing the
+   * model to rewrite the whole file just to refresh the Collection.
+   */
+  const republishPublishedDeliverable = (input: {
+    readonly relPosix: string;
+    readonly absPath: string;
+    readonly content?: string | undefined;
+  }): string | undefined => {
+    if (!ctx.deskBridge) return undefined;
+    const normalized = input.relPosix.replace(/\\/g, '/');
+    const relNoSlash = normalized.replace(/^\//, '');
+    const existingIndex = state.deliverables.findIndex(
+      (d) => d.path === relNoSlash || d.path === normalized,
+    );
+    const existing = existingIndex >= 0 ? state.deliverables[existingIndex] : undefined;
+    if (existing?.boardId || existing?.isBoard) return undefined;
+    const isLibraryPath = normalized.startsWith('/library/');
+    if (!existing?.libraryItemId && !isLibraryPath) return undefined;
+    if (!existsSync(input.absPath) || !statSync(input.absPath).isFile()) return undefined;
+    const content = input.content ?? readFileSync(input.absPath, 'utf8');
+    const bytes = Buffer.from(content, 'utf8');
+    const mimeType = guessMimeType(input.absPath);
+    const artifactKind: WorkerDeliverable['artifactKind'] = input.absPath.endsWith('.html')
+      ? 'html_preview'
+      : input.absPath.endsWith('.md')
+        ? 'markdown'
+        : 'file';
+    const title =
+      existing?.title ??
+      derivePublishedCollectionTitle(relNoSlash, content, undefined, artifactKind);
+    const pub = ctx.deskBridge.publishLibraryItem({
+      runId: spec.runId,
+      title,
+      artifactKind,
+      mimeType,
+      bytes,
+      tags: ['worker_deliverable'],
+      sourcePath: relNoSlash,
+    });
+    const deliverable: WorkerDeliverable = {
+      path: relNoSlash,
+      title,
+      artifactKind,
+      mimeType,
+      bytes: bytes.byteLength,
+      libraryItemId: pub.libraryItemId,
+    };
+    if (existingIndex >= 0) state.deliverables[existingIndex] = deliverable;
+    else state.deliverables.push(deliverable);
+    ctx.deskBridge.flushEvents();
+    return pub.libraryItemId;
   };
 
   const checkActiveSkill = (toolName: string, egressHost?: string): string | null => {
@@ -1609,7 +1665,7 @@ ${escaped}
 
     edit: tool({
       description:
-        'Apply surgical multi-hunk edits with preflight checks and atomic rollback. Defaults to exact/line-level matching; set `fuzzy: true` to allow indentation-normalized/anchored fuzzy matching (returns a visible diff preview).',
+        'Apply surgical multi-hunk edits with preflight checks and atomic rollback. Defaults to exact/line-level matching; set `fuzzy: true` to allow indentation-normalized/anchored fuzzy matching (returns a visible diff preview). Editing a file already published to Collection (or under /library/) updates the same Collection item in place.',
       inputSchema: z.object({
         path: z.string().min(1),
         expected_hash: z.string().optional(),
@@ -1734,6 +1790,11 @@ ${escaped}
         state.writtenPaths.add(resolved.relPosix);
         persistReadHashes();
         bumpWorkspaceVersion(ctx.db, spec.runId);
+        const publishedLibItemId = republishPublishedDeliverable({
+          relPosix: resolved.relPosix,
+          absPath: resolved.absPath,
+          content: working,
+        });
         const workspaceRelative = relative(workspaceDir, resolved.absPath).replace(/\\/g, '/');
         const diff = buildEditDiffPreview(
           workspaceRelative.startsWith('..') ? resolved.relPosix : workspaceRelative,
@@ -1746,8 +1807,13 @@ ${escaped}
           `编辑 ${path}`,
           'worker.edit',
           true,
-          `已精准完成 \`${resolved.relPosix}\` 的 ${hunks.length} 处修订${fuzzyUsed ? `（fuzzy 匹配层 ${tiersUsed.join('/')}）` : ''}。\n\n\`\`\`diff\n${diff.slice(0, 1200)}\n\`\`\``,
-          { path, hunks: hunks.length, fuzzyUsed },
+          `已精准完成 \`${resolved.relPosix}\` 的 ${hunks.length} 处修订${fuzzyUsed ? `（fuzzy 匹配层 ${tiersUsed.join('/')}）` : ''}${publishedLibItemId ? '，并原位同步更新收藏中的文档。' : '。'}\n\n\`\`\`diff\n${diff.slice(0, 1200)}\n\`\`\``,
+          {
+            path,
+            hunks: hunks.length,
+            fuzzyUsed,
+            ...(publishedLibItemId ? { libraryItemId: publishedLibItemId } : {}),
+          },
           { path, hunks: hunks.length },
         );
         const result = {
@@ -1758,6 +1824,7 @@ ${escaped}
           fuzzy_used: fuzzyUsed,
           diff,
           content_hash: newHash,
+          ...(publishedLibItemId ? { published_library_item_id: publishedLibItemId } : {}),
         };
         rememberIdempotentResult(idemKey, 'edit', result);
         return result;
@@ -2330,6 +2397,15 @@ ${escaped}
         }
         persistReadHashes();
         bumpWorkspaceVersion(ctx.db, spec.runId);
+        const publishedByPath = new Map<string, string>();
+        for (const target of targets) {
+          const publishedId = republishPublishedDeliverable({
+            relPosix: target.relPosix,
+            absPath: target.absPath,
+            content: target.nextText,
+          });
+          if (publishedId) publishedByPath.set(target.relPosix, publishedId);
+        }
         endStep(
           sid,
           '应用补丁',
@@ -2342,7 +2418,10 @@ ${escaped}
         const result = {
           ok: true,
           dry_run: false,
-          files: fileSummaries,
+          files: fileSummaries.map((summary) => {
+            const publishedId = publishedByPath.get(summary.path);
+            return publishedId ? { ...summary, published_library_item_id: publishedId } : summary;
+          }),
           diff: patch.slice(0, 8_000),
         };
         rememberIdempotentResult(idemKey, 'apply_patch', result);
@@ -3724,11 +3803,16 @@ ${escaped}
             error: 'Subagent spawning is not enabled in this execution context.',
           };
         }
+        const normalizedArtifactKind =
+          typeof artifact_kind === 'string' && artifact_kind.trim().length > 0
+            ? artifact_kind.trim()
+            : undefined;
         const idemKey = toolIdemKey('spawn_subagent', idempotency_key, {
           title,
           intent,
           agent_role,
           acceptance_criteria: acceptance_criteria ?? [],
+          artifact_kind: normalizedArtifactKind ?? null,
           route_flags: route_flags ?? null,
         });
         const replayed = cachedIdempotentResult(idemKey);
@@ -3770,10 +3854,12 @@ ${intent}`,
         const routedFlags =
           agent_role === 'verifier'
             ? undefined
-            : route_flags !== undefined || artifact_kind === 'static_html'
+            : route_flags !== undefined || normalizedArtifactKind === 'static_html'
               ? {
                   ...(route_flags ?? {}),
-                  ...(artifact_kind === 'static_html' ? { interactive_semantics: true } : {}),
+                  ...(normalizedArtifactKind === 'static_html'
+                    ? { interactive_semantics: true }
+                    : {}),
                 }
               : undefined;
         const verificationBrief =
@@ -3783,7 +3869,9 @@ ${intent}`,
                 // Coordinator-dispatched worker subtasks produce a deliverable unless the
                 // structured brief explicitly declares otherwise (fail-closed route proof).
                 deliverableCount: 1,
-                ...(artifact_kind !== undefined ? { artifactKind: artifact_kind } : {}),
+                ...(normalizedArtifactKind !== undefined
+                  ? { artifactKind: normalizedArtifactKind }
+                  : {}),
                 ...(check_criteria !== undefined ? { checkCriteria: check_criteria } : {}),
                 ...(external_commitment !== undefined
                   ? { externalCommitment: external_commitment }

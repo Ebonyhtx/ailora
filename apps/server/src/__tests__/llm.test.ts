@@ -1883,6 +1883,115 @@ describe('apps/server OpenAI-compatible raw tool-call cache prefix', () => {
     expect(toolPart && 'input' in toolPart ? toolPart.input : undefined).toBe(rawArgs);
   });
 
+  it('compacts oversized OpenAI-compatible tool-call history while preserving small raw calls', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const tv = createTempVault();
+    try {
+      runMigrations(db);
+      const bigHtml = `<!DOCTYPE html>${'x'.repeat(9000)}`;
+      const rawPlan = '{ "steps" : [ { "id" : "s1", "title" : "构建" } ] }';
+      const rawWrite = `{ "path" : "apps/app/index.html", "content" : ${JSON.stringify(bigHtml)} }`;
+      const model = new MockLanguageModelV4({
+        provider: 'ailoraCompatible',
+        modelId: 'compaction-model',
+        doGenerate: [
+          {
+            content: [
+              { type: 'reasoning', text: 'thinking about plan and write' },
+              { type: 'tool-call', toolCallId: 'call_plan', toolName: 'plan', input: rawPlan },
+              { type: 'tool-call', toolCallId: 'call_write', toolName: 'write', input: rawWrite },
+            ],
+            finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+            usage: {
+              inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 },
+              outputTokens: { total: 40, text: 10, reasoning: 30 },
+            },
+            warnings: [],
+          },
+          {
+            content: [{ type: 'text', text: 'done' }],
+            finishReason: { unified: 'stop', raw: 'stop' },
+            usage: {
+              inputTokens: { total: 200, noCache: 50, cacheRead: 150, cacheWrite: 0 },
+              outputTokens: { total: 10, text: 10, reasoning: 0 },
+            },
+            warnings: [],
+          },
+        ],
+      });
+      const gateway = new ModelGateway({
+        db,
+        vault: tv.vault,
+        catalog: {
+          balanced: [
+            {
+              provider: 'openai_compatible',
+              apiProtocol: 'openai_chat',
+              modelId: 'compaction-model',
+              credentialHandle: 'cred://compaction',
+              baseUrl: 'https://compaction.example.com/v1',
+              inputCostPer1M: 0,
+              outputCostPer1M: 0,
+            },
+          ],
+        },
+        resolveLanguageModel: () => wrapOpenAICompatibleRawToolInput(model),
+      });
+      const result = await gateway.generateText({
+        tier: 'balanced',
+        scenario: 'creation',
+        plane: 'capabilities',
+        traceId: 'tr_compaction',
+        prompt: 'build the app',
+        maxSteps: 2,
+        tools: {
+          plan: tool({
+            description: 'Plan',
+            inputSchema: jsonSchema({ type: 'object', properties: { steps: { type: 'array' } } }),
+            execute: async () => ({ ok: true }),
+          }),
+          write: tool({
+            description: 'Write a file',
+            inputSchema: jsonSchema({
+              type: 'object',
+              properties: { path: { type: 'string' }, content: { type: 'string' } },
+            }),
+            execute: async () => ({ ok: true }),
+          }),
+        },
+      });
+      expect(result.text).toBe('done');
+      expect(model.doGenerateCalls).toHaveLength(2);
+      const secondPrompt = model.doGenerateCalls[1]?.prompt ?? [];
+      const assistant = secondPrompt.find((message) => message.role === 'assistant');
+      expect(assistant).toBeTruthy();
+      const toolParts = assistant?.content.filter((part) => part.type === 'tool-call') ?? [];
+      expect(toolParts).toHaveLength(2);
+      const planPart = toolParts[0] as unknown as {
+        input?: unknown;
+        providerOptions?: Record<string, unknown>;
+      };
+      const writePart = toolParts[1] as unknown as {
+        input?: { path?: string; content?: string };
+        providerOptions?: Record<string, unknown>;
+      };
+      // Prior assistant reasoning stays intact so provider prefix-cache matching continues to
+      // align with the generated reasoning/tool-call sequence.
+      expect(assistant?.content.some((part) => part.type === 'reasoning')).toBe(true);
+      // Small tool calls keep the byte-identical raw arguments for KV-cache prefix reuse.
+      expect(planPart.input).toBe(rawPlan);
+      // Huge generated payloads are replaced by a compact deterministic placeholder and the
+      // raw replay marker is dropped so the uncached suffix stays tiny.
+      expect(writePart.input?.path).toBe('apps/app/index.html');
+      expect(writePart.input?.content).toContain('[omitted');
+      expect(writePart.input?.content ?? '').not.toContain('x'.repeat(5000));
+      expect(writePart.providerOptions?.['ailoraRawToolInput']).toBeUndefined();
+    } finally {
+      tv.cleanup();
+      db.close();
+    }
+  });
+
   describe('apps/server gateway cumulative output & repair-tree budgets', () => {
     it('caps total output tokens across multi-step tool calls and enforces repair cost per step on child runs', async () => {
       const db = openAiloraDatabase({ dbPath: ':memory:' });

@@ -1380,8 +1380,10 @@ async function main() {
         return nodes.map((node) => ({
           total: node.getAttribute('data-total'),
           cards: node.querySelectorAll('.deliverable-doc-card').length,
-          expandButtons: Array.from(node.querySelectorAll('button')).filter((b) =>
-            /展开|收起|预览/.test(b.textContent ?? ''),
+          expandButtons: Array.from(node.querySelectorAll('button')).filter(
+            (b) =>
+              !b.classList.contains('deliverable-doc-card') &&
+              /展开|收起|预览/.test(b.textContent ?? ''),
           ).length,
         }));
       });

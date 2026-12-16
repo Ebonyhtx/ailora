@@ -49,7 +49,7 @@
 | E2E smoke (13/13) + workspace test suites | shipped | `scripts/e2e-live.mjs`, `**/__tests__` |
 
 ### 1.3 Tests
-- Server: 27 suites / 278 tests (`apps/server/src/__tests__/`, including `phase2-acceptance.test.ts`, `browser-verify.test.ts`, `longhorizon-modules.test.ts`, `skills-runtime-auth.test.ts`, `wave6-preapprovals.test.ts`, `wave5-browser-hardening.test.ts`, plus 2026-12-16 audit regressions in `interaction.test.ts`, `audit-hardening.test.ts`, `steward.test.ts`, and `config.test.ts`).
+- Server: 27 suites / 284 tests (`apps/server/src/__tests__/`, including `phase2-acceptance.test.ts`, `browser-verify.test.ts`, `longhorizon-modules.test.ts`, `skills-runtime-auth.test.ts`, `wave6-preapprovals.test.ts`, `wave5-browser-hardening.test.ts`, plus 2026-12-16 audit regressions in `interaction.test.ts`, `audit-hardening.test.ts`, `steward.test.ts`, and `config.test.ts`).
 - Protocol: 1 suite / 19 tests (`packages/protocol/src/__tests__/protocol.test.ts`).
 - Web: 3 suites / 40 tests (`apps/web/src/__tests__/web.test.tsx`, `errors.test.ts`, `memory-autonomy.test.tsx`).
 - Packages + broker: core tests; broker 2 suites including 1 Docker-gated `node --version` integration test skipped when no daemon/image.
@@ -180,7 +180,7 @@ The architecture reform is tracked by [`ADR-0021`](adr/0021-one-agent-core-turn-
 ## 5. Verification Pyramid
 
 - **Static & boundary**: `pnpm build && pnpm typecheck && pnpm lint`; `scripts/check-{public-repo,boundaries,foundation}.mjs`.
-- **Unit/contract**: Vitest across server/web/packages/broker (server 27 suites / 278 tests, web 3 suites / 40 tests, protocol 1 suite / 19 tests, core 4 tests, broker 2 suites with 1 Docker-gated skipped).
+- **Unit/contract**: Vitest across server/web/packages/broker (server 27 suites / 284 tests, web 3 suites / 40 tests, protocol 1 suite / 19 tests, core 4 tests, broker 2 suites with 1 Docker-gated skipped).
 - **Live E2E**: `node scripts/e2e-live.mjs --mode=smoke` (13/13, zero console/page errors) and `--mode=live` with a real provider.
 - **Phase 2 runtime boundary E2E**: `pnpm e2e:phase2` (4/4 deterministic assertions over the built runtime; requires `pnpm build`).
 - **Deterministic evals**: `pnpm eval` / `evals/promptfooconfig.yaml` (18 offline runtime-contract gates; ADR-0028/0029) before changing prompts/routing/models.

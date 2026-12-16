@@ -2084,15 +2084,20 @@ export async function presentStructuredOutcome(
   input: PresentOutcomeInput,
 ): Promise<PresentedOutcome> {
   const silentNoReply = input.silentNoReply === true;
-  const fallbackText = silentNoReply
-    ? NO_REPLY_SILENT_SUMMARY
-    : buildFallbackPresentationText({
-        safeSummaryKey: input.safeSummaryKey,
-        title: input.fallbackTitle,
-        hasDeliverables: input.hasDeliverables,
-        isInteractiveApp: input.isInteractiveApp,
-        ...(input.reminderDetail ? { reminderDetail: input.reminderDetail } : {}),
-      });
+  const computeFallbackText = (
+    safeKey: AcceptanceSafeSummaryKey,
+    withDeliverables: boolean,
+  ): string =>
+    silentNoReply
+      ? NO_REPLY_SILENT_SUMMARY
+      : buildFallbackPresentationText({
+          safeSummaryKey: safeKey,
+          title: input.fallbackTitle,
+          hasDeliverables: withDeliverables,
+          isInteractiveApp: input.isInteractiveApp,
+          ...(input.reminderDetail ? { reminderDetail: input.reminderDetail } : {}),
+        });
+  let fallbackText = computeFallbackText(input.safeSummaryKey, input.hasDeliverables);
   // Sole presentation exit: without a main presentation callback nothing may be posted directly.
   let deliverToChat =
     !silentNoReply && input.canPresentViaMain && Boolean(input.onPresentation)
@@ -2128,6 +2133,7 @@ export async function presentStructuredOutcome(
     includeDeliverables = false;
     effectiveEnvelopeStatus = 'failed';
     effectiveAcceptanceEnvelope = 'failed';
+    fallbackText = computeFallbackText(safeSummaryKey, false);
   }
 
   // Persist the structured handoff row first so the main callback / HandoffStore can update the
@@ -2171,11 +2177,15 @@ export async function presentStructuredOutcome(
         ...(input.reminderDetail ? { reminderDetail: input.reminderDetail } : {}),
         agentRole: input.agentRole,
       });
-      presentationText = presented.presentationText || fallbackText;
-      deliverToChat = presented.deliverToChat;
       action = presented.action;
       safeSummaryKey = presented.safeSummaryKey;
       includeDeliverables = presented.includeDeliverables;
+      fallbackText = computeFallbackText(
+        safeSummaryKey,
+        input.hasDeliverables && includeDeliverables,
+      );
+      presentationText = presented.presentationText || fallbackText;
+      deliverToChat = presented.deliverToChat;
       if (presentationText !== fallbackText) {
         persistStructuredHandoffRow(input.db, input.handoff, {
           runId: input.run.id,
@@ -3882,6 +3892,7 @@ async function runCoordinatorAcceptance(
     verifier_profile: string;
     verifier_run_id: string | null;
     created_at: string;
+    row_seq: number;
   };
   const parseJsonStringArray = (raw: string | null | undefined): string[] => {
     if (!raw) return [];
@@ -3912,7 +3923,7 @@ async function runCoordinatorAcceptance(
             OR verifier_run_id IN (SELECT id FROM run_tree)
          ORDER BY created_at DESC, rowid DESC LIMIT 256`,
       )
-      .all(run.id) as Array<CoordinatorVerificationRow & { row_seq: number }>;
+      .all(run.id) as CoordinatorVerificationRow[];
     const seenSubjects = new Set<string>();
     const latest: CoordinatorVerificationRow[] = [];
     for (const row of rows) {
@@ -3921,6 +3932,21 @@ async function runCoordinatorAcceptance(
       latest.push(row);
     }
     return latest;
+  };
+  const maxVerificationDecisionSeq = (): number => {
+    const row = db
+      .prepare(
+        `WITH RECURSIVE run_tree(id) AS (
+           SELECT ?
+           UNION ALL
+           SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
+         )
+         SELECT MAX(rowid) AS max_seq FROM verification_decisions
+         WHERE run_id IN (SELECT id FROM run_tree)
+            OR verifier_run_id IN (SELECT id FROM run_tree)`,
+      )
+      .get(run.id) as { max_seq: number | null } | undefined;
+    return Number(row?.max_seq ?? 0);
   };
   const verificationRowToDecision = (row: CoordinatorVerificationRow): VerificationDecision => ({
     verification_id: row.verification_id,
@@ -4045,6 +4071,9 @@ async function runCoordinatorAcceptance(
   let unresolved: string[] = [];
   let failureInternalCode: string | undefined = childFailureCode;
   let taskStateNow = getOrCreateTaskState(db, run.id);
+  // Any coordinator repair invalidates verifier decisions created at or before the repair
+  // completed; a passing decision must be strictly newer than the last repair generation.
+  let coordinatorRepairCutoffSeq = 0;
 
   if (childFailure === 'verifier_unavailable') {
     status = 'blocked_needs_user';
@@ -4211,6 +4240,9 @@ async function runCoordinatorAcceptance(
             input.adapterKind === 'builtin' ? costDelta : Math.max(costDelta, costCap);
           taskStateNow = settleRepairCost(db, run.id, charged);
         }
+        // Capture the cutoff after the repair attempt settles: passes that existed before (or
+        // arrived concurrently with) the repair verified the old artifact and are stale.
+        coordinatorRepairCutoffSeq = maxVerificationDecisionSeq();
         roundsDelta += 1;
         return { reserved: true as const, repairRes };
       });
@@ -4365,6 +4397,10 @@ async function runCoordinatorAcceptance(
       allEvidence = evidenceFromInspection(coordinatorInspection.acceptance_evidence, allEvidence);
       verificationRows = loadLatestVerificationRows();
       appendLatestVerifierEvidence();
+      const freshVerificationRows = verificationRows.filter(
+        (row) => row.row_seq > coordinatorRepairCutoffSeq,
+      );
+      const latestFreshCoordinatorRow = freshVerificationRows.find((row) => row.run_id === run.id);
       let latestCoordinatorRow = verificationRows.find((row) => row.run_id === run.id);
       const latestCoordinatorDecision = latestCoordinatorRow
         ? verificationRowToDecision(latestCoordinatorRow)
@@ -4439,13 +4475,14 @@ async function runCoordinatorAcceptance(
         continue;
       }
 
-      // A pass from the coordinator's own verifier always satisfies (unless vetoed above).
+      // A fresh pass from the coordinator's own verifier satisfies (unless vetoed above).
+      // Verifier decisions from before the last repair are stale and never satisfy.
       if (
-        latestCoordinatorRow &&
-        normalizeVerificationVerdict(latestCoordinatorRow.verdict) === 'pass'
+        latestFreshCoordinatorRow &&
+        normalizeVerificationVerdict(latestFreshCoordinatorRow.verdict) === 'pass'
       ) {
         coordinatorVerifierSatisfied = true;
-        verification = verificationRowToDecision(latestCoordinatorRow);
+        verification = verificationRowToDecision(latestFreshCoordinatorRow);
         status = 'completed';
         action = 'deliver';
         acceptanceStatus = 'passed';
@@ -4467,7 +4504,7 @@ async function runCoordinatorAcceptance(
         routeDecision.reason_codes.some(
           (reason) => reason === 'multi_artifact' || reason === 'cross_artifact_consistency',
         );
-      const childPassExists = verificationRows.some(
+      const childPassExists = freshVerificationRows.some(
         (row) => row.run_id !== run.id && normalizeVerificationVerdict(row.verdict) === 'pass',
       );
       // Existing latest child pass may satisfy only when no coordinator verification decision
@@ -4573,7 +4610,10 @@ async function runCoordinatorAcceptance(
     if (!failureClass && status === 'completed') {
       verificationRows = loadLatestVerificationRows();
       appendLatestVerifierEvidence();
-      const latestCoordinatorRow = verificationRows.find((row) => row.run_id === run.id);
+      const freshFinalRows = verificationRows.filter(
+        (row) => row.row_seq > coordinatorRepairCutoffSeq,
+      );
+      const latestFreshCoordinatorRow = freshFinalRows.find((row) => row.run_id === run.id);
       const anyFailedVerifier = verificationRows.some(hasFailedVerifierVerdict);
       const evidenceHasFailedVerifier = allEvidence.some(
         (entry) => entry.kind === 'verifier' && entry.status === 'failed',
@@ -4587,9 +4627,9 @@ async function runCoordinatorAcceptance(
           (reason) => reason === 'multi_artifact' || reason === 'cross_artifact_consistency',
         );
       const coordinatorPass =
-        latestCoordinatorRow !== undefined &&
-        normalizeVerificationVerdict(latestCoordinatorRow.verdict) === 'pass';
-      const anyPass = verificationRows.some(
+        latestFreshCoordinatorRow !== undefined &&
+        normalizeVerificationVerdict(latestFreshCoordinatorRow.verdict) === 'pass';
+      const anyPass = freshFinalRows.some(
         (row) => normalizeVerificationVerdict(row.verdict) === 'pass',
       );
       if (anyFailedVerifier || evidenceHasFailedVerifier) {

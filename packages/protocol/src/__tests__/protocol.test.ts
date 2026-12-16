@@ -740,6 +740,15 @@ describe('@ailora/protocol ADR-0041/0042 verification contracts', () => {
     expect(zeroCountWithCriteria.matched_rule_id).toBe('R-COMPLEX-FC-01');
     expect(zeroCountWithCriteria.reason_codes).toEqual(['incomplete_manifest']);
 
+    const emptyKindsFallback = deriveRouteDecision({
+      deliverable_count: 0,
+      artifact_kind: 'markdown_document',
+      artifact_kinds: [],
+    });
+    expect(emptyKindsFallback.route).toBe('check_plus_verifier');
+    expect(emptyKindsFallback.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(emptyKindsFallback.reason_codes).toEqual(['incomplete_manifest']);
+
     const simpleDoc = deriveRouteDecision({
       deliverable_count: 1,
       artifact_kind: 'markdown_document',

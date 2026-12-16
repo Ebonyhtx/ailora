@@ -189,6 +189,91 @@ export function buildSafePresentationFallback(input: {
   }
 }
 
+export interface PresentedHandoffAlignment {
+  readonly handoffStatus: string;
+  readonly acceptance: 'passed' | 'failed';
+  readonly structuredHandoff: SubagentHandoff;
+}
+
+/**
+ * Aligns persisted envelope status, acceptance and structured handoff with the main
+ * presentation turn's final action. Existing runtime failure metadata (failure class,
+ * internal_code, retryable, next_action_hint) is preserved unless main actually downgrades
+ * a runtime `deliver` to `degrade`/`ask_user`.
+ */
+export function alignPresentedHandoffOutcome(input: {
+  readonly runtimeAction: AcceptanceAction;
+  readonly presentedAction: AcceptanceAction;
+  readonly presentedSafeSummaryKey: AcceptanceSafeSummaryKey;
+  readonly presentedIncludeDeliverables: boolean;
+  readonly handoff: SubagentHandoff;
+}): PresentedHandoffAlignment {
+  const { handoff, runtimeAction, presentedAction } = input;
+  const downgradedFromDeliver = runtimeAction === 'deliver' && presentedAction !== 'deliver';
+  const deliveredPartial =
+    presentedAction === 'degrade' &&
+    input.presentedIncludeDeliverables &&
+    handoff.artifacts.length > 0;
+  const handoffStatus =
+    presentedAction === 'deliver'
+      ? handoff.status === 'completed'
+        ? 'completed'
+        : handoff.status === 'partial'
+          ? 'partial'
+          : 'failed'
+      : downgradedFromDeliver
+        ? presentedAction === 'degrade'
+          ? deliveredPartial
+            ? 'partial'
+            : 'failed'
+          : 'blocked_needs_user'
+        : handoff.status;
+  const hasFailedVerifierEvidence = handoff.acceptance_evidence.some(
+    (entry) => entry.kind === 'verifier' && entry.status === 'failed',
+  );
+  const acceptance: 'passed' | 'failed' =
+    presentedAction === 'deliver' &&
+    handoffStatus === 'completed' &&
+    !handoff.failure &&
+    !hasFailedVerifierEvidence
+      ? 'passed'
+      : 'failed';
+  const structuredHandoff: SubagentHandoff = downgradedFromDeliver
+    ? presentedAction === 'degrade'
+      ? {
+          ...handoff,
+          status: deliveredPartial ? 'partial' : 'failed',
+          failure: {
+            failure_class: 'deliverable_defect',
+            user_safe_summary_key: input.presentedSafeSummaryKey,
+            retryable: false,
+            next_action_hint: 'degrade',
+          },
+          presentation_context: {
+            ...handoff.presentation_context,
+            has_deliverables: deliveredPartial,
+          },
+        }
+      : presentedAction === 'ask_user'
+        ? {
+            ...handoff,
+            status: 'blocked_needs_user',
+            failure: {
+              failure_class: 'needs_user_decision',
+              user_safe_summary_key: input.presentedSafeSummaryKey,
+              retryable: false,
+              next_action_hint: 'ask_user',
+            },
+            presentation_context: {
+              ...handoff.presentation_context,
+              has_deliverables: false,
+            },
+          }
+        : handoff
+    : handoff;
+  return { handoffStatus, acceptance, structuredHandoff };
+}
+
 function modelDecisionSchema(): z.ZodType<{
   action: AcceptanceAction;
   safe_summary_key: AcceptanceSafeSummaryKey;

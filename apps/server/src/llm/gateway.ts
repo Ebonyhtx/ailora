@@ -21,6 +21,7 @@ import {
   buildProviderOptionsForRoute,
   classifyErrorDetails,
   classifyModelError,
+  compactOversizedRawToolInputHistory,
   createEmbeddingModelForRoute,
   createLanguageModelForRoute,
   createLanguageModelWithSecret,
@@ -105,6 +106,7 @@ export interface GenerateChatRequest {
   readonly prompt?: string | undefined;
   readonly messages?: ModelMessage[] | undefined;
   readonly tools?: ToolSet | undefined;
+  readonly toolChoice?: 'auto' | 'none' | 'required' | undefined;
   readonly maxSteps?: number | undefined;
   readonly onStepFinish?: ((step: { readonly toolNames: readonly string[] }) => void) | undefined;
   readonly maxOutputTokens?: number | undefined;
@@ -1149,15 +1151,18 @@ export class ModelGateway {
               });
             }
             const prepareStep: PrepareStepFunction<ToolSet> | undefined =
-              outputCap !== undefined || repairGuard
+              req.tools !== undefined || outputCap !== undefined || repairGuard
                 ? ({ steps, messages, instructions }) => {
                     let stepMaxOutputTokens = configuredMaxOutputTokens;
+                    let capActive = false;
                     if (outputCap !== undefined) {
+                      capActive = true;
                       const remainingOutput = outputCap - totalOutputTokens(steps);
                       if (remainingOutput <= 0) return { maxOutputTokens: 1 };
                       stepMaxOutputTokens = Math.min(stepMaxOutputTokens, remainingOutput);
                     }
                     if (repairGuard) {
+                      capActive = true;
                       const spent = repairSpentBefore + stepsCostUsd(steps);
                       const remainingBudget = repairGuard.remainingUsd - spent;
                       if (remainingBudget <= 1e-9) return { maxOutputTokens: 1 };
@@ -1169,7 +1174,17 @@ export class ModelGateway {
                       if (affordable <= 0) return { maxOutputTokens: 1 };
                       stepMaxOutputTokens = Math.min(stepMaxOutputTokens, affordable);
                     }
-                    return { maxOutputTokens: Math.max(1, Math.floor(stepMaxOutputTokens)) };
+                    const compactedMessages = compactOversizedRawToolInputHistory(
+                      messages as ModelMessage[],
+                    );
+                    const messagesChanged = compactedMessages !== messages;
+                    if (!capActive && !messagesChanged) return {};
+                    return {
+                      ...(capActive
+                        ? { maxOutputTokens: Math.max(1, Math.floor(stepMaxOutputTokens)) }
+                        : {}),
+                      ...(messagesChanged ? { messages: compactedMessages } : {}),
+                    };
                   }
                 : undefined;
             return generateText({
@@ -1183,6 +1198,7 @@ export class ModelGateway {
               ...(req.tools !== undefined
                 ? {
                     tools: req.tools,
+                    ...(req.toolChoice !== undefined ? { toolChoice: req.toolChoice } : {}),
                     stopWhen: stopConditions,
                     ...(prepareStep ? { prepareStep } : {}),
                   }

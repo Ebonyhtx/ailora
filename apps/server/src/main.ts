@@ -62,6 +62,7 @@ import {
   RealtimeWsHub,
   createAiloraLogger,
   createBrowserCardCallbacks,
+  alignPresentedHandoffOutcome,
   createInteractionApp,
   presentMainAcceptance,
   type CapabilityBridge,
@@ -452,66 +453,16 @@ export function startAiloraServer(
           presented.action === 'report_verifier_unavailable' ||
           presented.action === 'pause_billing' ||
           presented.action === 'ask_user';
-        const deliveredPartial =
-          presented.action === 'degrade' &&
-          presented.includeDeliverables &&
-          request.handoff.artifacts.length > 0;
-        const handoffStatus =
-          presented.action === 'degrade'
-            ? deliveredPartial
-              ? 'partial'
-              : 'failed'
-            : presented.action === 'ask_user' ||
-                presented.action === 'report_verifier_unavailable' ||
-                presented.action === 'pause_billing'
-              ? 'blocked_needs_user'
-              : request.handoff.status === 'completed'
-                ? 'completed'
-                : request.handoff.status === 'partial'
-                  ? 'partial'
-                  : 'failed';
-        const hasFailedVerifierEvidence = request.handoff.acceptance_evidence.some(
-          (entry) => entry.kind === 'verifier' && entry.status === 'failed',
-        );
-        const acceptance =
-          presented.action === 'deliver' &&
-          handoffStatus === 'completed' &&
-          !request.handoff.failure &&
-          !hasFailedVerifierEvidence
-            ? 'passed'
-            : 'failed';
-        const structuredHandoffForRow =
-          presented.action === 'degrade'
-            ? {
-                ...request.handoff,
-                status: deliveredPartial ? ('partial' as const) : ('failed' as const),
-                failure: {
-                  failure_class: 'deliverable_defect' as const,
-                  user_safe_summary_key: presented.safeSummaryKey,
-                  retryable: false,
-                  next_action_hint: 'degrade' as const,
-                },
-                presentation_context: {
-                  ...request.handoff.presentation_context,
-                  has_deliverables: deliveredPartial,
-                },
-              }
-            : presented.action === 'ask_user'
-              ? {
-                  ...request.handoff,
-                  status: 'blocked_needs_user' as const,
-                  failure: {
-                    failure_class: 'needs_user_decision' as const,
-                    user_safe_summary_key: presented.safeSummaryKey,
-                    retryable: false,
-                    next_action_hint: 'ask_user' as const,
-                  },
-                  presentation_context: {
-                    ...request.handoff.presentation_context,
-                    has_deliverables: false,
-                  },
-                }
-              : request.handoff;
+        const aligned = alignPresentedHandoffOutcome({
+          runtimeAction: request.runtimeAction,
+          presentedAction: presented.action,
+          presentedSafeSummaryKey: presented.safeSummaryKey,
+          presentedIncludeDeliverables: presented.includeDeliverables,
+          handoff: request.handoff,
+        });
+        const handoffStatus = aligned.handoffStatus;
+        const acceptance = aligned.acceptance;
+        const structuredHandoffForRow = aligned.structuredHandoff;
         try {
           const envelope = handoffStore.updatePresentationForRun({
             runId: request.run.id,
