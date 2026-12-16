@@ -6,6 +6,7 @@ import {
   MAIN_ACCEPTANCE_TIMEOUT_MS,
   MAIN_SIMPLE_PRESENTATION_MAX_OUTPUT_TOKENS,
   MAIN_SIMPLE_PRESENTATION_TIMEOUT_MS,
+  WARN_BROWSER_SMOKE_UNAVAILABLE,
   type AcceptanceAction,
   type AcceptanceSafeSummaryKey,
   type SubagentHandoff,
@@ -22,11 +23,6 @@ type PresentationTier = 'fast_cheap' | 'balanced' | 'deep';
 const CARD_CLAIM_RE =
   /(?:卡片|附件|预览|放在下面|在下面|已附上|已附带|可下载|deliverable\s*card|attached\s+below|shown\s+below|\bcard\b|\bbelow\b)/i;
 
-const SENSITIVE_TITLE_MODEL_RE = new RegExp(
-  '(?:ERR_[A-Z_]+|\\b(?:run|brd|lib|gol|rtn|msg|thread|card|dg|tr)_[A-Za-z0-9-]{4,}\\b|\\b(?:tasks|library|memory|notes|vault|workspace|logs)/[^\\s]+|worker|sandbox|sidecar|browser|acceptance|工具调用|验收|沙箱|浏览器|校验|验证|不可用)',
-  'i',
-);
-
 function pickPresentationTier(gateway: ModelGateway): PresentationTier | null {
   for (const tier of ['fast_cheap', 'balanced', 'deep'] as const) {
     if (gateway.isTierReady(tier)) return tier;
@@ -40,14 +36,18 @@ function cleanPresentationText(rawText: string): string {
     .slice(0, 800);
 }
 
+// Internal identifiers/paths must never surface as a user-facing title, but product vocabulary
+// words (浏览器/验证/沙箱...) are ordinary user language and must not be filtered out of trusted
+// titles/reminders. Model-produced prose still passes the final leak guard separately.
+const INTERNAL_TITLE_IDENTIFIER_RE =
+  /(?:ERR_[A-Z_]+|\b(?:run|brd|lib|gol|rtn|msg|thread|card|dg|tr)_[A-Za-z0-9-]{4,}\b|\b(?:tasks|library|memory|notes|vault|workspace|logs)\/[^\s]+)/i;
+
 export function sanitizePresentationTitle(rawTitle: string): string {
   const cleaned = stripModelControlMarkup(rawTitle.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, ''))
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 80);
-  if (!cleaned || containsInternalFailureLeak(cleaned) || SENSITIVE_TITLE_MODEL_RE.test(cleaned)) {
-    return '这件事';
-  }
+  if (!cleaned || INTERNAL_TITLE_IDENTIFIER_RE.test(cleaned)) return '这件事';
   return cleaned;
 }
 
@@ -112,8 +112,10 @@ export interface MainAcceptancePresentationResult {
 }
 
 function sanitizeSafeNote(raw: string): string | null {
+  // Trusted presentation facts (deliverable titles, safe notes, reminder detail). Keep control
+  // markup/whitespace normalization; never run the model-prose leak guard on these inputs.
   const cleaned = stripModelControlMarkup(raw).replace(/\s+/g, ' ').trim();
-  if (!cleaned || containsInternalFailureLeak(cleaned)) return null;
+  if (!cleaned) return null;
   return cleaned.slice(0, 200);
 }
 
@@ -342,12 +344,25 @@ export async function presentMainAcceptance(
       bytes: artifact.bytes ?? null,
       sha256: artifact.sha256 ?? null,
     })),
-    acceptance_evidence: input.handoff.acceptance_evidence.slice(0, 64).map((entry) => ({
-      check_id: entry.check_id,
-      kind: entry.kind,
-      status: entry.status,
-      warning_code: entry.warning_code ?? null,
-    })),
+    acceptance_summary: {
+      deterministic_checks: {
+        passed: input.handoff.acceptance_evidence.filter(
+          (entry) => entry.kind === 'deterministic' && entry.status === 'passed',
+        ).length,
+        failed: input.handoff.acceptance_evidence.filter(
+          (entry) => entry.kind === 'deterministic' && entry.status === 'failed',
+        ).length,
+        unavailable: input.handoff.acceptance_evidence.filter(
+          (entry) => entry.kind === 'deterministic' && entry.status === 'unavailable',
+        ).length,
+      },
+      static_fallback_used: input.handoff.acceptance_evidence.some(
+        (entry) => entry.warning_code === WARN_BROWSER_SMOKE_UNAVAILABLE,
+      ),
+      verifier_evidence_present: input.handoff.acceptance_evidence.some(
+        (entry) => entry.kind === 'verifier',
+      ),
+    },
     verification: input.verification
       ? {
           verdict: input.verification.verdict,
@@ -486,6 +501,7 @@ export async function presentMainAcceptance(
         traceId: input.traceId,
         ...(input.runId ? { runId: input.runId } : {}),
         maxOutputTokens: budget.maxOutputTokens,
+        maxTotalOutputTokens: budget.maxOutputTokens,
         disableReasoning: true,
         abortSignal,
         system,

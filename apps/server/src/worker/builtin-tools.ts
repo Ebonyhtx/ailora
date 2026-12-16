@@ -854,22 +854,46 @@ export function createBuiltinWorkerTools(
     saveReadHashes(ctx.db, spec.runId, state.readHashes);
   };
 
+  const repairIdempotencyKeyRaw = spec.metadata?.['repair_idempotency_key'];
+  const repairIdempotencyKey =
+    typeof repairIdempotencyKeyRaw === 'string' && repairIdempotencyKeyRaw.trim()
+      ? repairIdempotencyKeyRaw.trim()
+      : '';
+  // Per-session ordinal slots bind a reserved repair attempt to side-effect tool boundaries.
+  // A restarted/replayed attempt starts a fresh session so its first invocation of each tool
+  // hits the cached result of the completed call (even if the model varied its arguments or
+  // explicit idempotency_key); failed/uncached calls have no cache entry and execute normally.
+  const repairToolSequences = new Map<string, number>();
+
   const toolIdemKey = (
     toolName: string,
     explicitKey: string | undefined,
     material: unknown,
-  ): string =>
-    computeToolIdempotencyKey({
+  ): string => {
+    if (repairIdempotencyKey) {
+      const seq = repairToolSequences.get(toolName) ?? 0;
+      repairToolSequences.set(toolName, seq + 1);
+      return computeToolIdempotencyKey({
+        runId: spec.runId,
+        tool: toolName,
+        explicitKey: `repair:${repairIdempotencyKey}:${toolName}:${seq}`,
+      });
+    }
+    return computeToolIdempotencyKey({
       runId: spec.runId,
       tool: toolName,
       ...(explicitKey ? { explicitKey } : {}),
       material,
     });
+  };
+
+  const escapeUntrustedArtifactMarkup = (text: string): string =>
+    text.replace(/<\s*\/\s*untrusted_artifact/gi, '<\\/untrusted_artifact');
 
   const wrapUntrustedArtifactText = (text: string, source: string): string => {
     if (spec.agentRole !== 'verifier') return text;
     const safeSource = source.replace(/[<>"]/g, '_').slice(0, 160);
-    const escaped = text.replace(/<\s*\/\s*untrusted_artifact/gi, '<\\/untrusted_artifact');
+    const escaped = escapeUntrustedArtifactMarkup(text);
     return `<untrusted_artifact trust="untrusted-data" source="${safeSource}">
 ${escaped}
 </untrusted_artifact>`;
@@ -2338,14 +2362,21 @@ ${escaped}
         );
         const globText = budgeted.spilled ? budgeted.text : matches.join('\n');
         const clippedGlob = clipVerifierToolOutput(globText);
+        const renderedGlobFiles = clippedGlob.clipped
+          ? clippedGlob.text.split('\n')
+          : budgeted.spilled
+            ? budgeted.text.split('\n')
+            : matches;
         return {
           ok: true,
           count: matches.length,
-          files: clippedGlob.clipped
-            ? clippedGlob.text.split('\n')
-            : budgeted.spilled
-              ? budgeted.text.split('\n')
-              : matches,
+          files:
+            spec.agentRole === 'verifier'
+              ? renderedGlobFiles.map(escapeUntrustedArtifactMarkup)
+              : renderedGlobFiles,
+          ...(spec.agentRole === 'verifier'
+            ? { output: wrapUntrustedArtifactText(globText, 'glob') }
+            : {}),
           ...(clippedGlob.clipped ? { verifier_clipped: true } : {}),
           ...(budgeted.spillRelPath ? { spill_path: budgeted.spillRelPath } : {}),
         };
@@ -2445,8 +2476,12 @@ ${escaped}
           files_searched: res.files_searched,
           // Keep only the single rendered `output` projection: duplicating a structured
           // `hits` array on top of `output` doubled tool-result tokens and broke warm
-          // prompt-cache budgets for long runs.
-          output: clippedGrep.text,
+          // prompt-cache budgets for long runs. Verifier search output is untrusted artifact
+          // content and must stay inside the untrusted delimiters like read/read_library.
+          output:
+            spec.agentRole === 'verifier'
+              ? wrapUntrustedArtifactText(clippedGrep.text, `grep:${query.slice(0, 80)}`)
+              : clippedGrep.text,
           ...(clippedGrep.clipped ? { verifier_clipped: true } : {}),
           ...(budgeted.spillRelPath ? { spill_path: budgeted.spillRelPath } : {}),
         };
@@ -3758,7 +3793,8 @@ ${intent}`,
               ctx.db
                 .prepare(
                   `SELECT id, title, status, summary_md, updated_at FROM runs
-                   WHERE parent_run_id = ? ORDER BY created_at ASC LIMIT 50`,
+                   WHERE parent_run_id = ? AND COALESCE(agent_role, 'worker') <> 'verifier'
+                   ORDER BY created_at ASC LIMIT 50`,
                 )
                 .all(spec.runId) as Array<{
                 id: string;
@@ -3807,7 +3843,7 @@ ${intent}`,
             ctx.db
               .prepare(
                 `SELECT id, title, status, summary_md, updated_at FROM runs
-                 WHERE parent_run_id = ? ${run_id ? 'AND id = ?' : ''} ORDER BY created_at ASC LIMIT 50`,
+                 WHERE parent_run_id = ? AND COALESCE(agent_role, 'worker') <> 'verifier' ${run_id ? 'AND id = ?' : ''} ORDER BY created_at ASC LIMIT 50`,
               )
               .all(...(run_id ? [spec.runId, run_id] : [spec.runId])) as Array<{
               id: string;
@@ -4139,7 +4175,8 @@ ${intent}`,
                 ctx.db
                   .prepare(
                     `SELECT id, title, status, summary_md, updated_at FROM runs
-                     WHERE parent_run_id = ? ORDER BY created_at ASC LIMIT 50`,
+                     WHERE parent_run_id = ? AND COALESCE(agent_role, 'worker') <> 'verifier'
+                     ORDER BY created_at ASC LIMIT 50`,
                   )
                   .all(spec.runId) as Array<{
                   id: string;

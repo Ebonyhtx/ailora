@@ -615,7 +615,7 @@ function summarizeChildTask(
   const row = db
     .prepare(
       `SELECT id, title, status, summary_md, updated_at FROM runs
-       WHERE id = ? AND parent_run_id = ?`,
+       WHERE id = ? AND parent_run_id = ? AND COALESCE(agent_role, 'worker') <> 'verifier'`,
     )
     .get(childRunId, parentRunId) as
     | {
@@ -1217,7 +1217,9 @@ export class BuiltInRunWorker {
       },
       listChildTasks: async (input: { readonly parentRunId: string }) => {
         const rows = this.db
-          .prepare(`SELECT id FROM runs WHERE parent_run_id = ? ORDER BY created_at ASC LIMIT 50`)
+          .prepare(
+            `SELECT id FROM runs WHERE parent_run_id = ? AND COALESCE(agent_role, 'worker') <> 'verifier' ORDER BY created_at ASC LIMIT 50`,
+          )
           .all(input.parentRunId) as Array<{ id: string }>;
         return rows
           .map((row) => summarizeChildTask(this.db, row.id, input.parentRunId))
@@ -1235,7 +1237,9 @@ export class BuiltInRunWorker {
         let children: Array<NonNullable<ReturnType<typeof summarizeChildTask>>> = [];
         for (;;) {
           const ids = this.db
-            .prepare(`SELECT id FROM runs WHERE parent_run_id = ? ORDER BY created_at ASC LIMIT 50`)
+            .prepare(
+              `SELECT id FROM runs WHERE parent_run_id = ? AND COALESCE(agent_role, 'worker') <> 'verifier' ORDER BY created_at ASC LIMIT 50`,
+            )
             .all(input.parentRunId) as Array<{ id: string }>;
           const wanted = input.runIds && input.runIds.length > 0 ? new Set(input.runIds) : null;
           children = ids

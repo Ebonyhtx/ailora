@@ -71,6 +71,8 @@ export type AcceptancePresentationCallback = (
   request: AcceptancePresentationRequest,
 ) => AcceptancePresentationResponse | Promise<AcceptancePresentationResponse>;
 
+export const NO_REPLY_SILENT_SUMMARY = '本次巡检未见新变化，已静默记入足迹。';
+
 export interface TaskAcceptanceStateRow {
   readonly root_run_id: string;
   readonly repair_attempts: number;
@@ -312,6 +314,7 @@ function collectArtifacts(params: {
     storage_path: string;
     bytes: number;
     source_run_id: string | null;
+    tags_json: string;
   };
   const libRows = params.includeTree
     ? (db
@@ -321,7 +324,7 @@ function collectArtifacts(params: {
              UNION ALL
              SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
            )
-           SELECT li.id, li.title, li.artifact_kind, li.mime_type, li.storage_path, li.bytes, li.source_run_id
+           SELECT li.id, li.title, li.artifact_kind, li.mime_type, li.storage_path, li.bytes, li.source_run_id, li.tags_json
            FROM library_items li
            WHERE li.source_run_id IN (SELECT id FROM run_tree) AND li.deleted_at IS NULL
            ORDER BY li.created_at ASC, li.id ASC`,
@@ -329,10 +332,26 @@ function collectArtifacts(params: {
         .all(runId) as LibraryRow[])
     : (db
         .prepare(
-          `SELECT id, title, artifact_kind, mime_type, storage_path, bytes, source_run_id
+          `SELECT id, title, artifact_kind, mime_type, storage_path, bytes, source_run_id, tags_json
            FROM library_items WHERE source_run_id = ? AND deleted_at IS NULL ORDER BY created_at ASC, id ASC`,
         )
         .all(runId) as LibraryRow[]);
+  const publishedSourcePaths = new Set<string>();
+  for (const row of libRows) {
+    try {
+      const tags = JSON.parse(row.tags_json) as unknown;
+      if (!Array.isArray(tags)) continue;
+      for (const tag of tags) {
+        if (typeof tag === 'string' && tag.startsWith('worker_source_path:')) {
+          publishedSourcePaths.add(
+            tag.slice('worker_source_path:'.length).replace(/\\/g, '/').replace(/^\/+/, ''),
+          );
+        }
+      }
+    } catch {
+      // malformed legacy tags never affect artifact collection
+    }
+  }
 
   const out: CollectedArtifact[] = [];
   const seen = new Set<string>();
@@ -382,6 +401,9 @@ function collectArtifacts(params: {
   for (const artifact of params.resArtifacts) {
     if (artifact.libraryItemId && seen.has(`lib:${artifact.libraryItemId}`)) continue;
     const normPath = artifact.path.replace(/\\/g, '/').replace(/^\/+/, '');
+    // External adapters publish their artifacts before the acceptance pipeline; skip the
+    // res.artifacts mirror when the ledger already has that same source path.
+    if (!artifact.libraryItemId && normPath && publishedSourcePaths.has(normPath)) continue;
     const inferredKind =
       params.routeKind ??
       inferCanonicalKind({
@@ -674,13 +696,6 @@ function settleRepairCost(
   return getOrCreateTaskState(db, rootRunId);
 }
 
-function getRunCostUsd(db: DatabaseSync, runId: string): number {
-  const row = db
-    .prepare('SELECT COALESCE(SUM(cost_usd), 0) AS cost FROM model_usage WHERE run_id = ?')
-    .get(runId) as { cost: number } | undefined;
-  return typeof row?.cost === 'number' && Number.isFinite(row.cost) ? row.cost : 0;
-}
-
 function setRepairCostGuard(
   db: DatabaseSync,
   runId: string,
@@ -713,21 +728,52 @@ function clearRepairCostGuard(db: DatabaseSync, runId: string): void {
   }
 }
 
-function recordWorkerFailureRetry(
+/**
+ * Atomically reserves the single silent worker-failure retry under BEGIN IMMEDIATE and returns an
+ * idempotency key for side effects (also persisted in task_acceptance_state). Returns null when
+ * the cap is already exhausted so concurrent callers cannot double-retry.
+ */
+function reserveWorkerFailureRetry(
   db: DatabaseSync,
   rootRunId: string,
+  runId: string,
   failureClass: FailureClass,
-): TaskAcceptanceStateRow {
-  const current = getOrCreateTaskState(db, rootRunId);
+): { readonly state: TaskAcceptanceStateRow; readonly key: string } | null {
+  let reserved: { readonly state: TaskAcceptanceStateRow; readonly key: string } | null = null;
   const nowIso = new Date().toISOString();
   withImmediateTx(db, () => {
     db.prepare(
+      `INSERT OR IGNORE INTO task_acceptance_state (
+         root_run_id, repair_attempts, repair_cost_usd, worker_failure_retries,
+         idempotency_keys_json, paused_reason, last_failure_class, updated_at
+       ) VALUES (?, 0, 0, 0, '[]', NULL, NULL, ?)`,
+    ).run(rootRunId, nowIso);
+    const current = db
+      .prepare('SELECT * FROM task_acceptance_state WHERE root_run_id = ?')
+      .get(rootRunId) as unknown as TaskAcceptanceStateRow;
+    if (current.worker_failure_retries >= WORKER_FAILURE_RETRY_MAX) return;
+    const attempt = current.worker_failure_retries + 1;
+    const key = `worker-retry:${rootRunId}:${runId}:${attempt}:${failureClass}`;
+    const keys = parseIdempotencyKeys(current.idempotency_keys_json);
+    keys.push(key);
+    const keysJson = JSON.stringify(keys.slice(-64));
+    db.prepare(
       `UPDATE task_acceptance_state
-       SET worker_failure_retries = ?, last_failure_class = ?, updated_at = ?
+       SET worker_failure_retries = ?, idempotency_keys_json = ?, last_failure_class = ?, updated_at = ?
        WHERE root_run_id = ?`,
-    ).run(current.worker_failure_retries + 1, failureClass, nowIso, rootRunId);
+    ).run(attempt, keysJson, failureClass, nowIso, rootRunId);
+    reserved = {
+      state: {
+        ...current,
+        worker_failure_retries: attempt,
+        idempotency_keys_json: keysJson,
+        last_failure_class: failureClass,
+        updated_at: nowIso,
+      },
+      key,
+    };
   });
-  return getOrCreateTaskState(db, rootRunId);
+  return reserved;
 }
 
 function setTaskPausedReason(
@@ -1835,6 +1881,8 @@ export interface PresentOutcomeInput {
   readonly onPresentation?: AcceptancePresentationCallback | undefined;
   readonly canPresentViaMain: boolean;
   readonly canPostWithoutMain: boolean;
+  /** `[NO_REPLY]` scheduled-monitor silence: keep audit handoff, skip main turn/cards/chat. */
+  readonly silentNoReply?: boolean | undefined;
   readonly taskState: TaskAcceptanceStateRow;
   readonly rootRunId: string;
   readonly messageRunId: string | null;
@@ -1854,18 +1902,25 @@ export interface PresentedOutcome {
 export async function presentStructuredOutcome(
   input: PresentOutcomeInput,
 ): Promise<PresentedOutcome> {
-  const fallbackText = buildFallbackPresentationText({
-    safeSummaryKey: input.safeSummaryKey,
-    title: input.fallbackTitle,
-    hasDeliverables: input.hasDeliverables,
-    isInteractiveApp: input.isInteractiveApp,
-    ...(input.reminderDetail ? { reminderDetail: input.reminderDetail } : {}),
-  });
-  let deliverToChat = input.canPresentViaMain ? input.canPostWithoutMain : input.canPostWithoutMain;
+  const silentNoReply = input.silentNoReply === true;
+  const fallbackText = silentNoReply
+    ? NO_REPLY_SILENT_SUMMARY
+    : buildFallbackPresentationText({
+        safeSummaryKey: input.safeSummaryKey,
+        title: input.fallbackTitle,
+        hasDeliverables: input.hasDeliverables,
+        isInteractiveApp: input.isInteractiveApp,
+        ...(input.reminderDetail ? { reminderDetail: input.reminderDetail } : {}),
+      });
+  // Sole presentation exit: without a main presentation callback nothing may be posted directly.
+  let deliverToChat =
+    !silentNoReply && input.canPresentViaMain && Boolean(input.onPresentation)
+      ? input.canPostWithoutMain
+      : false;
   let presentationText = fallbackText;
   let action = input.action;
   let safeSummaryKey = input.safeSummaryKey;
-  let includeDeliverables = input.includeDeliverables;
+  let includeDeliverables = silentNoReply ? false : input.includeDeliverables;
 
   // Persist the structured handoff row first so the main callback / HandoffStore can update the
   // same row in place (stable handoff_id for verification/acceptance decisions).
@@ -1877,10 +1932,23 @@ export async function presentStructuredOutcome(
     status: input.runEnvelopeStatus,
     acceptance: input.acceptanceEnvelope,
     summaryMd: fallbackText,
+    ...(silentNoReply ? { suggestedDelivery: 'silent' as const } : {}),
     nowIso: input.nowIso,
   });
+  if (silentNoReply) {
+    const suppressedAt = new Date().toISOString();
+    withImmediateTx(input.db, () => {
+      input.db
+        .prepare(
+          `UPDATE run_handoffs
+           SET decision = 'skip', delivery_status = 'suppressed', decided_at = ?, updated_at = ?
+           WHERE run_id = ?`,
+        )
+        .run(suppressedAt, suppressedAt, input.run.id);
+    });
+  }
 
-  if (input.canPresentViaMain && input.onPresentation) {
+  if (!silentNoReply && input.canPresentViaMain && input.onPresentation) {
     try {
       const presented = await input.onPresentation({
         run: input.run,
@@ -1916,8 +1984,13 @@ export async function presentStructuredOutcome(
       presentationText = fallbackText;
       // A presentation failure must stay fail-closed for proactive routines: only explicit
       // reminders and interactive tasks may deliver; routine results never bypass the gate.
-      deliverToChat = input.isReminder || !input.isRoutine;
+      deliverToChat = Boolean(input.onPresentation) && (input.isReminder || !input.isRoutine);
     }
+  }
+  if (silentNoReply) {
+    presentationText = NO_REPLY_SILENT_SUMMARY;
+    deliverToChat = false;
+    includeDeliverables = false;
   }
 
   persistAcceptanceDecision(input.db, {
@@ -1935,7 +2008,8 @@ export async function presentStructuredOutcome(
     presentationText,
     deliverToChat:
       deliverToChat &&
-      (input.canPostWithoutMain || (input.canPresentViaMain && Boolean(input.onPresentation))),
+      Boolean(input.onPresentation) &&
+      (input.canPostWithoutMain || input.canPresentViaMain),
     action,
     safeSummaryKey,
     includeDeliverables,
@@ -2287,14 +2361,15 @@ async function runWorkerAcceptancePipeline(
         });
       });
       const costBefore = getRunTreeCostUsd(db, rootRunId);
-      const runBaseline = getRunCostUsd(db, run.id);
+      // Guard the root task tree so child/coordinator model calls cannot overspend the shared
+      // retry budget after this repair reservation.
       const remaining = Math.max(0, costCap - reservation.state.repair_cost_usd);
-      setRepairCostGuard(db, run.id, runBaseline, remaining);
+      setRepairCostGuard(db, rootRunId, costBefore, remaining);
       let repairRes: WorkerRunResult;
       try {
         repairRes = await runOneAttempt({ idempotencyKey: reservation.key });
       } finally {
-        clearRepairCostGuard(db, run.id);
+        clearRepairCostGuard(db, rootRunId);
         const costDelta = Math.max(0, getRunTreeCostUsd(db, rootRunId) - costBefore);
         const charged = input.adapterKind === 'builtin' ? costDelta : Math.max(costDelta, costCap);
         taskState = settleRepairCost(db, rootRunId, charged);
@@ -3120,6 +3195,10 @@ async function runWorkerAcceptancePipeline(
       ...(input.onPresentation ? { onPresentation: input.onPresentation } : {}),
       canPresentViaMain,
       canPostWithoutMain,
+      silentNoReply:
+        res.status === 'completed' &&
+        acceptanceStatus === 'passed' &&
+        /^\s*\[NO_REPLY\]/i.test(res.summary),
       taskState,
       rootRunId,
       messageRunId: rootWorker ? run.id : null,
@@ -3192,13 +3271,13 @@ async function runWorkerAcceptancePipeline(
 
   failureClass = classifyWorkerFailure(res);
   // Worker failure: silent retry once (WORKER_FAILURE_RETRY_MAX=1), separate from repair cap.
-  if (
-    failureClass === 'worker_failed' &&
-    taskState.worker_failure_retries < WORKER_FAILURE_RETRY_MAX &&
-    !input.abortSignal.aborted
-  ) {
-    taskState = recordWorkerFailureRetry(db, rootRunId, failureClass);
-    const retryRes = await runOneAttempt();
+  const workerRetryReservation =
+    failureClass === 'worker_failed' && !input.abortSignal.aborted
+      ? reserveWorkerFailureRetry(db, rootRunId, run.id, failureClass)
+      : null;
+  if (workerRetryReservation) {
+    taskState = workerRetryReservation.state;
+    const retryRes = await runOneAttempt({ idempotencyKey: workerRetryReservation.key });
     if (retryRes.status === 'interrupted') {
       const handoffBlocked = buildStructuredHandoff({
         db,
@@ -3402,25 +3481,27 @@ async function runCoordinatorAcceptance(
     if (
       effectiveRes.status !== 'cancelled' &&
       failureClass === 'worker_failed' &&
-      effectiveTaskState.worker_failure_retries < WORKER_FAILURE_RETRY_MAX &&
       !input.abortSignal.aborted
     ) {
-      effectiveTaskState = recordWorkerFailureRetry(db, run.id, failureClass);
-      const retryRes = await input.executeAttempt();
-      effectiveRounds += 1;
-      if (retryRes.status === 'completed') {
-        return runCoordinatorAcceptance(
-          { ...input, res: retryRes },
-          handoffId,
-          effectiveTaskState,
-          routeDecisionInput,
-          retryRes,
-          brief,
-          effectiveRounds,
-        );
+      const retryReservation = reserveWorkerFailureRetry(db, run.id, run.id, failureClass);
+      if (retryReservation) {
+        effectiveTaskState = retryReservation.state;
+        const retryRes = await input.executeAttempt({ idempotencyKey: retryReservation.key });
+        effectiveRounds += 1;
+        if (retryRes.status === 'completed') {
+          return runCoordinatorAcceptance(
+            { ...input, res: retryRes },
+            handoffId,
+            effectiveTaskState,
+            routeDecisionInput,
+            retryRes,
+            brief,
+            effectiveRounds,
+          );
+        }
+        effectiveRes = retryRes;
+        failureClass = classifyWorkerFailure(effectiveRes);
       }
-      effectiveRes = retryRes;
-      failureClass = classifyWorkerFailure(effectiveRes);
     }
     const blocked =
       failureClass === 'approval_required' ||
@@ -3775,9 +3856,8 @@ async function runCoordinatorAcceptance(
           });
         });
         const costBefore = getRunTreeCostUsd(db, run.id);
-        const runBaseline = getRunCostUsd(db, run.id);
         const remaining = Math.max(0, costCap - reservation.state.repair_cost_usd);
-        setRepairCostGuard(db, run.id, runBaseline, remaining);
+        setRepairCostGuard(db, run.id, costBefore, remaining);
         let repairRes: WorkerRunResult;
         try {
           repairRes = await input.executeAttempt({ idempotencyKey: reservation.key });
@@ -3929,9 +4009,17 @@ async function runCoordinatorAcceptance(
       const needsVerifier =
         routeDecision.route === 'check_plus_verifier' ||
         routeDecision.route === 'external_commitment';
+      const mustAggregateCoordinatorVerifier =
+        needsVerifier &&
+        (routeDecision.matched_rule_id === 'R-COMPLEX-02' ||
+          routeDecision.reason_codes.some(
+            (reason) => reason === 'multi_artifact' || reason === 'cross_artifact_consistency',
+          ));
       if (
         !needsVerifier ||
-        (initialChildVerificationCount > 0 && coordinatorVerifierAttempt === 0)
+        (!mustAggregateCoordinatorVerifier &&
+          initialChildVerificationCount > 0 &&
+          coordinatorVerifierAttempt === 0)
       ) {
         coordinatorVerifierSatisfied = true;
         setCoordinatorSuccessKey();
@@ -4171,6 +4259,19 @@ export function listVerificationDecisionsForRunTree(
     .all(runId) as Array<Record<string, unknown>>;
 }
 
+export interface RouteMetricBreakdown {
+  readonly runs: number;
+  readonly avg_latency_ms: number | null;
+  readonly cost_usd: number;
+  readonly input_tokens: number;
+  readonly output_tokens: number;
+  readonly cache_read_tokens: number;
+  readonly main_input_tokens: number;
+  readonly main_output_tokens: number;
+  readonly verifier_input_tokens: number;
+  readonly verifier_output_tokens: number;
+}
+
 export function summarizeRouteMetrics(db: DatabaseSync): {
   readonly mapping_version: string;
   readonly total_runs: number;
@@ -4178,27 +4279,212 @@ export function summarizeRouteMetrics(db: DatabaseSync): {
   readonly by_rule: Record<string, number>;
   readonly by_reason: Record<string, number>;
   readonly fc_share: number;
+  readonly window_days: number;
+  readonly observed_from: string | null;
+  readonly observed_until: string | null;
+  readonly by_mapping_version: Record<string, number>;
+  readonly by_rule_by_version: Record<string, Record<string, number>>;
+  readonly segments: {
+    readonly simple: RouteMetricBreakdown;
+    readonly complex: RouteMetricBreakdown;
+  };
+  readonly by_route_metrics: Record<string, RouteMetricBreakdown>;
 } {
-  const rows = db
-    .prepare(
-      `SELECT verification_route, route_rule_id, route_reason_codes_json, route_mapping_version
-       FROM runs`,
-    )
-    .all() as Array<{
+  type MetricRunRow = {
+    id: string;
     verification_route: string;
     route_rule_id: string | null;
     route_reason_codes_json: string;
     route_mapping_version: string | null;
+    created_at: string;
+    updated_at: string;
+  };
+  // Verifier runs are internal read-only subagents; their token usage is attributed to the
+  // subject run through verification_decisions instead of counted as separate routed tasks.
+  const rows = db
+    .prepare(
+      `SELECT id, verification_route, route_rule_id, route_reason_codes_json,
+              route_mapping_version, created_at, updated_at
+       FROM runs
+       WHERE COALESCE(agent_role, 'worker') <> 'verifier'
+       ORDER BY created_at ASC`,
+    )
+    .all() as MetricRunRow[];
+
+  type UsageTotals = {
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens: number;
+    costUsd: number;
+  };
+  const zeroUsage = (): UsageTotals => ({
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    costUsd: 0,
+  });
+  const addUsage = (target: UsageTotals, source: UsageTotals): void => {
+    target.inputTokens += source.inputTokens;
+    target.outputTokens += source.outputTokens;
+    target.cacheReadTokens += source.cacheReadTokens;
+    target.costUsd += source.costUsd;
+  };
+  const usageByRun = new Map<string, UsageTotals>();
+  const mainByRun = new Map<string, UsageTotals>();
+  const usageRows = db
+    .prepare(
+      `SELECT run_id, plane, layer,
+              COALESCE(SUM(input_tokens), 0) AS input_tokens,
+              COALESCE(SUM(output_tokens), 0) AS output_tokens,
+              COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+              COALESCE(SUM(cost_usd), 0) AS cost_usd
+       FROM model_usage
+       WHERE run_id IS NOT NULL
+       GROUP BY run_id, plane, layer`,
+    )
+    .all() as Array<{
+    run_id: string;
+    plane: string;
+    layer: string | null;
+    input_tokens: number;
+    output_tokens: number;
+    cache_read_tokens: number;
+    cost_usd: number;
   }>;
+  for (const row of usageRows) {
+    const usage: UsageTotals = {
+      inputTokens: Number(row.input_tokens) || 0,
+      outputTokens: Number(row.output_tokens) || 0,
+      cacheReadTokens: Number(row.cache_read_tokens) || 0,
+      costUsd: Number(row.cost_usd) || 0,
+    };
+    const total = usageByRun.get(row.run_id) ?? zeroUsage();
+    addUsage(total, usage);
+    usageByRun.set(row.run_id, total);
+    if (row.plane === 'interaction' && row.layer === 'chat') {
+      const main = mainByRun.get(row.run_id) ?? zeroUsage();
+      addUsage(main, usage);
+      mainByRun.set(row.run_id, main);
+    }
+  }
+  const verifierBySubjectRun = new Map<string, UsageTotals>();
+  const verifierRows = db
+    .prepare(
+      `SELECT vd.run_id AS subject_run_id,
+              COALESCE(SUM(mu.input_tokens), 0) AS input_tokens,
+              COALESCE(SUM(mu.output_tokens), 0) AS output_tokens,
+              COALESCE(SUM(mu.cache_read_tokens), 0) AS cache_read_tokens,
+              COALESCE(SUM(mu.cost_usd), 0) AS cost_usd
+       FROM verification_decisions vd
+       JOIN model_usage mu ON mu.run_id = vd.verifier_run_id
+       GROUP BY vd.run_id`,
+    )
+    .all() as Array<{
+    subject_run_id: string;
+    input_tokens: number;
+    output_tokens: number;
+    cache_read_tokens: number;
+    cost_usd: number;
+  }>;
+  for (const row of verifierRows) {
+    verifierBySubjectRun.set(row.subject_run_id, {
+      inputTokens: Number(row.input_tokens) || 0,
+      outputTokens: Number(row.output_tokens) || 0,
+      cacheReadTokens: Number(row.cache_read_tokens) || 0,
+      costUsd: Number(row.cost_usd) || 0,
+    });
+  }
+
+  type Accumulator = {
+    runs: number;
+    latencySumMs: number;
+    latencyCount: number;
+    costUsd: number;
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens: number;
+    mainInputTokens: number;
+    mainOutputTokens: number;
+    verifierInputTokens: number;
+    verifierOutputTokens: number;
+  };
+  const newAccumulator = (): Accumulator => ({
+    runs: 0,
+    latencySumMs: 0,
+    latencyCount: 0,
+    costUsd: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    mainInputTokens: 0,
+    mainOutputTokens: 0,
+    verifierInputTokens: 0,
+    verifierOutputTokens: 0,
+  });
+  const finalizeAccumulator = (acc: Accumulator): RouteMetricBreakdown => ({
+    runs: acc.runs,
+    avg_latency_ms: acc.latencyCount > 0 ? Math.round(acc.latencySumMs / acc.latencyCount) : null,
+    cost_usd: Math.round(acc.costUsd * 1_000_000) / 1_000_000,
+    input_tokens: acc.inputTokens,
+    output_tokens: acc.outputTokens,
+    cache_read_tokens: acc.cacheReadTokens,
+    main_input_tokens: acc.mainInputTokens,
+    main_output_tokens: acc.mainOutputTokens,
+    verifier_input_tokens: acc.verifierInputTokens,
+    verifier_output_tokens: acc.verifierOutputTokens,
+  });
+  const addRunToAccumulator = (acc: Accumulator, run: MetricRunRow): void => {
+    acc.runs += 1;
+    const started = Date.parse(run.created_at);
+    const finished = Date.parse(run.updated_at);
+    if (Number.isFinite(started) && Number.isFinite(finished) && finished >= started) {
+      acc.latencySumMs += finished - started;
+      acc.latencyCount += 1;
+    }
+    const direct = usageByRun.get(run.id) ?? zeroUsage();
+    const main = mainByRun.get(run.id) ?? zeroUsage();
+    const verifier = verifierBySubjectRun.get(run.id) ?? zeroUsage();
+    acc.costUsd += direct.costUsd + verifier.costUsd;
+    acc.inputTokens += direct.inputTokens + verifier.inputTokens;
+    acc.outputTokens += direct.outputTokens + verifier.outputTokens;
+    acc.cacheReadTokens += direct.cacheReadTokens + verifier.cacheReadTokens;
+    acc.mainInputTokens += main.inputTokens;
+    acc.mainOutputTokens += main.outputTokens;
+    acc.verifierInputTokens += verifier.inputTokens;
+    acc.verifierOutputTokens += verifier.outputTokens;
+  };
+
   const byRoute: Record<string, number> = {};
   const byRule: Record<string, number> = {};
   const byReason: Record<string, number> = {};
+  const byMappingVersion: Record<string, number> = {};
+  const byRuleByVersion: Record<string, Record<string, number>> = {};
+  const routeAccumulators = new Map<string, Accumulator>();
+  const simpleAcc = newAccumulator();
+  const complexAcc = newAccumulator();
   let fc = 0;
+  let observedFrom: string | null = null;
+  let observedUntil: string | null = null;
   for (const row of rows) {
+    if (observedFrom === null || row.created_at < observedFrom) observedFrom = row.created_at;
+    if (observedUntil === null || row.updated_at > observedUntil) observedUntil = row.updated_at;
     byRoute[row.verification_route] = (byRoute[row.verification_route] ?? 0) + 1;
     const rule = row.route_rule_id ?? 'unknown';
     byRule[rule] = (byRule[rule] ?? 0) + 1;
     if (rule === 'R-COMPLEX-FC-01') fc += 1;
+    const version = row.route_mapping_version ?? 'unknown';
+    byMappingVersion[version] = (byMappingVersion[version] ?? 0) + 1;
+    const ruleVersion = byRuleByVersion[version] ?? {};
+    ruleVersion[rule] = (ruleVersion[rule] ?? 0) + 1;
+    byRuleByVersion[version] = ruleVersion;
+    let routeAcc = routeAccumulators.get(row.verification_route);
+    if (!routeAcc) {
+      routeAcc = newAccumulator();
+      routeAccumulators.set(row.verification_route, routeAcc);
+    }
+    addRunToAccumulator(routeAcc, row);
+    const isSimple = row.verification_route === 'none' || row.verification_route === 'check_only';
+    addRunToAccumulator(isSimple ? simpleAcc : complexAcc, row);
     try {
       const reasons = JSON.parse(row.route_reason_codes_json) as unknown;
       if (Array.isArray(reasons)) {
@@ -4211,6 +4497,10 @@ export function summarizeRouteMetrics(db: DatabaseSync): {
       // ignore malformed legacy rows
     }
   }
+  const byRouteMetrics: Record<string, RouteMetricBreakdown> = {};
+  for (const [route, acc] of routeAccumulators) {
+    byRouteMetrics[route] = finalizeAccumulator(acc);
+  }
   return {
     mapping_version: ROUTE_MAPPING_VERSION,
     total_runs: rows.length,
@@ -4218,6 +4508,16 @@ export function summarizeRouteMetrics(db: DatabaseSync): {
     by_rule: byRule,
     by_reason: byReason,
     fc_share: rows.length > 0 ? fc / rows.length : 0,
+    window_days: 7,
+    observed_from: observedFrom,
+    observed_until: observedUntil,
+    by_mapping_version: byMappingVersion,
+    by_rule_by_version: byRuleByVersion,
+    segments: {
+      simple: finalizeAccumulator(simpleAcc),
+      complex: finalizeAccumulator(complexAcc),
+    },
+    by_route_metrics: byRouteMetrics,
   };
 }
 

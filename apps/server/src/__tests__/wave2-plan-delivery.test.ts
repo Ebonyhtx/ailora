@@ -16,10 +16,12 @@ import {
   AuthAndPairingService,
   DualModeTurnRouter,
   RealtimeWsHub,
+  buildSafePresentationFallback,
   createInteractionApp,
 } from '../interaction/index.js';
 import { ModelGateway } from '../llm/index.js';
 import { BuiltInRunWorker, RunStore, projectRunFootprint } from '../orchestrator/index.js';
+import type { AcceptancePresentationCallback } from '../orchestrator/acceptance-pipeline.js';
 import {
   AttentionTriageEngine,
   IdentityAndMarkdownProjector,
@@ -135,6 +137,21 @@ function spawnBasicRun(
   });
   return spawned.run;
 }
+
+const deliverWithFallback: AcceptancePresentationCallback = async (request) => ({
+  deliverToChat: true,
+  action: request.runtimeAction,
+  safeSummaryKey: request.runtimeSafeSummaryKey,
+  includeDeliverables: request.includeDeliverables,
+  presentationText: buildSafePresentationFallback({
+    safeSummaryKey: request.runtimeSafeSummaryKey,
+    title: request.handoff.presentation_context.title,
+    hasDeliverables: request.handoff.presentation_context.has_deliverables,
+    isInteractiveApp: request.handoff.presentation_context.is_interactive_app,
+    userSafeNotes: request.handoff.presentation_context.user_safe_notes,
+    ...(request.reminderDetail ? { reminderDetail: request.reminderDetail } : {}),
+  }),
+});
 
 describe('Wave 2 — plan state machine, WATCH projection & delivery groups', () => {
   it('runs update_plan transitions, links evidence, maps awaiting_approval to blocked, and projects worker groups', () => {
@@ -437,6 +454,7 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
       };
       registry.register(fakeAdapter);
       const worker = new BuiltInRunWorker(h.db, runStore, h.gateway, undefined, {
+        onPresentation: deliverWithFallback,
         dataDir: h.dir,
         workerRegistry: registry,
       });
@@ -564,6 +582,7 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
       const registry = new WorkerRegistry();
       registry.register(adapter);
       const worker = new BuiltInRunWorker(h.db, runStore, h.gateway, undefined, {
+        onPresentation: deliverWithFallback,
         dataDir: h.dir,
         workerRegistry: registry,
         watchObserver: {
@@ -781,6 +800,7 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
       };
       registry.register(adapter);
       const worker = new BuiltInRunWorker(h.db, runStore, h.gateway, undefined, {
+        onPresentation: deliverWithFallback,
         dataDir: h.dir,
         workerRegistry: registry,
       });

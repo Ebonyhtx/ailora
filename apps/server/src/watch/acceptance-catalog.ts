@@ -585,6 +585,8 @@ export async function runDeterministicAcceptance(
   const singleTarget = targets.length === 1;
   let browserSmokeTested = false;
   let staticFloorUsed = false;
+  let invalidCriteriaSeen = false;
+  let invalidCriteriaTarget: AcceptanceCheckTarget | undefined;
 
   for (const target of targets) {
     const kind = target.kind;
@@ -602,7 +604,9 @@ export async function runDeterministicAcceptance(
     if (parsedCriteria.invalid) {
       // Invalid/unknown declared check ids are brief defects (route R-COMPLEX-FC-01), not
       // worker-repairable artifact defects. Never synthesize an id outside the ADR-0042 catalog;
-      // leave semantic verification to the fail-closed verifier path.
+      // fail closed below instead of turning an invalid criterion into not_applicable/passed.
+      invalidCriteriaSeen = true;
+      invalidCriteriaTarget ??= target;
       continue;
     }
     const criteria: Array<{ check_id: string; params?: Record<string, unknown> }> =
@@ -840,7 +844,9 @@ export async function runDeterministicAcceptance(
               let failedCount = 0;
               let unavailableCount = 0;
               const reasons: string[] = [];
-              for (const url of links.slice(0, 20)) {
+              const MAX_LINKS_TO_CHECK = 100;
+              const linksToCheck = links.slice(0, MAX_LINKS_TO_CHECK);
+              for (const url of linksToCheck) {
                 const linkRes = await checker(url);
                 if (!linkRes.ok) {
                   if (linkRes.unavailable) unavailableCount += 1;
@@ -873,11 +879,28 @@ export async function runDeterministicAcceptance(
                     },
                   ),
                 );
+              } else if (links.length > MAX_LINKS_TO_CHECK) {
+                // Never report passed when links beyond the check cap were not inspected.
+                checks.push(
+                  result(
+                    checkId,
+                    'deterministic',
+                    'unavailable',
+                    `links_check_limit_exceeded:${linksToCheck.length}/${links.length}`,
+                    { evidence_ref: evidenceRef },
+                  ),
+                );
               } else {
                 checks.push(
-                  result(checkId, 'deterministic', 'passed', `links_reachable:${links.length}`, {
-                    evidence_ref: evidenceRef,
-                  }),
+                  result(
+                    checkId,
+                    'deterministic',
+                    'passed',
+                    `links_reachable:${linksToCheck.length}`,
+                    {
+                      evidence_ref: evidenceRef,
+                    },
+                  ),
                 );
               }
             }
@@ -1017,15 +1040,33 @@ export async function runDeterministicAcceptance(
   const blockingUnavailable = checks.filter(
     (c) => c.status === 'unavailable' && !permittedUnavailable(c),
   );
-  const missing = failed.some((c) => c.failure_class === 'missing_artifact');
+  if (invalidCriteriaSeen && failed.length === 0) {
+    const fallbackTarget = invalidCriteriaTarget ?? targets[0];
+    const fallbackId =
+      (fallbackTarget ? allowedCheckIdsForArtifactKind(fallbackTarget.kind)[0] : undefined) ??
+      'web.file_exists_readable';
+    checks.push(
+      result(fallbackId, 'deterministic', 'failed', 'invalid_check_criteria', {
+        ...(fallbackTarget
+          ? {
+              evidence_ref:
+                fallbackTarget.artifactId ?? fallbackTarget.storagePath ?? fallbackTarget.title,
+            }
+          : {}),
+        failure_class: 'deliverable_defect',
+      }),
+    );
+  }
+  const failedAfterCriteria = checks.filter((c) => c.status === 'failed');
+  const missing = failedAfterCriteria.some((c) => c.failure_class === 'missing_artifact');
   let overallStatus: DeterministicAcceptanceResult['status'];
   let passed = false;
   let failureClass: DeterministicAcceptanceResult['failure_class'];
   let note: string;
-  if (failed.length > 0) {
+  if (failedAfterCriteria.length > 0) {
     overallStatus = 'failed';
     failureClass = missing ? 'missing_artifact' : 'deliverable_defect';
-    note = `deterministic_checks_failed:${failed
+    note = `deterministic_checks_failed:${failedAfterCriteria
       .map((c) => c.check_id)
       .join(',')
       .slice(0, 240)}`;

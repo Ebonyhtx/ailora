@@ -551,7 +551,7 @@ export const HandoffFailureSchema = z
   .object({
     failure_class: FailureClassSchema,
     internal_code: z.string().min(1).max(120).optional(),
-    user_safe_summary_key: z.string().min(1).max(120),
+    user_safe_summary_key: z.enum(ACCEPTANCE_SAFE_SUMMARY_KEYS),
     retryable: z.boolean(),
     next_action_hint: z
       .enum(['repair', 'retry', 'degrade', 'ask_user', 'pause_for_billing'])
@@ -648,13 +648,29 @@ export const AcceptanceDecisionSchema = z
     handoff_id: z.string().min(1).max(120),
     verification_id: z.string().min(1).max(120).optional(),
     action: AcceptanceActionSchema,
-    safe_summary_key: z.string().min(1).max(120),
+    safe_summary_key: z.enum(ACCEPTANCE_SAFE_SUMMARY_KEYS),
     attempt: z.number().int().min(0),
     cost_usd: z.number().nonnegative(),
     created_at: z.string().min(1),
   })
   .strict();
 export type AcceptanceDecision = z.infer<typeof AcceptanceDecisionSchema>;
+
+export const RouteMetricBreakdownSchema = z
+  .object({
+    runs: z.number().int().nonnegative(),
+    avg_latency_ms: z.number().nonnegative().nullable(),
+    cost_usd: z.number().nonnegative(),
+    input_tokens: z.number().int().nonnegative(),
+    output_tokens: z.number().int().nonnegative(),
+    cache_read_tokens: z.number().int().nonnegative(),
+    main_input_tokens: z.number().int().nonnegative(),
+    main_output_tokens: z.number().int().nonnegative(),
+    verifier_input_tokens: z.number().int().nonnegative(),
+    verifier_output_tokens: z.number().int().nonnegative(),
+  })
+  .strict();
+export type RouteMetricBreakdown = z.infer<typeof RouteMetricBreakdownSchema>;
 
 export const RouteMetricsSummarySchema = z
   .object({
@@ -664,6 +680,18 @@ export const RouteMetricsSummarySchema = z
     by_rule: z.record(z.string(), z.number().int().nonnegative()),
     by_reason: z.record(z.string(), z.number().int().nonnegative()),
     fc_share: z.number().min(0).max(1),
+    window_days: z.number().int().positive(),
+    observed_from: z.string().nullable(),
+    observed_until: z.string().nullable(),
+    by_mapping_version: z.record(z.string(), z.number().int().nonnegative()),
+    by_rule_by_version: z.record(z.string(), z.record(z.string(), z.number().int().nonnegative())),
+    segments: z
+      .object({
+        simple: RouteMetricBreakdownSchema,
+        complex: RouteMetricBreakdownSchema,
+      })
+      .strict(),
+    by_route_metrics: z.record(z.string(), RouteMetricBreakdownSchema),
   })
   .strict();
 export type RouteMetricsSummary = z.infer<typeof RouteMetricsSummarySchema>;

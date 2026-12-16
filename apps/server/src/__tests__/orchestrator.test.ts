@@ -548,7 +548,16 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
       expect(
         (db.prepare('SELECT COUNT(*) AS cnt FROM library_items').get() as { cnt: number }).cnt,
       ).toBe(0);
-      const worker = new BuiltInRunWorker(db, store, gateway, undefined, { dataDir: dir });
+      const worker = new BuiltInRunWorker(db, store, gateway, undefined, {
+        dataDir: dir,
+        onPresentation: async (request) => ({
+          deliverToChat: true,
+          action: request.runtimeAction,
+          safeSummaryKey: request.runtimeSafeSummaryKey,
+          includeDeliverables: false,
+          presentationText: `到点了，${request.handoff.presentation_context.title}`,
+        }),
+      });
       const spawnedRunId = ticks[0]?.spawnedRun?.id;
       expect(spawnedRunId).toBeTruthy();
       // A deliverable published for this run must ride on the reply as an attachment card.

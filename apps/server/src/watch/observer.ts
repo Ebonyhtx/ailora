@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  CheckCriterionSchema,
   WORKER_STALL_TIMEOUT_MS,
   allowedCheckIdsForArtifactKind,
   isCheckOnlyArtifactKind,
@@ -502,27 +503,36 @@ export class WatchObserver {
       : undefined;
     const checkCriteria = options.checkCriteria ?? criteriaFromBrief;
 
-    if (
-      route === 'check_only' &&
-      (!checkCriteria || checkCriteria.length === 0) &&
-      !(targets.length === 1 && targets[0]!.checks && targets[0]!.checks.length > 0)
-    ) {
-      // check_only requires structured check predicates; fail closed instead of inventing them.
+    const explicitTargetCriteria =
+      targets.length === 1 && targets[0]?.checks && targets[0]!.checks.length > 0
+        ? targets[0]!.checks
+        : undefined;
+    const criteriaToValidate = explicitTargetCriteria ?? checkCriteria;
+    const criteriaMissing = !criteriaToValidate || criteriaToValidate.length === 0;
+    const criteriaInvalid =
+      !criteriaMissing &&
+      criteriaToValidate.some((item) => !CheckCriterionSchema.safeParse(item).success);
+    if (route === 'check_only' && (criteriaMissing || criteriaInvalid)) {
+      // check_only requires structured check predicates; fail closed on missing OR malformed
+      // criteria instead of letting the catalog skip them into not_applicable/passed.
       const kind = expectedKind ?? targets[0]?.kind ?? '';
       const checkId = allowedCheckIdsForArtifactKind(kind)[0] ?? 'web.file_exists_readable';
+      const failureNote = criteriaMissing ? 'missing_check_criteria' : 'invalid_check_criteria';
       const evidence: AcceptanceEvidence = {
         check_id: checkId,
         kind: 'deterministic',
         status: 'failed',
-        summary_ref: 'missing_check_criteria',
+        summary_ref: failureNote,
       };
       this.recordFindingOnce({
         runId,
         threadId: run.thread_id,
         concern: 'acceptance',
         severity: 'warn',
-        fingerprint: 'missing_check_criteria',
-        summary: 'check_only route is missing structured check criteria.',
+        fingerprint: failureNote,
+        summary: criteriaMissing
+          ? 'check_only route is missing structured check criteria.'
+          : 'check_only route has malformed structured check criteria.',
         details: { acceptance_evidence: evidence },
         signalLane: 'normal',
         signalType: 'watch.acceptance_failed',
@@ -530,7 +540,7 @@ export class WatchObserver {
       return {
         passed: false,
         status: 'failed',
-        note: 'missing_check_criteria',
+        note: failureNote,
         acceptance_evidence: [...sandboxEvidence, evidence],
         checks: [
           ...sandboxChecks,
@@ -538,7 +548,7 @@ export class WatchObserver {
             check_id: checkId,
             kind: 'deterministic',
             status: 'failed',
-            summary_ref: 'missing_check_criteria',
+            summary_ref: failureNote,
             failure_class: 'deliverable_defect',
           },
         ],

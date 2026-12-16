@@ -1538,7 +1538,11 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
         tools,
         maxSteps: 6,
         ...(role === 'verifier'
-          ? { maxOutputTokens: verifierRemainingOutputTokens, disableReasoning: true }
+          ? {
+              maxOutputTokens: verifierRemainingOutputTokens,
+              maxTotalOutputTokens: verifierRemainingOutputTokens,
+              disableReasoning: true,
+            }
           : {}),
         abortSignal: ctx.abortSignal,
       });

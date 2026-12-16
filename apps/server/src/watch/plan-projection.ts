@@ -314,7 +314,8 @@ export function projectRunFootprint(
     .prepare(
       `SELECT id, title, status, worker_id, worker_label, worker_role, worker_adapter,
               plan_version, acceptance_status, parent_run_id
-       FROM runs WHERE parent_run_id = ? ORDER BY created_at ASC`,
+       FROM runs WHERE parent_run_id = ? AND COALESCE(agent_role, 'worker') <> 'verifier'
+       ORDER BY created_at ASC`,
     )
     .all(runRow.id) as unknown as RunProjectionRow[];
 

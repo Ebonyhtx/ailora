@@ -13,6 +13,8 @@ import {
   RunStore,
   createSqliteFallbackDeskBridge,
 } from '../orchestrator/index.js';
+import type { AcceptancePresentationCallback } from '../orchestrator/acceptance-pipeline.js';
+import { buildSafePresentationFallback } from '../interaction/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 import { WatchObserver } from '../watch/index.js';
 import {
@@ -204,6 +206,21 @@ function execTool(tools: Record<string, unknown>, name: string, input: unknown):
   if (!t?.execute) throw new Error(`Tool ${name} not found`);
   return t.execute(input);
 }
+
+const deliverWithFallback: AcceptancePresentationCallback = async (request) => ({
+  deliverToChat: true,
+  action: request.runtimeAction,
+  safeSummaryKey: request.runtimeSafeSummaryKey,
+  includeDeliverables: request.includeDeliverables,
+  presentationText: buildSafePresentationFallback({
+    safeSummaryKey: request.runtimeSafeSummaryKey,
+    title: request.handoff.presentation_context.title,
+    hasDeliverables: request.handoff.presentation_context.has_deliverables,
+    isInteractiveApp: request.handoff.presentation_context.is_interactive_app,
+    userSafeNotes: request.handoff.presentation_context.user_safe_notes,
+    ...(request.reminderDetail ? { reminderDetail: request.reminderDetail } : {}),
+  }),
+});
 
 describe('Wave 3 — coding quality loop, repo map, structured patches & acceptance gate', () => {
   it('defaults edit to exact/line-level matching and requires explicit fuzzy opt-in with a diff preview', async () => {
@@ -710,6 +727,7 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       const registry = new WorkerRegistry();
       registry.register(new BuiltinGeneralWorkerAdapter());
       const worker = new BuiltInRunWorker(h.db, h.runStore, h.gateway, undefined, {
+        onPresentation: deliverWithFallback,
         dataDir: h.dir,
         workerRegistry: registry,
         sandboxClient: fakeSandbox,
@@ -888,6 +906,7 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       registry.register(adapter);
       const observer = new WatchObserver(h.db, { gateway: h.gateway });
       const worker = new BuiltInRunWorker(h.db, h.runStore, h.gateway, undefined, {
+        onPresentation: deliverWithFallback,
         dataDir: h.dir,
         workerRegistry: registry,
         watchObserver: observer,
@@ -1077,6 +1096,7 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       const registry = new WorkerRegistry();
       registry.register(boardAdapter);
       const worker = new BuiltInRunWorker(h.db, h.runStore, h.gateway, undefined, {
+        onPresentation: deliverWithFallback,
         dataDir: h.dir,
         workerRegistry: registry,
       });
@@ -1156,6 +1176,7 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       const registry = new WorkerRegistry();
       registry.register(adapter);
       const worker = new BuiltInRunWorker(h.db, h.runStore, h.gateway, undefined, {
+        onPresentation: deliverWithFallback,
         dataDir: h.dir,
         workerRegistry: registry,
         deskBridge: bridge,
@@ -1229,6 +1250,7 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       const registry = new WorkerRegistry();
       registry.register(adapter);
       const worker = new BuiltInRunWorker(h.db, h.runStore, h.gateway, undefined, {
+        onPresentation: deliverWithFallback,
         dataDir: h.dir,
         workerRegistry: registry,
       });

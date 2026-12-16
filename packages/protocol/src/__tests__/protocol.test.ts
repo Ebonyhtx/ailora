@@ -20,6 +20,7 @@ import {
   CHECK_CATALOG_VERSION,
   CHECK_ONLY_ARTIFACT_KINDS,
   CHECK_IDS_BY_FAMILY,
+  AcceptanceDecisionSchema,
   AcceptanceEvidenceSchema,
   CheckCriterionSchema,
   CheckStatusSchema,
@@ -1035,5 +1036,22 @@ describe('@ailora/protocol ADR-0041/0042 verification contracts', () => {
         summary_ref: 'x',
       }).success,
     ).toBe(true);
+  });
+
+  it('restricts acceptance decision safe_summary_key to the closed safe key union', () => {
+    const base = {
+      decision_id: 'ad_1',
+      run_id: 'run_1',
+      handoff_id: 'hnd_1',
+      action: 'deliver',
+      safe_summary_key: 'delivered',
+      attempt: 0,
+      cost_usd: 0,
+      created_at: new Date().toISOString(),
+    };
+    expect(AcceptanceDecisionSchema.safeParse(base).success).toBe(true);
+    expect(
+      AcceptanceDecisionSchema.safeParse({ ...base, safe_summary_key: 'made_up_key' }).success,
+    ).toBe(false);
   });
 });

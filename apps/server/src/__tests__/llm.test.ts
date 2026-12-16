@@ -1882,4 +1882,194 @@ describe('apps/server OpenAI-compatible raw tool-call cache prefix', () => {
     expect(toolPart?.type).toBe('tool-call');
     expect(toolPart && 'input' in toolPart ? toolPart.input : undefined).toBe(rawArgs);
   });
+
+  describe('apps/server gateway cumulative output & repair-tree budgets', () => {
+    it('caps total output tokens across multi-step tool calls and enforces repair cost per step on child runs', async () => {
+      const db = openAiloraDatabase({ dbPath: ':memory:' });
+      const tv = createTempVault();
+      try {
+        runMigrations(db);
+        tv.vault.setSecret('cred://budget', 'sk-budget-test');
+        const echoTool = {
+          echo: tool({
+            description: 'Echo a message',
+            inputSchema: jsonSchema({
+              type: 'object',
+              properties: { n: { type: 'number' } },
+              required: ['n'],
+            }),
+            execute: async (input) => ({ ok: true, n: (input as { n: number }).n }),
+          }),
+        };
+
+        let outputCalls = 0;
+        const seenOutputCaps: Array<number | undefined> = [];
+        const outputGateway = new ModelGateway({
+          db,
+          vault: tv.vault,
+          catalog: {
+            balanced: [
+              {
+                provider: 'openai_compatible',
+                apiProtocol: 'openai_chat',
+                modelId: 'budget-output-model',
+                credentialHandle: 'cred://budget',
+                baseUrl: 'https://budget.example.com/v1',
+                inputCostPer1M: 0,
+                outputCostPer1M: 1,
+              },
+            ],
+          },
+          resolveLanguageModel: () =>
+            new MockLanguageModelV4({
+              doGenerate: async (options) => {
+                outputCalls += 1;
+                const maxOutput = (options as { maxOutputTokens?: number }).maxOutputTokens;
+                seenOutputCaps.push(maxOutput);
+                const used = Math.min(20, maxOutput ?? 20);
+                return {
+                  content: [
+                    {
+                      type: 'tool-call',
+                      toolCallId: `tc_out_${outputCalls}`,
+                      toolName: 'echo',
+                      input: JSON.stringify({ n: outputCalls }),
+                    },
+                  ],
+                  finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
+                  usage: {
+                    inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+                    outputTokens: { total: used, text: used, reasoning: 0 },
+                  },
+                  warnings: [],
+                };
+              },
+            }),
+        });
+        const outResult = await outputGateway.generateText({
+          tier: 'balanced',
+          plane: 'capabilities',
+          traceId: 'tr_gateway_output_cap',
+          prompt: 'use echo tools',
+          tools: echoTool,
+          maxSteps: 6,
+          maxOutputTokens: 100,
+          maxTotalOutputTokens: 50,
+        });
+        expect(outputCalls).toBe(3);
+        expect(seenOutputCaps).toEqual([50, 30, 10]);
+        expect(outResult.outputTokens).toBe(50);
+        const outputRows = db
+          .prepare(
+            "SELECT output_tokens FROM model_usage WHERE run_id IS NULL AND plane = 'capabilities' ORDER BY rowid ASC",
+          )
+          .all() as Array<{ output_tokens: number }>;
+        expect(outputRows.reduce((sum, row) => sum + row.output_tokens, 0)).toBe(50);
+
+        const nowIso = new Date().toISOString();
+        withImmediateTx(db, () => {
+          db.prepare(
+            `INSERT INTO runs (
+             id, thread_id, idempotency_key, trace_id, title,
+             mode, status, current_round, max_rounds, max_cost_usd, timeout_ms, durability,
+             created_at, updated_at
+           ) VALUES ('run_budget_root', 'thread_main', 'ik_budget_root', 'tr_budget_root', 'Budget Root',
+                     'react', 'running', 1, 4, 10, 60000, 'async', ?, ?)`,
+          ).run(nowIso, nowIso);
+          db.prepare(
+            `INSERT INTO runs (
+             id, thread_id, parent_run_id, agent_role, idempotency_key, trace_id, title,
+             mode, status, current_round, max_rounds, max_cost_usd, timeout_ms, durability,
+             created_at, updated_at
+           ) VALUES ('run_budget_child', 'thread_main', 'run_budget_root', 'worker',
+                     'ik_budget_child', 'tr_budget_child', 'Budget Child',
+                     'react', 'running', 1, 4, 10, 60000, 'async', ?, ?)`,
+          ).run(nowIso, nowIso);
+          db.prepare(
+            `INSERT INTO run_context (run_id, key, value_json, updated_at)
+           VALUES ('run_budget_root', 'repair_cost_guard', ?, ?)`,
+          ).run(JSON.stringify({ baseline_run_cost_usd: 0, remaining_usd: 30 }), nowIso);
+        });
+
+        let repairCalls = 0;
+        const seenRepairCaps: Array<number | undefined> = [];
+        const repairGateway = new ModelGateway({
+          db,
+          vault: tv.vault,
+          catalog: {
+            balanced: [
+              {
+                provider: 'openai_compatible',
+                apiProtocol: 'openai_chat',
+                modelId: 'budget-repair-model',
+                credentialHandle: 'cred://budget',
+                baseUrl: 'https://budget.example.com/v1',
+                inputCostPer1M: 0,
+                outputCostPer1M: 1_000_000,
+              },
+            ],
+          },
+          resolveLanguageModel: () =>
+            new MockLanguageModelV4({
+              doGenerate: async (options) => {
+                repairCalls += 1;
+                const maxOutput = (options as { maxOutputTokens?: number }).maxOutputTokens;
+                seenRepairCaps.push(maxOutput);
+                const used = Math.min(20, maxOutput ?? 20);
+                return {
+                  content: [
+                    {
+                      type: 'tool-call',
+                      toolCallId: `tc_rep_${repairCalls}`,
+                      toolName: 'echo',
+                      input: JSON.stringify({ n: repairCalls }),
+                    },
+                  ],
+                  finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
+                  usage: {
+                    inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+                    outputTokens: { total: used, text: used, reasoning: 0 },
+                  },
+                  warnings: [],
+                };
+              },
+            }),
+        });
+        const repairResult = await repairGateway.generateText({
+          tier: 'balanced',
+          plane: 'capabilities',
+          traceId: 'tr_gateway_repair_cap',
+          runId: 'run_budget_child',
+          prompt: 'repair the child run',
+          tools: echoTool,
+          maxSteps: 6,
+        });
+        expect(repairCalls).toBeGreaterThanOrEqual(2);
+        expect(seenRepairCaps.every((cap) => typeof cap === 'number' && cap <= 29)).toBe(true);
+        expect(seenRepairCaps[seenRepairCaps.length - 1]).toBe(1);
+        expect(repairResult.outputTokens).toBe(29);
+        const repairRows = db
+          .prepare(
+            "SELECT COALESCE(SUM(output_tokens), 0) AS out_tokens, COALESCE(SUM(cost_usd), 0) AS cost FROM model_usage WHERE run_id = 'run_budget_child'",
+          )
+          .get() as { out_tokens: number; cost: number };
+        expect(repairRows.out_tokens).toBe(29);
+        expect(repairRows.cost).toBeLessThanOrEqual(30);
+        await expect(
+          repairGateway.generateText({
+            tier: 'balanced',
+            plane: 'capabilities',
+            traceId: 'tr_gateway_repair_cap_exhausted',
+            runId: 'run_budget_child',
+            prompt: 'another repair call',
+            tools: echoTool,
+            maxSteps: 6,
+          }),
+        ).rejects.toMatchObject({ code: 'ERR_CONFLICT' });
+      } finally {
+        tv.cleanup();
+        db.close();
+      }
+    });
+  });
 });

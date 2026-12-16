@@ -9,6 +9,8 @@ import {
   type LanguageModel,
   type LanguageModelUsage,
   type ModelMessage,
+  type PrepareStepFunction,
+  type StopCondition,
   type ToolSet,
 } from 'ai';
 import { AiloraError, CredentialHandleSchema } from '@ailora/protocol';
@@ -106,6 +108,8 @@ export interface GenerateChatRequest {
   readonly maxSteps?: number | undefined;
   readonly onStepFinish?: ((step: { readonly toolNames: readonly string[] }) => void) | undefined;
   readonly maxOutputTokens?: number | undefined;
+  /** Cumulative output-token cap across every model step in this single generateText call. */
+  readonly maxTotalOutputTokens?: number | undefined;
   readonly temperature?: number | undefined;
   readonly disableReasoning?: boolean | undefined;
   readonly cacheKey?: string | undefined;
@@ -786,6 +790,87 @@ export class ModelGateway {
     return { bytes, mimeType };
   }
 
+  private findRunRootId(runId: string): string {
+    let cursor = runId;
+    const seen = new Set<string>();
+    const stmt = this.options.db.prepare('SELECT parent_run_id FROM runs WHERE id = ?');
+    while (!seen.has(cursor)) {
+      seen.add(cursor);
+      const row = stmt.get(cursor) as { parent_run_id: string | null } | undefined;
+      if (!row?.parent_run_id) return cursor;
+      cursor = row.parent_run_id;
+    }
+    return cursor;
+  }
+
+  private getRunTreeCostUsd(rootRunId: string): number {
+    const row = this.options.db
+      .prepare(
+        `WITH RECURSIVE run_tree(id) AS (
+           SELECT ?
+           UNION ALL
+           SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
+         )
+         SELECT COALESCE(SUM(cost_usd), 0) AS cost FROM model_usage
+         WHERE run_id IN (SELECT id FROM run_tree)`,
+      )
+      .get(rootRunId) as { cost: number } | undefined;
+    return typeof row?.cost === 'number' && Number.isFinite(row.cost) ? row.cost : 0;
+  }
+
+  private readRepairCostGuard(runId: string | undefined): {
+    readonly runId: string;
+    readonly baselineRunCostUsd: number;
+    readonly remainingUsd: number;
+    readonly treeCostUsd: number;
+  } | null {
+    if (!runId) return null;
+    const rootId = this.findRunRootId(runId);
+    const candidates = rootId === runId ? [rootId] : [rootId, runId];
+    for (const guardRunId of candidates) {
+      const guardRow = this.options.db
+        .prepare(
+          "SELECT value_json FROM run_context WHERE run_id = ? AND key = 'repair_cost_guard'",
+        )
+        .get(guardRunId) as { value_json: string } | undefined;
+      if (!guardRow) continue;
+      try {
+        const guard = JSON.parse(guardRow.value_json) as {
+          baseline_run_cost_usd?: unknown;
+          remaining_usd?: unknown;
+        };
+        const baselineRunCostUsd =
+          typeof guard.baseline_run_cost_usd === 'number' ? guard.baseline_run_cost_usd : 0;
+        const remainingUsd = typeof guard.remaining_usd === 'number' ? guard.remaining_usd : 0;
+        return {
+          runId: guardRunId,
+          baselineRunCostUsd,
+          remainingUsd,
+          treeCostUsd: this.getRunTreeCostUsd(guardRunId),
+        };
+      } catch {
+        // malformed guard never crashes the model call; normal run budget still applies
+      }
+    }
+    return null;
+  }
+
+  private throwRetryBudgetExceeded(
+    traceId: string,
+    runId: string,
+    spentSinceRepairUsd: number,
+    remainingUsd: number,
+  ): never {
+    throw new AiloraError('ERR_CONFLICT', `Repair retry budget exhausted for run "${runId}"`, {
+      traceId,
+      details: {
+        reason: 'retry_budget_exceeded',
+        spent_since_repair_usd: Math.max(0, spentSinceRepairUsd),
+        remaining_usd: remainingUsd,
+      },
+    });
+  }
+
   private assertRunBudgetAvailable(runId: string | undefined, traceId: string): void {
     if (!runId) return;
     const run = this.options.db.prepare('SELECT max_cost_usd FROM runs WHERE id = ?').get(runId) as
@@ -809,39 +894,11 @@ export class ModelGateway {
         },
       );
     }
-    const guardRow = this.options.db
-      .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'repair_cost_guard'")
-      .get(runId) as { value_json: string } | undefined;
-    if (guardRow) {
-      try {
-        const guard = JSON.parse(guardRow.value_json) as {
-          baseline_run_cost_usd?: unknown;
-          remaining_usd?: unknown;
-        };
-        const baseline =
-          typeof guard.baseline_run_cost_usd === 'number' ? guard.baseline_run_cost_usd : 0;
-        const remaining = typeof guard.remaining_usd === 'number' ? guard.remaining_usd : 0;
-        const runSpentRow = this.options.db
-          .prepare('SELECT COALESCE(SUM(cost_usd), 0) AS cost FROM model_usage WHERE run_id = ?')
-          .get(runId) as { cost: number } | undefined;
-        const runSpent = typeof runSpentRow?.cost === 'number' ? runSpentRow.cost : 0;
-        if (remaining <= 1e-9 || runSpent - baseline >= remaining - 1e-9) {
-          throw new AiloraError(
-            'ERR_CONFLICT',
-            `Repair retry budget exhausted for run "${runId}"`,
-            {
-              traceId,
-              details: {
-                reason: 'retry_budget_exceeded',
-                spent_since_repair_usd: Math.max(0, runSpent - baseline),
-                remaining_usd: remaining,
-              },
-            },
-          );
-        }
-      } catch (err) {
-        if (err instanceof AiloraError) throw err;
-        // malformed guard never crashes the model call; normal run budget still applies
+    const guard = this.readRepairCostGuard(runId);
+    if (guard) {
+      const spentSinceRepair = Math.max(0, guard.treeCostUsd - guard.baselineRunCostUsd);
+      if (guard.remainingUsd <= 1e-9 || spentSinceRepair >= guard.remainingUsd - 1e-9) {
+        this.throwRetryBudgetExceeded(traceId, runId, spentSinceRepair, guard.remainingUsd);
       }
     }
   }
@@ -954,6 +1011,153 @@ export class ModelGateway {
               cacheKey: req.cacheKey,
               stripFields: activeStrip,
             });
+            const configuredMaxOutputTokens =
+              req.maxOutputTokens ?? defaultMaxOutputTokensForRoute(effectiveCandidate);
+            const outputCap =
+              req.maxTotalOutputTokens !== undefined && Number.isFinite(req.maxTotalOutputTokens)
+                ? Math.max(1, Math.floor(req.maxTotalOutputTokens))
+                : undefined;
+            const repairGuard = this.readRepairCostGuard(req.runId);
+            const repairSpentBefore = repairGuard
+              ? Math.max(0, repairGuard.treeCostUsd - repairGuard.baselineRunCostUsd)
+              : 0;
+            const estimatePromptTokensUpperBound = (payload: unknown): number => {
+              try {
+                return Buffer.byteLength(JSON.stringify(payload) ?? '', 'utf8') + 1024;
+              } catch {
+                return 16_384;
+              }
+            };
+            const estimateInputCostUsd = (inputTokens: number): number =>
+              estimateCostUsd(effectiveCandidate, {
+                inputTokens: Math.max(0, Math.ceil(inputTokens)),
+                outputTokens: 0,
+                cacheReadTokens: 0,
+                timestamp: new Date().toISOString(),
+              });
+            const outputPricePerToken =
+              estimateCostUsd(effectiveCandidate, {
+                inputTokens: 0,
+                outputTokens: 1_000_000,
+                cacheReadTokens: 0,
+                timestamp: new Date().toISOString(),
+              }) / 1_000_000;
+            const affordableOutputTokens = (
+              remainingUsd: number,
+              promptTokensUpperBound: number,
+            ): number => {
+              if (remainingUsd <= 1e-9) return 0;
+              if (!(outputPricePerToken > 0)) return Number.POSITIVE_INFINITY;
+              const inputCost = estimateInputCostUsd(promptTokensUpperBound);
+              const available = remainingUsd - inputCost - 1e-9;
+              if (available <= 0) return 0;
+              // Leave one token of price-rounding margin; fail closed instead of forcing a call
+              // that cannot fit even one output token.
+              const tokens = Math.floor(available / outputPricePerToken) - 1;
+              return tokens >= 1 ? tokens : 0;
+            };
+            const totalOutputTokens = (
+              steps: ReadonlyArray<{ readonly usage: LanguageModelUsage }>,
+            ): number =>
+              steps.reduce((sum, step) => sum + normalizeUsage(step.usage).outputTokens, 0);
+            const stepsCostUsd = (
+              steps: ReadonlyArray<{ readonly usage: LanguageModelUsage }>,
+            ): number => {
+              let total = 0;
+              for (const step of steps) {
+                const tokens = normalizeUsage(step.usage);
+                total += estimateCostUsd(effectiveCandidate, {
+                  ...tokens,
+                  timestamp: new Date().toISOString(),
+                });
+              }
+              return total;
+            };
+            let initialMaxOutputTokens = configuredMaxOutputTokens;
+            if (outputCap !== undefined) {
+              initialMaxOutputTokens = Math.min(initialMaxOutputTokens, outputCap);
+            }
+            if (repairGuard) {
+              const remainingBudget = repairGuard.remainingUsd - repairSpentBefore;
+              if (remainingBudget <= 1e-9) {
+                this.throwRetryBudgetExceeded(
+                  req.traceId,
+                  req.runId ?? '',
+                  repairSpentBefore,
+                  repairGuard.remainingUsd,
+                );
+              }
+              const promptUpper = estimatePromptTokensUpperBound({
+                system: hinted.system ?? req.system ?? '',
+                prompt: req.prompt ?? '',
+                messages: hinted.messages ?? req.messages ?? [],
+                tools: req.tools ?? null,
+              });
+              const affordable = affordableOutputTokens(remainingBudget, promptUpper);
+              if (affordable <= 0) {
+                this.throwRetryBudgetExceeded(
+                  req.traceId,
+                  req.runId ?? '',
+                  repairSpentBefore,
+                  repairGuard.remainingUsd,
+                );
+              }
+              initialMaxOutputTokens = Math.min(initialMaxOutputTokens, affordable);
+            }
+            const stopConditions: Array<StopCondition<ToolSet>> = [stepCountIs(req.maxSteps ?? 6)];
+            if (outputCap !== undefined) {
+              stopConditions.push(({ steps }) => totalOutputTokens(steps) >= outputCap);
+            }
+            if (repairGuard) {
+              stopConditions.push(({ steps }) => {
+                const spent = repairSpentBefore + stepsCostUsd(steps);
+                const remaining = repairGuard.remainingUsd - spent;
+                if (remaining <= 1e-9) return true;
+                const lastStep = steps[steps.length - 1];
+                if (!lastStep) return false;
+                const lastUsage = normalizeUsage(lastStep.usage);
+                let toolResultBytes = 0;
+                try {
+                  toolResultBytes = Buffer.byteLength(
+                    JSON.stringify(lastStep.toolResults ?? []),
+                    'utf8',
+                  );
+                } catch {
+                  toolResultBytes = 16_384;
+                }
+                // The next prompt contains every prior message plus tool results, so its input
+                // token count is bounded below by the previous input + output + tool-result
+                // bytes.
+                const nextInputUpper =
+                  lastUsage.inputTokens + lastUsage.outputTokens + toolResultBytes + 1024;
+                const nextInputCost = estimateInputCostUsd(nextInputUpper);
+                return remaining <= nextInputCost + outputPricePerToken + 1e-9;
+              });
+            }
+            const prepareStep: PrepareStepFunction<ToolSet> | undefined =
+              outputCap !== undefined || repairGuard
+                ? ({ steps, messages, instructions }) => {
+                    let stepMaxOutputTokens = configuredMaxOutputTokens;
+                    if (outputCap !== undefined) {
+                      const remainingOutput = outputCap - totalOutputTokens(steps);
+                      if (remainingOutput <= 0) return { maxOutputTokens: 1 };
+                      stepMaxOutputTokens = Math.min(stepMaxOutputTokens, remainingOutput);
+                    }
+                    if (repairGuard) {
+                      const spent = repairSpentBefore + stepsCostUsd(steps);
+                      const remainingBudget = repairGuard.remainingUsd - spent;
+                      if (remainingBudget <= 1e-9) return { maxOutputTokens: 1 };
+                      const promptUpper = estimatePromptTokensUpperBound({
+                        instructions: instructions ?? null,
+                        messages,
+                      });
+                      const affordable = affordableOutputTokens(remainingBudget, promptUpper);
+                      if (affordable <= 0) return { maxOutputTokens: 1 };
+                      stepMaxOutputTokens = Math.min(stepMaxOutputTokens, affordable);
+                    }
+                    return { maxOutputTokens: Math.max(1, Math.floor(stepMaxOutputTokens)) };
+                  }
+                : undefined;
             return generateText({
               model,
               ...(hinted.messages && hinted.messages.length > 0
@@ -963,7 +1167,11 @@ export class ModelGateway {
               maxRetries: 0,
               ...(hinted.system !== undefined ? { system: hinted.system } : {}),
               ...(req.tools !== undefined
-                ? { tools: req.tools, stopWhen: stepCountIs(req.maxSteps ?? 6) }
+                ? {
+                    tools: req.tools,
+                    stopWhen: stopConditions,
+                    ...(prepareStep ? { prepareStep } : {}),
+                  }
                 : {}),
               ...(req.onStepFinish !== undefined
                 ? {
@@ -973,8 +1181,7 @@ export class ModelGateway {
                   }
                 : {}),
               ...(providerOptions !== undefined ? { providerOptions } : {}),
-              maxOutputTokens:
-                req.maxOutputTokens ?? defaultMaxOutputTokensForRoute(effectiveCandidate),
+              maxOutputTokens: Math.max(1, Math.floor(initialMaxOutputTokens)),
               ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
               ...(req.abortSignal !== undefined ? { abortSignal: req.abortSignal } : {}),
             });
@@ -1047,6 +1254,13 @@ export class ModelGateway {
             responseMessages: result.responseMessages,
           };
         } catch (rawErr) {
+          if (
+            rawErr instanceof AiloraError &&
+            rawErr.code === 'ERR_CONFLICT' &&
+            rawErr.details?.['reason'] === 'retry_budget_exceeded'
+          ) {
+            throw rawErr;
+          }
           const details = classifyErrorDetails(rawErr, req.traceId);
           lastError = details.error;
           if (details.cooldownMs > 0) {

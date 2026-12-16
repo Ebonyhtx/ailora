@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import type { ModelGateway } from '../llm/index.js';
 import { RunStore } from '../orchestrator/index.js';
-import { WatchObserver, runDeterministicAcceptance } from '../watch/index.js';
+import { WatchObserver, projectRunFootprint, runDeterministicAcceptance } from '../watch/index.js';
 
 describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations)', () => {
   it('detects liveness stall, loop streak, 80%/100% cost budget, reopen circuit breaker, and deduplicates findings without mutating runs or messages', async () => {
@@ -676,6 +676,140 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
       ).toBe('unavailable');
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('filters verifier child runs from the footprint projection', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const coordinator = store.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'watch-footprint-parent',
+        trace_id: 'tr_fp',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '协调父任务',
+        intent: '协调',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 4, max_cost_usd: 1.0, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+        agent_role: 'coordinator',
+      }).run;
+      const workerChild = store.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'watch-footprint-worker',
+        trace_id: 'tr_fp',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '可见子任务',
+        intent: '写文档',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 4, max_cost_usd: 1.0, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+        parent_run_id: coordinator.id,
+        agent_role: 'worker',
+      }).run;
+      const verifierChild = store.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'watch-footprint-verifier',
+        trace_id: 'tr_fp',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '内部核验子任务',
+        intent: '核验',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 4, max_cost_usd: 0.25, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+        parent_run_id: coordinator.id,
+        agent_role: 'verifier',
+      }).run;
+      const projection = projectRunFootprint(db, coordinator.id);
+      expect(projection).toBeTruthy();
+      expect(projection?.child_runs.map((child) => child.run_id)).toEqual([workerChild.id]);
+      expect(projection?.child_runs.some((child) => child.run_id === verifierChild.id)).toBe(false);
+      expect(projection?.workers.some((worker) => worker.id === verifierChild.id)).toBe(false);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('fails malformed check_only criteria closed and evaluates every document link up to the cap', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const invalidCriteria = await runDeterministicAcceptance({
+        runId: 'run_invalid_criteria',
+        targets: [{ title: 'report.md', kind: 'markdown_document', content: '# 报告\n\n正文\n' }],
+        checkCriteria: [{ check_id: 'doc.made_up' }],
+      });
+      expect(invalidCriteria.passed).toBe(false);
+      expect(invalidCriteria.status).toBe('failed');
+      expect(invalidCriteria.note).toContain('deterministic_checks_failed');
+      expect(invalidCriteria.checks.some((c) => c.summary_ref === 'invalid_check_criteria')).toBe(
+        true,
+      );
+
+      const checkOnly = store.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'watch-malformed-check-only',
+        trace_id: 'tr_malformed',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '畸形 criteria',
+        intent: '写文档',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 3, max_cost_usd: 1.0, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+        verification_brief: {
+          deliverable_count: 1,
+          artifact_kind: 'markdown_document',
+          check_criteria: [{ check_id: 'doc.non_empty' }],
+        },
+      }).run;
+      expect(checkOnly.verification_route).toBe('check_only');
+      store.transitionRun(checkOnly.id, 'running');
+      store.transitionRun(checkOnly.id, 'completed');
+      const observer = new WatchObserver(db);
+      const inspection = await observer.inspectAcceptance(checkOnly.id, 'tr_malformed', {
+        checkCriteria: [{ check_id: 'doc.made_up' }],
+      });
+      expect(inspection.passed).toBe(false);
+      expect(inspection.status).toBe('failed');
+      expect(inspection.note).toBe('invalid_check_criteria');
+
+      const links = Array.from(
+        { length: 21 },
+        (_, index) => `[link${index}](https://example.com/link${index})`,
+      ).join(' ');
+      let checkedLinks = 0;
+      const manyLinks = await runDeterministicAcceptance({
+        runId: 'run_many_links',
+        targets: [
+          { title: 'links.md', kind: 'markdown_document', content: `# Links\n\n${links}\n` },
+        ],
+        linkChecker: async (url) => {
+          checkedLinks += 1;
+          return { ok: !url.endsWith('/link20'), status: url.endsWith('/link20') ? 404 : 200 };
+        },
+      });
+      expect(checkedLinks).toBe(21);
+      expect(manyLinks.passed).toBe(false);
+      expect(manyLinks.checks.find((c) => c.check_id === 'doc.links_reachable')?.status).toBe(
+        'failed',
+      );
+    } finally {
+      db.close();
     }
   });
 });
