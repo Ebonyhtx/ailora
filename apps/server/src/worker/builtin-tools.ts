@@ -792,8 +792,11 @@ export function createBuiltinWorkerTools(
     }
   };
 
+  const normalizeSourceTagPath = (raw: string): string =>
+    raw.replace(/\\/g, '/').replace(/^\/+/, '');
   const findPublishedDeliverableBySource = (relNoSlash: string): WorkerDeliverable | undefined => {
-    const sourceTag = `worker_source_path:${relNoSlash}`;
+    const sourceTagPrefix = 'worker_source_path:';
+    const normalizedTarget = normalizeSourceTagPath(relNoSlash);
     const rows = ctx.db
       .prepare(
         `SELECT id, title, artifact_kind, mime_type, tags_json
@@ -811,7 +814,14 @@ export function createBuiltinWorkerTools(
     for (const row of rows) {
       try {
         const tags = JSON.parse(row.tags_json) as unknown;
-        if (!Array.isArray(tags) || !tags.includes(sourceTag)) continue;
+        if (!Array.isArray(tags)) continue;
+        const matchesSource = tags.some(
+          (tag) =>
+            typeof tag === 'string' &&
+            tag.startsWith(sourceTagPrefix) &&
+            normalizeSourceTagPath(tag.slice(sourceTagPrefix.length)) === normalizedTarget,
+        );
+        if (!matchesSource) continue;
         const kind = row.artifact_kind;
         const artifactKind: WorkerDeliverable['artifactKind'] =
           kind === 'markdown' || kind === 'html_preview' || kind === 'file' ? kind : 'file';
@@ -1642,7 +1652,7 @@ ${escaped}
             ? 'markdown'
             : 'file';
         let publishedLibItemId: string | undefined;
-        if (publish_to_collection || resolved.relPosix.startsWith('/library/')) {
+        if (publish_to_collection) {
           const itemTitle = derivePublishedCollectionTitle(
             path,
             content,
@@ -1702,7 +1712,7 @@ ${escaped}
 
     edit: tool({
       description:
-        'Apply surgical multi-hunk edits with preflight checks and atomic rollback. Defaults to exact/line-level matching; set `fuzzy: true` to allow indentation-normalized/anchored fuzzy matching (returns a visible diff preview). Editing a file already published to Collection (or under /library/) updates the same Collection item in place.',
+        'Apply surgical multi-hunk edits with preflight checks and atomic rollback. Defaults to exact/line-level matching; set `fuzzy: true` to allow indentation-normalized/anchored fuzzy matching (returns a visible diff preview). Editing a file already published to Collection updates the same Collection item in place.',
       inputSchema: z.object({
         path: z.string().min(1),
         expected_hash: z.string().optional(),

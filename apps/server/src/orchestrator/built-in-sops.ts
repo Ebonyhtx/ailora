@@ -434,7 +434,12 @@ export function createSqliteFallbackDeskBridge(
     publishLibraryItem: (input) => {
       const nowIso = new Date().toISOString();
       const contentHash = createHash('sha256').update(input.bytes).digest('hex');
-      const sourcePathTag = input.sourcePath ? `worker_source_path:${input.sourcePath}` : null;
+      const normalizeSourcePath = (raw: string): string =>
+        raw.replace(/\\/g, '/').replace(/^\/+/, '');
+      const normalizedSourcePath = input.sourcePath ? normalizeSourcePath(input.sourcePath) : null;
+      const sourcePathTag = normalizedSourcePath
+        ? `worker_source_path:${normalizedSourcePath}`
+        : null;
       let existing: { id: string; storage_path: string } | undefined;
       if (input.runId && sourcePathTag) {
         const candidates = db
@@ -444,10 +449,19 @@ export function createSqliteFallbackDeskBridge(
              ORDER BY created_at ASC`,
           )
           .all(input.runId) as Array<{ id: string; storage_path: string; tags_json: string }>;
+        const sourceTagPrefix = 'worker_source_path:';
         const matched = candidates.find((row) => {
           try {
             const tags = JSON.parse(row.tags_json) as unknown;
-            return Array.isArray(tags) && tags.includes(sourcePathTag);
+            return (
+              Array.isArray(tags) &&
+              tags.some(
+                (tag) =>
+                  typeof tag === 'string' &&
+                  tag.startsWith(sourceTagPrefix) &&
+                  normalizeSourcePath(tag.slice(sourceTagPrefix.length)) === normalizedSourcePath,
+              )
+            );
           } catch {
             return false;
           }

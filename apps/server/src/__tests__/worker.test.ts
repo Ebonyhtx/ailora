@@ -1071,6 +1071,85 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     }
   });
 
+  it('finds auto-published deliverables across repair sessions even with legacy leading-slash source tags', async () => {
+    const h = setupWorkerHarness();
+    try {
+      const bridge = createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined);
+      const spec = {
+        runId: h.runId,
+        threadId: 'thread_main',
+        traceId: 'tr_auto_republish',
+        title: 'Auto Republish Test',
+        intent: '写一份文档并保存到收藏',
+        mode: 'react' as const,
+        adapter: 'builtin' as const,
+        acceptanceCriteria: [],
+        workspaceSubdir: `tasks/${h.runId}`,
+        maxRounds: 4,
+        maxCostUsd: 1.0,
+        timeoutMs: 60_000,
+        inputRefs: [],
+      };
+      const ctx = {
+        db: h.db,
+        dataDir: h.dir,
+        gateway: h.gateway,
+        approvalGate: h.approvalGate,
+        abortSignal: new AbortController().signal,
+        drainSteers: () => [],
+        deskBridge: bridge,
+      };
+      type Exec = (input: unknown) => Promise<unknown>;
+      const first = createBuiltinWorkerTools(spec, ctx);
+      const writeOut = (await (first.tools.write!.execute as Exec)({
+        path: 'auto-notes.md',
+        content: '# 自动稿\n\n第一版。',
+      })) as { ok: boolean };
+      expect(writeOut.ok).toBe(true);
+      // Simulate the end-of-attempt auto-publish path; writtenPaths holds the leading-slash
+      // workspace-relative path returned by resolveWorkerFile.
+      expect([...first.state.writtenPaths]).toContain(`/tasks/${h.runId}/auto-notes.md`);
+      ensureCollectionDeliverablePublished(spec, ctx, first.state);
+      const published = first.state.deliverables.find((d) => Boolean(d.libraryItemId));
+      const publishedId = published?.libraryItemId ?? '';
+      expect(publishedId).toBeTruthy();
+      const row = h.db
+        .prepare('SELECT tags_json FROM library_items WHERE id = ?')
+        .get(publishedId) as { tags_json: string };
+      const tagged = JSON.parse(row.tags_json) as string[];
+      expect(tagged).toContain(`worker_source_path:tasks/${h.runId}/auto-notes.md`);
+
+      // Older auto-published rows may still carry a leading-slash source tag; the repair
+      // lookup must normalize both sides and still update that same Collection item.
+      const legacyTag = `worker_source_path:/tasks/${h.runId}/auto-notes.md`;
+      const legacyTags = tagged.map((tag) =>
+        tag === `worker_source_path:tasks/${h.runId}/auto-notes.md` ? legacyTag : tag,
+      );
+      h.db
+        .prepare('UPDATE library_items SET tags_json = ? WHERE id = ?')
+        .run(JSON.stringify(legacyTags), publishedId);
+
+      const second = createBuiltinWorkerTools(spec, ctx);
+      const readOut = (await (second.tools.read!.execute as Exec)({
+        path: 'auto-notes.md',
+      })) as { ok: boolean };
+      expect(readOut.ok).toBe(true);
+      const editOut = (await (second.tools.edit!.execute as Exec)({
+        path: 'auto-notes.md',
+        hunks: [{ target: '第一版。', replacement: '第二版，已修订。' }],
+      })) as { ok: boolean; published_library_item_id?: string };
+      expect(editOut.ok).toBe(true);
+      expect(editOut.published_library_item_id).toBe(publishedId);
+      const rows = h.db
+        .prepare('SELECT id FROM library_items WHERE source_run_id = ? AND deleted_at IS NULL')
+        .all(h.runId) as Array<{ id: string }>;
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.id).toBe(publishedId);
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it('reuses one board and keeps one app deliverable when an interactive app run executes twice', async () => {
     const appHtml = validAppHtml('静心清单');
     const capture: unknown[] = [];

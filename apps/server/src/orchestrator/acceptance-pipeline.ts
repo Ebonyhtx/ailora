@@ -3952,6 +3952,16 @@ async function runCoordinatorAcceptance(
     raw === 'pass' || raw === 'needs_fix' || raw === 'reject' || raw === 'unavailable'
       ? raw
       : 'unavailable';
+  // Any coordinator repair/retry invalidates verifier decisions created at or before it
+  // completed; a passing decision must be strictly newer than the last repair generation and
+  // must come from a verifier run created after that repair settled (a pre-repair verifier
+  // child that finishes late must not satisfy). Freshness is applied before latest-per-subject
+  // dedupe so a late stale decision can never shadow a fresh pass for the same subject.
+  let coordinatorRepairCutoffSeq = initialRepairCutoffSeq;
+  let coordinatorRepairRunCutoffSeq = initialRepairRunCutoffSeq;
+  const isFreshVerificationRow = (row: CoordinatorVerificationRow): boolean =>
+    row.row_seq > coordinatorRepairCutoffSeq &&
+    (coordinatorRepairRunCutoffSeq === 0 || row.verifier_run_seq > coordinatorRepairRunCutoffSeq);
   const loadLatestVerificationRows = (): CoordinatorVerificationRow[] => {
     const rows = db
       .prepare(
@@ -3974,6 +3984,7 @@ async function runCoordinatorAcceptance(
     const seenSubjects = new Set<string>();
     const latest: CoordinatorVerificationRow[] = [];
     for (const row of rows) {
+      if (!isFreshVerificationRow(row)) continue;
       if (seenSubjects.has(row.run_id)) continue;
       seenSubjects.add(row.run_id);
       latest.push(row);
@@ -4105,12 +4116,6 @@ async function runCoordinatorAcceptance(
   let unresolved: string[] = [];
   let failureInternalCode: string | undefined = childFailureCode;
   let taskStateNow = getOrCreateTaskState(db, run.id);
-  // Any coordinator repair/retry invalidates verifier decisions created at or before it
-  // completed; a passing decision must be strictly newer than the last repair generation and
-  // must come from a verifier run created after that repair settled (a pre-repair verifier
-  // child that finishes late must not satisfy).
-  let coordinatorRepairCutoffSeq = initialRepairCutoffSeq;
-  let coordinatorRepairRunCutoffSeq = initialRepairRunCutoffSeq;
 
   if (childFailure === 'verifier_unavailable') {
     status = 'blocked_needs_user';
@@ -4439,11 +4444,7 @@ async function runCoordinatorAcceptance(
       allEvidence = evidenceFromInspection(coordinatorInspection.acceptance_evidence, allEvidence);
       verificationRows = loadLatestVerificationRows();
       appendLatestVerifierEvidence();
-      const isFreshVerificationRow = (row: CoordinatorVerificationRow): boolean =>
-        row.row_seq > coordinatorRepairCutoffSeq &&
-        (coordinatorRepairRunCutoffSeq === 0 ||
-          row.verifier_run_seq > coordinatorRepairRunCutoffSeq);
-      const freshVerificationRows = verificationRows.filter(isFreshVerificationRow);
+      const freshVerificationRows = verificationRows;
       const latestFreshCoordinatorRow = freshVerificationRows.find((row) => row.run_id === run.id);
       let latestCoordinatorRow = verificationRows.find((row) => row.run_id === run.id);
       const latestCoordinatorDecision = latestCoordinatorRow
@@ -4654,12 +4655,7 @@ async function runCoordinatorAcceptance(
     if (!failureClass && status === 'completed') {
       verificationRows = loadLatestVerificationRows();
       appendLatestVerifierEvidence();
-      const freshFinalRows = verificationRows.filter(
-        (row) =>
-          row.row_seq > coordinatorRepairCutoffSeq &&
-          (coordinatorRepairRunCutoffSeq === 0 ||
-            row.verifier_run_seq > coordinatorRepairRunCutoffSeq),
-      );
+      const freshFinalRows = verificationRows;
       const latestFreshCoordinatorRow = freshFinalRows.find((row) => row.run_id === run.id);
       const anyFailedVerifier = verificationRows.some(hasFailedVerifierVerdict);
       const evidenceHasFailedVerifier = allEvidence.some(

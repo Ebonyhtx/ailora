@@ -4866,6 +4866,32 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
            ) VALUES (?, ?, ?, 'pass', '[]', '[]', '[]', ?, 'verifier:builtin', NULL, ?)`,
         )
         .run(`ver_${run.id}_pre_retry_pass`, run.id, `hnd_${run.id}`, nowIso, nowIso);
+      // A pre-retry verifier child run can also finish late, after the retry and after a fresh
+      // pipeline verifier pass; its newer decision rowid must not shadow the fresh pass.
+      const staleVerifier = spawnPhase2Run(h.store, {
+        key: 'p2:coord-stale-pre-retry-verifier-child',
+        title: '核验子任务',
+        intent: '核对交付物',
+        criteria: [],
+        agentRole: 'verifier',
+      });
+      h.db.prepare('UPDATE runs SET parent_run_id = ? WHERE id = ?').run(run.id, staleVerifier.id);
+      const lateStaleId = `ver_${run.id}_late_stale_pass`;
+      h.db.exec(`
+        CREATE TRIGGER insert_late_stale_retry_pass AFTER INSERT ON verification_decisions
+        WHEN NEW.run_id = '${run.id}' AND NEW.verdict = 'pass'
+          AND NEW.verifier_run_id IS NOT NULL AND NEW.verifier_run_id <> '${staleVerifier.id}'
+        BEGIN
+          INSERT INTO verification_decisions (
+            verification_id, run_id, handoff_id, verdict, reasons_json, evidence_refs_json,
+            required_changes_json, checked_at, verifier_profile, verifier_run_id, created_at
+          ) VALUES (
+            '${lateStaleId}', '${run.id}', 'hnd_${run.id}', 'pass', '[]', '[]', '[]',
+            strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'verifier:builtin', '${staleVerifier.id}',
+            strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+2 seconds')
+          );
+        END
+      `);
       let attempts = 0;
       const outcome = await runAcceptancePipeline({
         db: h.db,
@@ -4937,11 +4963,13 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       expect(outcome.acceptanceStatus).toBe('passed');
       expect(outcome.action).toBe('deliver');
       expect(outcome.handoff.verification_refs ?? []).not.toContain(`ver_${run.id}_pre_retry_pass`);
+      expect(outcome.handoff.verification_refs ?? []).not.toContain(lateStaleId);
+      expect(outcome.verification?.verification_id).not.toBe(lateStaleId);
       const decisions = h.db
         .prepare('SELECT verdict FROM verification_decisions WHERE run_id = ? ORDER BY rowid ASC')
         .all(run.id) as Array<{ verdict: string }>;
-      expect(decisions.length).toBe(2);
-      expect(decisions[1]?.verdict).toBe('pass');
+      expect(decisions.length).toBe(3);
+      expect(decisions.every((row) => row.verdict === 'pass')).toBe(true);
     } finally {
       h.cleanup();
     }
@@ -5109,6 +5137,170 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
         .get(staleVerifier.id) as { verification_id: string } | undefined;
       expect(staleDecision?.verification_id).toBeTruthy();
       expect(outcome.handoff.verification_refs ?? []).not.toContain(staleDecision?.verification_id);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('keeps a fresh post-repair pass when a stale verifier child records later', async () => {
+    let verifierCalls = 0;
+    const h = createPhase2Harness((options) => {
+      const raw = JSON.stringify(options);
+      if (raw.includes('Ailora Verifier')) {
+        verifierCalls += 1;
+        return textResponse(
+          '{"verdict":"pass","reasons":["fresh post-repair pass"],"required_changes":[]}',
+        );
+      }
+      return textResponse('unexpected model call');
+    });
+    try {
+      const run = spawnPhase2Run(h.store, {
+        key: 'p2:coord-repair-late-stale-pass',
+        title: '协调晚到旧核验报告',
+        criteria: ['内容准确、结论清晰'],
+        agentRole: 'coordinator',
+        brief: {
+          deliverable_count: 1,
+          artifact_kind: 'markdown_document',
+          artifact_kinds: ['markdown_document'],
+        },
+      });
+      expect(run.verification_route).toBe('check_plus_verifier');
+      h.store.transitionRun(run.id, 'running');
+      const storagePath = `library/${run.id}-report.md`;
+      mkdirSync(join(h.dir, 'library'), { recursive: true });
+      const initialContent = '# 报告\n\n原始内容。\n';
+      writeFileSync(join(h.dir, storagePath), initialContent, 'utf8');
+      const nowIso = new Date().toISOString();
+      h.db
+        .prepare(
+          `INSERT INTO library_items (
+             id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at
+           ) VALUES (?, ?, '报告.md', 'markdown', 'text/markdown', ?, ?, ?, '[]', ?)`,
+        )
+        .run(
+          `lib_${run.id}`,
+          run.id,
+          'f'.repeat(64),
+          storagePath,
+          Buffer.byteLength(initialContent, 'utf8'),
+          nowIso,
+        );
+      const staleVerifier = spawnPhase2Run(h.store, {
+        key: 'p2:coord-repair-late-stale-verifier-child',
+        title: '核验子任务',
+        intent: '核对交付物',
+        criteria: [],
+        agentRole: 'verifier',
+      });
+      h.db.prepare('UPDATE runs SET parent_run_id = ? WHERE id = ?').run(run.id, staleVerifier.id);
+      h.db
+        .prepare(
+          `INSERT INTO verification_decisions (
+             verification_id, run_id, handoff_id, verdict, reasons_json, evidence_refs_json,
+             required_changes_json, checked_at, verifier_profile, verifier_run_id, created_at
+           ) VALUES (?, ?, ?, 'needs_fix', ?, '[]', ?, ?, 'verifier:builtin', NULL, ?)`,
+        )
+        .run(
+          `ver_${run.id}_needs_fix`,
+          run.id,
+          `hnd_${run.id}`,
+          JSON.stringify(['缺少说明']),
+          JSON.stringify(['补充说明']),
+          nowIso,
+          nowIso,
+        );
+      const lateStaleId = `ver_${run.id}_late_stale_after_fresh`;
+      // The stale child lands its pass after the fresh pipeline verifier pass, becoming the
+      // newest decision row for the coordinator subject.
+      h.db.exec(`
+        CREATE TRIGGER insert_late_stale_repair_pass AFTER INSERT ON verification_decisions
+        WHEN NEW.run_id = '${run.id}' AND NEW.verdict = 'pass'
+          AND NEW.verifier_run_id IS NOT NULL AND NEW.verifier_run_id <> '${staleVerifier.id}'
+        BEGIN
+          INSERT INTO verification_decisions (
+            verification_id, run_id, handoff_id, verdict, reasons_json, evidence_refs_json,
+            required_changes_json, checked_at, verifier_profile, verifier_run_id, created_at
+          ) VALUES (
+            '${lateStaleId}', '${run.id}', 'hnd_${run.id}', 'pass', '[]', '[]', '[]',
+            strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'verifier:builtin', '${staleVerifier.id}',
+            strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+2 seconds')
+          );
+        END
+      `);
+      let repairs = 0;
+      const outcome = await runAcceptancePipeline({
+        db: h.db,
+        dataDir: h.dir,
+        store: h.store,
+        gateway: h.gateway,
+        run: h.store.requireRun(run.id),
+        agentRole: 'coordinator',
+        adapter: {
+          kind: 'builtin',
+          label: 'Fake Coordinator',
+          isAvailable: () => true,
+          execute: async () => ({
+            status: 'completed',
+            summary: '',
+            artifacts: [],
+            acceptancePassed: true,
+          }),
+        },
+        adapterKind: 'builtin',
+        executeAttempt: async () => {
+          repairs += 1;
+          const repairedContent = '# 报告\n\n已经补充说明。\n';
+          writeFileSync(join(h.dir, storagePath), repairedContent, 'utf8');
+          return {
+            status: 'completed',
+            summary: '已补充说明',
+            artifacts: [
+              {
+                path: storagePath,
+                title: '报告.md',
+                artifactKind: 'markdown',
+                mimeType: 'text/markdown',
+                bytes: Buffer.byteLength(repairedContent, 'utf8'),
+                libraryItemId: `lib_${run.id}`,
+              },
+            ],
+            acceptancePassed: true,
+          };
+        },
+        persistSummary: () => {},
+        res: { status: 'completed', summary: '', artifacts: [], acceptancePassed: true },
+        criteria: ['内容准确、结论清晰'],
+        taskMeta: {},
+        workspaceSubdir: `tasks/${run.id}`,
+        abortSignal: new AbortController().signal,
+        watchObserver: new WatchObserver(h.db, { dataDir: h.dir }),
+        isRoutine: false,
+        onPresentation: async (request) => ({
+          deliverToChat: false,
+          action: request.runtimeAction,
+          safeSummaryKey: request.runtimeSafeSummaryKey,
+          includeDeliverables: request.includeDeliverables,
+          presentationText: buildSafePresentationFallback({
+            safeSummaryKey: request.runtimeSafeSummaryKey,
+            title: request.handoff.presentation_context.title,
+            hasDeliverables: request.handoff.presentation_context.has_deliverables,
+            isInteractiveApp: request.handoff.presentation_context.is_interactive_app,
+            userSafeNotes: request.handoff.presentation_context.user_safe_notes,
+          }),
+        }),
+      });
+      expect(repairs).toBe(1);
+      expect(verifierCalls).toBe(1);
+      expect(outcome.acceptanceStatus).toBe('passed');
+      expect(outcome.action).toBe('deliver');
+      expect(outcome.handoff.verification_refs ?? []).not.toContain(lateStaleId);
+      expect(outcome.verification?.verification_id).not.toBe(lateStaleId);
+      const lateRow = h.db
+        .prepare('SELECT verdict FROM verification_decisions WHERE verification_id = ?')
+        .get(lateStaleId) as { verdict: string } | undefined;
+      expect(lateRow?.verdict).toBe('pass');
     } finally {
       h.cleanup();
     }

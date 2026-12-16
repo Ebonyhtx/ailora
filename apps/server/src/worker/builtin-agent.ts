@@ -333,7 +333,14 @@ export function ensureCollectionDeliverablePublished(
     /(?:保存到收藏|存入收藏|收进收藏|归档到收藏|放进收藏|保存到资料库|直接保存|collection|library|撰写|写一篇|报告|文档|整理成|markdown|\.md)/i.test(
       hay,
     );
+  const workspacePrefix = `${spec.workspaceSubdir.replace(/^\/+|\/+$/g, '')}/`;
   const candidates = [...state.writtenPaths]
+    .map((rawPath) => {
+      const normalized = rawPath.replace(/\\/g, '/').replace(/^\/+/, '');
+      return normalized.startsWith(workspacePrefix)
+        ? normalized.slice(workspacePrefix.length)
+        : normalized;
+    })
     .filter((p) => !/\/result\.md$/i.test(p))
     .filter((p) => allowAnyDocFile || /\.(?:md|pdf|docx|xlsx|pptx|csv)$/i.test(p))
     .map((p) => ({
@@ -355,12 +362,9 @@ export function ensureCollectionDeliverablePublished(
     chosenList.length === 1 ? hay.match(/[《「]([^》」]{1,80})[》」]/)?.[1]?.trim() : undefined;
 
   for (const chosen of chosenList) {
-    const resolved = resolveWorkerFile(
-      ctx.dataDir,
-      spec.workspaceSubdir,
-      chosen.relPosix.replace(/^\//, ''),
-    );
+    const resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, chosen.relPosix);
     if (!existsSync(resolved.absPath)) continue;
+    const canonicalPath = resolved.relPosix.replace(/^\/+/, '');
     const bytes = readFileSync(resolved.absPath);
     const mime = guessMimeType(resolved.absPath);
     const artifactKind: WorkerDeliverable['artifactKind'] = mime.includes('html')
@@ -383,17 +387,17 @@ export function ensureCollectionDeliverablePublished(
       mimeType: mime,
       bytes,
       tags: ['worker_deliverable'],
-      sourcePath: chosen.relPosix,
+      sourcePath: canonicalPath,
     });
     const deliverable: WorkerDeliverable = {
-      path: chosen.relPosix,
+      path: canonicalPath,
       title,
       artifactKind,
       mimeType: mime,
       bytes: bytes.byteLength,
       libraryItemId: pub.libraryItemId,
     };
-    const existingIndex = state.deliverables.findIndex((d) => d.path === chosen.relPosix);
+    const existingIndex = state.deliverables.findIndex((d) => d.path === canonicalPath);
     if (existingIndex >= 0) {
       state.deliverables[existingIndex] = deliverable;
     } else {
