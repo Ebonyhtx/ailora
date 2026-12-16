@@ -2540,16 +2540,17 @@ export function App() {
             onDeleteGoal={async (id) => {
               const res = await ailoraApi.deleteGoal(id);
               setGoals((prev) => prev.filter((g) => g.id !== id && g.parent_id !== id));
+              // Refresh commitments even when only previously-disabled routines were detached.
+              void ailoraApi
+                .listRoutines()
+                .then((r) => setRoutines(r.routines))
+                .catch(() => undefined);
               if (res.paused_routine_ids && res.paused_routine_ids.length > 0) {
                 showTransientNote(
                   locale === 'en-US'
                     ? 'Deleted the goal and paused its linked routines.'
                     : '已删除关注，并把它名下的约定一并暂停了。',
                 );
-                void ailoraApi
-                  .listRoutines()
-                  .then((r) => setRoutines(r.routines))
-                  .catch(() => undefined);
               }
             }}
             onCreateRoutine={async (input) => {
@@ -3058,7 +3059,8 @@ export function App() {
               setCapabilityGrants(Array.isArray(res?.items) ? res.items : []);
             }}
             onResetPermissions={async () => {
-              await ailoraApi.resetPermissions();
+              const reset = await ailoraApi.resetPermissions();
+              if (reset?.approval_policy) setApprovalPolicy(reset.approval_policy);
               const [grantRes, preapprovalRes] = await Promise.all([
                 ailoraApi.listCapabilityGrants(),
                 ailoraApi.listPreapprovals(),

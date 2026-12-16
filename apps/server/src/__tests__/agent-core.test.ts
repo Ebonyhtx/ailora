@@ -189,6 +189,7 @@ function createAgentTestCtx(options: {
     app,
     projector,
     steward,
+    wsHub,
     llmCalls: () => llmCalls,
     cleanup: () => {
       vault.lock();
@@ -614,6 +615,12 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       streams: [textStream('写好了，三份文档已经存入收藏里的《春》《夏》《秋》。')],
       generates: ['抱歉，我刚才还没有真正开始写，要我现在就安排吗？'],
     });
+    const broadcastFrames: Array<Record<string, unknown>> = [];
+    const originalBroadcast = ctx.wsHub.broadcastFrame.bind(ctx.wsHub);
+    ctx.wsHub.broadcastFrame = (frame) => {
+      broadcastFrames.push(frame as unknown as Record<string, unknown>);
+      originalBroadcast(frame);
+    };
     try {
       const outcome = await ctx.router.handleUserTurn({
         threadId: 'thread_main',
@@ -625,6 +632,9 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM runs').get() as { cnt: number }).cnt,
       ).toBe(0);
       expect(ctx.llmCalls()).toBe(2);
+      const deltas = broadcastFrames.filter((frame) => frame['kind'] === 'chat.delta');
+      expect(deltas.every((frame) => frame['replace'] !== true)).toBe(true);
+      expect(JSON.stringify(deltas)).not.toContain('三份文档已经存入收藏');
     } finally {
       ctx.cleanup();
     }
@@ -1242,8 +1252,6 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       '我帮你写好文章了。',
       '我帮你写好一篇短文了。',
       '给你做好应用了。',
-      '我帮你写好文章。',
-      '给你做好应用。',
       '已经帮你写好了呢。',
       '已经帮你做好了吧。',
       '已经帮你写好了吧！',
@@ -1274,9 +1282,31 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       '帮你写好文章、做好应用，这些都可以。',
       '帮你写好文章、做好应用都可以。',
       '帮你写好文章、做好应用都没问题。',
+      '帮你写好文章、做好应用，这些都可以吧。',
+      '之前给你做的阅读应用已经做好了。',
+      '之前给你做的阅读应用已经放进收藏了。',
+      '之前给你做的阅读应用已经做好了，你可以打开看看。',
+      '上次帮你写的文章已经保存好了。',
+      '帮你写好文章、做好应用、安排好日程。',
+      '我帮你写好文章。',
+      '给你做好应用。',
     ]) {
       expect(findUnbackedCompletionClaims(capability, []).suspicious, capability).toBe(false);
     }
+    // An exempt question must not mask a later unbacked completion claim in the same reply.
+    expect(findUnbackedCompletionClaims('文章做好了吗？文章做好了。', []).suspicious).toBe(true);
+    // A past-work clause must not exempt a new completion claim later in the same sentence.
+    expect(
+      findUnbackedCompletionClaims('之前给你做的应用已经做好了，这次又给你写好了新的文档。', [])
+        .suspicious,
+    ).toBe(true);
+    expect(
+      findUnbackedCompletionClaims('帮我做好了吗？我已经帮你做好应用了。', []).suspicious,
+    ).toBe(true);
+    // A capability cue in an earlier sentence must not leak across the sentence boundary.
+    expect(
+      findUnbackedCompletionClaims('我可以帮你写好文章。帮你做好应用了。', []).suspicious,
+    ).toBe(true);
     expect(
       findUnbackedCompletionClaims('我可以帮你写好文章，也可以帮你把文件放进收藏。', []).suspicious,
     ).toBe(false);

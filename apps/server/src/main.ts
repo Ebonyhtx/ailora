@@ -6,7 +6,13 @@ import { serve } from '@hono/node-server';
 import { loadServerConfig, type ServerConfig } from './config/env.js';
 import { configureOutboundProxy } from './config/network-proxy.js';
 import { prepareSandboxWorkspaceDir, sandboxShellCommand } from './config/workspace-fs.js';
-import { appendEventLog, openAiloraDatabase, runMigrations, withImmediateTx } from './db/index.js';
+import {
+  appendAuditLog,
+  appendEventLog,
+  openAiloraDatabase,
+  runMigrations,
+  withImmediateTx,
+} from './db/index.js';
 import { SealedVault, SecretRedactor } from './vault/index.js';
 import { ApprovalGate, ConnectorPolicyStore, PreapprovalStore } from './approval/index.js';
 import {
@@ -33,6 +39,7 @@ import {
   MemorySteward,
   SkillSteward,
   applyCustomAvatarPack,
+  loadCharacterState,
   createTrashExpiryReminders,
   evaluateMainPreferenceGate,
   isLocalNightWindow,
@@ -42,6 +49,7 @@ import {
   restoreDefaultCompanionAvatar,
   runMemoryDreaming,
   runNightlyHousekeeping,
+  resolveUserTimeZone,
   withStewardJob,
 } from './steward/index.js';
 import { WatchObserver } from './watch/index.js';
@@ -186,17 +194,48 @@ export function startAiloraServer(
   const triage = new AttentionTriageEngine(db, { dataDir: config.dataDir });
   const handoffStore = new HandoffStore(db);
   const skillSteward = new SkillSteward(db);
+  // Claims/relationship writes trigger a debounced Markdown projection so files never lag
+  // behind verified memory writes (startup + hourly export remain as a safety net).
+  let memoryExportTimer: ReturnType<typeof setTimeout> | null = null;
+  const scheduleMemoryExport = () => {
+    if (memoryExportTimer) clearTimeout(memoryExportTimer);
+    memoryExportTimer = setTimeout(() => {
+      memoryExportTimer = null;
+      try {
+        projector.syncIdentityDocs({
+          displayName: loadCharacterState(db).character.display_name,
+        });
+        projector.exportMarkdownFiles(
+          config.dataDir,
+          new Date().toISOString(),
+          resolveUserTimeZone(db),
+        );
+      } catch (err) {
+        logger.warn({ err }, 'projector.debounced_export_failed');
+      }
+    }, 1_200);
+    memoryExportTimer.unref?.();
+  };
+  const unsubscribeClaims = steward.onClaimsChanged(scheduleMemoryExport);
   // EvolutionSteward proposal scanning is intentionally not scheduled: proposals have no
   // evaluator/canary consumer yet, so auto-scanning would only accumulate dead rows. The
   // class remains available for explicit/manual use until a closed evaluation loop ships.
+  void withStewardJob(
+    db,
+    {
+      jobType: 'housekeeping',
+      idempotencyKey: `housekeeping:startup:${new Date().toISOString().slice(0, 13)}`,
+      leaseMs: 15 * 60 * 1000,
+    },
+    () => runNightlyHousekeeping({ db, dataDir: config.dataDir }),
+  ).catch((err) => logger.warn({ err }, 'housekeeping.startup_failed'));
+  projector.syncIdentityDocs({ displayName: loadCharacterState(db).character.display_name });
   try {
-    runNightlyHousekeeping({ db, dataDir: config.dataDir });
-  } catch (err) {
-    logger.warn({ err }, 'housekeeping.startup_failed');
-  }
-  projector.syncIdentityDocs();
-  try {
-    projector.exportMarkdownFiles(config.dataDir);
+    projector.exportMarkdownFiles(
+      config.dataDir,
+      new Date().toISOString(),
+      resolveUserTimeZone(db),
+    );
   } catch (err) {
     logger.warn({ err }, 'projector.startup_export_failed');
   }
@@ -304,19 +343,17 @@ export function startAiloraServer(
       return { packId: input.packId ?? 'custom', displayName: res.character.display_name };
     },
     emitInteractionCard: (input) => {
-      const msgId = `msg_${randomUUID()}`;
-      const cardId = `crd_${randomUUID().slice(0, 12)}`;
       const nowIso = new Date().toISOString();
       const cardTitle = input.title ?? input.questions[0]?.prompt ?? '轻声确认';
       const attentionExpiresAt = new Date(
         Date.parse(nowIso) + 30 * 24 * 60 * 60 * 1000,
       ).toISOString();
-      let attentionId: string | undefined;
       // Worker-initiated question cards (ask_user) are recorded through the same Attention
-      // Gate as every other proactive surface so dedupe/budget/audit stay unified. The row
-      // is linked to this card and resolved when the card is answered/dismissed.
+      // Gate as every other proactive surface so dedupe/budget/audit stay unified. If the
+      // gate fails or suppresses the card, fail closed instead of persisting it directly.
+      let attention;
       try {
-        const attention = triage.evaluateAndEnqueue({
+        attention = triage.evaluateAndEnqueue({
           kind: 'run_alert',
           refId: input.runId ?? input.threadId,
           title: cardTitle,
@@ -327,10 +364,44 @@ export function startAiloraServer(
           expiresAt: attentionExpiresAt,
           nowIso,
         });
-        attentionId = attention.id;
       } catch (err) {
         logger.warn({ err }, 'worker_card.attention_record_failed');
+        try {
+          appendAuditLog(db, {
+            actor: 'system:attention-gate',
+            plane: 'steward',
+            action: 'worker_card.attention_failed',
+            targetRef: input.runId ?? input.threadId,
+            metadata: { card_kind: input.cardKind, title: cardTitle.slice(0, 120) },
+            timestamp: nowIso,
+          });
+        } catch {
+          // Best-effort audit; never emit the card without a gate row.
+        }
+        throw new Error('Attention gate unavailable; confirmation card was not delivered.');
       }
+      if (attention.surface_target !== 'capsule') {
+        try {
+          appendAuditLog(db, {
+            actor: 'system:attention-gate',
+            plane: 'steward',
+            action: 'worker_card.attention_suppressed',
+            targetRef: attention.id,
+            metadata: {
+              card_kind: input.cardKind,
+              title: cardTitle.slice(0, 120),
+              surface_target: attention.surface_target,
+              suppressed_reason: attention.suppressed_reason ?? null,
+            },
+            timestamp: nowIso,
+          });
+        } catch {
+          // Best-effort audit; still fail closed.
+        }
+        throw new Error('Confirmation card was suppressed by the Attention Gate.');
+      }
+      const msgId = `msg_${randomUUID()}`;
+      const cardId = `crd_${randomUUID().slice(0, 12)}`;
       const payload = {
         id: msgId,
         card_id: cardId,
@@ -340,7 +411,7 @@ export function startAiloraServer(
         questions: input.questions,
         status: 'pending',
         expires_at: attentionExpiresAt,
-        ...(attentionId ? { attention_id: attentionId } : {}),
+        attention_id: attention.id,
       };
       withImmediateTx(db, () => {
         db.prepare(
@@ -372,6 +443,20 @@ export function startAiloraServer(
           entityId: cardId,
           payload: { card_id: cardId, message_id: msgId, thread_id: input.threadId },
           createdAt: nowIso,
+        });
+        appendAuditLog(db, {
+          actor: 'system:interaction',
+          plane: 'steward',
+          action: 'worker_card.emitted',
+          targetRef: attention.id,
+          metadata: {
+            card_id: cardId,
+            message_id: msgId,
+            run_id: input.runId ?? null,
+            card_kind: input.cardKind,
+            attention_id: attention.id,
+          },
+          timestamp: nowIso,
         });
       });
       return { cardId, messageId: msgId };
@@ -472,7 +557,9 @@ export function startAiloraServer(
         } catch (err) {
           logger.warn({ err }, 'run_worker.handoff_gate_failed');
           return {
-            deliverToChat: !isRoutine,
+            // Explicit user-requested reminders must still fire even if an auxiliary gate
+            // fails; routine proactive results stay fail-closed; interactive tasks deliver.
+            deliverToChat: explicitReminder || !isRoutine,
             ...override,
           };
         }
@@ -739,10 +826,7 @@ export function startAiloraServer(
         );
         const report = housekeepingJob.result ?? null;
 
-        const tzRow = db.prepare('SELECT timezone FROM user_state WHERE id = 1').get() as
-          { timezone: string } | undefined;
-        const userTz =
-          tzRow?.timezone && tzRow.timezone !== 'local' ? tzRow.timezone : 'Asia/Shanghai';
+        const userTz = resolveUserTimeZone(db);
         const localDate = localDreamDateKey(nowIso, userTz);
         const lastRemRow = db
           .prepare("SELECT value FROM system_meta WHERE key = 'last_rem_dream_date'")
@@ -823,8 +907,10 @@ export function startAiloraServer(
           );
         }
         // Always project Markdown after steward maintenance so export never lags SQLite.
-        projector.syncIdentityDocs();
-        projector.exportMarkdownFiles(config.dataDir);
+        projector.syncIdentityDocs({
+          displayName: loadCharacterState(db).character.display_name,
+        });
+        projector.exportMarkdownFiles(config.dataDir, new Date().toISOString(), userTz);
         if (report || dream || reminders.some((r) => r.created)) {
           wsHub.flushPendingEvents();
         }
@@ -850,6 +936,8 @@ export function startAiloraServer(
       clearInterval(routineInterval);
       clearInterval(maintenanceInterval);
       clearInterval(housekeepingInterval);
+      if (memoryExportTimer) clearTimeout(memoryExportTimer);
+      unsubscribeClaims();
       await Promise.all(
         browserBroker
           .listSessions(true)

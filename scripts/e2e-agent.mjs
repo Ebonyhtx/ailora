@@ -2994,6 +2994,16 @@ async function main() {
           )}`,
         );
       }
+      const linkedReminderAfterDone = routinesAfterGoalDone.find((r) => r.id === linkedReminder.id);
+      if (
+        !linkedReminderAfterDone ||
+        linkedReminderAfterDone.enabled !== 0 ||
+        linkedReminderAfterDone.goal_id !== null
+      ) {
+        throw new Error(
+          `Completing a Watch goal did not detach its linked routine: ${JSON.stringify(linkedReminderAfterDone)}`,
+        );
+      }
       const completedToggle = watchSurface.getByRole('button', { name: /已完成 \(1\)/ });
       await completedToggle.waitFor({ state: 'visible', timeout: 5000 });
       await completedToggle.click();
@@ -3578,11 +3588,29 @@ async function main() {
       await shot('A17-01-capability-reply.png');
 
       // Settings Security: capability switches only; no legacy approval history / command rows.
+      // Populate one real routine preapproval so the switch row, revoke/reset flow and hidden
+      // policy reset are exercised end-to-end instead of only checking an empty list.
+      const permCreate = await apiSend(page, 'POST', '/api/preapprovals', {
+        connector: 'http',
+        destination: 'a17-perm.example',
+        use_case: 'worker_web_fetch',
+        expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+        max_actions: 5,
+      });
+      if (permCreate.status >= 400) {
+        throw new Error(
+          `A17 create capability preapproval failed: ${permCreate.status} ${permCreate.text.slice(0, 200)}`,
+        );
+      }
+      await apiSend(page, 'PATCH', '/api/approval-policy', { web_fetch: 'ask' });
       await page.locator('button[aria-label="设置"]').click();
       const settings = page.locator('dialog.ailora-dialog-settings[open]');
       await settings.waitFor({ state: 'visible', timeout: 8000 });
       await settings.getByRole('tab', { name: /凭据|Security/ }).click();
       await settings.getByText('已允许的能力').waitFor({ state: 'visible', timeout: 5000 });
+      await settings
+        .getByText('读取网页 · a17-perm.example', { exact: true })
+        .waitFor({ state: 'visible', timeout: 6000 });
       const securityText = await settings.innerText();
       if (/长期放行|已记住的放行|运行命令/.test(securityText)) {
         throw new Error('Security tab rendered legacy approval history or duplicated command rows');
@@ -3592,6 +3620,31 @@ async function main() {
         throw new Error(`Capability grants endpoint malformed: ${grantsRes.text.slice(0, 200)}`);
       }
       await shot('A17-02-settings-capability-switches.png');
+      await settings
+        .getByRole('button', { name: /恢复默认权限|Restore default permissions/ })
+        .click();
+      await settings.getByRole('button', { name: /确认恢复|Restore defaults/ }).click();
+      let a17PermResetOk = false;
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        const [preRes, policyRes] = await Promise.all([
+          apiGet(page, '/api/preapprovals'),
+          apiGet(page, '/api/approval-policy'),
+        ]);
+        if (
+          Array.isArray(preRes.body?.items) &&
+          preRes.body.items.length === 0 &&
+          policyRes.body?.web_fetch === 'auto'
+        ) {
+          a17PermResetOk = true;
+          break;
+        }
+        await page.waitForTimeout(200);
+      }
+      if (!a17PermResetOk) {
+        throw new Error(
+          'A17 permission reset did not clear preapprovals and restore auto web policy',
+        );
+      }
       await settings.locator('button[aria-label="收合"]').click();
       await page.waitForTimeout(250);
 
@@ -3644,8 +3697,17 @@ async function main() {
         throw new Error(`A17 archive did not pause routine: ${archiveRes.text.slice(0, 240)}`);
       }
       const routinesAfterArchive = (await apiGet(page, '/api/routines')).body?.routines ?? [];
-      if (routinesAfterArchive.find((r) => r.id === archivedRoutineId)?.enabled !== 0) {
-        throw new Error('A17 archived goal routine stayed enabled');
+      const archivedRoutineAfterArchive = routinesAfterArchive.find(
+        (r) => r.id === archivedRoutineId,
+      );
+      if (
+        !archivedRoutineAfterArchive ||
+        archivedRoutineAfterArchive.enabled !== 0 ||
+        archivedRoutineAfterArchive.goal_id !== null
+      ) {
+        throw new Error(
+          `A17 archived goal routine stayed attached or enabled: ${JSON.stringify(archivedRoutineAfterArchive)}`,
+        );
       }
 
       await ensureRibbonOpen(page);

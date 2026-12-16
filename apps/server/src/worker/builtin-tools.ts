@@ -3975,14 +3975,22 @@ export function createBuiltinWorkerTools(
         const idemKey = toolIdemKey('ask_user', idempotency_key, { title, questions });
         const replayed = cachedIdempotentResult(idemKey);
         if (replayed) return replayed;
-        const emitted = ctx.deskBridge.emitInteractionCard({
-          threadId: spec.threadId,
-          runId: spec.runId,
-          cardKind: questions.length > 1 ? 'form' : 'question',
-          ...(title ? { title } : {}),
-          questions,
-          blocksPresence: false,
-        });
+        let emitted: { readonly cardId: string; readonly messageId: string };
+        try {
+          emitted = ctx.deskBridge.emitInteractionCard({
+            threadId: spec.threadId,
+            runId: spec.runId,
+            cardKind: questions.length > 1 ? 'form' : 'question',
+            ...(title ? { title } : {}),
+            questions,
+            blocksPresence: false,
+          });
+        } catch {
+          endStep(undefined, `向用户确认`, 'worker.ask_user', false, '确认单暂时无法递出', {
+            title,
+          });
+          return { ok: false, error: 'Confirmation card could not be delivered.' };
+        }
         ctx.deskBridge.flushEvents();
         endStep(
           undefined,

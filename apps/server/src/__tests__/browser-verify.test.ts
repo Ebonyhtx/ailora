@@ -34,13 +34,21 @@ function blankSnapshot(): BrowserSnapshot {
 }
 
 function createFakeEngine(
-  options: { readonly verify?: EngineVerify; readonly openError?: string } = {},
+  options: {
+    readonly verify?: EngineVerify;
+    readonly openError?: string;
+    readonly openErrorAfterConnect?: string;
+  } = {},
 ) {
   const opened: Array<Parameters<ManagedBrowserEngine['open']>[0]> = [];
   const closed: string[] = [];
   const engine: ManagedBrowserEngine = {
     async open(input) {
       opened.push(input);
+      if (options.openErrorAfterConnect) {
+        input.onConnected?.();
+        throw new Error(options.openErrorAfterConnect);
+      }
       if (options.openError) throw new Error(options.openError);
     },
     async navigate() {
@@ -223,6 +231,50 @@ describe('BrowserBroker HTML verification', () => {
       h.cleanup();
     }
   });
+
+  it('treats a context/page crash after CDP connect as a real browser failure', async () => {
+    const verify: EngineVerify = async () => ({
+      ok: true,
+      errors: [],
+      warnings: [],
+      interactive_count: 1,
+    });
+    const { engine, closed } = createFakeEngine({
+      verify,
+      openErrorAfterConnect: 'Target page crashed after CDP connect',
+    });
+    const h = createBrokerHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
+    try {
+      const result = await h.broker.verifyHtml({ runId: 'run_verify_1', html: VALID_APP_HTML });
+      expect(result.ok).toBe(false);
+      expect(result.verifiable).toBe(true);
+      expect(result.smoke_tested_in_browser).toBe(true);
+      expect(result.errors[0]).toContain(
+        'Browser verification failed: Target page crashed after CDP connect',
+      );
+      expect(closed).toHaveLength(1);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('treats a renderer crash or verification timeout after open as a real browser failure', async () => {
+    const verify: EngineVerify = async () => {
+      throw new Error('Page crashed while loading');
+    };
+    const { engine, closed } = createFakeEngine({ verify });
+    const h = createBrokerHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
+    try {
+      const result = await h.broker.verifyHtml({ runId: 'run_verify_1', html: VALID_APP_HTML });
+      expect(result.ok).toBe(false);
+      expect(result.verifiable).toBe(true);
+      expect(result.smoke_tested_in_browser).toBe(true);
+      expect(result.errors[0]).toContain('Browser verification failed: Page crashed while loading');
+      expect(closed).toHaveLength(1);
+    } finally {
+      h.cleanup();
+    }
+  });
 });
 
 describe('verifyInteractiveAppHtml', () => {
@@ -295,6 +347,70 @@ describe('verifyInteractiveAppHtml', () => {
     } finally {
       h.cleanup();
     }
+  });
+
+  it('fails delivery when a real browser run reports page errors instead of using the static floor', async () => {
+    const verify: EngineVerify = async () => ({
+      ok: false,
+      errors: ['ReferenceError: missingWidget is not defined'],
+      warnings: [],
+      interactive_count: 1,
+    });
+    const { engine } = createFakeEngine({ verify });
+    const h = createBrokerHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
+    try {
+      const res = await verifyInteractiveAppHtml(VALID_APP_HTML, {
+        runBrowserSmoke: true,
+        browserBridge: h.broker,
+        runId: 'run_verify_fail',
+      });
+      expect(res.ok).toBe(false);
+      expect(res.verifiable).toBe(true);
+      expect(res.smokeTestedInBrowser).toBe(true);
+      expect(res.errors).toContain('ReferenceError: missingWidget is not defined');
+      expect(res.warnings.some((w) => w.includes('offline static verification'))).toBe(false);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('fails closed instead of static-passing when browser verification throws mid-run', async () => {
+    const verify: EngineVerify = async () => {
+      throw new Error('Timeout waiting for renderer');
+    };
+    const { engine } = createFakeEngine({ verify });
+    const h = createBrokerHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
+    try {
+      const res = await verifyInteractiveAppHtml(VALID_APP_HTML, {
+        runBrowserSmoke: true,
+        browserBridge: h.broker,
+        runId: 'run_verify_throw',
+      });
+      expect(res.ok).toBe(false);
+      expect(res.verifiable).toBe(true);
+      expect(res.smokeTestedInBrowser).toBe(true);
+      expect(res.errors.some((error) => error.includes('Timeout waiting for renderer'))).toBe(true);
+      expect(res.warnings.some((w) => w.includes('offline static verification'))).toBe(false);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('fails closed when the verifyHtml bridge itself throws after a browser attempt', async () => {
+    const res = await verifyInteractiveAppHtml(VALID_APP_HTML, {
+      runBrowserSmoke: true,
+      browserBridge: {
+        verifyHtml: async () => {
+          throw new Error('bridge exploded');
+        },
+      } as never,
+      runId: 'run_verify_bridge_throw',
+    });
+    expect(res.ok).toBe(false);
+    expect(res.verifiable).toBe(true);
+    expect(res.smokeTestedInBrowser).toBe(true);
+    expect(res.errors.some((error) => error.includes('bridge exploded'))).toBe(true);
+    expect(res.warnings.some((w) => w.includes('offline static verification'))).toBe(false);
   });
 
   it('routes smoke verification through the attached BrowserBroker and merges warnings', async () => {

@@ -29,6 +29,11 @@ presentation layer is not enough:
 
 ### 1. A single presentation boundary for every run outcome
 
+- Direct turns buffer model output through the sanitizer until `finalize()`, then run the
+  completion-claim validator/repair/fallback and emit the final validated text once as a
+  `chat.delta`. Unvalidated drafts are never pushed to the client, so a retracted/replaced
+  bubble can no longer flash into the conversation; `chat.delta.replace` is not used by the
+  server.
 - `interaction/run-feedback.ts` owns the user-facing run voice:
   - `composeAiloraRunReply` is the sole entry point for non-reminder run outcomes and dispatches
     to `composeAiloraSuccessReply` or `composeAiloraFailureReply`.
@@ -94,8 +99,11 @@ presentation layer is not enough:
   internal paths, sanitized titles inside private delimiters, unsupported card-claim rejection,
   clean rewrite, no-ready-tier deterministic fallback; existing failure-voice tests.
 - `agent-core.test.ts`: completion/question/capability validator cases including genuine `吗/麼/么/
-  没/没有/嘛` questions, declaration-plus-follow-up-question cases, and declarative `了呢。`/`了吧。`
-  still flagged as completion claims.
+  没/没有/嘛` questions, declaration-plus-follow-up-question cases, declarative `了呢。`/`了吧。`
+  still flagged as completion claims, past-work references (“之前给你做的…已经做好了”) and
+  capability tails (“这些都可以吧”), multi-match sentences where an earlier question must not
+  mask a later unbacked claim, sentence-boundary scoping, and direct-turn router buffering
+  (validated reply emitted once, no draft delta, no `replace: true` retraction frame).
 - Real E2E `pnpm e2e:agent` A01–A17 continues to verify model dispatch → worker → acceptance →
   delivery, zero approvals for own-workspace work, no raw worker errors or control markup in chat,
   and prompt-cache/token budgets; presentation adds one bounded short call (maxOutputTokens

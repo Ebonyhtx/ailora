@@ -36,20 +36,37 @@ implemented modules and real user-visible behavior:
   `routines.goal_id` (keeping legacy `goals.routine_id` / `config_json.goal_id` mirrored through
   existing helpers).
 - Completing, archiving, or deleting a goal disables all linked routines in the goal subtree and
-  returns `paused_routine_ids`; deleting a goal detaches and pauses linked routines before
-  removal (never leaves hidden enabled routines) and emits event/audit tombstones. HTTP
-  (`POST/PATCH/DELETE /api/goals`) and inline `manage_watch` use the same service functions.
-- Sub-goals are limited to one level (a goal with `parent_id` cannot itself be a parent).
-- `goals.kind` distinguishes `goal` from `tracker` (exposed in create/patch/detail; trackers are
-  excluded from the long-term goal projection).
+  returns `paused_routine_ids`. All three transitions also detach each linked routine (clearing
+  `routines.goal_id`, `config_json.goal_id`, and legacy `goals.routine_id` pointers) while
+  recording `previous_goal_id` in events; deleting a goal detaches and pauses before removal
+  (never leaves hidden enabled routines) and emits event/audit tombstones. HTTP
+  (`POST/PATCH/DELETE /api/goals`), `PATCH /api/routines/:id` (`goal_id: string | null` binds,
+  detaches, or migrates a single routine, including legacy `goals.routine_id` pointers) and
+  inline `manage_watch` use the same service functions. Creating or moving a routine onto a
+  completed/archived goal is rejected (`400`), and `PATCH /api/routines/:id {enabled:true}` on a
+  closed-goal binding is rejected (`409`); legacy-only goal links are backfilled, paused, and
+  detached when a goal closes.
+- Sub-goals are limited to one level (a goal with `parent_id` cannot itself be a parent); the
+  serialized service rejects deeper nesting, HTTP/UI hide the add-subgoal form for a sub-goal,
+  and the detail view explains the one-level rule.
+- `goals.kind` distinguishes `goal` from `tracker` (exposed in create/patch/detail; list rows and
+  detail headers carry a `追踪项` badge; trackers are excluded from the long-term goal projection).
 - Goal detail gains a derived `current_state` pulse (`derived_status`, provenance, zh/en labels)
-  and an attention marker (`needs_action` / `new_information` / `none`) computed from linked
-  routines and recent runs/outputs. Activity aggregates runs, Collection deliverables, and boards
-  (`kind: 'run' | 'deliverable' | 'board'`), with newest first.
+  and an attention marker (`needs_action` / `new_information` / `none`) computed from attention
+  records, handoffs, linked routines, recent runs, and outputs (provenance source
+  `run | routine | output | goal | attention | handoff`). `events` is a separate goal/routine
+  `event_log` timeline returned alongside `activity`; it keeps historical routine events after
+  detach via current links, payload `goal_id`/`previous_goal_id`, and routine titles, while
+  hiding initial creation/link bookkeeping stamped at goal creation so a fresh goal still shows
+  the first-run empty state; activity aggregates runs, Collection deliverables, boards, and
+  handoff-backed summaries (`kind: 'run' | 'deliverable' | 'board'`), with newest first.
 - Watch UI lists `已完成` / archived history, shows `已归档` and attention badges, offers
   archive/unarchive and detail actions (`一起拆子目标` / `一起定约定` chat prefills, done/archive/
-  reopen/delete), and shows an honest polling note (`最近一次核对`; not real-time). Deleting a goal
-  surfaces a transient note when routines were paused and refreshes routines.
+  reopen/delete), merges `events` with `activity` as non-clickable timeline rows, and shows an
+  honest polling note (`状态在打开这一页时汇总，不是实时刷新；下一次约定到点后会自动更新。`;
+  commitment dialogs: `按上面的节奏在后台到点执行，不是实时监控；下一次执行时间看上方即可。`).
+  Deleting a goal surfaces a transient note
+  when routines were paused and refreshes routines.
 
 ### 2. Unified attention and handoff exit
 
@@ -59,41 +76,56 @@ implemented modules and real user-visible behavior:
   marks the router signal handled instead of double-enqueueing.
 - Reminder SOP (`sop.reminder.deliver`) goes through `onBeforePostRunReply` (Handoff + Attention
   Gate with `isRoutine`/`userRequested` semantics) before posting; worker `ask_user` interaction
-  cards are recorded at the Attention Gate before emission; recycle-bin reminders persist an
-  audit record (`trash_reminder.surfaced`) with their attention/card reference.
+  cards are recorded at the Attention Gate before emission (failure/suppression fails closed and
+  returns `ok:false`; main's gate-aware bridge audits `worker_card.emitted` /
+  `attention_failed` / `attention_suppressed`); recycle-bin reminders persist an audit record
+  (`trash_reminder.surfaced`) with their attention/card reference. Every Attention Gate enqueue
+  writes an `attention.enqueued` audit row, and expiry is evaluated before every exemption so an
+  expired explicit reminder or approval-required card can never surface.
 - Daily proactive budget: `steward/attention-gate.ts` default is `3`, `resolveEffectiveDailyLimit`
   uses `memory/PROACTIVE_PREFERENCES.md` override when present, otherwise UI
-  `ui_prefs_v1.max_proactive_per_day` (default 3); the legacy SQLite
-  `user_state.interruption_budget_daily = 12` column is ignored on read. `/api/attention/capsule`
+  `ui_prefs_v1.max_proactive_per_day` (default 3); migration
+  `0015_attention_budget_default.sql` aligns the legacy seeded
+  `user_state.interruption_budget_daily = 12` value with `3` for upgraded/new databases while the
+  effective limit is still resolved from file/UI preferences. `/api/attention/capsule`
   returns effective budget, capsule + digest items, and latest look candidates;
   `/api/attention/digest` and `/api/attention/look-candidates` expose honest non-pushing data.
   The Left Companion Panel renders capsule `轻声提醒` and digest `稍后回顾` sections; rows already
   represented by a request card (ask_user / recycle-bin reminder) are filtered from the
   capsule/digest API and clickable items open their linked request/run.
 - Main-chat preference filtering: `steward/preference-gate.ts`
-  (`evaluateMainPreferenceGate`) asks the fast-tier model to decide SEND/SKIP for routine results
-  against the user's portrait/preferences (with a conservative allow on gate failure; explicit
-  reminders and failed runs bypass); skipped results are recorded via
+  (`evaluateMainPreferenceGate`) asks the fast-tier model with a 4s timeout to decide SEND/SKIP
+  for routine results against the user's portrait/preferences. Explicit user reminders and
+  failed runs bypass; interactive tasks always deliver. Missing fast model, model errors,
+  timeouts, or unparseable output are **fail-closed** (`deliver: false`), preferring silence or
+  digest over an interrupting misclassification; skipped results are recorded via
   `HandoffStore.suppressByPreference`.
 
 ### 3. Background steward cadence, closure and observability
 
 - Production housekeeping/dreaming/trash-reminder/skill-audit/look-candidate jobs run inside
-  `withStewardJob` (lease + idempotency + audit).
+  `withStewardJob` (lease + idempotency + audit), including manual `tidy_memory`, the
+  authenticated manual housekeeping endpoint, and `POST /api/skills/audit` (a lease conflict
+  returns 409; the manual skill audit omits idempotency so explicit retries can run after
+  completion).
 - Dreaming runs a local-night REM consolidation once per local night (`isLocalNightWindow`,
   23:00–07:00; night-of `localDreamDateKey` maps local hours before 07:00 to the previous
   calendar day, so 23:30 and 00:30 share one key and reflection filename) and light mode
-  otherwise; deep/REM promotion stays an internal consolidation phase (manual/included in REM),
-  and duplicate archival decay was removed so housekeeping is the single owner. Memory Markdown
-  export runs every maintenance cycle.
+  otherwise. `DreamStage` is `'light' | 'rem'`; archival promotion happens in REM mode and
+  legacy recorded `deep` rows remain readable in history without exposing a dead stage. Duplicate
+  archival decay was removed so housekeeping is the single owner. A debounced (1.2s) claims-change
+  listener exports Markdown with `syncIdentityDocs()` after claim/relationship writes, while
+  startup and hourly exports remain as a safety net; daily notes, claim facts, and timeline
+  ranges cut by the user's local timezone (not UTC).
 - Worker skill activation persists `active_skill_slug` in `run_context` (including implicit
   appMode `interactive-app` activation); terminal completed/failed runs call
   `WorkerExecutionContext.onSkillOutcome`, wired in `main.ts` to `SkillSteward.recordOutcome`
   so skill quality/retirement sees real outcomes (paused/interrupted/cancelled unwinds do not
   record outcomes).
 - Automatic `EvolutionSteward` scanning is disabled in the production interval with an explicit
-  rationale comment (proposal/eval/rollback APIs remain available for explicit runs); no
-  unattended self-modification loop.
+  rationale comment; production exposes only read-only `GET /api/steward/evolution` (list) and
+  has no wired evaluation/activation/rollback HTTP routes yet, so proposal helpers in
+  `steward/evolution.ts` never form an unattended self-modification loop.
 - Read-only “look” candidate preparation (`steward/look-candidates.ts`) runs in morning/noon/
   evening windows, stores `steward_look_latest_v1` and appends audit
   `steward.look_candidates.prepared`; it never creates runs/messages/attention rows.
@@ -110,22 +142,50 @@ implemented modules and real user-visible behavior:
 ### 5. Verification
 
 - Server regression tests in `interaction.test.ts` (Audit regressions 2026-12) cover goal
-  lifecycle pause/delete/one-level/attachments/output aggregation, latest-run-only derived
-  `current_state` (old failed run does not override newer completed run), budget default 3,
-  digest/capsule, duplicate reconcile suppression plus handoff-owned/child-run signal suppression,
-  card-backed attention hidden from capsule/digest and resolved on card resolve, expiry sweep,
-  night-of dreaming key (23:30 and 00:30 share one key/file), look candidates read-only, and
-  semantic preference gate SEND/SKIP/explicit reminder. Web test covers archived goal
-  reachability, attention badge, unarchive, detail and chat prefills, approval slip scope wording,
-  Footprint acceptance label, and request-detail human labels.
+  lifecycle pause+detach on done/archive/delete, one-level subgoals, attachments/output
+  aggregation, single-routine bind/detach/migrate via `PATCH /api/routines/:id`, closed-goal
+  creation/PATCH rejection and legacy closed-goal re-enable 409 guard, legacy `goals.routine_id`
+  backfill/cleanup on completion, canonical-authoritative cleanup of stale legacy/config
+  pointers on close / migration / goal pointer clear (closing or clearing an old goal cannot
+  pause or unbind a routine whose canonical `goal_id` belongs elsewhere), legacy-only delete
+  event `previous_goal_id`, inline `manage_watch`/`manage_commitment` closed-goal guards for
+  canonical/config/legacy bindings, handoff/attention-driven `current_state`, separate detail
+  `events`, latest-run-only derived `current_state` (old failed run does not override newer
+  completed run), budget default 3 + migration 0015, digest/capsule, duplicate reconcile
+  suppression plus handoff-owned/child-run signal suppression, card-backed attention hidden from
+  capsule/digest and resolved on card resolve, expiry sweep, semantic preference gate timeout
+  fail-closed, manual housekeeping user-timezone export and manual skill-audit lease (completed
+  job row + 409 conflict while leased), night-of dreaming key (23:30 and 00:30 share one
+  key/file), look candidates read-only, permission reset clearing grants/preapprovals/connector
+  policies/approval policy + audit (batch reset revokes all active grants/pre-approvals beyond the
+  200-row list page, verified with 205 rows each plus per-row audit counts and trigger-injected
+  atomic rollback), and dual `remember_scope`/`remember_for_routine` rejection.
+  `steward.test.ts` covers post-commit claim-change listener notifications (including identity
+  sync preserving a renamed companion display name) and local-timezone day cuts (including 23h
+  DST-day and millisecond boundaries; the 1.2s debounce timer itself lives in `main.ts`
+  production wiring); `db.test.ts` covers 0013 backfill and 0015 legacy-budget upgrade;
+  `config.test.ts` covers apply/restore of outbound proxy configuration;
+  `browser-verify.test.ts` covers browser-verify throw fail-closed and post-CDP-connect
+  context/page crashes as real browser failures (not static-floor fallback);
+  `steward.test.ts` also verifies default identity syncs preserve a renamed companion display
+  name; `agent-core.test.ts` covers
+  clause-scoped past-work exemption and capability tails; `wave4-steward-lifecycles.test.ts`
+  covers expired explicit/approval attention rows, Attention Gate enqueue/dedupe/cooldown audit
+  rows, and read-side capsule/digest expiry filtering. Web test covers archived goal reachability,
+  attention badge, unarchive, detail and chat prefills, one-level subgoal form hide + event
+  timeline, capability reset button in empty state, approval slip scope wording, Footprint
+  acceptance label, and request-detail human labels.
 - Production wiring: `ConcurrentRunPool` no longer enqueues `attention.run_completed` (delivery
   is owned once by Handoff → Gate); `main.ts` maintenance runs `triage.expireStale()` and
-  `triage.reconcileRunCompletion()` for legacy pending signals, and passes the user timezone into
-  REM dreaming.
-- E2E: `scripts/e2e-live.mjs` S13 covers goal archive/unarchive UI + delete pause/detach; real
-  model `scripts/e2e-agent.mjs` A13 asserts completed goals pause linked routines and A17 covers
-  archive/unarchive + delete lifecycle, attention capsule/digest/look endpoints, and capability
-  settings. Full flow now A01–A17.
+  `triage.reconcileRunCompletion()` for legacy pending signals, passes the user timezone into
+  REM dreaming and Markdown export, and wires `steward.onClaimsChanged` to a 1.2s debounced
+  projection export.
+- E2E: `scripts/e2e-live.mjs` S13 covers goal archive/unarchive UI + delete pause/detach and
+  real preapproval capability row + `恢复默认权限` reset through Settings → API verification;
+  real model `scripts/e2e-agent.mjs` A13 asserts completed goals pause and detach linked routines and A17
+  covers capability Q&A stability, a real preapproval capability row + reset verification,
+  attention capsule/digest/look endpoints, and archive/unarchive + delete lifecycle. Full flow
+  now A01–A17.
 
 ## Consequences
 

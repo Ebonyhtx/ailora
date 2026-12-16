@@ -66,6 +66,7 @@ export interface WatchWorkspaceProps {
     input: {
       title?: string | undefined;
       subtitle?: string | null | undefined;
+      kind?: 'tracker' | 'goal' | undefined;
       status?: 'active' | 'done' | 'archived' | undefined;
     },
   ) => Promise<void>;
@@ -309,6 +310,25 @@ export function WatchWorkspace({
 
   const detailDerivedStatus = detailData ? resolveDerivedStatus(detailData) : null;
   const detailNextRunAt = detailData ? resolveNextRunAt(detailData) : null;
+  const timelineItems = detailData
+    ? [...(detailData.events ?? []), ...detailData.activity]
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))
+        .slice(0, 40)
+    : [];
+  const stateSourceLabel = (
+    source: GoalDetailPayload['current_state'] extends infer T
+      ? T extends { readonly provenance: { readonly source: infer S } }
+        ? S
+        : never
+      : never,
+  ): string => {
+    if (source === 'run') return isEn ? 'run' : '运行';
+    if (source === 'routine') return isEn ? 'routine' : '约定';
+    if (source === 'output') return isEn ? 'output' : '产出';
+    if (source === 'attention') return isEn ? 'reminder' : '提醒';
+    if (source === 'handoff') return isEn ? 'result' : '结果';
+    return isEn ? 'goal' : '目标';
+  };
 
   const visibleList = showCompleted ? historyGoals : activeGoals;
   const dialogProps: Record<string, unknown> = { closedby: 'any' };
@@ -502,6 +522,17 @@ export function WatchWorkspace({
                             }}
                           >
                             <span>{goal.title}</span>
+                            {goal.kind === 'tracker' ? (
+                              <span
+                                className="rounded-full px-1.5 py-0.5 text-[10px] font-normal"
+                                style={{
+                                  background: 'var(--ailora-surface-paper)',
+                                  color: 'var(--ailora-text-muted)',
+                                }}
+                              >
+                                {isEn ? 'Tracker' : '追踪项'}
+                              </span>
+                            ) : null}
                             {isArchived ? (
                               <span
                                 className="rounded-full px-1.5 py-0.5 text-[10px] font-normal"
@@ -549,6 +580,23 @@ export function WatchWorkspace({
                                   ? `${subCount} sub-goals`
                                   : `${subCount} 项子目标`
                                 : ''}
+                            </div>
+                          ) : null}
+                          {goal.current_state && !isClosed ? (
+                            <div
+                              className="text-[11px] leading-relaxed line-clamp-2"
+                              style={{ color: 'var(--ailora-text-secondary)' }}
+                            >
+                              <span style={{ color: 'var(--ailora-text-primary)' }}>
+                                {isEn ? goal.current_state.label_en : goal.current_state.label_zh}
+                              </span>
+                              {' · '}
+                              {isEn ? goal.current_state.reason_en : goal.current_state.reason_zh}
+                              <span style={{ color: 'var(--ailora-text-muted)' }}>
+                                {goal.current_state.provenance?.at
+                                  ? ` · ${stateSourceLabel(goal.current_state.provenance.source)} · ${formatDeskDate(goal.current_state.provenance.at, locale, timezone)}`
+                                  : ''}
+                              </span>
                             </div>
                           ) : null}
                         </button>
@@ -987,32 +1035,43 @@ export function WatchWorkspace({
                   >
                     {isEn ? detailData.current_state.reason_en : detailData.current_state.reason_zh}
                   </p>
+                  {detailData.current_state.provenance ? (
+                    <p className="text-[11px] m-0" style={{ color: 'var(--ailora-text-muted)' }}>
+                      {isEn ? 'Source: ' : '来源：'}
+                      {stateSourceLabel(detailData.current_state.provenance.source)}
+                      {detailData.current_state.provenance.at
+                        ? ` · ${formatDeskDate(detailData.current_state.provenance.at, locale, timezone)}`
+                        : ''}
+                    </p>
+                  ) : null}
                   <p className="text-[11px] m-0" style={{ color: 'var(--ailora-text-muted)' }}>
                     {isEn
                       ? 'Summarized when this panel is opened — not real-time polling. It refreshes on the next scheduled run.'
                       : '状态在打开这一页时汇总，不是实时刷新；下一次约定到点后会自动更新。'}
                   </p>
                   <div className="flex flex-wrap gap-1.5 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const g = detailData.goal;
-                        setDetailGoalId(null);
-                        onDiscussInChat(
-                          isEn
-                            ? `Help me break "${g.title}" into a few concrete sub-goals: `
-                            : `帮我给「${g.title}」拆几个可以逐项推进的子目标：`,
-                        );
-                      }}
-                      className="rounded-full px-2.5 py-1 text-[11px] border cursor-pointer"
-                      style={{
-                        background: 'var(--ailora-surface-paper)',
-                        borderColor: 'var(--ailora-border-subtle)',
-                        color: 'var(--ailora-text-primary)',
-                      }}
-                    >
-                      {isEn ? 'Plan sub-goals in chat' : '一起拆子目标'}
-                    </button>
+                    {detailData.goal.parent_id ? null : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const g = detailData.goal;
+                          setDetailGoalId(null);
+                          onDiscussInChat(
+                            isEn
+                              ? `Help me break "${g.title}" into a few concrete sub-goals: `
+                              : `帮我给「${g.title}」拆几个可以逐项推进的子目标：`,
+                          );
+                        }}
+                        className="rounded-full px-2.5 py-1 text-[11px] border cursor-pointer"
+                        style={{
+                          background: 'var(--ailora-surface-paper)',
+                          borderColor: 'var(--ailora-border-subtle)',
+                          color: 'var(--ailora-text-primary)',
+                        }}
+                      >
+                        {isEn ? 'Plan sub-goals in chat' : '一起拆子目标'}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -1124,35 +1183,43 @@ export function WatchWorkspace({
                   </ul>
                 ) : null}
 
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void handleAddSubgoal(detailData.goal.id, detailSubTitle).then(() =>
-                      setDetailSubTitle(''),
-                    );
-                  }}
-                  className="flex gap-2"
-                >
-                  <input
-                    type="text"
-                    value={detailSubTitle}
-                    onChange={(e) => setDetailSubTitle(e.target.value)}
-                    placeholder={isEn ? 'Add a sub-goal…' : '添一项子目标…'}
-                    className="flex-1 min-w-0 rounded-xl px-3 py-2 text-xs"
-                    style={{
-                      background: 'var(--ailora-surface-elevated)',
-                      border: '1px solid var(--ailora-border-subtle)',
-                      color: 'var(--ailora-text-primary)',
+                {detailData.goal.parent_id ? (
+                  <p className="text-[11px] m-0" style={{ color: 'var(--ailora-text-muted)' }}>
+                    {isEn
+                      ? 'Sub-goals support one level; add new items under the top-level goal.'
+                      : '子目标只有一层，需要新增时请挂到上一级目标下。'}
+                  </p>
+                ) : (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleAddSubgoal(detailData.goal.id, detailSubTitle).then(() =>
+                        setDetailSubTitle(''),
+                      );
                     }}
-                  />
-                  <button
-                    type="submit"
-                    aria-label={isEn ? 'Add sub-goal' : '新增子目标'}
-                    className="icon-btn min-w-[36px] min-h-[36px]"
+                    className="flex gap-2"
                   >
-                    <Plus size={14} aria-hidden="true" />
-                  </button>
-                </form>
+                    <input
+                      type="text"
+                      value={detailSubTitle}
+                      onChange={(e) => setDetailSubTitle(e.target.value)}
+                      placeholder={isEn ? 'Add a sub-goal…' : '添一项子目标…'}
+                      className="flex-1 min-w-0 rounded-xl px-3 py-2 text-xs"
+                      style={{
+                        background: 'var(--ailora-surface-elevated)',
+                        border: '1px solid var(--ailora-border-subtle)',
+                        color: 'var(--ailora-text-primary)',
+                      }}
+                    />
+                    <button
+                      type="submit"
+                      aria-label={isEn ? 'Add sub-goal' : '新增子目标'}
+                      className="icon-btn min-w-[36px] min-h-[36px]"
+                    >
+                      <Plus size={14} aria-hidden="true" />
+                    </button>
+                  </form>
+                )}
               </section>
 
               {/* Related Commitments / Routines */}
@@ -1281,7 +1348,7 @@ export function WatchWorkspace({
                 <div className="text-xs font-medium" style={{ color: 'var(--ailora-text-muted)' }}>
                   {isEn ? 'Recent activity' : '最近动态'}
                 </div>
-                {detailData.activity.length === 0 ? (
+                {timelineItems.length === 0 ? (
                   <p className="text-xs px-1 m-0" style={{ color: 'var(--ailora-text-muted)' }}>
                     {isEn
                       ? 'No runs yet — the first scheduled run will appear here.'
@@ -1289,74 +1356,99 @@ export function WatchWorkspace({
                   </p>
                 ) : (
                   <ul className="space-y-1.5 list-none p-0 m-0">
-                    {detailData.activity.map((item) => {
+                    {timelineItems.map((item) => {
                       const isOutput = item.kind === 'deliverable' || item.kind === 'board';
-                      const meta = isOutput
+                      const isEvent = item.kind === 'event';
+                      const meta = isEvent
                         ? {
-                            dot: 'var(--ailora-accent-sage)',
-                            label:
-                              item.kind === 'board'
-                                ? isEn
-                                  ? 'App'
-                                  : '应用'
-                                : isEn
-                                  ? 'Deliverable'
-                                  : '成果',
+                            dot: 'var(--ailora-text-muted)',
+                            label: isEn ? 'Update' : '动态',
                           }
-                        : activityStatusMeta(item.status);
+                        : isOutput
+                          ? {
+                              dot: 'var(--ailora-accent-sage)',
+                              label:
+                                item.kind === 'board'
+                                  ? isEn
+                                    ? 'App'
+                                    : '应用'
+                                  : isEn
+                                    ? 'Deliverable'
+                                    : '成果',
+                            }
+                          : activityStatusMeta(item.status);
                       const runId = item.run_id ?? item.id;
-                      const heading = item.routine_title || item.title || item.summary;
-                      const sourceLabel = isOutput
+                      const heading = isEvent
+                        ? item.title || item.summary
+                        : item.routine_title || item.title || item.summary;
+                      const sourceLabel = isEvent
                         ? item.summary
-                        : item.trigger_source === 'manual'
-                          ? isEn
-                            ? 'manual'
-                            : '手动触发'
-                          : isEn
-                            ? 'scheduled'
-                            : '按时触发';
-                      return (
-                        <li key={item.id}>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (item.run_id) onInspectRun?.(runId);
-                            }}
-                            aria-label={isEn ? `Open run ${heading}` : `查看运行 ${heading}`}
-                            className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs border-0 cursor-pointer transition-colors"
-                            style={{ background: 'var(--ailora-surface-elevated)' }}
-                          >
-                            <span className="inline-flex items-center gap-2 min-w-0">
+                        : isOutput
+                          ? item.summary
+                          : item.trigger_source === 'manual'
+                            ? isEn
+                              ? 'manual'
+                              : '手动触发'
+                            : isEn
+                              ? 'scheduled'
+                              : '按时触发';
+                      const interactive = Boolean(item.run_id && onInspectRun);
+                      const rowInner = (
+                        <>
+                          <span className="inline-flex items-center gap-2 min-w-0">
+                            <span
+                              className="inline-block rounded-full shrink-0"
+                              style={{ width: 6, height: 6, background: meta.dot }}
+                              aria-hidden="true"
+                            />
+                            <span className="min-w-0">
                               <span
-                                className="inline-block rounded-full shrink-0"
-                                style={{ width: 6, height: 6, background: meta.dot }}
-                                aria-hidden="true"
-                              />
-                              <span className="min-w-0">
-                                <span
-                                  className="block truncate font-medium"
-                                  style={{ color: 'var(--ailora-text-primary)' }}
-                                >
-                                  {heading}
-                                </span>
-                                <span
-                                  className="block text-[11px]"
-                                  style={{ color: 'var(--ailora-text-muted)' }}
-                                >
-                                  {meta.label} · {sourceLabel} ·{' '}
-                                  {formatDeskDate(item.created_at, locale, timezone)}
-                                </span>
+                                className="block truncate font-medium"
+                                style={{ color: 'var(--ailora-text-primary)' }}
+                              >
+                                {heading}
+                              </span>
+                              <span
+                                className="block text-[11px]"
+                                style={{ color: 'var(--ailora-text-muted)' }}
+                              >
+                                {meta.label} · {sourceLabel} ·{' '}
+                                {formatDeskDate(item.created_at, locale, timezone)}
                               </span>
                             </span>
-                            {onInspectRun && item.run_id ? (
-                              <ChevronRight
-                                size={14}
-                                aria-hidden="true"
-                                className="shrink-0"
-                                style={{ color: 'var(--ailora-text-muted)' }}
-                              />
-                            ) : null}
-                          </button>
+                          </span>
+                          {interactive ? (
+                            <ChevronRight
+                              size={14}
+                              aria-hidden="true"
+                              className="shrink-0"
+                              style={{ color: 'var(--ailora-text-muted)' }}
+                            />
+                          ) : null}
+                        </>
+                      );
+                      return (
+                        <li key={item.id}>
+                          {interactive ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (item.run_id) onInspectRun?.(runId);
+                              }}
+                              aria-label={isEn ? `Open run ${heading}` : `查看运行 ${heading}`}
+                              className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs border-0 cursor-pointer transition-colors"
+                              style={{ background: 'var(--ailora-surface-elevated)' }}
+                            >
+                              {rowInner}
+                            </button>
+                          ) : (
+                            <div
+                              className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
+                              style={{ background: 'var(--ailora-surface-elevated)' }}
+                            >
+                              {rowInner}
+                            </div>
+                          )}
                         </li>
                       );
                     })}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AiloraError } from '@ailora/protocol';
 import { loadServerConfig } from '../config/env.js';
-import { normalizeProxyEnvironment } from '../config/network-proxy.js';
+import { configureOutboundProxy, normalizeProxyEnvironment } from '../config/network-proxy.js';
 
 describe('apps/server loadServerConfig', () => {
   it('loads safe development defaults and private egress allowlist', () => {
@@ -55,5 +55,24 @@ describe('apps/server loadServerConfig', () => {
     });
     expect(lowercaseFallback?.HTTPS_PROXY).toBe('http://127.0.0.1:7897');
     expect(lowercaseFallback?.NO_PROXY).toBe('api.example.com,localhost,127.0.0.1,::1');
+  });
+
+  it('applies and cleanly restores Node global outbound proxy configuration', () => {
+    const disabled = configureOutboundProxy({});
+    expect(disabled.applied).toBe(false);
+    expect(() => disabled.restore()).not.toThrow();
+
+    const configured = configureOutboundProxy({
+      HTTP_PROXY: 'http://172.27.80.1:17897',
+      HTTPS_PROXY: 'http://172.27.80.1:17897',
+      NO_PROXY: 'api.deepseek.com',
+    });
+    try {
+      expect(configured.applied).toBe(true);
+      expect(configured.error).toBeUndefined();
+      expect(typeof configured.restore).toBe('function');
+    } finally {
+      configured.restore();
+    }
   });
 });

@@ -2175,9 +2175,9 @@ async function main() {
         const archivedRoutine = (routinesAfterArchive.routines ?? []).find(
           (r) => r.id === routineId,
         );
-        if (!archivedRoutine || archivedRoutine.enabled !== 0) {
+        if (!archivedRoutine || archivedRoutine.enabled !== 0 || archivedRoutine.goal_id !== null) {
           throw new Error(
-            `S13 linked routine still enabled after archive: ${JSON.stringify(archivedRoutine)}`,
+            `S13 linked routine still attached or enabled after archive: ${JSON.stringify(archivedRoutine)}`,
           );
         }
 
@@ -2280,6 +2280,106 @@ async function main() {
         throw new Error(`Unarchive menu did not reactivate goal: status=${statusAfterUnarchive}`);
       }
 
+      // Settings -> capability switch row, revoke reset, and default/connector policy reset.
+      const permSetup = await page.evaluate(async () => {
+        const jsonHeaders = { 'content-type': 'application/json' };
+        const expiresAt = new Date(Date.now() + 86_400_000).toISOString();
+        const preRes = await fetch('/api/preapprovals', {
+          method: 'POST',
+          credentials: 'include',
+          headers: jsonHeaders,
+          body: JSON.stringify({
+            connector: 'http',
+            destination: 'smoke-perm.example',
+            use_case: 'worker_web_fetch',
+            expires_at: expiresAt,
+            max_actions: 5,
+          }),
+        });
+        const policyRes = await fetch('/api/approval-policy', {
+          method: 'PATCH',
+          credentials: 'include',
+          headers: jsonHeaders,
+          body: JSON.stringify({ web_fetch: 'ask' }),
+        });
+        const connectorRes = await fetch('/api/connector-policies/http', {
+          method: 'PUT',
+          credentials: 'include',
+          headers: jsonHeaders,
+          body: JSON.stringify({ mode: 'deny' }),
+        });
+        return {
+          preStatus: preRes.status,
+          policyStatus: policyRes.status,
+          connectorStatus: connectorRes.status,
+          preBody: await preRes.json().catch(() => null),
+        };
+      });
+      if (permSetup.preStatus !== 201 || !permSetup.preBody?.id) {
+        throw new Error(`S13 create capability preapproval failed: ${JSON.stringify(permSetup)}`);
+      }
+      if (permSetup.policyStatus !== 200 || permSetup.connectorStatus !== 200) {
+        throw new Error(`S13 permission policy setup failed: ${JSON.stringify(permSetup)}`);
+      }
+      await page.locator('button[aria-label="设置"]').click();
+      const settingsDialog = page.locator('dialog.ailora-dialog-settings[open]');
+      await settingsDialog.waitFor({ state: 'visible', timeout: 8_000 });
+      await settingsDialog.getByRole('tab', { name: /凭据|Security/ }).click();
+      await settingsDialog
+        .getByText('读取网页 · smoke-perm.example', { exact: true })
+        .waitFor({ state: 'visible', timeout: 6_000 });
+      await page.waitForTimeout(260);
+      await page.screenshot({
+        path: join(screenshotsDir, 'S13-04-settings-capability-row.png'),
+      });
+      const resetButton = settingsDialog.getByRole('button', {
+        name: /恢复默认权限|Restore default permissions/,
+      });
+      await resetButton.waitFor({ state: 'visible', timeout: 5_000 });
+      await resetButton.click();
+      await settingsDialog.getByRole('button', { name: /确认恢复|Restore defaults/ }).click();
+      let permissionAfterReset = null;
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        permissionAfterReset = await page.evaluate(async () => {
+          const [grantsRes, preRes, policyRes, connectorRes] = await Promise.all([
+            fetch('/api/capability-grants', { credentials: 'include' }),
+            fetch('/api/preapprovals', { credentials: 'include' }),
+            fetch('/api/approval-policy', { credentials: 'include' }),
+            fetch('/api/connector-policies', { credentials: 'include' }),
+          ]);
+          return {
+            grants: (await grantsRes.json()).items ?? [],
+            preapprovals: (await preRes.json()).items ?? [],
+            policy: await policyRes.json(),
+            connectorPolicies: (await connectorRes.json()).items ?? [],
+          };
+        });
+        if (
+          permissionAfterReset.grants.length === 0 &&
+          permissionAfterReset.preapprovals.length === 0 &&
+          permissionAfterReset.connectorPolicies.length === 0 &&
+          permissionAfterReset.policy?.web_fetch === 'auto'
+        ) {
+          break;
+        }
+        await page.waitForTimeout(200);
+      }
+      if (
+        !permissionAfterReset ||
+        permissionAfterReset.grants.length !== 0 ||
+        permissionAfterReset.preapprovals.length !== 0 ||
+        permissionAfterReset.connectorPolicies.length !== 0 ||
+        permissionAfterReset.policy?.web_fetch !== 'auto'
+      ) {
+        throw new Error(`S13 permission reset incomplete: ${JSON.stringify(permissionAfterReset)}`);
+      }
+      await page.waitForTimeout(280);
+      await page.screenshot({
+        path: join(screenshotsDir, 'S13-05-settings-capability-reset.png'),
+      });
+      await settingsDialog.locator('button[aria-label="收合"]').click();
+      await page.waitForTimeout(220);
+
       await ensureDialogueView(page);
       return {
         archivedGoalId: lifecycle.goalId,
@@ -2287,6 +2387,11 @@ async function main() {
         deletedGoalId: lifecycle.delGoalId,
         detachedRoutineId: lifecycle.delRoutineId,
         statusAfterUnarchive,
+        permissionReset: {
+          grants: permissionAfterReset.grants.length,
+          preapprovals: permissionAfterReset.preapprovals.length,
+          webFetch: permissionAfterReset.policy.web_fetch,
+        },
       };
     });
   } finally {

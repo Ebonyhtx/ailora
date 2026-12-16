@@ -85,7 +85,7 @@ export function runMigrations(
         db.prepare(
           `INSERT OR IGNORE INTO user_state
            (id, focus_mode, timezone, locale, memory_paused, interruption_budget_daily, interrupts_today, budget_reset_date, updated_at)
-           VALUES (1, 'life', 'UTC', 'zh-CN', 0, 12, 0, ?, ?)`,
+           VALUES (1, 'life', 'UTC', 'zh-CN', 0, 3, 0, ?, ?)`,
         ).run(today, appliedAt);
 
         db.prepare(
@@ -168,6 +168,12 @@ export function runMigrations(
         db.prepare(
           `INSERT INTO system_meta (key, value, updated_at)
            VALUES ('schema_version', '0014', ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+        ).run(appliedAt);
+      } else if (version === '0015') {
+        db.prepare(
+          `INSERT INTO system_meta (key, value, updated_at)
+           VALUES ('schema_version', '0015', ?)
            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
         ).run(appliedAt);
       }

@@ -205,7 +205,7 @@ export interface GoalCurrentState {
   readonly reason_en: string;
   readonly attention: 'needs_action' | 'new_information' | 'none';
   readonly provenance: {
-    readonly source: 'run' | 'routine' | 'output' | 'goal';
+    readonly source: 'run' | 'routine' | 'output' | 'goal' | 'attention' | 'handoff';
     readonly ref_id: string | null;
     readonly at: string | null;
   };
@@ -485,6 +485,7 @@ export interface GoalDetailPayload {
   readonly subgoals: readonly GoalRecord[];
   readonly routines: readonly RoutineRecord[];
   readonly activity: readonly GoalActivityEntry[];
+  readonly events?: readonly GoalActivityEntry[] | undefined;
   readonly derived_status?: GoalDerivedStatus | undefined;
   readonly next_run_at?: string | null | undefined;
   readonly routine_count?: number | undefined;

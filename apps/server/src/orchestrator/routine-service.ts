@@ -430,6 +430,12 @@ export function createRoutineWithWatchGoal(
       if (!goal) {
         return { ok: false, error: 'Linked Watch item was not found in this conversation.' };
       }
+      if (goal.status !== 'active') {
+        return {
+          ok: false,
+          error: 'Target Watch item is closed; reopen it before attaching a commitment.',
+        };
+      }
       resolvedGoalId = goal.id;
     } else if (input.trackInWatch) {
       const goalTitle = input.goalTitle?.trim() || input.title.trim();
@@ -472,25 +478,43 @@ export function createRoutineWithWatchGoal(
         payload: { goal_id: resolvedGoalId, routine_id: routine.id },
         createdAt: nowIso,
       });
-      // A routine attached to an already finished/archived goal must not start running hidden.
-      const linkedGoal = db.prepare('SELECT status FROM goals WHERE id = ?').get(resolvedGoalId) as
-        { status: string } | undefined;
-      if (linkedGoal && linkedGoal.status !== 'active') {
-        pauseRoutinesLinkedToGoals(db, {
-          goalIds: [resolvedGoalId],
-          nowIso,
-          reason: linkedGoal.status === 'done' ? 'goal_completed' : 'goal_archived',
-        });
-      }
     }
 
-    return { ok: true, routine, goalId: resolvedGoalId, goalCreated };
+    const freshRoutine =
+      (db.prepare('SELECT * FROM routines WHERE id = ?').get(routine.id) as
+        RoutineRow | undefined) ?? routine;
+    return { ok: true, routine: freshRoutine, goalId: resolvedGoalId, goalCreated };
   });
 }
 
 export type LinkRoutineToGoalResult =
   | { readonly ok: true; readonly routine: RoutineRow; readonly goalId: string }
   | { readonly ok: false; readonly error: string };
+
+function clearLegacyRoutineGoalPointers(
+  db: DatabaseSync,
+  routineId: string,
+  keepGoalId: string,
+  nowIso: string,
+): void {
+  const rows = db
+    .prepare('SELECT id FROM goals WHERE routine_id = ? AND id != ?')
+    .all(routineId, keepGoalId) as Array<{ id: string }>;
+  for (const row of rows) {
+    const cleared = db
+      .prepare('UPDATE goals SET routine_id = NULL, updated_at = ? WHERE id = ? AND routine_id = ?')
+      .run(nowIso, row.id, routineId);
+    if (cleared.changes > 0) {
+      appendEventLog(db, {
+        eventType: 'goal.updated',
+        entityType: 'goal',
+        entityId: row.id,
+        payload: { goal_id: row.id, routine_id: null },
+        createdAt: nowIso,
+      });
+    }
+  }
+}
 
 export function linkRoutineToGoal(
   db: DatabaseSync,
@@ -513,6 +537,15 @@ export function linkRoutineToGoal(
     if (!goal) {
       return { ok: false, error: 'Linked Watch item was not found in this conversation.' };
     }
+    if (goal.status !== 'active') {
+      return {
+        ok: false,
+        error: 'Target Watch item is closed; reopen it before attaching a commitment.',
+      };
+    }
+    // Clear every other goal's legacy single-routine pointer (including stale pointers left
+    // behind by earlier migrations) so closing an old goal can never pause the moved routine.
+    clearLegacyRoutineGoalPointers(db, routine.id, goal.id, nowIso);
     if (routine.goal_id === goal.id) {
       db.prepare('UPDATE runs SET goal_id = ? WHERE routine_id = ? AND goal_id IS NULL').run(
         goal.id,
@@ -545,23 +578,6 @@ export function linkRoutineToGoal(
       goal.id,
       routine.id,
     );
-    if (routine.goal_id && routine.goal_id !== goal.id) {
-      // Moving a routine to another goal must clear the old goal's legacy single-routine pointer.
-      const cleared = db
-        .prepare(
-          'UPDATE goals SET routine_id = NULL, updated_at = ? WHERE id = ? AND routine_id = ?',
-        )
-        .run(nowIso, routine.goal_id, routine.id);
-      if (cleared.changes > 0) {
-        appendEventLog(db, {
-          eventType: 'goal.updated',
-          entityType: 'goal',
-          entityId: routine.goal_id,
-          payload: { goal_id: routine.goal_id, routine_id: null },
-          createdAt: nowIso,
-        });
-      }
-    }
     db.prepare('UPDATE goals SET routine_id = ?, updated_at = ? WHERE id = ?').run(
       routine.id,
       nowIso,
@@ -598,20 +614,40 @@ export function detachGoalFromRoutine(
       RoutineRow | undefined;
     if (!routine) return;
     const nextConfigJson = writeRoutineGoalConfig(routine.config_json, null);
-    if (!routine.goal_id && nextConfigJson === routine.config_json) return;
-    const previousGoalId = routine.goal_id;
-    db.prepare('UPDATE routines SET goal_id = NULL, config_json = ? WHERE id = ?').run(
-      nextConfigJson,
-      routineId,
-    );
-    appendEventLog(db, {
-      eventType: 'routine.updated',
-      entityType: 'routine',
-      entityId: routineId,
-      payload: { routine_id: routineId, goal_id: null },
-      createdAt: nowIso,
-    });
-    if (previousGoalId) {
+    const previousGoalIds = new Set<string>();
+    if (routine.goal_id) previousGoalIds.add(routine.goal_id);
+    try {
+      const raw = JSON.parse(routine.config_json) as Record<string, unknown>;
+      if (typeof raw['goal_id'] === 'string' && raw['goal_id']) {
+        previousGoalIds.add(raw['goal_id']);
+      }
+    } catch {
+      // Ignore malformed legacy config; canonical/legacy goal pointers are still cleared.
+    }
+    const legacyPointers = db
+      .prepare('SELECT id FROM goals WHERE routine_id = ?')
+      .all(routineId) as Array<{ id: string }>;
+    for (const row of legacyPointers) previousGoalIds.add(row.id);
+    const routineChanged = Boolean(routine.goal_id) || nextConfigJson !== routine.config_json;
+    if (routineChanged) {
+      db.prepare('UPDATE routines SET goal_id = NULL, config_json = ? WHERE id = ?').run(
+        nextConfigJson,
+        routineId,
+      );
+      const previousGoalId = routine.goal_id ?? [...previousGoalIds][0] ?? null;
+      appendEventLog(db, {
+        eventType: 'routine.updated',
+        entityType: 'routine',
+        entityId: routineId,
+        payload: {
+          routine_id: routineId,
+          goal_id: null,
+          ...(previousGoalId ? { previous_goal_id: previousGoalId } : {}),
+        },
+        createdAt: nowIso,
+      });
+    }
+    for (const previousGoalId of previousGoalIds) {
       const cleared = db
         .prepare(
           'UPDATE goals SET routine_id = NULL, updated_at = ? WHERE id = ? AND routine_id = ?',
@@ -649,9 +685,10 @@ export function collectGoalSubtreeIds(db: DatabaseSync, goalId: string): string[
 }
 
 /**
- * Pauses every routine linked to any goal in `goalIds` (canonical routines.goal_id, legacy
- * goals.routine_id pointer, and legacy config_json.goal_id). Returns the routines that were
- * actually enabled and switched off. Canonical links are repaired when only legacy data exists.
+ * Pauses and detaches every routine linked to any goal in `goalIds` (canonical
+ * routines.goal_id, legacy goals.routine_id pointer, and legacy config_json.goal_id). Returns
+ * the routines that were actually enabled and switched off. Closed goals never retain hidden
+ * routine bindings; legacy-only pointers are backfilled/cleared cleanly.
  */
 export function pauseRoutinesLinkedToGoals(
   db: DatabaseSync,
@@ -679,6 +716,10 @@ export function pauseRoutinesLinkedToGoals(
       config_json: string;
     }>;
     const paused: string[] = [];
+    const goalPlaceholders = input.goalIds.map(() => '?').join(',');
+    const goalByLegacyRoutineStmt = db.prepare(
+      `SELECT id FROM goals WHERE routine_id = ? AND id IN (${goalPlaceholders}) ORDER BY updated_at DESC LIMIT 1`,
+    );
     for (const routine of rows) {
       let legacyGoalId: string | null = null;
       try {
@@ -687,13 +728,49 @@ export function pauseRoutinesLinkedToGoals(
       } catch {
         legacyGoalId = null;
       }
-      const canonicalGoalId =
+      if (routine.goal_id && !input.goalIds.includes(routine.goal_id)) {
+        // Canonical routines.goal_id is authoritative. Stale legacy pointers / config
+        // entries on closing goals must be cleaned without pausing or detaching a routine
+        // that belongs to another active goal.
+        const stalePointers = db
+          .prepare(`SELECT id FROM goals WHERE routine_id = ? AND id IN (${goalPlaceholders})`)
+          .all(routine.id, ...input.goalIds) as Array<{ id: string }>;
+        for (const pointerGoal of stalePointers) {
+          const cleared = db
+            .prepare(
+              'UPDATE goals SET routine_id = NULL, updated_at = ? WHERE id = ? AND routine_id = ?',
+            )
+            .run(input.nowIso, pointerGoal.id, routine.id);
+          if (cleared.changes > 0) {
+            appendEventLog(db, {
+              eventType: 'goal.updated',
+              entityType: 'goal',
+              entityId: pointerGoal.id,
+              payload: { goal_id: pointerGoal.id, routine_id: null },
+              createdAt: input.nowIso,
+            });
+          }
+        }
+        if (legacyGoalId && legacyGoalId !== routine.goal_id) {
+          const normalizedConfig = writeRoutineGoalConfig(routine.config_json, routine.goal_id);
+          if (normalizedConfig !== routine.config_json) {
+            db.prepare('UPDATE routines SET config_json = ? WHERE id = ?').run(
+              normalizedConfig,
+              routine.id,
+            );
+          }
+        }
+        continue;
+      }
+      const legacyPointerGoal = goalByLegacyRoutineStmt.get(routine.id, ...input.goalIds) as
+        { id: string } | undefined;
+      const previousGoalId =
         routine.goal_id ??
-        (legacyGoalId && input.goalIds.includes(legacyGoalId) ? legacyGoalId : null);
-      if (routine.enabled !== 1 && canonicalGoalId === routine.goal_id) continue;
-      db.prepare(
-        'UPDATE routines SET enabled = 0, goal_id = COALESCE(goal_id, ?) WHERE id = ?',
-      ).run(canonicalGoalId, routine.id);
+        (legacyGoalId && input.goalIds.includes(legacyGoalId)
+          ? legacyGoalId
+          : (legacyPointerGoal?.id ?? null));
+      db.prepare('UPDATE routines SET enabled = 0 WHERE id = ?').run(routine.id);
+      detachGoalFromRoutine(db, routine.id, input.nowIso);
       if (routine.enabled === 1) paused.push(routine.id);
       appendEventLog(db, {
         eventType: 'routine.updated',
@@ -701,7 +778,8 @@ export function pauseRoutinesLinkedToGoals(
         entityId: routine.id,
         payload: {
           routine_id: routine.id,
-          goal_id: canonicalGoalId,
+          goal_id: null,
+          ...(previousGoalId ? { previous_goal_id: previousGoalId } : {}),
           enabled: false,
           paused_reason: input.reason,
         },
@@ -713,9 +791,9 @@ export function pauseRoutinesLinkedToGoals(
 }
 
 /**
- * Single canonical lifecycle transition for goals. Completing or archiving a goal pauses all
- * linked routines (across the goal subtree) so background work never keeps running behind a
- * finished/archived item.
+ * Single canonical lifecycle transition for goals. Completing or archiving a goal pauses and
+ * detaches all linked routines (across the goal subtree) so background work never keeps running
+ * behind a finished/archived item and closed goals cannot leave stale bindings.
  */
 export function setGoalLifecycleStatus(
   db: DatabaseSync,
@@ -783,44 +861,11 @@ export function deleteGoalTree(
       throw new AiloraError('ERR_NOT_FOUND', `Goal "${input.goalId}" not found`);
     }
     const goalIds = goalRows.map((row) => row.id);
-    const placeholders = goalIds.map(() => '?').join(',');
-    const linkedRoutineIds = (
-      db
-        .prepare(
-          `SELECT id FROM routines
-           WHERE goal_id IN (${placeholders})
-              OR (CASE WHEN json_valid(config_json) = 1
-                       THEN json_extract(config_json, '$.goal_id') END) IN (${placeholders})`,
-        )
-        .all(...goalIds, ...goalIds) as Array<{ id: string }>
-    ).map((row) => row.id);
-    for (const goalRow of goalRows) {
-      if (goalRow.routine_id) linkedRoutineIds.push(goalRow.routine_id);
-    }
-    const uniqueRoutineIds = [...new Set(linkedRoutineIds)];
-    const pausedRoutineIds: string[] = [];
-    for (const routineId of uniqueRoutineIds) {
-      const routine = db.prepare('SELECT id, enabled FROM routines WHERE id = ?').get(routineId) as
-        { id: string; enabled: number } | undefined;
-      if (!routine) continue;
-      if (routine.enabled === 1) {
-        pausedRoutineIds.push(routineId);
-      }
-      db.prepare('UPDATE routines SET enabled = 0 WHERE id = ?').run(routineId);
-      detachGoalFromRoutine(db, routineId, nowIso);
-      appendEventLog(db, {
-        eventType: 'routine.updated',
-        entityType: 'routine',
-        entityId: routineId,
-        payload: {
-          routine_id: routineId,
-          goal_id: null,
-          enabled: false,
-          paused_reason: 'goal_deleted',
-        },
-        createdAt: nowIso,
-      });
-    }
+    const pausedRoutineIds = pauseRoutinesLinkedToGoals(db, {
+      goalIds,
+      nowIso,
+      reason: 'goal_deleted',
+    });
     const res = db.prepare('DELETE FROM goals WHERE id = ?').run(input.goalId);
     if (res.changes === 0) {
       throw new AiloraError('ERR_NOT_FOUND', `Goal "${input.goalId}" not found`);

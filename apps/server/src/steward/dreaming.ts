@@ -6,7 +6,7 @@ import { appendAuditLog, withImmediateTx } from '../db/index.js';
 import type { ModelGateway } from '../llm/index.js';
 import type { ClaimRow } from './claims.js';
 
-export type DreamStage = 'light' | 'deep' | 'rem';
+export type DreamStage = 'light' | 'rem';
 
 export interface DreamRunResult {
   readonly runId: string;
@@ -81,9 +81,9 @@ export function localDreamDateKey(nowIso: string, timeZone?: string): string {
 /**
  * Sleep-time memory dreaming:
  * - `light` runs hourly/daily dedupe only (salience decay is owned solely by housekeeping).
- * - `rem` runs once per local night window: includes the promotion phase and writes inferred
- *   reflections/alignment.
- * - `deep` is an internal/manual promotion-only stage (aliased by REM's promotion phase).
+ * - `rem` runs once per local night window: includes the archival→core promotion phase and
+ *   writes inferred reflections/alignment.
+ * Legacy recorded `deep` rows remain readable in history; no separate dead stage is exposed.
  * Speculative cross-claim reflections are written strictly to `memory/reflections/*.md`
  * tagged `inferred`.
  */
@@ -148,8 +148,8 @@ export async function runMemoryDreaming(input: {
         }
       }
 
-      // Deep / REM stage: promote strong archival claims and cap core claims cleanly
-      if (mode === 'deep' || mode === 'rem') {
+      // REM stage: promote strong archival claims and cap core claims cleanly
+      if (mode === 'rem') {
         const currentCoreCount = (
           input.db
             .prepare("SELECT COUNT(*) AS cnt FROM claims WHERE status = 'active' AND tier = 'core'")

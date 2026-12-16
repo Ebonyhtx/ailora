@@ -86,10 +86,33 @@ function isMemoryPaused(db: DatabaseSync): boolean {
  * Thought Spark capture, and async post-turn extraction (`docs/04` Section 2–4).
  */
 export class MemorySteward {
+  private readonly changeListeners = new Set<() => void>();
+
   constructor(
     private readonly db: DatabaseSync,
     private readonly gateway?: ModelGateway | undefined,
   ) {}
+
+  /**
+   * Registers a debounced projection listener fired after claim writes (create/update/forget/
+   * rollback/confirm). Listeners are invoked only after the claim write transaction commits.
+   */
+  onClaimsChanged(listener: () => void): () => void {
+    this.changeListeners.add(listener);
+    return () => {
+      this.changeListeners.delete(listener);
+    };
+  }
+
+  private notifyClaimsChanged(): void {
+    for (const listener of this.changeListeners) {
+      try {
+        listener();
+      } catch {
+        // Projection listeners must never break claim writes.
+      }
+    }
+  }
 
   upsertClaim(input: UpsertClaimInput): ClaimRow {
     if (!input.sourceQuote || input.sourceQuote.trim().length === 0) {
@@ -115,7 +138,7 @@ export class MemorySteward {
       );
     }
 
-    return withImmediateTx(this.db, () => {
+    const saved = withImmediateTx(this.db, () => {
       const id = input.id ?? `clm_${randomUUID()}`;
       const existing = this.db.prepare('SELECT * FROM claims WHERE id = ?').get(id) as
         ClaimRow | undefined;
@@ -250,6 +273,8 @@ export class MemorySteward {
 
       return stored;
     });
+    this.notifyClaimsChanged();
+    return saved;
   }
 
   /**
@@ -260,7 +285,7 @@ export class MemorySteward {
     reason = 'user_forgot',
     nowIso = new Date().toISOString(),
   ): ClaimRow {
-    return withImmediateTx(this.db, () => {
+    const forgotten = withImmediateTx(this.db, () => {
       const existing = this.db.prepare('SELECT * FROM claims WHERE id = ?').get(claimId) as
         ClaimRow | undefined;
       if (!existing) {
@@ -318,6 +343,8 @@ export class MemorySteward {
 
       return updated;
     });
+    this.notifyClaimsChanged();
+    return forgotten;
   }
 
   rollbackClaimToVersion(
@@ -326,7 +353,7 @@ export class MemorySteward {
     reason = 'user_rollback',
     nowIso = new Date().toISOString(),
   ): ClaimRow {
-    return withImmediateTx(this.db, () => {
+    const restoredClaim = withImmediateTx(this.db, () => {
       const current = this.db.prepare('SELECT * FROM claims WHERE id = ?').get(claimId) as
         ClaimRow | undefined;
       if (!current) {
@@ -422,6 +449,8 @@ export class MemorySteward {
 
       return restored;
     });
+    this.notifyClaimsChanged();
+    return restoredClaim;
   }
 
   /**
@@ -653,7 +682,7 @@ export class MemorySteward {
 
   /** Promotes a confirmed inbox candidate from `pending` into durable `archival` memory. */
   confirmInboxClaim(claimId: string, nowIso = new Date().toISOString()): ClaimRow {
-    return withImmediateTx(this.db, () => {
+    const confirmed = withImmediateTx(this.db, () => {
       const claim = this.db.prepare('SELECT * FROM claims WHERE id = ?').get(claimId) as
         ClaimRow | undefined;
       if (!claim) throw new AiloraError('ERR_NOT_FOUND', `Claim "${claimId}" not found`);
@@ -683,6 +712,8 @@ export class MemorySteward {
       if (!updated) throw new AiloraError('ERR_TX_INVARIANT', 'Missing claim after confirmation');
       return updated;
     });
+    this.notifyClaimsChanged();
+    return confirmed;
   }
 
   captureSpark(input: {

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1226,6 +1226,129 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       )) as { ok: boolean; routine_id: string; goal_id: string | null };
       expect(optedOut.ok).toBe(true);
       expect(optedOut.goal_id).toBeNull();
+
+      // Inline tools enforce the same closed-goal guards as HTTP endpoints.
+      const completeWithRoutine = (await (tools.manage_watch as ExecTool).execute!(
+        {
+          action: 'complete',
+          goal_id: watchOut.goal_id,
+          routine_id: standaloneOut.routine_id,
+        },
+        {},
+      )) as { ok: boolean; error?: string };
+      expect(completeWithRoutine.ok).toBe(false);
+      expect(completeWithRoutine.error).toMatch(/being completed/i);
+      expect(
+        (
+          db.prepare('SELECT status FROM goals WHERE id = ?').get(watchOut.goal_id) as {
+            status: string;
+          }
+        ).status,
+      ).toBe('active');
+      const routineCountBeforeClosed = (
+        db.prepare('SELECT COUNT(*) AS cnt FROM routines').get() as { cnt: number }
+      ).cnt;
+      withImmediateTx(db, () => {
+        db.prepare("UPDATE goals SET status = 'archived' WHERE id = ?").run(watchOut.goal_id);
+        db.prepare('UPDATE routines SET enabled = 0 WHERE id = ?').run(commitOut.routine_id);
+      });
+      const resumedClosed = (await (tools.manage_commitment as ExecTool).execute!(
+        { action: 'resume', routine_id: commitOut.routine_id },
+        {},
+      )) as { ok: boolean; error?: string };
+      expect(resumedClosed.ok).toBe(false);
+      expect(resumedClosed.error).toMatch(/closed/i);
+      expect(
+        (
+          db.prepare('SELECT enabled FROM routines WHERE id = ?').get(commitOut.routine_id) as {
+            enabled: number;
+          }
+        ).enabled,
+      ).toBe(0);
+      const blockedCreateOnClosed = (await (tools.manage_commitment as ExecTool).execute!(
+        {
+          action: 'create_once',
+          title: '关闭目标下的提醒',
+          delay_minutes: 5,
+          goal_id: watchOut.goal_id,
+        },
+        {},
+      )) as { ok: boolean; error?: string };
+      expect(blockedCreateOnClosed.ok).toBe(false);
+      expect(blockedCreateOnClosed.error).toMatch(/closed/i);
+      expect(
+        (db.prepare('SELECT COUNT(*) AS cnt FROM routines').get() as { cnt: number }).cnt,
+      ).toBe(routineCountBeforeClosed);
+      const blockedAttachOnClosed = (await (tools.manage_watch as ExecTool).execute!(
+        {
+          action: 'update',
+          goal_id: watchOut.goal_id,
+          routine_id: standaloneOut.routine_id,
+        },
+        {},
+      )) as { ok: boolean; error?: string };
+      expect(blockedAttachOnClosed.ok).toBe(false);
+      expect(blockedAttachOnClosed.error).toMatch(/closed/i);
+      expect(
+        (
+          db.prepare('SELECT goal_id FROM routines WHERE id = ?').get(standaloneOut.routine_id) as {
+            goal_id: string | null;
+          }
+        ).goal_id,
+      ).toBeNull();
+      const standaloneConfig = JSON.parse(
+        (
+          db
+            .prepare('SELECT config_json FROM routines WHERE id = ?')
+            .get(standaloneOut.routine_id) as { config_json: string }
+        ).config_json,
+      ) as Record<string, unknown>;
+      withImmediateTx(db, () => {
+        db.prepare('UPDATE goals SET routine_id = NULL WHERE id = ?').run(watchOut.goal_id);
+        db.prepare(
+          'UPDATE routines SET goal_id = NULL, enabled = 0, config_json = ? WHERE id = ?',
+        ).run(
+          JSON.stringify({ ...standaloneConfig, goal_id: watchOut.goal_id }),
+          standaloneOut.routine_id,
+        );
+      });
+      const resumedConfigClosed = (await (tools.manage_commitment as ExecTool).execute!(
+        { action: 'resume', routine_id: standaloneOut.routine_id },
+        {},
+      )) as { ok: boolean; error?: string };
+      expect(resumedConfigClosed.ok).toBe(false);
+      expect(resumedConfigClosed.error).toMatch(/closed/i);
+      expect(
+        (
+          db.prepare('SELECT enabled FROM routines WHERE id = ?').get(standaloneOut.routine_id) as {
+            enabled: number;
+          }
+        ).enabled,
+      ).toBe(0);
+      withImmediateTx(db, () => {
+        const configWithoutGoal = { ...standaloneConfig };
+        delete configWithoutGoal['goal_id'];
+        db.prepare(
+          'UPDATE routines SET goal_id = NULL, enabled = 0, config_json = ? WHERE id = ?',
+        ).run(JSON.stringify(configWithoutGoal), standaloneOut.routine_id);
+        db.prepare('UPDATE goals SET routine_id = ? WHERE id = ?').run(
+          standaloneOut.routine_id,
+          watchOut.goal_id,
+        );
+      });
+      const resumedLegacyClosed = (await (tools.manage_commitment as ExecTool).execute!(
+        { action: 'resume', routine_id: standaloneOut.routine_id },
+        {},
+      )) as { ok: boolean; error?: string };
+      expect(resumedLegacyClosed.ok).toBe(false);
+      expect(resumedLegacyClosed.error).toMatch(/closed/i);
+      expect(
+        (
+          db.prepare('SELECT enabled FROM routines WHERE id = ?').get(standaloneOut.routine_id) as {
+            enabled: number;
+          }
+        ).enabled,
+      ).toBe(0);
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
@@ -3450,13 +3573,19 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       expect(doneBody.status).toBe('done');
       expect(doneBody.paused_routine_ids).toContain(routine.id);
       expect(doneBody.current_state?.code).toBe('done');
+      const doneRoutine = ctx.db
+        .prepare('SELECT enabled, goal_id, config_json FROM routines WHERE id = ?')
+        .get(routine.id) as { enabled: number; goal_id: string | null; config_json: string };
+      expect(doneRoutine.enabled).toBe(0);
+      expect(doneRoutine.goal_id).toBeNull();
+      expect(JSON.parse(doneRoutine.config_json).goal_id).toBeUndefined();
       expect(
         (
-          ctx.db.prepare('SELECT enabled FROM routines WHERE id = ?').get(routine.id) as {
-            enabled: number;
+          ctx.db.prepare('SELECT routine_id FROM goals WHERE id = ?').get(goalId) as {
+            routine_id: string | null;
           }
-        ).enabled,
-      ).toBe(0);
+        ).routine_id,
+      ).toBeNull();
 
       const archived = await createGoal({ title: '归档目标' });
       const archivedId = String(archived.body['id']);
@@ -3558,6 +3687,462 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         .get(deleteRoutine.id) as { enabled: number; goal_id: string | null };
       expect(afterDel.enabled).toBe(0);
       expect(afterDel.goal_id).toBeNull();
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('supports per-routine goal bind/unbind/migrate, legacy link repair, and handoff/attention-driven goal state plus events', async () => {
+    const ctx = createTestServer();
+    try {
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'Goal Link QA', platform: 'web' });
+      const headers = {
+        authorization: `Bearer ${creds.deviceToken}`,
+        'content-type': 'application/json',
+      };
+      const createGoal = async (body: Record<string, unknown>) => {
+        const res = await ctx.app.request('/api/goals', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+        });
+        expect(res.status).toBe(201);
+        return (await res.json()) as { id: string; kind: string; status: string };
+      };
+      const createRoutine = async (body: Record<string, unknown>) => {
+        const res = await ctx.app.request('/api/routines', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+        });
+        expect(res.status).toBe(201);
+        return (await res.json()) as { id: string; goal_id: string | null; enabled: number };
+      };
+
+      const goalA = await createGoal({ title: '目标甲' });
+      const goalB = await createGoal({ title: '目标乙' });
+      const goalDone = await createGoal({ title: '已完成目标' });
+      await ctx.app.request(`/api/goals/${goalDone.id}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ status: 'done' }),
+      });
+
+      const r1 = await createRoutine({
+        title: '约定一',
+        cron_expr: '0 9 * * *',
+        kind: 'agent',
+        goal_id: goalA.id,
+      });
+      const r2 = await createRoutine({
+        title: '约定二',
+        cron_expr: '0 10 * * *',
+        kind: 'agent',
+        goal_id: goalA.id,
+      });
+      expect(r1.goal_id).toBe(goalA.id);
+      expect(r2.goal_id).toBe(goalA.id);
+
+      // Unbinding one routine must not detach siblings on the same goal.
+      const detachRes = await ctx.app.request(`/api/routines/${r1.id}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ goal_id: null }),
+      });
+      expect(detachRes.status).toBe(200);
+      expect(((await detachRes.json()) as { goal_id: string | null }).goal_id).toBeNull();
+      const siblingRow = ctx.db
+        .prepare('SELECT goal_id, config_json FROM routines WHERE id = ?')
+        .get(r2.id) as { goal_id: string | null; config_json: string };
+      expect(siblingRow.goal_id).toBe(goalA.id);
+      expect(JSON.parse(siblingRow.config_json).goal_id).toBe(goalA.id);
+
+      // Migrating a single routine updates canonical/config/legacy pointer cleanly.
+      const migrateRes = await ctx.app.request(`/api/routines/${r1.id}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ goal_id: goalB.id }),
+      });
+      expect(migrateRes.status).toBe(200);
+      expect(((await migrateRes.json()) as { goal_id: string | null }).goal_id).toBe(goalB.id);
+      const migrated = ctx.db
+        .prepare('SELECT goal_id, config_json FROM routines WHERE id = ?')
+        .get(r1.id) as { goal_id: string | null; config_json: string };
+      expect(migrated.goal_id).toBe(goalB.id);
+      expect(JSON.parse(migrated.config_json).goal_id).toBe(goalB.id);
+      const goalBLegacy = ctx.db
+        .prepare('SELECT routine_id FROM goals WHERE id = ?')
+        .get(goalB.id) as { routine_id: string | null };
+      expect(goalBLegacy.routine_id).toBe(r1.id);
+
+      // Binding a routine to an already finished/archived goal is rejected: closed goals keep no
+      // routine bindings.
+      const bindDone = await ctx.app.request(`/api/routines/${r1.id}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ goal_id: goalDone.id }),
+      });
+      expect(bindDone.status).toBe(400);
+      const r1AfterRejectedBind = ctx.db
+        .prepare('SELECT goal_id, enabled FROM routines WHERE id = ?')
+        .get(r1.id) as { goal_id: string | null; enabled: number };
+      expect(r1AfterRejectedBind.goal_id).toBe(goalB.id);
+      const createdOnDoneRes = await ctx.app.request('/api/routines', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          title: '直接挂到完成目标的约定',
+          cron_expr: '0 11 * * *',
+          kind: 'agent',
+          goal_id: goalDone.id,
+        }),
+      });
+      expect(createdOnDoneRes.status).toBe(400);
+
+      // Legacy goals.routine_id-only links are paused and detached (canonical + config + pointer).
+      const legacyGoal = await createGoal({ title: '旧版关联目标' });
+      const legacyNow = new Date().toISOString();
+      withImmediateTx(ctx.db, () => {
+        ctx.db
+          .prepare(
+            `INSERT INTO routines (
+               id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
+               next_run_at, thread_id, goal_id, created_at
+             ) VALUES ('rtn_legacy_goal', '旧约定', '0 9 * * *', 'sop.agent.task',
+                       '{"kind":"agent","intent":"旧约定"}', 'run_once', 1, '2099-01-01T00:00:00.000Z',
+                       'thread_main', NULL, ?)`,
+          )
+          .run(legacyNow);
+        ctx.db
+          .prepare('UPDATE goals SET routine_id = ? WHERE id = ?')
+          .run('rtn_legacy_goal', legacyGoal.id);
+      });
+      const legacyDone = await ctx.app.request(`/api/goals/${legacyGoal.id}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ status: 'done' }),
+      });
+      expect(legacyDone.status).toBe(200);
+      const legacyRoutine = ctx.db
+        .prepare('SELECT enabled, goal_id, config_json FROM routines WHERE id = ?')
+        .get('rtn_legacy_goal') as { enabled: number; goal_id: string | null; config_json: string };
+      expect(legacyRoutine.enabled).toBe(0);
+      expect(legacyRoutine.goal_id).toBeNull();
+      expect(JSON.parse(legacyRoutine.config_json).goal_id).toBeUndefined();
+      expect(
+        (
+          ctx.db.prepare('SELECT routine_id FROM goals WHERE id = ?').get(legacyGoal.id) as {
+            routine_id: string | null;
+          }
+        ).routine_id,
+      ).toBeNull();
+
+      // Even a legacy/pre-existing binding to a closed goal cannot be re-enabled via PATCH.
+      const closedGoal = await createGoal({ title: '手动关闭目标' });
+      const closedGoalId = closedGoal.id;
+      withImmediateTx(ctx.db, () => {
+        ctx.db.prepare("UPDATE goals SET status = 'archived' WHERE id = ?").run(closedGoalId);
+        ctx.db
+          .prepare('UPDATE routines SET enabled = 0, goal_id = ? WHERE id = ?')
+          .run(closedGoalId, r2.id);
+      });
+      const reenableClosed = await ctx.app.request(`/api/routines/${r2.id}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ enabled: true }),
+      });
+      expect(reenableClosed.status).toBe(409);
+      expect(
+        (
+          ctx.db.prepare('SELECT enabled FROM routines WHERE id = ?').get(r2.id) as {
+            enabled: number;
+          }
+        ).enabled,
+      ).toBe(0);
+      const r2Config = JSON.parse(
+        (
+          ctx.db.prepare('SELECT config_json FROM routines WHERE id = ?').get(r2.id) as {
+            config_json: string;
+          }
+        ).config_json,
+      ) as Record<string, unknown>;
+      withImmediateTx(ctx.db, () => {
+        ctx.db.prepare('UPDATE goals SET routine_id = NULL WHERE id = ?').run(closedGoalId);
+        ctx.db
+          .prepare('UPDATE routines SET goal_id = NULL, enabled = 0, config_json = ? WHERE id = ?')
+          .run(JSON.stringify({ ...r2Config, goal_id: closedGoalId }), r2.id);
+      });
+      const reenableConfigClosed = await ctx.app.request(`/api/routines/${r2.id}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ enabled: true }),
+      });
+      expect(reenableConfigClosed.status).toBe(409);
+      withImmediateTx(ctx.db, () => {
+        const configWithoutGoal = { ...r2Config };
+        delete configWithoutGoal['goal_id'];
+        ctx.db
+          .prepare('UPDATE routines SET goal_id = NULL, enabled = 0, config_json = ? WHERE id = ?')
+          .run(JSON.stringify(configWithoutGoal), r2.id);
+        ctx.db.prepare('UPDATE goals SET routine_id = ? WHERE id = ?').run(r2.id, closedGoalId);
+      });
+      const reenableLegacyClosed = await ctx.app.request(`/api/routines/${r2.id}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ enabled: true }),
+      });
+      expect(reenableLegacyClosed.status).toBe(409);
+
+      // Migrating a legacy-only pointer must clear the old goal pointer so closing the old
+      // goal can never pause/unbind the routine now owned by the target goal.
+      const legacySource = await createGoal({ title: '旧版迁移来源' });
+      const legacyTarget = await createGoal({ title: '旧版迁移目标' });
+      const legacyMigrateNow = new Date().toISOString();
+      withImmediateTx(ctx.db, () => {
+        ctx.db
+          .prepare(
+            `INSERT INTO routines (
+               id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
+               next_run_at, thread_id, goal_id, created_at
+             ) VALUES ('rtn_legacy_migrate', '旧版迁移约定', '0 9 * * *', 'sop.agent.task', ?, 'run_once', 1,
+                       '2099-01-01T00:00:00.000Z', 'thread_main', NULL, ?)`,
+          )
+          .run(JSON.stringify({ kind: 'agent', goal_id: legacySource.id }), legacyMigrateNow);
+        ctx.db
+          .prepare('UPDATE goals SET routine_id = ? WHERE id = ?')
+          .run('rtn_legacy_migrate', legacySource.id);
+      });
+      const migrateLegacy = await ctx.app.request('/api/routines/rtn_legacy_migrate', {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ goal_id: legacyTarget.id }),
+      });
+      expect(migrateLegacy.status).toBe(200);
+      expect(
+        (
+          ctx.db.prepare('SELECT routine_id FROM goals WHERE id = ?').get(legacySource.id) as {
+            routine_id: string | null;
+          }
+        ).routine_id,
+      ).toBeNull();
+      expect(
+        (
+          ctx.db.prepare('SELECT routine_id FROM goals WHERE id = ?').get(legacyTarget.id) as {
+            routine_id: string | null;
+          }
+        ).routine_id,
+      ).toBe('rtn_legacy_migrate');
+      const archiveLegacySource = await ctx.app.request(`/api/goals/${legacySource.id}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ status: 'archived' }),
+      });
+      expect(archiveLegacySource.status).toBe(200);
+      expect(
+        ((await archiveLegacySource.json()) as { paused_routine_ids?: string[] })
+          .paused_routine_ids ?? [],
+      ).not.toContain('rtn_legacy_migrate');
+      const migratedRoutine = ctx.db
+        .prepare('SELECT enabled, goal_id FROM routines WHERE id = ?')
+        .get('rtn_legacy_migrate') as { enabled: number; goal_id: string | null };
+      expect(migratedRoutine.enabled).toBe(1);
+      expect(migratedRoutine.goal_id).toBe(legacyTarget.id);
+
+      // Deleting a goal linked only by a legacy goals.routine_id pointer still records
+      // previous_goal_id on the pause event.
+      const legacyDeleteGoal = await createGoal({ title: '旧版删除目标' });
+      withImmediateTx(ctx.db, () => {
+        ctx.db
+          .prepare(
+            `INSERT INTO routines (
+               id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
+               next_run_at, thread_id, goal_id, created_at
+             ) VALUES ('rtn_legacy_delete', '旧版删除约定', '0 9 * * *', 'sop.agent.task', '{"kind":"agent"}',
+                       'run_once', 0, '2099-01-01T00:00:00.000Z', 'thread_main', NULL, ?)`,
+          )
+          .run(legacyMigrateNow);
+        ctx.db
+          .prepare('UPDATE goals SET routine_id = ? WHERE id = ?')
+          .run('rtn_legacy_delete', legacyDeleteGoal.id);
+      });
+      const deleteLegacy = await ctx.app.request(`/api/goals/${legacyDeleteGoal.id}`, {
+        method: 'DELETE',
+        headers,
+      });
+      expect(deleteLegacy.status).toBe(200);
+      const legacyDeleteEvent = ctx.db
+        .prepare(
+          "SELECT payload_json FROM event_log WHERE entity_type = 'routine' AND entity_id = 'rtn_legacy_delete' AND event_type = 'routine.updated' ORDER BY seq DESC LIMIT 1",
+        )
+        .get() as { payload_json: string } | undefined;
+      expect(JSON.parse(legacyDeleteEvent?.payload_json ?? '{}')).toMatchObject({
+        routine_id: 'rtn_legacy_delete',
+        goal_id: null,
+        previous_goal_id: legacyDeleteGoal.id,
+        enabled: false,
+        paused_reason: 'goal_deleted',
+      });
+
+      // Dirty pre-existing shared data: stale legacy/config pointers on an old goal must
+      // not pause or unbind a routine whose canonical goal_id belongs to another goal.
+      const dirtyOld = await createGoal({ title: '陈旧指针旧目标' });
+      const dirtyNew = await createGoal({ title: '规范绑定新目标' });
+      const dirtyNow = new Date().toISOString();
+      withImmediateTx(ctx.db, () => {
+        ctx.db
+          .prepare(
+            `INSERT INTO routines (
+               id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
+               next_run_at, thread_id, goal_id, created_at
+             ) VALUES ('rtn_dirty_shared', '共享脏数据约定', '0 9 * * *', 'sop.agent.task', ?,
+                       'run_once', 1, '2099-01-01T00:00:00.000Z', 'thread_main', ?, ?)`,
+          )
+          .run(JSON.stringify({ kind: 'agent', goal_id: dirtyOld.id }), dirtyNew.id, dirtyNow);
+        ctx.db
+          .prepare('UPDATE goals SET routine_id = ? WHERE id = ?')
+          .run('rtn_dirty_shared', dirtyOld.id);
+      });
+      const archiveDirtyOld = await ctx.app.request(`/api/goals/${dirtyOld.id}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ status: 'archived' }),
+      });
+      expect(archiveDirtyOld.status).toBe(200);
+      expect(
+        ((await archiveDirtyOld.json()) as { paused_routine_ids?: string[] }).paused_routine_ids ??
+          [],
+      ).not.toContain('rtn_dirty_shared');
+      const dirtyRoutine = ctx.db
+        .prepare('SELECT enabled, goal_id, config_json FROM routines WHERE id = ?')
+        .get('rtn_dirty_shared') as {
+        enabled: number;
+        goal_id: string | null;
+        config_json: string;
+      };
+      expect(dirtyRoutine.enabled).toBe(1);
+      expect(dirtyRoutine.goal_id).toBe(dirtyNew.id);
+      expect(JSON.parse(dirtyRoutine.config_json).goal_id).toBe(dirtyNew.id);
+      expect(
+        (
+          ctx.db.prepare('SELECT routine_id FROM goals WHERE id = ?').get(dirtyOld.id) as {
+            routine_id: string | null;
+          }
+        ).routine_id,
+      ).toBeNull();
+      // Clearing a stale legacy routine_id pointer on another goal must not detach the
+      // routine from its canonical target goal either.
+      const dirtyOther = await createGoal({ title: '陈旧指针清理目标' });
+      withImmediateTx(ctx.db, () => {
+        ctx.db
+          .prepare('UPDATE goals SET routine_id = ? WHERE id = ?')
+          .run('rtn_dirty_shared', dirtyOther.id);
+      });
+      const clearDirtyPointer = await ctx.app.request(`/api/goals/${dirtyOther.id}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ routine_id: null }),
+      });
+      expect(clearDirtyPointer.status).toBe(200);
+      expect(
+        (
+          ctx.db.prepare('SELECT routine_id FROM goals WHERE id = ?').get(dirtyOther.id) as {
+            routine_id: string | null;
+          }
+        ).routine_id,
+      ).toBeNull();
+      const dirtyRoutineAfterClear = ctx.db
+        .prepare('SELECT enabled, goal_id, config_json FROM routines WHERE id = ?')
+        .get('rtn_dirty_shared') as {
+        enabled: number;
+        goal_id: string | null;
+        config_json: string;
+      };
+      expect(dirtyRoutineAfterClear.enabled).toBe(1);
+      expect(dirtyRoutineAfterClear.goal_id).toBe(dirtyNew.id);
+      expect(JSON.parse(dirtyRoutineAfterClear.config_json).goal_id).toBe(dirtyNew.id);
+
+      // Goal state/timeline use handoff summaries and unresolved Attention Gate rows; events
+      // include goal/routine history without polluting the run activity array.
+      const stateGoal = await createGoal({ title: '状态提炼目标', kind: 'tracker' });
+      const stateGoalEdit = await ctx.app.request(`/api/goals/${stateGoal.id}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ subtitle: '跟踪每日简报进展' }),
+      });
+      expect(stateGoalEdit.status).toBe(200);
+      const run = ctx.runStore.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: `goal_state_${Date.now()}`,
+        trace_id: 'tr_goal_state',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '整理简报',
+        intent: 'summary',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 4, max_cost_usd: 1, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+      });
+      ctx.db.prepare('UPDATE runs SET goal_id = ? WHERE id = ?').run(stateGoal.id, run.run.id);
+      ctx.runStore.transitionRun(run.run.id, 'running', { reason: 'test' });
+      ctx.runStore.transitionRun(run.run.id, 'completed', { reason: 'test' });
+      withImmediateTx(ctx.db, () => {
+        ctx.db
+          .prepare(
+            `INSERT INTO run_handoffs (
+               id, run_id, parent_run_id, thread_id, goal, status, summary_md, content_hash,
+               artifacts_json, evidence_json, acceptance, freshness_json, suggested_delivery,
+               decision, delivery_status, created_at, updated_at
+             ) VALUES ('hnd_goal_state', ?, NULL, 'thread_main', '整理简报', 'completed',
+                       '今天整理好了三条重点，等你查看。', 'hash_state', '[]', '[]', 'passed',
+                       '{}', 'inline', 'send', 'delivered', ?, ?)`,
+          )
+          .run(run.run.id, legacyNow, legacyNow);
+      });
+      const handoffDetail = (await (
+        await ctx.app.request(`/api/goals/${stateGoal.id}/detail`, { headers })
+      ).json()) as {
+        current_state?: {
+          code: string;
+          reason_zh: string;
+          provenance: { source: string; ref_id: string | null };
+        };
+        events?: Array<{ kind: string; title: string; summary: string }>;
+        activity: Array<{ kind: string }>;
+      };
+      expect(handoffDetail.current_state?.provenance.source).toBe('handoff');
+      expect(handoffDetail.current_state?.reason_zh).toContain('三条重点');
+      expect(handoffDetail.events?.some((e) => e.kind === 'event')).toBe(true);
+      expect(handoffDetail.activity.every((a) => a.kind !== 'event')).toBe(true);
+
+      const gate = new AttentionTriageEngine(ctx.db);
+      const attention = gate.evaluateAndEnqueue({
+        kind: 'run_alert',
+        refId: run.run.id,
+        title: '简报有一条需要你确认',
+        urgency: 0.9,
+        actionability: 0.9,
+        requiresExplicitApproval: true,
+        dedupeKey: `handoff:${run.run.id}`,
+        nowIso: new Date(Date.now() + 1000).toISOString(),
+      });
+      expect(attention.surface_target).toBe('capsule');
+      const attentionDetail = (await (
+        await ctx.app.request(`/api/goals/${stateGoal.id}/detail`, { headers })
+      ).json()) as {
+        current_state?: {
+          code: string;
+          attention: string;
+          provenance: { source: string; ref_id: string | null };
+        };
+      };
+      expect(attentionDetail.current_state?.code).toBe('needs_action');
+      expect(attentionDetail.current_state?.attention).toBe('needs_action');
+      expect(attentionDetail.current_state?.provenance).toMatchObject({
+        source: 'attention',
+        ref_id: attention.id,
+      });
     } finally {
       ctx.cleanup();
     }
@@ -3947,6 +4532,85 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         userRequested: true,
       });
       expect(explicit.deliver).toBe(true);
+      // Semantic gate failures/timeouts/parse errors fail closed instead of interrupting.
+      const errorGate = await evaluateMainPreferenceGate({
+        gateway: {
+          isTierReady: () => true,
+          generateText: async () => {
+            throw new Error('timeout');
+          },
+        } as unknown as ModelGateway,
+        db: ctx.db,
+        runId: run.run.id,
+        traceId: 'tr_pref_error',
+        goal: '每日巡检',
+        summaryMd: '结果',
+        status: 'completed',
+        isRoutine: true,
+      });
+      expect(errorGate.deliver).toBe(false);
+      expect(errorGate.reason).toBe('model_error');
+      const unparseableGate = await evaluateMainPreferenceGate({
+        gateway: makeGateway('MAYBE'),
+        db: ctx.db,
+        runId: run.run.id,
+        traceId: 'tr_pref_unparseable',
+        goal: '每日巡检',
+        summaryMd: '结果',
+        status: 'completed',
+        isRoutine: true,
+      });
+      expect(unparseableGate.deliver).toBe(false);
+      const noModelGate = await evaluateMainPreferenceGate({
+        gateway: { isTierReady: () => false } as unknown as ModelGateway,
+        db: ctx.db,
+        runId: run.run.id,
+        traceId: 'tr_pref_no_model',
+        goal: '每日巡检',
+        summaryMd: '结果',
+        status: 'completed',
+        isRoutine: true,
+      });
+      expect(noModelGate.deliver).toBe(false);
+      const timeoutGateway = {
+        isTierReady: () => true,
+        generateText: async (req: { abortSignal?: AbortSignal }) =>
+          await new Promise((_resolve, reject) => {
+            const signal = req.abortSignal;
+            if (!signal) {
+              reject(new Error('missing abort signal'));
+              return;
+            }
+            if (signal.aborted) {
+              reject(new Error('aborted'));
+              return;
+            }
+            signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+          }),
+      } as unknown as ModelGateway;
+      const timeoutGate = await evaluateMainPreferenceGate({
+        gateway: timeoutGateway,
+        db: ctx.db,
+        runId: run.run.id,
+        traceId: 'tr_pref_timeout',
+        goal: '每日巡检',
+        summaryMd: '结果',
+        status: 'completed',
+        isRoutine: true,
+      });
+      expect(timeoutGate.deliver).toBe(false);
+      expect(timeoutGate.reason).toBe('model_error');
+      const failedRunGate = await evaluateMainPreferenceGate({
+        gateway: makeGateway('SKIP'),
+        db: ctx.db,
+        runId: run.run.id,
+        traceId: 'tr_pref_failed',
+        goal: '每日巡检',
+        summaryMd: '失败',
+        status: 'failed',
+        isRoutine: true,
+      });
+      expect(failedRunGate.deliver).toBe(true);
     } finally {
       ctx.cleanup();
     }
@@ -4190,6 +4854,21 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         remember_scope: true,
       });
       expect(clickDecide.status).toBeGreaterThanOrEqual(400);
+      insertApproval('apr_cap_both', spawnAwaitingRun(), {
+        connector: 'http',
+        destination: 'both.example',
+        useCase: 'worker_web_fetch',
+        riskTier: 'low',
+      });
+      const bothDecide = await decide('apr_cap_both', {
+        decision: 'approved',
+        scope: 'once',
+        remember_scope: true,
+        remember_for_routine: true,
+      });
+      expect(bothDecide.status).toBe(400);
+      const bothBody = (await bothDecide.json()) as { error?: { code?: string } };
+      expect(bothBody.error?.code).toBe('ERR_VALIDATION');
       const listAfterRejections = (await (
         await ctx.app.request('/api/capability-grants', { headers })
       ).json()) as { items: Array<{ id: string }> };
@@ -4225,6 +4904,18 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         }),
       });
       expect(preRes.status).toBe(201);
+      const policyPatch = await ctx.app.request('/api/approval-policy', {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ web_fetch: 'ask' }),
+      });
+      expect(policyPatch.status).toBe(200);
+      const connectorPatch = await ctx.app.request('/api/connector-policies/http', {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ mode: 'deny' }),
+      });
+      expect(connectorPatch.status).toBe(200);
       const resetRes = await ctx.app.request('/api/permissions/reset', {
         method: 'POST',
         headers,
@@ -4234,7 +4925,27 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         ok: true,
         revoked_capability_grants: 1,
         revoked_preapprovals: 1,
+        reset_connector_policies: 1,
+        approval_policy: {
+          web_fetch: 'auto',
+          external_message: 'always_ask',
+          payment_and_delete: 'always_once',
+        },
       });
+      expect(
+        (await (await ctx.app.request('/api/approval-policy', { headers })).json()) as {
+          web_fetch: string;
+        },
+      ).toMatchObject({ web_fetch: 'auto' });
+      expect(
+        (await (await ctx.app.request('/api/connector-policies', { headers })).json()) as {
+          items: unknown[];
+        },
+      ).toMatchObject({ items: [] });
+      const resetAudit = ctx.db
+        .prepare("SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'permissions.reset'")
+        .get() as { cnt: number };
+      expect(resetAudit.cnt).toBe(1);
       expect(
         (await (await ctx.app.request('/api/capability-grants', { headers })).json()) as {
           items: unknown[];
@@ -4253,6 +4964,143 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
           runId: 'run_after_reset',
         }),
       ).toBeNull();
+
+      // Reset must revoke every active row, not just the first page (LIMIT 200).
+      const bulkNow = new Date().toISOString();
+      const bulkExpires = new Date(Date.now() + 86_400_000).toISOString();
+      withImmediateTx(ctx.db, () => {
+        const insertGrant = ctx.db.prepare(
+          `INSERT INTO capability_grants (id, connector, destination, use_case, source_approval_id, granted_by_device_id, created_at, updated_at, revoked_at, use_count, last_used_at)
+           VALUES (?, 'http', ?, 'worker_web_fetch', NULL, NULL, ?, ?, NULL, 0, NULL)`,
+        );
+        const insertPre = ctx.db.prepare(
+          `INSERT INTO approval_preapprovals (id, connector, destination, use_case, merchant, max_amount_usd, currency, constraints_json, expires_at, granted_by_device_id, revoked_at, created_at, routine_id, max_actions, used_count)
+           VALUES (?, 'http', ?, 'worker_web_fetch', NULL, NULL, 'USD', '{}', ?, NULL, NULL, ?, NULL, NULL, 0)`,
+        );
+        for (let i = 0; i < 205; i += 1) {
+          insertGrant.run(`cap_bulk_${i}`, `bulk-${i}.example`, bulkNow, bulkNow);
+          insertPre.run(`pre_bulk_${i}`, `bulk-${i}.example`, bulkExpires, bulkNow);
+        }
+      });
+      const revokedGrantAuditsBefore = (
+        ctx.db
+          .prepare(
+            "SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'capability_grant.revoked'",
+          )
+          .get() as { cnt: number }
+      ).cnt;
+      const revokedPreAuditsBefore = (
+        ctx.db
+          .prepare("SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'preapproval.revoked'")
+          .get() as { cnt: number }
+      ).cnt;
+      const bulkReset = await ctx.app.request('/api/permissions/reset', {
+        method: 'POST',
+        headers,
+      });
+      expect(bulkReset.status).toBe(200);
+      expect(await bulkReset.json()).toMatchObject({
+        ok: true,
+        revoked_capability_grants: 205,
+        revoked_preapprovals: 205,
+      });
+      expect(
+        (
+          ctx.db
+            .prepare('SELECT COUNT(*) AS cnt FROM capability_grants WHERE revoked_at IS NULL')
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(0);
+      expect(
+        (
+          ctx.db
+            .prepare('SELECT COUNT(*) AS cnt FROM approval_preapprovals WHERE revoked_at IS NULL')
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(0);
+      expect(
+        (
+          ctx.db
+            .prepare(
+              "SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'capability_grant.revoked'",
+            )
+            .get() as { cnt: number }
+        ).cnt - revokedGrantAuditsBefore,
+      ).toBe(205);
+      expect(
+        (
+          ctx.db
+            .prepare("SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'preapproval.revoked'")
+            .get() as { cnt: number }
+        ).cnt - revokedPreAuditsBefore,
+      ).toBe(205);
+
+      // A failure part-way through reset rolls back every revoke/policy change atomically.
+      store.createCapabilityGrant({
+        connector: 'http',
+        destination: 'rollback.example',
+        use_case: 'worker_web_fetch',
+        actorDeviceId: creds.deviceId,
+      });
+      const rollbackPreRes = await ctx.app.request('/api/preapprovals', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          connector: 'http',
+          destination: 'rollback.example',
+          use_case: 'worker_web_fetch',
+          expires_at: bulkExpires,
+          max_actions: 2,
+        }),
+      });
+      expect(rollbackPreRes.status).toBe(201);
+      withImmediateTx(ctx.db, () => {
+        ctx.db
+          .prepare(
+            "INSERT OR REPLACE INTO connector_policies (connector, mode, updated_by, updated_at) VALUES ('http', 'deny', 'test', ?)",
+          )
+          .run(bulkNow);
+      });
+      ctx.db.exec(
+        "CREATE TRIGGER fail_reset_delete BEFORE DELETE ON connector_policies BEGIN SELECT RAISE(ABORT, 'injected reset failure'); END",
+      );
+      let failedResetStatus = 0;
+      try {
+        const failedReset = await ctx.app.request('/api/permissions/reset', {
+          method: 'POST',
+          headers,
+        });
+        failedResetStatus = failedReset.status;
+      } finally {
+        ctx.db.exec('DROP TRIGGER IF EXISTS fail_reset_delete');
+      }
+      expect(failedResetStatus).toBe(500);
+      expect(
+        (
+          ctx.db
+            .prepare('SELECT COUNT(*) AS cnt FROM capability_grants WHERE revoked_at IS NULL')
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(1);
+      expect(
+        (
+          ctx.db
+            .prepare('SELECT COUNT(*) AS cnt FROM approval_preapprovals WHERE revoked_at IS NULL')
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(1);
+      expect(
+        (
+          ctx.db
+            .prepare("SELECT COUNT(*) AS cnt FROM connector_policies WHERE connector = 'http'")
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(1);
+      const cleanupReset = await ctx.app.request('/api/permissions/reset', {
+        method: 'POST',
+        headers,
+      });
+      expect(cleanupReset.status).toBe(200);
 
       // Worker failures are rewritten in Ailora's voice and never leak internal notes.
       const leakyGateway = {
@@ -4486,6 +5334,55 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         traceId: 'tr_ok_3',
       });
       expect(noTierFallback).toBe('「周报整理」已经做好了。');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('uses user local timezone for manual housekeeping export and leases manual skill audits', async () => {
+    const ctx = createTestServer();
+    try {
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'Manual Steward QA', platform: 'web' });
+      const headers = {
+        authorization: `Bearer ${creds.deviceToken}`,
+        'content-type': 'application/json',
+      };
+      const now = new Date();
+      const tz = now.getUTCHours() >= 12 ? 'Pacific/Kiritimati' : 'Pacific/Pago_Pago';
+      ctx.db.prepare('UPDATE user_state SET timezone = ? WHERE id = 1').run(tz);
+      const expectedDate = new Intl.DateTimeFormat('en-CA', {
+        timeZone: tz,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(now);
+      const hkRes = await ctx.app.request('/api/steward/housekeeping', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ dry_run: false }),
+      });
+      expect(hkRes.status).toBe(200);
+      expect(existsSync(join(ctx.dir, 'memory', `${expectedDate}.md`))).toBe(true);
+
+      const auditRes = await ctx.app.request('/api/skills/audit', { method: 'POST', headers });
+      expect(auditRes.status).toBe(200);
+      const skillJob = ctx.db
+        .prepare(
+          "SELECT job_type, status FROM steward_jobs WHERE job_type = 'skill_audit' ORDER BY started_at DESC LIMIT 1",
+        )
+        .get() as { job_type: string; status: string } | undefined;
+      expect(skillJob).toMatchObject({ job_type: 'skill_audit', status: 'completed' });
+      const nowIso = new Date().toISOString();
+      const leaseIso = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+      ctx.db
+        .prepare(
+          `INSERT INTO steward_jobs (
+             id, job_type, status, dry_run, lease_owner, lease_expires_at, summary_json, started_at
+           ) VALUES ('job_skill_audit_conflict', 'skill_audit', 'running', 0, 'test', ?, '{}', ?)`,
+        )
+        .run(leaseIso, nowIso);
+      const blockedRes = await ctx.app.request('/api/skills/audit', { method: 'POST', headers });
+      expect(blockedRes.status).toBe(409);
     } finally {
       ctx.cleanup();
     }

@@ -300,6 +300,7 @@ export const ailoraApi = {
       title?: string | undefined;
       subtitle?: string | null | undefined;
       notes_md?: string | null | undefined;
+      kind?: 'tracker' | 'goal' | undefined;
       status?: 'active' | 'done' | 'archived' | undefined;
       routine_id?: string | null | undefined;
     },
@@ -403,6 +404,8 @@ export const ailoraApi = {
     ok: boolean;
     revoked_capability_grants: number;
     revoked_preapprovals: number;
+    reset_connector_policies: number;
+    approval_policy: import('./types.js').ApprovalPolicyState;
   }> {
     return requestJson('/api/permissions/reset', { method: 'POST' });
   },
@@ -1010,6 +1013,7 @@ export const ailoraApi = {
       enabled?: boolean | undefined;
       permission_mode?: 'auto' | 'ask' | undefined;
       title?: string | undefined;
+      goal_id?: string | null | undefined;
     },
   ): Promise<RoutineRecord> {
     return requestJson(`/api/routines/${encodeURIComponent(id)}`, {

@@ -437,7 +437,7 @@ export function SecuritySection({
             ))}
           </ul>
         )}
-        {capabilityRows.length > 0 && onResetPermissions ? (
+        {onResetPermissions ? (
           <div className="settings-capability-footer">
             <button
               type="button"
@@ -857,8 +857,8 @@ export function SecuritySection({
         title={isEn ? 'Restore default permissions?' : '恢复默认权限？'}
         body={
           isEn
-            ? 'All remembered permission scopes are revoked; Ailora will ask again next time. Outbound sends, permanent deletes, and payments still ask every time.'
-            : '所有已记住的授权范围都会收回，下次需要时会重新询问；对外发消息、永久删除与付款仍会每次先确认。'
+            ? 'All remembered permission scopes, default web policy, and connector policies return to defaults; Ailora will ask again next time. Outbound sends, permanent deletes, and payments still ask every time.'
+            : '所有已记住的授权范围、默认网页策略与连接器策略都会恢复默认，下次需要时会重新询问；对外发消息、永久删除与付款仍会每次先确认。'
         }
         confirmLabel={isEn ? 'Restore defaults' : '确认恢复'}
         onCancel={() => setResetConfirmOpen(false)}

@@ -1057,7 +1057,9 @@ export function FootprintDetailDialog({
                 {renderLiteraryMarkdown(rightMarkdown)}
               </div>
 
-              {selectedKey === 'summary' && (detail?.watch_findings?.length ?? 0) > 0 ? (
+              {selectedKey === 'summary' &&
+              ((detail?.watch_findings?.length ?? 0) > 0 ||
+                (detail?.watch_signals?.length ?? 0) > 0) ? (
                 <section
                   aria-label={isEn ? 'Read-only observations' : '运行观察'}
                   className="rounded-2xl p-3.5 space-y-2"
@@ -1115,6 +1117,63 @@ export function FootprintDetailDialog({
                             style={{ color: 'var(--ailora-text-muted)' }}
                           >
                             {formatDeskDate(finding.created_at, locale, timezone)}
+                          </span>
+                        </li>
+                      );
+                    })}
+                    {(detail?.watch_signals ?? []).map((signal) => {
+                      const label = signal.signal_type.startsWith('watch.liveness')
+                        ? isEn
+                          ? 'Liveness check'
+                          : '运行节奏检查'
+                        : signal.signal_type.startsWith('watch.progress')
+                          ? isEn
+                            ? 'Progress check'
+                            : '进度检查'
+                          : signal.signal_type.startsWith('watch.cost')
+                            ? isEn
+                              ? 'Budget check'
+                              : '费用检查'
+                            : signal.signal_type.startsWith('watch.acceptance')
+                              ? isEn
+                                ? 'Acceptance check'
+                                : '验收检查'
+                              : isEn
+                                ? 'Read-only signal'
+                                : '只读观察记录';
+                      const statusLabel =
+                        signal.status === 'done'
+                          ? isEn
+                            ? 'recorded'
+                            : '已记录'
+                          : signal.status === 'pending'
+                            ? isEn
+                              ? 'queued'
+                              : '待处理'
+                            : signal.status === 'failed'
+                              ? isEn
+                                ? 'not recorded'
+                                : '未完成'
+                              : isEn
+                                ? 'recorded'
+                                : '已记录';
+                      return (
+                        <li
+                          key={signal.id}
+                          className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded-xl"
+                          style={{
+                            background: 'var(--ailora-surface-paper)',
+                            color: 'var(--ailora-text-secondary)',
+                          }}
+                        >
+                          <span>
+                            {label} · {statusLabel}
+                          </span>
+                          <span
+                            className="text-[11px]"
+                            style={{ color: 'var(--ailora-text-muted)' }}
+                          >
+                            {formatDeskDate(signal.created_at, locale, timezone)}
                           </span>
                         </li>
                       );

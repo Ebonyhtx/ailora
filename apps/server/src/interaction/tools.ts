@@ -16,7 +16,6 @@ import {
   createRoutineWithWatchGoal,
   describeCronScheduleZh,
   linkRoutineToGoal,
-  pauseRoutinesLinkedToGoals,
   projectRunFootprint,
   setGoalLifecycleStatus,
   type RunRow,
@@ -27,10 +26,12 @@ import {
   decidePersonalityProposal,
   linkPersonalityProposalCard,
   loadCharacterState,
+  resolveUserTimeZone,
   runNightlyHousekeeping,
   shouldAutoApprovePersonalityDoc,
   updateCharacterState,
   updateProactivePreference,
+  withStewardJob,
   type IdentityAndMarkdownProjector,
 } from '../steward/index.js';
 import type { CapabilityBridge } from './workspace-tools.js';
@@ -57,6 +58,28 @@ export type RunControlFn = (input: {
   readonly runId: string;
   readonly action: 'pause' | 'resume';
 }) => RunControlResult | Promise<RunControlResult>;
+
+function resolveRoutineGoalId(
+  db: DatabaseSync,
+  routineId: string,
+  routine: { readonly goal_id?: string | null; readonly config_json?: string | null },
+): string | null {
+  let configGoalId: string | null = null;
+  if (routine.config_json) {
+    try {
+      const parsed = JSON.parse(routine.config_json) as Record<string, unknown>;
+      if (typeof parsed['goal_id'] === 'string' && parsed['goal_id']) {
+        configGoalId = parsed['goal_id'];
+      }
+    } catch {
+      configGoalId = null;
+    }
+  }
+  const legacy = db
+    .prepare('SELECT id FROM goals WHERE routine_id = ? ORDER BY updated_at DESC LIMIT 1')
+    .get(routineId) as { id: string } | undefined;
+  return routine.goal_id ?? configGoalId ?? legacy?.id ?? null;
+}
 
 export function deriveDelegatedTitle(goal: string): string {
   let text = goal.split(/\n|[。！？!?]/)[0]?.trim() ?? goal;
@@ -1086,15 +1109,37 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         if (!ctx.dataDir) {
           return { ok: false, error: '现在还没法整理记忆，请稍后再试。' };
         }
-        const report = runNightlyHousekeeping({
-          db: ctx.db,
-          dataDir: ctx.dataDir,
-          dryRun: dry_run === true,
-        });
+        const job = await withStewardJob(
+          ctx.db,
+          {
+            jobType: 'housekeeping',
+            dryRun: dry_run === true,
+            leaseMs: 15 * 60 * 1000,
+          },
+          () =>
+            runNightlyHousekeeping({
+              db: ctx.db,
+              dataDir: ctx.dataDir!,
+              dryRun: dry_run === true,
+            }),
+        );
+        const report = job.result;
+        if (!report) {
+          return { ok: false, error: '正在整理记忆，请稍后再试。' };
+        }
         if (!report.dryRun) {
           ctx.projector?.syncThreeIdentityDocs({
             displayName: loadCharacterState(ctx.db).character.display_name,
           });
+          try {
+            ctx.projector?.exportMarkdownFiles(
+              ctx.dataDir,
+              new Date().toISOString(),
+              resolveUserTimeZone(ctx.db),
+            );
+          } catch {
+            // Projection export is refreshed again by the hourly safety net.
+          }
         }
         ctx.onToolExecuted?.({
           name: 'tidy_memory',
@@ -1833,16 +1878,6 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             };
           }
         }
-        const pauseLinkedIfInactive = (goalId: string): string[] => {
-          const goalState = ctx.db.prepare('SELECT status FROM goals WHERE id = ?').get(goalId) as
-            { status: string } | undefined;
-          if (!goalState || goalState.status === 'active') return [];
-          return pauseRoutinesLinkedToGoals(ctx.db, {
-            goalIds: [goalId],
-            nowIso,
-            reason: goalState.status === 'done' ? 'goal_completed' : 'goal_archived',
-          });
-        };
         const attachRoutine = (goalId: string): void => {
           if (!routine_id) return;
           const linked = linkRoutineToGoal(ctx.db, {
@@ -1852,7 +1887,6 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             nowIso,
           });
           if (!linked.ok) throw new Error(linked.error);
-          pauseLinkedIfInactive(goalId);
         };
 
         if (action === 'create' || action === 'add_subgoal') {
@@ -1970,14 +2004,16 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
         const target = goal_id
           ? (ctx.db
-              .prepare('SELECT id, title FROM goals WHERE id = ? AND thread_id = ?')
-              .get(goal_id, ctx.threadId) as { id: string; title: string } | undefined)
+              .prepare('SELECT id, title, status FROM goals WHERE id = ? AND thread_id = ?')
+              .get(goal_id, ctx.threadId) as
+              { id: string; title: string; status: string } | undefined)
           : title?.trim()
             ? (ctx.db
                 .prepare(
-                  'SELECT id, title FROM goals WHERE title = ? AND thread_id = ? ORDER BY updated_at DESC LIMIT 1',
+                  'SELECT id, title, status FROM goals WHERE title = ? AND thread_id = ? ORDER BY updated_at DESC LIMIT 1',
                 )
-                .get(title.trim(), ctx.threadId) as { id: string; title: string } | undefined)
+                .get(title.trim(), ctx.threadId) as
+                { id: string; title: string; status: string } | undefined)
             : undefined;
         if (!target) {
           return { ok: false, error: 'Target Watch item was not found in this conversation.' };
@@ -1985,6 +2021,18 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
         const nextStatus =
           action === 'complete' ? 'done' : action === 'reopen' ? 'active' : undefined;
+        if (routine_id && nextStatus === 'done') {
+          return {
+            ok: false,
+            error: 'Cannot attach a commitment to a Watch item that is being completed.',
+          };
+        }
+        if (routine_id && action !== 'reopen' && target.status !== 'active') {
+          return {
+            ok: false,
+            error: 'Target Watch item is closed; reopen it before attaching a commitment.',
+          };
+        }
         let pausedRoutineIds: string[] = [];
         withImmediateTx(ctx.db, () => {
           if (title?.trim() && action === 'update') {
@@ -1997,6 +2045,11 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               .prepare('UPDATE goals SET subtitle = ?, updated_at = ? WHERE id = ?')
               .run(subtitle?.trim() || null, nowIso, target.id);
           }
+          if (kind && action === 'update') {
+            ctx.db
+              .prepare('UPDATE goals SET kind = ?, updated_at = ? WHERE id = ?')
+              .run(kind, nowIso, target.id);
+          }
           if (nextStatus) {
             const transition = setGoalLifecycleStatus(ctx.db, {
               goalId: target.id,
@@ -2005,7 +2058,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             });
             pausedRoutineIds = transition.pausedRoutineIds;
           }
-          attachRoutine(target.id);
+          if (nextStatus !== 'done') attachRoutine(target.id);
           if (!nextStatus) {
             // setGoalLifecycleStatus emits its own goal.updated event.
             appendEventLog(ctx.db, {
@@ -2080,13 +2133,30 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         if (action === 'pause' || action === 'resume') {
           if (!routine_id) return { ok: false, error: 'routine_id is required to pause/resume.' };
           const ownedRoutine = ctx.db
-            .prepare('SELECT id, thread_id FROM routines WHERE id = ?')
-            .get(routine_id) as { id: string; thread_id: string } | undefined;
+            .prepare('SELECT id, thread_id, goal_id, config_json FROM routines WHERE id = ?')
+            .get(routine_id) as
+            | { id: string; thread_id: string; goal_id: string | null; config_json: string }
+            | undefined;
           if (!ownedRoutine || ownedRoutine.thread_id !== ctx.threadId) {
             return {
               ok: false,
               error: 'Target commitment was not found in this conversation.',
             };
+          }
+          if (action === 'resume') {
+            const linkedGoalId = resolveRoutineGoalId(ctx.db, routine_id, ownedRoutine);
+            if (linkedGoalId) {
+              const linkedGoal = ctx.db
+                .prepare('SELECT status FROM goals WHERE id = ?')
+                .get(linkedGoalId) as { status: string } | undefined;
+              if (linkedGoal && linkedGoal.status !== 'active') {
+                return {
+                  ok: false,
+                  error:
+                    'Linked Watch item is closed; reopen it or detach the commitment before enabling.',
+                };
+              }
+            }
           }
           const enabled = action === 'resume' ? 1 : 0;
           withImmediateTx(ctx.db, () => {
@@ -2112,10 +2182,16 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         const resolvedSopId = resolvedKind === 'agent' ? 'sop.agent.task' : 'sop.reminder.deliver';
         if (goal_id) {
           const ownedGoal = ctx.db
-            .prepare('SELECT id, thread_id FROM goals WHERE id = ?')
-            .get(goal_id) as { id: string; thread_id: string } | undefined;
+            .prepare('SELECT id, thread_id, status FROM goals WHERE id = ?')
+            .get(goal_id) as { id: string; thread_id: string; status: string } | undefined;
           if (!ownedGoal || ownedGoal.thread_id !== ctx.threadId) {
             return { ok: false, error: 'Linked Watch item was not found in this conversation.' };
+          }
+          if (ownedGoal.status !== 'active') {
+            return {
+              ok: false,
+              error: 'Target Watch item is closed; reopen it before attaching a commitment.',
+            };
           }
         }
         const resolvedGoalTitle = goal_title?.trim() || cleanTitle;

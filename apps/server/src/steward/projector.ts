@@ -14,6 +14,7 @@ import {
 import { dirname, join } from 'node:path';
 import { AiloraError } from '@ailora/protocol';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+import { loadCharacterState } from './character.js';
 import type { ClaimRow, MemorySteward } from './claims.js';
 import { buildLineDiff } from './standing-docs.js';
 
@@ -59,6 +60,140 @@ function atomicWriteText(filePath: string, content: string): void {
     closeSync(fd);
   }
   renameSync(tmpPath, filePath);
+}
+
+function zonedDateParts(
+  utcMs: number,
+  timeZone: string,
+): { readonly year: number; readonly month: number; readonly day: number } {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: timeZone || 'UTC',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(utcMs));
+  const get = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((p) => p.type === type)?.value ?? '';
+  const year = Number.parseInt(get('year'), 10);
+  const month = Number.parseInt(get('month'), 10);
+  const day = Number.parseInt(get('day'), 10);
+  if (![year, month, day].every(Number.isFinite)) {
+    throw new Error('invalid date parts');
+  }
+  return { year, month, day };
+}
+
+function timeZoneOffsetMs(utcMs: number, timeZone: string): number | null {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: timeZone || 'UTC',
+      timeZoneName: 'longOffset',
+    }).formatToParts(new Date(utcMs));
+    const zoneName = parts.find((p) => p.type === 'timeZoneName')?.value ?? '';
+    if (zoneName === 'GMT' || zoneName === 'UTC') return 0;
+    const match = /^GMT([+-])(\d{2}):(\d{2})$/.exec(zoneName);
+    if (!match) return null;
+    const sign = match[1] === '-' ? -1 : 1;
+    return sign * (Number(match[2]) * 60 + Number(match[3])) * 60_000;
+  } catch {
+    return null;
+  }
+}
+
+function localDayStartMs(
+  year: number,
+  month: number,
+  day: number,
+  timeZone: string,
+): number | null {
+  const wallMs = Date.UTC(year, month - 1, day, 0, 0, 0, 0);
+  const candidateOffsets = new Set<number>();
+  for (const probeHours of [-26, -12, 0, 12, 26]) {
+    const offset = timeZoneOffsetMs(wallMs + probeHours * 60 * 60 * 1000, timeZone);
+    if (offset !== null) candidateOffsets.add(offset);
+  }
+  for (const offset of candidateOffsets) {
+    const candidate = wallMs - offset;
+    const current = zonedDateParts(candidate, timeZone);
+    if (current.year !== year || current.month !== month || current.day !== day) continue;
+    const previous = zonedDateParts(candidate - 1, timeZone);
+    if (previous.year !== year || previous.month !== month || previous.day !== day) {
+      return candidate;
+    }
+  }
+  const fallbackOffset = timeZoneOffsetMs(wallMs, timeZone);
+  return fallbackOffset === null ? null : wallMs - fallbackOffset;
+}
+
+function localDayRange(
+  nowIso: string,
+  timeZone: string,
+): {
+  readonly dateKey: string;
+  readonly startIso: string;
+  readonly endIso: string;
+  readonly startMs: number;
+  readonly endMs: number;
+} {
+  const nowMs = Date.parse(nowIso) || Date.now();
+  try {
+    const tz = timeZone || 'UTC';
+    const { year, month, day } = zonedDateParts(nowMs, tz);
+    const dateKey = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const nextDate = new Date(Date.UTC(year, month - 1, day + 1));
+    const startMs = localDayStartMs(year, month, day, tz);
+    const endMs = localDayStartMs(
+      nextDate.getUTCFullYear(),
+      nextDate.getUTCMonth() + 1,
+      nextDate.getUTCDate(),
+      tz,
+    );
+    if (startMs === null || endMs === null || endMs <= startMs) {
+      throw new Error('could not resolve local day boundaries');
+    }
+    return {
+      dateKey,
+      startIso: new Date(startMs).toISOString(),
+      endIso: new Date(endMs).toISOString(),
+      startMs,
+      endMs,
+    };
+  } catch {
+    const dateKey = nowIso.slice(0, 10);
+    const startMs = Date.parse(`${dateKey}T00:00:00.000Z`);
+    const safeStart = Number.isFinite(startMs) ? startMs : nowMs - (nowMs % 86_400_000);
+    return {
+      dateKey,
+      startIso: new Date(safeStart).toISOString(),
+      endIso: new Date(safeStart + 24 * 60 * 60 * 1000).toISOString(),
+      startMs: safeStart,
+      endMs: safeStart + 24 * 60 * 60 * 1000,
+    };
+  }
+}
+
+/** Shared user timezone resolution for exports, dreaming and steward jobs. */
+export function resolveUserTimeZone(db: DatabaseSync, fallback = 'Asia/Shanghai'): string {
+  try {
+    const row = db.prepare('SELECT timezone FROM user_state WHERE id = 1').get() as
+      { timezone?: string } | undefined;
+    return row?.timezone && row.timezone !== 'local' ? row.timezone : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function localTimeHHMM(iso: string, timeZone: string): string {
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: timeZone || 'UTC',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(new Date(iso));
+  } catch {
+    return iso.slice(11, 16);
+  }
 }
 
 function slugifyName(text: string): string {
@@ -167,7 +302,11 @@ export class IdentityAndMarkdownProjector {
   /**
    * Projects active SQLite `claims` into human-readable Markdown files (atomic tmp->fsync->rename).
    */
-  exportMarkdownFiles(dataDir: string, nowIso = new Date().toISOString()): readonly string[] {
+  exportMarkdownFiles(
+    dataDir: string,
+    nowIso = new Date().toISOString(),
+    timeZone = 'UTC',
+  ): readonly string[] {
     const activeClaims = this.db
       .prepare(
         `SELECT * FROM claims
@@ -199,16 +338,24 @@ export class IdentityAndMarkdownProjector {
     atomicWriteText(memoryFile, `${memoryLines.join('\n')}\n`);
     writtenPaths.push(memoryFile);
 
-    // Daily verified note + full local timeline at memory/YYYY-MM-DD.md
-    const day = nowIso.slice(0, 10);
-    const dailyClaims = activeClaims.filter((c) => c.updated_at.startsWith(day));
+    // Daily verified note + full local timeline at memory/YYYY-MM-DD.md (user timezone day cut)
+    const dayRange = localDayRange(nowIso, timeZone);
+    const day = dayRange.dateKey;
+    const dailyClaims = activeClaims.filter((c) => {
+      const ms = Date.parse(c.updated_at);
+      return Number.isFinite(ms) && ms >= dayRange.startMs && ms < dayRange.endMs;
+    });
     const timeline = this.db
       .prepare(
         `SELECT role, content_json, created_at FROM messages
-         WHERE created_at LIKE ? AND role IN ('user', 'ailora')
+         WHERE created_at >= ? AND created_at < ? AND role IN ('user', 'ailora')
          ORDER BY rowid ASC LIMIT 500`,
       )
-      .all(`${day}%`) as Array<{ role: string; content_json: string; created_at: string }>;
+      .all(dayRange.startIso, dayRange.endIso) as Array<{
+      role: string;
+      content_json: string;
+      created_at: string;
+    }>;
     const dailyLines = [`# ${day} · 每日笔记`, '', '## 今日事实', ''];
     if (dailyClaims.length === 0) {
       dailyLines.push('- （今天还没有新沉淀的事实）');
@@ -231,7 +378,7 @@ export class IdentityAndMarkdownProjector {
         }
         if (!text) continue;
         dailyLines.push(
-          `- ${msg.created_at.slice(11, 16)} · ${msg.role === 'user' ? '你' : 'Ailora'}：${text}`,
+          `- ${localTimeHHMM(msg.created_at, timeZone)} · ${msg.role === 'user' ? '你' : 'Ailora'}：${text}`,
         );
       }
     }
@@ -343,12 +490,13 @@ export class IdentityAndMarkdownProjector {
       )
       .all() as unknown as ClaimRow[];
 
+    const fallbackDisplayName = loadCharacterState(this.db).character.display_name || 'Ailora';
     const identityMd = [
       '# 自述',
       '',
       '_写给初见与久伴的我们——你给我的名字与样子，我都安安静静记在这里。_',
       '',
-      `- 称呼：${defaults.displayName ?? 'Ailora'}`,
+      `- 称呼：${defaults.displayName ?? fallbackDisplayName}`,
       '- 气质：安静、敏锐、有分寸的桌前同伴',
       '- 气息：素笺暖灯，不急不躁，随时都在',
       '- 印记：素笺一点',

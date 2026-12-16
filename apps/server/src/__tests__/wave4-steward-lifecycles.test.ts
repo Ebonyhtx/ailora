@@ -189,6 +189,54 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
         nowIso: now,
       });
       expect(dup.title).toBe('进展 0');
+      expect(
+        (
+          h.db
+            .prepare(
+              "SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'attention.deduplicated'",
+            )
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBeGreaterThanOrEqual(1);
+
+      // Cooldown suppression reuses the live recent row and audits the decision.
+      const cool1 = gate.evaluateAndEnqueue({
+        kind: 'run_alert',
+        refId: 'cool_1',
+        title: '冷却测试 1',
+        urgency: 0.7,
+        actionability: 0.7,
+        dedupeKey: 'cooldown:audit',
+        nowIso: now,
+      });
+      withImmediateTx(h.db, () => {
+        h.db
+          .prepare('UPDATE attention_queue SET resolved_at = ? WHERE id = ?')
+          .run('2026-12-14T10:02:00.000Z', cool1.id);
+      });
+      const cool2 = gate.evaluateAndEnqueue({
+        kind: 'run_alert',
+        refId: 'cool_2',
+        title: '冷却测试 2',
+        urgency: 0.7,
+        actionability: 0.7,
+        dedupeKey: 'cooldown:audit',
+        cooldownHours: 1,
+        nowIso: '2026-12-14T10:05:00.000Z',
+      });
+      expect(cool2.id).not.toBe(cool1.id);
+      expect(cool2.surface_target).toBe('archive');
+      expect(cool2.suppressed_reason).toBe('cooldown');
+      expect(cool2.resolved_at).toBe('2026-12-14T10:05:00.000Z');
+      expect(
+        (
+          h.db
+            .prepare(
+              "SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'attention.cooldown_suppressed'",
+            )
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBeGreaterThanOrEqual(1);
 
       // Explicit user-requested reminder bypasses budget/quiet/proactive preferences.
       withImmediateTx(h.db, () => {
@@ -287,6 +335,66 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
         nowIso: '2026-12-14T11:03:00.000Z',
       });
       expect(expired.surface_target).toBe('archive');
+      expect(expired.suppressed_reason).toBe('expired');
+      // Expiry is checked before explicit/approval exemptions: expired cards must never surface.
+      const expiredExplicit = gate.evaluateAndEnqueue({
+        kind: 'digest',
+        refId: 'exp_explicit',
+        title: '过期提醒',
+        urgency: 0.9,
+        actionability: 0.9,
+        userRequested: true,
+        expiresAt: '2026-12-14T11:00:00.000Z',
+        nowIso: '2026-12-14T11:03:00.000Z',
+      });
+      expect(expiredExplicit.surface_target).toBe('archive');
+      expect(expiredExplicit.suppressed_reason).toBe('expired');
+      const expiredApproval = gate.evaluateAndEnqueue({
+        kind: 'run_alert',
+        refId: 'exp_approval',
+        title: '过期确认',
+        urgency: 0.95,
+        actionability: 0.95,
+        requiresExplicitApproval: true,
+        expiresAt: '2026-12-14T11:00:00.000Z',
+        nowIso: '2026-12-14T11:03:00.000Z',
+      });
+      expect(expiredApproval.surface_target).toBe('archive');
+      expect(expiredApproval.suppressed_reason).toBe('expired');
+
+      // Read-side capsule/digest queries also hide expired rows before the maintenance sweep.
+      const expiringCapsule = gate.evaluateAndEnqueue({
+        kind: 'digest',
+        refId: 'exp_capsule',
+        title: '即将过期通知',
+        urgency: 0.9,
+        actionability: 0.9,
+        userRequested: true,
+        expiresAt: '2026-12-14T11:10:00.000Z',
+        nowIso: '2026-12-14T11:03:00.000Z',
+      });
+      expect(expiringCapsule.surface_target).toBe('capsule');
+      expect(
+        gate
+          .getCapsuleItems(20, '2026-12-14T11:11:00.000Z')
+          .some((item) => item.id === expiringCapsule.id),
+      ).toBe(false);
+      const expiringDigest = gate.evaluateAndEnqueue({
+        kind: 'digest',
+        refId: 'exp_digest',
+        title: '即将过期摘要',
+        urgency: 0.5,
+        actionability: 0.5,
+        expiresAt: '2026-12-14T11:10:00.000Z',
+        nowIso: '2026-12-14T11:03:00.000Z',
+      });
+      expect(expiringDigest.surface_target).toBe('digest');
+      expect(
+        gate
+          .getDigestItems(50, '2026-12-14T11:11:00.000Z')
+          .some((item) => item.id === expiringDigest.id),
+      ).toBe(false);
+      expect(expiredApproval.suppressed_reason).toBe('expired');
     } finally {
       h.cleanup();
     }

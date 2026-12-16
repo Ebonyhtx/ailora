@@ -242,13 +242,20 @@ export class BrowserBroker implements BrowserToolBridge {
     }
     const sessionId = `verify_${randomUUID().slice(0, 12)}`;
     const runId = sanitizeVerificationRunId(input.runId);
+    let opened = false;
+    let browserConnected = false;
     try {
       await this.engine.open({
         sessionId,
         runId,
         dataDir: this.options.dataDir,
         cdpUrl,
+        onConnected: () => {
+          browserConnected = true;
+        },
       });
+      opened = true;
+      browserConnected = true;
       const result = await this.engine.verifyHtml(sessionId, input.html);
       const parsed = BrowserHtmlVerificationResultSchema.safeParse({
         ok: result.ok && result.errors.length === 0,
@@ -259,13 +266,31 @@ export class BrowserBroker implements BrowserToolBridge {
         interactive_count: result.interactive_count,
       });
       if (!parsed.success) {
-        return unavailable('browser verification returned an invalid result.');
+        return {
+          ok: false,
+          verifiable: true,
+          errors: ['Browser verification failed: invalid result returned by the browser engine.'],
+          warnings: [],
+          smoke_tested_in_browser: true,
+        };
       }
       return parsed.data;
     } catch (err) {
       const message =
         err instanceof Error && err.message ? err.message : 'browser verification failed.';
-      return unavailable(message);
+      if (!opened && !browserConnected) {
+        // The sidecar/CDP endpoint could not be reached at all; callers may use the static floor.
+        return unavailable(message);
+      }
+      // The browser did start: a crash, timeout or verification exception is a real failure,
+      // never a reason to treat the app as statically passing.
+      return {
+        ok: false,
+        verifiable: true,
+        errors: [`Browser verification failed: ${message}`],
+        warnings: [],
+        smoke_tested_in_browser: true,
+      };
     } finally {
       await this.engine.close(sessionId).catch(() => undefined);
     }

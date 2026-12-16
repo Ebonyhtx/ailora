@@ -359,9 +359,15 @@ export async function verifyInteractiveAppHtml(
   try {
     result = await bridge.verifyHtml({ runId: options.runId ?? 'verify', html: sanitized });
   } catch (err) {
-    return staticFallback(
-      err instanceof Error && err.message ? err.message : 'browser verification failed',
+    // BrowserBroker already returns `verifiable:false` for genuine sidecar unavailability.
+    // A thrown verification error therefore means the smoke check broke after being attempted:
+    // fail closed instead of pretending static verification passed.
+    errors.push(
+      `Browser verification failed: ${
+        err instanceof Error && err.message ? err.message : 'browser verification failed'
+      }`,
     );
+    return { ok: false, verifiable: true, errors, warnings, smokeTestedInBrowser: true };
   }
 
   if (!result.verifiable) {

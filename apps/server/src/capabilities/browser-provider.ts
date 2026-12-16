@@ -75,6 +75,7 @@ export interface ManagedBrowserEngine {
     readonly profileKey?: string | undefined;
     readonly allowedDomains?: readonly string[] | undefined;
     readonly onDownload?: ((download: BrowserDownload) => void) | undefined;
+    readonly onConnected?: (() => void) | undefined;
   }): Promise<void>;
   navigate(sessionId: string, url: string): Promise<BrowserNavigateResult>;
   snapshot(sessionId: string): Promise<BrowserSnapshot>;
@@ -135,6 +136,7 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     readonly profileKey?: string | undefined;
     readonly allowedDomains?: readonly string[] | undefined;
     readonly onDownload?: ((download: BrowserDownload) => void) | undefined;
+    readonly onConnected?: (() => void) | undefined;
   }): Promise<void> {
     if (!input.cdpUrl) {
       throw new AiloraError(
@@ -146,6 +148,9 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     const browser = (await pw.chromium.connectOverCDP(
       input.cdpUrl,
     )) as unknown as PlaywrightBrowser;
+    // CDP is connected from here on: context/page crashes are real browser failures, not
+    // sidecar unavailability.
+    input.onConnected?.();
     let context: PlaywrightContext | null = null;
     try {
       context = await browser.newContext({

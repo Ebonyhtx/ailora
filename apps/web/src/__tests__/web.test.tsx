@@ -1592,6 +1592,21 @@ describe('Ailora v9.0 Web App', () => {
     expect(screen.queryByRole('button', { name: '恢复默认权限' })).toBeNull();
     emptyView.unmount();
 
+    const emptyReset = vi.fn(async () => undefined);
+    const emptyResettable = render(
+      <SecuritySection
+        locale="zh-CN"
+        preapprovals={[]}
+        capabilityGrants={[]}
+        onResetPermissions={emptyReset}
+        onNotify={() => undefined}
+      />,
+    );
+    fireEvent.click(emptyResettable.getByRole('button', { name: '恢复默认权限' }));
+    fireEvent.click(await screen.findByRole('button', { name: '确认恢复' }));
+    await waitFor(() => expect(emptyReset).toHaveBeenCalledTimes(1));
+    emptyResettable.unmount();
+
     const onResetPermissions = vi.fn(async () => undefined);
     render(
       <SecuritySection
@@ -2922,6 +2937,96 @@ describe('Ailora v9.0 Web App', () => {
         thread_id: 'thread_branch',
       });
     });
+  });
+
+  it('renders one-level tracker subgoal detail with provenance and non-clickable event timeline', async () => {
+    const nowIso = '2026-12-14T00:00:00.000Z';
+    const currentState = {
+      code: 'new_information' as const,
+      label_zh: '有新结果',
+      label_en: 'New result',
+      reason_zh: '刚刚收到归档结果，打开看看即可',
+      reason_en: 'A fresh archive result just arrived',
+      attention: 'new_information' as const,
+      provenance: {
+        source: 'handoff' as const,
+        ref_id: 'handoff_1',
+        at: nowIso,
+      },
+    };
+    const subgoal = {
+      id: 'goal_child',
+      kind: 'tracker' as const,
+      parent_id: 'goal_parent',
+      title: '整理胶片归档',
+      subtitle: '把旧胶片的拍摄日期补全',
+      status: 'active' as const,
+      updated_at: nowIso,
+      derived_status: 'active' as const,
+      current_state: currentState,
+    };
+    const detail = {
+      goal: subgoal,
+      subgoals: [],
+      routines: [],
+      activity: [],
+      events: [
+        {
+          id: 'evt_1',
+          kind: 'event',
+          title: '目标已更新',
+          summary: '目标状态变更为活跃',
+          status: 'completed',
+          created_at: '2026-12-14T01:00:00.000Z',
+        },
+      ],
+      derived_status: 'active',
+      current_state: currentState,
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === '/api/goals/goal_child/detail') return jsonResponse(detail);
+        return jsonResponse({});
+      }),
+    );
+    render(
+      <WatchWorkspace
+        copy={getCopy('zh-CN')}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        docked={false}
+        goals={[{ ...subgoal, parent_id: null }]}
+        onToggleDock={() => undefined}
+        onDiscussInChat={() => undefined}
+        onSelectStarterCategory={() => undefined}
+        onCreateGoal={async () => undefined}
+        onPatchGoal={async () => undefined}
+        onDeleteGoal={async () => undefined}
+        onCreateRoutine={async () => undefined}
+      />,
+    );
+    expect(screen.getAllByText('追踪项').length).toBeGreaterThanOrEqual(1);
+    fireEvent.click(screen.getByRole('button', { name: /^整理胶片归档/ }));
+    const detailDialog = await waitFor(() => {
+      const el = document.querySelector('dialog[open]') as HTMLElement | null;
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    await waitFor(() => {
+      expect(within(detailDialog).getByText('整理胶片归档')).toBeTruthy();
+    });
+    expect(within(detailDialog).getByText('追踪项')).toBeTruthy();
+    expect(within(detailDialog).getByText(/来源：结果/)).toBeTruthy();
+    expect(
+      within(detailDialog).getByText('子目标只有一层，需要新增时请挂到上一级目标下。'),
+    ).toBeTruthy();
+    expect(within(detailDialog).queryByPlaceholderText('添一项子目标…')).toBeNull();
+    expect(within(detailDialog).queryByRole('button', { name: '一起拆子目标' })).toBeNull();
+    expect(within(detailDialog).getByText('目标已更新')).toBeTruthy();
+    expect(within(detailDialog).getByText(/动态 · 目标状态变更为活跃/)).toBeTruthy();
+    expect(within(detailDialog).queryByRole('button', { name: '查看运行 目标已更新' })).toBeNull();
   });
 
   it('shows quiet Watch detail empty states before the first routine or run', async () => {

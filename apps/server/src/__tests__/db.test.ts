@@ -31,6 +31,7 @@ describe('apps/server SQLite DB & migrations', () => {
         '0012',
         '0013',
         '0014',
+        '0015',
       ]);
 
       const second = runMigrations(db);
@@ -40,7 +41,11 @@ describe('apps/server SQLite DB & migrations', () => {
         key: string;
         value: string;
       }>;
-      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0014');
+      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0015');
+      const seededState = db
+        .prepare('SELECT interruption_budget_daily FROM user_state WHERE id = 1')
+        .get() as { interruption_budget_daily: number };
+      expect(seededState.interruption_budget_daily).toBe(3);
 
       const mainThread = db.prepare("SELECT id, kind FROM threads WHERE kind = 'main'").get() as
         { id: string; kind: string } | undefined;
@@ -165,6 +170,49 @@ describe('apps/server SQLite DB & migrations', () => {
           .prepare("SELECT value FROM system_meta WHERE key = 'schema_version'")
           .get() as { value: string };
         expect(meta.value).toBe('0013');
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('upgrades legacy interruption_budget_daily=12 to 3 via 0015 and records schema_version 0015', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-mig-0015-'));
+    try {
+      const sourceDir = join(process.cwd(), 'src/db/migrations');
+      const fullDir = join(dir, 'migrations');
+      mkdirSync(fullDir, { recursive: true });
+      const files = readdirSync(sourceDir)
+        .filter((name) => /^\d{4}_.+\.sql$/.test(name))
+        .sort();
+      for (const name of files) {
+        if (name.startsWith('0015_')) continue;
+        writeFileSync(join(fullDir, name), readFileSync(join(sourceDir, name), 'utf8'), 'utf8');
+      }
+      const db = openAiloraDatabase({ dbPath: ':memory:' });
+      try {
+        runMigrations(db, fullDir);
+        withImmediateTx(db, () => {
+          db.prepare('UPDATE user_state SET interruption_budget_daily = 12 WHERE id = 1').run();
+        });
+        writeFileSync(
+          join(fullDir, '0015_attention_budget_default.sql'),
+          readFileSync(join(sourceDir, '0015_attention_budget_default.sql'), 'utf8'),
+          'utf8',
+        );
+        const applied = runMigrations(db, fullDir);
+        expect(applied.map((m) => m.version)).toEqual(['0015']);
+        const state = db
+          .prepare('SELECT interruption_budget_daily FROM user_state WHERE id = 1')
+          .get() as { interruption_budget_daily: number };
+        expect(state.interruption_budget_daily).toBe(3);
+        const schemaVersion = db
+          .prepare("SELECT value FROM system_meta WHERE key = 'schema_version'")
+          .get() as { value: string };
+        expect(schemaVersion.value).toBe('0015');
+        expect(runMigrations(db, fullDir)).toEqual([]);
       } finally {
         db.close();
       }

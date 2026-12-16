@@ -22,6 +22,7 @@ import {
   estimateTextTokens,
   runMemoryDreaming,
   runNightlyHousekeeping,
+  updateCharacterState,
 } from '../steward/index.js';
 import { SealedVault } from '../vault/index.js';
 
@@ -178,6 +179,26 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
         'USER.md',
         'MEMORY.md',
       ]);
+      // A later default identity sync (e.g. debounced claim export) must preserve the
+      // user's chosen companion display name instead of resetting it to Ailora.
+      updateCharacterState(db, { display_name: '小艾', nowIso: '2026-12-12T12:16:00.000Z' });
+      let identitySyncCompleted = 0;
+      const unsubscribeIdentitySync = steward.onClaimsChanged(() => {
+        projector.syncIdentityDocs();
+        identitySyncCompleted += 1;
+      });
+      steward.upsertClaim({
+        topic: 'fact',
+        tier: 'archival',
+        text: '用户在傍晚整理了旧书签',
+        sourceQuote: '傍晚把旧书签整理了一下',
+        nowIso: '2026-12-12T12:17:00.000Z',
+      });
+      unsubscribeIdentitySync();
+      expect(identitySyncCompleted).toBe(1);
+      expect(
+        projector.getIdentityDocs().find((d) => d.doc_key === 'IDENTITY.md')?.content_md,
+      ).toContain('称呼：小艾');
       const editResult = projector.reconcileUserEdit(
         'MEMORY.md',
         '# Core Memory\n\n- Keep Saturday mornings completely meeting-free\n',
@@ -796,6 +817,144 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
         .prepare("SELECT value FROM system_meta WHERE key = 'alignment_synthesis_v1'")
         .get() as { value: string } | undefined;
       expect(meta?.value).toBeTruthy();
+    } finally {
+      db.close();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('notifies claim-change listeners for writes and stays silent after unsubscribe', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const steward = new MemorySteward(db);
+      let notified = 0;
+      const unsubscribe = steward.onClaimsChanged(() => {
+        notified += 1;
+      });
+
+      const claim = steward.upsertClaim({
+        topic: 'fact',
+        tier: 'pending',
+        text: '用户计划周末整理旧照片',
+        sourceQuote: '周末想把旧照片整理一下',
+        nowIso: '2026-12-12T16:00:00.000Z',
+      });
+      expect(notified).toBe(1);
+
+      const confirmed = steward.confirmInboxClaim(claim.id, '2026-12-12T16:05:00.000Z');
+      expect(confirmed.tier).toBe('archival');
+      expect(notified).toBe(2);
+
+      steward.forgetClaim(claim.id, 'user_forgot', '2026-12-12T16:10:00.000Z');
+      expect(notified).toBe(3);
+
+      unsubscribe();
+      steward.upsertClaim({
+        topic: 'fact',
+        tier: 'archival',
+        text: '用户喜欢在雨天读书',
+        sourceQuote: '下雨天最适合读书',
+        nowIso: '2026-12-12T16:15:00.000Z',
+      });
+      expect(notified).toBe(3);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('cuts daily Markdown notes and claim facts by the user local timezone instead of UTC', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const dataDir = mkdtempSync(join(tmpdir(), 'ailora-projector-tz-'));
+    try {
+      runMigrations(db);
+      const steward = new MemorySteward(db);
+      const projector = new IdentityAndMarkdownProjector(db, steward);
+
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+           VALUES (?, 'thread_main', ?, ?, ?)`,
+        ).run(
+          'msg_tz_before_midnight',
+          'user',
+          JSON.stringify({ text: '上班前把书桌收一下' }),
+          '2026-12-12T15:30:00.000Z',
+        );
+        db.prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+           VALUES (?, 'thread_main', ?, ?, ?)`,
+        ).run(
+          'msg_tz_after_midnight',
+          'user',
+          JSON.stringify({ text: '凌晨想起还有摄影胶片没有归档' }),
+          '2026-12-12T16:30:00.000Z',
+        );
+      });
+
+      steward.upsertClaim({
+        topic: 'fact',
+        tier: 'archival',
+        text: '用户凌晨整理摄影胶片',
+        sourceQuote: '凌晨想起还有摄影胶片没有归档',
+        nowIso: '2026-12-12T16:10:00.000Z',
+      });
+      steward.upsertClaim({
+        topic: 'fact',
+        tier: 'archival',
+        text: '用户上班前会收书桌',
+        sourceQuote: '上班前把书桌收一下',
+        nowIso: '2026-12-12T15:50:00.000Z',
+      });
+
+      projector.exportMarkdownFiles(dataDir, '2026-12-12T16:45:00.000Z', 'Asia/Shanghai');
+      const localDayPath = join(dataDir, 'memory', '2026-12-13.md');
+      expect(existsSync(localDayPath)).toBe(true);
+      const daily = readFileSync(localDayPath, 'utf8');
+      expect(daily).toContain('# 2026-12-13');
+      expect(daily).toContain('凌晨想起还有摄影胶片没有归档');
+      expect(daily).toContain('用户凌晨整理摄影胶片');
+      expect(daily).toContain('00:30');
+      expect(daily).not.toContain('上班前把书桌收一下');
+      expect(daily).not.toContain('用户上班前会收书桌');
+
+      projector.exportMarkdownFiles(dataDir, '2026-12-12T15:55:00.000Z', 'Asia/Shanghai');
+      const priorDay = readFileSync(join(dataDir, 'memory', '2026-12-12.md'), 'utf8');
+      expect(priorDay).toContain('23:30');
+      expect(priorDay).toContain('上班前把书桌收一下');
+      expect(priorDay).toContain('用户上班前会收书桌');
+      expect(priorDay).not.toContain('凌晨想起还有摄影胶片没有归档');
+    } finally {
+      db.close();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('handles DST day length and millisecond boundaries when cutting local daily notes', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const dataDir = mkdtempSync(join(tmpdir(), 'ailora-projector-dst-'));
+    try {
+      runMigrations(db);
+      const steward = new MemorySteward(db);
+      const projector = new IdentityAndMarkdownProjector(db, steward);
+      const insertMessage = (id: string, text: string, createdAt: string) => {
+        db.prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+           VALUES (?, 'thread_main', 'user', ?, ?)`,
+        ).run(id, JSON.stringify({ text }), createdAt);
+      };
+      // 2026-03-08 in America/New_York is a 23-hour DST day:
+      // [2026-03-08T05:00:00.000Z, 2026-03-09T04:00:00.000Z).
+      insertMessage('msg_dst_prev', 'previous-day-ms', '2026-03-08T04:59:59.999Z');
+      insertMessage('msg_dst_start', 'first-second', '2026-03-08T05:00:00.000Z');
+      insertMessage('msg_dst_last', 'last-before-end', '2026-03-09T03:59:59.999Z');
+      insertMessage('msg_dst_end', 'after-dst-end', '2026-03-09T04:00:00.000Z');
+      projector.exportMarkdownFiles(dataDir, '2026-03-08T20:00:00.000Z', 'America/New_York');
+      const daily = readFileSync(join(dataDir, 'memory', '2026-03-08.md'), 'utf8');
+      expect(daily).toContain('first-second');
+      expect(daily).toContain('last-before-end');
+      expect(daily).not.toContain('previous-day-ms');
+      expect(daily).not.toContain('after-dst-end');
     } finally {
       db.close();
       rmSync(dataDir, { recursive: true, force: true });

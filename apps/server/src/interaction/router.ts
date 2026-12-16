@@ -980,35 +980,30 @@ export class DualModeTurnRouter {
         chunkSeq += 1;
       };
 
+      // Buffer the draft until the turn is finalized and validated so no unbacked completion
+      // claim ever reaches the client stream and needs to be retracted with `replace: true`.
+      let pendingReply = '';
       for await (const delta of handle.textStream) {
         if (abortController.signal.aborted) break;
-        emitVisibleDelta(sanitizer.push(delta));
+        pendingReply += sanitizer.push(delta);
       }
-      emitVisibleDelta(sanitizer.flush());
+      pendingReply += sanitizer.flush();
 
+      let validatedReply = '';
       if (!abortController.signal.aborted) {
         const finalized = await handle.finalize();
-        if (!replyText && finalized.text) {
-          replyText = sanitizeReplyText(finalized.text);
-          const buf = this.activeStreamBuffers.get(input.threadId);
-          if (buf && buf.streamId === streamId) {
-            buf.text = replyText;
-          }
-        }
-        replyText = sanitizeReplyText(replyText);
+        validatedReply = sanitizeReplyText(pendingReply || finalized.text || '');
       }
 
-      if (!abortController.signal.aborted && replyText.trim()) {
-        const evidence = executedToolDetails.map((entry) => ({
-          name: entry.name,
-          ok: entry.ok,
-        }));
-        let claimCheck = findUnbackedCompletionClaims(replyText, evidence, {
+      if (!abortController.signal.aborted && validatedReply.trim()) {
+        const collectEvidence = () =>
+          executedToolDetails.map((entry) => ({ name: entry.name, ok: entry.ok }));
+        let claimCheck = findUnbackedCompletionClaims(validatedReply, collectEvidence(), {
           userText: displayFallbackText,
         });
         if (claimCheck.suspicious) {
           const repaired = await this.repairUnbackedClaims({
-            replyText,
+            replyText: validatedReply,
             claims: claimCheck.claims,
             systemPrompt,
             modelMessages: context.modelMessages,
@@ -1016,48 +1011,20 @@ export class DualModeTurnRouter {
             traceId,
             abortSignal: abortController.signal,
           });
-          if (repaired && repaired !== replyText) {
-            replyText = sanitizeReplyText(repaired);
-            const buf = this.activeStreamBuffers.get(input.threadId);
-            if (buf && buf.streamId === streamId) buf.text = replyText;
-            this.wsHub?.broadcastFrame({
-              kind: 'chat.delta',
-              stream_id: streamId,
-              thread_id: input.threadId,
-              chunk_seq: chunkSeq,
-              text: replyText,
-              done: false,
-              replace: true,
-            });
-            chunkSeq += 1;
-            this.db
-              .prepare('UPDATE active_streams SET last_seq = ?, updated_at = ? WHERE stream_id = ?')
-              .run(chunkSeq, new Date().toISOString(), streamId);
+          if (repaired && repaired !== validatedReply) {
+            validatedReply = sanitizeReplyText(repaired);
           }
-          claimCheck = findUnbackedCompletionClaims(
-            replyText,
-            executedToolDetails.map((entry) => ({ name: entry.name, ok: entry.ok })),
-            { userText: displayFallbackText },
-          );
+          claimCheck = findUnbackedCompletionClaims(validatedReply, collectEvidence(), {
+            userText: displayFallbackText,
+          });
           if (claimCheck.suspicious) {
-            replyText = buildHonestFallbackReply(claimCheck.claims);
-            const buf = this.activeStreamBuffers.get(input.threadId);
-            if (buf && buf.streamId === streamId) buf.text = replyText;
-            this.wsHub?.broadcastFrame({
-              kind: 'chat.delta',
-              stream_id: streamId,
-              thread_id: input.threadId,
-              chunk_seq: chunkSeq,
-              text: replyText,
-              done: false,
-              replace: true,
-            });
-            chunkSeq += 1;
-            this.db
-              .prepare('UPDATE active_streams SET last_seq = ?, updated_at = ? WHERE stream_id = ?')
-              .run(chunkSeq, new Date().toISOString(), streamId);
+            validatedReply = buildHonestFallbackReply(claimCheck.claims);
           }
         }
+      }
+
+      if (!abortController.signal.aborted && validatedReply.trim()) {
+        emitVisibleDelta(validatedReply);
       }
 
       this.wsHub?.broadcastFrame({

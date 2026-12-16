@@ -41,7 +41,7 @@ const CLAIM_PATTERNS: ReadonlyArray<{
   {
     category: 'delegate',
     pattern:
-      /(?:^|[。！？!?\n，,；;])\s*(?:我\s*)?(?:帮你|替你|给你)?\s*(?:把[^。！？!?\n，,；;]{0,28})?(?:写好|写完|写成|做好|做完|建好|创建好|生成好|生成完|保存好|存好|放进收藏|放入收藏|上传好|改好|更新好|整理好|交办|安排下去|派给)(?:[^。！？!?\n，,；;]{0,16})?了?/m,
+      /(?:^|[。！？!?\n，,；;])\s*(?:(?:这次|今天|现在|刚才|刚刚)\s*)?(?:又|还|再|也)?\s*(?:我\s*)?(?:帮你|替你|给你)?\s*(?:把[^。！？!?\n，,；;]{0,28})?(?:写好|写完|写成|做好|做完|建好|创建好|生成好|生成完|保存好|存好|放进收藏|放入收藏|上传好|改好|更新好|整理好|交办|安排下去|派给)(?:[^。！？!?\n，,；;]{0,16})?了/m,
   },
   {
     category: 'delegate',
@@ -113,16 +113,16 @@ const ABILITY_OR_OFFER_CUE =
 // Capability answers can put the modal cue after the action phrase, e.g.
 // “帮你写好文章、做好应用，这些都可以。” — still a statement of ability, not a completion claim.
 const CAPABILITY_TAIL_END =
-  /(?:(?:这些|这(?:些)?|那(?:些)?|以上)[^。！？!?\n；;]{0,8}(?:可以|行|没问题|能做|能写|能帮你)|(?:都|全|就)(?:可以|行|没问题|能做|能写|能帮你|帮你))(?:的|呀|哦|啊|呢)?$/;
+  /(?:(?:这些|这(?:些)?|那(?:些)?|以上)[^。！？!?\n；;]{0,8}(?:可以|行|没问题|能做|能写|能帮你)|(?:都|全|就)(?:可以|行|没问题|能做|能写|能帮你|帮你))(?:的|呀|哦|啊|呢|吧)?$/;
 
-/**
- * Rejects matches that appear inside a capability/offer clause rather than a report of
- * completed work. Example: “我可以帮你写好文章、做好应用” is a capability answer, while
- * “我已经帮你写好文章了” (aspect marker + 了) remains a completion claim.
- */
-function isAbilityOrOfferContext(text: string, index: number, matched: string): boolean {
-  let sentenceStart = Math.max(0, index - 120);
-  for (let i = index - 1; i >= sentenceStart; i -= 1) {
+// A capability answer may refer to an artifact that was already produced in an earlier turn,
+// e.g. “之前给你做的阅读应用已经做好了”. That is not a completion claim for this turn.
+const PAST_WORK_REFERENCE =
+  /(?:之前|上次|以前|上回|早先|先前|此前)[^。！？!?\n；;]{0,18}(?:我\s*)?(?:给你|帮你|为你|让你|叫你|让我|给我)?(?:做|写|建|生成|整理|准备)(?:好|完|成)?的/;
+
+function findClauseStart(text: string, index: number): number {
+  const lower = Math.max(0, index - 60);
+  for (let i = index - 1; i >= lower; i -= 1) {
     const ch = text[i];
     if (
       ch === '。' ||
@@ -132,17 +132,35 @@ function isAbilityOrOfferContext(text: string, index: number, matched: string): 
       ch === '?' ||
       ch === '\n' ||
       ch === '；' ||
-      ch === ';'
+      ch === ';' ||
+      ch === '，' ||
+      ch === ','
     ) {
-      sentenceStart = i + 1;
-      break;
+      return i + 1;
     }
   }
+  return lower;
+}
+
+function trimClaimMatch(index: number, matched: string): { index: number; matched: string } {
+  const lead = /^[。！？!?\n，,；;\s]+/.exec(matched)?.[0].length ?? 0;
+  return { index: index + lead, matched: matched.slice(lead) };
+}
+
+/**
+ * Rejects matches that appear inside a capability/offer clause rather than a report of
+ * completed work. Example: “我可以帮你写好文章、做好应用” is a capability answer, while
+ * “我已经帮你写好文章了” (aspect marker + 了) remains a completion claim.
+ */
+function isAbilityOrOfferContext(text: string, index: number, matched: string): boolean {
+  const clauseStart = findClauseStart(text, index);
+  const clauseWithClaim = text.slice(clauseStart, index + matched.length);
+  if (PAST_WORK_REFERENCE.test(clauseWithClaim)) return true;
   const actionRel = matched.search(
     /(?:写好|写完|写成|做好|做完|建好|创建好|生成好|生成完|保存好|存好|放进收藏|放入收藏|上传好|改好|更新好|整理好|交办|安排下去|派给|正在写|正在做|在台下做|在台下写)/,
   );
   const prefixEnd = index + (actionRel >= 0 ? actionRel : matched.length);
-  const clause = text.slice(sentenceStart, prefixEnd);
+  const clause = text.slice(clauseStart, prefixEnd);
   // Explicit aspect markers immediately before the action mean a completion report, not
   // a capability statement (even if the sentence also contains words like “能够” earlier).
   const hasAspect =
@@ -220,20 +238,31 @@ export function findUnbackedCompletionClaims(
 ): TurnClaimCheck {
   const deduped = new Map<TurnEvidenceCategory, TurnClaim>();
   for (const { category, pattern } of CLAIM_PATTERNS) {
-    const match = pattern.exec(replyText);
-    if (!match || match.index === undefined) continue;
-    if (isNegated(replyText, match.index)) continue;
-    if (isQuestionContext(replyText, match.index, match[0].length)) continue;
-    if (isAbilityOrOfferContext(replyText, match.index, match[0])) continue;
     if (evidenceSatisfies(category, evidence)) continue;
-    if (!deduped.has(category)) {
-      deduped.set(category, {
-        category,
-        text: replyText
-          .slice(match.index, match.index + 48)
-          .replace(/\s+/g, ' ')
-          .trim(),
-      });
+    const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
+    const globalPattern = new RegExp(pattern.source, flags);
+    let match: RegExpExecArray | null;
+    while ((match = globalPattern.exec(replyText)) !== null) {
+      if (match[0].length === 0) {
+        globalPattern.lastIndex += 1;
+        continue;
+      }
+      if (match.index === undefined) continue;
+      const normalized = trimClaimMatch(match.index, match[0]);
+      if (!normalized.matched) continue;
+      if (isNegated(replyText, normalized.index)) continue;
+      if (isQuestionContext(replyText, normalized.index, normalized.matched.length)) continue;
+      if (isAbilityOrOfferContext(replyText, normalized.index, normalized.matched)) continue;
+      if (!deduped.has(category)) {
+        deduped.set(category, {
+          category,
+          text: replyText
+            .slice(normalized.index, normalized.index + 48)
+            .replace(/\s+/g, ' ')
+            .trim(),
+        });
+      }
+      break;
     }
   }
   const delegateClaim = deduped.get('delegate');

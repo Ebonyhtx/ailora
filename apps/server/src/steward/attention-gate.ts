@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { AiloraError, shouldSurfaceAttention, type FocusMode } from '@ailora/protocol';
-import { appendEventLog, withImmediateTx } from '../db/index.js';
+import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 
 export type AttentionKind = 'approval' | 'digest' | 'spark_review' | 'run_alert';
 export type SurfaceTarget = 'capsule' | 'digest' | 'goals' | 'archive';
@@ -142,6 +142,7 @@ export class AttentionGate {
         )
         .run(nowIso, nowIso);
 
+      let cooldownRecent: AttentionQueueRow | undefined;
       if (input.dedupeKey) {
         const existing = this.db
           .prepare(
@@ -150,18 +151,35 @@ export class AttentionGate {
              ORDER BY created_at DESC LIMIT 1`,
           )
           .get(input.dedupeKey) as AttentionQueueRow | undefined;
-        if (existing) return existing;
+        if (existing) {
+          appendAuditLog(this.db, {
+            actor: 'system:attention-gate',
+            plane: 'steward',
+            action: 'attention.deduplicated',
+            targetRef: existing.id,
+            metadata: {
+              kind: input.kind,
+              ref_id: input.refId,
+              dedupe_key: input.dedupeKey,
+              reused_attention_id: existing.id,
+              surface_target: existing.surface_target,
+            },
+            timestamp: nowIso,
+          });
+          return existing;
+        }
 
         if (input.cooldownHours && input.cooldownHours > 0) {
           const cutoff = new Date(nowMs - input.cooldownHours * 60 * 60 * 1000).toISOString();
-          const recent = this.db
+          // Cooldown suppresses a fresh alert in the window; it never returns/reuses a
+          // resolved or expired row (which would resurface stale content).
+          cooldownRecent = this.db
             .prepare(
               `SELECT * FROM attention_queue
                WHERE dedupe_key = ? AND created_at >= ?
                ORDER BY created_at DESC LIMIT 1`,
             )
             .get(input.dedupeKey, cutoff) as AttentionQueueRow | undefined;
-          if (recent) return recent;
         }
       }
 
@@ -221,7 +239,15 @@ export class AttentionGate {
       let minFocusMode: FocusMode = 'life';
       let suppressedReason: string | null = null;
 
-      if (userRequested) {
+      if (input.expiresAt && Date.parse(input.expiresAt) <= nowMs) {
+        // Expiry is checked before every exemption: an expired candidate must never surface
+        // as a capsule (including explicit reminders and approval-required cards).
+        surfaceTarget = 'archive';
+        suppressedReason = 'expired';
+      } else if (cooldownRecent) {
+        surfaceTarget = 'archive';
+        suppressedReason = 'cooldown';
+      } else if (userRequested) {
         // Explicit user-requested reminders are exempt from proactive preferences/quiet hours.
         surfaceTarget = 'capsule';
         minFocusMode = 'deep_focus';
@@ -237,9 +263,6 @@ export class AttentionGate {
       } else if (!proactiveAllowed) {
         surfaceTarget = 'archive';
         suppressedReason = 'proactive_preferences';
-      } else if (input.expiresAt && Date.parse(input.expiresAt) <= nowMs) {
-        surfaceTarget = 'archive';
-        suppressedReason = 'expired';
       } else if (!budgetRemaining) {
         surfaceTarget = 'digest';
         suppressedReason = 'daily_budget_exhausted';
@@ -263,8 +286,8 @@ export class AttentionGate {
           `INSERT INTO attention_queue (
              id, kind, ref_id, title, urgency, actionability,
              surface_target, min_focus_mode, expires_at, created_at,
-             dedupe_key, suppressed_reason, score
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             dedupe_key, suppressed_reason, score, resolved_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -280,6 +303,7 @@ export class AttentionGate {
           input.dedupeKey ?? null,
           suppressedReason,
           score,
+          suppressedReason === 'cooldown' ? nowIso : null,
         );
 
       if (surfaceTarget === 'capsule') {
@@ -303,6 +327,40 @@ export class AttentionGate {
         },
         createdAt: nowIso,
       });
+      appendAuditLog(this.db, {
+        actor: 'system:attention-gate',
+        plane: 'steward',
+        action: 'attention.enqueued',
+        targetRef: id,
+        metadata: {
+          kind: input.kind,
+          ref_id: input.refId,
+          surface_target: surfaceTarget,
+          suppressed_reason: suppressedReason,
+          user_requested: userRequested,
+          requires_explicit_approval: requiresApproval,
+        },
+        timestamp: nowIso,
+      });
+
+      if (cooldownRecent) {
+        appendAuditLog(this.db, {
+          actor: 'system:attention-gate',
+          plane: 'steward',
+          action: 'attention.cooldown_suppressed',
+          targetRef: cooldownRecent.id,
+          metadata: {
+            kind: input.kind,
+            ref_id: input.refId,
+            dedupe_key: input.dedupeKey ?? null,
+            cooldown_hours: input.cooldownHours ?? null,
+            new_attention_id: id,
+            surface_target: surfaceTarget,
+            suppressed_reason: suppressedReason,
+          },
+          timestamp: nowIso,
+        });
+      }
 
       const created = this.db.prepare('SELECT * FROM attention_queue WHERE id = ?').get(id) as
         AttentionQueueRow | undefined;
@@ -313,25 +371,27 @@ export class AttentionGate {
     });
   }
 
-  getCapsuleItems(limit = 20): readonly AttentionQueueRow[] {
+  getCapsuleItems(limit = 20, nowIso = new Date().toISOString()): readonly AttentionQueueRow[] {
     return this.db
       .prepare(
         `SELECT * FROM attention_queue
          WHERE resolved_at IS NULL AND surface_target = 'capsule'
+           AND (expires_at IS NULL OR expires_at > ?)
          ORDER BY urgency DESC, created_at DESC LIMIT ?`,
       )
-      .all(limit) as unknown as AttentionQueueRow[];
+      .all(nowIso, limit) as unknown as AttentionQueueRow[];
   }
 
   /** Non-intrusive digest items the user can revisit when they open the panel. */
-  getDigestItems(limit = 30): readonly AttentionQueueRow[] {
+  getDigestItems(limit = 30, nowIso = new Date().toISOString()): readonly AttentionQueueRow[] {
     return this.db
       .prepare(
         `SELECT * FROM attention_queue
          WHERE resolved_at IS NULL AND surface_target = 'digest'
+           AND (expires_at IS NULL OR expires_at > ?)
          ORDER BY created_at DESC LIMIT ?`,
       )
-      .all(limit) as unknown as AttentionQueueRow[];
+      .all(nowIso, limit) as unknown as AttentionQueueRow[];
   }
 
   /** Records accept/ignore/snooze feedback and adjusts interruption debt (no UI nagging). */
