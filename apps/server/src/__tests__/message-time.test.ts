@@ -100,7 +100,16 @@ describe('interaction message timestamps and read-only recall', () => {
       ['[2026-12-17] 事件', '事件'],
       ['事件 [2026-12-17 10:00]\n下一行', '事件 下一行'],
       ['事件 [2026-12-17 10:00]\n  \n下一行', '事件 下一行'],
+      ['x [2026-12-17 10:00] [2026-12-17 11:00] y', 'x y'],
+      ['x [2026-12-17 10:00][2026-12-17 11:00] y', 'x y'],
+      ['[[2026-12-17 10:00] y', '[y'],
+      ['a\n  [2026-12-17 10:00]\n  \t<div>', 'a\n\n  \t<div>'],
       ['a <summary>b</summary>', 'a <summary>b'],
+      ['a <summary>b</summary> <summary>c</summary>', 'a <summary>b</summary> <summary>c'],
+      [
+        '<details>\n<summary>A</summary>\n<summary>B</summary>\n<p>x</p></details>',
+        '<details>\n<summary>A</summary>\n<summary>B</summary>\n<p>x</p></details>',
+      ],
     ];
     for (const [raw, expected] of cases) {
       expect(sanitizeReplyText(raw)).toBe(expected);

@@ -1190,10 +1190,12 @@ export class DualModeTurnRouter {
             receiptLedger.list(),
           );
           // First-pass pure-chat streaming already emitted the canonical text to the user;
-          // persist exactly that user-visible text so streamed deltas and stored message
-          // can never diverge or be appended twice.
+          // persist that exact text only when it matches the validated/sanitized response.
           validatedReply =
-            !actionTurn && !validationRetried && replyText.trim().length > 0
+            !actionTurn &&
+            !validationRetried &&
+            replyText.trim().length > 0 &&
+            normalizeReplyWhitespace(replyText).trim() === sanitizedReply
               ? replyText
               : sanitizedReply;
         } else {

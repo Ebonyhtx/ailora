@@ -1382,6 +1382,60 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     }
   });
 
+  it('does not silently persist streamed text that diverges from the validated reply_text', async () => {
+    const manual = createManualStream();
+    const ctx = createAgentTestCtx({
+      streams: [],
+      openStream: async () => manual.stream,
+    });
+    const frames: Array<Record<string, unknown>> = [];
+    const originalBroadcast = ctx.wsHub.broadcastFrame.bind(ctx.wsHub);
+    ctx.wsHub.broadcastFrame = (frame) => {
+      frames.push(frame as unknown as Record<string, unknown>);
+      originalBroadcast(frame);
+    };
+    try {
+      const turnPromise = ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '重复键测试。',
+      });
+      manual.push({ type: 'text-start', id: 't1' });
+      manual.push({
+        type: 'text-delta',
+        id: 't1',
+        delta: '{"action_claims":[],"reply_text":"first"',
+      });
+      await waitForCondition(() =>
+        frames.some(
+          (frame) =>
+            frame['kind'] === 'chat.delta' &&
+            typeof frame['text'] === 'string' &&
+            frame['text'].includes('first'),
+        ),
+      );
+      manual.push({
+        type: 'text-delta',
+        id: 't1',
+        delta: ',"reply_text":"second"}',
+      });
+      manual.push({ type: 'text-end', id: 't1' });
+      for (const chunk of finishChunks()) manual.push(chunk);
+      manual.close();
+
+      const outcome = await turnPromise;
+      const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
+      const joined = frames
+        .filter((frame) => frame['kind'] === 'chat.delta')
+        .map((frame) => String(frame['text'] ?? ''))
+        .join('');
+      expect(reply.text).toBe(joined);
+      expect(reply.text).toContain('second');
+      expect(reply.text).not.toBe('first');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
   it('normalizes leading and trailing whitespace in streamed pure-chat reply_text', async () => {
     const ctx = createAgentTestCtx({
       streams: [
@@ -1479,6 +1533,27 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         expected: '事件 下一行',
         chunked: true,
       },
+      {
+        replyText: 'x [2026-12-17 10:00] [2026-12-17 11:00] y',
+        expected: 'x y',
+        chunked: true,
+      },
+      { replyText: '[[2026-12-17 10:00] y', expected: '[y', chunked: true },
+      {
+        replyText: 'a\n  [2026-12-17 10:00]\n  \t<div>',
+        expected: 'a\n\n  \t<div>',
+        chunked: true,
+      },
+      {
+        replyText: '<details>\n<summary>A</summary>\n<summary>B</summary>\n<p>x</p></details>',
+        expected: '<details>\n<summary>A</summary>\n<summary>B</summary>\n<p>x</p></details>',
+        chunked: true,
+      },
+      {
+        replyText: 'a <summary>b</summary> <summary>c</summary>',
+        expected: 'a <summary>b</summary> <summary>c',
+        chunked: true,
+      },
       { replyText: 'a <summary>b</summary>', expected: 'a <summary>b', chunked: true },
     ];
     for (const testCase of cases) {
@@ -1519,6 +1594,19 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
           .map((frame) => String(frame['text'] ?? ''))
           .join('');
         expect(joined).toBe(testCase.expected);
+        const headers = await getAuthHeaders(ctx.app);
+        const messagesRes = await ctx.app.request('/api/threads/thread_main/messages', {
+          headers,
+        });
+        expect(messagesRes.status).toBe(200);
+        const page = (await messagesRes.json()) as {
+          items: Array<{ role?: string; content_json?: string }>;
+        };
+        const ailoraItems = page.items.filter((item) => item.role === 'ailora');
+        const lastItem = ailoraItems.at(-1);
+        expect(lastItem?.content_json).toBeDefined();
+        const reloaded = JSON.parse(lastItem!.content_json!) as { text: string };
+        expect(reloaded.text).toBe(testCase.expected);
       } finally {
         ctx.cleanup();
       }
