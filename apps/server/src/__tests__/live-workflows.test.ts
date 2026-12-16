@@ -1101,7 +1101,10 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
                   {
                     type: 'text-delta',
                     id: 't1',
-                    delta: JSON.stringify({ reply_text: '写好了，已经存入收藏里的《深夜随笔》。' }),
+                    delta: JSON.stringify({
+                      action_claims: [],
+                      reply_text: '已经安排到台下了，写好后会存入收藏。',
+                    }),
                   },
                   { type: 'text-end', id: 't1' },
                   {

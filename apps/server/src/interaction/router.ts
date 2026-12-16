@@ -22,6 +22,7 @@ import {
   type MemorySteward,
 } from '../steward/index.js';
 import {
+  AILORA_DIRECT_TURN_RESPONSE_CONTRACT,
   buildQuotedMessageBlock,
   buildUserContentParts,
   loadTurnAgentContext,
@@ -30,7 +31,11 @@ import {
   type MessageQuote,
 } from './agent-core.js';
 import { resolveLegacySemanticRoute } from './legacy-semantic-router.js';
-import { ActionReceiptLedger, wrapToolsWithActionReceipts } from './action-receipts.js';
+import {
+  ActionReceiptLedger,
+  isNoEffectToolCall,
+  wrapToolsWithActionReceipts,
+} from './action-receipts.js';
 import {
   buildSafeTurnFallback,
   buildStructuredTurnCorrectionPrompt,
@@ -38,7 +43,7 @@ import {
   validateMainTurnResponse,
 } from './receipt-invariants.js';
 import { createReplyStreamSanitizer, sanitizeReplyText } from './reply-hygiene.js';
-import { toolRequiresRecordedRun, toolsForProfile } from './tool-metadata.js';
+import { toolMetadataFor, toolRequiresRecordedRun, toolsForProfile } from './tool-metadata.js';
 import { createInteractionAgentTools, type DeferredTurnCard, type RunControlFn } from './tools.js';
 import { resolveTurnControl } from './turn-control.js';
 import type { CapabilityBridge } from './workspace-tools.js';
@@ -78,24 +83,36 @@ export interface HandleTurnOutcome {
   readonly streamId?: string | undefined;
 }
 
+interface PartialTurnEnvelope {
+  readonly replyText: string;
+  readonly hasClaims: boolean;
+}
+
 /**
- * Extracts the partial `reply_text` string from a streaming MainTurnResponse JSON envelope.
- * Returns an empty string until the envelope starts with `{` and exposes a string reply_text.
+ * Extracts the partial `reply_text` and structured claim presence from a streaming
+ * MainTurnResponse JSON envelope. Non-empty/partial `action_claims` fail closed to buffering so
+ * a pure-chat stream never publishes text alongside an unvalidated action claim.
  */
-async function extractPartialReplyText(raw: string): Promise<string> {
+async function inspectPartialTurnEnvelope(raw: string): Promise<PartialTurnEnvelope> {
   const trimmed = raw.trimStart();
-  if (!trimmed.startsWith('{')) return '';
+  if (!trimmed.startsWith('{')) return { replyText: '', hasClaims: false };
   try {
     const parsed = await parsePartialJson(trimmed);
     const value = parsed.value;
     if (value && typeof value === 'object' && !Array.isArray(value)) {
-      const reply = (value as Record<string, unknown>)['reply_text'];
-      if (typeof reply === 'string') return reply;
+      const record = value as Record<string, unknown>;
+      const claims = record['action_claims'];
+      const hasClaims = Array.isArray(claims) ? claims.length > 0 : claims !== undefined;
+      const reply = record['reply_text'];
+      return {
+        replyText: typeof reply === 'string' ? reply : '',
+        hasClaims,
+      };
     }
   } catch {
     // Partial JSON may be temporarily unparseable across chunk boundaries; wait for more text.
   }
-  return '';
+  return { replyText: '', hasClaims: false };
 }
 
 function dismissPendingNonBlockingCards(
@@ -924,7 +941,7 @@ export class DualModeTurnRouter {
       'main',
     );
     const tools = wrapToolsWithActionReceipts(mainTools, receiptLedger, {
-      onSideEffectTool: () => {
+      onSideEffectToolStart: () => {
         actionTurn = true;
       },
     });
@@ -962,7 +979,11 @@ export class DualModeTurnRouter {
       routeMeta.inferred.capabilities,
       userMsg.id,
     );
-    const systemPrompt = [context.promptParts.immutablePrefix, context.promptParts.semiStaticAnchor]
+    const systemPrompt = [
+      context.promptParts.immutablePrefix,
+      AILORA_DIRECT_TURN_RESPONSE_CONTRACT,
+      context.promptParts.semiStaticAnchor,
+    ]
       .filter(Boolean)
       .join('\n\n');
 
@@ -985,6 +1006,12 @@ export class DualModeTurnRouter {
           if (toolNames.length > 0) {
             for (const tn of toolNames) executedTools.push(tn);
             this.wsHub?.emitPresence('working', new Date().toISOString());
+          }
+        },
+        onToolExecutionStart: ({ toolName, input }) => {
+          const meta = toolMetadataFor(toolName);
+          if (meta && !meta.read_only && !isNoEffectToolCall(toolName, input)) {
+            actionTurn = true;
           }
         },
         abortSignal: abortController.signal,
@@ -1022,24 +1049,39 @@ export class DualModeTurnRouter {
       //   validated response + runtime confirmation segment until receipts are persisted.
       let rawModelText = '';
       let streamedPartialText = '';
+      let streamBlockedByClaims = false;
+      let pendingWhitespace = '';
+      const emitStreamVisible = (chunk: string) => {
+        if (!chunk) return;
+        let combined = pendingWhitespace + chunk;
+        pendingWhitespace = '';
+        const trailing = /\s+$/.exec(combined);
+        if (trailing) {
+          pendingWhitespace = trailing[0];
+          combined = combined.slice(0, trailing.index);
+        }
+        if (!combined) return;
+        if (!replyText) combined = combined.replace(/^\s+/, '');
+        if (combined) emitVisibleDelta(combined);
+      };
       for await (const delta of handle.textStream) {
         if (abortController.signal.aborted) break;
         rawModelText += delta;
         if (actionTurn) continue;
-        const partialReply = await extractPartialReplyText(rawModelText);
+        const partialEnvelope = await inspectPartialTurnEnvelope(rawModelText);
+        if (partialEnvelope.hasClaims) streamBlockedByClaims = true;
+        if (streamBlockedByClaims) continue;
         if (
-          partialReply.length > streamedPartialText.length &&
-          partialReply.startsWith(streamedPartialText)
+          partialEnvelope.replyText.length > streamedPartialText.length &&
+          partialEnvelope.replyText.startsWith(streamedPartialText)
         ) {
-          const nextRaw = partialReply.slice(streamedPartialText.length);
-          streamedPartialText = partialReply;
-          const visible = sanitizer.push(nextRaw);
-          if (visible) emitVisibleDelta(visible);
+          const nextRaw = partialEnvelope.replyText.slice(streamedPartialText.length);
+          streamedPartialText = partialEnvelope.replyText;
+          emitStreamVisible(sanitizer.push(nextRaw));
         }
       }
-      if (!actionTurn) {
-        const tail = sanitizer.flush();
-        if (tail) emitVisibleDelta(tail);
+      if (!actionTurn && !streamBlockedByClaims) {
+        emitStreamVisible(sanitizer.flush());
       }
 
       if (!abortController.signal.aborted) {
@@ -1113,11 +1155,12 @@ export class DualModeTurnRouter {
         }
 
         const alreadyEmitted = replyText;
-        const trimmedEmitted = alreadyEmitted.trimEnd();
-        if (alreadyEmitted.trim()) {
+        const trimmedEmitted = alreadyEmitted.trim();
+        if (trimmedEmitted) {
           if (validatedReply.startsWith(trimmedEmitted)) {
             const suffix = validatedReply.slice(trimmedEmitted.length);
             if (suffix) emitVisibleDelta(suffix);
+            replyText = validatedReply;
           } else {
             // No `chat.delta.replace` exists anymore: never retract streamed pure-chat text.
             emitVisibleDelta(`\n\n${validatedReply}`);

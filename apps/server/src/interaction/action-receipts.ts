@@ -140,6 +140,21 @@ function deriveSafeSummaryKey(toolName: string, status: ActionReceiptStatus): st
   return OK_SAFE_KEYS[toolName] ?? 'action_done';
 }
 
+/**
+ * Some main tools expose a read-only sub-action or dry-run mode inside an otherwise mutating
+ * tool. Those calls must not create action receipts or render success confirmations.
+ */
+export function isNoEffectToolCall(toolName: string, input: unknown): boolean {
+  const obj = asRecord(input);
+  if (toolName === 'manage_collection_trash') {
+    return obj?.['action'] !== 'restore';
+  }
+  if (toolName === 'tidy_memory') {
+    return obj?.['dry_run'] === true;
+  }
+  return false;
+}
+
 export class ActionReceiptLedger {
   private readonly receiptsById = new Map<string, ActionReceipt>();
   private readonly order: ActionReceipt[] = [];
@@ -157,11 +172,13 @@ export class ActionReceiptLedger {
   recordToolExecution(params: {
     readonly toolName: string;
     readonly toolCallId?: string | undefined;
+    readonly input?: unknown;
     readonly result?: unknown;
     readonly error?: unknown;
   }): ActionReceipt | null {
     const meta = toolMetadataFor(params.toolName);
     if (!meta || meta.read_only) return null;
+    if (isNoEffectToolCall(params.toolName, params.input)) return null;
     const result = asRecord(params.result);
     const status = classifyToolResult(params.result, params.error);
     const effectKind: ActionReceiptEffectKind = TOOL_EFFECT_KINDS[params.toolName] ?? 'other';
@@ -212,6 +229,7 @@ export class ActionReceiptLedger {
 }
 
 export interface ActionReceiptToolHooks {
+  readonly onSideEffectToolStart?: ((info: { readonly toolName: string }) => void) | undefined;
   readonly onSideEffectTool?:
     ((info: { readonly toolName: string; readonly receipt: ActionReceipt }) => void) | undefined;
 }
@@ -243,6 +261,8 @@ export function wrapToolsWithActionReceipts(
       ...(definition as Record<string, unknown>),
       execute: async (input: unknown, options?: { readonly toolCallId?: string | undefined }) => {
         const toolCallId = options?.toolCallId;
+        const noEffect = isNoEffectToolCall(toolName, input);
+        if (!noEffect) hooks?.onSideEffectToolStart?.({ toolName });
         let result: unknown;
         try {
           result = await originalExecute(input, options);
@@ -250,6 +270,7 @@ export function wrapToolsWithActionReceipts(
           const receipt = ledger.recordToolExecution({
             toolName,
             toolCallId,
+            input,
             error,
           });
           if (receipt) hooks?.onSideEffectTool?.({ toolName, receipt });
@@ -258,6 +279,7 @@ export function wrapToolsWithActionReceipts(
         const receipt = ledger.recordToolExecution({
           toolName,
           toolCallId,
+          input,
           result,
         });
         if (receipt) {

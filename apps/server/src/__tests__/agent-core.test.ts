@@ -14,7 +14,11 @@ import {
   createInteractionApp,
   wrapToolsWithActionReceipts,
 } from '../interaction/index.js';
-import { loadTurnAgentContext } from '../interaction/agent-core.js';
+import {
+  AILORA_DIRECT_TURN_RESPONSE_CONTRACT,
+  AILORA_SELF_KNOWLEDGE_CONTRACT,
+  loadTurnAgentContext,
+} from '../interaction/agent-core.js';
 import { toolsForProfile } from '../interaction/tool-metadata.js';
 import { createInteractionAgentTools } from '../interaction/tools.js';
 import {
@@ -992,6 +996,9 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       const outcome = await turnPromise;
       const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
       expect(reply.text).toBe('今天天气很好。');
+      expect(JSON.stringify(ctx.streamRequests[0])).toContain(
+        'Direct-Turn Structured Response Contract',
+      );
       const deltas = frames.filter((frame) => frame['kind'] === 'chat.delta');
       expect(deltas.every((frame) => frame['replace'] !== true)).toBe(true);
       expect(
@@ -1204,6 +1211,135 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       });
     } finally {
       pendingCtx.cleanup();
+    }
+  });
+
+  it('does not record receipts or success copy for read-only trash listing and dry-run tidy', async () => {
+    const listCtx = createAgentTestCtx({
+      streams: [
+        toolCallStream('manage_collection_trash', { action: 'list' }),
+        textStream('回收站里现在没有东西。'),
+      ],
+    });
+    try {
+      const outcome = await listCtx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '看看回收站里有什么。',
+      });
+      const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
+      expect(reply.text).toBe('回收站里现在没有东西。');
+      expect(reply.text).not.toContain('收藏已经更新好了');
+      expect(
+        (
+          listCtx.db.prepare('SELECT COUNT(*) AS cnt FROM action_receipts').get() as {
+            cnt: number;
+          }
+        ).cnt,
+      ).toBe(0);
+    } finally {
+      listCtx.cleanup();
+    }
+
+    const dryRunCtx = createAgentTestCtx({
+      streams: [
+        toolCallStream('tidy_memory', { dry_run: true }),
+        textStream('我先看了看，目前没有需要归并的。'),
+      ],
+    });
+    try {
+      const outcome = await dryRunCtx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '先检查一下记忆，别真改。',
+      });
+      const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
+      expect(reply.text).toBe('我先看了看，目前没有需要归并的。');
+      expect(reply.text).not.toContain('记忆已经整理好了');
+      expect(
+        (
+          dryRunCtx.db.prepare('SELECT COUNT(*) AS cnt FROM action_receipts').get() as {
+            cnt: number;
+          }
+        ).cnt,
+      ).toBe(0);
+    } finally {
+      dryRunCtx.cleanup();
+    }
+  });
+
+  it('does not stream forged action claims and recovers through the structured retry', async () => {
+    const ctx = createAgentTestCtx({
+      streams: [
+        rawTextStream(
+          JSON.stringify({
+            action_claims: [{ receipt_id: 'rcpt_forged', claim_kind: 'preference_updated' }],
+            reply_text: '已经记下你的偏好了。',
+          }),
+        ),
+        rawTextStream(
+          JSON.stringify({
+            action_claims: [],
+            reply_text: '抱歉，我刚才还没有真正记下，请再跟我说一次。',
+          }),
+        ),
+      ],
+    });
+    const frames: Array<Record<string, unknown>> = [];
+    const originalBroadcast = ctx.wsHub.broadcastFrame.bind(ctx.wsHub);
+    ctx.wsHub.broadcastFrame = (frame) => {
+      frames.push(frame as unknown as Record<string, unknown>);
+      originalBroadcast(frame);
+    };
+    try {
+      const outcome = await ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '帮我记住我喜欢暖纸色。',
+      });
+      const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
+      expect(reply.text).toBe('抱歉，我刚才还没有真正记下，请再跟我说一次。');
+      const deltas = frames
+        .filter((frame) => frame['kind'] === 'chat.delta')
+        .map((frame) => String(frame['text'] ?? ''));
+      expect(deltas.join('')).not.toContain('已经记下你的偏好了');
+      expect(
+        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM action_receipts').get() as { cnt: number })
+          .cnt,
+      ).toBe(0);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('normalizes leading and trailing whitespace in streamed pure-chat reply_text', async () => {
+    const ctx = createAgentTestCtx({
+      streams: [
+        rawTextStream(
+          JSON.stringify({
+            action_claims: [],
+            reply_text: '\n  你好，今天很安静。  \n',
+          }),
+        ),
+      ],
+    });
+    const frames: Array<Record<string, unknown>> = [];
+    const originalBroadcast = ctx.wsHub.broadcastFrame.bind(ctx.wsHub);
+    ctx.wsHub.broadcastFrame = (frame) => {
+      frames.push(frame as unknown as Record<string, unknown>);
+      originalBroadcast(frame);
+    };
+    try {
+      const outcome = await ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '你好。',
+      });
+      const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
+      expect(reply.text).toBe('你好，今天很安静。');
+      const joined = frames
+        .filter((frame) => frame['kind'] === 'chat.delta')
+        .map((frame) => String(frame['text'] ?? ''))
+        .join('');
+      expect(joined).toBe('你好，今天很安静。');
+    } finally {
+      ctx.cleanup();
     }
   });
 
@@ -2009,6 +2145,66 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     } finally {
       db.close();
     }
+  });
+
+  it('fires side-effect tool start before the wrapped execute promise resolves', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    runMigrations(db);
+    try {
+      const ledger = new ActionReceiptLedger({
+        db,
+        turnId: 'turn_slow',
+        threadId: 'thread_main',
+      });
+      let releaseTool!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        releaseTool = resolve;
+      });
+      let started = 0;
+      const wrapped = wrapToolsWithActionReceipts(
+        {
+          tidy_memory: {
+            execute: async () => {
+              await gate;
+              return { ok: true };
+            },
+          },
+        } as never,
+        ledger,
+        {
+          onSideEffectToolStart: () => {
+            started += 1;
+          },
+        },
+      );
+      const tool = wrapped['tidy_memory'] as unknown as {
+        execute: (input: unknown, options: unknown) => Promise<Record<string, unknown>>;
+      };
+      const pending = tool.execute({ dry_run: false }, { toolCallId: 'tc_slow' });
+      expect(started).toBe(1);
+      expect(
+        (db.prepare('SELECT COUNT(*) AS cnt FROM action_receipts').get() as { cnt: number }).cnt,
+      ).toBe(0);
+      releaseTool();
+      const result = await pending;
+      expect(result['action_receipt']).toMatchObject({ status: 'ok' });
+      expect(started).toBe(1);
+      expect(
+        (db.prepare('SELECT COUNT(*) AS cnt FROM action_receipts').get() as { cnt: number }).cnt,
+      ).toBe(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('keeps the direct-turn JSON contract out of the shared knowledge contract', () => {
+    expect(AILORA_SELF_KNOWLEDGE_CONTRACT).not.toContain('MainTurnResponse');
+    expect(AILORA_SELF_KNOWLEDGE_CONTRACT).not.toContain(
+      'Direct-Turn Structured Response Contract',
+    );
+    expect(AILORA_DIRECT_TURN_RESPONSE_CONTRACT).toContain('MainTurnResponse');
+    expect(AILORA_DIRECT_TURN_RESPONSE_CONTRACT).toContain('"action_claims"');
+    expect(AILORA_DIRECT_TURN_RESPONSE_CONTRACT).toContain('"reply_text"');
   });
 });
 

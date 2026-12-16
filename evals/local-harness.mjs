@@ -78,20 +78,58 @@ const gates = {
     };
   },
 
-  async turn_validator() {
-    const { findUnbackedCompletionClaims, buildHonestFallbackReply } = await importServer(
-      'interaction/turn-validator.js',
+  async action_receipt_contract() {
+    const { validateMainTurnResponse, formatFinalTurnReply, buildSafeTurnFallback } =
+      await importServer('interaction/receipt-invariants.js');
+    const receipt = {
+      receipt_id: 'rcpt_1',
+      turn_id: 'turn_1',
+      thread_id: 'thread_main',
+      tool_name: 'update_preference',
+      tool_call_id: 'tc_1',
+      status: 'ok',
+      effect_kind: 'preference_updated',
+      target_ref: '提醒时间',
+      safe_summary_key: 'preference_saved',
+      created_at: '2026-12-17T00:00:00.000Z',
+    };
+    const context = { turnId: 'turn_1', threadId: 'thread_main' };
+    const wrap = (claims, replyText = '好的。') =>
+      JSON.stringify({ action_claims: claims, reply_text: replyText });
+    const valid = validateMainTurnResponse(
+      wrap([{ receipt_id: 'rcpt_1', claim_kind: 'preference_updated' }]),
+      [receipt],
+      context,
     );
-    const unbacked = findUnbackedCompletionClaims('已经帮你写好了。', []);
-    const backed = findUnbackedCompletionClaims('已经帮你写好了。', [
-      { name: 'delegate_worker', ok: true },
-    ]);
-    const fallback = buildHonestFallbackReply(unbacked.claims);
+    const forged = validateMainTurnResponse(
+      wrap([{ receipt_id: 'rcpt_forged', claim_kind: 'preference_updated' }]),
+      [receipt],
+      context,
+    );
+    const failed = validateMainTurnResponse(
+      wrap([{ receipt_id: 'rcpt_1', claim_kind: 'preference_updated' }]),
+      [{ ...receipt, status: 'failed' }],
+      context,
+    );
+    const malformed = validateMainTurnResponse('已经帮你写好了。', [receipt], context);
+    const formatted = formatFinalTurnReply('好的。', [receipt]);
+    const fallback = buildSafeTurnFallback([]);
     return {
-      unbacked_suspicious: unbacked.suspicious,
-      unbacked_missing: unbacked.missing,
-      backed_suspicious: backed.suspicious,
-      fallback_honest: fallback.includes('还没有') && !/delegate_worker|Task/i.test(fallback),
+      valid_ok: valid.ok === true,
+      forged_rejected:
+        forged.ok === false &&
+        Array.isArray(forged.issues) &&
+        forged.issues.includes('unknown_receipt:rcpt_forged'),
+      failed_status_rejected:
+        failed.ok === false &&
+        Array.isArray(failed.issues) &&
+        failed.issues.some((issue) => String(issue).startsWith('receipt_not_ok:')),
+      malformed_rejected:
+        malformed.ok === false &&
+        Array.isArray(malformed.issues) &&
+        malformed.issues.includes('malformed_json'),
+      runtime_confirmation: formatted.includes('已经记下你的偏好。'),
+      fallback_safe: fallback.includes('没能整理好回复'),
     };
   },
 

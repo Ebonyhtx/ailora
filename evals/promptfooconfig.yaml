@@ -29,17 +29,20 @@ tests:
             && r.run_kind === 'run' && r.run_intent === '整理三份仓库报告'
             && r.stop_kind === 'stop' && r.ordinary_kind === 'direct';
 
-  - description: '02 Turn validator rejects unbacked completion claims and gives an honest fallback'
+  - description: '02 Action receipt contract rejects forged/failed claims and malformed output with runtime safe copy'
     vars:
-      gate: turn_validator
+      gate: action_receipt_contract
     assert:
       - type: is-json
       - type: javascript
         value: |
           const r = JSON.parse(output);
-          return r.unbacked_suspicious === true
-            && Array.isArray(r.unbacked_missing) && r.unbacked_missing.includes('delegate')
-            && r.backed_suspicious === false && r.fallback_honest === true;
+          return r.valid_ok === true
+            && r.forged_rejected === true
+            && r.failed_status_rejected === true
+            && r.malformed_rejected === true
+            && r.runtime_confirmation === true
+            && r.fallback_safe === true;
 
   - description: '03 Turn tool profile stays read/present/delegate only (no write/edit/shell/external)'
     vars:

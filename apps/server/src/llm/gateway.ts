@@ -113,6 +113,13 @@ export interface GenerateChatRequest {
   readonly toolChoice?: 'auto' | 'none' | 'required' | undefined;
   readonly maxSteps?: number | undefined;
   readonly onStepFinish?: ((step: { readonly toolNames: readonly string[] }) => void) | undefined;
+  readonly onToolExecutionStart?:
+    | ((info: {
+        readonly toolName: string;
+        readonly toolCallId?: string | undefined;
+        readonly input?: unknown;
+      }) => void)
+    | undefined;
   readonly maxOutputTokens?: number | undefined;
   /** Cumulative output-token cap across every model step in this single generateText call. */
   readonly maxTotalOutputTokens?: number | undefined;
@@ -1422,8 +1429,26 @@ export class ModelGateway {
                 stopWhen: stepCountIs(req.maxSteps ?? 6),
                 // Mark activity as soon as a tool starts executing so a later stream failure can
                 // never fail over and re-run a possibly side-effecting tool call.
-                onToolExecutionStart: () => {
+                onToolExecutionStart: (event) => {
                   sawStepActivity = true;
+                  const toolCall = (
+                    event as {
+                      readonly toolCall?: {
+                        readonly toolName?: unknown;
+                        readonly toolCallId?: unknown;
+                        readonly input?: unknown;
+                      };
+                    }
+                  ).toolCall;
+                  if (toolCall && typeof toolCall.toolName === 'string') {
+                    req.onToolExecutionStart?.({
+                      toolName: toolCall.toolName,
+                      ...(typeof toolCall.toolCallId === 'string'
+                        ? { toolCallId: toolCall.toolCallId }
+                        : {}),
+                      input: toolCall.input,
+                    });
+                  }
                 },
               }
             : {}),

@@ -314,10 +314,12 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
     });
     try {
       let capturedMainRequest: { maxTotalOutputTokens?: number | undefined } | undefined;
+      let capturedMainSystem = '';
       const originalGenerateText = h.gateway.generateText.bind(h.gateway);
       h.gateway.generateText = (async (req) => {
         if ((req.system ?? '').includes('Main-Agent acceptance/presentation turn')) {
           capturedMainRequest = { maxTotalOutputTokens: req.maxTotalOutputTokens };
+          capturedMainSystem = req.system ?? '';
         }
         return originalGenerateText(req);
       }) as typeof h.gateway.generateText;
@@ -349,6 +351,9 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       expect(calls[0]?.kind).toBe('main');
       expect(calls[0]?.maxOutputTokens).toBe(300);
       expect(capturedMainRequest?.maxTotalOutputTokens).toBe(300);
+      expect(capturedMainSystem).toContain('Main-Agent acceptance/presentation turn');
+      expect(capturedMainSystem).not.toContain('MainTurnResponse');
+      expect(capturedMainSystem).not.toContain('Direct-Turn Structured Response Contract');
       expect(calls[0]?.raw).not.toContain('Worker raw report');
       expect(calls[0]?.raw).not.toContain('run_secret');
 
