@@ -10,6 +10,7 @@ import {
   type AttentionQueueRow,
   type SurfaceTarget,
 } from './attention-gate.js';
+import { readLegacyHandoffByRun } from './legacy-handoff-adapter.js';
 
 export {
   AttentionGate,
@@ -125,8 +126,8 @@ export class AttentionTriageEngine {
         // child runs report to their parent and never surface as standalone alerts; a run
         // that was deleted is stale; an existing attention row (resolved or not) dedupes.
         const handoff = this.db
-          .prepare('SELECT id FROM run_handoffs WHERE run_id = ? LIMIT 1')
-          .get(sig.run_id) as { id: string } | undefined;
+          .prepare('SELECT handoff_id FROM subagent_handoffs WHERE run_id = ? LIMIT 1')
+          .get(sig.run_id) as { handoff_id: string } | undefined;
         const runRow = this.db
           .prepare('SELECT parent_run_id FROM runs WHERE id = ?')
           .get(sig.run_id) as { parent_run_id: string | null } | undefined;
@@ -139,8 +140,9 @@ export class AttentionTriageEngine {
           )
           .get(sig.run_id, `handoff:${sig.run_id}`, `run_completed:${sig.run_id}`) as
           { id: string } | undefined;
+        const legacyHandoff = readLegacyHandoffByRun(this.db, sig.run_id);
         handledElsewhere = Boolean(
-          handoff || runRow?.parent_run_id || !runRow || existingAttention,
+          handoff || legacyHandoff || runRow?.parent_run_id || !runRow || existingAttention,
         );
       }
       if (!handledElsewhere) {

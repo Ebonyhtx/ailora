@@ -54,6 +54,7 @@ import {
   projectMessageContentJsonForRole,
   projectStoredSummaryText,
 } from './message-projection.js';
+import { resetCompatCutoverState } from './compat-cutover-migration.js';
 import {
   ApiProtocolSchema,
   ModelStudioConfigSchema,
@@ -93,6 +94,7 @@ import {
   getPersonalityProposal,
   getLatestLookCandidates,
   HandoffStore,
+  listLegacyHandoffsForRuns,
   loadCharacterState,
   resolveEffectiveDailyLimit,
   resolveUserTimeZone,
@@ -187,6 +189,7 @@ interface GoalActivityDbRow {
   readonly title: string;
   readonly status: string;
   readonly summary_md: string | null;
+  readonly canonical_handoff_id: string | null;
   readonly idempotency_key: string;
   readonly routine_id: string | null;
   readonly goal_id: string | null;
@@ -262,41 +265,52 @@ function loadGoalActivity(db: DatabaseSync, goal: GoalRouteRow, limit = 20): Goa
     .prepare(
       `SELECT runs.id, runs.title, runs.status,
               COALESCE(
-                NULLIF(TRIM(rh.summary_md), ''),
+                NULLIF(TRIM(sh.presentation_text), ''),
                 runs.summary_md
               ) AS summary_md,
+              sh.handoff_id AS canonical_handoff_id,
               runs.idempotency_key,
               runs.routine_id, runs.goal_id, runs.created_at, runs.updated_at,
               routines.title AS routine_title,
               routines.last_status AS routine_last_status
        FROM runs
        LEFT JOIN routines ON routines.id = runs.routine_id
-       LEFT JOIN run_handoffs rh ON rh.run_id = runs.id
+       LEFT JOIN subagent_handoffs sh ON sh.run_id = runs.id
        WHERE runs.goal_id = ? AND COALESCE(runs.agent_role, 'worker') <> 'verifier'
        ORDER BY runs.created_at DESC
        LIMIT ?`,
     )
     .all(goal.id, limit) as unknown as GoalActivityDbRow[];
-  const runActivity: GoalActivityView[] = rows.map((r) => ({
-    id: r.id,
-    run_id: r.id,
-    kind: 'run' as const,
-    title: r.title,
-    summary:
-      (typeof r.summary_md === 'string' ? projectStoredSummaryText(r.summary_md).trim() : '') ||
-      r.title,
-    status: r.status,
-    routine_id: r.routine_id,
-    routine_title: r.routine_title,
-    routine_last_status: r.routine_last_status,
-    trigger_source:
-      r.idempotency_key.includes(':manual:') ||
-      (!r.routine_id && !r.idempotency_key.startsWith('routine:'))
-        ? 'manual'
-        : 'scheduled',
-    created_at: r.created_at,
-    updated_at: r.updated_at,
-  }));
+  const legacyHandoffs = new Map(
+    listLegacyHandoffsForRuns(
+      db,
+      rows.filter((r) => !r.canonical_handoff_id).map((r) => r.id),
+    ).map((handoff) => [handoff.run_id, handoff]),
+  );
+  const runActivity: GoalActivityView[] = rows.map((r) => {
+    const legacySummary = legacyHandoffs.get(r.id)?.presentation_text;
+    const rawSummary = legacySummary ?? r.summary_md;
+    return {
+      id: r.id,
+      run_id: r.id,
+      kind: 'run' as const,
+      title: r.title,
+      summary:
+        (typeof rawSummary === 'string' ? projectStoredSummaryText(rawSummary).trim() : '') ||
+        r.title,
+      status: r.status,
+      routine_id: r.routine_id,
+      routine_title: r.routine_title,
+      routine_last_status: r.routine_last_status,
+      trigger_source:
+        r.idempotency_key.includes(':manual:') ||
+        (!r.routine_id && !r.idempotency_key.startsWith('routine:'))
+          ? 'manual'
+          : 'scheduled',
+      created_at: r.created_at,
+      updated_at: r.updated_at,
+    };
+  });
 
   // Outputs produced by goal runs (collection items and apps) are part of the unified timeline.
   const libraryOutputs = db
@@ -785,13 +799,30 @@ function buildGoalRuntimeSummary(
     latestHandoff =
       (db
         .prepare(
-          `SELECT id, run_id, summary_md, status, acceptance, delivery_status, decision,
+          `SELECT handoff_id AS id, run_id, presentation_text AS summary_md,
+                  envelope_status AS status, acceptance, delivery_status, decision,
                   created_at, updated_at
-           FROM run_handoffs
+           FROM subagent_handoffs
            WHERE run_id IN (${placeholders})
            ORDER BY created_at DESC LIMIT 1`,
         )
         .get(...runIds) as GoalHandoffRecord | undefined) ?? null;
+    if (!latestHandoff) {
+      const legacy = listLegacyHandoffsForRuns(db, runIds)[0];
+      if (legacy) {
+        latestHandoff = {
+          id: legacy.id,
+          run_id: legacy.run_id,
+          summary_md: legacy.presentation_text,
+          status: legacy.status,
+          acceptance: legacy.acceptance,
+          delivery_status: legacy.delivery_status,
+          decision: legacy.decision,
+          created_at: legacy.created_at,
+          updated_at: legacy.updated_at,
+        };
+      }
+    }
   }
   const currentState = deriveGoalCurrentState(goal, routines, activity, derivedStatus, {
     attention,
@@ -5720,14 +5751,26 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
   app.get('/api/steward/handoffs', (c) => {
     const threadId = c.req.query('thread_id') ?? 'thread_main';
-    const items = new HandoffStore(deps.db).listForThread(threadId).map((item) => {
-      const rest: Record<string, unknown> = { ...item };
-      delete rest['structured_json'];
-      if (typeof rest['summary_md'] === 'string') {
-        rest['summary_md'] = projectStoredSummaryText(rest['summary_md']);
-      }
-      return rest;
-    });
+    const items = new HandoffStore(deps.db).listForThread(threadId).map((item) => ({
+      id: item.id,
+      run_id: item.run_id,
+      parent_run_id: item.parent_run_id,
+      thread_id: item.thread_id,
+      title: projectStoredSummaryText(item.title),
+      status: item.status,
+      presentation_text: projectStoredSummaryText(item.presentation_text),
+      content_hash: item.content_hash,
+      acceptance: item.acceptance,
+      freshness_json: item.freshness_json,
+      suggested_delivery: item.suggested_delivery,
+      decision: item.decision,
+      delivery_status: item.delivery_status,
+      decided_at: item.decided_at,
+      delivered_at: item.delivered_at,
+      legacy: item.legacy,
+      created_at: item.created_at,
+      updated_at: item.updated_at,
+    }));
     return c.json({ items });
   });
 
@@ -7111,7 +7154,6 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         DELETE FROM run_context;
         DELETE FROM run_incidents;
         DELETE FROM run_steps;
-        DELETE FROM run_handoffs;
         DELETE FROM runs;
         DELETE FROM approvals;
         DELETE FROM capability_grants;
@@ -7134,6 +7176,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         DELETE FROM steward_jobs;
         DELETE FROM threads;
       `);
+      resetCompatCutoverState(deps.db, nowIso);
 
       if (!body.keep_vault) {
         deps.db.prepare('DELETE FROM personal_vault_items').run();

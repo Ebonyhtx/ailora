@@ -253,7 +253,7 @@ try {
       [{ action: 'deliver', key: 'delivered' }],
     );
     const handoff = probe.db
-      .prepare('SELECT structured_json, acceptance FROM run_handoffs WHERE run_id = ?')
+      .prepare('SELECT structured_json, acceptance FROM subagent_handoffs WHERE run_id = ?')
       .get(run.id);
     assert.ok(handoff && handoff.structured_json);
     const parsed = JSON.parse(handoff.structured_json);
@@ -345,8 +345,9 @@ try {
       );
       assert.equal(decisions[2].safe_summary_key, 'degraded_delivered');
       const handoff = JSON.parse(
-        failing.db.prepare('SELECT structured_json FROM run_handoffs WHERE run_id = ?').get(run.id)
-          .structured_json,
+        failing.db
+          .prepare('SELECT structured_json FROM subagent_handoffs WHERE run_id = ?')
+          .get(run.id).structured_json,
       );
       assert.equal(handoff.status, 'partial');
       assert.equal(handoff.failure.failure_class, 'deliverable_defect');
@@ -444,7 +445,7 @@ try {
       );
       const handoff = JSON.parse(
         unavailable.db
-          .prepare('SELECT structured_json FROM run_handoffs WHERE run_id = ?')
+          .prepare('SELECT structured_json FROM subagent_handoffs WHERE run_id = ?')
           .get(run.id).structured_json,
       );
       assert.equal(handoff.status, 'blocked_needs_user');

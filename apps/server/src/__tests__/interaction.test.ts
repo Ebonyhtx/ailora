@@ -5619,11 +5619,11 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         headers,
       });
       const handoffsJson = (await handoffsRes.json()) as {
-        items: Array<{ id: string; summary_md: string }>;
+        items: Array<{ id: string; presentation_text: string; legacy: boolean }>;
       };
-      expect(handoffsJson.items.find((item) => item.id === 'hnd_proj_legacy')?.summary_md).toBe(
-        '旧交付。',
-      );
+      const legacyHandoffItem = handoffsJson.items.find((item) => item.id === 'hnd_proj_legacy');
+      expect(legacyHandoffItem?.presentation_text).toBe('旧交付。');
+      expect(legacyHandoffItem?.legacy).toBe(true);
 
       const searchRes = await ctx.app.request(`/api/search?q=${encodeURIComponent('旧答复')}`, {
         headers,

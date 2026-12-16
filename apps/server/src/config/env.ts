@@ -17,7 +17,6 @@ const EnvSchema = z.object({
   AILORA_BROWSER_CDP_URL: z.string().url().optional(),
   AILORA_ALLOW_PRIVATE_EGRESS_HOSTS: z.string().optional(),
   AILORA_PUBLIC_DIR: z.string().optional(),
-  AILORA_LEGACY_SEMANTIC_ROUTER: z.enum(['0', '1']).default('0'),
 });
 
 export interface ServerConfig {
@@ -35,7 +34,6 @@ export interface ServerConfig {
   readonly browserCdpUrl: string | undefined;
   readonly allowPrivateEgressHosts: readonly string[];
   readonly publicDir: string | undefined;
-  readonly legacySemanticRouter: boolean;
 }
 
 function emptyToUndefined(value: string | undefined): string | undefined {
@@ -65,7 +63,6 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
       rawEnv['AILORA_ALLOW_PRIVATE_EGRESS_HOSTS'],
     ),
     AILORA_PUBLIC_DIR: emptyToUndefined(rawEnv['AILORA_PUBLIC_DIR']),
-    AILORA_LEGACY_SEMANTIC_ROUTER: emptyToUndefined(rawEnv['AILORA_LEGACY_SEMANTIC_ROUTER']),
   };
 
   const parsed = EnvSchema.safeParse(normalizedInput);
@@ -111,6 +108,5 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     browserCdpUrl: data.AILORA_BROWSER_CDP_URL,
     allowPrivateEgressHosts,
     publicDir: data.AILORA_PUBLIC_DIR ? resolve(data.AILORA_PUBLIC_DIR) : undefined,
-    legacySemanticRouter: data.AILORA_LEGACY_SEMANTIC_ROUTER === '1',
   };
 }

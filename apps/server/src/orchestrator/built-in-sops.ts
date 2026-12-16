@@ -349,8 +349,6 @@ export function createSqliteFallbackDeskBridge(
         summary: input.summary,
         app_mode: input.appMode ?? 'interactive',
         state: preservedState,
-        source_run_id: resolvedSourceRunId,
-        deliverable_key: resolvedDeliverableKey,
         data_bindings: [{ key: 'state', source: 'board_state', readonly: false }],
         allowed_actions: ['quote_to_chat', 'update_board_state'],
       });
@@ -1894,15 +1892,8 @@ export class BuiltInRunWorker {
         ...(summary ? { summary } : {}),
       };
     });
-    const attachments = deliveryRows.map((li) => ({
-      library_item_id: li.id,
-      title: li.title,
-      mime_type: li.mime_type,
-      artifact_kind: li.artifact_kind,
-      bytes: li.bytes,
-    }));
     const deliveryGroup =
-      attachments.length > 0
+      deliveryRows.length > 0
         ? {
             type: 'delivery_group' as const,
             group_id: `dg_${runId}`,
@@ -1921,7 +1912,6 @@ export class BuiltInRunWorker {
     const trimmedText = projectModelText(text.trim());
     const outgoing: Array<{
       readonly text: string;
-      readonly attachments?: typeof attachments | undefined;
       readonly blocks?: typeof blocks | undefined;
       readonly ftsText: string;
     }> = [];
@@ -1931,9 +1921,8 @@ export class BuiltInRunWorker {
     if (includeDeliverables && blocks.length > 0) {
       outgoing.push({
         text: '',
-        ...(attachments.length > 0 ? { attachments } : {}),
         blocks,
-        ftsText: attachments.map((a) => a.title).join(' '),
+        ftsText: deliveryRows.map((a) => a.title).join(' '),
       });
     }
     if (outgoing.length === 0 && trimmedText) {
@@ -1948,7 +1937,6 @@ export class BuiltInRunWorker {
         const createdAt = new Date(baseMs + index).toISOString();
         const contentPayload = {
           text: item.text,
-          ...(item.attachments ? { attachments: item.attachments } : {}),
           ...(item.blocks ? { blocks: item.blocks } : {}),
         };
         this.db

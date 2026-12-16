@@ -14,3 +14,4 @@ export * from './reply-projection.js';
 export * from './message-projection.js';
 export * from './action-receipts.js';
 export * from './receipt-invariants.js';
+export * from './compat-cutover-migration.js';

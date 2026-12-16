@@ -1,0 +1,93 @@
+{
+  "schema_version": "ailora.compat-release.v1",
+  "stage": "N",
+  "covered_data": [
+    "run_handoffs (raw legacy handoff rows archived verbatim; never synthesized)",
+    "messages.content_json (Ailora rows)",
+    "event_log.message.created payloads (Ailora content)",
+    "runs.summary_md",
+    "run_steps.name/detail_md",
+    "run_plan_steps.title/summary/acceptance_criterion",
+    "thread_summaries.summary_md",
+    "watch_findings.summary",
+    "boards.config_json source_run_id/deliverable_key duplicates",
+    "router_signals attention.run_completed pending legacy signals"
+  ],
+  "legacy_adapters": [
+    {
+      "file": "apps/server/src/steward/legacy-handoff-adapter.ts",
+      "symbols": ["readLegacyHandoffByRun", "readLegacyHandoffById", "listLegacyHandoffsForThread"]
+    },
+    {
+      "file": "apps/server/src/interaction/message-projection.ts",
+      "symbols": [
+        "projectMessageTextForRole",
+        "projectMessageContentJsonForRole",
+        "projectStoredSummaryText",
+        "projectEventPayloadForRead"
+      ]
+    },
+    {
+      "file": "apps/server/src/steward/triage.ts",
+      "symbols": ["reconcileRunCompletion"]
+    },
+    {
+      "file": "apps/server/src/orchestrator/built-in-sops.ts",
+      "patterns": ["json_extract\\(config_json, '\\$\\.source_run_id'\\)"]
+    },
+    {
+      "file": "apps/server/src/orchestrator/acceptance-pipeline.ts",
+      "patterns": ["json_extract\\(b\\.config_json, '\\$\\.source_run_id'\\)"]
+    },
+    {
+      "file": "apps/server/src/worker/builtin-agent.ts",
+      "patterns": ["json_extract\\(config_json, '\\$\\.source_run_id'\\)"]
+    }
+  ],
+  "deletion_targets": [
+    {
+      "path": "apps/server/src/steward/legacy-handoff-adapter.ts"
+    },
+    {
+      "path": "apps/server/src/interaction/legacy-semantic-router.ts"
+    },
+    {
+      "path": "apps/server/src/interaction/message-projection.ts"
+    },
+    {
+      "path": "apps/server/src/steward/triage.ts",
+      "symbols": ["reconcileRunCompletion"]
+    },
+    {
+      "path": "apps/server/src/orchestrator/built-in-sops.ts",
+      "patterns": ["json_extract\\(config_json, '\\$\\.source_run_id'\\)"]
+    },
+    {
+      "path": "apps/server/src/orchestrator/acceptance-pipeline.ts",
+      "patterns": ["json_extract\\(b\\.config_json, '\\$\\.source_run_id'\\)"]
+    },
+    {
+      "path": "apps/server/src/worker/builtin-agent.ts",
+      "patterns": ["json_extract\\(config_json, '\\$\\.source_run_id'\\)"]
+    }
+  ],
+  "retired_patterns": [
+    "\\brun_handoffs\\b",
+    "\\bAILORA_LEGACY_SEMANTIC_ROUTER\\b",
+    "\\blegacySemanticRouter\\b",
+    "preserve_replacement_char",
+    "\\bprojectMessageContentJsonForRole\\b",
+    "\\bprojectStoredSummaryText\\b",
+    "\\bprojectEventPayloadForRead\\b",
+    "\\bprojectMessageTextForRole\\b",
+    "\\breconcileRunCompletion\\b",
+    "attention\\.run_completed",
+    "\\$\\\\.source_run_id",
+    "\\$\\\\.deliverable_key"
+  ],
+  "migration_allowlist": [
+    "apps/server/src/interaction/compat-cutover-migration.ts",
+    "scripts/compat-cutover.mjs",
+    "apps/server/src/db/migrations/"
+  ]
+}

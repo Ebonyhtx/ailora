@@ -2071,9 +2071,11 @@ async function main() {
         [oneShot.id],
       )[0];
       const reminderHandoff = reminderRunRow
-        ? dbQuery(dbPath, 'SELECT decision, delivery_status FROM run_handoffs WHERE run_id = ?', [
-            reminderRunRow.id,
-          ])[0]
+        ? dbQuery(
+            dbPath,
+            'SELECT decision, delivery_status FROM subagent_handoffs WHERE run_id = ?',
+            [reminderRunRow.id],
+          )[0]
         : null;
       if (!reminderHandoff || reminderHandoff.decision !== 'send') {
         throw new Error(
@@ -3889,7 +3891,7 @@ async function main() {
         'routines',
         'goals',
         'capability_grants',
-        'run_handoffs',
+        'subagent_handoffs',
         'verification_decisions',
         'acceptance_decisions',
         'task_acceptance_state',
@@ -3941,8 +3943,8 @@ async function main() {
         ),
         handoffs: dbQuery(
           dbPathLocal,
-          `SELECT id FROM run_handoffs
-           WHERE summary_md LIKE '%DSML%' OR summary_md LIKE '%</summary>%'`,
+          `SELECT handoff_id AS id FROM subagent_handoffs
+           WHERE presentation_text LIKE '%DSML%' OR presentation_text LIKE '%</summary>%'`,
         ),
       };
       if (
@@ -4095,7 +4097,7 @@ async function main() {
       const missingStructuredHandoff = dbQuery(
         dbPathLocal,
         `SELECT r.id FROM runs r
-         LEFT JOIN run_handoffs h ON h.run_id = r.id
+         LEFT JOIN subagent_handoffs h ON h.run_id = r.id
          WHERE r.parent_run_id IS NULL
            AND r.agent_role = 'worker'
            AND r.sop_id IS NULL
@@ -4125,7 +4127,7 @@ async function main() {
       const failedCheckOverridden = dbQuery(
         dbPathLocal,
         `SELECT DISTINCT r.id FROM runs r
-         JOIN run_handoffs h ON h.run_id = r.id
+         JOIN subagent_handoffs h ON h.run_id = r.id
          JOIN verification_decisions v ON v.run_id = r.id AND v.verdict = 'pass'
          WHERE json_valid(h.structured_json) = 1
            AND EXISTS (

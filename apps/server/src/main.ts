@@ -65,6 +65,7 @@ import {
   alignPresentedHandoffOutcome,
   createInteractionApp,
   presentMainAcceptance,
+  runCompatCutover,
   type CapabilityBridge,
 } from './interaction/index.js';
 import type { RunControlFn } from './interaction/tools.js';
@@ -128,6 +129,20 @@ export function startAiloraServer(
   } else if (outboundProxy.error) {
     logger.warn({ err: outboundProxy.error }, 'network.outbound_proxy_invalid');
   }
+
+  // ADR-0043: fail-closed release-N cutover before any request is served or background work
+  // starts. Archives/backfills legacy shapes, verifies completeness, and checks the stage.
+  const compatCutover = runCompatCutover(db);
+  logger.info(
+    {
+      stage: compatCutover.status.stage,
+      archived: compatCutover.archived,
+      canonicalized: compatCutover.canonicalized,
+      drained_signals: compatCutover.drainedSignals,
+      legacy_handoff_rows: compatCutover.legacyHandoffRows,
+    },
+    'compat.cutover_completed',
+  );
 
   const vaultDir = join(config.dataDir, 'vault');
   mkdirSync(vaultDir, { recursive: true });
@@ -490,7 +505,7 @@ export function startAiloraServer(
               dataDir: config.dataDir,
               runId: request.run.id,
               traceId: request.run.trace_id,
-              goal: envelope.goal,
+              goal: envelope.title,
               summaryMd: presented.presentationText,
               status: handoffStatus,
               isRoutine: request.isRoutine,
@@ -676,7 +691,6 @@ export function startAiloraServer(
     dataDir: config.dataDir,
     projector,
     capabilityBridge,
-    legacySemanticRouter: config.legacySemanticRouter,
     runControl,
   });
 

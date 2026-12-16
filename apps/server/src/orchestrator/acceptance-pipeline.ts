@@ -1030,9 +1030,10 @@ function writeRunContextJsonValue(
 }
 
 function resolveHandoffId(db: DatabaseSync, runId: string): string {
-  const existing = db.prepare('SELECT id FROM run_handoffs WHERE run_id = ?').get(runId) as
-    { id: string } | undefined;
-  if (existing) return existing.id;
+  const existing = db
+    .prepare('SELECT handoff_id FROM subagent_handoffs WHERE run_id = ?')
+    .get(runId) as { handoff_id: string } | undefined;
+  if (existing) return existing.handoff_id;
   // Stable fallback so a verification decision persisted before the handoff row is created
   // still shares the exact same handoff_id once the main pipeline persists the handoff.
   return `hnd_${sha256Hex(runId).slice(0, 24)}`;
@@ -1169,8 +1170,9 @@ function persistStructuredHandoffRow(
     readonly suggestedDelivery?: 'inline' | 'digest' | 'archive' | 'silent' | undefined;
   },
 ): void {
-  const existing = db.prepare('SELECT id FROM run_handoffs WHERE run_id = ?').get(meta.runId) as
-    { id: string } | undefined;
+  const existing = db
+    .prepare('SELECT handoff_id FROM subagent_handoffs WHERE run_id = ?')
+    .get(meta.runId) as { handoff_id: string } | undefined;
   const canonicalSummaryMd = projectModelText(meta.summaryMd);
   const contentHash = sha256Hex(normalizeSummary(canonicalSummaryMd));
   const freshness = JSON.stringify({
@@ -1188,51 +1190,49 @@ function persistStructuredHandoffRow(
         ? 'inline'
         : 'archive');
   const structuredJson = JSON.stringify(handoff);
+  const presentationTitle =
+    projectModelText(meta.goal).trim().slice(0, 240) || meta.goal.slice(0, 240);
   withImmediateTx(db, () => {
     if (existing) {
       db.prepare(
-        `UPDATE run_handoffs
-         SET parent_run_id = ?, goal = ?, status = ?, summary_md = ?, content_hash = ?,
-             artifacts_json = ?, evidence_json = ?, acceptance = ?, freshness_json = ?,
-             suggested_delivery = ?, structured_json = ?, updated_at = ?
-         WHERE id = ?`,
+        `UPDATE subagent_handoffs
+         SET parent_run_id = ?, structured_json = ?, presentation_title = ?, presentation_text = ?,
+             content_hash = ?, envelope_status = ?, acceptance = ?, freshness_json = ?,
+             suggested_delivery = ?, updated_at = ?
+         WHERE handoff_id = ?`,
       ).run(
         meta.parentRunId,
-        meta.goal,
-        meta.status,
+        structuredJson,
+        presentationTitle,
         canonicalSummaryMd,
         contentHash,
-        JSON.stringify(handoff.artifacts),
-        JSON.stringify(handoff.acceptance_evidence),
+        meta.status,
         meta.acceptance,
         freshness,
         suggested,
-        structuredJson,
         meta.nowIso,
-        existing.id,
+        existing.handoff_id,
       );
     } else {
       db.prepare(
-        `INSERT INTO run_handoffs (
-           id, run_id, parent_run_id, thread_id, goal, status, summary_md, content_hash,
-           artifacts_json, evidence_json, acceptance, freshness_json, suggested_delivery,
-           decision, delivery_status, structured_json, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'pending', ?, ?, ?)`,
+        `INSERT INTO subagent_handoffs (
+           handoff_id, run_id, parent_run_id, thread_id, structured_json,
+           presentation_title, presentation_text, content_hash, envelope_status, acceptance,
+           freshness_json, suggested_delivery, decision, delivery_status, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'pending', ?, ?)`,
       ).run(
         handoff.handoff_id,
         meta.runId,
         meta.parentRunId,
         meta.threadId,
-        meta.goal,
-        meta.status,
+        structuredJson,
+        presentationTitle,
         canonicalSummaryMd,
         contentHash,
-        JSON.stringify(handoff.artifacts),
-        JSON.stringify(handoff.acceptance_evidence),
+        meta.status,
         meta.acceptance,
         freshness,
         suggested,
-        structuredJson,
         meta.nowIso,
         meta.nowIso,
       );
@@ -2180,7 +2180,7 @@ export async function presentStructuredOutcome(
     withImmediateTx(input.db, () => {
       input.db
         .prepare(
-          `UPDATE run_handoffs
+          `UPDATE subagent_handoffs
            SET decision = 'skip', delivery_status = 'suppressed', decided_at = ?, updated_at = ?
            WHERE run_id = ?`,
         )
@@ -3907,7 +3907,7 @@ async function runCoordinatorAcceptance(
   const childHandoffs = new Map<string, SubagentHandoff | null>();
   for (const child of childRuns) {
     const row = db
-      .prepare('SELECT structured_json FROM run_handoffs WHERE run_id = ?')
+      .prepare('SELECT structured_json FROM subagent_handoffs WHERE run_id = ?')
       .get(child.id) as { structured_json: string } | undefined;
     if (row?.structured_json) {
       try {

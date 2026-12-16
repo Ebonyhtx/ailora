@@ -31,7 +31,6 @@ import {
   type MessageAttachmentRef,
   type MessageQuote,
 } from './agent-core.js';
-import { resolveLegacySemanticRoute } from './legacy-semantic-router.js';
 import {
   ActionReceiptLedger,
   isNoEffectToolCall,
@@ -343,7 +342,6 @@ export class DualModeTurnRouter {
   private runtimeDataDir: string;
   private runtimeProjector?: IdentityAndMarkdownProjector | undefined;
   private capabilityBridge?: CapabilityBridge | undefined;
-  private readonly legacySemanticRouter: boolean;
   private readonly runControl?: RunControlFn | undefined;
   private readonly compactor: ThreadCompactor;
   private donePresenceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -360,14 +358,12 @@ export class DualModeTurnRouter {
       readonly projector?: IdentityAndMarkdownProjector | undefined;
       readonly capabilityBridge?: CapabilityBridge | undefined;
       readonly compactor?: ThreadCompactor | undefined;
-      readonly legacySemanticRouter?: boolean | undefined;
       readonly runControl?: RunControlFn | undefined;
     },
   ) {
     this.runtimeDataDir = options?.dataDir ?? mkdtempSync(join(tmpdir(), 'ailora-router-data-'));
     this.runtimeProjector = options?.projector;
     this.capabilityBridge = options?.capabilityBridge;
-    this.legacySemanticRouter = options?.legacySemanticRouter ?? false;
     this.runControl = options?.runControl;
     this.compactor = options?.compactor ?? new ThreadCompactor(db, gateway);
   }
@@ -763,16 +759,12 @@ export class DualModeTurnRouter {
       };
     }
 
-    const legacyRoute =
-      control.kind === 'direct' && this.legacySemanticRouter
-        ? resolveLegacySemanticRoute(displayFallbackText)
-        : null;
     const durableIntent: {
       readonly intent: string;
       readonly title?: string | undefined;
       readonly sopId?: string | undefined;
       readonly adapter: WorkerAdapterKind;
-      readonly stage: 'control_run' | 'legacy_semantic';
+      readonly stage: 'control_run';
     } | null =
       control.kind === 'run'
         ? {
@@ -780,15 +772,7 @@ export class DualModeTurnRouter {
             adapter: 'builtin',
             stage: 'control_run',
           }
-        : legacyRoute?.action === 'dispatch'
-          ? {
-              intent: legacyRoute.intent,
-              ...(legacyRoute.title ? { title: legacyRoute.title } : {}),
-              ...(legacyRoute.sopId ? { sopId: legacyRoute.sopId } : {}),
-              adapter: legacyRoute.adapter,
-              stage: 'legacy_semantic',
-            }
-          : null;
+        : null;
 
     if (durableIntent) {
       const cleanIntent = durableIntent.intent.trim();

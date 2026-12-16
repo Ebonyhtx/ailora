@@ -35,6 +35,7 @@ describe('apps/server SQLite DB & migrations', () => {
         '0016',
         '0017',
         '0018',
+        '0019',
       ]);
 
       const second = runMigrations(db);
@@ -44,7 +45,7 @@ describe('apps/server SQLite DB & migrations', () => {
         key: string;
         value: string;
       }>;
-      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0018');
+      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0019');
       const seededState = db
         .prepare('SELECT interruption_budget_daily FROM user_state WHERE id = 1')
         .get() as { interruption_budget_daily: number };

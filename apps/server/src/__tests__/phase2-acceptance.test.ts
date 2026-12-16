@@ -422,7 +422,9 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       ]);
 
       const handoffRow = h.db
-        .prepare('SELECT id, structured_json, acceptance FROM run_handoffs WHERE run_id = ?')
+        .prepare(
+          'SELECT handoff_id AS id, structured_json, acceptance FROM subagent_handoffs WHERE run_id = ?',
+        )
         .get(run.id) as { id: string; structured_json: string; acceptance: string };
       const handoff = SubagentHandoffSchema.parse(JSON.parse(handoffRow.structured_json));
       expect(handoffRow.acceptance).toBe('passed');
@@ -595,7 +597,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       expect(verifierRun.status).toBe('completed');
 
       const handoffRow = h.db
-        .prepare('SELECT id, structured_json FROM run_handoffs WHERE run_id = ?')
+        .prepare('SELECT handoff_id AS id, structured_json FROM subagent_handoffs WHERE run_id = ?')
         .get(run.id) as { id: string; structured_json: string };
       const handoff = SubagentHandoffSchema.parse(JSON.parse(handoffRow.structured_json));
       expect(handoff.handoff_id).toBe(verification.handoff_id);
@@ -837,7 +839,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       const after = h.store.requireRun(run.id);
       expect(after.acceptance_status).toBe('failed');
       const handoffRow = h.db
-        .prepare('SELECT structured_json, acceptance FROM run_handoffs WHERE run_id = ?')
+        .prepare('SELECT structured_json, acceptance FROM subagent_handoffs WHERE run_id = ?')
         .get(run.id) as { structured_json: string; acceptance: string };
       const handoff = SubagentHandoffSchema.parse(JSON.parse(handoffRow.structured_json));
       expect(handoffRow.acceptance).toBe('failed');
@@ -1090,7 +1092,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
         expect(child.acceptance_status).toBe('passed');
         expect(child.verification_route).toBe('check_only');
         const childHandoff = h.db
-          .prepare('SELECT structured_json FROM run_handoffs WHERE run_id = ?')
+          .prepare('SELECT structured_json FROM subagent_handoffs WHERE run_id = ?')
           .get(child.id) as { structured_json: string } | undefined;
         expect(childHandoff).toBeTruthy();
         const parsed = SubagentHandoffSchema.parse(JSON.parse(childHandoff!.structured_json));
@@ -1118,7 +1120,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       expect(coordinatorVerification.verifier_run_id).toBe(verifierChildren[0]!.id);
 
       const coordinatorHandoffRow = h.db
-        .prepare('SELECT structured_json, acceptance FROM run_handoffs WHERE run_id = ?')
+        .prepare('SELECT structured_json, acceptance FROM subagent_handoffs WHERE run_id = ?')
         .get(coordinator.id) as { structured_json: string; acceptance: string };
       const coordinatorHandoff = SubagentHandoffSchema.parse(
         JSON.parse(coordinatorHandoffRow.structured_json),
@@ -1489,7 +1491,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       expect(decision.action).toBe('pause_billing');
       expect(decision.safe_summary_key).toBe('billing_pause');
       const handoffRow = h.db
-        .prepare('SELECT structured_json FROM run_handoffs WHERE run_id = ?')
+        .prepare('SELECT structured_json FROM subagent_handoffs WHERE run_id = ?')
         .get(run.id) as { structured_json: string };
       const handoff = SubagentHandoffSchema.parse(JSON.parse(handoffRow.structured_json));
       expect(handoff.failure?.failure_class).toBe('billing_quota');
@@ -1621,7 +1623,9 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       expect(handoff.failure?.failure_class).toBe('approval_required');
       expect(handoff.failure?.next_action_hint).toBe('ask_user');
       const row = h.db
-        .prepare('SELECT status, structured_json FROM run_handoffs WHERE run_id = ?')
+        .prepare(
+          'SELECT envelope_status AS status, structured_json FROM subagent_handoffs WHERE run_id = ?',
+        )
         .get(approvalRun.id) as { status: string; structured_json: string };
       expect(row.status).toBe('blocked_needs_user');
       const persisted = SubagentHandoffSchema.parse(JSON.parse(row.structured_json));
@@ -2669,7 +2673,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       expect(outcome.presentationText).toBe('本次巡检未见新变化，已静默记入足迹。');
       const row = h.db
         .prepare(
-          'SELECT status, summary_md, suggested_delivery, decision, delivery_status FROM run_handoffs WHERE run_id = ?',
+          'SELECT envelope_status AS status, presentation_text AS summary_md, suggested_delivery, decision, delivery_status FROM subagent_handoffs WHERE run_id = ?',
         )
         .get(run.id) as {
         status: string;
@@ -3442,7 +3446,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       expect(outcome.deliverToChat).toBe(true);
       expect(outcome.presentationText).toContain('普通巡检');
       const row = h.db
-        .prepare('SELECT suggested_delivery, decision FROM run_handoffs WHERE run_id = ?')
+        .prepare('SELECT suggested_delivery, decision FROM subagent_handoffs WHERE run_id = ?')
         .get(run.id) as { suggested_delivery: string; decision: string };
       expect(row.suggested_delivery).not.toBe('silent');
       expect(row.decision).not.toBe('skip');
@@ -4748,7 +4752,9 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
         ),
       ).toBe(true);
       const row = h.db
-        .prepare('SELECT status, acceptance FROM run_handoffs WHERE run_id = ?')
+        .prepare(
+          'SELECT envelope_status AS status, acceptance FROM subagent_handoffs WHERE run_id = ?',
+        )
         .get(run.id) as { status: string; acceptance: string };
       expect(row.acceptance).toBe('failed');
       expect(row.status).not.toBe('completed');
@@ -4820,7 +4826,9 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       expect(presented.action).toBe('ask_user');
       expect(handoff.status).toBe('blocked_needs_user');
       const askRow = h.db
-        .prepare('SELECT status, acceptance, structured_json FROM run_handoffs WHERE run_id = ?')
+        .prepare(
+          'SELECT envelope_status AS status, acceptance, structured_json FROM subagent_handoffs WHERE run_id = ?',
+        )
         .get(askRun.id) as { status: string; acceptance: string; structured_json: string };
       expect(askRow.status).toBe('blocked_needs_user');
       expect(askRow.acceptance).toBe('failed');
@@ -4859,7 +4867,9 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       const degradeRunRow = h.store.requireRun(degradeRun.id);
       expect(degradeRunRow.acceptance_status).toBe('failed');
       const degradeRow = h.db
-        .prepare('SELECT status, acceptance, structured_json FROM run_handoffs WHERE run_id = ?')
+        .prepare(
+          'SELECT envelope_status AS status, acceptance, structured_json FROM subagent_handoffs WHERE run_id = ?',
+        )
         .get(degradeRun.id) as { status: string; acceptance: string; structured_json: string };
       expect(degradeRow.status).toBe('partial');
       expect(degradeRow.acceptance).toBe('failed');
@@ -4946,7 +4956,9 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       expect(guarded.safeSummaryKey).toBe('delivery_failed');
       expect(evidenceHandoff.status).toBe('failed');
       const evidenceRow = h.db
-        .prepare('SELECT status, acceptance FROM run_handoffs WHERE run_id = ?')
+        .prepare(
+          'SELECT envelope_status AS status, acceptance FROM subagent_handoffs WHERE run_id = ?',
+        )
         .get(evidenceRun.id) as { status: string; acceptance: string };
       expect(evidenceRow).toEqual({ status: 'failed', acceptance: 'failed' });
     } finally {
@@ -5752,7 +5764,9 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
         expect(presented.presentationText).toContain('没能顺利完成');
         expect(presented.presentationText).not.toContain('已经做好了');
         const row = h.db
-          .prepare('SELECT summary_md, status, acceptance FROM run_handoffs WHERE run_id = ?')
+          .prepare(
+            'SELECT presentation_text AS summary_md, envelope_status AS status, acceptance FROM subagent_handoffs WHERE run_id = ?',
+          )
           .get(run.id) as { summary_md: string; status: string; acceptance: string };
         expect(row.status).toBe('failed');
         expect(row.acceptance).toBe('failed');

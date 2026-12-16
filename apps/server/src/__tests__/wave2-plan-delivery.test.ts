@@ -483,8 +483,8 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
       expect(group?.items).toHaveLength(3);
       expect(group?.items?.every((it) => it.kind === 'markdown')).toBe(true);
       expect(group?.items?.[0]?.worker_label).toBe('Ailora');
-      // Legacy attachments mirror the same items for older clients.
-      expect(payload.attachments).toHaveLength(3);
+      // Release N no longer writes the legacy attachments mirror; delivery_group is canonical.
+      expect(payload.attachments).toBeUndefined();
       // Prose reply and delivery group are separate chat bubbles.
       expect(rows).toHaveLength(2);
       const textOnly = rows
@@ -657,7 +657,7 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
       const group = deliveryPayload.blocks?.find((b) => b.type === 'delivery_group');
       expect(group?.items).toHaveLength(1);
       expect(group?.items?.[0]?.title).toBe('三篇随笔.md');
-      expect(deliveryPayload.attachments).toHaveLength(1);
+      expect(deliveryPayload.attachments).toBeUndefined();
       const libCount = h.db
         .prepare('SELECT COUNT(*) AS cnt FROM library_items WHERE source_run_id = ?')
         .get(spawned.run.id) as { cnt: number };
