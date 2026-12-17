@@ -1,16 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Tabs as BaseTabs } from '@base-ui/react/tabs';
 import { ConfirmDialog } from './ui/ConfirmDialog.js';
 import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
   TextB as Bold,
-  BookOpen,
-  Calculator,
-  CalendarBlank as CalendarDays,
   Check,
-  CheckSquare,
   Code as Code2,
   Columns as Columns2,
   DownloadSimple as Download,
@@ -37,7 +32,6 @@ import {
   PresentationChart as Presentation,
   Quotes as Quote,
   ArrowCounterClockwise as RotateCcw,
-  DeviceMobile as Smartphone,
   Sparkle as Sparkles,
   Trash as Trash2,
   UploadSimple as Upload,
@@ -52,7 +46,6 @@ import { buildSandboxedBoardDocument, verifyBoardBridgeMessage } from '../lib/bo
 import { type CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import type {
-  BoardConfig,
   BoardRecord,
   ComposerContextRef,
   LibraryItemRecord,

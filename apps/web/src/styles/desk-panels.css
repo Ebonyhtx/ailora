@@ -57,7 +57,12 @@
         var(--ailora-mask-ink) calc(100% - 16px),
         transparent 100%
       );
-      mask-image: linear-gradient(to right, var(--ailora-mask-ink) 0%, var(--ailora-mask-ink) calc(100% - 16px), transparent 100%);
+      mask-image: linear-gradient(
+        to right,
+        var(--ailora-mask-ink) 0%,
+        var(--ailora-mask-ink) calc(100% - 16px),
+        transparent 100%
+      );
     }
     .settings-mobile-tablist::-webkit-scrollbar {
       display: none;
@@ -270,7 +275,12 @@
       var(--ailora-mask-ink) calc(100% - 18px),
       transparent 100%
     );
-    mask-image: linear-gradient(to right, var(--ailora-mask-ink) 0%, var(--ailora-mask-ink) calc(100% - 18px), transparent 100%);
+    mask-image: linear-gradient(
+      to right,
+      var(--ailora-mask-ink) 0%,
+      var(--ailora-mask-ink) calc(100% - 18px),
+      transparent 100%
+    );
   }
   .collection-filter-bar::-webkit-scrollbar {
     display: none;
