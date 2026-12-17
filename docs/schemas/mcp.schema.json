@@ -99,7 +99,13 @@
           "default_risk_tier",
           "enabled"
         ],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": { "properties": { "auth_mode": { "const": "oauth2_pkce" } } },
+            "then": { "required": ["oauth"] }
+          }
+        ]
       }
     }
   },

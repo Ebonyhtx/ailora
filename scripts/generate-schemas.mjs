@@ -66,6 +66,18 @@ const schemas = [
       description:
         'Schema for $AILORA_DATA_DIR/config/mcp.json enforcing manifest pinning and egress allowlists.',
     },
+    patch(json) {
+      // zod `.superRefine` requires `oauth` for oauth2_pkce; mirror it with conditional if/then.
+      const item = json.properties?.servers?.items;
+      if (item && typeof item === 'object') {
+        item.allOf = [
+          {
+            if: { properties: { auth_mode: { const: 'oauth2_pkce' } } },
+            then: { required: ['oauth'] },
+          },
+        ];
+      }
+    },
   },
   {
     file: 'skill.schema.json',

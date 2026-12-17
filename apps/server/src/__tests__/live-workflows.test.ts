@@ -318,7 +318,7 @@ function setupLiveHarness(options: { unlockVaultInitially?: boolean } = {}) {
   const wsHub = new RealtimeWsHub(db);
   const runStore = new RunStore(db);
   const steward = new MemorySteward(db, gateway);
-  const fakeBrowserBridge = {
+  const fakeBrowserSessionPort = {
     openSession: async () => {
       throw new Error('Browser sessions are not used in live workflow tests.');
     },
@@ -339,7 +339,7 @@ function setupLiveHarness(options: { unlockVaultInitially?: boolean } = {}) {
   } as unknown as BrowserSessionPort;
   const worker = new RunWorker(db, runStore, gateway, () => wsHub.flushPendingEvents(), {
     dataDir: dir,
-    browserSessionManager: fakeBrowserBridge,
+    browserSessionManager: fakeBrowserSessionPort,
   });
   const router = new MainTurnRouter(db, runStore, steward, gateway, wsHub);
 

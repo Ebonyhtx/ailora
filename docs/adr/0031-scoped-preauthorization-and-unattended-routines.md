@@ -32,7 +32,7 @@
 
 ### 3. Central fail-closed authorization & worker suspend/resume
 
-- `approval/authorize.ts` adds `ActionAuthorizer`, used by host HTTP connector, browser broker, MCP manager, and worker web/approval paths. Resolution order:
+- `approval/authorize.ts` adds `ActionAuthorizer`, used by host HTTP connector, browser session manager (`BrowserSessionManager`), MCP manager, and worker web/approval paths. Resolution order:
   1. explicit `approval_id` → `verifyAndConsumeGrant` (single-use consumption for `once`);
   2. an already-approved grant for the exact run tuple → consumed automatically when a suspended worker resumes;
   3. only for a run carrying `routine_id` with `permission_mode="auto"`, a matching routine pre-approval is consumed atomically;

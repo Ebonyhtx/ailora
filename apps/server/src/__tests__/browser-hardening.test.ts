@@ -214,7 +214,7 @@ function createHarness() {
   } as unknown as SandboxBrokerClient;
   const bridge = new BrowserExtensionBridge(db);
   const clock = { now: T0 };
-  const broker = new BrowserSessionManager({
+  const sessionManager = new BrowserSessionManager({
     db,
     dataDir: dir,
     approvalGate,
@@ -259,7 +259,7 @@ function createHarness() {
     triage,
     gateway,
     dataDir: dir,
-    browserSessionManager: broker,
+    browserSessionManager: sessionManager,
     connectorPolicy,
     preapprovalStore,
     onDrain: () => {
@@ -277,7 +277,7 @@ function createHarness() {
     vault,
     engine,
     bridge,
-    broker,
+    sessionManager,
     approvalGate,
     connectorPolicy,
     preapprovalStore,
@@ -300,7 +300,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
   it('opens a managed session with live card, quarantine screenshot, and closes only on explicit stop with Footprint evidence', async () => {
     const h = createHarness();
     try {
-      const session = await h.broker.openSession({
+      const session = await h.sessionManager.openSession({
         runId: 'run_web_1',
         threadId: 'thread_main',
         provider: 'server-headless',
@@ -328,7 +328,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
       expect(payload['session_id']).toBe(session.id);
       expect(payload['status']).toBe('live');
 
-      const shot = await h.broker.performAction({
+      const shot = await h.sessionManager.performAction({
         session_id: session.id,
         action: 'screenshot',
       });
@@ -338,7 +338,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
         true,
       );
 
-      const closed = await h.broker.closeSession(session.id, 'user_stopped', 'user');
+      const closed = await h.sessionManager.closeSession(session.id, 'user_stopped', 'user');
       expect(closed.state).toBe('closed');
       expect(closed.end_reason).toBe('user_stopped');
       expect(h.engine.closed).toContain(session.id);
@@ -422,7 +422,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
       });
 
       for (const runId of ['run_web_child', 'run_web_verifier']) {
-        const session = await h.broker.openSession({
+        const session = await h.sessionManager.openSession({
           runId,
           threadId: 'thread_main',
           provider: 'server-headless',
@@ -435,7 +435,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
       }
 
       // Root worker sessions still get the transitional live card.
-      const rootSession = await h.broker.openSession({
+      const rootSession = await h.sessionManager.openSession({
         runId: 'run_web_1',
         threadId: 'thread_main',
         provider: 'server-headless',
@@ -451,7 +451,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
   it('pauses for CAPTCHA/login takeover, resumes only after clean handback, and hard-stops 429 for every actor', async () => {
     const h = createHarness();
     try {
-      const session = await h.broker.openSession({
+      const session = await h.sessionManager.openSession({
         runId: 'run_web_1',
         threadId: 'thread_main',
         provider: 'server-headless',
@@ -462,7 +462,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
           ? snapshotForUrl(url, { title: 'Verify', has_captcha: true })
           : null;
 
-      const captcha = await h.broker.performAction({
+      const captcha = await h.sessionManager.performAction({
         session_id: session.id,
         action: 'navigate',
         url: 'https://example.com/captcha',
@@ -474,10 +474,10 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
       expect(captcha.session.pause_reason).toBe('captcha');
 
       await expect(
-        h.broker.performAction({ session_id: session.id, action: 'snapshot' }),
+        h.sessionManager.performAction({ session_id: session.id, action: 'snapshot' }),
       ).rejects.toMatchObject({ code: 'ERR_BROWSER_TAKEOVER_REQUIRED' });
 
-      const taken = await h.broker.performAction({
+      const taken = await h.sessionManager.performAction({
         session_id: session.id,
         action: 'takeover',
         actor: 'user',
@@ -486,13 +486,13 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
       expect(taken.session.control_actor).toBe('user');
 
       await expect(
-        h.broker.performAction({ session_id: session.id, action: 'snapshot' }),
+        h.sessionManager.performAction({ session_id: session.id, action: 'snapshot' }),
       ).rejects.toMatchObject({ code: 'ERR_BROWSER_TAKEOVER_REQUIRED' });
 
       h.engine.handbackSnapshot = snapshotForUrl('https://example.com/home', {
         title: 'Home',
       });
-      const back = await h.broker.performAction({
+      const back = await h.sessionManager.performAction({
         session_id: session.id,
         action: 'handback',
         actor: 'user',
@@ -501,7 +501,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
       expect(back.session.state).toBe('agent_control');
       expect(back.session.pause_reason).toBeNull();
 
-      const stopped = await h.broker.performAction({
+      const stopped = await h.sessionManager.performAction({
         session_id: session.id,
         action: 'navigate',
         url: 'https://example.com/status-429',
@@ -513,13 +513,17 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
       expect(stopped.session.pause_reason).toBe('rate_limited');
 
       await expect(
-        h.broker.performAction({ session_id: session.id, action: 'snapshot' }),
+        h.sessionManager.performAction({ session_id: session.id, action: 'snapshot' }),
       ).rejects.toMatchObject({ code: 'ERR_CONNECTOR_RATE_LIMITED' });
       await expect(
-        h.broker.performAction({ session_id: session.id, action: 'takeover', actor: 'user' }),
+        h.sessionManager.performAction({
+          session_id: session.id,
+          action: 'takeover',
+          actor: 'user',
+        }),
       ).rejects.toMatchObject({ code: 'ERR_CONNECTOR_RATE_LIMITED' });
       await expect(
-        h.broker.performAction({
+        h.sessionManager.performAction({
           session_id: session.id,
           action: 'click',
           selector: '#retry',
@@ -527,7 +531,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
         }),
       ).rejects.toMatchObject({ code: 'ERR_CONNECTOR_RATE_LIMITED' });
 
-      const closed = await h.broker.performAction({
+      const closed = await h.sessionManager.performAction({
         session_id: session.id,
         action: 'close',
         actor: 'user',
@@ -546,11 +550,11 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
       policy.set('browser', { mode: 'deny' }, h.deviceId);
       expect(policy.get('browser')).toBe('deny');
       await expect(
-        h.broker.openSession({ runId: 'run_web_1', provider: 'server-headless' }),
+        h.sessionManager.openSession({ runId: 'run_web_1', provider: 'server-headless' }),
       ).rejects.toMatchObject({ code: 'ERR_APPROVAL_DENIED' });
 
       policy.set('browser', { mode: 'ask' }, h.deviceId);
-      const session = await h.broker.openSession({
+      const session = await h.sessionManager.openSession({
         runId: 'run_web_1',
         threadId: 'thread_main',
         provider: 'server-headless',
@@ -566,12 +570,16 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
         'file:///etc/passwd',
       ]) {
         await expect(
-          h.broker.performAction({ session_id: session.id, action: 'navigate', url: blocked }),
+          h.sessionManager.performAction({
+            session_id: session.id,
+            action: 'navigate',
+            url: blocked,
+          }),
         ).rejects.toMatchObject({ code: 'ERR_SSRF_BLOCKED' });
       }
 
       await expect(
-        h.broker.performAction({
+        h.sessionManager.performAction({
           session_id: session.id,
           action: 'click',
           selector: '#buy',
@@ -594,7 +602,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
         { decision: 'approve', decided_by_device_id: h.deviceId },
         { nowMs: h.clock.now },
       );
-      const clicked = await h.broker.performAction({
+      const clicked = await h.sessionManager.performAction({
         session_id: session.id,
         action: 'click',
         selector: '#go',
@@ -604,7 +612,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
       expect(h.engine.clicked).toContain('#go');
 
       await expect(
-        h.broker.performAction({
+        h.sessionManager.performAction({
           session_id: session.id,
           action: 'click',
           selector: '#again',
@@ -614,9 +622,13 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
 
       policy.set('browser', { mode: 'deny' }, h.deviceId);
       await expect(
-        h.broker.performAction({ session_id: session.id, action: 'snapshot' }),
+        h.sessionManager.performAction({ session_id: session.id, action: 'snapshot' }),
       ).rejects.toMatchObject({ code: 'ERR_APPROVAL_DENIED' });
-      await h.broker.performAction({ session_id: session.id, action: 'close', actor: 'user' });
+      await h.sessionManager.performAction({
+        session_id: session.id,
+        action: 'close',
+        actor: 'user',
+      });
     } finally {
       h.cleanup();
     }
@@ -626,7 +638,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
     const h = createHarness();
     try {
       h.connectorPolicy.set('browser', { mode: 'allow' }, h.deviceId);
-      const session = await h.broker.openSession({
+      const session = await h.sessionManager.openSession({
         runId: 'run_web_1',
         threadId: 'thread_main',
         provider: 'server-headless',
@@ -642,14 +654,18 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
         payment_amount_usd: 12.5,
       });
       h.engine.state.set(session.id, checkout);
-      await h.broker.performAction({ session_id: session.id, action: 'snapshot' });
+      await h.sessionManager.performAction({ session_id: session.id, action: 'snapshot' });
 
       await expect(
-        h.broker.performAction({ session_id: session.id, action: 'click', selector: '#pay' }),
+        h.sessionManager.performAction({
+          session_id: session.id,
+          action: 'click',
+          selector: '#pay',
+        }),
       ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
       // Human/UI actions still cannot bypass the payment red line.
       await expect(
-        h.broker.performAction({
+        h.sessionManager.performAction({
           session_id: session.id,
           action: 'click',
           selector: '#pay',
@@ -691,7 +707,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
       );
 
       // ADR-0050 spend hard gate: a spend checkpoint must be approved before any payment card.
-      const missingSpend = await h.broker
+      const missingSpend = await h.sessionManager
         .performAction({
           session_id: session.id,
           action: 'click',
@@ -722,7 +738,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
         nowMs: h.clock.now,
       });
 
-      const needsFresh = await h.broker
+      const needsFresh = await h.sessionManager
         .performAction({
           session_id: session.id,
           action: 'click',
@@ -735,7 +751,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
 
       // Wrong merchant/amount pre-approval mismatch fails closed
       await expect(
-        h.broker.performAction({
+        h.sessionManager.performAction({
           session_id: session.id,
           action: 'click',
           selector: '#pay',
@@ -771,7 +787,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
           .run(new Date(h.clock.now + 30 * 60 * 1000).toISOString(), pre.id);
       });
       await expect(
-        h.broker.performAction({
+        h.sessionManager.performAction({
           session_id: session.id,
           action: 'click',
           selector: '#pay',
@@ -786,7 +802,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
           .prepare('UPDATE approvals SET decided_at = ? WHERE id = ?')
           .run(new Date(h.clock.now).toISOString(), pending.id);
       });
-      const paid = await h.broker.performAction({
+      const paid = await h.sessionManager.performAction({
         session_id: session.id,
         action: 'click',
         selector: '#pay',
@@ -796,7 +812,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
       expect(paid.ok).toBe(true);
       // The first payment consumed the spend checkpoint; a new attempt needs a fresh one.
       await expect(
-        h.broker.performAction({
+        h.sessionManager.performAction({
           session_id: session.id,
           action: 'click',
           selector: '#pay',
@@ -823,7 +839,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
         nowMs: h.clock.now,
       });
       await expect(
-        h.broker.performAction({
+        h.sessionManager.performAction({
           session_id: session.id,
           action: 'click',
           selector: '#pay',
@@ -832,7 +848,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
         }),
       ).rejects.toMatchObject({ code: 'ERR_APPROVAL_DENIED' });
 
-      await h.broker.closeSession(session.id);
+      await h.sessionManager.closeSession(session.id);
     } finally {
       h.cleanup();
     }
@@ -842,7 +858,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
     const h = createHarness();
     try {
       h.connectorPolicy.set('browser', { mode: 'allow' }, h.deviceId);
-      const session = await h.broker.openSession({
+      const session = await h.sessionManager.openSession({
         runId: 'run_web_1',
         threadId: 'thread_main',
         provider: 'server-headless',
@@ -851,13 +867,13 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
       });
 
       // Benign click/type default-allow under connector allow policy.
-      const benignClick = await h.broker.performAction({
+      const benignClick = await h.sessionManager.performAction({
         session_id: session.id,
         action: 'click',
         selector: '#next-page',
       });
       expect(benignClick.ok).toBe(true);
-      const benignType = await h.broker.performAction({
+      const benignType = await h.sessionManager.performAction({
         session_id: session.id,
         action: 'type',
         selector: '#query-box',
@@ -870,7 +886,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
         ['#send-message', 'browser_send'],
         ['#delete-account', 'browser_delete'],
       ] as const) {
-        const denied = await h.broker
+        const denied = await h.sessionManager
           .performAction({ session_id: session.id, action: 'click', selector })
           .catch((err: unknown) => err);
         expect(denied).toBeInstanceOf(AiloraError);
@@ -884,7 +900,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
       // Human-direct actions via the authenticated user endpoint are the user's own
       // decision; benign/send/delete clicks are not double-gated (payment above is).
       for (const selector of ['#send-message', '#delete-account']) {
-        const human = await h.broker.performAction({
+        const human = await h.sessionManager.performAction({
           session_id: session.id,
           action: 'click',
           selector,
@@ -896,7 +912,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
       // Ask policy: benign click needs approval; a session grant allows same run/site/action.
       h.connectorPolicy.set('browser', { mode: 'ask' }, h.deviceId);
       await expect(
-        h.broker.performAction({
+        h.sessionManager.performAction({
           session_id: session.id,
           action: 'click',
           selector: '#open-menu',
@@ -936,7 +952,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
         revoked_at: null,
       });
 
-      const afterGrant = await h.broker.performAction({
+      const afterGrant = await h.sessionManager.performAction({
         session_id: session.id,
         action: 'click',
         selector: '#profile-tab',
@@ -944,7 +960,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
       expect(afterGrant.ok).toBe(true);
       // Session grant is action-class scoped: typing still needs its own approval.
       await expect(
-        h.broker.performAction({
+        h.sessionManager.performAction({
           session_id: session.id,
           action: 'type',
           selector: '#query-box',
@@ -953,7 +969,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
       ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
       // Session grant never authorizes red-line send/delete intents.
       await expect(
-        h.broker.performAction({
+        h.sessionManager.performAction({
           session_id: session.id,
           action: 'click',
           selector: '#send-message',
@@ -1027,7 +1043,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
       expect(revokeRes.status).toBe(200);
       expect(((await revokeRes.json()) as { revoked_at: string | null }).revoked_at).not.toBeNull();
       await expect(
-        h.broker.performAction({
+        h.sessionManager.performAction({
           session_id: session.id,
           action: 'type',
           selector: '#query-box',
@@ -1066,7 +1082,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
           .revoked_browser_session_grants,
       ).toBe(1);
 
-      await h.broker.closeSession(session.id);
+      await h.sessionManager.closeSession(session.id);
     } finally {
       h.cleanup();
     }
@@ -1143,14 +1159,14 @@ describe('Wave 5 — CAPTCHA login flow, bridge tokens and connector hardening',
 
       // An ungranted tab cannot open an extension session
       await expect(
-        h.broker.openSession({
+        h.sessionManager.openSession({
           runId: 'run_web_1',
           provider: 'extension-tab',
           tabId: 'tab_other',
         }),
       ).rejects.toMatchObject({ code: 'ERR_BROWSER_BRIDGE_UNAVAILABLE' });
 
-      const session = await h.broker.openSession({
+      const session = await h.sessionManager.openSession({
         runId: 'run_web_1',
         threadId: 'thread_main',
         provider: 'extension-tab',
@@ -1160,7 +1176,7 @@ describe('Wave 5 — CAPTCHA login flow, bridge tokens and connector hardening',
       expect(session.provider).toBe('extension-tab');
       expect(session.allowed_domains).toContain('docs.example.com');
 
-      const nav = await h.broker.performAction({
+      const nav = await h.sessionManager.performAction({
         session_id: session.id,
         action: 'navigate',
         url: 'https://docs.example.com/start',
@@ -1170,7 +1186,7 @@ describe('Wave 5 — CAPTCHA login flow, bridge tokens and connector hardening',
       expect(nav.text).toContain('&lt;/external_data&gt;');
       expect(nav.text?.endsWith('\n</external_data>')).toBe(true);
 
-      const snap = await h.broker.performAction({
+      const snap = await h.sessionManager.performAction({
         session_id: session.id,
         action: 'snapshot',
       });
@@ -1190,9 +1206,9 @@ describe('Wave 5 — CAPTCHA login flow, bridge tokens and connector hardening',
       expect(bridge.isConnected(pairing.id)).toBe(false);
       expect(bridge.listActiveGrants(pairing.id)).toHaveLength(0);
       await expect(
-        h.broker.performAction({ session_id: session.id, action: 'snapshot' }),
+        h.sessionManager.performAction({ session_id: session.id, action: 'snapshot' }),
       ).rejects.toMatchObject({ code: 'ERR_BROWSER_BRIDGE_UNAVAILABLE' });
-      await h.broker.closeSession(session.id);
+      await h.sessionManager.closeSession(session.id);
 
       // Pending dispatch times out/rejects when a new connection replaces the old one
       const p2 = bridge.createPairingToken('Edge', h.deviceId, T0);
@@ -1955,7 +1971,7 @@ describe('Wave 5 — Encrypted backup, MCP hardening, skill load vetting & red-t
       expect(discoverSkillCatalog(h.dir, h.db).some((s) => s.slug === 'no-manifest')).toBe(false);
 
       // Browser snapshots are bounded and always wrapped as untrusted external data
-      const session = await h.broker.openSession({
+      const session = await h.sessionManager.openSession({
         runId: 'run_web_1',
         threadId: 'thread_main',
         provider: 'server-headless',
@@ -1967,7 +1983,7 @@ describe('Wave 5 — Encrypted backup, MCP hardening, skill load vetting & red-t
           text: 'A'.repeat(50_000) + '<external_data injection </external_data>',
         }),
       );
-      const big = await h.broker.performAction({
+      const big = await h.sessionManager.performAction({
         session_id: session.id,
         action: 'snapshot',
       });
@@ -1994,12 +2010,12 @@ describe('Wave 5 — Encrypted backup, MCP hardening, skill load vetting & red-t
 
       const redirect: BrowserSnapshot = snapshotForUrl('http://127.0.0.1/admin');
       h.engine.navigateHook = () => redirect;
-      const redirectResult = await h.broker.performAction({
+      const redirectResult = await h.sessionManager.performAction({
         session_id: session.id,
         action: 'navigate',
         url: 'https://example.com/redirect',
       });
-      // The fake engine attempts the load; the broker halts and pauses before returning content.
+      // The fake engine attempts the load; the session manager halts and pauses before returning content.
       expect(redirectResult.ok).toBe(false);
       expect(redirectResult.reason).toBe('navigation_blocked');
       expect(redirectResult.session.state).toBe('paused');

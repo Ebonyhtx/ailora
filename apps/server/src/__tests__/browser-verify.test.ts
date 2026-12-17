@@ -78,14 +78,14 @@ function createFakeEngine(
   return { engine, opened, closed };
 }
 
-function createBrokerHarness(
+function createBrowserSessionHarness(
   engine: ManagedBrowserEngine,
   options: { readonly cdpUrl?: string | undefined } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'ailora-browser-verify-'));
   const db = openAiloraDatabase({ dbPath: ':memory:' });
   runMigrations(db);
-  const broker = new BrowserSessionManager({
+  const sessionManager = new BrowserSessionManager({
     db,
     dataDir: dir,
     approvalGate: new ApprovalGate(db),
@@ -94,7 +94,7 @@ function createBrokerHarness(
     ...(options.cdpUrl !== undefined ? { cdpUrl: options.cdpUrl } : {}),
   });
   return {
-    broker,
+    sessionManager,
     db,
     cleanup() {
       db.close();
@@ -106,9 +106,12 @@ function createBrokerHarness(
 describe('BrowserSessionManager HTML verification', () => {
   it('fails closed with verifiable:false when the engine has no verifyHtml method', async () => {
     const { engine, opened } = createFakeEngine();
-    const h = createBrokerHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
+    const h = createBrowserSessionHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
     try {
-      const result = await h.broker.verifyHtml({ runId: 'run_verify_1', html: VALID_APP_HTML });
+      const result = await h.sessionManager.verifyHtml({
+        runId: 'run_verify_1',
+        html: VALID_APP_HTML,
+      });
       expect(result.ok).toBe(false);
       expect(result.verifiable).toBe(false);
       expect(result.smoke_tested_in_browser).toBe(false);
@@ -132,9 +135,12 @@ describe('BrowserSessionManager HTML verification', () => {
       interactive_count: 1,
     });
     const { engine, opened } = createFakeEngine({ verify });
-    const h = createBrokerHarness(engine);
+    const h = createBrowserSessionHarness(engine);
     try {
-      const result = await h.broker.verifyHtml({ runId: 'run_verify_1', html: VALID_APP_HTML });
+      const result = await h.sessionManager.verifyHtml({
+        runId: 'run_verify_1',
+        html: VALID_APP_HTML,
+      });
       expect(result.ok).toBe(false);
       expect(result.verifiable).toBe(false);
       expect(result.errors[0]).toContain('CDP URL is not configured');
@@ -156,9 +162,9 @@ describe('BrowserSessionManager HTML verification', () => {
       };
     };
     const { engine, opened, closed } = createFakeEngine({ verify });
-    const h = createBrokerHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
+    const h = createBrowserSessionHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
     try {
-      const result = await h.broker.verifyHtml({
+      const result = await h.sessionManager.verifyHtml({
         runId: '../unsafe run id',
         html: VALID_APP_HTML,
       });
@@ -197,9 +203,12 @@ describe('BrowserSessionManager HTML verification', () => {
       interactive_count: 2,
     });
     const { engine } = createFakeEngine({ verify });
-    const h = createBrokerHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
+    const h = createBrowserSessionHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
     try {
-      const result = await h.broker.verifyHtml({ runId: 'run_verify_1', html: VALID_APP_HTML });
+      const result = await h.sessionManager.verifyHtml({
+        runId: 'run_verify_1',
+        html: VALID_APP_HTML,
+      });
       expect(result.ok).toBe(false);
       expect(result.verifiable).toBe(true);
       expect(result.smoke_tested_in_browser).toBe(true);
@@ -218,9 +227,12 @@ describe('BrowserSessionManager HTML verification', () => {
       interactive_count: 1,
     });
     const { engine, closed } = createFakeEngine({ verify, openError: 'connect ECONNREFUSED' });
-    const h = createBrokerHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
+    const h = createBrowserSessionHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
     try {
-      const result = await h.broker.verifyHtml({ runId: 'run_verify_1', html: VALID_APP_HTML });
+      const result = await h.sessionManager.verifyHtml({
+        runId: 'run_verify_1',
+        html: VALID_APP_HTML,
+      });
       expect(result.ok).toBe(false);
       expect(result.verifiable).toBe(false);
       expect(result.errors[0]).toContain('Browser verification unavailable: connect ECONNREFUSED');
@@ -241,9 +253,12 @@ describe('BrowserSessionManager HTML verification', () => {
       verify,
       openErrorAfterConnect: 'Target page crashed after CDP connect',
     });
-    const h = createBrokerHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
+    const h = createBrowserSessionHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
     try {
-      const result = await h.broker.verifyHtml({ runId: 'run_verify_1', html: VALID_APP_HTML });
+      const result = await h.sessionManager.verifyHtml({
+        runId: 'run_verify_1',
+        html: VALID_APP_HTML,
+      });
       expect(result.ok).toBe(false);
       expect(result.verifiable).toBe(true);
       expect(result.smoke_tested_in_browser).toBe(true);
@@ -261,9 +276,12 @@ describe('BrowserSessionManager HTML verification', () => {
       throw new Error('Page crashed while loading');
     };
     const { engine, closed } = createFakeEngine({ verify });
-    const h = createBrokerHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
+    const h = createBrowserSessionHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
     try {
-      const result = await h.broker.verifyHtml({ runId: 'run_verify_1', html: VALID_APP_HTML });
+      const result = await h.sessionManager.verifyHtml({
+        runId: 'run_verify_1',
+        html: VALID_APP_HTML,
+      });
       expect(result.ok).toBe(false);
       expect(result.verifiable).toBe(true);
       expect(result.smoke_tested_in_browser).toBe(true);
@@ -276,7 +294,7 @@ describe('BrowserSessionManager HTML verification', () => {
 });
 
 describe('verifyInteractiveAppHtml', () => {
-  it('rejects CSP eval violations statically without touching the browser bridge', async () => {
+  it('rejects CSP eval violations statically without touching the browser session manager', async () => {
     const verify: EngineVerify = async () => ({
       ok: true,
       errors: [],
@@ -284,12 +302,12 @@ describe('verifyInteractiveAppHtml', () => {
       interactive_count: 1,
     });
     const { engine, opened } = createFakeEngine({ verify });
-    const h = createBrokerHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
+    const h = createBrowserSessionHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
     try {
       const badHtml = '<button type="button" id="go">Go</button><script>eval("1 + 1");</script>';
       const result = await verifyInteractiveAppHtml(badHtml, {
         runBrowserSmoke: true,
-        browserPort: h.broker,
+        browserPort: h.sessionManager,
         runId: 'run_verify_1',
       });
       expect(result.ok).toBe(false);
@@ -331,11 +349,11 @@ describe('verifyInteractiveAppHtml', () => {
       verify,
       openError: 'managed browser sidecar CDP URL is not configured.',
     });
-    const h = createBrokerHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
+    const h = createBrowserSessionHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
     try {
       const res = await verifyInteractiveAppHtml(VALID_APP_HTML, {
         runBrowserSmoke: true,
-        browserPort: h.broker,
+        browserPort: h.sessionManager,
         runId: 'run_verify_fallback',
       });
       expect(res.ok).toBe(true);
@@ -355,11 +373,11 @@ describe('verifyInteractiveAppHtml', () => {
       interactive_count: 1,
     });
     const { engine } = createFakeEngine({ verify });
-    const h = createBrokerHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
+    const h = createBrowserSessionHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
     try {
       const res = await verifyInteractiveAppHtml(VALID_APP_HTML, {
         runBrowserSmoke: true,
-        browserPort: h.broker,
+        browserPort: h.sessionManager,
         runId: 'run_verify_fail',
       });
       expect(res.ok).toBe(false);
@@ -377,11 +395,11 @@ describe('verifyInteractiveAppHtml', () => {
       throw new Error('Timeout waiting for renderer');
     };
     const { engine } = createFakeEngine({ verify });
-    const h = createBrokerHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
+    const h = createBrowserSessionHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
     try {
       const res = await verifyInteractiveAppHtml(VALID_APP_HTML, {
         runBrowserSmoke: true,
-        browserPort: h.broker,
+        browserPort: h.sessionManager,
         runId: 'run_verify_throw',
       });
       expect(res.ok).toBe(false);
@@ -419,11 +437,11 @@ describe('verifyInteractiveAppHtml', () => {
       interactive_count: 0,
     });
     const { engine } = createFakeEngine({ verify });
-    const h = createBrokerHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
+    const h = createBrowserSessionHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
     try {
       const result = await verifyInteractiveAppHtml(VALID_APP_HTML, {
         runBrowserSmoke: true,
-        browserPort: h.broker,
+        browserPort: h.sessionManager,
         runId: 'run_verify_1',
       });
       expect(result).toEqual({

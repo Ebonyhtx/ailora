@@ -25,7 +25,7 @@ implementation only partially met that boundary:
 3. Worker `web_fetch` truncated the already-wrapped body (`untrustedWrappedBody.slice(0,
    max_chars)`), which could cut off the closing `</external_data>` delimiter and truncate
    inside an attacker-controlled fake tag.
-4. Browser bridge snapshots wrapped text twice (once in `snapshotFromBridgeResult`, then again
+4. Browser session snapshots wrapped text twice (once in `snapshotFromBridgeResult`, then again
    in `applySnapshot`), and the unwrapping regex could not strip the escaped form reliably.
 5. Verifier artifact wrapping maintained its own escaping regex, drifting from the external
    content helper.

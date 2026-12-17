@@ -71,7 +71,7 @@ function toolResponse(
   };
 }
 
-function createFakeBrowserBridge(
+function createFakeBrowserSessionPort(
   options: { readonly verifiable?: boolean } = {},
 ): BrowserSessionPort {
   return {
@@ -285,7 +285,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           approvalGate: h.approvalGate,
           abortSignal: new AbortController().signal,
           drainSteers: () => [],
-          browserSessionManager: createFakeBrowserBridge(),
+          browserSessionManager: createFakeBrowserSessionPort(),
         },
       );
 
@@ -546,7 +546,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
             steerQueue = [];
             return drained;
           },
-          browserSessionManager: createFakeBrowserBridge(),
+          browserSessionManager: createFakeBrowserSessionPort(),
           onSkillOutcome: (slug, ok) => skillOutcomes.push({ slug, ok }),
           deskBridge: {
             applyAvatarPack: () => ({ packId: 'default', displayName: 'Ailora' }),
@@ -637,8 +637,17 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         httpAgentEndpointUrl: 'https://agent.example.com/hook',
       });
       expect(wiredAdapters.map((a) => a.isAvailable())).toEqual([true, true, true, true]);
-      expect(new WorkerRegistry().get('codex')).toBeNull();
-      expect(() => registry.register(wiredAdapters[0]!)).toThrow(/already registered/);
+      // Exact lookup must not fall back to `builtin` even when builtin is registered.
+      const builtinOnly = new WorkerRegistry();
+      builtinOnly.register(adapter);
+      expect(builtinOnly.get('codex')).toBeNull();
+      expect(new WorkerRegistry().get('builtin')).toBeNull();
+      try {
+        registry.register(wiredAdapters[0]!);
+        expect.unreachable('duplicate adapter registration must throw');
+      } catch (err) {
+        expect((err as { code?: string }).code).toBe('ERR_VALIDATION');
+      }
 
       let capturedBody = '';
       let httpCalls = 0;
@@ -1135,7 +1144,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         approvalGate: h.approvalGate,
         abortSignal: new AbortController().signal,
         drainSteers: () => [],
-        browserSessionManager: createFakeBrowserBridge(),
+        browserSessionManager: createFakeBrowserSessionPort(),
         deskBridge: bridge,
       };
       const first = await adapter.execute(spec, ctx);
@@ -1237,7 +1246,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           approvalGate: h.approvalGate,
           abortSignal: new AbortController().signal,
           drainSteers: () => [],
-          browserSessionManager: createFakeBrowserBridge(),
+          browserSessionManager: createFakeBrowserSessionPort(),
           deskBridge: createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined),
         },
       );
@@ -1393,7 +1402,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           approvalGate: h.approvalGate,
           abortSignal: new AbortController().signal,
           drainSteers: () => [],
-          browserSessionManager: createFakeBrowserBridge(),
+          browserSessionManager: createFakeBrowserSessionPort(),
           deskBridge: createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined),
         },
       );
@@ -1470,7 +1479,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           approvalGate: h.approvalGate,
           abortSignal: new AbortController().signal,
           drainSteers: () => [],
-          browserSessionManager: createFakeBrowserBridge(),
+          browserSessionManager: createFakeBrowserSessionPort(),
           deskBridge: bridge,
         },
       );
@@ -1592,7 +1601,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           approvalGate: h.approvalGate,
           abortSignal: new AbortController().signal,
           drainSteers: () => [],
-          browserSessionManager: createFakeBrowserBridge(),
+          browserSessionManager: createFakeBrowserSessionPort(),
           deskBridge: createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined),
           onStepProgress: (s) => observedStatuses.push(s.name),
         },

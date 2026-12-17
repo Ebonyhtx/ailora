@@ -51,7 +51,8 @@ Three naming and provenance drifts survived the earlier convergence work:
   writes `docs/schemas/*.schema.json`.
 - The generated files are documentation artifacts; runtime validation remains zod-only.
   Field descriptions come from zod `.describe()`; the character avatar `kind` conditional
-  (`allOf`/`if`/`then`) mirrors the zod `.superRefine` in the generator patch.
+  (`allOf`/`if`/`then`) and MCP `auth_mode=oauth2_pkce` → required `oauth` conditional mirror
+  the zod `.superRefine` rules in the generator patches.
 - `pnpm generate:schemas` writes the files; `pnpm check:schemas` (also part of `pnpm verify`)
   builds `@ailora/protocol` and fails on drift.
 

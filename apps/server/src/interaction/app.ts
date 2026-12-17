@@ -7910,7 +7910,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
               JSON.stringify({
                 type: 'error',
                 code: 'ERR_BROWSER_BRIDGE_UNAVAILABLE',
-                message: 'Browser bridge is not attached',
+                message: 'Browser session manager is not attached',
               }),
             );
             return;
