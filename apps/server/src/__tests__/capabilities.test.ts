@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { AiloraError, type BrokerExecRequest, type BrokerExecResponse } from '@ailora/protocol';
-import { ApprovalGate } from '../approval/index.js';
+import { ApprovalGate, ConnectorPolicyStore } from '../approval/index.js';
 import {
   HostHttpConnector,
   SandboxBrokerClient,
@@ -177,10 +177,12 @@ describe('apps/server HostHttpConnector & SandboxBrokerClient', () => {
       });
       gate.decideApproval(pending.id, { decision: 'approve', decided_by_device_id: 'dev-1' });
 
+      const sandboxPolicy = new ConnectorPolicyStore(db);
       const client = new SandboxBrokerClient({
         baseUrl: 'http://sandbox-broker:9000',
         brokerSecret: 'broker_secret_value_123456',
         approvalGate: gate,
+        connectorPolicy: sandboxPolicy,
         fetchFn: async (input, init) => {
           const url = typeof input === 'string' ? input : input.toString();
           expect(new Headers(init?.headers).get('x-ailora-broker-token')).toBe(
@@ -236,6 +238,39 @@ describe('apps/server HostHttpConnector & SandboxBrokerClient', () => {
         },
       );
       expect(execRes.stdout).toBe('done');
+
+      // ADR-0053: deny policy blocks sandbox exec/job calls even with a valid approval.
+      sandboxPolicy.set('sandbox', { mode: 'deny' }, 'dev-1');
+      await expect(
+        client.execJob(
+          {
+            job_id: 'job_sbx_2',
+            run_id: 'run_sbx_1',
+            image: 'ghcr.io/ebonyhtx/ailora-sandbox:latest',
+            command: ['python3', 'parse.py'],
+            env_safe: {},
+            timeout_ms: 5000,
+            memory_mb: 256,
+            cpus: 1.0,
+            pids_limit: 64,
+            workspace_subdir: 'tasks/run_sbx_1',
+          },
+          {
+            use_case: 'run_script',
+            approval_id: pending.id,
+            risk_tier: 'medium',
+            actor: 'test:capabilities',
+          },
+        ),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_DENIED' });
+      await expect(
+        client.pollJob({
+          job_id: 'job_sbx_1',
+          run_id: 'run_sbx_1',
+          use_case: 'run_script',
+          approval_id: pending.id,
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_DENIED' });
     } finally {
       db.close();
     }

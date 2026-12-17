@@ -1151,6 +1151,43 @@ describe('ADR-0050 D4/D11 approval expiry dismissal, reissue, and HTTP routes', 
         headers,
       });
       expect(authMissingRes.status).toBe(404);
+      // Unified authorization routes inherit session auth; connector policy rejects fake modes.
+      expect((await app.request('/api/authorizations')).status).toBe(401);
+      expect(
+        (
+          await app.request(`/api/authorizations/${authGrant.id}/revoke`, {
+            method: 'POST',
+          })
+        ).status,
+      ).toBe(401);
+      const httpPolicyReject = await app.request('/api/connector-policies/http', {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ mode: 'allow' }),
+      });
+      expect(httpPolicyReject.status).toBe(400);
+      const httpPolicyBody = (await httpPolicyReject.json()) as {
+        error?: { code?: string };
+      };
+      expect(httpPolicyBody.error?.code).toBe('ERR_VALIDATION');
+      expect(
+        (
+          await app.request('/api/connector-policies/mcp:srv1', {
+            method: 'PUT',
+            headers,
+            body: JSON.stringify({ mode: 'ask' }),
+          })
+        ).status,
+      ).toBe(400);
+      expect(
+        (
+          await app.request('/api/connector-policies/browser', {
+            method: 'PUT',
+            headers,
+            body: JSON.stringify({ mode: 'allow' }),
+          })
+        ).status,
+      ).toBe(200);
 
       // Invalid strict decision body is rejected.
       insertRun(h.db, 'run_http_bad');

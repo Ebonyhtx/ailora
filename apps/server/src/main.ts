@@ -339,6 +339,7 @@ export function startAiloraServer(
           brokerSecret: config.brokerSecret,
           approvalGate,
           preapprovalStore,
+          connectorPolicy,
         })
       : null;
   const mcpManager = new McpRuntimeManager({
@@ -347,6 +348,7 @@ export function startAiloraServer(
     vault,
     approvalGate,
     preapprovalStore,
+    connectorPolicy,
     allowPrivateHosts: config.allowPrivateEgressHosts,
     ...(sandboxClient ? { sandboxClient } : {}),
   });

@@ -35,13 +35,19 @@ import {
   type BrokerJobWriteResponse,
   type RiskTier,
 } from '@ailora/protocol';
-import { ActionAuthorizer, type ApprovalGate, type PreapprovalStore } from '../approval/index.js';
+import {
+  ActionAuthorizer,
+  type ApprovalGate,
+  type ConnectorPolicyStore,
+  type PreapprovalStore,
+} from '../approval/index.js';
 
 export interface SandboxBrokerClientOptions {
   readonly baseUrl: string;
   readonly brokerSecret: string;
   readonly approvalGate?: ApprovalGate | undefined;
   readonly preapprovalStore?: PreapprovalStore | undefined;
+  readonly connectorPolicy?: ConnectorPolicyStore | undefined;
   readonly fetchFn?: typeof fetch | undefined;
   readonly now?: (() => number) | undefined;
 }
@@ -112,6 +118,7 @@ export class SandboxBrokerClient {
     readonly actor?: string | undefined;
     readonly approval_destination?: string | undefined;
   }): SandboxAuthorizationReceipt {
+    this.options.connectorPolicy?.assertNotDenied('sandbox');
     if (!this.options.approvalGate) {
       throw new AiloraError(
         'ERR_APPROVAL_REQUIRED',
@@ -201,6 +208,7 @@ export class SandboxBrokerClient {
     receipt: SandboxAuthorizationReceipt,
     signal?: AbortSignal,
   ): Promise<BrokerExecResponse> {
+    this.options.connectorPolicy?.assertNotDenied('sandbox');
     const input = BrokerExecInputSchema.parse(rawRequest);
     if (receipt.run_id !== input.run_id || receipt.destination !== input.workspace_subdir) {
       throw new AiloraError('ERR_APPROVAL_MISMATCH', 'Sandbox receipt does not match request');
@@ -249,6 +257,7 @@ export class SandboxBrokerClient {
     receipt: SandboxAuthorizationReceipt,
     signal?: AbortSignal,
   ): Promise<BrokerJobStartResponse> {
+    this.options.connectorPolicy?.assertNotDenied('sandbox');
     const input = BrokerJobStartInputSchema.parse(rawInput);
     if (receipt.run_id !== input.run_id || receipt.destination !== input.workspace_subdir) {
       throw new AiloraError('ERR_APPROVAL_MISMATCH', 'Sandbox receipt does not match job request');
@@ -280,6 +289,7 @@ export class SandboxBrokerClient {
     },
     signal?: AbortSignal,
   ): Promise<BrokerJobPollResponse> {
+    this.options.connectorPolicy?.assertNotDenied('sandbox');
     const req = this.signControlRequest('job_poll', input);
     const raw = await this.requestJson('POST', `/v1/jobs/${req.job_id}/poll`, req, signal);
     return BrokerJobPollResponseSchema.parse(raw);
@@ -295,6 +305,7 @@ export class SandboxBrokerClient {
     },
     signal?: AbortSignal,
   ): Promise<BrokerJobWriteResponse> {
+    this.options.connectorPolicy?.assertNotDenied('sandbox');
     const req = this.signControlRequest('job_write', input);
     const raw = await this.requestJson('POST', `/v1/jobs/${req.job_id}/write`, req, signal);
     return BrokerJobWriteResponseSchema.parse(raw);
@@ -309,6 +320,7 @@ export class SandboxBrokerClient {
     },
     signal?: AbortSignal,
   ): Promise<BrokerJobKillResponse> {
+    this.options.connectorPolicy?.assertNotDenied('sandbox');
     const req = this.signControlRequest('job_kill', input);
     const raw = await this.requestJson('POST', `/v1/jobs/${req.job_id}/terminate`, req, signal);
     return BrokerJobKillResponseSchema.parse(raw);
@@ -323,6 +335,7 @@ export class SandboxBrokerClient {
     },
     signal?: AbortSignal,
   ): Promise<BrokerJobListResponse['jobs']> {
+    this.options.connectorPolicy?.assertNotDenied('sandbox');
     const req = this.signControlRequest('job_list', input);
     const raw = await this.requestJson('POST', '/v1/jobs/list', req, signal);
     return BrokerJobListResponseSchema.parse(raw).jobs;

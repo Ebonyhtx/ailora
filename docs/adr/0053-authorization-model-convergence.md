@@ -26,6 +26,9 @@ a switch that did nothing. There was no single read/revoke contract for authoriz
   `deny` switch. `PUT /api/connector-policies/:connector` rejects `allow`/`ask` for them with
   `ERR_VALIDATION` (`supported_modes: ['deny']`); legacy stored `allow`/`ask` rows read back as
   the default action-gated mode `ask`, so API/catalog output never reports a fictional `allow`.
+  `deny` is enforced at runtime for HTTP/GitHub (host HTTP connector), MCP tool calls
+  (`McpRuntimeManager.callTool`, before approval/read-only handling) and sandbox exec/job
+  calls (`SandboxBrokerClient`), in addition to browser's tri-state gate.
 - The capability catalog documents this distinction for HTTP, BrowserBroker and MCP. Public
   HTTP reads, mutating/credentialed calls, approvals and red lines keep their existing gates.
 

@@ -1790,10 +1790,12 @@ describe('Wave 5 — Encrypted backup, MCP hardening, skill load vetting & red-t
         },
       };
 
+      const mcpPolicy = new ConnectorPolicyStore(db);
       const manager = new McpRuntimeManager({
         db,
         vault,
         approvalGate: gate,
+        connectorPolicy: mcpPolicy,
         sandboxClient: sandboxRunner,
         transportFetch,
         dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
@@ -1886,6 +1888,18 @@ describe('Wave 5 — Encrypted backup, MCP hardening, skill load vetting & red-t
         approvalId: approval.id,
       });
       expect(called).toEqual({ content: [{ type: 'text', text: 'ok' }] });
+
+      // ADR-0053: a deny connector policy blocks MCP tool calls before approval/read-only bypass.
+      mcpPolicy.set('mcp:mcp_stdio', { mode: 'deny' }, 'dev_mcp');
+      await expect(
+        manager.callTool({
+          serverId: 'mcp_stdio',
+          toolName: 'echo',
+          arguments: { text: 'hi' },
+          runId: 'run_mcp_1',
+          approvalId: approval.id,
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_DENIED' });
 
       // Tampering with the pinned manifest digest blocks inspect/OAuth/call
       withImmediateTx(db, () => {

@@ -10,7 +10,12 @@ import {
   type InterruptSpec,
   type McpOAuthStartResponse,
 } from '@ailora/protocol';
-import { ActionAuthorizer, type ApprovalGate, type PreapprovalStore } from '../approval/index.js';
+import {
+  ActionAuthorizer,
+  type ApprovalGate,
+  type ConnectorPolicyStore,
+  type PreapprovalStore,
+} from '../approval/index.js';
 import { prepareSandboxWorkspaceDir } from '../config/workspace-fs.js';
 import {
   fetchWithSsrfGuard,
@@ -64,6 +69,7 @@ export interface McpRuntimeManagerOptions {
   readonly vault: SealedVault;
   readonly approvalGate: ApprovalGate;
   readonly preapprovalStore?: PreapprovalStore | undefined;
+  readonly connectorPolicy?: ConnectorPolicyStore | undefined;
   readonly allowPrivateHosts?: readonly string[] | undefined;
   readonly sandboxClient?: McpSandboxRunner | undefined;
   readonly transportFetch?: TransportFetchFn | undefined;
@@ -700,6 +706,7 @@ export class McpRuntimeManager {
     if (!entry.enabled) {
       throw new AiloraError('ERR_APPROVAL_DENIED', `MCP server "${entry.name}" is disabled`);
     }
+    this.options.connectorPolicy?.assertNotDenied(`mcp:${entry.id}`);
 
     const consumeToolApproval = (annotations?: McpToolAnnotations): void => {
       const policy = computeEffectiveMcpToolRisk(entry, input.toolName, annotations);

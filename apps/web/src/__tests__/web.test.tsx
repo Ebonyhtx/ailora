@@ -1753,7 +1753,9 @@ describe('Ailora v9.0 Web App', () => {
     // capability grant and a routine pre-approval appears as two typed rows.
     expect(screen.getAllByText(/读取网页 · example\.com/)).toHaveLength(2);
     expect(screen.getAllByText(/读取网页 · docs\.example/)).toHaveLength(1);
-    expect(screen.getByText(/定时任务授权 · 已用 1\/200 次 · 剩余 199 次/)).toBeTruthy();
+    expect(
+      screen.getByText(/定时任务授权 · 已用 1\/200 次 · 剩余 199 次 · 到期 \d+\/\d+ \d{2}:\d{2}/),
+    ).toBeTruthy();
     expect(screen.getByText(/范围预授权 · 不限次数/)).toBeTruthy();
     expect(screen.getByText(/浏览器会话授权 · 点击/)).toBeTruthy();
     expect(screen.queryByText(/运行任务命令/)).toBeNull();

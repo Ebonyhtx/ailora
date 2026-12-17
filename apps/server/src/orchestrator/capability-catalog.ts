@@ -181,6 +181,7 @@ function baseEntries(db: DatabaseSync, policyStore: PolicyStore): CatalogEntry[]
         '# Sandbox connector',
         '',
         'All untrusted compute runs in the broker hard-isolated container with a pinned image allowlist.',
+        '- Connector policy for sandbox supports only `deny` (blocks exec, job start, and job control calls); `allow`/`ask` are not supported and read back as the default action-gated mode.',
         '- Every exec/job call is authorized by `ActionAuthorizer` in core and carries a short-lived HMAC approval token verified by sandbox-broker.',
         '- Persistent jobs: `shell_job_start`, `shell_job_poll`, `shell_job_write`, `shell_job_kill`, `shell_job_list` (metadata persisted in `sandbox_jobs`).',
         '- Project checks: `package_install` (only when broker package profile and cache are configured), `run_tests`, `run_build`, plus declared package.json checks.',

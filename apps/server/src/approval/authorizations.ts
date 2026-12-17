@@ -9,9 +9,6 @@ import {
 import { AiloraError } from '@ailora/protocol';
 import { BrowserSessionGrantStore, PreapprovalStore } from './preapproval.js';
 
-const PAYMENT_PREAPPROVAL_RE =
-  /(?:payment|pay_|purchase|transfer_funds|charge_card|create_order|checkout|billing|subscribe|cancel_subscription)/i;
-
 function isOwnWorkspaceScope(connector: string, destination: string): boolean {
   return connector.trim().toLowerCase() === 'sandbox' && destination.trim().startsWith('tasks/');
 }
@@ -94,7 +91,7 @@ export function listActiveAuthorizations(
   for (const row of preapprovalRows) {
     if (isOwnWorkspaceScope(row.connector, row.destination)) continue;
     if (row.merchant != null || row.max_amount_usd != null) continue;
-    if (PAYMENT_PREAPPROVAL_RE.test(row.use_case)) continue;
+    if (PreapprovalStore.isPaymentUseCase(row.use_case)) continue;
     const expiresMs = Date.parse(row.expires_at);
     if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) continue;
     const maxActions = row.max_actions ?? null;
