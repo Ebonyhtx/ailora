@@ -346,7 +346,7 @@ Ailora 的界面是 **「素笺案头 · 开卷双翼」**：安静、克制、�
 
 1. `pnpm build && pnpm typecheck && pnpm lint && pnpm test`
 2. `node scripts/check-public-repo.mjs && node scripts/check-adr-index.mjs && node scripts/check-boundaries.mjs && node scripts/check-foundation.mjs`
-3. `node scripts/e2e-live.mjs --mode=smoke`：13/13（S01–S13）且 Console/Page error 为 0。
+3. `node scripts/e2e-live.mjs --mode=smoke`：S01–S13 执行完成（live-only 场景诚实标 skipped，不混入 passed）且 Console/Page error 为 0。
 4. **新增视觉矩阵截图并亲眼看**：至少覆盖 `cotton-paper` 与 `midnight-study` × `1360×860` 与 `390×844` ×（案头、设置六页、模型编辑弹窗、翻找、收藏、关注、交付组、足迹/请示详情）；有数据的用量图表截图一次；字号五档中的 `small` 与 `xlarge` 抽查。
 5. 独立子代理复查 diff（按 AGENTS 硬规则），有 BLOCK 必须修复后复审至 ACCEPT。
 

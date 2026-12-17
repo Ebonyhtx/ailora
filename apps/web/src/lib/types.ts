@@ -62,6 +62,7 @@ export interface EphemeralSlipPayload {
   readonly routine_id?: string | null | undefined;
   readonly allow_remember?: boolean | undefined;
   readonly allow_scope_grant?: boolean | undefined;
+  readonly allow_browser_session?: boolean | undefined;
   readonly use_case?: string | undefined;
   readonly cron_expr?: string | undefined;
   readonly routine_kind?: string | undefined;
@@ -255,6 +256,8 @@ export interface CapabilityGrantItem {
   readonly id: string;
   readonly connector: string;
   readonly destination: string;
+  readonly destination_label_zh?: string | undefined;
+  readonly destination_label_en?: string | undefined;
   readonly use_case: string;
   readonly source_approval_id: string | null;
   readonly granted_by_device_id: string | null;
@@ -540,6 +543,8 @@ export interface RequestDetailPayload {
     readonly id: string;
     readonly connector: string;
     readonly destination: string;
+    readonly destination_label_zh?: string | undefined;
+    readonly destination_label_en?: string | undefined;
     readonly use_case: string;
     readonly impact_summary: string;
     readonly script_preview: string | null;

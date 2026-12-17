@@ -13,3 +13,4 @@ export * from './browser.js';
 export * from './hardening.js';
 export * from './tool-registry.js';
 export * from './compat.js';
+export * from './untrusted-content.js';

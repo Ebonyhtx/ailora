@@ -72,6 +72,7 @@ export class ActionAuthorizer {
         destination: request.destination,
         use_case: request.use_case,
         run_id: request.run_id,
+        risk_tier: riskTier,
         actor,
         ...(request.nowMs !== undefined ? { nowMs: request.nowMs } : {}),
       });
@@ -83,6 +84,7 @@ export class ActionAuthorizer {
       destination: request.destination,
       use_case: request.use_case,
       run_id: request.run_id,
+      risk_tier: riskTier,
       ...(request.nowMs !== undefined ? { nowMs: request.nowMs } : {}),
     });
     if (existing) {
@@ -91,6 +93,7 @@ export class ActionAuthorizer {
         destination: request.destination,
         use_case: request.use_case,
         run_id: request.run_id,
+        risk_tier: riskTier,
         actor,
         ...(request.nowMs !== undefined ? { nowMs: request.nowMs } : {}),
       });
@@ -113,6 +116,7 @@ export class ActionAuthorizer {
 
     if (
       this.options.preapprovalStore &&
+      riskTier !== 'high' &&
       request.routine_id &&
       (request.permission_mode ?? 'auto') === 'auto'
     ) {

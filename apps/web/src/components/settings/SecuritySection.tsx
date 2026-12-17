@@ -117,20 +117,25 @@ function maskAccount(value: string): string {
 }
 
 function describeCapability(
-  connector: string,
-  destination: string,
-  useCase: string,
+  row: Pick<CapabilityGrantItem, 'connector' | 'destination' | 'use_case'> & {
+    destination_label_zh?: string | undefined;
+    destination_label_en?: string | undefined;
+  },
   isEn: boolean,
 ): string {
-  const byUseCase = USE_CASE_LABELS[useCase];
-  const byConnector = CONNECTOR_LABELS[connector.toLowerCase()];
+  const byUseCase = USE_CASE_LABELS[row.use_case];
+  const byConnector = CONNECTOR_LABELS[row.connector.toLowerCase()];
   const label =
     byUseCase?.[isEn ? 'en' : 'zh'] ??
     byConnector?.[isEn ? 'en' : 'zh'] ??
     (isEn ? 'External action' : '外部操作');
-  const dest = destination.trim();
-  if (!dest || dest === connector || /^tasks\//.test(dest)) return label;
-  return `${label} · ${dest}`;
+  const dest = row.destination.trim();
+  if (!dest || dest === row.connector || /^tasks\//.test(dest)) return label;
+  const readable =
+    row.use_case === 'worker_package_install'
+      ? ((isEn ? row.destination_label_en : row.destination_label_zh) ?? dest)
+      : dest;
+  return `${label} · ${readable}`;
 }
 
 export function SecuritySection({
@@ -211,6 +216,8 @@ export function SecuritySection({
       key: string;
       connector: string;
       destination: string;
+      destination_label_zh?: string | undefined;
+      destination_label_en?: string | undefined;
       use_case: string;
       grantIds: string[];
       preapprovalIds: string[];
@@ -228,6 +235,8 @@ export function SecuritySection({
         key,
         connector: grant.connector,
         destination: grant.destination,
+        destination_label_zh: grant.destination_label_zh,
+        destination_label_en: grant.destination_label_en,
         use_case: grant.use_case,
         grantIds: [grant.id],
         preapprovalIds: [],
@@ -413,7 +422,7 @@ export function SecuritySection({
             {capabilityRows.map((row) => (
               <li key={row.key} className="settings-list-row">
                 <span className="settings-list-label">
-                  {describeCapability(row.connector, row.destination, row.use_case, isEn)}
+                  {describeCapability(row, isEn)}
                   {row.routinePreapprovalIds.length > 0 ? (
                     <span className="settings-row-desc" style={{ display: 'block' }}>
                       {isEn

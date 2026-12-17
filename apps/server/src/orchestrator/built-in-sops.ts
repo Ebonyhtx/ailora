@@ -7,6 +7,7 @@ import {
   BoardManifestSchema,
   DEFAULT_SANDBOX_IMAGE,
   MAX_BOARD_HTML_BYTES,
+  formatApprovalDestinationLabel,
   SopSpecSchema,
   WORKER_HEARTBEAT_INTERVAL_MS,
   type BrowserToolBridge,
@@ -239,6 +240,14 @@ export interface BuiltInRunWorkerOptions {
     ((input: Parameters<WorkerDeskBridge['emitApprovalCard']>[0]) => void) | undefined;
   /** Runtime-driven five-state progress events (ADR-0041 §10; fixed state keys only). */
   readonly onProgress?: RuntimeProgressCallback | undefined;
+}
+
+/**
+ * Keeps the raw package identity on the approval row for grants, while showing a readable
+ * dependency-set label on the user-facing approval card instead of `package:...@digest`.
+ */
+export function formatApprovalCardDestination(useCase: string, destination: string): string {
+  return formatApprovalDestinationLabel(useCase, destination, 'zh');
 }
 
 export function createSqliteFallbackDeskBridge(
@@ -553,6 +562,7 @@ export function createSqliteFallbackDeskBridge(
         ...(input.routineId ? { routine_id: input.routineId } : {}),
         ...(input.allowRemember ? { allow_remember: true } : {}),
         ...(input.allowScopeGrant ? { allow_scope_grant: true } : {}),
+        ...(input.allowBrowserSession ? { allow_browser_session: true } : {}),
         ...(input.useCase ? { use_case: input.useCase } : {}),
       };
       withImmediateTx(db, () => {
@@ -1497,6 +1507,7 @@ export class BuiltInRunWorker {
         const routineId =
           typeof taskMeta['routine_id'] === 'string' ? taskMeta['routine_id'] : undefined;
         const routineBoundApproval = Boolean(routineId);
+        const cardDestination = formatApprovalCardDestination(req.use_case, req.destination);
         const approvalCardInput: Parameters<WorkerDeskBridge['emitApprovalCard']>[0] = {
           threadId: run.thread_id,
           runId: run.id,
@@ -1505,14 +1516,14 @@ export class BuiltInRunWorker {
           title: req.impact_summary,
           prompt: req.impact_summary,
           connector: req.connector,
-          destination: req.destination,
+          destination: cardDestination,
           riskTier: req.risk_tier,
           expiresAt: created.expires_at,
           ...(routineId ? { routineId } : {}),
           allowRemember:
             routineBoundApproval &&
             req.risk_tier !== 'high' &&
-            PreapprovalStore.isGrantableCapabilityUseCase(req.use_case),
+            PreapprovalStore.isRoutineGrantableUseCase(req.use_case),
           allowScopeGrant:
             !routineBoundApproval &&
             req.risk_tier !== 'high' &&
@@ -1524,6 +1535,11 @@ export class BuiltInRunWorker {
               run_id: run.id,
               risk_tier: req.risk_tier,
             }),
+          allowBrowserSession:
+            !routineBoundApproval &&
+            req.connector.trim().toLowerCase() === 'browser' &&
+            req.risk_tier !== 'high' &&
+            PreapprovalStore.isBrowserSessionGrantableUseCase(req.use_case),
           useCase: req.use_case,
         };
         persistApprovalBlockedHandoff(this.db, activeRun);

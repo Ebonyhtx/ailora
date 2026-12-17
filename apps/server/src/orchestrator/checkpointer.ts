@@ -176,7 +176,7 @@ export class RunStore {
             : {}),
         ...(brief.artifact_kind !== undefined ? { artifact_kind: brief.artifact_kind } : {}),
         ...(brief.artifact_kinds !== undefined ? { artifact_kinds: brief.artifact_kinds } : {}),
-        acceptance_criteria: cmd.acceptance_criteria,
+        acceptance_criteria: safeAcceptanceCriteria,
         ...(brief.check_criteria !== undefined ? { check_criteria: brief.check_criteria } : {}),
         ...(brief.external_commitment !== undefined
           ? { external_commitment: brief.external_commitment }

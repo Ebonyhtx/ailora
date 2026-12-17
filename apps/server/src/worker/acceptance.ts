@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_SANDBOX_IMAGE } from '@ailora/protocol';
 import type { SandboxBrokerClient, SandboxAuthorizationReceipt } from '../capabilities/index.js';
@@ -105,6 +105,116 @@ export function detectWorkspaceToolchain(workspaceAbs: string): WorkspaceToolcha
     has_test_script: false,
     has_build_script: false,
     lockfile: null,
+  };
+}
+
+export interface PackageInstallIdentity {
+  readonly destination: string;
+  readonly label: string;
+  readonly project_name: string;
+  readonly digest: string;
+}
+
+function readOptionalText(path: string): string {
+  try {
+    return existsSync(path) ? readFileSync(path, 'utf8') : '';
+  } catch {
+    return '';
+  }
+}
+
+function fileDigest(path: string): string {
+  const content = readOptionalText(path);
+  return content ? `${basename(path)}:${createHash('sha256').update(content).digest('hex')}` : '';
+}
+
+/**
+ * ADR-0046: deterministic package authorization identity. The digest covers the project
+ * manifest/dependency declarations and lockfiles, so a changed dependency set cannot reuse an
+ * earlier package-scoped grant even if the project name is unchanged.
+ */
+export function resolvePackageInstallIdentity(
+  workspaceAbs: string,
+  manager: WorkspacePackageManager,
+): PackageInstallIdentity {
+  let projectName = '';
+  let identityMaterial = '';
+  const read = (name: string): string => readOptionalText(join(workspaceAbs, name));
+  if (['npm', 'pnpm', 'yarn', 'bun'].includes(manager)) {
+    const raw = read('package.json');
+    const deps: Record<string, string> = {};
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (typeof parsed['name'] === 'string') projectName = parsed['name'];
+      for (const field of [
+        'dependencies',
+        'devDependencies',
+        'optionalDependencies',
+        'peerDependencies',
+      ] as const) {
+        const block = parsed[field];
+        if (block && typeof block === 'object' && !Array.isArray(block)) {
+          for (const [key, value] of Object.entries(block as Record<string, unknown>).sort(
+            ([a], [b]) => a.localeCompare(b),
+          )) {
+            deps[`${field}:${key}`] = String(value);
+          }
+        }
+      }
+    } catch {
+      // Invalid/absent package.json still gets a deterministic identity.
+    }
+    const lockDigests = [
+      'pnpm-lock.yaml',
+      'yarn.lock',
+      'bun.lockb',
+      'bun.lock',
+      'package-lock.json',
+    ]
+      .map((name) => fileDigest(join(workspaceAbs, name)))
+      .filter(Boolean)
+      .sort()
+      .join('|');
+    identityMaterial = JSON.stringify({ manager, projectName, deps, lockDigests });
+  } else if (manager === 'pip' || manager === 'uv') {
+    const pyproject = read('pyproject.toml');
+    const nameMatch = /^\s*name\s*=\s*["']([^"']+)["']/m.exec(pyproject);
+    if (nameMatch?.[1]) projectName = nameMatch[1];
+    identityMaterial = ['pyproject.toml', 'requirements.txt', 'uv.lock']
+      .map((name) => fileDigest(join(workspaceAbs, name)))
+      .filter(Boolean)
+      .join('|');
+  } else if (manager === 'cargo') {
+    const cargo = read('Cargo.toml');
+    const nameMatch = /^\s*name\s*=\s*["']([^"']+)["']/m.exec(cargo);
+    if (nameMatch?.[1]) projectName = nameMatch[1];
+    identityMaterial = ['Cargo.toml', 'Cargo.lock']
+      .map((name) => fileDigest(join(workspaceAbs, name)))
+      .filter(Boolean)
+      .join('|');
+  } else {
+    const goMod = read('go.mod');
+    const moduleMatch = /^\s*module\s+(\S+)/m.exec(goMod);
+    if (moduleMatch?.[1]) projectName = moduleMatch[1];
+    identityMaterial = ['go.mod', 'go.sum']
+      .map((name) => fileDigest(join(workspaceAbs, name)))
+      .filter(Boolean)
+      .join('|');
+  }
+  const digest = createHash('sha256')
+    .update(identityMaterial || `${manager}:${projectName || basename(workspaceAbs)}`)
+    .digest('hex')
+    .slice(0, 16);
+  const safeName =
+    (projectName || basename(workspaceAbs) || 'workspace')
+      .replace(/[^A-Za-z0-9._-]/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48) || 'workspace';
+  return {
+    destination: `package:${manager}:${safeName}@${digest}`,
+    label: `${manager} · ${safeName}（依赖 ${digest.slice(0, 8)}）`,
+    project_name: safeName,
+    digest,
   };
 }
 

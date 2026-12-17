@@ -2011,6 +2011,7 @@ export function App() {
       options?: {
         readonly rememberForRoutine?: boolean | undefined;
         readonly rememberScope?: boolean | undefined;
+        readonly rememberBrowserSession?: boolean | undefined;
       },
     ) => {
       setMessages((prev) => prev.filter((m) => m.id !== messageId));
@@ -2021,6 +2022,7 @@ export function App() {
           scope,
           ...(options?.rememberForRoutine ? { remember_for_routine: true } : {}),
           ...(options?.rememberScope ? { remember_scope: true } : {}),
+          ...(options?.rememberBrowserSession ? { remember_browser_session: true } : {}),
         });
         const [reqRes, runRes, preRes, grantRes] = await Promise.all([
           ailoraApi.listRequests(),

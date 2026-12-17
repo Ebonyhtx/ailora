@@ -5,14 +5,16 @@ import { join } from 'node:path';
 import { MockLanguageModelV4 } from 'ai/test';
 import { describe, expect, it } from 'vitest';
 import {
+  AiloraError,
   buildBrokerExecApprovalPayload,
   getToolDefinition,
   toolsForProfileNames,
   type BrokerExecRequest,
   type BrowserToolBridge,
 } from '@ailora/protocol';
-import { ApprovalGate, ConnectorPolicyStore } from '../approval/index.js';
+import { ApprovalGate, ConnectorPolicyStore, PreapprovalStore } from '../approval/index.js';
 import { SandboxBrokerClient } from '../capabilities/index.js';
+import { formatApprovalCardDestination } from '../orchestrator/built-in-sops.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import { ModelGateway } from '../llm/index.js';
 import {
@@ -25,6 +27,7 @@ import {
   CORE_WORKER_TOOL_CONTRACTS,
   ExternalCliWorkerAdapter,
   createBuiltinWorkerTools,
+  resolvePackageInstallIdentity,
   type WorkerApprovalRequest,
   type WorkerTaskSpec,
 } from '../worker/index.js';
@@ -209,6 +212,7 @@ function createSandboxRig(
     baseUrl: 'http://sandbox-broker:9000',
     brokerSecret: BROKER_SECRET,
     approvalGate: h.approvalGate,
+    preapprovalStore: new PreapprovalStore(h.db),
     fetchFn: async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
       const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
@@ -495,20 +499,131 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       expect(buildRes['needs_approval']).toBeUndefined();
       expect(String(buildRes['command'])).toContain('pnpm run --silent build');
 
-      const installTools = makeWorkerTools(h, runId, { sandboxClient: rig.client });
+      // ADR-0046: package install is no longer own-workspace default-allow; it suspends with
+      // a package-scoped approval request, then executes after out-of-band approval.
+      const execCountBeforeInstall = rig.execRequests.length;
+      const approvalRequests: WorkerApprovalRequest[] = [];
+      const installTools = makeWorkerTools(h, runId, {
+        sandboxClient: rig.client,
+        onApprovalRequired: (req: WorkerApprovalRequest) => approvalRequests.push(req),
+      });
       const installRes = await exec(installTools.tools.package_install!, { timeout_sec: 30 });
-      expect(installRes['ok']).toBe(true);
-      expect(installRes['needs_approval']).toBeUndefined();
+      expect(installRes['ok']).toBe(false);
+      expect(installRes['needs_approval']).toBe(true);
+      expect(rig.execRequests).toHaveLength(execCountBeforeInstall);
+      expect(approvalRequests).toHaveLength(1);
+      const pkgReq = approvalRequests[0]!;
+      expect(pkgReq.use_case).toBe('worker_package_install');
+      expect(pkgReq.destination).toMatch(/^package:pnpm:audit-app@[0-9a-f]{16}$/);
+      expect(formatApprovalCardDestination(pkgReq.use_case, pkgReq.destination)).toMatch(
+        /^audit-app · pnpm（依赖集 [0-9a-f]{8}）$/,
+      );
+      expect(formatApprovalCardDestination('worker_web_fetch', 'example.com')).toBe('example.com');
+      const pkgPending = h.approvalGate.createPendingApproval({
+        runId,
+        cardMessageId: 'msg_pkg_install',
+        connector: pkgReq.connector,
+        destination: pkgReq.destination,
+        useCase: pkgReq.use_case,
+        impactSummary: pkgReq.impact_summary,
+        scope: 'once',
+        riskTier: pkgReq.risk_tier,
+      });
+      h.approvalGate.decideApproval(pkgPending.id, {
+        decision: 'approve',
+        decided_by_device_id: 'dev-1',
+      });
+      const resumedInstallTools = makeWorkerTools(h, runId, { sandboxClient: rig.client });
+      const installed = await exec(resumedInstallTools.tools.package_install!, {
+        timeout_sec: 30,
+        approval_id: pkgPending.id,
+      });
+      expect(installed['ok']).toBe(true);
+      expect(installed['needs_approval']).toBeUndefined();
       const installReq = rig.execRequests.at(-1)!;
       expect(installReq.use_case).toBe('worker_package_install');
       expect(installReq.network_profile).toBe('package');
       expect(installReq.package_cache).toBe(true);
       expect(installReq.env_safe['NPM_CONFIG_CACHE']).toBe('/cache/npm');
+      expect(installReq.approval_id).toBe(pkgPending.id);
       expect(verifyExecToken(installReq)).toBe(true);
       const approvals = h.db.prepare('SELECT COUNT(*) AS cnt FROM approvals').get() as {
         cnt: number;
       };
-      expect(approvals.cnt).toBe(0);
+      expect(approvals.cnt).toBe(1);
+
+      // ADR-0046: a package-scoped remembered grant covers the same package identity in a
+      // fresh run without another approval card, but not a changed dependency manifest.
+      const store = new PreapprovalStore(h.db);
+      const run2 = h.spawnRun({ title: 'Package Grant Run' });
+      const workspace2 = join(h.dir, `tasks/${run2}`);
+      mkdirSync(workspace2, { recursive: true });
+      const manifest = JSON.stringify({
+        name: 'audit-app',
+        packageManager: 'pnpm@9.0.0',
+        scripts: { test: 'node test.js', build: 'node build.js' },
+      });
+      writeFileSync(join(workspace2, 'package.json'), manifest, 'utf8');
+      const identity = resolvePackageInstallIdentity(workspace2, 'pnpm');
+      expect(identity.destination).toBe(pkgReq.destination);
+      expect(() =>
+        store.createCapabilityGrant({
+          connector: 'sandbox',
+          destination: '*.example.com',
+          use_case: 'worker_package_install',
+          actorDeviceId: 'dev-1',
+        }),
+      ).toThrowError(AiloraError);
+      expect(() =>
+        store.createCapabilityGrant({
+          connector: 'sandbox',
+          destination: 'package:pnpm:audit-app@not-a-digest',
+          use_case: 'worker_package_install',
+          actorDeviceId: 'dev-1',
+        }),
+      ).toThrowError(AiloraError);
+      expect(() =>
+        store.createCapabilityGrant({
+          connector: 'http',
+          destination: identity.destination,
+          use_case: 'worker_package_install',
+          actorDeviceId: 'dev-1',
+        }),
+      ).toThrowError(AiloraError);
+      store.createCapabilityGrant({
+        connector: 'sandbox',
+        destination: identity.destination,
+        use_case: 'worker_package_install',
+        actorDeviceId: 'dev-1',
+      });
+      const grantTools = makeWorkerTools(h, run2, {
+        sandboxClient: rig.client,
+        preapprovalStore: store,
+      });
+      const grantRes = await exec(grantTools.tools.package_install!, { timeout_sec: 30 });
+      expect(grantRes['ok']).toBe(true);
+      expect(rig.execRequests.at(-1)?.approval_id).toMatch(/^cap:/);
+
+      const run3 = h.spawnRun({ title: 'Changed Package Run' });
+      const workspace3 = join(h.dir, `tasks/${run3}`);
+      mkdirSync(workspace3, { recursive: true });
+      writeFileSync(
+        join(workspace3, 'package.json'),
+        JSON.stringify({
+          name: 'audit-app',
+          packageManager: 'pnpm@9.0.0',
+          dependencies: { leftpad: '2.0.0' },
+          scripts: { test: 'node test.js', build: 'node build.js' },
+        }),
+        'utf8',
+      );
+      const changedTools = makeWorkerTools(h, run3, {
+        sandboxClient: rig.client,
+        preapprovalStore: store,
+      });
+      const changedRes = await exec(changedTools.tools.package_install!, { timeout_sec: 30 });
+      expect(changedRes['ok']).toBe(false);
+      expect(changedRes['needs_approval']).toBe(true);
     } finally {
       h.cleanup();
     }

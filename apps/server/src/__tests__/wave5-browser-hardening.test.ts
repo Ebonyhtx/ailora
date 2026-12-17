@@ -647,6 +647,15 @@ describe('Wave 5 — BrowserBroker sessions, takeover, policy and purchase safet
       await expect(
         h.broker.performAction({ session_id: session.id, action: 'click', selector: '#pay' }),
       ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+      // Human/UI actions still cannot bypass the payment red line.
+      await expect(
+        h.broker.performAction({
+          session_id: session.id,
+          action: 'click',
+          selector: '#pay',
+          actor: 'user',
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
 
       // Payment pre-approval over 15 minutes is rejected
       expect(() =>
@@ -768,6 +777,240 @@ describe('Wave 5 — BrowserBroker sessions, takeover, policy and purchase safet
       h.cleanup();
     }
   });
+
+  it('tiers browser approvals: allow click/type, force send/delete/payment, and honor session grants', async () => {
+    const h = createHarness();
+    try {
+      h.connectorPolicy.set('browser', { mode: 'allow' }, h.deviceId);
+      const session = await h.broker.openSession({
+        runId: 'run_web_1',
+        threadId: 'thread_main',
+        provider: 'server-headless',
+        allowedDomains: ['example.com'],
+        url: 'https://example.com/app',
+      });
+
+      // Benign click/type default-allow under connector allow policy.
+      const benignClick = await h.broker.performAction({
+        session_id: session.id,
+        action: 'click',
+        selector: '#next-page',
+      });
+      expect(benignClick.ok).toBe(true);
+      const benignType = await h.broker.performAction({
+        session_id: session.id,
+        action: 'type',
+        selector: '#query-box',
+        text: 'hello',
+      });
+      expect(benignType.ok).toBe(true);
+
+      // Send/delete intents force a fresh high-risk once approval even under allow policy.
+      for (const [selector, expectedUseCase] of [
+        ['#send-message', 'browser_send'],
+        ['#delete-account', 'browser_delete'],
+      ] as const) {
+        const denied = await h.broker
+          .performAction({ session_id: session.id, action: 'click', selector })
+          .catch((err: unknown) => err);
+        expect(denied).toBeInstanceOf(AiloraError);
+        expect((denied as AiloraError).code).toBe('ERR_APPROVAL_REQUIRED');
+        const request = (denied as AiloraError).details?.['approval_request'] as
+          { use_case?: string; risk_tier?: string; allowed_scopes?: string[] } | undefined;
+        expect(request?.use_case).toBe(expectedUseCase);
+        expect(request?.risk_tier).toBe('high');
+        expect(request?.allowed_scopes).toEqual(['once']);
+      }
+      // Human-direct actions via the authenticated user endpoint are the user's own
+      // decision; benign/send/delete clicks are not double-gated (payment above is).
+      for (const selector of ['#send-message', '#delete-account']) {
+        const human = await h.broker.performAction({
+          session_id: session.id,
+          action: 'click',
+          selector,
+          actor: 'user',
+        });
+        expect(human.ok).toBe(true);
+      }
+
+      // Ask policy: benign click needs approval; a session grant allows same run/site/action.
+      h.connectorPolicy.set('browser', { mode: 'ask' }, h.deviceId);
+      await expect(
+        h.broker.performAction({
+          session_id: session.id,
+          action: 'click',
+          selector: '#open-menu',
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+
+      const askPending = h.approvalGate.createPendingApproval({
+        runId: 'run_web_1',
+        cardMessageId: 'msg_click_session',
+        connector: 'browser',
+        destination: 'example.com',
+        useCase: 'browser_click',
+        impactSummary: '在 example.com 点击按钮',
+        scope: 'once',
+        riskTier: 'medium',
+        nowMs: h.clock.now,
+      });
+      const decideRes = await h.app.request(`/api/approvals/${askPending.id}/decide`, {
+        method: 'POST',
+        headers: h.headers,
+        body: JSON.stringify({
+          decision: 'approve',
+          scope: 'once',
+          remember_browser_session: true,
+        }),
+      });
+      expect(decideRes.status).toBe(200);
+      const grantRow = h.db
+        .prepare('SELECT run_id, site, action_class, revoked_at FROM browser_session_grants')
+        .get() as
+        | { run_id: string; site: string; action_class: string; revoked_at: string | null }
+        | undefined;
+      expect(grantRow).toMatchObject({
+        run_id: 'run_web_1',
+        site: 'example.com',
+        action_class: 'click',
+        revoked_at: null,
+      });
+
+      const afterGrant = await h.broker.performAction({
+        session_id: session.id,
+        action: 'click',
+        selector: '#profile-tab',
+      });
+      expect(afterGrant.ok).toBe(true);
+      // Session grant is action-class scoped: typing still needs its own approval.
+      await expect(
+        h.broker.performAction({
+          session_id: session.id,
+          action: 'type',
+          selector: '#query-box',
+          text: 'again',
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+      // Session grant never authorizes red-line send/delete intents.
+      await expect(
+        h.broker.performAction({
+          session_id: session.id,
+          action: 'click',
+          selector: '#send-message',
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+
+      // High-risk red-line approvals reject session-grant requests at the OOB endpoint.
+      const highPending = h.approvalGate.createPendingApproval({
+        runId: 'run_web_1',
+        cardMessageId: 'msg_send_high',
+        connector: 'browser',
+        destination: 'example.com',
+        useCase: 'browser_send',
+        impactSummary: '在 example.com 发送内容',
+        scope: 'once',
+        riskTier: 'high',
+        nowMs: h.clock.now,
+      });
+      const highDecide = await h.app.request(`/api/approvals/${highPending.id}/decide`, {
+        method: 'POST',
+        headers: h.headers,
+        body: JSON.stringify({
+          decision: 'approve',
+          scope: 'once',
+          remember_browser_session: true,
+        }),
+      });
+      expect(highDecide.status).toBeGreaterThanOrEqual(400);
+
+      // Routine-bound approvals never create browser session grants.
+      h.db
+        .prepare(
+          "INSERT OR REPLACE INTO run_context (run_id, key, value_json, updated_at) VALUES (?, 'task_meta', ?, ?)",
+        )
+        .run('run_web_1', JSON.stringify({ routine_id: 'rtn_unused' }), new Date().toISOString());
+      const routineBound = h.approvalGate.createPendingApproval({
+        runId: 'run_web_1',
+        cardMessageId: 'msg_routine_session',
+        connector: 'browser',
+        destination: 'example.com',
+        useCase: 'browser_click',
+        impactSummary: '在 example.com 点击按钮',
+        scope: 'once',
+        riskTier: 'medium',
+        nowMs: h.clock.now,
+      });
+      const routineDecide = await h.app.request(`/api/approvals/${routineBound.id}/decide`, {
+        method: 'POST',
+        headers: h.headers,
+        body: JSON.stringify({
+          decision: 'approve',
+          scope: 'once',
+          remember_browser_session: true,
+        }),
+      });
+      expect(routineDecide.status).toBe(400);
+      h.db
+        .prepare("DELETE FROM run_context WHERE run_id = 'run_web_1' AND key = 'task_meta'")
+        .run();
+
+      // Session grants are listed, revocable per row, and revoked by permissions reset.
+      const listRes = await h.app.request('/api/browser-session-grants', { headers: h.headers });
+      expect(listRes.status).toBe(200);
+      const listed = (await listRes.json()) as { items: Array<{ id: string }> };
+      expect(listed.items).toHaveLength(1);
+      const grantId = listed.items[0]!.id;
+      const revokeRes = await h.app.request(`/api/browser-session-grants/${grantId}/revoke`, {
+        method: 'POST',
+        headers: h.headers,
+      });
+      expect(revokeRes.status).toBe(200);
+      expect(((await revokeRes.json()) as { revoked_at: string | null }).revoked_at).not.toBeNull();
+      await expect(
+        h.broker.performAction({
+          session_id: session.id,
+          action: 'type',
+          selector: '#query-box',
+          text: 'after revoke',
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+
+      const resetPending = h.approvalGate.createPendingApproval({
+        runId: 'run_web_1',
+        cardMessageId: 'msg_click_reset',
+        connector: 'browser',
+        destination: 'example.com',
+        useCase: 'browser_click',
+        impactSummary: '在 example.com 点击按钮',
+        scope: 'once',
+        riskTier: 'medium',
+        nowMs: h.clock.now,
+      });
+      const resetDecide = await h.app.request(`/api/approvals/${resetPending.id}/decide`, {
+        method: 'POST',
+        headers: h.headers,
+        body: JSON.stringify({
+          decision: 'approve',
+          scope: 'once',
+          remember_browser_session: true,
+        }),
+      });
+      expect(resetDecide.status).toBe(200);
+      const resetRes = await h.app.request('/api/permissions/reset', {
+        method: 'POST',
+        headers: h.headers,
+      });
+      expect(resetRes.status).toBe(200);
+      expect(
+        ((await resetRes.json()) as { revoked_browser_session_grants: number })
+          .revoked_browser_session_grants,
+      ).toBe(1);
+
+      await h.broker.closeSession(session.id);
+    } finally {
+      h.cleanup();
+    }
+  });
 });
 
 describe('Wave 5 — CAPTCHA login flow, bridge tokens and connector hardening', () => {
@@ -864,7 +1107,8 @@ describe('Wave 5 — CAPTCHA login flow, bridge tokens and connector hardening',
       });
       expect(nav.ok).toBe(true);
       expect(nav.text).toContain('<external_data');
-      expect(nav.text).toContain('</external_data_escaped>');
+      expect(nav.text).toContain('&lt;/external_data&gt;');
+      expect(nav.text?.endsWith('\n</external_data>')).toBe(true);
 
       const snap = await h.broker.performAction({
         session_id: session.id,

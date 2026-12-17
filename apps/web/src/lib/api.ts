@@ -382,6 +382,7 @@ export const ailoraApi = {
       biometric_verified?: boolean;
       remember_for_routine?: boolean;
       remember_scope?: boolean;
+      remember_browser_session?: boolean;
     },
   ): Promise<ApprovalItem> {
     return requestJson(`/api/approvals/${encodeURIComponent(id)}/decide`, {

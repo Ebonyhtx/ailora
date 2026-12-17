@@ -1708,6 +1708,21 @@ describe('Ailora v9.0 Web App', () => {
             use_count: 0,
             last_used_at: null,
           },
+          {
+            id: 'cap_pkg',
+            connector: 'sandbox',
+            destination: 'package:pnpm:left-pad@0123456789abcdef0123456789abcdef',
+            destination_label_zh: 'left-pad · pnpm（依赖集 01234567）',
+            destination_label_en: 'left-pad · pnpm (deps 01234567)',
+            use_case: 'worker_package_install',
+            source_approval_id: null,
+            granted_by_device_id: 'dev_1',
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            revoked_at: null,
+            use_count: 0,
+            last_used_at: null,
+          },
         ]}
         onRevokeCapabilityGrant={async () => undefined}
         onRevokePreapproval={async () => undefined}
@@ -1724,6 +1739,8 @@ describe('Ailora v9.0 Web App', () => {
     expect(screen.getAllByText(/定时任务授权/)).toHaveLength(1);
     expect(screen.getByText(/定时任务授权 · 已用 1\/200 次/)).toBeTruthy();
     expect(screen.queryByText(/^tester$/)).toBeNull();
+    expect(screen.getByText(/安装项目依赖 · left-pad · pnpm（依赖集 01234567）/)).toBeTruthy();
+    expect(screen.queryByText(/package:pnpm/)).toBeNull();
     const resetBtn = screen.getByRole('button', { name: '恢复默认权限' });
     fireEvent.click(resetBtn);
     const confirmReset = await screen.findByRole('button', { name: '确认恢复' });
@@ -4529,6 +4546,95 @@ describe('ADR-0037 UI guardrails — scope-grant slip, watch acceptance label, a
       'run',
       { rememberForRoutine: true },
     );
+
+    cleanup();
+    onApproveSlip.mockClear();
+    const browserSessionMessage = {
+      ...message,
+      id: 'msg_browser_session',
+      content_json: JSON.stringify({
+        id: 'msg_browser_session',
+        card_id: 'crd_browser_session',
+        kind: 'approval',
+        card_kind: 'approval',
+        approval_id: 'apr_browser_session',
+        title: '在 example.com 点击下一页',
+        prompt: '在 example.com 点击下一页',
+        connector: 'browser',
+        destination: 'example.com',
+        use_case: 'browser_click',
+        run_id: 'run_browser',
+        allow_browser_session: true,
+        status: 'pending',
+      }),
+    };
+    render(
+      <ChatStream
+        threadId="thread_main"
+        messages={[browserSessionMessage]}
+        streamingText={null}
+        copy={copy}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        chapterDate="十二月十六日"
+        onResolveChoice={() => undefined}
+        onApproveSlip={onApproveSlip}
+        onSelectThemeFromSlip={() => undefined}
+        onReplyToMessage={() => undefined}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '本次任务内同类操作都准许' }));
+    expect(onApproveSlip).toHaveBeenCalledWith(
+      'msg_browser_session',
+      'apr_browser_session',
+      'approved',
+      'once',
+      { rememberBrowserSession: true },
+    );
+
+    cleanup();
+    onApproveSlip.mockClear();
+    const packageMessage = {
+      ...message,
+      id: 'msg_package_scope',
+      content_json: JSON.stringify({
+        id: 'msg_package_scope',
+        card_id: 'crd_package_scope',
+        kind: 'approval',
+        card_kind: 'approval',
+        approval_id: 'apr_package_scope',
+        title: '安装依赖包 foo',
+        prompt: '安装依赖包 foo',
+        connector: 'sandbox',
+        destination: 'package:pnpm:foo@0123456789abcdef0123456789abcdef',
+        use_case: 'worker_package_install',
+        allow_scope_grant: true,
+        status: 'pending',
+      }),
+    };
+    render(
+      <ChatStream
+        threadId="thread_main"
+        messages={[packageMessage]}
+        streamingText={null}
+        copy={copy}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        chapterDate="十二月十六日"
+        onResolveChoice={() => undefined}
+        onApproveSlip={onApproveSlip}
+        onSelectThemeFromSlip={() => undefined}
+        onReplyToMessage={() => undefined}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '以后同包名都准许' }));
+    expect(onApproveSlip).toHaveBeenCalledWith(
+      'msg_package_scope',
+      'apr_package_scope',
+      'approved',
+      'once',
+      { rememberScope: true },
+    );
   });
 
   it('labels acceptance watch findings honestly and hides internal sandbox paths in request detail', () => {
@@ -4625,5 +4731,37 @@ describe('ADR-0037 UI guardrails — scope-grant slip, watch acceptance label, a
     expect(within(reqDialog).queryByText(/tasks\/run_abc/)).toBeNull();
     expect(within(reqDialog).getAllByText(/外部工具/).length).toBeGreaterThanOrEqual(1);
     expect(within(reqDialog).getByText(/这次任务的工作区/)).toBeTruthy();
+
+    reqRender.unmount();
+    const packageRequestDetail = {
+      ...requestDetail,
+      id: 'msg_req_package',
+      title: '安装项目依赖',
+      approval: {
+        ...requestDetail.approval,
+        id: 'apr_package',
+        connector: 'sandbox',
+        destination: 'left-pad · pnpm（依赖集 01234567）',
+        destination_label_zh: 'left-pad · pnpm（依赖集 01234567）',
+        destination_label_en: 'left-pad · pnpm (deps 01234567)',
+        use_case: 'worker_package_install',
+        impact_summary: '安装项目依赖（pnpm · left-pad）',
+      },
+    };
+    const pkgRender = render(
+      <RequestDetailDialog
+        open
+        detail={packageRequestDetail}
+        loading={false}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        copy={copy}
+        onClose={() => undefined}
+        onOpenRun={() => undefined}
+      />,
+    );
+    const pkgDialog = pkgRender.container.querySelector('dialog') as HTMLDialogElement;
+    expect(within(pkgDialog).getByText(/left-pad · pnpm（依赖集 01234567）/)).toBeTruthy();
+    expect(within(pkgDialog).queryByText(/package:pnpm/)).toBeNull();
   });
 });

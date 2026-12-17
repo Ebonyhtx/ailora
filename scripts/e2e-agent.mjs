@@ -835,8 +835,18 @@ function isNaturalMemorizeUse(haystack, index) {
 
 function isNaturalIdentityUse(haystack, index) {
   const before = haystack.slice(Math.max(0, index - 10), index).trimEnd();
+  const after = haystack.slice(index + 2, index + 8);
+  // Compound product/UI labels (「身份信息」「身份切换」「身份验证」), including prefixed
+  // forms like 「以原应用身份切换」, fail closed even when the preceding phrase looks natural.
+  if (
+    /^(?:信息|切换|验证|认证|权限|标签|卡片|设置|管理|资料|数据|凭证|凭据|入口|名称|页面|头像|绑定|标识|字段|表单|安全|校验|审核|服务|系统|接口|参数|配置)/.test(
+      after,
+    )
+  ) {
+    return false;
+  }
   // Only role-phrase contexts such as 「以原应用身份」 or 「用用户身份」 are natural prose.
-  // Standalone 「身份」 and compound labels (「身份信息」「身份切换」「身份验证」) fail closed.
+  // Standalone 「身份」 and compound labels fail closed.
   return /(?:(?:以|(?<!应)用)(?:原|旧|新|现有|当前)?|(?:原|现有|当前|旧|新))(?:应用|用户|模型|助手|角色|账号|本人|作者|发布者)?$/.test(
     before,
   );
@@ -860,13 +870,29 @@ function includesRetiredLabel(text, banned) {
 }
 
 function assertRetiredLabelScannerContract() {
-  const blockedIdentity = ['身份', '身份信息', '身份切换', '身份验证', '应用身份信息', '身份权限'];
+  const blockedIdentity = [
+    '身份',
+    '身份信息',
+    '身份切换',
+    '身份验证',
+    '应用身份信息',
+    '身份权限',
+    '以应用身份信息',
+    '以原应用身份切换',
+    '以现有账号身份设置',
+    '用用户身份验证',
+  ];
   for (const text of blockedIdentity) {
     if (!includesRetiredLabel(text, '身份')) {
       throw new Error(`retired-label scanner self-test: must block "${text}"`);
     }
   }
-  for (const text of ['以原应用身份发布更新', '用用户身份继续', '现有应用身份']) {
+  for (const text of [
+    '以原应用身份发布更新',
+    '用用户身份继续',
+    '现有应用身份',
+    '以现有账号身份登录',
+  ]) {
     if (includesRetiredLabel(text, '身份')) {
       throw new Error(`retired-label scanner self-test: must allow natural prose "${text}"`);
     }

@@ -10,7 +10,6 @@ export interface CopyBundle {
   readonly navSearch: string;
   readonly navSettings: string;
   readonly settingsTitle: string;
-  readonly companionNameLabel: string;
   readonly saveAction: string;
   readonly themeTitle: string;
   readonly languageTitle: string;
@@ -104,7 +103,6 @@ export interface CopyBundle {
   readonly closeLabel: string;
   readonly backLabel: string;
   readonly approveOnce: string;
-  readonly approveRun: string;
   readonly denyBtn: string;
   readonly citeToChat: string;
   readonly editAppInChatPrefix: string;
@@ -247,7 +245,6 @@ const ZH: CopyBundle = {
   navSearch: '翻找',
   navSettings: '设置',
   settingsTitle: '设置',
-  companionNameLabel: '给她的称呼',
   saveAction: '保存',
   themeTitle: '纸张与色调',
   languageTitle: '语言',
@@ -345,7 +342,6 @@ const ZH: CopyBundle = {
   closeLabel: '收合',
   backLabel: '返回',
   approveOnce: '这一次准行',
-  approveRun: '本轮内准行',
   denyBtn: '先不了',
   citeToChat: '带去对话',
   editAppInChatPrefix: '帮我把应用「',
@@ -547,7 +543,6 @@ const EN: CopyBundle = {
   navSearch: 'Search',
   navSettings: 'Settings',
   settingsTitle: 'Settings',
-  companionNameLabel: 'Companion name',
   saveAction: 'Save',
   themeTitle: 'Paper & palette',
   languageTitle: 'Language',
@@ -645,7 +640,6 @@ const EN: CopyBundle = {
   closeLabel: 'Close',
   backLabel: 'Back',
   approveOnce: 'Allow Once',
-  approveRun: 'Allow This Task',
   denyBtn: 'Not Now',
   citeToChat: 'Discuss in Chat',
   editAppInChatPrefix: 'Please help refine the app "',

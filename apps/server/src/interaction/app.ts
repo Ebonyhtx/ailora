@@ -38,11 +38,13 @@ import {
   DeliveryIntentSchema,
   FocusModeSchema,
   McpOAuthStartSchema,
+  formatApprovalDestinationLabel,
   MessageReceiptSchema,
   safeJsonParse,
   type McpOAuthStartResponse,
 } from '@ailora/protocol';
 import {
+  BrowserSessionGrantStore,
   ConnectorPolicyStore,
   PreapprovalStore,
   loadApprovalPolicy,
@@ -875,6 +877,7 @@ const ApprovalDecideRouteSchema = z
     biometric_verified: z.boolean().optional(),
     remember_for_routine: z.boolean().optional(),
     remember_scope: z.boolean().optional(),
+    remember_browser_session: z.boolean().optional(),
   })
   .strict();
 
@@ -1860,6 +1863,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       thread_id: string | null;
       connector: string;
       destination: string;
+      use_case: string;
       impact_summary: string;
       risk_tier: 'low' | 'medium' | 'high';
       scope: 'once' | 'run' | 'always';
@@ -1920,7 +1924,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         id: a.id,
         source_kind: 'approval',
         title: a.impact_summary,
-        subtitle: `${friendlyConnectorLabel(a.connector)} · ${a.destination}`,
+        subtitle: `${friendlyConnectorLabel(a.connector)} · ${formatApprovalDestinationLabel(a.use_case, a.destination, 'zh')}`,
         status: effectiveStatus,
         thread_id: a.thread_id ?? 'thread_main',
         message_id: a.card_message_id,
@@ -2123,7 +2127,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         id,
         source_kind: 'approval',
         title: String(approval['impact_summary'] ?? '需要确认'),
-        subtitle: `${friendlyConnectorLabel(String(approval['connector'] ?? ''))} · ${String(approval['destination'] ?? '')}`,
+        subtitle: `${friendlyConnectorLabel(String(approval['connector'] ?? ''))} · ${formatApprovalDestinationLabel(String(approval['use_case'] ?? ''), String(approval['destination'] ?? ''), 'zh')}`,
         status,
         thread_id: threadId ?? 'thread_main',
         message_id: String(approval['card_message_id'] ?? ''),
@@ -2135,7 +2139,21 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         approval: {
           id: String(approval['id']),
           connector: String(approval['connector'] ?? ''),
-          destination: String(approval['destination'] ?? ''),
+          destination: formatApprovalDestinationLabel(
+            String(approval['use_case'] ?? ''),
+            String(approval['destination'] ?? ''),
+            'zh',
+          ),
+          destination_label_zh: formatApprovalDestinationLabel(
+            String(approval['use_case'] ?? ''),
+            String(approval['destination'] ?? ''),
+            'zh',
+          ),
+          destination_label_en: formatApprovalDestinationLabel(
+            String(approval['use_case'] ?? ''),
+            String(approval['destination'] ?? ''),
+            'en',
+          ),
           use_case: String(approval['use_case'] ?? ''),
           impact_summary: String(approval['impact_summary'] ?? ''),
           script_preview: (approval['script_preview'] as string | null) ?? null,
@@ -2332,10 +2350,14 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const before = deps.approvalGate.getById(approvalId);
     if (!before) throw new AiloraError('ERR_NOT_FOUND', `Approval "${approvalId}" not found`);
 
-    if (body.remember_scope && body.remember_for_routine) {
+    if (
+      [body.remember_scope, body.remember_for_routine, body.remember_browser_session].filter(
+        Boolean,
+      ).length > 1
+    ) {
       throw new AiloraError(
         'ERR_VALIDATION',
-        'remember_scope and remember_for_routine cannot be combined in one decision',
+        'Only one remember option may be combined in a single approval decision',
       );
     }
 
@@ -2349,10 +2371,53 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           'High-risk actions always require a fresh once confirmation',
         );
       }
-      if (PreapprovalStore.isNonDelegableUseCase(before.use_case)) {
+      if (!PreapprovalStore.isGrantableCapabilityUseCase(before.use_case)) {
         throw new AiloraError(
           'ERR_APPROVAL_HIGH_RISK_SCOPE',
           'Payments, permanent deletes, and external sends cannot be remembered as a long-lived grant',
+        );
+      }
+      PreapprovalStore.validateCapabilityGrantTarget({
+        connector: before.connector,
+        destination: before.destination,
+        use_case: before.use_case,
+      });
+    }
+
+    if (body.remember_browser_session) {
+      if (normalizedDecision !== 'approve') {
+        throw new AiloraError('ERR_VALIDATION', 'remember_browser_session requires an approval');
+      }
+      if (before.risk_tier === 'high') {
+        throw new AiloraError(
+          'ERR_APPROVAL_HIGH_RISK_SCOPE',
+          'High-risk browser actions always require a fresh once confirmation',
+        );
+      }
+      const metaRowForSession = before.run_id
+        ? (deps.db
+            .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+            .get(before.run_id) as { value_json: string } | undefined)
+        : undefined;
+      let routineBoundForSession = false;
+      if (metaRowForSession) {
+        try {
+          const meta = JSON.parse(metaRowForSession.value_json) as { routine_id?: unknown };
+          routineBoundForSession = typeof meta.routine_id === 'string' && Boolean(meta.routine_id);
+        } catch {
+          routineBoundForSession = false;
+        }
+      }
+      if (
+        before.connector.trim().toLowerCase() !== 'browser' ||
+        !PreapprovalStore.isBrowserSessionGrantableUseCase(before.use_case) ||
+        !before.run_id ||
+        before.run_id === 'browser' ||
+        routineBoundForSession
+      ) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          'remember_browser_session requires a benign browser click/type approval in a task run',
         );
       }
     }
@@ -2418,6 +2483,16 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         destination: updated.destination,
         use_case: updated.use_case,
         source_approval_id: updated.id,
+        actorDeviceId,
+      });
+    }
+
+    if (body.remember_browser_session && updated.status === 'approved' && updated.run_id) {
+      new BrowserSessionGrantStore(deps.db).create({
+        runId: updated.run_id,
+        site: updated.destination,
+        useCase: updated.use_case,
+        sourceApprovalId: updated.id,
         actorDeviceId,
       });
     }
@@ -2905,11 +2980,38 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   });
 
   app.get('/api/capability-grants', (c) =>
-    c.json({ items: preapprovalStore.listCapabilityGrants() }),
+    c.json({
+      items: preapprovalStore.listCapabilityGrants().map((grant) => ({
+        ...grant,
+        destination_label_zh: formatApprovalDestinationLabel(
+          grant.use_case,
+          grant.destination,
+          'zh',
+        ),
+        destination_label_en: formatApprovalDestinationLabel(
+          grant.use_case,
+          grant.destination,
+          'en',
+        ),
+      })),
+    }),
   );
 
   app.post('/api/capability-grants/:id/revoke', (c) => {
     const updated = preapprovalStore.revokeCapabilityGrant(
+      c.req.param('id'),
+      c.get('session').deviceId,
+    );
+    deps.wsHub.flushPendingEvents();
+    return c.json(updated);
+  });
+
+  app.get('/api/browser-session-grants', (c) =>
+    c.json({ items: new BrowserSessionGrantStore(deps.db).listActive() }),
+  );
+
+  app.post('/api/browser-session-grants/:id/revoke', (c) => {
+    const updated = new BrowserSessionGrantStore(deps.db).revoke(
       c.req.param('id'),
       c.get('session').deviceId,
     );
@@ -2923,6 +3025,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const connectorPoliciesReset = connectorPolicy.list().length;
     let revokedGrants = 0;
     let revokedPreapprovals = 0;
+    let revokedBrowserSessionGrants = 0;
     withImmediateTx(deps.db, () => {
       const activeGrants = deps.db
         .prepare(
@@ -2982,6 +3085,33 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         }
         revokedPreapprovals = activePreapprovals.length;
       }
+      const activeSessionGrants = deps.db
+        .prepare(
+          `SELECT id, run_id, site, action_class FROM browser_session_grants
+           WHERE revoked_at IS NULL`,
+        )
+        .all() as Array<{ id: string; run_id: string; site: string; action_class: string }>;
+      if (activeSessionGrants.length > 0) {
+        deps.db
+          .prepare('UPDATE browser_session_grants SET revoked_at = ? WHERE revoked_at IS NULL')
+          .run(nowIso);
+        for (const row of activeSessionGrants) {
+          appendAuditLog(deps.db, {
+            actor,
+            plane: 'approval',
+            action: 'browser.session_grant.revoked',
+            targetRef: row.id,
+            metadata: {
+              run_id: row.run_id,
+              site: row.site,
+              action_class: row.action_class,
+              reason: 'permissions_reset',
+            },
+            timestamp: nowIso,
+          });
+        }
+        revokedBrowserSessionGrants = activeSessionGrants.length;
+      }
       deps.db.prepare("DELETE FROM system_meta WHERE key = 'approval_policy_v1'").run();
       deps.db.prepare('DELETE FROM connector_policies').run();
       appendAuditLog(deps.db, {
@@ -2992,6 +3122,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         metadata: {
           revoked_capability_grants: revokedGrants,
           revoked_preapprovals: revokedPreapprovals,
+          revoked_browser_session_grants: revokedBrowserSessionGrants,
           reset_connector_policies: connectorPoliciesReset,
         },
         timestamp: nowIso,
@@ -3003,6 +3134,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         payload: {
           revoked_capability_grants: revokedGrants,
           revoked_preapprovals: revokedPreapprovals,
+          revoked_browser_session_grants: revokedBrowserSessionGrants,
           reset_connector_policies: connectorPoliciesReset,
         },
         createdAt: nowIso,
@@ -3013,6 +3145,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       ok: true,
       revoked_capability_grants: revokedGrants,
       revoked_preapprovals: revokedPreapprovals,
+      revoked_browser_session_grants: revokedBrowserSessionGrants,
       reset_connector_policies: connectorPoliciesReset,
       approval_policy: loadApprovalPolicy(deps.db),
     });

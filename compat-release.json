@@ -52,8 +52,70 @@
     "\\bprojectMessageTextForRole\\b",
     "\\breconcileRunCompletion\\b",
     "attention\\.run_completed",
-    "\\$\\\\.source_run_id",
-    "\\$\\\\.deliverable_key"
+    "\\$\\.source_run_id",
+    "\\$\\.deliverable_key"
+  ],
+  "retired_pattern_checks": [
+    {
+      "pattern": "\\brun_handoffs\\b",
+      "matches": ["SELECT * FROM run_handoffs WHERE id = ?"],
+      "rejects": ["SELECT * FROM legacy_run_handoffs_archive"]
+    },
+    {
+      "pattern": "\\bAILORA_LEGACY_SEMANTIC_ROUTER\\b",
+      "matches": ["const enabled = AILORA_LEGACY_SEMANTIC_ROUTER;"],
+      "rejects": ["AILORA_LEGACY_SEMANTIC_ROUTER_V2"]
+    },
+    {
+      "pattern": "\\blegacySemanticRouter\\b",
+      "matches": ["legacySemanticRouter.handle(input)"],
+      "rejects": ["legacySemanticRouterV2.handle(input)"]
+    },
+    {
+      "pattern": "preserve_replacement_char",
+      "matches": ["{ preserve_replacement_char: true }"],
+      "rejects": ["preserveReplacementChar"]
+    },
+    {
+      "pattern": "\\bprojectMessageContentJsonForRole\\b",
+      "matches": ["projectMessageContentJsonForRole(row, 'user')"],
+      "rejects": ["projectMessageContentJsonForRoleLegacy"]
+    },
+    {
+      "pattern": "\\bprojectStoredSummaryText\\b",
+      "matches": ["projectStoredSummaryText(text)"],
+      "rejects": ["projectStoredSummaryTextV2(text)"]
+    },
+    {
+      "pattern": "\\bprojectEventPayloadForRead\\b",
+      "matches": ["projectEventPayloadForRead(payload)"],
+      "rejects": ["projectEventPayloadForReadLegacy(payload)"]
+    },
+    {
+      "pattern": "\\bprojectMessageTextForRole\\b",
+      "matches": ["projectMessageTextForRole(text)"],
+      "rejects": ["projectMessageTextForRoleLegacy(text)"]
+    },
+    {
+      "pattern": "\\breconcileRunCompletion\\b",
+      "matches": ["reconcileRunCompletion(db, run)"],
+      "rejects": ["reconcileRunCompletionLegacy(db, run)"]
+    },
+    {
+      "pattern": "attention\\.run_completed",
+      "matches": ["router_signals attention.run_completed pending"],
+      "rejects": ["attention_run_completed"]
+    },
+    {
+      "pattern": "\\$\\.source_run_id",
+      "matches": ["json_extract(config_json, '$.source_run_id')"],
+      "rejects": ["json_extract(config_json, 'source_run_id')"]
+    },
+    {
+      "pattern": "\\$\\.deliverable_key",
+      "matches": ["json_extract(config_json, '$.deliverable_key')"],
+      "rejects": ["json_extract(config_json, 'deliverable_key')"]
+    }
   ],
   "migration_allowlist": [
     "apps/server/src/interaction/compat-cutover-migration.ts",

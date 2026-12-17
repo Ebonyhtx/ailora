@@ -89,7 +89,8 @@ describe('apps/server HostHttpConnector & SandboxBrokerClient', () => {
       expect(getRes.bodyText).toContain('[REDACTED]');
       expect(getRes.bodyText).not.toContain(webhookToken);
       expect(getRes.untrustedWrappedBody).toContain('<external_data source=');
-      expect(getRes.untrustedWrappedBody).toContain('</external_data_escaped>');
+      expect(getRes.untrustedWrappedBody).toContain('&lt;/external_data&gt;');
+      expect(getRes.untrustedWrappedBody.endsWith('\n</external_data>')).toBe(true);
 
       // Mutating POST without approval fails closed with human-readable approval copy.
       const deniedRequest = await connector

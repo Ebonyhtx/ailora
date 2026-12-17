@@ -113,6 +113,7 @@ export interface WorkerDeskBridge {
     readonly routineId?: string | undefined;
     readonly allowRemember?: boolean | undefined;
     readonly allowScopeGrant?: boolean | undefined;
+    readonly allowBrowserSession?: boolean | undefined;
     readonly useCase?: string | undefined;
   }) => void;
 

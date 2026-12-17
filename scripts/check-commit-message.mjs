@@ -31,7 +31,7 @@ const TYPES = [
 ];
 
 const CONVENTIONAL = new RegExp(`^(${TYPES.join('|')})(\\([^()\\s]+\\))?!?: (.+)$`, 'u');
-const BYPASS_PREFIXES = ['Merge ', 'revert:', 'fixup!', 'squash!'];
+const BYPASS_PREFIXES = ['Merge ', 'Revert "', 'revert:', 'fixup!', 'squash!'];
 const INTERNAL_MARKERS = [
   [/第\s*\d+\s*步/u, 'step marker'],
   [/收口/u, 'internal wrap-up note'],

@@ -4,9 +4,12 @@ import {
   AiloraError,
   ApprovalPreapprovalCreateSchema,
   ApprovalPreapprovalSchema,
+  BrowserSessionGrantSchema,
   CapabilityGrantSchema,
   type ApprovalPreapproval,
   type ApprovalPreapprovalCreate,
+  type BrowserSessionActionClass,
+  type BrowserSessionGrant,
   type CapabilityGrant,
 } from '@ailora/protocol';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
@@ -17,11 +20,10 @@ const MAX_PAYMENT_PREAPPROVAL_TTL_MS = 15 * 60 * 1000;
 const PAYMENT_USE_CASE_RE = /(?:payment|purchase|checkout|pay\b|buy\b)/i;
 
 /**
- * Explicit allowlist of capability use cases that may be remembered as a long-lived
- * capability grant or bound to a routine pre-approval (ADR-0037). Everything else —
- * payments, deletes, external sends, browser interactions, external agents and arbitrary
- * MCP tool names — is fail-closed and requires a fresh per-action approval. An allowlist
- * (rather than a blacklist) guarantees unknown/new use cases never become standing grants.
+ * Explicit allowlist of read-only capability use cases that may be remembered as a
+ * long-lived capability grant or bound to a routine pre-approval (ADR-0037). Everything
+ * else — payments, deletes, external sends, browser interactions, external agents and
+ * arbitrary MCP tool names — is fail-closed and requires a fresh per-action approval.
  */
 export const GRANTABLE_CAPABILITY_USE_CASES: ReadonlySet<string> = new Set([
   'worker_web_fetch',
@@ -32,14 +34,26 @@ export const GRANTABLE_CAPABILITY_USE_CASES: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Capability-grant allowlist (ADR-0037 + ADR-0046). In addition to the read-only scopes,
+ * `worker_package_install` may be remembered after an explicit approval; its destination is
+ * the deterministic package identity (`package:<manager>:<name>@<digest>`), so changed
+ * manifests/lockfiles require fresh approval. Payments, deletes and external sends are never
+ * present here.
+ */
+export const CAPABILITY_GRANT_USE_CASES: ReadonlySet<string> = new Set([
+  ...GRANTABLE_CAPABILITY_USE_CASES,
+  'worker_package_install',
+]);
+
+/**
  * Reversible sandbox work inside the run's own `tasks/<run-id>/` workspace is allowed by
- * default (ADR-0037): file writes, build/test commands, package installs and acceptance
- * checks never create approval cards or capability switches.
+ * default (ADR-0037): file writes, build/test commands and acceptance checks never create
+ * approval cards or capability switches. Package installation was removed from this set by
+ * ADR-0046 and requires explicit approval or a package-scoped remembered grant.
  */
 export const OWN_WORKSPACE_REVERSIBLE_SANDBOX_USE_CASES: ReadonlySet<string> = new Set([
   'worker_shell_exec',
   'worker_shell_job',
-  'worker_package_install',
   'worker_test_run',
   'worker_build_run',
   'worker_acceptance_check',
@@ -172,14 +186,25 @@ export class PreapprovalStore {
     return PAYMENT_USE_CASE_RE.test(useCase);
   }
 
-  /** Only read-only, explicitly listed capability scopes can become standing grants. */
+  /** Capability grants are limited to the explicit allowlist (read-only + package install). */
   static isGrantableCapabilityUseCase(useCase: string): boolean {
+    return CAPABILITY_GRANT_USE_CASES.has(useCase.trim());
+  }
+
+  /** Routine-bound / standing pre-approvals remain limited to read-only allowlisted scopes. */
+  static isRoutineGrantableUseCase(useCase: string): boolean {
     return GRANTABLE_CAPABILITY_USE_CASES.has(useCase.trim());
   }
 
-  /** Safety red lines and unknown scopes never auto-execute from a scoped grant. */
+  /** Safety red lines and unknown scopes never auto-execute from a routine scoped preapproval. */
   static isNonDelegableUseCase(useCase: string): boolean {
-    return !PreapprovalStore.isGrantableCapabilityUseCase(useCase);
+    return !PreapprovalStore.isRoutineGrantableUseCase(useCase);
+  }
+
+  /** Benign browser click/type session grants (ADR-0046); red-line intents are never grantable. */
+  static isBrowserSessionGrantableUseCase(useCase: string): boolean {
+    const clean = useCase.trim();
+    return clean === 'browser_click' || clean === 'browser_type';
   }
 
   create(
@@ -456,14 +481,11 @@ export class PreapprovalStore {
    * connector/destination/use_case tuple. Safety red lines (payments, permanent deletes,
    * external sends) are rejected here and never stored as long-lived grants.
    */
-  createCapabilityGrant(input: {
+  static validateCapabilityGrantTarget(input: {
     readonly connector: string;
     readonly destination: string;
     readonly use_case: string;
-    readonly source_approval_id?: string | null | undefined;
-    readonly actorDeviceId?: string | null | undefined;
-    readonly nowMs?: number | undefined;
-  }): { readonly grant: CapabilityGrant; readonly merged: boolean } {
+  }): { readonly connector: string; readonly destination: string; readonly useCase: string } {
     const connector = input.connector.trim().toLowerCase();
     const destination = input.destination.trim();
     const useCase = input.use_case.trim();
@@ -479,12 +501,42 @@ export class PreapprovalStore {
         'Capability grant destinations cannot contain wildcards',
       );
     }
-    if (PreapprovalStore.isNonDelegableUseCase(useCase)) {
+    if (!PreapprovalStore.isGrantableCapabilityUseCase(useCase)) {
       throw new AiloraError(
         'ERR_APPROVAL_HIGH_RISK_SCOPE',
         'Payments, permanent deletes, and external sends always require a fresh per-action confirmation',
       );
     }
+    if (useCase === 'worker_package_install') {
+      if (connector !== 'sandbox') {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          'Package install grants require the sandbox connector',
+        );
+      }
+      if (!/^package:[a-z0-9.+-]+:[A-Za-z0-9._-]+@[0-9a-f]{16,64}$/.test(destination)) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          'Package install grants require a deterministic package identity destination',
+        );
+      }
+    }
+    return { connector, destination, useCase };
+  }
+
+  createCapabilityGrant(input: {
+    readonly connector: string;
+    readonly destination: string;
+    readonly use_case: string;
+    readonly source_approval_id?: string | null | undefined;
+    readonly actorDeviceId?: string | null | undefined;
+    readonly nowMs?: number | undefined;
+  }): { readonly grant: CapabilityGrant; readonly merged: boolean } {
+    const { connector, destination, useCase } = PreapprovalStore.validateCapabilityGrantTarget({
+      connector: input.connector,
+      destination: input.destination,
+      use_case: input.use_case,
+    });
     const nowMs = input.nowMs ?? Date.now();
     const nowIso = new Date(nowMs).toISOString();
     return withImmediateTx(this.db, () => {
@@ -632,7 +684,7 @@ export class PreapprovalStore {
     const connector = request.connector.trim().toLowerCase();
     const destination = request.destination.trim();
     const useCase = request.use_case.trim();
-    if (PreapprovalStore.isNonDelegableUseCase(useCase)) return null;
+    if (!PreapprovalStore.isGrantableCapabilityUseCase(useCase)) return null;
     const nowIso = new Date(request.nowMs ?? Date.now()).toISOString();
     return withImmediateTx(this.db, () => {
       const row = this.db
@@ -721,5 +773,211 @@ export class PreapprovalStore {
       preapproval: matched,
       freshApprovalRequired: PreapprovalStore.isPaymentUseCase(normalized.use_case),
     };
+  }
+}
+
+interface BrowserSessionGrantRow {
+  id: string;
+  run_id: string;
+  site: string;
+  action_class: BrowserSessionActionClass;
+  source_approval_id: string | null;
+  granted_by_device_id: string | null;
+  created_at: string;
+  revoked_at: string | null;
+}
+
+function browserSessionGrantRowToRecord(row: BrowserSessionGrantRow): BrowserSessionGrant {
+  return BrowserSessionGrantSchema.parse({
+    id: row.id,
+    run_id: row.run_id,
+    site: row.site,
+    action_class: row.action_class,
+    source_approval_id: row.source_approval_id,
+    granted_by_device_id: row.granted_by_device_id,
+    created_at: row.created_at,
+    revoked_at: row.revoked_at,
+  });
+}
+
+export interface BrowserSessionGrantInput {
+  readonly runId: string;
+  readonly site: string;
+  readonly useCase: string;
+  readonly sourceApprovalId?: string | null | undefined;
+  readonly actorDeviceId?: string | null | undefined;
+  readonly nowMs?: number | undefined;
+}
+
+/**
+ * ADR-0046: session-scoped browser authorization (`run_id + site + action_class`). Only benign
+ * click/type use cases are grantable; red-line send/delete/payment intents never reach this
+ * store. The table has no `use_count`; consumption audits are emitted by `useBrowserSessionGrant`.
+ */
+export class BrowserSessionGrantStore {
+  constructor(private readonly db: DatabaseSync) {}
+
+  create(input: BrowserSessionGrantInput): BrowserSessionGrant {
+    const runId = input.runId.trim();
+    const site = input.site.trim().toLowerCase();
+    const useCase = input.useCase.trim();
+    if (!runId || !site) {
+      throw new AiloraError('ERR_VALIDATION', 'Browser session grant requires run_id and site');
+    }
+    if (!PreapprovalStore.isBrowserSessionGrantableUseCase(useCase)) {
+      throw new AiloraError(
+        'ERR_APPROVAL_HIGH_RISK_SCOPE',
+        'Only benign browser click/type actions can be remembered for a session',
+      );
+    }
+    if (site.includes('*') || /\s/.test(site)) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'Browser session grant site must be an exact hostname without wildcards',
+      );
+    }
+    const actionClass: BrowserSessionActionClass = useCase === 'browser_click' ? 'click' : 'type';
+    const nowMs = input.nowMs ?? Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    return withImmediateTx(this.db, () => {
+      const existing = this.db
+        .prepare(
+          `SELECT * FROM browser_session_grants
+           WHERE run_id = ? AND site = ? AND action_class = ? AND revoked_at IS NULL
+           ORDER BY created_at DESC LIMIT 1`,
+        )
+        .get(runId, site, actionClass) as BrowserSessionGrantRow | undefined;
+      if (existing) {
+        this.db
+          .prepare(
+            `UPDATE browser_session_grants
+             SET source_approval_id = COALESCE(source_approval_id, ?),
+                 granted_by_device_id = COALESCE(granted_by_device_id, ?)
+             WHERE id = ?`,
+          )
+          .run(input.sourceApprovalId ?? null, input.actorDeviceId ?? null, existing.id);
+        return browserSessionGrantRowToRecord(
+          this.db
+            .prepare('SELECT * FROM browser_session_grants WHERE id = ?')
+            .get(existing.id) as unknown as BrowserSessionGrantRow,
+        );
+      }
+      const id = `bsg_${randomUUID()}`;
+      this.db
+        .prepare(
+          `INSERT INTO browser_session_grants (
+             id, run_id, site, action_class, source_approval_id, granted_by_device_id,
+             created_at, revoked_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
+        )
+        .run(
+          id,
+          runId,
+          site,
+          actionClass,
+          input.sourceApprovalId ?? null,
+          input.actorDeviceId ?? null,
+          nowIso,
+        );
+      appendAuditLog(this.db, {
+        actor: input.actorDeviceId ?? 'system:approval-gate',
+        plane: 'approval',
+        action: 'browser.session_grant.created',
+        targetRef: id,
+        metadata: {
+          run_id: runId,
+          site,
+          action_class: actionClass,
+          source_approval_id: input.sourceApprovalId ?? null,
+        },
+        timestamp: nowIso,
+      });
+      return browserSessionGrantRowToRecord(
+        this.db
+          .prepare('SELECT * FROM browser_session_grants WHERE id = ?')
+          .get(id) as unknown as BrowserSessionGrantRow,
+      );
+    });
+  }
+
+  listActive(): readonly BrowserSessionGrant[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM browser_session_grants
+         WHERE revoked_at IS NULL
+         ORDER BY created_at DESC LIMIT 200`,
+      )
+      .all() as unknown as BrowserSessionGrantRow[];
+    return rows.map(browserSessionGrantRowToRecord);
+  }
+
+  findActive(input: {
+    readonly runId: string;
+    readonly site: string;
+    readonly actionClass: BrowserSessionActionClass;
+    readonly nowMs?: number | undefined;
+  }): BrowserSessionGrant | null {
+    void input.nowMs;
+    const row = this.db
+      .prepare(
+        `SELECT * FROM browser_session_grants
+         WHERE run_id = ? AND site = ? AND action_class = ? AND revoked_at IS NULL
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(input.runId.trim(), input.site.trim().toLowerCase(), input.actionClass) as
+      BrowserSessionGrantRow | undefined;
+    return row ? browserSessionGrantRowToRecord(row) : null;
+  }
+
+  useActive(input: {
+    readonly runId: string;
+    readonly site: string;
+    readonly actionClass: BrowserSessionActionClass;
+    readonly actor?: string | undefined;
+    readonly nowMs?: number | undefined;
+  }): BrowserSessionGrant | null {
+    const grant = this.findActive(input);
+    if (!grant) return null;
+    const nowIso = new Date(input.nowMs ?? Date.now()).toISOString();
+    appendAuditLog(this.db, {
+      actor: input.actor ?? 'system:browser-broker',
+      plane: 'approval',
+      action: 'browser.session_grant.used',
+      targetRef: grant.id,
+      metadata: {
+        run_id: grant.run_id,
+        site: grant.site,
+        action_class: grant.action_class,
+      },
+      timestamp: nowIso,
+    });
+    return grant;
+  }
+
+  revoke(id: string, actor: string, nowMs = Date.now()): BrowserSessionGrant {
+    const nowIso = new Date(nowMs).toISOString();
+    return withImmediateTx(this.db, () => {
+      const row = this.db.prepare('SELECT * FROM browser_session_grants WHERE id = ?').get(id) as
+        BrowserSessionGrantRow | undefined;
+      if (!row) throw new AiloraError('ERR_NOT_FOUND', `Browser session grant "${id}" not found`);
+      if (!row.revoked_at) {
+        this.db
+          .prepare('UPDATE browser_session_grants SET revoked_at = ? WHERE id = ?')
+          .run(nowIso, id);
+        appendAuditLog(this.db, {
+          actor,
+          plane: 'approval',
+          action: 'browser.session_grant.revoked',
+          targetRef: id,
+          metadata: { run_id: row.run_id, site: row.site, action_class: row.action_class },
+          timestamp: nowIso,
+        });
+      }
+      return browserSessionGrantRowToRecord(
+        this.db
+          .prepare('SELECT * FROM browser_session_grants WHERE id = ?')
+          .get(id) as unknown as BrowserSessionGrantRow,
+      );
+    });
   }
 }

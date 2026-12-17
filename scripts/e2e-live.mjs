@@ -455,10 +455,18 @@ async function main() {
     const started = performance.now();
     try {
       const details = await fn();
+      const skippedReason =
+        details &&
+        typeof details === 'object' &&
+        typeof details.skipped === 'string' &&
+        details.skipped.trim().length > 0
+          ? details.skipped.trim()
+          : null;
       results.push({
         id,
         title,
-        status: 'passed',
+        status: skippedReason ? 'skipped' : 'passed',
+        ...(skippedReason ? { reason: skippedReason } : {}),
         duration_ms: Math.round(performance.now() - started),
         details: details ?? {},
       });
@@ -582,7 +590,7 @@ async function main() {
         if (integrity.overlaps.length > 0 || integrity.horizOverflow > 2) {
           throw new Error(`DOM layout violation: ${JSON.stringify(integrity)}`);
         }
-        return { smokeOnly: true, integrity };
+        return { skipped: 'smoke mode (DOM layout integrity checked only)', integrity };
       }
 
       await sendChatMessage(
@@ -2513,12 +2521,14 @@ async function main() {
   }
 
   const passedCount = results.filter((r) => r.status === 'passed').length;
+  const skippedCount = results.filter((r) => r.status === 'skipped').length;
   const failedCount = results.filter((r) => r.status === 'failed').length;
   const report = {
     mode: opts.mode,
     ran_at: new Date().toISOString(),
     port: opts.port,
     passed: passedCount,
+    skipped: skippedCount,
     failed: failedCount,
     console_errors: consoleErrors,
     page_errors: pageErrors,
@@ -2532,6 +2542,7 @@ async function main() {
     '',
     `- Ran at: ${report.ran_at}`,
     `- Passed: ${passedCount} / ${results.length}`,
+    `- Skipped: ${skippedCount}`,
     `- Failed: ${failedCount}`,
     `- Console Errors: ${consoleErrors.length}`,
     `- Page Errors: ${pageErrors.length}`,
@@ -2541,7 +2552,13 @@ async function main() {
     ...results.map(
       (r) =>
         `| ${r.id} | ${r.title} | ${r.status} | ${r.duration_ms}ms | ${
-          r.error ? r.error.replace(/\|/g, '/') : 'OK'
+          r.error
+            ? r.error.replace(/\|/g, '/')
+            : r.reason
+              ? r.reason.replace(/\|/g, '/')
+              : r.status === 'skipped'
+                ? 'skipped'
+                : 'OK'
         } |`,
     ),
     '',
@@ -2549,7 +2566,7 @@ async function main() {
   writeFileSync(join(opts.outDir, 'REPORT.md'), mdLines.join('\n'), 'utf8');
 
   process.stdout.write(`${mdLines.join('\n')}\nArtifacts: ${opts.outDir}\n`);
-  if (failedCount > 0 || pageErrors.length > 0) {
+  if (failedCount > 0 || pageErrors.length > 0 || consoleErrors.length > 0) {
     process.exitCode = 1;
   }
 }

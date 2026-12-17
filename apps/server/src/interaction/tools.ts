@@ -10,6 +10,7 @@ import {
   InteractionQuestionSchema,
   WORKER_ADAPTER_LABELS,
   buildVerificationBrief,
+  wrapUntrustedExternalContent,
 } from '@ailora/protocol';
 import { getThemeColors } from '@ailora/design-tokens';
 import { isWebFetchAllowed } from '../approval/index.js';
@@ -2034,13 +2035,21 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             error: fetched.error ?? `HTTP ${fetched.status ?? 'error'}`,
           };
         }
+        const finalUrl = fetched.finalUrl ?? url;
+        const rawContent = fetched.content ?? '';
         return {
           ok: true,
           status: fetched.status,
-          final_url: fetched.finalUrl ?? url,
-          title: fetched.title ?? url,
+          final_url: finalUrl,
+          title: fetched.title
+            ? wrapUntrustedExternalContent(`${finalUrl}#title`, fetched.title, {
+                maxContentChars: 300,
+              })
+            : wrapUntrustedExternalContent(`${finalUrl}#title`, url, { maxContentChars: 300 }),
           truncated: Boolean(fetched.truncated),
-          content: fetched.content ?? '',
+          content: wrapUntrustedExternalContent(finalUrl, rawContent, {
+            maxContentChars: max_chars,
+          }),
         };
       },
     }),

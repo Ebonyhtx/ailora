@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { defangUntrustedMarkup } from '@ailora/protocol';
 import { withImmediateTx } from '../db/index.js';
 import { projectModelText } from '../llm/index.js';
 
@@ -345,7 +346,8 @@ export function getNextStepIndex(db: DatabaseSync, runId: string): number {
 function sanitizeForTranscript(value: unknown, depth = 0): unknown {
   if (depth > 3) return '[nested]';
   if (typeof value === 'string') {
-    return value.length > 400 ? `${value.slice(0, 400)}…` : value;
+    const clean = defangUntrustedMarkup(value);
+    return clean.length > 400 ? `${clean.slice(0, 400)}…` : clean;
   }
   if (Array.isArray(value)) {
     return value.slice(0, 20).map((item) => sanitizeForTranscript(item, depth + 1));
@@ -418,19 +420,19 @@ export function buildToolTranscript(
           const sanitized = sanitizeForTranscript(parsed);
           inputExcerpt = compactExcerpt(JSON.stringify(sanitized), 320);
         } catch {
-          inputExcerpt = compactExcerpt(row.meta_json, 240);
+          inputExcerpt = compactExcerpt(defangUntrustedMarkup(row.meta_json ?? ''), 240);
         }
       }
       const toolLabel = (row.tool_name ?? row.capability).replace(/^(?:worker|external)\./, '');
       return {
         stepIndex: row.step_index,
-        name: projectModelText(row.name),
+        name: projectModelText(defangUntrustedMarkup(row.name)),
         capability: toolLabel,
         toolName: toolLabel,
         status: row.status,
         inputExcerpt,
         outputExcerpt: compactExcerpt(
-          projectModelText(row.detail_md ?? row.error_code ?? ''),
+          defangUntrustedMarkup(projectModelText(row.detail_md ?? row.error_code ?? '')),
           perEntryChars,
         ),
         outputRef: row.output_ref,

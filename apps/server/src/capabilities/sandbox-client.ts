@@ -60,6 +60,8 @@ export interface ExecSandboxApprovalContext {
   readonly impact_summary?: string | undefined;
   readonly script_preview?: string | undefined;
   readonly actor?: string | undefined;
+  /** ADR-0046: package-scoped approval destination for `worker_package_install` only. */
+  readonly approval_destination?: string | undefined;
 }
 
 export interface SandboxAuthorizationReceipt {
@@ -108,6 +110,7 @@ export class SandboxBrokerClient {
     readonly impact_summary?: string | undefined;
     readonly script_preview?: string | undefined;
     readonly actor?: string | undefined;
+    readonly approval_destination?: string | undefined;
   }): SandboxAuthorizationReceipt {
     if (!this.options.approvalGate) {
       throw new AiloraError(
@@ -115,13 +118,28 @@ export class SandboxBrokerClient {
         'ApprovalGate is required to authorize sandbox execution',
       );
     }
+    const approvalDestination = request.approval_destination?.trim();
+    if (approvalDestination !== undefined && approvalDestination.length > 0) {
+      if (
+        request.use_case !== 'worker_package_install' ||
+        !/^package:[a-z0-9.+-]+:[A-Za-z0-9._-]+@[0-9a-f]{16,64}$/.test(approvalDestination)
+      ) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          'approval_destination is only permitted for normalized package install identities',
+        );
+      }
+    }
     const authorizer = new ActionAuthorizer({
       approvalGate: this.options.approvalGate,
       preapprovalStore: this.options.preapprovalStore,
     });
     const source = authorizer.authorize({
       connector: 'sandbox',
-      destination: request.workspace_subdir,
+      destination:
+        approvalDestination && approvalDestination.length > 0
+          ? approvalDestination
+          : request.workspace_subdir,
       use_case: request.use_case,
       run_id: request.run_id,
       risk_tier: request.risk_tier ?? 'medium',
@@ -169,6 +187,7 @@ export class SandboxBrokerClient {
       ...(auth.impact_summary ? { impact_summary: auth.impact_summary } : {}),
       ...(auth.script_preview ? { script_preview: auth.script_preview } : {}),
       ...(auth.actor ? { actor: auth.actor } : {}),
+      ...(auth.approval_destination ? { approval_destination: auth.approval_destination } : {}),
     });
     return this.execJobWithReceipt(input, receipt, signal);
   }
@@ -220,6 +239,7 @@ export class SandboxBrokerClient {
       ...(auth.risk_tier ? { risk_tier: auth.risk_tier } : {}),
       ...(auth.impact_summary ? { impact_summary: auth.impact_summary } : {}),
       ...(auth.actor ? { actor: auth.actor } : {}),
+      ...(auth.approval_destination ? { approval_destination: auth.approval_destination } : {}),
     });
     return this.startJobWithReceipt(input, receipt, signal);
   }

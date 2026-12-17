@@ -285,9 +285,19 @@ function connectorLabel(connector: string, isEn: boolean): string {
   return (isEn ? en[key] : zh[key]) ?? (isEn ? 'a tool' : '一个工具');
 }
 
-function destinationLabel(destination: string, connector: string, isEn: boolean): string {
+function destinationLabel(
+  destination: string,
+  connector: string,
+  useCase: string,
+  isEn: boolean,
+  labelZh?: string,
+  labelEn?: string,
+): string {
   const value = destination.trim();
   if (!value) return '';
+  if (useCase === 'worker_package_install') {
+    return (isEn ? labelEn : labelZh) ?? value;
+  }
   if (connector.trim().toLowerCase() === 'sandbox' || /^tasks\/[A-Za-z0-9_-]+/i.test(value)) {
     return isEn ? 'its own workspace' : '这次任务的工作区';
   }
@@ -603,7 +613,10 @@ export function RequestDetailDialog({
                         ? ` · ${isEn ? 'to' : '去向'} ${destinationLabel(
                             detail.approval.destination,
                             detail.approval.connector,
+                            detail.approval.use_case,
                             isEn,
+                            detail.approval.destination_label_zh,
+                            detail.approval.destination_label_en,
                           )}`
                         : ''}
                     </span>

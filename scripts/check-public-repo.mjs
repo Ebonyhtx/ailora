@@ -146,6 +146,10 @@ export const RULES = [
     re: /\bsk-[A-Za-z0-9]{32,}\b/,
   },
   {
+    name: 'openai project/service key',
+    re: /\bsk-(?:proj|svcacct|live|test)-[A-Za-z0-9_-]{32,}\b/,
+  },
+  {
     name: 'anthropic-style key',
     re: /\bsk-ant-[A-Za-z0-9_-]{24,}\b/,
   },

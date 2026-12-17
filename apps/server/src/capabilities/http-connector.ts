@@ -1,4 +1,8 @@
-import { AiloraError, CredentialHandleSchema } from '@ailora/protocol';
+import {
+  AiloraError,
+  CredentialHandleSchema,
+  wrapUntrustedExternalContent,
+} from '@ailora/protocol';
 import {
   ActionAuthorizer,
   type ApprovalGate,
@@ -38,17 +42,7 @@ const SENSITIVE_RESPONSE_HEADERS = new Set([
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
-function escapeAttribute(value: string): string {
-  return value.replace(/["<>\r\n]/g, '_');
-}
-
-/**
- * Wraps untrusted external payloads cleanly inside explicit delimiters (`docs/07` Section 2.1).
- */
-export function wrapUntrustedExternalContent(sourceUri: string, content: string): string {
-  const safeContent = content.replaceAll('</external_data>', '</external_data_escaped>');
-  return `<external_data source="${escapeAttribute(sourceUri)}" trust="untrusted">\n${safeContent}\n</external_data>`;
-}
+export { wrapUntrustedExternalContent } from '@ailora/protocol';
 
 export interface HttpConnectorOptions {
   readonly vault: SealedVault;

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { asSchema } from 'ai';
 import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
-import { MainTurnResponseSchema, type ActionReceipt } from '@ailora/protocol';
+import { MainTurnResponseSchema, getToolDefinition, type ActionReceipt } from '@ailora/protocol';
 import { describe, expect, it } from 'vitest';
 import { ApprovalGate } from '../approval/index.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
@@ -433,6 +433,49 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     }
   });
 
+  it('keeps steer_worker runtime input schema in parity with the protocol registry including redo', () => {
+    const ctx = createAgentTestCtx({ streams: [] });
+    try {
+      const tools = createInteractionAgentTools({
+        db: ctx.db,
+        runStore: new RunStore(ctx.db),
+        threadId: 'thread_main',
+        traceId: 'tr_steer_parity',
+        dataDir: ctx.dir,
+        flushEvents: () => undefined,
+      });
+      const registry = getToolDefinition('steer_worker');
+      expect(registry).toBeDefined();
+      expect(registry!.description).toContain('interrupted');
+      expect(registry!.description).toContain('redo');
+      const runtimeSchema = (
+        tools.steer_worker as unknown as {
+          inputSchema: { safeParse: (value: unknown) => { success: boolean } };
+        }
+      ).inputSchema;
+      const registrySchema = registry!.inputSchema as unknown as {
+        safeParse: (value: unknown) => { success: boolean };
+      };
+      const samples: unknown[] = [
+        { action: 'redo' },
+        { run_id: 'run_1', action: 'resume', instruction: '继续' },
+        { action: 'steer', instruction: '补充要求' },
+        { action: 'bogus' },
+        { action: 'redo', instruction: 'x'.repeat(2001) },
+        { action: 'redo', run_id: '' },
+      ];
+      for (const sample of samples) {
+        expect(runtimeSchema.safeParse(sample).success).toBe(
+          registrySchema.safeParse(sample).success,
+        );
+      }
+      expect(runtimeSchema.safeParse({ action: 'redo' }).success).toBe(true);
+      expect(runtimeSchema.safeParse({ action: 'bogus' }).success).toBe(false);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
   it('dispatches non-worker delegated roles only through built-in profiles', async () => {
     const ctx = createAgentTestCtx({ streams: [] });
     try {
@@ -634,6 +677,110 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         .get(apps.run_ids![0]!) as { value_json: string };
       expect(appMeta.value_json).not.toMatch(/DSML|<\/summary>|<think>|hidden/i);
       expect(JSON.stringify(projectRunFootprint(ctx.db, apps.run_ids![0]!))).not.toMatch(
+        /DSML|<\/summary>|<think>|hidden/i,
+      );
+
+      type ExecTool = {
+        execute?: (args: Record<string, unknown>, opts: unknown) => Promise<unknown>;
+      };
+      const watchOut = (await (tools.manage_watch as ExecTool).execute!(
+        {
+          action: 'create',
+          kind: 'goal',
+          title: '追踪夜空</summary><think>hidden</think>',
+          subtitle: '观察云层</summary><|｜DSML｜| parameter name="x">["a"]',
+        },
+        {},
+      )) as { ok: boolean; goal_id: string };
+      expect(watchOut.ok).toBe(true);
+      const goalRow = ctx.db
+        .prepare('SELECT title, subtitle FROM goals WHERE id = ?')
+        .get(watchOut.goal_id) as { title: string; subtitle: string | null };
+      expect(goalRow.title).toContain('追踪夜空');
+      expect(JSON.stringify(goalRow)).not.toMatch(/DSML|<\/summary>|<think>|hidden/i);
+
+      const commitOut = (await (tools.manage_commitment as ExecTool).execute!(
+        {
+          action: 'create_recurring',
+          kind: 'agent',
+          permission_mode: 'ask',
+          cron_expr: '0 9 * * *',
+          title: '晨间整理</summary><think>hidden</think>',
+          reminder_text: '整理昨天记录</summary><|｜DSML｜| parameter name="x">["a"]',
+          goal_title: '每日整理</summary><think>hidden</think>',
+          goal_subtitle: '说明</summary><think>hidden</think>',
+        },
+        {},
+      )) as { ok: boolean; routine_id: string; goal_id: string | null };
+      expect(commitOut.ok).toBe(true);
+      const routineRow = ctx.db
+        .prepare('SELECT title, config_json FROM routines WHERE id = ?')
+        .get(commitOut.routine_id) as { title: string; config_json: string };
+      const linkedGoal = ctx.db
+        .prepare('SELECT title, subtitle FROM goals WHERE id = ?')
+        .get(commitOut.goal_id) as { title: string; subtitle: string | null };
+      expect(routineRow.title).toContain('晨间整理');
+      expect(linkedGoal.title).toContain('每日整理');
+      expect(JSON.stringify({ routineRow, linkedGoal })).not.toMatch(
+        /DSML|<\/summary>|<think>|hidden/i,
+      );
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('derives route decisions from projected acceptance criteria and never persists control markup', () => {
+    const ctx = createAgentTestCtx({ streams: [] });
+    try {
+      const store = new RunStore(ctx.db);
+      const noisyOnly = store.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'agent-core-route-projection-noise',
+        trace_id: 'tr_route_projection_noise',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '简单文档</summary><think>hidden</think>',
+        intent: '写一份简单文档</summary><think>hidden</think>',
+        acceptance_criteria: ['</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]'],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 4, max_cost_usd: 1.0, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+        verification_brief: {
+          deliverable_count: 1,
+          artifact_kind: 'markdown_document',
+          check_criteria: [{ check_id: 'doc.file_exists' }],
+        },
+      }).run;
+      expect(noisyOnly.verification_route).toBe('check_only');
+      expect(noisyOnly.route_rule_id).toBe('R-SIMPLE-01');
+      expect(noisyOnly.title).not.toMatch(/DSML|<\/summary>|<think>|hidden/i);
+      expect(noisyOnly.acceptance_criteria_json).toBe('[]');
+
+      const meaningful = store.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'agent-core-route-projection-meaningful',
+        trace_id: 'tr_route_projection_meaningful',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '带核验文档',
+        intent: '写一份带核验的文档',
+        acceptance_criteria: ['保留事实</summary><think>hidden</think>'],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 4, max_cost_usd: 1.0, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+        verification_brief: {
+          deliverable_count: 1,
+          artifact_kind: 'markdown_document',
+          check_criteria: [{ check_id: 'doc.file_exists' }],
+        },
+      }).run;
+      expect(meaningful.verification_route).toBe('check_plus_verifier');
+      expect(meaningful.route_rule_id).toBe('R-COMPLEX-01');
+      expect(meaningful.acceptance_criteria_json).toContain('保留事实');
+      expect(JSON.stringify(meaningful)).not.toMatch(/DSML|<\/summary>|<think>|hidden/i);
+      expect(JSON.stringify(projectRunFootprint(ctx.db, meaningful.id))).not.toMatch(
         /DSML|<\/summary>|<think>|hidden/i,
       );
     } finally {

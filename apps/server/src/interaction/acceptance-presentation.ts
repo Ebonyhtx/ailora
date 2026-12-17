@@ -7,6 +7,8 @@ import {
   MAIN_SIMPLE_PRESENTATION_MAX_OUTPUT_TOKENS,
   MAIN_SIMPLE_PRESENTATION_TIMEOUT_MS,
   WARN_BROWSER_SMOKE_UNAVAILABLE,
+  defangUntrustedMarkup,
+  wrapUntrustedArtifact,
   type AcceptanceAction,
   type AcceptanceSafeSummaryKey,
   type SubagentHandoff,
@@ -315,10 +317,7 @@ function parseModelDecisionPayload(rawText: string): {
 }
 
 function escapeDelimiterJson(value: unknown): string {
-  return JSON.stringify(value, null, 2).replace(
-    /<\s*\/\s*handoff_presentation/gi,
-    '<\\/handoff_presentation',
-  );
+  return defangUntrustedMarkup(JSON.stringify(value, null, 2));
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
@@ -372,11 +371,8 @@ function allowedMainDecisions(input: MainAcceptancePresentationInput): AllowedMa
 }
 
 function wrapToolArtifactText(rawText: string, title: string): string {
-  const safeTitle = title.replace(/[^\w\u4e00-\u9fff .:-]/g, '_').slice(0, 80);
-  const escaped = rawText
-    .replace(/<\s*\/?\s*untrusted_artifact/gi, '<\\/untrusted_artifact')
-    .slice(0, 4000);
-  return `<untrusted_artifact trust="untrusted-data" source="${escapeDelimiterJson(safeTitle).slice(1, -1)}">\n${escaped}\n</untrusted_artifact>`;
+  const safeTitle = title.replace(/[^\w一-鿿 .:-]/g, '_').slice(0, 80);
+  return wrapUntrustedArtifact(safeTitle, rawText, { maxContentChars: 4000 });
 }
 
 /**

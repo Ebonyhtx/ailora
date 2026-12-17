@@ -68,6 +68,7 @@ export interface ChatStreamProps {
     options?: {
       readonly rememberForRoutine?: boolean | undefined;
       readonly rememberScope?: boolean | undefined;
+      readonly rememberBrowserSession?: boolean | undefined;
     },
   ) => void;
   readonly onSelectThemeFromSlip: (messageId: string, themeId: ThemeId) => void;
@@ -1988,6 +1989,8 @@ export function ChatStream({
         (isEn ? 'A small note' : '小小一张笺');
 
       if (isApproval) {
+        const scopeGrantLabel = isEn ? 'Always allow scope' : '以后同范围都准许';
+        const packageGrantLabel = isEn ? 'Always allow package' : '以后同包名都准许';
         return wrapSlipRow(
           renderSlip({
             eyebrow,
@@ -2029,18 +2032,30 @@ export function ChatStream({
                 >
                   {copy.approveOnce}
                 </button>
-                {slip.allow_scope_grant && !slip.allow_remember ? (
+                {slip.allow_browser_session || (slip.allow_scope_grant && !slip.allow_remember) ? (
                   <button
                     type="button"
                     className="slip-btn slip-btn-secondary"
                     onClick={() => {
                       dismissSoon(msg.id);
-                      onApproveSlip(msg.id, slip.approval_id!, 'approved', 'once', {
-                        rememberScope: true,
-                      });
+                      onApproveSlip(
+                        msg.id,
+                        slip.approval_id!,
+                        'approved',
+                        'once',
+                        slip.allow_browser_session
+                          ? { rememberBrowserSession: true }
+                          : { rememberScope: true },
+                      );
                     }}
                   >
-                    {isEn ? 'Allow this scope from now on' : '以后同范围都准许'}
+                    {slip.allow_browser_session
+                      ? isEn
+                        ? 'Allow similar here'
+                        : '本次任务内同类操作都准许'
+                      : slip.use_case === 'worker_package_install'
+                        ? packageGrantLabel
+                        : scopeGrantLabel}
                   </button>
                 ) : slip.allow_remember ? (
                   <button
@@ -2053,7 +2068,7 @@ export function ChatStream({
                       });
                     }}
                   >
-                    {isEn ? 'Allow this scope from now on' : '以后同范围都准许'}
+                    {scopeGrantLabel}
                   </button>
                 ) : null}
                 <button

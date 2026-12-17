@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
 import { RealtimeWsHub, ThreadProgressCoordinator } from '../interaction/index.js';
 
@@ -71,6 +71,55 @@ describe('apps/server Phase 5 five-state progress coordinator', () => {
       expect(coordinator.getSnapshot()).toMatchObject({ state: 'idle', activeRunId: null });
     } finally {
       coordinator.dispose();
+    }
+  });
+
+  it('enforces the default 220ms minimum dwell on downgrades', () => {
+    vi.useFakeTimers();
+    const emissions: Array<{ state: string; runId: string | null }> = [];
+    const coordinator = new ThreadProgressCoordinator({
+      onEmit: (snapshot) => {
+        emissions.push({ state: snapshot.state, runId: snapshot.activeRunId });
+      },
+    });
+    try {
+      vi.setSystemTime(new Date('2026-12-17T09:00:00.000Z'));
+      coordinator.note({
+        threadId: 'thread_main',
+        runId: 'run_dwell',
+        state: 'working',
+        reason: 'run_started',
+        isRoot: true,
+      });
+      expect(emissions.at(-1)?.state).toBe('working');
+
+      vi.advanceTimersByTime(100);
+      coordinator.note({
+        threadId: 'thread_main',
+        runId: 'run_dwell',
+        state: 'checking',
+        reason: 'deterministic_check',
+        isRoot: true,
+      });
+      expect(coordinator.getDisplayedState()).toBe('checking');
+
+      // Downgrade back to working during checks waits for the default 220ms dwell.
+      coordinator.note({
+        threadId: 'thread_main',
+        runId: 'run_dwell',
+        state: 'working',
+        reason: 'repair_retry',
+        isRoot: true,
+      });
+      expect(coordinator.getDisplayedState()).toBe('checking');
+      vi.advanceTimersByTime(219);
+      expect(coordinator.getDisplayedState()).toBe('checking');
+      vi.advanceTimersByTime(1);
+      expect(coordinator.getDisplayedState()).toBe('working');
+      expect(emissions.at(-1)?.state).toBe('working');
+    } finally {
+      coordinator.dispose();
+      vi.useRealTimers();
     }
   });
 

@@ -12,6 +12,11 @@ import { dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
+import {
+  wrapUntrustedExternalContent,
+  wrapUntrustedWorkspaceFile,
+  wrapUntrustedWorkspaceSearch,
+} from '@ailora/protocol';
 import { appendAuditLog, withImmediateTx } from '../db/index.js';
 import { guessMimeType, isBlockedFsPath, resolveSafeDataPath } from './library-fs.js';
 
@@ -270,7 +275,7 @@ export function createWorkspaceTools(ctx: WorkspaceToolsContext): ToolSet {
             returned_range: `${startIdx + 1}-${endIdx}`,
             truncated: endIdx < lines.length,
             content_hash: contentHash,
-            content: `<untrusted_workspace_file path="${safe.relPosix}">\n${numbered}\n</untrusted_workspace_file>`,
+            content: wrapUntrustedWorkspaceFile(safe.relPosix, numbered),
           };
         } catch (err) {
           return { ok: false, error: err instanceof Error ? err.message : 'Unable to read file' };
@@ -350,9 +355,14 @@ export function createWorkspaceTools(ctx: WorkspaceToolsContext): ToolSet {
                 const snippet = lines
                   .slice(lo, hi)
                   .map((l, off) => `${lo + off + 1}: ${l}`)
-                  .join('\n')
-                  .slice(0, 600);
-                matches.push({ path: entry.path, line: i + 1, snippet });
+                  .join('\n');
+                matches.push({
+                  path: entry.path,
+                  line: i + 1,
+                  snippet: wrapUntrustedWorkspaceSearch(entry.path, snippet, {
+                    maxContentChars: 600,
+                  }),
+                });
               }
             }
           }
@@ -580,11 +590,26 @@ export function createWorkspaceTools(ctx: WorkspaceToolsContext): ToolSet {
         if (!ctx.capabilityBridge?.fetchWebPage) {
           return { ok: false, error: 'Host web fetch bridge is not active.' };
         }
-        return ctx.capabilityBridge.fetchWebPage({
+        const fetched = await ctx.capabilityBridge.fetchWebPage({
           url,
           traceId: ctx.traceId,
           maxChars: max_chars,
         });
+        if (!fetched.ok) return fetched;
+        const finalUrl = fetched.finalUrl ?? url;
+        return {
+          ...fetched,
+          ...(fetched.title
+            ? {
+                title: wrapUntrustedExternalContent(`${finalUrl}#title`, fetched.title, {
+                  maxContentChars: 300,
+                }),
+              }
+            : {}),
+          content: wrapUntrustedExternalContent(finalUrl, fetched.content ?? '', {
+            maxContentChars: max_chars,
+          }),
+        };
       },
     }),
 

@@ -77,6 +77,7 @@ export interface VerifyGrantRequest {
   readonly destination: string;
   readonly use_case: string;
   readonly run_id: string;
+  readonly risk_tier?: RiskTier | undefined;
   readonly actor?: string | undefined;
   readonly nowMs?: number | undefined;
 }
@@ -154,6 +155,12 @@ export class ApprovalGate {
       ) as unknown as ApprovalRow[];
     for (const row of rows) {
       const record = rowToRecord(row);
+      if (
+        request.risk_tier === 'high' &&
+        (record.risk_tier !== 'high' || record.scope !== 'once')
+      ) {
+        continue;
+      }
       if (record.expires_at !== null && nowMs >= Date.parse(record.expires_at)) continue;
       if (record.scope === 'once' && record.consumed_at !== null) continue;
       if (
@@ -489,6 +496,15 @@ export class ApprovalGate {
           throw new AiloraError(
             'ERR_APPROVAL_MISMATCH',
             'Approval 4-tuple does not match requested capability action',
+          );
+        }
+        if (
+          request.risk_tier === 'high' &&
+          (record.risk_tier !== 'high' || record.scope !== 'once')
+        ) {
+          throw new AiloraError(
+            'ERR_APPROVAL_MISMATCH',
+            'High-risk actions require a high-risk once-only approval',
           );
         }
 

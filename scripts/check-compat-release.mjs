@@ -29,9 +29,6 @@ function readManifest() {
   } catch (err) {
     fail(`compat-release.json is not valid JSON: ${err.message}`);
   }
-  if (manifest.schema_version !== 'ailora.compat-release.v1') {
-    fail(`unexpected schema_version "${manifest.schema_version}"`);
-  }
   if (manifest.stage !== 'N' && manifest.stage !== 'N+1') {
     fail(`unexpected stage "${manifest.stage}"`);
   }
@@ -41,18 +38,65 @@ function readManifest() {
     'migration_allowlist',
     'covered_data',
     'retired_patterns',
+    'retired_pattern_checks',
   ]) {
     if (!Array.isArray(manifest[key])) fail(`manifest.${key} must be an array`);
   }
   return manifest;
 }
 
-function readProtocolStage() {
+function readProtocolCompat() {
   if (!existsSync(PROTOCOL_COMPAT_PATH)) fail('packages/protocol/src/compat.ts is missing');
   const source = readFileSync(PROTOCOL_COMPAT_PATH, 'utf8');
-  const match = /COMPAT_RELEASE_STAGE[^=]*=\s*['"]([^'"]+)['"]/.exec(source);
-  if (!match) fail('COMPAT_RELEASE_STAGE constant not found');
-  return match[1];
+  const stageMatch = /COMPAT_RELEASE_STAGE[^=]*=\s*['"]([^'"]+)['"]/.exec(source);
+  const schemaMatch = /COMPAT_RELEASE_SCHEMA[^=]*=\s*['"]([^'"]+)['"]/.exec(source);
+  if (!stageMatch) fail('COMPAT_RELEASE_STAGE constant not found');
+  if (!schemaMatch) fail('COMPAT_RELEASE_SCHEMA constant not found');
+  return { stage: stageMatch[1], schema: schemaMatch[1] };
+}
+
+function validateRetiredPatternChecks(manifest) {
+  const patterns = new Set(manifest.retired_patterns);
+  const seen = new Set();
+  for (const check of manifest.retired_pattern_checks) {
+    if (!check || typeof check !== 'object' || typeof check.pattern !== 'string') {
+      fail('retired_pattern_checks entries must have a string pattern');
+    }
+    if (!patterns.has(check.pattern)) {
+      fail(`retired_pattern_checks references unknown pattern ${check.pattern}`);
+    }
+    seen.add(check.pattern);
+    let regex;
+    try {
+      regex = new RegExp(check.pattern);
+    } catch (err) {
+      fail(`invalid retired pattern ${check.pattern}: ${err.message}`);
+    }
+    const matches = Array.isArray(check.matches) ? check.matches : [];
+    const rejects = Array.isArray(check.rejects) ? check.rejects : [];
+    if (matches.length === 0) {
+      fail(`retired_pattern_checks for ${check.pattern} needs at least one matching sample`);
+    }
+    for (const sample of matches) {
+      if (typeof sample !== 'string' || !regex.test(sample)) {
+        fail(
+          `retired pattern /${check.pattern}/ does not match positive sample ${JSON.stringify(sample)} (over-escaped?)`,
+        );
+      }
+    }
+    for (const sample of rejects) {
+      if (typeof sample !== 'string' || regex.test(sample)) {
+        fail(
+          `retired pattern /${check.pattern}/ falsely matches negative sample ${JSON.stringify(sample)}`,
+        );
+      }
+    }
+  }
+  for (const pattern of manifest.retired_patterns) {
+    if (!seen.has(pattern)) {
+      fail(`retired pattern ${pattern} has no self-test in retired_pattern_checks`);
+    }
+  }
 }
 
 function normalize(relPath) {
@@ -104,12 +148,18 @@ function fileMatchesPattern(relPath, pattern) {
 }
 
 const manifest = readManifest();
-const protocolStage = readProtocolStage();
-if (manifest.stage !== protocolStage) {
-  fail(`manifest stage "${manifest.stage}" != COMPAT_RELEASE_STAGE "${protocolStage}"`);
+const protocolCompat = readProtocolCompat();
+if (manifest.schema_version !== protocolCompat.schema) {
+  fail(
+    `manifest schema_version "${manifest.schema_version}" != COMPAT_RELEASE_SCHEMA "${protocolCompat.schema}"`,
+  );
+}
+if (manifest.stage !== protocolCompat.stage) {
+  fail(`manifest stage "${manifest.stage}" != COMPAT_RELEASE_STAGE "${protocolCompat.stage}"`);
 }
 if (manifest.covered_data.length === 0) fail('covered_data must not be empty');
 if (manifest.migration_allowlist.length === 0) fail('migration_allowlist must not be empty');
+validateRetiredPatternChecks(manifest);
 
 const files = listScanFiles();
 const allowlist = manifest.migration_allowlist;

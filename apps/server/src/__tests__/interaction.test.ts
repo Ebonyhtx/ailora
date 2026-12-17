@@ -4907,6 +4907,74 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       };
       expect(list2.items).toHaveLength(1);
       expect(list2.items[0]!.id).toBe(grantId);
+
+      // Package installs can be remembered by deterministic package identity (ADR-0046),
+      // while routine pre-approvals never cover package installs.
+      insertApproval('apr_pkg_1', spawnAwaitingRun(), {
+        connector: 'sandbox',
+        destination: 'package:pnpm:left-pad@0123456789abcdef0123456789abcdef',
+        useCase: 'worker_package_install',
+        riskTier: 'low',
+      });
+      const pkgDecide = await decide('apr_pkg_1', {
+        decision: 'approved',
+        scope: 'once',
+        remember_scope: true,
+      });
+      expect(pkgDecide.status).toBe(200);
+      const listAfterPackage = (await (
+        await ctx.app.request('/api/capability-grants', { headers })
+      ).json()) as {
+        items: Array<{ id: string; connector: string; destination: string; use_case: string }>;
+      };
+      expect(listAfterPackage.items).toHaveLength(2);
+      const packageGrant = listAfterPackage.items.find(
+        (item) => item.use_case === 'worker_package_install',
+      );
+      expect(packageGrant).toMatchObject({
+        connector: 'sandbox',
+        destination: 'package:pnpm:left-pad@0123456789abcdef0123456789abcdef',
+        use_case: 'worker_package_install',
+      });
+      expect(PreapprovalStore.isGrantableCapabilityUseCase('worker_package_install')).toBe(true);
+      expect(PreapprovalStore.isRoutineGrantableUseCase('worker_package_install')).toBe(false);
+
+      // Requests ledger projects the readable dependency-set label instead of raw package ids.
+      const pkgDetailRes = await ctx.app.request('/api/requests/apr_pkg_1', { headers });
+      expect(pkgDetailRes.status).toBe(200);
+      const pkgDetailBody = (await pkgDetailRes.json()) as {
+        approval?: { destination?: string; use_case?: string };
+      };
+      expect(pkgDetailBody.approval?.use_case).toBe('worker_package_install');
+      expect(pkgDetailBody.approval?.destination).toBe('left-pad · pnpm（依赖集 01234567）');
+      expect(JSON.stringify(pkgDetailBody)).not.toContain('package:pnpm');
+      const pkgListRes = await ctx.app.request('/api/requests', { headers });
+      const pkgListText = await pkgListRes.text();
+      expect(pkgListText).toContain('left-pad · pnpm（依赖集 01234567）');
+      expect(pkgListText).not.toContain('package:pnpm');
+
+      // Malformed package identities fail validation before the approval row is decided.
+      insertApproval('apr_pkg_bad', spawnAwaitingRun(), {
+        connector: 'sandbox',
+        destination: 'package:pnpm:bad@notdigest',
+        useCase: 'worker_package_install',
+        riskTier: 'low',
+      });
+      const badPkgDecide = await decide('apr_pkg_bad', {
+        decision: 'approved',
+        scope: 'once',
+        remember_scope: true,
+      });
+      expect(badPkgDecide.status).toBe(400);
+      const badPkgRow = ctx.db
+        .prepare('SELECT status FROM approvals WHERE id = ?')
+        .get('apr_pkg_bad') as { status: string };
+      expect(badPkgRow.status).toBe('pending');
+      const revokePackage = await ctx.app.request(
+        `/api/capability-grants/${packageGrant!.id}/revoke`,
+        { method: 'POST', headers },
+      );
+      expect(revokePackage.status).toBe(200);
       const mergeAudit = ctx.db
         .prepare("SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'capability_grant.merged'")
         .get() as { cnt: number };
@@ -5092,6 +5160,7 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         ok: true,
         revoked_capability_grants: 1,
         revoked_preapprovals: 1,
+        revoked_browser_session_grants: 0,
         reset_connector_policies: 1,
         approval_policy: {
           web_fetch: 'auto',

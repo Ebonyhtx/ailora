@@ -605,7 +605,11 @@ try {
   depth.cleanup();
 }
 
-const recovery = createHarness(() => textResponse('unused'));
+let recoveryModelCalls = 0;
+const recovery = createHarness(() => {
+  recoveryModelCalls += 1;
+  throw new Error('no model call allowed during startup recovery or resume/redo');
+});
 try {
   await scenario(
     'startup recovery: unfinished/legacy runs interrupted, state/artifacts/handoff preserved, resume & redo',
@@ -674,6 +678,7 @@ try {
         .run(resumeSource.id, nowIso);
 
       const report = runStartupRecovery({ db: recovery.db, nowIso });
+      assert.equal(recoveryModelCalls, 0);
       assert.ok(report.interruptedRuns >= 2);
       assert.equal(report.legacyRuns, 1);
       assert.equal(report.interruptedSteps, 1);
@@ -755,12 +760,14 @@ try {
         parseRunRecoveryState(sourceAfter.recovery_state_json).redone_as_run_id,
         redone.newRun.id,
       );
+      assert.equal(recoveryModelCalls, 0);
       return {
         interrupted_runs: report.interruptedRuns,
         legacy_runs: report.legacyRuns,
         resume_run_id: resumeSource.id,
         redo_run_id: redone.newRun.id,
         redo_of_run_id: redoSource.id,
+        model_calls: recoveryModelCalls,
       };
     },
   );

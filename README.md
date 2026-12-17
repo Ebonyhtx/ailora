@@ -75,10 +75,10 @@ pnpm install
 pnpm build          # 构建全部 workspace
 pnpm typecheck      # TypeScript 严格检查
 pnpm lint           # ESLint + Prettier
-pnpm test           # Vitest（server 32 suites / 340 tests + web 9 suites / 63 tests + protocol 1 suite / 23 tests + core/design-tokens/model-option-map/broker）
+pnpm test           # Vitest（server 33 suites / 348 tests + web 9 suites / 63 tests + protocol 1 suite / 25 tests + core/design-tokens/model-option-map/broker）
 pnpm eval           # Promptfoo 18 项离线运行时契约门禁
 pnpm run verify     # 公开仓脱敏、分层边界与地基规格
-pnpm e2e:smoke      # Playwright 13 场景实机验收 S01–S13（含 390×844 移动端）
+pnpm e2e:smoke      # Playwright 实机验收 S01–S13（含 390×844 移动端；live-only 场景诚实标 skipped）
 pnpm e2e:phase2     # ADR-0040/0041/0042 确定性运行时四不变量门禁（需先 pnpm build）
 pnpm e2e:agent      # 真实模型连续验收 A01–A17（密钥仅放 gitignored .env.e2e-agent）
 ```

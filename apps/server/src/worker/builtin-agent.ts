@@ -8,7 +8,10 @@ import {
   AILORA_WORKING_CHARTER,
   VERIFIER_MAX_OUTPUT_TOKENS,
   VERIFIER_MAX_TOOL_CALLS,
+  clipUntrustedText,
+  defangUntrustedMarkup,
   toolsForProfileNames,
+  wrapUntrustedArtifact,
   type SubagentRole,
 } from '@ailora/protocol';
 import { guessMimeType, resolveSafeDataPath } from '../config/workspace-fs.js';
@@ -61,7 +64,7 @@ const BUILTIN_WORKER_SYSTEM_PREFIX = [
   '- Files & code: `read`, `write` (publish_to_collection for deliverables), `edit` (exact/line-level by default; `fuzzy: true` returns a diff preview; edits to already-published files update the same Collection item in place), `apply_patch` (unified diff), `glob`, `grep` (include/exclude/context/multiline/max_hits), `read_library` (read-only Collection item lookup). Work strictly inside `tasks/<run-id>/`; other tasks, memory, notes, and raw library paths are denied.',
   '- Skills: `read_skill({ slug })` loads and activates a playbook (its `allowed_tools` and `egress_domains` are enforced for every subsequent call); `save_skill(...)` vets and stores reusable workflows.',
   '- Git & snapshots: unified `git` tool (`status|diff|init|add|commit|branch|checkout|merge|log|show|worktree`) and `workspace_checkpoint` / `workspace_restore` / `workspace_diff` (a pre-mutation snapshot is taken automatically before first modification). GitHub branch/PR/file-push operations use `github` under an explicit high-risk approval grant.',
-  '- Execution: `shell` (sandboxed inside your own task workspace; reversible commands/builds there are allowed by default without approval cards), persistent jobs `shell_job_start` / `shell_job_poll` / `shell_job_write` / `shell_job_kill` / `shell_job_list`, project tools `package_install` / `run_tests` / `run_build`.',
+  '- Execution: `shell` / persistent jobs `shell_job_start` / `shell_job_poll` / `shell_job_write` / `shell_job_kill` / `shell_job_list` / `run_tests` / `run_build` (reversible commands and checks inside your own task workspace are allowed by default), and `package_install` (requires explicit approval or a remembered grant for the same package dependency set).',
   '- Web & tools: `web_fetch`, `web_search`, `browser` (`inspect_url` / `smoke_test_html` via BrowserBroker; when the managed browser is unavailable, local HTML apps use offline static verification instead), `mcp_list_tools`, `mcp_call`.',
   '- Coordination: `update_plan` (steps with optional `depends_on`, `owner_run_id`, `artifact_refs`, `parallel_group`) and ALWAYS invoke `finish` when all deliverables and acceptance checks succeed (publish verified apps via `publish_boards[]`). You have no subagent-spawn tools, no user-facing presentation/card tools, and no memory/preference write tools; user decisions and approvals are surfaced only through the main Agent.',
   '- Registered worker-role tools (authoritative registry): ' +
@@ -79,7 +82,7 @@ const BUILTIN_WORKER_SYSTEM_PREFIX = [
   '7. Plans are living checklists, not frozen contracts. Create `update_plan` with concrete user-facing outcome steps (3-7 for simple work; as many phases/steps as a complex or long-running project actually needs, up to 100; never internal cleanup like RESULT.md, lint, or self-review) as part of your first substantive work step — combine it with the first write/action when the path is clear instead of spending a separate round on planning alone. As reality changes, keep it accurate: revise the full ordered list with `steps` (preserve existing ids), insert with `add_steps`, patch text/status with `update_steps`, or drop obsolete steps with `remove_steps`. Steps may carry `depends_on`, `owner_run_id`, `artifact_refs`, and `parallel_group` for multi-worker or long-horizon work. Update statuses honestly (`pending`/`running`/`done`/`blocked`/`failed`/`skipped`, at most one running) and move with `complete_current`/`advance_to`. Keep valid prior progress on retries, but replan when findings or scope genuinely change.',
   '8. Prefer exact `edit` hunks; only pass `fuzzy: true` when whitespace drift is real, and inspect the returned `diff`. Use `apply_patch` for multi-file unified diffs after reading target files (read-before-modify is enforced).',
   '9. Declared project checks (detected from package.json / pnpm / yarn / bun / Python / Cargo / Go manifests: `test`, `typecheck`, `lint`, `build`) run automatically inside the sandbox on `finish`; use `package_install`, `run_tests`, and `run_build` for project work. Fix failures before the final attempt. A hard-gated task fails closed after one reopen.',
-  '10. `shell` and sandbox job/package/test/build tools run only inside the isolated sandbox when one is attached on this desk. Reversible commands inside your own `tasks/<run-id>/` workspace (writes, builds, tests, package installs, acceptance checks) are allowed by default without approval cards; actions outside that workspace still require authorization. Never call `shell` to inspect text, count characters, format prose, verify HTML, or probe runtimes. If it reports unavailable, do not retry; use `read`/`write`/`edit`/`glob`/`grep` only as needed to produce or fix requested content, then call `finish` without self-reviewing it. Never pass an `approval_id` to skip approval; it is only an optional receipt and the kernel still authorizes every call.',
+  '10. `shell` and sandbox job/test/build tools run only inside the isolated sandbox when one is attached on this desk. Reversible commands inside your own `tasks/<run-id>/` workspace (writes, builds, tests, acceptance checks) are allowed by default without approval cards; `package_install` requires explicit approval (or a remembered package-scoped grant for the same dependency set), and actions outside that workspace also require authorization. Never call `shell` to inspect text, count characters, format prose, verify HTML, or probe runtimes. If it reports unavailable, do not retry; use `read`/`write`/`edit`/`glob`/`grep` only as needed to produce or fix requested content, then call `finish` without self-reviewing it. Never pass an `approval_id` to skip approval; it is only an optional receipt and the kernel still authorizes every call.',
   '',
   AILORA_WORKING_CHARTER,
 ].join('\n');
@@ -1377,13 +1380,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       role === 'verifier' && spec.metadata?.['tool_dispatched_verifier'] === true;
     const wrapVerifierUntrusted = (text: string, source: string): string => {
       if (role !== 'verifier') return text;
-      const safeSource = source.replace(/[<>"]/g, '_').slice(0, 80);
-      const escaped = text
-        .replace(/<\s*\/\s*untrusted_artifact/gi, '<\\/untrusted_artifact')
-        .replace(/<\s*untrusted_artifact/gi, '&lt;untrusted_artifact');
-      return `<untrusted_artifact trust="untrusted-data" source="${safeSource}">
-${escaped}
-</untrusted_artifact>`;
+      return wrapUntrustedArtifact(source, text);
     };
     const roleSystemPrefix = buildRoleSystemPrefix(role);
     const effectiveSystemPrompt = [
@@ -1435,7 +1432,10 @@ ${escaped}
                   formatLibraryReadCacheSection(initialLibraryReads),
                   'library-cache',
                 )
-              : formatLibraryReadCacheSection(initialLibraryReads),
+              : wrapUntrustedArtifact(
+                  'library-cache',
+                  formatLibraryReadCacheSection(initialLibraryReads),
+                ),
           ]
         : []),
       ...(initialResumeSection.trim() ? ['', initialResumeSection] : []),
@@ -1455,9 +1455,10 @@ ${escaped}
         ? [
             '',
             '<verification_packet trust="untrusted-data">',
-            JSON.stringify(spec.metadata['verification_packet'])
-              .slice(0, 16_000)
-              .replace(/<\s*\/?\s*verification_packet/gi, '<\\/verification_packet'),
+            clipUntrustedText(
+              defangUntrustedMarkup(JSON.stringify(spec.metadata['verification_packet'])),
+              16_000,
+            ),
             '</verification_packet>',
           ]
         : []),
@@ -1739,7 +1740,7 @@ ${escaped}
             prefaces.push(
               role === 'verifier'
                 ? wrapVerifierUntrusted(cacheSection, 'library-cache')
-                : cacheSection,
+                : wrapUntrustedArtifact('library-cache', cacheSection),
             );
             for (const entry of freshLibraryReads) injectedLibraryReadIds.add(entry.item_id);
           }

@@ -75,10 +75,10 @@ pnpm install
 pnpm build          # Build all workspace targets
 pnpm typecheck      # Strict TypeScript
 pnpm lint           # ESLint + Prettier
-pnpm test           # Vitest (server 32 suites / 340 tests + web 9 suites / 63 tests + protocol 1 suite / 23 tests + packages/broker)
+pnpm test           # Vitest (server 33 suites / 348 tests + web 9 suites / 63 tests + protocol 1 suite / 25 tests + packages/broker)
 pnpm eval           # Promptfoo 18-gate offline runtime-contract baseline
 pnpm run verify     # Public-repo hygiene, boundary, schema, and UI checks
-pnpm e2e:smoke      # Playwright 13-scenario live acceptance (incl. 390×844 mobile)
+pnpm e2e:smoke      # Playwright scenarios S01–S13 (incl. 390×844 mobile; live-only scenarios honestly reported as skipped)
 pnpm e2e:phase2     # ADR-0040/0041/0042 deterministic runtime invariant gates (run pnpm build first)
 pnpm e2e:agent      # Real-model continuous acceptance A01–A17 (key only in gitignored .env.e2e-agent)
 ```

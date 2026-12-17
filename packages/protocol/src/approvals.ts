@@ -45,12 +45,51 @@ export const ApprovalDecisionInputSchema = z
     decided_by_device_id: z.string().min(1).max(128),
     biometric_verified: z.boolean().optional(),
     remember_for_routine: z.boolean().optional(),
-    /** Persist a revocable capability-scope grant for this action tuple (ADR-0037). */
+    /** Persist a revocable capability-scope grant for this action tuple (ADR-0037/0046). */
     remember_scope: z.boolean().optional(),
+    /** Persist a same-run/same-site/same-action browser session grant (ADR-0046). */
+    remember_browser_session: z.boolean().optional(),
   })
   .strict();
 
 export type ApprovalDecisionInput = z.infer<typeof ApprovalDecisionInputSchema>;
+
+/**
+ * Keeps `package:<manager>:<name>@<digest>` identities on stored approval/grant rows while
+ * rendering a readable dependency-set label for approval cards, requests, and settings.
+ */
+export function formatApprovalDestinationLabel(
+  useCase: string,
+  destination: string,
+  locale: 'zh' | 'en' = 'zh',
+): string {
+  if (useCase !== 'worker_package_install' || !destination.startsWith('package:')) {
+    return destination;
+  }
+  const match = /^package:([^:]+):([^@]+)@([0-9a-f]{8})[0-9a-f]{8,56}$/.exec(destination);
+  if (!match) return destination;
+  const [, manager, name, digest8] = match;
+  return locale === 'en'
+    ? `${name} · ${manager} (deps ${digest8})`
+    : `${name} · ${manager}（依赖集 ${digest8}）`;
+}
+
+export const BrowserSessionActionClassSchema = z.enum(['click', 'type']);
+export type BrowserSessionActionClass = z.infer<typeof BrowserSessionActionClassSchema>;
+
+export const BrowserSessionGrantSchema = z
+  .object({
+    id: z.string().min(1).max(128),
+    run_id: z.string().min(1).max(128),
+    site: z.string().min(1).max(256),
+    action_class: BrowserSessionActionClassSchema,
+    source_approval_id: z.string().min(1).max(128).nullable(),
+    granted_by_device_id: z.string().min(1).max(128).nullable(),
+    created_at: z.string(),
+    revoked_at: z.string().nullable(),
+  })
+  .strict();
+export type BrowserSessionGrant = z.infer<typeof BrowserSessionGrantSchema>;
 
 export const CapabilityGrantSchema = z
   .object({

@@ -23,7 +23,6 @@ import {
   HostHttpConnector,
   McpRuntimeManager,
   SandboxBrokerClient,
-  wrapUntrustedExternalContent,
 } from './capabilities/index.js';
 import { ModelGateway, type TierCatalog } from './llm/index.js';
 import {
@@ -610,14 +609,13 @@ export function startAiloraServer(
             .replace(/\n{3,}/g, '\n\n')
             .trim();
         }
-        const bounded = text.slice(0, maxChars);
         return {
           ok: res.status >= 200 && res.status < 400,
           status: res.status,
           finalUrl: res.finalUrl,
           ...(title ? { title } : {}),
           truncated: text.length > maxChars || res.truncated,
-          content: wrapUntrustedExternalContent(res.finalUrl, bounded),
+          content: text,
         };
       } catch (err) {
         return {

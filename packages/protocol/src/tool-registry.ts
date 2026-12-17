@@ -229,10 +229,10 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   steer_worker: conversationTool({
     name: 'steer_worker',
     description:
-      'Control an active or queued Worker run: send mid-flight updated instructions (`steer`), pause at a checkpoint (`pause`), resume a paused run (`resume`), or cancel (`cancel`). If multiple runs are active, pass `run_id` or ask the user which task they mean; omitting `run_id` with multiple active runs returns an ambiguity error instead of guessing.',
+      'Control an active, queued, paused, or interrupted Worker run: send mid-flight updated instructions (`steer`), pause at a checkpoint (`pause`), resume a paused run (`resume`), resume an interrupted run preserving state/artifacts (`resume`, optionally with instruction), restart an interrupted run as a fresh task from its original brief (`redo`), or cancel (`cancel`). If multiple runs are active or interrupted, pass `run_id` or ask the user which task they mean; omitting `run_id` with multiple candidates returns an ambiguity error instead of guessing.',
     inputSchema: z.object({
       run_id: z.string().min(1).optional(),
-      action: z.enum(['steer', 'cancel', 'pause', 'resume']).default('steer'),
+      action: z.enum(['steer', 'cancel', 'pause', 'resume', 'redo']).default('steer'),
       instruction: z.string().max(2000).optional(),
     }),
     execution: 'inline',
@@ -859,7 +859,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   package_install: workerTool({
     name: 'package_install',
     description:
-      'Install project dependencies with the detected package manager (npm/pnpm/yarn/bun/pip/uv/cargo/go) via the isolated sandbox broker using the controlled package cache. Requires worker_package_install approval; broker package-network profile may be disabled and then fails closed.',
+      'Install project dependencies with the detected package manager (npm/pnpm/yarn/bun/pip/uv/cargo/go) via the isolated sandbox broker using the controlled package cache. Requires explicit worker_package_install approval (or a remembered package-scoped grant for the identical dependency set); broker package-network profile may be disabled and then fails closed.',
     inputSchema: z.object({
       manager: z.enum(['npm', 'pnpm', 'yarn', 'bun', 'pip', 'uv', 'cargo', 'go']).optional(),
       workspace_path: z.string().max(200).optional(),
