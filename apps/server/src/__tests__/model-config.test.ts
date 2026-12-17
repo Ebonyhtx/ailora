@@ -451,6 +451,287 @@ describe('Model configuration single-source migration and reload', () => {
     }
   });
 
+  it('repairs legacy valid v2 duplicate provider/model ids instead of quarantining the config', () => {
+    const h = setup();
+    try {
+      const legacyV2 = {
+        version: 2,
+        providers: [
+          {
+            id: 'prv_same',
+            name: 'First',
+            providerKind: 'openai',
+            apiProtocol: 'openai_responses',
+            credentialHandle: 'cred://openai',
+            enabled: true,
+            models: [
+              {
+                id: 'm1',
+                modelId: 'gpt-a',
+                kind: 'chat',
+                inputCostPer1M: 0,
+                outputCostPer1M: 0,
+                enabled: true,
+              },
+            ],
+          },
+          {
+            id: 'prv_same',
+            name: 'Duplicate provider id',
+            providerKind: 'openai',
+            apiProtocol: 'openai_responses',
+            credentialHandle: 'cred://openai2',
+            enabled: true,
+            models: [
+              {
+                id: 'm1',
+                modelId: 'gpt-b',
+                kind: 'chat',
+                inputCostPer1M: 0,
+                outputCostPer1M: 0,
+                enabled: true,
+              },
+            ],
+          },
+        ],
+        assignments: {
+          primaryModelRef: 'prv_same:m1',
+          dialogue: 'prv_same:m1',
+        },
+      };
+      expect(ProvidersConfigV2Schema.safeParse(legacyV2).success).toBe(false);
+      insertMeta(h.db, PROVIDERS_V2_META_KEY, legacyV2);
+      expect(migrateLegacyModelConfig(h.db)).toBe('repaired');
+      expect(llmMetaKeys(h.db)).toEqual([PROVIDERS_V2_META_KEY]);
+      const stored = JSON.parse(
+        (
+          h.db
+            .prepare('SELECT value FROM system_meta WHERE key = ?')
+            .get(PROVIDERS_V2_META_KEY) as { value: string }
+        ).value,
+      ) as ProvidersConfigV2;
+      expect(ProvidersConfigV2Schema.safeParse(stored).success).toBe(true);
+      const providerIds = stored.providers.map((p) => p.id);
+      expect(new Set(providerIds).size).toBe(2);
+      expect(providerIds[0]).toBe('prv_same');
+      const modelIds = stored.providers.flatMap((p) => p.models.map((m) => m.id));
+      expect(new Set(modelIds).size).toBe(2);
+      expect(stored.providers[0]?.models[0]?.modelId).toBe('gpt-a');
+      expect(stored.providers[1]?.models[0]?.modelId).toBe('gpt-b');
+      expect(stored.assignments.primaryModelRef).toBe('prv_same:m1');
+      const gateway = new ModelGateway({ db: h.db, vault: h.vault, catalog: fallbackCatalog });
+      expect(gateway.getProvidersV2Config().providers).toHaveLength(2);
+      expect(gateway.getPrimaryRouteMeta('dialogue').route?.modelId).toBe('gpt-a');
+      expect(
+        (
+          h.db
+            .prepare(
+              "SELECT COUNT(*) AS cnt FROM config_snapshots WHERE reason = 'providers_v2_duplicate_ids_repaired_raw'",
+            )
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(1);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('survives duplicate legacy studio profile ids and merges empty studio assignments with catalog tiers', () => {
+    const h = setup();
+    try {
+      const duplicateProfiles: ModelStudioConfig = {
+        profiles: [
+          {
+            id: 'prof_dup',
+            name: 'First',
+            provider: 'openai',
+            modelId: 'gpt-first',
+            credentialHandle: 'cred://openai',
+            inputCostPer1M: 0,
+            outputCostPer1M: 0,
+          },
+          {
+            id: 'prof_dup',
+            name: 'Second',
+            provider: 'openai',
+            modelId: 'gpt-second',
+            credentialHandle: 'cred://openai',
+            inputCostPer1M: 0,
+            outputCostPer1M: 0,
+          },
+        ],
+        defaultProfileId: 'prof_dup',
+        assignments: { dialogue: 'prof_dup' },
+      };
+      insertMeta(h.db, MODEL_PROFILES_META_KEY, duplicateProfiles);
+      const gateway = new ModelGateway({ db: h.db, vault: h.vault, catalog: fallbackCatalog });
+      const modelIds = gateway
+        .getProvidersV2Config()
+        .providers.flatMap((p) => p.models.map((m) => m.modelId));
+      expect(modelIds).toEqual(['gpt-first', 'gpt-second']);
+      expect(gateway.getPrimaryRouteMeta('dialogue').route?.modelId).toBe('gpt-first');
+    } finally {
+      h.cleanup();
+    }
+
+    const h2 = setup();
+    try {
+      insertMeta(h2.db, MODEL_PROFILES_META_KEY, {
+        profiles: [],
+        defaultProfileId: null,
+        assignments: {},
+      } satisfies ModelStudioConfig);
+      insertMeta(h2.db, CATALOG_META_KEY, {
+        balanced: [
+          {
+            provider: 'openai',
+            modelId: 'chatA',
+            credentialHandle: 'cred://openai',
+            inputCostPer1M: 0,
+            outputCostPer1M: 0,
+          },
+        ],
+        deep: [
+          {
+            provider: 'openai',
+            modelId: 'deepB',
+            credentialHandle: 'cred://openai',
+            inputCostPer1M: 0,
+            outputCostPer1M: 0,
+          },
+        ],
+      });
+      const gateway = new ModelGateway({
+        db: h2.db,
+        vault: h2.vault,
+        catalog: fallbackCatalog,
+      });
+      expect(gateway.getCatalog().balanced?.[0]?.modelId).toBe('chatA');
+      expect(gateway.getCatalog().deep?.[0]?.modelId).toBe('deepB');
+      expect(gateway.getPrimaryRouteMeta('creation').route?.modelId).toBe('deepB');
+    } finally {
+      h2.cleanup();
+    }
+  });
+
+  it('keeps image/video/embedding models out of chat tier candidate lists', async () => {
+    const h = setup();
+    try {
+      const gateway = new ModelGateway({ db: h.db, vault: h.vault, catalog: fallbackCatalog });
+      await gateway.updateProvidersV2Config({
+        version: 2,
+        providers: [
+          {
+            id: 'prv_mixed',
+            name: 'Mixed',
+            providerKind: 'openai',
+            apiProtocol: 'openai_responses',
+            credentialHandle: 'cred://openai',
+            enabled: true,
+            models: [
+              {
+                id: 'mdl_chat',
+                modelId: 'gpt-x',
+                kind: 'chat',
+                inputCostPer1M: 0,
+                outputCostPer1M: 0,
+                enabled: true,
+              },
+              {
+                id: 'mdl_img',
+                modelId: 'img-1',
+                kind: 'image',
+                inputCostPer1M: 0,
+                outputCostPer1M: 0,
+                enabled: true,
+              },
+              {
+                id: 'mdl_video',
+                modelId: 'vid-1',
+                kind: 'video',
+                inputCostPer1M: 0,
+                outputCostPer1M: 0,
+                enabled: true,
+              },
+              {
+                id: 'mdl_embed',
+                modelId: 'embed-1',
+                kind: 'embedding',
+                inputCostPer1M: 0,
+                outputCostPer1M: 0,
+                enabled: true,
+              },
+            ],
+          },
+        ],
+        assignments: {
+          primaryModelRef: 'prv_mixed:mdl_chat',
+          dialogue: 'prv_mixed:mdl_chat',
+          media: 'prv_mixed:mdl_img',
+        },
+      });
+      const catalog = gateway.getCatalog();
+      expect(catalog.balanced?.map((r) => r.modelId)).toEqual(['gpt-x']);
+      expect(catalog.deep?.map((r) => r.modelId)).toEqual(['gpt-x']);
+      expect(catalog.fast_cheap?.map((r) => r.modelId)).toEqual(['gpt-x']);
+      expect(catalog.embedding?.map((r) => r.modelId)).toEqual(['embed-1']);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('rejects duplicate provider and model ids in canonical v2 writes', () => {
+    const h = setup();
+    try {
+      const duplicate = ProvidersConfigV2Schema.safeParse({
+        version: 2,
+        providers: [
+          {
+            id: 'prv_a',
+            name: 'A',
+            providerKind: 'openai',
+            apiProtocol: 'openai_responses',
+            credentialHandle: 'cred://openai',
+            models: [
+              {
+                id: 'mdl_dup',
+                modelId: 'a',
+                kind: 'chat',
+                inputCostPer1M: 0,
+                outputCostPer1M: 0,
+              },
+            ],
+          },
+          {
+            id: 'prv_a',
+            name: 'B',
+            providerKind: 'openai',
+            apiProtocol: 'openai_responses',
+            credentialHandle: 'cred://openai',
+            models: [
+              {
+                id: 'mdl_dup',
+                modelId: 'b',
+                kind: 'chat',
+                inputCostPer1M: 0,
+                outputCostPer1M: 0,
+              },
+            ],
+          },
+        ],
+        assignments: { primaryModelRef: null },
+      });
+      expect(duplicate.success).toBe(false);
+      if (!duplicate.success) {
+        const messages = duplicate.error.issues.map((issue) => issue.message).join(' | ');
+        expect(messages).toContain('Duplicate provider id');
+        expect(messages).toContain('Duplicate model id');
+      }
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it('quarantines corrupt v2 without valid legacy and leaves invalid legacy untouched', () => {
     const h = setup();
     try {

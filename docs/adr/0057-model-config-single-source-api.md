@@ -56,16 +56,26 @@ client still carried the three representations separately:
    - If a valid `llm_providers_v2` exists, stale `llm_profiles_v1` / `llm_catalog_v1` rows are
      archived into `config_snapshots` (`legacy_model_config_archive`) and deleted with an
      `llm.providers_v2.legacy_keys_pruned` audit entry.
-   - If v2 is absent or corrupt and valid legacy studio/catalog rows exist, they are converted
-     to v2 losslessly: `synthesizeStudioFromCatalog` preserves `embedding` routes as
-     `kind='embedding'` models, keeps one profile per distinct full candidate/profile (so
-     per-tier reasoning/cost/capability overrides are not collapsed, while identical quick-setup
-     duplicates still collapse), and merges catalog-only candidates with a legacy studio;
+   - Pre-ADR-0057 v2 payloads that are structurally valid except for duplicate provider/model
+     ids are deterministically repaired (duplicate ids renamed, cross-provider assignment refs
+     remapped) rather than quarantined: raw and repaired payloads are snapshotted
+     (`providers_v2_duplicate_ids_repaired_raw` / `providers_v2_duplicate_ids_repaired`) and
+     audited (`llm.providers_v2.repaired`) in `BEGIN IMMEDIATE`.
+   - If v2 is absent/corrupt/duplicate-repairable-failed and valid legacy studio/catalog rows
+     exist, they are converted to v2 losslessly: `synthesizeStudioFromCatalog` preserves
+     `embedding` routes as `kind='embedding'` models, keeps one profile per distinct full
+     candidate/profile (so per-tier reasoning/cost/capability overrides are not collapsed, while
+     identical quick-setup duplicates still collapse), and merges catalog-only candidates with a
+     legacy studio (inheriting catalog tier assignments when the legacy studio's slots are empty;
+     duplicate legacy profile ids are normalized deterministically); chat tier candidate lists
+     contain only chat profiles, never image/video/embedding models.
      `synthesizeProvidersV2FromStudio` preserves `mediaGeneration` exactly (standalone, disabled
      and override fields) and materializes an `image` provider/model plus `assignments.media`
      when media generation is enabled without a linked profile. Raw legacy payloads are
      archived in `config_snapshots` before deletion, v2 is snapshotted
-     (`legacy_model_config_migration`) and audited (`llm.providers_v2.migrated`).
+     (`legacy_model_config_migration`) and audited (`llm.providers_v2.migrated`). The legacy
+     read fallback also normalizes duplicate profile ids and degrades to the catalog projection
+     if synthesis still fails, so gateway startup never crashes on old studio rows.
    - Corrupt v2 without a valid lossless migration is quarantined: the raw payload is archived
      (`corrupt_model_config_quarantined`), audited (`llm.providers_v2.corrupt_quarantined`) and
      the key is deleted; invalid legacy payloads are left untouched and the read fallback
@@ -109,10 +119,12 @@ client still carried the three representations separately:
 
 - `apps/server/src/__tests__/model-config.test.ts`: fresh DB fallback, legacy catalog migration
   with embedding routes and per-tier overrides, legacy studio migration (standalone/override/
-  disabled media), raw legacy archive snapshots, valid-v2 legacy-key pruning, corrupt-v2
-  recovery and quarantine, invalid legacy preservation, incomplete custom-provider draft
-  acceptance (runtime route creation still fails closed without baseUrl), pure empty
-  projection after clearing providers and reload parity.
+  disabled media), raw legacy archive snapshots, valid-v2 legacy-key pruning, duplicate-id
+  legacy v2 repair, duplicate legacy studio profile normalization, empty-studio + catalog
+  assignment merge, non-chat model exclusion from chat tiers, canonical duplicate-id
+  rejection, corrupt-v2 recovery and quarantine, invalid legacy preservation, incomplete
+  custom-provider draft acceptance (runtime route creation still fails closed without baseUrl),
+  pure empty projection after clearing providers and reload parity.
 - `apps/server/src/__tests__/live-workflows.test.ts`: canonical PUT/SSRF validation including
   media `baseUrl`, legacy `studio` compatibility losslessness + SSRF-before-vault-write,
   both/neither payload rejection, quick-setup canonical shape, credential scrubbing, reset

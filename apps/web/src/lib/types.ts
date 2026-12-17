@@ -1247,12 +1247,23 @@ export interface LayerAssignmentsV2 {
   readonly media?: string | null | undefined;
 }
 
+export interface MediaGenerationConfig {
+  readonly enabled: boolean;
+  readonly profileId?: string | undefined;
+  readonly provider: 'openai' | 'openai_compatible';
+  readonly modelId: string;
+  readonly credentialHandle: string;
+  readonly baseUrl?: string | undefined;
+  readonly allowPrivateHost?: boolean | undefined;
+}
+
 export interface ProvidersConfigV2 {
   readonly version: 2;
   readonly providers: readonly ProviderEntryV2[];
   readonly assignments: LayerAssignmentsV2;
   readonly scenarioReasoning?:
     Readonly<Partial<Record<ModelScenario, ReasoningEffort>>> | undefined;
+  readonly mediaGeneration?: MediaGenerationConfig | null | undefined;
 }
 
 export type ProviderGroup = 'official' | 'cloud' | 'relay' | 'local';

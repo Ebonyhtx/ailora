@@ -230,7 +230,7 @@ export const LayerAssignmentsV2Schema = z
   })
   .strict();
 
-export const ProvidersConfigV2Schema = z
+const ProvidersConfigV2BaseSchema = z
   .object({
     version: z.literal(2).default(2),
     providers: z.array(ProviderEntryV2Schema).max(32),
@@ -239,31 +239,32 @@ export const ProvidersConfigV2Schema = z
     /** Canonical media-generation settings; null/omitted means none configured. */
     mediaGeneration: MediaGenerationConfigSchema.nullable().optional(),
   })
-  .strict()
-  .superRefine((val, ctx) => {
-    const providerIds = new Set<string>();
-    const modelIds = new Set<string>();
-    for (const [pi, prv] of val.providers.entries()) {
-      if (providerIds.has(prv.id)) {
+  .strict();
+
+export const ProvidersConfigV2Schema = ProvidersConfigV2BaseSchema.superRefine((val, ctx) => {
+  const providerIds = new Set<string>();
+  const modelIds = new Set<string>();
+  for (const [pi, prv] of val.providers.entries()) {
+    if (providerIds.has(prv.id)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['providers', pi, 'id'],
+        message: `Duplicate provider id "${prv.id}"`,
+      });
+    }
+    providerIds.add(prv.id);
+    for (const [mi, mdl] of prv.models.entries()) {
+      if (modelIds.has(mdl.id)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          path: ['providers', pi, 'id'],
-          message: `Duplicate provider id "${prv.id}"`,
+          path: ['providers', pi, 'models', mi, 'id'],
+          message: `Duplicate model id "${mdl.id}"`,
         });
       }
-      providerIds.add(prv.id);
-      for (const [mi, mdl] of prv.models.entries()) {
-        if (modelIds.has(mdl.id)) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ['providers', pi, 'models', mi, 'id'],
-            message: `Duplicate model id "${mdl.id}"`,
-          });
-        }
-        modelIds.add(mdl.id);
-      }
+      modelIds.add(mdl.id);
     }
-  });
+  }
+});
 
 export type ProvidersConfigV2 = z.infer<typeof ProvidersConfigV2Schema>;
 
@@ -409,7 +410,11 @@ export function synthesizeStudioFromCatalog(catalog: TierCatalog): ModelStudioCo
 export function compileStudioToCatalog(studio: ModelStudioConfig): TierCatalog {
   if (studio.profiles.length === 0) return {};
   const embeddingProfiles = studio.profiles.filter((p) => p.modelKind === 'embedding');
-  const chatProfiles = studio.profiles.filter((p) => p.modelKind !== 'embedding');
+  // Only conversational models may enter chat tier candidate lists; media/image/embedding
+  // models are projected through their own fields (mediaGeneration / embedding tier).
+  const chatProfiles = studio.profiles.filter(
+    (p) => p.modelKind === undefined || p.modelKind === 'chat',
+  );
   if (chatProfiles.length === 0) {
     return embeddingProfiles.length > 0
       ? { embedding: embeddingProfiles.map(profileToCandidate) }
@@ -729,6 +734,207 @@ export function compileProvidersV2ToStudio(v2: ProvidersConfigV2): ModelStudioCo
   };
 }
 
+function normalizeLegacyStudioProfileIds(studio: ModelStudioConfig): ModelStudioConfig {
+  const usedIds = new Set<string>();
+  const profiles: ModelProfile[] = [];
+  let changed = false;
+  for (const profile of studio.profiles) {
+    let id = profile.id;
+    if (usedIds.has(id)) {
+      changed = true;
+      let suffix = 2;
+      let candidate = `${profile.id.slice(0, 64 - `_${suffix}`.length)}_${suffix}`;
+      while (usedIds.has(candidate)) {
+        suffix += 1;
+        candidate = `${profile.id.slice(0, 64 - `_${suffix}`.length)}_${suffix}`;
+      }
+      id = candidate;
+    }
+    usedIds.add(id);
+    profiles.push(id === profile.id ? profile : { ...profile, id });
+  }
+  if (!changed) return studio;
+  // Duplicate legacy ids were ambiguous; deterministic assignments keep the first occurrence.
+  return { ...studio, profiles };
+}
+
+function mergeLegacyStudioWithCatalog(
+  legacyStudio: ModelStudioConfig,
+  legacyCatalog: TierCatalog,
+): ModelStudioConfig {
+  const baseStudio = normalizeLegacyStudioProfileIds(legacyStudio);
+  const catalogStudio = synthesizeStudioFromCatalog(legacyCatalog);
+  if (baseStudio.profiles.length === 0) {
+    return {
+      ...catalogStudio,
+      ...(baseStudio.scenarioReasoning !== undefined
+        ? { scenarioReasoning: baseStudio.scenarioReasoning }
+        : catalogStudio.scenarioReasoning !== undefined
+          ? { scenarioReasoning: catalogStudio.scenarioReasoning }
+          : {}),
+      ...(baseStudio.mediaGeneration !== undefined
+        ? { mediaGeneration: baseStudio.mediaGeneration }
+        : {}),
+    };
+  }
+  const profileSignature = (p: ModelProfile) => JSON.stringify({ ...p, id: undefined });
+  const seen = new Map<string, string>();
+  for (const profile of baseStudio.profiles) {
+    const sig = profileSignature(profile);
+    if (!seen.has(sig)) seen.set(sig, profile.id);
+  }
+  const usedIds = new Set(baseStudio.profiles.map((p) => p.id));
+  const merged: ModelProfile[] = [...baseStudio.profiles];
+  const catalogIdToMergedId = new Map<string, string>();
+  let nextId = merged.length;
+  for (const candidate of catalogStudio.profiles) {
+    const sig = profileSignature(candidate);
+    const existing = seen.get(sig);
+    if (existing) {
+      catalogIdToMergedId.set(candidate.id, existing);
+      continue;
+    }
+    nextId += 1;
+    let id = `prof_m_${nextId}`;
+    while (usedIds.has(id)) {
+      nextId += 1;
+      id = `prof_m_${nextId}`;
+    }
+    usedIds.add(id);
+    seen.set(sig, id);
+    merged.push({ ...candidate, id });
+    catalogIdToMergedId.set(candidate.id, id);
+  }
+
+  const assignments = { ...baseStudio.assignments };
+  for (const key of ['dialogue', 'creation', 'steward', 'watch', 'quick'] as const) {
+    const legacyValue = baseStudio.assignments[key];
+    if (legacyValue === undefined || legacyValue === null) {
+      const catalogValue = catalogStudio.assignments[key];
+      const mapped = catalogValue ? catalogIdToMergedId.get(catalogValue) : undefined;
+      if (mapped !== undefined) assignments[key] = mapped;
+    }
+  }
+  const defaultProfileId =
+    baseStudio.defaultProfileId ??
+    (catalogStudio.defaultProfileId
+      ? (catalogIdToMergedId.get(catalogStudio.defaultProfileId) ?? null)
+      : null);
+
+  return {
+    ...baseStudio,
+    profiles: merged,
+    defaultProfileId,
+    assignments,
+    ...(baseStudio.scenarioReasoning === undefined && catalogStudio.scenarioReasoning !== undefined
+      ? { scenarioReasoning: catalogStudio.scenarioReasoning }
+      : {}),
+  };
+}
+
+/**
+ * Deterministic one-time repair for pre-ADR-0057 `llm_providers_v2` payloads that were
+ * structurally valid but allowed duplicate provider/model ids. Renaming preserves the
+ * first occurrence and remaps provider-scoped assignment refs, instead of quarantining
+ * and silently dropping the user's runtime configuration.
+ */
+function repairProvidersV2DuplicateIds(v2: ProvidersConfigV2): {
+  readonly value: ProvidersConfigV2;
+  readonly repaired: boolean;
+  readonly providerRenames: number;
+  readonly modelRenames: number;
+} {
+  const allProviderIds = new Set(v2.providers.map((p) => p.id));
+  const allModelIds = new Set<string>();
+  for (const provider of v2.providers) {
+    for (const model of provider.models) allModelIds.add(model.id);
+  }
+
+  const usedProviderIds = new Set<string>();
+  const usedModelIds = new Set<string>();
+  const firstOwnerByModelId = new Map<string, string>();
+  const modelRefRemap = new Map<string, string>();
+  let providerRenames = 0;
+  let modelRenames = 0;
+
+  const providers: ProviderEntryV2[] = v2.providers.map((provider) => {
+    let providerId = provider.id;
+    if (usedProviderIds.has(providerId)) {
+      providerRenames += 1;
+      let suffix = 2;
+      let candidate = `${provider.id.slice(0, 64 - `_${suffix}`.length)}_${suffix}`;
+      while (allProviderIds.has(candidate) || usedProviderIds.has(candidate)) {
+        suffix += 1;
+        candidate = `${provider.id.slice(0, 64 - `_${suffix}`.length)}_${suffix}`;
+      }
+      providerId = candidate;
+      allProviderIds.add(providerId);
+    }
+    usedProviderIds.add(providerId);
+
+    const models: ModelEntryV2[] = provider.models.map((model) => {
+      let modelId = model.id;
+      if (usedModelIds.has(modelId)) {
+        modelRenames += 1;
+        let suffix = 2;
+        let candidate = `${model.id.slice(0, 64 - `_${suffix}`.length)}_${suffix}`;
+        while (allModelIds.has(candidate) || usedModelIds.has(candidate)) {
+          suffix += 1;
+          candidate = `${model.id.slice(0, 64 - `_${suffix}`.length)}_${suffix}`;
+        }
+        modelId = candidate;
+        allModelIds.add(modelId);
+        // A cross-provider duplicate keeps provider-scoped refs unambiguous; a duplicate
+        // inside the same provider keeps refs pointing at the first occurrence.
+        if (firstOwnerByModelId.get(model.id) !== providerId) {
+          const oldRef = `${providerId}:${model.id}`;
+          if (!modelRefRemap.has(oldRef)) modelRefRemap.set(oldRef, `${providerId}:${modelId}`);
+        }
+      } else {
+        firstOwnerByModelId.set(modelId, providerId);
+      }
+      usedModelIds.add(modelId);
+      return modelId === model.id ? model : { ...model, id: modelId };
+    });
+    return { ...provider, id: providerId, models };
+  });
+
+  if (providerRenames === 0 && modelRenames === 0) {
+    return { value: v2, repaired: false, providerRenames, modelRenames };
+  }
+
+  const remapRef = (ref: string | null | undefined): string | null | undefined => {
+    if (ref === undefined || ref === null) return ref;
+    return modelRefRemap.get(ref) ?? ref;
+  };
+  const assignments = {
+    ...v2.assignments,
+    primaryModelRef: remapRef(v2.assignments.primaryModelRef) ?? null,
+    ...(v2.assignments.lightweightModelRef !== undefined
+      ? { lightweightModelRef: remapRef(v2.assignments.lightweightModelRef) }
+      : {}),
+    ...(v2.assignments.dialogue !== undefined
+      ? { dialogue: remapRef(v2.assignments.dialogue) }
+      : {}),
+    ...(v2.assignments.worker !== undefined ? { worker: remapRef(v2.assignments.worker) } : {}),
+    ...(v2.assignments.router !== undefined ? { router: remapRef(v2.assignments.router) } : {}),
+    ...(v2.assignments.watch !== undefined ? { watch: remapRef(v2.assignments.watch) } : {}),
+    ...(v2.assignments.attention !== undefined
+      ? { attention: remapRef(v2.assignments.attention) }
+      : {}),
+    ...(v2.assignments.quick !== undefined ? { quick: remapRef(v2.assignments.quick) } : {}),
+    ...(v2.assignments.media !== undefined ? { media: remapRef(v2.assignments.media) } : {}),
+  };
+  const value = { ...v2, providers, assignments };
+  const validated = ProvidersConfigV2Schema.safeParse(value);
+  return {
+    value: validated.success ? validated.data : v2,
+    repaired: validated.success,
+    providerRenames,
+    modelRenames,
+  };
+}
+
 export function loadPersistedTierCatalog(db: DatabaseSync): TierCatalog | null {
   const row = db.prepare('SELECT value FROM system_meta WHERE key = ?').get(CATALOG_META_KEY) as
     { value: string } | undefined;
@@ -749,7 +955,9 @@ export function loadModelStudioConfig(
     .get(MODEL_PROFILES_META_KEY) as { value: string } | undefined;
   if (row) {
     try {
-      return ModelStudioConfigSchema.parse(safeJsonParse(row.value, ModelStudioConfigSchema));
+      return normalizeLegacyStudioProfileIds(
+        ModelStudioConfigSchema.parse(safeJsonParse(row.value, ModelStudioConfigSchema)),
+      );
     } catch {
       // Fallback cleanly to synthesizing from catalog
     }
@@ -778,7 +986,8 @@ export interface PersistedModelConfig {
   readonly catalog: TierCatalog;
 }
 
-export type LegacyModelConfigMigration = 'none' | 'migrated' | 'pruned' | 'quarantined';
+export type LegacyModelConfigMigration =
+  'none' | 'migrated' | 'pruned' | 'repaired' | 'quarantined';
 
 function insertConfigSnapshot(
   db: DatabaseSync,
@@ -875,13 +1084,74 @@ export function migrateLegacyModelConfig(
   const hasLegacyKeys = legacyStudioRaw !== undefined || legacyCatalogRaw !== undefined;
 
   let v2Valid = false;
+  let repairedV2: ReturnType<typeof repairProvidersV2DuplicateIds> | null = null;
   if (v2Raw !== undefined) {
     try {
       ProvidersConfigV2Schema.parse(safeJsonParse(v2Raw, ProvidersConfigV2Schema));
       v2Valid = true;
     } catch {
       v2Valid = false;
+      try {
+        const baseParsed = ProvidersConfigV2BaseSchema.parse(
+          safeJsonParse(v2Raw, ProvidersConfigV2BaseSchema),
+        );
+        const repair = repairProvidersV2DuplicateIds(baseParsed);
+        if (repair.repaired) repairedV2 = repair;
+      } catch {
+        repairedV2 = null;
+      }
     }
+  }
+
+  if (repairedV2) {
+    const serializedV2 = JSON.stringify(repairedV2.value);
+    const sha256 = createHash('sha256').update(serializedV2, 'utf8').digest('hex');
+    withImmediateTx(db, () => {
+      const rawArchiveSha = insertConfigSnapshot(
+        db,
+        `${PROVIDERS_V2_META_KEY}.repair_raw`,
+        JSON.stringify({ llm_providers_v2: v2Raw }),
+        'providers_v2_duplicate_ids_repaired_raw',
+        nowIso,
+      );
+      const legacySnapshotSha = archiveLegacyMetaIfPresent(
+        db,
+        legacyStudioRaw,
+        legacyCatalogRaw,
+        nowIso,
+      );
+      db.prepare(
+        `INSERT INTO system_meta (key, value, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      ).run(PROVIDERS_V2_META_KEY, serializedV2, nowIso);
+      db.prepare('DELETE FROM system_meta WHERE key IN (?, ?)').run(
+        MODEL_PROFILES_META_KEY,
+        CATALOG_META_KEY,
+      );
+      insertConfigSnapshot(
+        db,
+        PROVIDERS_V2_META_KEY,
+        serializedV2,
+        'providers_v2_duplicate_ids_repaired',
+        nowIso,
+      );
+      appendAuditLog(db, {
+        actor: 'system',
+        plane: 'capabilities',
+        action: 'llm.providers_v2.repaired',
+        targetRef: PROVIDERS_V2_META_KEY,
+        metadata: {
+          provider_renames: repairedV2.providerRenames,
+          model_renames: repairedV2.modelRenames,
+          sha256,
+          raw_snapshot_sha256: rawArchiveSha,
+          legacy_snapshot_sha256: legacySnapshotSha,
+        },
+        timestamp: nowIso,
+      });
+    });
+    return 'repaired';
   }
 
   if (v2Valid) {
@@ -912,8 +1182,8 @@ export function migrateLegacyModelConfig(
   let legacyStudio: ModelStudioConfig | null = null;
   if (legacyStudioRaw !== undefined) {
     try {
-      legacyStudio = ModelStudioConfigSchema.parse(
-        safeJsonParse(legacyStudioRaw, ModelStudioConfigSchema),
+      legacyStudio = normalizeLegacyStudioProfileIds(
+        ModelStudioConfigSchema.parse(safeJsonParse(legacyStudioRaw, ModelStudioConfigSchema)),
       );
     } catch {
       legacyStudio = null;
@@ -929,27 +1199,10 @@ export function migrateLegacyModelConfig(
   }
   let studio: ModelStudioConfig | null = null;
   if (legacyStudio && legacyCatalog) {
-    // Keep every studio profile/assignment/media field and append any catalog-only or
-    // tier-override candidate profiles so neither legacy key loses information.
-    const catalogStudio = synthesizeStudioFromCatalog(legacyCatalog);
-    const profileSignature = (p: ModelProfile) => JSON.stringify({ ...p, id: undefined });
-    const seen = new Set(legacyStudio.profiles.map(profileSignature));
-    const usedIds = new Set(legacyStudio.profiles.map((p) => p.id));
-    const merged: ModelProfile[] = [...legacyStudio.profiles];
-    let nextId = merged.length;
-    for (const candidate of catalogStudio.profiles) {
-      if (seen.has(profileSignature(candidate))) continue;
-      nextId += 1;
-      let id = `prof_m_${nextId}`;
-      while (usedIds.has(id)) {
-        nextId += 1;
-        id = `prof_m_${nextId}`;
-      }
-      usedIds.add(id);
-      merged.push({ ...candidate, id });
-      seen.add(profileSignature(candidate));
-    }
-    studio = { ...legacyStudio, profiles: merged };
+    // Keep every studio profile/assignment/media field, append catalog-only or
+    // tier-override candidates, and inherit catalog tier assignments when the studio's
+    // slots are empty so neither legacy key loses information.
+    studio = mergeLegacyStudioWithCatalog(legacyStudio, legacyCatalog);
   } else if (legacyStudio) {
     studio = legacyStudio;
   } else if (legacyCatalog) {
@@ -1046,8 +1299,16 @@ export function loadModelConfigFromSingleSource(
   // Legacy/no persisted v2: the active tier catalog keeps its exact ordered route
   // lists (fallback semantics) while studio and v2 are derived projections.
   const activeCatalog = loadPersistedTierCatalog(db) ?? fallbackCatalog;
-  const studio = loadModelStudioConfig(db, activeCatalog);
-  const providersV2 = synthesizeProvidersV2FromStudio(studio);
+  let studio = loadModelStudioConfig(db, activeCatalog);
+  let providersV2: ProvidersConfigV2;
+  try {
+    providersV2 = synthesizeProvidersV2FromStudio(studio);
+  } catch {
+    // Defensive fallback: an unrepresentable legacy studio must never crash gateway
+    // startup; degrade to the canonical catalog projection.
+    studio = synthesizeStudioFromCatalog(activeCatalog);
+    providersV2 = synthesizeProvidersV2FromStudio(studio);
+  }
   return { providersV2, studio, catalog: activeCatalog };
 }
 
