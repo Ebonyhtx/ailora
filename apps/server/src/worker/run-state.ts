@@ -203,16 +203,6 @@ export function saveReadHashes(db: DatabaseSync, runId: string, hashes: Map<stri
   writeRunContextJson(db, runId, 'worker_read_hashes', Object.fromEntries(hashes));
 }
 
-export function loadLoopState(db: DatabaseSync, runId: string): WorkerLoopState | null {
-  const parsed = readRunContextJson<Partial<WorkerLoopState>>(db, runId, 'worker_loop_state');
-  if (!parsed) return null;
-  return {
-    round: Number.isFinite(parsed.round) ? Number(parsed.round) : 0,
-    step_index: Number.isFinite(parsed.step_index) ? Number(parsed.step_index) : 0,
-    updated_at: typeof parsed.updated_at === 'string' ? parsed.updated_at : '',
-  };
-}
-
 export function saveLoopState(
   db: DatabaseSync,
   runId: string,

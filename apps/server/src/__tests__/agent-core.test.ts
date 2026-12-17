@@ -230,7 +230,7 @@ function createAgentTestCtx(options: {
   const runStore = new RunStore(db);
   const steward = new MemorySteward(db, gateway);
   const projector = new IdentityAndMarkdownProjector(db, steward);
-  projector.syncThreeIdentityDocs();
+  projector.syncIdentityDocs();
   const wsHub = new RealtimeWsHub(db);
   const router = new DualModeTurnRouter(db, runStore, steward, gateway, wsHub, undefined, {
     dataDir: dir,
@@ -2894,7 +2894,7 @@ describe('Interaction prompt cache stability across steward memory updates', () 
         sourceQuote: '我喜欢暖纸色',
         actor: 'steward',
       });
-      ctx.projector.syncThreeIdentityDocs();
+      ctx.projector.syncIdentityDocs();
       const second = loadTurnAgentContext(...args);
       expect(second.prefixSha256).toBe(first.prefixSha256);
       expect(second.promptParts.dynamicSuffix).toContain('<memory_update');
@@ -2974,7 +2974,7 @@ describe('Interaction prompt cache stability across steward memory updates', () 
           actor: 'steward',
         });
       }
-      ctx.projector.syncThreeIdentityDocs();
+      ctx.projector.syncIdentityDocs();
       const refreshed = loadTurnAgentContext(...args);
       expect(refreshed.prefixSha256).not.toBe(first.prefixSha256);
       expect(refreshed.promptParts.dynamicSuffix).not.toContain('<memory_update');

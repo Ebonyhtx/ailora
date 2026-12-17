@@ -676,18 +676,6 @@ export class IdentityAndMarkdownProjector {
     return this.getIdentityDocs();
   }
 
-  /** Legacy name retained for call sites; now refreshes all four standing documents. */
-  syncThreeIdentityDocs(
-    defaults: {
-      readonly displayName?: string | undefined;
-      readonly personaProse?: string | undefined;
-      readonly userImpression?: string | undefined;
-    } = {},
-    nowIso = new Date().toISOString(),
-  ): readonly IdentityDocRow[] {
-    return this.syncIdentityDocs(defaults, nowIso);
-  }
-
   /**
    * Reconciles a direct user edit to any of the four standing docs back into SQLite,
    * preserving a snapshot for one-click undo (and `claims` for MEMORY.md).

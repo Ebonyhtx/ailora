@@ -1290,7 +1290,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         actor: 'steward',
         nowIso: '2026-12-10T08:00:00.000Z',
       });
-      const synced = projector.syncThreeIdentityDocs();
+      const synced = projector.syncIdentityDocs();
       const memoryDoc = synced.find((d) => d.doc_key === 'MEMORY.md')?.content_md ?? '';
       expect(memoryDoc.indexOf('较早沉淀的事实')).toBeLessThan(memoryDoc.indexOf('后来新增的事实'));
     } finally {

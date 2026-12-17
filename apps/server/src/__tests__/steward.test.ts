@@ -172,7 +172,7 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       expect(readFileSync(reflPath, 'utf8')).toMatch(/^---\ninferred: true/m);
 
       // 3-file living identity sync + user edit bidirectional reconciliation
-      const docs = projector.syncThreeIdentityDocs();
+      const docs = projector.syncIdentityDocs();
       expect(docs.map((d) => d.doc_key)).toEqual([
         'IDENTITY.md',
         'SOUL.md',
@@ -479,7 +479,7 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       expect(hk.prunedNoiseClaims).toBeGreaterThanOrEqual(1);
 
       const projector = new IdentityAndMarkdownProjector(db, steward);
-      projector.syncThreeIdentityDocs({ displayName: '清和' });
+      projector.syncIdentityDocs({ displayName: '清和' });
       const memRow = db
         .prepare("SELECT content_md FROM identity_docs WHERE doc_key = 'MEMORY.md'")
         .get() as { content_md: string };
@@ -507,7 +507,7 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       // 1. Clean Day-0 MEMORY.md has no fabricated default preference
       const blankSteward = new MemorySteward(db);
       const projector = new IdentityAndMarkdownProjector(db, blankSteward);
-      projector.syncThreeIdentityDocs({ displayName: 'Ailora' }, '2026-12-12T08:00:00.000Z');
+      projector.syncIdentityDocs({ displayName: 'Ailora' }, '2026-12-12T08:00:00.000Z');
       const day0Mem = db
         .prepare("SELECT content_md FROM identity_docs WHERE doc_key = 'MEMORY.md'")
         .get() as { content_md: string };
@@ -760,7 +760,7 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       expect(repairedRow.text).toBe('用户希望每天早上七点收到早安问候。');
 
       const projector = new IdentityAndMarkdownProjector(db, steward);
-      projector.syncThreeIdentityDocs({ displayName: 'Ailora' });
+      projector.syncIdentityDocs({ displayName: 'Ailora' });
       const memDoc = db
         .prepare("SELECT content_md FROM identity_docs WHERE doc_key = 'MEMORY.md'")
         .get() as { content_md: string };

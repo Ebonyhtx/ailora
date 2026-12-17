@@ -463,23 +463,3 @@ export function persistAcceptanceResult(
   writeRunContextJson(db, runId, 'acceptance_result', record);
 }
 
-export function loadAcceptanceResult(
-  db: DatabaseSync,
-  runId: string,
-): AcceptanceResultRecord | null {
-  const parsed = readRunContextJson<Partial<AcceptanceResultRecord>>(
-    db,
-    runId,
-    'acceptance_result',
-  );
-  if (!parsed) return null;
-  if (typeof parsed.passed !== 'boolean' || typeof parsed.checks_run !== 'number') return null;
-  return {
-    mode: parsed.mode === 'advisory' ? 'advisory' : 'hard',
-    passed: parsed.passed,
-    checks_run: parsed.checks_run,
-    checks: Array.isArray(parsed.checks) ? parsed.checks : [],
-    note: typeof parsed.note === 'string' ? parsed.note : '',
-    recorded_at: typeof parsed.recorded_at === 'string' ? parsed.recorded_at : '',
-  };
-}

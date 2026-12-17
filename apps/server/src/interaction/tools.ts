@@ -1301,7 +1301,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           return { ok: false, error: '称呼不能为空。' };
         }
         const updated = updateCharacterState(ctx.db, { display_name: clean });
-        ctx.projector?.syncThreeIdentityDocs({ displayName: clean });
+        ctx.projector?.syncIdentityDocs({ displayName: clean });
         ctx.onToolExecuted?.({
           name: 'update_companion_name',
           summary: `更改称呼为「${clean}」`,
@@ -1347,7 +1347,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           return { ok: false, error: '正在整理记忆，请稍后再试。' };
         }
         if (!report.dryRun) {
-          ctx.projector?.syncThreeIdentityDocs({
+          ctx.projector?.syncIdentityDocs({
             displayName: loadCharacterState(ctx.db).character.display_name,
           });
           try {
@@ -1594,7 +1594,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         if (run_id) {
           target = ctx.db
             .prepare(
-              "SELECT * FROM runs WHERE id = ? AND thread_id = ? AND COALESCE(agent_role, 'worker') <> 'verifier'",
+              "SELECT * FROM runs WHERE id = ? AND thread_id = ? AND agent_role <> 'verifier'",
             )
             .get(run_id, ctx.threadId) as RunRow | undefined;
           if (!target) {
@@ -1608,7 +1608,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             .prepare(
               `SELECT * FROM runs
                WHERE thread_id = ? AND parent_run_id IS NULL
-                 AND COALESCE(agent_role, 'worker') <> 'verifier'
+                 AND agent_role <> 'verifier'
                  AND status IN ('queued', 'running', 'awaiting_approval', 'paused', 'interrupted')
                ORDER BY updated_at DESC LIMIT 10`,
             )
@@ -1921,14 +1921,14 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                     `SELECT id, title, status, worker_adapter, worker_id, worker_label, worker_role,
                             plan_version, acceptance_status, summary_md, recovery_state_json, updated_at
                      FROM runs WHERE id = ? AND thread_id = ?
-                       AND COALESCE(agent_role, 'worker') <> 'verifier'`,
+                       AND agent_role <> 'verifier'`,
                   )
                   .all(run_id, ctx.threadId)
               : ctx.db
                   .prepare(
                     `SELECT id, title, status, worker_adapter, worker_id, worker_label, worker_role,
                             plan_version, acceptance_status, summary_md, recovery_state_json, updated_at
-                     FROM runs WHERE thread_id = ? AND COALESCE(agent_role, 'worker') <> 'verifier'
+                     FROM runs WHERE thread_id = ? AND agent_role <> 'verifier'
                      ORDER BY updated_at DESC LIMIT 12`,
                   )
                   .all(ctx.threadId)

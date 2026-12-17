@@ -205,18 +205,6 @@ function sha256Hex(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
-export async function generateBoardHtmlWithGateway(params: {
-  readonly gateway: ModelGateway;
-  readonly title: string;
-  readonly purpose: string;
-  readonly existingHtml?: string | undefined;
-  readonly traceId: string;
-  readonly runId?: string | undefined;
-}): Promise<string> {
-  const outcome = await generateBoardHtmlDetailed(params);
-  return outcome.html;
-}
-
 export interface BuiltInRunWorkerOptions {
   readonly dataDir?: string | undefined;
   readonly approvalGate?: ApprovalGate | undefined;
@@ -625,7 +613,7 @@ function summarizeChildTask(
   const row = db
     .prepare(
       `SELECT id, title, status, summary_md, updated_at FROM runs
-       WHERE id = ? AND parent_run_id = ? AND COALESCE(agent_role, 'worker') <> 'verifier'`,
+       WHERE id = ? AND parent_run_id = ? AND agent_role <> 'verifier'`,
     )
     .get(childRunId, parentRunId) as
     | {
@@ -1314,7 +1302,7 @@ export class BuiltInRunWorker {
       listChildTasks: async (input: { readonly parentRunId: string }) => {
         const rows = this.db
           .prepare(
-            `SELECT id FROM runs WHERE parent_run_id = ? AND COALESCE(agent_role, 'worker') <> 'verifier' ORDER BY created_at ASC LIMIT 50`,
+            `SELECT id FROM runs WHERE parent_run_id = ? AND agent_role <> 'verifier' ORDER BY created_at ASC LIMIT 50`,
           )
           .all(input.parentRunId) as Array<{ id: string }>;
         return rows
@@ -1334,7 +1322,7 @@ export class BuiltInRunWorker {
         for (;;) {
           const ids = this.db
             .prepare(
-              `SELECT id, status, COALESCE(agent_role, 'worker') AS agent_role FROM runs
+              `SELECT id, status, agent_role AS agent_role FROM runs
                WHERE parent_run_id = ? ORDER BY created_at ASC LIMIT 50`,
             )
             .all(input.parentRunId) as Array<{ id: string; status: string; agent_role: string }>;

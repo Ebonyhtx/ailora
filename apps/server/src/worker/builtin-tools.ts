@@ -4220,7 +4220,7 @@ ${safeIntent}`,
               ctx.db
                 .prepare(
                   `SELECT id, title, status, summary_md, updated_at FROM runs
-                   WHERE parent_run_id = ? AND COALESCE(agent_role, 'worker') <> 'verifier'
+                   WHERE parent_run_id = ? AND agent_role <> 'verifier'
                    ORDER BY created_at ASC LIMIT 50`,
                 )
                 .all(spec.runId) as Array<{
@@ -4272,7 +4272,7 @@ ${safeIntent}`,
         for (;;) {
           const rows = ctx.db
             .prepare(
-              `SELECT id, title, status, summary_md, updated_at, COALESCE(agent_role, 'worker') AS agent_role FROM runs
+              `SELECT id, title, status, summary_md, updated_at, agent_role AS agent_role FROM runs
                WHERE parent_run_id = ? ${run_id ? 'AND id = ?' : ''} ORDER BY created_at ASC LIMIT 50`,
             )
             .all(...(run_id ? [spec.runId, run_id] : [spec.runId])) as Array<{
@@ -4599,25 +4599,12 @@ ${safeIntent}`,
           .min(1)
           .max(8)
           .optional(),
-        publish_board: z
-          .object({
-            deliverable_key: z
-              .string()
-              .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/)
-              .optional(),
-            html_path: z.string().min(1),
-            title: z.string().min(1).max(60),
-            summary: z.string().max(300),
-            app_mode: z.enum(['static', 'interactive']).default('interactive'),
-          })
-          .optional(),
       }),
       execute: async ({
         summary,
         deliverable_paths,
         wait_for_children = true,
         publish_boards,
-        publish_board,
       }) => {
         const cleanSummary = projectModelText(summary, { stripXmlTags: true });
         if (wait_for_children !== false) {
@@ -4628,7 +4615,7 @@ ${safeIntent}`,
                 ctx.db
                   .prepare(
                     `SELECT id, title, status, summary_md, updated_at FROM runs
-                     WHERE parent_run_id = ? AND COALESCE(agent_role, 'worker') <> 'verifier'
+                     WHERE parent_run_id = ? AND agent_role <> 'verifier'
                      ORDER BY created_at ASC LIMIT 50`,
                   )
                   .all(spec.runId) as Array<{
@@ -4653,7 +4640,7 @@ ${safeIntent}`,
           const activeVerifierChildren = ctx.db
             .prepare(
               `SELECT id, title, status FROM runs
-               WHERE parent_run_id = ? AND COALESCE(agent_role, 'worker') = 'verifier'
+               WHERE parent_run_id = ? AND agent_role = 'verifier'
                  AND status IN ('queued', 'running', 'awaiting_approval', 'paused')
                ORDER BY created_at ASC LIMIT 50`,
             )
@@ -4695,10 +4682,7 @@ ${safeIntent}`,
         ].join('\n');
         atomicWriteUtf8(resultMdPath.absPath, lines, workspaceDir);
 
-        const boardRequests = [
-          ...(publish_boards ?? []),
-          ...(publish_board ? [publish_board] : []),
-        ];
+        const boardRequests = [...(publish_boards ?? [])];
         if (spec.metadata?.['task_kind'] === 'interactive_app' && boardRequests.length === 0) {
           return {
             ok: false,

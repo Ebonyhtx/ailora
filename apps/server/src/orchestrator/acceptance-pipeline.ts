@@ -1316,16 +1316,6 @@ function buildFallbackPresentationText(params: {
   }
 }
 
-export function buildRuntimeSafeFallbackText(params: {
-  readonly safeSummaryKey: AcceptanceSafeSummaryKey;
-  readonly title: string;
-  readonly hasDeliverables: boolean;
-  readonly isInteractiveApp: boolean;
-  readonly reminderDetail?: string | undefined;
-}): string {
-  return buildFallbackPresentationText(params);
-}
-
 function buildResumeSteps(
   db: DatabaseSync,
   runId: string,
@@ -4975,7 +4965,7 @@ export function summarizeRouteMetrics(db: DatabaseSync): {
       `SELECT id, verification_route, route_rule_id, route_reason_codes_json,
               route_mapping_version, created_at, updated_at
        FROM runs
-       WHERE COALESCE(agent_role, 'worker') <> 'verifier'
+       WHERE agent_role <> 'verifier'
          AND created_at >= ?
        ORDER BY created_at ASC`,
     )

@@ -555,7 +555,7 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
         sourceUri: 'messages/msg_person_1',
         salience: 0.7,
       });
-      const docs = h.projector.syncThreeIdentityDocs();
+      const docs = h.projector.syncIdentityDocs();
       const user = docs.find((d) => d.doc_key === 'USER.md')!;
       expect(user.content_md).toContain(
         '- 你希望由Ailora决定三个相互独立的轻快短篇选题，文章只给你自己看。',

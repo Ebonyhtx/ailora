@@ -1224,7 +1224,6 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
       deliverable_paths: z.array(z.string().min(1)).max(24).optional(),
       wait_for_children: z.boolean().default(true),
       publish_boards: z.array(publishBoardTargetSchema).min(1).max(8).optional(),
-      publish_board: publishBoardTargetSchema.optional(),
     }),
     read_only: false,
     mutating: true,

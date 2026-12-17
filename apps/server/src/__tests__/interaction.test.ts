@@ -120,7 +120,7 @@ function createTestServer(options: { readonly runControl?: RunControlFn | undefi
   const steward = new MemorySteward(db, gateway);
   const projector = new IdentityAndMarkdownProjector(db, steward);
   const triage = new AttentionTriageEngine(db);
-  projector.syncThreeIdentityDocs();
+  projector.syncIdentityDocs();
 
   const auth = new AuthAndPairingService(db);
   const wsHub = new RealtimeWsHub(db);

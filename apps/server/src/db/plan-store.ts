@@ -739,20 +739,3 @@ export function reopenLastPlanStepForAcceptance(
   });
 }
 
-export function finalizeRunPlan(
-  db: DatabaseSync,
-  runId: string,
-  outcome: 'completed' | 'failed' | 'escalated' | 'cancelled',
-  nowIso = new Date().toISOString(),
-): void {
-  withImmediateTx(db, () => {
-    finalizeRunPlanInTx(db, runId, outcome, nowIso);
-    appendEventLog(db, {
-      eventType: 'run.updated',
-      entityType: 'run',
-      entityId: runId,
-      payload: { run_id: runId, plan_finalized: outcome },
-      createdAt: nowIso,
-    });
-  });
-}

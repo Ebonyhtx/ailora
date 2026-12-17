@@ -274,7 +274,7 @@ function loadGoalActivity(db: DatabaseSync, goal: GoalRouteRow, limit = 20): Goa
        FROM runs
        LEFT JOIN routines ON routines.id = runs.routine_id
        LEFT JOIN subagent_handoffs sh ON sh.run_id = runs.id
-       WHERE runs.goal_id = ? AND COALESCE(runs.agent_role, 'worker') <> 'verifier'
+       WHERE runs.goal_id = ? AND runs.agent_role <> 'verifier'
        ORDER BY runs.created_at DESC
        LIMIT ?`,
     )
@@ -306,7 +306,7 @@ function loadGoalActivity(db: DatabaseSync, goal: GoalRouteRow, limit = 20): Goa
        FROM library_items li
        JOIN runs r ON r.id = li.source_run_id
        WHERE r.goal_id = ? AND li.deleted_at IS NULL
-         AND COALESCE(r.agent_role, 'worker') <> 'verifier'
+         AND r.agent_role <> 'verifier'
        ORDER BY li.created_at DESC
        LIMIT ?`,
     )
@@ -324,7 +324,7 @@ function loadGoalActivity(db: DatabaseSync, goal: GoalRouteRow, limit = 20): Goa
        FROM boards b
        JOIN runs r ON r.id = b.source_run_id
        WHERE r.goal_id = ? AND b.deleted_at IS NULL
-         AND COALESCE(r.agent_role, 'worker') <> 'verifier'
+         AND r.agent_role <> 'verifier'
        ORDER BY b.updated_at DESC
        LIMIT ?`,
     )
@@ -2064,7 +2064,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       const row = deps.db
         .prepare(
           `SELECT id, title, status, worker_label, worker_adapter, summary_md, thread_id
-           FROM runs WHERE id = ? AND COALESCE(agent_role, 'worker') <> 'verifier'`,
+           FROM runs WHERE id = ? AND agent_role <> 'verifier'`,
         )
         .get(runId) as Record<string, unknown> | undefined;
       return row ?? null;
@@ -5798,7 +5798,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       updated = updateCharacterState(deps.db, body);
     }
     if (body.display_name !== undefined) {
-      deps.projector.syncThreeIdentityDocs({ displayName: body.display_name });
+      deps.projector.syncIdentityDocs({ displayName: body.display_name });
     }
     deps.wsHub.flushPendingEvents();
     return c.json(updated);
@@ -5880,7 +5880,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       );
     }
     if (!report.dryRun) {
-      deps.projector.syncThreeIdentityDocs({
+      deps.projector.syncIdentityDocs({
         displayName: loadCharacterState(deps.db).character.display_name,
       });
       const reminderJob = await withStewardJob(
@@ -6713,7 +6713,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         `SELECT id, title, status, summary_md, idempotency_key, created_at, updated_at
          FROM runs
          WHERE (routine_id = ? OR idempotency_key LIKE ?)
-           AND COALESCE(agent_role, 'worker') <> 'verifier'
+           AND agent_role <> 'verifier'
          ORDER BY created_at DESC
          LIMIT 25`,
       )
@@ -7405,7 +7405,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       });
     }
 
-    deps.projector.syncThreeIdentityDocs({ displayName: 'Ailora' }, nowIso);
+    deps.projector.syncIdentityDocs({ displayName: 'Ailora' }, nowIso);
     withImmediateTx(deps.db, () => {
       appendEventLog(deps.db, {
         eventType: 'settings.updated',

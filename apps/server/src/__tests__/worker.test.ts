@@ -1794,7 +1794,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     }
   });
 
-  it('blocks finish.publish_board for essay/document tasks so articles never pin as HTML apps', async () => {
+  it('blocks finish.publish_boards for essay/document tasks so articles never pin as HTML apps', async () => {
     const h = setupWorkerHarness();
     try {
       let publishedBoards = 0;
@@ -1852,12 +1852,14 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       const blockedRes = (await (tools.finish!.execute as Exec)({
         summary: '已写好文章。',
         deliverable_paths: ['删掉的东西去了哪里.md'],
-        publish_board: {
-          html_path: 'essay.html',
-          title: '删掉的东西去了哪里',
-          summary: '文章',
-          app_mode: 'static',
-        },
+        publish_boards: [
+          {
+            html_path: 'essay.html',
+            title: '删掉的东西去了哪里',
+            summary: '文章',
+            app_mode: 'static',
+          },
+        ],
       })) as { ok: boolean; error?: string };
       expect(blockedRes.ok).toBe(false);
       expect(blockedRes.error).toContain('Markdown/document');

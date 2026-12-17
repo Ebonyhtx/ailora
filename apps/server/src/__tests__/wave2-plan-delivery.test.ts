@@ -912,7 +912,7 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
       const runStore = new RunStore(h.db);
       const steward = new MemorySteward(h.db, h.gateway);
       const projector = new IdentityAndMarkdownProjector(h.db, steward);
-      projector.syncThreeIdentityDocs();
+      projector.syncIdentityDocs();
       const wsHub = new RealtimeWsHub(h.db);
       const router = new DualModeTurnRouter(h.db, runStore, steward, h.gateway, wsHub, undefined, {
         dataDir: h.dir,
