@@ -9,6 +9,13 @@ Ailora operates under an **"assume prompt injection and untrusted tool outputs"*
 3. **Vault & Brokered Egress (`vault/`)**: Raw secrets live exclusively in `vault/vault.enc` (AES-256-GCM + Argon2id). The master key / local seal file is kept outside the data directory by default (`AILORA_MASTER_KEY` in production, or the external per-user seal file via `AILORA_SEAL_KEY_PATH` / platform config dir) so copying or backing up the data directory does not copy the key alongside the vault; legacy data-directory seal keys are migrated out and removed on startup. Models and sandboxes see only surrogate handles (`cred://...`); secrets are injected strictly at the trusted host-side Egress boundary.
 4. **Hardened Sandbox Execution (`sandbox-broker`)**: Untrusted code runs inside `--network=none`, `--read-only`, `--cap-drop=ALL` containers scoped solely to `tasks/<run-id>/`. `ailora-core` never mounts `/var/run/docker.sock`.
 
+
+### Credential Trust Boundary (`cred://`)
+
+`cred://...` values are opaque surrogate handles, never raw secrets. Raw credentials live only in `vault/vault.enc` (AES-256-GCM + Argon2id) and are decrypted inside the `ailora-core` host process; plaintext is injected only at host-side Egress/Connector boundaries after approval checks. Models, workers, and sandboxes receive only surrogate handles—never vault plaintext or master keys.
+
+This is an explicit **same-process trust boundary**, not Duet-grade process isolation: the process that hosts the agent runtime also transiently holds decrypted secrets in memory while performing host-side injection or vault operations, and the master key is available to that process from `AILORA_MASTER_KEY` or the external per-user seal file. Compromise of `ailora-core` process memory or its OS user account is therefore outside the current credential-isolation boundary; vault encryption protects at-rest copies and data-directory backups, not a compromised host process. Moving credential decryption/injection into a separate least-privilege broker process is a future hardening direction, not a current guarantee.
+
 ---
 
 ## Supported Versions

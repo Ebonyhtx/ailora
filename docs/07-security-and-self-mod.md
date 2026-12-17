@@ -2,7 +2,7 @@
 
 > **Document Status**: Authoritative v4.3 (2026-12-16)  
 > **Threat Premise**: *Assume all external inputs, web pages, and MCP/Worker outputs can contain hostile prompt injections.* Security guarantees live in deterministic code boundaries—never prompt instructions alone.
-> **Agent Boundary Authority**: Role/depth/tool-profile isolation, single presentation exit, graded verification, action receipts, and the closed deterministic check catalog are frozen in ADR-0040/0041/0042 (Phase 0 froze contracts 2026-12-16; Phase 1 role/depth/tool-profile boundary implemented 2026-12-16; Phase 2 handoff/verification/acceptance implemented 2026-12-16; Phase 3 action receipts/streaming implemented 2026-12-17; Phases 4–5 pending).
+> **Agent Boundary Authority**: Role/depth/tool-profile isolation, single presentation exit, graded verification, action receipts, and the closed deterministic check catalog are frozen in ADR-0040/0041/0042 (Phase 0 froze contracts 2026-12-16; Phase 1 role/depth/tool-profile boundary implemented 2026-12-16; Phase 2 handoff/verification/acceptance implemented 2026-12-16; Phase 3 action receipts/streaming implemented 2026-12-17; Phases 4–5 implemented 2026-12-17).
 
 ---
 
@@ -14,6 +14,13 @@
 | **External World Actions** | Hijacked tool/MCP call sending mail, spending money, deleting data | Out-of-band `APPROVAL` gateway, 4-tuple exact verification, fail-closed when offline |
 | **Host OS & Brain DB** | Malicious shell/MCP escaping Worker or abusing `docker.sock` | Dedicated `sandbox-broker` forcing `--network=none`, `--read-only`, `--cap-drop=ALL`, workspace-only bind |
 | **Kernel & Memory Integrity** | Self-modification bricking server or poisoning verified facts | Immutable kernel boundaries, declarative-only customization in MVP, isolated `inferred` reflections |
+
+### 1.0 Credential Trust Boundary (`cred://`)
+
+- **Surrogate handles are not secrets**: `cred://<alias>` is an opaque reference safe to pass through model contexts, logs, and worker/sandbox tool arguments. Raw credentials exist only in encrypted `vault/vault.enc`; database rows, Markdown memory files, application logs, and sandbox environment variables never receive plaintext credentials.
+- **Host-side injection only**: real values are decrypted in the `ailora-core` host process and injected at the trusted host Egress/Connector boundary only after `approval/` checks. Workers, MCP subprocesses, browser sidecars, and sandboxes see only the surrogate handle (or a host-constructed request without exposing the credential back to the model).
+- **Same-process trust boundary (honest scope)**: Ailora does **not** currently implement a separate privileged credential broker or Duet-level process isolation. The `ailora-core` process that runs the agent runtime transiently holds decrypted secrets in memory during vault unlock and host-side injection, and can read the master key from `AILORA_MASTER_KEY` or the external per-user seal file. Vault encryption protects data at rest (including copied data directories/backups); it does not protect against an attacker who already controls `ailora-core` process memory or the host OS account.
+- **Future direction**: process-isolated credential decryption/injection (least-privilege broker) remains a hardening option for deployments requiring a stronger boundary than the current single-process model.
 
 ### 1.1 OWASP Top 10 for Agentic Applications (2026) Defense Mapping
 
