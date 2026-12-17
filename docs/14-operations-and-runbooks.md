@@ -24,7 +24,7 @@
    docker compose -f deploy/compose.yaml up -d
    curl -fsS http://127.0.0.1:8080/healthz
    ```
-   Confirm `brain: "ok"` before pairing your first device. Store `AILORA_MASTER_KEY` (or the local `vault/.local-seal.key`) offline—there is no 24-word mnemonic recovery kit yet.
+   Confirm `brain: "ok"` before pairing your first device. Store `AILORA_MASTER_KEY` (or the external seal file referenced by `AILORA_SEAL_KEY_PATH` / per-user config dir, never inside `$AILORA_DATA_DIR`) offline—there is no 24-word mnemonic recovery kit yet.
 
 ---
 
@@ -85,7 +85,7 @@ Confirm output prints `ok` for `PRAGMA integrity_check`, zero orphaned foreign k
 - Existing Web cookies/Native Bearer hashes immediately fail verification; review recent `audit_logs` entries tied to that `granted_by_device_id`.
 
 ### 4.4 Secret Rotation (`AILORA_MASTER_KEY` / `AILORA_BROKER_SECRET`)
-- **`AILORA_MASTER_KEY`**: Re-wrap DEK inside `vault/vault.enc` atomically via Host Vault admin utility (plaintext secrets in `payload` stay untouched; update `.env` and restart `ailora-core`).
+- **`AILORA_MASTER_KEY`**: Re-wrap DEK inside `vault/vault.enc` atomically via Host Vault admin utility (plaintext secrets in `payload` stay untouched); update `.env` (or rotate the external per-user seal file at `AILORA_SEAL_KEY_PATH` / platform config dir) and restart `ailora-core`.
 - **`AILORA_BROKER_SECRET`**: Drain active runs, update `.env`, and recreate `ailora-core` + `sandbox-broker` together so constant-time header checks and HMAC sandbox approval-token signing/verification stay synchronized; in-flight approval tokens (60s default TTL) become invalid.
 
 ### 4.5 Stuck or Circuit-Broken Runs (`escalated`)

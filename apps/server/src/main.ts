@@ -11,7 +11,7 @@ import {
   sandboxShellCommand,
 } from './config/workspace-fs.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from './db/index.js';
-import { SealedVault, SecretRedactor } from './vault/index.js';
+import { SealedVault, SecretRedactor, resolveVaultMasterKey } from './vault/index.js';
 import {
   ApprovalGate,
   ConnectorPolicyStore,
@@ -161,18 +161,38 @@ export function startAiloraServer(
 
   const vaultDir = join(config.dataDir, 'vault');
   mkdirSync(vaultDir, { recursive: true });
-  const vault = new SealedVault(join(vaultDir, 'vault.enc'), redactor);
-  let resolvedMasterKey = config.masterKey;
-  if (!resolvedMasterKey) {
-    const localSealPath = join(vaultDir, '.local-seal.key');
-    if (existsSync(localSealPath)) {
-      resolvedMasterKey = readFileSync(localSealPath, 'utf8').trim();
-    } else {
-      resolvedMasterKey = randomBytes(32).toString('hex');
-      writeFileSync(localSealPath, `${resolvedMasterKey}\n`, { encoding: 'utf8', mode: 0o600 });
-    }
+  const vaultPath = join(vaultDir, 'vault.enc');
+  const vault = new SealedVault(vaultPath, redactor);
+  const resolvedVaultKey = resolveVaultMasterKey({
+    dataDir: config.dataDir,
+    ...(config.masterKey !== undefined ? { envMasterKey: config.masterKey } : {}),
+    ...(config.sealKeyPath !== undefined ? { sealKeyPath: config.sealKeyPath } : {}),
+    ...(existsSync(vaultPath)
+      ? {
+          verifyLegacyKey: (key: string): boolean => {
+            const probe = new SealedVault(vaultPath);
+            try {
+              probe.unlock(key);
+              return true;
+            } catch {
+              return false;
+            } finally {
+              probe.lock();
+            }
+          },
+        }
+      : {}),
+  });
+  if (resolvedVaultKey.source === 'legacy_seal_migrated') {
+    logger.warn(
+      {
+        seal_key_path: resolvedVaultKey.sealKeyPath,
+        legacy_seal_path: resolvedVaultKey.legacySealPath,
+      },
+      'vault.legacy_seal_key_migrated_out_of_data_dir',
+    );
   }
-  vault.unlockOrCreate(resolvedMasterKey);
+  vault.unlockOrCreate(resolvedVaultKey.key);
 
   const catalog: TierCatalog = customCatalog ?? {
     fast_cheap: [
@@ -828,6 +848,7 @@ export function startAiloraServer(
     mcpOAuthComplete: (serverId, input) => mcpManager.completeOAuth(serverId, input),
     onRunSpawned: triggerRunDrain,
     runControl,
+    ensureVaultMasterKey: () => resolvedVaultKey.key,
     progress,
     onApprovalDecided: triggerRunDrain,
     onDrain: () => {

@@ -866,6 +866,8 @@ export interface CreateInteractionAppDeps {
     | undefined;
   readonly onRunSpawned?: (() => void) | undefined;
   readonly runControl?: RunControlFn | undefined;
+  /** Returns the server-resolved vault master key for lazy unlock; never generates a new key. */
+  readonly ensureVaultMasterKey?: (() => string) | undefined;
   readonly onApprovalDecided?: ((approval: { readonly status: string }) => void) | undefined;
   readonly progress?: ThreadProgressCoordinator | undefined;
 }
@@ -5804,17 +5806,14 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   });
 
   const ensureVaultUnlocked = () => {
-    if (!deps.gateway.getVaultStatus().vault_unlocked) {
-      const localSealPath = join(workspaceDataDir, 'vault', '.local-seal.key');
-      mkdirSync(join(workspaceDataDir, 'vault'), { recursive: true });
-      const sealKey = existsSync(localSealPath)
-        ? readFileSync(localSealPath, 'utf8').trim()
-        : randomUUID() + randomUUID();
-      if (!existsSync(localSealPath)) {
-        writeFileSync(localSealPath, `${sealKey}\n`, { encoding: 'utf8', mode: 0o600 });
-      }
-      deps.gateway.unlockOrInitializeVault(sealKey);
+    if (deps.gateway.getVaultStatus().vault_unlocked) return;
+    if (!deps.ensureVaultMasterKey) {
+      throw new AiloraError(
+        'ERR_VAULT_LOCKED',
+        'Vault is locked; set AILORA_MASTER_KEY or AILORA_SEAL_KEY_PATH and restart',
+      );
     }
+    deps.gateway.unlockOrInitializeVault(deps.ensureVaultMasterKey());
   };
 
   app.get('/api/models/config', (c) => {

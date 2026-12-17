@@ -6,7 +6,7 @@ Ailora operates under an **"assume prompt injection and untrusted tool outputs"*
 
 1. **Untrusted Data Isolation**: External inputs (emails, web pages, RSS, notifications) are framed as untrusted data with provenance and cannot trigger unapproved mutating actions.
 2. **Out-of-Band Approval Gateway (`approval/`)**: Agents propose capabilities; execution requires an out-of-band authenticated client grant matching `{ connector, destination, use_case, scope, expires_at, granted_by }`. Fail-closed on unreachable clients or expired TTL.
-3. **Vault & Brokered Egress (`vault/`)**: Raw secrets live exclusively in `vault/vault.enc` (AES-256-GCM + Argon2id). Models and sandboxes see only surrogate handles (`cred://...`); secrets are injected strictly at the trusted host-side Egress boundary.
+3. **Vault & Brokered Egress (`vault/`)**: Raw secrets live exclusively in `vault/vault.enc` (AES-256-GCM + Argon2id). The master key / local seal file is kept outside the data directory by default (`AILORA_MASTER_KEY` in production, or the external per-user seal file via `AILORA_SEAL_KEY_PATH` / platform config dir) so copying or backing up the data directory does not copy the key alongside the vault; legacy data-directory seal keys are migrated out and removed on startup. Models and sandboxes see only surrogate handles (`cred://...`); secrets are injected strictly at the trusted host-side Egress boundary.
 4. **Hardened Sandbox Execution (`sandbox-broker`)**: Untrusted code runs inside `--network=none`, `--read-only`, `--cap-drop=ALL` containers scoped solely to `tasks/<run-id>/`. `ailora-core` never mounts `/var/run/docker.sock`.
 
 ---

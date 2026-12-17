@@ -14,6 +14,8 @@ $AILORA_DATA_DIR/
 │   └── ailora.db              # Sole transactional source of truth (WAL; ZERO raw secrets)
 ├── vault/
 │   └── vault.enc              # AES-256-GCM + Argon2id credential store (isolated from ailora.db)
+│                              # Key/seal file stays OUTSIDE this data root (AILORA_MASTER_KEY,
+│                              # AILORA_SEAL_KEY_PATH or per-user config dir seal.key).
 ├── memory/                    # 1-way human-readable Markdown export + optional inbox dropzone
 │   ├── MEMORY.md              # Projected verified core & long-term claims
 │   ├── YYYY-MM-DD.md          # Daily note: verified facts + full local message timeline

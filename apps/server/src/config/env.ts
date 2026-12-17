@@ -8,6 +8,7 @@ const EnvSchema = z.object({
   AILORA_HOST: z.string().min(1).default('127.0.0.1'),
   AILORA_DATA_DIR: z.string().min(1).default('./.ailora-data'),
   AILORA_MASTER_KEY: z.string().optional(),
+  AILORA_SEAL_KEY_PATH: z.string().optional(),
   AILORA_BROKER_SECRET: z.string().optional(),
   AILORA_LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
   AILORA_MAX_CONCURRENT_RUNS: z.coerce.number().int().min(1).max(16).default(3),
@@ -25,6 +26,8 @@ export interface ServerConfig {
   readonly host: string;
   readonly dataDir: string;
   readonly masterKey: string | undefined;
+  /** Optional external per-user seal-file path (`AILORA_SEAL_KEY_PATH`). */
+  readonly sealKeyPath: string | undefined;
   readonly brokerSecret: string | undefined;
   readonly logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace';
   readonly maxConcurrentRuns: number;
@@ -52,6 +55,7 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     AILORA_HOST: emptyToUndefined(rawEnv['AILORA_HOST']),
     AILORA_DATA_DIR: emptyToUndefined(rawEnv['AILORA_DATA_DIR']),
     AILORA_MASTER_KEY: emptyToUndefined(rawEnv['AILORA_MASTER_KEY']),
+    AILORA_SEAL_KEY_PATH: emptyToUndefined(rawEnv['AILORA_SEAL_KEY_PATH']),
     AILORA_BROKER_SECRET: emptyToUndefined(rawEnv['AILORA_BROKER_SECRET']),
     AILORA_LOG_LEVEL: emptyToUndefined(rawEnv['AILORA_LOG_LEVEL']),
     AILORA_MAX_CONCURRENT_RUNS: emptyToUndefined(rawEnv['AILORA_MAX_CONCURRENT_RUNS']),
@@ -99,6 +103,7 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     host: data.AILORA_HOST,
     dataDir: resolve(data.AILORA_DATA_DIR),
     masterKey: data.AILORA_MASTER_KEY,
+    sealKeyPath: data.AILORA_SEAL_KEY_PATH,
     brokerSecret: data.AILORA_BROKER_SECRET,
     logLevel: data.AILORA_LOG_LEVEL,
     maxConcurrentRuns: data.AILORA_MAX_CONCURRENT_RUNS,

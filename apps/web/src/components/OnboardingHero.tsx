@@ -690,8 +690,8 @@ export function OnboardingHero({
                 <Monitor size={16} aria-hidden="true" />
                 <span>
                   {isEn
-                    ? 'The key is stored encrypted on this device and never shown to the model.'
-                    : '密钥只加密保存在本机，不会以明文暴露给对话模型。'}
+                    ? 'The key is encrypted on this device; its unlock key stays in your user config folder, not in the data folder.'
+                    : '密钥加密保存在本机，解锁钥匙放在用户配置目录，不放在数据目录里。'}
                 </span>
               </div>
             ) : null}
