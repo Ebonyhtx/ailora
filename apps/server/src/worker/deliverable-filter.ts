@@ -3,26 +3,31 @@
  * acceptance pipeline. `RESULT.md` at a task workspace root was legacy internal bookkeeping
  * (never a user deliverable).
  *
- * Workspace-relative callers (builtin finish/edit, external adapter scans) only match root
- * `RESULT.md` by default, so a legitimate workspace file such as `tasks/notes/result.md`
- * remains deliverable. Data-relative callers (library `worker_source_path` tags, resolved
- * `resolveSafeDataPath` paths) pass `{ dataRelative: true }` to also match canonical
+ * Workspace-relative callers (finish/edit inputs, external adapter scans) match only root
+ * `RESULT.md` by default, so legitimate workspace files such as `tasks/notes/result.md`
+ * remain deliverable. Callers holding a known task workspace subdir (e.g. `tasks/<runId>`)
+ * pass `{ workspaceSubdir }` to also match that workspace root's canonical data-relative
  * `tasks/<runId>/RESULT.md`; deeper nested `result.md` files stay legitimate content.
  */
 export interface InternalDeliverablePathOptions {
-  readonly dataRelative?: boolean | undefined;
+  readonly workspaceSubdir?: string | undefined;
+}
+
+function normalizePath(raw: string): string {
+  let normalized = raw.trim().replace(/\\/g, '/');
+  while (normalized.startsWith('./') || normalized.startsWith('/')) {
+    normalized = normalized.startsWith('./') ? normalized.slice(2) : normalized.slice(1);
+  }
+  return normalized.replace(/\/+/g, '/');
 }
 
 export function isInternalDeliverablePath(
   relPath: string,
   options: InternalDeliverablePathOptions = {},
 ): boolean {
-  let normalized = relPath.trim().replace(/\\/g, '/');
-  while (normalized.startsWith('./') || normalized.startsWith('/')) {
-    normalized = normalized.startsWith('./') ? normalized.slice(2) : normalized.slice(1);
-  }
-  normalized = normalized.replace(/\/+/g, '/');
-  const lower = normalized.toLowerCase();
+  const lower = normalizePath(relPath).toLowerCase();
   if (lower === 'result.md') return true;
-  return options.dataRelative === true && /^tasks\/[^/]+\/result\.md$/.test(lower);
+  if (!options.workspaceSubdir) return false;
+  const workspace = normalizePath(options.workspaceSubdir).replace(/\/+$/, '').toLowerCase();
+  return workspace.length > 0 && lower === `${workspace}/result.md`;
 }

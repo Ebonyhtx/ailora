@@ -1558,17 +1558,24 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       expect(isInternalDeliverablePath(' RESULT.md ')).toBe(true);
       expect(isInternalDeliverablePath('././RESULT.md')).toBe(true);
       expect(isInternalDeliverablePath('tasks/run_abc/RESULT.md')).toBe(false);
-      expect(isInternalDeliverablePath('tasks/run_abc/RESULT.md', { dataRelative: true })).toBe(
-        true,
-      );
-      expect(isInternalDeliverablePath('/tasks/run_abc/result.md', { dataRelative: true })).toBe(
-        true,
-      );
-      expect(isInternalDeliverablePath('notes/result.md', { dataRelative: true })).toBe(false);
       expect(
-        isInternalDeliverablePath('tasks/run_abc/notes/result.md', { dataRelative: true }),
+        isInternalDeliverablePath('tasks/run_abc/RESULT.md', { workspaceSubdir: 'tasks/run_abc' }),
+      ).toBe(true);
+      expect(
+        isInternalDeliverablePath('/tasks/run_abc/result.md', { workspaceSubdir: 'tasks/run_abc' }),
+      ).toBe(true);
+      expect(
+        isInternalDeliverablePath('tasks/notes/result.md', { workspaceSubdir: 'tasks/run_abc' }),
       ).toBe(false);
-      expect(isInternalDeliverablePath('tasks/result.md', { dataRelative: true })).toBe(false);
+      expect(isInternalDeliverablePath('notes/result.md')).toBe(false);
+      expect(
+        isInternalDeliverablePath('tasks/run_abc/notes/result.md', {
+          workspaceSubdir: 'tasks/run_abc',
+        }),
+      ).toBe(false);
+      expect(
+        isInternalDeliverablePath('tasks/result.md', { workspaceSubdir: 'tasks/run_abc' }),
+      ).toBe(false);
     } finally {
       h.cleanup();
     }

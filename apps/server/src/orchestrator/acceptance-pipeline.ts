@@ -307,6 +307,8 @@ function collectArtifacts(params: {
   readonly resArtifacts: readonly WorkerDeliverable[];
   readonly routeKind?: string | undefined;
   readonly includeTree: boolean;
+  /** Builtin artifacts are data-relative (`tasks/<runId>/...`); external adapters are workspace-relative. */
+  readonly adapterKind?: WorkerAdapterKind | undefined;
 }): CollectedArtifact[] {
   const { db, dataDir, runId, workspaceSubdir } = params;
   type LibraryRow = {
@@ -362,12 +364,6 @@ function collectArtifacts(params: {
     const title = safeText(artifact.title, 240, '成品');
     const identityPath = artifact.pathRef ?? artifact.storagePath ?? title;
     if (isInternalDeliverablePath(identityPath)) return;
-    if (
-      artifact.storagePath &&
-      isInternalDeliverablePath(artifact.storagePath, { dataRelative: true })
-    ) {
-      return;
-    }
     const key = artifact.libraryItemId
       ? `lib:${artifact.libraryItemId}`
       : artifact.pathRef
@@ -378,7 +374,12 @@ function collectArtifacts(params: {
     out.push({ ...artifact, title });
   };
 
+  const isInternalForPath = (rawPath: string, workspace?: string | undefined): boolean =>
+    isInternalDeliverablePath(rawPath) ||
+    (workspace !== undefined && isInternalDeliverablePath(rawPath, { workspaceSubdir: workspace }));
+
   for (const row of libRows) {
+    const rowWorkspace = row.source_run_id ? `tasks/${row.source_run_id}` : undefined;
     try {
       const tags = JSON.parse(row.tags_json) as unknown;
       if (
@@ -387,9 +388,7 @@ function collectArtifacts(params: {
           (tag) =>
             typeof tag === 'string' &&
             tag.startsWith('worker_source_path:') &&
-            isInternalDeliverablePath(tag.slice('worker_source_path:'.length), {
-              dataRelative: true,
-            }),
+            isInternalForPath(tag.slice('worker_source_path:'.length), rowWorkspace),
         )
       ) {
         continue;
@@ -397,6 +396,7 @@ function collectArtifacts(params: {
     } catch {
       // malformed legacy tags never affect artifact collection
     }
+    if (isInternalForPath(row.storage_path, rowWorkspace)) continue;
     const kind =
       params.routeKind ??
       inferCanonicalKind({
@@ -427,9 +427,20 @@ function collectArtifacts(params: {
       storagePath: row.storage_path,
     });
   }
+  const artifactPathsAreWorkspaceRelative =
+    params.adapterKind !== undefined && params.adapterKind !== 'builtin';
   for (const artifact of params.resArtifacts) {
     if (artifact.libraryItemId && seen.has(`lib:${artifact.libraryItemId}`)) continue;
     const normPath = artifact.path.replace(/\\/g, '/').replace(/^\/+/, '');
+    // Workspace-relative external adapter paths only treat a root RESULT.md as internal;
+    // builtin artifacts are data-relative and can match the current task workspace root too.
+    if (
+      artifactPathsAreWorkspaceRelative
+        ? isInternalDeliverablePath(normPath)
+        : isInternalForPath(normPath, workspaceSubdir)
+    ) {
+      continue;
+    }
     // External adapters publish their artifacts before the acceptance pipeline; skip the
     // res.artifacts mirror when the ledger already has that same source path.
     if (!artifact.libraryItemId && normPath && publishedSourcePaths.has(normPath)) continue;
@@ -441,8 +452,11 @@ function collectArtifacts(params: {
         title: artifact.title,
         path: normPath,
       });
-    const storagePath =
-      normPath.startsWith('tasks/') || normPath.startsWith('library/')
+    const storagePath = artifactPathsAreWorkspaceRelative
+      ? normPath
+        ? `${workspaceSubdir}/${normPath}`
+        : undefined
+      : normPath.startsWith('tasks/') || normPath.startsWith('library/')
         ? normPath
         : normPath
           ? `${workspaceSubdir}/${normPath}`
@@ -2980,6 +2994,7 @@ async function runWorkerAcceptancePipeline(
       workspaceSubdir: input.workspaceSubdir,
       resArtifacts: res.artifacts,
       includeTree: false,
+      adapterKind: input.adapterKind,
     });
     routeDecision = reconcileRoute({
       db,
@@ -3207,6 +3222,7 @@ async function runWorkerAcceptancePipeline(
           workspaceSubdir: input.workspaceSubdir,
           resArtifacts: res.artifacts,
           includeTree: false,
+          adapterKind: input.adapterKind,
         });
         routeDecision = reconcileRoute({ db, run: currentRun, criteria, brief, artifacts });
         routeDecision = loadRouteDecision(store.requireRun(run.id), criteria);
@@ -3467,6 +3483,7 @@ async function runWorkerAcceptancePipeline(
             workspaceSubdir: input.workspaceSubdir,
             resArtifacts: res.artifacts,
             includeTree: false,
+            adapterKind: input.adapterKind,
           });
           routeDecision = reconcileRoute({ db, run: currentRun, criteria, brief, artifacts });
           routeDecision = loadRouteDecision(store.requireRun(run.id), criteria);
@@ -3651,6 +3668,7 @@ async function runWorkerAcceptancePipeline(
             workspaceSubdir: input.workspaceSubdir,
             resArtifacts: res.artifacts,
             includeTree: false,
+            adapterKind: input.adapterKind,
           });
           routeDecision = reconcileRoute({ db, run: currentRun, criteria, brief, artifacts });
           routeDecision = loadRouteDecision(store.requireRun(run.id), criteria);
@@ -4032,6 +4050,7 @@ async function runWorkerAcceptancePipeline(
     workspaceSubdir: input.workspaceSubdir,
     resArtifacts: res.artifacts,
     includeTree: false,
+    adapterKind: input.adapterKind,
   });
   const interactiveFailed = isInteractiveAppRun(db, run.id, failedArtifacts);
   const failedHandoff = buildStructuredHandoff({

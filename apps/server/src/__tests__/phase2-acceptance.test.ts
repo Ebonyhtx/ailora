@@ -2376,6 +2376,8 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       writeFileSync(join(h.dir, storagePath), '# 外部产物\n\n完整内容。\n', 'utf8');
       const legacyResultStorage = `library/${run.id}-legacy-result.md`;
       writeFileSync(join(h.dir, legacyResultStorage), '# 内部记录\n\n不该交付。\n', 'utf8');
+      const notesResultStorage = `library/${run.id}-notes-result.md`;
+      writeFileSync(join(h.dir, notesResultStorage), '# 笔记\n\n合法交付。\n', 'utf8');
       const nowIso = new Date().toISOString();
       h.db
         .prepare(
@@ -2399,6 +2401,20 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
           JSON.stringify(['worker_deliverable', `worker_source_path:tasks/${run.id}/RESULT.md`]),
           nowIso,
         );
+      h.db
+        .prepare(
+          `INSERT INTO library_items (
+             id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at
+           ) VALUES ('lib_notes_result_1', ?, 'result.md', 'markdown', 'text/markdown', ?, ?, 20,
+                     ?, ?)`,
+        )
+        .run(
+          run.id,
+          'n'.repeat(64),
+          notesResultStorage,
+          JSON.stringify(['worker_deliverable', 'worker_source_path:tasks/notes/result.md']),
+          nowIso,
+        );
       const outcome = await runAcceptancePipeline({
         db: h.db,
         dataDir: h.dir,
@@ -2407,8 +2423,8 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
         run: h.store.requireRun(run.id),
         agentRole: 'worker',
         adapter: {
-          kind: 'builtin',
-          label: 'Fake Worker',
+          kind: 'http_agent',
+          label: 'Fake External Worker',
           isAvailable: () => true,
           execute: async () => ({
             status: 'completed',
@@ -2417,7 +2433,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
             acceptancePassed: true,
           }),
         },
-        adapterKind: 'builtin',
+        adapterKind: 'http_agent',
         executeAttempt: async () => ({
           status: 'completed',
           summary: '完成',
@@ -2459,8 +2475,14 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
           }),
         }),
       });
-      expect(outcome.handoff.artifacts).toHaveLength(1);
-      expect(outcome.handoff.artifacts[0]?.library_item_id).toBe('lib_external_1');
+      expect(outcome.handoff.artifacts).toHaveLength(2);
+      expect(outcome.handoff.artifacts.map((a) => a.library_item_id).sort()).toEqual([
+        'lib_external_1',
+        'lib_notes_result_1',
+      ]);
+      expect(
+        outcome.handoff.artifacts.some((a) => a.library_item_id === 'lib_legacy_result_1'),
+      ).toBe(false);
     } finally {
       h.cleanup();
     }

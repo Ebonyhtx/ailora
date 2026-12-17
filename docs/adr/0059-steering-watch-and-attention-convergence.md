@@ -93,12 +93,12 @@ Three duplicated or dead paths remained after the Phase 2–5 convergence work:
   router signals, watchdog failed-step loop/reopen findings and escalation, a regression
   proving repeated successful browser/MCP-style calls are not flagged, acceptance circuit
   breaker still read-only.
-- `apps/server/src/__tests__/db.test.ts`: migration `0032` closes dead non-steer signals,
-  keeps pending `worker.steer` and pending/processing legacy `attention.run_completed` rows
-  for the cutover, and drops `run_steers`.
-- `apps/server/src/__tests__/compat-cutover.test.ts`: upgrade-path regression proving a
-  pending legacy attention signal survives migration `0032` and is archived/drained by the
-  startup `runCompatCutover`.
+- `apps/server/src/__tests__/db.test.ts`: migration `0032` closes pending/processing dead
+  non-steer signals, keeps pending `worker.steer`, and drops `run_steers`.
+- `apps/server/src/__tests__/compat-cutover.test.ts`: upgrade-path regression proving
+  pending and processing legacy `attention.run_completed` rows survive migration `0032`
+  and are archived/drained by the startup `runCompatCutover` (the allowlisted file carries
+  the retired-pattern assertion).
 - `apps/server/src/__tests__/worker.test.ts` + `phase2-acceptance.test.ts`: legacy
   `RESULT.md` filtering recognizes canonical `worker_source_path:tasks/<runId>/RESULT.md`
   tags and resolved task-root paths while keeping nested `result.md` files deliverable.

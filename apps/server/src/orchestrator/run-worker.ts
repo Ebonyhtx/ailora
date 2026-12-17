@@ -1877,11 +1877,20 @@ export class RunWorker {
       if (artifact.libraryItemId) continue;
       const rel = artifact.path.replace(/\\/g, '/').replace(/^\/+/, '');
       if (!rel) continue;
-      const storageRel =
-        rel.startsWith('tasks/') || rel.startsWith('library/') ? rel : `${workspaceSubdir}/${rel}`;
+      // External adapter artifacts are workspace-relative (a workspace may legitimately
+      // contain its own `tasks/notes/result.md`); fall back to legacy data-relative paths
+      // only when the workspace-relative candidate does not exist.
+      const candidates = [`${workspaceSubdir}/${rel}`, rel];
       try {
-        const resolved = resolveSafeDataPath(this.dataDir, storageRel);
-        if (!existsSync(resolved.absPath) || !statSync(resolved.absPath).isFile()) continue;
+        let resolved: ReturnType<typeof resolveSafeDataPath> | null = null;
+        for (const candidate of candidates) {
+          const probe = resolveSafeDataPath(this.dataDir, candidate);
+          if (existsSync(probe.absPath) && statSync(probe.absPath).isFile()) {
+            resolved = probe;
+            break;
+          }
+        }
+        if (!resolved) continue;
         const bytes = readFileSync(resolved.absPath);
         this.deskBridge.publishLibraryItem({
           runId,
