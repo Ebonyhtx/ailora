@@ -172,31 +172,38 @@ function normalizeResultReference(raw: string): string {
   if (normalized.toLowerCase().startsWith('worker_source_path:')) {
     normalized = normalized.slice('worker_source_path:'.length);
   }
-  while (normalized.startsWith('./') || normalized.startsWith('/')) {
-    normalized = normalized.startsWith('./') ? normalized.slice(2) : normalized.slice(1);
+  const segments: string[] = [];
+  for (const segment of normalized.split('/')) {
+    if (!segment || segment === '.') continue;
+    if (segment === '..') {
+      segments.pop();
+      continue;
+    }
+    segments.push(segment);
   }
-  return normalized.replace(/\/+/g, '/').toLowerCase();
+  return segments.join('/').toLowerCase();
 }
 
 /**
  * Path-aware counterpart of the worker deliverable rule: only a workspace-root
  * `RESULT.md` or the task-root `tasks/<runId>/RESULT.md` is internal bookkeeping.
- * Legitimate nested deliverables such as `notes/result.md` stay visible.
+ * Legitimate nested deliverables such as `notes/result.md` or `笔记/result.md` stay visible.
  */
 function isInternalResultReference(raw: string, runId?: string | null): boolean {
   const normalized = normalizeResultReference(raw);
   if (!normalized) return false;
   if (normalized === 'result.md') return true;
   if (runId) {
-    return normalized === `tasks/${runId.toLowerCase()}/result.md`;
+    return normalized === normalizeResultReference(`tasks/${runId}/result.md`);
   }
   return /^tasks\/[^/]+\/result\.md$/.test(normalized);
 }
 
 function mentionsInternalResult(raw: string, runId?: string | null): boolean {
-  if (isInternalResultReference(raw, runId)) return true;
-  const tokenRe = /(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_.-]+\/)*result\.md\b/gi;
-  for (const match of raw.matchAll(tokenRe)) {
+  const normalizedRaw = raw.replace(/\\/g, '/');
+  if (isInternalResultReference(normalizedRaw, runId)) return true;
+  const pathRe = /(?<![\p{L}\p{N}_.-])(?:[\p{L}\p{N}_.-]+\/)*result\.md(?![\p{L}\p{N}_.-])/giu;
+  for (const match of normalizedRaw.matchAll(pathRe)) {
     if (isInternalResultReference(match[0], runId)) return true;
   }
   return false;

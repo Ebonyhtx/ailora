@@ -432,11 +432,62 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
           planStep.id,
           null,
         );
+        insert.run(
+          'ev_nested_unicode',
+          run.id,
+          5,
+          '写入 笔记/result.md',
+          'worker.write',
+          'wk_ev_nested_unicode',
+          started,
+          finished,
+          planStep.id,
+          '笔记/result.md',
+        );
+        insert.run(
+          'ev_nested_backslash',
+          run.id,
+          6,
+          '写入 notes\\result.md',
+          'worker.write',
+          'wk_ev_nested_backslash',
+          started,
+          finished,
+          planStep.id,
+          'notes/result.md',
+        );
+        insert.run(
+          'ev_bak_result',
+          run.id,
+          7,
+          '写入 RESULT.md.bak',
+          'worker.write',
+          'wk_ev_bak_result',
+          started,
+          finished,
+          planStep.id,
+          'RESULT.md.bak',
+        );
+        insert.run(
+          'ev_dot_task_result',
+          run.id,
+          8,
+          '写入 RESULT.md',
+          'worker.write',
+          'wk_ev_dot_task_result',
+          started,
+          finished,
+          planStep.id,
+          `tasks/${run.id}/./RESULT.md`,
+        );
       });
       const projection = projectRunFootprint(h.db, run.id);
       expect(projection?.steps[0]?.evidence.map((e) => e.id)).toEqual([
         'ev_human',
         'ev_nested_result',
+        'ev_nested_unicode',
+        'ev_nested_backslash',
+        'ev_bak_result',
       ]);
     } finally {
       h.cleanup();
