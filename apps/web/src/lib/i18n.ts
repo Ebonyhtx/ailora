@@ -3,6 +3,10 @@ import type { ApiProtocol, LocaleCode, ProviderKind } from './types.js';
 
 export interface CopyBundle {
   readonly skipToComposer: string;
+  readonly onboardingHeroLead: string;
+  readonly onboardingModelLead: string;
+  readonly onboardingPasteKey: string;
+  readonly onboardingMoreOptions: string;
   readonly ribbonDialogue: string;
   readonly ribbonWatch: string;
   readonly ribbonCollection: string;
@@ -256,6 +260,11 @@ export interface CopyBundle {
 
 const ZH: CopyBundle = {
   skipToComposer: '跳至输入框',
+  onboardingHeroLead: '先给伙伴和这台设备起个名字，再挑一个模型就能开始。一切都只留在这台设备里。',
+  onboardingModelLead:
+    '选一个常用服务，粘贴密钥就能开始；也可以先跳过，之后在「设置 → 模型」里补齐。',
+  onboardingPasteKey: '粘贴 API 密钥',
+  onboardingMoreOptions: '更多设置（模型与接口）',
   ribbonDialogue: '对话',
   ribbonWatch: '关注',
   ribbonCollection: '收藏',
@@ -572,6 +581,12 @@ const ZH: CopyBundle = {
 
 const EN: CopyBundle = {
   skipToComposer: 'Skip to composer',
+  onboardingHeroLead:
+    'Name your companion and this device, then pick a model to start. Everything stays on your own device.',
+  onboardingModelLead:
+    'Pick a service and paste your key to begin — or skip and finish later in Settings → Models.',
+  onboardingPasteKey: 'Paste API key',
+  onboardingMoreOptions: 'More options (model & endpoint)',
   ribbonDialogue: 'Dialogue',
   ribbonWatch: 'Watch',
   ribbonCollection: 'Collection',

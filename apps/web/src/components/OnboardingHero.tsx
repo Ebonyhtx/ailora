@@ -8,6 +8,7 @@ import {
   Monitor,
   ShieldCheck,
 } from '@phosphor-icons/react';
+import { getCopy } from '../lib/i18n.js';
 import type { LocaleCode, ProviderKind } from '../lib/types.js';
 import { Field, FieldLabel } from './ui/Field.js';
 
@@ -172,6 +173,7 @@ export function OnboardingHero({
   onEnterDeskAfterModel,
 }: OnboardingHeroProps) {
   const isEn = locale === 'en-US';
+  const copy = getCopy(locale);
   const defaultDeviceLabel =
     typeof window !== 'undefined' && window.innerWidth < 768
       ? isEn
@@ -356,9 +358,7 @@ export function OnboardingHero({
                       ? 'The pairing details came with your link. Just name this device and step in.'
                       : '配对信息已经随链接带好，给这台设备起个名字，点一下就能坐回桌前。'
                     : canBootstrap && !showInviteForm
-                      ? isEn
-                        ? 'Name your companion and this device, then pick a model to start. Everything stays on your own device.'
-                        : '先给伙伴和这台设备起个名字，再挑一个模型就能开始。一切都只留在这台设备里。'
+                      ? copy.onboardingHeroLead
                       : isEn
                         ? 'Open Settings → Devices & Backup → Pairing on the device where Ailora already lives, then scan or paste the pairing link here.'
                         : '先在已有 Ailora 的设备上打开「设置 → 设备与备份 → 配对一台新设备」，再扫描二维码或把配对链接粘贴到下面。'}
@@ -624,11 +624,7 @@ export function OnboardingHero({
               <h2 className="onboarding-title">
                 {isEn ? 'Choose a model to talk with' : '挑一个趁手的大模型'}
               </h2>
-              <p className="onboarding-lead">
-                {isEn
-                  ? 'Pick a service and paste your key to begin — or skip and finish later in Settings → Models.'
-                  : '选一个常用服务，粘贴密钥就能开始；也可以先跳过，之后在「设置 → 模型」里补齐。'}
-              </p>
+              <p className="onboarding-lead">{copy.onboardingModelLead}</p>
             </div>
 
             <div
@@ -658,7 +654,7 @@ export function OnboardingHero({
             <div className="onboarding-form-grid">
               {activePreset.needsKey ? (
                 <label className="onboarding-field onboarding-field-wide">
-                  <span>{isEn ? 'Paste API key' : '粘贴 API 密钥'}</span>
+                  <span>{copy.onboardingPasteKey}</span>
                   <input
                     type="password"
                     name="ailora-onboarding-api-key"
@@ -687,7 +683,7 @@ export function OnboardingHero({
                 onClick={() => setShowModelAdvanced((v) => !v)}
                 className="onboarding-secondary-link"
               >
-                {isEn ? 'More options (model & endpoint)' : '更多设置（模型与接口）'}
+                {copy.onboardingMoreOptions}
               </button>
               {showModelAdvanced || selectedPreset === 'custom' ? (
                 <div className="onboarding-form-grid pt-2">

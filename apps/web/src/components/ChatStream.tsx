@@ -44,6 +44,7 @@ import {
   type ArtifactExportFormat,
 } from '../lib/artifact-download.js';
 import { buildSandboxedBoardDocument } from '../lib/board-bridge.js';
+import { capabilityLabel } from '../lib/capability-labels.js';
 import type { CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { prefersReducedMotion, THEME_OPTIONS } from '../lib/theme.js';
@@ -548,32 +549,6 @@ function isSafeHttpOrRelativeUrl(raw: string | undefined): string | null {
     return null;
   }
   return null;
-}
-
-function describeApprovalScope(
-  connector: string,
-  useCase: string | undefined,
-  isEn: boolean,
-): string {
-  const key = `${connector} ${useCase ?? ''}`.toLowerCase();
-  if (key.includes('payment') || key.includes('purchase')) return isEn ? 'Payment' : '付款';
-  if (key.includes('delete') || key.includes('destroy') || key.includes('trash')) {
-    return isEn ? 'Delete' : '删除内容';
-  }
-  if (key.includes('email') || key.includes('send') || key.includes('message')) {
-    return isEn ? 'Sending a message' : '对外发送';
-  }
-  if (key.includes('browser')) return isEn ? 'Browser action' : '浏览器操作';
-  if (key.includes('search')) return isEn ? 'Web search' : '网页搜索';
-  if (key.includes('fetch') || key.includes('http') || key.includes('web')) {
-    return isEn ? 'Reading a webpage' : '读取网页';
-  }
-  if (key.includes('mcp')) return isEn ? 'External tool' : '调用外部工具';
-  if (key.includes('github')) return isEn ? 'GitHub' : 'GitHub';
-  if (key.includes('sandbox') || key.includes('shell')) {
-    return isEn ? 'Running a task command' : '运行任务命令';
-  }
-  return isEn ? 'External action' : '外部操作';
 }
 
 function parseContentJson(raw: string): ParsedDialogueOrSlip {
@@ -2197,8 +2172,7 @@ export function ChatStream({
         }
       })();
       const approvalSummaryText =
-        slip.action_summary?.trim() ||
-        describeApprovalScope(slip.connector ?? '', slip.use_case, isEn);
+        slip.action_summary?.trim() || capabilityLabel(slip.connector ?? '', slip.use_case, locale);
       const approvalRiskReason =
         slip.risk_reason?.trim() ||
         (slip.risk_tier === 'high'

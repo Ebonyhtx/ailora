@@ -14,6 +14,7 @@ import { Switch } from '../ui/Switch.js';
 import { ConfirmDialog } from '../ui/ConfirmDialog.js';
 import { formatLocalizedError } from '../../lib/errors.js';
 import { getCopy } from '../../lib/i18n.js';
+import { capabilityLabel } from '../../lib/capability-labels.js';
 import type {
   ApprovalPolicyState,
   AuthorizationEntry,
@@ -73,33 +74,6 @@ export interface SecuritySectionProps {
 
 type VaultViewMode = 'list' | 'create' | { readonly editId: string };
 
-const USE_CASE_LABELS: Readonly<Record<string, { readonly zh: string; readonly en: string }>> = {
-  worker_web_fetch: { zh: '读取网页', en: 'Web reading' },
-  worker_web_search: { zh: '网页搜索', en: 'Web search' },
-  interaction_web_read: { zh: '读取网页', en: 'Web reading' },
-  worker_shell_exec: { zh: '运行任务命令', en: 'Task commands' },
-  worker_shell_job: { zh: '后台任务命令', en: 'Background task commands' },
-  worker_package_install: { zh: '安装项目依赖', en: 'Install dependencies' },
-  worker_test_run: { zh: '运行项目测试', en: 'Run project tests' },
-  worker_build_run: { zh: '构建项目', en: 'Build project' },
-  worker_acceptance_check: { zh: '项目自检', en: 'Project checks' },
-  worker_external_agent: { zh: '外部助手', en: 'External assistant' },
-  worker_mcp_call: { zh: '调用外部工具', en: 'External tool call' },
-  browser_action: { zh: '浏览器操作', en: 'Browser action' },
-  browser_payment: { zh: '网页支付', en: 'Browser payment' },
-  mcp_tool_call: { zh: '调用外部工具', en: 'External tool call' },
-};
-
-const CONNECTOR_LABELS: Readonly<Record<string, { readonly zh: string; readonly en: string }>> = {
-  http: { zh: '访问网页', en: 'Web access' },
-  browser: { zh: '浏览器操作', en: 'Browser action' },
-  sandbox: { zh: '运行任务命令', en: 'Task commands' },
-  mcp: { zh: '调用外部工具', en: 'External tool' },
-  email: { zh: '邮件', en: 'Email' },
-  search: { zh: '网页搜索', en: 'Web search' },
-  github: { zh: 'GitHub', en: 'GitHub' },
-};
-
 function maskAccount(value: string): string {
   const clean = value.trim();
   if (!clean) return '';
@@ -118,16 +92,12 @@ function describeCapability(
     AuthorizationEntry,
     'connector' | 'destination' | 'use_case' | 'destination_label_zh' | 'destination_label_en'
   >,
-  isEn: boolean,
+  locale: LocaleCode,
 ): string {
-  const byUseCase = USE_CASE_LABELS[row.use_case];
-  const byConnector = CONNECTOR_LABELS[row.connector.toLowerCase()];
-  const label =
-    byUseCase?.[isEn ? 'en' : 'zh'] ??
-    byConnector?.[isEn ? 'en' : 'zh'] ??
-    (isEn ? 'External action' : '外部操作');
+  const label = capabilityLabel(row.connector, row.use_case, locale);
   const dest = row.destination.trim();
   if (!dest || dest === row.connector || /^tasks\//.test(dest)) return label;
+  const isEn = locale === 'en-US';
   const readable =
     row.use_case === 'worker_package_install'
       ? ((isEn ? row.destination_label_en : row.destination_label_zh) ?? dest)
@@ -391,7 +361,7 @@ export function SecuritySection({
               return (
                 <li key={`${row.kind}:${row.id}`} className="settings-list-row">
                   <span className="settings-list-label">
-                    <span>{describeCapability(row, isEn)}</span>
+                    <span>{describeCapability(row, locale)}</span>
                     <span className="settings-row-desc" style={{ display: 'block' }}>
                       {meta.details}
                     </span>
