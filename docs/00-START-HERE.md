@@ -82,7 +82,7 @@ docs/            公开事实源；本地私有材料永不提交、永不互相
 ```
 
 **请求入口**：`apps/server/src/main.ts` → `interaction/app.ts` → `DualModeTurnRouter.handleUserTurn`。  
-**Run 入口**：`orchestrator/run-store.ts` + `orchestrator/react-runner.ts`。  
+**Run 入口**：`orchestrator/checkpointer.ts` (`RunStore`) + `orchestrator/built-in-sops.ts` (`BuiltInRunWorker`) + `orchestrator/pool.ts` (`ConcurrentRunPool`)。  
 **模型调用**：只经 `llm/gateway.ts`；任何新调用都不得绕过 `ModelGateway` 写 usage。
 
 ---
