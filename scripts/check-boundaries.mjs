@@ -80,6 +80,11 @@ export function extractImportSpecifiers(text, fileName = 'file.ts') {
       ts.isExternalModuleReference(node.moduleReference)
     ) {
       push(node.moduleReference.expression);
+    } else if (ts.isImportTypeNode(node)) {
+      const arg = node.argument;
+      if (ts.isLiteralTypeNode(arg) && ts.isStringLiteralLike(arg.literal)) {
+        push(arg.literal);
+      }
     } else if (ts.isCallExpression(node)) {
       if (node.expression.kind === ts.SyntaxKind.ImportKeyword && node.arguments.length > 0) {
         push(node.arguments[0]);
@@ -244,6 +249,18 @@ function selfTest() {
       name: 'web importing orchestrator is caught',
       rel: 'apps/web/src/bad.ts',
       text: "import x from '../../../apps/server/src/orchestrator/foo.js';",
+      expect: 1,
+    },
+    {
+      name: 'TypeScript import() type node cross-element is caught',
+      rel: 'apps/server/src/interaction/x.ts',
+      text: "export type X = import('../worker/index.js').WorkerRegistry;",
+      expect: 1,
+    },
+    {
+      name: 'TypeScript import() type node in pure package forbids client package',
+      rel: 'packages/protocol/src/x.ts',
+      text: "export type X = import('@ailora/web').Foo;",
       expect: 1,
     },
     {

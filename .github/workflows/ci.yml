@@ -35,6 +35,9 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
       - name: Public-repository hygiene gate (check-public-repo)
         run: node scripts/check-public-repo.mjs
 
@@ -65,7 +68,6 @@ jobs:
       - name: Workspace Code Gates (build / typecheck / lint / test)
         run: |
           if [ -d "apps/server" ] || [ -d "packages/protocol" ]; then
-            pnpm install --frozen-lockfile
             pnpm build
             pnpm typecheck
             pnpm lint
