@@ -19,6 +19,7 @@ export function SoftScrollArea({
   ariaLabel,
 }: SoftScrollAreaProps) {
   const viewRef = useRef<HTMLDivElement | null>(null);
+  const lastRef = useRef({ up: false, down: false });
   const [canScrollUp, setCanScrollUp] = useState(false);
   const [canScrollDown, setCanScrollDown] = useState(false);
 
@@ -26,8 +27,12 @@ export function SoftScrollArea({
     const el = viewRef.current;
     if (!el) return;
     const max = el.scrollHeight - el.clientHeight;
-    setCanScrollUp(el.scrollTop > 2);
-    setCanScrollDown(max - el.scrollTop > 2 && max > 2);
+    const up = el.scrollTop > 2;
+    const down = max - el.scrollTop > 2 && max > 2;
+    if (lastRef.current.up === up && lastRef.current.down === down) return;
+    lastRef.current = { up, down };
+    setCanScrollUp(up);
+    setCanScrollDown(down);
   }, []);
 
   useEffect(() => {
@@ -62,7 +67,7 @@ export function SoftScrollArea({
             schedule();
           })
         : null;
-    mo?.observe(el, { childList: true, subtree: true, characterData: true });
+    mo?.observe(el, { childList: true, subtree: true });
     window.addEventListener('resize', schedule);
     return () => {
       if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf);

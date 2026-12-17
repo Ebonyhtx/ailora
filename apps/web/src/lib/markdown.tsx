@@ -234,7 +234,7 @@ export function renderLiteraryMarkdown(markdown: string): ReactNode {
             <li key={`li-${i}`} className="list-none -ml-4 flex items-start gap-2">
               <span
                 aria-hidden="true"
-                className="mt-1.5 inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border text-[9px]"
+                className="mt-1.5 inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border text-xs"
                 style={{
                   borderColor: checked
                     ? 'var(--ailora-accent-seal)'

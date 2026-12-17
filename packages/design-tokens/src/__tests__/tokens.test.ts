@@ -23,22 +23,28 @@ describe('@ailora/design-tokens palette & themes', () => {
 
   it('produces complete CSS custom properties without DOM dependency', () => {
     const lightVars = toCssVariables('cotton-paper');
-    expect(lightVars['--ailora-bg']).toBe('#f3eee3');
-    expect(lightVars['--ailora-coral']).toBe('#c45a3b');
+    expect(lightVars['--ailora-bg']).toBe('#f4f1ea');
+    expect(lightVars['--ailora-coral']).toBe('#b55b48');
     expect(lightVars['--ailora-grain-opacity']).toBe(
       String(DESIGN_TOKENS.texture.paperGrainOpacityLight),
     );
     expect(lightVars['--ailora-font-serif']).toContain('"Newsreader Variable"');
+    expect(lightVars['--ailora-font-serif']).toContain('"Noto Serif SC Variable"');
     expect(lightVars['--ailora-font-sans']).toContain('Noto Sans SC Variable');
-    expect(lightVars['--ailora-surface-elevated']).toBe('#fffdf8');
-    expect(lightVars['--ailora-text-secondary']).toBe('#544d44');
-    expect(lightVars['--ailora-accent-seal']).toBe('#b84e30');
+    expect(lightVars['--ailora-surface-elevated']).toBe('#fffefb');
+    expect(lightVars['--ailora-text-secondary']).toBe('#5b544b');
+    expect(lightVars['--ailora-accent-seal']).toBe('#a54738');
+    expect(lightVars['--ailora-motion-micro']).toBe('100ms');
+    expect(lightVars['--ailora-motion-wing']).toBe('480ms');
+    expect(lightVars['--ailora-z-panel']).toBe('40');
+    expect(lightVars['--ailora-z-popover']).toBe('60');
+    expect(lightVars['--ailora-breakpoint-mobile']).toBe('640px');
     expect(lightVars['--ailora-action-bg']).toBeTruthy();
     expect(lightVars['--ailora-selection-bg']).toBeTruthy();
     expect(lightVars['--ailora-scrollbar-thumb']).toBeTruthy();
 
     const darkVars = toCssVariables('ink-slate');
-    expect(darkVars['--ailora-bg']).toBe('#101417');
+    expect(darkVars['--ailora-bg']).toBe('#101418');
     expect(darkVars['--ailora-grain-opacity']).toBe(
       String(DESIGN_TOKENS.texture.paperGrainOpacityDark),
     );
@@ -77,6 +83,20 @@ describe('@ailora/design-tokens palette & themes', () => {
       const audit = auditThemeContrast(palette);
       expect(audit.failures, `Theme ${id} contrast failures`).toEqual([]);
       expect(audit.ok).toBe(true);
+      // Guard the expanded matrix: every text token × surface plus inverse pairs must be checked.
+      for (const key of [
+        'textMuted/panel',
+        'textMuted/elevated',
+        'textSecondary/surfaceSubtle',
+        'accentSeal/panel',
+        'accentAmber/elevated',
+        'accentSealInk/accentSeal',
+        'actionInk/actionBg',
+        'meBubbleInk/meBubble',
+      ]) {
+        expect(audit.ratios[key], `Theme ${id} missing check ${key}`).toBeGreaterThan(0);
+      }
+      expect(Object.keys(audit.ratios).length).toBeGreaterThanOrEqual(60);
     }
   });
 
@@ -90,5 +110,26 @@ describe('@ailora/design-tokens palette & themes', () => {
     const audit = auditThemeContrast(badPalette);
     expect(audit.ok).toBe(false);
     expect(audit.failures.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('flags custom palettes that only break a newly covered surface or inverse pair', () => {
+    const base = getThemeColors('cotton-paper');
+    const mutedOnElevated = auditThemeContrast({
+      ...base,
+      textMuted: base.elevated,
+    });
+    expect(mutedOnElevated.failures.map((f) => f.pair)).toContain('textMuted/elevated');
+
+    const inverseSeal = auditThemeContrast({
+      ...base,
+      accentSealInk: base.accentSeal,
+    });
+    expect(inverseSeal.failures.map((f) => f.pair)).toContain('accentSealInk/accentSeal');
+
+    const bubbleInk = auditThemeContrast({
+      ...base,
+      meBubbleInk: base.meBubble,
+    });
+    expect(bubbleInk.failures.map((f) => f.pair)).toContain('meBubbleInk/meBubble');
   });
 });

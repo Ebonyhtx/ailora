@@ -1,4 +1,19 @@
+import { DESIGN_TOKENS } from '@ailora/design-tokens';
 import { prefersReducedMotion } from './theme.js';
+
+/** Converts a CSS duration token (for example `360ms`) to Motion's seconds unit. */
+export function motionSeconds(value: string): number {
+  const match = /^(\d+(?:\.\d+)?)ms$/.exec(value.trim());
+  return match ? Number(match[1]) / 1000 : 0;
+}
+
+export const MOTION_SECONDS = {
+  micro: motionSeconds(DESIGN_TOKENS.duration.micro),
+  fast: motionSeconds(DESIGN_TOKENS.duration.fast),
+  base: motionSeconds(DESIGN_TOKENS.duration.base),
+  gentle: motionSeconds(DESIGN_TOKENS.duration.gentle),
+  panel: motionSeconds(DESIGN_TOKENS.duration.panel),
+} as const;
 
 /**
  * Runs a state transition inside `document.startViewTransition` when supported and allowed by
@@ -28,7 +43,9 @@ export function runCalmViewTransition(update: () => void, afterFinish?: () => vo
 }
 
 /**
- * Light-dismiss fallback for browsers without native `<dialog closedby="any">` support (e.g. Safari).
+ * Backdrop light-dismiss for `<dialog>`. Browsers with native `closedBy` support
+ * handle `closedby="any"` themselves (callers must check pointerdown origin to avoid
+ * closing on drag-selections); older browsers fall back to this coordinate check.
  */
 export function handleDialogBackdropDismiss(
   dialog: HTMLDialogElement | null,

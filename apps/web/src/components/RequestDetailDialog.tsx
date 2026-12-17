@@ -1,4 +1,3 @@
-import { useEffect, useRef } from 'react';
 import {
   WarningCircle as AlertCircle,
   Check,
@@ -12,7 +11,7 @@ import {
 } from '@phosphor-icons/react';
 import type { InteractionQuestion } from '@ailora/protocol';
 import type { CopyBundle } from '../lib/i18n.js';
-import { handleDialogBackdropDismiss } from '../lib/motion.js';
+import { useAiloraDialog } from './ui/useAiloraDialog.js';
 import type { LocaleCode, RequestDetailPayload, RequestEntry } from '../lib/types.js';
 import { SoftScrollArea } from './SoftScroll.js';
 
@@ -324,18 +323,13 @@ export function RequestDetailDialog({
   onOpenRun,
   onDecideProposal,
 }: RequestDetailDialogProps) {
-  const ref = useRef<HTMLDialogElement | null>(null);
+  const {
+    ref,
+    onCancel: onDialogCancel,
+    onClickBackdrop,
+    dialogProps,
+  } = useAiloraDialog(open, onClose);
   const isEn = locale === 'en-US';
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    if (open && !el.open && typeof el.showModal === 'function') {
-      el.showModal();
-    } else if (!open && el.open) {
-      el.close();
-    }
-  }, [open]);
 
   const statusLabel = (status: RequestEntry['status']): string => {
     const map = copy.requestStatus as Record<string, string>;
@@ -355,7 +349,6 @@ export function RequestDetailDialog({
     return { bg: 'var(--ailora-surface-subtle)', fg: 'var(--ailora-text-muted)' };
   };
 
-  const dialogProps: Record<string, unknown> = { closedby: 'any' };
   const tone = detail ? statusTone(detail.status) : null;
 
   const timeline = detail
@@ -391,12 +384,14 @@ export function RequestDetailDialog({
   const approvalScopeLabel = (scope: string): string => {
     if (scope === 'once') return isEn ? 'This once' : '仅这一次';
     if (scope === 'run') return isEn ? 'This task' : '这件事';
-    return isEn ? 'Ongoing' : '长期许可';
+    if (scope === 'always') return isEn ? 'Ongoing' : '长期许可';
+    return copy.unknownLabel;
   };
   const approvalRiskLabel = (risk: string): string => {
     if (risk === 'high') return isEn ? 'Important' : '要紧';
     if (risk === 'medium') return isEn ? 'Moderate' : '适中';
-    return isEn ? 'Light' : '轻';
+    if (risk === 'low') return isEn ? 'Light' : '轻';
+    return copy.unknownLabel;
   };
 
   return (
@@ -404,11 +399,8 @@ export function RequestDetailDialog({
       ref={ref}
       aria-label={detail?.title ?? copy.companionTabRequests}
       className="ailora-dialog ailora-dialog-request"
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
-      onClick={(e) => handleDialogBackdropDismiss(ref.current, e, onClose)}
+      onCancel={onDialogCancel}
+      onClick={onClickBackdrop}
       {...dialogProps}
     >
       <div className="flex flex-col h-full min-h-0">
@@ -419,7 +411,7 @@ export function RequestDetailDialog({
           <div className="min-w-0 space-y-1.5">
             {detail && tone ? (
               <span
-                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium"
                 style={{ background: tone.bg, color: tone.fg }}
               >
                 {statusLabel(detail.status)}
@@ -441,9 +433,9 @@ export function RequestDetailDialog({
             type="button"
             onClick={onClose}
             aria-label={copy.closeLabel}
-            className="icon-btn min-w-[36px] min-h-[36px] shrink-0"
+            className="icon-btn shrink-0"
           >
-            <X size={17} aria-hidden="true" />
+            <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
           </button>
         </div>
 
@@ -456,7 +448,11 @@ export function RequestDetailDialog({
               className="py-10 flex flex-col items-center gap-2 text-xs"
               style={{ color: 'var(--ailora-text-muted)' }}
             >
-              <Loader2 size={16} className="animate-spin" aria-hidden="true" />
+              <Loader2
+                size={16}
+                className="animate-spin motion-reduce:animate-none"
+                aria-hidden="true"
+              />
               <span>{isEn ? 'Opening the record…' : '正在翻看这张请示…'}</span>
             </div>
           ) : null}
@@ -464,7 +460,7 @@ export function RequestDetailDialog({
           {detail ? (
             <>
               <div className="request-timeline">
-                <Clock size={12} aria-hidden="true" />
+                <Clock size={16} aria-hidden="true" />
                 <span>{timeline}</span>
               </div>
 
@@ -491,7 +487,7 @@ export function RequestDetailDialog({
                         {answered ? (
                           <div className="request-answer">
                             <span className="request-answer-mark" aria-hidden="true">
-                              <Check size={12} weight="bold" />
+                              <Check size={16} weight="bold" aria-hidden="true" />
                             </span>
                             <span className="min-w-0 flex-1">
                               <span className="request-answer-caption">
@@ -518,7 +514,7 @@ export function RequestDetailDialog({
                             <details className="request-fold">
                               <summary>
                                 {isEn ? 'See the other options' : '看看当时还有哪些可选'}
-                                <ChevronDown size={12} aria-hidden="true" />
+                                <ChevronDown size={16} aria-hidden="true" />
                               </summary>
                               <ul className="request-option-list">
                                 {options.map((opt) => {
@@ -530,7 +526,9 @@ export function RequestDetailDialog({
                                       className="request-option"
                                     >
                                       <span className="request-option-dot" aria-hidden="true">
-                                        {chosen ? <Check size={10} weight="bold" /> : null}
+                                        {chosen ? (
+                                          <Check size={16} weight="bold" aria-hidden="true" />
+                                        ) : null}
                                       </span>
                                       <span className="min-w-0 flex-1">
                                         <span className={chosen ? 'font-medium' : ''}>
@@ -586,7 +584,7 @@ export function RequestDetailDialog({
                 <section className="request-sheet space-y-3">
                   <div className="flex items-center gap-2 request-section-label">
                     <ShieldAlert
-                      size={13}
+                      size={16}
                       aria-hidden="true"
                       style={{ color: 'var(--ailora-accent-amber)' }}
                     />
@@ -618,7 +616,7 @@ export function RequestDetailDialog({
                     <details className="request-fold">
                       <summary>
                         {isEn ? 'See the exact action' : '看看具体要做什么'}
-                        <ChevronDown size={12} aria-hidden="true" />
+                        <ChevronDown size={16} aria-hidden="true" />
                       </summary>
                       <pre className="request-code">{detail.approval.script_preview}</pre>
                     </details>
@@ -630,7 +628,7 @@ export function RequestDetailDialog({
                 <section className="request-sheet space-y-3">
                   <div className="flex items-center gap-2 request-section-label">
                     <FileDiff
-                      size={13}
+                      size={16}
                       aria-hidden="true"
                       style={{ color: 'var(--ailora-accent-indigo)' }}
                     />
@@ -712,7 +710,7 @@ export function RequestDetailDialog({
                     </span>
                     <span className="request-link-title">{detail.run.title}</span>
                   </span>
-                  <ChevronRight size={14} aria-hidden="true" />
+                  <ChevronRight size={16} aria-hidden="true" />
                 </button>
               ) : null}
 
@@ -734,7 +732,7 @@ export function RequestDetailDialog({
 
               {detail.status !== 'pending' ? (
                 <div className="request-settled-note">
-                  <AlertCircle size={12} aria-hidden="true" />
+                  <AlertCircle size={16} aria-hidden="true" />
                   <span>
                     {isEn
                       ? 'Settled — the slip left the dialogue and the record stays here.'

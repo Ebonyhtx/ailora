@@ -17,6 +17,8 @@ import {
   Target,
   X,
 } from '@phosphor-icons/react';
+import { Tooltip } from './ui/Tooltip.js';
+import { useAiloraDialog } from './ui/useAiloraDialog.js';
 import type { CopyBundle } from '../lib/i18n.js';
 import type {
   ComposerContextRef,
@@ -60,20 +62,20 @@ export interface ComposerDockProps {
 function renderRefIcon(kind: ComposerContextRefKind) {
   switch (kind) {
     case 'board':
-      return <LayoutGrid size={13} aria-hidden="true" />;
+      return <LayoutGrid size={16} aria-hidden="true" />;
     case 'goal':
-      return <Target size={13} aria-hidden="true" />;
+      return <Target size={16} aria-hidden="true" />;
     case 'commitment':
-      return <Clock size={13} aria-hidden="true" />;
+      return <Clock size={16} aria-hidden="true" />;
     case 'file':
-      return <FolderOpen size={13} aria-hidden="true" />;
+      return <FolderOpen size={16} aria-hidden="true" />;
     case 'link':
-      return <Link2 size={13} aria-hidden="true" />;
+      return <Link2 size={16} aria-hidden="true" />;
     case 'snippet':
-      return <AlignLeft size={13} aria-hidden="true" />;
+      return <AlignLeft size={16} aria-hidden="true" />;
     case 'library':
     default:
-      return <FileText size={13} aria-hidden="true" />;
+      return <FileText size={16} aria-hidden="true" />;
   }
 }
 
@@ -113,7 +115,15 @@ export function ComposerDock({
   const [editingText, setEditingText] = useState('');
   const [imagePreview, setImagePreview] = useState<{ url: string; title: string } | null>(null);
   const [refPreview, setRefPreview] = useState<ComposerContextRef | null>(null);
-  const previewDialogRef = useRef<HTMLDialogElement | null>(null);
+  const {
+    ref: previewDialogRef,
+    onCancel: onPreviewCancel,
+    onClickBackdrop: onPreviewBackdrop,
+    dialogProps: previewDialogProps,
+  } = useAiloraDialog(Boolean(imagePreview || refPreview), () => {
+    setImagePreview(null);
+    setRefPreview(null);
+  });
   const dockRef = useRef<HTMLDivElement | null>(null);
 
   const lineBreaks = useMemo(() => (value.match(/\n/g) ?? []).length, [value]);
@@ -131,16 +141,6 @@ export function ComposerDock({
     el.style.height = 'auto';
     el.style.height = `${Math.min(220, Math.max(40, el.scrollHeight))}px`;
   }, [composerRef, expanded, value]);
-
-  useEffect(() => {
-    const el = previewDialogRef.current;
-    if (!el) return;
-    if ((imagePreview || refPreview) && !el.open && typeof el.showModal === 'function') {
-      el.showModal();
-    } else if (!imagePreview && !refPreview && el.open) {
-      el.close();
-    }
-  }, [imagePreview, refPreview]);
 
   useEffect(() => {
     const el = dockRef.current;
@@ -218,7 +218,7 @@ export function ComposerDock({
             <button
               type="button"
               onClick={transientAction.onAction}
-              className="rounded-full px-2 py-0.5 text-[11px] font-medium border-0 cursor-pointer"
+              className="rounded-full px-2 py-0.5 text-xs font-medium border-0 cursor-pointer"
               style={{
                 background: 'var(--ailora-accent-seal)',
                 color: 'var(--ailora-accent-seal-ink)',
@@ -243,7 +243,7 @@ export function ComposerDock({
               onClick={onClearReplyQuote}
               className="composer-quote-close"
             >
-              <X size={12} aria-hidden="true" />
+              <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
             </button>
           </div>
         ) : null}
@@ -288,7 +288,7 @@ export function ComposerDock({
                   }}
                   className="composer-token-remove"
                 >
-                  <X size={11} aria-hidden="true" />
+                  <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
                 </button>
               </div>
             ))}
@@ -313,25 +313,29 @@ export function ComposerDock({
                       <img
                         src={`/api/library/${encodeURIComponent(att.library_item_id)}/raw`}
                         alt={att.title}
+                        width={26}
+                        height={26}
+                        loading="lazy"
+                        decoding="async"
                       />
                     </button>
                   ) : (
                     <span className="composer-token-icon">
                       {isVid ? (
-                        <Film size={14} aria-hidden="true" />
+                        <Film size={16} aria-hidden="true" />
                       ) : (
-                        <FileText size={14} aria-hidden="true" />
+                        <FileText size={16} aria-hidden="true" />
                       )}
                     </span>
                   )}
                   <span className="composer-token-text">{att.title}</span>
                   <button
                     type="button"
-                    aria-label={`${copy.closeLabel} ${att.title}`}
+                    aria-label={`${copy.composerRemoveAttachment} ${att.title}`}
                     onClick={() => onRemoveAttachment(att.library_item_id)}
                     className="composer-token-remove"
                   >
-                    <X size={11} aria-hidden="true" />
+                    <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
                   </button>
                 </div>
               );
@@ -379,6 +383,7 @@ export function ComposerDock({
             ref={uploadInputRef}
             type="file"
             multiple
+            aria-label={copy.composerAttachChat}
             className="hidden"
             onChange={(e) => {
               const files = e.target.files;
@@ -386,20 +391,23 @@ export function ComposerDock({
               e.target.value = '';
             }}
           />
-          <button
-            type="button"
-            className="icon-btn shrink-0"
-            data-tooltip={copy.composerAttachChat}
-            aria-label={copy.composerAttachChat}
-            onClick={() => uploadInputRef.current?.click()}
-          >
-            <Plus size={18} aria-hidden="true" />
-          </button>
+          <Tooltip label={copy.composerAttachChat}>
+            <button
+              type="button"
+              className="icon-btn shrink-0"
+
+              aria-label={copy.composerAttachChat}
+              onClick={() => uploadInputRef.current?.click()}
+            >
+              <Plus size={18} aria-hidden="true" className="ailora-sig sig-plus" />
+            </button>
+          </Tooltip>
 
           <textarea
             id="ailoraComposer"
             ref={composerRef}
             rows={1}
+            aria-label={copy.composerInputLabel}
             value={value}
             data-expanded={expanded ? 'true' : 'false'}
             onChange={(e) => {
@@ -426,67 +434,72 @@ export function ComposerDock({
           />
 
           {showExpandToggle ? (
-            <button
-              type="button"
-              className="icon-btn shrink-0"
-              data-tooltip={expanded ? copy.composerCollapse : copy.composerExpand}
-              aria-label={expanded ? copy.composerCollapse : copy.composerExpand}
-              aria-pressed={expanded}
-              onClick={() => setExpanded((v) => !v)}
-            >
-              {expanded ? (
-                <Minimize2 size={15} aria-hidden="true" />
-              ) : (
-                <Maximize2 size={15} aria-hidden="true" />
-              )}
-            </button>
+            <Tooltip label={expanded ? copy.composerCollapse : copy.composerExpand}>
+              <button
+                type="button"
+                className="icon-btn shrink-0"
+
+                aria-label={expanded ? copy.composerCollapse : copy.composerExpand}
+                aria-pressed={expanded}
+                onClick={() => setExpanded((v) => !v)}
+              >
+                {expanded ? (
+                  <Minimize2 size={16} aria-hidden="true" />
+                ) : (
+                  <Maximize2 size={16} aria-hidden="true" />
+                )}
+              </button>
+            </Tooltip>
           ) : null}
 
-          <button
-            type="button"
-            className={`icon-btn shrink-0 ${recording ? 'is-active' : ''}`}
-            data-tooltip={copy.composerVoice}
-            aria-label={copy.composerVoice}
-            aria-pressed={recording}
-            onClick={onToggleVoice}
-          >
-            {recording ? (
-              <MicOff size={17} aria-hidden="true" style={{ color: 'var(--ailora-accent-seal)' }} />
-            ) : (
-              <Mic size={17} aria-hidden="true" />
-            )}
-          </button>
+          <Tooltip label={copy.composerVoice}>
+            <button
+              type="button"
+              className={`icon-btn shrink-0 ${recording ? 'is-active' : ''}`}
 
-          <button
-            type="button"
-            className="icon-btn shrink-0"
-            data-tooltip={copy.composerSend}
-            aria-label={copy.composerSend}
-            disabled={!canSend}
-            onClick={onSend}
-            style={{
-              background: canSend ? 'var(--ailora-accent-seal)' : 'transparent',
-              color: canSend ? 'var(--ailora-accent-seal-ink)' : 'var(--ailora-text-muted)',
-            }}
-          >
-            <ArrowUp size={17} aria-hidden="true" />
-          </button>
+              aria-label={copy.composerVoice}
+              aria-pressed={recording}
+              onClick={onToggleVoice}
+            >
+              {recording ? (
+                <MicOff
+                  size={18}
+                  aria-hidden="true"
+                  style={{ color: 'var(--ailora-accent-seal)' }}
+                  className="ailora-sig sig-mic"
+                />
+              ) : (
+                <Mic size={18} aria-hidden="true" className="ailora-sig sig-mic" />
+              )}
+            </button>
+          </Tooltip>
+
+          <Tooltip label={copy.composerSend}>
+            <button
+              type="button"
+              className="icon-btn icon-btn-seal shrink-0"
+
+              aria-label={copy.composerSend}
+              disabled={!canSend}
+              onClick={onSend}
+            >
+              <ArrowUp size={18} aria-hidden="true" className="ailora-sig sig-send" />
+            </button>
+          </Tooltip>
         </div>
       </div>
 
       <dialog
         ref={previewDialogRef}
         className="composer-preview-dialog"
+        aria-label={imagePreview?.title ?? refPreview?.title ?? copy.composerPreviewLabel}
         onClose={() => {
           setImagePreview(null);
           setRefPreview(null);
         }}
-        onClick={(e) => {
-          if (e.target === previewDialogRef.current) {
-            setImagePreview(null);
-            setRefPreview(null);
-          }
-        }}
+        onCancel={onPreviewCancel}
+        onClick={onPreviewBackdrop}
+        {...previewDialogProps}
       >
         <div className="composer-preview-sheet" onClick={(e) => e.stopPropagation()}>
           <div className="composer-preview-head">
@@ -502,14 +515,18 @@ export function ComposerDock({
                 setRefPreview(null);
               }}
             >
-              <X size={13} aria-hidden="true" />
+              <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
             </button>
           </div>
           {imagePreview ? (
             <img
               src={imagePreview.url}
               alt={imagePreview.title}
-              className="composer-preview-image"
+              width={720}
+              height={540}
+              loading="lazy"
+              decoding="async"
+              className="composer-preview-image w-auto h-auto"
             />
           ) : null}
           {refPreview ? (

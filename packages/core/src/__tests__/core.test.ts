@@ -156,6 +156,6 @@ describe('@ailora/core run machine & theme resolver', () => {
 
     const theme = resolveClientTheme('system', true);
     expect(theme.themeId).toBe('midnight-study');
-    expect(theme.cssVariables['--ailora-bg']).toBe('#141210');
+    expect(theme.cssVariables['--ailora-bg']).toBe('#141413');
   });
 });

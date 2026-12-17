@@ -48,6 +48,7 @@ Desktop.ini
 private-docs/
 .private/
 .ailora-e2e-runs/
+.ailora-ui-audit/
 _site/
 .cloudflare/
 .wrangler/

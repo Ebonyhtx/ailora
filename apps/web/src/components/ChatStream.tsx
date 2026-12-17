@@ -16,6 +16,8 @@ import {
   SpeakerHigh as Volume2,
   X,
 } from '@phosphor-icons/react';
+import { Tooltip } from './ui/Tooltip.js';
+import { useModalOverlay } from './ui/useAiloraDialog.js';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ThemeId } from '@ailora/design-tokens';
 import { ailoraApi } from '../lib/api.js';
@@ -203,7 +205,11 @@ function InlineStreamFileCard({
           <img
             src={rawSrc}
             alt={title}
-            className="max-h-60 max-w-[280px] object-contain rounded-2xl block"
+            width={280}
+            height={210}
+            loading="lazy"
+            decoding="async"
+            className="w-auto h-auto max-h-60 max-w-[280px] object-contain rounded-2xl block"
           />
         </button>
       </div>
@@ -219,13 +225,13 @@ function InlineStreamFileCard({
           src={rawSrc}
           className="w-full max-h-64 rounded-2xl bg-black/5 block"
         />
-        <figcaption className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[var(--ailora-text-muted)]">
+        <figcaption className="mt-1 flex items-center justify-between gap-2 text-xs text-[var(--ailora-text-muted)]">
           <span className="truncate">{title}</span>
           {libraryItemId && onOpenAttachment ? (
             <button
               type="button"
               onClick={() => onOpenAttachment(libraryItemId)}
-              className="border-0 bg-transparent p-0 text-[11px] cursor-pointer underline"
+              className="border-0 bg-transparent p-0 text-xs cursor-pointer underline"
               style={{ color: 'var(--ailora-accent-seal)' }}
             >
               {isEn ? 'Open' : '查看'}
@@ -241,7 +247,7 @@ function InlineStreamFileCard({
       <div className="content-block-card max-w-[340px]">
         <div className="flex items-center justify-between gap-2 text-xs font-medium mb-1.5 text-[var(--ailora-text-secondary)]">
           <span className="inline-flex items-center gap-1.5 min-w-0">
-            <Volume2 size={14} aria-hidden="true" />
+            <Volume2 size={16} aria-hidden="true" />
             <span className="truncate">{title}</span>
           </span>
         </div>
@@ -329,8 +335,7 @@ function InlineStreamFileCard({
   if (isDocCard) {
     const displayTitle =
       docExcerpt.heading || title.replace(/\.(?:md|markdown|txt|docx?|html?)$/i, '') || title;
-    const excerptLine =
-      docExcerpt.body || summary || (isEn ? 'Open document in Collection' : '点击卡片阅读全文');
+    const excerptLine = docExcerpt.body || summary;
     return (
       <button
         type="button"
@@ -340,14 +345,21 @@ function InlineStreamFileCard({
       >
         <span className="deliverable-doc-body">
           <span className="deliverable-doc-title">{displayTitle}</span>
-          <span className="deliverable-doc-excerpt">{excerptLine}</span>
+          {excerptLine ? (
+            <span className="deliverable-doc-excerpt">{excerptLine}</span>
+          ) : (
+            <span
+              className="deliverable-doc-excerpt deliverable-doc-placeholder"
+              aria-hidden="true"
+            >
+              <span className="deliverable-doc-placeholder-line" />
+              <span className="deliverable-doc-placeholder-line" />
+            </span>
+          )}
         </span>
         <span className="deliverable-doc-foot">
           <span className="deliverable-doc-badge">{extBadge}</span>
           <span className="deliverable-doc-name">{title}</span>
-          {bytes !== undefined ? (
-            <span className="deliverable-doc-size">{formatCompactBytes(bytes)}</span>
-          ) : null}
         </span>
       </button>
     );
@@ -373,14 +385,14 @@ function InlineStreamFileCard({
                     : 'var(--ailora-accent-indigo)',
             }}
           >
-            <IconComp size={15} aria-hidden="true" />
+            <IconComp size={16} aria-hidden="true" />
           </span>
           <span className="min-w-0 flex-1">
             <span className="block text-xs font-medium truncate text-[var(--ailora-text-primary)]">
               {title}
             </span>
-            <span className="block text-[11px] truncate text-[var(--ailora-text-muted)]">
-              {[extBadge, formatCompactBytes(bytes), summary].filter(Boolean).join(' · ')}
+            <span className="block text-xs truncate text-[var(--ailora-text-muted)]">
+              {[extBadge, summary].filter(Boolean).join(' · ')}
             </span>
           </span>
         </button>
@@ -475,12 +487,12 @@ function BoardPreviewCard({
       </span>
       <span className="board-preview-foot">
         <span className="board-preview-badge">
-          <LayoutGrid size={11} aria-hidden="true" />
+          <LayoutGrid size={16} aria-hidden="true" />
           <span>{isEn ? 'App' : '应用'}</span>
         </span>
         <span className="board-preview-open">{isEn ? 'Open app' : '打开应用'}</span>
         <ExternalLink
-          size={12}
+          size={16}
           aria-hidden="true"
           className="shrink-0 text-[var(--ailora-text-muted)]"
         />
@@ -528,13 +540,6 @@ function describeApprovalScope(
     return isEn ? 'Running a task command' : '运行任务命令';
   }
   return isEn ? 'External action' : '外部操作';
-}
-
-function formatCompactBytes(bytes: number | undefined): string {
-  if (bytes === undefined || !Number.isFinite(bytes)) return '';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function parseContentJson(raw: string): ParsedDialogueOrSlip {
@@ -741,6 +746,10 @@ export function ChatStream({
     readonly groupId: string;
     readonly items: readonly DeliveryGroupItem[];
   } | null>(null);
+  const deliveryOverlayRef = useModalOverlay<HTMLDivElement>(deliveryOverlay !== null, () =>
+    setDeliveryOverlay(null),
+  );
+  const lightboxRef = useModalOverlay<HTMLDivElement>(lightbox !== null, () => setLightbox(null));
   const [selectionActive, setSelectionActive] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [messageMenu, setMessageMenu] = useState<{
@@ -1027,12 +1036,13 @@ export function ChatStream({
     if (!scrollTarget) return;
     const idx = visibleItems.findIndex((m) => m.id === scrollTarget.id);
     if (idx >= 0) {
+      const behavior: ScrollBehavior = prefersReducedMotion() ? 'auto' : 'smooth';
       if (shouldVirtualize) {
-        rowVirtualizer.scrollToIndex(idx, { align: 'center', behavior: 'smooth' });
+        rowVirtualizer.scrollToIndex(idx, { align: 'center', behavior });
       }
       const t1 = window.setTimeout(() => {
         const node = scrollRef.current?.querySelector(`[data-message-id="${scrollTarget.id}"]`);
-        node?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+        node?.scrollIntoView?.({ block: 'center', behavior });
       }, 60);
       const t2 = window.setTimeout(() => {
         onScrollTargetHandled?.();
@@ -1096,7 +1106,11 @@ export function ChatStream({
               <img
                 src={block.url}
                 alt={block.alt ?? block.caption ?? 'companion artwork'}
-                className="max-h-72 max-w-full rounded-2xl object-cover block"
+                width={640}
+                height={480}
+                loading="lazy"
+                decoding="async"
+                className="w-auto h-auto max-h-72 max-w-full rounded-2xl object-cover block"
               />
             </button>
             {block.caption ? (
@@ -1142,6 +1156,7 @@ export function ChatStream({
                       <video
                         src={videoUrl}
                         poster={img.url}
+                        preload="metadata"
                         muted
                         loop
                         autoPlay
@@ -1153,11 +1168,15 @@ export function ChatStream({
                       <img
                         src={img.url}
                         alt={img.caption ?? img.label ?? `image ${iIdx + 1}`}
+                        width={400}
+                        height={400}
+                        loading="lazy"
+                        decoding="async"
                         className="w-full aspect-square object-cover rounded-xl block"
                       />
                     )}
                     {img.label ? (
-                      <span className="mt-1.5 block text-[11px] font-medium text-[var(--ailora-text-secondary)] truncate">
+                      <span className="mt-1.5 block text-xs font-medium text-[var(--ailora-text-secondary)] truncate">
                         {img.label}
                       </span>
                     ) : null}
@@ -1189,7 +1208,7 @@ export function ChatStream({
         return (
           <div key={`blk-${idx}`} className="content-block-card">
             <div className="flex items-center gap-2 text-xs font-medium mb-2 text-[var(--ailora-text-secondary)]">
-              <Volume2 size={14} aria-hidden="true" />
+              <Volume2 size={16} aria-hidden="true" />
               <span>{block.title ?? (locale === 'en-US' ? 'Audio note' : '语音片段')}</span>
             </div>
             <audio controls src={block.url} className="w-full" />
@@ -1333,9 +1352,9 @@ export function ChatStream({
                   href={safeHref}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-[11px] shrink-0 text-[var(--ailora-accent-seal)] no-underline"
+                  className="inline-flex items-center gap-1 text-xs shrink-0 text-[var(--ailora-accent-seal)] no-underline"
                 >
-                  <ExternalLink size={11} aria-hidden="true" />
+                  <ExternalLink size={16} aria-hidden="true" />
                 </a>
               ) : null}
             </div>
@@ -1440,6 +1459,7 @@ export function ChatStream({
                 <input
                   type="text"
                   value={otherVal}
+                  aria-label={copy.fieldCustomOptionLabel}
                   onChange={(e) =>
                     setOtherDrafts((prev) => ({
                       ...prev,
@@ -1553,6 +1573,7 @@ export function ChatStream({
                   <input
                     type="text"
                     value={typeof curVal === 'string' ? curVal : ''}
+                    aria-label={q.prompt || copy.fieldAnswerLabel}
                     onChange={(e) =>
                       setFormAnswers((prev) => ({
                         ...prev,
@@ -1638,6 +1659,7 @@ export function ChatStream({
                       <input
                         type="text"
                         value={otherVal}
+                        aria-label={copy.fieldCustomOptionLabel}
                         onChange={(e) =>
                           setOtherDrafts((prev) => ({
                             ...prev,
@@ -1768,15 +1790,17 @@ export function ChatStream({
             eyebrow: isEn ? 'Browser' : '浏览',
             title: slip.title || slip.site || copy.browserDialogTitle,
             headerAction: (
-              <button
-                type="button"
-                className="icon-btn slip-card-close"
-                aria-label={copy.browserDismiss}
-                data-tooltip={copy.browserDismiss}
-                onClick={() => dismissSoon(msg.id)}
-              >
-                <X size={14} aria-hidden="true" />
-              </button>
+              <Tooltip label={copy.browserDismiss}>
+                <button
+                  type="button"
+                  className="icon-btn slip-card-close"
+                  aria-label={copy.browserDismiss}
+
+                  onClick={() => dismissSoon(msg.id)}
+                >
+                  <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
+                </button>
+              </Tooltip>
             ),
             body: (
               <div className="slip-detail-list">
@@ -2092,6 +2116,7 @@ export function ChatStream({
         <div
           className="bubble-row"
           data-role={msg.role === 'user' ? 'user' : 'ailora'}
+          data-delivery={hasDeliveryGroup ? 'true' : undefined}
           data-message-id={msg.id}
           data-menu-active={messageMenu?.messageId === msg.id ? 'true' : undefined}
           data-download-menu-active={downloadMenu?.messageId === msg.id ? 'true' : undefined}
@@ -2240,9 +2265,9 @@ export function ChatStream({
                   }}
                 >
                   {bubbleActionFeedback?.id === msg.id && bubbleActionFeedback.kind === 'copy' ? (
-                    <Check size={13} aria-hidden="true" />
+                    <Check size={16} aria-hidden="true" className="ailora-sig sig-check" />
                   ) : (
-                    <Copy size={13} aria-hidden="true" />
+                    <Copy size={16} aria-hidden="true" className="ailora-sig sig-copy" />
                   )}
                 </button>
                 <button
@@ -2264,7 +2289,7 @@ export function ChatStream({
                     markBubbleAction(msg.id, 'reply');
                   }}
                 >
-                  <Reply size={13} aria-hidden="true" />
+                  <Reply size={16} aria-hidden="true" className="ailora-sig sig-reply" />
                 </button>
                 {deliveryItems.length > 0 ? (
                   <button
@@ -2298,14 +2323,14 @@ export function ChatStream({
                       });
                     }}
                   >
-                    <DotsThree size={15} weight="bold" aria-hidden="true" />
+                    <DotsThree size={16} weight="bold" aria-hidden="true" />
                   </button>
                 ) : null}
               </div>
             ) : null}
           </div>
           {msg.pending_sync ? (
-            <span className="mt-1 px-1 text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
+            <span className="mt-1 px-1 text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
               {copy.pendingSync}
             </span>
           ) : null}
@@ -2393,7 +2418,7 @@ export function ChatStream({
           aria-label={copy.scrollToBottom}
           className="scroll-to-bottom-btn"
         >
-          <ArrowDown size={14} aria-hidden="true" />
+          <ArrowDown size={16} aria-hidden="true" />
           <span>{copy.scrollToBottom}</span>
         </button>
       ) : null}
@@ -2515,6 +2540,8 @@ export function ChatStream({
 
       {deliveryOverlay ? (
         <div
+          ref={deliveryOverlayRef}
+          tabIndex={-1}
           className="delivery-group-overlay"
           role="dialog"
           aria-modal="true"
@@ -2537,9 +2564,9 @@ export function ChatStream({
                 type="button"
                 aria-label={copy.closeLabel}
                 onClick={() => setDeliveryOverlay(null)}
-                className="icon-btn min-w-[36px] min-h-[36px]"
+                className="icon-btn"
               >
-                <X size={17} aria-hidden="true" />
+                <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
               </button>
             </div>
             <div className="delivery-group-overlay-list ailora-scroll">
@@ -2580,9 +2607,12 @@ export function ChatStream({
 
       {lightbox && activeLightboxItem ? (
         <div
+          ref={lightboxRef}
+          tabIndex={-1}
           className="content-block-lightbox"
           role="dialog"
           aria-modal="true"
+          aria-label={copy.lightboxLabel}
           onClick={() => setLightbox(null)}
         >
           <div className="content-block-lightbox-inner" onClick={(e) => e.stopPropagation()}>
@@ -2592,13 +2622,14 @@ export function ChatStream({
               onClick={() => setLightbox(null)}
               className="ailora-hit content-block-lightbox-close"
             >
-              <X size={18} aria-hidden="true" />
+              <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
             </button>
             {activeLightboxItem.video_url ? (
               <video
                 src={activeLightboxItem.video_url}
                 poster={activeLightboxItem.url}
                 controls
+                preload="metadata"
                 autoPlay
                 loop
                 playsInline
@@ -2608,6 +2639,7 @@ export function ChatStream({
               <img
                 src={activeLightboxItem.url}
                 alt={activeLightboxItem.caption ?? activeLightboxItem.label ?? 'preview'}
+                decoding="async"
                 className="max-h-[76dvh] max-w-[86vw] rounded-2xl object-contain block"
               />
             )}
@@ -2620,7 +2652,7 @@ export function ChatStream({
               <div className="mt-3 flex items-center justify-center gap-4">
                 <button
                   type="button"
-                  aria-label="Previous"
+                  aria-label={copy.previousImage}
                   onClick={() =>
                     setLightbox((prev) =>
                       prev
@@ -2640,7 +2672,7 @@ export function ChatStream({
                 </span>
                 <button
                   type="button"
-                  aria-label="Next"
+                  aria-label={copy.nextImage}
                   onClick={() =>
                     setLightbox((prev) =>
                       prev ? { ...prev, index: (prev.index + 1) % prev.items.length } : null,

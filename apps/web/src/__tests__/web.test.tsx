@@ -670,9 +670,13 @@ describe('Ailora v9.0 Web App', () => {
     fireEvent.click(trigger);
 
     const topCluster = container.querySelector('.top-portrait-cluster') as HTMLElement;
-    const panel = container.querySelector('.companion-panel') as HTMLElement;
     expect(topCluster.dataset.hidden).toBe('true');
-    expect(panel.dataset.open).toBe('true');
+    const panel = await waitFor(() => {
+      const el = container.querySelector('.companion-panel') as HTMLElement | null;
+      expect(el).toBeTruthy();
+      expect(el?.dataset.open).toBe('true');
+      return el as HTMLElement;
+    });
     // Main dialogue column remains visible (panel never squeezes/replaces dialogue)
     expect(screen.getByText('昨夜案头归拢妥帖，只留一盏纸灯。')).toBeTruthy();
 
@@ -721,9 +725,9 @@ describe('Ailora v9.0 Web App', () => {
     });
     const docDialog = document.querySelector('dialog[open]') as HTMLDialogElement;
     expect(docDialog.querySelector('em')?.textContent).toBe('写给初见与久伴的我们');
-    expect(within(docDialog).queryByRole('button', { name: 'Bold' })).toBeNull();
+    expect(within(docDialog).queryByRole('button', { name: '加粗' })).toBeNull();
     fireEvent.click(within(docDialog).getByRole('button', { name: '修改' }));
-    expect(within(docDialog).getByRole('button', { name: 'Bold' })).toBeTruthy();
+    expect(within(docDialog).getByRole('button', { name: '加粗' })).toBeTruthy();
     fireEvent.click(within(docDialog).getByRole('button', { name: '取消' }));
     fireEvent.click(within(docDialog).getByRole('button', { name: '收合' }));
 
@@ -795,9 +799,9 @@ describe('Ailora v9.0 Web App', () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
     fireEvent(window, new Event('resize'));
 
-    // Verify bundled Noto Serif SC token & elevated surface separation in light theme
+    // Verify bundled Noto Serif SC Variable token & elevated surface separation in light theme
     expect(document.documentElement.style.getPropertyValue('--ailora-font-serif')).toContain(
-      '"Noto Serif SC"',
+      '"Noto Serif SC Variable"',
     );
     expect(document.documentElement.style.getPropertyValue('--ailora-surface-elevated')).not.toBe(
       document.documentElement.style.getPropertyValue('--ailora-surface-canvas'),
@@ -844,17 +848,21 @@ describe('Ailora v9.0 Web App', () => {
     fireEvent.click(within(settingsDlg).getByRole('button', { name: /棉纸/ }));
 
     fireEvent.click(within(settingsDlg).getByRole('tab', { name: '模型' }));
-    expect(within(settingsDlg).getByText('模型提供方与密钥')).toBeTruthy();
-    expect(within(settingsDlg).getByRole('button', { name: /添加提供方/ })).toBeTruthy();
+    await waitFor(() => {
+      expect(within(settingsDlg).getByText('模型提供方与密钥')).toBeTruthy();
+      expect(within(settingsDlg).getByRole('button', { name: /添加提供方/ })).toBeTruthy();
+    });
     expect(settingsDlg.textContent).not.toMatch(/Vault|cred:\/\/|前缀缓存|换装和定妆/i);
 
     fireEvent.click(within(settingsDlg).getByRole('tab', { name: '分寸' }));
     expect(within(settingsDlg).getByText('夜间静谧时段')).toBeTruthy();
 
     fireEvent.click(within(settingsDlg).getByRole('tab', { name: '设备与备份' }));
-    expect(within(settingsDlg).getByText('已连接的设备（1）')).toBeTruthy();
-    expect(within(settingsDlg).getByText('当前设备')).toBeTruthy();
-    expect(within(settingsDlg).getByRole('button', { name: /配对一台新设备/ })).toBeTruthy();
+    await waitFor(() => {
+      expect(within(settingsDlg).getByText('已连接的设备（1）')).toBeTruthy();
+      expect(within(settingsDlg).getByText('当前设备')).toBeTruthy();
+      expect(within(settingsDlg).getByRole('button', { name: /配对一台新设备/ })).toBeTruthy();
+    });
     fireEvent.click(within(settingsDlg).getByRole('button', { name: /配对一台新设备/ }));
     await waitFor(() => {
       const qrImg = within(settingsDlg).getByAltText('设备配对二维码') as HTMLImageElement;
@@ -1049,6 +1057,8 @@ describe('Ailora v9.0 Web App', () => {
     expect(htmlDoc).toContain('window.ailoraStorage');
     expect(htmlDoc).toContain('window.ailoraBoard');
     expect(htmlDoc).toContain('ailora-board-v1');
+    expect(htmlDoc).toContain("'Noto Serif SC Variable'");
+    expect(htmlDoc).toContain("'Noto Sans SC Variable'");
     expect(htmlDoc).toContain('\\u003c/script>');
     expect(htmlDoc).not.toContain('</script><script>alert(1)');
 
@@ -1474,6 +1484,11 @@ describe('Ailora v9.0 Web App', () => {
     const searchInput = within(dlg).getByRole('searchbox', { name: '搜索设置项' });
     fireEvent.change(searchInput, { target: { value: 'zip' } });
     expect(within(dlg).getAllByRole('tab')).toHaveLength(1);
+    fireEvent.change(searchInput, { target: { value: 'zzzz-no-such-setting' } });
+    expect(within(dlg).queryAllByRole('tab')).toHaveLength(0);
+    expect(within(dlg).getByRole('status').textContent).toContain('没有匹配的设置项');
+    expect(dlg.querySelector('.settings-pane-title')?.textContent).toBe('没有匹配的设置项');
+    expect(dlg.querySelector('.settings-empty-search')).toBeNull();
     fireEvent.change(searchInput, { target: { value: '' } });
 
     // Models v2: 3-tier scheduling + per-tier thinking intensity + auto-save + sealed API keys + Smart Config
@@ -1508,10 +1523,10 @@ describe('Ailora v9.0 Web App', () => {
     expect(quietEnd.textContent).toContain('00:00');
     fireEvent.click(quietStart);
     const hourList = await waitFor(() =>
-      within(document.body).getByRole('listbox', { name: 'Hour' }),
+      within(document.body).getByRole('listbox', { name: '时' }),
     );
     fireEvent.click(within(hourList).getByRole('option', { name: '23' }));
-    const minuteList = within(document.body).getByRole('listbox', { name: 'Minute' });
+    const minuteList = within(document.body).getByRole('listbox', { name: '分' });
     fireEvent.click(within(minuteList).getByRole('option', { name: '30' }));
     await waitFor(() => {
       expect(settingsPatchBodies.some((p) => p.quiet_hours_start === '23:30')).toBe(true);
@@ -1519,7 +1534,7 @@ describe('Ailora v9.0 Web App', () => {
     const proactiveInput = within(dlg).getByLabelText('每日最多主动提醒次数') as HTMLInputElement;
     fireEvent.change(proactiveInput, { target: { value: '25' } });
     expect(proactiveInput.value).toBe('25');
-    const increaseBtn = within(dlg).getByRole('button', { name: 'Increase' });
+    const increaseBtn = within(dlg).getByRole('button', { name: '增加' });
     for (let i = 0; i < 5; i += 1) fireEvent.click(increaseBtn);
     await waitFor(() => {
       expect(proactiveInput.value).toBe('30');
@@ -1570,7 +1585,7 @@ describe('Ailora v9.0 Web App', () => {
 
     // Devices, selective .zip scopes & Day-0 reset
     fireEvent.click(within(dlg).getByRole('tab', { name: '设备与备份' }));
-    expect(within(dlg).getByText('选择性备份 (.zip) 与恢复')).toBeTruthy();
+    expect(within(dlg).getByText('选择性备份与恢复')).toBeTruthy();
     expect(within(dlg).getByText('重置为初见状态')).toBeTruthy();
     fireEvent.click(within(dlg).getByRole('button', { name: '准备重置…' }));
     expect(within(dlg).getByRole('button', { name: '先导出一份备份' })).toBeTruthy();
@@ -2349,6 +2364,8 @@ describe('Ailora v9.0 Web App', () => {
     // Delete provider -> immediate auto-save + clean empty state + Add Custom Provider with blank empty key input
     const savesBeforeDelete = putPayloads.length;
     fireEvent.click(within(dlg).getByRole('button', { name: '删除提供商' }));
+    expect(putPayloads.length).toBe(savesBeforeDelete);
+    fireEvent.click(within(dlg).getByRole('button', { name: '确认删除' }));
     await waitFor(() => {
       expect(putPayloads.length).toBeGreaterThan(savesBeforeDelete);
       expect(within(dlg).getByText('还没有配置模型提供商')).toBeTruthy();
@@ -2944,9 +2961,12 @@ describe('Ailora v9.0 Web App', () => {
     fireEvent.change(within(detailDialog).getByPlaceholderText('添一个每日约定…'), {
       target: { value: '晨间推送' },
     });
-    fireEvent.change(within(detailDialog).getByLabelText('提醒时间'), {
-      target: { value: '08:30' },
-    });
+    fireEvent.click(within(detailDialog).getByRole('button', { name: '提醒时间' }));
+    const routineHourList = await waitFor(() =>
+      within(document.body).getByRole('listbox', { name: '时' }),
+    );
+    fireEvent.click(within(routineHourList).getByRole('option', { name: '08' }));
+    fireEvent.click(within(document.body).getByRole('option', { name: '30' }));
     fireEvent.click(within(detailDialog).getByRole('button', { name: '添加定时约定' }));
     await waitFor(() => {
       expect(onCreateRoutine).toHaveBeenCalledWith({

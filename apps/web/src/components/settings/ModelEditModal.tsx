@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import {
   BUNDLED_CATALOG,
   lookupModelPrice,
@@ -17,7 +17,16 @@ import {
 } from '@phosphor-icons/react';
 import { NumberField } from '../ui/NumberField.js';
 import { ScrollArea } from '../ui/ScrollArea.js';
+import { Switch } from '../ui/Switch.js';
+import { useAiloraDialog } from '../ui/useAiloraDialog.js';
 import { formatLocalizedError } from '../../lib/errors.js';
+import {
+  getCopy,
+  localizeApiProtocol,
+  localizeCatalogPricingNote,
+  localizeProviderKind,
+  type CopyBundle,
+} from '../../lib/i18n.js';
 import type {
   ApiProtocol,
   CatalogModelSpec,
@@ -26,6 +35,14 @@ import type {
   ProviderKind,
   ReasoningEffort,
 } from '../../lib/types.js';
+
+function formatProviderMeta(kind: ProviderKind, protocol: ApiProtocol, copy: CopyBundle): string {
+  const kindLabel = localizeProviderKind(kind, copy);
+  const protocolLabel = localizeApiProtocol(protocol, copy);
+  return protocolLabel.toLowerCase().includes(kindLabel.toLowerCase())
+    ? protocolLabel
+    : `${kindLabel} · ${protocolLabel}`;
+}
 
 export interface ModelEditModalProps {
   readonly open: boolean;
@@ -208,10 +225,15 @@ export function ModelEditModal({
   onClose,
 }: ModelEditModalProps) {
   const isEn = locale === 'en-US';
+  const copy = getCopy(locale);
   const headingId = useId();
   const suggestionListId = useId();
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
-  const backdropPressedRef = useRef(false);
+  const {
+    ref: dialogRef,
+    onCancel: onDialogCancel,
+    onClickBackdrop,
+    dialogProps,
+  } = useAiloraDialog(open, onClose);
   const [smartConfig, setSmartConfig] = useState(true);
   const [modelId, setModelId] = useState('');
   const [contextWindow, setContextWindow] = useState('1000000');
@@ -221,6 +243,7 @@ export function ModelEditModal({
   const [cacheReadCostDraft, setCacheReadCostDraft] = useState('');
   const [cacheWriteCostDraft, setCacheWriteCostDraft] = useState('');
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
+  const [suggestionActiveIndex, setSuggestionActiveIndex] = useState(0);
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const [capVision, setCapVision] = useState(false);
@@ -379,26 +402,6 @@ export function ModelEditModal({
     applyResolvedToForm('', true);
   }, [apiProtocol, baseUrl, catalogModels, model, open, providerKind, templateId]);
 
-  useEffect(() => {
-    const el = dialogRef.current;
-    if (!el) return;
-    if (open) {
-      if (!el.open) {
-        if (typeof el.showModal === 'function') {
-          el.showModal();
-        } else {
-          el.setAttribute('open', '');
-        }
-      }
-    } else if (el.open) {
-      if (typeof el.close === 'function') {
-        el.close();
-      } else {
-        el.removeAttribute('open');
-      }
-    }
-  }, [open]);
-
   const suggestionPool = useMemo(
     () => Array.from(new Set([...suggestedModels, ...BUNDLED_CATALOG.models.map((m) => m.id)])),
     [suggestedModels],
@@ -412,6 +415,11 @@ export function ModelEditModal({
       : [...suggestedModels];
     return source.slice(0, 8);
   }, [modelId, suggestionPool, suggestedModels]);
+  const activeSuggestionIdx =
+    visibleSuggestions.length > 0
+      ? Math.min(suggestionActiveIndex, visibleSuggestions.length - 1)
+      : -1;
+  const suggestionOptionId = (index: number) => `${suggestionListId}-opt-${index}`;
 
   const officialPrice = useMemo(() => {
     const clean = modelId.trim();
@@ -506,19 +514,9 @@ export function ModelEditModal({
         border: '1px solid var(--ailora-border-strong)',
         color: 'var(--ailora-text-primary)',
       }}
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
-      onMouseDown={(e) => {
-        backdropPressedRef.current = e.target === e.currentTarget;
-      }}
-      onClick={(e) => {
-        if (backdropPressedRef.current && e.target === e.currentTarget) {
-          onClose();
-        }
-        backdropPressedRef.current = false;
-      }}
+      onCancel={onDialogCancel}
+      onClick={onClickBackdrop}
+      {...dialogProps}
     >
       <div className="flex flex-col max-h-[90dvh] min-h-0">
         {/* Modal Header */}
@@ -527,7 +525,7 @@ export function ModelEditModal({
           style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
         >
           <div className="min-w-0">
-            <h3 id={headingId} className="ailora-serif text-base font-semibold m-0">
+            <h3 id={headingId} className="ailora-serif text-[18px] font-semibold m-0">
               {isEn
                 ? model
                   ? 'Edit Model Configuration'
@@ -537,17 +535,16 @@ export function ModelEditModal({
                   : '添加模型配置'}
             </h3>
             <div className="model-edit-headmeta">
-              {providerKind} · {apiProtocol}
+              {formatProviderMeta(providerKind, apiProtocol, copy)}
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label={isEn ? 'Close' : '关闭'}
-            className="rounded-full p-1.5 border-0 bg-transparent cursor-pointer"
-            style={{ color: 'var(--ailora-text-muted)' }}
+            className="icon-btn shrink-0"
           >
-            <X size={16} />
+            <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
           </button>
         </div>
 
@@ -563,16 +560,11 @@ export function ModelEditModal({
               </div>
               <div className="model-edit-smart">
                 <span className="model-edit-smart-label">{isEn ? 'Smart Config' : '智能配置'}</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={smartConfig}
-                  aria-label={isEn ? 'Smart Config' : '智能配置'}
-                  onClick={handleToggleSmart}
-                  className="ailora-switch"
-                >
-                  <span className="ailora-switch-thumb" />
-                </button>
+                <Switch
+                  checked={smartConfig}
+                  onCheckedChange={() => handleToggleSmart()}
+                  ariaLabel={isEn ? 'Smart Config' : '智能配置'}
+                />
               </div>
             </div>
             <div className="model-edit-statusline">
@@ -603,15 +595,54 @@ export function ModelEditModal({
                   type="text"
                   role="combobox"
                   aria-expanded={suggestionsOpen && visibleSuggestions.length > 0}
-                  aria-controls={suggestionListId}
+                  aria-controls={
+                    suggestionsOpen && visibleSuggestions.length > 0 ? suggestionListId : undefined
+                  }
                   aria-autocomplete="list"
+                  aria-activedescendant={
+                    suggestionsOpen && activeSuggestionIdx >= 0
+                      ? suggestionOptionId(activeSuggestionIdx)
+                      : undefined
+                  }
                   value={modelId}
                   onChange={(e) => {
                     handleModelIdChange(e.target.value);
                     setSuggestionsOpen(true);
+                    setSuggestionActiveIndex(0);
                   }}
                   onFocus={() => setSuggestionsOpen(true)}
                   onBlur={() => setSuggestionsOpen(false)}
+                  onKeyDown={(event) => {
+                    const count = visibleSuggestions.length;
+                    if (event.key === 'ArrowDown') {
+                      event.preventDefault();
+                      if (count === 0) return;
+                      setSuggestionsOpen(true);
+                      setSuggestionActiveIndex((prev) =>
+                        suggestionsOpen ? (Math.min(prev, count - 1) + 1) % count : 0,
+                      );
+                    } else if (event.key === 'ArrowUp') {
+                      event.preventDefault();
+                      if (count === 0) return;
+                      setSuggestionsOpen(true);
+                      setSuggestionActiveIndex((prev) =>
+                        suggestionsOpen
+                          ? (Math.min(prev, count - 1) - 1 + count) % count
+                          : count - 1,
+                      );
+                    } else if (event.key === 'Enter' && suggestionsOpen && count > 0) {
+                      event.preventDefault();
+                      const picked = visibleSuggestions[Math.max(0, activeSuggestionIdx)];
+                      if (picked) {
+                        handleModelIdChange(picked);
+                        setSuggestionsOpen(false);
+                      }
+                    } else if (event.key === 'Escape' && suggestionsOpen) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setSuggestionsOpen(false);
+                    }
+                  }}
                   placeholder="deepseek-v4.1-flash / GLM-5.4 / gpt-5.6"
                   autoCorrect="off"
                   autoCapitalize="none"
@@ -626,19 +657,29 @@ export function ModelEditModal({
                     aria-label={isEn ? 'Model ID suggestions' : '模型 ID 建议'}
                     className="ailora-model-suggestion-list"
                   >
-                    {visibleSuggestions.map((sid) => (
-                      <li key={sid} role="option" aria-selected={modelId.trim() === sid}>
-                        <button
-                          type="button"
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={() => {
-                            handleModelIdChange(sid);
-                            setSuggestionsOpen(false);
-                          }}
-                          className="ailora-model-suggestion-option"
-                        >
-                          {sid}
-                        </button>
+                    {visibleSuggestions.map((sid, idx) => (
+                      <li
+                        key={sid}
+                        id={suggestionOptionId(idx)}
+                        role="option"
+                        aria-selected={activeSuggestionIdx === idx}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onMouseEnter={() => setSuggestionActiveIndex(idx)}
+                        onClick={() => {
+                          handleModelIdChange(sid);
+                          setSuggestionsOpen(false);
+                        }}
+                        className="ailora-model-suggestion-option"
+                        style={
+                          activeSuggestionIdx === idx
+                            ? {
+                                background: 'var(--ailora-selection-bg)',
+                                color: 'var(--ailora-accent-seal)',
+                              }
+                            : undefined
+                        }
+                      >
+                        {sid}
                       </li>
                     ))}
                   </ul>
@@ -665,6 +706,8 @@ export function ModelEditModal({
                     setContextWindow(next);
                   }}
                   ariaLabel={isEn ? 'Context Window' : '上下文窗口'}
+                  decreaseLabel={copy.numberDecrease}
+                  increaseLabel={copy.numberIncrease}
                   width="100%"
                   inputClassName="flex-1"
                 />
@@ -685,6 +728,8 @@ export function ModelEditModal({
                     setMaxOutputTokens(next);
                   }}
                   ariaLabel={isEn ? 'Max Output Tokens' : '最大输出 Token'}
+                  decreaseLabel={copy.numberDecrease}
+                  increaseLabel={copy.numberIncrease}
                   width="100%"
                   inputClassName="flex-1"
                 />
@@ -765,7 +810,9 @@ export function ModelEditModal({
                   {officialPrice.providerLabel ?? officialPrice.providerId}
                   {officialPrice.checkedAt ? ` · ${officialPrice.checkedAt}` : ''}
                   {officialPrice.stale ? (isEn ? ' · latest known price' : ' · 最近已知价格') : ''}
-                  {officialPrice.note ? ` · ${officialPrice.note}` : ''}
+                  {officialPrice.note
+                    ? ` · ${localizeCatalogPricingNote(officialPrice.note, locale, copy)}`
+                    : ''}
                 </div>
               </>
             ) : (
@@ -890,7 +937,11 @@ export function ModelEditModal({
               onClick={() => setAdvancedOpen((v) => !v)}
               className="model-edit-advanced-toggle"
             >
-              {advancedOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              {advancedOpen ? (
+                <ChevronDown size={16} aria-hidden="true" />
+              ) : (
+                <ChevronRight size={16} aria-hidden="true" />
+              )}
               <span className="model-edit-advanced-label">
                 {isEn ? 'Advanced Configuration' : '高级配置'}
               </span>
@@ -911,12 +962,13 @@ export function ModelEditModal({
                       data-checked="true"
                       className="ailora-check-chip"
                     >
-                      <Check size={12} aria-hidden="true" />
+                      <Check size={16} aria-hidden="true" />
                       <span>{isEn ? 'Text' : '文本'}</span>
                       <Lock
-                        size={11}
+                        size={16}
                         aria-hidden="true"
                         style={{ color: 'var(--ailora-text-muted)' }}
+                        className="ailora-sig sig-lock"
                       />
                     </button>
                     {(
@@ -954,7 +1006,7 @@ export function ModelEditModal({
                         }}
                         className="ailora-check-chip"
                       >
-                        {item.val ? <Check size={12} aria-hidden="true" /> : null}
+                        {item.val ? <Check size={16} aria-hidden="true" /> : null}
                         <span>{item.label}</span>
                       </button>
                     ))}
@@ -1001,7 +1053,7 @@ export function ModelEditModal({
                         }}
                         className="ailora-check-chip"
                       >
-                        {cap.val ? <Check size={12} aria-hidden="true" /> : null}
+                        {cap.val ? <Check size={16} aria-hidden="true" /> : null}
                         <span>{cap.label}</span>
                       </button>
                     ))}
@@ -1015,14 +1067,14 @@ export function ModelEditModal({
                       {isEn ? 'Reasoning Levels (Low to High)' : '推理等级（从低到高）'}
                     </span>
                     {reasoningLevels.length > 0 ? (
-                      <span className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
+                      <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
                         {isEn ? `Default: ${reasoningEffort}` : `默认选中：${reasoningEffort}`}
                       </span>
                     ) : null}
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {reasoningLevels.length === 0 ? (
-                      <span className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
+                      <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
                         {isEn
                           ? 'No reasoning levels (non-thinking model)'
                           : '无独立推理档位（常规模型）'}
@@ -1049,7 +1101,7 @@ export function ModelEditModal({
                             {!isLockedBySmart ? (
                               <button
                                 type="button"
-                                aria-label={`Remove ${lvl}`}
+                                aria-label={`${copy.removeReasoningLevel} ${lvl}`}
                                 onClick={() => {
                                   markManualEdit();
                                   const nextLevels = reasoningLevels.filter((x) => x !== lvl);
@@ -1058,10 +1110,10 @@ export function ModelEditModal({
                                     setReasoningEffort(nextLevels[0] ?? 'default');
                                   }
                                 }}
-                                className="border-0 bg-transparent p-0 ml-0.5 cursor-pointer"
+                                className="chip-remove-btn"
                                 style={{ color: 'var(--ailora-text-muted)' }}
                               >
-                                <X size={10} />
+                                <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
                               </button>
                             ) : null}
                           </span>
@@ -1077,7 +1129,7 @@ export function ModelEditModal({
                           onClick={() => setShowAddLevelMenu((v) => !v)}
                           className="ailora-check-chip"
                         >
-                          <Plus size={12} />
+                          <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
                         </button>
                         {showAddLevelMenu ? (
                           <div
@@ -1096,7 +1148,7 @@ export function ModelEditModal({
                                   setReasoningLevels((prev) => [...prev, lvl]);
                                   setShowAddLevelMenu(false);
                                 }}
-                                className="rounded-lg px-2 py-1 text-[11px] border-0 cursor-pointer"
+                                className="rounded-lg px-2 py-1 text-xs border-0 cursor-pointer"
                                 style={{
                                   background: 'var(--ailora-surface-elevated)',
                                   color: 'var(--ailora-text-primary)',
@@ -1126,7 +1178,7 @@ export function ModelEditModal({
                       setReasoningParamMap(e.target.value);
                     }}
                     spellCheck={false}
-                    className="ailora-field ailora-panel-scroll h-[126px] min-h-[126px] w-full resize-y px-3.5 py-2 text-[11px] font-mono leading-[18px] disabled:opacity-75"
+                    className="ailora-field ailora-panel-scroll h-[126px] min-h-[126px] w-full resize-y px-3.5 py-2 text-xs font-mono leading-[18px] disabled:opacity-75"
                   />
                 </label>
               </div>
@@ -1148,17 +1200,17 @@ export function ModelEditModal({
 
         {/* Footer */}
         <div
-          className="flex items-center justify-between gap-3 px-6 py-3.5 shrink-0 shadow-[0_-6px_18px_rgba(38,34,29,0.045)]"
+          className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3.5 shrink-0 shadow-[0_-6px_18px_rgba(38,34,29,0.045)]"
           style={{
             background: 'var(--ailora-surface-paper)',
             borderTop: '1px solid var(--ailora-border-subtle)',
           }}
         >
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
               onClick={handleResetForm}
-              className="border-0 bg-transparent p-0 text-xs underline underline-offset-2 cursor-pointer"
+              className="ailora-hit inline-flex items-center border-0 bg-transparent p-0 text-xs underline underline-offset-2 cursor-pointer"
               style={{ color: 'var(--ailora-text-secondary)' }}
             >
               {isEn ? 'Reset Form' : '重置表单'}
@@ -1195,23 +1247,29 @@ export function ModelEditModal({
                     setTesting(false);
                   }
                 }}
-                className="rounded-xl px-3 py-1.5 text-xs border-0 cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50"
+                className="ailora-hit rounded-xl px-3 py-1.5 text-xs border-0 cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50"
                 style={{
                   background: 'var(--ailora-surface-elevated)',
                   color: 'var(--ailora-text-primary)',
                 }}
               >
-                {testing ? <Loader2 size={12} className="animate-spin" /> : null}
+                {testing ? (
+                  <Loader2
+                    size={16}
+                    className="animate-spin motion-reduce:animate-none"
+                    aria-hidden="true"
+                  />
+                ) : null}
                 <span>{isEn ? 'Test' : '测试连通'}</span>
               </button>
             ) : null}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="ml-auto flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={onClose}
-              className="ailora-hit rounded-xl px-3.5 text-xs border-0 cursor-pointer"
+              className="ailora-hit rounded-xl px-3.5 text-xs border-0 cursor-pointer whitespace-nowrap"
               style={{
                 background: 'var(--ailora-surface-elevated)',
                 color: 'var(--ailora-text-secondary)',
@@ -1272,7 +1330,7 @@ export function ModelEditModal({
                   enabled: model?.enabled ?? true,
                 });
               }}
-              className="ailora-hit rounded-xl px-4 text-xs font-medium border-0 cursor-pointer disabled:opacity-50"
+              className="ailora-hit rounded-xl px-4 text-xs font-medium border-0 cursor-pointer disabled:opacity-50 whitespace-nowrap"
               style={{
                 background: 'var(--ailora-action-bg)',
                 color: 'var(--ailora-action-ink)',

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   CheckCircle,
+  CircleNotch as Loader2,
   DeviceMobile,
   Key,
   LinkSimple,
@@ -8,6 +9,7 @@ import {
   ShieldCheck,
 } from '@phosphor-icons/react';
 import type { LocaleCode, ProviderKind } from '../lib/types.js';
+import { Field, FieldLabel } from './ui/Field.js';
 
 export interface ModelPreset {
   readonly id: string;
@@ -307,6 +309,7 @@ export function OnboardingHero({
                   alt="Ailora"
                   width={84}
                   height={84}
+                  decoding="async"
                   className="companion-portrait-media h-full w-full object-cover"
                 />
               </div>
@@ -374,49 +377,63 @@ export function OnboardingHero({
                 </div>
 
                 <div className="onboarding-form-grid">
-                  <label className="onboarding-field">
-                    <span>{isEn ? 'What would you like to call me?' : '你想怎么称呼我？'}</span>
+                  <Field className="onboarding-field">
+                    <FieldLabel htmlFor="ailora-onboarding-companion-name">
+                      {isEn ? 'What would you like to call me?' : '你想怎么称呼我？'}
+                    </FieldLabel>
                     <input
+                      id="ailora-onboarding-companion-name"
                       type="text"
                       value={companionName}
                       onChange={(e) => setCompanionName(e.target.value)}
                       placeholder="Ailora"
                       className="ailora-field onboarding-serif-input"
                     />
-                  </label>
+                  </Field>
 
-                  <label className="onboarding-field">
-                    <span>{isEn ? 'Name this device' : '给这台设备起个名字'}</span>
+                  <Field className="onboarding-field">
+                    <FieldLabel htmlFor="ailora-onboarding-device-name">
+                      {isEn ? 'Name this device' : '给这台设备起个名字'}
+                    </FieldLabel>
                     <input
+                      id="ailora-onboarding-device-name"
                       type="text"
                       value={deviceName}
                       onChange={(e) => setDeviceName(e.target.value)}
                       placeholder={defaultDeviceLabel}
                       className="ailora-field"
                     />
-                  </label>
+                  </Field>
                 </div>
 
                 <button
                   type="button"
                   disabled={busy}
+                  aria-busy={busy}
                   onClick={() => void handleStart()}
                   className="onboarding-primary-btn"
                 >
+                  {busy ? (
+                    <Loader2
+                      size={18}
+                      aria-hidden="true"
+                      className="animate-spin motion-reduce:animate-none"
+                    />
+                  ) : null}
                   {isEn ? 'Sit down together' : '开始同桌'}
                 </button>
 
                 <div className="onboarding-trust-row">
                   <span>
-                    <ShieldCheck size={14} aria-hidden="true" />
+                    <ShieldCheck size={16} aria-hidden="true" />
                     {isEn ? 'Local-first · no telemetry' : '本地优先 · 无遥测上报'}
                   </span>
                   <span>
-                    <DeviceMobile size={14} aria-hidden="true" />
+                    <DeviceMobile size={16} aria-hidden="true" />
                     {isEn ? 'Add phones later in Settings' : '之后可在设置里添加手机或电脑'}
                   </span>
                   <span>
-                    <Key size={14} aria-hidden="true" />
+                    <Key size={16} aria-hidden="true" />
                     {isEn ? 'Keys stay encrypted' : '密钥加密保存'}
                   </span>
                 </div>
@@ -450,7 +467,7 @@ export function OnboardingHero({
                 {hasLinkedPrefill && !manualPairOpen ? (
                   <div className="onboarding-pair-summary">
                     <span className="onboarding-pair-check" aria-hidden="true">
-                      <CheckCircle size={18} weight="fill" />
+                      <CheckCircle size={18} weight="fill" aria-hidden="true" />
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="onboarding-pair-summary-title">
@@ -477,7 +494,7 @@ export function OnboardingHero({
                       <div className="onboarding-paste-link">
                         <label className="onboarding-field">
                           <span>
-                            <LinkSimple size={13} aria-hidden="true" />
+                            <LinkSimple size={16} aria-hidden="true" />
                             {isEn
                               ? 'Paste the pairing link from the other device'
                               : '粘贴另一台设备生成的配对链接（最省事）'}
@@ -562,8 +579,16 @@ export function OnboardingHero({
                 <button
                   type="submit"
                   disabled={busy || !inviteId.trim() || !secret.trim()}
+                  aria-busy={busy}
                   className="onboarding-primary-btn"
                 >
+                  {busy ? (
+                    <Loader2
+                      size={18}
+                      aria-hidden="true"
+                      className="animate-spin motion-reduce:animate-none"
+                    />
+                  ) : null}
                   {isEn ? 'Confirm Pairing' : '确认接入'}
                 </button>
 
@@ -662,7 +687,7 @@ export function OnboardingHero({
 
             {activePreset.needsKey ? (
               <div className="onboarding-hint-row">
-                <Monitor size={14} aria-hidden="true" />
+                <Monitor size={16} aria-hidden="true" />
                 <span>
                   {isEn
                     ? 'The key is stored encrypted on this device and never shown to the model.'
@@ -675,8 +700,16 @@ export function OnboardingHero({
               <button
                 type="submit"
                 disabled={busy || !modelId.trim() || (activePreset.needsKey && !apiKey.trim())}
+                aria-busy={busy}
                 className="onboarding-primary-btn"
               >
+                {busy ? (
+                  <Loader2
+                    size={18}
+                    aria-hidden="true"
+                    className="animate-spin motion-reduce:animate-none"
+                  />
+                ) : null}
                 {isEn ? 'Save & Enter Desk' : '填好了，走进桌前'}
               </button>
               <button

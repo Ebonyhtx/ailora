@@ -13,7 +13,11 @@ import {
 } from '@phosphor-icons/react';
 import { ScrollArea } from '../ui/ScrollArea.js';
 import { Select } from '../ui/Select.js';
+import { Switch } from '../ui/Switch.js';
+import { ConfirmDialog } from '../ui/ConfirmDialog.js';
+import { useAiloraDialog } from '../ui/useAiloraDialog.js';
 import { formatLocalizedError } from '../../lib/errors.js';
+import { getCopy } from '../../lib/i18n.js';
 import type {
   ApiProtocol,
   BundledCatalogPayload,
@@ -334,15 +338,22 @@ export function ModelsSection({
   onNotify,
 }: ModelsSectionProps) {
   const isEn = locale === 'en-US';
+  const copy = getCopy(locale);
   const pickerHeadingId = useId();
-  const pickerDialogRef = useRef<HTMLDialogElement | null>(null);
-  const pickerBackdropPressedRef = useRef(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const {
+    ref: pickerDialogRef,
+    onCancel: onPickerCancel,
+    onClickBackdrop: onPickerBackdrop,
+    dialogProps: pickerDialogProps,
+  } = useAiloraDialog(pickerOpen, () => setPickerOpen(false));
 
   const [draft, setDraft] = useState<ProvidersConfigV2>(
     () => providersState?.providers_v2 ?? buildFallbackV2FromStudio(modelConfig?.studio),
   );
   const draftRef = useRef(draft);
   draftRef.current = draft;
+  const lastConfirmedRef = useRef<ProvidersConfigV2>(draft);
 
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(
     () => draft.providers[0]?.id ?? null,
@@ -353,9 +364,13 @@ export function ModelsSection({
   const [replacingKeyForId, setReplacingKeyForId] = useState<string | null>(null);
   const [keyFieldNonce, setKeyFieldNonce] = useState(1);
 
-  const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState('');
   const [editingModel, setEditingModel] = useState<ModelEntryV2 | null | 'new'>(null);
+  const [pendingDelete, setPendingDelete] = useState<
+    | { readonly kind: 'provider'; readonly id: string }
+    | { readonly kind: 'model'; readonly providerId: string; readonly modelId: string }
+    | null
+  >(null);
   const [testingProvider, setTestingProvider] = useState(false);
   const [syncState, setSyncState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -367,6 +382,7 @@ export function ModelsSection({
     const source = providersState?.providers_v2 ?? buildFallbackV2FromStudio(modelConfig?.studio);
     setDraft(source);
     draftRef.current = source;
+    lastConfirmedRef.current = source;
     setSelectedProviderId((prev) =>
       prev && source.providers.some((p) => p.id === prev)
         ? prev
@@ -407,26 +423,6 @@ export function ModelsSection({
     setKeyDraftInput('');
     setReplacingKeyForId(null);
   }, [selectedProvider?.id]);
-
-  useEffect(() => {
-    const el = pickerDialogRef.current;
-    if (!el) return;
-    if (pickerOpen) {
-      if (!el.open) {
-        if (typeof el.showModal === 'function') {
-          el.showModal();
-        } else {
-          el.setAttribute('open', '');
-        }
-      }
-    } else if (el.open) {
-      if (typeof el.close === 'function') {
-        el.close();
-      } else {
-        el.removeAttribute('open');
-      }
-    }
-  }, [pickerOpen]);
 
   useEffect(
     () => () => {
@@ -472,6 +468,7 @@ export function ModelsSection({
 
       saveQueueRef.current = task.then(
         () => {
+          lastConfirmedRef.current = nextDraft;
           setSyncState('saved');
           savedBadgeTimerRef.current = window.setTimeout(() => {
             setSyncState('idle');
@@ -480,6 +477,16 @@ export function ModelsSection({
         },
         (err) => {
           setSyncState('idle');
+          const confirmed = lastConfirmedRef.current;
+          if (draftRef.current === nextDraft) {
+            setDraft(confirmed);
+            draftRef.current = confirmed;
+            setSelectedProviderId((prev) =>
+              prev && confirmed.providers.some((p) => p.id === prev)
+                ? prev
+                : (confirmed.providers[0]?.id ?? null),
+            );
+          }
           onNotify(formatLocalizedError(err, locale), 'error');
         },
       );
@@ -568,7 +575,7 @@ export function ModelsSection({
       ...cur,
       providers: cur.providers.map((p) => (p.id === id ? updater(p) : p)),
     };
-    return persistV2(nextDraft, inlineSecrets);
+    return persistV2(nextDraft, inlineSecrets).catch(() => undefined);
   };
 
   const addProviderFromTemplate = (tpl: CatalogTemplateItem) => {
@@ -634,7 +641,7 @@ export function ModelsSection({
     setKeyFieldNonce((n) => n + 1);
     setPickerOpen(false);
     setPickerQuery('');
-    void persistV2(nextDraft);
+    void persistV2(nextDraft).catch(() => undefined);
   };
 
   const addCustomProvider = () =>
@@ -690,7 +697,22 @@ export function ModelsSection({
     setReplacingKeyForId(null);
     setKeyFieldNonce((n) => n + 1);
     setSelectedProviderId(remaining[0]?.id ?? null);
-    void persistV2(nextDraft);
+    void persistV2(nextDraft).catch(() => undefined);
+  };
+
+  const confirmPendingDelete = () => {
+    const target = pendingDelete;
+    setPendingDelete(null);
+    if (!target) return;
+    if (target.kind === 'provider') {
+      const prv = draftRef.current.providers.find((p) => p.id === target.id);
+      if (prv) handleDeleteProvider(prv);
+      return;
+    }
+    void updateSelectedProviderAndPersist(target.providerId, (p) => ({
+      ...p,
+      models: p.models.filter((item) => item.id !== target.modelId),
+    }));
   };
 
   const commitProviderName = () => {
@@ -789,7 +811,7 @@ export function ModelsSection({
       ...cur,
       assignments: nextAssignments,
       scenarioReasoning: nextSrMap,
-    });
+    }).catch(() => undefined);
   };
 
   const updateTierReasoning = (
@@ -808,7 +830,7 @@ export function ModelsSection({
     void persistV2({
       ...cur,
       scenarioReasoning: nextSr,
-    });
+    }).catch(() => undefined);
   };
 
   const selectedTemplate = selectedProvider?.templateId
@@ -833,33 +855,40 @@ export function ModelsSection({
   };
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-4">
       {/* Header action + silent auto-save indicator */}
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <h3 className="text-sm font-medium m-0">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="ailora-serif text-[18px] font-semibold m-0 leading-snug">
               {isEn ? 'Model Providers' : '模型提供方与密钥'}
             </h3>
             {syncState === 'saving' ? (
               <span
-                className="inline-flex items-center gap-1 text-[11px]"
+                className="inline-flex items-center gap-1 text-xs"
                 style={{ color: 'var(--ailora-text-muted)' }}
               >
-                <Loader2 size={11} className="animate-spin" />
+                <Loader2
+                  size={16}
+                  className="animate-spin motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
                 <span>{isEn ? 'Saving...' : '保存中…'}</span>
               </span>
             ) : syncState === 'saved' ? (
               <span
-                className="inline-flex items-center gap-1 text-[11px]"
+                className="inline-flex items-center gap-1 text-xs"
                 style={{ color: 'var(--ailora-accent-sage)' }}
               >
-                <Check size={11} />
+                <Check size={16} aria-hidden="true" />
                 <span>{isEn ? 'Saved' : '已自动保存'}</span>
               </span>
             ) : null}
           </div>
-          <p className="text-xs mt-0.5 m-0" style={{ color: 'var(--ailora-text-muted)' }}>
+          <p
+            className="text-xs mt-1 m-0 leading-relaxed"
+            style={{ color: 'var(--ailora-text-muted)' }}
+          >
             {isEn
               ? 'Changes save automatically; specs, thinking modes and the official reference price match as you type. Open a model to override its price.'
               : '改动自动保存；填好密钥与模型名后，规格、思考方式与官方参考价会自动匹配，点开模型可改自定义价格。'}
@@ -868,13 +897,13 @@ export function ModelsSection({
         <button
           type="button"
           onClick={() => setPickerOpen(true)}
-          className="ailora-hit inline-flex items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium border-0 cursor-pointer shrink-0"
+          className="ailora-hit inline-flex items-center justify-center gap-1.5 self-start rounded-xl px-3.5 text-xs font-medium border-0 cursor-pointer shrink-0 sm:self-auto"
           style={{
             background: 'var(--ailora-action-bg)',
             color: 'var(--ailora-action-ink)',
           }}
         >
-          <Plus size={14} />
+          <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
           <span>{isEn ? 'Add Provider' : '添加提供方'}</span>
         </button>
       </div>
@@ -895,7 +924,7 @@ export function ModelsSection({
               color: 'var(--ailora-accent-seal)',
             }}
           >
-            <Sparkles size={18} />
+            <Sparkles size={18} aria-hidden="true" className="ailora-sig sig-sparkle" />
           </div>
           <div className="space-y-1 max-w-sm mx-auto">
             <div className="ailora-serif text-sm font-medium">
@@ -920,7 +949,7 @@ export function ModelsSection({
                 color: 'var(--ailora-action-ink)',
               }}
             >
-              <Plus size={14} />
+              <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
               <span>{isEn ? 'Choose a Preset' : '挑选常用平台'}</span>
             </button>
             <button
@@ -933,17 +962,20 @@ export function ModelsSection({
                 color: 'var(--ailora-text-primary)',
               }}
             >
-              <Plus size={14} />
+              <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
               <span>{isEn ? 'Add Custom Provider' : '添加自定义提供商'}</span>
             </button>
           </div>
         </section>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-[196px_1fr] gap-3">
-          {/* Left Provider List */}
+        <div className="grid grid-cols-1 md:grid-cols-[184px_minmax(0,1fr)] gap-3.5 items-start">
+          {/* Left Provider List (compact; never stretches to create empty wells) */}
           <ScrollArea
-            className="rounded-2xl min-h-[168px] max-h-[280px]"
-            style={{ background: 'var(--ailora-surface-subtle)' }}
+            className="self-start w-full rounded-2xl max-h-[240px] md:max-h-[320px]"
+            style={{
+              background: 'var(--ailora-surface-subtle)',
+              border: '1px solid var(--ailora-border-subtle)',
+            }}
             viewportClassName="p-2 space-y-1"
           >
             {draft.providers.map((prv) => {
@@ -954,11 +986,13 @@ export function ModelsSection({
                   key={prv.id}
                   type="button"
                   onClick={() => setSelectedProviderId(prv.id)}
-                  className="w-full rounded-xl px-3 py-2 text-left text-xs border-0 cursor-pointer flex items-center justify-between gap-2"
+                  className="ailora-hit w-full rounded-xl px-3 py-2.5 text-left text-sm border-0 cursor-pointer flex items-center justify-between gap-2"
                   style={{
                     background: active ? 'var(--ailora-surface-paper)' : 'transparent',
                     color: 'var(--ailora-text-primary)',
-                    boxShadow: active ? '0 2px 8px rgba(0,0,0,0.05)' : 'none',
+                    boxShadow: active
+                      ? 'inset 0 0 0 1px var(--ailora-border-subtle), 0 2px 8px rgba(0,0,0,0.05)'
+                      : 'none',
                   }}
                 >
                   <span className="truncate font-medium">{prv.name}</span>
@@ -993,8 +1027,11 @@ export function ModelsSection({
           {/* Right Selected Provider Detail */}
           {selectedProvider ? (
             <div
-              className="rounded-2xl p-3 space-y-2"
-              style={{ background: 'var(--ailora-surface-elevated)' }}
+              className="rounded-2xl p-4 space-y-3"
+              style={{
+                background: 'var(--ailora-surface-elevated)',
+                border: '1px solid var(--ailora-border-subtle)',
+              }}
             >
               <div className="flex items-center justify-between gap-2">
                 <input
@@ -1008,33 +1045,28 @@ export function ModelsSection({
                     }
                   }}
                   aria-label={isEn ? 'Provider Name' : '提供商名称'}
-                  className="font-medium text-sm bg-transparent border-0 outline-none flex-1 min-w-0 rounded-lg px-1.5 py-0.5 focus:bg-[var(--ailora-surface-paper)]"
+                  className="ailora-field font-medium text-sm bg-transparent border-0 outline-none flex-1 min-w-0 rounded-lg px-1.5 py-0.5 min-h-[44px] focus:bg-[var(--ailora-surface-paper)]"
                   style={{ color: 'var(--ailora-text-primary)' }}
                 />
                 <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={selectedProvider.enabled}
-                    aria-label={isEn ? 'Enable provider' : '启用提供商'}
-                    onClick={() =>
+                  <Switch
+                    checked={selectedProvider.enabled}
+                    onCheckedChange={(next) =>
                       void updateSelectedProviderAndPersist(selectedProvider.id, (p) => ({
                         ...p,
-                        enabled: !p.enabled,
+                        enabled: next,
                       }))
                     }
-                    className="ailora-switch"
-                  >
-                    <span className="ailora-switch-thumb" />
-                  </button>
+                    ariaLabel={isEn ? 'Enable provider' : '启用提供商'}
+                  />
                   <button
                     type="button"
                     aria-label={isEn ? 'Delete provider' : '删除提供商'}
-                    onClick={() => handleDeleteProvider(selectedProvider)}
-                    className="rounded-lg p-1.5 border-0 bg-transparent cursor-pointer"
+                    onClick={() => setPendingDelete({ kind: 'provider', id: selectedProvider.id })}
+                    className="icon-btn"
                     style={{ color: 'var(--ailora-text-muted)' }}
                   >
-                    <Trash2 size={14} />
+                    <Trash2 size={16} aria-hidden="true" className="ailora-sig sig-trash" />
                   </button>
                 </div>
               </div>
@@ -1135,7 +1167,7 @@ export function ModelsSection({
                         type="button"
                         disabled={!keyDraftInput.trim()}
                         onClick={() => void commitApiKey()}
-                        className="rounded-xl px-3 py-1.5 text-xs font-medium border-0 cursor-pointer shrink-0 disabled:opacity-45"
+                        className="ailora-hit rounded-xl px-3 py-1.5 text-xs font-medium border-0 cursor-pointer shrink-0 disabled:opacity-45"
                         style={{
                           background: 'var(--ailora-action-bg)',
                           color: 'var(--ailora-action-ink)',
@@ -1150,7 +1182,7 @@ export function ModelsSection({
                             setKeyDraftInput('');
                             setReplacingKeyForId(null);
                           }}
-                          className="rounded-xl px-2.5 py-1.5 text-xs border-0 cursor-pointer shrink-0"
+                          className="ailora-hit rounded-xl px-2.5 py-1.5 text-xs border-0 cursor-pointer shrink-0"
                           style={{
                             background: 'var(--ailora-surface-paper)',
                             color: 'var(--ailora-text-secondary)',
@@ -1170,15 +1202,14 @@ export function ModelsSection({
                     >
                       <div className="flex items-center gap-2 min-w-0">
                         <Lock
-                          size={13}
+                          size={16}
                           aria-hidden="true"
                           style={{ color: 'var(--ailora-accent-sage)' }}
+                          className="ailora-sig sig-lock"
                         />
-                        <span className="ailora-mono tracking-widest text-[11px]">
-                          ••••••••••••
-                        </span>
+                        <span className="ailora-mono tracking-widest text-xs">••••••••••••</span>
                         <span
-                          className="text-[11px] truncate"
+                          className="text-xs truncate"
                           style={{ color: 'var(--ailora-text-muted)' }}
                         >
                           {isEn
@@ -1193,7 +1224,7 @@ export function ModelsSection({
                           setKeyFieldNonce((n) => n + 1);
                           setReplacingKeyForId(selectedProvider.id);
                         }}
-                        className="rounded-lg px-2.5 py-1 text-[11px] border-0 cursor-pointer shrink-0"
+                        className="ailora-hit rounded-lg px-2.5 py-1 text-xs border-0 cursor-pointer shrink-0"
                         style={{
                           background: 'var(--ailora-surface-elevated)',
                           color: 'var(--ailora-text-primary)',
@@ -1241,25 +1272,31 @@ export function ModelsSection({
                           .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'))
                           .finally(() => setTestingProvider(false));
                       }}
-                      className="rounded-lg px-2.5 py-1 text-[11px] border-0 cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
+                      className="ailora-hit rounded-lg px-2.5 py-1 text-xs border-0 cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
                       style={{
                         background: 'var(--ailora-surface-paper)',
                         color: 'var(--ailora-text-secondary)',
                       }}
                     >
-                      {testingProvider ? <Loader2 size={11} className="animate-spin" /> : null}
+                      {testingProvider ? (
+                        <Loader2
+                          size={16}
+                          className="animate-spin motion-reduce:animate-none"
+                          aria-hidden="true"
+                        />
+                      ) : null}
                       <span>{isEn ? 'Test Provider' : '测试连通'}</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setEditingModel('new')}
-                      className="rounded-lg px-2.5 py-1 text-[11px] border-0 cursor-pointer inline-flex items-center gap-1"
+                      className="ailora-hit rounded-lg px-2.5 py-1 text-xs border-0 cursor-pointer inline-flex items-center gap-1"
                       style={{
                         background: 'var(--ailora-surface-paper)',
                         color: 'var(--ailora-text-primary)',
                       }}
                     >
-                      <Plus size={12} />
+                      <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
                       <span>{isEn ? 'Add Model' : '添加模型'}</span>
                     </button>
                   </div>
@@ -1267,7 +1304,7 @@ export function ModelsSection({
 
                 {selectedProvider.models.length === 0 ? (
                   <div
-                    className="rounded-xl px-3 py-4 text-center text-[11px]"
+                    className="rounded-xl px-3 py-4 text-center text-xs"
                     style={{
                       background: 'var(--ailora-surface-paper)',
                       color: 'var(--ailora-text-muted)',
@@ -1319,48 +1356,57 @@ export function ModelsSection({
                       return (
                         <li
                           key={m.id}
-                          className="rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                          className="rounded-2xl px-3.5 py-3 flex items-center justify-between gap-3 text-sm"
                           style={{ background: 'var(--ailora-surface-paper)' }}
                         >
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <span className="font-medium truncate">{m.modelId}</span>
                               <span
-                                className="rounded px-1.5 py-0.5 text-[10px]"
+                                className="rounded-md px-1.5 py-0.5 text-xs tabular-nums"
                                 style={{
                                   background: 'var(--ailora-surface-subtle)',
-                                  color: 'var(--ailora-text-muted)',
+                                  color: 'var(--ailora-text-secondary)',
                                 }}
                               >
                                 {ctxK >= 1000 ? `${Number((ctxK / 1000).toFixed(1))}M` : `${ctxK}K`}
                               </span>
                               {caps?.vision ? (
                                 <span
-                                  className="rounded px-1.5 py-0.5 text-[10px]"
-                                  style={{ background: 'var(--ailora-surface-subtle)' }}
+                                  className="rounded-md px-1.5 py-0.5 text-xs"
+                                  style={{
+                                    background: 'var(--ailora-surface-subtle)',
+                                    color: 'var(--ailora-text-secondary)',
+                                  }}
                                 >
                                   {isEn ? 'Image' : '图片'}
                                 </span>
                               ) : null}
                               {caps?.pdf ? (
                                 <span
-                                  className="rounded px-1.5 py-0.5 text-[10px]"
-                                  style={{ background: 'var(--ailora-surface-subtle)' }}
+                                  className="rounded-md px-1.5 py-0.5 text-xs"
+                                  style={{
+                                    background: 'var(--ailora-surface-subtle)',
+                                    color: 'var(--ailora-text-secondary)',
+                                  }}
                                 >
                                   PDF
                                 </span>
                               ) : null}
                               {levels.length > 0 || caps?.reasoning ? (
                                 <span
-                                  className="rounded px-1.5 py-0.5 text-[10px]"
-                                  style={{ background: 'var(--ailora-surface-subtle)' }}
+                                  className="rounded-md px-1.5 py-0.5 text-xs"
+                                  style={{
+                                    background: 'var(--ailora-surface-subtle)',
+                                    color: 'var(--ailora-text-secondary)',
+                                  }}
                                 >
                                   {isEn ? 'Thinking' : '思考'}
                                 </span>
                               ) : null}
                             </div>
                             <div
-                              className="mt-0.5 text-[11px]"
+                              className="mt-1 text-xs tabular-nums"
                               style={{ color: 'var(--ailora-text-muted)' }}
                             >
                               {priceLine}
@@ -1368,45 +1414,45 @@ export function ModelsSection({
                           </div>
 
                           <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              role="switch"
-                              aria-checked={m.enabled}
-                              aria-label={isEn ? `Toggle ${m.modelId}` : `开关 ${m.modelId}`}
-                              onClick={() =>
+                            <Switch
+                              checked={m.enabled}
+                              onCheckedChange={(next) =>
                                 void updateSelectedProviderAndPersist(selectedProvider.id, (p) => ({
                                   ...p,
                                   models: p.models.map((item) =>
-                                    item.id === m.id ? { ...item, enabled: !item.enabled } : item,
+                                    item.id === m.id ? { ...item, enabled: next } : item,
                                   ),
                                 }))
                               }
-                              className="ailora-switch scale-[0.82]"
-                            >
-                              <span className="ailora-switch-thumb" />
-                            </button>
+                              ariaLabel={isEn ? `Toggle ${m.modelId}` : `开关 ${m.modelId}`}
+                            />
                             <button
                               type="button"
                               aria-label={isEn ? 'Edit model' : '编辑模型'}
                               onClick={() => setEditingModel(m)}
-                              className="rounded-lg p-1.5 border-0 bg-transparent cursor-pointer"
+                              className="icon-btn"
                               style={{ color: 'var(--ailora-text-secondary)' }}
                             >
-                              <Pencil size={13} />
+                              <Pencil size={16} aria-hidden="true" />
                             </button>
                             <button
                               type="button"
                               aria-label={isEn ? 'Remove model' : '删除模型'}
                               onClick={() =>
-                                void updateSelectedProviderAndPersist(selectedProvider.id, (p) => ({
-                                  ...p,
-                                  models: p.models.filter((item) => item.id !== m.id),
-                                }))
+                                setPendingDelete({
+                                  kind: 'model',
+                                  providerId: selectedProvider.id,
+                                  modelId: m.id,
+                                })
                               }
-                              className="rounded-lg p-1.5 border-0 bg-transparent cursor-pointer"
+                              className="icon-btn"
                               style={{ color: 'var(--ailora-text-muted)' }}
                             >
-                              <Trash2 size={13} />
+                              <Trash2
+                                size={16}
+                                aria-hidden="true"
+                                className="ailora-sig sig-trash"
+                              />
                             </button>
                           </div>
                         </li>
@@ -1425,14 +1471,20 @@ export function ModelsSection({
       {/* Simple 3-Tier Scheduling with Per-Tier Thinking Intensity */}
       {allModelRefs.length > 0 ? (
         <section
-          className="rounded-2xl p-3 space-y-2"
-          style={{ background: 'var(--ailora-surface-elevated)' }}
+          className="rounded-2xl p-4 space-y-3"
+          style={{
+            background: 'var(--ailora-surface-elevated)',
+            border: '1px solid var(--ailora-border-subtle)',
+          }}
         >
-          <div className="space-y-0.5">
-            <h4 className="text-xs font-medium m-0" style={{ color: 'var(--ailora-text-primary)' }}>
+          <div className="space-y-1">
+            <h4
+              className="ailora-serif text-[16px] font-semibold m-0"
+              style={{ color: 'var(--ailora-text-primary)' }}
+            >
               {isEn ? '3-Tier Model & Thinking Preferences' : '三档模型与思考强度'}
             </h4>
-            <p className="text-[11px] m-0" style={{ color: 'var(--ailora-text-muted)' }}>
+            <p className="text-xs m-0" style={{ color: 'var(--ailora-text-muted)' }}>
               {isEn
                 ? 'Pick the model and thinking depth for each kind of work.'
                 : '按事情轻重，选好每档的模型与思考深度。'}
@@ -1481,12 +1533,12 @@ export function ModelsSection({
               return (
                 <div
                   key={row.tier}
-                  className="rounded-xl p-3 space-y-2"
+                  className="rounded-xl p-3.5 space-y-2.5"
                   style={{ background: 'var(--ailora-surface-paper)' }}
                 >
                   <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
                     <span className="font-medium text-xs">{row.title}</span>
-                    <span className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
+                    <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
                       {row.desc}
                     </span>
                   </div>
@@ -1531,7 +1583,7 @@ export function ModelsSection({
                       />
                     ) : (
                       <span
-                        className="rounded-xl px-2.5 py-1.5 text-[11px] text-center"
+                        className="rounded-xl px-2.5 py-1.5 text-xs text-center"
                         style={{
                           background: 'var(--ailora-surface-elevated)',
                           color: 'var(--ailora-text-muted)',
@@ -1562,19 +1614,9 @@ export function ModelsSection({
             border: '1px solid var(--ailora-border-strong)',
             color: 'var(--ailora-text-primary)',
           }}
-          onCancel={(e) => {
-            e.preventDefault();
-            setPickerOpen(false);
-          }}
-          onMouseDown={(e) => {
-            pickerBackdropPressedRef.current = e.target === e.currentTarget;
-          }}
-          onClick={(e) => {
-            if (pickerBackdropPressedRef.current && e.target === e.currentTarget) {
-              setPickerOpen(false);
-            }
-            pickerBackdropPressedRef.current = false;
-          }}
+          onCancel={onPickerCancel}
+          onClick={onPickerBackdrop}
+          {...pickerDialogProps}
         >
           <div className="flex flex-col max-h-[84dvh] min-h-0">
             <div
@@ -1588,17 +1630,16 @@ export function ModelsSection({
                 type="button"
                 onClick={() => setPickerOpen(false)}
                 aria-label={isEn ? 'Close' : '关闭'}
-                className="rounded-full p-1.5 border-0 bg-transparent cursor-pointer"
-                style={{ color: 'var(--ailora-text-muted)' }}
+                className="icon-btn shrink-0"
               >
-                <X size={16} />
+                <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
               </button>
             </div>
 
             <div className="px-6 pt-3.5 pb-2 shrink-0 space-y-3">
               <div className="relative">
                 <Search
-                  size={14}
+                  size={16}
                   aria-hidden="true"
                   className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
                   style={{ color: 'var(--ailora-text-muted)' }}
@@ -1617,7 +1658,7 @@ export function ModelsSection({
               <button
                 type="button"
                 onClick={addCustomProvider}
-                className="w-full rounded-2xl px-4 py-3 text-left border cursor-pointer transition-colors flex items-center justify-between gap-3"
+                className="w-full rounded-2xl px-4 py-3 text-left border cursor-pointer flex items-center justify-between gap-3"
                 style={{
                   borderColor: 'var(--ailora-border-strong)',
                   background: 'var(--ailora-surface-elevated)',
@@ -1632,14 +1673,14 @@ export function ModelsSection({
                       color: 'var(--ailora-action-ink)',
                     }}
                   >
-                    <Plus size={15} />
+                    <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
                   </span>
                   <div className="min-w-0">
                     <div className="text-xs font-medium">
                       {isEn ? 'Add Custom Provider' : '添加自定义提供商'}
                     </div>
                     <div
-                      className="text-[11px] mt-0.5 truncate"
+                      className="text-xs mt-0.5 truncate"
                       style={{ color: 'var(--ailora-text-muted)' }}
                     >
                       {isEn
@@ -1665,10 +1706,10 @@ export function ModelsSection({
                 });
                 if (items.length === 0) return null;
                 return (
-                  <div key={grp.group} className="space-y-2">
+                  <div key={grp.group} className="space-y-2 pt-1 first:pt-0">
                     <div
-                      className="text-[11px] font-medium px-0.5"
-                      style={{ color: 'var(--ailora-text-muted)' }}
+                      className="text-xs font-medium px-0.5 tracking-wide"
+                      style={{ color: 'var(--ailora-text-secondary)' }}
                     >
                       {isEn ? grp.en : grp.zh}
                     </div>
@@ -1680,7 +1721,7 @@ export function ModelsSection({
                             key={tpl.id}
                             type="button"
                             onClick={() => addProviderFromTemplate(tpl)}
-                            className="rounded-xl px-3 py-2.5 text-left text-xs border cursor-pointer transition-transform active:scale-[0.98]"
+                            className="min-h-[52px] rounded-xl px-3 py-2.5 text-left text-[13px] border cursor-pointer transition-transform active:scale-[0.98]"
                             style={{
                               borderColor: 'var(--ailora-border-subtle)',
                               background: 'var(--ailora-surface-elevated)',
@@ -1689,7 +1730,7 @@ export function ModelsSection({
                           >
                             <div className="font-medium truncate">{getTemplateName(tpl)}</div>
                             <div
-                              className="text-[11px] truncate mt-0.5"
+                              className="text-xs truncate mt-0.5"
                               style={{ color: 'var(--ailora-text-muted)' }}
                             >
                               {modelsList[0] ?? (isEn ? 'Custom Model' : '自由填入模型')}
@@ -1759,10 +1800,19 @@ export function ModelsSection({
             void persistV2(
               nextDraft,
               pendingKey ? { [selectedProvider.credentialHandle]: pendingKey } : undefined,
-            );
+            ).catch(() => undefined);
           }}
         />
       ) : null}
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title={copy.confirmDeleteTitle}
+        body={copy.confirmDeleteBody}
+        confirmLabel={copy.confirmDeleteConfirm}
+        cancelLabel={copy.cancelAction}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={confirmPendingDelete}
+      />
     </div>
   );
 }

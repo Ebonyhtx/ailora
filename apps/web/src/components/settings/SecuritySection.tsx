@@ -10,7 +10,10 @@ import {
   Trash as Trash2,
 } from '@phosphor-icons/react';
 import { Select } from '../ui/Select.js';
+import { Switch } from '../ui/Switch.js';
+import { ConfirmDialog } from '../ui/ConfirmDialog.js';
 import { formatLocalizedError } from '../../lib/errors.js';
+import { getCopy } from '../../lib/i18n.js';
 import type {
   ApprovalPolicyState,
   CapabilityGrantItem,
@@ -151,6 +154,12 @@ export function SecuritySection({
   onNotify,
 }: SecuritySectionProps) {
   const isEn = locale === 'en-US';
+  const copy = getCopy(locale);
+  const [pendingDelete, setPendingDelete] = useState<
+    | { readonly kind: 'vault'; readonly id: string; readonly fromDetail: boolean }
+    | { readonly kind: 'mcp'; readonly id: string }
+    | null
+  >(null);
   const [vaultView, setVaultView] = useState<VaultViewMode>('list');
   const [mcpAddOpen, setMcpAddOpen] = useState(false);
   const [mcpName, setMcpName] = useState('');
@@ -167,6 +176,7 @@ export function SecuritySection({
   const [notesInput, setNotesInput] = useState('');
   const [showSecret, setShowSecret] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [vaultInvalid, setVaultInvalid] = useState(false);
   const [pendingWeb, setPendingWeb] = useState(false);
   const [webConfirmNext, setWebConfirmNext] = useState<boolean | null>(null);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
@@ -277,6 +287,7 @@ export function SecuritySection({
   const returnToList = () => {
     setVaultView('list');
     setShowSecret(false);
+    setVaultInvalid(false);
   };
 
   const handleSaveVault = async (e: React.FormEvent) => {
@@ -284,13 +295,16 @@ export function SecuritySection({
     const cleanName = nameInput.trim();
     const cleanSecret = secretInput.trim();
     if (!cleanName) {
+      setVaultInvalid(true);
       onNotify(isEn ? 'Please enter a name.' : '请填写名称。', 'error');
       return;
     }
     if (vaultView === 'create' && !cleanSecret) {
+      setVaultInvalid(true);
       onNotify(isEn ? 'Please enter the password or token.' : '请填写密码或令牌。', 'error');
       return;
     }
+    setVaultInvalid(false);
 
     setSaving(true);
     try {
@@ -358,17 +372,12 @@ export function SecuritySection({
                     : '关闭后，Ailora 不会自行打开链接或搜索资料。'}
               </div>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={webEnabled}
-              aria-label={isEn ? 'Automatic web reading' : '自动读网页'}
+            <Switch
+              checked={webEnabled}
+              onCheckedChange={(next) => setWebConfirmNext(next)}
+              ariaLabel={isEn ? 'Automatic web reading' : '自动读网页'}
               disabled={pendingWeb || !onPatchApprovalPolicy}
-              onClick={() => setWebConfirmNext(!webEnabled)}
-              className="ailora-switch"
-            >
-              <span className="ailora-switch-thumb" />
-            </button>
+            />
           </div>
         </div>
 
@@ -468,7 +477,7 @@ export function SecuritySection({
                   onClick={openCreateView}
                   className="settings-btn settings-btn-primary"
                 >
-                  <Plus size={14} />
+                  <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
                   <span>{isEn ? 'Add' : '添加'}</span>
                 </button>
               ) : null}
@@ -491,7 +500,7 @@ export function SecuritySection({
                         className="settings-vault-main"
                       >
                         <span className="settings-vault-icon">
-                          <Globe size={15} />
+                          <Globe size={16} aria-hidden="true" />
                         </span>
                         <span className="settings-vault-copy">
                           <span className="settings-row-title">{item.name}</span>
@@ -501,20 +510,22 @@ export function SecuritySection({
                               .join(' · ')}
                           </span>
                         </span>
-                        <ChevronRight size={14} style={{ color: 'var(--ailora-text-muted)' }} />
+                        <ChevronRight
+                          size={16}
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                          aria-hidden="true"
+                        />
                       </button>
                       {onDeletePersonalVaultItem ? (
                         <button
                           type="button"
                           aria-label={isEn ? 'Delete credential' : '删除凭据'}
-                          onClick={() => {
-                            void onDeletePersonalVaultItem(item.id)
-                              .then(() => onNotify(isEn ? 'Removed.' : '已移除。', 'info'))
-                              .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'));
-                          }}
+                          onClick={() =>
+                            setPendingDelete({ kind: 'vault', id: item.id, fromDetail: false })
+                          }
                           className="settings-icon-btn"
                         >
-                          <Trash2 size={14} />
+                          <Trash2 size={16} aria-hidden="true" className="ailora-sig sig-trash" />
                         </button>
                       ) : null}
                     </div>
@@ -524,10 +535,14 @@ export function SecuritySection({
             )}
           </>
         ) : (
-          <form onSubmit={(e) => void handleSaveVault(e)} className="settings-form">
+          <form
+            onSubmit={(e) => void handleSaveVault(e)}
+            aria-busy={saving}
+            className="settings-form"
+          >
             <div className="settings-form-head">
               <button type="button" onClick={returnToList} className="settings-back-btn">
-                <ArrowLeft size={14} />
+                <ArrowLeft size={16} aria-hidden="true" />
                 <span>{isEn ? 'Back' : '返回安全存储'}</span>
               </button>
               <span className="settings-form-name">
@@ -563,6 +578,7 @@ export function SecuritySection({
                   onChange={(e) => setNameInput(e.target.value)}
                   placeholder={isEn ? 'e.g. GitHub, Cloud Console' : '如 GitHub、个人邮箱'}
                   aria-label={isEn ? 'Credential name' : '凭据名称'}
+                  aria-invalid={vaultInvalid && !nameInput.trim() ? true : undefined}
                   className="ailora-field"
                 />
               </label>
@@ -607,6 +623,11 @@ export function SecuritySection({
                           : '留空保持原密码'
                     }
                     aria-label={isEn ? 'Password or token' : '密码或令牌'}
+                    aria-invalid={
+                      vaultInvalid && vaultView === 'create' && !secretInput.trim()
+                        ? true
+                        : undefined
+                    }
                     className="ailora-field"
                   />
                   <button
@@ -623,7 +644,11 @@ export function SecuritySection({
                     onClick={() => setShowSecret((v) => !v)}
                     className="settings-secret-toggle"
                   >
-                    {showSecret ? <EyeOff size={14} /> : <Eye size={14} />}
+                    {showSecret ? (
+                      <EyeOff size={16} aria-hidden="true" className="ailora-sig sig-eye" />
+                    ) : (
+                      <Eye size={16} aria-hidden="true" className="ailora-sig sig-eye" />
+                    )}
                   </button>
                 </div>
               </label>
@@ -645,17 +670,16 @@ export function SecuritySection({
               {typeof vaultView === 'object' && onDeletePersonalVaultItem ? (
                 <button
                   type="button"
-                  onClick={() => {
-                    void onDeletePersonalVaultItem(vaultView.editId)
-                      .then(() => {
-                        returnToList();
-                        onNotify(isEn ? 'Removed.' : '已移除。', 'info');
-                      })
-                      .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'));
-                  }}
+                  onClick={() =>
+                    setPendingDelete({
+                      kind: 'vault',
+                      id: vaultView.editId,
+                      fromDetail: true,
+                    })
+                  }
                   className="settings-link-danger"
                 >
-                  <Trash2 size={13} />
+                  <Trash2 size={16} aria-hidden="true" className="ailora-sig sig-trash" />
                   <span>{isEn ? 'Delete' : '删除'}</span>
                 </button>
               ) : (
@@ -690,13 +714,14 @@ export function SecuritySection({
               </p>
             </div>
             <button type="button" onClick={() => setMcpAddOpen((v) => !v)} className="settings-btn">
-              <Plug size={14} />
+              <Plug size={16} aria-hidden="true" />
               <span>{mcpAddOpen ? (isEn ? 'Close' : '收起') : isEn ? 'Connect' : '接入'}</span>
             </button>
           </div>
 
           {mcpAddOpen ? (
             <form
+              aria-busy={mcpSaving}
               onSubmit={async (e) => {
                 e.preventDefault();
                 if (!mcpName.trim() || !mcpEndpoint.trim()) return;
@@ -760,8 +785,8 @@ export function SecuritySection({
                     onChange={(e) => setMcpEndpoint(e.target.value)}
                     placeholder={
                       mcpTransport === 'streamable_http'
-                        ? 'https://mcp.example.com'
-                        : 'npx @modelcontextprotocol/server-example'
+                        ? copy.mcpEndpointPlaceholderHttp
+                        : copy.mcpEndpointPlaceholderStdio
                     }
                     className="ailora-field"
                   />
@@ -813,25 +838,20 @@ export function SecuritySection({
                         </button>
                       ) : null}
                       {onToggleMcpServer ? (
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={srv.enabled}
-                          aria-label={srv.name}
-                          onClick={() => void onToggleMcpServer(srv.id, !srv.enabled)}
-                          className="ailora-switch"
-                        >
-                          <span className="ailora-switch-thumb" />
-                        </button>
+                        <Switch
+                          checked={srv.enabled}
+                          onCheckedChange={(next) => void onToggleMcpServer(srv.id, next)}
+                          ariaLabel={srv.name}
+                        />
                       ) : null}
                       {onDeleteMcpServer ? (
                         <button
                           type="button"
                           aria-label={isEn ? 'Remove extension' : '移除工具'}
-                          onClick={() => void onDeleteMcpServer(srv.id)}
+                          onClick={() => setPendingDelete({ kind: 'mcp', id: srv.id })}
                           className="settings-icon-btn"
                         >
-                          <Trash2 size={14} />
+                          <Trash2 size={16} aria-hidden="true" className="ailora-sig sig-trash" />
                         </button>
                       ) : null}
                     </div>
@@ -861,6 +881,7 @@ export function SecuritySection({
             : '所有已记住的授权范围、默认网页策略与连接器策略都会恢复默认，下次需要时会重新询问；对外发消息、永久删除与付款仍会每次先确认。'
         }
         confirmLabel={isEn ? 'Restore defaults' : '确认恢复'}
+        cancelLabel={copy.cancelAction}
         onCancel={() => setResetConfirmOpen(false)}
         onConfirm={() => {
           if (!onResetPermissions) return;
@@ -899,8 +920,34 @@ export function SecuritySection({
         confirmLabel={
           webConfirmNext ? (isEn ? 'Turn on' : '确认开启') : isEn ? 'Turn off' : '确认关闭'
         }
+        cancelLabel={copy.cancelAction}
         onCancel={() => setWebConfirmNext(null)}
         onConfirm={confirmWebToggle}
+      />
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title={copy.confirmDeleteTitle}
+        body={copy.confirmDeleteBody}
+        confirmLabel={copy.confirmDeleteConfirm}
+        cancelLabel={copy.cancelAction}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={() => {
+          const target = pendingDelete;
+          setPendingDelete(null);
+          if (!target) return;
+          if (target.kind === 'mcp') {
+            void onDeleteMcpServer?.(target.id)
+              .then(() => onNotify(isEn ? 'Removed.' : '已移除。', 'info'))
+              .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'));
+            return;
+          }
+          void onDeletePersonalVaultItem?.(target.id)
+            .then(() => {
+              if (target.fromDetail) returnToList();
+              onNotify(isEn ? 'Removed.' : '已移除。', 'info');
+            })
+            .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'));
+        }}
       />
     </div>
   );

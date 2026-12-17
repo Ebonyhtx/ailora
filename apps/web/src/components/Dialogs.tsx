@@ -1,37 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
-import { X } from '@phosphor-icons/react';
+import { useState } from 'react';
+import { CircleNotch as Loader2, X } from '@phosphor-icons/react';
+import { formatLocalizedError } from '../lib/errors.js';
 import { type CopyBundle } from '../lib/i18n.js';
-import { handleDialogBackdropDismiss } from '../lib/motion.js';
-import type { SearchResultPayload } from '../lib/types.js';
+import type { LocaleCode, SearchResultPayload } from '../lib/types.js';
+import { useAiloraDialog } from './ui/useAiloraDialog.js';
 
 export { FootprintDetailDialog } from './FootprintDetailDialog.js';
 export { CommitmentDetailDialog } from './CommitmentDetailDialog.js';
 export { RequestDetailDialog } from './RequestDetailDialog.js';
-
-function useModalDialog(open: boolean, onClose: () => void) {
-  const ref = useRef<HTMLDialogElement | null>(null);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    if (open && !el.open && typeof el.showModal === 'function') {
-      el.showModal();
-    } else if (!open && el.open) {
-      el.close();
-    }
-  }, [open]);
-
-  const onCancel = (e: React.SyntheticEvent<HTMLDialogElement>) => {
-    e.preventDefault();
-    onClose();
-  };
-
-  const onClickBackdrop = (e: React.MouseEvent<HTMLDialogElement>) => {
-    handleDialogBackdropDismiss(ref.current, e, onClose);
-  };
-
-  return { ref, onCancel, onClickBackdrop };
-}
 
 function ModalShell({
   open,
@@ -46,8 +22,7 @@ function ModalShell({
   closeLabel: string;
   children: React.ReactNode;
 }) {
-  const { ref, onCancel, onClickBackdrop } = useModalDialog(open, onClose);
-  const dialogProps: Record<string, unknown> = { closedby: 'any' };
+  const { ref, onCancel, onClickBackdrop, dialogProps } = useAiloraDialog(open, onClose);
 
   return (
     <dialog
@@ -64,13 +39,8 @@ function ModalShell({
           style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
         >
           <h2 className="ailora-serif text-lg font-medium m-0">{title}</h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={closeLabel}
-            className="icon-btn min-w-[36px] min-h-[36px]"
-          >
-            <X size={17} aria-hidden="true" />
+          <button type="button" onClick={onClose} aria-label={closeLabel} className="icon-btn">
+            <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
           </button>
         </div>
         <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 ailora-scroll">{children}</div>
@@ -79,9 +49,46 @@ function ModalShell({
   );
 }
 
+function localizedLibraryKind(
+  artifactKind: string,
+  mimeType: string,
+  title: string,
+  copy: CopyBundle,
+): string {
+  const mime = mimeType.toLowerCase();
+  const name = title.toLowerCase();
+  if (mime.startsWith('image/')) return copy.searchTypeImage;
+  if (mime.startsWith('video/')) return copy.searchTypeVideo;
+  if (mime.startsWith('audio/')) return copy.searchTypeAudio;
+  if (artifactKind === 'html_preview' || mime.includes('html')) return copy.searchTypeApp;
+  if (
+    artifactKind === 'table' ||
+    mime.includes('spreadsheet') ||
+    mime.includes('csv') ||
+    /\.(xlsx?|csv|tsv|ods)$/.test(name)
+  ) {
+    return copy.searchTypeSpreadsheet;
+  }
+  if (/\.(pptx?|key)$/.test(name) || mime.includes('presentation') || mime.includes('powerpoint')) {
+    return copy.searchTypeSlides;
+  }
+  if (
+    artifactKind === 'markdown' ||
+    mime.includes('pdf') ||
+    mime.includes('wordprocessingml') ||
+    mime.includes('opendocument.text') ||
+    mime.startsWith('text/') ||
+    /\.(md|markdown|txt|rtf|docx?|odt|pdf)$/.test(name)
+  ) {
+    return copy.searchTypeDocument;
+  }
+  return copy.searchTypeFile;
+}
+
 export function SearchDialog({
   open,
   copy,
+  locale,
   onClose,
   onRunSearch,
   onSelectThread,
@@ -92,6 +99,7 @@ export function SearchDialog({
 }: {
   open: boolean;
   copy: CopyBundle;
+  locale: LocaleCode;
   onClose: () => void;
   onRunSearch: (q: string) => Promise<SearchResultPayload>;
   onSelectThread: (threadId: string) => void;
@@ -103,16 +111,25 @@ export function SearchDialog({
   const [query, setQuery] = useState('');
   const [result, setResult] = useState<SearchResultPayload | null>(null);
   const [searching, setSearching] = useState(false);
-  const isEn = copy.backLabel === 'Back';
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const isEn = locale === 'en-US';
+  const isMacPlatform =
+    typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || '');
+  const shortcutHint = isMacPlatform ? copy.searchShortcutHintMac : copy.searchShortcutHintOther;
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = query.trim();
     if (!trimmed) return;
     setSearching(true);
+    setSearchError(null);
     try {
       const data = await onRunSearch(trimmed);
       setResult(data);
+    } catch (err) {
+      setResult(null);
+      const localized = formatLocalizedError(err, locale);
+      setSearchError(localized || copy.searchErrorLabel);
     } finally {
       setSearching(false);
     }
@@ -125,15 +142,20 @@ export function SearchDialog({
 
   return (
     <ModalShell open={open} title={copy.navSearch} onClose={onClose} closeLabel={copy.closeLabel}>
-      <form onSubmit={(e) => void handleSearch(e)} className="flex gap-2 mb-2">
+      <form
+        onSubmit={(e) => void handleSearch(e)}
+        aria-busy={searching}
+        className="flex gap-2 mb-2"
+      >
         <div className="relative flex-1 min-w-0">
           <input
             type="text"
             value={query}
+            aria-label={copy.navSearch}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={copy.searchPlaceholder}
             autoFocus
-            className="w-full rounded-xl pl-3.5 pr-9 py-2.5 text-sm outline-none"
+            className="w-full rounded-xl pl-3.5 pr-[52px] py-2.5 text-sm outline-none"
             style={{
               background: 'var(--ailora-surface-elevated)',
               border: '1px solid var(--ailora-border-strong)',
@@ -147,33 +169,61 @@ export function SearchDialog({
               onClick={() => {
                 setQuery('');
                 setResult(null);
+                setSearchError(null);
               }}
-              className="icon-btn min-w-[28px] min-h-[28px]"
-              style={{ position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)' }}
+              className="icon-btn"
+              style={{ position: 'absolute', right: 6, top: '50%', translate: '0 -50%' }}
             >
-              <X size={13} aria-hidden="true" />
+              <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
             </button>
           ) : null}
         </div>
-        <button
-          type="submit"
-          disabled={searching}
-          className="ailora-hit rounded-xl px-4 text-sm font-medium border-0 cursor-pointer shrink-0"
-          style={{
-            background: 'var(--ailora-accent-seal)',
-            color: 'var(--ailora-accent-seal-ink)',
-          }}
-        >
+        <button type="submit" disabled={searching} className="ailora-btn ailora-btn-pine shrink-0">
+          {searching ? (
+            <Loader2
+              size={16}
+              className="animate-spin motion-reduce:animate-none"
+              aria-hidden="true"
+            />
+          ) : null}
           {copy.navSearch}
         </button>
       </form>
+      {searchError ? (
+        <div
+          role="alert"
+          className="mb-3 rounded-xl px-3 py-2 text-xs"
+          style={{
+            background: 'var(--ailora-surface-elevated)',
+            color: 'var(--ailora-accent-danger, var(--ailora-accent-seal))',
+          }}
+        >
+          {searchError}
+        </div>
+      ) : null}
       <div
-        className="text-[11px] mb-3 flex flex-wrap items-center justify-between gap-2"
+        className="text-xs mb-3 flex flex-wrap items-center justify-between gap-2"
         style={{ color: 'var(--ailora-text-muted)' }}
       >
-        <span>{result ? copy.searchShortcutHint : copy.searchEmptyHint}</span>
-        {!result ? <span className="hidden sm:inline">{copy.searchShortcutHint}</span> : null}
+        <span>{result ? shortcutHint : copy.searchEmptyHint}</span>
+        {!result ? <span className="hidden sm:inline">{shortcutHint}</span> : null}
       </div>
+
+      {searching && !result ? (
+        <div
+          role="status"
+          aria-busy="true"
+          className="py-8 flex items-center justify-center gap-2 text-xs"
+          style={{ color: 'var(--ailora-text-muted)' }}
+        >
+          <Loader2
+            size={16}
+            className="animate-spin motion-reduce:animate-none"
+            aria-hidden="true"
+          />
+          <span>{copy.detailLoadingLabel}</span>
+        </div>
+      ) : null}
 
       {result ? (
         <div className="space-y-5">
@@ -244,7 +294,7 @@ export function SearchDialog({
                       >
                         {m.thread_title ? (
                           <div
-                            className="text-[10px] mb-1 font-sans"
+                            className="text-xs mb-1 font-sans"
                             style={{ color: 'var(--ailora-text-muted)' }}
                           >
                             {m.thread_title}
@@ -284,10 +334,20 @@ export function SearchDialog({
                     >
                       <div className="ailora-serif font-medium truncate">{item.title}</div>
                       <div
-                        className="text-[11px] mt-0.5 truncate"
+                        className="text-xs mt-0.5 truncate"
                         style={{ color: 'var(--ailora-text-muted)' }}
                       >
-                        {item.mime_type} · {item.snippet || item.artifact_kind}
+                        {[
+                          localizedLibraryKind(
+                            item.artifact_kind,
+                            item.mime_type,
+                            item.title,
+                            copy,
+                          ),
+                          item.snippet,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
                       </div>
                     </button>
                   </li>
@@ -322,7 +382,7 @@ export function SearchDialog({
                       <div className="ailora-serif font-medium truncate">{board.title}</div>
                       {board.snippet ? (
                         <div
-                          className="text-[11px] mt-0.5 line-clamp-2"
+                          className="text-xs mt-0.5 line-clamp-2"
                           style={{ color: 'var(--ailora-text-muted)' }}
                         >
                           {board.snippet}
@@ -361,7 +421,7 @@ export function SearchDialog({
                       <div className="ailora-serif font-medium truncate">{goal.title}</div>
                       {goal.snippet ? (
                         <div
-                          className="text-[11px] mt-0.5 truncate"
+                          className="text-xs mt-0.5 truncate"
                           style={{ color: 'var(--ailora-text-muted)' }}
                         >
                           {goal.snippet}
@@ -399,7 +459,7 @@ export function SearchDialog({
                     >
                       <div className="ailora-serif font-medium truncate">{file.name}</div>
                       <div
-                        className="text-[11px] mt-0.5 truncate"
+                        className="text-xs mt-0.5 truncate"
                         style={{ color: 'var(--ailora-text-muted)' }}
                       >
                         {file.path}

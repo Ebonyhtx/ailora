@@ -1,9 +1,88 @@
-import { defineConfig } from 'vite';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
+const WEB_ROOT = fileURLToPath(new URL('.', import.meta.url));
+
+const CRITICAL_FONT_PREFIXES = ['inter-latin-', 'newsreader-latin-', 'jetbrains-mono-latin-'];
+
+function swPrecachePlugin(): Plugin {
+  return {
+    name: 'ailora-sw-precache',
+    apply: 'build',
+    closeBundle() {
+      const outDir = resolve(WEB_ROOT, 'dist');
+      const indexPath = join(outDir, 'index.html');
+      const swPath = join(outDir, 'sw.js');
+      if (!existsSync(indexPath) || !existsSync(swPath)) {
+        throw new Error('ailora-sw-precache: dist/index.html or dist/sw.js is missing');
+      }
+      const html = readFileSync(indexPath, 'utf8');
+      const urls = new Set<string>([
+        '/',
+        '/manifest.webmanifest',
+        '/theme-init.js',
+        '/assets/brand/ailora-icon-64.png',
+        '/assets/brand/ailora-icon-256.png',
+        '/assets/brand/ailora-icon-512.png',
+      ]);
+      for (const match of html.matchAll(/<script[^>]+src="([^"]+\.js)"/g)) {
+        const ref = match[1];
+        if (ref) urls.add(ref);
+      }
+      for (const match of html.matchAll(/<link[^>]+href="([^"]+\.(?:js|css))"/g)) {
+        const ref = match[1];
+        if (ref) urls.add(ref);
+      }
+      const assetsDir = join(outDir, 'assets');
+      if (existsSync(assetsDir)) {
+        for (const name of readdirSync(assetsDir)) {
+          if (!name.endsWith('.woff2')) continue;
+          if (CRITICAL_FONT_PREFIXES.some((prefix) => name.startsWith(prefix))) {
+            urls.add(`/assets/${name}`);
+          }
+        }
+      }
+      const precacheUrls = [...urls].sort();
+      const versionHash = createHash('sha256').update(JSON.stringify(precacheUrls)).update(html);
+      for (const ref of precacheUrls) {
+        if (ref === '/') continue;
+        const filePath = join(outDir, ref.replace(/^\//, ''));
+        if (!existsSync(filePath)) {
+          throw new Error(`ailora-sw-precache: precached asset is missing (${ref})`);
+        }
+        versionHash.update(ref).update(readFileSync(filePath));
+      }
+      const version = versionHash.digest('hex').slice(0, 12);
+      const source = readFileSync(swPath, 'utf8');
+      if (
+        !source.includes('__AILORA_PRECACHE_VERSION__') ||
+        !source.includes("const PRECACHE_URLS = ['__AILORA_PRECACHE_URLS__'];")
+      ) {
+        throw new Error('ailora-sw-precache: sw.js placeholder tokens are missing');
+      }
+      const emitted = source
+        .replace('__AILORA_PRECACHE_VERSION__', version)
+        .replace(
+          "const PRECACHE_URLS = ['__AILORA_PRECACHE_URLS__'];",
+          `const PRECACHE_URLS = ${JSON.stringify(precacheUrls)};`,
+        );
+      writeFileSync(swPath, emitted, 'utf8');
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), swPrecachePlugin()],
+  resolve: {
+    alias: {
+      '@': resolve(WEB_ROOT, 'src'),
+    },
+  },
   server: {
     host: '127.0.0.1',
     port: 5173,

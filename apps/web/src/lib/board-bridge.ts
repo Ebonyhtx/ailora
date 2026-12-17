@@ -282,7 +282,8 @@ export function buildSandboxedBoardDocument(
         padding: 18px;
         background: var(--surface-paper);
         color: var(--text-primary);
-        font-family: 'Inter Variable', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+        font-family: 'Inter Variable', 'Noto Sans SC Variable', 'PingFang SC', 'Microsoft YaHei',
+          system-ui, sans-serif;
         -webkit-font-smoothing: antialiased;
         line-height: 1.6;
       }
@@ -291,7 +292,8 @@ export function buildSandboxedBoardDocument(
         outline-offset: 2px;
       }
       h1, h2, h3 {
-        font-family: 'Newsreader Variable', 'Noto Serif SC', Georgia, serif;
+        font-family: 'Newsreader Variable', 'Noto Serif SC Variable', 'Noto Serif SC', Georgia,
+          serif;
         font-weight: 500;
         margin-top: 0;
       }

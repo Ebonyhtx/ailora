@@ -294,6 +294,7 @@ export function CompanionVisual({
         alt={alt}
         width={sizePx}
         height={sizePx}
+        decoding="async"
         className={`companion-portrait-media h-full w-full ${className}`}
       />
     );

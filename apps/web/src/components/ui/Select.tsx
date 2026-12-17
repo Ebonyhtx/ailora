@@ -61,7 +61,7 @@ export function Select({
       >
         <BaseSelect.Value placeholder={hasEmptyOption ? undefined : (placeholder ?? '')} />
         <BaseSelect.Icon className="ailora-select-icon">
-          <CaretDown size={13} weight="bold" aria-hidden="true" />
+          <CaretDown size={16} weight="bold" aria-hidden="true" />
         </BaseSelect.Icon>
       </BaseSelect.Trigger>
       <BaseSelect.Portal {...(portalContainer ? { container: portalContainer } : {})}>
@@ -83,7 +83,7 @@ export function Select({
                   >
                     <BaseSelect.ItemText>{option.label}</BaseSelect.ItemText>
                     <BaseSelect.ItemIndicator className="ailora-select-indicator">
-                      <Check size={13} weight="bold" aria-hidden="true" />
+                      <Check size={16} weight="bold" aria-hidden="true" />
                     </BaseSelect.ItemIndicator>
                   </BaseSelect.Item>
                 );

@@ -12,7 +12,7 @@ import {
 } from '@phosphor-icons/react';
 import type { CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
-import { handleDialogBackdropDismiss } from '../lib/motion.js';
+import { useAiloraDialog } from './ui/useAiloraDialog.js';
 import type { IdentityDocRecord } from '../lib/types.js';
 
 export interface EditorialDocViewProps {
@@ -34,23 +34,18 @@ export function EditorialDocView({
   onSave,
   onUndo,
 }: EditorialDocViewProps) {
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const {
+    ref: dialogRef,
+    onCancel: onDialogCancel,
+    onClickBackdrop,
+    dialogProps,
+  } = useAiloraDialog(open, onClose);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [canUndo, setCanUndo] = useState(false);
   const [editing, setEditing] = useState(false);
-
-  useEffect(() => {
-    const el = dialogRef.current;
-    if (!el) return;
-    if (open && !el.open && typeof el.showModal === 'function') {
-      el.showModal();
-    } else if (!open && el.open) {
-      el.close();
-    }
-  }, [open]);
 
   useEffect(() => {
     if (doc) {
@@ -62,7 +57,6 @@ export function EditorialDocView({
   }, [doc?.doc_key, doc?.content_md]);
 
   if (!docKey) return null;
-  const dialogProps: Record<string, unknown> = { closedby: 'any' };
 
   const applyFormat = (before: string, after = '', linePrefix = false) => {
     setEditing(true);
@@ -106,11 +100,8 @@ export function EditorialDocView({
       ref={dialogRef}
       aria-label={copy.docTitles[docKey]}
       className="ailora-dialog ailora-dialog-wide"
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
-      onClick={(e) => handleDialogBackdropDismiss(dialogRef.current, e, onClose)}
+      onCancel={onDialogCancel}
+      onClick={onClickBackdrop}
       {...dialogProps}
     >
       <div className="flex flex-col min-h-[340px] max-h-[84dvh]">
@@ -125,59 +116,59 @@ export function EditorialDocView({
             <div className="hidden sm:flex items-center gap-0.5">
               <button
                 type="button"
-                className="icon-btn min-w-[36px] min-h-[36px]"
-                aria-label="Bold"
+                className="icon-btn"
+                aria-label={copy.formatBold}
                 onClick={() => applyFormat('**', '**')}
               >
-                <Bold size={15} aria-hidden="true" />
+                <Bold size={16} aria-hidden="true" />
               </button>
               <button
                 type="button"
-                className="icon-btn min-w-[36px] min-h-[36px]"
-                aria-label="Italic"
+                className="icon-btn"
+                aria-label={copy.formatItalic}
                 onClick={() => applyFormat('_', '_')}
               >
-                <Italic size={15} aria-hidden="true" />
+                <Italic size={16} aria-hidden="true" />
               </button>
               <button
                 type="button"
-                className="icon-btn min-w-[36px] min-h-[36px]"
-                aria-label="Heading 1"
+                className="icon-btn"
+                aria-label={copy.formatHeading1}
                 onClick={() => applyFormat('# ', '', true)}
               >
-                <Heading1 size={15} aria-hidden="true" />
+                <Heading1 size={16} aria-hidden="true" />
               </button>
               <button
                 type="button"
-                className="icon-btn min-w-[36px] min-h-[36px]"
-                aria-label="Heading 2"
+                className="icon-btn"
+                aria-label={copy.formatHeading2}
                 onClick={() => applyFormat('## ', '', true)}
               >
-                <Heading2 size={15} aria-hidden="true" />
+                <Heading2 size={16} aria-hidden="true" />
               </button>
               <button
                 type="button"
-                className="icon-btn min-w-[36px] min-h-[36px]"
-                aria-label="Heading 3"
+                className="icon-btn"
+                aria-label={copy.formatHeading3}
                 onClick={() => applyFormat('### ', '', true)}
               >
-                <Heading3 size={15} aria-hidden="true" />
+                <Heading3 size={16} aria-hidden="true" />
               </button>
               <button
                 type="button"
-                className="icon-btn min-w-[36px] min-h-[36px]"
-                aria-label="Bullet list"
+                className="icon-btn"
+                aria-label={copy.formatBulletList}
                 onClick={() => applyFormat('- ', '', true)}
               >
-                <List size={15} aria-hidden="true" />
+                <List size={16} aria-hidden="true" />
               </button>
               <button
                 type="button"
-                className="icon-btn min-w-[36px] min-h-[36px]"
-                aria-label="Numbered list"
+                className="icon-btn"
+                aria-label={copy.formatNumberedList}
                 onClick={() => applyFormat('1. ', '', true)}
               >
-                <ListOrdered size={15} aria-hidden="true" />
+                <ListOrdered size={16} aria-hidden="true" />
               </button>
             </div>
           ) : null}
@@ -197,17 +188,13 @@ export function EditorialDocView({
                     color: 'var(--ailora-text-secondary)',
                   }}
                 >
-                  {copy.branchRename === 'Rename' ? 'Cancel' : '取消'}
+                  {copy.cancelAction}
                 </button>
                 <button
                   type="button"
                   disabled={saving}
                   onClick={() => void handleSave()}
-                  className="rounded-full px-3.5 py-1.5 text-xs font-medium border-0 cursor-pointer disabled:opacity-50"
-                  style={{
-                    background: 'var(--ailora-accent-seal)',
-                    color: 'var(--ailora-accent-seal-ink)',
-                  }}
+                  className="ailora-btn ailora-btn-pine ailora-btn-sm rounded-full"
                 >
                   {saving ? copy.docSaving : copy.docSaveBtn}
                 </button>
@@ -218,7 +205,7 @@ export function EditorialDocView({
                   className="inline-flex items-center gap-1"
                   style={{ color: 'var(--ailora-accent-sage)' }}
                 >
-                  <Check size={13} aria-hidden="true" />
+                  <Check size={16} aria-hidden="true" />
                   {copy.docSaved}
                 </span>
                 {canUndo && onUndo ? (
@@ -229,7 +216,7 @@ export function EditorialDocView({
                       setSavedNotice(false);
                       setCanUndo(false);
                     }}
-                    className="rounded-full px-2 py-1 text-[11px] border-0 cursor-pointer"
+                    className="rounded-full px-2 py-1 text-xs border-0 cursor-pointer"
                     style={{
                       background: 'var(--ailora-surface-subtle)',
                       color: 'var(--ailora-text-primary)',
@@ -249,16 +236,16 @@ export function EditorialDocView({
                   color: 'var(--ailora-text-primary)',
                 }}
               >
-                {copy.branchRename === 'Rename' ? 'Edit' : '修改'}
+                {copy.editAction}
               </button>
             )}
             <button
               type="button"
               aria-label={copy.closeLabel}
               onClick={onClose}
-              className="icon-btn min-w-[36px] min-h-[36px]"
+              className="icon-btn"
             >
-              <X size={17} aria-hidden="true" />
+              <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
             </button>
           </div>
         </header>

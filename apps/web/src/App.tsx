@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { EventLogEntry, PresenceState, ProgressState } from '@ailora/protocol';
 import type { ThemeId, ThemePreference } from '@ailora/design-tokens';
 import { ailoraApi, ApiRequestError } from './lib/api.js';
@@ -57,22 +57,48 @@ import type {
   WorkspaceView,
 } from './lib/types.js';
 import { AiloraWsMultiplexer, type WsConnectionStatus } from './lib/ws-multiplexer.js';
-import { BrowserSessionDialog } from './components/BrowserSessionDialog.js';
 import { ChatStream } from './components/ChatStream.js';
-import { CollectionWorkspace } from './components/CollectionWorkspace.js';
-import { CompanionPanel } from './components/CompanionPanel.js';
 import { ComposerDock } from './components/ComposerDock.js';
-import {
-  CommitmentDetailDialog,
-  FootprintDetailDialog,
-  RequestDetailDialog,
-  SearchDialog,
-} from './components/Dialogs.js';
-import { EditorialDocView } from './components/EditorialDocView.js';
-import { OnboardingHero } from './components/OnboardingHero.js';
+import { CompanionPanel } from './components/CompanionPanel.js';
+import { SurfaceBoundary } from './components/ui/SurfaceBoundary.js';
 import { TopCompanionBar } from './components/TopCompanionBar.js';
-import { WatchWorkspace } from './components/WatchWorkspace.js';
 
+const loadDialogs = () => import('./components/Dialogs.js');
+const BrowserSessionDialog = lazy(() =>
+  import('./components/BrowserSessionDialog.js').then((module) => ({
+    default: module.BrowserSessionDialog,
+  })),
+);
+const CollectionWorkspace = lazy(() =>
+  import('./components/CollectionWorkspace.js').then((module) => ({
+    default: module.CollectionWorkspace,
+  })),
+);
+const CommitmentDetailDialog = lazy(() =>
+  loadDialogs().then((module) => ({ default: module.CommitmentDetailDialog })),
+);
+const FootprintDetailDialog = lazy(() =>
+  loadDialogs().then((module) => ({ default: module.FootprintDetailDialog })),
+);
+const RequestDetailDialog = lazy(() =>
+  loadDialogs().then((module) => ({ default: module.RequestDetailDialog })),
+);
+const SearchDialog = lazy(() => loadDialogs().then((module) => ({ default: module.SearchDialog })));
+const EditorialDocView = lazy(() =>
+  import('./components/EditorialDocView.js').then((module) => ({
+    default: module.EditorialDocView,
+  })),
+);
+const OnboardingHero = lazy(() =>
+  import('./components/OnboardingHero.js').then((module) => ({
+    default: module.OnboardingHero,
+  })),
+);
+const WatchWorkspace = lazy(() =>
+  import('./components/WatchWorkspace.js').then((module) => ({
+    default: module.WatchWorkspace,
+  })),
+);
 const SettingsDialog = lazy(() =>
   import('./components/SettingsDialog.js').then((module) => ({ default: module.SettingsDialog })),
 );
@@ -389,6 +415,8 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [openDocKey, setOpenDocKey] = useState<IdentityDocRecord['doc_key'] | null>(null);
   const [inspectRunDetail, setInspectRunDetail] = useState<RunDetailPayload | null>(null);
+  const [inspectRunLoading, setInspectRunLoading] = useState(false);
+  const [inspectRunError, setInspectRunError] = useState<string | null>(null);
   const [inspectRequestDetail, setInspectRequestDetail] = useState<RequestDetailPayload | null>(
     null,
   );
@@ -396,6 +424,8 @@ export function App() {
   const [inspectRoutineDetail, setInspectRoutineDetail] = useState<RoutineDetailPayload | null>(
     null,
   );
+  const [inspectRoutineLoading, setInspectRoutineLoading] = useState(false);
+  const [inspectRoutineError, setInspectRoutineError] = useState<string | null>(null);
   const [inspectBrowserSession, setInspectBrowserSession] = useState<BrowserSessionRecord | null>(
     null,
   );
@@ -426,6 +456,8 @@ export function App() {
   const refreshTimersRef = useRef<Map<string, number>>(new Map());
   const inspectRunIdRef = useRef<string | null>(null);
   const inspectRoutineIdRef = useRef<string | null>(null);
+  const inspectRunSeqRef = useRef(0);
+  const inspectRoutineSeqRef = useRef(0);
   const activeThreadIdRef = useRef(activeThreadId);
   const activeSendsRef = useRef(activeSends);
   const activeSendMutationsByThreadRef = useRef<Map<string, Set<string>>>(new Map());
@@ -446,11 +478,11 @@ export function App() {
   }, [activeSends]);
 
   useEffect(() => {
-    inspectRunIdRef.current = inspectRunDetail?.run.id ?? null;
+    if (inspectRunDetail) inspectRunIdRef.current = inspectRunDetail.run.id;
   }, [inspectRunDetail]);
 
   useEffect(() => {
-    inspectRoutineIdRef.current = inspectRoutineDetail?.routine.id ?? null;
+    if (inspectRoutineDetail) inspectRoutineIdRef.current = inspectRoutineDetail.routine.id;
   }, [inspectRoutineDetail]);
 
   const showTransientNote = useCallback(
@@ -474,6 +506,78 @@ export function App() {
     },
     [],
   );
+
+  const handleInspectRun = useCallback(
+    (runId: string) => {
+      const seq = ++inspectRunSeqRef.current;
+      inspectRunIdRef.current = runId;
+      setInspectRunDetail(null);
+      setInspectRunError(null);
+      setInspectRunLoading(true);
+      void ailoraApi
+        .getRunDetails(runId)
+        .then((detail) => {
+          if (seq === inspectRunSeqRef.current) setInspectRunDetail(detail);
+        })
+        .catch(() => {
+          if (seq === inspectRunSeqRef.current) setInspectRunError(copy.detailLoadError);
+        })
+        .finally(() => {
+          if (seq === inspectRunSeqRef.current) setInspectRunLoading(false);
+        });
+    },
+    [copy.detailLoadError],
+  );
+
+  const closeInspectRun = useCallback(() => {
+    inspectRunSeqRef.current += 1;
+    inspectRunIdRef.current = null;
+    setInspectRunDetail(null);
+    setInspectRunError(null);
+    setInspectRunLoading(false);
+  }, []);
+
+  const retryInspectRun = useCallback(() => {
+    const runId = inspectRunIdRef.current;
+    if (runId) handleInspectRun(runId);
+  }, [handleInspectRun]);
+
+  const handleInspectRoutine = useCallback(
+    (routineId: string) => {
+      const seq = ++inspectRoutineSeqRef.current;
+      inspectRoutineIdRef.current = routineId;
+      setInspectRoutineDetail(null);
+      setInspectRoutineError(null);
+      setInspectRoutineLoading(true);
+      void ailoraApi
+        .getRoutineDetail(routineId)
+        .then((detail) => {
+          if (seq === inspectRoutineSeqRef.current) setInspectRoutineDetail(detail);
+        })
+        .catch(() => {
+          if (seq === inspectRoutineSeqRef.current) {
+            setInspectRoutineError(copy.detailLoadError);
+          }
+        })
+        .finally(() => {
+          if (seq === inspectRoutineSeqRef.current) setInspectRoutineLoading(false);
+        });
+    },
+    [copy.detailLoadError],
+  );
+
+  const closeInspectRoutine = useCallback(() => {
+    inspectRoutineSeqRef.current += 1;
+    inspectRoutineIdRef.current = null;
+    setInspectRoutineDetail(null);
+    setInspectRoutineError(null);
+    setInspectRoutineLoading(false);
+  }, []);
+
+  const retryInspectRoutine = useCallback(() => {
+    const routineId = inspectRoutineIdRef.current;
+    if (routineId) handleInspectRoutine(routineId);
+  }, [handleInspectRoutine]);
 
   const openCollectionFile = useCallback((path?: string) => {
     setActiveBoardId(null);
@@ -604,6 +708,10 @@ export function App() {
   useEffect(() => {
     applyFontScale(uiPrefs.font_scale);
   }, [uiPrefs.font_scale]);
+
+  useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
 
   useEffect(() => {
     const resolved = applyClientTheme(themePref);
@@ -2228,31 +2336,53 @@ export function App() {
     }
   }, [effectivePresence, effectiveProgress]);
 
-  const startSplitResize = useCallback((evt: React.PointerEvent<HTMLDivElement>) => {
-    evt.preventDefault();
-    setIsResizingSplit(true);
-    const onMove = (moveEvt: PointerEvent) => {
-      const container = workspaceContainerRef.current;
-      if (!container) return;
-      const rect = container.getBoundingClientRect();
-      if (rect.width <= 0) return;
-      const pct = ((moveEvt.clientX - rect.left) / rect.width) * 100;
-      const clamped = Math.min(68, Math.max(32, Math.round(pct * 10) / 10));
-      setSplitLeftPct(clamped);
-      try {
-        window.localStorage.setItem(SPLIT_LEFT_STORAGE_KEY, String(clamped));
-      } catch {
-        // ignore
-      }
-    };
-    const onUp = () => {
-      setIsResizingSplit(false);
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+  const updateSplitPct = useCallback((pct: number) => {
+    const clamped = Math.min(68, Math.max(32, Math.round(pct * 10) / 10));
+    setSplitLeftPct(clamped);
+    try {
+      window.localStorage.setItem(SPLIT_LEFT_STORAGE_KEY, String(clamped));
+    } catch {
+      // ignore
+    }
   }, []);
+
+  const startSplitResize = useCallback(
+    (evt: React.PointerEvent<HTMLDivElement>) => {
+      evt.preventDefault();
+      setIsResizingSplit(true);
+      const onMove = (moveEvt: PointerEvent) => {
+        const container = workspaceContainerRef.current;
+        if (!container) return;
+        const rect = container.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        const pct = ((moveEvt.clientX - rect.left) / rect.width) * 100;
+        updateSplitPct(pct);
+      };
+      const onUp = () => {
+        setIsResizingSplit(false);
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    },
+    [updateSplitPct],
+  );
+
+  const onSplitKeyDown = useCallback(
+    (evt: React.KeyboardEvent<HTMLDivElement>) => {
+      const delta = evt.shiftKey ? 5 : 2;
+      let next: number | null = null;
+      if (evt.key === 'ArrowLeft') next = splitLeftPct - delta;
+      else if (evt.key === 'ArrowRight') next = splitLeftPct + delta;
+      else if (evt.key === 'Home') next = 32;
+      else if (evt.key === 'End') next = 68;
+      if (next === null) return;
+      evt.preventDefault();
+      updateSplitPct(next);
+    },
+    [splitLeftPct, updateSplitPct],
+  );
 
   const chapterDate = messages[0]?.created_at ?? new Date().toISOString();
   const isSplit = splitDocked && isDesktopViewport && workspaceView !== 'dialogue';
@@ -2274,17 +2404,23 @@ export function App() {
     return (
       <div className="desk-stage">
         <div className="ailora-grain" aria-hidden="true" />
-        <OnboardingHero
-          locale={locale}
-          canBootstrap={canBootstrap}
-          prefillInviteId={pairPrefill.inviteId || undefined}
-          prefillSecret={pairPrefill.secret || undefined}
-          errorText={authError}
-          onBootstrapComplete={handleBootstrapComplete}
-          onRedeemInvite={handleRedeemInvite}
-          onQuickModelSetup={handleQuickModelSetup}
-          onEnterDeskAfterModel={handleEnterDeskAfterModel}
-        />
+        <SurfaceBoundary
+          loadingLabel={copy.surfaceLoadingLabel}
+          errorLabel={copy.surfaceLoadFailed}
+          reloadLabel={copy.surfaceReloadBtn}
+        >
+          <OnboardingHero
+            locale={locale}
+            canBootstrap={canBootstrap}
+            prefillInviteId={pairPrefill.inviteId || undefined}
+            prefillSecret={pairPrefill.secret || undefined}
+            errorText={authError}
+            onBootstrapComplete={handleBootstrapComplete}
+            onRedeemInvite={handleRedeemInvite}
+            onQuickModelSetup={handleQuickModelSetup}
+            onEnterDeskAfterModel={handleEnterDeskAfterModel}
+          />
+        </SurfaceBoundary>
       </div>
     );
   }
@@ -2379,18 +2515,8 @@ export function App() {
           const updated = await ailoraApi.patchCharacter({ restore_default_avatar: true });
           setAvatarConfig(updated.character.avatar);
         }}
-        onInspectRun={(runId) => {
-          void ailoraApi
-            .getRunDetails(runId)
-            .then((detail) => setInspectRunDetail(detail))
-            .catch(() => undefined);
-        }}
-        onInspectRoutine={(routineId) => {
-          void ailoraApi
-            .getRoutineDetail(routineId)
-            .then((detail) => setInspectRoutineDetail(detail))
-            .catch(() => undefined);
-        }}
+        onInspectRun={handleInspectRun}
+        onInspectRoutine={handleInspectRoutine}
         onInspectRequest={handleInspectRequest}
         onInspectBrowserSession={handleInspectBrowserSession}
         onOpenIdentityDoc={(docKey) => setOpenDocKey(docKey)}
@@ -2528,375 +2654,411 @@ export function App() {
         {isSplit ? (
           <div
             role="separator"
+            tabIndex={0}
             aria-orientation="vertical"
             aria-label={copy.navDockSplit}
+            aria-valuemin={32}
+            aria-valuemax={68}
+            aria-valuenow={Math.round(splitLeftPct)}
             onPointerDown={startSplitResize}
+            onKeyDown={onSplitKeyDown}
             className="split-resizer"
           />
         ) : null}
 
         {workspaceView === 'watch' ? (
-          <WatchWorkspace
-            copy={copy}
-            locale={locale}
-            timezone={userState.timezone}
-            docked={isSplit}
-            allowDockSplit={isDesktopViewport}
-            goals={goals}
-            routines={routines}
-            runs={runs}
-            focusGoal={watchFocusRequest}
-            onFocusConsumed={() => setWatchFocusRequest(null)}
-            onToggleDock={() => runCalmViewTransition(() => setSplitDocked((v) => !v))}
-            onDiscussInChat={handleCiteToChat}
-            onSelectStarterCategory={handleSelectWatchStarter}
-            onCreateGoal={async (input) => {
-              const created = await ailoraApi.createGoal({
-                thread_id: activeThreadId,
-                ...input,
-              });
-              setGoals((prev) => [created, ...prev]);
-            }}
-            onPatchGoal={async (id, input) => {
-              const updated = await ailoraApi.patchGoal(id, input);
-              setGoals((prev) => prev.map((g) => (g.id === id ? updated : g)));
-            }}
-            onDeleteGoal={async (id) => {
-              const res = await ailoraApi.deleteGoal(id);
-              setGoals((prev) => prev.filter((g) => g.id !== id && g.parent_id !== id));
-              // Refresh commitments even when only previously-disabled routines were detached.
-              void ailoraApi
-                .listRoutines()
-                .then((r) => setRoutines(r.routines))
-                .catch(() => undefined);
-              if (res.paused_routine_ids && res.paused_routine_ids.length > 0) {
-                showTransientNote(
-                  locale === 'en-US'
-                    ? 'Deleted the goal and paused its linked routines.'
-                    : '已删除关注，并把它名下的约定一并暂停了。',
-                );
-              }
-            }}
-            onCreateRoutine={async (input) => {
-              const created = await ailoraApi.createRoutine(input);
-              setRoutines((prev) => [created, ...prev]);
-            }}
-            onInspectRoutine={(routineId) => {
-              void ailoraApi
-                .getRoutineDetail(routineId)
-                .then((detail) => setInspectRoutineDetail(detail))
-                .catch(() => undefined);
-            }}
-            onInspectRun={(runId) => {
-              void ailoraApi
-                .getRunDetails(runId)
-                .then((detail) => setInspectRunDetail(detail))
-                .catch(() => undefined);
-            }}
-          />
+          <SurfaceBoundary
+            loadingLabel={copy.surfaceLoadingLabel}
+            errorLabel={copy.surfaceLoadFailed}
+            reloadLabel={copy.surfaceReloadBtn}
+          >
+            <WatchWorkspace
+              copy={copy}
+              locale={locale}
+              timezone={userState.timezone}
+              docked={isSplit}
+              allowDockSplit={isDesktopViewport}
+              goals={goals}
+              routines={routines}
+              runs={runs}
+              focusGoal={watchFocusRequest}
+              onFocusConsumed={() => setWatchFocusRequest(null)}
+              onToggleDock={() => runCalmViewTransition(() => setSplitDocked((v) => !v))}
+              onDiscussInChat={handleCiteToChat}
+              onSelectStarterCategory={handleSelectWatchStarter}
+              onCreateGoal={async (input) => {
+                const created = await ailoraApi.createGoal({
+                  thread_id: activeThreadId,
+                  ...input,
+                });
+                setGoals((prev) => [created, ...prev]);
+              }}
+              onPatchGoal={async (id, input) => {
+                const updated = await ailoraApi.patchGoal(id, input);
+                setGoals((prev) => prev.map((g) => (g.id === id ? updated : g)));
+              }}
+              onDeleteGoal={async (id) => {
+                const res = await ailoraApi.deleteGoal(id);
+                setGoals((prev) => prev.filter((g) => g.id !== id && g.parent_id !== id));
+                // Refresh commitments even when only previously-disabled routines were detached.
+                void ailoraApi
+                  .listRoutines()
+                  .then((r) => setRoutines(r.routines))
+                  .catch(() => undefined);
+                if (res.paused_routine_ids && res.paused_routine_ids.length > 0) {
+                  showTransientNote(
+                    locale === 'en-US'
+                      ? 'Deleted the goal and paused its linked routines.'
+                      : '已删除关注，并把它名下的约定一并暂停了。',
+                  );
+                }
+              }}
+              onCreateRoutine={async (input) => {
+                const created = await ailoraApi.createRoutine(input);
+                setRoutines((prev) => [created, ...prev]);
+              }}
+              onInspectRoutine={handleInspectRoutine}
+              onInspectRun={handleInspectRun}
+            />
+          </SurfaceBoundary>
         ) : null}
 
         {workspaceView === 'collection' ? (
-          <CollectionWorkspace
-            copy={copy}
-            locale={locale}
-            timezone={userState.timezone}
-            resolvedTheme={resolvedTheme}
-            docked={isSplit}
-            allowDockSplit={isDesktopViewport}
-            boards={boards}
-            libraryItems={libraryItems}
-            trash={libraryTrash}
-            selectedBoardId={activeBoardId}
-            selectedItemId={selectedLibraryItemId}
-            onSelectBoard={setActiveBoardId}
-            onSelectItem={setSelectedLibraryItemId}
-            onToggleDock={() => runCalmViewTransition(() => setSplitDocked((v) => !v))}
-            onCiteToChat={handleCiteToChat}
-            onEditAppInChat={(title) =>
-              seedComposerIdempotent(
-                `${copy.editAppInChatPrefix}${title}${locale === 'en-US' ? '": ' : '」修改一下：'}`,
-              )
-            }
-            onUploadFile={handleUploadFile}
-            onLoadTrash={async () => {
-              const tr = await ailoraApi.listLibraryTrash();
-              setLibraryTrash(tr);
-            }}
-            onRestoreLibraryItem={async (id) => {
-              const restored = await ailoraApi.restoreLibraryItem(id);
-              setLibraryItems((prev) => [restored, ...prev.filter((x) => x.id !== restored.id)]);
-              const [tr, br] = await Promise.all([
-                ailoraApi.listLibraryTrash(),
-                ailoraApi.listBoards(),
-              ]);
-              setLibraryTrash(tr);
-              setBoards(br.items);
-              showTransientNote(copy.collectionTrashRestored);
-            }}
-            onRestoreBoard={async (id) => {
-              const restored = await ailoraApi.restoreBoard(id);
-              setBoards((prev) => [restored, ...prev.filter((b) => b.id !== restored.id)]);
-              const [tr, lib] = await Promise.all([
-                ailoraApi.listLibraryTrash(),
-                ailoraApi.listLibrary(),
-              ]);
-              setLibraryTrash(tr);
-              setLibraryItems(lib.items);
-              showTransientNote(copy.collectionTrashRestored);
-            }}
-            onPermanentDeleteLibraryItem={async (id) => {
-              await ailoraApi.deleteLibraryItem(id, { permanent: true });
-              const tr = await ailoraApi.listLibraryTrash();
-              setLibraryTrash(tr);
-            }}
-            onPermanentDeleteBoard={async (id) => {
-              await ailoraApi.deleteBoard(id, { permanent: true });
-              const tr = await ailoraApi.listLibraryTrash();
-              setLibraryTrash(tr);
-            }}
-            onEmptyTrash={async () => {
-              await ailoraApi.emptyLibraryTrash();
-              const tr = await ailoraApi.listLibraryTrash();
-              setLibraryTrash(tr);
-            }}
-            onUpdateLibraryItem={async (id, input) => {
-              const updated = await ailoraApi.updateLibraryItem(id, input);
-              setLibraryItems((prev) => prev.map((x) => (x.id === id ? updated : x)));
-            }}
-            onDeleteLibraryItem={async (id) => {
-              await ailoraApi.deleteLibraryItem(id);
-              const removedBoardIds = new Set(
-                boards.filter((b) => b.entry_library_item_id === id).map((b) => b.id),
-              );
-              setLibraryItems((prev) => prev.filter((x) => x.id !== id));
-              if (removedBoardIds.size > 0) {
-                setBoards((prev) => prev.filter((b) => !removedBoardIds.has(b.id)));
-                if (activeBoardId && removedBoardIds.has(activeBoardId)) setActiveBoardId(null);
+          <SurfaceBoundary
+            loadingLabel={copy.surfaceLoadingLabel}
+            errorLabel={copy.surfaceLoadFailed}
+            reloadLabel={copy.surfaceReloadBtn}
+          >
+            <CollectionWorkspace
+              copy={copy}
+              locale={locale}
+              timezone={userState.timezone}
+              resolvedTheme={resolvedTheme}
+              docked={isSplit}
+              allowDockSplit={isDesktopViewport}
+              boards={boards}
+              libraryItems={libraryItems}
+              trash={libraryTrash}
+              selectedBoardId={activeBoardId}
+              selectedItemId={selectedLibraryItemId}
+              onSelectBoard={setActiveBoardId}
+              onSelectItem={setSelectedLibraryItemId}
+              onToggleDock={() => runCalmViewTransition(() => setSplitDocked((v) => !v))}
+              onCiteToChat={handleCiteToChat}
+              onEditAppInChat={(title) =>
+                seedComposerIdempotent(
+                  `${copy.editAppInChatPrefix}${title}${locale === 'en-US' ? '": ' : '」修改一下：'}`,
+                )
               }
-              if (selectedLibraryItemId === id) setSelectedLibraryItemId(null);
-              void ailoraApi
-                .listLibraryTrash()
-                .then((tr) => setLibraryTrash(tr))
-                .catch(() => undefined);
-              showTransientNote(copy.collectionMovedToTrash, {
-                label: copy.collectionUndoBtn,
-                onAction: () => {
-                  void ailoraApi
-                    .restoreLibraryItem(id)
-                    .then(async (restored) => {
-                      setLibraryItems((prev) => [
-                        restored,
-                        ...prev.filter((x) => x.id !== restored.id),
-                      ]);
-                      const [tr, br] = await Promise.all([
-                        ailoraApi.listLibraryTrash(),
-                        ailoraApi.listBoards(),
-                      ]);
-                      setLibraryTrash(tr);
-                      setBoards(br.items);
-                      showTransientNote(copy.collectionTrashRestored);
-                    })
-                    .catch(() => undefined);
-                },
-              });
-            }}
-            onPatchBoard={async (id, input) => {
-              const updated = await ailoraApi.patchBoard(id, input);
-              setBoards((prev) => prev.map((b) => (b.id === id ? updated : b)));
-              if (input.title && updated.entry_library_item_id) {
-                setLibraryItems((prev) =>
-                  prev.map((x) =>
-                    x.id === updated.entry_library_item_id ? { ...x, title: updated.title } : x,
-                  ),
+              onUploadFile={handleUploadFile}
+              onLoadTrash={async () => {
+                const tr = await ailoraApi.listLibraryTrash();
+                setLibraryTrash(tr);
+              }}
+              onRestoreLibraryItem={async (id) => {
+                const restored = await ailoraApi.restoreLibraryItem(id);
+                setLibraryItems((prev) => [restored, ...prev.filter((x) => x.id !== restored.id)]);
+                const [tr, br] = await Promise.all([
+                  ailoraApi.listLibraryTrash(),
+                  ailoraApi.listBoards(),
+                ]);
+                setLibraryTrash(tr);
+                setBoards(br.items);
+                showTransientNote(copy.collectionTrashRestored);
+              }}
+              onRestoreBoard={async (id) => {
+                const restored = await ailoraApi.restoreBoard(id);
+                setBoards((prev) => [restored, ...prev.filter((b) => b.id !== restored.id)]);
+                const [tr, lib] = await Promise.all([
+                  ailoraApi.listLibraryTrash(),
+                  ailoraApi.listLibrary(),
+                ]);
+                setLibraryTrash(tr);
+                setLibraryItems(lib.items);
+                showTransientNote(copy.collectionTrashRestored);
+              }}
+              onPermanentDeleteLibraryItem={async (id) => {
+                await ailoraApi.deleteLibraryItem(id, { permanent: true });
+                const tr = await ailoraApi.listLibraryTrash();
+                setLibraryTrash(tr);
+              }}
+              onPermanentDeleteBoard={async (id) => {
+                await ailoraApi.deleteBoard(id, { permanent: true });
+                const tr = await ailoraApi.listLibraryTrash();
+                setLibraryTrash(tr);
+              }}
+              onEmptyTrash={async () => {
+                await ailoraApi.emptyLibraryTrash();
+                const tr = await ailoraApi.listLibraryTrash();
+                setLibraryTrash(tr);
+              }}
+              onUpdateLibraryItem={async (id, input) => {
+                const updated = await ailoraApi.updateLibraryItem(id, input);
+                setLibraryItems((prev) => prev.map((x) => (x.id === id ? updated : x)));
+              }}
+              onDeleteLibraryItem={async (id) => {
+                await ailoraApi.deleteLibraryItem(id);
+                const removedBoardIds = new Set(
+                  boards.filter((b) => b.entry_library_item_id === id).map((b) => b.id),
                 );
-              }
-            }}
-            onReorderBoards={async (orderedIds) => {
-              const res = await ailoraApi.reorderBoards(orderedIds);
-              setBoards(res.items);
-            }}
-            onDeleteBoard={async (id) => {
-              const target = boards.find((b) => b.id === id);
-              const res = await ailoraApi.deleteBoard(id);
-              const removedLibIds = new Set<string>(res.deleted_library_item_ids ?? []);
-              if (res.deleted_library_item_id) removedLibIds.add(res.deleted_library_item_id);
-              if (target?.entry_library_item_id) removedLibIds.add(target.entry_library_item_id);
-              setBoards((prev) => prev.filter((b) => b.id !== id));
-              if (removedLibIds.size > 0) {
-                setLibraryItems((prev) => prev.filter((x) => !removedLibIds.has(x.id)));
-                if (selectedLibraryItemId && removedLibIds.has(selectedLibraryItemId)) {
+                setLibraryItems((prev) => prev.filter((x) => x.id !== id));
+                if (removedBoardIds.size > 0) {
+                  setBoards((prev) => prev.filter((b) => !removedBoardIds.has(b.id)));
+                  if (activeBoardId && removedBoardIds.has(activeBoardId)) setActiveBoardId(null);
+                }
+                if (selectedLibraryItemId === id) setSelectedLibraryItemId(null);
+                void ailoraApi
+                  .listLibraryTrash()
+                  .then((tr) => setLibraryTrash(tr))
+                  .catch(() => undefined);
+                showTransientNote(copy.collectionMovedToTrash, {
+                  label: copy.collectionUndoBtn,
+                  onAction: () => {
+                    void ailoraApi
+                      .restoreLibraryItem(id)
+                      .then(async (restored) => {
+                        setLibraryItems((prev) => [
+                          restored,
+                          ...prev.filter((x) => x.id !== restored.id),
+                        ]);
+                        const [tr, br] = await Promise.all([
+                          ailoraApi.listLibraryTrash(),
+                          ailoraApi.listBoards(),
+                        ]);
+                        setLibraryTrash(tr);
+                        setBoards(br.items);
+                        showTransientNote(copy.collectionTrashRestored);
+                      })
+                      .catch(() => undefined);
+                  },
+                });
+              }}
+              onPatchBoard={async (id, input) => {
+                const updated = await ailoraApi.patchBoard(id, input);
+                setBoards((prev) => prev.map((b) => (b.id === id ? updated : b)));
+                if (input.title && updated.entry_library_item_id) {
+                  setLibraryItems((prev) =>
+                    prev.map((x) =>
+                      x.id === updated.entry_library_item_id ? { ...x, title: updated.title } : x,
+                    ),
+                  );
+                }
+              }}
+              onReorderBoards={async (orderedIds) => {
+                const res = await ailoraApi.reorderBoards(orderedIds);
+                setBoards(res.items);
+              }}
+              onDeleteBoard={async (id) => {
+                const target = boards.find((b) => b.id === id);
+                const res = await ailoraApi.deleteBoard(id);
+                const removedLibIds = new Set<string>(res.deleted_library_item_ids ?? []);
+                if (res.deleted_library_item_id) removedLibIds.add(res.deleted_library_item_id);
+                if (target?.entry_library_item_id) removedLibIds.add(target.entry_library_item_id);
+                setBoards((prev) => prev.filter((b) => b.id !== id));
+                if (removedLibIds.size > 0) {
+                  setLibraryItems((prev) => prev.filter((x) => !removedLibIds.has(x.id)));
+                  if (selectedLibraryItemId && removedLibIds.has(selectedLibraryItemId)) {
+                    setSelectedLibraryItemId(null);
+                  }
+                }
+                if (activeBoardId === id) setActiveBoardId(null);
+                void ailoraApi
+                  .listLibraryTrash()
+                  .then((tr) => setLibraryTrash(tr))
+                  .catch(() => undefined);
+                showTransientNote(copy.collectionMovedToTrash, {
+                  label: copy.collectionUndoBtn,
+                  onAction: () => {
+                    void ailoraApi
+                      .restoreBoard(id)
+                      .then(async (restored) => {
+                        setBoards((prev) => [
+                          restored,
+                          ...prev.filter((b) => b.id !== restored.id),
+                        ]);
+                        const [tr, lib] = await Promise.all([
+                          ailoraApi.listLibraryTrash(),
+                          ailoraApi.listLibrary(),
+                        ]);
+                        setLibraryTrash(tr);
+                        setLibraryItems(lib.items);
+                        showTransientNote(copy.collectionTrashRestored);
+                      })
+                      .catch(() => undefined);
+                  },
+                });
+              }}
+              onPromoteLibraryToBoard={async (itemId) => {
+                const board = await ailoraApi.promoteLibraryItemToBoard(itemId);
+                setBoards((prev) => {
+                  const exists = prev.some((b) => b.id === board.id);
+                  return exists
+                    ? prev.map((b) => (b.id === board.id ? board : b))
+                    : [board, ...prev];
+                });
+                setSelectedLibraryItemId(null);
+                setActiveBoardId(board.id);
+              }}
+              filesTreeRequest={filesTreeRequest}
+              onBulkTrash={async ({ boardIds, libraryItemIds }) => {
+                const res = await ailoraApi.bulkLibrary({
+                  action: 'trash',
+                  board_ids: [...boardIds],
+                  library_item_ids: [...libraryItemIds],
+                });
+                const [br, lib, tr] = await Promise.all([
+                  ailoraApi.listBoards(),
+                  ailoraApi.listLibrary(),
+                  ailoraApi.listLibraryTrash(),
+                ]);
+                setBoards(br.items);
+                setLibraryItems(lib.items);
+                setLibraryTrash(tr);
+                if (activeBoardId && boardIds.includes(activeBoardId)) setActiveBoardId(null);
+                if (selectedLibraryItemId && libraryItemIds.includes(selectedLibraryItemId)) {
                   setSelectedLibraryItemId(null);
                 }
-              }
-              if (activeBoardId === id) setActiveBoardId(null);
-              void ailoraApi
-                .listLibraryTrash()
-                .then((tr) => setLibraryTrash(tr))
-                .catch(() => undefined);
-              showTransientNote(copy.collectionMovedToTrash, {
-                label: copy.collectionUndoBtn,
-                onAction: () => {
-                  void ailoraApi
-                    .restoreBoard(id)
-                    .then(async (restored) => {
-                      setBoards((prev) => [restored, ...prev.filter((b) => b.id !== restored.id)]);
-                      const [tr, lib] = await Promise.all([
-                        ailoraApi.listLibraryTrash(),
-                        ailoraApi.listLibrary(),
-                      ]);
-                      setLibraryTrash(tr);
-                      setLibraryItems(lib.items);
-                      showTransientNote(copy.collectionTrashRestored);
-                    })
-                    .catch(() => undefined);
-                },
-              });
-            }}
-            onPromoteLibraryToBoard={async (itemId) => {
-              const board = await ailoraApi.promoteLibraryItemToBoard(itemId);
-              setBoards((prev) => {
-                const exists = prev.some((b) => b.id === board.id);
-                return exists ? prev.map((b) => (b.id === board.id ? board : b)) : [board, ...prev];
-              });
-              setSelectedLibraryItemId(null);
-              setActiveBoardId(board.id);
-            }}
-            filesTreeRequest={filesTreeRequest}
-            onBulkTrash={async ({ boardIds, libraryItemIds }) => {
-              const res = await ailoraApi.bulkLibrary({
-                action: 'trash',
-                board_ids: [...boardIds],
-                library_item_ids: [...libraryItemIds],
-              });
-              const [br, lib, tr] = await Promise.all([
-                ailoraApi.listBoards(),
-                ailoraApi.listLibrary(),
-                ailoraApi.listLibraryTrash(),
-              ]);
-              setBoards(br.items);
-              setLibraryItems(lib.items);
-              setLibraryTrash(tr);
-              if (activeBoardId && boardIds.includes(activeBoardId)) setActiveBoardId(null);
-              if (selectedLibraryItemId && libraryItemIds.includes(selectedLibraryItemId)) {
-                setSelectedLibraryItemId(null);
-              }
-              const suffix =
-                res.failed > 0
-                  ? locale === 'en-US'
-                    ? ` (${res.failed} failed)`
-                    : `（${res.failed} 项未完成）`
-                  : '';
-              showTransientNote(`${copy.collectionBulkTrashDone}${suffix}`);
-            }}
-            onBulkRestore={async ({ boardIds, libraryItemIds }) => {
-              const res = await ailoraApi.bulkLibrary({
-                action: 'restore',
-                board_ids: [...boardIds],
-                library_item_ids: [...libraryItemIds],
-              });
-              const [br, lib, tr] = await Promise.all([
-                ailoraApi.listBoards(),
-                ailoraApi.listLibrary(),
-                ailoraApi.listLibraryTrash(),
-              ]);
-              setBoards(br.items);
-              setLibraryItems(lib.items);
-              setLibraryTrash(tr);
-              const suffix =
-                res.failed > 0
-                  ? locale === 'en-US'
-                    ? ` (${res.failed} failed)`
-                    : `（${res.failed} 项未完成）`
-                  : '';
-              showTransientNote(`${copy.collectionBulkRestoreDone}${suffix}`);
-            }}
-            onBulkPermanentDelete={async ({ boardIds, libraryItemIds }) => {
-              const res = await ailoraApi.bulkLibrary({
-                action: 'permanent_delete',
-                board_ids: [...boardIds],
-                library_item_ids: [...libraryItemIds],
-              });
-              const [br, lib, tr] = await Promise.all([
-                ailoraApi.listBoards(),
-                ailoraApi.listLibrary(),
-                ailoraApi.listLibraryTrash(),
-              ]);
-              setBoards(br.items);
-              setLibraryItems(lib.items);
-              setLibraryTrash(tr);
-              if (activeBoardId && boardIds.includes(activeBoardId)) setActiveBoardId(null);
-              if (selectedLibraryItemId && libraryItemIds.includes(selectedLibraryItemId)) {
-                setSelectedLibraryItemId(null);
-              }
-              const suffix =
-                res.failed > 0
-                  ? locale === 'en-US'
-                    ? ` (${res.failed} failed)`
-                    : `（${res.failed} 项未完成）`
-                  : '';
-              showTransientNote(`${copy.collectionBulkDeleteDone}${suffix}`);
-            }}
-          />
+                const suffix =
+                  res.failed > 0
+                    ? locale === 'en-US'
+                      ? ` (${res.failed} failed)`
+                      : `（${res.failed} 项未完成）`
+                    : '';
+                showTransientNote(`${copy.collectionBulkTrashDone}${suffix}`);
+              }}
+              onBulkRestore={async ({ boardIds, libraryItemIds }) => {
+                const res = await ailoraApi.bulkLibrary({
+                  action: 'restore',
+                  board_ids: [...boardIds],
+                  library_item_ids: [...libraryItemIds],
+                });
+                const [br, lib, tr] = await Promise.all([
+                  ailoraApi.listBoards(),
+                  ailoraApi.listLibrary(),
+                  ailoraApi.listLibraryTrash(),
+                ]);
+                setBoards(br.items);
+                setLibraryItems(lib.items);
+                setLibraryTrash(tr);
+                const suffix =
+                  res.failed > 0
+                    ? locale === 'en-US'
+                      ? ` (${res.failed} failed)`
+                      : `（${res.failed} 项未完成）`
+                    : '';
+                showTransientNote(`${copy.collectionBulkRestoreDone}${suffix}`);
+              }}
+              onBulkPermanentDelete={async ({ boardIds, libraryItemIds }) => {
+                const res = await ailoraApi.bulkLibrary({
+                  action: 'permanent_delete',
+                  board_ids: [...boardIds],
+                  library_item_ids: [...libraryItemIds],
+                });
+                const [br, lib, tr] = await Promise.all([
+                  ailoraApi.listBoards(),
+                  ailoraApi.listLibrary(),
+                  ailoraApi.listLibraryTrash(),
+                ]);
+                setBoards(br.items);
+                setLibraryItems(lib.items);
+                setLibraryTrash(tr);
+                if (activeBoardId && boardIds.includes(activeBoardId)) setActiveBoardId(null);
+                if (selectedLibraryItemId && libraryItemIds.includes(selectedLibraryItemId)) {
+                  setSelectedLibraryItemId(null);
+                }
+                const suffix =
+                  res.failed > 0
+                    ? locale === 'en-US'
+                      ? ` (${res.failed} failed)`
+                      : `（${res.failed} 项未完成）`
+                    : '';
+                showTransientNote(`${copy.collectionBulkDeleteDone}${suffix}`);
+              }}
+            />
+          </SurfaceBoundary>
         ) : null}
       </div>
 
       {/* Editorial 4-Document Reader & Editor (自述 / 心性 / 关于你 / 记忆) */}
-      <EditorialDocView
-        open={openDocKey !== null}
-        docKey={openDocKey}
-        doc={openDocRecord}
-        copy={copy}
-        onClose={() => setOpenDocKey(null)}
-        onSave={async (docKey, contentMd) => {
-          const res = await ailoraApi.updateIdentityDoc(docKey, contentMd);
-          setIdentityDocs((prev) => {
-            const exists = prev.some((d) => d.doc_key === docKey);
-            return exists
-              ? prev.map((d) => (d.doc_key === docKey ? res.doc : d))
-              : [...prev, res.doc];
-          });
-        }}
-        onUndo={async (docKey) => {
-          const res = await ailoraApi.undoIdentityDoc(docKey);
-          if (res.doc) {
-            setIdentityDocs((prev) => prev.map((d) => (d.doc_key === docKey ? res.doc! : d)));
-          }
-        }}
-      />
+      {openDocKey !== null ? (
+        <SurfaceBoundary
+          loadingLabel={copy.surfaceLoadingLabel}
+          errorLabel={copy.surfaceLoadFailed}
+          reloadLabel={copy.surfaceReloadBtn}
+          overlay
+        >
+          <EditorialDocView
+            open
+            docKey={openDocKey}
+            doc={openDocRecord}
+            copy={copy}
+            onClose={() => setOpenDocKey(null)}
+            onSave={async (docKey, contentMd) => {
+              const res = await ailoraApi.updateIdentityDoc(docKey, contentMd);
+              setIdentityDocs((prev) => {
+                const exists = prev.some((d) => d.doc_key === docKey);
+                return exists
+                  ? prev.map((d) => (d.doc_key === docKey ? res.doc : d))
+                  : [...prev, res.doc];
+              });
+            }}
+            onUndo={async (docKey) => {
+              const res = await ailoraApi.undoIdentityDoc(docKey);
+              if (res.doc) {
+                setIdentityDocs((prev) => prev.map((d) => (d.doc_key === docKey ? res.doc! : d)));
+              }
+            }}
+          />
+        </SurfaceBoundary>
+      ) : null}
 
       {/* Search Modal */}
-      <SearchDialog
-        open={searchOpen}
-        copy={copy}
-        onClose={() => setSearchOpen(false)}
-        onRunSearch={(q) => ailoraApi.search(q)}
-        onSelectThread={handleSelectThread}
-        onSelectLibraryItem={(itemId) => {
-          setActiveBoardId(null);
-          setSelectedLibraryItemId(itemId);
-          runCalmViewTransition(() => setWorkspaceView('collection'));
-        }}
-        onSelectBoard={(boardId) => {
-          setSelectedLibraryItemId(null);
-          setActiveBoardId(boardId);
-          runCalmViewTransition(() => setWorkspaceView('collection'));
-        }}
-        onSelectGoal={(goalId) => {
-          setActiveBoardId(null);
-          setSelectedLibraryItemId(null);
-          setWatchFocusRequest((prev) => ({
-            goalId,
-            nonce: (prev?.nonce ?? 0) + 1,
-          }));
-          runCalmViewTransition(() => setWorkspaceView('watch'));
-        }}
-        onSelectFile={(path) => openCollectionFile(path)}
-      />
+      {searchOpen ? (
+        <SurfaceBoundary
+          loadingLabel={copy.surfaceLoadingLabel}
+          errorLabel={copy.surfaceLoadFailed}
+          reloadLabel={copy.surfaceReloadBtn}
+          overlay
+        >
+          <SearchDialog
+            open
+            copy={copy}
+            locale={locale}
+            onClose={() => setSearchOpen(false)}
+            onRunSearch={(q) => ailoraApi.search(q)}
+            onSelectThread={handleSelectThread}
+            onSelectLibraryItem={(itemId) => {
+              setActiveBoardId(null);
+              setSelectedLibraryItemId(itemId);
+              runCalmViewTransition(() => setWorkspaceView('collection'));
+            }}
+            onSelectBoard={(boardId) => {
+              setSelectedLibraryItemId(null);
+              setActiveBoardId(boardId);
+              runCalmViewTransition(() => setWorkspaceView('collection'));
+            }}
+            onSelectGoal={(goalId) => {
+              setActiveBoardId(null);
+              setSelectedLibraryItemId(null);
+              setWatchFocusRequest((prev) => ({
+                goalId,
+                nonce: (prev?.nonce ?? 0) + 1,
+              }));
+              runCalmViewTransition(() => setWorkspaceView('watch'));
+            }}
+            onSelectFile={(path) => openCollectionFile(path)}
+          />
+        </SurfaceBoundary>
+      ) : null}
 
       {/* Quiet Settings Modal */}
       {settingsOpen ? (
-        <Suspense fallback={null}>
+        <SurfaceBoundary
+          loadingLabel={copy.surfaceLoadingLabel}
+          errorLabel={copy.surfaceLoadFailed}
+          reloadLabel={copy.surfaceReloadBtn}
+          overlay
+        >
           <SettingsDialog
             open={settingsOpen}
             copy={copy}
@@ -3157,10 +3319,10 @@ export function App() {
               setStagedRefs([]);
               setStagedAttachments([]);
               setUsageBreakdown(null);
-              setInspectRunDetail(null);
+              closeInspectRun();
+              closeInspectRoutine();
               setInspectRequestDetail(null);
               setInspectRequestLoading(false);
-              setInspectRoutineDetail(null);
               setInspectBrowserSession(null);
               setBrowserSessions([]);
               setActiveBoardId(null);
@@ -3173,141 +3335,184 @@ export function App() {
               await hydrateDeskData('thread_main');
             }}
           />
-        </Suspense>
+        </SurfaceBoundary>
       ) : null}
 
       {/* Footprint Floating Detail Modal */}
-      <FootprintDetailDialog
-        open={inspectRunDetail !== null}
-        detail={inspectRunDetail}
-        displayName={displayName}
-        copy={copy}
-        locale={locale}
-        timezone={userState.timezone}
-        onClose={() => setInspectRunDetail(null)}
-        onStopRun={(runId) => {
-          void ailoraApi.stopRun(runId).then(() => {
-            void ailoraApi.getRunDetails(runId).then((d) => setInspectRunDetail(d));
-            void ailoraApi.listRuns().then((r) => setRuns(r.items));
-          });
-        }}
-        onOpenLibraryItem={(libraryItemId) => {
-          setInspectRunDetail(null);
-          setActiveBoardId(null);
-          setSelectedLibraryItemId(libraryItemId);
-          runCalmViewTransition(() => setWorkspaceView('collection'));
-        }}
-        onOpenBoard={(boardId) => {
-          setInspectRunDetail(null);
-          setSelectedLibraryItemId(null);
-          setActiveBoardId(boardId);
-          runCalmViewTransition(() => setWorkspaceView('collection'));
-        }}
-      />
+      {inspectRunDetail !== null || inspectRunLoading || inspectRunError !== null ? (
+        <SurfaceBoundary
+          loadingLabel={copy.surfaceLoadingLabel}
+          errorLabel={copy.surfaceLoadFailed}
+          reloadLabel={copy.surfaceReloadBtn}
+          overlay
+        >
+          <FootprintDetailDialog
+            open
+            detail={inspectRunDetail}
+            loading={inspectRunLoading}
+            error={inspectRunError}
+            onRetry={retryInspectRun}
+            displayName={displayName}
+            copy={copy}
+            locale={locale}
+            timezone={userState.timezone}
+            onClose={closeInspectRun}
+            onStopRun={(runId) => {
+              void ailoraApi
+                .stopRun(runId)
+                .then(async () => {
+                  const [detail, list] = await Promise.all([
+                    ailoraApi.getRunDetails(runId),
+                    ailoraApi.listRuns(),
+                  ]);
+                  setInspectRunDetail(detail);
+                  setRuns(list.items);
+                })
+                .catch(() => showTransientNote(copy.collectionActionFailed));
+            }}
+            onOpenLibraryItem={(libraryItemId) => {
+              closeInspectRun();
+              setActiveBoardId(null);
+              setSelectedLibraryItemId(libraryItemId);
+              runCalmViewTransition(() => setWorkspaceView('collection'));
+            }}
+            onOpenBoard={(boardId) => {
+              closeInspectRun();
+              setSelectedLibraryItemId(null);
+              setActiveBoardId(boardId);
+              runCalmViewTransition(() => setWorkspaceView('collection'));
+            }}
+          />
+        </SurfaceBoundary>
+      ) : null}
 
       {/* Request Ledger Detail Floating Modal */}
-      <RequestDetailDialog
-        open={inspectRequestDetail !== null || inspectRequestLoading}
-        detail={inspectRequestDetail}
-        loading={inspectRequestLoading}
-        locale={locale}
-        timezone={userState.timezone}
-        copy={copy}
-        onClose={() => {
-          setInspectRequestDetail(null);
-          setInspectRequestLoading(false);
-        }}
-        onJumpToThread={handleJumpToRequestMessage}
-        onOpenRun={(runId) => {
-          setInspectRequestDetail(null);
-          setInspectRequestLoading(false);
-          void ailoraApi
-            .getRunDetails(runId)
-            .then((detail) => setInspectRunDetail(detail))
-            .catch(() => undefined);
-        }}
-        onDecideProposal={async (proposalId, decision) => {
-          await ailoraApi.decidePersonalityProposal(proposalId, decision);
-          const [detailRes, reqRes, docsRes] = await Promise.all([
-            ailoraApi.getRequestDetail(proposalId).catch(() => null),
-            ailoraApi.listRequests().catch(() => null),
-            ailoraApi.listIdentityDocs().catch(() => null),
-          ]);
-          if (detailRes) setInspectRequestDetail(detailRes);
-          if (reqRes) setRequests(reqRes.items);
-          if (docsRes) setIdentityDocs(docsRes.items);
-          await loadMessagesForThread(activeThreadIdRef.current, { clearStreamOnSettled: true });
-        }}
-      />
+      {inspectRequestDetail !== null || inspectRequestLoading ? (
+        <SurfaceBoundary
+          loadingLabel={copy.surfaceLoadingLabel}
+          errorLabel={copy.surfaceLoadFailed}
+          reloadLabel={copy.surfaceReloadBtn}
+          overlay
+        >
+          <RequestDetailDialog
+            open
+            detail={inspectRequestDetail}
+            loading={inspectRequestLoading}
+            locale={locale}
+            timezone={userState.timezone}
+            copy={copy}
+            onClose={() => {
+              setInspectRequestDetail(null);
+              setInspectRequestLoading(false);
+            }}
+            onJumpToThread={handleJumpToRequestMessage}
+            onOpenRun={(runId) => {
+              setInspectRequestDetail(null);
+              setInspectRequestLoading(false);
+              handleInspectRun(runId);
+            }}
+            onDecideProposal={async (proposalId, decision) => {
+              await ailoraApi.decidePersonalityProposal(proposalId, decision);
+              const [detailRes, reqRes, docsRes] = await Promise.all([
+                ailoraApi.getRequestDetail(proposalId).catch(() => null),
+                ailoraApi.listRequests().catch(() => null),
+                ailoraApi.listIdentityDocs().catch(() => null),
+              ]);
+              if (detailRes) setInspectRequestDetail(detailRes);
+              if (reqRes) setRequests(reqRes.items);
+              if (docsRes) setIdentityDocs(docsRes.items);
+              await loadMessagesForThread(activeThreadIdRef.current, {
+                clearStreamOnSettled: true,
+              });
+            }}
+          />
+        </SurfaceBoundary>
+      ) : null}
 
       {/* Browser Session Detail Floating Modal */}
-      <BrowserSessionDialog
-        session={inspectBrowserSession}
-        copy={copy}
-        busy={browserSessionBusy}
-        onClose={() => setInspectBrowserSession(null)}
-        onAction={(sessionId, action) => {
-          void handleBrowserSessionAction(sessionId, action);
-        }}
-      />
+      {inspectBrowserSession !== null ? (
+        <SurfaceBoundary
+          loadingLabel={copy.surfaceLoadingLabel}
+          errorLabel={copy.surfaceLoadFailed}
+          reloadLabel={copy.surfaceReloadBtn}
+          overlay
+        >
+          <BrowserSessionDialog
+            session={inspectBrowserSession}
+            copy={copy}
+            busy={browserSessionBusy}
+            onClose={() => setInspectBrowserSession(null)}
+            onAction={(sessionId, action) => {
+              void handleBrowserSessionAction(sessionId, action);
+            }}
+          />
+        </SurfaceBoundary>
+      ) : null}
 
       {/* Commitment Detail Floating Modal */}
-      <CommitmentDetailDialog
-        open={inspectRoutineDetail !== null}
-        detail={inspectRoutineDetail}
-        copy={copy}
-        locale={locale}
-        timezone={userState.timezone}
-        onClose={() => setInspectRoutineDetail(null)}
-        onToggleEnabled={async (routineId, enabled) => {
-          await ailoraApi.updateRoutine(routineId, { enabled });
-          const [detail, list] = await Promise.all([
-            ailoraApi.getRoutineDetail(routineId),
-            ailoraApi.listRoutines(),
-          ]);
-          setInspectRoutineDetail(detail);
-          setRoutines(list.routines);
-        }}
-        onChangePermission={async (routineId, permissionMode) => {
-          await ailoraApi.updateRoutine(routineId, { permission_mode: permissionMode });
-          const [detail, list] = await Promise.all([
-            ailoraApi.getRoutineDetail(routineId),
-            ailoraApi.listRoutines(),
-          ]);
-          setInspectRoutineDetail(detail);
-          setRoutines(list.routines);
-        }}
-        onEditInChat={(seed) => {
-          seedComposerIdempotent(seed);
-        }}
-        onTriggerNow={async (routineId) => {
-          await ailoraApi.triggerRoutine(routineId);
-          const [detail, routineRes, runsRes] = await Promise.all([
-            ailoraApi.getRoutineDetail(routineId),
-            ailoraApi.listRoutines(),
-            ailoraApi.listRuns(),
-          ]);
-          setInspectRoutineDetail(detail);
-          setRoutines(routineRes.routines);
-          setRuns(runsRes.items);
-        }}
-        onDelete={async (routineId) => {
-          await ailoraApi.deleteRoutine(routineId);
-          setInspectRoutineDetail(null);
-          const [routineRes, goalsRes] = await Promise.all([
-            ailoraApi.listRoutines(),
-            ailoraApi.listGoals(),
-          ]);
-          setRoutines(routineRes.routines);
-          setGoals(goalsRes.items);
-        }}
-        onInspectRun={(runId) => {
-          void ailoraApi
-            .getRunDetails(runId)
-            .then((detail) => setInspectRunDetail(detail))
-            .catch(() => undefined);
-        }}
-      />
+      {inspectRoutineDetail !== null || inspectRoutineLoading || inspectRoutineError !== null ? (
+        <SurfaceBoundary
+          loadingLabel={copy.surfaceLoadingLabel}
+          errorLabel={copy.surfaceLoadFailed}
+          reloadLabel={copy.surfaceReloadBtn}
+          overlay
+        >
+          <CommitmentDetailDialog
+            open
+            detail={inspectRoutineDetail}
+            loading={inspectRoutineLoading}
+            error={inspectRoutineError}
+            onRetry={retryInspectRoutine}
+            copy={copy}
+            locale={locale}
+            timezone={userState.timezone}
+            onClose={closeInspectRoutine}
+            onToggleEnabled={async (routineId, enabled) => {
+              await ailoraApi.updateRoutine(routineId, { enabled });
+              const [detail, list] = await Promise.all([
+                ailoraApi.getRoutineDetail(routineId),
+                ailoraApi.listRoutines(),
+              ]);
+              setInspectRoutineDetail(detail);
+              setRoutines(list.routines);
+            }}
+            onChangePermission={async (routineId, permissionMode) => {
+              await ailoraApi.updateRoutine(routineId, { permission_mode: permissionMode });
+              const [detail, list] = await Promise.all([
+                ailoraApi.getRoutineDetail(routineId),
+                ailoraApi.listRoutines(),
+              ]);
+              setInspectRoutineDetail(detail);
+              setRoutines(list.routines);
+            }}
+            onEditInChat={(seed) => {
+              seedComposerIdempotent(seed);
+            }}
+            onTriggerNow={async (routineId) => {
+              await ailoraApi.triggerRoutine(routineId);
+              const [detail, routineRes, runsRes] = await Promise.all([
+                ailoraApi.getRoutineDetail(routineId),
+                ailoraApi.listRoutines(),
+                ailoraApi.listRuns(),
+              ]);
+              setInspectRoutineDetail(detail);
+              setRoutines(routineRes.routines);
+              setRuns(runsRes.items);
+            }}
+            onDelete={async (routineId) => {
+              await ailoraApi.deleteRoutine(routineId);
+              closeInspectRoutine();
+              const [routineRes, goalsRes] = await Promise.all([
+                ailoraApi.listRoutines(),
+                ailoraApi.listGoals(),
+              ]);
+              setRoutines(routineRes.routines);
+              setGoals(goalsRes.items);
+            }}
+            onInspectRun={handleInspectRun}
+          />
+        </SurfaceBoundary>
+      ) : null}
     </div>
   );
 }

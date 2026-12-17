@@ -27,7 +27,8 @@ All four themes obey WCAG AA (`>= 4.5:1` contrast) and are stored as canonical t
 
 - Selecting `system` resolves automatically to `cotton-paper` (light) or `midnight-study` (dark).
 - **View Transitions**: Theme switching wraps DOM attribute updates inside `document.startViewTransition(...)` ONLY when supported and `!matchMedia('(prefers-reduced-motion: reduce)').matches`; otherwise switches instantaneously.
-- **No Raw Colors**: Components consume semantic tokens (`bg`, `chatBg`, `panel`, `panelSubtle`, `meBubble`, `ink`, `muted`, `faint`, `line`, `accent`, `accentSoft`, `coral`, `coralDeep`, `coralSoft`, `success`, `danger`)—never hardcoded one-off hex codes.
+- **Single-Source Theme CSS**: `scripts/generate-theme-css.mjs` emits both `apps/web/src/styles/theme-tokens.generated.css` (`:root` default, `:root[data-theme='…']` overrides, and a `prefers-color-scheme: dark` fallback) and the synchronous `apps/web/public/theme-init.js` bootstrap (including a generated theme→surface map) from `theme.tokens.json`, so first paint sets the resolved theme, background, `color-scheme`, and `theme-color` without a light flash or hand-maintained duplicate hex values.
+- **No Raw Colors**: Components consume semantic tokens (`bg`, `chatBg`, `panel`, `panelSubtle`, `meBubble`, `ink`, `muted`, `faint`, `line`, `accent`, `accentSoft`, `coral`, `coralDeep`, `coralSoft`, `success`, `danger`)—never hardcoded one-off hex codes. All text-bearing tokens pass ≥4.5:1 on every surface via `auditThemeContrast`.
 
 ---
 
@@ -41,13 +42,18 @@ Runtime Web/Desktop/PWA bundles package fonts via `@fontsource-variable/*` (zero
 | `--font-sans` | `Inter Variable`, platform CJK sans fallbacks | Compact chrome, tabs, settings, tooltips, thumb buttons |
 | `--font-mono` | `JetBrains Mono Variable`, platform monospace, explicit CJK sans fallback | File paths, hashes, IDs, code blocks inside `文档` / `系统文件` (explicit CJK fallback prevents Windows SimSun fallback) |
 
+- **Markdown Typeset (`.ailora-md`)**: three local controls (`--md-size`, `--md-leading`, `--md-flow`) govern measure, leading, and vertical rhythm. Block spacing is expressed only through `* + * { margin-block-start }` (never `:first-child`/`:last-child`), so streaming appends never shift earlier blocks; `line-break: strict` and `word-break: normal` keep Chinese punctuation and mixed Latin/CJK lines stable while existing bubble DOM classes stay unchanged.
+
 ---
 
 ## 4. Motion, Hit Targets & Craft Rules
 
-- **GPU-Only Composited Motion**: Animate **strictly** `transform` and `opacity` (`150ms` micro, `300ms` transitions, `480ms` dual-wing drawer slides using `linear(...)` spring after `cubic-bezier` fallback). Never animate `width`, `height`, `top`, `left`, or `margin`.
-- **Reduced Motion**: Wrap all ambient animations (Living Portrait gentle breathing, waiting seal halo pulse) inside `@media (prefers-reduced-motion: no-preference)`.
-- **Touch & Click Comfort**: Interactive hit targets MUST be at least `44×44px` (`dimension.touchTargetMin`) with clear `:focus-visible` outlines and `aria-label` attributes.
+- **GPU-Only Composited Motion**: Animate **strictly** `transform` and `opacity` with the unified `duration` tokens (`100ms` micro, `160ms` fast, `240ms` base, `360ms` gentle, `480ms` panel dual-wing drawer slides using `linear(...)` spring after `cubic-bezier` fallback). Never animate `width`, `height`, `top`, `left`, `margin`, colors, borders, or shadows in transitions; state color changes apply instantly while only transform/opacity move. `scripts/audit-ui.mjs` fails on any visible non-GPU transition.
+- **Action Button Family**: Buttons use four semantic variants on `.ailora-btn` — `seal` for primary CTAs (send, approve, onboarding), `pine` for primary actions (save, add, create), `paper` for secondary actions, and `ghost` / `.icon-btn` for icon controls. Compact `.ailora-btn-sm` keeps a 44px vertical hit area via a non-overlapping pseudo-element extension.
+- **Single Icon Family & Signature Motion**: Icons come only from `@phosphor-icons/react` at optical sizes `16 / 18 / 20 / 24` (visible rendered icons never drop below 16px); decorative SVGs are `aria-hidden="true"` and icon-only buttons carry accessible labels. High-intent touchpoints (send, copy→check, bookmark, search, settings gear, create/close, trash, mic, refresh, lock/eye, sparkle) layer a selective one-shot `.ailora-sig` CSS motion recipe (spring overshoot, stamp, part twinkle) triggered only by hover/focus-visible/active or confirmed state — never auto-played.
+- **Reduced Motion**: Wrap all ambient animations (Living Portrait gentle breathing, waiting seal halo pulse) inside `@media (prefers-reduced-motion: no-preference)`; under `prefers-reduced-motion: reduce`, spinners stop (`motion-reduce:animate-none`), smooth scrolling becomes instant, and signature icon transforms/animations are disabled (verified by `audit-ui`).
+- **Media & Touch Comfort**: Interactive hit targets MUST be at least `44×44px` (`dimension.touchTargetMin`) with clear `:focus-visible` outlines and `aria-label` attributes. Below-the-fold images lazy-load with async decoding and intrinsic dimensions where known; videos use `preload="metadata"` except the visibility/reduced-motion-gated living portrait buffers.
+- **Primitives & Performance**: local `Empty`, `Field`, and `Spinner` primitives follow shadcn's `base-nova` slot structure with Phosphor icons and Ailora tokens (no second component library or icon family). Heavy workspaces, dialogs, onboarding, settings tabs, and `qrcode` are interaction-level lazy chunks with quiet `SurfaceFallback` status; the initial JS budget stays within `250KB` gzip and `scripts/audit-ui.mjs` gates it.
 - **Whisper-Seeded Guidance**: Prefer subtle, unobtrusive icons that prefill the composer (`"请把虚拟形象改成 "`, `"我要创建一个应用关于 "`) over instructional paragraphs or inline onboarding banners.
 
 ---

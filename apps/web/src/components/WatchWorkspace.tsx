@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   BookOpen,
   Briefcase,
@@ -6,7 +6,9 @@ import {
   Check,
   CheckCircle as CheckCircle2,
   CaretRight as ChevronRight,
+  CircleNotch as Loader2,
   Clock,
+  WarningCircle as AlertCircle,
   Heartbeat as HeartPulse,
   ListPlus,
   CornersOut as Maximize2,
@@ -22,6 +24,7 @@ import {
   Wallet,
   X,
 } from '@phosphor-icons/react';
+import { Tooltip } from './ui/Tooltip.js';
 import { ailoraApi } from '../lib/api.js';
 import {
   formatCommitmentCadence,
@@ -30,7 +33,9 @@ import {
   type CopyBundle,
 } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
-import { handleDialogBackdropDismiss } from '../lib/motion.js';
+import { TimeField } from './ui/TimeField.js';
+import { ConfirmDialog } from './ui/ConfirmDialog.js';
+import { useAiloraDialog } from './ui/useAiloraDialog.js';
 import type {
   ComposerContextRef,
   GoalDerivedStatus,
@@ -132,10 +137,31 @@ export function WatchWorkspace({
 
   const [detailGoalId, setDetailGoalId] = useState<string | null>(null);
   const [detailData, setDetailData] = useState<GoalDetailPayload | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState(false);
+  const [detailReloadKey, setDetailReloadKey] = useState(0);
   const [detailSubTitle, setDetailSubTitle] = useState('');
   const [detailRoutineTitle, setDetailRoutineTitle] = useState('');
   const [detailRoutineTime, setDetailRoutineTime] = useState('09:00');
-  const detailDialogRef = useRef<HTMLDialogElement | null>(null);
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const closeDetail = () => {
+    setDetailGoalId(null);
+    setDetailData(null);
+    setDetailLoading(false);
+    setDetailError(false);
+  };
+  const openDetail = (goalId: string) => {
+    setDetailData(null);
+    setDetailError(false);
+    setDetailGoalId(goalId);
+  };
+  const {
+    ref: detailDialogRef,
+    onCancel: onDetailCancel,
+    onClickBackdrop: onDetailBackdrop,
+    dialogProps,
+  } = useAiloraDialog(detailGoalId !== null, closeDetail);
 
   const topGoals = goals.filter((g) => !g.parent_id);
   const activeGoals = topGoals.filter((g) => g.status === 'active');
@@ -152,6 +178,8 @@ export function WatchWorkspace({
 
   useEffect(() => {
     if (!focusGoal) return;
+    setDetailData(null);
+    setDetailError(false);
     setDetailGoalId(focusGoal.goalId);
     onFocusConsumed?.();
   }, [focusGoal?.nonce]);
@@ -159,31 +187,31 @@ export function WatchWorkspace({
   useEffect(() => {
     if (!detailGoalId) {
       setDetailData(null);
+      setDetailLoading(false);
+      setDetailError(false);
       return;
     }
     let cancelled = false;
+    setDetailLoading(true);
+    setDetailError(false);
     void ailoraApi
       .getGoalDetail(detailGoalId)
       .then((res) => {
-        if (!cancelled) setDetailData(res);
+        if (!cancelled) {
+          setDetailData(res);
+          setDetailError(false);
+        }
       })
       .catch(() => {
-        if (!cancelled) setDetailData(null);
+        if (!cancelled) setDetailError(true);
+      })
+      .finally(() => {
+        if (!cancelled) setDetailLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [detailGoalId, goals, routines, runs]);
-
-  useEffect(() => {
-    const el = detailDialogRef.current;
-    if (!el) return;
-    if (detailGoalId && !el.open && typeof el.showModal === 'function') {
-      el.showModal();
-    } else if (!detailGoalId && el.open) {
-      el.close();
-    }
-  }, [detailGoalId]);
+  }, [detailGoalId, goals, routines, runs, detailReloadKey]);
 
   useEffect(() => {
     if (!openMenuId) return;
@@ -334,7 +362,6 @@ export function WatchWorkspace({
   };
 
   const visibleList = showCompleted ? historyGoals : activeGoals;
-  const dialogProps: Record<string, unknown> = { closedby: 'any' };
   const containerClass = docked ? 'space-y-6' : 'mx-auto max-w-[700px] space-y-6';
 
   return (
@@ -344,6 +371,19 @@ export function WatchWorkspace({
       data-docked={docked ? 'true' : 'false'}
     >
       <div className={containerClass}>
+        {actionError ? (
+          <div
+            role="alert"
+            className="rounded-xl px-3 py-2 text-xs"
+            style={{
+              background: 'var(--ailora-surface-paper)',
+              border: '1px solid var(--ailora-accent-danger)',
+              color: 'var(--ailora-accent-danger)',
+            }}
+          >
+            {actionError}
+          </div>
+        ) : null}
         {/* Quiet Header */}
         <header className="flex items-center justify-between gap-3 pb-1">
           <h1 className="ailora-serif text-[26px] font-medium m-0 tracking-[-0.01em]">
@@ -355,7 +395,7 @@ export function WatchWorkspace({
               <button
                 type="button"
                 onClick={() => setShowCompleted((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium border cursor-pointer transition-colors"
+                className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium border cursor-pointer "
                 style={{
                   background: showCompleted
                     ? 'var(--ailora-surface-elevated)'
@@ -364,7 +404,7 @@ export function WatchWorkspace({
                   color: 'var(--ailora-text-secondary)',
                 }}
               >
-                <CheckCircle2 size={13} aria-hidden="true" />
+                <CheckCircle2 size={16} aria-hidden="true" />
                 <span>
                   {showCompleted
                     ? copy.backLabel
@@ -374,20 +414,22 @@ export function WatchWorkspace({
             ) : null}
 
             {allowDockSplit ? (
-              <button
-                type="button"
-                aria-label={docked ? copy.navExpandFull : copy.navDockSplit}
-                data-tooltip={docked ? copy.navExpandFull : copy.navDockSplit}
-                onClick={onToggleDock}
-                className="icon-btn min-w-[38px] min-h-[38px]"
-                aria-pressed={docked}
-              >
-                {docked ? (
-                  <Maximize2 size={16} aria-hidden="true" />
-                ) : (
-                  <PanelRight size={16} aria-hidden="true" />
-                )}
-              </button>
+              <Tooltip label={docked ? copy.navExpandFull : copy.navDockSplit}>
+                <button
+                  type="button"
+                  aria-label={docked ? copy.navExpandFull : copy.navDockSplit}
+
+                  onClick={onToggleDock}
+                  className="icon-btn"
+                  aria-pressed={docked}
+                >
+                  {docked ? (
+                    <Maximize2 size={16} aria-hidden="true" />
+                  ) : (
+                    <PanelRight size={16} aria-hidden="true" />
+                  )}
+                </button>
+              </Tooltip>
             ) : null}
           </div>
         </header>
@@ -451,6 +493,7 @@ export function WatchWorkspace({
                         <input
                           type="text"
                           value={renameText}
+                          aria-label={copy.fieldTitleLabel}
                           onChange={(e) => setRenameText(e.target.value)}
                           autoFocus
                           className="flex-1 min-w-0 rounded-lg px-2.5 py-1.5 text-sm"
@@ -460,17 +503,13 @@ export function WatchWorkspace({
                             color: 'var(--ailora-text-primary)',
                           }}
                         />
-                        <button
-                          type="submit"
-                          aria-label={copy.saveAction}
-                          className="icon-btn min-w-[36px] min-h-[36px]"
-                        >
-                          <Check size={14} aria-hidden="true" />
+                        <button type="submit" aria-label={copy.saveAction} className="icon-btn">
+                          <Check size={16} aria-hidden="true" />
                         </button>
                       </form>
                     ) : (
                       <div
-                        className="group relative flex items-start gap-2.5 rounded-2xl px-3 py-2.5 transition-colors"
+                        className="group relative flex items-start gap-2.5 rounded-2xl px-3 py-2.5 "
                         style={{
                           background: isMenuOpen
                             ? 'var(--ailora-surface-elevated)'
@@ -494,7 +533,7 @@ export function WatchWorkspace({
                               status: isClosed ? 'active' : 'done',
                             })
                           }
-                          className="mt-0.5 flex items-center justify-center rounded-md shrink-0 cursor-pointer border transition-colors"
+                          className="mt-0.5 flex items-center justify-center rounded-md shrink-0 cursor-pointer border "
                           style={{
                             width: 20,
                             height: 20,
@@ -505,13 +544,13 @@ export function WatchWorkspace({
                             color: '#ffffff',
                           }}
                         >
-                          {isClosed ? <Check size={12} weight="bold" aria-hidden="true" /> : null}
+                          {isClosed ? <Check size={16} weight="bold" aria-hidden="true" /> : null}
                         </button>
 
                         {/* Clean Borderless Clickable Title + One-Line Summary */}
                         <button
                           type="button"
-                          onClick={() => setDetailGoalId(goal.id)}
+                          onClick={() => openDetail(goal.id)}
                           className="flex-1 min-w-0 text-left border-0 bg-transparent p-0 cursor-pointer space-y-0.5"
                           style={{ color: 'var(--ailora-text-primary)' }}
                         >
@@ -614,7 +653,7 @@ export function WatchWorkspace({
                               e.stopPropagation();
                               setOpenMenuId((cur) => (cur === goal.id ? null : goal.id));
                             }}
-                            className="icon-btn min-w-[34px] min-h-[34px] opacity-70 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 transition-opacity"
+                            className="icon-btn opacity-70 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 transition-opacity"
                             style={{ opacity: isMenuOpen ? 1 : undefined }}
                           >
                             <MoreHorizontal size={16} aria-hidden="true" />
@@ -648,7 +687,7 @@ export function WatchWorkspace({
                                 className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
                                 style={{ color: 'var(--ailora-text-primary)' }}
                               >
-                                <MessageCircle size={13} aria-hidden="true" />
+                                <MessageCircle size={16} aria-hidden="true" />
                                 <span>{copy.citeToChat}</span>
                               </button>
 
@@ -663,7 +702,7 @@ export function WatchWorkspace({
                                 className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
                                 style={{ color: 'var(--ailora-text-primary)' }}
                               >
-                                <Pencil size={13} aria-hidden="true" />
+                                <Pencil size={16} aria-hidden="true" />
                                 <span>{copy.branchRename}</span>
                               </button>
 
@@ -679,7 +718,7 @@ export function WatchWorkspace({
                                   className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
                                   style={{ color: 'var(--ailora-text-primary)' }}
                                 >
-                                  <ListPlus size={13} aria-hidden="true" />
+                                  <ListPlus size={16} aria-hidden="true" />
                                   <span>{isEn ? 'Add sub-goal' : '新增子目标'}</span>
                                 </button>
                               ) : null}
@@ -698,9 +737,13 @@ export function WatchWorkspace({
                                   style={{ color: 'var(--ailora-text-primary)' }}
                                 >
                                   {isDone ? (
-                                    <RotateCcw size={13} aria-hidden="true" />
+                                    <RotateCcw
+                                      size={16}
+                                      aria-hidden="true"
+                                      className="ailora-sig sig-refresh"
+                                    />
                                   ) : (
-                                    <Check size={13} aria-hidden="true" />
+                                    <Check size={16} aria-hidden="true" />
                                   )}
                                   <span>
                                     {isDone
@@ -726,7 +769,7 @@ export function WatchWorkspace({
                                 className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
                                 style={{ color: 'var(--ailora-text-primary)' }}
                               >
-                                <ListPlus size={13} aria-hidden="true" />
+                                <ListPlus size={16} aria-hidden="true" />
                                 <span>
                                   {isArchived
                                     ? isEn
@@ -743,12 +786,16 @@ export function WatchWorkspace({
                                 role="menuitem"
                                 onClick={() => {
                                   setOpenMenuId(null);
-                                  void onDeleteGoal(goal.id);
+                                  setPendingDeleteId(goal.id);
                                 }}
                                 className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
                                 style={{ color: 'var(--ailora-accent-danger)' }}
                               >
-                                <Trash2 size={13} aria-hidden="true" />
+                                <Trash2
+                                  size={16}
+                                  aria-hidden="true"
+                                  className="ailora-sig sig-trash"
+                                />
                                 <span>{copy.branchDelete}</span>
                               </button>
                             </div>
@@ -771,6 +818,7 @@ export function WatchWorkspace({
                         <input
                           type="text"
                           value={quickSubgoalTitle}
+                          aria-label={copy.fieldSubgoalTitleLabel}
                           onChange={(e) => setQuickSubgoalTitle(e.target.value)}
                           placeholder={isEn ? 'Sub-goal title…' : '写一句子目标…'}
                           autoFocus
@@ -781,20 +829,16 @@ export function WatchWorkspace({
                             color: 'var(--ailora-text-primary)',
                           }}
                         />
-                        <button
-                          type="submit"
-                          aria-label={copy.saveAction}
-                          className="icon-btn min-w-[34px] min-h-[34px]"
-                        >
-                          <Plus size={14} aria-hidden="true" />
+                        <button type="submit" aria-label={copy.saveAction} className="icon-btn">
+                          <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
                         </button>
                         <button
                           type="button"
                           onClick={() => setQuickSubgoalParentId(null)}
                           aria-label={copy.closeLabel}
-                          className="icon-btn min-w-[34px] min-h-[34px]"
+                          className="icon-btn"
                         >
-                          <X size={14} aria-hidden="true" />
+                          <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
                         </button>
                       </form>
                     ) : null}
@@ -833,14 +877,14 @@ export function WatchWorkspace({
                     type="button"
                     aria-label={cat.label}
                     onClick={() => onSelectStarterCategory(cat.id, cat.label)}
-                    className="w-full flex items-center gap-3 px-4 py-3 text-left border-0 bg-transparent cursor-pointer transition-colors hover:bg-black/[0.025]"
+                    className="w-full flex items-center gap-3 px-4 py-3 text-left border-0 bg-transparent cursor-pointer hover:bg-black/[0.025]"
                     style={{
                       color: 'var(--ailora-text-primary)',
                       borderColor: 'var(--ailora-border-subtle)',
                     }}
                   >
                     <Icon
-                      size={17}
+                      size={18}
                       aria-hidden="true"
                       style={{ color: 'var(--ailora-text-secondary)', flexShrink: 0 }}
                     />
@@ -858,7 +902,7 @@ export function WatchWorkspace({
                       ) : null}
                     </span>
                     <ChevronRight
-                      size={15}
+                      size={16}
                       aria-hidden="true"
                       style={{ color: 'var(--ailora-text-muted)', flexShrink: 0 }}
                     />
@@ -875,13 +919,8 @@ export function WatchWorkspace({
         ref={detailDialogRef}
         aria-label={detailData?.goal.title ?? copy.watchTitle}
         className="ailora-dialog"
-        onCancel={(e) => {
-          e.preventDefault();
-          setDetailGoalId(null);
-        }}
-        onClick={(e) =>
-          handleDialogBackdropDismiss(detailDialogRef.current, e, () => setDetailGoalId(null))
-        }
+        onCancel={onDetailCancel}
+        onClick={onDetailBackdrop}
         {...dialogProps}
       >
         {detailData ? (
@@ -899,7 +938,7 @@ export function WatchWorkspace({
                     {detailData.goal.subtitle}
                   </p>
                 ) : null}
-                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
                   <span
                     className="inline-flex items-center rounded-full px-2 py-0.5 font-medium"
                     style={{
@@ -937,7 +976,7 @@ export function WatchWorkspace({
                   type="button"
                   onClick={() => {
                     const g = detailData.goal;
-                    setDetailGoalId(null);
+                    closeDetail();
                     onDiscussInChat({
                       id: `goal:${g.id}`,
                       kind: 'goal',
@@ -953,21 +992,54 @@ export function WatchWorkspace({
                     color: 'var(--ailora-text-primary)',
                   }}
                 >
-                  <MessageCircle size={12} aria-hidden="true" />
+                  <MessageCircle size={16} aria-hidden="true" />
                   <span>{copy.citeToChat}</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setDetailGoalId(null)}
+                  onClick={closeDetail}
                   aria-label={copy.closeLabel}
-                  className="icon-btn min-w-[36px] min-h-[36px]"
+                  className="icon-btn"
                 >
-                  <X size={17} aria-hidden="true" />
+                  <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
                 </button>
               </div>
             </header>
 
             <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 ailora-scroll space-y-5">
+              {actionError ? (
+                <div
+                  role="alert"
+                  className="rounded-xl px-3 py-2 text-xs"
+                  style={{
+                    background: 'var(--ailora-surface-paper)',
+                    border: '1px solid var(--ailora-accent-danger)',
+                    color: 'var(--ailora-accent-danger)',
+                  }}
+                >
+                  {actionError}
+                </div>
+              ) : null}
+              {detailError ? (
+                <div
+                  role="alert"
+                  className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
+                  style={{
+                    background: 'var(--ailora-surface-paper)',
+                    border: '1px solid var(--ailora-accent-danger)',
+                    color: 'var(--ailora-accent-danger)',
+                  }}
+                >
+                  <span>{copy.detailLoadError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setDetailReloadKey((v) => v + 1)}
+                    className="ailora-btn ailora-btn-paper min-h-[44px] px-3 text-xs shrink-0"
+                  >
+                    {copy.retryAction}
+                  </button>
+                </div>
+              ) : null}
               {detailData.goal.notes_md && detailData.goal.notes_md.trim() ? (
                 <section
                   className="rounded-2xl p-4 text-[13.5px] leading-relaxed"
@@ -977,7 +1049,7 @@ export function WatchWorkspace({
                   }}
                 >
                   <div
-                    className="text-[11px] font-medium mb-2"
+                    className="text-xs font-medium mb-2"
                     style={{ color: 'var(--ailora-text-muted)' }}
                   >
                     {isEn ? 'Ongoing Notes' : '关注札记'}
@@ -1170,16 +1242,16 @@ export function WatchWorkspace({
                             textDecoration: sub.status === 'done' ? 'line-through' : 'none',
                           }}
                         >
-                          <CheckCircle2 size={14} aria-hidden="true" />
+                          <CheckCircle2 size={16} aria-hidden="true" />
                           <span>{sub.title}</span>
                         </button>
                         <button
                           type="button"
                           aria-label={copy.branchDelete}
-                          onClick={() => void onDeleteGoal(sub.id)}
-                          className="icon-btn min-w-[28px] min-h-[28px]"
+                          onClick={() => setPendingDeleteId(sub.id)}
+                          className="icon-btn"
                         >
-                          <Trash2 size={12} aria-hidden="true" />
+                          <Trash2 size={16} aria-hidden="true" className="ailora-sig sig-trash" />
                         </button>
                       </li>
                     ))}
@@ -1205,6 +1277,7 @@ export function WatchWorkspace({
                     <input
                       type="text"
                       value={detailSubTitle}
+                      aria-label={copy.fieldSubgoalTitleLabel}
                       onChange={(e) => setDetailSubTitle(e.target.value)}
                       placeholder={isEn ? 'Add a sub-goal…' : '添一项子目标…'}
                       className="flex-1 min-w-0 rounded-xl px-3 py-2 text-xs"
@@ -1217,9 +1290,9 @@ export function WatchWorkspace({
                     <button
                       type="submit"
                       aria-label={isEn ? 'Add sub-goal' : '新增子目标'}
-                      className="icon-btn min-w-[36px] min-h-[36px]"
+                      className="icon-btn"
                     >
-                      <Plus size={14} aria-hidden="true" />
+                      <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
                     </button>
                   </form>
                 )}
@@ -1250,13 +1323,13 @@ export function WatchWorkspace({
                             type="button"
                             onClick={() => onInspectRoutine?.(rt.id)}
                             aria-label={isEn ? `Open routine ${rt.title}` : `查看约定 ${rt.title}`}
-                            className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs border-0 cursor-pointer transition-colors"
+                            className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs border-0 cursor-pointer "
                             style={{ background: 'var(--ailora-surface-elevated)' }}
                           >
                             <span className="min-w-0 flex-1 space-y-0.5">
                               <span className="flex items-center gap-1.5 min-w-0">
                                 <Clock
-                                  size={12}
+                                  size={16}
                                   aria-hidden="true"
                                   className="shrink-0"
                                   style={{ color: 'var(--ailora-text-muted)' }}
@@ -1268,7 +1341,7 @@ export function WatchWorkspace({
                                   {rt.title}
                                 </span>
                                 <span
-                                  className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                                  className="shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium"
                                   style={{
                                     background: isEnabled
                                       ? 'var(--ailora-surface-paper)'
@@ -1282,7 +1355,7 @@ export function WatchWorkspace({
                                 </span>
                               </span>
                               <span
-                                className="block pl-[18px] text-[11px]"
+                                className="block pl-[18px] text-xs"
                                 style={{ color: 'var(--ailora-text-muted)' }}
                               >
                                 {cadenceLabel}
@@ -1294,7 +1367,7 @@ export function WatchWorkspace({
                             </span>
                             {onInspectRoutine ? (
                               <ChevronRight
-                                size={14}
+                                size={16}
                                 aria-hidden="true"
                                 className="shrink-0"
                                 style={{ color: 'var(--ailora-text-muted)' }}
@@ -1315,6 +1388,7 @@ export function WatchWorkspace({
                   <input
                     type="text"
                     value={detailRoutineTitle}
+                    aria-label={copy.fieldRoutineTitleLabel}
                     onChange={(e) => setDetailRoutineTitle(e.target.value)}
                     placeholder={isEn ? 'Daily check routine…' : '添一个每日约定…'}
                     className="flex-1 min-w-0 rounded-xl px-3 py-2 text-xs"
@@ -1324,24 +1398,20 @@ export function WatchWorkspace({
                       color: 'var(--ailora-text-primary)',
                     }}
                   />
-                  <input
-                    type="time"
+                  <TimeField
                     value={detailRoutineTime}
-                    onChange={(e) => setDetailRoutineTime(e.target.value)}
-                    aria-label={isEn ? 'Reminder time' : '提醒时间'}
-                    className="rounded-xl px-2 py-1.5 text-xs"
-                    style={{
-                      background: 'var(--ailora-surface-elevated)',
-                      border: '1px solid var(--ailora-border-subtle)',
-                      color: 'var(--ailora-text-primary)',
-                    }}
+                    onChange={setDetailRoutineTime}
+                    ariaLabel={isEn ? 'Reminder time' : '提醒时间'}
+                    hourLabel={copy.timeHour}
+                    minuteLabel={copy.timeMinute}
+                    nowLabel={copy.timeNow}
                   />
                   <button
                     type="submit"
                     aria-label={isEn ? 'Add daily routine' : '添加定时约定'}
-                    className="icon-btn min-w-[36px] min-h-[36px]"
+                    className="icon-btn"
                   >
-                    <Plus size={14} aria-hidden="true" />
+                    <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
                   </button>
                 </form>
               </section>
@@ -1412,7 +1482,7 @@ export function WatchWorkspace({
                                 {heading}
                               </span>
                               <span
-                                className="block text-[11px]"
+                                className="block text-xs"
                                 style={{ color: 'var(--ailora-text-muted)' }}
                               >
                                 {meta.label} · {sourceLabel} ·{' '}
@@ -1422,7 +1492,7 @@ export function WatchWorkspace({
                           </span>
                           {interactive ? (
                             <ChevronRight
-                              size={14}
+                              size={16}
                               aria-hidden="true"
                               className="shrink-0"
                               style={{ color: 'var(--ailora-text-muted)' }}
@@ -1439,7 +1509,7 @@ export function WatchWorkspace({
                                 if (item.run_id) onInspectRun?.(runId);
                               }}
                               aria-label={isEn ? `Open run ${heading}` : `查看运行 ${heading}`}
-                              className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs border-0 cursor-pointer transition-colors"
+                              className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs border-0 cursor-pointer "
                               style={{ background: 'var(--ailora-surface-elevated)' }}
                             >
                               {rowInner}
@@ -1460,8 +1530,79 @@ export function WatchWorkspace({
               </section>
             </div>
           </div>
-        ) : null}
+        ) : (
+          <div className="flex flex-col max-h-[84dvh]">
+            <header
+              className="flex items-center justify-between gap-2 px-5 py-4"
+              style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
+            >
+              <h2 className="ailora-serif text-lg font-medium m-0 truncate">
+                {detailLoading ? copy.detailLoadingLabel : copy.watchTitle}
+              </h2>
+              <button
+                type="button"
+                onClick={closeDetail}
+                aria-label={copy.closeLabel}
+                className="icon-btn shrink-0"
+              >
+                <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
+              </button>
+            </header>
+            <div className="px-5 py-8">
+              {detailLoading ? (
+                <div
+                  role="status"
+                  aria-busy="true"
+                  className="py-6 flex flex-col items-center gap-2 text-xs"
+                  style={{ color: 'var(--ailora-text-muted)' }}
+                >
+                  <Loader2
+                    size={16}
+                    className="animate-spin motion-reduce:animate-none"
+                    aria-hidden="true"
+                  />
+                  <span>{copy.detailLoadingLabel}</span>
+                </div>
+              ) : detailError ? (
+                <div
+                  role="alert"
+                  className="py-6 flex flex-col items-center gap-3 text-xs text-center"
+                  style={{ color: 'var(--ailora-text-muted)' }}
+                >
+                  <AlertCircle
+                    size={20}
+                    style={{ color: 'var(--ailora-accent-danger)' }}
+                    aria-hidden="true"
+                  />
+                  <span>{copy.detailLoadError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setDetailReloadKey((v) => v + 1)}
+                    className="ailora-btn ailora-btn-paper min-h-[44px] px-4 text-xs"
+                  >
+                    {copy.retryAction}
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          </div>
+        )}
       </dialog>
+      <ConfirmDialog
+        open={pendingDeleteId !== null}
+        title={copy.confirmDeleteTitle}
+        body={copy.confirmDeleteBody}
+        confirmLabel={copy.confirmDeleteConfirm}
+        cancelLabel={copy.cancelAction}
+        onCancel={() => setPendingDeleteId(null)}
+        onConfirm={() => {
+          const id = pendingDeleteId;
+          setPendingDeleteId(null);
+          if (!id) return;
+          setActionError(null);
+          void onDeleteGoal(id).catch(() => setActionError(copy.collectionActionFailed));
+        }}
+      />
     </section>
   );
 }
