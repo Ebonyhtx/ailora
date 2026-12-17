@@ -489,7 +489,7 @@ export function TopCompanionBar({
                         ) : isConfirmingDel ? (
                           <div className="space-y-1.5 px-1 py-1 text-xs">
                             <div style={{ color: 'var(--ailora-text-secondary)' }}>
-                              {copy.confirmDeleteBody}
+                              {copy.memoryHonesty}
                             </div>
                             <div className="flex items-center gap-2">
                               <button
@@ -709,7 +709,7 @@ export function TopCompanionBar({
       <ConfirmDialog
         open={archivedDeleteId !== null}
         title={copy.confirmDeleteTitle}
-        body={copy.confirmDeleteBody}
+        body={`${copy.memoryHonesty} ${copy.confirmDeleteBody}`}
         confirmLabel={copy.confirmDeleteConfirm}
         cancelLabel={copy.cancelAction}
         onCancel={() => setArchivedDeleteId(null)}

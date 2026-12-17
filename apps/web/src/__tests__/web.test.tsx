@@ -751,6 +751,7 @@ describe('Ailora v9.0 Web App', () => {
     fireEvent.click(screen.getByRole('button', { name: '对话' }));
     const delButtons = screen.getAllByRole('button', { name: '删除' });
     fireEvent.click(delButtons.at(-1)!);
+    expect(screen.getByText('删掉一段对话，不会抹掉我记住的事')).toBeTruthy();
     const confirmDelBtns = screen.getAllByRole('button', { name: '删除' });
     fireEvent.click(confirmDelBtns.at(-1)!);
     await waitFor(() => {

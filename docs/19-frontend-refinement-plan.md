@@ -1,6 +1,6 @@
 # 19 · Ailora 前端 UI/UX 审计与改造方案（提案）
 
-> **Status**: In Progress · 2026-12-16 · W0 已完成（配色、单一令牌源与首屏主题引导、对比度矩阵、可变宋体、动效时长统一、`@layer`/`@theme` 桥接、z-index 令牌与 `audit-ui` 脚本）；W1 已完成（<12px 排印清理、44px 命中区、Phosphor 16/18/20/24 图标规范、`aria-hidden` 与标签、seal/pine/paper/ghost 按钮语义、GPU-only 过渡与 reduced-motion、图片/视频加载属性、Phosphor 高幅度签名动效层与审计扩展，见 ADR-0044）；W2 已完成（Base UI Switch/Tabs/Tooltip 替换手写控件与伪元素提示、表单标签与本地化 aria、TimeField 键盘与 roving activedescendant、ModelEditModal 规范 combobox、共享 `useAiloraDialog`/`ConfirmDialog` 与叠层焦点陷阱、分栏键盘拖动、破坏性操作二次确认（含回收站彻底删除与模型提供商/模型移除）、详情弹窗加载/重试/错误态与失败反馈、ModelsSection 保存失败回滚、`html lang` 同步、搜索/文件树错误与 `aria-busy`/`aria-invalid`、审计新增 `unlabeledControls`/`invalidAria`/`unlinkedTabs`）；`buildBudget` 在 W2 结束时 309KB、W3 后 312KB（W4 懒加载拆分后降至 243KB/250KB 达标）；W3 已完成（设置六页：卡片标题衬线 18px/说明 14px/令牌下限、外观纸页微缩预览与移动端主题卡居中、模型紧凑提供商列表与移动端纵向头部、模型编辑弹窗及提供商选择器本地化协议/提供商/全部目录计费注记（迁入 CopyBundle 词典并覆盖缓存写入、非高峰、长上下文、弃用等注记测试）/元信息去重与响应式底部、权限/凭据 MCP 占位本地化、用量统一空态与图表、设备备份去 `.zip`/字节数与恢复文案、设置搜索无匹配隐藏旧面板并同步替换主标题与 `aria-label`、显示 `role="status"` 空态且侧栏不再重复提示；对话交付移除文件大小与重复回退提示改为安静占位、移动端交付组全宽、窄屏气泡外操作改排到气泡下方且保持键盘可达；翻找结果本地化文件类型（含 PDF/Office/CSV）/平台化快捷键提示/搜索加载态；收藏卡片与详情（含引用副标题与回收站）去字节/时间噪声；首次进入提交 spinner 与 `aria-busy`；`SoftScroll` 减少重复测量；移动端伴侣面板/工作区/首次进入/弹窗安全区、`composer-preview-dialog` `100dvw` 与 `inset:0`、聊天顶部留白改为 `--chat-scroll-top` 变量并补横屏规则；新增搜索空态、交付宽度与计费注记回归断言；`audit-ui` 37 场景仅 `buildBudget` 312KB/250KB 仍待 W4）；W4 已完成（隔离 Spike 运行 `shadcn@4.24.1` 生成 Field/Empty/Spinner/Label/Separator/Tooltip/Tabs/Switch 评估，拒绝其 `cn`/CVA/Lucide 新依赖；落地 `components.json`+`@/*` 别名与 Ailora 令牌/Phosphor 版 `Empty`/`Field`/`Spinner` 原语并接入设置搜索空态、用量空态、首次进入表单与 Suspense 加载态；`.ailora-md` 按 Typeset 三控制量 `--md-size/--md-leading/--md-flow` 重写，仅用相邻选择器 `margin-block-start`、补 `line-break: strict` 并清理重复 markdown/引用/气泡引用样式；交互级 `React.lazy`/`Suspense`（配 `SurfaceBoundary` 错误边界与卸载焦点恢复）拆分 Onboarding、Watch、Collection、详情/搜索/文档/浏览器弹窗、设置各页与 `qrcode`，首屏初始 JS 降至 243KB gzip、SettingsDialog 首开 chunk 16.4KB gzip，加载态使用安静 `SurfaceFallback`；Vite 插件在构建期为 `sw.js` 注入版本化预缓存清单（入口 JS/CSS、关键拉丁字体、manifest 与品牌图标，全部预缓存文件内容参与版本哈希、核心预取失败即中止安装），仅 Vite 顶层哈希资源 cache-first、未哈希品牌/伴侣媒体 network-first 且 no-cache 重验证；复核导出模板已由 `getThemeColors`/`getThemePolarity` 驱动；`audit-ui` 37 场景全部通过含 `buildBudget` 243KB/250KB）；W0–W4 全部完成
+> **Status**: Completed · 2026-12-17 · W0 已完成（配色、单一令牌源与首屏主题引导、对比度矩阵、可变宋体、动效时长统一、`@layer`/`@theme` 桥接、z-index 令牌与 `audit-ui` 脚本）；W1 已完成（<12px 排印清理、44px 命中区、Phosphor 16/18/20/24 图标规范、`aria-hidden` 与标签、seal/pine/paper/ghost 按钮语义、GPU-only 过渡与 reduced-motion、图片/视频加载属性、Phosphor 高幅度签名动效层与审计扩展，见 ADR-0044）；W2 已完成（Base UI Switch/Tabs/Tooltip 替换手写控件与伪元素提示、表单标签与本地化 aria、TimeField 键盘与 roving activedescendant、ModelEditModal 规范 combobox、共享 `useAiloraDialog`/`ConfirmDialog` 与叠层焦点陷阱、分栏键盘拖动、破坏性操作二次确认（含回收站彻底删除与模型提供商/模型移除）、详情弹窗加载/重试/错误态与失败反馈、ModelsSection 保存失败回滚、`html lang` 同步、搜索/文件树错误与 `aria-busy`/`aria-invalid`、审计新增 `unlabeledControls`/`invalidAria`/`unlinkedTabs`）；`buildBudget` 在 W2 结束时 309KB、W3 后 312KB（W4 懒加载拆分后达标；合并主线 Phase 5 功能后的最终构建为 255,732 B gzip / 256,000 B 预算）；W3 已完成（设置六页：卡片标题衬线 18px/说明 14px/令牌下限、外观纸页微缩预览与移动端主题卡居中、模型紧凑提供商列表与移动端纵向头部、模型编辑弹窗及提供商选择器本地化协议/提供商/全部目录计费注记（迁入 CopyBundle 词典并覆盖缓存写入、非高峰、长上下文、弃用等注记测试）/元信息去重与响应式底部、权限/凭据 MCP 占位本地化、用量统一空态与图表、设备备份去 `.zip`/字节数与恢复文案、设置搜索无匹配隐藏旧面板并同步替换主标题与 `aria-label`、显示 `role="status"` 空态且侧栏不再重复提示；对话交付移除文件大小与重复回退提示改为安静占位、移动端交付组全宽、窄屏气泡外操作改排到气泡下方且保持键盘可达；翻找结果本地化文件类型（含 PDF/Office/CSV）/平台化快捷键提示/搜索加载态；收藏卡片与详情（含引用副标题与回收站）去字节/时间噪声；首次进入提交 spinner 与 `aria-busy`；`SoftScroll` 减少重复测量；移动端伴侣面板/工作区/首次进入/弹窗安全区、`composer-preview-dialog` `100dvw` 与 `inset:0`、聊天顶部留白改为 `--chat-scroll-top` 变量并补横屏规则；新增搜索空态、交付宽度与计费注记回归断言；`audit-ui` 37 场景仅 `buildBudget` 312KB/250KB 仍待 W4）；W4 已完成（隔离 Spike 运行 `shadcn@4.24.1` 生成 Field/Empty/Spinner/Label/Separator/Tooltip/Tabs/Switch 评估，拒绝其 `cn`/CVA/Lucide 新依赖；落地 `components.json`+`@/*` 别名与 Ailora 令牌/Phosphor 版 `Empty`/`Field`/`Spinner` 原语并接入设置搜索空态、用量空态、首次进入表单与 Suspense 加载态；`.ailora-md` 按 Typeset 三控制量 `--md-size/--md-leading/--md-flow` 重写，仅用相邻选择器 `margin-block-start`、补 `line-break: strict` 并清理重复 markdown/引用/气泡引用样式；交互级 `React.lazy`/`Suspense`（配 `SurfaceBoundary` 错误边界与卸载焦点恢复）拆分 Onboarding、Watch、Collection、详情/搜索/文档/浏览器弹窗、设置各页与 `qrcode`，首屏初始 JS 降至 243KB gzip（合并主线后最终 255,732 B gzip）、SettingsDialog 首开 chunk 16.8KB gzip，加载态使用安静 `SurfaceFallback`；Vite 插件在构建期为 `sw.js` 注入版本化预缓存清单（入口 JS/CSS、关键拉丁字体、manifest 与品牌图标，全部预缓存文件内容参与版本哈希、核心预取失败即中止安装），仅 Vite 顶层哈希资源 cache-first、未哈希品牌/伴侣媒体 network-first 且 no-cache 重验证；复核导出模板已由 `getThemeColors`/`getThemePolarity` 驱动；`audit-ui` 37 场景全部通过含 `buildBudget` 255,732 B/256,000 B）；W0–W4 全部完成
 >
 > **Scope**: `apps/web` + `packages/design-tokens`（Web/PWA；不改 `server` / `protocol` / DB / 信息架构）
 >
@@ -173,7 +173,7 @@ Ailora 的界面是 **「素笺案头 · 开卷双翼」**：安静、克制、�
 
 ## 4. 开源方案调研与取舍
 
-### 4.1 shadcn/ui（用户给出资料）
+### 4.1 shadcn/ui
 
 - **事实**：shadcn/ui 不是传统组件库，而是「Open Code」源码分发平台（MIT）；组件通过 CLI/registry 复制进项目，由项目自己拥有与修改。自 **2026 年 7 月**起，新项目默认使用 **Base UI** 作为无样式底层（Radix 与 React Aria 仍可选），样式名如 `base-nova` 即 Base UI 风味；默认搭配 Tailwind v4、React 19。CLI 已更名为 `shadcn`（v4）。
 - **能力**：除 Button/Dialog/Tabs/Select/Switch/Tooltip/Field/Empty/Spinner 等基础件外，2026 年新增了聊天界面组件（Message Scroller、Message、Bubble、Marker、Attachment、Questionnaire、Trace、Code Block）、AI Elements 模式（Chat、Prompt Input、Plan、Task、Confirmation、Tool 等），以及 CSS-only 的 **Typeset** 排印体系（`--typeset-size/leading/flow`，流式追加稳定，不用 `:last-child`/`:has()`）。
@@ -186,9 +186,8 @@ Ailora 的界面是 **「素笺案头 · 开卷双翼」**：安静、克制、�
 | 项目 | 许可 | 可借鉴 | 不采用 |
 | :--- | :--- | :--- | :--- |
 | **Base UI 1.9.0**（已安装） | MIT | Field/Fieldset/Form、Switch、Tabs、Tooltip、Number Field、Dialog/Popover 的 ARIA、键盘与焦点管理；`isolation: isolate` 与嵌套 Portal 约定 | 不再引入 Radix 作为第二套 headless |
-| **assistant-ui**（约 13.7k★） | MIT | Thread/Message/Composer/ActionBar 原语划分；自动滚动、附件、重试、键盘可达；其 shadcn Base UI registry 与分层模态（Esc 逐层关闭、焦点返回） | 不接入其 runtime（Ailora 已有 Turn/stream 管道）；不引入其默认样式 |
-| **LobeChat**（约 86k★） | LobeHub Community License | 对话输入区/消息操作/主题分档的产品完整度参考；`DESIGN.md` 分主题组织方式 | 非标准 OSI 许可且依赖重（Ant Design/antd-style），不复制代码、不引入依赖 |
-| **LibreChat**（约 48k★） | MIT | 高对比度模式、分支编辑与消息操作的可发现性；移动端抽屉式布局 | 不采用其技术栈与后端耦合 |
+| **对话前端模式调研** | 公开资料 | Thread/Message/Composer/ActionBar 原语划分；自动滚动、附件、重试、键盘可达；分层模态（Esc 逐层关闭、焦点返回） | 不接入外部 runtime（Ailora 已有 Turn/stream 管道）；不引入外部样式 |
+| **高对比度与移动抽屉模式调研** | 公开资料 | 高对比度模式、分支编辑与消息操作的可发现性；移动端抽屉式布局 | 不采用外部技术栈与后端耦合 |
 | **Typeset（shadcn）** | 随 shadcn MIT | CSS-only 排印：尺寸/行高/块间距三控制量；流式追加不重排旧块；`:where()` 零优先级便于覆盖 | 默认不含 CJK 行破/标点规则，需要为中文补 `line-break`/标点挤压/段首缩进策略 |
 | **@fontsource-variable/noto-serif-sc 5.3.2** | OFL-1.1 | 变量字重 200–900、101 个 unicode-range 分片、实测 6.03MB；替代 3 个静态字重 | 不改用第三方 CDN；保持本地自托管 |
 
@@ -196,7 +195,7 @@ Ailora 的界面是 **「素笺案头 · 开卷双翼」**：安静、克制、�
 
 - **采用（Adopt）**：Base UI 原语（Switch/Tabs/Tooltip/Field/Number Field）；shadcn 的源码组织与 registry 约定；Field/Empty/Spinner/Typeset 的 CSS 结构；变量版 Noto Serif SC；令牌 → Tailwind `@theme inline` 桥接；`cn`（或等价类名合并工具，仅在使用 shadcn 组件时）。
 - **改造（Adapt）**：shadcn Button/Badge/Dialog 的状态与可访问性结构，视觉全部走 Ailora 令牌与纸墨语言；Bubble/Message 只保留语义角色，不改现有气泡 DOM；Questionnaire/Message Scroller 以 `@shadcn/react` headless 形式做 Spike 后再决定；Phosphor 图标替换掉 shadcn 模板里的 Lucide。
-- **拒绝（Reject）**：shadcn 默认主题/配色/字体；Lucide；Recharts（ADR-0030 明确保留自绘 SVG 图表）；Radix / Ant Design / MUI 等第二套组件或样式体系；整站重写为 Tailwind 工具类；LobeChat 代码（许可）与任何新增功能入口。
+- **拒绝（Reject）**：shadcn 默认主题/配色/字体；Lucide；Recharts（ADR-0030 明确保留自绘 SVG 图表）；Radix / Ant Design / MUI 等第二套组件或样式体系；整站重写为 Tailwind 工具类；任何新增功能入口。
 
 ---
 
@@ -397,26 +396,23 @@ Ailora 的界面是 **「素笺案头 · 开卷双翼」**：安静、克制、�
 - 不改服务端、协议、数据库、审批/记忆逻辑；
 - 不做「工程仪表盘化」或跟风重做；不碰 `docs/prototype` 历史原型。
 
-**已拍板（2026-12-16）**
+**核定的设计取舍（2026-12-16）**
 
 1. **shadcn/ui 接入深度**：采用「W0–W3 先用 Base UI 直接收编 + W4 Spike 选择性引入 shadcn 源码与 `@shadcn/react`」；不套用其默认主题、不改用 Lucide。
 2. **字体迁移**：切换 `@fontsource-variable/noto-serif-sc`，保留 5 支字体家族；W0 已落地（见 ADR-0044）。
 3. **文案减法**：从对话交付卡、收藏、搜索、备份项中移除文件大小 / MIME / `.zip` 等工程信息，只留用户需要的结果信息。
 4. **暗色主题伴侣小像**：允许对暗色主题的小像框底色/描边做更融合的适配（不换形象本体）。
-5. **主题色与图标动效（补充拍板）**：四套主题按低饱和、去黄、减弱红绿对撞方向重调（W0 已落地，见 ADR-0044）；图标保持 Phosphor 单族，新增选择性高幅度签名动效（发送、复制、收藏、搜索、设置、新建、删除、麦克风、刷新、锁/眼睛、星芒等核心触点），参考 MIT 的 Phosphor 动效配方并适配 Motion 15，不自动循环、遵守 reduced-motion 与 44px 命中区。
+5. **主题色与图标动效**：四套主题按低饱和、去黄、减弱红绿对撞方向重调（W0 已落地，见 ADR-0044）；图标保持 Phosphor 单族，新增选择性高幅度签名动效（发送、复制、收藏、搜索、设置、新建、删除、麦克风、刷新、锁/眼睛、星芒等核心触点），参考 MIT 的 Phosphor 动效配方并适配 Motion 15，不自动循环、遵守 reduced-motion 与 44px 命中区。
 
 ---
 
-## 9. 开源资料索引
+## 9. 技术资料索引
 
-- shadcn/ui 文档：<https://ui.shadcn.com/docs>；仓库：<https://github.com/shadcn-ui/ui>
+- shadcn/ui 文档：<https://ui.shadcn.com/docs>
 - shadcn/ui 主题与 Vite 安装：<https://ui.shadcn.com/docs/theming>、<https://ui.shadcn.com/docs/installation/vite>
 - shadcn/ui Base UI 默认（2026-07）：<https://ui.shadcn.com/docs/changelog/2026-07-base-ui-default>
-- shadcn/ui 聊天组件与 AI Elements：<https://ui.shadcn.com/docs/components/base/message-scroller>、<https://ui.shadcn.com/docs/components/base/questionnaire>、<https://ui.shadcn.com/docs/ai-elements>
 - shadcn/ui Typeset：<https://ui.shadcn.com/docs/typeset>
 - Base UI：<https://base-ui.com/react/overview/quick-start>、<https://base-ui.com/react/overview/accessibility>
-- assistant-ui：<https://github.com/assistant-ui/assistant-ui>、<https://www.assistant-ui.com/docs>
-- LobeChat：<https://github.com/lobehub/lobe-chat>；LibreChat：<https://github.com/danny-avila/LibreChat>
 - Fontsource 变量宋体：<https://www.npmjs.com/package/@fontsource-variable/noto-serif-sc>
 
 ---

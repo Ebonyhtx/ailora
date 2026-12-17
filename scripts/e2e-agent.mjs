@@ -2773,7 +2773,11 @@ async function main() {
         .filter({ hasText: /E2E 案头便笺/ })
         .first();
       await targetCard.locator('button[aria-label="删除"]').click();
-      await page.waitForTimeout(850);
+      const trashConfirm = page.locator('dialog.ailora-dialog-switch-confirm[open]');
+      await trashConfirm.waitFor({ state: 'visible', timeout: 5000 });
+      await trashConfirm.locator('button.ailora-btn-seal').click();
+      await trashConfirm.waitFor({ state: 'hidden', timeout: 5000 });
+      await page.waitForTimeout(650);
       let activeItems = (await apiGet(page, '/api/library')).body?.items ?? [];
       if (activeItems.some((it) => it.id === uploadedNote.id)) {
         throw new Error('Collection item stayed active after delete');
@@ -3081,6 +3085,10 @@ async function main() {
       }
       const subRow = goalDialog.locator('li').filter({ hasText: subTitle }).first();
       await subRow.locator('button[aria-label="删除"]').click();
+      const subDeleteConfirm = page.locator('dialog.ailora-dialog-switch-confirm[open]');
+      await subDeleteConfirm.waitFor({ state: 'visible', timeout: 5000 });
+      await subDeleteConfirm.locator('button.ailora-btn-seal').click();
+      await subDeleteConfirm.waitFor({ state: 'hidden', timeout: 5000 });
       await page.waitForTimeout(500);
       detail = (await apiGet(page, `/api/goals/${encodeURIComponent(createdGoal.id)}/detail`)).body;
       if (detail?.subgoals?.some((s) => s.id === subgoal.id)) {
@@ -3090,7 +3098,13 @@ async function main() {
       // Add a daily routine attached to this goal via the goal detail form.
       const reminderTitle = '晚间 AI 简报提醒';
       await goalDialog.locator('input[placeholder="添一个每日约定…"]').fill(reminderTitle);
-      await goalDialog.locator('input[aria-label="提醒时间"]').fill('21:00');
+      await goalDialog.getByRole('button', { name: '提醒时间', exact: true }).click();
+      const reminderHourList = goalDialog.getByRole('listbox', { name: '时' });
+      await reminderHourList.waitFor({ state: 'visible', timeout: 5000 });
+      await reminderHourList.getByRole('option', { name: '21', exact: true }).click();
+      const reminderMinuteList = goalDialog.getByRole('listbox', { name: '分' });
+      await reminderMinuteList.waitFor({ state: 'visible', timeout: 5000 });
+      await reminderMinuteList.getByRole('option', { name: '00', exact: true }).click();
       await goalDialog.getByRole('button', { name: '添加定时约定', exact: true }).click();
       await page.waitForTimeout(650);
       const routinesNow = (await apiGet(page, '/api/routines')).body?.routines ?? [];
