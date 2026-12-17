@@ -763,6 +763,14 @@ async function approveVisibleHumanCheckpoint(
   }
   const checkpointId = (await slip.getAttribute('data-checkpoint-id')) ?? '';
   if (checkpointId && approvedHumanCheckpointIds.has(checkpointId)) return false;
+  // Never auto-approve payment/spend checkpoints: the payment red line requires an explicit
+  // out-of-band confirmation; non-merged spend checkpoints also render "可以，继续".
+  const mergedPayment = await slip.getAttribute('data-merged-payment');
+  const eyebrow = await slip
+    .locator('.slip-card-eyebrow')
+    .innerText()
+    .catch(() => '');
+  if (mergedPayment === 'true' || /花费确认|Spend checkpoint/i.test(eyebrow)) return false;
   const approve = slip.getByRole('button', { name: /可以，继续|Yes, continue/i }).first();
   if ((await approve.count()) === 0) return false;
   if (onBeforeClick) await onBeforeClick(checkpointId);
