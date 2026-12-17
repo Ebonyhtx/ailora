@@ -45,9 +45,13 @@ import {
 } from '@ailora/protocol';
 import {
   BrowserSessionGrantStore,
+  CheckpointStore,
   ConnectorPolicyStore,
   PreapprovalStore,
   loadApprovalPolicy,
+  parsePaymentRequestJson,
+  projectApprovalActionSummary,
+  rowToCheckpointRecord,
   type ApprovalGate,
   type ApprovalPolicyState,
 } from '../approval/index.js';
@@ -122,6 +126,8 @@ import {
   planAndRestoreBackup,
 } from './backup.js';
 import { createAiloraLogger } from './logger.js';
+import { registerCheckpointRoutes } from './checkpoint-routes.js';
+import { dismissExpiredApproval, reissueExpiredApproval } from './approval-lifecycle.js';
 import {
   buildRangedFileResponse,
   guessMimeType,
@@ -832,7 +838,7 @@ function buildGoalRuntimeSummary(
   };
 }
 
-type HonoEnv = {
+export type HonoEnv = {
   Variables: {
     session: AuthenticatedSession;
     traceId: string;
@@ -890,6 +896,7 @@ export interface CreateInteractionAppDeps {
   /** Returns the server-resolved vault master key for lazy unlock; never generates a new key. */
   readonly ensureVaultMasterKey?: (() => string) | undefined;
   readonly onApprovalDecided?: ((approval: { readonly status: string }) => void) | undefined;
+  readonly onRunResumed?: (() => void) | undefined;
   readonly progress?: ThreadProgressCoordinator | undefined;
 }
 
@@ -1892,6 +1899,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       status: 'pending' | 'approved' | 'denied' | 'expired';
       expires_at: string | null;
       created_at: string;
+      dismissed_at?: string | null;
+      checkpoint_id?: string | null;
+      reissued_from_approval_id?: string | null;
     }>;
 
     const structuredCards = deps.db
@@ -1936,27 +1946,73 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
     const approvalMsgIds = new Set(approvalRows.map((a) => a.card_message_id));
     const structuredMsgIds = new Set(structuredCards.map((sc) => sc.message_id));
+    const checkpointRows = deps.db
+      .prepare('SELECT * FROM human_checkpoints ORDER BY created_at DESC, rowid DESC LIMIT 100')
+      .all() as unknown as Array<import('../approval/index.js').HumanCheckpointRow>;
+    const checkpointMsgIds = new Set(checkpointRows.map((row) => row.card_message_id));
 
     const unified: Array<Record<string, unknown>> = approvalRows.map((a) => {
       const effectiveStatus =
         a.status === 'pending' && a.expires_at && Date.parse(a.expires_at) <= nowMs
           ? 'expired'
           : a.status;
+      const projected = projectApprovalActionSummary({
+        connector: a.connector,
+        destination: formatApprovalDestinationLabel(a.use_case, a.destination, 'zh'),
+        use_case: a.use_case,
+        impact_summary: a.impact_summary,
+        risk_tier: a.risk_tier,
+        scope: a.scope,
+        expires_at: a.expires_at,
+      });
       return {
         id: a.id,
         source_kind: 'approval',
         title: a.impact_summary,
         subtitle: `${friendlyConnectorLabel(a.connector)} · ${formatApprovalDestinationLabel(a.use_case, a.destination, 'zh')}`,
+        action_summary: projected.action_summary,
+        risk_reason: projected.risk_reason,
         status: effectiveStatus,
         thread_id: a.thread_id ?? 'thread_main',
         message_id: a.card_message_id,
         approval_id: a.id,
+        run_id: a.run_id,
+        connector: a.connector,
+        destination: formatApprovalDestinationLabel(a.use_case, a.destination, 'zh'),
+        use_case: a.use_case,
+        scope: a.scope,
         risk_tier: a.risk_tier,
         expires_at: a.expires_at,
-        is_jumpable: effectiveStatus === 'pending' && Boolean(a.thread_id),
+        dismissed_at: a.dismissed_at ?? null,
+        checkpoint_id: a.checkpoint_id ?? null,
+        reissued_from_approval_id: a.reissued_from_approval_id ?? null,
+        is_jumpable: effectiveStatus === 'pending' && !a.dismissed_at && Boolean(a.thread_id),
         created_at: a.created_at,
       };
     });
+
+    for (const row of checkpointRows) {
+      const rec = rowToCheckpointRecord(row);
+      unified.push({
+        id: rec.id,
+        source_kind: 'checkpoint',
+        checkpoint_id: rec.id,
+        checkpoint_kind: rec.kind,
+        title: rec.title,
+        subtitle: rec.prompt,
+        status: rec.status,
+        thread_id: rec.thread_id,
+        message_id: row.card_message_id,
+        run_id: rec.run_id,
+        expires_at: null,
+        decided_at: rec.decided_at ?? null,
+        created_at: rec.created_at,
+        evidence: rec.evidence,
+        spend: rec.spend ?? null,
+        merged_payment: Boolean(parsePaymentRequestJson(row.payment_request_json)),
+        is_jumpable: rec.status === 'pending' && Boolean(rec.thread_id),
+      });
+    }
 
     for (const sc of structuredCards) {
       if (sc.approval_id && approvalRows.some((a) => a.id === sc.approval_id)) continue;
@@ -1993,13 +2049,20 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     }
 
     for (const msg of cardRows) {
-      if (approvalMsgIds.has(msg.id) || structuredMsgIds.has(msg.id)) continue;
+      if (
+        approvalMsgIds.has(msg.id) ||
+        structuredMsgIds.has(msg.id) ||
+        checkpointMsgIds.has(msg.id)
+      ) {
+        continue;
+      }
       let parsed: Record<string, unknown> = {};
       try {
         parsed = JSON.parse(msg.content_json) as Record<string, unknown>;
       } catch {
         // Ignore unparseable card payload
       }
+      if (parsed['kind'] === 'checkpoint') continue;
       const rawStatus = typeof parsed['status'] === 'string' ? parsed['status'] : 'pending';
       const expiresAt = typeof parsed['expires_at'] === 'string' ? parsed['expires_at'] : null;
       const effectiveStatus =
@@ -2145,17 +2208,36 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         (approval['thread_id'] as string | null) ??
         (approvalRun?.['thread_id'] as string | undefined) ??
         null;
+      const projected = projectApprovalActionSummary({
+        connector: String(approval['connector'] ?? ''),
+        destination: String(approval['destination'] ?? ''),
+        use_case: String(approval['use_case'] ?? ''),
+        impact_summary: String(approval['impact_summary'] ?? '需要确认'),
+        script_preview: (approval['script_preview'] as string | null) ?? null,
+        risk_tier:
+          approval['risk_tier'] === 'high' || approval['risk_tier'] === 'medium'
+            ? approval['risk_tier']
+            : 'low',
+        scope:
+          approval['scope'] === 'run' || approval['scope'] === 'always'
+            ? approval['scope']
+            : 'once',
+        expires_at: expiresAt,
+      });
       return c.json({
         id,
         source_kind: 'approval',
         title: String(approval['impact_summary'] ?? '需要确认'),
         subtitle: `${friendlyConnectorLabel(String(approval['connector'] ?? ''))} · ${formatApprovalDestinationLabel(String(approval['use_case'] ?? ''), String(approval['destination'] ?? ''), 'zh')}`,
+        action_summary: projected.action_summary,
+        risk_reason: projected.risk_reason,
         status,
         thread_id: threadId ?? 'thread_main',
         message_id: String(approval['card_message_id'] ?? ''),
         expires_at: expiresAt,
         created_at: String(approval['created_at'] ?? ''),
         decided_at: (approval['decided_at'] as string | null) ?? null,
+        dismissed_at: (approval['dismissed_at'] as string | null) ?? null,
         questions: [],
         answers: null,
         approval: {
@@ -2178,6 +2260,8 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           ),
           use_case: String(approval['use_case'] ?? ''),
           impact_summary: String(approval['impact_summary'] ?? ''),
+          action_summary: projected.action_summary,
+          risk_reason: projected.risk_reason,
           script_preview: (approval['script_preview'] as string | null) ?? null,
           scope: String(approval['scope'] ?? 'once'),
           risk_tier: String(approval['risk_tier'] ?? 'low'),
@@ -2186,10 +2270,57 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           decided_at: (approval['decided_at'] as string | null) ?? null,
           consumed_at: (approval['consumed_at'] as string | null) ?? null,
           granted_by_device_id: (approval['granted_by_device_id'] as string | null) ?? null,
+          dismissed_at: (approval['dismissed_at'] as string | null) ?? null,
+          dismissed_by_device_id: (approval['dismissed_by_device_id'] as string | null) ?? null,
+          checkpoint_id: (approval['checkpoint_id'] as string | null) ?? null,
+          spend_fingerprint: (approval['spend_fingerprint'] as string | null) ?? null,
+          reissued_from_approval_id:
+            (approval['reissued_from_approval_id'] as string | null) ?? null,
         },
         proposal: null,
         run: approvalRun,
         thread: loadThread(threadId),
+      });
+    }
+
+    // 1b. Human checkpoint request (by checkpoint id or card message id)
+    const checkpointRow = deps.db
+      .prepare('SELECT * FROM human_checkpoints WHERE id = ? OR card_message_id = ? LIMIT 1')
+      .get(id, id) as import('../approval/index.js').HumanCheckpointRow | undefined;
+    if (checkpointRow) {
+      const rec = rowToCheckpointRecord(checkpointRow);
+      const paymentRequest = parsePaymentRequestJson(checkpointRow.payment_request_json);
+      const ckMsg = deps.db
+        .prepare("SELECT content_json FROM messages WHERE id = ? AND role = 'card'")
+        .get(checkpointRow.card_message_id) as { content_json: string } | undefined;
+      const parsedCard = ckMsg?.content_json
+        ? parseJsonObject(JSON.parse(ckMsg.content_json) as unknown)
+        : {};
+      return c.json({
+        id: rec.id,
+        source_kind: 'checkpoint',
+        checkpoint_kind: rec.kind,
+        title: rec.title,
+        subtitle: rec.prompt,
+        status: rec.status,
+        thread_id: rec.thread_id,
+        message_id: checkpointRow.card_message_id,
+        expires_at: null,
+        created_at: rec.created_at,
+        decided_at: rec.decided_at ?? null,
+        questions: [],
+        answers: null,
+        approval: null,
+        proposal: null,
+        checkpoint: {
+          ...rec,
+          merged_payment: Boolean(paymentRequest),
+          ...(paymentRequest ? { payment_request: paymentRequest } : {}),
+          payment_approval: parsedCard['payment_approval'] ?? null,
+        },
+        evidence: rec.evidence,
+        run: loadRun(rec.run_id),
+        thread: loadThread(rec.thread_id),
       });
     }
 
@@ -2497,6 +2628,29 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         ? { biometric_verified: body.biometric_verified }
         : {}),
     });
+    if (
+      updated.status === 'approved' &&
+      updated.checkpoint_id &&
+      updated.reissued_from_approval_id
+    ) {
+      const nowIso = new Date().toISOString();
+      withImmediateTx(deps.db, () => {
+        appendAuditLog(deps.db, {
+          actor: actorDeviceId,
+          plane: 'approval',
+          action: 'checkpoint.payment_reconfirmed',
+          targetRef: updated.checkpoint_id,
+          metadata: {
+            run_id: updated.run_id ?? null,
+            approval_id: updated.id,
+            original_approval_id: updated.reissued_from_approval_id,
+            spend_fingerprint: updated.spend_fingerprint ?? null,
+            device_id: actorDeviceId,
+          },
+          timestamp: nowIso,
+        });
+      });
+    }
 
     if (body.remember_scope && updated.status === 'approved') {
       // Dedupe/merge by capability tuple inside PreapprovalStore. Never store safety red lines.
@@ -2606,6 +2760,33 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     );
     deps.wsHub.flushPendingEvents();
     return c.json(updated);
+  });
+
+  app.post('/api/approvals/:id/dismiss', (c) => {
+    const session = c.get('session');
+    const updated = dismissExpiredApproval(
+      { db: deps.db, runStore: deps.runStore, approvalGate: deps.approvalGate },
+      {
+        approvalId: c.req.param('id'),
+        actorDeviceId: session?.deviceId ?? 'user',
+      },
+    );
+    deps.wsHub.flushPendingEvents();
+    return c.json(updated);
+  });
+
+  app.post('/api/approvals/:id/reissue', (c) => {
+    const session = c.get('session');
+    const result = reissueExpiredApproval(
+      { db: deps.db, runStore: deps.runStore, approvalGate: deps.approvalGate },
+      {
+        approvalId: c.req.param('id'),
+        actorDeviceId: session?.deviceId ?? 'user',
+      },
+    );
+    deps.onRunResumed?.();
+    deps.wsHub.flushPendingEvents();
+    return c.json({ ok: true, ...result });
   });
 
   app.get('/api/approval-policy', (c) => c.json(loadApprovalPolicy(deps.db)));
@@ -3428,6 +3609,12 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
          ORDER BY created_at DESC LIMIT 20`,
       )
       .all(run.id);
+    const checkpointStoreForRun = new CheckpointStore(deps.db);
+    const checkpoints = checkpointStoreForRun.listByRun(run.id);
+    const pendingCheckpointRow = checkpointStoreForRun.latestPendingForRun(run.id);
+    const pendingCheckpoint = pendingCheckpointRow
+      ? rowToCheckpointRecord(pendingCheckpointRow)
+      : null;
     return c.json({
       run: {
         ...run,
@@ -3441,6 +3628,8 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       child_runs: childRuns,
       deliverables,
       latest_checkpoint: checkpoint,
+      checkpoints,
+      pending_checkpoint: pendingCheckpoint,
       footprint,
       plan_projection: footprint,
       watch_findings: watchFindings,
@@ -3527,6 +3716,12 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     }
     if (run.status !== 'paused' && run.status !== 'interrupted') {
       throw new AiloraError('ERR_CONFLICT', `Run "${id}" is ${run.status} and cannot be resumed`);
+    }
+    if (run.status === 'interrupted' && new CheckpointStore(deps.db).hasPendingForRun(id)) {
+      throw new AiloraError(
+        'ERR_CONFLICT',
+        'This run is waiting for a human checkpoint decision; decide it through POST /api/checkpoints/:id/decide',
+      );
     }
     if (run.status === 'paused' && body.mode === 'redo') {
       throw new AiloraError(
@@ -7710,6 +7905,19 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     }
     setImmediate(() => deps.onDrain?.());
     return c.json({ draining: true, checkpointed, note: 'Internal drain accepted.' });
+  });
+
+  registerCheckpointRoutes(app, {
+    db: deps.db,
+    runStore: deps.runStore,
+    approvalGate: deps.approvalGate,
+    ...(deps.progress ? { progress: deps.progress } : {}),
+    ...(deps.onRunResumed
+      ? { onRunResumed: deps.onRunResumed }
+      : deps.onApprovalDecided
+        ? { onRunResumed: () => deps.onApprovalDecided?.({ status: 'approved' }) }
+        : {}),
+    wsHub: deps.wsHub,
   });
 
   if (deps.staticDir && existsSync(deps.staticDir)) {

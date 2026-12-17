@@ -108,6 +108,7 @@ const CANONICAL_SKILL_TOOL_NAMES: ReadonlySet<string> = new Set([
   'mcp_call',
   'mcp_list_tools',
   'update_plan',
+  'request_human_checkpoint',
   'present_media',
   'read_library',
   'publish_to_collection',

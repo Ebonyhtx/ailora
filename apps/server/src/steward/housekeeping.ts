@@ -125,6 +125,41 @@ function isNearDuplicateKey(a: string, b: string): boolean {
   return normalizeDedupeText(remainder).length >= 4;
 }
 
+function getPendingCheckpointProtection(db: DatabaseSync): {
+  readonly runIds: Set<string>;
+  readonly libraryIds: Set<string>;
+} {
+  const runIds = new Set<string>();
+  const libraryIds = new Set<string>();
+  let rows: Array<{ run_id: string; evidence_json: string }> = [];
+  try {
+    rows = db
+      .prepare("SELECT run_id, evidence_json FROM human_checkpoints WHERE status = 'pending'")
+      .all() as Array<{ run_id: string; evidence_json: string }>;
+  } catch {
+    return { runIds, libraryIds };
+  }
+  for (const row of rows) {
+    runIds.add(row.run_id);
+    try {
+      const parsed = JSON.parse(row.evidence_json) as unknown;
+      if (!Array.isArray(parsed)) continue;
+      for (const item of parsed) {
+        if (
+          item &&
+          typeof item === 'object' &&
+          typeof (item as Record<string, unknown>)['library_item_id'] === 'string'
+        ) {
+          libraryIds.add((item as Record<string, unknown>)['library_item_id'] as string);
+        }
+      }
+    } catch {
+      // Ignore malformed evidence JSON; run-level protection still applies.
+    }
+  }
+  return { runIds, libraryIds };
+}
+
 export function getEntropyMetrics(db: DatabaseSync, dataDir: string): EntropyMetrics {
   const storage = getWorkspaceStorageStats(dataDir);
   const dbPath = join(dataDir, 'ailora.db');
@@ -246,13 +281,27 @@ export function runNightlyHousekeeping(input: {
         )
         .get(staleCutoffIso) as { cnt: number }
     ).cnt;
-    const purgedTrashItems = (
+    const dryRunProtection = getPendingCheckpointProtection(input.db);
+    const dryRunTrashItems = (
       input.db
         .prepare(
-          'SELECT (SELECT COUNT(*) FROM library_items WHERE deleted_at IS NOT NULL AND deleted_at <= ?) + (SELECT COUNT(*) FROM boards WHERE deleted_at IS NOT NULL AND deleted_at <= ?) AS cnt',
+          'SELECT id, source_run_id FROM library_items WHERE deleted_at IS NOT NULL AND deleted_at <= ?',
         )
-        .get(trashCutoffIso, trashCutoffIso) as { cnt: number }
-    ).cnt;
+        .all(trashCutoffIso) as Array<{ id: string; source_run_id: string | null }>
+    ).filter(
+      (item) =>
+        !dryRunProtection.libraryIds.has(item.id) &&
+        !(item.source_run_id && dryRunProtection.runIds.has(item.source_run_id)),
+    ).length;
+    const purgedTrashItems =
+      dryRunTrashItems +
+      (
+        input.db
+          .prepare(
+            'SELECT COUNT(*) AS cnt FROM boards WHERE deleted_at IS NOT NULL AND deleted_at <= ?',
+          )
+          .get(trashCutoffIso) as { cnt: number }
+      ).cnt;
     const diskUsedRatio = ratioFn(input.dataDir);
     let deletedTaskDirs = 0;
     const tasksRoot = join(input.dataDir, 'tasks');
@@ -266,6 +315,9 @@ export function runNightlyHousekeeping(input: {
             .all() as Array<{ id: string }>
         ).map((r) => r.id),
       );
+      for (const protectedRunId of getPendingCheckpointProtection(input.db).runIds) {
+        activeRunIds.add(protectedRunId);
+      }
       for (const entry of readdirSync(tasksRoot, { withFileTypes: true })) {
         if (!entry.isDirectory() || activeRunIds.has(entry.name)) continue;
         if (nowMs - statSync(join(tasksRoot, entry.name)).mtimeMs > taskTtlMs) {
@@ -503,12 +555,24 @@ export function runNightlyHousekeeping(input: {
       )
       .run(staleInviteCutoffIso);
 
-    // Purge 30-day expired Trash entries (`library_items` + `boards`) inside the same immediate tx
-    const expiredTrashItems = input.db
-      .prepare(
-        'SELECT id, storage_path FROM library_items WHERE deleted_at IS NOT NULL AND deleted_at <= ?',
-      )
-      .all(trashCutoffIso) as Array<{ id: string; storage_path: string }>;
+    // Purge 30-day expired Trash entries (`library_items` + `boards`) inside the same immediate tx.
+    // Pending human checkpoints pin their run workspace and evidence library items until decided.
+    const pendingProtection = getPendingCheckpointProtection(input.db);
+    const expiredTrashItems = (
+      input.db
+        .prepare(
+          'SELECT id, storage_path, source_run_id FROM library_items WHERE deleted_at IS NOT NULL AND deleted_at <= ?',
+        )
+        .all(trashCutoffIso) as Array<{
+        id: string;
+        storage_path: string;
+        source_run_id: string | null;
+      }>
+    ).filter(
+      (item) =>
+        !pendingProtection.libraryIds.has(item.id) &&
+        !(item.source_run_id && pendingProtection.runIds.has(item.source_run_id)),
+    );
     const expiredTrashBoards = input.db
       .prepare('SELECT id FROM boards WHERE deleted_at IS NOT NULL AND deleted_at <= ?')
       .all(trashCutoffIso) as Array<{ id: string }>;
@@ -518,10 +582,8 @@ export function runNightlyHousekeeping(input: {
         .prepare('DELETE FROM boards WHERE deleted_at IS NOT NULL AND deleted_at <= ?')
         .run(trashCutoffIso);
     }
-    if (expiredTrashItems.length > 0) {
-      input.db
-        .prepare('DELETE FROM library_items WHERE deleted_at IS NOT NULL AND deleted_at <= ?')
-        .run(trashCutoffIso);
+    for (const item of expiredTrashItems) {
+      input.db.prepare('DELETE FROM library_items WHERE id = ?').run(item.id);
     }
     const purgedTrashItems = expiredTrashItems.length + expiredTrashBoards.length;
 
@@ -588,6 +650,9 @@ export function runNightlyHousekeeping(input: {
           .all() as Array<{ id: string }>
       ).map((r) => r.id),
     );
+    for (const protectedRunId of getPendingCheckpointProtection(input.db).runIds) {
+      activeRunIds.add(protectedRunId);
+    }
 
     for (const entry of readdirSync(tasksRoot, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;

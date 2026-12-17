@@ -28,7 +28,12 @@ import {
   SubagentHandoffSchema,
   WARN_BROWSER_SMOKE_UNAVAILABLE,
 } from '@ailora/protocol';
-import { appendEventLog, reopenLastPlanStepForAcceptance, withImmediateTx } from '../db/index.js';
+import {
+  appendEventLog,
+  reopenLastPlanStepForAcceptance,
+  withImmediateTx,
+  withImmediateTxIfNeeded,
+} from '../db/index.js';
 import { projectModelText, type ModelGateway } from '../llm/index.js';
 import {
   BuiltinGeneralWorkerAdapter,
@@ -711,7 +716,7 @@ export function getOrCreateTaskState(db: DatabaseSync, rootRunId: string): TaskA
     .get(rootRunId) as unknown as TaskAcceptanceStateRow | undefined;
   if (existing) return existing;
   const nowIso = new Date().toISOString();
-  withImmediateTx(db, () => {
+  withImmediateTxIfNeeded(db, () => {
     db.prepare(
       `INSERT OR IGNORE INTO task_acceptance_state (
          root_run_id, repair_attempts, repair_cost_usd, worker_failure_retries,
@@ -1171,7 +1176,7 @@ function persistStructuredHandoffRow(
   const structuredJson = JSON.stringify(handoff);
   const presentationTitle =
     projectModelText(meta.goal).trim().slice(0, 240) || meta.goal.slice(0, 240);
-  withImmediateTx(db, () => {
+  withImmediateTxIfNeeded(db, () => {
     if (existing) {
       db.prepare(
         `UPDATE subagent_handoffs
@@ -1360,6 +1365,7 @@ function buildStructuredHandoff(params: {
   readonly unresolved?: readonly string[] | undefined;
   readonly taskState: TaskAcceptanceStateRow;
   readonly verificationRefs?: readonly string[] | undefined;
+  readonly checkpointRefs?: readonly string[] | undefined;
   readonly presentationContext: {
     readonly title: string;
     readonly deliverableTitles: readonly string[];
@@ -1444,6 +1450,9 @@ function buildStructuredHandoff(params: {
     },
     ...(params.verificationRefs && params.verificationRefs.length > 0
       ? { verification_refs: [...params.verificationRefs].slice(0, 64) }
+      : {}),
+    ...(params.checkpointRefs && params.checkpointRefs.length > 0
+      ? { checkpoint_refs: [...params.checkpointRefs].slice(0, 16) }
       : {}),
     internal_report_ref: `run_context:handoff_internal_report`,
     presentation_context: {
@@ -2420,6 +2429,57 @@ export function persistApprovalBlockedHandoff(db: DatabaseSync, run: RunRow): Su
     status: 'blocked_needs_user',
     acceptance: 'failed',
     summaryMd: '等待确认后继续。',
+    nowIso,
+  });
+  return handoff;
+}
+
+export function persistCheckpointBlockedHandoff(
+  db: DatabaseSync,
+  run: RunRow,
+  checkpointId?: string | null,
+): SubagentHandoff {
+  const handoffId = resolveHandoffId(db, run.id);
+  const routeDecision = loadRouteDecision(run, []);
+  const brief = parseBrief(run);
+  const rootRunId = getRootRunId(db, run.id);
+  const taskState = getOrCreateTaskState(db, rootRunId);
+  const handoff = buildStructuredHandoff({
+    db,
+    run,
+    handoffId,
+    agentRole: 'worker',
+    status: 'blocked_needs_user',
+    routeDecision,
+    brief,
+    criteria: [],
+    workspaceSubdir: `tasks/${run.id}`,
+    artifacts: [],
+    acceptanceEvidence: [],
+    failure: failureObject({
+      failureClass: 'needs_user_decision',
+      safeKey: 'needs_user_decision',
+      hint: 'ask_user',
+    }),
+    ...(checkpointId ? { checkpointRefs: [checkpointId] } : {}),
+    taskState,
+    presentationContext: {
+      title: runtimeSafeTitle(run),
+      deliverableTitles: [],
+      hasDeliverables: false,
+      isInteractiveApp: false,
+      userSafeNotes: [],
+    },
+  });
+  const nowIso = new Date().toISOString();
+  persistStructuredHandoffRow(db, handoff, {
+    runId: run.id,
+    parentRunId: run.parent_run_id,
+    threadId: run.thread_id,
+    goal: runtimeSafeTitle(run),
+    status: 'blocked_needs_user',
+    acceptance: 'failed',
+    summaryMd: '等待用户确认后继续。',
     nowIso,
   });
   return handoff;

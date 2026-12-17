@@ -15,3 +15,5 @@ export * from './action-receipts.js';
 export * from './receipt-invariants.js';
 export * from './compat-cutover-migration.js';
 export * from './progress.js';
+export * from './checkpoint-routes.js';
+export * from './approval-lifecycle.js';

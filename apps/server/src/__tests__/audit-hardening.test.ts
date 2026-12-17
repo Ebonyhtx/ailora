@@ -660,7 +660,10 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       expect(interrupted.status).toBe('interrupted');
       expect(interrupted.interruption?.awaiting).toBe('approval');
       expect(rig.execRequests).toHaveLength(0);
-      const approvalReq = interrupted.interruption?.approval_request;
+      const approvalReq =
+        interrupted.interruption?.awaiting === 'approval'
+          ? interrupted.interruption.approval_request
+          : undefined;
       expect(approvalReq?.use_case).toBe('worker_external_agent');
       expect(approvalReq?.risk_tier).toBe('high');
       const approved = approveRequest(h, approvalReq!, runId);

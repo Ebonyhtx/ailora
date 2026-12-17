@@ -66,7 +66,7 @@ const BUILTIN_WORKER_SYSTEM_PREFIX = [
   '- Git & snapshots: unified `git` tool (`status|diff|init|add|commit|branch|checkout|merge|log|show|worktree`) and `workspace_checkpoint` / `workspace_restore` / `workspace_diff` (a pre-mutation snapshot is taken automatically before first modification). GitHub branch/PR/file-push operations use `github` under an explicit high-risk approval grant.',
   '- Execution: `shell` / persistent jobs `shell_job_start` / `shell_job_poll` / `shell_job_write` / `shell_job_kill` / `shell_job_list` / `run_tests` / `run_build` (reversible commands and checks inside your own task workspace are allowed by default), and `package_install` (requires explicit approval or a remembered grant for the same package dependency set).',
   '- Web & tools: `web_fetch`, `web_search`, `browser` (`inspect_url` / `smoke_test_html` via BrowserBroker; when the managed browser is unavailable, local HTML apps use offline static verification instead), `mcp_list_tools`, `mcp_call`.',
-  '- Coordination: `update_plan` (steps with optional `depends_on`, `owner_run_id`, `artifact_refs`, `parallel_group`) and ALWAYS invoke `finish` when all deliverables and acceptance checks succeed (publish verified apps via `publish_boards[]`). You have no subagent-spawn tools, no user-facing presentation/card tools, and no memory/preference write tools; user decisions and approvals are surfaced only through the main Agent.',
+  '- Coordination: `update_plan` (steps with optional `depends_on`, `owner_run_id`, `artifact_refs`, `parallel_group`), `request_human_checkpoint` for a genuine plan/direction/aesthetic/delivery decision with evidence (it suspends the run until the user decides; never use it for routine confirmations, approvals, or small talk, and spend checkpoints are raised automatically by the runtime hard gate), and ALWAYS invoke `finish` when all deliverables and acceptance checks succeed (publish verified apps via `publish_boards[]`). You have no subagent-spawn tools, no user-facing presentation/card tools, and no memory/preference write tools; user decisions and approvals are surfaced only through the main Agent.',
   '- Registered worker-role tools (authoritative registry): ' +
     toolsForProfileNames('worker')
       .map((name) => '`' + name + '`')
@@ -1387,6 +1387,24 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
             '</acceptance_feedback>',
           ]
         : [];
+    const escapeDecisionText = (raw: string): string =>
+      raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').slice(0, 4000);
+    const checkpointDecisionIds = (ctx.resumedCheckpoints ?? []).map((item) => item.id);
+    const checkpointDecisionBlock =
+      checkpointDecisionIds.length > 0
+        ? [
+            '<human_checkpoint_decision trust="user-decision">',
+            ...(ctx.resumedCheckpoints ?? []).flatMap((item) => [
+              `${item.status === 'approved' ? '用户已同意' : '用户要求修改'}检查点「${escapeDecisionText(item.title)}」（${item.kind}）。`,
+              item.status === 'approved'
+                ? '该项已经确认；请继续后续步骤，或重试刚才被检查点拦下的动作。'
+                : `请先按用户意见调整后继续：${escapeDecisionText(
+                    item.decision_comment?.trim() || '请按更高质量调整',
+                  )}`,
+            ]),
+            '</human_checkpoint_decision>',
+          ]
+        : [];
     const introLines = [
       `Task Title: ${wrapVerifierUntrusted(spec.title, 'task-title')}`,
       `Goal / Intent: ${
@@ -1454,6 +1472,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
             '</approval_note>',
           ]
         : []),
+      ...(checkpointDecisionBlock.length > 0 ? ['', ...checkpointDecisionBlock] : []),
       ...(priorTranscript.text
         ? [
             '',
@@ -1465,13 +1484,30 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       '',
       roleCompletionInstruction(role),
     ];
-    const persistedConversation = feedback
-      ? loadPersistedWorkerConversation(ctx.db, spec, role)
-      : null;
-    if (!feedback) clearPersistedWorkerConversation(ctx.db, spec.runId);
+    const hasCheckpointDecision = checkpointDecisionIds.length > 0;
+    const persistedConversation =
+      feedback || hasCheckpointDecision
+        ? loadPersistedWorkerConversation(ctx.db, spec, role)
+        : null;
+    if (!feedback && !hasCheckpointDecision) {
+      clearPersistedWorkerConversation(ctx.db, spec.runId);
+    }
+    const resumeSuffixLines = [
+      ...(feedback ? feedbackLines(true) : []),
+      ...(checkpointDecisionBlock.length > 0
+        ? [...(feedback ? [''] : []), ...checkpointDecisionBlock]
+        : []),
+    ];
     const messages: ModelMessage[] = persistedConversation
-      ? [...persistedConversation, { role: 'user', content: feedbackLines(true).join('\n') }]
+      ? [
+          ...persistedConversation,
+          {
+            role: 'user',
+            content: resumeSuffixLines.join('\n') || introLines.join('\n'),
+          },
+        ]
       : [{ role: 'user', content: introLines.join('\n') }];
+    let checkpointInjectionMarked = false;
     let pendingTranscript = '';
     let carryToolMessages = persistedConversation !== null;
     const persistConversation = (): void => {
@@ -1832,6 +1868,10 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
         abortSignal: ctx.abortSignal,
       });
 
+      if (hasCheckpointDecision && !checkpointInjectionMarked) {
+        ctx.markCheckpointInjected?.(checkpointDecisionIds);
+        checkpointInjectionMarked = true;
+      }
       const carried = gen.responseMessages;
       if (Array.isArray(carried) && carried.length > 0) {
         carryToolMessages = true;
@@ -1845,6 +1885,64 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
         messages.push({ role: 'assistant', content: gen.text });
       }
       persistConversation();
+      if (state.pendingPaymentReconfirm) {
+        const pending = state.pendingPaymentReconfirm;
+        saveLoopState(ctx.db, spec.runId, { round, step_index: stepIndex });
+        recordCheckpointRow(
+          ctx,
+          spec.runId,
+          stepIndex,
+          JSON.stringify({
+            round,
+            awaiting: 'payment_reconfirm',
+            checkpoint_id: pending.checkpoint_id,
+            spend_fingerprint: pending.spend_fingerprint,
+            spend: pending.spend,
+            payment_request: pending.payment_request,
+            previous_approval_id: pending.previous_approval_id ?? null,
+          }),
+          'awaiting_approval',
+        );
+        return {
+          status: 'interrupted',
+          summary: `任务「${spec.title}」停在这里，等你重新确认支付。`,
+          artifacts: state.deliverables,
+          acceptancePassed: false,
+          interruption: { awaiting: 'payment_reconfirm', ...pending },
+        };
+      }
+      if (state.pendingCheckpoint) {
+        const pending = state.pendingCheckpoint;
+        saveLoopState(ctx.db, spec.runId, { round, step_index: stepIndex });
+        recordCheckpointRow(
+          ctx,
+          spec.runId,
+          stepIndex,
+          JSON.stringify({
+            round,
+            awaiting: 'checkpoint',
+            checkpoint_request: pending.request,
+            pending_checkpoint_key: pending.request.checkpoint_key ?? null,
+            ...(pending.payment_request ? { payment_request: pending.payment_request } : {}),
+            ...(pending.merge_payment ? { merge_payment: true } : {}),
+            ...(pending.spend_fingerprint ? { spend_fingerprint: pending.spend_fingerprint } : {}),
+          }),
+          'awaiting_user',
+        );
+        return {
+          status: 'interrupted',
+          summary: `任务「${spec.title}」停在这里，等你确认：${pending.request.title}`,
+          artifacts: state.deliverables,
+          acceptancePassed: false,
+          interruption: {
+            awaiting: 'checkpoint',
+            checkpoint_request: pending.request,
+            ...(pending.payment_request ? { payment_request: pending.payment_request } : {}),
+            ...(pending.merge_payment ? { merge_payment: true } : {}),
+            ...(pending.spend_fingerprint ? { spend_fingerprint: pending.spend_fingerprint } : {}),
+          },
+        };
+      }
       if (state.pendingApproval) {
         const pending = state.pendingApproval;
         saveLoopState(ctx.db, spec.runId, { round, step_index: stepIndex });

@@ -11,6 +11,7 @@ import {
   type SpawnRunCommand,
 } from '@ailora/protocol';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+import { cancelPendingCheckpointsForRun } from '../approval/index.js';
 import type { RunRow, RunStore } from './checkpointer.js';
 
 function parseJsonObject(raw: string | null | undefined): Record<string, unknown> {
@@ -602,6 +603,10 @@ export function redoInterruptedRun(input: {
       recoveryState: { ...sourceRecoveryState },
       nowIso,
     });
+    cancelPendingCheckpointsForRun(input.db, source.id, {
+      reason: 'redo_requested',
+      nowMs: Date.parse(nowIso),
+    });
     for (const childId of collectInterruptedDescendantIds(input.db, source.id)) {
       const child = input.store.getRunById(childId);
       if (!child || child.status !== 'interrupted') continue;
@@ -612,6 +617,10 @@ export function redoInterruptedRun(input: {
           redone_as_run_id: newRun.id,
         }),
         nowIso,
+      });
+      cancelPendingCheckpointsForRun(input.db, child.id, {
+        reason: 'parent_redo_requested',
+        nowMs: Date.parse(nowIso),
       });
     }
 

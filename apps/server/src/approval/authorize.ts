@@ -7,8 +7,16 @@ import {
   type CapabilityGrant,
   type RiskTier,
 } from '@ailora/protocol';
+import { withImmediateTx } from '../db/index.js';
+import { CheckpointStore, isSpendLikeUseCase, type SpendActionFacts } from './checkpoints.js';
 import type { ApprovalGate } from './gate.js';
 import { PreapprovalStore, isOwnWorkspaceReversibleSandboxAction } from './preapproval.js';
+import {
+  normalizeSpendFacts,
+  spendCheckpointRequiredError,
+  spendPaymentExpiredError,
+  type SpendPaymentContext,
+} from './spend-gate.js';
 
 export interface AuthorizedActionRequest {
   readonly connector: string;
@@ -23,10 +31,16 @@ export interface AuthorizedActionRequest {
   readonly script_preview?: string | undefined;
   readonly actor?: string | undefined;
   readonly nowMs?: number | undefined;
+  /** Structured spend facts for the runtime spend hard gate (ADR-0050 D10/D12). */
+  readonly spend?: SpendActionFacts | undefined;
 }
 
 export type AuthorizedActionSource =
-  | { readonly mode: 'approval'; readonly approval: ApprovalRecord }
+  | {
+      readonly mode: 'approval';
+      readonly approval: ApprovalRecord;
+      readonly spend_checkpoint_id?: string | undefined;
+    }
   | { readonly mode: 'preapproval'; readonly preapproval: ApprovalPreapproval }
   | { readonly mode: 'capability_grant'; readonly grant: CapabilityGrant }
   | { readonly mode: 'own_workspace'; readonly action_key: string };
@@ -54,50 +68,135 @@ export class ActionAuthorizer {
 
   authorize(request: AuthorizedActionRequest): AuthorizedActionSource {
     const actor = request.actor ?? 'system:approval-authorizer';
-    const riskTier: RiskTier = request.risk_tier ?? 'medium';
+    const spendLike = request.spend !== undefined || isSpendLikeUseCase(request.use_case);
+    const riskTier: RiskTier = spendLike ? 'high' : (request.risk_tier ?? 'medium');
     const impactSummary =
       request.impact_summary?.trim() ||
       `${request.connector} → ${request.destination} (${request.use_case})`;
+    const nowMs = request.nowMs ?? Date.now();
+    const paymentContext: SpendPaymentContext = {
+      connector: request.connector,
+      destination: request.destination,
+      use_case: request.use_case,
+      impact_summary: impactSummary,
+      ...(request.script_preview ? { script_preview: request.script_preview } : {}),
+    };
 
-    if (isOwnWorkspaceReversibleSandboxAction({ ...request, risk_tier: riskTier })) {
+    if (!spendLike && isOwnWorkspaceReversibleSandboxAction({ ...request, risk_tier: riskTier })) {
       return {
         mode: 'own_workspace',
         action_key: `own_workspace:${request.use_case}:${request.run_id}`,
       };
     }
 
-    if (request.approval_id) {
-      const approval = this.options.approvalGate.verifyAndConsumeGrant(request.approval_id, {
-        connector: request.connector,
-        destination: request.destination,
-        use_case: request.use_case,
-        run_id: request.run_id,
-        risk_tier: riskTier,
-        actor,
-        ...(request.nowMs !== undefined ? { nowMs: request.nowMs } : {}),
+    const gate = this.options.approvalGate;
+    let spendCheckpointId: string | undefined;
+    if (spendLike) {
+      const facts = normalizeSpendFacts(request.spend, request.destination);
+      const store = new CheckpointStore(gate.getDatabase());
+      const resolution = store.resolveSpendAction({
+        runId: request.run_id,
+        facts,
+        expectedTuple: {
+          connector: request.connector,
+          destination: request.destination,
+          use_case: request.use_case,
+        },
+        nowMs,
       });
-      return { mode: 'approval', approval };
+      if (resolution.status === 'missing') {
+        throw spendCheckpointRequiredError({ facts, context: paymentContext });
+      }
+      if (resolution.status === 'payment_expired') {
+        throw spendPaymentExpiredError({ resolution, context: paymentContext });
+      }
+      if (resolution.status === 'payment_pending') {
+        throw new AiloraError(
+          'ERR_APPROVAL_REQUIRED',
+          'The payment confirmation for this spend checkpoint is still pending',
+          {
+            details: {
+              approval_pending: true,
+              existing_approval_id: resolution.approvalId,
+              approval_request: {
+                ...resolution.paymentRequest,
+                allowed_scopes: ['once'],
+              },
+            },
+          },
+        );
+      }
+      if (resolution.status === 'approved_with_payment') {
+        if (request.approval_id && request.approval_id !== resolution.approvalId) {
+          throw new AiloraError(
+            'ERR_APPROVAL_MISMATCH',
+            'The supplied approval id is not bound to this spend checkpoint',
+          );
+        }
+        const approval = withImmediateTx(gate.getDatabase(), () => {
+          const consumed = gate.verifyAndConsumeGrant(resolution.approvalId, {
+            connector: request.connector,
+            destination: request.destination,
+            use_case: request.use_case,
+            run_id: request.run_id,
+            risk_tier: 'high',
+            actor,
+            nowMs,
+          });
+          store.markConsumed(resolution.checkpoint.id, {
+            actor,
+            approvalId: consumed.id,
+            nowMs,
+          });
+          return consumed;
+        });
+        return {
+          mode: 'approval',
+          approval,
+          spend_checkpoint_id: resolution.checkpoint.id,
+        };
+      }
+      spendCheckpointId = resolution.checkpoint.id;
     }
 
-    const existing = this.options.approvalGate.findActiveApprovalForRun({
+    if (request.approval_id) {
+      const approval = this.consumeApprovalForRequest({
+        approvalId: request.approval_id,
+        request,
+        actor,
+        riskTier,
+        nowMs,
+        spendCheckpointId,
+      });
+      return {
+        mode: 'approval',
+        approval,
+        ...(spendCheckpointId ? { spend_checkpoint_id: spendCheckpointId } : {}),
+      };
+    }
+
+    const existing = gate.findActiveApprovalForRun({
       connector: request.connector,
       destination: request.destination,
       use_case: request.use_case,
       run_id: request.run_id,
       risk_tier: riskTier,
-      ...(request.nowMs !== undefined ? { nowMs: request.nowMs } : {}),
+      nowMs,
     });
     if (existing) {
-      const approval = this.options.approvalGate.verifyAndConsumeGrant(existing.id, {
-        connector: request.connector,
-        destination: request.destination,
-        use_case: request.use_case,
-        run_id: request.run_id,
-        risk_tier: riskTier,
+      const approval = this.consumeApprovalForRequest({
+        approvalId: existing.id,
+        request,
         actor,
-        ...(request.nowMs !== undefined ? { nowMs: request.nowMs } : {}),
+        riskTier,
+        nowMs,
+        spendCheckpointId,
       });
-      return { mode: 'approval', approval };
+      return {
+        mode: 'approval',
+        approval,
+        ...(spendCheckpointId ? { spend_checkpoint_id: spendCheckpointId } : {}),
+      };
     }
 
     if (this.options.preapprovalStore && riskTier !== 'high') {
@@ -136,6 +235,7 @@ export class ActionAuthorizer {
 
     const allowedScopes: readonly ApprovalScope[] =
       riskTier === 'high' ? ['once'] : ['once', 'run'];
+
     throw new AiloraError(
       'ERR_APPROVAL_REQUIRED',
       `Approval is required for ${request.connector} action "${request.use_case}" to ${request.destination}`,
@@ -155,5 +255,38 @@ export class ActionAuthorizer {
         },
       },
     );
+  }
+
+  private consumeApprovalForRequest(input: {
+    readonly approvalId: string;
+    readonly request: AuthorizedActionRequest;
+    readonly actor: string;
+    readonly riskTier: RiskTier;
+    readonly nowMs: number;
+    readonly spendCheckpointId?: string | undefined;
+  }): ApprovalRecord {
+    const { request, actor, riskTier, nowMs, spendCheckpointId } = input;
+    const gate = this.options.approvalGate;
+    const verify = (): ApprovalRecord =>
+      gate.verifyAndConsumeGrant(input.approvalId, {
+        connector: request.connector,
+        destination: request.destination,
+        use_case: request.use_case,
+        run_id: request.run_id,
+        risk_tier: riskTier,
+        actor,
+        nowMs,
+      });
+    if (!spendCheckpointId) return verify();
+    const store = new CheckpointStore(gate.getDatabase());
+    return withImmediateTx(gate.getDatabase(), () => {
+      const consumed = verify();
+      store.markConsumed(spendCheckpointId, {
+        actor,
+        approvalId: consumed.id,
+        nowMs,
+      });
+      return consumed;
+    });
   }
 }

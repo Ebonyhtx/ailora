@@ -14,7 +14,7 @@ describe('0023 goal-routine lifecycle migration', () => {
       for (const name of readdirSync(sourceDir)
         .filter((file) => /^\d{4}_.+\.sql$/.test(file))
         .sort()) {
-        if (name.startsWith('0023_')) continue;
+        if (Number.parseInt(name.slice(0, 4), 10) >= 23) continue;
         writeFileSync(join(legacyDir, name), readFileSync(join(sourceDir, name), 'utf8'), 'utf8');
       }
 
@@ -229,7 +229,7 @@ describe('0023 goal-routine lifecycle migration', () => {
         ).rowid;
 
         const applied = runMigrations(db);
-        expect(applied.map((m) => m.version)).toEqual(['0023']);
+        expect(applied.map((m) => m.version)).toEqual(['0023', '0024', '0025', '0027']);
         expect(runMigrations(db)).toEqual([]);
 
         const goalColumns = (
@@ -323,7 +323,7 @@ describe('0023 goal-routine lifecycle migration', () => {
               value: string;
             }
           ).value,
-        ).toBe('0023');
+        ).toBe('0027');
       } finally {
         db.close();
       }

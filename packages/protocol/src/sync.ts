@@ -74,6 +74,9 @@ export const EventTypeSchema = z.enum([
   'skill.updated',
   'evolution.updated',
   'browser.session.updated',
+  'approval.dismissed',
+  'checkpoint.decided',
+  'checkpoint.rejected',
 ]);
 
 export type EventType = z.infer<typeof EventTypeSchema>;

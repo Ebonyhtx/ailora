@@ -850,6 +850,7 @@ export function startAiloraServer(
     ensureVaultMasterKey: () => resolvedVaultKey.key,
     progress,
     onApprovalDecided: triggerRunDrain,
+    onRunResumed: triggerRunDrain,
     onDrain: () => {
       setImmediate(() => {
         void runtimeHandle?.stop();

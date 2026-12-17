@@ -12,6 +12,7 @@ import {
   type SpawnRunCommand,
   type StepExecutionResult,
 } from '@ailora/protocol';
+import { cancelPendingCheckpointsForRun } from '../approval/index.js';
 import { resolveRunDispatch } from './agent-roles.js';
 import { projectModelText } from '../llm/index.js';
 import {
@@ -798,9 +799,16 @@ export class RunStore {
     if (TERMINAL_STATUSES.has(current.status)) {
       return current;
     }
-    return this.transitionRun(runId, 'cancelled', {
-      reason: 'explicit_user_stop',
-      nowIso,
+    return withImmediateTxIfNeeded(this.db, () => {
+      const stopped = this.transitionRun(runId, 'cancelled', {
+        reason: 'explicit_user_stop',
+        nowIso,
+      });
+      cancelPendingCheckpointsForRun(this.db, runId, {
+        reason: 'explicit_user_stop',
+        nowMs: Date.parse(nowIso),
+      });
+      return stopped;
     });
   }
 }

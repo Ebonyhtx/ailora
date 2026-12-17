@@ -6,6 +6,7 @@ import {
   type ToolMetadata,
   type ToolSideEffectScope,
 } from './agent.js';
+import { CheckpointKindSchema } from './checkpoints.js';
 import { AiloraError } from './errors.js';
 import { ContentBlockSchema, InteractionQuestionSchema } from './runtime-v2.js';
 
@@ -1109,6 +1110,53 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     requires_approval: false,
     risk_tier: 'low',
     side_effect_scope: 'none',
+    profiles: ['worker'],
+  }),
+
+  request_human_checkpoint: workerTool({
+    name: 'request_human_checkpoint',
+    description:
+      'Pause this task and ask the user for a genuine decision (plan, direction, aesthetic choice, delivery approval, or spend intent) with concrete evidence. Returns awaiting_checkpoint and suspends the run in awaiting_user until the user decides out-of-band; never use it for routine confirmations, approvals, or to chat directly with the user. Spend checkpoints raised by the runtime hard gate do not need this tool.',
+    inputSchema: z.object({
+      checkpoint_key: z.string().min(1).max(80).optional(),
+      kind: CheckpointKindSchema,
+      title: z.string().min(1).max(120),
+      prompt: z.string().min(1).max(1200),
+      evidence: z
+        .array(
+          z.object({
+            kind: z.enum(['file', 'image', 'video', 'audio', 'pdf', 'document', 'link', 'text']),
+            title: z.string().min(1).max(240),
+            library_item_id: z.string().min(1).max(120).optional(),
+            path_ref: z.string().min(1).max(500).optional(),
+            mime_type: z.string().min(1).max(160).optional(),
+            bytes: z.number().int().nonnegative().optional(),
+            width: z.number().int().positive().optional(),
+            height: z.number().int().positive().optional(),
+            duration_ms: z.number().int().nonnegative().optional(),
+            note: z.string().max(1000).optional(),
+            text: z.string().max(4000).optional(),
+          }),
+        )
+        .max(12)
+        .optional(),
+      allow_comment: z.boolean().optional(),
+      spend: z
+        .object({
+          amount: z.number().positive().optional(),
+          currency: z.string().max(8).optional(),
+          balance_text: z.string().max(240).optional(),
+          quote_ref: z.string().max(240).optional(),
+          target: z.string().max(240).optional(),
+        })
+        .optional(),
+    }),
+    read_only: false,
+    mutating: false,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'none',
+    idempotency: 'optional',
     profiles: ['worker'],
   }),
 

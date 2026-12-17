@@ -690,6 +690,38 @@ describe('Wave 5 — BrowserBroker sessions, takeover, policy and purchase safet
         h.clock.now,
       );
 
+      // ADR-0050 spend hard gate: a spend checkpoint must be approved before any payment card.
+      const missingSpend = await h.broker
+        .performAction({
+          session_id: session.id,
+          action: 'click',
+          selector: '#pay',
+          preapproval_id: pre.id,
+        })
+        .catch((err: unknown) => err);
+      expect(missingSpend).toBeInstanceOf(AiloraError);
+      expect((missingSpend as AiloraError).code).toBe('ERR_HUMAN_CHECKPOINT_REQUIRED');
+      const { buildSpendCheckpointRequest, CheckpointStore } = await import('../approval/index.js');
+      const spendStore = new CheckpointStore(h.db);
+      const spendRequest = buildSpendCheckpointRequest(
+        { amount: 12.5, currency: 'USD', target: 'Bookshop' },
+        { impactSummary: 'Pay $12.50 to Bookshop' },
+      );
+      const spendCreated = spendStore.createPendingWithCard({
+        runId: 'run_web_1',
+        threadId: 'thread_main',
+        cardMessageId: `msg_spend_${Date.now()}`,
+        request: spendRequest,
+        nowMs: h.clock.now,
+      });
+      spendStore.applyDecision({
+        checkpoint: spendCreated.checkpoint,
+        status: 'approved',
+        decisionComment: null,
+        decidedByDeviceId: h.deviceId,
+        nowMs: h.clock.now,
+      });
+
       const needsFresh = await h.broker
         .performAction({
           session_id: session.id,
@@ -762,6 +794,34 @@ describe('Wave 5 — BrowserBroker sessions, takeover, policy and purchase safet
         approval_id: pending.id,
       });
       expect(paid.ok).toBe(true);
+      // The first payment consumed the spend checkpoint; a new attempt needs a fresh one.
+      await expect(
+        h.broker.performAction({
+          session_id: session.id,
+          action: 'click',
+          selector: '#pay',
+          preapproval_id: pre.id,
+          approval_id: pending.id,
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_HUMAN_CHECKPOINT_REQUIRED' });
+      // With a fresh spend checkpoint, the already-consumed once approval is still rejected.
+      const secondSpend = spendStore.createPendingWithCard({
+        runId: 'run_web_1',
+        threadId: 'thread_main',
+        cardMessageId: `msg_spend2_${Date.now()}`,
+        request: buildSpendCheckpointRequest(
+          { amount: 12.5, currency: 'USD', target: 'Bookshop' },
+          { impactSummary: 'Pay $12.50 to Bookshop' },
+        ),
+        nowMs: h.clock.now,
+      });
+      spendStore.applyDecision({
+        checkpoint: secondSpend.checkpoint,
+        status: 'approved',
+        decisionComment: null,
+        decidedByDeviceId: h.deviceId,
+        nowMs: h.clock.now,
+      });
       await expect(
         h.broker.performAction({
           session_id: session.id,

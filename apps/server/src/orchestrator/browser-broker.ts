@@ -21,10 +21,15 @@ import {
 import {
   ActionAuthorizer,
   BrowserSessionGrantStore,
+  CheckpointStore,
   PreapprovalStore,
   loadApprovalPolicy,
+  normalizeSpendFacts,
+  spendCheckpointRequiredError,
+  spendPaymentExpiredError,
   type ApprovalGate,
   type ConnectorPolicyStore,
+  type SpendPaymentContext,
 } from '../approval/index.js';
 import { PlaywrightCdpBrowserEngine, type ManagedBrowserEngine } from '../capabilities/index.js';
 import type { SandboxBrokerClient } from '../capabilities/index.js';
@@ -729,6 +734,85 @@ export class BrowserBroker implements BrowserToolBridge {
         ...(input.preapproval_id ? { preapprovalId: input.preapproval_id } : {}),
         nowMs,
       });
+      const amountText =
+        snapshot?.payment_amount_usd !== undefined ? ` $${snapshot.payment_amount_usd}` : '';
+      const spendFacts = normalizeSpendFacts(
+        {
+          ...(snapshot?.payment_amount_usd !== undefined
+            ? { amount: snapshot.payment_amount_usd, currency: 'USD' }
+            : {}),
+          target: merchant,
+        },
+        destination,
+      );
+      const spendContext: SpendPaymentContext = {
+        connector: 'browser',
+        destination,
+        use_case: 'browser_purchase',
+        impact_summary: `确认支付${amountText}给 ${merchant}`,
+      };
+      const spendStore = new CheckpointStore(this.options.approvalGate.getDatabase());
+      const spendResolution = spendStore.resolveSpendAction({
+        runId,
+        facts: spendFacts,
+        expectedTuple: {
+          connector: 'browser',
+          destination,
+          use_case: 'browser_purchase',
+        },
+        nowMs,
+      });
+      if (spendResolution.status === 'missing') {
+        throw spendCheckpointRequiredError({ facts: spendFacts, context: spendContext });
+      }
+      if (spendResolution.status === 'payment_expired') {
+        throw spendPaymentExpiredError({ resolution: spendResolution, context: spendContext });
+      }
+      if (spendResolution.status === 'payment_pending') {
+        throw new AiloraError(
+          'ERR_APPROVAL_REQUIRED',
+          'Payment confirmation for this spend checkpoint is still pending',
+          {
+            details: {
+              approval_pending: true,
+              existing_approval_id: spendResolution.approvalId,
+              approval_request: {
+                ...spendResolution.paymentRequest,
+                allowed_scopes: ['once'],
+              },
+            },
+          },
+        );
+      }
+      if (spendResolution.status === 'approved_with_payment') {
+        if (input.approval_id && input.approval_id !== spendResolution.approvalId) {
+          throw new AiloraError(
+            'ERR_APPROVAL_MISMATCH',
+            'The supplied approval id is not bound to this spend checkpoint',
+          );
+        }
+        withImmediateTx(this.options.db, () => {
+          this.options.approvalGate.verifyAndConsumeGrant(spendResolution.approvalId, {
+            connector: 'browser',
+            destination,
+            use_case: 'browser_purchase',
+            run_id: runId,
+            risk_tier: 'high',
+            actor: 'orchestrator:browser-broker',
+            nowMs,
+          });
+          spendStore.markConsumed(spendResolution.checkpoint.id, {
+            actor: 'orchestrator:browser-broker',
+            approvalId: spendResolution.approvalId,
+            nowMs,
+          });
+        });
+        return;
+      }
+      const spendCheckpointId =
+        spendResolution.status === 'approved_spend_only'
+          ? spendResolution.checkpoint.id
+          : undefined;
       const activeApproval = input.approval_id
         ? this.options.approvalGate.getById(input.approval_id)
         : this.options.approvalGate.findActiveApprovalForRun({
@@ -743,8 +827,6 @@ export class BrowserBroker implements BrowserToolBridge {
         // Either no approval has been decided yet, or the caller supplied only a
         // pre-approval envelope; in both cases a fresh per-action once card is required.
         if (!activeApproval) {
-          const amountText =
-            snapshot?.payment_amount_usd !== undefined ? ` $${snapshot.payment_amount_usd}` : '';
           throw new AiloraError(
             'ERR_APPROVAL_REQUIRED',
             'Fresh once payment confirmation is required at checkout',
@@ -754,6 +836,7 @@ export class BrowserBroker implements BrowserToolBridge {
                 preapproval_id: pre.preapproval.id,
                 use_case: 'browser_purchase',
                 merchant,
+                ...(spendCheckpointId ? { spend_checkpoint_id: spendCheckpointId } : {}),
                 approval_request: {
                   connector: 'browser',
                   destination,
@@ -785,15 +868,29 @@ export class BrowserBroker implements BrowserToolBridge {
           'Payment confirmation must be fresh (within 15 minutes)',
         );
       }
-      this.options.approvalGate.verifyAndConsumeGrant(approvalId, {
-        connector: 'browser',
-        destination,
-        use_case: 'browser_purchase',
-        run_id: runId,
-        risk_tier: 'high',
-        actor: 'orchestrator:browser-broker',
-        nowMs,
-      });
+      const consumeApproval = (): void => {
+        this.options.approvalGate.verifyAndConsumeGrant(approvalId, {
+          connector: 'browser',
+          destination,
+          use_case: 'browser_purchase',
+          run_id: runId,
+          risk_tier: 'high',
+          actor: 'orchestrator:browser-broker',
+          nowMs,
+        });
+      };
+      if (spendCheckpointId) {
+        withImmediateTx(this.options.db, () => {
+          consumeApproval();
+          spendStore.markConsumed(spendCheckpointId, {
+            actor: 'orchestrator:browser-broker',
+            approvalId,
+            nowMs,
+          });
+        });
+      } else {
+        consumeApproval();
+      }
       return;
     }
 

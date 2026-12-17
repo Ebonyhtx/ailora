@@ -2,6 +2,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import type {
   ApprovalScope,
   BrowserToolBridge,
+  CheckpointSpend,
+  HumanCheckpointRequest,
   ProgressState,
   RiskTier,
   SubagentRole,
@@ -35,6 +37,15 @@ export interface WorkerApprovalRequest {
   readonly script_preview?: string | undefined;
   readonly risk_tier: RiskTier;
   readonly allowed_scopes: readonly ApprovalScope[];
+}
+
+export interface WorkerResumedCheckpoint {
+  readonly id: string;
+  readonly title: string;
+  readonly kind: HumanCheckpointRequest['kind'];
+  readonly status: 'approved' | 'changes_requested';
+  readonly decision_comment: string | null;
+  readonly decided_at: string | null;
 }
 
 export interface WorkerSteerMessage {
@@ -159,6 +170,8 @@ export interface WorkerExecutionContext {
         readonly scope: ApprovalScope;
       }[]
     | undefined;
+  readonly resumedCheckpoints?: readonly WorkerResumedCheckpoint[] | undefined;
+  readonly markCheckpointInjected?: ((ids: readonly string[]) => void) | undefined;
   readonly onApprovalRequired?: ((request: WorkerApprovalRequest) => void) | undefined;
   readonly httpConnector?: HostHttpConnector | undefined;
   readonly githubConnector?: GitHubConnector | undefined;
@@ -215,6 +228,21 @@ export interface WorkerRunResult {
     | {
         readonly awaiting: 'approval';
         readonly approval_request: WorkerApprovalRequest;
+      }
+    | {
+        readonly awaiting: 'checkpoint';
+        readonly checkpoint_request: HumanCheckpointRequest;
+        readonly payment_request?: WorkerApprovalRequest | undefined;
+        readonly merge_payment?: boolean | undefined;
+        readonly spend_fingerprint?: string | undefined;
+      }
+    | {
+        readonly awaiting: 'payment_reconfirm';
+        readonly checkpoint_id: string;
+        readonly spend_fingerprint: string;
+        readonly spend: CheckpointSpend;
+        readonly payment_request: WorkerApprovalRequest;
+        readonly previous_approval_id?: string | null | undefined;
       }
     | undefined;
 }

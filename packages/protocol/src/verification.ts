@@ -748,6 +748,7 @@ export const SubagentHandoffSchema = z
       })
       .strict(),
     verification_refs: z.array(z.string().max(120)).max(64).optional(),
+    checkpoint_refs: z.array(z.string().max(120)).max(16).optional(),
     internal_report_ref: z.string().max(400).optional(),
     presentation_context: z
       .object({

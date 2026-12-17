@@ -7,6 +7,7 @@ import {
   AiloraError,
   DEFAULT_SANDBOX_IMAGE,
   VERIFIER_MAX_TOOL_CALLS,
+  HumanCheckpointRequestSchema,
   assertToolAllowedForRole,
   toolsForProfileNames,
   wrapUntrustedArtifact,
@@ -14,6 +15,8 @@ import {
   wrapUntrustedToolResult,
   type AgentToolProfile,
   type BrowserActionName,
+  type CheckpointSpend,
+  type HumanCheckpointRequest,
 } from '@ailora/protocol';
 import {
   guessMimeType,
@@ -60,6 +63,7 @@ import {
   restoreWorkspaceSnapshot,
 } from './workspace-snapshots.js';
 import { sanitizeBoardHtml, verifyInteractiveAppHtml } from './skills/interactive-app.js';
+import { normalizeWorkerCheckpointRequest } from './checkpoint-evidence.js';
 
 const SKIP_WALK_DIRS = new Set(['node_modules', '.git', 'dist', 'vault', 'logs']);
 /** Keep verifier read-only tool previews small so context/cache tokens stay bounded. */
@@ -744,6 +748,21 @@ function resolveWorkspaceFileStrict(
   return { ok: true, absPath: resolved.absPath, relToWorkspace: rel, relPosix: resolved.relPosix };
 }
 
+export interface PendingCheckpointState {
+  readonly request: HumanCheckpointRequest;
+  readonly payment_request?: WorkerApprovalRequest | undefined;
+  readonly merge_payment?: boolean | undefined;
+  readonly spend_fingerprint?: string | undefined;
+}
+
+export interface PendingPaymentReconfirmState {
+  readonly checkpoint_id: string;
+  readonly spend_fingerprint: string;
+  readonly spend: CheckpointSpend;
+  readonly payment_request: WorkerApprovalRequest;
+  readonly previous_approval_id?: string | null | undefined;
+}
+
 export interface WorkerToolsSessionState {
   readonly readHashes: Map<string, string>;
   readonly writtenPaths: Set<string>;
@@ -751,6 +770,8 @@ export interface WorkerToolsSessionState {
   finishSummary: string | null;
   finishAccepted: boolean;
   pendingApproval: WorkerApprovalRequest | null;
+  pendingCheckpoint: PendingCheckpointState | null;
+  pendingPaymentReconfirm: PendingPaymentReconfirmState | null;
   activeSkillScope: SkillAccessScope | null;
   toolCalls: number;
 }
@@ -773,6 +794,8 @@ export function createBuiltinWorkerTools(
     finishSummary: null,
     finishAccepted: false,
     pendingApproval: null,
+    pendingCheckpoint: null,
+    pendingPaymentReconfirm: null,
     activeSkillScope: null,
     toolCalls: 0,
   };
@@ -923,6 +946,83 @@ export function createBuiltinWorkerTools(
     };
   };
 
+  const suspendForCheckpoint = (pending: PendingCheckpointState): Record<string, unknown> => {
+    if (!state.pendingCheckpoint) state.pendingCheckpoint = pending;
+    return {
+      ok: false,
+      awaiting_checkpoint: true,
+      needs_checkpoint: true,
+      requires_confirmation: true,
+      error: `Waiting for your decision: ${pending.request.title}`,
+    };
+  };
+
+  const suspendForPaymentReconfirm = (
+    pending: PendingPaymentReconfirmState,
+  ): Record<string, unknown> => {
+    if (!state.pendingPaymentReconfirm) state.pendingPaymentReconfirm = pending;
+    return {
+      ok: false,
+      needs_payment_reconfirm: true,
+      awaiting_checkpoint: true,
+      error: '支付确认已过期，需要重新确认同一笔支付。',
+    };
+  };
+
+  const handleSpendOrCheckpointError = (err: unknown): Record<string, unknown> | null => {
+    if (!(err instanceof AiloraError)) return null;
+    if (err.code === 'ERR_HUMAN_CHECKPOINT_REQUIRED') {
+      const parsed = HumanCheckpointRequestSchema.safeParse(err.details?.['checkpoint_request']);
+      if (!parsed.success) return null;
+      const paymentRaw = err.details?.['payment_request'];
+      const paymentRequest =
+        paymentRaw && typeof paymentRaw === 'object' && !Array.isArray(paymentRaw)
+          ? (paymentRaw as WorkerApprovalRequest)
+          : undefined;
+      const mergePayment = err.details?.['merge_payment'] === true;
+      const spendFingerprint =
+        typeof err.details?.['spend_fingerprint'] === 'string'
+          ? err.details['spend_fingerprint']
+          : undefined;
+      return suspendForCheckpoint({
+        request: parsed.data,
+        ...(paymentRequest ? { payment_request: paymentRequest } : {}),
+        ...(mergePayment ? { merge_payment: true } : {}),
+        ...(spendFingerprint ? { spend_fingerprint: spendFingerprint } : {}),
+      });
+    }
+    if (err.code === 'ERR_PAYMENT_APPROVAL_EXPIRED') {
+      const details = err.details ?? {};
+      const checkpointId =
+        typeof details['checkpoint_id'] === 'string' ? details['checkpoint_id'] : '';
+      const spendFingerprint =
+        typeof details['spend_fingerprint'] === 'string' ? details['spend_fingerprint'] : '';
+      const spendRaw = details['spend'];
+      const paymentRaw = details['payment_request'];
+      if (
+        checkpointId &&
+        spendFingerprint &&
+        spendRaw &&
+        typeof spendRaw === 'object' &&
+        paymentRaw &&
+        typeof paymentRaw === 'object'
+      ) {
+        return suspendForPaymentReconfirm({
+          checkpoint_id: checkpointId,
+          spend_fingerprint: spendFingerprint,
+          spend: spendRaw as CheckpointSpend,
+          payment_request: paymentRaw as WorkerApprovalRequest,
+          previous_approval_id:
+            typeof details['previous_approval_id'] === 'string'
+              ? details['previous_approval_id']
+              : null,
+        });
+      }
+      return null;
+    }
+    return null;
+  };
+
   const authorizeOrSetApproval = (request: {
     readonly connector: string;
     readonly destination: string;
@@ -944,6 +1044,8 @@ export function createBuiltinWorkerTools(
       });
       return null;
     } catch (err) {
+      const spendSuspended = handleSpendOrCheckpointError(err);
+      if (spendSuspended) return spendSuspended;
       if (err instanceof AiloraError && err.code === 'ERR_APPROVAL_REQUIRED') {
         const approvalRequest = err.details?.['approval_request'];
         if (approvalRequest && typeof approvalRequest === 'object') {
@@ -3703,6 +3805,7 @@ export function createBuiltinWorkerTools(
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Browser action failed.';
           const code = err instanceof AiloraError ? err.code : undefined;
+          const spendSuspended = handleSpendOrCheckpointError(err);
           const approvalRequest =
             err instanceof AiloraError && err.code === 'ERR_APPROVAL_REQUIRED'
               ? err.details?.['approval_request']
@@ -3712,10 +3815,13 @@ export function createBuiltinWorkerTools(
             `浏览网页 ${url ?? session_id ?? ''}`,
             'worker.browser',
             false,
-            approvalRequest ? '等待你确认后继续浏览器操作' : '浏览器操作失败，请查看任务记录。',
+            spendSuspended || approvalRequest
+              ? '等待你确认后继续浏览器操作'
+              : '浏览器操作失败，请查看任务记录。',
             { session_id, action, code },
             { url, action },
           );
+          if (spendSuspended) return spendSuspended;
           if (approvalRequest && typeof approvalRequest === 'object') {
             return suspendForApproval(approvalRequest as WorkerApprovalRequest);
           }
@@ -3789,6 +3895,7 @@ export function createBuiltinWorkerTools(
           return result;
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'MCP call failed';
+          const spendSuspended = handleSpendOrCheckpointError(err);
           const approvalRequest =
             err instanceof AiloraError && err.code === 'ERR_APPROVAL_REQUIRED'
               ? err.details?.['approval_request']
@@ -3798,10 +3905,13 @@ export function createBuiltinWorkerTools(
             `调用 ${server_name}.${tool_name}`,
             'worker.mcp_call',
             false,
-            approvalRequest ? '等待你确认后继续调用外部工具' : '调用异常，未返回可用结果。',
+            spendSuspended || approvalRequest
+              ? '等待你确认后继续调用外部工具'
+              : '调用异常，未返回可用结果。',
             { server_name, tool_name },
             { server_name, tool_name },
           );
+          if (spendSuspended) return spendSuspended;
           if (approvalRequest && typeof approvalRequest === 'object') {
             return suspendForApproval(approvalRequest as WorkerApprovalRequest);
           }
@@ -4067,6 +4177,59 @@ export function createBuiltinWorkerTools(
             error: err instanceof Error ? err.message : String(err),
           };
         }
+      },
+    }),
+
+    request_human_checkpoint: tool({
+      description:
+        'Pause this task and ask the user for a genuine decision (plan, direction, aesthetic choice, delivery approval, or spend intent) with concrete evidence. Returns awaiting_checkpoint and suspends the run until the user decides; never use it for routine confirmations, approvals, or to chat directly with the user.',
+      inputSchema: z.object({
+        checkpoint_key: z.string().min(1).max(80).optional(),
+        kind: z.enum(['plan', 'direction', 'aesthetic', 'spend', 'delivery', 'custom']),
+        title: z.string().min(1).max(120),
+        prompt: z.string().min(1).max(1200),
+        evidence: z
+          .array(
+            z.object({
+              kind: z.enum(['file', 'image', 'video', 'audio', 'pdf', 'document', 'link', 'text']),
+              title: z.string().min(1).max(240),
+              library_item_id: z.string().min(1).max(120).optional(),
+              path_ref: z.string().min(1).max(500).optional(),
+              mime_type: z.string().min(1).max(160).optional(),
+              bytes: z.number().int().nonnegative().optional(),
+              width: z.number().int().positive().optional(),
+              height: z.number().int().positive().optional(),
+              duration_ms: z.number().int().nonnegative().optional(),
+              note: z.string().max(1000).optional(),
+              text: z.string().max(4000).optional(),
+            }),
+          )
+          .max(12)
+          .optional(),
+        allow_comment: z.boolean().optional(),
+        spend: z
+          .object({
+            amount: z.number().positive().optional(),
+            currency: z.string().max(8).optional(),
+            balance_text: z.string().max(240).optional(),
+            quote_ref: z.string().max(240).optional(),
+            target: z.string().max(240).optional(),
+          })
+          .optional(),
+      }),
+      execute: async (input) => {
+        const normalized = normalizeWorkerCheckpointRequest(input, {
+          db: ctx.db,
+          dataDir: ctx.dataDir,
+          workspaceSubdir: spec.workspaceSubdir,
+          runId: spec.runId,
+          ...(ctx.deskBridge ? { deskBridge: ctx.deskBridge } : {}),
+        });
+        if (!normalized.ok) {
+          return { ok: false, error: normalized.error };
+        }
+        ctx.deskBridge?.flushEvents();
+        return suspendForCheckpoint({ request: normalized.request });
       },
     }),
 
@@ -4437,12 +4600,12 @@ export function createBuiltinWorkerTools(
           }
           state.toolCalls += 1;
         }
-        if (state.pendingApproval) {
+        if (state.pendingApproval || state.pendingCheckpoint || state.pendingPaymentReconfirm) {
           return {
             ok: false,
             skipped: true,
-            needs_approval: true,
-            error: 'Waiting for user approval before continuing.',
+            ...(state.pendingApproval ? { needs_approval: true } : { awaiting_checkpoint: true }),
+            error: 'Waiting for the user before continuing.',
           };
         }
         if (name !== 'read_skill') {

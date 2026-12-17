@@ -13,7 +13,7 @@ import {
   wrapUntrustedExternalContent,
 } from '@ailora/protocol';
 import { getThemeColors } from '@ailora/design-tokens';
-import { isWebFetchAllowed } from '../approval/index.js';
+import { CheckpointStore, isWebFetchAllowed } from '../approval/index.js';
 import { projectModelText } from '../llm/index.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import {
@@ -1622,6 +1622,29 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
         const nowIso = new Date().toISOString();
         const trimmedInstruction = instruction?.trim();
+        if (
+          (action === 'pause' || action === 'resume' || action === 'redo') &&
+          target.status === 'awaiting_user'
+        ) {
+          return {
+            ok: false,
+            run_id: target.id,
+            action,
+            error: '任务正在等你确认检查点，请先处理待确认的检查点。',
+          };
+        }
+        if (
+          action === 'resume' &&
+          target.status === 'interrupted' &&
+          new CheckpointStore(ctx.db).hasPendingForRun(target.id)
+        ) {
+          return {
+            ok: false,
+            run_id: target.id,
+            action,
+            error: '任务正在等你确认检查点，请先通过检查点裁决后继续。',
+          };
+        }
         if (action === 'pause' || action === 'resume' || action === 'redo') {
           const mode = action === 'redo' ? 'redo' : 'resume';
           let result: RunControlResult;

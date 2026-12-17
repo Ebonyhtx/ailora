@@ -11,7 +11,7 @@ import {
   type ApprovalStatus,
   type RiskTier,
 } from '@ailora/protocol';
-import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+import { appendAuditLog, appendEventLog, withImmediateTxIfNeeded } from '../db/index.js';
 
 const DEFAULT_PENDING_TTL_MS = 15 * 60 * 1000;
 
@@ -34,6 +34,11 @@ interface ApprovalRow {
   granted_by_device_id: string | null;
   decided_at: string | null;
   created_at: string;
+  checkpoint_id?: string | null | undefined;
+  spend_fingerprint?: string | null | undefined;
+  dismissed_at?: string | null | undefined;
+  dismissed_by_device_id?: string | null | undefined;
+  reissued_from_approval_id?: string | null | undefined;
 }
 
 function rowToRecord(row: ApprovalRow): ApprovalRecord {
@@ -54,6 +59,11 @@ function rowToRecord(row: ApprovalRow): ApprovalRecord {
     consumed_at: row.consumed_at,
     created_at: row.created_at,
     decided_at: row.decided_at,
+    checkpoint_id: row.checkpoint_id ?? null,
+    spend_fingerprint: row.spend_fingerprint ?? null,
+    dismissed_at: row.dismissed_at ?? null,
+    dismissed_by_device_id: row.dismissed_by_device_id ?? null,
+    reissued_from_approval_id: row.reissued_from_approval_id ?? null,
   };
 }
 
@@ -70,6 +80,9 @@ export interface CreateApprovalInput {
   readonly riskTier: RiskTier;
   readonly expiresAt?: string | undefined;
   readonly nowMs?: number | undefined;
+  readonly checkpointId?: string | null | undefined;
+  readonly spendFingerprint?: string | null | undefined;
+  readonly reissuedFromApprovalId?: string | null | undefined;
 }
 
 export interface VerifyGrantRequest {
@@ -92,6 +105,11 @@ export interface DecideApprovalOptions {
  */
 export class ApprovalGate {
   constructor(private readonly db: DatabaseSync) {}
+
+  /** Shared database handle for transaction-composed approval/checkpoint gateways. */
+  getDatabase(): DatabaseSync {
+    return this.db;
+  }
 
   getById(id: string): ApprovalRecord | null {
     const row = this.db.prepare('SELECT * FROM approvals WHERE id = ?').get(id) as
@@ -209,7 +227,7 @@ export class ApprovalGate {
       throw new AiloraError('ERR_VALIDATION', 'Approval expires_at must be a future timestamp');
     }
 
-    return withImmediateTx(this.db, () => {
+    return withImmediateTxIfNeeded(this.db, () => {
       if (input.idempotencyKey) {
         const existing = this.db
           .prepare('SELECT * FROM approvals WHERE idempotency_key = ?')
@@ -225,8 +243,9 @@ export class ApprovalGate {
           `INSERT INTO approvals (
              id, run_id, card_message_id, idempotency_key,
              connector, destination, use_case, impact_summary, script_preview,
-             scope, risk_tier, biometric_verified, status, expires_at, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'pending', ?, ?)`,
+             scope, risk_tier, biometric_verified, status, expires_at, created_at,
+             checkpoint_id, spend_fingerprint, reissued_from_approval_id
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'pending', ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -242,6 +261,9 @@ export class ApprovalGate {
           input.riskTier,
           expiresAt,
           createdAt,
+          input.checkpointId ?? null,
+          input.spendFingerprint ?? null,
+          input.reissuedFromApprovalId ?? null,
         );
 
       appendAuditLog(this.db, {
@@ -256,6 +278,10 @@ export class ApprovalGate {
           use_case: input.useCase,
           risk_tier: input.riskTier,
           scope,
+          ...(input.checkpointId ? { checkpoint_id: input.checkpointId } : {}),
+          ...(input.reissuedFromApprovalId
+            ? { reissued_from_approval_id: input.reissuedFromApprovalId }
+            : {}),
         },
         timestamp: createdAt,
       });
@@ -296,7 +322,7 @@ export class ApprovalGate {
     const nowMs = options.nowMs ?? Date.now();
     const nowIso = new Date(nowMs).toISOString();
 
-    const outcome = withImmediateTx(
+    const outcome = withImmediateTxIfNeeded(
       this.db,
       ():
         | { readonly expired: true; readonly record: ApprovalRecord }
@@ -433,7 +459,7 @@ export class ApprovalGate {
     const nowMs = request.nowMs ?? Date.now();
     const nowIso = new Date(nowMs).toISOString();
 
-    const result = withImmediateTx(
+    const result = withImmediateTxIfNeeded(
       this.db,
       ():
         | { readonly status: 'ok'; readonly record: ApprovalRecord }
@@ -569,14 +595,21 @@ export class ApprovalGate {
    */
   expireStaleApprovals(nowMs = Date.now()): number {
     const nowIso = new Date(nowMs).toISOString();
-    return withImmediateTx(this.db, () => {
+    return withImmediateTxIfNeeded(this.db, () => {
       const stale = this.db
         .prepare(
-          `SELECT id, card_message_id, expires_at
+          `SELECT id, card_message_id, expires_at, status
            FROM approvals
-           WHERE status = 'pending' AND expires_at IS NOT NULL`,
+           WHERE (status = 'pending'
+                  OR (status = 'approved' AND scope = 'once' AND consumed_at IS NULL))
+             AND expires_at IS NOT NULL`,
         )
-        .all() as Array<{ id: string; card_message_id: string; expires_at: string }>;
+        .all() as Array<{
+        id: string;
+        card_message_id: string;
+        expires_at: string;
+        status: string;
+      }>;
 
       let count = 0;
       for (const row of stale) {
@@ -613,7 +646,7 @@ export class ApprovalGate {
    */
   revokeApproval(approvalId: string, actorDeviceId = 'user', nowMs = Date.now()): ApprovalRecord {
     const nowIso = new Date(nowMs).toISOString();
-    return withImmediateTx(this.db, () => {
+    return withImmediateTxIfNeeded(this.db, () => {
       const existing = this.db.prepare('SELECT * FROM approvals WHERE id = ?').get(approvalId) as
         ApprovalRow | undefined;
       if (!existing) {

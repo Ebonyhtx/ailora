@@ -43,6 +43,14 @@ const {
 const { buildSafePresentationFallback } = await dist('interaction/acceptance-presentation.js');
 const { SealedVault, SecretRedactor } = await dist('vault/index.js');
 const { WorkerRegistry } = await dist('worker/index.js');
+const {
+  ActionAuthorizer,
+  ApprovalGate,
+  CheckpointStore,
+  PreapprovalStore,
+  buildPaymentApprovalRequest,
+} = await dist('approval/index.js');
+const { decideHumanCheckpoint } = await dist('interaction/index.js');
 
 const USAGE = {
   inputTokens: { total: 20, noCache: 20, cacheRead: 0, cacheWrite: 0 },
@@ -53,6 +61,22 @@ function textResponse(text) {
   return {
     content: [{ type: 'text', text }],
     finishReason: { unified: 'stop', raw: 'stop' },
+    usage: USAGE,
+    warnings: [],
+  };
+}
+
+function toolResponse(toolName, input) {
+  return {
+    content: [
+      {
+        type: 'tool-call',
+        toolCallId: `tc_${toolName}`,
+        toolName,
+        input: JSON.stringify(input),
+      },
+    ],
+    finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
     usage: USAGE,
     warnings: [],
   };
@@ -837,6 +861,272 @@ try {
 } finally {
   recovery.cleanup();
 }
+
+await scenario(
+  'human checkpoint: zero non-main bubbles and approve/changes/reject lifecycle',
+  async () => {
+    const modes = ['approved', 'changes_requested', 'rejected'];
+    const summary = {};
+    for (const mode of modes) {
+      let firstCalls = 0;
+      let resumedStep = 0;
+      let modelCallsForMode = 0;
+      const resumedRaw = [];
+      const harness = createHarness((options) => {
+        modelCallsForMode += 1;
+        const raw = JSON.stringify(options);
+        if (raw.includes('human_checkpoint_decision')) {
+          resumedRaw.push(raw);
+          resumedStep += 1;
+          if (resumedStep === 1) {
+            return toolResponse('finish', {
+              summary: mode === 'approved' ? '按确认方案完成。' : '已按意见调整。',
+            });
+          }
+          return textResponse('完成。');
+        }
+        firstCalls += 1;
+        if (firstCalls === 1) {
+          return toolResponse('request_human_checkpoint', {
+            checkpoint_key: 'plan-v1',
+            kind: 'plan',
+            title: '确认方案',
+            prompt: '按这个方案继续吗？',
+            evidence: [{ kind: 'text', title: '方案说明', text: '先写大纲，再补正文。' }],
+          });
+        }
+        return textResponse('等待确认。');
+      });
+      try {
+        const nowIso = new Date().toISOString();
+        harness.db
+          .prepare(
+            `INSERT OR IGNORE INTO devices (id, name, platform, public_key, token_hash, last_seen_at, created_at)
+             VALUES ('dev_test', 'Test Device', 'web', 'pub', 'hash_dev_test', ?, ?)`,
+          )
+          .run(nowIso, nowIso);
+        const run = spawnRun(harness.store, {
+          key: `e2e:checkpoint-${mode}`,
+          title: '确认方案后再做',
+        });
+        const worker = new BuiltInRunWorker(harness.db, harness.store, harness.gateway, undefined, {
+          dataDir: harness.dir,
+        });
+        await worker.drainQueuedRuns(2);
+        const waiting = harness.store.requireRun(run.id);
+        assert.equal(waiting.status, 'awaiting_user');
+        const cp = harness.db
+          .prepare(
+            'SELECT id, status, title, card_message_id FROM human_checkpoints WHERE run_id = ?',
+          )
+          .get(run.id);
+        assert.equal(cp.status, 'pending');
+        const card = JSON.parse(
+          harness.db
+            .prepare('SELECT content_json FROM messages WHERE id = ?')
+            .get(cp.card_message_id).content_json,
+        );
+        assert.equal(card.kind, 'checkpoint');
+        assert.equal(card.status, 'pending');
+        assert.equal(
+          harness.db
+            .prepare("SELECT COUNT(*) AS cnt FROM messages WHERE run_id = ? AND role = 'assistant'")
+            .get(run.id).cnt,
+          0,
+        );
+        assert.equal(
+          harness.db
+            .prepare('SELECT COUNT(*) AS cnt FROM interaction_cards WHERE run_id = ?')
+            .get(run.id).cnt,
+          0,
+        );
+        const handoff = JSON.parse(
+          harness.db
+            .prepare(
+              'SELECT structured_json FROM subagent_handoffs WHERE run_id = ? ORDER BY created_at DESC LIMIT 1',
+            )
+            .get(run.id).structured_json,
+        );
+        assert.equal(handoff.status, 'blocked_needs_user');
+        assert.equal(handoff.failure.failure_class, 'needs_user_decision');
+        assert.deepEqual(handoff.checkpoint_refs, [cp.id]);
+
+        const beforeDecisionCalls = modelCallsForMode;
+        const decided = decideHumanCheckpoint(
+          {
+            db: harness.db,
+            runStore: harness.store,
+            wsHub: { flushPendingEvents() {} },
+          },
+          {
+            checkpointId: cp.id,
+            decision:
+              mode === 'changes_requested'
+                ? { decision: 'changes_requested', comment: '请按方案 B 调整' }
+                : { decision: mode },
+            actorDeviceId: 'dev_test',
+          },
+        );
+        if (mode === 'rejected') {
+          assert.equal(decided.run.status, 'cancelled');
+          assert.equal(decided.checkpoint.status, 'rejected');
+          await worker.drainQueuedRuns(2);
+          assert.equal(modelCallsForMode, beforeDecisionCalls);
+          assert.equal(
+            harness.db.prepare('SELECT status FROM human_checkpoints WHERE id = ?').get(cp.id)
+              .status,
+            'rejected',
+          );
+          summary[mode] = { status: 'cancelled', model_calls: modelCallsForMode };
+        } else {
+          assert.equal(decided.run.status, 'running');
+          if (mode === 'changes_requested') {
+            const steer = harness.db
+              .prepare(
+                "SELECT payload_json FROM router_signals WHERE run_id = ? AND signal_type = 'worker.steer'",
+              )
+              .get(run.id);
+            assert.ok(JSON.parse(steer.payload_json).instruction.includes('方案 B'));
+          }
+          await worker.drainQueuedRuns(2);
+          const done = harness.store.requireRun(run.id);
+          assert.equal(done.status, 'completed');
+          assert.ok(
+            resumedRaw.some((raw) =>
+              mode === 'approved' ? raw.includes('用户已同意') : raw.includes('方案 B'),
+            ),
+          );
+          assert.ok(
+            harness.db.prepare('SELECT injected_at FROM human_checkpoints WHERE id = ?').get(cp.id)
+              .injected_at,
+          );
+          assert.equal(
+            harness.db
+              .prepare(
+                "SELECT COUNT(*) AS cnt FROM messages WHERE run_id = ? AND role = 'assistant'",
+              )
+              .get(run.id).cnt,
+            0,
+          );
+          assert.equal(
+            harness.db
+              .prepare('SELECT COUNT(*) AS cnt FROM interaction_cards WHERE run_id = ?')
+              .get(run.id).cnt,
+            0,
+          );
+          summary[mode] = { status: 'completed', model_calls: modelCallsForMode };
+        }
+      } finally {
+        harness.cleanup();
+      }
+    }
+    return summary;
+  },
+);
+
+await scenario(
+  'spend hard gate: missing checkpoint blocks, merged decision consumes both once',
+  async () => {
+    const harness = createHarness(() => {
+      throw new Error('spend gate scenario must not call a model');
+    });
+    try {
+      const nowIso = new Date().toISOString();
+      harness.db
+        .prepare(
+          `INSERT INTO devices (id, name, platform, public_key, token_hash, last_seen_at, created_at)
+         VALUES ('dev_test', 'Test Device', 'web', 'pub', 'hash_dev_test', ?, ?)`,
+        )
+        .run(nowIso, nowIso);
+      const run = spawnRun(harness.store, { key: 'e2e:spend-gate', title: '买一本书' });
+      harness.store.transitionRun(run.id, 'running', {
+        leaseOwner: 'test',
+        leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+      });
+      const gate = new ApprovalGate(harness.db);
+      const preapprovalStore = new PreapprovalStore(harness.db);
+      const checkpointStore = new CheckpointStore(harness.db);
+      const authorizer = new ActionAuthorizer({ approvalGate: gate, preapprovalStore });
+      const facts = { amount: 12.5, currency: 'USD', target: 'Bookshop' };
+      const context = {
+        connector: 'browser',
+        destination: 'shop.example.com',
+        use_case: 'browser_purchase',
+        impact_summary: '确认支付 $12.5 给 Bookshop',
+      };
+      const requestBase = {
+        ...context,
+        run_id: run.id,
+        risk_tier: 'high',
+        spend: facts,
+      };
+      let missingError = null;
+      try {
+        authorizer.authorize(requestBase);
+      } catch (err) {
+        missingError = err;
+      }
+      assert.equal(missingError?.code, 'ERR_HUMAN_CHECKPOINT_REQUIRED');
+      assert.equal(
+        harness.db.prepare('SELECT COUNT(*) AS cnt FROM approvals WHERE run_id = ?').get(run.id)
+          .cnt,
+        0,
+      );
+      const created = checkpointStore.createPendingWithCard({
+        runId: run.id,
+        threadId: 'thread_main',
+        cardMessageId: 'msg_spend_card',
+        request: {
+          kind: 'spend',
+          title: '确认支付',
+          prompt: '确认支付 $12.5？',
+          evidence: [],
+          allow_comment: true,
+          spend: facts,
+        },
+        paymentRequest: buildPaymentApprovalRequest(context),
+        mergedPayment: true,
+      });
+      harness.store.transitionRun(run.id, 'awaiting_user', { reason: 'test' });
+      const decided = decideHumanCheckpoint(
+        {
+          db: harness.db,
+          runStore: harness.store,
+          approvalGate: gate,
+          wsHub: { flushPendingEvents() {} },
+        },
+        {
+          checkpointId: created.checkpoint.id,
+          decision: { decision: 'approved' },
+          actorDeviceId: 'dev_test',
+        },
+      );
+      assert.equal(decided.run.status, 'running');
+      const approval = gate.getById(decided.checkpoint.linked_approval_id);
+      assert.equal(approval.status, 'approved');
+      assert.equal(approval.risk_tier, 'high');
+      assert.equal(approval.scope, 'once');
+      const authorized = authorizer.authorize({ ...requestBase, nowMs: Date.now() });
+      assert.equal(authorized.mode, 'approval');
+      assert.ok(checkpointStore.getById(created.checkpoint.id).consumed_at);
+      assert.ok(gate.getById(approval.id).consumed_at);
+      let secondError = null;
+      try {
+        authorizer.authorize({ ...requestBase, nowMs: Date.now() + 1000 });
+      } catch (err) {
+        secondError = err;
+      }
+      assert.equal(secondError?.code, 'ERR_HUMAN_CHECKPOINT_REQUIRED');
+      return {
+        checkpoint_id: created.checkpoint.id,
+        approval_id: approval.id,
+        consumed_once: true,
+      };
+    } finally {
+      harness.cleanup();
+    }
+  },
+);
 
 const failed = checks.filter((c) => c.status !== 'passed');
 const summary = {

@@ -7,6 +7,7 @@ import {
   BoardManifestSchema,
   DEFAULT_SANDBOX_IMAGE,
   MAX_BOARD_HTML_BYTES,
+  canonicalSpendFingerprint,
   formatApprovalDestinationLabel,
   SopSpecSchema,
   WORKER_HEARTBEAT_INTERVAL_MS,
@@ -16,8 +17,11 @@ import {
   type WorkerAdapterKind,
 } from '@ailora/protocol';
 import {
+  CheckpointStore,
   PreapprovalStore,
+  buildSpendCheckpointRequest,
   isOwnWorkspaceReversibleSandboxAction,
+  writeApprovalCardInTx,
   type ApprovalGate,
 } from '../approval/index.js';
 import type {
@@ -44,6 +48,7 @@ import { WatchObserver } from '../watch/index.js';
 import type { RunRow, RunStore } from './checkpointer.js';
 import {
   persistApprovalBlockedHandoff,
+  persistCheckpointBlockedHandoff,
   presentSopOutcome,
   recordToolDispatchedVerifierDecision,
   runAcceptancePipeline,
@@ -530,73 +535,22 @@ export function createSqliteFallbackDeskBridge(
       return { libraryItemId: libId, storagePath };
     },
     emitApprovalCard: (input) => {
-      const cardId = `crd_${randomUUID().slice(0, 12)}`;
-      const nowIso = new Date().toISOString();
-      const payload = {
-        id: input.cardMessageId,
-        card_id: cardId,
-        kind: 'approval',
-        card_kind: 'approval',
-        approval_id: input.approvalId,
+      writeApprovalCardInTx(db, {
+        threadId: input.threadId,
+        runId: input.runId,
+        cardMessageId: input.cardMessageId,
+        approvalId: input.approvalId,
         title: input.title,
         prompt: input.prompt,
         connector: input.connector,
         destination: input.destination,
-        risk_tier: input.riskTier,
-        status: 'pending',
-        expires_at: input.expiresAt,
-        ...(input.routineId ? { routine_id: input.routineId } : {}),
-        ...(input.allowRemember ? { allow_remember: true } : {}),
-        ...(input.allowScopeGrant ? { allow_scope_grant: true } : {}),
-        ...(input.allowBrowserSession ? { allow_browser_session: true } : {}),
-        ...(input.useCase ? { use_case: input.useCase } : {}),
-      };
-      withImmediateTx(db, () => {
-        db.prepare(
-          `INSERT INTO interaction_cards (
-             id, thread_id, message_id, run_id, approval_id, card_kind, title,
-             questions_json, status, blocks_presence, expires_at, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, 'approval', ?, '[]', 'pending', 0, ?, ?, ?)`,
-        ).run(
-          cardId,
-          input.threadId,
-          input.cardMessageId,
-          input.runId,
-          input.approvalId,
-          input.title,
-          input.expiresAt,
-          nowIso,
-          nowIso,
-        );
-        db.prepare(
-          `INSERT INTO messages (
-             id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at
-           ) VALUES (?, ?, 'card', ?, NULL, ?, 1, ?)`,
-        ).run(input.cardMessageId, input.threadId, JSON.stringify(payload), input.runId, nowIso);
-        appendEventLog(db, {
-          eventType: 'card.updated',
-          entityType: 'card',
-          entityId: cardId,
-          payload: {
-            card_id: cardId,
-            message_id: input.cardMessageId,
-            thread_id: input.threadId,
-            approval_id: input.approvalId,
-          },
-          createdAt: nowIso,
-        });
-        appendEventLog(db, {
-          eventType: 'message.created',
-          entityType: 'message',
-          entityId: input.cardMessageId,
-          payload: {
-            message_id: input.cardMessageId,
-            thread_id: input.threadId,
-            role: 'card',
-            content: payload,
-          },
-          createdAt: nowIso,
-        });
+        riskTier: input.riskTier,
+        expiresAt: input.expiresAt,
+        ...(input.routineId ? { routineId: input.routineId } : {}),
+        ...(input.allowRemember ? { allowRemember: true } : {}),
+        ...(input.allowScopeGrant ? { allowScopeGrant: true } : {}),
+        ...(input.allowBrowserSession ? { allowBrowserSession: true } : {}),
+        ...(input.useCase ? { useCase: input.useCase } : {}),
       });
     },
     flushEvents,
@@ -1188,6 +1142,25 @@ export class BuiltInRunWorker {
         use_case: string;
         scope: 'once' | 'run' | 'always';
       }>,
+      resumedCheckpoints: this.db
+        .prepare(
+          `SELECT id, title, kind, status, decision_comment, decided_at
+           FROM human_checkpoints
+           WHERE run_id = ? AND status IN ('approved', 'changes_requested')
+             AND injected_at IS NULL
+           ORDER BY decided_at ASC, rowid ASC LIMIT 5`,
+        )
+        .all(run.id) as Array<{
+        id: string;
+        title: string;
+        kind: 'plan' | 'direction' | 'aesthetic' | 'spend' | 'delivery' | 'custom';
+        status: 'approved' | 'changes_requested';
+        decision_comment: string | null;
+        decided_at: string | null;
+      }>,
+      markCheckpointInjected: (ids: readonly string[]) => {
+        new CheckpointStore(this.db).markInjected(ids);
+      },
       workerId: run.worker_id ?? run.id,
       ...(this.options?.onSkillOutcome ? { onSkillOutcome: this.options.onSkillOutcome } : {}),
       abortSignal,
@@ -1338,7 +1311,234 @@ export class BuiltInRunWorker {
         return true;
       };
 
-      if (await handleApprovalInterruption()) return;
+      const denyNonRootHumanInterruption = (kind: 'checkpoint' | 'payment_reconfirm'): boolean => {
+        if (!activeRun.parent_run_id && normalizeRunAgentRole(activeRun.agent_role) === 'worker') {
+          return false;
+        }
+        const roleForHuman = normalizeRunAgentRole(activeRun.agent_role);
+        persistCheckpointBlockedHandoff(this.db, activeRun);
+        this.store.transitionRun(run.id, 'failed', {
+          reason: activeRun.parent_run_id
+            ? `child_${kind}_forbidden:${roleForHuman}`
+            : `role_${kind}_forbidden:${roleForHuman}`,
+          acceptanceStatus: 'not_applicable',
+        });
+        this.emitRunProgress(
+          activeRun,
+          activeRun.parent_run_id ? 'idle' : 'needs_attention',
+          activeRun.parent_run_id ? 'child_failed' : 'run_failed',
+          { terminal: true },
+        );
+        this.onEventsFlushed?.();
+        return true;
+      };
+
+      const handleCheckpointInterruption = async (
+        info: Extract<NonNullable<WorkerRunResult['interruption']>, { awaiting: 'checkpoint' }>,
+      ): Promise<boolean> => {
+        if (denyNonRootHumanInterruption('checkpoint')) return true;
+        const req = info.checkpoint_request;
+        const paymentRequest = info.payment_request ?? null;
+        const spend = req.spend;
+        const fingerprint = req.kind === 'spend' ? canonicalSpendFingerprint(spend ?? {}) : null;
+        const fingerprintMatches =
+          !info.spend_fingerprint || fingerprint === null || info.spend_fingerprint === fingerprint;
+        const completeSpendForMerge = Boolean(
+          req.kind === 'spend' &&
+          spend?.amount !== undefined &&
+          spend.amount > 0 &&
+          spend.currency &&
+          spend.target,
+        );
+        const pendingApprovalRow = this.db
+          .prepare(
+            `SELECT id FROM approvals
+             WHERE run_id = ? AND status = 'pending'
+               AND (expires_at IS NULL OR expires_at > ?)
+             LIMIT 1`,
+          )
+          .get(run.id, new Date().toISOString()) as { id: string } | undefined;
+        const mergePayment = Boolean(
+          info.merge_payment &&
+          paymentRequest &&
+          completeSpendForMerge &&
+          fingerprintMatches &&
+          paymentRequest.risk_tier === 'high' &&
+          (paymentRequest.allowed_scopes?.includes('once') ?? true) &&
+          !pendingApprovalRow,
+        );
+        const store = new CheckpointStore(this.db);
+        const cardMessageId = `msg_${randomUUID()}`;
+        const created = withImmediateTx(this.db, () => {
+          const result = store.createPendingWithCard({
+            runId: run.id,
+            threadId: run.thread_id,
+            cardMessageId,
+            request: req,
+            ...(mergePayment && paymentRequest ? { paymentRequest, mergedPayment: true } : {}),
+          });
+          persistCheckpointBlockedHandoff(this.db, activeRun, result.checkpoint.id);
+          this.store.transitionRun(run.id, 'awaiting_user', {
+            reason: 'worker_awaiting_checkpoint',
+            currentRound: roundsSeen,
+            nextStep: 'awaiting_user',
+            checkpointState: {
+              awaiting: 'checkpoint',
+              checkpoint_id: result.checkpoint.id,
+              checkpoint_request: req,
+              pending_checkpoint_key: req.checkpoint_key ?? null,
+              ...(mergePayment ? { merged_payment: true } : {}),
+            },
+          });
+          return result;
+        });
+        if (!created.reused) {
+          this.onEventsFlushed?.();
+        }
+        this.emitRunProgress(activeRun, 'awaiting_user', 'checkpoint_required');
+        return true;
+      };
+
+      const handlePaymentReconfirmInterruption = async (
+        info: Extract<
+          NonNullable<WorkerRunResult['interruption']>,
+          { awaiting: 'payment_reconfirm' }
+        >,
+      ): Promise<boolean> => {
+        if (denyNonRootHumanInterruption('payment_reconfirm')) return true;
+        const store = new CheckpointStore(this.db);
+        const checkpoint = store.getRowById(info.checkpoint_id);
+        if (
+          !checkpoint ||
+          checkpoint.run_id !== run.id ||
+          checkpoint.kind !== 'spend' ||
+          checkpoint.status !== 'approved' ||
+          checkpoint.consumed_at !== null
+        ) {
+          this.store.transitionRun(run.id, 'failed', {
+            reason: 'payment_checkpoint_invalid',
+            acceptanceStatus: 'not_applicable',
+          });
+          this.emitRunProgress(activeRun, 'needs_attention', 'run_failed', { terminal: true });
+          this.onEventsFlushed?.();
+          return true;
+        }
+        const expectedFingerprint =
+          checkpoint.spend_fingerprint ?? canonicalSpendFingerprint(info.spend);
+        if (info.spend_fingerprint !== expectedFingerprint) {
+          // Facts changed: invalidate the stale confirmation and ask for a fresh full merged card.
+          return handleCheckpointInterruption({
+            awaiting: 'checkpoint',
+            checkpoint_request: buildSpendCheckpointRequest(info.spend, {
+              impactSummary: info.payment_request.impact_summary,
+            }),
+            payment_request: info.payment_request,
+            merge_payment: true,
+            spend_fingerprint: canonicalSpendFingerprint(info.spend),
+          });
+        }
+        const gate = this.options?.approvalGate;
+        if (!gate) {
+          this.store.transitionRun(run.id, 'failed', {
+            reason: 'approval_gate_unavailable',
+            acceptanceStatus: 'not_applicable',
+          });
+          this.emitRunProgress(activeRun, 'needs_attention', 'run_failed', { terminal: true });
+          this.onEventsFlushed?.();
+          return true;
+        }
+        const previousApprovalId =
+          info.previous_approval_id ?? checkpoint.linked_approval_id ?? null;
+        const cardMessageId = `msg_${randomUUID()}`;
+        const nowMs = Date.now();
+        const createdApproval = withImmediateTx(this.db, () => {
+          const approval = gate.createPendingApproval({
+            runId: run.id,
+            cardMessageId,
+            connector: info.payment_request.connector,
+            destination: info.payment_request.destination,
+            useCase: info.payment_request.use_case,
+            impactSummary: info.payment_request.impact_summary,
+            scriptPreview: info.payment_request.script_preview ?? null,
+            riskTier: 'high',
+            scope: 'once',
+            checkpointId: checkpoint.id,
+            spendFingerprint: expectedFingerprint,
+            reissuedFromApprovalId: previousApprovalId,
+            nowMs,
+          });
+          writeApprovalCardInTx(this.db, {
+            threadId: run.thread_id,
+            runId: run.id,
+            cardMessageId,
+            approvalId: approval.id,
+            title: '支付确认已过期',
+            prompt: `${info.payment_request.impact_summary}（支付确认已过期，重新确认本次支付：同一目标、金额与币种，15 分钟内有效）`,
+            connector: info.payment_request.connector,
+            destination: info.payment_request.destination,
+            riskTier: 'high',
+            scope: 'once',
+            expiresAt: approval.expires_at,
+            useCase: info.payment_request.use_case,
+            scriptPreview: info.payment_request.script_preview ?? null,
+            checkpointId: checkpoint.id,
+            spendFingerprint: expectedFingerprint,
+            paymentReconfirm: true,
+            previousApprovalId,
+            spend: info.spend,
+          });
+          store.linkApproval(checkpoint.id, approval.id, nowMs);
+          appendAuditLog(this.db, {
+            actor: 'system:human-checkpoint',
+            plane: 'approval',
+            action: 'approval.reissued',
+            targetRef: approval.id,
+            metadata: {
+              run_id: run.id,
+              original_approval_id: previousApprovalId,
+              checkpoint_id: checkpoint.id,
+              spend_fingerprint: expectedFingerprint,
+              payment_reconfirm: true,
+            },
+            timestamp: new Date(nowMs).toISOString(),
+          });
+          persistApprovalBlockedHandoff(this.db, activeRun);
+          this.store.transitionRun(run.id, 'awaiting_approval', {
+            reason: 'payment_approval_expired_reconfirm',
+            currentRound: roundsSeen,
+            nextStep: 'awaiting_approval',
+            checkpointState: {
+              awaiting: 'approval',
+              approval_id: approval.id,
+              checkpoint_id: checkpoint.id,
+              spend_fingerprint: expectedFingerprint,
+              payment_reconfirm: true,
+              approval_request: info.payment_request,
+            },
+          });
+          return approval;
+        });
+        this.emitRunProgress(activeRun, 'awaiting_user', 'approval_required');
+        this.onEventsFlushed?.();
+        void createdApproval;
+        return true;
+      };
+
+      const handleHumanInterruption = async (): Promise<boolean> => {
+        if (!(res.status === 'interrupted' && res.interruption)) return false;
+        if (res.interruption.awaiting === 'approval') {
+          return handleApprovalInterruption();
+        }
+        if (res.interruption.awaiting === 'checkpoint') {
+          return handleCheckpointInterruption(res.interruption);
+        }
+        if (res.interruption.awaiting === 'payment_reconfirm') {
+          return handlePaymentReconfirmInterruption(res.interruption);
+        }
+        return false;
+      };
+
+      if (await handleHumanInterruption()) return;
 
       if (res.status === 'interrupted') {
         res = {
@@ -1465,7 +1665,7 @@ export class BuiltInRunWorker {
       if (pipelineResult.interruption) {
         res = pipelineResult.interruption;
         latestRun = this.store.getRunById(run.id);
-        if (latestRun && (await handleApprovalInterruption())) return;
+        if (latestRun && (await handleHumanInterruption())) return;
         res = {
           ...res,
           status: 'failed' as const,

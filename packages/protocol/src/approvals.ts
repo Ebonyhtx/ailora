@@ -33,6 +33,11 @@ export const ApprovalRecordSchema = z
     consumed_at: z.string().datetime({ offset: true }).nullable().optional(),
     created_at: z.string().datetime({ offset: true }),
     decided_at: z.string().datetime({ offset: true }).nullable().optional(),
+    checkpoint_id: z.string().min(1).max(120).nullable().optional(),
+    spend_fingerprint: z.string().max(160).nullable().optional(),
+    dismissed_at: z.string().datetime({ offset: true }).nullable().optional(),
+    dismissed_by_device_id: z.string().min(1).max(128).nullable().optional(),
+    reissued_from_approval_id: z.string().min(1).max(120).nullable().optional(),
   })
   .strict();
 
