@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { SubagentRoleSchema } from './agent.js';
+import { HumanCheckpointRequestSchema } from './checkpoints.js';
 import { VerificationBriefSchema } from './verification.js';
 
 /**
@@ -9,6 +10,7 @@ export const RunStatusSchema = z.enum([
   'queued',
   'running',
   'awaiting_approval',
+  'awaiting_user',
   'interrupted',
   'completed',
   'failed',
@@ -30,6 +32,7 @@ export const RECOVERABLE_RUN_STATUSES: ReadonlySet<RunStatus> = new Set([
   'queued',
   'running',
   'awaiting_approval',
+  'awaiting_user',
   'paused',
 ]);
 
@@ -64,6 +67,7 @@ export const ALLOWED_RUN_TRANSITIONS: Readonly<Record<RunStatus, readonly RunSta
   queued: ['running', 'cancelled', 'paused', 'interrupted'],
   running: [
     'awaiting_approval',
+    'awaiting_user',
     'completed',
     'failed',
     'escalated',
@@ -72,6 +76,7 @@ export const ALLOWED_RUN_TRANSITIONS: Readonly<Record<RunStatus, readonly RunSta
     'interrupted',
   ],
   awaiting_approval: ['running', 'cancelled', 'escalated', 'interrupted'],
+  awaiting_user: ['running', 'cancelled', 'interrupted'],
   interrupted: ['running', 'cancelled'],
   failed: ['running', 'escalated', 'cancelled'],
   paused: ['running', 'cancelled', 'interrupted'],
@@ -205,10 +210,11 @@ export const InterruptChoiceRequestSchema = z
 
 export const InterruptSpecSchema = z
   .object({
-    awaiting: z.enum(['approval', 'choice', 'browser_takeover', 'clarification']),
+    awaiting: z.enum(['approval', 'choice', 'browser_takeover', 'clarification', 'checkpoint']),
     expires_at: z.string().datetime({ offset: true }).nullable(),
     approval_request: InterruptApprovalRequestSchema.optional(),
     choice_request: InterruptChoiceRequestSchema.optional(),
+    checkpoint_request: HumanCheckpointRequestSchema.optional(),
   })
   .strict()
   .superRefine((val, ctx) => {
@@ -224,6 +230,13 @@ export const InterruptSpecSchema = z
         code: z.ZodIssueCode.custom,
         path: ['choice_request'],
         message: 'choice_request is required when awaiting is "choice"',
+      });
+    }
+    if (val.awaiting === 'checkpoint' && !val.checkpoint_request) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['checkpoint_request'],
+        message: 'checkpoint_request is required when awaiting is "checkpoint"',
       });
     }
   });

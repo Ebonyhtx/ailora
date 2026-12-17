@@ -188,7 +188,14 @@ export interface ComposerContextRef {
 }
 
 export type GoalDerivedStatus =
-  'running' | 'awaiting_approval' | 'scheduled' | 'paused' | 'active' | 'done' | 'archived';
+  | 'running'
+  | 'awaiting_approval'
+  | 'awaiting_user'
+  | 'scheduled'
+  | 'paused'
+  | 'active'
+  | 'done'
+  | 'archived';
 
 export interface GoalCurrentState {
   readonly code:
@@ -400,6 +407,7 @@ export interface RunRecord {
     | 'queued'
     | 'running'
     | 'awaiting_approval'
+    | 'awaiting_user'
     | 'interrupted'
     | 'paused'
     | 'completed'

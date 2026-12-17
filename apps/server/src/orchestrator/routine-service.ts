@@ -973,7 +973,14 @@ export function reassignThreadOwnedGoalsAndRoutines(
 }
 
 export type GoalDerivedStatus =
-  'running' | 'awaiting_approval' | 'scheduled' | 'paused' | 'active' | 'done' | 'archived';
+  | 'running'
+  | 'awaiting_approval'
+  | 'awaiting_user'
+  | 'scheduled'
+  | 'paused'
+  | 'active'
+  | 'done'
+  | 'archived';
 
 export function deriveGoalStatus(input: {
   readonly goalStatus: string;
@@ -986,6 +993,7 @@ export function deriveGoalStatus(input: {
   if (input.goalStatus === 'done') return 'done';
   if (input.goalStatus === 'archived') return 'archived';
   if (input.runs.some((r) => r.status === 'running' || r.status === 'queued')) return 'running';
+  if (input.runs.some((r) => r.status === 'awaiting_user')) return 'awaiting_user';
   if (input.runs.some((r) => r.status === 'awaiting_approval')) return 'awaiting_approval';
   const enabledRoutines = input.routines.filter(
     (r) => r.enabled === true || Number(r.enabled) === 1,

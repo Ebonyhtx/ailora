@@ -149,7 +149,7 @@ export function getEntropyMetrics(db: DatabaseSync, dataDir: string): EntropyMet
     db
       .prepare(
         `SELECT COUNT(*) AS cnt FROM runs r
-         WHERE r.status NOT IN ('queued', 'running', 'awaiting_approval', 'paused', 'interrupted')
+         WHERE r.status NOT IN ('queued', 'running', 'awaiting_approval', 'awaiting_user', 'paused', 'interrupted')
            AND r.updated_at < ?`,
       )
       .get(new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString()) as { cnt: number }
@@ -261,7 +261,7 @@ export function runNightlyHousekeeping(input: {
         (
           input.db
             .prepare(
-              "SELECT id FROM runs WHERE status IN ('queued', 'running', 'awaiting_approval', 'paused', 'interrupted')",
+              "SELECT id FROM runs WHERE status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user', 'paused', 'interrupted')",
             )
             .all() as Array<{ id: string }>
         ).map((r) => r.id),
@@ -583,7 +583,7 @@ export function runNightlyHousekeeping(input: {
       (
         input.db
           .prepare(
-            "SELECT id FROM runs WHERE status IN ('queued', 'running', 'awaiting_approval', 'paused', 'interrupted')",
+            "SELECT id FROM runs WHERE status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user', 'paused', 'interrupted')",
           )
           .all() as Array<{ id: string }>
       ).map((r) => r.id),

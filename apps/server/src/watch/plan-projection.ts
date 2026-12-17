@@ -244,7 +244,10 @@ function projectPlan(
   }
   const steps = rawSteps.map((step) => {
     let status = step.status as ProjectedPlanStatus;
-    if (runRow.status === 'awaiting_approval' && status === 'running') {
+    if (
+      (runRow.status === 'awaiting_approval' || runRow.status === 'awaiting_user') &&
+      status === 'running'
+    ) {
       status = 'blocked';
     }
     return {

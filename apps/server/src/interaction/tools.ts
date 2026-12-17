@@ -1567,7 +1567,13 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         instruction: z.string().max(2000).optional(),
       }),
       execute: async ({ run_id, action, instruction }) => {
-        const actionableStatuses = ['queued', 'running', 'awaiting_approval', 'paused'];
+        const actionableStatuses = [
+          'queued',
+          'running',
+          'awaiting_approval',
+          'awaiting_user',
+          'paused',
+        ];
         let target: RunRow | undefined;
         if (run_id) {
           target = ctx.db
@@ -1587,7 +1593,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               `SELECT * FROM runs
                WHERE thread_id = ? AND parent_run_id IS NULL
                  AND agent_role <> 'verifier'
-                 AND status IN ('queued', 'running', 'awaiting_approval', 'paused', 'interrupted')
+                 AND status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user', 'paused', 'interrupted')
                ORDER BY updated_at DESC LIMIT 10`,
             )
             .all(ctx.threadId) as unknown as RunRow[];

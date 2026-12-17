@@ -599,13 +599,19 @@ function deriveGoalCurrentState(
   // Only the most recent run determines the live state; an old failed/awaiting run must
   // not keep a goal flagged as needing action after a newer run completed.
   const latestRun = activity.find((item) => item.kind === 'run');
-  if (latestRun?.status === 'awaiting_approval') {
+  if (latestRun?.status === 'awaiting_approval' || latestRun?.status === 'awaiting_user') {
     return {
       code: 'needs_action',
       label_zh: '等你点头',
       label_en: 'Waiting on you',
-      reason_zh: '最近一次运行停在授权确认上。',
-      reason_en: 'The latest run is waiting for your approval.',
+      reason_zh:
+        latestRun.status === 'awaiting_user'
+          ? '最近一次运行正等你确认。'
+          : '最近一次运行停在授权确认上。',
+      reason_en:
+        latestRun.status === 'awaiting_user'
+          ? 'The latest run is waiting for your decision.'
+          : 'The latest run is waiting for your approval.',
       attention: 'needs_action',
       provenance: {
         source: 'run',
@@ -1326,7 +1332,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   app.get('/healthz', (c) => {
     const activeRuns = deps.db
       .prepare(
-        "SELECT COUNT(*) AS cnt FROM runs WHERE status IN ('queued', 'running', 'awaiting_approval')",
+        "SELECT COUNT(*) AS cnt FROM runs WHERE status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user')",
       )
       .get() as { cnt: number };
     const walRow = deps.db.prepare('PRAGMA journal_mode').get() as
@@ -3284,7 +3290,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const activeRuns = (
       deps.db
         .prepare(
-          "SELECT COUNT(*) AS cnt FROM runs WHERE status IN ('queued', 'running', 'awaiting_approval')",
+          "SELECT COUNT(*) AS cnt FROM runs WHERE status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user')",
         )
         .get() as { cnt: number }
     ).cnt;
@@ -3301,7 +3307,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const activeRuns = (
       deps.db
         .prepare(
-          "SELECT COUNT(*) AS cnt FROM runs WHERE status IN ('queued', 'running', 'awaiting_approval')",
+          "SELECT COUNT(*) AS cnt FROM runs WHERE status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user')",
         )
         .get() as { cnt: number }
     ).cnt;

@@ -115,9 +115,9 @@ export class SopDagRunner {
     if (input.signal?.aborted) {
       return { run, status: run.status };
     }
-    if (run.status === 'paused') {
-      // A paused run is resumed by moving it to `running + resume_pending` through
-      // ConcurrentRunPool.resumeRun; direct execution must not silently unpause it.
+    if (run.status === 'paused' || run.status === 'awaiting_user') {
+      // A paused run or a human-checkpoint wait is resumed through explicit decision/resume
+      // paths; direct SOP execution must not silently unpause or auto-decide it.
       return { run, status: run.status };
     }
     if (run.status === 'queued' || run.status === 'failed') {

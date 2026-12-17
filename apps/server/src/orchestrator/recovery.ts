@@ -91,7 +91,7 @@ export function runStartupRecovery(input: {
       .prepare(
         `SELECT id, status, route_mapping_version, route_rule_id, recovery_state_json
          FROM runs
-         WHERE status IN ('queued', 'running', 'awaiting_approval', 'paused')
+         WHERE status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user', 'paused')
          ORDER BY created_at ASC, rowid ASC`,
       )
       .all() as Array<{

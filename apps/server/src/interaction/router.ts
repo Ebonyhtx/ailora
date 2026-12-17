@@ -484,7 +484,7 @@ export class DualModeTurnRouter {
         `SELECT id, title, status FROM runs
          WHERE thread_id = ? AND parent_run_id IS NULL
            AND agent_role <> 'verifier'
-           AND status IN ('queued', 'running', 'awaiting_approval', 'paused')
+           AND status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user', 'paused')
          ORDER BY updated_at DESC LIMIT 6`,
       )
       .all(input.threadId) as Array<{ id: string; title: string; status: string }>;
@@ -582,7 +582,7 @@ export class DualModeTurnRouter {
           {
             text: pausedOk
               ? '好，先停在这儿；要接着做的时候说一声就行。'
-              : target.status === 'awaiting_approval'
+              : target.status === 'awaiting_approval' || target.status === 'awaiting_user'
                 ? '这件事正等你确认，暂时没法再暂停；要取消的话告诉我。'
                 : '这件事现在没法暂停，你可以说“取消”来停下它。',
           },

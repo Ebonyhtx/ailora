@@ -68,6 +68,10 @@ import {
   wrapUntrustedToolResult,
   getToolDefinition,
   wrapUntrustedWorkspaceFile,
+  CheckpointDecisionRequestSchema,
+  CheckpointEvidenceRefSchema,
+  HumanCheckpointRequestSchema,
+  canonicalSpendFingerprint,
   type ApprovalRecord,
   type SubagentDispatch,
 } from '../index.js';
@@ -1285,5 +1289,101 @@ describe('ADR-0041 §7 action receipts & structured direct-turn response', () =>
     expect(def!.inputSchema.safeParse({ action: 'redo' }).success).toBe(true);
     expect(def!.inputSchema.safeParse({ action: 'steer', run_id: 'run_1' }).success).toBe(true);
     expect(def!.inputSchema.safeParse({ action: 'bogus' }).success).toBe(false);
+  });
+});
+
+describe('@ailora/protocol ADR-0050 human checkpoints', () => {
+  it('allows the awaiting_user lifecycle transitions and recovery classification', () => {
+    expect(isValidRunTransition('running', 'awaiting_user')).toBe(true);
+    expect(isValidRunTransition('awaiting_user', 'running')).toBe(true);
+    expect(isValidRunTransition('awaiting_user', 'cancelled')).toBe(true);
+    expect(isValidRunTransition('awaiting_user', 'interrupted')).toBe(true);
+    expect(isValidRunTransition('awaiting_user', 'awaiting_approval')).toBe(false);
+    expect(RECOVERABLE_RUN_STATUSES.has('awaiting_user')).toBe(true);
+  });
+
+  it('accepts checkpoint interrupts and validates evidence/spend contracts', () => {
+    const request = HumanCheckpointRequestSchema.parse({
+      checkpoint_key: 'cover',
+      kind: 'aesthetic',
+      title: '选一个封面方向',
+      prompt: '喜欢哪一版？',
+      evidence: [{ kind: 'text', title: '说明', text: '暖米色纸感' }],
+    });
+    expect(
+      InterruptSpecSchema.safeParse({
+        awaiting: 'checkpoint',
+        expires_at: null,
+        checkpoint_request: request,
+      }).success,
+    ).toBe(true);
+    expect(
+      InterruptSpecSchema.safeParse({ awaiting: 'checkpoint', expires_at: null }).success,
+    ).toBe(false);
+    expect(CheckpointEvidenceRefSchema.safeParse({ kind: 'link', title: '参考' }).success).toBe(
+      false,
+    );
+    expect(
+      CheckpointEvidenceRefSchema.safeParse({
+        kind: 'link',
+        title: '参考',
+        path_ref: 'https://example.com/a',
+      }).success,
+    ).toBe(true);
+    expect(
+      HumanCheckpointRequestSchema.safeParse({
+        kind: 'plan',
+        title: 'x',
+        prompt: 'y',
+        spend: { amount: 10, currency: 'USD' },
+      }).success,
+    ).toBe(false);
+    expect(
+      HumanCheckpointRequestSchema.safeParse({
+        kind: 'spend',
+        title: '确认下单',
+        prompt: '确认支付这本书吗？',
+        spend: { amount: 12.5, currency: 'USD', target: 'bookshop.example' },
+      }).success,
+    ).toBe(true);
+    expect(
+      CheckpointDecisionRequestSchema.safeParse({ decision: 'approved', comment: '可以' }).success,
+    ).toBe(true);
+    expect(
+      CheckpointDecisionRequestSchema.safeParse({ decision: 'approved', extra: 1 }).success,
+    ).toBe(false);
+    expect(CheckpointDecisionRequestSchema.safeParse({ decision: 'skipped' }).success).toBe(false);
+  });
+
+  it('normalizes spend fingerprints so amount/currency/target/quote must match exactly', () => {
+    const a = canonicalSpendFingerprint({
+      amount: 12.5,
+      currency: 'usd',
+      target: 'Bookshop.Example',
+      quote_ref: 'q-1',
+    });
+    const b = canonicalSpendFingerprint({
+      amount: 12.50000001,
+      currency: 'USD',
+      target: 'bookshop.example',
+      quote_ref: 'q-1',
+    });
+    expect(a).toBe(b);
+    expect(
+      canonicalSpendFingerprint({
+        amount: 13,
+        currency: 'USD',
+        target: 'bookshop.example',
+        quote_ref: 'q-1',
+      }),
+    ).not.toBe(a);
+    expect(
+      canonicalSpendFingerprint({
+        amount: 12.5,
+        currency: 'USD',
+        target: 'other.example',
+        quote_ref: 'q-1',
+      }),
+    ).not.toBe(a);
   });
 });

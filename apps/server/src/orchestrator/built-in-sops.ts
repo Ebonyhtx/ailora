@@ -687,7 +687,13 @@ export class BuiltInRunWorker {
     if (run.agent_role === 'coordinator') {
       // ADR-0047: the coordinator role is retired. Historical coordinator runs are read-only;
       // never execute them as workers and never pick them up again from the durable queue.
-      const activeStatuses = new Set(['queued', 'running', 'awaiting_approval', 'paused']);
+      const activeStatuses = new Set([
+        'queued',
+        'running',
+        'awaiting_approval',
+        'awaiting_user',
+        'paused',
+      ]);
       if (activeStatuses.has(run.status) && !helpers?.abortSignal?.aborted) {
         this.store.transitionRun(run.id, 'interrupted', {
           reason: 'legacy_role_retired',

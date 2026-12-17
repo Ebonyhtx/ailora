@@ -316,7 +316,7 @@ export function buildLiveWorkspaceSnapshot(db: DatabaseSync): string {
     .prepare(
       `SELECT id, title, status, worker_adapter FROM runs
        WHERE agent_role <> 'verifier'
-         AND status IN ('queued', 'running', 'awaiting_approval', 'paused')
+         AND status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user', 'paused')
        ORDER BY updated_at DESC LIMIT 8`,
     )
     .all() as Array<{ id: string; title: string; status: string; worker_adapter: string }>;

@@ -93,7 +93,12 @@ export function prepareLookCandidates(input: {
     const run = latestRunStmt.get(goal.id) as
       { id: string; status: string; updated_at: string } | undefined;
     let hint: LookCandidate['hint'] = 'quiet';
-    if (run && (run.status === 'awaiting_approval' || run.status === 'failed')) {
+    if (
+      run &&
+      (run.status === 'awaiting_approval' ||
+        run.status === 'awaiting_user' ||
+        run.status === 'failed')
+    ) {
       hint = 'needs_action';
     } else if (
       run &&
