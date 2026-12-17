@@ -22,6 +22,7 @@ import {
   createAiloraLogger,
   createInteractionApp,
   createWorkspaceTools,
+  createZipArchive,
 } from '../interaction/index.js';
 import { createInteractionAgentTools } from '../interaction/tools.js';
 import { ModelGateway } from '../llm/index.js';
@@ -1926,7 +1927,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         true,
       );
 
-      // Save another key and test system reset keep_models=false keeps personal vault intact
+      // Save another key with media config and test system reset keep_models=false clears
+      // stale media projections atomically while keeping personal vault intact.
       await ctx.app.request('/api/models/config', {
         method: 'PUT',
         headers: ctx.headers,
@@ -1941,14 +1943,30 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
                 apiProtocol: 'openai_responses',
                 credentialHandle: 'cred://prv_tmp',
                 enabled: true,
-                models: [],
+                models: [
+                  {
+                    id: 'mdl_tmp_img',
+                    modelId: 'gpt-image-1',
+                    kind: 'image',
+                    inputCostPer1M: 0,
+                    outputCostPer1M: 0,
+                    enabled: true,
+                  },
+                ],
               },
             ],
-            assignments: { primaryModelRef: null },
+            assignments: { primaryModelRef: null, media: 'prv_tmp:mdl_tmp_img' },
+            mediaGeneration: {
+              enabled: true,
+              provider: 'openai',
+              modelId: 'gpt-image-1',
+              credentialHandle: 'cred://prv_tmp',
+            },
           },
           inline_secrets: { 'cred://prv_tmp': 'sk-tmp-reset-check' },
         }),
       });
+      expect(ctx.gateway.getStudioConfig().mediaGeneration).not.toBeNull();
       const resetRes = await ctx.app.request('/api/system/reset', {
         method: 'POST',
         headers: ctx.headers,
@@ -1957,9 +1975,128 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(resetRes.status).toBe(200);
       const vaultCheck = (await (
         await ctx.app.request('/api/models/config', { headers: ctx.headers })
-      ).json()) as { configured_handles: string[] };
+      ).json()) as {
+        configured_handles: string[];
+        providers_v2: {
+          providers: unknown[];
+          mediaGeneration?: unknown;
+        };
+      };
       expect(vaultCheck.configured_handles).not.toContain('cred://prv_tmp');
       expect(vaultCheck.configured_handles.some((h) => h.startsWith('cred://pvault_'))).toBe(true);
+      expect(vaultCheck.providers_v2.providers).toEqual([]);
+      expect(vaultCheck.providers_v2.mediaGeneration).toBeNull();
+      expect(ctx.gateway.getStudioConfig().mediaGeneration).toBeNull();
+      expect(ctx.gateway.getCatalog().balanced).toBeUndefined();
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('converts legacy studio compatibility input losslessly and rejects unsafe media baseUrl before vault writes', async () => {
+    const ctx = setupLiveHarness();
+    try {
+      const studioPayload = {
+        profiles: [
+          {
+            id: 'prof_compat_media',
+            name: 'Compat Media',
+            provider: 'openai_compatible',
+            modelId: 'compat-chat',
+            credentialHandle: 'cred://compat_media',
+            baseUrl: 'https://example.com/v1',
+            reasoningEffort: 'medium',
+            inputCostPer1M: 1,
+            outputCostPer1M: 2,
+          },
+        ],
+        defaultProfileId: 'prof_compat_media',
+        assignments: { dialogue: 'prof_compat_media' },
+        mediaGeneration: {
+          enabled: true,
+          provider: 'openai_compatible',
+          modelId: 'compat-image',
+          credentialHandle: 'cred://compat_media',
+          baseUrl: 'https://example.com/v2',
+          allowPrivateHost: true,
+        },
+      };
+      const res = await ctx.app.request('/api/models/config', {
+        method: 'PUT',
+        headers: ctx.headers,
+        body: JSON.stringify({
+          studio: studioPayload,
+          inline_secrets: { 'cred://compat_media': 'sk-compat-media-secret' },
+        }),
+      });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        providers_v2: {
+          mediaGeneration?: typeof studioPayload.mediaGeneration;
+          providers: Array<{ models: Array<{ kind: string; modelId: string }> }>;
+        };
+      };
+      expect(body.providers_v2.mediaGeneration).toEqual(studioPayload.mediaGeneration);
+      expect(
+        body.providers_v2.providers
+          .flatMap((p) => p.models)
+          .some((m) => m.kind === 'image' && m.modelId === 'compat-image'),
+      ).toBe(true);
+      expect(ctx.gateway.getStudioConfig().mediaGeneration).toEqual(studioPayload.mediaGeneration);
+
+      const ssrfRes = await ctx.app.request('/api/models/config', {
+        method: 'PUT',
+        headers: ctx.headers,
+        body: JSON.stringify({
+          studio: {
+            ...studioPayload,
+            profiles: [
+              {
+                ...studioPayload.profiles[0],
+                id: 'prof_ssrf_media',
+                credentialHandle: 'cred://prof_ssrf_media',
+              },
+            ],
+            defaultProfileId: 'prof_ssrf_media',
+            assignments: { dialogue: 'prof_ssrf_media' },
+            mediaGeneration: {
+              enabled: true,
+              provider: 'openai_compatible',
+              modelId: 'ssrf-image',
+              credentialHandle: 'cred://prof_ssrf_media',
+              baseUrl: 'http://169.254.169.254/v1',
+            },
+          },
+          inline_secrets: { 'cred://prof_ssrf_media': 'sk-must-not-persist' },
+        }),
+      });
+      expect(ssrfRes.status).toBe(403);
+      expect(ctx.gateway.getVaultStatus().configured_handles).not.toContain(
+        'cred://prof_ssrf_media',
+      );
+      expect(ctx.gateway.getProvidersV2Config().mediaGeneration).toEqual(
+        studioPayload.mediaGeneration,
+      );
+
+      const bothRes = await ctx.app.request('/api/models/config', {
+        method: 'PUT',
+        headers: ctx.headers,
+        body: JSON.stringify({
+          providers_v2: {
+            version: 2,
+            providers: [],
+            assignments: { primaryModelRef: null },
+          },
+          studio: studioPayload,
+        }),
+      });
+      expect(bothRes.status).toBe(400);
+      const neitherRes = await ctx.app.request('/api/models/config', {
+        method: 'PUT',
+        headers: ctx.headers,
+        body: JSON.stringify({}),
+      });
+      expect(neitherRes.status).toBe(400);
     } finally {
       ctx.cleanup();
     }
@@ -2025,6 +2162,20 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(saveB.status).toBe(200);
       expect(ctx.gateway.getCatalog().balanced?.[0]?.modelId).toBe('backup-model-b');
 
+      // Plant legacy shadow keys after the config save to verify restore really deletes them
+      // while archiving their raw payloads for rollback.
+      ctx.db
+        .prepare(
+          `INSERT INTO system_meta (key, value, updated_at) VALUES
+             ('llm_profiles_v1', ?, '2026-12-18T00:00:00.000Z'),
+             ('llm_catalog_v1', ?, '2026-12-18T00:00:00.000Z')
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        )
+        .run(
+          JSON.stringify({ profiles: [], defaultProfileId: null, assignments: {} }),
+          JSON.stringify({ balanced: [] }),
+        );
+
       const restoreRes = await ctx.app.request('/api/backup/restore', {
         method: 'POST',
         headers: ctx.headers,
@@ -2052,6 +2203,132 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
           .all() as Array<{ key: string }>
       ).map((row) => row.key);
       expect(modelMetaKeys).toEqual(['llm_providers_v2']);
+      const archiveCount = (
+        ctx.db
+          .prepare(
+            "SELECT COUNT(*) AS cnt FROM config_snapshots WHERE reason IN ('backup_restore', 'legacy_model_config_archive')",
+          )
+          .get() as { cnt: number }
+      ).cnt;
+      expect(archiveCount).toBe(2);
+
+      // Old backup without a model_config key restores settings but leaves current models untouched.
+      await ctx.app.request('/api/models/config', {
+        method: 'PUT',
+        headers: ctx.headers,
+        body: JSON.stringify(payloadFor('backup-model-b')),
+      });
+      expect(ctx.gateway.getCatalog().balanced?.[0]?.modelId).toBe('backup-model-b');
+      const oldBackupRestore = await ctx.app.request('/api/backup/restore', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({
+          format: 'json',
+          data: { theme_id: 'cotton-paper' },
+          scopes: ['settings'],
+        }),
+      });
+      expect(oldBackupRestore.status).toBe(200);
+      const afterOldBackup = (await (
+        await ctx.app.request('/api/models/config', { headers: ctx.headers })
+      ).json()) as {
+        providers_v2: { providers: Array<{ models: Array<{ modelId: string }> }> };
+      };
+      expect(afterOldBackup.providers_v2.providers[0]?.models[0]?.modelId).toBe('backup-model-b');
+      expect(ctx.gateway.getCatalog().balanced?.[0]?.modelId).toBe('backup-model-b');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('rejects backups with invalid or private-target model_config before mutating state', async () => {
+    const ctx = setupLiveHarness();
+    try {
+      const baseModelConfig = {
+        version: 2,
+        providers: [
+          {
+            id: 'prv_keep',
+            name: 'Keep',
+            providerKind: 'openai_compatible',
+            apiProtocol: 'openai_chat',
+            baseUrl: 'https://example.com/v1',
+            credentialHandle: 'cred://backup_keep',
+            enabled: true,
+            models: [
+              {
+                id: 'mdl_keep',
+                modelId: 'keep-model',
+                kind: 'chat',
+                inputCostPer1M: 0,
+                outputCostPer1M: 0,
+                enabled: true,
+              },
+            ],
+          },
+        ],
+        assignments: {
+          primaryModelRef: 'prv_keep:mdl_keep',
+          dialogue: 'prv_keep:mdl_keep',
+        },
+      };
+      const saveKeep = await ctx.app.request('/api/models/config', {
+        method: 'PUT',
+        headers: ctx.headers,
+        body: JSON.stringify({ providers_v2: baseModelConfig }),
+      });
+      expect(saveKeep.status).toBe(200);
+
+      const zipWithModelConfig = (modelConfig: unknown) => {
+        const snapshot = {
+          settings: {
+            theme_id: 'cotton-paper',
+            ui_prefs: null,
+            character: {},
+            approval_policy: null,
+            model_config: modelConfig,
+          },
+        };
+        return createZipArchive([
+          { path: 'snapshot.json', data: JSON.stringify(snapshot) },
+        ]).toString('base64');
+      };
+
+      const invalidRes = await ctx.app.request('/api/backup/restore', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({
+          format: 'zip',
+          zip_b64: zipWithModelConfig({ version: 2, providers: 'nope' }),
+          scopes: ['settings'],
+        }),
+      });
+      expect(invalidRes.status).toBe(400);
+      const invalidBody = (await invalidRes.json()) as { error?: { message?: string } };
+      expect(invalidBody.error?.message).toContain('invalid model_config');
+
+      const ssrfConfig = {
+        ...baseModelConfig,
+        providers: [
+          {
+            ...baseModelConfig.providers[0]!,
+            id: 'prv_ssrf_restore',
+            baseUrl: 'http://169.254.169.254/latest/meta-data',
+          },
+        ],
+      };
+      const ssrfRes = await ctx.app.request('/api/backup/restore', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({
+          format: 'zip',
+          zip_b64: zipWithModelConfig(ssrfConfig),
+          scopes: ['settings'],
+        }),
+      });
+      expect(ssrfRes.status).toBe(403);
+      expect(ctx.gateway.getCatalog().balanced?.[0]?.modelId).toBe('keep-model');
+      expect(ctx.gateway.getProvidersV2Config().providers[0]?.id).toBe('prv_keep');
     } finally {
       ctx.cleanup();
     }

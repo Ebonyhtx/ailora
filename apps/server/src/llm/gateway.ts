@@ -46,6 +46,7 @@ import {
   migrateLegacyModelConfig,
   profileToCandidate,
   validateAndPersistProvidersV2,
+  validateProvidersV2Payload,
   type PersistedModelConfig,
   type ProvidersConfigV2,
 } from './config-store.js';
@@ -441,11 +442,22 @@ export class ModelGateway {
     return this.modelConfig.providersV2;
   }
 
+  private clearConfigDerivedCaches(): void {
+    this.unfitFieldsByRoute.clear();
+    this.providerCooldownUntil.clear();
+    this.lastPrefixShaByKey.clear();
+  }
+
   /** Reload derived runtime projections after backup restore or external DB changes. */
   reloadModelConfig(): void {
     migrateLegacyModelConfig(this.options.db);
     this.modelConfig = loadModelConfigFromSingleSource(this.options.db, this.options.catalog);
-    this.unfitFieldsByRoute.clear();
+    this.clearConfigDerivedCaches();
+  }
+
+  /** Shared schema + outbound validation used by backup restore before persisting settings. */
+  async validateModelConfigPayload(rawV2: unknown): Promise<ProvidersConfigV2> {
+    return validateProvidersV2Payload(rawV2, this.options.allowPrivateEgressHosts);
   }
 
   getBundledCatalogInfo() {
@@ -572,12 +584,10 @@ export class ModelGateway {
     const saved = await validateAndPersistProvidersV2(
       this.options.db,
       newV2,
-      this.modelConfig.catalog,
-      this.modelConfig.studio.mediaGeneration,
       this.options.allowPrivateEgressHosts,
     );
     this.modelConfig = saved;
-    this.unfitFieldsByRoute.clear();
+    this.clearConfigDerivedCaches();
     return saved;
   }
 

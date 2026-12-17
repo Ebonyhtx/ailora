@@ -236,8 +236,34 @@ export const ProvidersConfigV2Schema = z
     providers: z.array(ProviderEntryV2Schema).max(32),
     assignments: LayerAssignmentsV2Schema,
     scenarioReasoning: ScenarioReasoningSchema.optional(),
+    /** Canonical media-generation settings; null/omitted means none configured. */
+    mediaGeneration: MediaGenerationConfigSchema.nullable().optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((val, ctx) => {
+    const providerIds = new Set<string>();
+    const modelIds = new Set<string>();
+    for (const [pi, prv] of val.providers.entries()) {
+      if (providerIds.has(prv.id)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['providers', pi, 'id'],
+          message: `Duplicate provider id "${prv.id}"`,
+        });
+      }
+      providerIds.add(prv.id);
+      for (const [mi, mdl] of prv.models.entries()) {
+        if (modelIds.has(mdl.id)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['providers', pi, 'models', mi, 'id'],
+            message: `Duplicate model id "${mdl.id}"`,
+          });
+        }
+        modelIds.add(mdl.id);
+      }
+    }
+  });
 
 export type ProvidersConfigV2 = z.infer<typeof ProvidersConfigV2Schema>;
 
@@ -302,59 +328,69 @@ export function profileToCandidate(profile: ModelProfile): ModelRouteCandidate {
   return normalizeCandidate(profile);
 }
 
+function profileFromCandidate(
+  c: ModelRouteCandidate,
+  fallbackLabel: string,
+  forceEmbedding: boolean,
+): Omit<ModelProfile, 'id'> {
+  const modelKind = c.modelKind ?? (forceEmbedding ? 'embedding' : undefined);
+  return {
+    name: c.modelId || fallbackLabel,
+    provider: c.provider,
+    modelId: c.modelId,
+    credentialHandle: c.credentialHandle,
+    inputCostPer1M: c.inputCostPer1M ?? 0,
+    outputCostPer1M: c.outputCostPer1M ?? 0,
+    reasoningEffort: c.reasoningEffort ?? 'default',
+    ...(c.templateId !== undefined ? { templateId: c.templateId } : {}),
+    ...(c.baseUrl !== undefined ? { baseUrl: c.baseUrl } : {}),
+    ...(c.allowPrivateHost !== undefined ? { allowPrivateHost: c.allowPrivateHost } : {}),
+    ...(c.apiProtocol !== undefined ? { apiProtocol: c.apiProtocol } : {}),
+    ...(modelKind !== undefined ? { modelKind } : {}),
+    ...(c.contextWindow !== undefined ? { contextWindow: c.contextWindow } : {}),
+    ...(c.maxOutputTokens !== undefined ? { maxOutputTokens: c.maxOutputTokens } : {}),
+    ...(c.capabilities !== undefined ? { capabilities: c.capabilities } : {}),
+    ...(c.cacheReadCostPer1M !== undefined ? { cacheReadCostPer1M: c.cacheReadCostPer1M } : {}),
+    ...(c.cacheWriteCostPer1M !== undefined ? { cacheWriteCostPer1M: c.cacheWriteCostPer1M } : {}),
+  };
+}
+
 export function synthesizeStudioFromCatalog(catalog: TierCatalog): ModelStudioConfig {
   const profiles: ModelProfile[] = [];
   const keyToId = new Map<string, string>();
+  const tierFirstId: Partial<Record<ModelTier, string>> = {};
 
-  const register = (c: ModelRouteCandidate, fallbackLabel: string): string => {
-    const sig = `${c.provider}|${c.modelId}|${c.baseUrl ?? ''}|${c.credentialHandle}`;
+  const register = (c: ModelRouteCandidate, fallbackLabel: string, tier: ModelTier): string => {
+    const base = profileFromCandidate(c, fallbackLabel, tier === 'embedding');
+    // Preserve tier-specific reasoning/cost/capability overrides: only collapse candidates
+    // whose full derived profile is byte-identical (e.g. quick-setup's same model in 3 tiers).
+    const sig = JSON.stringify(base);
     const existing = keyToId.get(sig);
     if (existing) return existing;
     const id = `prof_${profiles.length + 1}`;
     keyToId.set(sig, id);
-    profiles.push({
-      id,
-      name: c.modelId || fallbackLabel,
-      provider: c.provider,
-      modelId: c.modelId,
-      credentialHandle: c.credentialHandle,
-      inputCostPer1M: c.inputCostPer1M ?? 0,
-      outputCostPer1M: c.outputCostPer1M ?? 0,
-      reasoningEffort: c.reasoningEffort ?? 'default',
-      ...(c.templateId !== undefined ? { templateId: c.templateId } : {}),
-      ...(c.baseUrl !== undefined ? { baseUrl: c.baseUrl } : {}),
-      ...(c.allowPrivateHost !== undefined ? { allowPrivateHost: c.allowPrivateHost } : {}),
-      ...(c.apiProtocol !== undefined ? { apiProtocol: c.apiProtocol } : {}),
-      ...(c.modelKind !== undefined ? { modelKind: c.modelKind } : {}),
-      ...(c.contextWindow !== undefined ? { contextWindow: c.contextWindow } : {}),
-      ...(c.maxOutputTokens !== undefined ? { maxOutputTokens: c.maxOutputTokens } : {}),
-      ...(c.capabilities !== undefined ? { capabilities: c.capabilities } : {}),
-      ...(c.cacheReadCostPer1M !== undefined ? { cacheReadCostPer1M: c.cacheReadCostPer1M } : {}),
-      ...(c.cacheWriteCostPer1M !== undefined
-        ? { cacheWriteCostPer1M: c.cacheWriteCostPer1M }
-        : {}),
-    });
+    profiles.push({ id, ...base });
     return id;
   };
 
-  let balancedId: string | null = null;
-  let deepId: string | null = null;
-  let fastId: string | null = null;
-
-  for (const c of catalog.balanced ?? []) {
-    const id = register(c, '日常对话模型');
-    if (!balancedId) balancedId = id;
-  }
-  for (const c of catalog.deep ?? []) {
-    const id = register(c, '深度创作模型');
-    if (!deepId) deepId = id;
-  }
-  for (const c of catalog.fast_cheap ?? []) {
-    const id = register(c, '轻快整理模型');
-    if (!fastId) fastId = id;
+  const tiers: readonly { readonly tier: ModelTier; readonly label: string }[] = [
+    { tier: 'balanced', label: '日常对话模型' },
+    { tier: 'deep', label: '深度创作模型' },
+    { tier: 'fast_cheap', label: '轻快整理模型' },
+    { tier: 'embedding', label: '嵌入模型' },
+  ];
+  for (const { tier, label } of tiers) {
+    for (const c of catalog[tier] ?? []) {
+      const id = register(c, label, tier);
+      if (!tierFirstId[tier]) tierFirstId[tier] = id;
+    }
   }
 
-  const defaultProfileId = balancedId ?? deepId ?? fastId ?? profiles[0]?.id ?? null;
+  const balancedId = tierFirstId.balanced ?? null;
+  const deepId = tierFirstId.deep ?? null;
+  const fastId = tierFirstId.fast_cheap ?? null;
+  const embeddingId = tierFirstId.embedding ?? null;
+  const defaultProfileId = balancedId ?? deepId ?? fastId ?? embeddingId ?? profiles[0]?.id ?? null;
 
   return {
     profiles,
@@ -370,17 +406,18 @@ export function synthesizeStudioFromCatalog(catalog: TierCatalog): ModelStudioCo
   };
 }
 
-export function compileStudioToCatalog(
-  studio: ModelStudioConfig,
-  existingCatalog: TierCatalog,
-): TierCatalog {
-  if (studio.profiles.length === 0) {
-    return existingCatalog.embedding ? { embedding: existingCatalog.embedding } : {};
+export function compileStudioToCatalog(studio: ModelStudioConfig): TierCatalog {
+  if (studio.profiles.length === 0) return {};
+  const embeddingProfiles = studio.profiles.filter((p) => p.modelKind === 'embedding');
+  const chatProfiles = studio.profiles.filter((p) => p.modelKind !== 'embedding');
+  if (chatProfiles.length === 0) {
+    return embeddingProfiles.length > 0
+      ? { embedding: embeddingProfiles.map(profileToCandidate) }
+      : {};
   }
-  const byId = new Map(studio.profiles.map((p) => [p.id, p]));
+  const byId = new Map(chatProfiles.map((p) => [p.id, p]));
   const fallback =
-    (studio.defaultProfileId ? byId.get(studio.defaultProfileId) : undefined) ??
-    studio.profiles[0]!;
+    (studio.defaultProfileId ? byId.get(studio.defaultProfileId) : undefined) ?? chatProfiles[0]!;
 
   const pickList = (
     primaryId: string | null | undefined,
@@ -400,13 +437,11 @@ export function compileStudioToCatalog(
     add(secondaryId);
     add(studio.defaultProfileId);
     add(fallback.id);
-    for (const p of studio.profiles) {
+    for (const p of chatProfiles) {
       add(p.id);
     }
     return ordered.map(profileToCandidate);
   };
-
-  const embeddingProfiles = studio.profiles.filter((p) => p.modelKind === 'embedding');
 
   const compiled: TierCatalog = {
     balanced: pickList(studio.assignments.dialogue, studio.defaultProfileId),
@@ -417,61 +452,110 @@ export function compileStudioToCatalog(
     ),
     ...(embeddingProfiles.length > 0
       ? { embedding: embeddingProfiles.map(profileToCandidate) }
-      : existingCatalog.embedding
-        ? { embedding: existingCatalog.embedding }
-        : {}),
+      : {}),
   };
   return compiled;
 }
 
-export function synthesizeProvidersV2FromStudio(studio: ModelStudioConfig): ProvidersConfigV2 {
-  const groups = new Map<string, ProviderEntryV2>();
-  const refByProfileId = new Map<string, string>();
+function defaultProtocolForProvider(p: ModelProfile['provider']): ApiProtocol {
+  switch (p) {
+    case 'openai':
+      return 'openai_responses';
+    case 'anthropic':
+      return 'anthropic_messages';
+    case 'google':
+      return 'google_genai';
+    case 'openai_compatible':
+      return 'openai_chat';
+  }
+}
 
-  const defaultProtoFor = (p: ModelProfile['provider']): ApiProtocol => {
-    switch (p) {
-      case 'openai':
-        return 'openai_responses';
-      case 'anthropic':
-        return 'anthropic_messages';
-      case 'google':
-        return 'google_genai';
-      case 'openai_compatible':
-        return 'openai_chat';
-    }
+function providerDisplayName(
+  provider: string,
+  baseUrl: string | undefined,
+  fallback: string,
+): string {
+  if (!baseUrl) return provider;
+  try {
+    return new URL(baseUrl).hostname;
+  } catch {
+    return fallback;
+  }
+}
+
+export function synthesizeProvidersV2FromStudio(studio: ModelStudioConfig): ProvidersConfigV2 {
+  const providers: ProviderEntryV2[] = [];
+  const providerBySig = new Map<string, ProviderEntryV2>();
+  const refByProfileId = new Map<string, string>();
+  const usedProviderIds = new Set<string>();
+
+  const nextProviderId = (): string => {
+    let n = providers.length + 1;
+    while (usedProviderIds.has(`prv_${n}`)) n += 1;
+    const id = `prv_${n}`;
+    usedProviderIds.add(id);
+    return id;
   };
 
-  for (const prof of studio.profiles) {
-    const proto = prof.apiProtocol ?? defaultProtoFor(prof.provider);
-    const sig = `${prof.provider}|${proto}|${prof.baseUrl ?? ''}|${prof.credentialHandle}`;
-    let grp = groups.get(sig);
+  const ensureProvider = (spec: {
+    readonly name: string;
+    readonly providerKind: ProviderEntryV2['providerKind'];
+    readonly apiProtocol: ApiProtocol;
+    readonly baseUrl?: string | undefined;
+    readonly credentialHandle: string;
+    readonly templateId?: string | undefined;
+    readonly allowPrivateHost?: boolean | undefined;
+  }): ProviderEntryV2 => {
+    const sig = [
+      spec.providerKind,
+      spec.apiProtocol,
+      spec.baseUrl ?? '',
+      spec.credentialHandle,
+      spec.templateId ?? '',
+      spec.allowPrivateHost === undefined ? '' : String(spec.allowPrivateHost),
+    ].join('|');
+    let grp = providerBySig.get(sig);
     if (!grp) {
-      const provId = `prv_${groups.size + 1}`;
       grp = {
-        id: provId,
-        name:
-          prof.templateId ??
-          (prof.baseUrl
-            ? (() => {
-                try {
-                  return new URL(prof.baseUrl).hostname;
-                } catch {
-                  return prof.name;
-                }
-              })()
-            : prof.provider),
-        ...(prof.templateId ? { templateId: prof.templateId } : {}),
-        providerKind: prof.provider,
-        apiProtocol: proto,
-        ...(prof.baseUrl ? { baseUrl: prof.baseUrl } : {}),
-        credentialHandle: prof.credentialHandle,
-        ...(prof.allowPrivateHost !== undefined ? { allowPrivateHost: prof.allowPrivateHost } : {}),
+        id: nextProviderId(),
+        name: spec.name,
+        ...(spec.templateId ? { templateId: spec.templateId } : {}),
+        providerKind: spec.providerKind,
+        apiProtocol: spec.apiProtocol,
+        ...(spec.baseUrl ? { baseUrl: spec.baseUrl } : {}),
+        credentialHandle: spec.credentialHandle,
+        ...(spec.allowPrivateHost !== undefined ? { allowPrivateHost: spec.allowPrivateHost } : {}),
         enabled: true,
         models: [],
       };
-      groups.set(sig, grp);
+      providerBySig.set(sig, grp);
+      providers.push(grp);
     }
+    return grp;
+  };
 
+  for (const prof of studio.profiles) {
+    const proto = prof.apiProtocol ?? defaultProtocolForProvider(prof.provider);
+    const prv = ensureProvider({
+      name:
+        prof.templateId ??
+        (prof.baseUrl
+          ? providerDisplayName(prof.provider, prof.baseUrl, prof.name)
+          : prof.provider),
+      providerKind: prof.provider,
+      apiProtocol: proto,
+      ...(prof.baseUrl ? { baseUrl: prof.baseUrl } : {}),
+      credentialHandle: prof.credentialHandle,
+      ...(prof.templateId ? { templateId: prof.templateId } : {}),
+      ...(prof.allowPrivateHost !== undefined ? { allowPrivateHost: prof.allowPrivateHost } : {}),
+    });
+
+    if (prv.models.some((m) => m.id === prof.id)) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `Duplicate model profile id "${prof.id}" in provider "${prv.id}"`,
+      );
+    }
     const modelEntry: ModelEntryV2 = {
       id: prof.id,
       modelId: prof.modelId,
@@ -491,16 +575,57 @@ export function synthesizeProvidersV2FromStudio(studio: ModelStudioConfig): Prov
         : {}),
       enabled: true,
     };
-    grp.models.push(modelEntry);
-    refByProfileId.set(prof.id, `${grp.id}:${modelEntry.id}`);
+    prv.models.push(modelEntry);
+    refByProfileId.set(prof.id, `${prv.id}:${modelEntry.id}`);
   }
 
   const mapRef = (pid: string | null | undefined): string | null =>
     pid ? (refByProfileId.get(pid) ?? null) : null;
 
+  // Preserve media generation losslessly in canonical V2: keep the exact legacy-compatible
+  // fields and, when enabled without a linked profile (or with one that does not exist),
+  // materialize an image model so assignments.media references a real model entry.
+  const media = studio.mediaGeneration;
+  let mediaRef: string | null = null;
+  if (media && media.enabled) {
+    if (media.profileId) {
+      const linked = refByProfileId.get(media.profileId);
+      if (linked) mediaRef = linked;
+    }
+    if (!mediaRef) {
+      const proto: ApiProtocol = media.provider === 'openai' ? 'openai_responses' : 'openai_chat';
+      const prv = ensureProvider({
+        name:
+          media.provider === 'openai'
+            ? 'openai'
+            : providerDisplayName(media.provider, media.baseUrl, 'media'),
+        providerKind: media.provider,
+        apiProtocol: proto,
+        ...(media.baseUrl ? { baseUrl: media.baseUrl } : {}),
+        credentialHandle: media.credentialHandle,
+        ...(media.allowPrivateHost !== undefined
+          ? { allowPrivateHost: media.allowPrivateHost }
+          : {}),
+      });
+      let mediaModelId = `media_${media.profileId ?? 'image'}`;
+      while (prv.models.some((m) => m.id === mediaModelId)) mediaModelId = `${mediaModelId}_x`;
+      const modelEntry: ModelEntryV2 = {
+        id: mediaModelId,
+        modelId: media.modelId,
+        label: 'Media Generation',
+        kind: 'image',
+        inputCostPer1M: 0,
+        outputCostPer1M: 0,
+        enabled: true,
+      };
+      prv.models.push(modelEntry);
+      mediaRef = `${prv.id}:${mediaModelId}`;
+    }
+  }
+
   return {
     version: 2,
-    providers: [...groups.values()],
+    providers,
     assignments: {
       primaryModelRef: mapRef(studio.defaultProfileId ?? studio.assignments.dialogue),
       lightweightModelRef: mapRef(studio.assignments.quick ?? studio.assignments.steward),
@@ -510,22 +635,16 @@ export function synthesizeProvidersV2FromStudio(studio: ModelStudioConfig): Prov
       watch: mapRef(studio.assignments.watch),
       attention: mapRef(studio.assignments.steward),
       quick: mapRef(studio.assignments.quick),
-      media:
-        studio.mediaGeneration?.enabled && studio.mediaGeneration.profileId
-          ? mapRef(studio.mediaGeneration.profileId)
-          : null,
+      media: mediaRef,
     },
     ...(studio.scenarioReasoning ? { scenarioReasoning: studio.scenarioReasoning } : {}),
+    ...(studio.mediaGeneration !== undefined ? { mediaGeneration: studio.mediaGeneration } : {}),
   };
 }
 
-export function compileProvidersV2ToStudio(
-  v2: ProvidersConfigV2,
-  priorMedia?: MediaGenerationConfig | null | undefined,
-): ModelStudioConfig {
+export function compileProvidersV2ToStudio(v2: ProvidersConfigV2): ModelStudioConfig {
   const profiles: ModelProfile[] = [];
   const profileIdByRef = new Map<string, string>();
-  let firstImageProfileId: string | null = null;
 
   for (const prv of v2.providers) {
     if (!prv.enabled) continue;
@@ -540,9 +659,6 @@ export function compileProvidersV2ToStudio(
       }
       if (!profileIdByRef.has(mdl.id)) {
         profileIdByRef.set(mdl.id, profId);
-      }
-      if (!firstImageProfileId && (mdl.kind === 'image' || mdl.capabilities?.imageGen)) {
-        firstImageProfileId = profId;
       }
       profiles.push({
         id: profId,
@@ -576,8 +692,27 @@ export function compileProvidersV2ToStudio(
 
   const primaryId = resolveRef(v2.assignments.primaryModelRef) ?? profiles[0]?.id ?? null;
   const lightId = resolveRef(v2.assignments.lightweightModelRef) ?? primaryId;
-  const mediaProfileId = resolveRef(v2.assignments.media) ?? firstImageProfileId;
-  const mediaProf = mediaProfileId ? profiles.find((p) => p.id === mediaProfileId) : undefined;
+
+  let mediaGeneration: MediaGenerationConfig | null;
+  if (v2.mediaGeneration !== undefined) {
+    mediaGeneration = v2.mediaGeneration;
+  } else {
+    const mediaProfileId = resolveRef(v2.assignments.media);
+    const mediaProf = mediaProfileId ? profiles.find((p) => p.id === mediaProfileId) : undefined;
+    mediaGeneration = mediaProf
+      ? {
+          enabled: true,
+          profileId: mediaProf.id,
+          provider: mediaProf.provider === 'openai' ? 'openai' : 'openai_compatible',
+          modelId: mediaProf.modelId,
+          credentialHandle: mediaProf.credentialHandle,
+          ...(mediaProf.baseUrl ? { baseUrl: mediaProf.baseUrl } : {}),
+          ...(mediaProf.allowPrivateHost !== undefined
+            ? { allowPrivateHost: mediaProf.allowPrivateHost }
+            : {}),
+        }
+      : null;
+  }
 
   return {
     profiles,
@@ -590,19 +725,7 @@ export function compileProvidersV2ToStudio(
       quick: resolveRef(v2.assignments.router ?? v2.assignments.quick) ?? lightId,
     },
     ...(v2.scenarioReasoning ? { scenarioReasoning: v2.scenarioReasoning } : {}),
-    mediaGeneration: mediaProf
-      ? {
-          enabled: true,
-          profileId: mediaProf.id,
-          provider: mediaProf.provider === 'openai' ? 'openai' : 'openai_compatible',
-          modelId: mediaProf.modelId,
-          credentialHandle: mediaProf.credentialHandle,
-          ...(mediaProf.baseUrl ? { baseUrl: mediaProf.baseUrl } : {}),
-          ...(mediaProf.allowPrivateHost !== undefined
-            ? { allowPrivateHost: mediaProf.allowPrivateHost }
-            : {}),
-        }
-      : (priorMedia ?? null),
+    mediaGeneration,
   };
 }
 
@@ -655,51 +778,135 @@ export interface PersistedModelConfig {
   readonly catalog: TierCatalog;
 }
 
-export type LegacyModelConfigMigration = 'none' | 'migrated' | 'pruned';
+export type LegacyModelConfigMigration = 'none' | 'migrated' | 'pruned' | 'quarantined';
+
+function insertConfigSnapshot(
+  db: DatabaseSync,
+  targetPath: string,
+  content: string,
+  reason: string,
+  nowIso: string,
+): string {
+  const sha256 = createHash('sha256').update(content, 'utf8').digest('hex');
+  db.prepare(
+    `INSERT INTO config_snapshots (id, target_path, sha256, content_json, actor, reason, created_at)
+     VALUES (?, ?, ?, ?, 'user', ?, ?)`,
+  ).run(`cfg_${randomUUID()}`, targetPath, sha256, content, reason, nowIso);
+  return sha256;
+}
+
+function legacyArchiveContent(
+  legacyStudioRaw: string | undefined,
+  legacyCatalogRaw: string | undefined,
+): string {
+  return JSON.stringify({
+    ...(legacyStudioRaw !== undefined ? { llm_profiles_v1: legacyStudioRaw } : {}),
+    ...(legacyCatalogRaw !== undefined ? { llm_catalog_v1: legacyCatalogRaw } : {}),
+  });
+}
+
+function readMetaValue(db: DatabaseSync, key: string): string | undefined {
+  const row = db.prepare('SELECT value FROM system_meta WHERE key = ?').get(key) as
+    { value: string } | undefined;
+  return row?.value;
+}
+
+function archiveLegacyMetaIfPresent(
+  db: DatabaseSync,
+  legacyStudioRaw: string | undefined,
+  legacyCatalogRaw: string | undefined,
+  nowIso: string,
+): string | null {
+  if (legacyStudioRaw === undefined && legacyCatalogRaw === undefined) return null;
+  return insertConfigSnapshot(
+    db,
+    'legacy_model_config',
+    legacyArchiveContent(legacyStudioRaw, legacyCatalogRaw),
+    'legacy_model_config_archive',
+    nowIso,
+  );
+}
+
+function quarantineCorruptV2(
+  db: DatabaseSync,
+  v2Raw: string,
+  hadLegacyKeys: boolean,
+  nowIso: string,
+): void {
+  const archive = JSON.stringify({ llm_providers_v2: v2Raw });
+  withImmediateTx(db, () => {
+    const rawSha = insertConfigSnapshot(
+      db,
+      `${PROVIDERS_V2_META_KEY}.corrupt`,
+      archive,
+      'corrupt_model_config_quarantined',
+      nowIso,
+    );
+    db.prepare('DELETE FROM system_meta WHERE key = ?').run(PROVIDERS_V2_META_KEY);
+    appendAuditLog(db, {
+      actor: 'system',
+      plane: 'capabilities',
+      action: 'llm.providers_v2.corrupt_quarantined',
+      targetRef: PROVIDERS_V2_META_KEY,
+      metadata: { raw_sha256: rawSha, had_legacy_keys: hadLegacyKeys },
+      timestamp: nowIso,
+    });
+  });
+}
 
 /**
  * ADR-0057: one-time backend migration to the canonical `llm_providers_v2` key.
- * - If a valid v2 payload exists, any leftover legacy shadow keys are deleted.
+ * - If a valid v2 payload exists, any leftover legacy shadow keys are archived and deleted.
  * - If v2 is absent/corrupt and legacy `llm_catalog_v1` / `llm_profiles_v1` data is
- *   valid, it is converted to v2, snapshotted, persisted, and the legacy keys are deleted.
- * - Invalid legacy payloads are left untouched and the read fallback keeps existing
- *   fallback semantics.
+ *   valid, it is converted losslessly to v2 (embedding kind, per-tier overrides, media
+ *   generation and field overrides preserved), the raw legacy payload is archived in
+ *   `config_snapshots`, then v2 is persisted and the legacy keys are deleted.
+ * - Corrupt v2 without a valid legacy migration is quarantined (raw payload snapshotted)
+ *   and deleted so startup does not keep re-parsing it; invalid legacy payloads are left
+ *   untouched and the read fallback keeps existing fallback semantics.
  */
 export function migrateLegacyModelConfig(
   db: DatabaseSync,
   nowIso = new Date().toISOString(),
 ): LegacyModelConfigMigration {
-  const readValue = (key: string): string | undefined => {
-    const row = db.prepare('SELECT value FROM system_meta WHERE key = ?').get(key) as
-      { value: string } | undefined;
-    return row?.value;
-  };
-  const v2Raw = readValue(PROVIDERS_V2_META_KEY);
-  const legacyStudioRaw = readValue(MODEL_PROFILES_META_KEY);
-  const legacyCatalogRaw = readValue(CATALOG_META_KEY);
-  if (legacyStudioRaw === undefined && legacyCatalogRaw === undefined) return 'none';
+  const v2Raw = readMetaValue(db, PROVIDERS_V2_META_KEY);
+  const legacyStudioRaw = readMetaValue(db, MODEL_PROFILES_META_KEY);
+  const legacyCatalogRaw = readMetaValue(db, CATALOG_META_KEY);
+  const hasLegacyKeys = legacyStudioRaw !== undefined || legacyCatalogRaw !== undefined;
 
+  let v2Valid = false;
   if (v2Raw !== undefined) {
     try {
       ProvidersConfigV2Schema.parse(safeJsonParse(v2Raw, ProvidersConfigV2Schema));
-      withImmediateTx(db, () => {
-        db.prepare('DELETE FROM system_meta WHERE key IN (?, ?)').run(
-          MODEL_PROFILES_META_KEY,
-          CATALOG_META_KEY,
-        );
-        appendAuditLog(db, {
-          actor: 'system',
-          plane: 'capabilities',
-          action: 'llm.providers_v2.legacy_keys_pruned',
-          targetRef: PROVIDERS_V2_META_KEY,
-          metadata: { had_v2: true },
-          timestamp: nowIso,
-        });
-      });
-      return 'pruned';
+      v2Valid = true;
     } catch {
-      // Corrupt v2 falls through to recovery from legacy keys if possible.
+      v2Valid = false;
     }
+  }
+
+  if (v2Valid) {
+    if (!hasLegacyKeys) return 'none';
+    withImmediateTx(db, () => {
+      const legacySnapshotSha = archiveLegacyMetaIfPresent(
+        db,
+        legacyStudioRaw,
+        legacyCatalogRaw,
+        nowIso,
+      );
+      db.prepare('DELETE FROM system_meta WHERE key IN (?, ?)').run(
+        MODEL_PROFILES_META_KEY,
+        CATALOG_META_KEY,
+      );
+      appendAuditLog(db, {
+        actor: 'system',
+        plane: 'capabilities',
+        action: 'llm.providers_v2.legacy_keys_pruned',
+        targetRef: PROVIDERS_V2_META_KEY,
+        metadata: { had_v2: true, legacy_snapshot_sha256: legacySnapshotSha },
+        timestamp: nowIso,
+      });
+    });
+    return 'pruned';
   }
 
   let legacyStudio: ModelStudioConfig | null = null;
@@ -720,50 +927,102 @@ export function migrateLegacyModelConfig(
       legacyCatalog = null;
     }
   }
-  const studio =
-    legacyStudio ?? (legacyCatalog ? synthesizeStudioFromCatalog(legacyCatalog) : null);
-  if (!studio) return 'none';
-  const parsedV2 = ProvidersConfigV2Schema.safeParse(synthesizeProvidersV2FromStudio(studio));
-  if (!parsedV2.success) return 'none';
-  const providersV2 = parsedV2.data;
-  const serializedV2 = JSON.stringify(providersV2);
-  const sha256 = createHash('sha256').update(serializedV2, 'utf8').digest('hex');
+  let studio: ModelStudioConfig | null = null;
+  if (legacyStudio && legacyCatalog) {
+    // Keep every studio profile/assignment/media field and append any catalog-only or
+    // tier-override candidate profiles so neither legacy key loses information.
+    const catalogStudio = synthesizeStudioFromCatalog(legacyCatalog);
+    const profileSignature = (p: ModelProfile) => JSON.stringify({ ...p, id: undefined });
+    const seen = new Set(legacyStudio.profiles.map(profileSignature));
+    const usedIds = new Set(legacyStudio.profiles.map((p) => p.id));
+    const merged: ModelProfile[] = [...legacyStudio.profiles];
+    let nextId = merged.length;
+    for (const candidate of catalogStudio.profiles) {
+      if (seen.has(profileSignature(candidate))) continue;
+      nextId += 1;
+      let id = `prof_m_${nextId}`;
+      while (usedIds.has(id)) {
+        nextId += 1;
+        id = `prof_m_${nextId}`;
+      }
+      usedIds.add(id);
+      merged.push({ ...candidate, id });
+      seen.add(profileSignature(candidate));
+    }
+    studio = { ...legacyStudio, profiles: merged };
+  } else if (legacyStudio) {
+    studio = legacyStudio;
+  } else if (legacyCatalog) {
+    studio = synthesizeStudioFromCatalog(legacyCatalog);
+  }
+  let providersV2: ProvidersConfigV2 | null = null;
+  if (studio) {
+    try {
+      const candidate = synthesizeProvidersV2FromStudio(studio);
+      const parsedV2 = ProvidersConfigV2Schema.safeParse(candidate);
+      if (parsedV2.success) providersV2 = parsedV2.data;
+    } catch {
+      // Unrepresentable legacy studio/catalog: keep legacy keys untouched (fail closed).
+      providersV2 = null;
+    }
+  }
 
-  withImmediateTx(db, () => {
-    db.prepare(
-      `INSERT INTO system_meta (key, value, updated_at)
-       VALUES (?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-    ).run(PROVIDERS_V2_META_KEY, serializedV2, nowIso);
-    db.prepare('DELETE FROM system_meta WHERE key IN (?, ?)').run(
-      MODEL_PROFILES_META_KEY,
-      CATALOG_META_KEY,
-    );
-    db.prepare(
-      `INSERT INTO config_snapshots (id, target_path, sha256, content_json, actor, reason, created_at)
-       VALUES (?, ?, ?, ?, 'user', 'legacy_model_config_migration', ?)`,
-    ).run(`cfg_${randomUUID()}`, PROVIDERS_V2_META_KEY, sha256, serializedV2, nowIso);
-    appendAuditLog(db, {
-      actor: 'system',
-      plane: 'capabilities',
-      action: 'llm.providers_v2.migrated',
-      targetRef: PROVIDERS_V2_META_KEY,
-      metadata: {
-        source: legacyStudio ? 'legacy_studio' : 'legacy_catalog',
-        replaced_invalid_v2: v2Raw !== undefined,
-        provider_count: providersV2.providers.length,
-        sha256,
-      },
-      timestamp: nowIso,
+  if (providersV2) {
+    const serializedV2 = JSON.stringify(providersV2);
+    const sha256 = createHash('sha256').update(serializedV2, 'utf8').digest('hex');
+    withImmediateTx(db, () => {
+      const legacySnapshotSha = archiveLegacyMetaIfPresent(
+        db,
+        legacyStudioRaw,
+        legacyCatalogRaw,
+        nowIso,
+      );
+      db.prepare(
+        `INSERT INTO system_meta (key, value, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      ).run(PROVIDERS_V2_META_KEY, serializedV2, nowIso);
+      db.prepare('DELETE FROM system_meta WHERE key IN (?, ?)').run(
+        MODEL_PROFILES_META_KEY,
+        CATALOG_META_KEY,
+      );
+      insertConfigSnapshot(
+        db,
+        PROVIDERS_V2_META_KEY,
+        serializedV2,
+        'legacy_model_config_migration',
+        nowIso,
+      );
+      appendAuditLog(db, {
+        actor: 'system',
+        plane: 'capabilities',
+        action: 'llm.providers_v2.migrated',
+        targetRef: PROVIDERS_V2_META_KEY,
+        metadata: {
+          source: legacyStudio ? 'legacy_studio' : 'legacy_catalog',
+          replaced_invalid_v2: v2Raw !== undefined,
+          provider_count: providersV2.providers.length,
+          sha256,
+          legacy_snapshot_sha256: legacySnapshotSha,
+        },
+        timestamp: nowIso,
+      });
     });
-  });
-  return 'migrated';
+    return 'migrated';
+  }
+
+  if (v2Raw !== undefined) {
+    quarantineCorruptV2(db, v2Raw, hasLegacyKeys, nowIso);
+    return 'quarantined';
+  }
+  return 'none';
 }
 
 /**
  * ADR-0054/0057: `system_meta.llm_providers_v2` is the single persisted source of truth.
- * Legacy `llm_profiles_v1` / `llm_catalog_v1` keys are read only as a one-way migration
- * fallback when v2 is absent; studio and tier catalog are derived read-only projections.
+ * Studio and tier catalog are pure projections of v2 (no runtime state carried over).
+ * Legacy `llm_profiles_v1` / `llm_catalog_v1` keys are read only as a one-way fallback
+ * when v2 is absent; invalid legacy payloads retain the previous fallback-catalog semantics.
  */
 export function loadModelConfigFromSingleSource(
   db: DatabaseSync,
@@ -777,8 +1036,8 @@ export function loadModelConfigFromSingleSource(
       const providersV2 = ProvidersConfigV2Schema.parse(
         safeJsonParse(v2Row.value, ProvidersConfigV2Schema),
       );
-      const studio = compileProvidersV2ToStudio(providersV2, undefined);
-      const catalog = compileStudioToCatalog(studio, fallbackCatalog);
+      const studio = compileProvidersV2ToStudio(providersV2);
+      const catalog = compileStudioToCatalog(studio);
       return { providersV2, studio, catalog };
     } catch {
       // Corrupt v2 payload falls through to the legacy projection below.
@@ -792,59 +1051,83 @@ export function loadModelConfigFromSingleSource(
   return { providersV2, studio, catalog: activeCatalog };
 }
 
-export async function validateAndPersistProvidersV2(
-  db: DatabaseSync,
-  rawV2: ProvidersConfigV2,
-  existingCatalog: TierCatalog,
-  priorMedia: MediaGenerationConfig | null | undefined,
+export async function validateProvidersV2Payload(
+  rawV2: unknown,
   allowPrivateEgressHosts: readonly string[] = [],
-  nowIso = new Date().toISOString(),
-): Promise<{
-  readonly providersV2: ProvidersConfigV2;
-  readonly studio: ModelStudioConfig;
-  readonly catalog: TierCatalog;
-}> {
+): Promise<ProvidersConfigV2> {
   const parsed = ProvidersConfigV2Schema.safeParse(rawV2);
   if (!parsed.success) {
     throw new AiloraError('ERR_VALIDATION', 'Invalid providers v2 configuration', {
       details: { issues: parsed.error.issues },
     });
   }
-
   const providersV2 = parsed.data;
-  await assertRoutesOutboundSafe(providersV2.providers, allowPrivateEgressHosts);
+  const routes: Array<{ baseUrl?: string | undefined; allowPrivateHost?: boolean | undefined }> = [
+    ...providersV2.providers,
+  ];
+  if (providersV2.mediaGeneration?.baseUrl) {
+    routes.push({
+      baseUrl: providersV2.mediaGeneration.baseUrl,
+      allowPrivateHost: providersV2.mediaGeneration.allowPrivateHost,
+    });
+  }
+  await assertRoutesOutboundSafe(routes, allowPrivateEgressHosts);
+  return providersV2;
+}
 
-  const studio = compileProvidersV2ToStudio(providersV2, priorMedia);
-  const compiledCatalog = compileStudioToCatalog(studio, existingCatalog);
+export async function validateAndPersistProvidersV2(
+  db: DatabaseSync,
+  rawV2: ProvidersConfigV2,
+  allowPrivateEgressHosts: readonly string[] = [],
+  nowIso = new Date().toISOString(),
+): Promise<PersistedModelConfig> {
+  const providersV2 = await validateProvidersV2Payload(rawV2, allowPrivateEgressHosts);
+  const studio = compileProvidersV2ToStudio(providersV2);
+  const catalog = compileStudioToCatalog(studio);
   const serializedV2 = JSON.stringify(providersV2);
   const sha256 = createHash('sha256').update(serializedV2, 'utf8').digest('hex');
 
   withImmediateTx(db, () => {
+    const legacyStudioRaw = readMetaValue(db, MODEL_PROFILES_META_KEY);
+    const legacyCatalogRaw = readMetaValue(db, CATALOG_META_KEY);
+    const legacySnapshotSha = archiveLegacyMetaIfPresent(
+      db,
+      legacyStudioRaw,
+      legacyCatalogRaw,
+      nowIso,
+    );
     db.prepare(
       `INSERT INTO system_meta (key, value, updated_at)
        VALUES (?, ?, ?)
        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
     ).run(PROVIDERS_V2_META_KEY, serializedV2, nowIso);
-    // Single-source convergence: remove derived/legacy shadow copies.
+    // Single-source convergence: remove derived/legacy shadow copies after archiving raw data.
     db.prepare('DELETE FROM system_meta WHERE key IN (?, ?)').run(
       MODEL_PROFILES_META_KEY,
       CATALOG_META_KEY,
     );
 
-    db.prepare(
-      `INSERT INTO config_snapshots (id, target_path, sha256, content_json, actor, reason, created_at)
-       VALUES (?, ?, ?, ?, 'user', 'runtime_providers_v2_update', ?)`,
-    ).run(`cfg_${randomUUID()}`, PROVIDERS_V2_META_KEY, sha256, serializedV2, nowIso);
+    insertConfigSnapshot(
+      db,
+      PROVIDERS_V2_META_KEY,
+      serializedV2,
+      'runtime_providers_v2_update',
+      nowIso,
+    );
 
     appendAuditLog(db, {
       actor: 'user',
       plane: 'capabilities',
       action: 'llm.providers_v2.updated',
       targetRef: PROVIDERS_V2_META_KEY,
-      metadata: { provider_count: providersV2.providers.length, sha256 },
+      metadata: {
+        provider_count: providersV2.providers.length,
+        sha256,
+        ...(legacySnapshotSha ? { legacy_snapshot_sha256: legacySnapshotSha } : {}),
+      },
       timestamp: nowIso,
     });
   });
 
-  return { providersV2, studio, catalog: compiledCatalog };
+  return { providersV2, studio, catalog };
 }

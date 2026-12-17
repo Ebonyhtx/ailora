@@ -37,18 +37,42 @@ client still carried the three representations separately:
    - `TierCatalog` / `ModelStudioConfig` remain internal, derived, read-only projections used by
      gateway readiness/routing and `GET /api/vault/credentials`; they are never persisted or
      accepted as independent write sources.
+   - `ProvidersConfigV2Schema` is the complete canonical model: in addition to providers,
+     assignments and `scenarioReasoning`, it carries optional nullable `mediaGeneration`
+     (preserving standalone/disabled/profile-override fields) and rejects duplicate provider
+     ids or model ids. Incomplete custom-provider drafts (openai_compatible without baseUrl)
+     remain savable for the progressive editor; model route creation keeps failing closed with
+     `ERR_LLM_INVALID` when baseUrl is still missing.
+   - Persistence validates outbound routes for all providers plus `mediaGeneration.baseUrl`
+     through the shared `validateProvidersV2Payload`; `PUT /api/models/config` applies
+     `inline_secrets` only after validation and only for handles present in the saved config.
    - The gateway holds one `PersistedModelConfig` snapshot (`providersV2`, `studio`, `catalog`)
-     and exposes `reloadModelConfig()` for post-restore refresh.
+     and derives `studio`/`catalog` purely from v2 (no prior catalog/media merge state). Its
+     `reloadModelConfig()` and `updateProvidersV2Config()` clear all config-derived routing
+     caches (unfit fields, provider cooldowns, prefix hashes).
 
-2. **One-time legacy migration in the backend.**
+2. **One-time lossless legacy migration in the backend.**
    `migrateLegacyModelConfig(db)` runs on `ModelGateway` construction and reload:
    - If a valid `llm_providers_v2` exists, stale `llm_profiles_v1` / `llm_catalog_v1` rows are
-     deleted with an `llm.providers_v2.legacy_keys_pruned` audit entry.
+     archived into `config_snapshots` (`legacy_model_config_archive`) and deleted with an
+     `llm.providers_v2.legacy_keys_pruned` audit entry.
    - If v2 is absent or corrupt and valid legacy studio/catalog rows exist, they are converted
-     to v2, persisted with a `config_snapshots` row (`legacy_model_config_migration`) and
-     `llm.providers_v2.migrated` audit entry, then the legacy keys are deleted.
-   - Invalid legacy payloads are left untouched and the read fallback preserves the existing
-     fallback-catalog behavior (no destructive cleanup on unparseable data).
+     to v2 losslessly: `synthesizeStudioFromCatalog` preserves `embedding` routes as
+     `kind='embedding'` models, keeps one profile per distinct full candidate/profile (so
+     per-tier reasoning/cost/capability overrides are not collapsed, while identical quick-setup
+     duplicates still collapse), and merges catalog-only candidates with a legacy studio;
+     `synthesizeProvidersV2FromStudio` preserves `mediaGeneration` exactly (standalone, disabled
+     and override fields) and materializes an `image` provider/model plus `assignments.media`
+     when media generation is enabled without a linked profile. Raw legacy payloads are
+     archived in `config_snapshots` before deletion, v2 is snapshotted
+     (`legacy_model_config_migration`) and audited (`llm.providers_v2.migrated`).
+   - Corrupt v2 without a valid lossless migration is quarantined: the raw payload is archived
+     (`corrupt_model_config_quarantined`), audited (`llm.providers_v2.corrupt_quarantined`) and
+     the key is deleted; invalid legacy payloads are left untouched and the read fallback
+     preserves the existing fallback-catalog behavior (no destructive cleanup on unparseable
+     legacy data).
+   - `system reset` with `keep_models=false` writes the empty v2 config inside the reset
+     transaction and calls `reloadModelConfig()`, avoiding a stale-runtime or fallback window.
 
 3. **Web convergence.**
    `ModelConfigState` is `{ vault_unlocked, configured_handles, providers_v2 }`.
@@ -59,10 +83,14 @@ client still carried the three representations separately:
 
 4. **Backup restore includes canonical model configuration (without secrets).**
    The `settings` backup snapshot carries `model_config` (validated `ProvidersConfigV2`, no raw
-   keys or secrets). Restore writes `llm_providers_v2`, removes legacy shadow keys, records a
-   `config_snapshots` row (`backup_restore`), and the backup restore endpoint calls
-   `gateway.reloadModelConfig()` so runtime projections are current immediately. Old backups
-   without `model_config` leave the current model configuration untouched.
+   keys or secrets). Before any write (and before dry-run completion), restore validates it
+   through the gateway's shared schema + outbound validator; structurally invalid configs fail
+   with `ERR_VALIDATION` (400) and private/metadata targets fail with the outbound error (403),
+   leaving existing state untouched. Valid restore archives any planted legacy keys, writes
+   `llm_providers_v2`, removes legacy keys, records `legacy_model_config_archive` /
+   `backup_restore` snapshots, and the restore endpoint calls `gateway.reloadModelConfig()` so
+   runtime projections are current immediately. Old backups without `model_config` (or explicit
+   null) leave the current model configuration untouched.
 
 5. **Evaluation and real-model E2E setup.**
    `scripts/e2e-live.mjs` and `scripts/e2e-agent.mjs` seed via `PUT /api/models/config` (legacy
@@ -79,12 +107,18 @@ client still carried the three representations separately:
 
 ## 4. Tests
 
-- `apps/server/src/__tests__/model-config.test.ts`: fresh DB fallback, legacy catalog migration,
-  legacy studio migration, valid-v2 legacy-key pruning, corrupt-v2 recovery, invalid legacy
-  preservation, snapshot/audit assertions.
-- `apps/server/src/__tests__/live-workflows.test.ts`: canonical PUT/SSRF validation, quick-setup
-  canonical shape, credential scrubbing, settings backup restore reloading gateway projections,
-  secret exclusion from backups.
+- `apps/server/src/__tests__/model-config.test.ts`: fresh DB fallback, legacy catalog migration
+  with embedding routes and per-tier overrides, legacy studio migration (standalone/override/
+  disabled media), raw legacy archive snapshots, valid-v2 legacy-key pruning, corrupt-v2
+  recovery and quarantine, invalid legacy preservation, incomplete custom-provider draft
+  acceptance (runtime route creation still fails closed without baseUrl), pure empty
+  projection after clearing providers and reload parity.
+- `apps/server/src/__tests__/live-workflows.test.ts`: canonical PUT/SSRF validation including
+  media `baseUrl`, legacy `studio` compatibility losslessness + SSRF-before-vault-write,
+  both/neither payload rejection, quick-setup canonical shape, credential scrubbing, reset
+  clearing media projections atomically, settings backup restore with planted legacy-key
+  cleanup and gateway reload, old backup without `model_config` preservation, and invalid/SSRF
+  backup rejection before mutation, secret exclusion from backups.
 - `apps/server/src/__tests__/interaction.test.ts`: canonical config GET/PUT, removed duplicate
   endpoints return 404, legacy `studio` input normalization.
 - `apps/server/src/__tests__/llm.test.ts`, `apps/server/src/__tests__/steward-lifecycles.test.ts`:

@@ -8,9 +8,11 @@ import {
   MODEL_PROFILES_META_KEY,
   ModelGateway,
   PROVIDERS_V2_META_KEY,
+  ProvidersConfigV2Schema,
   migrateLegacyModelConfig,
   synthesizeProvidersV2FromStudio,
   type ModelStudioConfig,
+  type ProvidersConfigV2,
   type TierCatalog,
 } from '../llm/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
@@ -235,6 +237,361 @@ describe('Model configuration single-source migration and reload', () => {
       } finally {
         h2.cleanup();
       }
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('migrates legacy catalog losslessly with embedding routes, per-tier overrides and raw archive', () => {
+    const h = setup();
+    try {
+      const legacyCatalog: TierCatalog = {
+        balanced: [
+          {
+            provider: 'openai',
+            modelId: 'shared-model',
+            credentialHandle: 'cred://openai',
+            reasoningEffort: 'low',
+            inputCostPer1M: 1,
+            outputCostPer1M: 2,
+          },
+        ],
+        deep: [
+          {
+            provider: 'openai',
+            modelId: 'shared-model',
+            credentialHandle: 'cred://openai',
+            reasoningEffort: 'high',
+            inputCostPer1M: 3,
+            outputCostPer1M: 4,
+          },
+        ],
+        fast_cheap: [
+          {
+            provider: 'openai',
+            modelId: 'mini-model',
+            credentialHandle: 'cred://openai',
+            inputCostPer1M: 0.5,
+            outputCostPer1M: 1,
+          },
+        ],
+        embedding: [
+          {
+            provider: 'openai',
+            modelId: 'embed-model',
+            credentialHandle: 'cred://openai',
+            inputCostPer1M: 0.1,
+            outputCostPer1M: 0,
+          },
+        ],
+      };
+      insertMeta(h.db, CATALOG_META_KEY, legacyCatalog);
+      const gateway = new ModelGateway({
+        db: h.db,
+        vault: h.vault,
+        catalog: fallbackCatalog,
+      });
+      expect(llmMetaKeys(h.db)).toEqual([PROVIDERS_V2_META_KEY]);
+      const v2 = gateway.getProvidersV2Config();
+      const allModels = v2.providers.flatMap((p) => p.models);
+      const sharedModels = allModels.filter((m) => m.modelId === 'shared-model');
+      expect(sharedModels).toHaveLength(2);
+      expect(sharedModels.map((m) => m.reasoningEffort).sort()).toEqual(['high', 'low']);
+      expect(sharedModels.map((m) => m.inputCostPer1M).sort()).toEqual([1, 3]);
+      expect(allModels.some((m) => m.modelId === 'embed-model' && m.kind === 'embedding')).toBe(
+        true,
+      );
+      expect(gateway.getCatalog().balanced?.[0]).toMatchObject({
+        modelId: 'shared-model',
+        reasoningEffort: 'low',
+        inputCostPer1M: 1,
+      });
+      expect(gateway.getCatalog().deep?.[0]).toMatchObject({
+        modelId: 'shared-model',
+        reasoningEffort: 'high',
+        inputCostPer1M: 3,
+      });
+      expect(gateway.getCatalog().fast_cheap?.[0]?.modelId).toBe('mini-model');
+      expect(gateway.getCatalog().embedding?.[0]?.modelId).toBe('embed-model');
+      const archive = h.db
+        .prepare(
+          "SELECT content_json FROM config_snapshots WHERE reason = 'legacy_model_config_archive'",
+        )
+        .get() as { content_json: string } | undefined;
+      expect(archive).toBeDefined();
+      const archived = JSON.parse(archive!.content_json) as { llm_catalog_v1?: string };
+      expect(
+        (JSON.parse(archived.llm_catalog_v1!) as { deep: Array<{ reasoningEffort: string }> })
+          .deep[0]?.reasoningEffort,
+      ).toBe('high');
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('migrates legacy studio mediaGeneration losslessly (standalone, profile override and disabled)', () => {
+    const h = setup();
+    try {
+      const standaloneMedia = {
+        enabled: true,
+        provider: 'openai_compatible' as const,
+        modelId: 'img-standalone',
+        credentialHandle: 'cred://img',
+        baseUrl: 'https://img.example/v1',
+        allowPrivateHost: true,
+      };
+      const studio: ModelStudioConfig = {
+        profiles: [
+          {
+            id: 'prof_chat',
+            name: 'Chat',
+            provider: 'openai',
+            modelId: 'gpt-x',
+            credentialHandle: 'cred://openai',
+            inputCostPer1M: 0,
+            outputCostPer1M: 0,
+          },
+        ],
+        defaultProfileId: 'prof_chat',
+        assignments: { dialogue: 'prof_chat' },
+        mediaGeneration: standaloneMedia,
+      };
+      insertMeta(h.db, MODEL_PROFILES_META_KEY, studio);
+      const gateway = new ModelGateway({
+        db: h.db,
+        vault: h.vault,
+        catalog: fallbackCatalog,
+      });
+      const v2 = gateway.getProvidersV2Config();
+      expect(v2.mediaGeneration).toEqual(standaloneMedia);
+      expect(v2.assignments.media).toBeTruthy();
+      const imageModel = v2.providers.flatMap((p) => p.models).find((m) => m.id === 'media_image');
+      expect(imageModel).toMatchObject({ modelId: 'img-standalone', kind: 'image' });
+      const mediaProvider = v2.providers.find((p) => p.models.some((m) => m.id === 'media_image'));
+      expect(mediaProvider?.baseUrl).toBe('https://img.example/v1');
+      expect(gateway.getStudioConfig().mediaGeneration).toEqual(standaloneMedia);
+    } finally {
+      h.cleanup();
+    }
+
+    const h2 = setup();
+    try {
+      const overrideMedia = {
+        enabled: true,
+        profileId: 'prof_img',
+        provider: 'openai_compatible' as const,
+        modelId: 'override-image',
+        credentialHandle: 'cred://img',
+        baseUrl: 'https://override.example/v1',
+      };
+      const studio: ModelStudioConfig = {
+        profiles: [
+          {
+            id: 'prof_chat',
+            name: 'Chat',
+            provider: 'openai',
+            modelId: 'gpt-x',
+            credentialHandle: 'cred://openai',
+            inputCostPer1M: 0,
+            outputCostPer1M: 0,
+          },
+          {
+            id: 'prof_img',
+            name: 'Image',
+            provider: 'openai_compatible',
+            modelId: 'base-image',
+            credentialHandle: 'cred://img',
+            baseUrl: 'https://base.example/v1',
+            modelKind: 'image',
+            inputCostPer1M: 0,
+            outputCostPer1M: 0,
+          },
+        ],
+        defaultProfileId: 'prof_chat',
+        assignments: { dialogue: 'prof_chat' },
+        mediaGeneration: overrideMedia,
+      };
+      insertMeta(h2.db, MODEL_PROFILES_META_KEY, studio);
+      const gateway = new ModelGateway({
+        db: h2.db,
+        vault: h2.vault,
+        catalog: fallbackCatalog,
+      });
+      const v2 = gateway.getProvidersV2Config();
+      expect(v2.mediaGeneration).toEqual(overrideMedia);
+      expect(v2.assignments.media).toContain(':prof_img');
+      expect(gateway.getStudioConfig().mediaGeneration).toEqual(overrideMedia);
+    } finally {
+      h2.cleanup();
+    }
+
+    const h3 = setup();
+    try {
+      const disabledMedia = {
+        enabled: false,
+        provider: 'openai' as const,
+        modelId: 'img-disabled',
+        credentialHandle: 'cred://img',
+      };
+      insertMeta(h3.db, MODEL_PROFILES_META_KEY, {
+        profiles: [],
+        defaultProfileId: null,
+        assignments: {},
+        mediaGeneration: disabledMedia,
+      } satisfies ModelStudioConfig);
+      const gateway = new ModelGateway({
+        db: h3.db,
+        vault: h3.vault,
+        catalog: fallbackCatalog,
+      });
+      expect(gateway.getProvidersV2Config().mediaGeneration).toEqual(disabledMedia);
+      expect(gateway.getStudioConfig().mediaGeneration).toEqual(disabledMedia);
+    } finally {
+      h3.cleanup();
+    }
+  });
+
+  it('quarantines corrupt v2 without valid legacy and leaves invalid legacy untouched', () => {
+    const h = setup();
+    try {
+      insertMeta(h.db, PROVIDERS_V2_META_KEY, '{not-json');
+      expect(migrateLegacyModelConfig(h.db)).toBe('quarantined');
+      expect(llmMetaKeys(h.db)).toEqual([]);
+      expect(
+        (
+          h.db
+            .prepare(
+              "SELECT COUNT(*) AS cnt FROM config_snapshots WHERE reason = 'corrupt_model_config_quarantined'",
+            )
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(1);
+      expect(
+        (
+          h.db
+            .prepare(
+              "SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'llm.providers_v2.corrupt_quarantined'",
+            )
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(1);
+      expect(migrateLegacyModelConfig(h.db)).toBe('none');
+    } finally {
+      h.cleanup();
+    }
+
+    const h2 = setup();
+    try {
+      insertMeta(h2.db, PROVIDERS_V2_META_KEY, '{bad-v2');
+      insertMeta(h2.db, CATALOG_META_KEY, '{bad-legacy');
+      expect(migrateLegacyModelConfig(h2.db)).toBe('quarantined');
+      expect(llmMetaKeys(h2.db)).toEqual([CATALOG_META_KEY]);
+      const gateway = new ModelGateway({
+        db: h2.db,
+        vault: h2.vault,
+        catalog: fallbackCatalog,
+      });
+      expect(gateway.getCatalog().balanced?.[0]?.modelId).toBe('fallback-chat');
+    } finally {
+      h2.cleanup();
+    }
+  });
+
+  it('derives empty projections after clearing providers and reload', async () => {
+    const h = setup();
+    try {
+      // Incomplete custom-provider drafts remain savable for the progressive editor; route
+      // creation fails closed at runtime when openai_compatible has no baseUrl.
+      const draftV2 = {
+        version: 2,
+        providers: [
+          {
+            id: 'prv_draft',
+            name: 'Draft',
+            providerKind: 'openai_compatible',
+            apiProtocol: 'openai_chat',
+            credentialHandle: 'cred://draft',
+            enabled: true,
+            models: [],
+          },
+        ],
+        assignments: { primaryModelRef: null },
+      };
+      expect(ProvidersConfigV2Schema.safeParse(draftV2).success).toBe(true);
+
+      const gateway = new ModelGateway({
+        db: h.db,
+        vault: h.vault,
+        catalog: fallbackCatalog,
+      });
+      const withMedia = {
+        version: 2 as const,
+        providers: [
+          {
+            id: 'prv_p',
+            name: 'P',
+            providerKind: 'openai' as const,
+            apiProtocol: 'openai_responses' as const,
+            credentialHandle: 'cred://openai',
+            enabled: true,
+            models: [
+              {
+                id: 'mdl_chat',
+                modelId: 'chat',
+                kind: 'chat' as const,
+                inputCostPer1M: 0,
+                outputCostPer1M: 0,
+                enabled: true,
+              },
+              {
+                id: 'mdl_img',
+                modelId: 'img',
+                kind: 'image' as const,
+                inputCostPer1M: 0,
+                outputCostPer1M: 0,
+                enabled: true,
+              },
+              {
+                id: 'mdl_embed',
+                modelId: 'embed',
+                kind: 'embedding' as const,
+                inputCostPer1M: 0,
+                outputCostPer1M: 0,
+                enabled: true,
+              },
+            ],
+          },
+        ],
+        assignments: {
+          primaryModelRef: 'prv_p:mdl_chat',
+          dialogue: 'prv_p:mdl_chat',
+          media: 'prv_p:mdl_img',
+        },
+        mediaGeneration: {
+          enabled: true,
+          profileId: 'mdl_img',
+          provider: 'openai' as const,
+          modelId: 'img',
+          credentialHandle: 'cred://openai',
+        },
+      } satisfies ProvidersConfigV2;
+      await gateway.updateProvidersV2Config(withMedia);
+      expect(gateway.getStudioConfig().mediaGeneration).not.toBeNull();
+      expect(gateway.getCatalog().embedding?.[0]?.modelId).toBe('embed');
+
+      const empty: ProvidersConfigV2 = {
+        version: 2,
+        providers: [],
+        assignments: { primaryModelRef: null, media: null },
+        mediaGeneration: null,
+      };
+      await gateway.updateProvidersV2Config(empty);
+      expect(gateway.getStudioConfig().mediaGeneration).toBeNull();
+      expect(gateway.getCatalog().balanced).toBeUndefined();
+      expect(gateway.getCatalog().embedding).toBeUndefined();
+      gateway.reloadModelConfig();
+      expect(gateway.getProvidersV2Config().providers).toEqual([]);
+      expect(gateway.getStudioConfig().mediaGeneration).toBeNull();
     } finally {
       h.cleanup();
     }

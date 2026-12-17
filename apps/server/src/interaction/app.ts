@@ -78,6 +78,7 @@ import {
   synthesizeProvidersV2FromStudio,
   synthesizeStudioFromCatalog,
   type ModelGateway,
+  type ProvidersConfigV2,
 } from '../llm/index.js';
 import {
   BUILT_IN_SOPS,
@@ -6134,23 +6135,33 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const body = await parseJsonRequest(c, ModelConfigSaveSchema);
     ensureVaultUnlocked();
     const priorProviders = deps.gateway.getProvidersV2Config().providers;
+    let nextV2: ProvidersConfigV2;
+    if (body.providers_v2 !== undefined) {
+      nextV2 = body.providers_v2;
+    } else if (body.studio !== undefined) {
+      // Deprecated compatibility alias: lossless conversion (media/profiles/tiers preserved)
+      // followed by the same schema + outbound validation as canonical providers_v2.
+      nextV2 = synthesizeProvidersV2FromStudio(body.studio);
+    } else {
+      throw new AiloraError('ERR_VALIDATION', 'Model configuration payload is required');
+    }
+    const saved = await deps.gateway.updateProvidersV2Config(nextV2);
+    const activeHandles = new Set<string>([
+      ...saved.providersV2.providers.map((p) => p.credentialHandle),
+      ...(saved.providersV2.mediaGeneration?.credentialHandle
+        ? [saved.providersV2.mediaGeneration.credentialHandle]
+        : []),
+    ]);
     if (body.inline_secrets) {
       for (const [handle, secret] of Object.entries(body.inline_secrets)) {
+        // Persist inline secrets only for handles that survived validation in the saved config.
+        if (!activeHandles.has(handle)) continue;
         const clean = secret.trim();
         if (clean) {
           deps.gateway.setCredential(handle, clean);
         }
       }
     }
-    const nextV2 =
-      body.providers_v2 ??
-      (body.studio
-        ? synthesizeProvidersV2FromStudio(body.studio)
-        : (() => {
-            throw new AiloraError('ERR_VALIDATION', 'Model configuration payload is required');
-          })());
-    const saved = await deps.gateway.updateProvidersV2Config(nextV2);
-    const activeHandles = new Set(saved.providersV2.providers.map((p) => p.credentialHandle));
     const personalHandles = new Set(
       (
         deps.db.prepare('SELECT credential_handle FROM personal_vault_items').all() as Array<{
@@ -7401,7 +7412,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       const scopesParam = c.req.query('scopes');
       const scopes = scopesParam ? parseBackupScopeList(scopesParam) : undefined;
       const arrBuf = await c.req.arrayBuffer();
-      const result = planAndRestoreBackup(
+      const result = await planAndRestoreBackup(
         deps.db,
         workspaceDataDir,
         {
@@ -7410,6 +7421,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           ...(scopes ? { scopes } : {}),
         },
         dryRunQuery,
+        {
+          validateModelConfig: (raw) => deps.gateway.validateModelConfigPayload(raw),
+        },
       );
       if (!dryRunQuery) {
         deps.gateway.reloadModelConfig();
@@ -7452,7 +7466,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       }
       const passphrase = body.passphrase ?? process.env.AILORA_BACKUP_PASSPHRASE ?? '';
       const zipBuffer = decryptBackupEnvelope(envelopeRaw, passphrase);
-      const result = planAndRestoreBackup(
+      const result = await planAndRestoreBackup(
         deps.db,
         workspaceDataDir,
         {
@@ -7461,6 +7475,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           ...(body.scopes ? { scopes: body.scopes } : {}),
         },
         isDryRun,
+        {
+          validateModelConfig: (raw) => deps.gateway.validateModelConfigPayload(raw),
+        },
       );
       if (!isDryRun) {
         deps.gateway.reloadModelConfig();
@@ -7472,7 +7489,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       if (!body.zip_b64) {
         throw new AiloraError('ERR_VALIDATION', 'zip_b64 is required for ZIP restore');
       }
-      const result = planAndRestoreBackup(
+      const result = await planAndRestoreBackup(
         deps.db,
         workspaceDataDir,
         {
@@ -7481,6 +7498,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           ...(body.scopes ? { scopes: body.scopes } : {}),
         },
         isDryRun,
+        {
+          validateModelConfig: (raw) => deps.gateway.validateModelConfigPayload(raw),
+        },
       );
       if (!isDryRun) {
         deps.gateway.reloadModelConfig();
@@ -7492,7 +7512,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     if (!body.data) {
       throw new AiloraError('ERR_VALIDATION', 'Restore payload requires zip_b64 or data');
     }
-    const result = planAndRestoreBackup(
+    const result = await planAndRestoreBackup(
       deps.db,
       workspaceDataDir,
       {
@@ -7501,6 +7521,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         ...(body.scopes ? { scopes: body.scopes } : {}),
       },
       isDryRun,
+      {
+        validateModelConfig: (raw) => deps.gateway.validateModelConfigPayload(raw),
+      },
     );
     if (!isDryRun) {
       deps.gateway.reloadModelConfig();
@@ -7681,11 +7704,21 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         .run();
       deps.db.prepare("DELETE FROM system_meta WHERE key LIKE 'turn_prompt_snapshot_v%'").run();
       if (!body.keep_models) {
+        const emptyConfig = JSON.stringify({
+          version: 2,
+          providers: [],
+          assignments: { primaryModelRef: null, media: null },
+          mediaGeneration: null,
+        });
+        deps.db
+          .prepare("DELETE FROM system_meta WHERE key IN ('llm_profiles_v1', 'llm_catalog_v1')")
+          .run();
         deps.db
           .prepare(
-            "DELETE FROM system_meta WHERE key IN ('llm_profiles_v1', 'llm_catalog_v1', 'llm_providers_v2')",
+            `INSERT INTO system_meta (key, value, updated_at) VALUES ('llm_providers_v2', ?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
           )
-          .run();
+          .run(emptyConfig, nowIso);
       }
 
       deps.db.prepare('DELETE FROM identity_docs').run();
@@ -7709,11 +7742,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     restoreDefaultCompanionAvatar(deps.db, nowIso);
 
     if (!body.keep_models) {
-      await deps.gateway.updateProvidersV2Config({
-        version: 2,
-        providers: [],
-        assignments: { primaryModelRef: null },
-      });
+      deps.gateway.reloadModelConfig();
     }
 
     deps.projector.syncIdentityDocs({ displayName: 'Ailora' }, nowIso);

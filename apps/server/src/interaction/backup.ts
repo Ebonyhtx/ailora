@@ -19,6 +19,7 @@ import {
   MODEL_PROFILES_META_KEY,
   PROVIDERS_V2_META_KEY,
   ProvidersConfigV2Schema,
+  validateProvidersV2Payload,
   type ProvidersConfigV2,
 } from '../llm/index.js';
 import { RoutineConfigSchema } from '../orchestrator/index.js';
@@ -614,7 +615,12 @@ function parseLegacyJsonRestoreInput(
   return { scopes, snapshot, binaryFiles };
 }
 
-export function planAndRestoreBackup(
+export interface RestoreBackupOptions {
+  /** Shared schema + outbound validator (from the ModelGateway) for restored settings. */
+  readonly validateModelConfig?: ((raw: unknown) => Promise<ProvidersConfigV2>) | undefined;
+}
+
+export async function planAndRestoreBackup(
   db: DatabaseSync,
   workspaceDataDir: string,
   input:
@@ -629,19 +635,42 @@ export function planAndRestoreBackup(
         readonly scopes?: readonly BackupScope[] | undefined;
       },
   dryRun: boolean,
-): {
+  options: RestoreBackupOptions = {},
+): Promise<{
   readonly ok: boolean;
   readonly dry_run: boolean;
   readonly scopes: readonly BackupScope[];
   readonly counts: Record<string, number>;
   readonly restored_at?: string | undefined;
-} {
+}> {
   const bundle =
     input.format === 'zip'
       ? parseZipRestoreInput(input.zipBuffer, input.scopes)
       : parseLegacyJsonRestoreInput(input.data, input.scopes);
 
   const scopeSet = new Set(bundle.scopes);
+  let restoredModelConfig: ProvidersConfigV2 | null = null;
+  if (scopeSet.has('settings')) {
+    const rawModelConfig = (bundle.snapshot.settings as { model_config?: unknown } | undefined)
+      ?.model_config;
+    // Old backups without `model_config` (or explicit null) leave the current config untouched.
+    if (rawModelConfig !== undefined && rawModelConfig !== null) {
+      const validator =
+        options.validateModelConfig ?? ((raw: unknown) => validateProvidersV2Payload(raw, []));
+      try {
+        restoredModelConfig = await validator(rawModelConfig);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'invalid model configuration';
+        if (err instanceof AiloraError) {
+          throw new AiloraError(err.code, `Backup contains invalid model_config: ${message}`, {
+            ...(err.details !== undefined ? { details: err.details } : {}),
+            cause: err,
+          });
+        }
+        throw new AiloraError('ERR_VALIDATION', `Backup contains invalid model_config: ${message}`);
+      }
+    }
+  }
   const threads = scopeSet.has('conversations')
     ? (bundle.snapshot.conversations?.threads ?? [])
     : [];
@@ -1088,24 +1117,40 @@ export function planAndRestoreBackup(
            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
         ).run(JSON.stringify(st.approval_policy), nowIso);
       }
-      if (st.model_config && typeof st.model_config === 'object') {
-        const parsedModel = ProvidersConfigV2Schema.safeParse(st.model_config);
-        if (parsedModel.success) {
-          const serialized = JSON.stringify(parsedModel.data);
-          const sha256 = createHash('sha256').update(serialized, 'utf8').digest('hex');
-          db.prepare(
-            `INSERT INTO system_meta (key, value, updated_at) VALUES (?, ?, ?)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-          ).run(PROVIDERS_V2_META_KEY, serialized, nowIso);
-          db.prepare('DELETE FROM system_meta WHERE key IN (?, ?)').run(
-            MODEL_PROFILES_META_KEY,
-            CATALOG_META_KEY,
-          );
+      if (restoredModelConfig) {
+        const serialized = JSON.stringify(restoredModelConfig);
+        const sha256 = createHash('sha256').update(serialized, 'utf8').digest('hex');
+        const legacyStudio = (
+          db.prepare('SELECT value FROM system_meta WHERE key = ?').get(MODEL_PROFILES_META_KEY) as
+            { value: string } | undefined
+        )?.value;
+        const legacyCatalog = (
+          db.prepare('SELECT value FROM system_meta WHERE key = ?').get(CATALOG_META_KEY) as
+            { value: string } | undefined
+        )?.value;
+        if (legacyStudio !== undefined || legacyCatalog !== undefined) {
+          const archive = JSON.stringify({
+            ...(legacyStudio !== undefined ? { llm_profiles_v1: legacyStudio } : {}),
+            ...(legacyCatalog !== undefined ? { llm_catalog_v1: legacyCatalog } : {}),
+          });
+          const archiveSha = createHash('sha256').update(archive, 'utf8').digest('hex');
           db.prepare(
             `INSERT INTO config_snapshots (id, target_path, sha256, content_json, actor, reason, created_at)
-             VALUES (?, ?, ?, ?, 'user', 'backup_restore', ?)`,
-          ).run(`cfg_${randomUUID()}`, PROVIDERS_V2_META_KEY, sha256, serialized, nowIso);
+             VALUES (?, ?, ?, ?, 'user', 'legacy_model_config_archive', ?)`,
+          ).run(`cfg_${randomUUID()}`, 'legacy_model_config', archiveSha, archive, nowIso);
         }
+        db.prepare(
+          `INSERT INTO system_meta (key, value, updated_at) VALUES (?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+        ).run(PROVIDERS_V2_META_KEY, serialized, nowIso);
+        db.prepare('DELETE FROM system_meta WHERE key IN (?, ?)').run(
+          MODEL_PROFILES_META_KEY,
+          CATALOG_META_KEY,
+        );
+        db.prepare(
+          `INSERT INTO config_snapshots (id, target_path, sha256, content_json, actor, reason, created_at)
+           VALUES (?, ?, ?, ?, 'user', 'backup_restore', ?)`,
+        ).run(`cfg_${randomUUID()}`, PROVIDERS_V2_META_KEY, sha256, serialized, nowIso);
       }
     }
 
