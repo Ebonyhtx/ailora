@@ -152,7 +152,7 @@ import {
   writeLibraryFile,
 } from './library-fs.js';
 import { buildOfficeOrTextPreview } from './office-preview.js';
-import type { DualModeTurnRouter } from './router.js';
+import type { MainTurnRouter } from './main-turn-router.js';
 import type { RunControlFn } from './tools.js';
 import type { RealtimeWsHub, WsSendSink } from './ws-hub.js';
 
@@ -860,7 +860,7 @@ export interface CreateInteractionAppDeps {
   readonly db: DatabaseSync;
   readonly auth: AuthAndPairingService;
   readonly wsHub: RealtimeWsHub;
-  readonly router: DualModeTurnRouter;
+  readonly router: MainTurnRouter;
   readonly runStore: RunStore;
   readonly approvalGate: ApprovalGate;
   readonly steward: MemorySteward;

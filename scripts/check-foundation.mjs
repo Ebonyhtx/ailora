@@ -18,7 +18,6 @@ function verifyJsonAndSchemas() {
     'turbo.json',
     'tsconfig.base.json',
     '.prettierrc.json',
-    '.architecture-baseline.json',
     'packages/design-tokens/theme.tokens.json',
     'docs/schemas/character.schema.json',
     'docs/schemas/mcp.schema.json',

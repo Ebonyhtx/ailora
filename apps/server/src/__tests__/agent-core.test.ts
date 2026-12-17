@@ -10,7 +10,7 @@ import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.
 import {
   ActionReceiptLedger,
   AuthAndPairingService,
-  DualModeTurnRouter,
+  MainTurnRouter,
   RealtimeWsHub,
   createInteractionApp,
   runCompatCutover,
@@ -232,7 +232,7 @@ function createAgentTestCtx(options: {
   const projector = new IdentityAndMarkdownProjector(db, steward);
   projector.syncIdentityDocs();
   const wsHub = new RealtimeWsHub(db);
-  const router = new DualModeTurnRouter(db, runStore, steward, gateway, wsHub, undefined, {
+  const router = new MainTurnRouter(db, runStore, steward, gateway, wsHub, undefined, {
     dataDir: dir,
     projector,
   });

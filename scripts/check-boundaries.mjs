@@ -1,67 +1,27 @@
 #!/usr/bin/env node
 /**
  * Architecture boundary & zero-JSX baseline verifier.
- * Operates dependency-free in Foundation phase and enforces plane import rules once src/ exists.
+ * Uses the single boundary matrix shared with `eslint.config.mjs`
+ * (`scripts/boundary-matrix.mjs`) so the fast gate and ESLint enforce identical rules.
  */
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import {
+  ELEMENT_BOUNDARIES,
+  PACKAGE_IMPORT_ELEMENTS,
+  PURE_PACKAGE_ELEMENTS,
+  elementDefinitionForPath,
+  elementForPath,
+} from './boundary-matrix.mjs';
 
 const ROOT = process.cwd();
-
-const PURE_PACKAGE_RULES = {
-  'packages/protocol': [
-    'react',
-    'react-dom',
-    'react-native',
-    'expo',
-    '@ailora/web',
-    '@ailora/mobile',
-  ],
-  'packages/design-tokens': [
-    'react',
-    'react-dom',
-    'react-native',
-    'expo',
-    '@ailora/web',
-    '@ailora/mobile',
-  ],
-  'packages/model-option-map': [
-    'react',
-    'react-dom',
-    'react-native',
-    'expo',
-    '@ailora/web',
-    '@ailora/mobile',
-  ],
-};
-
-const SERVER_PLANE_RULES = {
-  'apps/server/src/interaction': [
-    '/capabilities',
-    '../capabilities',
-    '/worker',
-    '../worker',
-    '/vault',
-    '../vault',
-  ],
-  'apps/server/src/steward': ['/capabilities', '../capabilities', '/worker', '../worker'],
-  'apps/server/src/orchestrator': ['/interaction', '../interaction'],
-  'apps/server/src/worker': ['/interaction', '../interaction', '/vault', '../vault'],
-  'apps/server/src/watch': [
-    '/interaction',
-    '../interaction',
-    '/capabilities',
-    '../capabilities',
-    '/worker',
-    '../worker',
-    '/orchestrator',
-    '../orchestrator',
-    '/vault',
-    '../vault',
-  ],
-};
+const ALLOWED_BY_ELEMENT = new Map(
+  ELEMENT_BOUNDARIES.map((element) => [element.type, new Set(element.allow)]),
+);
+const IMPORT_SPECIFIER_RE =
+  /(?:from\s+|import\s*\(\s*|require\s*\(\s*|^\s*import\s+)['"]([^'"]+)['"]/gm;
 
 function* walkTs(dir) {
   if (!existsSync(dir)) return;
@@ -76,53 +36,54 @@ function* walkTs(dir) {
   }
 }
 
+function targetElementForSpecifier(fromFile, specifier) {
+  if (specifier.startsWith('.')) {
+    const rel = relative(ROOT, resolve(dirname(fromFile), specifier)).replace(/\\/g, '/');
+    if (rel.startsWith('..')) return undefined;
+    return elementForPath(rel);
+  }
+  for (const [pkg, element] of Object.entries(PACKAGE_IMPORT_ELEMENTS)) {
+    if (specifier === pkg || specifier.startsWith(`${pkg}/`)) return element;
+  }
+  return undefined;
+}
+
 function main() {
-  const baselinePath = join(ROOT, '.architecture-baseline.json');
-  if (!existsSync(baselinePath)) {
-    console.error('[boundaries] FAILED: missing .architecture-baseline.json');
-    process.exitCode = 1;
-    return;
-  }
-
-  const baseline = JSON.parse(readFileSync(baselinePath, 'utf8'));
-  if (
-    baseline.version !== 1 ||
-    !Array.isArray(baseline.violations) ||
-    baseline.violations.length > 0
-  ) {
-    console.error(
-      '[boundaries] FAILED: .architecture-baseline.json must declare version=1 and zero baseline violations.',
-    );
-    process.exitCode = 1;
-    return;
-  }
-
   let violations = 0;
   let scannedFiles = 0;
 
-  for (const [layer, banned] of Object.entries({ ...PURE_PACKAGE_RULES, ...SERVER_PLANE_RULES })) {
-    const layerDir = join(ROOT, layer);
-    for (const file of walkTs(layerDir)) {
-      scannedFiles += 1;
-      if (layer.startsWith('packages/') && file.endsWith('.tsx')) {
+  for (const element of ELEMENT_BOUNDARIES) {
+    const dir = element.pattern.replace(/\/\*\*$/, '');
+    for (const file of walkTs(join(ROOT, dir))) {
+      const rel = relative(ROOT, file).replace(/\\/g, '/');
+      if (PURE_PACKAGE_ELEMENTS.includes(element.type) && file.endsWith('.tsx')) {
         console.error(
-          `[boundaries] VIOLATION: ${relative(ROOT, file)} must not contain JSX (.tsx forbidden in ${layer})`,
+          `[boundaries] VIOLATION: ${rel} must not contain JSX (.tsx forbidden in ${element.type})`,
         );
         violations += 1;
       }
-      const lines = readFileSync(file, 'utf8').split(/\r?\n/);
-      lines.forEach((line, idx) => {
-        for (const bad of banned) {
-          const esc = bad.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-          const re = new RegExp(`(?:from\\s+['"]|require\\(['"])${esc}(?:['"/])`);
-          if (re.test(line)) {
-            console.error(
-              `[boundaries] VIOLATION: ${relative(ROOT, file)}:${idx + 1} imports disallowed "${bad}" in ${layer}`,
-            );
-            violations += 1;
-          }
+      // Mirror eslint's `boundaries/ignore` for test files.
+      if (/\.(?:test|spec)\.tsx?$/.test(rel)) continue;
+
+      scannedFiles += 1;
+      const source = elementDefinitionForPath(rel) ?? element;
+      const allowed = ALLOWED_BY_ELEMENT.get(source.type) ?? new Set([source.type]);
+      const text = readFileSync(file, 'utf8');
+      IMPORT_SPECIFIER_RE.lastIndex = 0;
+      let match;
+      while ((match = IMPORT_SPECIFIER_RE.exec(text)) !== null) {
+        const specifier = match[1];
+        if (!specifier) continue;
+        const target = targetElementForSpecifier(file, specifier);
+        if (!target || target === source.type) continue;
+        if (!allowed.has(target)) {
+          const line = text.slice(0, match.index).split(/\r?\n/).length;
+          console.error(
+            `[boundaries] VIOLATION: ${rel}:${line} imports ${target} from ${source.type} (allowed: ${[...allowed].join(', ')})`,
+          );
+          violations += 1;
         }
-      });
+      }
     }
   }
 
@@ -132,7 +93,7 @@ function main() {
   }
 
   console.log(
-    `[boundaries] OK: baseline valid, ${scannedFiles} TS boundary files verified (0 violations).`,
+    `[boundaries] OK: ${scannedFiles} TS boundary files verified across ${ELEMENT_BOUNDARIES.length} elements (0 violations).`,
   );
 }
 

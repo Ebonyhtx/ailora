@@ -39,7 +39,7 @@ Ailora 是一个**本地优先、单用户、有长期记忆与审美人格的�
 对话（主线 / 支线）
   │  用户说“提醒我”“盯着这个”“写三份文档”
   ▼
-interaction/router ── 纯聊天 ──► direct_reply（即时回答，不建 Run）
+interaction/main-turn-router ── 纯聊天 ──► direct_reply（即时回答，不建 Run）
   │
   └── 有非聊天执行 ──► orchestrator Run ──► worker 工具 ──► 交付卡片 / 回复
                                               │
@@ -81,7 +81,7 @@ scripts/         门禁、E2E、部署与仓库检查
 docs/            公开事实源；本地私有材料永不提交、永不互相引用
 ```
 
-**请求入口**：`apps/server/src/main.ts` → `interaction/app.ts` → `DualModeTurnRouter.handleUserTurn`。  
+**请求入口**：`apps/server/src/main.ts` → `interaction/app.ts` → `MainTurnRouter.handleUserTurn`。  
 **Run 入口**：`orchestrator/checkpointer.ts` (`RunStore`) + `orchestrator/run-worker.ts` (`RunWorker`) + `orchestrator/pool.ts` (`ConcurrentRunPool`)。  
 **模型调用**：只经 `llm/gateway.ts`；任何新调用都不得绕过 `ModelGateway` 写 usage。
 

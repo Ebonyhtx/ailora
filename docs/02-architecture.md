@@ -1,8 +1,8 @@
-# 02 · System Architecture: Five-Layer Durable Execution Runtime
+# 02 · System Architecture: Role-Bounded Durable Execution Runtime
 
-> **Document Status**: Authoritative v10.0 (2026-12-16)  
-> **Architecture Pattern**: **SQLite-Backed Durable Execution Runtime** — five layers (`interaction`, `orchestrator`, `worker`, `watch`, `capabilities`, `steward`) plus cross-cutting enforcers (`approval`, `vault`, `llm`, `db`, `config`, `protocol`). The historical “4-Plane” model is superseded by [`adr/0017-unified-five-layer-runtime.md`](adr/0017-unified-five-layer-runtime.md).
-> **Boundary Authority**: `eslint.config.mjs` defines 11 server elements; `scripts/check-boundaries.mjs` is the fast secondary gate. Agent role/depth/tool-profile boundaries, graded verification, and deterministic-check contracts are frozen in [`adr/0040-agent-role-boundaries-and-tool-profiles.md`](adr/0040-agent-role-boundaries-and-tool-profiles.md), [`adr/0041-handoff-verification-receipts-and-delivery-lifecycle.md`](adr/0041-handoff-verification-receipts-and-delivery-lifecycle.md), and [`adr/0042-deterministic-acceptance-check-catalog.md`](adr/0042-deterministic-acceptance-check-catalog.md) (Phase 0 froze contracts 2026-12-16; Phase 1 implemented 2026-12-16; Phase 2 implemented 2026-12-16; Phases 3–5 pending).
+> **Document Status**: Authoritative v10.1 (2026-12-18)  
+> **Architecture Pattern**: **SQLite-Backed Durable Execution Runtime** — two-layer agent roles (`main` → `worker`/`verifier`) plus background maintenance (`steward`/Attention/WATCH/heartbeat) over 11 import-bounded server elements (`interaction`, `orchestrator`, `worker`, `watch`, `capabilities`, `steward`, `approval`, `vault`, `llm`, `db`, `config`) and `@ailora/protocol`. The historical “4-Plane” (`ADR-0007`) and “five-layer runtime” (`ADR-0017`) narratives are superseded by ADR-0040/0041/0042/0047 and ADR-0056.  
+> **Boundary Authority**: `scripts/boundary-matrix.mjs` is the single matrix consumed by both `eslint.config.mjs` and the fast `scripts/check-boundaries.mjs` gate (18 boundary elements: 11 server elements, 3 shared packages, 3 client roots, and `sandbox-broker`). Agent role/depth/tool-profile boundaries, graded verification, and deterministic-check contracts are frozen in [`adr/0040-agent-role-boundaries-and-tool-profiles.md`](adr/0040-agent-role-boundaries-and-tool-profiles.md), [`adr/0041-handoff-verification-receipts-and-delivery-lifecycle.md`](adr/0041-handoff-verification-receipts-and-delivery-lifecycle.md), and [`adr/0042-deterministic-acceptance-check-catalog.md`](adr/0042-deterministic-acceptance-check-catalog.md) (Phases 1–5 implemented 2026-12-16/17; SOP DAG engine retired by [`adr/0056-sop-retirement-and-run-worker.md`](adr/0056-sop-retirement-and-run-worker.md)).
 
 ---
 
@@ -15,7 +15,7 @@
                                      │ HTTPS + WSS (cookie session + seq cursor)
                                      ▼
   ┌──────────────────────────────────────────────────────────────────────────┐
-  │ 1 · INTERACTION (`src/interaction/`)                                    │
+  │ server-interaction (`src/interaction/`)                                  │
   │  - AuthN/Z, device presence, multiplexed WSS event bus, outbox dedup     │
   │  - Prefix-stable context composer + One Agent Core (Turn profile)         │
   │  - Direct Turn (Q&A / explicit /spark / inline memory)                  │
@@ -25,7 +25,7 @@
                   │ SpawnRunCommand (via delegate_worker)    │ event_log deltas
                   ▼                                          │ (summary + refs)
   ┌──────────────────────────────────────────────────────────┴───────────────┐
-  │ 2 · ORCHESTRATOR (`src/orchestrator/`)                                   │
+  │ server-orchestrator (`src/orchestrator/`)                                │
   │  - SQLite run engine: built-in flows + bounded ReAct                     │
   │  - Cron/interval scheduler, checkpointer, watchdogs                      │
   │  - Routine scheduler + ConcurrentRunPool                                 │
@@ -33,7 +33,7 @@
                   │ RunSpec / step execution
                   ▼
   ┌──────────────────────────────────────────────────────────────────────────┐
-  │ 3 · WORKER (`src/worker/`)                                               │
+  │ server-worker (`src/worker/`)                                            │
   │  - Built-in peer agent runtime: canonical toolset + `finish`             │
   │  - Read-hash persistence, session/round transcript, deterministic idempotency │
   │  - Repo map prefix cache, sandbox project checks, acceptance evidence    │
@@ -44,7 +44,7 @@
                   │ capability request (idempotency_key + scope)
                   ▼
   ┌──────────────────────────────────────────────────────────────────────────┐
-  │ 4 · CAPABILITIES (`src/capabilities/`)                                   │
+  │ server-capabilities (`src/capabilities/`)                                │
   │  - Host connectors: email / github / http-fetch / search                 │
   │  - MCP: StreamableHTTP OAuth 2.1 PKCE + stateless stdio_sandbox          │
   │  - Sandbox broker (`--network=none`, read-only, cap-drop=ALL)            │
@@ -52,34 +52,39 @@
   └───────────────┬──────────────────────────────────────────────────────────┘
                   │
   ┌───────────────┴──────────────────────────────────────────────────────────┐
-  │ 5 · STEWARD (`src/steward/`)          + READ-ONLY WATCH (`src/watch/`)    │
+  │ server-steward (`src/steward/`)   + server-watch (`src/watch/`, read-only) │
   │  - Post-turn claims/sparks, compaction, dreaming, housekeeping           │
   │  - Attention triage & anti-interruption budget                           │
   │  - Watch: acceptance inspection + footprint/goal projection (no writes)  │
   └──────────────────────────────────────────────────────────────────────────┘
 
-  Cross-cutting (never bypassable):
+  Cross-cutting elements & shared contracts (never bypassable):
     approval/ (policy gate) · vault/ (secrets) · llm/ (ModelGateway + model_usage)
     db/ (node:sqlite + migrations) · config/ · protocol/ (Zod contracts)
 ```
 
 ---
 
-## 2. Boundary Matrix (enforced by `eslint.config.mjs`)
+## 2. Boundary Matrix (single source: `scripts/boundary-matrix.mjs`, enforced by `eslint.config.mjs` + `scripts/check-boundaries.mjs`)
 
-| Element | May import |
+Single source: [`scripts/boundary-matrix.mjs`](../scripts/boundary-matrix.mjs). Every element may always import itself; the table lists additional allowed targets.
+
+| Element | Additional may import |
 | :--- | :--- |
-| `server-config` | (none) |
-| `server-db` | `config` |
-| `server-llm` | `config`, `db`, `vault`, `protocol` |
-| `server-vault` | `config` |
-| `server-approval` | `db`, `config`, `protocol` |
-| `server-capabilities` | `approval`, `vault`, `llm`, `db`, `config`, `protocol` |
+| `protocol` / `design-tokens` / `model-option-map` | (none — zero JSX, zero DOM/RN imports) |
+| `server-config` | `protocol` |
+| `server-db` | `config`, `protocol` |
+| `server-llm` | `db`, `vault`, `config`, `protocol`, `model-option-map` |
+| `server-vault` | `config`, `protocol` |
+| `server-approval` | `db`, `protocol` |
+| `server-capabilities` | `approval`, `vault`, `config`, `protocol` |
 | `server-worker` | `capabilities`, `approval`, `llm`, `db`, `config`, `protocol`, `model-option-map` |
 | `server-watch` | `db`, `llm`, `config`, `protocol` (read-only) |
 | `server-orchestrator` | `worker`, `watch`, `capabilities`, `approval`, `llm`, `db`, `config`, `protocol`, `model-option-map` |
-| `server-steward` | `db`, `llm`, `vault`, `config`, `protocol` |
-| `server-interaction` | everything except raw sandbox drivers, MCP subprocess managers, Playwright internals, and vault decryption APIs |
+| `server-steward` | `llm`, `db`, `config`, `protocol` |
+| `server-interaction` | `orchestrator`, `steward`, `approval`, `llm`, `db`, `config`, `design-tokens`, `model-option-map`, `protocol` (never `capabilities`, `worker`, or raw `vault`) |
+| `web` / `mobile` / `desktop` | shared packages (`protocol`, `design-tokens`, `model-option-map`) + cross-client source per matrix |
+| `sandbox-broker` | `protocol` |
 
 `packages/{protocol,design-tokens,model-option-map}` contain **zero JSX** and zero DOM/RN imports.
 

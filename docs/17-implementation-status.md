@@ -127,7 +127,7 @@ Wave 3 后 Ailora 已形成**编程闭环**：读后写与 stale 拒写、显式
 
 | 能力 | 锚点 | 实际行为 |
 | :--- | :--- | :--- |
-| 多任务歧义保护 | `interaction/tools.ts`、`interaction/router.ts` | `steer_worker` 省略 `run_id` 且当前线程有多个活跃顶层任务时不再猜测，返回 `{ok:false, ambiguous:true, active_runs}`；自然语言暂停/停止在多顶层任务时先询问用户；子 Run 不参与顶层歧义判断，取消父 Run 会级联取消后代。 |
+| 多任务歧义保护 | `interaction/tools.ts`、`interaction/main-turn-router.ts` | `steer_worker` 省略 `run_id` 且当前线程有多个活跃顶层任务时不再猜测，返回 `{ok:false, ambiguous:true, active_runs}`；自然语言暂停/停止在多顶层任务时先询问用户；子 Run 不参与顶层歧义判断，取消父 Run 会级联取消后代。 |
 | 任务暂停/恢复控制面 | `orchestrator/pool.ts`、`orchestrator/run-worker.ts`、`packages/protocol/src/runs.ts`、`interaction/app.ts`、`interaction/tools.ts`、`main.ts` | `queued -> paused` 加入合法迁移；`steer_worker.action` 支持 `pause`/`resume`；`POST /api/runs/:id/pause` 经注入的 `runControl`（`ConcurrentRunPool.interruptRun`）或 queued 回退迁移暂停并保存 `resume_worker` checkpoint；`POST /api/runs/:id/resume` 以 `resume_pending` 恢复并触发 drain；built-in ReAct 与内置固定流程 run 均接收 abort signal，暂停后不产生消息/收藏副作用且保持 paused，直至恢复时从 checkpoint 继续；暂停后立即恢复时旧 executor 收尾不会写入步骤成功/终态/摘要或消息，待槽位释放后由新 executor 从 checkpoint 继续。 |
 | 统一搜索 | `interaction/app.ts`、`web/Dialogs.tsx` | `GET /api/search` 在原有 `claims`/`messages` 基础上新增消息 `snippet`/`thread_title` 与 `library_items`/`boards`/`goals`/`workspace_files`；claims 仅匹配 active 非 pending tier（未确认 inbox 候选不泄露）；SQL LIKE 通配符转义，分类限流；`SearchDialog` 分区展示并跳转对应对话/收藏项/应用/关注明细/设备文件。 |
 | 桌面快捷键 | `web/App.tsx` | `Cmd/Ctrl+K` 打开翻找、`Cmd/Ctrl+,` 打开设置、`Cmd/Ctrl+Shift+P` 打开收藏的设备文件、无弹窗时 `Esc` 停止当前回复流；可编辑控件内忽略快捷键；搜索弹窗展示快捷键提示。 |

@@ -2,6 +2,7 @@ import js from '@eslint/js';
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
 import boundaries from 'eslint-plugin-boundaries';
+import { BOUNDARY_RULES, ELEMENT_BOUNDARIES } from './scripts/boundary-matrix.mjs';
 
 /**
  * Ailora Architectural Boundary Enforcement (AGENTS.md Section 2 & 4)
@@ -90,26 +91,7 @@ export default tseslint.config(
           ],
         },
       },
-      'boundaries/elements': [
-        { type: 'protocol', pattern: 'packages/protocol/src/**' },
-        { type: 'design-tokens', pattern: 'packages/design-tokens/src/**' },
-        { type: 'model-option-map', pattern: 'packages/model-option-map/src/**' },
-        { type: 'server-config', pattern: 'apps/server/src/config/**' },
-        { type: 'server-db', pattern: 'apps/server/src/db/**' },
-        { type: 'server-llm', pattern: 'apps/server/src/llm/**' },
-        { type: 'server-vault', pattern: 'apps/server/src/vault/**' },
-        { type: 'server-approval', pattern: 'apps/server/src/approval/**' },
-        { type: 'server-capabilities', pattern: 'apps/server/src/capabilities/**' },
-        { type: 'server-worker', pattern: 'apps/server/src/worker/**' },
-        { type: 'server-watch', pattern: 'apps/server/src/watch/**' },
-        { type: 'server-orchestrator', pattern: 'apps/server/src/orchestrator/**' },
-        { type: 'server-steward', pattern: 'apps/server/src/steward/**' },
-        { type: 'server-interaction', pattern: 'apps/server/src/interaction/**' },
-        { type: 'web', pattern: 'apps/web/src/**' },
-        { type: 'mobile', pattern: 'apps/mobile/src/**' },
-        { type: 'desktop', pattern: 'apps/desktop/src/**' },
-        { type: 'sandbox-broker', pattern: 'services/sandbox-broker/src/**' },
-      ],
+      'boundaries/elements': ELEMENT_BOUNDARIES.map(({ type, pattern }) => ({ type, pattern })),
       'boundaries/ignore': ['**/*.test.ts', '**/*.spec.ts'],
     },
     rules: {
@@ -118,92 +100,7 @@ export default tseslint.config(
         'error',
         {
           default: 'disallow',
-          rules: [
-            { from: ['protocol'], allow: ['protocol'] },
-            { from: ['design-tokens'], allow: ['design-tokens'] },
-            { from: ['model-option-map'], allow: ['model-option-map'] },
-            { from: ['server-config'], allow: ['server-config', 'protocol'] },
-            { from: ['server-db'], allow: ['server-db', 'server-config', 'protocol'] },
-            { from: ['server-vault'], allow: ['server-vault', 'server-config', 'protocol'] },
-            { from: ['server-approval'], allow: ['server-approval', 'server-db', 'protocol'] },
-            {
-              from: ['server-llm'],
-              allow: [
-                'server-llm',
-                'server-db',
-                'server-vault',
-                'server-config',
-                'protocol',
-                'model-option-map',
-              ],
-            },
-            {
-              from: ['server-capabilities'],
-              allow: [
-                'server-capabilities',
-                'server-approval',
-                'server-vault',
-                'server-config',
-                'protocol',
-              ],
-            },
-            {
-              from: ['server-worker'],
-              allow: [
-                'server-worker',
-                'server-capabilities',
-                'server-approval',
-                'server-llm',
-                'server-db',
-                'server-config',
-                'protocol',
-                'model-option-map',
-              ],
-            },
-            {
-              from: ['server-watch'],
-              allow: ['server-watch', 'server-db', 'server-llm', 'server-config', 'protocol'],
-            },
-            {
-              from: ['server-orchestrator'],
-              allow: [
-                'server-orchestrator',
-                'server-worker',
-                'server-watch',
-                'server-capabilities',
-                'server-approval',
-                'server-llm',
-                'server-db',
-                'server-config',
-                'protocol',
-                'model-option-map',
-              ],
-            },
-            {
-              from: ['server-steward'],
-              allow: ['server-steward', 'server-llm', 'server-db', 'server-config', 'protocol'],
-            },
-            {
-              from: ['server-interaction'],
-              allow: [
-                'server-interaction',
-                'server-orchestrator',
-                'server-steward',
-                'server-approval',
-                'server-llm',
-                'server-db',
-                'server-config',
-                'design-tokens',
-                'model-option-map',
-                'protocol',
-              ],
-            },
-            {
-              from: ['web', 'mobile', 'desktop'],
-              allow: ['web', 'mobile', 'desktop', 'protocol', 'design-tokens', 'model-option-map'],
-            },
-            { from: ['sandbox-broker'], allow: ['sandbox-broker', 'protocol'] },
-          ],
+          rules: BOUNDARY_RULES,
         },
       ],
     },

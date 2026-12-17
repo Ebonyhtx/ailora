@@ -17,7 +17,7 @@ import { ApprovalGate } from '../approval/index.js';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
 import {
   AuthAndPairingService,
-  DualModeTurnRouter,
+  MainTurnRouter,
   RealtimeWsHub,
   createAiloraLogger,
   createInteractionApp,
@@ -340,7 +340,7 @@ function setupLiveHarness(options: { unlockVaultInitially?: boolean } = {}) {
     dataDir: dir,
     browserBroker: fakeBrowserBridge,
   });
-  const router = new DualModeTurnRouter(db, runStore, steward, gateway, wsHub);
+  const router = new MainTurnRouter(db, runStore, steward, gateway, wsHub);
 
   const { app } = createInteractionApp({
     db,
@@ -1172,7 +1172,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       const runStore = new RunStore(db);
       const steward = new MemorySteward(db, gateway);
       const projector = new IdentityAndMarkdownProjector(db, steward);
-      const router = new DualModeTurnRouter(db, runStore, steward, gateway, undefined, undefined, {
+      const router = new MainTurnRouter(db, runStore, steward, gateway, undefined, undefined, {
         dataDir: dir,
         projector,
       });

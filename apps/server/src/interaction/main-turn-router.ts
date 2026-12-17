@@ -329,7 +329,11 @@ function buildTurnFailureReply(errorCode: string): string {
   return '刚才生成回复时出了点状况，这句话我已经收到了。稍后再试一次，或检查一下「设置 → 模型」里的配置。';
 }
 
-export class DualModeTurnRouter {
+/**
+ * Main conversation turn router (ADR-0021/ADR-0040): one Agent Core handles every direct turn,
+ * routes explicit controls, and hands execution to workers only through `delegate_worker`.
+ */
+export class MainTurnRouter {
   private readonly activeThreadAbort = new Map<
     string,
     { readonly streamId: string; readonly abortController: AbortController }

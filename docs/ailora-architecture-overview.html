@@ -131,7 +131,7 @@
       <div class="chop" aria-hidden="true">笺</div>
       <div class="brand-title">
         <h1>Ailora · 架构与工程决策总览</h1>
-        <p>v0.2.0 地基规格 · 4-Plane Durable Kernel + 素笺案头体验 + 纵深供应链安全</p>
+        <p>v0.2.0 地基规格 · Role-Bounded Durable Runtime + 素笺案头体验 + 纵深供应链安全</p>
       </div>
     </div>
     <nav class="toolbar" aria-label="视图与主题切换">
@@ -144,11 +144,11 @@
   </header>
 
   <p class="lede">
-    Ailora（代号 <code>Attn</code>）将极度克制的「素笺案头」文艺伴侣界面，与一台单机 2C/2G 即可 7×24 稳定运行的持久执行内核解耦分离：用户只见温润书信流与活态小像；工程复杂度、状态机、加密替身与沙箱隔离全部安静沉入四正交平面之内。
+    Ailora（代号 <code>Attn</code>）将极度克制的「素笺案头」文艺伴侣界面，与一台单机 2C/2G 即可 7×24 稳定运行的持久执行内核解耦分离：用户只见温润书信流与活态小像；工程复杂度、状态机、加密替身与沙箱隔离全部安静沉入 11 个受 import 边界约束的 server elements 与两层角色边界之内。
   </p>
 
-  <h2><span class="num">01</span>四正交平面与两道横切安全防线</h2>
-  <p class="lede">点选任意平面卡片查看边界铁律（由 <code>eslint-plugin-boundaries</code> 与 <code>scripts/check-boundaries.mjs</code> 强校验）：</p>
+  <h2><span class="num">01</span>角色边界、11 个 server elements 与横切安全防线</h2>
+  <p class="lede">点选任意元素分组查看边界铁律（由 <code>eslint-plugin-boundaries</code> 与 <code>scripts/check-boundaries.mjs</code> 共用 <code>scripts/boundary-matrix.mjs</code> 强校验）：</p>
   <div class="grid cols-4" id="planeCards"></div>
   <div class="detail-box" id="planeDetail" aria-live="polite"></div>
 
@@ -200,9 +200,9 @@
 (function () {
   'use strict';
 
-  var PLANES = [
+  var ELEMENTS = [
     {
-      id: 'p1', badge: 'PLANE 1', title: 'Interaction (`interaction/`)',
+      id: 'p1', badge: 'ELEMENT · SERVER-INTERACTION', title: 'Interaction (`interaction/`)',
       summary: '唯一对话声音、HttpOnly 会话鉴权、Prefix-Cache 组装与 Direct Turn / Durable Handoff 分流。',
       bullets: [
         '纯衬线书信体验唯一入口：绝不阻塞于长任务，简单问答与 Spark <5s 直答。',
@@ -211,7 +211,7 @@
       ]
     },
     {
-      id: 'p2', badge: 'PLANE 2', title: 'Orchestrator (`orchestrator/`)',
+      id: 'p2', badge: 'ELEMENT · SERVER-ORCHESTRATOR', title: 'Orchestrator (`orchestrator/`)',
       summary: 'SQLite 持久化状态机、内置固定例行流程（ADR-0056）、步级 Checkpoint、Cron 调度与只读 Watchdog。',
       bullets: [
         '每个 Run 强制携带 `max_rounds`、`max_cost_usd`、`timeout_ms` 与 3 次异常熔断（`escalated`）。',
@@ -220,7 +220,7 @@
       ]
     },
     {
-      id: 'p3', badge: 'PLANE 3', title: 'Capabilities (`capabilities/`)',
+      id: 'p3', badge: 'ELEMENT · SERVER-CAPABILITIES', title: 'Capabilities (`capabilities/`)',
       summary: 'Host Connectors、Pinned MCP、--network=none 计算沙箱代理与懒启动隔离浏览器。',
       bullets: [
         '`sandbox-broker` 强制执行 `--network=none --read-only --cap-drop=ALL`，核心容器永不挂载 `docker.sock`。',
@@ -229,7 +229,7 @@
       ]
     },
     {
-      id: 'p4', badge: 'PLANE 4 + ENFORCERS', title: 'Steward + Approval & Vault',
+      id: 'p4', badge: 'ELEMENTS · STEWARD + APPROVAL/VAULT', title: 'Steward + Approval & Vault',
       summary: '后台双时态记忆归拢、注意力分诊、夜间 Dreaming，以及独立审批网关与 Argon2id 加密库。',
       bullets: [
         '`steward/` 静默对账并投射为四份手稿 (`IDENTITY/SOUL/USER/MEMORY.md`)，绝不制造第二人格或未许可打扰。',
@@ -263,7 +263,7 @@
     var box = document.getElementById('planeCards');
     var detail = document.getElementById('planeDetail');
     box.innerHTML = '';
-    PLANES.forEach(function (p) {
+    ELEMENTS.forEach(function (p) {
       var card = document.createElement('button');
       card.type = 'button';
       card.className = 'card interactive' + (p.id === activePlane ? ' selected' : '');
@@ -275,7 +275,7 @@
       });
       box.appendChild(card);
     });
-    var cur = PLANES.find(function (x) { return x.id === activePlane; }) || PLANES[0];
+    var cur = PLANES.find(function (x) { return x.id === activePlane; }) || ELEMENTS[0];
     detail.innerHTML = '<h4>' + cur.title + ' · 关键边界约定</h4><ul>' + cur.bullets.map(function (b) { return '<li>' + b + '</li>'; }).join('') + '</ul>';
   }
 

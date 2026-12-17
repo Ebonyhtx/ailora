@@ -28,4 +28,4 @@
 
 1. **Single-Process Simplicity Meets Distributed-Grade Durability**: Combining DBOS-style in-SQLite checkpointing, Restate-style pre-flight idempotency barriers, and Graphiti-style bi-temporal `claims` delivers multi-day reliability inside a single 250 MB distroless core container.
 2. **Least-Agency & Host-Boundary Security (OWASP Agentic Top 10 2026)**: Capabilities execute behind out-of-band human approvals (`approval/`), host-side credential surrogates (`vault/vault.enc`), static `SKILL.md` allowlists (`skill.schema.json`), and `--network=none` sandboxes (`sandbox-broker`).
-3. **Warm Humanistic Surface Over Silent Infrastructure**: Heavy engineering resilience lives strictly in the five-layer runtime; users experience only calm cotton-paper dialogue, a top-center living companion, custom sandboxed `应用`, and 3 serene Markdown files.
+3. **Warm Humanistic Surface Over Silent Infrastructure**: Heavy engineering resilience lives strictly in the role-bounded durable runtime; users experience only calm cotton-paper dialogue, a top-center living companion, custom sandboxed `应用`, and 3 serene Markdown files.

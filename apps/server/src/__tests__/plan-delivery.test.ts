@@ -14,7 +14,7 @@ import {
 } from '../db/index.js';
 import {
   AuthAndPairingService,
-  DualModeTurnRouter,
+  MainTurnRouter,
   RealtimeWsHub,
   buildSafePresentationFallback,
   createInteractionApp,
@@ -914,7 +914,7 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
       const projector = new IdentityAndMarkdownProjector(h.db, steward);
       projector.syncIdentityDocs();
       const wsHub = new RealtimeWsHub(h.db);
-      const router = new DualModeTurnRouter(h.db, runStore, steward, h.gateway, wsHub, undefined, {
+      const router = new MainTurnRouter(h.db, runStore, steward, h.gateway, wsHub, undefined, {
         dataDir: h.dir,
         projector,
       });

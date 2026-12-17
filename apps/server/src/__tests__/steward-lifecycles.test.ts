@@ -15,7 +15,7 @@ import { ApprovalGate } from '../approval/index.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import {
   AuthAndPairingService,
-  DualModeTurnRouter,
+  MainTurnRouter,
   RealtimeWsHub,
   createInteractionApp,
 } from '../interaction/index.js';
@@ -106,7 +106,7 @@ function createHarness() {
   const projector = new IdentityAndMarkdownProjector(db, steward);
   projector.syncIdentityDocs();
   const triage = new AttentionTriageEngine(db, { dataDir: dir });
-  const router = new DualModeTurnRouter(db, runStore, steward, gateway, wsHub, undefined, {
+  const router = new MainTurnRouter(db, runStore, steward, gateway, wsHub, undefined, {
     dataDir: dir,
     projector,
   });

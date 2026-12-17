@@ -46,7 +46,7 @@ These rules are enforced by `node scripts/check-public-repo.mjs` and CI on every
 
 ## 5. PR Verification Checklist
 
-- [ ] Architecture boundaries pass `.architecture-baseline.json`, `node scripts/check-boundaries.mjs`, and `eslint-plugin-boundaries`
+- [ ] Architecture boundaries pass `node scripts/check-boundaries.mjs` and `eslint-plugin-boundaries` (both read `scripts/boundary-matrix.mjs`)
 - [ ] Public-repo & foundation gates pass (`node scripts/check-public-repo.mjs && node scripts/check-foundation.mjs`)
 - [ ] All external inputs validated with `zod` and untrusted content framed cleanly
 - [ ] Side-effecting steps enforce `idempotency_key` and Approval 4-tuple checks

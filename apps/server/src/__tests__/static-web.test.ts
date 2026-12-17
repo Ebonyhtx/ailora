@@ -7,7 +7,7 @@ import { ApprovalGate } from '../approval/index.js';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
 import {
   AuthAndPairingService,
-  DualModeTurnRouter,
+  MainTurnRouter,
   RealtimeWsHub,
   createInteractionApp,
 } from '../interaction/index.js';
@@ -73,7 +73,7 @@ function createStaticServedApp() {
     db,
     auth: new AuthAndPairingService(db),
     wsHub,
-    router: new DualModeTurnRouter(db, runStore, steward, gateway, wsHub),
+    router: new MainTurnRouter(db, runStore, steward, gateway, wsHub),
     runStore,
     approvalGate: new ApprovalGate(db),
     steward,

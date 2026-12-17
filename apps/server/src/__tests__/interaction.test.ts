@@ -11,7 +11,7 @@ import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.
 import { SubagentHandoffSchema } from '@ailora/protocol';
 import {
   AuthAndPairingService,
-  DualModeTurnRouter,
+  MainTurnRouter,
   RealtimeWsHub,
   createInteractionApp,
   createZipArchive,
@@ -124,7 +124,7 @@ function createTestServer(options: { readonly runControl?: RunControlFn | undefi
 
   const auth = new AuthAndPairingService(db);
   const wsHub = new RealtimeWsHub(db);
-  const router = new DualModeTurnRouter(
+  const router = new MainTurnRouter(
     db,
     runStore,
     steward,
@@ -1142,7 +1142,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
 
       const runStore = new RunStore(db);
       const steward = new MemorySteward(db, gateway);
-      const router = new DualModeTurnRouter(db, runStore, steward, gateway, new RealtimeWsHub(db));
+      const router = new MainTurnRouter(db, runStore, steward, gateway, new RealtimeWsHub(db));
 
       // 1. Reminder phrase goes to 'direct' (NEVER bypassed to HTML builder) and deferred card lands AFTER reply
       const turn = await router.handleUserTurn({
@@ -1871,7 +1871,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
             },
           }),
       });
-      const router = new DualModeTurnRouter(
+      const router = new MainTurnRouter(
         db,
         new RunStore(db),
         new MemorySteward(db, gateway),

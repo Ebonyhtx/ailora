@@ -380,7 +380,6 @@ function checkRequiredFiles() {
     'mise.toml',
     '.nvmrc',
     '.npmrc',
-    '.architecture-baseline.json',
     'docs/README.md',
     'docs/adr/ADR-INDEX.md',
   ];

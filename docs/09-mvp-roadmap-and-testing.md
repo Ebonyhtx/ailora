@@ -16,7 +16,7 @@
 | Area | Status | Anchor |
 | :--- | :--- | :--- |
 | Interaction gateway, cookie auth, QR pairing, WSS replay | shipped | `interaction/app.ts`, `interaction/auth.ts`, `interaction/ws-hub.ts` |
-| Direct turn + durable handoff (`hasNonChatExecution`) | shipped | `interaction/router.ts` |
+| Direct turn + durable handoff (`hasNonChatExecution`) | shipped | `interaction/main-turn-router.ts` |
 | One Agent Core (Turn profile, `delegate_worker`, action receipts/structured direct-turn responses, inline memory, ADR-0021; Phase 3 replaced the Wave-1 `turn-validator.ts`) | shipped (Wave 1; Phase 3 updated 2026-12-17) | `interaction/agent-core.ts`, `interaction/tool-metadata.ts`, `interaction/action-receipts.ts`, `interaction/receipt-invariants.ts`, `interaction/turn-control.ts`, `packages/protocol/src/action-receipts.ts`, migration `0018_action_receipts.sql` |
 | ConcurrentRunPool + RouterSignalBus | shipped | `orchestrator/pool.ts`, `orchestrator/signal-bus.ts` |
 | Run engine, built-in routine flows, scheduler, checkpointer, watchdog | shipped | `orchestrator/` |
@@ -75,7 +75,7 @@ Ordered by user-visible impact. Each item lists a concrete definition of done.
 1. Attach **all** files produced by a run, not just `candidates[0]`:
    - `worker/builtin-agent.ts` (`ensureCollectionDeliverablePublished`) → collect every written path matching document/media extensions; publish each; dedupe by `source_run_id`.
    - `orchestrator/run-worker.ts` (`postRunReplyToThread`) → attach `boards` even when `entry_library_item_id` is null; include `WorkerRunResult.artifacts` from external adapters.
-2. Direct Turn tool executions (`interaction/router.ts`) must attach the same `content_blocks` / attachments as durable runs.
+2. Direct Turn tool executions (`interaction/main-turn-router.ts`) must attach the same `content_blocks` / attachments as durable runs.
 3. Add regression tests: multi-file run → N cards; board without library item → preview card.
 
 **Done when**: a run writing `a.md` + `b.html` + `c.png` renders three clickable cards, and E2E S03/S08 still pass.
@@ -148,7 +148,7 @@ Ordered by user-visible impact. Each item lists a concrete definition of done.
 
 ### P2-10 · One Agent Core, Attention Gate, Memory v2 & Browser Matrix
 
-The architecture reform is tracked by [`ADR-0021`](adr/0021-one-agent-core-turn-task.md), [`ADR-0022`](adr/0022-attention-gate-handoff-and-steward-lifecycles.md), [`ADR-0023`](adr/0023-browser-matrix.md), and [`ADR-0024`](adr/0024-coding-quality-loop.md). No behavior changes in Wave 0; the shipped five-layer runtime remains authoritative until each wave passes its gates.
+The architecture reform is tracked by [`ADR-0021`](adr/0021-one-agent-core-turn-task.md), [`ADR-0022`](adr/0022-attention-gate-handoff-and-steward-lifecycles.md), [`ADR-0023`](adr/0023-browser-matrix.md), and [`ADR-0024`](adr/0024-coding-quality-loop.md). No behavior changes in Wave 0; the then-shipped runtime remains authoritative until each wave passes its gates (the five-layer narrative was later superseded by role boundaries + 11 server elements).
 
 1. **Wave 1 — One Agent Core / Turn-Task** — **shipped (2026-12-14)**: shared context/tool registry (`agent-core.ts`, `tool-metadata.ts`), `delegate_worker` contract, `inline_memory` whitelist (`update_preference`, `propose_personality_edit` + out-of-band decision endpoint), post-turn action validator with replacement stream frames, semantic-L0/SOP-phrase routing removal, control fast path (`/spark`, `/stop`, `/run`), temporary rollback flag `AILORA_LEGACY_SEMANTIC_ROUTER=1`, migration `0005_agent_core.sql` (`personality_proposals`, `run_steers`). Turn lane already serializes per-thread streams; `run_steers` is created as a scaffold while `router_signals` remain the active durable steering transport.
 2. **Wave 2 — Plan, footprint & delivery** — **shipped (2026-12-14)**: migration `0006_plan_and_delivery.sql` (`run_plan_steps`; `runs.worker_id/worker_label/worker_role/plan_version/acceptance_status`; `run_steps.plan_step_id/worker_id/tool_name/approval_state/output_ref`), `db/plan-store.ts` + worker `update_plan` respecting Orchestrator-owned statuses, read-only WATCH projection (`watch/plan-projection.ts`, awaiting-approval running step → `blocked`, legacy `has_plan=false`), plan checklist Footprint with expandable evidence and worker groups, one-message `delivery_group` block in its own delivery bubble (1 full / 2–3 independent / 4+ first three + `还有 N 份 · 查看全部` overlay; two-column desktop, single-column mobile; worker grouping), `请示` detail endpoint + dialog (approval/card/proposal), desktop bubble hover copy/reply outside the matching side with selection-hide and preserved native right-click (touch/pen long-press kept). `run_steers` remains scaffolded; `router_signals` remains the active durable steering transport. Post-Wave fixes (ADR-0027/0028/0029) separated prose/delivery bubbles, added newest-copy dedupe, evidence-based acceptance review, living up-to-100-step plan updates, the seven-principle shared working charter, deterministic `read.stats` + sandbox-only unavailable-shell root-cause handling, soft-scroll request detail, quiet external-side ghost hover actions with click feedback, and the audited/runtime-backed settings page; Promptfoo evals were rebuilt as 18 offline runtime-contract gates.

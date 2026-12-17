@@ -67,7 +67,7 @@ import {
 import { WatchObserver } from './watch/index.js';
 import {
   AuthAndPairingService,
-  DualModeTurnRouter,
+  MainTurnRouter,
   RealtimeWsHub,
   createAiloraLogger,
   createBrowserCardCallbacks,
@@ -828,7 +828,7 @@ export function startAiloraServer(
     };
   };
 
-  const router = new DualModeTurnRouter(db, runStore, steward, gateway, wsHub, triggerRunDrain, {
+  const router = new MainTurnRouter(db, runStore, steward, gateway, wsHub, triggerRunDrain, {
     dataDir: config.dataDir,
     projector,
     capabilityBridge,
