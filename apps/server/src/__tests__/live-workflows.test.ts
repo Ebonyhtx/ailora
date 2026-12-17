@@ -1456,8 +1456,6 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
           kind: 'html_app',
           pinned_to_rail: true,
           entry_path: 'library/kv-checklist.html',
-          data_bindings: [],
-          allowed_actions: ['kv_set', 'kv_delete', 'kv_clear'],
         }),
       });
       expect(createBoard.status).toBe(201);

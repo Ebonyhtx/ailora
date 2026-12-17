@@ -234,19 +234,9 @@ export const BoardManifestSchema = z
     slug: z.string().regex(/^[a-z0-9-]{2,48}$/),
     title: z.string().min(1).max(48),
     icon: z.string().min(1).max(32),
-    kind: z.enum(['html_app', 'gallery', 'collection', 'dashboard', 'note']),
+    kind: z.literal('html_app'),
     pinned_to_rail: z.boolean().default(true),
     entry_path: z.string().regex(/^library\/[a-zA-Z0-9._/-]+$/),
-    data_bindings: z.array(
-      z
-        .object({
-          key: z.string().min(1),
-          source: z.enum(['goals', 'library', 'memories', 'runs', 'board_state']),
-          readonly: z.boolean().default(true),
-        })
-        .strict(),
-    ),
-    allowed_actions: z.array(BoardActionSchema),
   })
   .strict();
 

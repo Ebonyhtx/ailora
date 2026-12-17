@@ -810,8 +810,6 @@ export interface BoardConfig {
   readonly summary?: string | undefined;
   readonly app_mode?: 'static' | 'interactive' | undefined;
   readonly state?: Record<string, unknown> | undefined;
-  readonly data_bindings?: readonly string[] | undefined;
-  readonly allowed_actions?: readonly string[] | undefined;
 }
 
 export interface FsEntryRecord {
@@ -839,7 +837,7 @@ export interface BoardRecord {
   readonly slug: string;
   readonly title: string;
   readonly icon: string;
-  readonly kind: 'html_app' | 'gallery' | 'collection' | 'dashboard' | 'note';
+  readonly kind: 'html_app';
   readonly pinned_to_rail: number;
   readonly sort_order: number;
   readonly entry_library_item_id?: string | null | undefined;

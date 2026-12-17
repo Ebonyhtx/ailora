@@ -775,6 +775,18 @@ export function planAndRestoreBackup(
     }
 
     for (const b of boards) {
+      let restoredConfigJson = String(b['config_json'] ?? '{}');
+      try {
+        const parsedCfg = JSON.parse(restoredConfigJson) as unknown;
+        if (parsedCfg && typeof parsedCfg === 'object' && !Array.isArray(parsedCfg)) {
+          const cfgObj = parsedCfg as Record<string, unknown>;
+          delete cfgObj['data_bindings'];
+          delete cfgObj['allowed_actions'];
+          restoredConfigJson = JSON.stringify(cfgObj);
+        }
+      } catch {
+        restoredConfigJson = '{}';
+      }
       db.prepare(
         `INSERT INTO boards (id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id, config_json, archived_to_home_at, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -784,11 +796,11 @@ export function planAndRestoreBackup(
         String(b['slug']),
         String(b['title']),
         String(b['icon'] ?? 'layout-grid'),
-        String(b['kind'] ?? 'html_app'),
+        'html_app',
         Number(b['pinned_to_rail'] ?? 1),
         Number(b['sort_order'] ?? 0),
         null,
-        String(b['config_json'] ?? '{}'),
+        restoredConfigJson,
         (b['archived_to_home_at'] as string | null) ?? null,
         String(b['created_at'] ?? nowIso),
         String(b['updated_at'] ?? nowIso),

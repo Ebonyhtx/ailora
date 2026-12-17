@@ -328,8 +328,6 @@ export function createSqliteFallbackDeskBridge(
         kind: 'html_app',
         pinned_to_rail: true,
         entry_path: storagePath,
-        data_bindings: [{ key: 'state', source: 'board_state', readonly: false }],
-        allowed_actions: ['quote_to_chat', 'update_board_state'],
       });
       const safeFile = resolveSafeDataPath(dataDir, storagePath);
       mkdirSync(dirname(safeFile.absPath), { recursive: true });
@@ -343,8 +341,6 @@ export function createSqliteFallbackDeskBridge(
         summary: input.summary,
         app_mode: input.appMode ?? 'interactive',
         state: preservedState,
-        data_bindings: [{ key: 'state', source: 'board_state', readonly: false }],
-        allowed_actions: ['quote_to_chat', 'update_board_state'],
       });
       const htmlBytes = Buffer.byteLength(input.html, 'utf8');
       const htmlHash = sha256Hex(input.html);

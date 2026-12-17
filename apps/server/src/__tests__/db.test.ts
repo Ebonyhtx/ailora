@@ -44,6 +44,7 @@ describe('apps/server SQLite DB & migrations', () => {
         '0025',
         '0027',
         '0028',
+        '0029',
       ]);
 
       const second = runMigrations(db);
@@ -53,7 +54,7 @@ describe('apps/server SQLite DB & migrations', () => {
         key: string;
         value: string;
       }>;
-      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0028');
+      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0029');
       const seededState = db
         .prepare('SELECT interruption_budget_daily FROM user_state WHERE id = 1')
         .get() as { interruption_budget_daily: number };
@@ -488,6 +489,50 @@ describe('apps/server SQLite DB & migrations', () => {
         db.close();
       }
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it('normalizes legacy board kinds and strips dead board config fields in migration 0029', () => {
+    const sourceDir = join(process.cwd(), 'src/db/migrations');
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-mig-0029-'));
+    const partialDir = join(dir, 'migrations');
+    mkdirSync(partialDir, { recursive: true });
+    for (const name of readdirSync(sourceDir).filter((n) => /^\d{4}_.+\.sql$/.test(n))) {
+      if (name.startsWith('0029_')) continue;
+      writeFileSync(join(partialDir, name), readFileSync(join(sourceDir, name), 'utf8'), 'utf8');
+    }
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db, partialDir);
+      const now = '2026-12-17T00:00:00.000Z';
+      db.prepare(
+        `INSERT INTO boards (id, slug, title, icon, kind, pinned_to_rail, sort_order, config_json, created_at, updated_at)
+         VALUES ('brd_legacy', 'legacy-dash', '旧应用', 'check', 'dashboard', 1, 0, ?, ?, ?)`,
+      ).run(
+        JSON.stringify({ html: '<p>x</p>', data_bindings: [], allowed_actions: ['kv_set'] }),
+        now,
+        now,
+      );
+      const applied = runMigrations(db, sourceDir);
+      expect(applied.map((m) => m.version)).toContain('0029');
+      const row = db
+        .prepare('SELECT kind, config_json FROM boards WHERE id = ?')
+        .get('brd_legacy') as {
+        kind: string;
+        config_json: string;
+      };
+      expect(row.kind).toBe('html_app');
+      expect(JSON.parse(row.config_json)).toEqual({ html: '<p>x</p>' });
+      expect(() =>
+        db
+          .prepare(
+            `INSERT INTO boards (id, slug, title, icon, kind, pinned_to_rail, sort_order, config_json, created_at, updated_at)
+             VALUES ('brd_bad', 'bad-kind', '坏类型', 'check', 'gallery', 1, 0, '{}', ?, ?)`,
+          )
+          .run(now, now),
+      ).toThrowError();
+    } finally {
+      db.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });

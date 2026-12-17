@@ -13,9 +13,7 @@
     "icon",
     "kind",
     "pinned_to_rail",
-    "entry_path",
-    "data_bindings",
-    "allowed_actions"
+    "entry_path"
   ],
   "properties": {
     "schema_version": {
@@ -42,7 +40,7 @@
     },
     "kind": {
       "type": "string",
-      "enum": ["html_app", "gallery", "collection", "dashboard", "note"]
+      "const": "html_app"
     },
     "pinned_to_rail": {
       "type": "boolean",
@@ -51,29 +49,6 @@
     "entry_path": {
       "type": "string",
       "pattern": "^library/[a-zA-Z0-9._/-]+$"
-    },
-    "data_bindings": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["key", "source", "readonly"],
-        "properties": {
-          "key": { "type": "string", "minLength": 1 },
-          "source": {
-            "type": "string",
-            "enum": ["goals", "library", "memories", "runs", "board_state"]
-          },
-          "readonly": { "type": "boolean", "default": true }
-        }
-      }
-    },
-    "allowed_actions": {
-      "type": "array",
-      "items": {
-        "type": "string",
-        "enum": ["quote_to_chat", "update_board_state", "propose_goal", "request_approval"]
-      }
     }
   }
 }

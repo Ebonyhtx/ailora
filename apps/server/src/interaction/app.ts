@@ -4222,10 +4222,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           body.kind,
           body.pinned_to_rail ? 1 : 0,
           body.sort_order ?? 0,
-          JSON.stringify({
-            data_bindings: body.data_bindings,
-            allowed_actions: body.allowed_actions,
-          }),
+          JSON.stringify({}),
           nowIso,
           nowIso,
         );
@@ -5363,8 +5360,6 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       html: cleanedHtml,
       app_mode: 'interactive',
       state: {},
-      data_bindings: [{ key: 'state', source: 'board_state', readonly: false }],
-      allowed_actions: ['quote_to_chat', 'update_board_state'],
     });
 
     withImmediateTx(deps.db, () => {
