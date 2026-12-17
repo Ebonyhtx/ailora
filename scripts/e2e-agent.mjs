@@ -835,11 +835,11 @@ function isNaturalMemorizeUse(haystack, index) {
 
 function isNaturalIdentityUse(haystack, index) {
   const before = haystack.slice(Math.max(0, index - 10), index).trimEnd();
-  const after = haystack.slice(index + 2, index + 10);
-  const compoundBefore =
-    /(?:以|用|原|现有|当前|应用|用户|模型|助手|角色|账号|本人|作者|发布者|旧|新)$/.test(before);
-  const compoundAfter = /^(?:验证|认证|标识|信息|切换|发布|更新|进入|运行|绑定|权限)/.test(after);
-  return compoundBefore || compoundAfter;
+  // Only role-phrase contexts such as 「以原应用身份」 or 「用用户身份」 are natural prose.
+  // Standalone 「身份」 and compound labels (「身份信息」「身份切换」「身份验证」) fail closed.
+  return /(?:(?:以|(?<!应)用)(?:原|旧|新|现有|当前)?|(?:原|现有|当前|旧|新))(?:应用|用户|模型|助手|角色|账号|本人|作者|发布者)?$/.test(
+    before,
+  );
 }
 
 function isNaturalProseUse(banned, haystack, index) {
@@ -857,6 +857,26 @@ function includesRetiredLabel(text, banned) {
     index = haystack.indexOf(banned, index + 1);
   }
   return false;
+}
+
+function assertRetiredLabelScannerContract() {
+  const blockedIdentity = ['身份', '身份信息', '身份切换', '身份验证', '应用身份信息', '身份权限'];
+  for (const text of blockedIdentity) {
+    if (!includesRetiredLabel(text, '身份')) {
+      throw new Error(`retired-label scanner self-test: must block "${text}"`);
+    }
+  }
+  for (const text of ['以原应用身份发布更新', '用用户身份继续', '现有应用身份']) {
+    if (includesRetiredLabel(text, '身份')) {
+      throw new Error(`retired-label scanner self-test: must allow natural prose "${text}"`);
+    }
+  }
+  if (!includesRetiredLabel('惦记', '惦记')) {
+    throw new Error('retired-label scanner self-test: must block standalone 惦记');
+  }
+  if (includesRetiredLabel('不用惦记着这件事', '惦记')) {
+    throw new Error('retired-label scanner self-test: must allow natural prose 惦记');
+  }
 }
 
 function assertHumanText(label, text, { allowEmpty = false } = {}) {
@@ -916,6 +936,11 @@ async function downloadFromMenu(page, menuItem, downloadDir, label) {
 }
 
 async function main() {
+  assertRetiredLabelScannerContract();
+  if (process.argv.includes('--scanner-self-test')) {
+    process.stdout.write('retired-label scanner self-test: ok\n');
+    return;
+  }
   const opts = parseCliArgs(process.argv.slice(2));
   updateRuntimeSecrets([opts.apiKey, opts.vaultMasterKey]);
   const outDir = opts.outDir;
@@ -1604,61 +1629,55 @@ async function main() {
         page,
         '请把刚才收藏的三篇文章《留一盏灯》《冬晨的物候》《开始这件小事》做成一个可以翻阅的应用：能切换三篇文章、显示每篇全文，风格温暖安静。直接用应用交付，不要只给说明。',
       );
-      let activeProgressState = '';
+      await page.waitForFunction(
+        () => {
+          const state = document
+            .querySelector('.top-companion-anchor')
+            ?.getAttribute('data-progress');
+          return Boolean(state && state !== 'idle');
+        },
+        { timeout: 60_000 },
+      );
+      const activeProgressState =
+        (await page.locator('.top-companion-anchor').getAttribute('data-progress')) ?? '';
+      await shot('A04-00-progress-active.png');
+      // Mobile progress capture is a required assertion: failures here must fail A04.
+      await page.setViewportSize({ width: 390, height: 844 });
       try {
-        await page.waitForFunction(
-          () => {
-            const state = document
-              .querySelector('.top-companion-anchor')
-              ?.getAttribute('data-progress');
-            return Boolean(state && state !== 'idle');
-          },
-          { timeout: 20_000 },
-        );
-        activeProgressState =
+        await page.waitForTimeout(220);
+        const mobileProgressState =
           (await page.locator('.top-companion-anchor').getAttribute('data-progress')) ?? '';
-        await shot('A04-00-progress-active.png');
-        await page.setViewportSize({ width: 390, height: 844 });
-        try {
-          await page.waitForTimeout(220);
-          const mobileProgressState =
-            (await page.locator('.top-companion-anchor').getAttribute('data-progress')) ?? '';
-          const mobileProgressCaption =
-            (await page
-              .locator('.top-companion-caption')
-              .innerText()
-              .catch(() => '')) ?? '';
-          const mobileProgressOverflow = await page.evaluate(() => ({
-            scrollWidth: document.documentElement.scrollWidth,
-            innerWidth: window.innerWidth,
-          }));
-          if (!mobileProgressState || mobileProgressState === 'idle') {
-            throw new Error(
-              `A04 mobile progress state ended before capture: ${mobileProgressState}`,
-            );
-          }
-          if (
-            !mobileProgressCaption.trim() ||
-            /run_[a-z0-9]|lib_[a-z0-9]|\bERR_[A-Z_]+|worker|verifier|sidecar|check_id|tasks\//i.test(
-              mobileProgressCaption,
-            )
-          ) {
-            throw new Error(
-              `A04 mobile progress caption invalid or leaked internal copy: ${JSON.stringify(mobileProgressCaption)}`,
-            );
-          }
-          if (mobileProgressOverflow.scrollWidth > mobileProgressOverflow.innerWidth + 4) {
-            throw new Error(
-              `A04 mobile progress chrome overflows: ${JSON.stringify(mobileProgressOverflow)}`,
-            );
-          }
-          await shot('A04-04-progress-mobile.png');
-        } finally {
-          await page.setViewportSize({ width: 1360, height: 860 });
-          await page.waitForTimeout(180);
+        const mobileProgressCaption =
+          (await page
+            .locator('.top-companion-caption')
+            .innerText()
+            .catch(() => '')) ?? '';
+        const mobileProgressOverflow = await page.evaluate(() => ({
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+        }));
+        if (!mobileProgressState || mobileProgressState === 'idle') {
+          throw new Error(`A04 mobile progress state ended before capture: ${mobileProgressState}`);
         }
-      } catch {
-        // The mutation log still records any very brief active state; final assertions below verify it.
+        if (
+          !mobileProgressCaption.trim() ||
+          /run_[a-z0-9]|lib_[a-z0-9]|\bERR_[A-Z_]+|worker|verifier|sidecar|check_id|tasks\//i.test(
+            mobileProgressCaption,
+          )
+        ) {
+          throw new Error(
+            `A04 mobile progress caption invalid or leaked internal copy: ${JSON.stringify(mobileProgressCaption)}`,
+          );
+        }
+        if (mobileProgressOverflow.scrollWidth > mobileProgressOverflow.innerWidth + 4) {
+          throw new Error(
+            `A04 mobile progress chrome overflows: ${JSON.stringify(mobileProgressOverflow)}`,
+          );
+        }
+        await shot('A04-04-progress-mobile.png');
+      } finally {
+        await page.setViewportSize({ width: 1360, height: 860 });
+        await page.waitForTimeout(180);
       }
       await waitForSettled(page, budget, {
         minAilora: before.ailoraCount + 1,

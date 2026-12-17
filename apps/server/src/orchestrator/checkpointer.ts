@@ -133,6 +133,19 @@ export class RunStore {
       });
     }
     const cmd = parsed.data;
+    // Model-derived run metadata is untrusted text: project it once at the durable write
+    // boundary so DSML/XML wrappers can never reach runs, checkpoints, events, or Footprint.
+    const cleanRunText = (value: string): string =>
+      projectModelText(value, { stripXmlTags: true }).replace(/\r\n/g, '\n').trim();
+    const safeTitle =
+      cleanRunText(cmd.title).replace(/\s+/g, ' ').slice(0, 120).trim() || '未命名任务';
+    const safeIntent = cleanRunText(cmd.intent).slice(0, 4000).trim() || safeTitle;
+    const safeWorkerLabel = cmd.worker_label
+      ? cleanRunText(cmd.worker_label).slice(0, 120).trim() || null
+      : null;
+    const safeAcceptanceCriteria = cmd.acceptance_criteria
+      .map((criterion) => cleanRunText(criterion).slice(0, 500))
+      .filter((criterion) => criterion.length > 0);
 
     return withImmediateTxIfNeeded(this.db, () => {
       const existing = this.db
@@ -186,7 +199,7 @@ export class RunStore {
           cmd.thread_id,
           cmd.idempotency_key,
           cmd.trace_id,
-          cmd.title,
+          safeTitle,
           cmd.mode,
           cmd.sop_id ?? null,
           cmd.constraints.max_rounds,
@@ -194,9 +207,9 @@ export class RunStore {
           cmd.constraints.timeout_ms,
           cmd.constraints.durability,
           JSON.stringify(cmd.credential_scope),
-          JSON.stringify(cmd.acceptance_criteria),
+          JSON.stringify(safeAcceptanceCriteria),
           cmd.worker_id ?? id,
-          cmd.worker_label ?? null,
+          safeWorkerLabel,
           cmd.worker_role ?? (cmd.parent_run_id ? 'subagent' : 'lead'),
           cmd.parent_run_id ?? null,
           dispatch.childRole,
@@ -212,8 +225,8 @@ export class RunStore {
         );
 
       const initialState = {
-        intent: cmd.intent,
-        acceptance_criteria: cmd.acceptance_criteria,
+        intent: safeIntent,
+        acceptance_criteria: safeAcceptanceCriteria,
         input_refs: cmd.input_refs,
         session_key: cmd.session_key,
         verification_route: routeDecision.route,
@@ -241,7 +254,7 @@ export class RunStore {
         payload: {
           run_id: id,
           thread_id: cmd.thread_id,
-          title: cmd.title,
+          title: safeTitle,
           status: 'queued',
           mode: cmd.mode,
           verification_route: routeDecision.route,

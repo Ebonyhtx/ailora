@@ -289,7 +289,25 @@ describe('ADR-0040 Phase 1 E2E — coordinator-dispatched verifier and single pr
           }),
       });
       const store = new RunStore(db);
-      const worker = new BuiltInRunWorker(db, store, gateway, undefined, { dataDir: dir });
+      const progressEvents: Array<{
+        runId: string;
+        state: string;
+        reason: string;
+        isRoot?: boolean | undefined;
+        terminal?: boolean | undefined;
+      }> = [];
+      const worker = new BuiltInRunWorker(db, store, gateway, undefined, {
+        dataDir: dir,
+        onProgress: (event) => {
+          progressEvents.push({
+            runId: event.runId,
+            state: event.state,
+            reason: event.reason,
+            ...(event.isRoot !== undefined ? { isRoot: event.isRoot } : {}),
+            ...(event.terminal !== undefined ? { terminal: event.terminal } : {}),
+          });
+        },
+      });
       const base = (key: string) => ({
         schema_version: '1.0' as const,
         idempotency_key: key,
@@ -364,6 +382,39 @@ describe('ADR-0040 Phase 1 E2E — coordinator-dispatched verifier and single pr
         (db.prepare('SELECT COUNT(*) AS cnt FROM library_items').get() as { cnt: number }).cnt,
       ).toBe(0);
 
+      // A malformed root non-verifier SOP row (verifier runs stay hidden from progress) must
+      // surface root-only needs_attention/run_failed without posting anything to the user.
+      const coordinatorSopId = 'root-coordinator-sop';
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO runs (
+             id, thread_id, idempotency_key, trace_id, title, mode, sop_id, status,
+             agent_role, created_at, updated_at
+           ) VALUES (?, 'thread_main', ?, 'tr_root_coord_sop', 'SOP coordinator', 'sop',
+             'sop.reminder.deliver', 'queued', 'coordinator',
+             '2026-12-12T00:00:00Z', '2026-12-12T00:00:00Z')`,
+        ).run(coordinatorSopId, 'k_root_coordinator_sop');
+      });
+      await worker.drainQueuedRuns(1);
+      expect(store.getRunById(coordinatorSopId)?.status).toBe('failed');
+      expect(
+        (
+          db
+            .prepare('SELECT COUNT(*) AS cnt FROM messages WHERE run_id = ?')
+            .get(coordinatorSopId) as {
+            cnt: number;
+          }
+        ).cnt,
+      ).toBe(0);
+      expect(progressEvents.filter((event) => event.runId === coordinatorSopId)).toContainEqual(
+        expect.objectContaining({
+          state: 'needs_attention',
+          reason: 'run_failed',
+          isRoot: true,
+          terminal: true,
+        }),
+      );
+
       // Defense-in-depth: even a malformed child worker SOP row must fail closed without
       // putting reminder/library output in front of the user.
       const childSopId = 'child-worker-sop';
@@ -389,6 +440,16 @@ describe('ADR-0040 Phase 1 E2E — coordinator-dispatched verifier and single pr
       expect(
         (db.prepare('SELECT COUNT(*) AS cnt FROM library_items').get() as { cnt: number }).cnt,
       ).toBe(0);
+      const childSopProgress = progressEvents.filter((event) => event.runId === childSopId);
+      expect(childSopProgress).toContainEqual(
+        expect.objectContaining({
+          state: 'idle',
+          reason: 'child_failed',
+          isRoot: false,
+          terminal: true,
+        }),
+      );
+      expect(childSopProgress.some((event) => event.state === 'needs_attention')).toBe(false);
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
@@ -452,9 +513,25 @@ describe('ADR-0040 Phase 1 E2E — coordinator-dispatched verifier and single pr
           }),
       });
       const store = new RunStore(db);
+      const progressEvents: Array<{
+        runId: string;
+        state: string;
+        reason: string;
+        isRoot?: boolean | undefined;
+        terminal?: boolean | undefined;
+      }> = [];
       const worker = new BuiltInRunWorker(db, store, gateway, undefined, {
         dataDir: dir,
         approvalGate: new ApprovalGate(db),
+        onProgress: (event) => {
+          progressEvents.push({
+            runId: event.runId,
+            state: event.state,
+            reason: event.reason,
+            ...(event.isRoot !== undefined ? { isRoot: event.isRoot } : {}),
+            ...(event.terminal !== undefined ? { terminal: event.terminal } : {}),
+          });
+        },
       });
       const base = (key: string) => ({
         schema_version: '1.0' as const,
@@ -502,6 +579,15 @@ describe('ADR-0040 Phase 1 E2E — coordinator-dispatched verifier and single pr
       expect(countFor('messages')).toBe(0);
       expect(countFor('interaction_cards')).toBe(0);
       expect(countFor('approvals')).toBe(0);
+      const childProgress = progressEvents.filter((event) => event.runId === child.id);
+      expect(childProgress).toContainEqual(
+        expect.objectContaining({
+          state: 'idle',
+          reason: 'child_failed',
+          isRoot: false,
+        }),
+      );
+      expect(childProgress.some((event) => event.state === 'needs_attention')).toBe(false);
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });

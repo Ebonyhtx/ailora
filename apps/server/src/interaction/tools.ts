@@ -12,6 +12,7 @@ import {
   buildVerificationBrief,
 } from '@ailora/protocol';
 import { isWebFetchAllowed } from '../approval/index.js';
+import { projectModelText } from '../llm/index.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import {
   createRoutineWithWatchGoal,
@@ -182,8 +183,13 @@ function resolveRoutineGoalId(
   return routine.goal_id ?? configGoalId ?? legacy?.id ?? null;
 }
 
+function cleanModelText(value: string | null | undefined): string {
+  return value ? projectModelText(value, { stripXmlTags: true }).trim() : '';
+}
+
 export function deriveDelegatedTitle(goal: string): string {
-  let text = goal.split(/\n|[。！？!?]/)[0]?.trim() ?? goal;
+  const projected = projectModelText(goal, { stripXmlTags: true }).trim();
+  let text = projected.split(/\n|[。！？!?]/)[0]?.trim() ?? projected;
   // Strip machine identifiers and ID-only parentheticals so task titles stay human-readable.
   text = text.replace(
     /[（(][^（）()]*(?:\b(?:brd|lib|gol|rtn|run|msg|clm|req|crd)_[A-Za-z0-9_-]+)[^（）()]*[）)]/g,
@@ -906,18 +912,23 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
       execute: async (input) => {
         const nowIso = new Date().toISOString();
         const userText = latestUserMessageText(ctx.db, ctx.threadId);
+        const cleanDelegateText = (value: string): string =>
+          projectModelText(value, { stripXmlTags: true }).trim();
         const rawCriteria = input.acceptance_criteria ?? [];
-        const acceptanceCriteria = rawCriteria.filter(
-          (criterion) => !hasUnsupportedNumericLength(criterion, userText),
-        );
+        const acceptanceCriteria = rawCriteria
+          .filter((criterion) => !hasUnsupportedNumericLength(criterion, userText))
+          .map((criterion) => cleanDelegateText(criterion))
+          .filter((criterion) => criterion.length > 0);
         const droppedCriteriaCount = rawCriteria.length - acceptanceCriteria.length;
-        const goal = softenUnsupportedLengthBounds(input.goal.trim(), userText);
+        const goal =
+          cleanDelegateText(softenUnsupportedLengthBounds(input.goal.trim(), userText)) ||
+          '完成任务';
         const normalizedConstraints = (input.constraints ?? [])
-          .map((c) => softenUnsupportedLengthBounds(c, userText))
+          .map((c) => cleanDelegateText(softenUnsupportedLengthBounds(c, userText)))
           .filter((c) => c.length > 0);
         const normalizedDeliverables = (input.deliverables ?? []).map((d) => ({
           ...d,
-          description: softenUnsupportedLengthBounds(d.description, userText),
+          description: cleanDelegateText(softenUnsupportedLengthBounds(d.description, userText)),
         }));
         const workerProfile = input.worker_profile ?? 'builtin';
         const agentRole = input.agent_role ?? 'worker';
@@ -984,10 +995,11 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             'general' | 'interactive_app' | 'document' | 'avatar_pack' | 'research';
           readonly deliverableKey?: string | undefined;
         } => {
-          const goalText = params.goalText;
-          const appCriteriaRaw = (params.extraCriteria ?? []).filter(
-            (criterion) => !hasUnsupportedNumericLength(criterion, userText),
-          );
+          const goalText = cleanDelegateText(params.goalText) || goal;
+          const appCriteriaRaw = (params.extraCriteria ?? [])
+            .filter((criterion) => !hasUnsupportedNumericLength(criterion, userText))
+            .map((criterion) => cleanDelegateText(criterion))
+            .filter((criterion) => criterion.length > 0);
           const combinedCriteria = [...acceptanceCriteria, ...appCriteriaRaw];
           const taskKind = params.appKey
             ? 'interactive_app'
@@ -995,7 +1007,9 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                 goal: goalText,
                 ...(input.deliverables ? { deliverables: input.deliverables } : {}),
               });
-          const runTitle = params.runTitle;
+          const runTitle =
+            cleanDelegateText(params.runTitle).replace(/\s+/g, ' ').slice(0, 120).trim() ||
+            deriveDelegatedTitle(goalText);
           const briefLines = [goalText];
           if (normalizedConstraints.length > 0) {
             briefLines.push(
@@ -2195,6 +2209,8 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
       }),
       execute: async ({ action, kind, goal_id, parent_id, routine_id, title, subtitle }) => {
         const nowIso = new Date().toISOString();
+        const cleanedTitle = cleanModelText(title);
+        const cleanedSubtitle = cleanModelText(subtitle);
         if (routine_id) {
           const ownedRoutine = ctx.db
             .prepare('SELECT id FROM routines WHERE id = ? AND thread_id = ?')
@@ -2218,7 +2234,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         };
 
         if (action === 'create' || action === 'add_subgoal') {
-          const cleanTitle = title?.trim();
+          const cleanTitle = cleanedTitle;
           if (!cleanTitle) {
             return { ok: false, error: 'title is required to create a Watch item.' };
           }
@@ -2255,7 +2271,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                   if (subtitle !== undefined) {
                     ctx.db
                       .prepare('UPDATE goals SET subtitle = ?, updated_at = ? WHERE id = ?')
-                      .run(subtitle?.trim() || null, nowIso, existing.id);
+                      .run(cleanedSubtitle || null, nowIso, existing.id);
                   }
                   attachRoutine(existing.id);
                   appendEventLog(ctx.db, {
@@ -2295,7 +2311,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                 kind ?? 'goal',
                 resolvedParent,
                 cleanTitle,
-                subtitle?.trim() || null,
+                cleanedSubtitle || null,
                 ctx.threadId,
                 nowIso,
                 nowIso,
@@ -2335,12 +2351,12 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               .prepare('SELECT id, title, status FROM goals WHERE id = ? AND thread_id = ?')
               .get(goal_id, ctx.threadId) as
               { id: string; title: string; status: string } | undefined)
-          : title?.trim()
+          : cleanedTitle
             ? (ctx.db
                 .prepare(
                   'SELECT id, title, status FROM goals WHERE title = ? AND thread_id = ? ORDER BY updated_at DESC LIMIT 1',
                 )
-                .get(title.trim(), ctx.threadId) as
+                .get(cleanedTitle, ctx.threadId) as
                 { id: string; title: string; status: string } | undefined)
             : undefined;
         if (!target) {
@@ -2363,15 +2379,15 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         }
         let pausedRoutineIds: string[] = [];
         withImmediateTx(ctx.db, () => {
-          if (title?.trim() && action === 'update') {
+          if (cleanedTitle && action === 'update') {
             ctx.db
               .prepare('UPDATE goals SET title = ?, updated_at = ? WHERE id = ?')
-              .run(title.trim(), nowIso, target.id);
+              .run(cleanedTitle, nowIso, target.id);
           }
           if (subtitle !== undefined) {
             ctx.db
               .prepare('UPDATE goals SET subtitle = ?, updated_at = ? WHERE id = ?')
-              .run(subtitle?.trim() || null, nowIso, target.id);
+              .run(cleanedSubtitle || null, nowIso, target.id);
           }
           if (kind && action === 'update') {
             ctx.db
@@ -2404,7 +2420,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         });
         ctx.onToolExecuted?.({
           name: 'manage_watch',
-          summary: `${action === 'complete' ? '完成关注' : '更新关注'}：${title?.trim() || target.title}`,
+          summary: `${action === 'complete' ? '完成关注' : '更新关注'}：${cleanedTitle || target.title}`,
           ok: true,
         });
         ctx.onDeskStateChanged?.();
@@ -2504,8 +2520,9 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           return { ok: true, routine_id, enabled: enabled === 1 };
         }
 
-        const cleanTitle = title?.trim() || reminder_text?.trim()?.slice(0, 48) || '轻声提醒';
-        const intentText = reminder_text?.trim() || cleanTitle;
+        const cleanTitle =
+          cleanModelText(title) || cleanModelText(reminder_text).slice(0, 48) || '轻声提醒';
+        const intentText = cleanModelText(reminder_text) || cleanTitle;
         const resolvedKind = kind === 'agent' ? 'agent' : 'reminder';
         const resolvedSopId = resolvedKind === 'agent' ? 'sop.agent.task' : 'sop.reminder.deliver';
         if (goal_id) {
@@ -2522,11 +2539,11 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             };
           }
         }
-        const resolvedGoalTitle = goal_title?.trim() || cleanTitle;
-        const trimmedReminder = reminder_text?.trim();
+        const resolvedGoalTitle = cleanModelText(goal_title) || cleanTitle;
+        const trimmedReminder = cleanModelText(reminder_text);
         const resolvedGoalSubtitle =
           goal_subtitle !== undefined
-            ? goal_subtitle?.trim() || null
+            ? cleanModelText(goal_subtitle) || null
             : trimmedReminder && trimmedReminder !== cleanTitle
               ? trimmedReminder.slice(0, 300)
               : null;

@@ -1240,15 +1240,23 @@ export class BuiltInRunWorker {
       }) => {
         // ADR-0040: run creation validates the parent's role/depth and persists
         // parent_run_id + agent_role atomically (no post-insert parent rewrite).
+        const cleanChildText = (value: string): string =>
+          projectModelText(value, { stripXmlTags: true }).trim();
+        const safeTitle =
+          cleanChildText(child.title).replace(/\s+/g, ' ').slice(0, 120).trim() || '子智能体';
+        const safeIntent = cleanChildText(child.intent).slice(0, 2000).trim() || safeTitle;
+        const safeAcceptanceCriteria = (child.acceptanceCriteria ?? [])
+          .map((criterion) => cleanChildText(criterion).slice(0, 300))
+          .filter((criterion) => criterion.length > 0);
         const spawned = this.store.spawnRun({
           schema_version: '1.0',
           idempotency_key: `child:${child.parentRunId}:${randomUUID().slice(0, 8)}`,
           trace_id: run.trace_id,
           thread_id: child.threadId,
           session_key: `ailora:web:${child.threadId}`,
-          title: child.title,
-          intent: child.intent,
-          acceptance_criteria: [...(child.acceptanceCriteria ?? [])],
+          title: safeTitle,
+          intent: safeIntent,
+          acceptance_criteria: safeAcceptanceCriteria,
           mode: 'react',
           credential_scope: [],
           constraints: {
@@ -1258,14 +1266,14 @@ export class BuiltInRunWorker {
             durability: 'async',
           },
           input_refs: [],
-          worker_label: child.title.slice(0, 120) || '子智能体',
+          worker_label: safeTitle.slice(0, 120) || '子智能体',
           worker_role: 'subagent',
           agent_role: child.agentRole ?? 'worker',
           parent_run_id: child.parentRunId,
           ...(child.verificationBrief ? { verification_brief: child.verificationBrief } : {}),
         });
         const childTaskMeta = {
-          intent: child.intent,
+          intent: safeIntent,
           ...(child.metadata ?? {}),
         };
         withImmediateTx(this.db, () => {

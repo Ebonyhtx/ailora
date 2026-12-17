@@ -3851,15 +3851,23 @@ ${escaped}
             error: 'Subagent spawning is not enabled in this execution context.',
           };
         }
+        const cleanSpawnText = (value: string): string =>
+          projectModelText(value, { stripXmlTags: true }).trim();
+        const safeTitle =
+          cleanSpawnText(title).replace(/\s+/g, ' ').slice(0, 120).trim() || '子任务';
+        const safeIntent = cleanSpawnText(intent).slice(0, 2000).trim() || safeTitle;
+        const safeAcceptanceCriteria = acceptance_criteria
+          ?.map((criterion) => cleanSpawnText(criterion).slice(0, 300))
+          .filter((criterion) => criterion.length > 0);
         const normalizedArtifactKind =
           typeof artifact_kind === 'string' && artifact_kind.trim().length > 0
             ? artifact_kind.trim()
             : undefined;
         const idemKey = toolIdemKey('spawn_subagent', idempotency_key, {
-          title,
-          intent,
+          title: safeTitle,
+          intent: safeIntent,
           agent_role,
-          acceptance_criteria: acceptance_criteria ?? [],
+          acceptance_criteria: safeAcceptanceCriteria ?? [],
           artifact_kind: normalizedArtifactKind ?? null,
           route_flags: route_flags ?? null,
         });
@@ -3892,11 +3900,11 @@ ${escaped}
           throw err;
         }
         const sid = startStep(
-          `正在派发子任务：${title}`,
+          `正在派发子任务：${safeTitle}`,
           'worker.spawn_subagent',
-          `任务：${title}
+          `任务：${safeTitle}
 
-${intent}`,
+${safeIntent}`,
         );
         let child: { readonly runId: string; readonly status: string };
         const routedFlags =
@@ -3930,8 +3938,8 @@ ${intent}`,
         // context as pipeline verifiers; raw coordinator intent/criteria stay untrusted data.
         const verifierMetadata = (() => {
           if (agent_role !== 'verifier') return undefined;
-          const safeCriteria = [...(acceptance_criteria ?? spec.acceptanceCriteria ?? [])].map(
-            (item) => String(item),
+          const safeCriteria = [...(safeAcceptanceCriteria ?? spec.acceptanceCriteria ?? [])].map(
+            (item) => cleanSpawnText(String(item)),
           );
           try {
             const parentMetaRow = ctx.db
@@ -4077,10 +4085,12 @@ ${intent}`,
           child = await ctx.spawnChildTask({
             parentRunId: spec.runId,
             threadId: spec.threadId,
-            title,
-            intent,
+            title: safeTitle,
+            intent: safeIntent,
             agentRole: agent_role,
-            acceptanceCriteria: acceptance_criteria,
+            ...(safeAcceptanceCriteria !== undefined
+              ? { acceptanceCriteria: safeAcceptanceCriteria }
+              : {}),
             verificationBrief,
             ...(verifierMetadata ? { metadata: verifierMetadata } : {}),
           });
@@ -4089,12 +4099,12 @@ ${intent}`,
           const message = err instanceof Error ? err.message : 'Subagent dispatch was rejected.';
           endStep(
             sid,
-            `派发子任务失败：${title}`,
+            `派发子任务失败：${safeTitle}`,
             'worker.spawn_subagent',
             false,
             message,
-            { title, agentRole: agent_role },
-            { title },
+            { title: safeTitle, agentRole: agent_role },
+            { title: safeTitle },
           );
           return { ok: false, error_code: code, error: message };
         }
@@ -4103,12 +4113,12 @@ ${intent}`,
         }
         endStep(
           sid,
-          `已启动子智能体处理：${title}`,
+          `已启动子智能体处理：${safeTitle}`,
           'worker.spawn_subagent',
           true,
-          `已将「${title}」交由子智能体在独立上下文中执行。`,
-          { title, childRunId: child.runId, agentRole: agent_role },
-          { title },
+          `已将「${safeTitle}」交由子智能体在独立上下文中执行。`,
+          { title: safeTitle, childRunId: child.runId, agentRole: agent_role },
+          { title: safeTitle },
         );
         const result = {
           ok: true,
