@@ -6,6 +6,7 @@ import {
   parseRunRecoveryState,
   redoInterruptedRun,
   resumeInterruptedRun,
+  resumePausedRun,
   runStartupRecovery,
 } from '../orchestrator/index.js';
 
@@ -581,6 +582,72 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
         (JSON.parse(meta.value_json) as Record<string, unknown>)['intent'] ?? '',
       );
       expect(metaIntent).toBe(checkpointIntent);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('resumes a paused run with the supplied instruction and enqueues a durable steer signal', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const nowIso = '2026-12-17T11:00:00.000Z';
+      const paused = store.spawnRun(
+        baseCommand({ idempotency_key: 'k_paused_resume', title: '暂停任务' }),
+        nowIso,
+      ).run;
+      store.transitionRun(paused.id, 'running', { leaseOwner: 'worker-pool', nowIso });
+      store.transitionRun(paused.id, 'paused', {
+        reason: 'user_paused',
+        checkpointState: { paused_reason: 'user_paused', paused_at: nowIso },
+        nextStep: 'resume_worker',
+        nowIso,
+      });
+      const resumedIso = '2026-12-17T11:05:00.000Z';
+      const resumed = resumePausedRun({
+        db,
+        store,
+        runId: paused.id,
+        instruction: '按市场部分补充数据',
+        nowIso: resumedIso,
+      });
+      expect(resumed.status).toBe('running');
+      expect(resumed.lease_owner).toBe('resume_pending');
+      expect(parseRunRecoveryState(resumed.recovery_state_json)).toMatchObject({
+        resumed_at: resumedIso,
+        resume_instruction: '按市场部分补充数据',
+      });
+      expect(store.getLatestCheckpoint<Record<string, unknown>>(paused.id)?.state).toMatchObject({
+        paused_reason: 'user_paused',
+        resumed_from_paused: true,
+        resume_instruction: '按市场部分补充数据',
+      });
+      const steer = db
+        .prepare(
+          "SELECT status, payload_json FROM router_signals WHERE run_id = ? AND signal_type = 'worker.steer'",
+        )
+        .get(paused.id) as { status: string; payload_json: string } | undefined;
+      expect(steer?.status).toBe('pending');
+      expect(JSON.parse(steer!.payload_json)).toMatchObject({
+        instruction: '按市场部分补充数据',
+        via: 'recovery_resume',
+      });
+
+      // No instruction: resume still works and creates no steer row.
+      const paused2 = store.spawnRun(
+        baseCommand({ idempotency_key: 'k_paused_resume_plain', title: '无指令暂停' }),
+        nowIso,
+      ).run;
+      store.transitionRun(paused2.id, 'running', { leaseOwner: 'worker-pool', nowIso });
+      store.transitionRun(paused2.id, 'paused', { reason: 'user_paused', nowIso });
+      const resumed2 = resumePausedRun({ db, store, runId: paused2.id, nowIso: resumedIso });
+      expect(resumed2.status).toBe('running');
+      const steer2 = db
+        .prepare("SELECT id FROM router_signals WHERE run_id = ? AND signal_type = 'worker.steer'")
+        .get(paused2.id);
+      expect(steer2).toBeUndefined();
+      expect(() => resumePausedRun({ db, store, runId: paused2.id })).toThrowError(AiloraError);
     } finally {
       db.close();
     }

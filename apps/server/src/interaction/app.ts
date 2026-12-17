@@ -80,6 +80,7 @@ import {
   projectRunFootprint,
   redoInterruptedRun,
   resumeInterruptedRun,
+  resumePausedRun,
   reassignThreadOwnedGoalsAndRoutines,
   summarizeRouteMetrics,
   setGoalLifecycleStatus,
@@ -3551,10 +3552,12 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         effectiveMode = 'resume';
       }
     } else {
-      deps.runStore.transitionRun(id, 'running', {
-        reason: 'user_resumed',
-        leaseOwner: 'resume_pending',
-        leaseExpiresAt: new Date(Date.now() + 120_000).toISOString(),
+      resumePausedRun({
+        db: deps.db,
+        store: deps.runStore,
+        runId: id,
+        ...(instruction ? { instruction } : {}),
+        nowIso,
       });
     }
     deps.wsHub.flushPendingEvents();

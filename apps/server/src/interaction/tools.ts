@@ -25,6 +25,7 @@ import {
   redoInterruptedRun,
   resolveRunDispatch,
   resumeInterruptedRun,
+  resumePausedRun,
   setGoalLifecycleStatus,
   type RunRow,
   type RunStore,
@@ -1724,10 +1725,11 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               };
             }
           } else if (target.status === 'paused') {
-            const resumed = ctx.runStore.transitionRun(target.id, 'running', {
-              reason: 'user_resumed',
-              leaseOwner: 'resume_pending',
-              leaseExpiresAt: new Date(Date.now() + 120_000).toISOString(),
+            const resumed = resumePausedRun({
+              db: ctx.db,
+              store: ctx.runStore,
+              runId: target.id,
+              ...(trimmedInstruction ? { instruction: trimmedInstruction } : {}),
               nowIso,
             });
             result = { ok: true, status: resumed.status, run_id: target.id, mode: 'resume' };

@@ -35,6 +35,7 @@ import {
   inspectActiveRunsReadOnly,
   redoInterruptedRun,
   resumeInterruptedRun,
+  resumePausedRun,
   runStartupRecovery,
 } from './orchestrator/index.js';
 import {
@@ -763,7 +764,12 @@ export function startAiloraServer(
         error: `Task is ${existing.status} and cannot be resumed.`,
       };
     }
-    const resumed = pool.resumeRun(existing.id, 'user_resumed');
+    const resumed = resumePausedRun({
+      db,
+      store: runStore,
+      runId: existing.id,
+      ...(input.instruction !== undefined ? { instruction: input.instruction } : {}),
+    });
     progress.note({
       threadId: existing.thread_id,
       runId: existing.id,

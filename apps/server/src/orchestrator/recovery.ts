@@ -316,6 +316,57 @@ export function resumeInterruptedRun(input: {
   });
 }
 
+/**
+ * Resumes a paused Run in place with the same instruction semantics as interrupted resume:
+ * keeps the prior checkpoint state, persists `resume_instruction` in checkpoint + recovery
+ * metadata, and enqueues a durable `worker.steer` signal when an instruction is supplied.
+ */
+export function resumePausedRun(input: {
+  readonly db: DatabaseSync;
+  readonly store: RunStore;
+  readonly runId: string;
+  readonly instruction?: string | undefined;
+  readonly nowIso?: string | undefined;
+}): RunRow {
+  const nowIso = input.nowIso ?? new Date().toISOString();
+  return withImmediateTx(input.db, () => {
+    const run = input.store.requireRun(input.runId);
+    if (run.status !== 'paused') {
+      throw new AiloraError(
+        'ERR_CONFLICT',
+        `Run "${run.id}" is ${run.status} and cannot be resumed from pause`,
+      );
+    }
+    const instruction = input.instruction?.trim();
+    const recoveryState = buildRecoveryState(run.recovery_state_json, {
+      resumed_at: nowIso,
+      ...(instruction ? { resume_instruction: instruction.slice(0, 4000) } : {}),
+    });
+    const leaseExpiresAt = new Date(Date.parse(nowIso) + 120_000).toISOString();
+    const resumed = input.store.transitionRun(run.id, 'running', {
+      reason: 'user_resumed',
+      leaseOwner: 'resume_pending',
+      leaseExpiresAt,
+      recoveryState: { ...recoveryState },
+      checkpointState: {
+        ...latestCheckpointState(input.store, run.id),
+        resumed_from_paused: true,
+        ...(instruction ? { resume_instruction: instruction.slice(0, 4000) } : {}),
+      },
+      nextStep: 'resume_worker',
+      nowIso,
+    });
+    enqueueResumeSteerIfNeeded({
+      db: input.db,
+      runId: run.id,
+      threadId: run.thread_id,
+      instruction: instruction ?? '',
+      nowIso,
+    });
+    return resumed;
+  });
+}
+
 export interface RedoInterruptedRunResult {
   readonly newRun: RunRow;
   readonly sourceRun: RunRow;
