@@ -199,12 +199,42 @@ function isInternalResultReference(raw: string, runId?: string | null): boolean 
   return /^tasks\/[^/]+\/result\.md$/.test(normalized);
 }
 
+function isPathChar(char: string): boolean {
+  return /[\p{L}\p{N}_.-]/u.test(char);
+}
+
+function isInternalResultMentionAt(
+  normalizedRaw: string,
+  matchStart: number,
+  matchEnd: number,
+  runId?: string | null,
+): boolean {
+  const nextChar = normalizedRaw[matchEnd] ?? '';
+  if (nextChar && isPathChar(nextChar)) return false;
+  const prevChar = matchStart > 0 ? (normalizedRaw[matchStart - 1] ?? '') : '';
+  if (prevChar === '/') {
+    let tokenStart = matchStart - 2;
+    while (tokenStart >= 0 && !/\s/.test(normalizedRaw[tokenStart] ?? '')) tokenStart -= 1;
+    const rawPrefix = normalizedRaw
+      .slice(tokenStart + 1, matchStart - 1)
+      .replace(/^[^\p{L}\p{N}_.-]+|[^\p{L}\p{N}_.-]+$/gu, '');
+    const prefix = normalizeResultReference(rawPrefix);
+    if (!prefix) return true;
+    if (runId) return prefix === normalizeResultReference(`tasks/${runId}`);
+    return /^tasks\/[^/]+$/.test(prefix);
+  }
+  if (prevChar && isPathChar(prevChar)) return false;
+  return true;
+}
+
 function mentionsInternalResult(raw: string, runId?: string | null): boolean {
   const normalizedRaw = raw.replace(/\\/g, '/');
   if (isInternalResultReference(normalizedRaw, runId)) return true;
-  const pathRe = /(?<![\p{L}\p{N}_.-])(?:[\p{L}\p{N}_.-]+\/)*result\.md(?![\p{L}\p{N}_.-])/giu;
-  for (const match of normalizedRaw.matchAll(pathRe)) {
-    if (isInternalResultReference(match[0], runId)) return true;
+  for (const match of normalizedRaw.matchAll(/result\.md/gi)) {
+    const index = match.index ?? 0;
+    if (isInternalResultMentionAt(normalizedRaw, index, index + match[0].length, runId)) {
+      return true;
+    }
   }
   return false;
 }

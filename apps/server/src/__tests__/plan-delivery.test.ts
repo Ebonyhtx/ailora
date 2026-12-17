@@ -472,13 +472,49 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
           'ev_dot_task_result',
           run.id,
           8,
-          '写入 RESULT.md',
+          '归档任务',
           'worker.write',
           'wk_ev_dot_task_result',
           started,
           finished,
           planStep.id,
           `tasks/${run.id}/./RESULT.md`,
+        );
+        insert.run(
+          'ev_nested_punct_cn',
+          run.id,
+          9,
+          '写入 笔记（终稿）/result.md',
+          'worker.write',
+          'wk_ev_nested_punct_cn',
+          started,
+          finished,
+          planStep.id,
+          '笔记（终稿）/result.md',
+        );
+        insert.run(
+          'ev_nested_punct_ascii',
+          run.id,
+          10,
+          '写入 notes (final)/result.md',
+          'worker.write',
+          'wk_ev_nested_punct_ascii',
+          started,
+          finished,
+          planStep.id,
+          'notes (final)/result.md',
+        );
+        insert.run(
+          'ev_nested_emoji',
+          run.id,
+          11,
+          '写入 notes📁/result.md',
+          'worker.write',
+          'wk_ev_nested_emoji',
+          started,
+          finished,
+          planStep.id,
+          'notes📁/result.md',
         );
       });
       const projection = projectRunFootprint(h.db, run.id);
@@ -488,6 +524,9 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
         'ev_nested_unicode',
         'ev_nested_backslash',
         'ev_bak_result',
+        'ev_nested_punct_cn',
+        'ev_nested_punct_ascii',
+        'ev_nested_emoji',
       ]);
     } finally {
       h.cleanup();
