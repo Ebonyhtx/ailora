@@ -61,7 +61,7 @@ tests:
             && r.delegate_idempotency === 'required'
             && Array.isArray(r.external_conversation_tools) && r.external_conversation_tools.length === 0;
 
-  - description: '04 Delegation schema: strict standalone brief, nesting depth <= 2'
+  - description: '04 Delegation schema: strict standalone brief, two-layer nesting depth <= 1'
     vars:
       gate: delegate_brief_schema
     assert:
@@ -70,7 +70,7 @@ tests:
         value: |
           const r = JSON.parse(output);
           return r.valid_brief === true && r.rejects_unknown_field === true
-            && r.rejects_empty_goal === true && r.max_task_depth === 2;
+            && r.rejects_empty_goal === true && r.max_task_depth === 1;
 
   - description: '05 Shared working charter is injected and carries current cross-domain rules'
     vars:
