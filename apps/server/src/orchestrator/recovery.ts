@@ -231,6 +231,7 @@ function enqueueResumeSteerIfNeeded(input: {
   readonly threadId: string;
   readonly instruction: string;
   readonly nowIso: string;
+  readonly via?: 'recovery_resume' | 'paused_resume' | undefined;
 }): void {
   const instruction = input.instruction.trim();
   if (!instruction) return;
@@ -249,7 +250,7 @@ function enqueueResumeSteerIfNeeded(input: {
         run_id: input.runId,
         action: 'steer',
         instruction,
-        via: 'recovery_resume',
+        via: input.via ?? 'recovery_resume',
       }),
       input.nowIso,
       input.nowIso,
@@ -374,6 +375,7 @@ export function resumePausedRun(input: {
       threadId: run.thread_id,
       instruction: instruction ?? '',
       nowIso,
+      via: 'paused_resume',
     });
     return resumed;
   });

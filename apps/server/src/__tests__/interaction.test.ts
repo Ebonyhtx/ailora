@@ -3219,6 +3219,25 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
                 goal_id: null,
                 created_at: nowIso,
               },
+              {
+                id: 'rtn_restore_orphan_lifecycle',
+                title: '缺目标生命周期约定',
+                cron_expr: '0 9 * * *',
+                sop_id: 'sop.reminder.deliver',
+                config_json: JSON.stringify({
+                  kind: 'reminder',
+                  intent: '缺目标恢复',
+                  target_thread_id: 'thread_main',
+                }),
+                misfire_policy: 'run_once',
+                enabled: 0,
+                next_run_at: nowIso,
+                thread_id: 'thread_main',
+                goal_id: 'gol_missing_lifecycle',
+                paused_by: 'goal_lifecycle',
+                resume_enabled: 1,
+                created_at: nowIso,
+              },
             ],
           },
         }),
@@ -3256,6 +3275,29 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         .get('rtn_restore_cross_thread') as { thread_id: string; goal_id: string | null };
       expect(crossThreadRoutine.thread_id).toBe('thread_restore_other');
       expect(crossThreadRoutine.goal_id).toBeNull();
+      const orphanLifecycleRoutine = ctx.db
+        .prepare('SELECT goal_id, enabled, paused_by, resume_enabled FROM routines WHERE id = ?')
+        .get('rtn_restore_orphan_lifecycle') as {
+        goal_id: string | null;
+        enabled: number;
+        paused_by: string | null;
+        resume_enabled: number | null;
+      };
+      expect(orphanLifecycleRoutine).toEqual({
+        goal_id: null,
+        enabled: 0,
+        paused_by: null,
+        resume_enabled: null,
+      });
+      const enableRestoredOrphan = await ctx.app.request(
+        '/api/routines/rtn_restore_orphan_lifecycle',
+        {
+          method: 'PATCH',
+          headers: authHeaders,
+          body: JSON.stringify({ enabled: true }),
+        },
+      );
+      expect(enableRestoredOrphan.status).toBe(200);
 
       const unknownCfgRoutine = ctx.db
         .prepare('SELECT config_json FROM routines WHERE id = ?')
@@ -4104,6 +4146,22 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         kind: 'agent',
         goal_id: goalA.id,
       });
+      const childGoalA = await createGoal({ title: '子目标甲', parent_id: goalA.id });
+      const r5 = await createRoutine({
+        title: '子目标约定',
+        cron_expr: '0 12 * * *',
+        kind: 'agent',
+        goal_id: childGoalA.id,
+      });
+      const closeChildA = await ctx.app.request(`/api/goals/${childGoalA.id}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ status: 'done' }),
+      });
+      expect(closeChildA.status).toBe(200);
+      expect(
+        ((await closeChildA.json()) as { closed_routine_ids?: string[] }).closed_routine_ids ?? [],
+      ).toEqual(expect.arrayContaining([r5.id]));
       const closeA = await ctx.app.request(`/api/goals/${goalA.id}`, {
         method: 'PATCH',
         headers,
@@ -4182,6 +4240,34 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       expect(reopenABody.reopened_routine_ids ?? []).toEqual(
         expect.arrayContaining([r2.id, r4.id]),
       );
+      // Reopening a parent goal does not reopen routines whose linked subgoal remains closed.
+      expect(reopenABody.reopened_routine_ids ?? []).not.toContain(r5.id);
+      const r5StillClosed = ctx.db
+        .prepare('SELECT enabled, paused_by, resume_enabled FROM routines WHERE id = ?')
+        .get(r5.id) as {
+        enabled: number;
+        paused_by: string | null;
+        resume_enabled: number | null;
+      };
+      expect(r5StillClosed).toEqual({
+        enabled: 0,
+        paused_by: 'goal_lifecycle',
+        resume_enabled: 1,
+      });
+      const reopenChildA = await ctx.app.request(`/api/goals/${childGoalA.id}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ status: 'active' }),
+      });
+      expect(reopenChildA.status).toBe(200);
+      expect(
+        ((await reopenChildA.json()) as { reopened_routine_ids?: string[] }).reopened_routine_ids ??
+          [],
+      ).toEqual(expect.arrayContaining([r5.id]));
+      const r5Reopened = ctx.db
+        .prepare('SELECT enabled, paused_by FROM routines WHERE id = ?')
+        .get(r5.id) as { enabled: number; paused_by: string | null };
+      expect(r5Reopened).toEqual({ enabled: 1, paused_by: null });
       const r2Reopened = ctx.db
         .prepare('SELECT enabled, goal_id, paused_by, resume_enabled FROM routines WHERE id = ?')
         .get(r2.id) as {

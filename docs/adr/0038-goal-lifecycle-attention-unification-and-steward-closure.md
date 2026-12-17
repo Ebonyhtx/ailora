@@ -122,10 +122,10 @@ implemented modules and real user-visible behavior:
   `WorkerExecutionContext.onSkillOutcome`, wired in `main.ts` to `SkillSteward.recordOutcome`
   so skill quality/retirement sees real outcomes (paused/interrupted/cancelled unwinds do not
   record outcomes).
-- Automatic `EvolutionSteward` scanning is disabled in the production interval with an explicit
-  rationale comment; production exposes only read-only `GET /api/steward/evolution` (list) and
-  has no wired evaluation/activation/rollback HTTP routes yet, so proposal helpers in
-  `steward/evolution.ts` never form an unattended self-modification loop.
+- **Amended 2026-12-17:** the unused `EvolutionSteward` module and its read-only
+  `GET /api/steward/evolution` endpoint were removed (no production consumers); the
+  `evolution_proposals` table remains inert historical storage and no unattended
+  self-modification loop runs.
 - Read-only “look” candidate preparation (`steward/look-candidates.ts`) runs in morning/noon/
   evening windows, stores `steward_look_latest_v1` and appends audit
   `steward.look_candidates.prepared`; it never creates runs/messages/attention rows.

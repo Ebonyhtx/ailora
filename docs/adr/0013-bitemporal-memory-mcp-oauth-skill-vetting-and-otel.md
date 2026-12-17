@@ -27,6 +27,7 @@ A 2025–2026 industry audit across leading agentic systems (**Letta/MemGPT**, *
    - Side-effecting capability steps reserve an `idempotency_key` record in `run_steps` inside `BEGIN IMMEDIATE` **before** outbound dispatch, persist external correlation IDs immediately on return, and treat already-reserved keys safely on crash replay.
 5. **Privacy-Safe Local OTel GenAI Adapter (`Development` Resilience)**:
    - Map internal `TraceSpan` events (`gen_ai.*`) through a single `src/telemetry/otel-adapter.ts` mapper so upstream CNCF semantic attribute renames require changing one adapter. Raw prompt/completion payload capture stays **OFF by default**, passing through `pino`'s secret-redaction sink even when explicitly enabled for local debugging.
+   - **Amended 2026-12-17:** the unused in-memory OTel adapter (`apps/server/src/llm/otel-adapter.ts`, `recordSpan` gateway wiring, no sink/exporter) was deleted; local observability remains SQLite `model_usage`/`run_steps`/`event_log`/`audit_logs` plus redacted `pino` logs.
 
 ## Rejected Alternatives
 - **External Temporal Server or Neo4j/Postgres**: Violates Ailora's zero-ops 2C/2G single-SQLite budget (`ADR 0001`).

@@ -331,7 +331,7 @@ export function insertRoutineRecord(db: DatabaseSync, input: RegisterRoutineInpu
       }
       if (goal.status !== 'active') {
         throw new AiloraError(
-          'ERR_CONFLICT',
+          'ERR_VALIDATION',
           'Target Watch item is closed; reopen it before attaching a commitment.',
         );
       }
@@ -674,9 +674,13 @@ export function reopenRoutinesForGoals(
     const placeholders = input.goalIds.map(() => '?').join(',');
     const rows = db
       .prepare(
-        `SELECT id, goal_id, resume_enabled FROM routines
-         WHERE goal_id IN (${placeholders}) AND paused_by = 'goal_lifecycle'
-         ORDER BY created_at ASC`,
+        `SELECT r.id, r.goal_id, r.resume_enabled
+         FROM routines r
+         JOIN goals g ON g.id = r.goal_id
+         WHERE r.goal_id IN (${placeholders})
+           AND r.paused_by = 'goal_lifecycle'
+           AND g.status = 'active'
+         ORDER BY r.created_at ASC`,
       )
       .all(...input.goalIds) as Array<{
       id: string;

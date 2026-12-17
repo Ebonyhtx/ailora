@@ -590,6 +590,14 @@ describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix 
     expect(verifierTools).toEqual(['glob', 'grep', 'read', 'read_library']);
     expect(workerTools).not.toContain('git_status');
     expect(workerTools).not.toContain('git_diff');
+    const finishSchema = getToolDefinition('finish')!.inputSchema as unknown as {
+      shape: Record<string, unknown>;
+    };
+    expect(Object.keys(finishSchema.shape)).not.toContain('wait_for_children');
+    expect(Object.keys(finishSchema.shape)).not.toContain('publish_board');
+    expect(Object.keys(finishSchema.shape)).toEqual(
+      expect.arrayContaining(['summary', 'deliverable_paths', 'publish_boards']),
+    );
   });
 
   it('authorizes every tool call against the caller role with a structured protocol error', () => {

@@ -958,15 +958,24 @@ export function planAndRestoreBackup(
               ? legacyGoalPointer.goalId
               : null;
       const candidateGoal = rawGoalId
-        ? (db.prepare('SELECT id, thread_id FROM goals WHERE id = ?').get(rawGoalId) as
-            { id: string; thread_id: string } | undefined)
+        ? (db.prepare('SELECT id, thread_id, status FROM goals WHERE id = ?').get(rawGoalId) as
+            { id: string; thread_id: string; status: string } | undefined)
         : undefined;
       const goalId =
         candidateGoal && candidateGoal.thread_id === resolvedThreadId ? candidateGoal.id : null;
-      const pausedBy = r['paused_by'] === 'goal_lifecycle' ? 'goal_lifecycle' : null;
+      // Lifecycle-closed state is only meaningful while the canonical goal snapshot actually
+      // restored as closed. Without it the routine would be hidden yet impossible to re-enable.
+      const lifecyclePaused =
+        r['paused_by'] === 'goal_lifecycle' &&
+        goalId !== null &&
+        candidateGoal !== undefined &&
+        candidateGoal.status !== 'active';
+      const pausedBy = lifecyclePaused ? 'goal_lifecycle' : null;
       const resumeEnabledRaw = r['resume_enabled'];
       const resumeEnabled =
-        resumeEnabledRaw === 0 || resumeEnabledRaw === 1 ? resumeEnabledRaw : null;
+        lifecyclePaused && (resumeEnabledRaw === 0 || resumeEnabledRaw === 1)
+          ? resumeEnabledRaw
+          : null;
       const finalConfig: Record<string, unknown> = { ...normalizedConfig };
       if (configTargetThreadId || (configObj && 'target_thread_id' in configObj)) {
         finalConfig['target_thread_id'] = resolvedThreadId;

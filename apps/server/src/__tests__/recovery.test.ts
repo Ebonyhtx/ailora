@@ -632,7 +632,7 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
       expect(steer?.status).toBe('pending');
       expect(JSON.parse(steer!.payload_json)).toMatchObject({
         instruction: '按市场部分补充数据',
-        via: 'recovery_resume',
+        via: 'paused_resume',
       });
 
       // No instruction: resume still works and creates no steer row.

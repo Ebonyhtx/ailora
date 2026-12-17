@@ -25,9 +25,10 @@ behind as unbound paused rows and did not clean up routine-scoped pre-approvals.
    with `closed_by_goal: true`. `PATCH /api/goals/:id {status}` returns
    `closed_routine_ids` / `reopened_routine_ids` alongside lifecycle status.
 2. **Goal reopen restores intent**: returning a goal to `active` clears `paused_by` /
-   `resume_enabled` and restores `enabled` to the recorded prior state. Previously enabled
-   routines reopen automatically; routines that were already manually paused return visible as
-   manually paused, not silently enabled.
+   `resume_enabled` and restores `enabled` to the recorded prior state only for routines whose
+   canonical linked goal is itself `active` (reopening a parent does not reopen routines attached
+   to a still-closed subgoal). Previously enabled routines reopen automatically; routines that
+   were already manually paused return visible as manually paused, not silently enabled.
 3. **Delete is permanent for routines**: deleting a goal subtree permanently deletes every
    linked routine (enabled, manually paused, or lifecycle-closed), deletes their
    `approval_preapprovals` rows, preserves historical runs with `runs.routine_id` / `runs.goal_id`
@@ -60,7 +61,9 @@ behind as unbound paused rows and did not clean up routine-scoped pre-approvals.
      rowids/columns/thread ownership and `idx_goals_thread`;
    - records a machine-readable `system_meta.migration_0023_report`.
    Backup restore normalizes legacy snapshots (`goal.routine_id`, `goal_id`, `config_json.goal_id`)
-   into canonical `routines.goal_id` and preserves `paused_by` / `resume_enabled`.
+   into canonical `routines.goal_id` and preserves `paused_by` / `resume_enabled` only when the
+   canonical goal restored as closed; dangling or active-goal snapshots clear lifecycle fields so
+   the routine cannot be hidden forever behind a missing goal.
 6. **UI**: delete confirmation loads `/api/goals/:id/delete-impact`, keeps confirm disabled until
    the impact is loaded, and lists the routine names that will be deleted. Goal detail shows
    closed routines with a closed badge and reopen note, hides the add-routine form for closed
