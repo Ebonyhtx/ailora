@@ -36,6 +36,8 @@ describe('apps/server SQLite DB & migrations', () => {
         '0017',
         '0018',
         '0019',
+        '0020',
+        '0021',
       ]);
 
       const second = runMigrations(db);
@@ -45,7 +47,7 @@ describe('apps/server SQLite DB & migrations', () => {
         key: string;
         value: string;
       }>;
-      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0019');
+      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0021');
       const seededState = db
         .prepare('SELECT interruption_budget_daily FROM user_state WHERE id = 1')
         .get() as { interruption_budget_daily: number };
@@ -174,7 +176,9 @@ describe('apps/server SQLite DB & migrations', () => {
         .filter((name) => /^\d{4}_.+\.sql$/.test(name))
         .sort();
       for (const name of files) {
-        if (name.startsWith('0013_')) continue;
+        if (name.startsWith('0013_') || name.startsWith('0020_') || name.startsWith('0021_')) {
+          continue;
+        }
         writeFileSync(join(fullDir, name), readFileSync(join(sourceDir, name), 'utf8'), 'utf8');
       }
 
@@ -285,7 +289,9 @@ describe('apps/server SQLite DB & migrations', () => {
           name.startsWith('0015_') ||
           name.startsWith('0016_') ||
           name.startsWith('0017_') ||
-          name.startsWith('0018_')
+          name.startsWith('0018_') ||
+          name.startsWith('0020_') ||
+          name.startsWith('0021_')
         ) {
           continue;
         }
@@ -373,6 +379,86 @@ describe('apps/server SQLite DB & migrations', () => {
 
         writeFileSync(join(dir, '0001_initial.sql'), `${initialSql}\n-- altered\n`, 'utf8');
         expect(() => runMigrations(db, dir)).toThrowError(AiloraError);
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rebuilds runs via 0020 preserving rowid/relations and archives legacy handoffs via 0021', () => {
+    const legacyHandoffTable = ['run', 'handoffs'].join('_');
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-mig-n1-'));
+    try {
+      const sourceDir = join(process.cwd(), 'src/db/migrations');
+      const fullDir = join(dir, 'migrations');
+      mkdirSync(fullDir, { recursive: true });
+      const files = readdirSync(sourceDir)
+        .filter((name) => /^\d{4}_.+\.sql$/.test(name))
+        .sort();
+      for (const name of files) {
+        if (name.startsWith('0020_') || name.startsWith('0021_')) continue;
+        writeFileSync(join(fullDir, name), readFileSync(join(sourceDir, name), 'utf8'), 'utf8');
+      }
+      const db = openAiloraDatabase({ dbPath: ':memory:' });
+      try {
+        runMigrations(db, fullDir);
+        const nowIso = '2026-12-17T08:00:00.000Z';
+        withImmediateTx(db, () => {
+          db.prepare(
+            `INSERT INTO runs (
+               id, thread_id, idempotency_key, trace_id, title, mode, status, created_at, updated_at
+             ) VALUES ('run_keep', 'thread_main', 'k_keep', 'tr_keep', '保留任务', 'react', 'running', ?, ?)`,
+          ).run(nowIso, nowIso);
+          db.prepare(
+            `INSERT INTO run_steps (
+               id, run_id, step_index, name, capability, status, idempotency_key, started_at
+             ) VALUES ('stp_keep', 'run_keep', 1, '写文件', 'worker.write', 'running', 'k_step', ?)`,
+          ).run(nowIso);
+          db.prepare(
+            `INSERT INTO ${legacyHandoffTable} (
+               id, run_id, thread_id, goal, status, summary_md, content_hash, created_at, updated_at
+             ) VALUES ('hof_legacy', 'run_keep', 'thread_main', '旧目标', 'completed', '旧总结', 'h_legacy', ?, ?)`,
+          ).run(nowIso, nowIso);
+        });
+        const rowidBefore = (
+          db.prepare("SELECT rowid FROM runs WHERE id = 'run_keep'").get() as { rowid: number }
+        ).rowid;
+
+        for (const name of ['0020_run_recovery_state.sql', '0021_legacy_handoff_archive.sql']) {
+          writeFileSync(join(fullDir, name), readFileSync(join(sourceDir, name), 'utf8'), 'utf8');
+        }
+        const applied = runMigrations(db, fullDir);
+        expect(applied.map((m) => m.version)).toEqual(['0020', '0021']);
+
+        const rowidAfter = (
+          db.prepare("SELECT rowid FROM runs WHERE id = 'run_keep'").get() as { rowid: number }
+        ).rowid;
+        expect(rowidAfter).toBe(rowidBefore);
+        expect(
+          db.prepare("SELECT recovery_state_json, status FROM runs WHERE id = 'run_keep'").get(),
+        ).toEqual({ recovery_state_json: '{}', status: 'running' });
+        expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+        expect(
+          db.prepare("SELECT COUNT(*) AS cnt FROM run_steps WHERE run_id = 'run_keep'").get(),
+        ).toEqual({ cnt: 1 });
+        expect(
+          db.prepare("SELECT goal FROM legacy_run_handoffs_archive WHERE id = 'hof_legacy'").get(),
+        ).toEqual({ goal: '旧目标' });
+        expect(
+          db
+            .prepare(
+              `SELECT name FROM sqlite_master WHERE type = 'table' AND name = '${legacyHandoffTable}'`,
+            )
+            .get(),
+        ).toBeUndefined();
+        expect(db.prepare('SELECT stage FROM compat_cutover WHERE id = 1').get()).toEqual({
+          stage: 'N+1',
+        });
+        expect(
+          db.prepare("SELECT value FROM system_meta WHERE key = 'schema_version'").get(),
+        ).toEqual({ value: '0021' });
       } finally {
         db.close();
       }

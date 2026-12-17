@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  act,
   cleanup,
   createEvent,
   fireEvent,
@@ -2611,6 +2612,36 @@ describe('Ailora v9.0 Web App', () => {
     await waitFor(() => {
       expect(screen.getByText('昨夜案头归拢妥帖，只留一盏纸灯。')).toBeTruthy();
     });
+
+    // Phase 5 five-state progress chrome: WS-driven data-progress and human captions only.
+    const pushProgress = async (state: string, activeRunId: string | null) => {
+      const mux = muxRef.current as unknown as { handleWsFrame: (frame: unknown) => void };
+      await act(async () => {
+        mux.handleWsFrame({
+          kind: 'progress.state',
+          state,
+          updated_at: '2026-12-17T09:00:00.000Z',
+          active_run_id: activeRunId,
+        });
+      });
+    };
+    const trigger = () => document.querySelector('#topCompanionTrigger') as HTMLElement;
+    expect(trigger().getAttribute('data-progress')).toBe('idle');
+    await pushProgress('working', 'run_progress');
+    expect(trigger().getAttribute('data-progress')).toBe('working');
+    expect(document.querySelector('.top-companion-caption')?.textContent).toBe('正在静心处理');
+    await pushProgress('checking', 'run_progress');
+    expect(trigger().getAttribute('data-progress')).toBe('checking');
+    expect(document.querySelector('.top-companion-caption')?.textContent).toBe('正在核对结果');
+    await pushProgress('needs_attention', 'run_progress');
+    expect(trigger().getAttribute('data-progress')).toBe('needs_attention');
+    expect(document.querySelector('.top-companion-caption')?.textContent).toBe('需要你看一下');
+    expect(trigger().getAttribute('aria-label')).toContain('需要你看一下');
+    await pushProgress('awaiting_user', 'run_progress');
+    expect(trigger().getAttribute('data-progress')).toBe('awaiting_user');
+    expect(document.querySelector('.top-companion-caption')?.textContent).toBe('等你点个头');
+    await pushProgress('idle', null);
+    expect(trigger().getAttribute('data-progress')).toBe('idle');
 
     // 1. Bookmark Ribbon exposes a clean collapse button (收合) that folds the ribbon
     fireEvent.click(document.querySelector('#topCompanionTrigger')!);

@@ -1,0 +1,521 @@
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import {
+  AiloraError,
+  RECOVERABLE_RUN_STATUSES,
+  RunRecoveryStateSchema,
+  VerificationBriefSchema,
+  type RunRecoveryReason,
+  type RunRecoveryState,
+  type RunStatus,
+  type SpawnRunCommand,
+} from '@ailora/protocol';
+import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+import type { RunRow, RunStore } from './checkpointer.js';
+
+function parseJsonObject(raw: string | null | undefined): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+}
+
+function parseJsonArray(raw: string | null | undefined): unknown[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function parseRunRecoveryState(raw: string | null | undefined): RunRecoveryState {
+  const parsed = parseJsonObject(raw);
+  const result = RunRecoveryStateSchema.safeParse(parsed);
+  return result.success ? result.data : {};
+}
+
+function buildRecoveryState(
+  previousRaw: string | null | undefined,
+  patch: RunRecoveryState,
+): RunRecoveryState {
+  return { ...parseRunRecoveryState(previousRaw), ...patch };
+}
+
+export interface StartupRecoveryRunSummary {
+  readonly runId: string;
+  readonly previousStatus: RunStatus;
+  readonly reason: RunRecoveryReason;
+  readonly legacyProtocol: boolean;
+}
+
+export interface StartupRecoveryReport {
+  readonly interruptedRuns: number;
+  readonly legacyRuns: number;
+  readonly interruptedSteps: number;
+  readonly failedStreams: number;
+  readonly closedBrowserSessions: number;
+  readonly runs: readonly StartupRecoveryRunSummary[];
+}
+
+/**
+ * ADR-0041 / Phase 5 startup recovery:
+ * Immediately sweeps every unfinished Run to `interrupted` (state, artifacts and handoffs are
+ * preserved read-only; legacy-protocol runs are classified explicitly), marks in-flight steps
+ * interrupted, fails orphaned streaming rows, closes non-closed browser sessions, and never
+ * auto-resumes or calls a model. Idempotent: a second call is a no-op for runs already
+ * `interrupted`.
+ */
+export function runStartupRecovery(input: {
+  readonly db: DatabaseSync;
+  readonly nowIso?: string | undefined;
+}): StartupRecoveryReport {
+  const nowIso = input.nowIso ?? new Date().toISOString();
+  return withImmediateTx(input.db, () => {
+    const rows = input.db
+      .prepare(
+        `SELECT id, status, route_mapping_version, route_rule_id, recovery_state_json
+         FROM runs
+         WHERE status IN ('queued', 'running', 'awaiting_approval', 'paused')
+         ORDER BY created_at ASC, rowid ASC`,
+      )
+      .all() as Array<{
+      id: string;
+      status: RunStatus;
+      route_mapping_version: string | null;
+      route_rule_id: string | null;
+      recovery_state_json: string | null;
+    }>;
+
+    const summaries: StartupRecoveryRunSummary[] = [];
+    const interruptedIds: string[] = [];
+    for (const row of rows) {
+      if (!RECOVERABLE_RUN_STATUSES.has(row.status)) continue;
+      const legacyProtocol =
+        !row.route_mapping_version || row.route_mapping_version.trim().length === 0;
+      const reason: RunRecoveryReason = legacyProtocol ? 'legacy_upgrade' : 'startup_restart';
+      const recoveryState = buildRecoveryState(row.recovery_state_json, {
+        previous_status: row.status,
+        reason,
+        legacy_protocol: legacyProtocol,
+        interrupted_at: nowIso,
+      });
+      const updated = input.db
+        .prepare(
+          `UPDATE runs
+           SET status = 'interrupted', lease_owner = NULL, lease_expires_at = NULL,
+               completed_at = NULL, updated_at = ?, recovery_state_json = ?
+           WHERE id = ? AND status = ?`,
+        )
+        .run(nowIso, JSON.stringify(recoveryState), row.id, row.status);
+      if (updated.changes === 0) continue;
+
+      interruptedIds.push(row.id);
+      summaries.push({
+        runId: row.id,
+        previousStatus: row.status,
+        reason,
+        legacyProtocol,
+      });
+
+      appendEventLog(input.db, {
+        eventType: 'run.updated',
+        entityType: 'run',
+        entityId: row.id,
+        payload: {
+          run_id: row.id,
+          status: 'interrupted',
+          previous_status: row.status,
+          reason,
+          legacy_protocol: legacyProtocol,
+        },
+        createdAt: nowIso,
+      });
+      appendAuditLog(input.db, {
+        actor: 'system:recovery',
+        plane: 'orchestrator',
+        action: 'run.interrupted',
+        targetRef: row.id,
+        metadata: {
+          previous_status: row.status,
+          reason,
+          legacy_protocol: legacyProtocol,
+        },
+        timestamp: nowIso,
+      });
+    }
+
+    let interruptedSteps = 0;
+    for (const runId of interruptedIds) {
+      const changed = input.db
+        .prepare(
+          `UPDATE run_steps
+           SET status = 'interrupted', finished_at = ?, error_code = COALESCE(error_code, 'ERR_RUN_INTERRUPTED')
+           WHERE run_id = ? AND status = 'running'`,
+        )
+        .run(nowIso, runId);
+      interruptedSteps += Number(changed.changes ?? 0);
+    }
+
+    const failedStreams = Number(
+      input.db
+        .prepare(
+          `UPDATE active_streams
+           SET status = 'failed', error_code = COALESCE(error_code, 'ERR_SERVER_RESTART'), updated_at = ?
+           WHERE status = 'streaming'`,
+        )
+        .run(nowIso).changes ?? 0,
+    );
+
+    const closedBrowserSessions = Number(
+      input.db
+        .prepare(
+          `UPDATE browser_sessions
+           SET state = 'closed', pause_reason = NULL, ended_at = ?, end_reason = 'restart', updated_at = ?
+           WHERE state != 'closed'`,
+        )
+        .run(nowIso, nowIso).changes ?? 0,
+    );
+
+    return {
+      interruptedRuns: summaries.length,
+      legacyRuns: summaries.filter((summary) => summary.legacyProtocol).length,
+      interruptedSteps,
+      failedStreams,
+      closedBrowserSessions,
+      runs: summaries,
+    };
+  });
+}
+
+function collectInterruptedDescendantIds(db: DatabaseSync, parentRunId: string): string[] {
+  const rows = db
+    .prepare(
+      `WITH RECURSIVE run_tree(id) AS (
+         SELECT id FROM runs WHERE parent_run_id = ?
+         UNION ALL
+         SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
+       )
+       SELECT r.id FROM runs r JOIN run_tree t ON r.id = t.id
+       WHERE r.status = 'interrupted'
+       ORDER BY r.created_at ASC, r.rowid ASC`,
+    )
+    .all(parentRunId) as Array<{ id: string }>;
+  return rows.map((row) => row.id);
+}
+
+function enqueueResumeSteerIfNeeded(input: {
+  readonly db: DatabaseSync;
+  readonly runId: string;
+  readonly threadId: string;
+  readonly instruction: string;
+  readonly nowIso: string;
+}): void {
+  const instruction = input.instruction.trim();
+  if (!instruction) return;
+  withImmediateTx(input.db, () => {
+    input.db
+      .prepare(
+        `INSERT INTO router_signals (
+           id, lane, source_layer, signal_type, thread_id, run_id, dedup_key,
+           payload_json, status, attempts, available_at, created_at, updated_at
+         ) VALUES (?, 'urgent', 'chat', 'worker.steer', ?, ?, NULL, ?, 'pending', 0, ?, ?, ?)`,
+      )
+      .run(
+        `sig_${randomUUID().slice(0, 12)}`,
+        input.threadId,
+        input.runId,
+        JSON.stringify({
+          run_id: input.runId,
+          action: 'steer',
+          instruction,
+          via: 'recovery_resume',
+        }),
+        input.nowIso,
+        input.nowIso,
+        input.nowIso,
+      );
+  });
+}
+
+/**
+ * Resumes an `interrupted` Run in place: preserves the existing state/artifacts/handoffs,
+ * merges recovery metadata (`resumed_at`, optional `resume_instruction`), writes a resume
+ * checkpoint, queues an optional steer signal, and cascades the same resume to interrupted
+ * descendants so a coordinator tree does not leave orphaned children behind.
+ */
+export function resumeInterruptedRun(input: {
+  readonly db: DatabaseSync;
+  readonly store: RunStore;
+  readonly runId: string;
+  readonly instruction?: string | undefined;
+  readonly nowIso?: string | undefined;
+}): RunRow {
+  const nowIso = input.nowIso ?? new Date().toISOString();
+  const run = input.store.requireRun(input.runId);
+  if (run.status !== 'interrupted') {
+    throw new AiloraError(
+      'ERR_CONFLICT',
+      `Run "${run.id}" is ${run.status} and cannot be resumed from interruption`,
+    );
+  }
+  const instruction = input.instruction?.trim();
+  const recoveryState = buildRecoveryState(run.recovery_state_json, {
+    resumed_at: nowIso,
+    ...(instruction ? { resume_instruction: instruction.slice(0, 4000) } : {}),
+  });
+  const leaseExpiresAt = new Date(Date.parse(nowIso) + 120_000).toISOString();
+  const resumed = input.store.transitionRun(run.id, 'running', {
+    reason: 'user_resumed_interrupted',
+    leaseOwner: 'resume_pending',
+    leaseExpiresAt,
+    recoveryState: { ...recoveryState },
+    checkpointState: {
+      resumed_from_interrupted: true,
+      ...(instruction ? { resume_instruction: instruction.slice(0, 4000) } : {}),
+    },
+    nextStep: 'resume_worker',
+    nowIso,
+  });
+  enqueueResumeSteerIfNeeded({
+    db: input.db,
+    runId: run.id,
+    threadId: run.thread_id,
+    instruction: instruction ?? '',
+    nowIso,
+  });
+  for (const childId of collectInterruptedDescendantIds(input.db, run.id)) {
+    const child = input.store.getRunById(childId);
+    if (!child || child.status !== 'interrupted') continue;
+    try {
+      input.store.transitionRun(child.id, 'running', {
+        reason: 'parent_resumed_interrupted',
+        leaseOwner: 'resume_pending',
+        leaseExpiresAt,
+        recoveryState: buildRecoveryState(child.recovery_state_json, { resumed_at: nowIso }),
+        checkpointState: { resumed_from_interrupted: true },
+        nextStep: 'resume_worker',
+        nowIso,
+      });
+    } catch {
+      // A concurrent state change on a descendant must not block the root resume.
+    }
+  }
+  return resumed;
+}
+
+export interface RedoInterruptedRunResult {
+  readonly newRun: RunRow;
+  readonly sourceRun: RunRow;
+}
+
+/**
+ * Redoes an interrupted Run as a brand-new protocol Run (new id, new workspace, fresh
+ * checkpoints) reusing the original intent/acceptance criteria/input refs/session key and
+ * non-ephemeral task metadata. The source Run is preserved read-only and transitioned to
+ * `cancelled` with `redone_as_run_id` lineage recorded.
+ */
+export function redoInterruptedRun(input: {
+  readonly db: DatabaseSync;
+  readonly store: RunStore;
+  readonly runId: string;
+  readonly instruction?: string | undefined;
+  readonly traceId?: string | undefined;
+  readonly nowIso?: string | undefined;
+}): RedoInterruptedRunResult {
+  const nowIso = input.nowIso ?? new Date().toISOString();
+  const source = input.store.requireRun(input.runId);
+  if (source.status !== 'interrupted') {
+    throw new AiloraError(
+      'ERR_CONFLICT',
+      `Run "${source.id}" is ${source.status} and cannot be redone`,
+    );
+  }
+
+  const initialCheckpointRow = input.db
+    .prepare(
+      `SELECT state_json FROM run_checkpoints
+       WHERE run_id = ? ORDER BY rowid ASC LIMIT 1`,
+    )
+    .get(source.id) as { state_json: string } | undefined;
+  const initialCheckpoint = parseJsonObject(initialCheckpointRow?.state_json);
+  const taskMetaRow = input.db
+    .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+    .get(source.id) as { value_json: string } | undefined;
+  const sourceTaskMeta = parseJsonObject(taskMetaRow?.value_json);
+
+  const baseIntent =
+    (typeof initialCheckpoint['intent'] === 'string' && initialCheckpoint['intent'].trim()) ||
+    (typeof sourceTaskMeta['intent'] === 'string' && sourceTaskMeta['intent'].trim()) ||
+    source.title;
+  const instruction = input.instruction?.trim();
+  const intent = instruction
+    ? `${baseIntent}\n\n补充要求：\n${instruction.slice(0, 2000)}`
+    : baseIntent;
+
+  const checkpointCriteria = Array.isArray(initialCheckpoint['acceptance_criteria'])
+    ? (initialCheckpoint['acceptance_criteria'] as unknown[])
+        .map((entry) => String(entry))
+        .filter((entry) => entry.trim().length > 0)
+    : [];
+  const rowCriteria = parseJsonArray(source.acceptance_criteria_json)
+    .map((entry) => String(entry))
+    .filter((entry) => entry.trim().length > 0);
+  const acceptanceCriteria = (
+    checkpointCriteria.length > 0 ? checkpointCriteria : rowCriteria
+  ).slice(0, 24);
+
+  const checkpointInputRefs = Array.isArray(initialCheckpoint['input_refs'])
+    ? (initialCheckpoint['input_refs'] as unknown[]).map((entry) => String(entry))
+    : Array.isArray(sourceTaskMeta['input_refs'])
+      ? (sourceTaskMeta['input_refs'] as unknown[]).map((entry) => String(entry))
+      : [];
+
+  const sessionKey =
+    (typeof initialCheckpoint['session_key'] === 'string' &&
+      initialCheckpoint['session_key'].trim()) ||
+    `ailora:web:${source.thread_id}`;
+
+  const credentialScope = parseJsonArray(source.credential_scope_json).filter(
+    (entry): entry is string => typeof entry === 'string' && /^cred:\/\/[a-z0-9._-]+$/.test(entry),
+  );
+
+  const agentRole =
+    source.agent_role === 'coordinator' || source.agent_role === 'verifier'
+      ? source.agent_role
+      : 'worker';
+  const workerRole =
+    source.worker_role === 'lead' ||
+    source.worker_role === 'subagent' ||
+    source.worker_role === 'scheduled' ||
+    source.worker_role === 'sop'
+      ? source.worker_role
+      : undefined;
+
+  const verificationBriefRaw = parseJsonObject(source.verification_brief_json);
+  const briefCandidate = VerificationBriefSchema.safeParse(verificationBriefRaw);
+  const verificationBrief = briefCandidate.success ? briefCandidate.data : undefined;
+
+  const rawCommand: SpawnRunCommand = {
+    schema_version: '1.0',
+    idempotency_key: `redo:${source.id}:${randomUUID()}`,
+    trace_id: input.traceId ?? source.trace_id,
+    thread_id: source.thread_id,
+    session_key: sessionKey,
+    title: source.title,
+    intent,
+    acceptance_criteria: acceptanceCriteria,
+    mode: source.mode === 'sop' && source.sop_id ? 'sop' : 'react',
+    ...(source.mode === 'sop' && source.sop_id ? { sop_id: source.sop_id } : {}),
+    credential_scope: credentialScope,
+    constraints: {
+      max_rounds: source.max_rounds,
+      max_cost_usd: source.max_cost_usd,
+      timeout_ms: source.timeout_ms,
+      durability: source.durability,
+    },
+    input_refs: checkpointInputRefs,
+    ...(source.worker_label ? { worker_label: source.worker_label } : {}),
+    ...(workerRole ? { worker_role: workerRole } : {}),
+    agent_role: agentRole,
+    ...(source.parent_run_id ? { parent_run_id: source.parent_run_id } : {}),
+    ...(verificationBrief ? { verification_brief: verificationBrief } : {}),
+  };
+
+  const spawned = input.store.spawnRun(rawCommand, nowIso);
+  const newRun = spawned.run;
+  const recoveryState = buildRecoveryState(newRun.recovery_state_json, {
+    redo_of_run_id: source.id,
+    reason: 'redo_requested',
+  });
+
+  withImmediateTx(input.db, () => {
+    const nextTaskMeta: Record<string, unknown> = {
+      ...sourceTaskMeta,
+      intent,
+      input_refs: checkpointInputRefs,
+    };
+    if (
+      sourceTaskMeta['delegate'] &&
+      typeof sourceTaskMeta['delegate'] === 'object' &&
+      !Array.isArray(sourceTaskMeta['delegate'])
+    ) {
+      nextTaskMeta['delegate'] = {
+        ...(sourceTaskMeta['delegate'] as Record<string, unknown>),
+        goal: intent,
+      };
+    }
+    input.db
+      .prepare(
+        `INSERT INTO run_context (run_id, key, value_json, updated_at)
+         VALUES (?, 'task_meta', ?, ?)
+         ON CONFLICT(run_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      )
+      .run(newRun.id, JSON.stringify(nextTaskMeta), nowIso);
+
+    const skillRow = input.db
+      .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'active_skill_slug'")
+      .get(source.id) as { value_json: string } | undefined;
+    if (skillRow) {
+      input.db
+        .prepare(
+          `INSERT INTO run_context (run_id, key, value_json, updated_at)
+           VALUES (?, 'active_skill_slug', ?, ?)
+           ON CONFLICT(run_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+        )
+        .run(newRun.id, skillRow.value_json, nowIso);
+    }
+
+    input.db
+      .prepare('UPDATE runs SET recovery_state_json = ?, updated_at = ? WHERE id = ?')
+      .run(JSON.stringify(recoveryState), nowIso, newRun.id);
+
+    appendAuditLog(input.db, {
+      actor: 'system:recovery',
+      plane: 'orchestrator',
+      action: 'run.redo_requested',
+      targetRef: newRun.id,
+      metadata: {
+        source_run_id: source.id,
+        instruction: instruction ? instruction.slice(0, 500) : null,
+      },
+      timestamp: nowIso,
+    });
+  });
+
+  const sourceRecoveryState = buildRecoveryState(source.recovery_state_json, {
+    reason: 'redo_requested',
+    redone_as_run_id: newRun.id,
+  });
+  const cancelledSource = input.store.transitionRun(source.id, 'cancelled', {
+    reason: 'redo_requested',
+    recoveryState: { ...sourceRecoveryState },
+    nowIso,
+  });
+  for (const childId of collectInterruptedDescendantIds(input.db, source.id)) {
+    const child = input.store.getRunById(childId);
+    if (!child || child.status !== 'interrupted') continue;
+    try {
+      input.store.transitionRun(child.id, 'cancelled', {
+        reason: 'parent_redo_requested',
+        recoveryState: buildRecoveryState(child.recovery_state_json, {
+          reason: 'redo_requested',
+          redone_as_run_id: newRun.id,
+        }),
+        nowIso,
+      });
+    } catch {
+      // Best-effort descendant cleanup; the root cancellation already supersedes the subtree.
+    }
+  }
+
+  return {
+    newRun: input.store.requireRun(newRun.id),
+    sourceRun: cancelledSource,
+  };
+}

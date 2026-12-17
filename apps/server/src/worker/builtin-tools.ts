@@ -4098,6 +4098,9 @@ ${intent}`,
           );
           return { ok: false, error_code: code, error: message };
         }
+        if (agent_role === 'verifier') {
+          ctx.onProgress?.('checking', 'verifier_dispatched');
+        }
         endStep(
           sid,
           `已启动子智能体处理：${title}`,
@@ -4175,6 +4178,7 @@ ${intent}`,
             ...(run_id ? { runIds: [run_id] } : {}),
             timeoutMs: timeout_ms,
           });
+          if (!res.pending) ctx.onProgress?.('working', 'child_wait_finished');
           return { ok: true, pending: res.pending, children: res.children };
         }
         const deadline = Date.now() + timeout_ms;
@@ -4209,6 +4213,7 @@ ${intent}`,
           // Verifier children are hidden from the list but still gate pending.
           const pending = rows.some((c) => !terminal.has(c.status));
           if (!pending || Date.now() >= deadline || ctx.abortSignal.aborted) {
+            if (!pending) ctx.onProgress?.('working', 'child_wait_finished');
             return { ok: true, pending, children };
           }
           await new Promise((resolve) => setTimeout(resolve, 250));

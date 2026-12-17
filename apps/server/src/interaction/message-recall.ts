@@ -1,6 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { safeJsonParse } from '@ailora/protocol';
-import { projectMessageTextForRole } from './message-projection.js';
 import { formatMessageLocalTime } from './message-time.js';
 
 export interface RecallMessagesInput {
@@ -32,13 +31,9 @@ interface MessageRow {
   readonly created_at: string;
 }
 
-function extractText(contentJson: string, role: string): string {
-  const parsed = safeJsonParse<{ text?: string; preserve_replacement_char?: boolean }>(contentJson);
-  return projectMessageTextForRole(role, parsed.text ?? '', {
-    allowReplacementChar: parsed.preserve_replacement_char === true,
-  })
-    .replace(/\s+/g, ' ')
-    .trim();
+function extractText(contentJson: string): string {
+  const parsed = safeJsonParse<{ text?: string }>(contentJson);
+  return (parsed.text ?? '').replace(/\s+/g, ' ').trim();
 }
 
 function escapeLike(value: string): string {
@@ -154,7 +149,7 @@ export function recallMessages(input: RecallMessagesInput): RecalledMessage[] {
     if (seen.has(row.id)) continue;
     seen.add(row.id);
     if (row.role !== 'user' && row.role !== 'ailora') continue;
-    const text = extractText(row.content_json, row.role);
+    const text = extractText(row.content_json);
     if (!text) continue;
     results.push({
       id: row.id,

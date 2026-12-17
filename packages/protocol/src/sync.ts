@@ -40,6 +40,20 @@ export const PresenceStateSchema = z.enum([
 
 export type PresenceState = z.infer<typeof PresenceStateSchema>;
 
+/**
+ * Five runtime-driven progress states (ADR-0043): system chrome only, never subagent copy.
+ * Distinct from the seven visual presence states; the web maps them onto companion/panel visuals.
+ */
+export const ProgressStateSchema = z.enum([
+  'working',
+  'checking',
+  'awaiting_user',
+  'needs_attention',
+  'idle',
+]);
+
+export type ProgressState = z.infer<typeof ProgressStateSchema>;
+
 export const EventTypeSchema = z.enum([
   'message.created',
   'card.updated',
@@ -115,6 +129,14 @@ export const WsServerFrameSchema = z.discriminatedUnion('kind', [
       kind: z.literal('presence.state'),
       state: PresenceStateSchema,
       updated_at: z.string().datetime({ offset: true }),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('progress.state'),
+      state: ProgressStateSchema,
+      updated_at: z.string().datetime({ offset: true }),
+      active_run_id: z.string().min(1).nullable().optional(),
     })
     .strict(),
   z

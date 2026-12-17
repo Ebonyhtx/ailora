@@ -471,10 +471,10 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
       expect(store.requireRun(runIds[2]!).status).toBe('queued');
 
       // Completion delivery is owned by the unified Handoff → Gate exit; the pool must
-      // not leave a second, permanently pending `attention.run_completed` signal behind.
+      // not leave a second, permanently pending completion signal behind.
       const attSignalCount = db
         .prepare(
-          "SELECT COUNT(*) AS cnt FROM router_signals WHERE run_id = ? AND signal_type = 'attention.run_completed'",
+          "SELECT COUNT(*) AS cnt FROM router_signals WHERE run_id = ? AND signal_type LIKE 'attention.%'",
         )
         .get(runIds[0]!) as { cnt: number };
       expect(attSignalCount.cnt).toBe(0);

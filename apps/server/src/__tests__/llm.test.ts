@@ -1950,8 +1950,10 @@ describe('apps/server OpenAI-compatible raw tool-call cache prefix', () => {
     const tv = createTempVault();
     try {
       runMigrations(db);
-      const bigHtml = `<!DOCTYPE html>${'x'.repeat(9000)}`;
+      const mediumScript = `export const ledger = ${JSON.stringify('y'.repeat(9000))};`;
+      const bigHtml = `<!DOCTYPE html>${'x'.repeat(18000)}`;
       const rawPlan = '{ "steps" : [ { "id" : "s1", "title" : "构建" } ] }';
+      const rawMediumWrite = `{ "path" : "ledger.mjs", "content" : ${JSON.stringify(mediumScript)} }`;
       const rawWrite = `{ "path" : "apps/app/index.html", "content" : ${JSON.stringify(bigHtml)} }`;
       const model = new MockLanguageModelV4({
         provider: 'ailoraCompatible',
@@ -1961,6 +1963,12 @@ describe('apps/server OpenAI-compatible raw tool-call cache prefix', () => {
             content: [
               { type: 'reasoning', text: 'thinking about plan and write' },
               { type: 'tool-call', toolCallId: 'call_plan', toolName: 'plan', input: rawPlan },
+              {
+                type: 'tool-call',
+                toolCallId: 'call_medium',
+                toolName: 'write',
+                input: rawMediumWrite,
+              },
               { type: 'tool-call', toolCallId: 'call_write', toolName: 'write', input: rawWrite },
             ],
             finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
@@ -2028,25 +2036,36 @@ describe('apps/server OpenAI-compatible raw tool-call cache prefix', () => {
       const assistant = secondPrompt.find((message) => message.role === 'assistant');
       expect(assistant).toBeTruthy();
       const toolParts = assistant?.content.filter((part) => part.type === 'tool-call') ?? [];
-      expect(toolParts).toHaveLength(2);
+      expect(toolParts).toHaveLength(3);
       const planPart = toolParts[0] as unknown as {
         input?: unknown;
         providerOptions?: Record<string, unknown>;
       };
-      const writePart = toolParts[1] as unknown as {
+      const mediumPart = toolParts[1] as unknown as {
+        input?: unknown;
+        providerOptions?: Record<string, unknown>;
+      };
+      const writePart = toolParts[2] as unknown as {
         input?: { path?: string; content?: string };
         providerOptions?: Record<string, unknown>;
       };
-      // Prior assistant reasoning stays intact so provider prefix-cache matching continues to
-      // align with the generated reasoning/tool-call sequence.
-      expect(assistant?.content.some((part) => part.type === 'reasoning')).toBe(true);
+      // Historical reasoning is dropped for OpenAI-compatible replay so the next prompt's
+      // cacheable prefix is the user/tool context instead of an uncached generated CoT tail.
+      expect(assistant?.content.some((part) => part.type === 'reasoning')).toBe(false);
       // Small tool calls keep the byte-identical raw arguments for KV-cache prefix reuse.
       expect(planPart.input).toBe(rawPlan);
-      // Huge generated payloads are replaced by a compact deterministic placeholder and the
-      // raw replay marker is dropped so the uncached suffix stays tiny.
+      // Normal ~9KB source writes stay byte-identical too: compacting them would break the KV
+      // prefix and bait the model into re-reading the file it just wrote.
+      expect(mediumPart.input).toBe(rawMediumWrite);
+      expect(
+        (mediumPart.providerOptions?.['ailoraRawToolInput'] as { raw?: string } | undefined)?.raw,
+      ).toBe(rawMediumWrite);
+      // Truly huge generated payloads are replaced by a compact deterministic placeholder and
+      // the raw replay marker is dropped so the uncached suffix stays tiny.
       expect(writePart.input?.path).toBe('apps/app/index.html');
       expect(writePart.input?.content).toContain('[omitted');
       expect(writePart.input?.content ?? '').not.toContain('x'.repeat(5000));
+      expect(writePart.input?.content ?? '').not.toContain('use read or the workspace tools');
       expect(writePart.providerOptions?.['ailoraRawToolInput']).toBeUndefined();
     } finally {
       tv.cleanup();

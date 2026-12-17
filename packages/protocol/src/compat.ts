@@ -9,4 +9,4 @@ export const COMPAT_RELEASE_SCHEMA = 'ailora.compat-release.v1' as const;
 export const COMPAT_RELEASE_STAGES = ['N', 'N+1'] as const;
 export type CompatReleaseStage = (typeof COMPAT_RELEASE_STAGES)[number];
 
-export const COMPAT_RELEASE_STAGE: CompatReleaseStage = 'N';
+export const COMPAT_RELEASE_STAGE: CompatReleaseStage = 'N+1';

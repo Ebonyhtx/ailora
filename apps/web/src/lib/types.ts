@@ -385,11 +385,13 @@ export interface RunRecord {
     | 'queued'
     | 'running'
     | 'awaiting_approval'
+    | 'interrupted'
     | 'paused'
     | 'completed'
     | 'failed'
     | 'cancelled'
     | 'escalated';
+  readonly recovery_state?: Record<string, unknown> | undefined;
   readonly current_round: number;
   readonly max_rounds: number;
   readonly created_at: string;

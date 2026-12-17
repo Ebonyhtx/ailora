@@ -9,6 +9,7 @@ export const RunStatusSchema = z.enum([
   'queued',
   'running',
   'awaiting_approval',
+  'interrupted',
   'completed',
   'failed',
   'escalated',
@@ -24,12 +25,56 @@ export const TERMINAL_RUN_STATUSES: ReadonlySet<RunStatus> = new Set([
   'cancelled',
 ]);
 
+/** Statuses that may be swept by startup recovery (`runStartupRecovery`). */
+export const RECOVERABLE_RUN_STATUSES: ReadonlySet<RunStatus> = new Set([
+  'queued',
+  'running',
+  'awaiting_approval',
+  'paused',
+]);
+
+export const RunRecoveryReasonSchema = z.enum([
+  'startup_restart',
+  'legacy_upgrade',
+  'redo_requested',
+]);
+
+export type RunRecoveryReason = z.infer<typeof RunRecoveryReasonSchema>;
+
+/**
+ * Persisted in `runs.recovery_state_json`; runtime-only and never written by a model.
+ * `previous_status` records the pre-interruption state so the UI can explain what stopped.
+ */
+export const RunRecoveryStateSchema = z
+  .object({
+    previous_status: RunStatusSchema.optional(),
+    reason: RunRecoveryReasonSchema.optional(),
+    legacy_protocol: z.boolean().optional(),
+    interrupted_at: z.string().datetime({ offset: true }).optional(),
+    resumed_at: z.string().datetime({ offset: true }).optional(),
+    resume_instruction: z.string().max(4000).optional(),
+    redo_of_run_id: z.string().min(1).max(80).optional(),
+    redone_as_run_id: z.string().min(1).max(80).optional(),
+  })
+  .strict();
+
+export type RunRecoveryState = z.infer<typeof RunRecoveryStateSchema>;
+
 export const ALLOWED_RUN_TRANSITIONS: Readonly<Record<RunStatus, readonly RunStatus[]>> = {
-  queued: ['running', 'cancelled', 'paused'],
-  running: ['awaiting_approval', 'completed', 'failed', 'escalated', 'cancelled', 'paused'],
-  awaiting_approval: ['running', 'cancelled', 'escalated'],
+  queued: ['running', 'cancelled', 'paused', 'interrupted'],
+  running: [
+    'awaiting_approval',
+    'completed',
+    'failed',
+    'escalated',
+    'cancelled',
+    'paused',
+    'interrupted',
+  ],
+  awaiting_approval: ['running', 'cancelled', 'escalated', 'interrupted'],
+  interrupted: ['running', 'cancelled'],
   failed: ['running', 'escalated', 'cancelled'],
-  paused: ['running', 'cancelled'],
+  paused: ['running', 'cancelled', 'interrupted'],
   completed: [],
   escalated: [],
   cancelled: [],

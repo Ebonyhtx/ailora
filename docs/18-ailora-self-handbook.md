@@ -1,6 +1,6 @@
 # Ailora Self-Handbook Architecture
 
-> Public documentation for the versioned operating handbook and generated self-manifest loaded into Ailora's Agent Core prompt. Kernel source: `apps/server/src/interaction/self-handbook.ts` (`AILORA_HANDBOOK_VERSION`; current version `1.3.0`).
+> Public documentation for the versioned operating handbook and generated self-manifest loaded into Ailora's Agent Core prompt. Kernel source: `apps/server/src/interaction/self-handbook.ts` (`AILORA_HANDBOOK_VERSION`; current version `1.4.0`).
 
 ## Purpose
 
@@ -34,7 +34,7 @@ The handbook follows patterns proven across widely used open-source agent runtim
 3. **Presentation contract** — one generic `present_media` tool with `blocks[]`, `library_item_ids[]`, `asset_ids[]`, `asset_paths[]`; seven avatar states + preset `working` enter/loop/exit clips; no fabricated URLs; no separate avatar-only tool.
 4. **Task handoff contract** — self-contained briefs, acceptance criteria as worker checks, no invented numeric length gates, steer instead of duplicate runs, structured verification brief fields (`artifact_kind`/`artifact_kinds`/`check_criteria`/`external_commitment`/`route_flags`), `delegate_worker.project_apps[]` 1:N fan-out for multi-app projects (one durable Task, workspace, verification and delivery card per app; partial failures reported honestly), honest start-vs-finished language. Worker contract summary: strict workspace confinement + explicit `read_library`, runtime-authorized `read_skill`/`save_skill`, unified `git`/approval-gated GitHub connector (`create_branch`/`create_pull_request`/`push_files`)/workspace snapshots, own-workspace reversible sandbox work (file edits, `shell`/jobs/package/test/build/acceptance checks inside `tasks/<run-id>/`) allowed by default with no approval card (HMAC-signed sandbox tokens still verified by `sandbox-broker`), managed-browser HTML verification (`BrowserBroker.verifyHtml`; static floor with `smokeTestedInBrowser: false` when the browser sidecar is unavailable, real browser errors still fail), child-task lifecycle tools and `finish.publish_boards[]`.
 5. **Memory, preferences & identity** — conversation-native rename and tidying; `propose_personality_edit` for identity docs; deletion ≠ memory loss.
-6. **Recovery & escalation matrix** — unknown asset/tool, approval pending, web fetch disabled, no model configured, sandbox/shell unavailable, stale read hash, acceptance failure, browser-verification unavailable (static floor) / real-error fail-closed, skill scope denied, partial multi-app delivery, failed/cancelled tasks, browser takeover/429/payment, provider errors, duplicate-delivery prevention.
+6. **Recovery & escalation matrix** — unknown asset/tool, approval pending, web fetch disabled, no model configured, sandbox/shell unavailable, stale read hash, acceptance failure, browser-verification unavailable (static floor) / real-error fail-closed, skill scope denied, partial multi-app delivery, failed/cancelled tasks, interrupted tasks after restart/legacy upgrade (`resume` preserving state/artifacts/handoffs vs `redo` fresh Task), browser takeover/429/payment, provider errors, duplicate-delivery prevention.
 7. **Conduct & maintenance** — no backend jargon, no timestamps in replies, untrusted external data, versioning/eval gates.
 
 ## Generated self-manifest

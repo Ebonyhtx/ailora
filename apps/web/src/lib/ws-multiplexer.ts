@@ -3,6 +3,7 @@ import {
   WsServerFrameSchema,
   type EventLogEntry,
   type PresenceState,
+  type ProgressState,
   type WsServerFrame,
 } from '@ailora/protocol';
 
@@ -12,6 +13,7 @@ export interface WsMuxCallbacks {
   onStatus(status: WsConnectionStatus): void;
   onEvent(event: EventLogEntry): void;
   onPresence(state: PresenceState): void;
+  onProgress?(state: ProgressState): void;
   onStreamUpdate(stream: StreamSnapshot): void;
   onCursorExpired(): void;
   onAuthRequired(): void;
@@ -173,6 +175,11 @@ export class AiloraWsMultiplexer {
 
     if (frame.kind === 'presence.state') {
       this.callbacks.onPresence(frame.state);
+      return;
+    }
+
+    if (frame.kind === 'progress.state') {
+      this.callbacks.onProgress?.(frame.state);
       return;
     }
 

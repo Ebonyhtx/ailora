@@ -10,6 +10,7 @@ import {
   SopSpecSchema,
   WORKER_HEARTBEAT_INTERVAL_MS,
   type BrowserToolBridge,
+  type ProgressState,
   type SubagentRole,
   type SopSpec,
   type WorkerAdapterKind,
@@ -51,6 +52,7 @@ import {
 } from './acceptance-pipeline.js';
 import { normalizeRunAgentRole } from './agent-roles.js';
 import { ConcurrentRunPool } from './pool.js';
+import type { RuntimeProgressCallback } from './progress-events.js';
 import { RouterSignalBus } from './signal-bus.js';
 import { SopDagRunner } from './sop-runner.js';
 
@@ -235,6 +237,8 @@ export interface BuiltInRunWorkerOptions {
   /** Main-owned presentation exit for runtime approval slips (never emitted by worker code). */
   readonly onApprovalPresentation?:
     ((input: Parameters<WorkerDeskBridge['emitApprovalCard']>[0]) => void) | undefined;
+  /** Runtime-driven five-state progress events (ADR-0041 §10; fixed state keys only). */
+  readonly onProgress?: RuntimeProgressCallback | undefined;
 }
 
 export function createSqliteFallbackDeskBridge(
@@ -286,15 +290,6 @@ export function createSqliteFallbackDeskBridge(
              ORDER BY updated_at DESC LIMIT 1`,
           )
           .get(input.runId, deliverableKey) as ExistingBoardRow | undefined;
-        if (!existing && deliverableKey === 'app') {
-          existing = db
-            .prepare(
-              `SELECT id, slug, title, entry_library_item_id, config_json, source_run_id, deliverable_key FROM boards
-               WHERE deleted_at IS NULL AND json_extract(config_json, '$.source_run_id') = ?
-               ORDER BY updated_at DESC LIMIT 1`,
-            )
-            .get(input.runId) as ExistingBoardRow | undefined;
-        }
       }
 
       const boardId = existing?.id ?? input.boardId ?? `brd_${randomUUID().slice(0, 12)}`;
@@ -303,22 +298,15 @@ export function createSqliteFallbackDeskBridge(
       const storagePath = `library/${boardId}.html`;
 
       let preservedState: Record<string, unknown> = {};
-      let preservedSourceRunId: string | null = null;
       if (existing) {
         try {
-          const parsedCfg = JSON.parse(existing.config_json) as {
-            state?: unknown;
-            source_run_id?: unknown;
-          };
+          const parsedCfg = JSON.parse(existing.config_json) as { state?: unknown };
           if (
             parsedCfg.state &&
             typeof parsedCfg.state === 'object' &&
             !Array.isArray(parsedCfg.state)
           ) {
             preservedState = parsedCfg.state as Record<string, unknown>;
-          }
-          if (typeof parsedCfg.source_run_id === 'string' && parsedCfg.source_run_id) {
-            preservedSourceRunId = parsedCfg.source_run_id;
           }
         } catch {
           preservedState = {};
@@ -342,7 +330,7 @@ export function createSqliteFallbackDeskBridge(
       writeFileSync(safeFile.absPath, input.html, 'utf8');
 
       let libId = existing?.entry_library_item_id ?? `lib_${randomUUID()}`;
-      const resolvedSourceRunId = input.runId ?? existing?.source_run_id ?? preservedSourceRunId;
+      const resolvedSourceRunId = input.runId ?? existing?.source_run_id;
       const resolvedDeliverableKey = existing?.deliverable_key || deliverableKey;
       const nextConfigJson = JSON.stringify({
         html: input.html,
@@ -704,6 +692,24 @@ export class BuiltInRunWorker {
     return this.signalBus;
   }
 
+  private emitRunProgress(
+    run: Pick<RunRow, 'id' | 'thread_id' | 'agent_role' | 'parent_run_id'>,
+    state: ProgressState,
+    reason: string,
+    options: { readonly terminal?: boolean | undefined } = {},
+  ): void {
+    if (normalizeRunAgentRole(run.agent_role) === 'verifier') return;
+    if (!this.options?.onProgress) return;
+    this.options.onProgress({
+      threadId: run.thread_id,
+      runId: run.id,
+      state,
+      reason,
+      isRoot: !run.parent_run_id,
+      ...(options.terminal !== undefined ? { terminal: options.terminal } : {}),
+    });
+  }
+
   async drainQueuedRuns(limit = 3): Promise<number> {
     return this.pool.drainOnce(async (run, helpers) => {
       await this.executeRun(run, helpers);
@@ -724,6 +730,7 @@ export class BuiltInRunWorker {
     },
   ): Promise<void> {
     const agentRole = normalizeRunAgentRole(run.agent_role);
+    this.emitRunProgress(run, 'working', 'run_started');
     if (run.mode === 'sop' && (run.parent_run_id || agentRole !== 'worker')) {
       // ADR-0040 Phase 1: only root worker runs may enter built-in SOP fast paths
       // (reminders/digest/library workflows write user-visible output or artifacts).
@@ -737,6 +744,7 @@ export class BuiltInRunWorker {
         reason: `role_sop_forbidden:${run.parent_run_id ? 'child:' : ''}${agentRole}`,
         acceptanceStatus: 'not_applicable',
       });
+      this.emitRunProgress(run, 'idle', 'sop_forbidden_failed', { terminal: true });
       this.onEventsFlushed?.();
       return;
     }
@@ -811,6 +819,7 @@ export class BuiltInRunWorker {
           };
         },
       });
+      this.emitRunProgress(run, 'idle', 'reminder_complete', { terminal: true });
       this.onEventsFlushed?.();
       return;
     }
@@ -952,7 +961,9 @@ export class BuiltInRunWorker {
       },
     });
 
-    if (result.status === 'completed') {
+    if (result.status === 'awaiting_approval') {
+      this.emitRunProgress(run, 'awaiting_user', 'approval_required');
+    } else if (result.status === 'completed') {
       const presented = await presentSopOutcome({
         db: this.db,
         dataDir: this.dataDir,
@@ -972,6 +983,9 @@ export class BuiltInRunWorker {
           .prepare('UPDATE runs SET summary_md = ?, updated_at = ? WHERE id = ?')
           .run(projectModelText(presented.presentationText).slice(0, 2000), nowIso, run.id);
       });
+      this.emitRunProgress(run, 'idle', 'delivery_complete', { terminal: true });
+    } else {
+      this.emitRunProgress(run, 'idle', 'sop_settled', { terminal: true });
     }
 
     this.onEventsFlushed?.();
@@ -1190,6 +1204,9 @@ export class BuiltInRunWorker {
       workerId: run.worker_id ?? run.id,
       ...(this.options?.onSkillOutcome ? { onSkillOutcome: this.options.onSkillOutcome } : {}),
       abortSignal,
+      onProgress: (state: ProgressState, reason: string) => {
+        this.emitRunProgress(run, state, reason);
+      },
       drainSteers: () => {
         const fromCheckpoints = this.drainPendingSteers(run.id);
         const fromPool = helpers?.drainSteers?.() ?? [];
@@ -1391,12 +1408,14 @@ export class BuiltInRunWorker {
     try {
       res = await adapter.execute(buildSpec(), buildContext());
       if (abortSignal.aborted) {
+        this.emitRunProgress(run, 'idle', 'run_aborted', { terminal: true });
         this.onEventsFlushed?.();
         return;
       }
       persistSummary(res.summary);
       let latestRun = this.store.getRunById(run.id);
       if (!latestRun || latestRun.status !== 'running') {
+        this.emitRunProgress(run, 'idle', 'run_no_longer_running', { terminal: true });
         this.onEventsFlushed?.();
         return;
       }
@@ -1418,6 +1437,9 @@ export class BuiltInRunWorker {
               : `role_approval_forbidden:${roleForApproval}`,
             acceptanceStatus: 'not_applicable',
           });
+          this.emitRunProgress(activeRun, 'idle', 'approval_forbidden_failed', {
+            terminal: true,
+          });
           this.onEventsFlushed?.();
           return true;
         }
@@ -1427,6 +1449,9 @@ export class BuiltInRunWorker {
           this.store.transitionRun(run.id, 'failed', {
             reason: 'approval_gate_unavailable',
             acceptanceStatus: 'not_applicable',
+          });
+          this.emitRunProgress(activeRun, 'idle', 'approval_gate_unavailable', {
+            terminal: true,
           });
           this.onEventsFlushed?.();
           return true;
@@ -1487,6 +1512,7 @@ export class BuiltInRunWorker {
             approval_request: req,
           },
         });
+        this.emitRunProgress(activeRun, 'awaiting_user', 'approval_required');
         this.onEventsFlushed?.();
         return true;
       };
@@ -1596,6 +1622,11 @@ export class BuiltInRunWorker {
         taskMeta,
         workspaceSubdir,
         abortSignal,
+        onProgress: (event) => {
+          this.emitRunProgress(activeRun, event.state, event.reason, {
+            ...(event.terminal !== undefined ? { terminal: event.terminal } : {}),
+          });
+        },
         watchObserver: this.watchObserver,
         ...(this.options?.browserBroker ? { browserBridge: this.options.browserBroker } : {}),
         workerRegistry: this.workerRegistry,
@@ -1606,6 +1637,7 @@ export class BuiltInRunWorker {
       });
       roundsSeen += pipelineResult.roundsDelta;
       if (abortSignal.aborted) {
+        this.emitRunProgress(activeRun, 'idle', 'run_aborted', { terminal: true });
         this.onEventsFlushed?.();
         return;
       }
@@ -1623,6 +1655,7 @@ export class BuiltInRunWorker {
       }
       latestRun = this.store.getRunById(run.id);
       if (!latestRun || latestRun.status !== 'running') {
+        this.emitRunProgress(activeRun, 'idle', 'run_no_longer_running', { terminal: true });
         this.onEventsFlushed?.();
         return;
       }
@@ -1677,6 +1710,29 @@ export class BuiltInRunWorker {
           });
         });
       }
+      if (isChildRun) {
+        // Child/subagent outcomes are internal; only root Runs drive user-facing attention states.
+        this.emitRunProgress(activeRun, 'idle', 'child_settled', { terminal: true });
+      } else {
+        const finalKey = pipelineResult.safeSummaryKey;
+        if (finalKey === 'billing_pause') {
+          this.emitRunProgress(activeRun, 'needs_attention', 'billing_pause');
+        } else if (finalKey === 'verifier_unavailable') {
+          this.emitRunProgress(activeRun, 'needs_attention', 'verifier_unavailable');
+        } else if (finalKey === 'delivery_failed') {
+          this.emitRunProgress(activeRun, 'needs_attention', 'delivery_failed');
+        } else if (finalKey === 'needs_user_decision' || finalKey === 'approval_required') {
+          this.emitRunProgress(
+            activeRun,
+            'awaiting_user',
+            finalKey === 'approval_required' ? 'approval_required' : 'user_decision_required',
+          );
+        } else if (pipelineResult.res.status === 'cancelled') {
+          this.emitRunProgress(activeRun, 'idle', 'run_cancelled', { terminal: true });
+        } else {
+          this.emitRunProgress(activeRun, 'idle', 'delivery_complete', { terminal: true });
+        }
+      }
       this.onEventsFlushed?.();
     } catch (err) {
       const message = err instanceof Error ? err.message : '任务执行异常';
@@ -1690,6 +1746,11 @@ export class BuiltInRunWorker {
         }
       } catch {
         // best-effort terminal transition; never mask the original failure
+      }
+      if (run.parent_run_id) {
+        this.emitRunProgress(run, 'idle', 'child_failed', { terminal: true });
+      } else {
+        this.emitRunProgress(run, 'needs_attention', 'run_failed');
       }
       this.onEventsFlushed?.();
     } finally {
@@ -1817,8 +1878,6 @@ export class BuiltInRunWorker {
                AND (
                  (li.deleted_at IS NULL AND li.source_run_id IN (SELECT id FROM run_tree))
                  OR b.source_run_id IN (SELECT id FROM run_tree)
-                 OR (CASE WHEN json_valid(b.config_json) = 1
-                          THEN json_extract(b.config_json, '$.source_run_id') END) IN (SELECT id FROM run_tree)
                )
              ORDER BY b.updated_at ASC`,
           )

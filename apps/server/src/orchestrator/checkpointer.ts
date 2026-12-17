@@ -29,6 +29,7 @@ export interface RunRow {
   readonly mode: 'sop' | 'react';
   readonly sop_id: string | null;
   readonly status: RunStatus;
+  readonly recovery_state_json?: string | null | undefined;
   readonly current_round: number;
   readonly max_rounds: number;
   readonly max_cost_usd: number;
@@ -280,6 +281,7 @@ export class RunStore {
       readonly nextStep?: string | null | undefined;
       readonly reason?: string | undefined;
       readonly acceptanceStatus?: 'unknown' | 'passed' | 'failed' | 'not_applicable' | undefined;
+      readonly recoveryState?: Record<string, unknown> | undefined;
       readonly nowIso?: string | undefined;
     } = {},
   ): RunRow {
@@ -294,17 +296,18 @@ export class RunStore {
       }
 
       const completedAt = TERMINAL_STATUSES.has(toStatus) ? nowIso : null;
+      const clearsLease = TERMINAL_STATUSES.has(toStatus) || toStatus === 'interrupted';
       const nextRound = options.currentRound ?? current.current_round;
       const leaseOwner =
         options.leaseOwner !== undefined
           ? options.leaseOwner
-          : TERMINAL_STATUSES.has(toStatus)
+          : clearsLease
             ? null
             : current.lease_owner;
       const leaseExpiresAt =
         options.leaseExpiresAt !== undefined
           ? options.leaseExpiresAt
-          : TERMINAL_STATUSES.has(toStatus)
+          : clearsLease
             ? null
             : current.lease_expires_at;
 
@@ -313,7 +316,8 @@ export class RunStore {
           `UPDATE runs
            SET status = ?, current_round = ?, lease_owner = ?, lease_expires_at = ?,
                updated_at = ?, completed_at = COALESCE(?, completed_at),
-               acceptance_status = COALESCE(?, acceptance_status)
+               acceptance_status = COALESCE(?, acceptance_status),
+               recovery_state_json = COALESCE(?, recovery_state_json)
            WHERE id = ?`,
         )
         .run(
@@ -324,6 +328,7 @@ export class RunStore {
           nowIso,
           completedAt,
           options.acceptanceStatus ?? null,
+          options.recoveryState !== undefined ? JSON.stringify(options.recoveryState) : null,
           runId,
         );
 

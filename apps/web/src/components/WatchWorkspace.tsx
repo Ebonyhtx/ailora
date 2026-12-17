@@ -279,6 +279,9 @@ export function WatchWorkspace({
     if (status === 'awaiting_approval') {
       return { dot: 'var(--ailora-accent-amber)', label: isEn ? 'Waiting' : '等你点头' };
     }
+    if (status === 'interrupted') {
+      return { dot: 'var(--ailora-accent-amber)', label: isEn ? 'Interrupted' : '上次中断' };
+    }
     if (status === 'cancelled') {
       return { dot: 'var(--ailora-text-muted)', label: isEn ? 'Stopped' : '已停止' };
     }

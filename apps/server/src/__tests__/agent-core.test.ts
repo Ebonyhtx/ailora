@@ -13,6 +13,7 @@ import {
   DualModeTurnRouter,
   RealtimeWsHub,
   createInteractionApp,
+  runCompatCutover,
   wrapToolsWithActionReceipts,
 } from '../interaction/index.js';
 import {
@@ -35,7 +36,6 @@ import {
   validateMainTurnResponse,
 } from '../interaction/receipt-invariants.js';
 import { resolveTurnControl } from '../interaction/turn-control.js';
-import { projectMessageContentJsonForRole } from '../interaction/message-projection.js';
 import { ModelGateway } from '../llm/index.js';
 import { RunStore } from '../orchestrator/index.js';
 import {
@@ -690,19 +690,16 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         )
         .run('lib_trash_explicit', '旧稿', nowIso, nowIso);
 
-      const legacyInspectSummary =
-        '子任务旧摘要。</summary>\n<｜｜DSML｜｜ parameter name="x">["b"]';
-      const legacyInspectStep = '读取步骤。</summary>\n<｜｜DSML｜｜ parameter name="x">["b"]';
-      ctx.db
-        .prepare('UPDATE runs SET summary_md = ? WHERE id = ?')
-        .run(legacyInspectSummary, own.run.id);
+      const inspectSummary = '子任务旧摘要。';
+      const inspectStep = '读取步骤。';
+      ctx.db.prepare('UPDATE runs SET summary_md = ? WHERE id = ?').run(inspectSummary, own.run.id);
       ctx.db
         .prepare(
           `INSERT INTO run_steps (
              id, run_id, step_index, name, capability, status, idempotency_key, started_at, finished_at
-           ) VALUES ('step_scope_legacy', ?, 0, ?, 'worker.read', 'succeeded', 'idem_scope_legacy', ?, ?)`,
+           ) VALUES ('step_scope_canonical', ?, 0, ?, 'worker.read', 'succeeded', 'idem_scope_canonical', ?, ?)`,
         )
-        .run(own.run.id, legacyInspectStep, nowIso, nowIso);
+        .run(own.run.id, inspectStep, nowIso, nowIso);
       const tools = createInteractionAgentTools({
         db: ctx.db,
         runStore: store,
@@ -736,7 +733,7 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       const rawInspectSummary = ctx.db
         .prepare('SELECT summary_md FROM runs WHERE id = ?')
         .get(own.run.id) as { summary_md: string | null };
-      expect(rawInspectSummary.summary_md).toBe(legacyInspectSummary);
+      expect(rawInspectSummary.summary_md).toBe(inspectSummary);
       const detailedInspect = await exec('inspect_worker', {
         scope: 'runs',
         run_id: own.run.id,
@@ -744,9 +741,9 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       const inspectedSteps = detailedInspect['steps'] as Array<{ name: string }>;
       expect(inspectedSteps[0]?.name).toBe('读取步骤。');
       const rawInspectStep = ctx.db
-        .prepare("SELECT name FROM run_steps WHERE id = 'step_scope_legacy'")
+        .prepare("SELECT name FROM run_steps WHERE id = 'step_scope_canonical'")
         .get() as { name: string };
-      expect(rawInspectStep.name).toBe(legacyInspectStep);
+      expect(rawInspectStep.name).toBe(inspectStep);
 
       const ambiguousRestore = await exec('manage_collection_trash', { action: 'restore' });
       expect(ambiguousRestore['ok']).toBe(false);
@@ -1043,7 +1040,7 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     }
   });
 
-  it('preserves explicit U+FFFD direct-turn replies while stripping relay noise by default and keeping private markers out of reads', async () => {
+  it('preserves explicit U+FFFD direct-turn replies while stripping relay noise by default', async () => {
     const defaultCtx = createAgentTestCtx({
       streams: [textStream('东\uFFFD西')],
     });
@@ -1058,7 +1055,6 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         .prepare('SELECT content_json FROM messages WHERE id = ?')
         .get(outcome.replyMessage!.id) as { content_json: string };
       expect(rawRow.content_json).toBe(JSON.stringify({ text: '东西' }));
-      expect(rawRow.content_json).not.toContain('preserve_replacement_char');
     } finally {
       defaultCtx.cleanup();
     }
@@ -1080,17 +1076,7 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       const storedRow = ctx.db
         .prepare('SELECT content_json FROM messages WHERE id = ?')
         .get(outcome.replyMessage!.id) as { content_json: string };
-      const stored = JSON.parse(storedRow.content_json) as {
-        text: string;
-        preserve_replacement_char?: boolean;
-      };
-      expect(stored.text).toBe('字符 \uFFFD 保留。');
-      expect(stored.preserve_replacement_char).toBe(true);
-      const projected = JSON.parse(
-        projectMessageContentJsonForRole('ailora', storedRow.content_json),
-      ) as { text: string; preserve_replacement_char?: boolean };
-      expect(projected.text).toBe('字符 \uFFFD 保留。');
-      expect(projected.preserve_replacement_char).toBeUndefined();
+      expect(JSON.parse(storedRow.content_json)).toEqual({ text: '字符 \uFFFD 保留。' });
       const streamed = frames
         .filter((frame) => frame['kind'] === 'chat.delta')
         .map((frame) => String(frame['text'] ?? ''))
@@ -1104,12 +1090,8 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         items: Array<{ id: string; content_json: string }>;
       };
       const readRow = readJson.items.find((item) => item.id === outcome.replyMessage!.id);
-      const readContent = JSON.parse(readRow!.content_json) as {
-        text: string;
-        preserve_replacement_char?: boolean;
-      };
+      const readContent = JSON.parse(readRow!.content_json) as { text: string };
       expect(readContent.text).toBe('字符 \uFFFD 保留。');
-      expect(readContent.preserve_replacement_char).toBeUndefined();
 
       const postRes = await ctx.app.request('/api/threads/thread_main/messages', {
         method: 'POST',
@@ -1120,18 +1102,14 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       const postJson = (await postRes.json()) as {
         replyMessage?: { content_json?: string };
       };
-      const postContent = JSON.parse(postJson.replyMessage!.content_json!) as {
-        text: string;
-        preserve_replacement_char?: boolean;
-      };
+      const postContent = JSON.parse(postJson.replyMessage!.content_json!) as { text: string };
       expect(postContent.text).toBe('再次保留 \uFFFD。');
-      expect(postContent.preserve_replacement_char).toBeUndefined();
     } finally {
       ctx.cleanup();
     }
   });
 
-  it('projects legacy thread summaries before they enter the direct-turn prompt without mutating stored rows', async () => {
+  it('canonicalizes legacy thread summaries through the cutover before they enter the direct-turn prompt', async () => {
     const ctx = createAgentTestCtx({
       streams: [textStream('好的。')],
     });
@@ -1155,6 +1133,7 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
           )
           .run(legacySummary);
       });
+      runCompatCutover(ctx.db, { nowIso: '2026-12-17T01:05:00.000Z' });
       const projected = loadTurnAgentContext(
         ctx.db,
         ctx.steward,
@@ -1172,7 +1151,7 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       const raw = ctx.db
         .prepare("SELECT summary_md FROM thread_summaries WHERE id = 'sum_legacy_projection'")
         .get() as { summary_md: string };
-      expect(raw.summary_md).toBe(legacySummary);
+      expect(raw.summary_md).toBe('旧摘要。');
     } finally {
       ctx.cleanup();
     }

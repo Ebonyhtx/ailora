@@ -1,0 +1,427 @@
+import { describe, expect, it } from 'vitest';
+import { AiloraError, type SpawnRunCommand } from '@ailora/protocol';
+import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
+import {
+  RunStore,
+  parseRunRecoveryState,
+  redoInterruptedRun,
+  resumeInterruptedRun,
+  runStartupRecovery,
+} from '../orchestrator/index.js';
+
+function baseCommand(
+  overrides: Partial<SpawnRunCommand> & { idempotency_key: string },
+): SpawnRunCommand {
+  return {
+    schema_version: '1.0',
+    trace_id: 'tr_recovery',
+    thread_id: 'thread_main',
+    session_key: 'ailora:web:thread_main',
+    title: '恢复测试任务',
+    intent: '整理一份测试清单',
+    acceptance_criteria: ['清单包含三条'],
+    mode: 'react',
+    credential_scope: [],
+    constraints: {
+      max_rounds: 6,
+      max_cost_usd: 0.75,
+      timeout_ms: 120_000,
+      durability: 'async',
+    },
+    input_refs: ['lib_seed'],
+    verification_brief: { deliverable_count: 1, artifact_kind: 'markdown_document' },
+    ...overrides,
+  };
+}
+
+describe('apps/server Phase 5 startup recovery, resume and redo', () => {
+  it('marks unfinished new/legacy runs interrupted, preserves state/artifacts/handoffs, sweeps streams/browser sessions, and is idempotent', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const nowIso = '2026-12-17T08:00:00.000Z';
+
+      const running = store.spawnRun(
+        baseCommand({ idempotency_key: 'k_running', title: '运行中任务' }),
+        nowIso,
+      ).run;
+      store.transitionRun(running.id, 'running', { leaseOwner: 'worker-pool', nowIso });
+      const step = store.reserveStep({
+        runId: running.id,
+        stepIndex: 1,
+        name: '写文件',
+        capability: 'worker.write',
+        idempotencyKey: `${running.id}:step1`,
+        nowIso,
+      }).step;
+      db.prepare(
+        `INSERT INTO subagent_handoffs (
+           handoff_id, run_id, thread_id, structured_json, presentation_title, presentation_text,
+           content_hash, created_at, updated_at
+         ) VALUES ('hof_running', ?, 'thread_main', ?, '运行中任务', '已完成', 'hash1', ?, ?)`,
+      ).run(running.id, JSON.stringify({ status: 'completed', summary: '已完成' }), nowIso, nowIso);
+      db.prepare(
+        `INSERT INTO library_items (id, title, artifact_kind, mime_type, storage_path, content_hash, bytes, source_run_id, created_at)
+         VALUES ('lib_running_out', '清单', 'markdown', 'text/markdown', 'tasks/${running.id}/out.md', 'h_out', 12, ?, ?)`,
+      ).run(running.id, nowIso);
+
+      const legacy = store.spawnRun(
+        baseCommand({
+          idempotency_key: 'k_legacy',
+          title: '旧协议任务',
+          mode: 'sop',
+          sop_id: 'sop.agent.task',
+        }),
+        nowIso,
+      ).run;
+      // Simulate a pre-ADR-0041 legacy-protocol row: no route mapping version/rule.
+      db.prepare(
+        "UPDATE runs SET status = 'awaiting_approval', route_mapping_version = NULL, route_rule_id = NULL WHERE id = ?",
+      ).run(legacy.id);
+      const legacyStep = store.reserveStep({
+        runId: legacy.id,
+        stepIndex: 1,
+        name: '旧步骤',
+        capability: 'worker.start',
+        idempotencyKey: `${legacy.id}:legacy1`,
+        nowIso,
+      }).step;
+
+      const queued = store.spawnRun(
+        baseCommand({ idempotency_key: 'k_queued', title: '排队任务' }),
+        nowIso,
+      ).run;
+      const paused = store.spawnRun(
+        baseCommand({ idempotency_key: 'k_paused', title: '暂停任务' }),
+        nowIso,
+      ).run;
+      store.transitionRun(paused.id, 'paused', { reason: 'user_paused', nowIso });
+      const done = store.spawnRun(
+        baseCommand({ idempotency_key: 'k_done', title: '完成任务' }),
+        nowIso,
+      ).run;
+      store.transitionRun(done.id, 'running', { nowIso });
+      store.transitionRun(done.id, 'completed', { nowIso });
+
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO active_streams (stream_id, thread_id, run_id, status, last_seq, created_at, updated_at)
+           VALUES ('str_1', 'thread_main', ?, 'streaming', 3, ?, ?)`,
+        ).run(running.id, nowIso, nowIso);
+        db.prepare(
+          `INSERT INTO browser_sessions (id, run_id, thread_id, provider, state, url, created_at, last_activity_at, updated_at)
+           VALUES ('bs_1', ?, 'thread_main', 'server-headless', 'agent_control', 'https://example.test', ?, ?, ?)`,
+        ).run(running.id, nowIso, nowIso, nowIso);
+      });
+
+      const report = runStartupRecovery({ db, nowIso });
+      expect(report.interruptedRuns).toBe(4);
+      expect(report.legacyRuns).toBe(1);
+      expect(report.interruptedSteps).toBe(2);
+      expect(report.failedStreams).toBe(1);
+      expect(report.closedBrowserSessions).toBe(1);
+      expect(report.runs.map((r) => r.runId).sort()).toEqual(
+        [running.id, legacy.id, queued.id, paused.id].sort(),
+      );
+
+      const runningRow = store.requireRun(running.id);
+      expect(runningRow.status).toBe('interrupted');
+      expect(runningRow.lease_owner).toBeNull();
+      expect(runningRow.completed_at).toBeNull();
+      const runningRecovery = parseRunRecoveryState(runningRow.recovery_state_json);
+      expect(runningRecovery).toMatchObject({
+        previous_status: 'running',
+        reason: 'startup_restart',
+        legacy_protocol: false,
+        interrupted_at: nowIso,
+      });
+      const legacyRow = store.requireRun(legacy.id);
+      expect(legacyRow.status).toBe('interrupted');
+      expect(parseRunRecoveryState(legacyRow.recovery_state_json)).toMatchObject({
+        previous_status: 'awaiting_approval',
+        reason: 'legacy_upgrade',
+        legacy_protocol: true,
+      });
+      expect(
+        parseRunRecoveryState(store.requireRun(queued.id).recovery_state_json).previous_status,
+      ).toBe('queued');
+      expect(
+        parseRunRecoveryState(store.requireRun(paused.id).recovery_state_json).previous_status,
+      ).toBe('paused');
+      expect(store.requireRun(done.id).status).toBe('completed');
+
+      const runningStep = db
+        .prepare('SELECT status, error_code, finished_at FROM run_steps WHERE id = ?')
+        .get(step.id) as {
+        status: string;
+        error_code: string | null;
+        finished_at: string | null;
+      };
+      expect(runningStep).toEqual({
+        status: 'interrupted',
+        error_code: 'ERR_RUN_INTERRUPTED',
+        finished_at: nowIso,
+      });
+      const legacyStepRow = db
+        .prepare('SELECT status, error_code FROM run_steps WHERE id = ?')
+        .get(legacyStep.id) as { status: string; error_code: string | null };
+      expect(legacyStepRow).toEqual({ status: 'interrupted', error_code: 'ERR_RUN_INTERRUPTED' });
+
+      // State, handoff and artifacts stay intact read-only.
+      expect(store.getLatestCheckpoint(running.id)).not.toBeNull();
+      expect(
+        db
+          .prepare('SELECT COUNT(*) AS cnt FROM subagent_handoffs WHERE run_id = ?')
+          .get(running.id),
+      ).toEqual({
+        cnt: 1,
+      });
+      expect(
+        db.prepare("SELECT source_run_id FROM library_items WHERE id = 'lib_running_out'").get(),
+      ).toEqual({ source_run_id: running.id });
+      expect(
+        db.prepare("SELECT status, error_code FROM active_streams WHERE stream_id = 'str_1'").get(),
+      ).toEqual({ status: 'failed', error_code: 'ERR_SERVER_RESTART' });
+      expect(
+        db.prepare("SELECT state, end_reason FROM browser_sessions WHERE id = 'bs_1'").get(),
+      ).toEqual({ state: 'closed', end_reason: 'restart' });
+
+      const events = db
+        .prepare(
+          "SELECT payload_json FROM event_log WHERE event_type = 'run.updated' AND entity_id = ?",
+        )
+        .all(running.id) as Array<{ payload_json: string }>;
+      expect(
+        events.some((row) => {
+          const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+          return payload['status'] === 'interrupted' && payload['reason'] === 'startup_restart';
+        }),
+      ).toBe(true);
+      const audits = db
+        .prepare(
+          "SELECT metadata_json FROM audit_logs WHERE action = 'run.interrupted' AND target_ref = ?",
+        )
+        .all(legacy.id) as Array<{ metadata_json: string }>;
+      expect(audits).toHaveLength(1);
+      expect(JSON.parse(audits[0]!.metadata_json)).toMatchObject({
+        previous_status: 'awaiting_approval',
+        legacy_protocol: true,
+      });
+
+      // No model/auto-resume happened; second sweep is a no-op.
+      const second = runStartupRecovery({ db, nowIso: '2026-12-17T08:05:00.000Z' });
+      expect(second.interruptedRuns).toBe(0);
+      expect(second.interruptedSteps).toBe(0);
+      expect(second.failedStreams).toBe(0);
+      expect(second.closedBrowserSessions).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('resumes an interrupted run in place with state/metadata preserved and cascades to descendants', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const nowIso = '2026-12-17T09:00:00.000Z';
+      const parent = store.spawnRun(
+        baseCommand({
+          idempotency_key: 'k_parent',
+          title: '父任务',
+          acceptance_criteria: ['完成子任务'],
+          agent_role: 'coordinator',
+          verification_brief: { deliverable_count: 1, artifact_kind: 'markdown_document' },
+        }),
+        nowIso,
+      ).run;
+      store.transitionRun(parent.id, 'running', { leaseOwner: 'worker-pool', nowIso });
+      const child = store.spawnRun(
+        baseCommand({
+          idempotency_key: 'k_child',
+          title: '子任务',
+          parent_run_id: parent.id,
+          worker_role: 'subagent',
+        }),
+        nowIso,
+      ).run;
+      store.transitionRun(child.id, 'running', { leaseOwner: 'worker-pool', nowIso });
+      const checkpointsBefore = (
+        db
+          .prepare('SELECT COUNT(*) AS cnt FROM run_checkpoints WHERE run_id = ?')
+          .get(parent.id) as {
+          cnt: number;
+        }
+      ).cnt;
+
+      runStartupRecovery({ db, nowIso });
+      expect(store.requireRun(parent.id).status).toBe('interrupted');
+      expect(store.requireRun(child.id).status).toBe('interrupted');
+
+      const resumedIso = '2026-12-17T09:05:00.000Z';
+      const resumed = resumeInterruptedRun({
+        db,
+        store,
+        runId: parent.id,
+        instruction: '优先整理成表格',
+        nowIso: resumedIso,
+      });
+      expect(resumed.status).toBe('running');
+      expect(resumed.lease_owner).toBe('resume_pending');
+      const state = parseRunRecoveryState(resumed.recovery_state_json);
+      expect(state).toMatchObject({
+        previous_status: 'running',
+        reason: 'startup_restart',
+        legacy_protocol: false,
+        interrupted_at: nowIso,
+        resumed_at: resumedIso,
+        resume_instruction: '优先整理成表格',
+      });
+      const childAfter = store.requireRun(child.id);
+      expect(childAfter.status).toBe('running');
+      expect(childAfter.lease_owner).toBe('resume_pending');
+      expect(parseRunRecoveryState(childAfter.recovery_state_json).resumed_at).toBe(resumedIso);
+
+      const checkpointsAfter = (
+        db
+          .prepare('SELECT COUNT(*) AS cnt FROM run_checkpoints WHERE run_id = ?')
+          .get(parent.id) as {
+          cnt: number;
+        }
+      ).cnt;
+      expect(checkpointsAfter).toBe(checkpointsBefore + 1);
+      const steer = db
+        .prepare(
+          "SELECT signal_type, status, payload_json FROM router_signals WHERE run_id = ? AND signal_type = 'worker.steer'",
+        )
+        .get(parent.id) as
+        { signal_type: string; status: string; payload_json: string } | undefined;
+      expect(steer?.status).toBe('pending');
+      expect(JSON.parse(steer!.payload_json)).toMatchObject({ instruction: '优先整理成表格' });
+
+      expect(() => resumeInterruptedRun({ db, store, runId: parent.id })).toThrowError(AiloraError);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('redoes an interrupted legacy run as a fresh protocol run keeping the original brief and lineage, and cancels the source read-only', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const nowIso = '2026-12-17T10:00:00.000Z';
+      const source = store.spawnRun(
+        baseCommand({
+          idempotency_key: 'k_redo_source',
+          title: '旧协议文档任务',
+          intent: '写一份活动方案',
+          acceptance_criteria: ['方案包含预算', '方案包含时间表'],
+          input_refs: ['lib_seed', 'lib_extra'],
+          agent_role: 'coordinator',
+          verification_brief: { deliverable_count: 1, artifact_kind: 'markdown_document' },
+        }),
+        nowIso,
+      ).run;
+      db.prepare(
+        "UPDATE runs SET route_mapping_version = NULL, route_rule_id = NULL, verification_route = 'none' WHERE id = ?",
+      ).run(source.id);
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO run_context (run_id, key, value_json, updated_at)
+           VALUES (?, 'task_meta', ?, ?)`,
+        ).run(
+          source.id,
+          JSON.stringify({
+            task_kind: 'document',
+            adapter: 'builtin',
+            intent: '写一份活动方案',
+            input_refs: ['lib_seed', 'lib_extra'],
+            delegate: { goal: '写一份活动方案', agent_role: 'worker', parent_run_id: null },
+          }),
+          nowIso,
+        );
+        db.prepare(
+          `INSERT INTO run_context (run_id, key, value_json, updated_at)
+           VALUES (?, 'active_skill_slug', ?, ?)`,
+        ).run(source.id, JSON.stringify({ slug: 'interactive-app' }), nowIso);
+      });
+      const child = store.spawnRun(
+        baseCommand({
+          idempotency_key: 'k_redo_child',
+          title: '旧子任务',
+          parent_run_id: source.id,
+          worker_role: 'subagent',
+        }),
+        nowIso,
+      ).run;
+      store.transitionRun(child.id, 'running', { nowIso });
+      runStartupRecovery({ db, nowIso });
+
+      const redoIso = '2026-12-17T10:10:00.000Z';
+      const result = redoInterruptedRun({
+        db,
+        store,
+        runId: source.id,
+        instruction: '这一版更精简一些',
+        nowIso: redoIso,
+      });
+      expect(result.newRun.id).not.toBe(source.id);
+      expect(result.newRun.status).toBe('queued');
+      expect(result.newRun.title).toBe('旧协议文档任务');
+      expect(result.newRun.mode).toBe('react');
+      expect(result.newRun.route_mapping_version).toBe('2026-12-16.v1');
+      expect(result.newRun.route_rule_id).not.toBeNull();
+      expect(JSON.parse(result.newRun.acceptance_criteria_json ?? '[]')).toEqual([
+        '方案包含预算',
+        '方案包含时间表',
+      ]);
+      const recovery = parseRunRecoveryState(result.newRun.recovery_state_json);
+      expect(recovery).toMatchObject({ redo_of_run_id: source.id, reason: 'redo_requested' });
+
+      const newCheckpoint = store.getLatestCheckpoint(result.newRun.id);
+      expect(newCheckpoint?.state).toMatchObject({
+        intent: '写一份活动方案\n\n补充要求：\n这一版更精简一些',
+        acceptance_criteria: ['方案包含预算', '方案包含时间表'],
+        input_refs: ['lib_seed', 'lib_extra'],
+        session_key: 'ailora:web:thread_main',
+      });
+      const newMeta = db
+        .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+        .get(result.newRun.id) as { value_json: string };
+      expect(JSON.parse(newMeta.value_json)).toMatchObject({
+        intent: '写一份活动方案\n\n补充要求：\n这一版更精简一些',
+        input_refs: ['lib_seed', 'lib_extra'],
+        delegate: { goal: '写一份活动方案\n\n补充要求：\n这一版更精简一些' },
+      });
+      const copiedSkill = db
+        .prepare(
+          "SELECT value_json FROM run_context WHERE run_id = ? AND key = 'active_skill_slug'",
+        )
+        .get(result.newRun.id) as { value_json: string } | undefined;
+      expect(copiedSkill?.value_json).toContain('interactive-app');
+
+      const sourceAfter = store.requireRun(source.id);
+      expect(sourceAfter.status).toBe('cancelled');
+      expect(parseRunRecoveryState(sourceAfter.recovery_state_json)).toMatchObject({
+        reason: 'redo_requested',
+        redone_as_run_id: result.newRun.id,
+        legacy_protocol: true,
+      });
+      const childAfter = store.requireRun(child.id);
+      expect(childAfter.status).toBe('cancelled');
+      expect(parseRunRecoveryState(childAfter.recovery_state_json)).toMatchObject({
+        reason: 'redo_requested',
+        redone_as_run_id: result.newRun.id,
+      });
+      expect(parseRunRecoveryState(childAfter.recovery_state_json).redone_as_run_id).toBe(
+        result.newRun.id,
+      );
+
+      expect(() => redoInterruptedRun({ db, store, runId: source.id })).toThrowError(AiloraError);
+    } finally {
+      db.close();
+    }
+  });
+});

@@ -1562,15 +1562,95 @@ async function main() {
       const beforeBoardIds = new Set(beforeBoards.map((b) => b.id));
       const beforeRuns = (await apiGet(page, '/api/runs')).body?.items ?? [];
       const beforeRunIds = new Set(beforeRuns.map((r) => r.id));
+      await page.evaluate(() => {
+        const log = [];
+        window.__ailoraProgressLog = log;
+        const target = document.querySelector('.top-companion-anchor');
+        const captionEl = document.querySelector('.top-companion-caption');
+        const record = () => {
+          const state = target?.getAttribute('data-progress') ?? '';
+          const caption = captionEl?.textContent ?? '';
+          const last = log[log.length - 1];
+          if (!last || last.state !== state || last.caption !== caption) {
+            log.push({ state, caption, t: Date.now() });
+          }
+        };
+        record();
+        const observer = new window.MutationObserver(record);
+        if (target)
+          observer.observe(target, { attributes: true, attributeFilter: ['data-progress'] });
+        if (captionEl) {
+          observer.observe(captionEl, { childList: true, characterData: true, subtree: true });
+        }
+        window.__ailoraProgressObserver = observer;
+      });
       const startedAt = Date.now();
       await sendChat(
         page,
         '请把刚才收藏的三篇文章《留一盏灯》《冬晨的物候》《开始这件小事》做成一个可以翻阅的应用：能切换三篇文章、显示每篇全文，风格温暖安静。直接用应用交付，不要只给说明。',
       );
+      let activeProgressState = '';
+      try {
+        await page.waitForFunction(
+          () => {
+            const state = document
+              .querySelector('.top-companion-anchor')
+              ?.getAttribute('data-progress');
+            return Boolean(state && state !== 'idle');
+          },
+          { timeout: 20_000 },
+        );
+        activeProgressState =
+          (await page.locator('.top-companion-anchor').getAttribute('data-progress')) ?? '';
+        await shot('A04-00-progress-active.png');
+      } catch {
+        // The mutation log still records any very brief active state; final assertions below verify it.
+      }
       await waitForSettled(page, budget, {
         minAilora: before.ailoraCount + 1,
         timeoutMs: opts.timeoutMs,
       });
+      await page
+        .waitForFunction(
+          () =>
+            document.querySelector('.top-companion-anchor')?.getAttribute('data-progress') ===
+            'idle',
+          { timeout: 10_000 },
+        )
+        .catch(() => undefined);
+      const progressLog = await page.evaluate(() => {
+        window.__ailoraProgressObserver?.disconnect?.();
+        return Array.isArray(window.__ailoraProgressLog) ? window.__ailoraProgressLog : [];
+      });
+      const progressStates = progressLog.map((entry) => String(entry.state ?? ''));
+      if (!progressStates.includes('working') || !progressStates.includes('checking')) {
+        throw new Error(
+          `A04 progress chrome did not follow runtime events (working→checking→idle): ${JSON.stringify(progressStates)}`,
+        );
+      }
+      if (progressStates[progressStates.length - 1] !== 'idle') {
+        throw new Error(
+          `A04 progress chrome did not settle to idle: ${JSON.stringify(progressStates)}`,
+        );
+      }
+      if (progressStates.includes('needs_attention')) {
+        throw new Error(
+          `A04 progress flashed needs_attention on a healthy run: ${JSON.stringify(progressStates)}`,
+        );
+      }
+      for (const entry of progressLog) {
+        const caption = String(entry.caption ?? '');
+        if (
+          !caption ||
+          /run_[a-z0-9]|lib_[a-z0-9]|\bERR_[A-Z_]+|worker|verifier|sidecar|check_id|tasks\//i.test(
+            caption,
+          )
+        ) {
+          throw new Error(
+            `A04 progress caption leaked internal/subagent copy: ${JSON.stringify(entry)}`,
+          );
+        }
+      }
       const wallMs = Date.now() - startedAt;
       const boards = (await apiGet(page, '/api/boards')).body?.items ?? [];
       const newBoards = boards.filter((b) => !beforeBoardIds.has(b.id));
@@ -1809,6 +1889,8 @@ async function main() {
         step_count: steps.length,
         read_library_steps: readLibrarySteps,
         loop_guard_steps: loopGuardSteps,
+        progress_states: progressStates,
+        active_progress_state: activeProgressState,
         step_names: steps.map((s) => String(s.name ?? '')),
       };
     });
@@ -2313,6 +2395,22 @@ async function main() {
         if (!approvalSlipText.includes('以后同范围都准许')) {
           throw new Error('Approval slip missing capability-scope "以后同范围都准许" option');
         }
+        await page
+          .waitForFunction(
+            () =>
+              document.querySelector('.top-companion-anchor')?.getAttribute('data-progress') ===
+              'awaiting_user',
+            { timeout: 8_000 },
+          )
+          .catch(() => undefined);
+        const awaitingProgress = await page
+          .locator('.top-companion-anchor')
+          .getAttribute('data-progress');
+        if (awaitingProgress !== 'awaiting_user') {
+          throw new Error(
+            `Approval wait must expose progress awaiting_user, got ${awaitingProgress}`,
+          );
+        }
         await approvalSlip.scrollIntoViewIfNeeded();
         await page.waitForTimeout(350);
         await shot('A09-01-approval-slip.png');
@@ -2375,12 +2473,28 @@ async function main() {
             `Denying approval must not create capability grants: ${JSON.stringify(grantsAfterDeny)}`,
           );
         }
+        await page
+          .waitForFunction(
+            () =>
+              document.querySelector('.top-companion-anchor')?.getAttribute('data-progress') ===
+              'idle',
+            { timeout: 8_000 },
+          )
+          .catch(() => undefined);
+        const deniedProgress = await page
+          .locator('.top-companion-anchor')
+          .getAttribute('data-progress');
+        if (deniedProgress !== 'idle') {
+          throw new Error(`Denied approval must return progress to idle, got ${deniedProgress}`);
+        }
         await shot('A09-03-after-approval-denied.png');
         return {
           approvalId: approval.id,
           runId: approval.run_id,
           approvalStatus: approvalAfter.status,
           runStatus: runAfter.status,
+          awaitingProgress,
+          deniedProgress,
           title: approval.impact_summary,
         };
       } finally {

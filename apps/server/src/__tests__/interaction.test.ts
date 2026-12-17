@@ -24,8 +24,11 @@ import {
   RoutineScheduler,
   RunStore,
   createRoutineWithWatchGoal,
+  parseRunRecoveryState,
+  runStartupRecovery,
 } from '../orchestrator/index.js';
 import { containsInternalFailureLeak } from '../interaction/run-feedback.js';
+import { runCompatCutover } from '../interaction/compat-cutover-migration.js';
 import {
   createInteractionAgentTools,
   deriveDelegatedTitle,
@@ -414,6 +417,74 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       });
       expect(authSession.status).toBe(200);
       expect(((await authSession.json()) as { paired: boolean }).paired).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      ctx.cleanup();
+    }
+  });
+
+  it('sends the current five-state progress frame on WS open and broadcasts progress.state transitions', async () => {
+    const ctx = createTestServer();
+    const server = serve({
+      fetch: ctx.app.fetch,
+      port: 0,
+      hostname: '127.0.0.1',
+    }) as Server;
+    ctx.injectWebSocket(server);
+    await new Promise<void>((resolve) => {
+      if (server.listening) resolve();
+      else server.once('listening', resolve);
+    });
+    try {
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') throw new Error('Expected TCP port');
+      const httpBase = `http://127.0.0.1:${addr.port}`;
+      const wsBase = `ws://127.0.0.1:${addr.port}`;
+      const creds = ctx.auth.issueDeviceCredentials({
+        name: 'Progress WS QA',
+        platform: 'desktop',
+      });
+      const ticketRes = await fetch(`${httpBase}/api/ws-ticket`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${creds.deviceToken}` },
+      });
+      const { ticket } = (await ticketRes.json()) as { ticket: string };
+
+      const frames: Array<Record<string, unknown>> = [];
+      const ws = new WebSocket(`${wsBase}/ws?since_seq=0&ticket=${encodeURIComponent(ticket)}`);
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('progress frame timeout')), 4000);
+        ws.once('error', reject);
+        ws.on('message', (data) => {
+          const frame = JSON.parse(data.toString()) as Record<string, unknown>;
+          frames.push(frame);
+          if (frame['kind'] === 'progress.state' && frame['state'] === 'idle') {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+      });
+      expect(frames.some((f) => f['kind'] === 'progress.state' && f['state'] === 'idle')).toBe(
+        true,
+      );
+
+      const checkingIso = '2026-12-17T09:30:00.000Z';
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('progress update timeout')), 4000);
+        ws.on('message', (data) => {
+          const frame = JSON.parse(data.toString()) as Record<string, unknown>;
+          if (
+            frame['kind'] === 'progress.state' &&
+            frame['state'] === 'checking' &&
+            frame['active_run_id'] === 'run_ws_progress'
+          ) {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+        ctx.wsHub.emitProgress('checking', checkingIso, 'run_ws_progress');
+      });
+      ws.close();
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       ctx.cleanup();
@@ -860,10 +931,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
           .run(childRun.run.id, grandchildRun.run.id);
         ctx.db
           .prepare('UPDATE runs SET summary_md = ? WHERE id = ?')
-          .run(
-            '旧任务已完成。</summary>\n<｜｜DSML｜｜ parameter name="deliverable_paths">["a"]',
-            parentRun.run.id,
-          );
+          .run('旧任务已完成。', parentRun.run.id);
       });
 
       const runsListRes = await ctx.app.request('/api/runs', {
@@ -1416,7 +1484,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       withImmediateTx(ctx.db, () => {
         ctx.db
           .prepare('UPDATE runs SET summary_md = ? WHERE id = ?')
-          .run('例行检查完成。</summary>\n<｜｜DSML｜｜ parameter name="x">["y"]', trigJson.run.id);
+          .run('例行检查完成。', trigJson.run.id);
       });
 
       const detailAfterTrig = await ctx.app.request(`/api/routines/${created.id}/detail`, {
@@ -1713,6 +1781,12 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
           '2026-03-01T01:31:00.000Z',
         );
       });
+      // Simulate startup cutover canonicalizing the legacy timestamp-prefixed Ailora row.
+      runCompatCutover(db);
+      const canonicalHistRow = db
+        .prepare("SELECT content_json FROM messages WHERE id = 'm_hist_ailora'")
+        .get() as { content_json: string };
+      expect(JSON.parse(canonicalHistRow.content_json).text).toBe('好，提纲已经摆在案头。');
 
       const gateway = new ModelGateway({
         db,
@@ -3547,6 +3621,112 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
     }
   });
 
+  it('surfaces interrupted recovery state and supports resume/redo through the public run endpoints', async () => {
+    const ctx = createTestServer();
+    try {
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'Recovery QA', platform: 'web' });
+      const authHeaders = { authorization: `Bearer ${creds.deviceToken}` };
+      const makeRun = (key: string, title: string) =>
+        ctx.runStore.spawnRun({
+          schema_version: '1.0',
+          idempotency_key: key,
+          trace_id: 'tr_http_recovery',
+          thread_id: 'thread_main',
+          session_key: 'ailora:web:thread_main',
+          title,
+          intent: `意图：${title}`,
+          acceptance_criteria: ['保留上下文'],
+          mode: 'react',
+          credential_scope: [],
+          constraints: {
+            max_rounds: 4,
+            max_cost_usd: 1,
+            timeout_ms: 60_000,
+            durability: 'async',
+          },
+          input_refs: [],
+        }).run;
+      const resumeCandidate = makeRun('http_recovery_resume', '中断后续跑');
+      const redoCandidate = makeRun('http_recovery_redo', '中断后重做');
+      ctx.runStore.transitionRun(resumeCandidate.id, 'running', { leaseOwner: 'worker-pool' });
+      ctx.runStore.transitionRun(redoCandidate.id, 'running', { leaseOwner: 'worker-pool' });
+      const nowIso = '2026-12-17T11:00:00.000Z';
+      const sweep = runStartupRecovery({ db: ctx.db, nowIso });
+      expect(sweep.interruptedRuns).toBe(2);
+
+      const detail = await ctx.app.request(`/api/runs/${resumeCandidate.id}`, {
+        headers: authHeaders,
+      });
+      expect(detail.status).toBe(200);
+      const detailBody = (await detail.json()) as {
+        run: { status: string; recovery_state: Record<string, unknown> };
+        handoff: unknown;
+        deliverables: unknown[];
+      };
+      expect(detailBody.run.status).toBe('interrupted');
+      expect(detailBody.run.recovery_state).toMatchObject({
+        previous_status: 'running',
+        reason: 'startup_restart',
+        legacy_protocol: false,
+        interrupted_at: nowIso,
+      });
+      expect(detailBody.handoff).toBeNull();
+      expect(detailBody.deliverables).toEqual([]);
+
+      const resumedRes = await ctx.app.request(`/api/runs/${resumeCandidate.id}/resume`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'content-type': 'application/json' },
+        body: JSON.stringify({ mode: 'resume', instruction: '先补一句总结' }),
+      });
+      expect(resumedRes.status).toBe(200);
+      const resumedBody = (await resumedRes.json()) as {
+        ok: boolean;
+        mode: string;
+        source_run_id: string;
+        run: { id: string; status: string; lease_owner: string; recovery_state_json: string };
+      };
+      expect(resumedBody).toMatchObject({
+        ok: true,
+        mode: 'resume',
+        source_run_id: resumeCandidate.id,
+      });
+      expect(resumedBody.run.id).toBe(resumeCandidate.id);
+      expect(resumedBody.run.status).toBe('running');
+      expect(resumedBody.run.lease_owner).toBe('resume_pending');
+      expect(parseRunRecoveryState(resumedBody.run.recovery_state_json)).toMatchObject({
+        previous_status: 'running',
+        resume_instruction: '先补一句总结',
+      });
+
+      const redoRes = await ctx.app.request(`/api/runs/${redoCandidate.id}/resume`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'content-type': 'application/json' },
+        body: JSON.stringify({ mode: 'redo', instruction: '换个更短的写法' }),
+      });
+      expect(redoRes.status).toBe(200);
+      const redoBody = (await redoRes.json()) as {
+        ok: boolean;
+        mode: string;
+        source_run_id: string;
+        run: { id: string; status: string; recovery_state_json: string };
+      };
+      expect(redoBody).toMatchObject({
+        ok: true,
+        mode: 'redo',
+        source_run_id: redoCandidate.id,
+      });
+      expect(redoBody.run.id).not.toBe(redoCandidate.id);
+      expect(redoBody.run.status).toBe('queued');
+      expect(parseRunRecoveryState(redoBody.run.recovery_state_json)).toMatchObject({
+        redo_of_run_id: redoCandidate.id,
+        reason: 'redo_requested',
+      });
+      expect(ctx.runStore.requireRun(redoCandidate.id).status).toBe('cancelled');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
   it('guards ambiguous natural-language pause/stop across multiple runs and pauses a single run', async () => {
     const ctx = createTestServer();
     try {
@@ -4181,17 +4361,45 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       ctx.runStore.transitionRun(run.run.id, 'running', { reason: 'test' });
       ctx.runStore.transitionRun(run.run.id, 'completed', { reason: 'test' });
       withImmediateTx(ctx.db, () => {
+        const structured = JSON.stringify({
+          handoff_id: 'hnd_goal_state',
+          run_id: run.run.id,
+          role: 'worker',
+          status: 'completed',
+          brief: {
+            goal: '整理简报',
+            constraints: [],
+            expected_deliverables: [],
+            acceptance_criteria: [],
+            workspace_ref: `tasks/${run.run.id}`,
+            verification_route: 'none',
+            trigger_reasons: [],
+          },
+          artifacts: [],
+          acceptance_evidence: [],
+          unresolved: [],
+          retry: { attempt: 0, max_attempts: 0, cost_usd: 0, idempotency_keys: [] },
+          resume_state: { completed_steps: [], artifacts_so_far: [] },
+          presentation_context: {
+            title: '整理简报',
+            deliverable_titles: [],
+            has_deliverables: false,
+            is_interactive_app: false,
+            user_safe_notes: [],
+          },
+        });
         ctx.db
           .prepare(
-            `INSERT INTO run_handoffs (
-               id, run_id, parent_run_id, thread_id, goal, status, summary_md, content_hash,
-               artifacts_json, evidence_json, acceptance, freshness_json, suggested_delivery,
-               decision, delivery_status, created_at, updated_at
-             ) VALUES ('hnd_goal_state', ?, NULL, 'thread_main', '整理简报', 'completed',
-                       '今天整理好了三条重点，等你查看。', 'hash_state', '[]', '[]', 'passed',
-                       '{}', 'inline', 'send', 'delivered', ?, ?)`,
+            `INSERT INTO subagent_handoffs (
+               handoff_id, run_id, parent_run_id, thread_id, structured_json,
+               presentation_title, presentation_text, content_hash, envelope_status,
+               acceptance, freshness_json, suggested_delivery, decision, delivery_status,
+               decided_at, delivered_at, created_at, updated_at
+             ) VALUES ('hnd_goal_state', ?, NULL, 'thread_main', ?, '整理简报',
+                       '今天整理好了三条重点，等你查看。', 'hash_state', 'completed',
+                       'passed', '{}', 'inline', 'send', 'delivered', ?, ?, ?, ?)`,
           )
-          .run(run.run.id, legacyNow, legacyNow);
+          .run(run.run.id, structured, legacyNow, legacyNow, legacyNow, legacyNow);
       });
       const handoffDetail = (await (
         await ctx.app.request(`/api/goals/${stateGoal.id}/detail`, { headers })
@@ -4305,113 +4513,14 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         dedupeKey: `handoff:${run.run.id}`,
         nowIso: '2026-12-14T10:01:00.000Z',
       });
-      withImmediateTx(ctx.db, () => {
-        ctx.db
-          .prepare(
-            `INSERT INTO router_signals (id, lane, source_layer, signal_type, thread_id, run_id, payload_json, status, available_at, created_at, updated_at)
-             VALUES ('sig_audit_done', 'background', 'worker', 'attention.run_completed', 'thread_main', ?, ?, 'pending', ?, ?, ?)`,
-          )
-          .run(
-            run.run.id,
-            JSON.stringify({ title: '已交付任务', status: 'completed' }),
-            '2026-12-14T10:02:00.000Z',
-            '2026-12-14T10:02:00.000Z',
-            '2026-12-14T10:02:00.000Z',
-          );
-      });
-      const reconciled = triage.reconcileRunCompletion(run.run.id, '2026-12-14T10:03:00.000Z');
-      expect(reconciled).toHaveLength(0);
       const runAlerts = ctx.db
         .prepare(
           "SELECT COUNT(*) AS cnt FROM attention_queue WHERE ref_id = ? AND kind = 'run_alert'",
         )
         .get(run.run.id) as { cnt: number };
       expect(runAlerts.cnt).toBe(1);
-      const sigRow = ctx.db
-        .prepare("SELECT status FROM router_signals WHERE id = 'sig_audit_done'")
-        .get() as { status: string };
-      expect(sigRow.status).toBe('done');
 
-      // Handoff-owned runs (even skipped/suppressed) and child runs never get a legacy
-      // run-completed alert; reconcile marks their signals done without enqueuing.
-      const makeRun = (key: string, title: string) =>
-        ctx.runStore.spawnRun({
-          schema_version: '1.0',
-          idempotency_key: key,
-          trace_id: `tr_${key}`,
-          thread_id: 'thread_main',
-          session_key: 'ailora:web:thread_main',
-          title,
-          intent: 'done',
-          acceptance_criteria: [],
-          mode: 'react',
-          credential_scope: [],
-          constraints: { max_rounds: 4, max_cost_usd: 1, timeout_ms: 60_000, durability: 'async' },
-          input_refs: [],
-        }).run;
-      const handoffRun = makeRun('attn_handoff_run', '已由投递处理的运行');
-      ctx.runStore.transitionRun(handoffRun.id, 'running', { reason: 'test' });
-      ctx.runStore.transitionRun(handoffRun.id, 'completed', { reason: 'test' });
-      const childRun = makeRun('attn_child_run', '子任务');
-      ctx.db.prepare('UPDATE runs SET parent_run_id = ? WHERE id = ?').run(run.run.id, childRun.id);
-      ctx.runStore.transitionRun(childRun.id, 'running', { reason: 'test' });
-      ctx.runStore.transitionRun(childRun.id, 'completed', { reason: 'test' });
-      withImmediateTx(ctx.db, () => {
-        ctx.db
-          .prepare(
-            `INSERT INTO run_handoffs (
-               id, run_id, parent_run_id, thread_id, goal, status, summary_md, content_hash,
-               artifacts_json, evidence_json, acceptance, freshness_json, suggested_delivery,
-               decision, delivery_status, created_at, updated_at
-             ) VALUES ('hnd_audit_1', ?, NULL, 'thread_main', '已交付任务', 'completed', 's', 'hash',
-                       '[]', '[]', 'passed', '{}', 'inline', 'skipped', 'skipped', ?, ?)`,
-          )
-          .run(handoffRun.id, '2026-12-14T10:02:00.000Z', '2026-12-14T10:02:00.000Z');
-        const insSignal = ctx.db.prepare(
-          `INSERT INTO router_signals (id, lane, source_layer, signal_type, thread_id, run_id, payload_json, status, available_at, created_at, updated_at)
-           VALUES (?, 'background', 'worker', 'attention.run_completed', 'thread_main', ?, ?, 'pending', ?, ?, ?)`,
-        );
-        insSignal.run(
-          'sig_audit_handoff',
-          handoffRun.id,
-          JSON.stringify({ title: '已交付任务', status: 'completed' }),
-          '2026-12-14T10:02:00.000Z',
-          '2026-12-14T10:02:00.000Z',
-          '2026-12-14T10:02:00.000Z',
-        );
-        insSignal.run(
-          'sig_audit_child',
-          childRun.id,
-          JSON.stringify({ title: '子任务', status: 'completed' }),
-          '2026-12-14T10:02:00.000Z',
-          '2026-12-14T10:02:00.000Z',
-          '2026-12-14T10:02:00.000Z',
-        );
-      });
-      const reconciledHandled = triage.reconcileRunCompletion(
-        undefined,
-        '2026-12-14T10:04:00.000Z',
-      );
-      expect(reconciledHandled).toHaveLength(0);
-      expect(
-        (
-          ctx.db
-            .prepare(
-              "SELECT COUNT(*) AS cnt FROM attention_queue WHERE ref_id IN (?, ?) AND kind = 'run_alert'",
-            )
-            .get(handoffRun.id, childRun.id) as { cnt: number }
-        ).cnt,
-      ).toBe(0);
-      for (const sigId of ['sig_audit_handoff', 'sig_audit_child']) {
-        expect(
-          (
-            ctx.db.prepare('SELECT status FROM router_signals WHERE id = ?').get(sigId) as {
-              status: string;
-            }
-          ).status,
-        ).toBe('done');
-      }
-
+      // Handoff-owned runs and child runs still use canonical attention rows only.
       // Card-backed attention rows stay out of capsule/digest duplication and resolve when
       // the linked request card is answered.
       const cardTitle = '请选一个整理方向';
@@ -4494,11 +4603,7 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         ).resolved_at,
       ).toBeTruthy();
 
-      // Production maintenance helper (what the 10s interval calls) expires stale attention
-      // and consumes legacy completion signals in one pass.
-      const maintRun = makeRun('attn_maint_run', '维护周期处理的运行');
-      ctx.runStore.transitionRun(maintRun.id, 'running', { reason: 'test' });
-      ctx.runStore.transitionRun(maintRun.id, 'completed', { reason: 'test' });
+      // Production maintenance helper (what the 10s interval calls) expires stale attention.
       const staleForMaintenance = triage.evaluateAndEnqueue({
         kind: 'digest',
         refId: 'expire_maint_target',
@@ -4509,27 +4614,12 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         expiresAt: '2026-12-14T10:06:00.000Z',
         nowIso: '2026-12-14T10:05:00.000Z',
       });
-      withImmediateTx(ctx.db, () => {
-        ctx.db
-          .prepare(
-            `INSERT INTO router_signals (id, lane, source_layer, signal_type, thread_id, run_id, payload_json, status, available_at, created_at, updated_at)
-             VALUES ('sig_maint_legacy', 'background', 'worker', 'attention.run_completed', 'thread_main', ?, ?, 'pending', ?, ?, ?)`,
-          )
-          .run(
-            maintRun.id,
-            JSON.stringify({ title: '维护周期处理的运行', status: 'completed' }),
-            '2026-12-14T10:05:00.000Z',
-            '2026-12-14T10:05:00.000Z',
-            '2026-12-14T10:05:00.000Z',
-          );
-      });
       const maintenance = runAttentionMaintenance({
         approvalGate: new ApprovalGate(ctx.db),
         triage,
         nowIso: '2026-12-14T10:07:00.000Z',
       });
       expect(maintenance.expiredAttention).toBeGreaterThanOrEqual(1);
-      expect(maintenance.reconciledLegacy).toBe(1);
       expect(
         (
           ctx.db
@@ -4537,22 +4627,6 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
             .get(staleForMaintenance.id) as { resolved_at: string | null }
         ).resolved_at,
       ).toBeTruthy();
-      expect(
-        (
-          ctx.db
-            .prepare("SELECT status FROM router_signals WHERE id = 'sig_maint_legacy'")
-            .get() as { status: string }
-        ).status,
-      ).toBe('done');
-      expect(
-        (
-          ctx.db
-            .prepare(
-              "SELECT COUNT(*) AS cnt FROM attention_queue WHERE ref_id = ? AND kind = 'run_alert'",
-            )
-            .get(maintRun.id) as { cnt: number }
-        ).cnt,
-      ).toBeGreaterThanOrEqual(1);
 
       // Night window + local date helpers used by scheduled dreaming.
       expect(isLocalNightWindow('2026-12-14T15:30:00.000Z', 'Asia/Shanghai')).toBe(true);
@@ -5475,205 +5549,6 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         .run(leaseIso, nowIso);
       const blockedRes = await ctx.app.request('/api/skills/audit', { method: 'POST', headers });
       expect(blockedRes.status).toBe(409);
-    } finally {
-      ctx.cleanup();
-    }
-  });
-
-  it('projects legacy stored message/summary markup at read boundaries without mutating DB rows', async () => {
-    const ctx = createTestServer();
-    try {
-      const creds = ctx.auth.issueDeviceCredentials({ name: 'Projection QA', platform: 'cli' });
-      const headers = { authorization: `Bearer ${creds.deviceToken}` };
-      const legacyAilora = JSON.stringify({
-        text: '[2026-12-17 10:00] 旧答复。</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]',
-      });
-      const legacyUser = JSON.stringify({ text: '<summary>用户原文</summary>' });
-      const run = ctx.runStore.spawnRun({
-        schema_version: '1.0',
-        idempotency_key: 'run_projection_legacy',
-        trace_id: 'tr_projection_legacy',
-        thread_id: 'thread_main',
-        session_key: 'ailora:web:thread_main',
-        title: '旧任务',
-        intent: '旧任务',
-        acceptance_criteria: [],
-        mode: 'react',
-        credential_scope: [],
-        constraints: { max_rounds: 4, max_cost_usd: 1.0, timeout_ms: 60_000, durability: 'async' },
-        input_refs: [],
-      }).run;
-      const legacySummary = '旧摘要。</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]';
-      const legacyChildSummary = '子摘要。</summary>\n<｜｜DSML｜｜ parameter name="x">["b"]';
-      const childRun = ctx.runStore.spawnRun({
-        schema_version: '1.0',
-        idempotency_key: 'run_projection_legacy_child',
-        trace_id: 'tr_projection_legacy_child',
-        thread_id: 'thread_main',
-        session_key: 'ailora:web:thread_main',
-        title: '旧子任务',
-        intent: '旧子任务',
-        acceptance_criteria: [],
-        mode: 'react',
-        credential_scope: [],
-        constraints: { max_rounds: 4, max_cost_usd: 1.0, timeout_ms: 60_000, durability: 'async' },
-        input_refs: [],
-      }).run;
-      const legacyHandoff = '旧交付。</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]';
-      const legacyStepName = '旧步骤。</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]';
-      const legacyStepDetail = '旧详情。</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]';
-      const legacyEventContent = {
-        text: '事件旧答复。</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]',
-      };
-      withImmediateTx(ctx.db, () => {
-        ctx.db
-          .prepare(
-            `INSERT INTO messages (id, thread_id, role, content_json, created_at)
-             VALUES ('msg_proj_ailora', 'thread_main', 'ailora', ?, '2026-12-17T01:00:00.000Z')`,
-          )
-          .run(legacyAilora);
-        ctx.db
-          .prepare(
-            `INSERT INTO messages (id, thread_id, role, content_json, created_at)
-             VALUES ('msg_proj_user', 'thread_main', 'user', ?, '2026-12-17T01:01:00.000Z')`,
-          )
-          .run(legacyUser);
-        ctx.db.prepare('UPDATE runs SET summary_md = ? WHERE id = ?').run(legacySummary, run.id);
-        ctx.db
-          .prepare(
-            "UPDATE runs SET parent_run_id = ?, agent_role = 'worker', summary_md = ? WHERE id = ?",
-          )
-          .run(run.id, legacyChildSummary, childRun.id);
-        ctx.db
-          .prepare(
-            `INSERT INTO run_steps (
-               id, run_id, step_index, name, capability, status, idempotency_key,
-               started_at, finished_at, detail_md
-             ) VALUES ('step_proj_legacy', ?, 0, ?, 'worker.read', 'succeeded', 'idem_proj_legacy', ?, ?, ?)`,
-          )
-          .run(
-            run.id,
-            legacyStepName,
-            '2026-12-17T01:00:00.000Z',
-            '2026-12-17T01:00:01.000Z',
-            legacyStepDetail,
-          );
-        ctx.db
-          .prepare(
-            `INSERT INTO run_handoffs (
-               id, run_id, parent_run_id, thread_id, goal, status, summary_md, content_hash,
-               artifacts_json, evidence_json, acceptance, freshness_json, suggested_delivery,
-               decision, delivery_status, created_at, updated_at
-             ) VALUES ('hnd_proj_legacy', ?, NULL, 'thread_main', '旧交付', 'completed', ?, 'hash_proj',
-                       '[]', '[]', 'passed', '{}', 'inline', 'send', 'delivered', ?, ?)`,
-          )
-          .run(run.id, legacyHandoff, '2026-12-17T01:02:00.000Z', '2026-12-17T01:02:00.000Z');
-        ctx.db
-          .prepare(
-            `INSERT INTO event_log (event_type, entity_type, entity_id, payload_json, is_tombstone, created_at)
-             VALUES ('message.created', 'message', 'msg_proj_event', ?, 0, '2026-12-17T01:03:00.000Z')`,
-          )
-          .run(
-            JSON.stringify({
-              message_id: 'msg_proj_event',
-              thread_id: 'thread_main',
-              role: 'ailora',
-              content: legacyEventContent,
-            }),
-          );
-      });
-
-      const messagesRes = await ctx.app.request('/api/threads/thread_main/messages', {
-        headers,
-      });
-      expect(messagesRes.status).toBe(200);
-      const messagesJson = (await messagesRes.json()) as {
-        items: Array<{ id: string; role: string; content_json: string }>;
-      };
-      const ailoraRow = messagesJson.items.find((row) => row.id === 'msg_proj_ailora');
-      expect(JSON.parse(ailoraRow!.content_json).text).toBe('旧答复。');
-      const userRow = messagesJson.items.find((row) => row.id === 'msg_proj_user');
-      expect(JSON.parse(userRow!.content_json).text).toBe('<summary>用户原文</summary>');
-
-      const runsRes = await ctx.app.request('/api/runs', { headers });
-      const runsJson = (await runsRes.json()) as {
-        items: Array<{ id: string; summary_md?: string | null; active_step_name?: string | null }>;
-      };
-      const listedRun = runsJson.items.find((row) => row.id === run.id);
-      expect(listedRun?.summary_md).toBe('旧摘要。');
-      expect(listedRun?.active_step_name).toBe('旧步骤。');
-      const runDetailRes = await ctx.app.request(`/api/runs/${run.id}`, { headers });
-      const runDetailJson = (await runDetailRes.json()) as {
-        run: { summary_md?: string | null };
-        steps: Array<{ id: string; name?: string; detail_md?: string | null }>;
-        child_runs: Array<{ run: { id: string; summary_md?: string | null } }>;
-      };
-      expect(runDetailJson.run.summary_md).toBe('旧摘要。');
-      const detailStep = runDetailJson.steps.find((step) => step.id === 'step_proj_legacy');
-      expect(detailStep?.name).toBe('旧步骤。');
-      expect(detailStep?.detail_md).toBe('旧详情。');
-      const childDetail = runDetailJson.child_runs.find((item) => item.run.id === childRun.id);
-      expect(childDetail?.run.summary_md).toBe('子摘要。');
-
-      const handoffsRes = await ctx.app.request('/api/steward/handoffs?thread_id=thread_main', {
-        headers,
-      });
-      const handoffsJson = (await handoffsRes.json()) as {
-        items: Array<{ id: string; presentation_text: string; legacy: boolean }>;
-      };
-      const legacyHandoffItem = handoffsJson.items.find((item) => item.id === 'hnd_proj_legacy');
-      expect(legacyHandoffItem?.presentation_text).toBe('旧交付。');
-      expect(legacyHandoffItem?.legacy).toBe(true);
-
-      const searchRes = await ctx.app.request(`/api/search?q=${encodeURIComponent('旧答复')}`, {
-        headers,
-      });
-      expect(searchRes.status).toBe(200);
-      const searchJson = (await searchRes.json()) as {
-        messages: Array<{ id: string; snippet: string }>;
-      };
-      const snippet =
-        searchJson.messages.find((item) => item.id === 'msg_proj_ailora')?.snippet ?? '';
-      expect(snippet).toContain('旧答复');
-      expect(snippet).not.toContain('DSML');
-
-      const maxEventSeq = ctx.db.prepare('SELECT MAX(seq) AS max_seq FROM event_log').get() as {
-        max_seq: number;
-      };
-      const syncRes = await ctx.app.request(
-        `/api/sync/events?since_seq=${maxEventSeq.max_seq - 1}`,
-        {
-          headers,
-        },
-      );
-      expect(syncRes.status).toBe(200);
-      const syncJson = (await syncRes.json()) as {
-        items: Array<{ entity_id: string; payload: { content?: { text?: string } } }>;
-      };
-      const replayed = syncJson.items.find((item) => item.entity_id === 'msg_proj_event');
-      expect(replayed?.payload.content?.text).toBe('事件旧答复。');
-
-      // Read-only adapter: legacy rows in SQLite remain untouched.
-      const rawMsg = ctx.db
-        .prepare("SELECT content_json FROM messages WHERE id = 'msg_proj_ailora'")
-        .get() as { content_json: string };
-      expect(rawMsg.content_json).toBe(legacyAilora);
-      const rawRun = ctx.db.prepare('SELECT summary_md FROM runs WHERE id = ?').get(run.id) as {
-        summary_md: string;
-      };
-      expect(rawRun.summary_md).toBe(legacySummary);
-      const rawChildRun = ctx.db
-        .prepare('SELECT summary_md FROM runs WHERE id = ?')
-        .get(childRun.id) as { summary_md: string };
-      expect(rawChildRun.summary_md).toBe(legacyChildSummary);
-      const rawHandoff = ctx.db
-        .prepare("SELECT summary_md FROM run_handoffs WHERE id = 'hnd_proj_legacy'")
-        .get() as { summary_md: string };
-      expect(rawHandoff.summary_md).toBe(legacyHandoff);
-      const rawStep = ctx.db
-        .prepare("SELECT name, detail_md FROM run_steps WHERE id = 'step_proj_legacy'")
-        .get() as { name: string; detail_md: string };
-      expect(rawStep).toEqual({ name: legacyStepName, detail_md: legacyStepDetail });
     } finally {
       ctx.cleanup();
     }

@@ -42,7 +42,6 @@ export interface HousekeepingReport {
   readonly cleanedStreams: number;
   readonly cleanedInvites: number;
   readonly purgedTrashItems: number;
-  readonly scrubbedLegacyMessages: number;
   readonly deletedTaskDirs: number;
   readonly deletedLogFiles: number;
   readonly clearedCacheEntries: number;
@@ -150,7 +149,7 @@ export function getEntropyMetrics(db: DatabaseSync, dataDir: string): EntropyMet
     db
       .prepare(
         `SELECT COUNT(*) AS cnt FROM runs r
-         WHERE r.status NOT IN ('queued', 'running', 'awaiting_approval', 'paused')
+         WHERE r.status NOT IN ('queued', 'running', 'awaiting_approval', 'paused', 'interrupted')
            AND r.updated_at < ?`,
       )
       .get(new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString()) as { cnt: number }
@@ -262,7 +261,7 @@ export function runNightlyHousekeeping(input: {
         (
           input.db
             .prepare(
-              "SELECT id FROM runs WHERE status IN ('queued', 'running', 'awaiting_approval', 'paused')",
+              "SELECT id FROM runs WHERE status IN ('queued', 'running', 'awaiting_approval', 'paused', 'interrupted')",
             )
             .all() as Array<{ id: string }>
         ).map((r) => r.id),
@@ -310,7 +309,6 @@ export function runNightlyHousekeeping(input: {
           .get(staleInviteCutoffIso) as { cnt: number }
       ).cnt,
       purgedTrashItems,
-      scrubbedLegacyMessages: 0,
       deletedTaskDirs,
       deletedLogFiles,
       clearedCacheEntries,
@@ -490,42 +488,6 @@ export function runNightlyHousekeeping(input: {
       )
       .run(nowIso, stuckStreamCutoffIso);
 
-    // Scrub stray single relay replacement chars (`U+FFFD`) between intact characters in stored messages
-    let scrubbedLegacyMessages = 0;
-    const brokenMsgRows = input.db
-      .prepare(
-        `SELECT id, content_json FROM messages WHERE role = 'ailora' AND instr(content_json, char(65533)) > 0`,
-      )
-      .all() as Array<{ id: string; content_json: string }>;
-    for (const msg of brokenMsgRows) {
-      try {
-        const parsedGuard = JSON.parse(msg.content_json) as {
-          preserve_replacement_char?: unknown;
-        };
-        if (parsedGuard?.preserve_replacement_char === true) continue;
-      } catch {
-        // Malformed JSON falls through to the legacy scrubber below.
-      }
-      const cleaned = msg.content_json.replace(
-        /([\u4e00-\u9fffA-Za-z0-9])\uFFFD([\u4e00-\u9fffA-Za-z0-9])/g,
-        '$1$2',
-      );
-      if (cleaned !== msg.content_json) {
-        input.db.prepare('UPDATE messages SET content_json = ? WHERE id = ?').run(cleaned, msg.id);
-        scrubbedLegacyMessages += 1;
-        try {
-          const parsed = JSON.parse(cleaned) as { text?: string };
-          if (typeof parsed.text === 'string') {
-            input.db
-              .prepare('UPDATE messages_fts SET body_text = ? WHERE message_id = ?')
-              .run(parsed.text, msg.id);
-          }
-        } catch {
-          // Ignore malformed message JSON cleanly
-        }
-      }
-    }
-
     // Expire overdue pending invites and prune old expired/revoked pairing records (>24h)
     const inviteExpireRes = input.db
       .prepare(
@@ -589,7 +551,6 @@ export function runNightlyHousekeeping(input: {
       cleanedStreams: Number(streamRes.changes),
       cleanedInvites: Number(inviteExpireRes.changes) + Number(inviteDeleteRes.changes),
       purgedTrashItems,
-      scrubbedLegacyMessages,
       expiredTrashStoragePaths: expiredTrashItems.map((row) => row.storage_path),
     };
   });
@@ -622,7 +583,7 @@ export function runNightlyHousekeeping(input: {
       (
         input.db
           .prepare(
-            "SELECT id FROM runs WHERE status IN ('queued', 'running', 'awaiting_approval', 'paused')",
+            "SELECT id FROM runs WHERE status IN ('queued', 'running', 'awaiting_approval', 'paused', 'interrupted')",
           )
           .all() as Array<{ id: string }>
       ).map((r) => r.id),
@@ -675,7 +636,6 @@ export function runNightlyHousekeeping(input: {
     cleanedStreams: dbStats.cleanedStreams,
     cleanedInvites: dbStats.cleanedInvites,
     purgedTrashItems: dbStats.purgedTrashItems,
-    scrubbedLegacyMessages: dbStats.scrubbedLegacyMessages,
     deletedTaskDirs,
     deletedLogFiles,
     clearedCacheEntries,

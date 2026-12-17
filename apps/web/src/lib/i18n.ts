@@ -1,4 +1,4 @@
-import type { PresenceState } from '@ailora/protocol';
+import type { PresenceState, ProgressState } from '@ailora/protocol';
 import type { LocaleCode } from './types.js';
 
 export interface CopyBundle {
@@ -158,6 +158,7 @@ export interface CopyBundle {
   readonly collectionBulkDeleteDone: string;
   readonly collectionBulkFailed: string;
   readonly presenceLabels: Record<PresenceState, string>;
+  readonly progressLabels: Record<ProgressState, string>;
 }
 
 const ZH: CopyBundle = {
@@ -336,6 +337,13 @@ const ZH: CopyBundle = {
     wait: '等你点个头',
     quiet: '夜深轻声',
     done: '刚办妥了',
+  },
+  progressLabels: {
+    working: '正在静心处理',
+    checking: '正在核对结果',
+    awaiting_user: '等你点个头',
+    needs_attention: '需要你看一下',
+    idle: '在侧静候',
   },
 };
 
@@ -516,6 +524,13 @@ const EN: CopyBundle = {
     wait: 'Awaiting Your Nod',
     quiet: 'Quiet Hours',
     done: 'Done',
+  },
+  progressLabels: {
+    working: 'Working Quietly',
+    checking: 'Checking the Result',
+    awaiting_user: 'Awaiting Your Nod',
+    needs_attention: 'Needs Your Attention',
+    idle: 'Quietly Present',
   },
 };
 

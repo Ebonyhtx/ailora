@@ -12,7 +12,7 @@ import {
   Sparkle as Sparkles,
   X,
 } from '@phosphor-icons/react';
-import type { PresenceState } from '@ailora/protocol';
+import type { PresenceState, ProgressState } from '@ailora/protocol';
 import {
   formatCommitmentCadence,
   formatCommitmentNextRun,
@@ -39,6 +39,7 @@ export interface CompanionPanelProps {
   readonly activeTab: CompanionTab;
   readonly displayName: string;
   readonly presence: PresenceState;
+  readonly progress?: ProgressState | undefined;
   readonly liveVideoEnabled: boolean;
   readonly presetId?: PresetAvatarId | undefined;
   readonly avatarConfig?: CharacterAvatarConfig | undefined;
@@ -114,6 +115,7 @@ export function CompanionPanel({
   activeTab,
   displayName,
   presence,
+  progress = 'idle',
   liveVideoEnabled,
   presetId = 'companion',
   avatarConfig,
@@ -243,6 +245,7 @@ export function CompanionPanel({
       inert={!open}
       className="companion-panel"
       data-open={open ? 'true' : 'false'}
+      data-progress={progress}
     >
       <div className="companion-sheet-grabber" aria-hidden="true" />
       {/* Enlarged Left Companion Portrait + bottom-right Edit Pen */}
@@ -280,7 +283,11 @@ export function CompanionPanel({
 
         <div className="mt-2.5 flex items-center gap-2">
           <span className="ailora-serif text-base font-medium">{displayName || 'Ailora'}</span>
-          {presence !== 'idle' ? (
+          {progress !== 'idle' ? (
+            <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
+              · {copy.progressLabels[progress]}
+            </span>
+          ) : presence !== 'idle' ? (
             <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
               · {copy.presenceLabels[presence]}
             </span>

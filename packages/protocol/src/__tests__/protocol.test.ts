@@ -15,6 +15,10 @@ import {
   McpServerRegistrySchema,
   PersonalVaultItemSchema,
   PresenceStateSchema,
+  ProgressStateSchema,
+  RunRecoveryStateSchema,
+  RECOVERABLE_RUN_STATUSES,
+  TERMINAL_RUN_STATUSES,
   SUBAGENT_DISPATCH_MATRIX,
   SkillManifestSchema,
   CHECK_CATALOG_VERSION,
@@ -99,6 +103,36 @@ describe('@ailora/protocol runs & interrupts', () => {
     expect(isValidRunTransition('queued', 'completed')).toBe(false);
     expect(shouldEscalateIncident(2)).toBe(false);
     expect(shouldEscalateIncident(3)).toBe(true);
+
+    // Phase 5: interrupted is recoverable but not terminal, and can resume or cancel.
+    expect(isValidRunTransition('queued', 'interrupted')).toBe(true);
+    expect(isValidRunTransition('running', 'interrupted')).toBe(true);
+    expect(isValidRunTransition('awaiting_approval', 'interrupted')).toBe(true);
+    expect(isValidRunTransition('paused', 'interrupted')).toBe(true);
+    expect(isValidRunTransition('interrupted', 'running')).toBe(true);
+    expect(isValidRunTransition('interrupted', 'cancelled')).toBe(true);
+    expect(isValidRunTransition('interrupted', 'completed')).toBe(false);
+    expect(isValidRunTransition('completed', 'interrupted')).toBe(false);
+    expect(TERMINAL_RUN_STATUSES.has('interrupted')).toBe(false);
+    expect(RECOVERABLE_RUN_STATUSES.has('queued')).toBe(true);
+    expect(RECOVERABLE_RUN_STATUSES.has('paused')).toBe(true);
+    expect(RECOVERABLE_RUN_STATUSES.has('interrupted')).toBe(false);
+    expect(
+      RunRecoveryStateSchema.safeParse({
+        previous_status: 'running',
+        reason: 'startup_restart',
+        legacy_protocol: false,
+        interrupted_at: '2026-12-17T08:00:00.000Z',
+        resumed_at: '2026-12-17T08:05:00.000Z',
+        resume_instruction: '继续',
+        redo_of_run_id: 'run_1',
+        redone_as_run_id: 'run_2',
+      }).success,
+    ).toBe(true);
+    expect(
+      RunRecoveryStateSchema.safeParse({ reason: 'startup_restart', injected: true }).success,
+    ).toBe(false);
+    expect(RunRecoveryStateSchema.safeParse({ reason: 'made_up' }).success).toBe(false);
   });
 
   it('requires sop_id for sop mode and cred:// handles', () => {
@@ -325,6 +359,14 @@ describe('@ailora/protocol manifests & focus mode', () => {
     ).toBe(true);
 
     expect(PresenceStateSchema.safeParse('thinking').success).toBe(true);
+    expect(ProgressStateSchema.options).toEqual([
+      'working',
+      'checking',
+      'awaiting_user',
+      'needs_attention',
+      'idle',
+    ]);
+    expect(ProgressStateSchema.safeParse('failed').success).toBe(false);
 
     expect(
       BoardBridgeEnvelopeSchema.safeParse({
@@ -1175,5 +1217,18 @@ describe('ADR-0041 §7 action receipts & structured direct-turn response', () =>
     expect(WsServerFrameSchema.safeParse(base).success).toBe(true);
     expect(WsServerFrameSchema.safeParse({ ...base, replace: true }).success).toBe(false);
     expect(WsServerFrameSchema.safeParse({ ...base, replace: false }).success).toBe(false);
+  });
+
+  it('validates the five-state progress.state WS frame and rejects unknown states/fields', () => {
+    const base = {
+      kind: 'progress.state',
+      state: 'checking',
+      updated_at: '2026-12-17T09:00:00.000Z',
+      active_run_id: 'run_1',
+    };
+    expect(WsServerFrameSchema.safeParse(base).success).toBe(true);
+    expect(WsServerFrameSchema.safeParse({ ...base, active_run_id: null }).success).toBe(true);
+    expect(WsServerFrameSchema.safeParse({ ...base, state: 'failed' }).success).toBe(false);
+    expect(WsServerFrameSchema.safeParse({ ...base, subagent_text: 'hi' }).success).toBe(false);
   });
 });

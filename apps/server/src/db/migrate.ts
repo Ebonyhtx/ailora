@@ -21,6 +21,91 @@ function resolveDefaultMigrationsDir(): string {
   return sourceFallback;
 }
 
+function applyMigrationMetadata(db: DatabaseSync, version: string, appliedAt: string): void {
+  if (version === '0001') {
+    const metaStmt = db.prepare(
+      'INSERT OR IGNORE INTO system_meta (key, value, updated_at) VALUES (?, ?, ?)',
+    );
+    metaStmt.run('schema_version', '0001', appliedAt);
+    metaStmt.run('embedding_model', 'default-local', appliedAt);
+    metaStmt.run('embedding_dim', '768', appliedAt);
+
+    const today = appliedAt.slice(0, 10);
+    db.prepare(
+      `INSERT OR IGNORE INTO user_state
+       (id, focus_mode, timezone, locale, memory_paused, interruption_budget_daily, interrupts_today, budget_reset_date, updated_at)
+       VALUES (1, 'life', 'UTC', 'zh-CN', 0, 3, 0, ?, ?)`,
+    ).run(today, appliedAt);
+
+    db.prepare(
+      `INSERT OR IGNORE INTO threads (id, kind, title, pinned, created_at, updated_at)
+       VALUES ('thread_main', 'main', 'Ailora', 1, ?, ?)`,
+    ).run(appliedAt, appliedAt);
+    return;
+  }
+  if (/^\d{4}$/.test(version)) {
+    db.prepare(
+      `INSERT INTO system_meta (key, value, updated_at)
+       VALUES ('schema_version', ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    ).run(version, appliedAt);
+  }
+}
+
+/**
+ * Runs one migration atomically. Table-rebuild migrations that must temporarily disable foreign
+ * keys (so DROP TABLE does not cascade-delete child rows) declare `-- @requires-foreign-keys-off`
+ * in their SQL: the runner disables FKs outside the transaction, runs the migration and
+ * `PRAGMA foreign_key_check` inside it, and restores FK enforcement afterwards.
+ */
+function applyMigrationSql(
+  db: DatabaseSync,
+  input: {
+    readonly version: string;
+    readonly sql: string;
+    readonly sha256: string;
+    readonly appliedAt: string;
+    readonly insertMigrationStmt: ReturnType<DatabaseSync['prepare']>;
+  },
+): void {
+  const runStatements = (): void => {
+    db.exec(input.sql);
+    input.insertMigrationStmt.run(input.version, input.sha256, input.appliedAt);
+    applyMigrationMetadata(db, input.version, input.appliedAt);
+  };
+
+  if (!input.sql.includes('@requires-foreign-keys-off')) {
+    withImmediateTx(db, runStatements);
+    return;
+  }
+
+  db.exec('PRAGMA foreign_keys = OFF;');
+  try {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      runStatements();
+      const violations = db.prepare('PRAGMA foreign_key_check').all();
+      if (violations.length > 0) {
+        throw new AiloraError(
+          'ERR_TX_INVARIANT',
+          `Migration ${input.version} failed foreign_key_check`,
+          { details: { violations: violations.slice(0, 10) } },
+        );
+      }
+      db.exec('COMMIT;');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // Transaction may already be rolled back by SQLite.
+      }
+      throw err;
+    }
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON;');
+  }
+}
+
 /**
  * Forward-only immutable SQL migration runner verifying SHA-256 checksums of shipped migrations.
  */
@@ -69,140 +154,7 @@ export function runMigrations(
     }
 
     const appliedAt = new Date().toISOString();
-    withImmediateTx(db, () => {
-      db.exec(sql);
-      insertMigrationStmt.run(version, sha256, appliedAt);
-
-      if (version === '0001') {
-        const metaStmt = db.prepare(
-          'INSERT OR IGNORE INTO system_meta (key, value, updated_at) VALUES (?, ?, ?)',
-        );
-        metaStmt.run('schema_version', '0001', appliedAt);
-        metaStmt.run('embedding_model', 'default-local', appliedAt);
-        metaStmt.run('embedding_dim', '768', appliedAt);
-
-        const today = appliedAt.slice(0, 10);
-        db.prepare(
-          `INSERT OR IGNORE INTO user_state
-           (id, focus_mode, timezone, locale, memory_paused, interruption_budget_daily, interrupts_today, budget_reset_date, updated_at)
-           VALUES (1, 'life', 'UTC', 'zh-CN', 0, 3, 0, ?, ?)`,
-        ).run(today, appliedAt);
-
-        db.prepare(
-          `INSERT OR IGNORE INTO threads (id, kind, title, pinned, created_at, updated_at)
-           VALUES ('thread_main', 'main', 'Ailora', 1, ?, ?)`,
-        ).run(appliedAt, appliedAt);
-      } else if (version === '0002') {
-        db.prepare(
-          `INSERT INTO system_meta (key, value, updated_at)
-           VALUES ('schema_version', '0002', ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        ).run(appliedAt);
-      } else if (version === '0003') {
-        db.prepare(
-          `INSERT INTO system_meta (key, value, updated_at)
-           VALUES ('schema_version', '0003', ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        ).run(appliedAt);
-      } else if (version === '0004') {
-        db.prepare(
-          `INSERT INTO system_meta (key, value, updated_at)
-           VALUES ('schema_version', '0004', ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        ).run(appliedAt);
-      } else if (version === '0005') {
-        db.prepare(
-          `INSERT INTO system_meta (key, value, updated_at)
-           VALUES ('schema_version', '0005', ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        ).run(appliedAt);
-      } else if (version === '0006') {
-        db.prepare(
-          `INSERT INTO system_meta (key, value, updated_at)
-           VALUES ('schema_version', '0006', ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        ).run(appliedAt);
-      } else if (version === '0007') {
-        db.prepare(
-          `INSERT INTO system_meta (key, value, updated_at)
-           VALUES ('schema_version', '0007', ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        ).run(appliedAt);
-      } else if (version === '0008') {
-        db.prepare(
-          `INSERT INTO system_meta (key, value, updated_at)
-           VALUES ('schema_version', '0008', ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        ).run(appliedAt);
-      } else if (version === '0009') {
-        db.prepare(
-          `INSERT INTO system_meta (key, value, updated_at)
-           VALUES ('schema_version', '0009', ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        ).run(appliedAt);
-      } else if (version === '0010') {
-        db.prepare(
-          `INSERT INTO system_meta (key, value, updated_at)
-           VALUES ('schema_version', '0010', ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        ).run(appliedAt);
-      } else if (version === '0011') {
-        db.prepare(
-          `INSERT INTO system_meta (key, value, updated_at)
-           VALUES ('schema_version', '0011', ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        ).run(appliedAt);
-      } else if (version === '0012') {
-        db.prepare(
-          `INSERT INTO system_meta (key, value, updated_at)
-           VALUES ('schema_version', '0012', ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        ).run(appliedAt);
-      } else if (version === '0013') {
-        db.prepare(
-          `INSERT INTO system_meta (key, value, updated_at)
-           VALUES ('schema_version', '0013', ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        ).run(appliedAt);
-      } else if (version === '0014') {
-        db.prepare(
-          `INSERT INTO system_meta (key, value, updated_at)
-           VALUES ('schema_version', '0014', ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        ).run(appliedAt);
-      } else if (version === '0015') {
-        db.prepare(
-          `INSERT INTO system_meta (key, value, updated_at)
-           VALUES ('schema_version', '0015', ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        ).run(appliedAt);
-      } else if (version === '0016') {
-        db.prepare(
-          `INSERT INTO system_meta (key, value, updated_at)
-           VALUES ('schema_version', '0016', ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        ).run(appliedAt);
-      } else if (version === '0017') {
-        db.prepare(
-          `INSERT INTO system_meta (key, value, updated_at)
-           VALUES ('schema_version', '0017', ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        ).run(appliedAt);
-      } else if (version === '0018') {
-        db.prepare(
-          `INSERT INTO system_meta (key, value, updated_at)
-           VALUES ('schema_version', '0018', ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        ).run(appliedAt);
-      } else if (version === '0019') {
-        db.prepare(
-          `INSERT INTO system_meta (key, value, updated_at)
-           VALUES ('schema_version', '0019', ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        ).run(appliedAt);
-      }
-    });
-
+    applyMigrationSql(db, { version, sql, sha256, appliedAt, insertMigrationStmt });
     newlyApplied.push({ version, sha256, appliedAt });
   }
 

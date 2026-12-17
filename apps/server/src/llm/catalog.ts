@@ -541,13 +541,16 @@ function attachRawToolInputMarker<T extends object>(part: T): T {
   } as T;
 }
 
-const OVERSIZED_HISTORICAL_TOOL_INPUT_CHARS = 8_000;
+// Only truly oversized payloads (e.g. full HTML app writes, >16KB) are compacted. Normal
+// source/document writes (~8-12KB) stay byte-identical so provider prefix caches can reuse the
+// generated tool call and the model never feels prompted to re-read the file it just wrote.
+const OVERSIZED_HISTORICAL_TOOL_INPUT_CHARS = 16_000;
 const COMPACTED_HISTORICAL_TOOL_FIELD_CHARS = 1_200;
 
 function compactHistoricalToolInputValue(value: unknown): unknown {
   if (typeof value === 'string') {
     if (value.length <= COMPACTED_HISTORICAL_TOOL_FIELD_CHARS) return value;
-    return `[omitted ${value.length} chars from prior tool-call history; use read or the workspace tools if you need the full content again]`;
+    return `[omitted ${value.length} chars from prior tool-call history; the persisted file and tool result stay authoritative — do not re-read or rewrite the file unless a later check failed or a targeted edit needs exact lines]`;
   }
   if (Array.isArray(value)) {
     return value.map((entry) => compactHistoricalToolInputValue(entry));
@@ -564,11 +567,11 @@ function compactHistoricalToolInputValue(value: unknown): unknown {
 
 /**
  * Keeps historical OpenAI-compatible tool-call prompts cache-friendly across multi-step
- * runs. A very large tool payload (for example a ~27KB `write` HTML body) is replaced by a
- * compact deterministic placeholder while prior assistant reasoning stays intact so provider
- * prefix-cache matching of the generated reasoning/tool-call sequence is preserved. Persisted
- * conversation records stay untouched and the model can re-read the workspace file whenever it
- * actually needs the content again.
+ * runs. Only truly oversized tool payloads (>16KB, for example a full HTML app write) are
+ * replaced by a compact deterministic placeholder; normal 8–12KB source/document writes stay
+ * byte-identical so the model never feels nudged to re-read a file it just wrote. Historical
+ * assistant reasoning is dropped separately by `wrapOpenAICompatibleRawToolInput`. Persisted
+ * conversation records stay untouched.
  */
 export function compactOversizedRawToolInputHistory(messages: ModelMessage[]): ModelMessage[] {
   let changed = false;
@@ -626,15 +629,21 @@ export function compactOversizedRawToolInputHistory(messages: ModelMessage[]): M
 }
 
 /**
- * Preserve byte-identical assistant tool-call arguments across provider steps/rounds.
+ * OpenAI-compatible prompt cache middleware.
  *
- * The AI SDK parses streamed `function.arguments` into an object for tool execution and
- * reserializes that object for the next provider request. Even semantically identical JSON can
- * differ in whitespace/escaping from what the model emitted, which breaks the provider KV-cache
- * prefix right after the reasoning block and turns the whole tool call payload into a cache miss
- * (observed on large HTML app writes). OpenAI-compatible chat accepts the raw JSON string as
- * tool-call input, so we stash the emitted string in provider metadata and restore it on the
- * next request. Other providers keep their own conversion semantics.
+ * 1. Preserve byte-identical assistant tool-call arguments across provider steps/rounds. The AI
+ *    SDK parses streamed `function.arguments` into an object for tool execution and reserializes
+ *    that object for the next provider request. Even semantically identical JSON can differ in
+ *    whitespace/escaping from what the model emitted, which breaks the provider KV-cache prefix
+ *    and turns the whole tool call payload into a cache miss. OpenAI-compatible chat accepts the
+ *    raw JSON string as tool-call input, so we stash the emitted string in provider metadata and
+ *    restore it on the next request.
+ * 2. Drop historical assistant `reasoning` parts before provider replay. OpenAI-compatible chat
+ *    (e.g. DeepSeek) does not require prior CoT to be concatenated into later requests, and
+ *    replaying long reasoning makes the next prompt's biggest segment depend on provider-side
+ *    generation caching, which can partially miss. Tool calls/results alone keep the uncached
+ *    suffix tiny and prefix-cache reuse stable. Other protocols keep their own conversion
+ *    semantics (Anthropic thinking signatures, OpenAI Responses reasoning items).
  */
 export function wrapOpenAICompatibleRawToolInput(
   model: Exclude<LanguageModel, string>,
@@ -650,16 +659,31 @@ export function wrapOpenAICompatibleRawToolInput(
         const record = message as { role?: unknown; content?: unknown };
         if (record.role !== 'assistant' || !Array.isArray(record.content)) return message;
         let contentChanged = false;
-        const nextContent = record.content.map((part) => {
-          if (!part || typeof part !== 'object') return part;
+        const nextContent: unknown[] = [];
+        for (const part of record.content) {
+          if (!part || typeof part !== 'object') {
+            nextContent.push(part);
+            continue;
+          }
+          const partType = (part as { type?: unknown }).type;
+          if (partType === 'reasoning') {
+            contentChanged = true;
+            continue;
+          }
           const toolPart = part as RawToolCallPartLike;
-          if (toolPart.type !== 'tool-call') return part;
+          if (toolPart.type !== 'tool-call') {
+            nextContent.push(part);
+            continue;
+          }
           const raw = readRawToolInputMarker(toolPart.providerOptions);
-          if (!raw || !isJsonText(raw) || toolPart.input === raw) return part;
+          if (!raw || !isJsonText(raw) || toolPart.input === raw) {
+            nextContent.push(part);
+            continue;
+          }
           contentChanged = true;
-          return { ...toolPart, input: raw };
-        });
-        if (!contentChanged) return message;
+          nextContent.push({ ...toolPart, input: raw });
+        }
+        if (!contentChanged || nextContent.length === 0) return message;
         changed = true;
         return { ...record, content: nextContent };
       });

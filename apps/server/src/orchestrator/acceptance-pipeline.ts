@@ -15,6 +15,7 @@ import {
   type AcceptanceSafeSummaryKey,
   type BrowserToolBridge,
   type FailureClass,
+  type ProgressState,
   type RouteDecision,
   type RouteReasonCode,
   type SubagentHandoff,
@@ -102,6 +103,14 @@ export interface RunAcceptancePipelineInput {
   readonly taskMeta: Record<string, unknown>;
   readonly workspaceSubdir: string;
   readonly abortSignal: AbortSignal;
+  /** Runtime-driven five-state progress hook (ADR-0041 §10); fixed state keys only. */
+  readonly onProgress?:
+    | ((event: {
+        readonly state: ProgressState;
+        readonly reason: string;
+        readonly terminal?: boolean | undefined;
+      }) => void)
+    | undefined;
   readonly watchObserver: Pick<WatchObserver, 'inspectAcceptance'>;
   readonly browserBridge?: Pick<BrowserToolBridge, 'verifyHtml'> | undefined;
   readonly workerRegistry?: import('../worker/index.js').WorkerRegistry | undefined;
@@ -2494,11 +2503,7 @@ function runTreeHasBoardDeliverables(db: DatabaseSync, runId: string): boolean {
        )
        SELECT 1 AS present FROM boards b
        WHERE b.deleted_at IS NULL
-         AND (
-           b.source_run_id IN (SELECT id FROM run_tree)
-           OR (CASE WHEN json_valid(b.config_json) = 1
-                    THEN json_extract(b.config_json, '$.source_run_id') END) IN (SELECT id FROM run_tree)
-         )
+         AND b.source_run_id IN (SELECT id FROM run_tree)
        LIMIT 1`,
     )
     .get(runId) as { present: number } | undefined;
@@ -2658,6 +2663,7 @@ async function runWorkerAcceptancePipeline(
       // concurrently running sibling workers cannot consume this repair's retry budget.
       const remaining = Math.max(0, costCap - reservation.state.repair_cost_usd);
       const guard = setRepairCostGuard(db, rootRunId, run.id, remaining);
+      input.onProgress?.({ state: 'working', reason: 'repair_retry' });
       let repairRes: WorkerRunResult;
       try {
         repairRes = await runOneAttempt({ idempotencyKey: reservation.key });
@@ -2707,6 +2713,7 @@ async function runWorkerAcceptancePipeline(
     const runDeterministicCheck = async (
       currentArtifacts: CollectedArtifact[],
     ): Promise<ReturnType<typeof normalizeInspectionResult>> => {
+      input.onProgress?.({ state: 'checking', reason: 'deterministic_check' });
       const expectedKind =
         routeDecision.artifact_kind ??
         brief.artifact_kind ??
@@ -2959,6 +2966,7 @@ async function runWorkerAcceptancePipeline(
                 parseRunContextJson<Record<string, unknown>>(db, run.id, 'task_meta')!['intent'],
               )
             : run.title;
+        input.onProgress?.({ state: 'checking', reason: 'verifier' });
         const verifierOutcome = await runVerifierSubagent({
           db,
           dataDir,
@@ -3563,6 +3571,7 @@ async function runWorkerAcceptancePipeline(
       : null;
   if (workerRetryReservation) {
     taskState = workerRetryReservation.state;
+    input.onProgress?.({ state: 'working', reason: 'worker_retry' });
     const retryRes = await runOneAttempt({ idempotencyKey: workerRetryReservation.key });
     if (retryRes.status === 'interrupted') {
       const handoffBlocked = buildStructuredHandoff({
@@ -3780,6 +3789,7 @@ async function runCoordinatorAcceptance(
         writeRunContextJsonValue(db, run.id, 'active_attempt_idempotency_key', {
           key: retryReservation.key,
         });
+        input.onProgress?.({ state: 'working', reason: 'worker_retry' });
         const retryRes = await input.executeAttempt({ idempotencyKey: retryReservation.key });
         effectiveRounds += 1;
         if (retryRes.status === 'completed') {
@@ -4145,6 +4155,7 @@ async function runCoordinatorAcceptance(
     const runCoordinatorDeterministic = async (
       currentArtifacts: CollectedArtifact[],
     ): Promise<ReturnType<typeof normalizeInspectionResult>> => {
+      input.onProgress?.({ state: 'checking', reason: 'deterministic_check' });
       const manifest = validateExpectedManifest(brief, routeDecision, currentArtifacts);
       if (!manifest.valid) {
         return missingManifestInspection(brief, routeDecision, manifest);
@@ -4258,6 +4269,7 @@ async function runCoordinatorAcceptance(
         writeRunContextJsonValue(db, run.id, 'active_attempt_idempotency_key', {
           key: reservation.key,
         });
+        input.onProgress?.({ state: 'working', reason: 'repair_retry' });
         let repairRes: WorkerRunResult;
         try {
           repairRes = await input.executeAttempt({ idempotencyKey: reservation.key });
@@ -4568,6 +4580,7 @@ async function runCoordinatorAcceptance(
       // semantic verifier decision yet (e.g. coordinator itself owns a semantic brief).
       const meta = parseRunContextJson<Record<string, unknown>>(db, run.id, 'task_meta');
       const goal = typeof meta?.['intent'] === 'string' ? String(meta['intent']) : run.title;
+      input.onProgress?.({ state: 'checking', reason: 'verifier' });
       const verifierOutcome = await runVerifierSubagent({
         db,
         dataDir,

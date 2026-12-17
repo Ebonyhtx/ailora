@@ -234,23 +234,13 @@ function findExistingBoardForTask(
   spec: WorkerTaskSpec,
 ): ExistingBoardRow | undefined {
   // A reopened acceptance attempt for the same run must update the same board in place.
-  // Post-cutover rows use the `source_run_id` column; release N still falls back to the
-  // legacy config_json key written by older versions.
-  const ownRunBoard =
-    (db
-      .prepare(
-        `SELECT id, title, config_json FROM boards
-         WHERE deleted_at IS NULL AND source_run_id = ?
-         ORDER BY updated_at DESC LIMIT 1`,
-      )
-      .get(spec.runId) as unknown as ExistingBoardRow | undefined) ??
-    (db
-      .prepare(
-        `SELECT id, title, config_json FROM boards
-         WHERE deleted_at IS NULL AND json_extract(config_json, '$.source_run_id') = ?
-         ORDER BY updated_at DESC LIMIT 1`,
-      )
-      .get(spec.runId) as unknown as ExistingBoardRow | undefined);
+  const ownRunBoard = db
+    .prepare(
+      `SELECT id, title, config_json FROM boards
+       WHERE deleted_at IS NULL AND source_run_id = ?
+       ORDER BY updated_at DESC LIMIT 1`,
+    )
+    .get(spec.runId) as unknown as ExistingBoardRow | undefined;
   if (ownRunBoard) return ownRunBoard;
 
   const candidates: string[] = [];

@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type {
   ApprovalScope,
   BrowserToolBridge,
+  ProgressState,
   RiskTier,
   SubagentRole,
   WorkerAdapterKind,
@@ -182,6 +183,8 @@ export interface WorkerExecutionContext {
   readonly onSkillOutcome?: ((slug: string, ok: boolean) => void) | undefined;
   readonly abortSignal: AbortSignal;
   readonly drainSteers: () => readonly WorkerSteerMessage[];
+  /** Runtime-driven progress hook (ADR-0041 §10; fixed state keys, never user copy). */
+  readonly onProgress?: ((state: ProgressState, reason: string) => void) | undefined;
   readonly onStepProgress?:
     | ((step: {
         readonly name: string;

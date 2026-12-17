@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { withImmediateTx } from '../db/index.js';
+import { projectModelText } from '../llm/index.js';
 
 const SENSITIVE_KEY_RE = /(?:KEY|TOKEN|SECRET|PASS|CREDENTIAL|AUTH|COOKIE|PRIVATE|MASTER)/i;
 const MAX_READ_HASHES = 500;
@@ -423,12 +424,15 @@ export function buildToolTranscript(
       const toolLabel = (row.tool_name ?? row.capability).replace(/^(?:worker|external)\./, '');
       return {
         stepIndex: row.step_index,
-        name: row.name,
+        name: projectModelText(row.name),
         capability: toolLabel,
         toolName: toolLabel,
         status: row.status,
         inputExcerpt,
-        outputExcerpt: compactExcerpt(row.detail_md ?? row.error_code, perEntryChars),
+        outputExcerpt: compactExcerpt(
+          projectModelText(row.detail_md ?? row.error_code ?? ''),
+          perEntryChars,
+        ),
         outputRef: row.output_ref,
       };
     });

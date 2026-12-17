@@ -710,11 +710,15 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
           }),
         };
       };
+      const progressEvents: Array<{ state: string; reason: string }> = [];
       const worker = new BuiltInRunWorker(h.db, h.store, h.gateway, undefined, {
         dataDir: h.dir,
         workerRegistry: registry,
         watchObserver: failingObserver,
         onPresentation: fallbackCallback,
+        onProgress: (event) => {
+          progressEvents.push({ state: event.state, reason: event.reason });
+        },
       });
       const run = spawnPhase2Run(h.store, {
         key: 'p2:check-fail',
@@ -781,6 +785,20 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
         'empty_document_internal_note',
       );
       expect(messages.map((m) => m.content_json).join(' ')).not.toContain('Worker raw report');
+
+      // Phase 5 progress: deterministic checks emit `checking`, repairs return to `working`
+      // without ever flashing a failure state, and delivery settles back to `idle`.
+      expect(progressEvents[0]).toEqual({ state: 'working', reason: 'run_started' });
+      expect(progressEvents.filter((e) => e.state === 'checking')).toHaveLength(3);
+      expect(progressEvents.filter((e) => e.reason === 'repair_retry')).toHaveLength(2);
+      expect(progressEvents.some((e) => e.state === 'working' && e.reason === 'repair_retry')).toBe(
+        true,
+      );
+      expect(progressEvents.some((e) => e.state === 'needs_attention')).toBe(false);
+      expect(progressEvents.at(-1)).toEqual({ state: 'idle', reason: 'delivery_complete' });
+      expect(progressEvents.every((e) => Object.keys(e).sort().join(',') === 'reason,state')).toBe(
+        true,
+      );
     } finally {
       h.cleanup();
     }
@@ -807,10 +825,14 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       const registry = new WorkerRegistry();
       registry.register(makeMarkdownAdapter(adapterState));
       const records: unknown[] = [];
+      const progressEvents: Array<{ state: string; reason: string }> = [];
       const worker = new BuiltInRunWorker(h.db, h.store, h.gateway, undefined, {
         dataDir: h.dir,
         workerRegistry: registry,
         onPresentation: makeRealPresenterCallback({ gateway: h.gateway, records }),
+        onProgress: (event) => {
+          progressEvents.push({ state: event.state, reason: event.reason });
+        },
       });
       const run = spawnPhase2Run(h.store, {
         key: 'p2:verifier-unavailable',
@@ -872,6 +894,16 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       expect(messages[0]!.content_json).not.toContain('delivery_group');
       expect(messages[0]!.content_json).not.toContain('attachments');
       expect(messages.map((m) => m.content_json).join(' ')).not.toContain('Worker raw report');
+
+      // Phase 5 progress: verifier unavailable settles to needs_attention (never idle/auto-pass).
+      expect(progressEvents.some((e) => e.state === 'checking' && e.reason === 'verifier')).toBe(
+        true,
+      );
+      expect(progressEvents.at(-1)).toEqual({
+        state: 'needs_attention',
+        reason: 'verifier_unavailable',
+      });
+      expect(progressEvents.some((e) => e.state === 'idle')).toBe(false);
     } finally {
       h.cleanup();
     }

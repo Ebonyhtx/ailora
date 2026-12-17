@@ -32,7 +32,7 @@ function seedLegacyData(db: ReturnType<typeof openAiloraDatabase>, runId: string
   const now = '2026-12-17T02:00:00.000Z';
   withImmediateTx(db, () => {
     db.prepare(
-      `INSERT INTO run_handoffs (
+      `INSERT INTO legacy_run_handoffs_archive (
          id, run_id, parent_run_id, thread_id, goal, status, summary_md, content_hash,
          artifacts_json, evidence_json, acceptance, freshness_json, suggested_delivery,
          decision, delivery_status, created_at, updated_at, structured_json
@@ -115,7 +115,7 @@ describe('ADR-0043 release N compatibility cutover', () => {
       seedLegacyData(db, runId);
 
       const first = runCompatCutover(db, { nowIso: '2026-12-17T02:10:00.000Z' });
-      expect(first.status.stage).toBe('N');
+      expect(first.status.stage).toBe('N+1');
       expect(first.legacyHandoffRows).toBe(1);
       expect(first.drainedSignals).toBe(1);
       expect(first.status.pendingLegacySignals).toBe(0);
@@ -123,10 +123,10 @@ describe('ADR-0043 release N compatibility cutover', () => {
       expect(first.status.legacyBackfillCompletedAt).toBe('2026-12-17T02:10:00.000Z');
       expect(first.status.archiveCompletedAt).toBe('2026-12-17T02:10:00.000Z');
 
-      // Legacy run_handoffs row remains raw and untouched (read-only release-N adapter source).
+      // Archive-only legacy table row remains raw and untouched after N+1 conversion.
       const legacyHandoff = db
         .prepare(
-          "SELECT summary_md, structured_json FROM run_handoffs WHERE id = 'hnd_compat_legacy'",
+          "SELECT summary_md, structured_json FROM legacy_run_handoffs_archive WHERE id = 'hnd_compat_legacy'",
         )
         .get() as { summary_md: string; structured_json: string };
       expect(legacyHandoff.summary_md).toContain('DSML');
@@ -255,9 +255,9 @@ describe('ADR-0043 release N compatibility cutover', () => {
       ).run();
       expect(() => runCompatCutover(db)).toThrowError(/not archived/);
 
-      db.prepare("UPDATE compat_cutover SET stage = 'N+1' WHERE id = 1").run();
+      db.prepare("UPDATE compat_cutover SET stage = 'N' WHERE id = 1").run();
       expect(() => runCompatCutover(db)).toThrowError(/stage mismatch/);
-      expect(getCompatCutoverStatus(db).stage).toBe('N+1');
+      expect(getCompatCutoverStatus(db).stage).toBe('N');
     } finally {
       db.close();
     }
@@ -274,7 +274,7 @@ describe('ADR-0043 release N compatibility cutover', () => {
         resetCompatCutoverState(db, '2026-12-17T03:00:00.000Z');
       });
       const status = getCompatCutoverStatus(db);
-      expect(status.stage).toBe('N');
+      expect(status.stage).toBe('N+1');
       expect(status.archiveRows).toBe(0);
       expect(status.legacyHandoffRows).toBe(0);
       expect(status.pendingLegacySignals).toBe(0);

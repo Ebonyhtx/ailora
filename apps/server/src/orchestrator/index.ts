@@ -1,4 +1,6 @@
 export * from './checkpointer.js';
+export * from './recovery.js';
+export * from './progress-events.js';
 export * from './agent-roles.js';
 export * from './sop-runner.js';
 export * from './react-runner.js';

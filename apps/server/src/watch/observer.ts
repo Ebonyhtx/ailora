@@ -10,7 +10,7 @@ import {
   type BrowserToolBridge,
 } from '@ailora/protocol';
 import { withImmediateTx } from '../db/index.js';
-import type { ModelGateway } from '../llm/index.js';
+import { projectModelText, type ModelGateway } from '../llm/index.js';
 import {
   runDeterministicAcceptance,
   type AcceptanceCheckTarget,
@@ -209,9 +209,11 @@ export class WatchObserver {
       }>;
       if (recentSteps.length >= this.maxConsecutiveDuplicateSteps) {
         const sigs = recentSteps.map((s) =>
-          s.error_code ? `hash:${s.error_code}` : `${s.capability}:${s.name}`,
+          s.error_code ? `hash:${s.error_code}` : `${s.capability}:${projectModelText(s.name)}`,
         );
         const lead = sigs[0]!;
+        const safeRunTitle = projectModelText(run.title);
+        const safeLead = projectModelText(lead);
         let streak = 1;
         for (let i = 1; i < sigs.length; i += 1) {
           if (sigs[i] === lead) streak += 1;
@@ -224,7 +226,7 @@ export class WatchObserver {
             concern: 'progress',
             severity: 'critical',
             fingerprint: `loop:${lead}`,
-            summary: `Detected loop in "${run.title}": step "${lead}" repeated ${streak} consecutive times.`,
+            summary: `Detected loop in "${safeRunTitle}": step "${safeLead}" repeated ${streak} consecutive times.`,
             details: { repeated_signature: lead, consecutive_count: streak },
             signalLane: 'urgent',
             signalType: 'watch.loop_detected',

@@ -34,6 +34,9 @@ import {
   createSqliteFallbackDeskBridge,
   enforceWatchdogFindings,
   inspectActiveRunsReadOnly,
+  redoInterruptedRun,
+  resumeInterruptedRun,
+  runStartupRecovery,
 } from './orchestrator/index.js';
 import {
   AttentionTriageEngine,
@@ -66,6 +69,7 @@ import {
   createInteractionApp,
   presentMainAcceptance,
   runCompatCutover,
+  ThreadProgressCoordinator,
   type CapabilityBridge,
 } from './interaction/index.js';
 import type { RunControlFn } from './interaction/tools.js';
@@ -85,13 +89,11 @@ export interface BrainRuntimeHandle {
 export interface AttentionMaintenanceResult {
   readonly expiredApprovals: number;
   readonly expiredAttention: number;
-  readonly reconciledLegacy: number;
 }
 
 /**
- * Production maintenance pass for approval expiry, attention expiry, and consuming any
- * legacy `attention.run_completed` signals (new runs are delivered once via Handoff → Gate).
- * Exported so tests exercise the same wiring the maintenance interval calls.
+ * Production maintenance pass for approval expiry and attention expiry. Exported so tests
+ * exercise the same wiring the maintenance interval calls.
  */
 export function runAttentionMaintenance(input: {
   readonly approvalGate: { expireStaleApprovals(): number };
@@ -100,8 +102,7 @@ export function runAttentionMaintenance(input: {
 }): AttentionMaintenanceResult {
   const expiredApprovals = input.approvalGate.expireStaleApprovals();
   const expiredAttention = input.triage.expireStale(input.nowIso);
-  const reconciledLegacy = input.triage.reconcileRunCompletion(undefined, input.nowIso).length;
-  return { expiredApprovals, expiredAttention, reconciledLegacy };
+  return { expiredApprovals, expiredAttention };
 }
 
 /**
@@ -142,6 +143,20 @@ export function startAiloraServer(
       legacy_handoff_rows: compatCutover.legacyHandoffRows,
     },
     'compat.cutover_completed',
+  );
+
+  // ADR-0041 / Phase 5: immediately account for unfinished work before any request or
+  // background worker starts. Never auto-resumes or calls a model.
+  const startupRecovery = runStartupRecovery({ db });
+  logger.info(
+    {
+      interrupted_runs: startupRecovery.interruptedRuns,
+      legacy_runs: startupRecovery.legacyRuns,
+      interrupted_steps: startupRecovery.interruptedSteps,
+      failed_streams: startupRecovery.failedStreams,
+      closed_browser_sessions: startupRecovery.closedBrowserSessions,
+    },
+    'recovery.startup_sweep_completed',
   );
 
   const vaultDir = join(config.dataDir, 'vault');
@@ -260,6 +275,11 @@ export function startAiloraServer(
 
   const auth = new AuthAndPairingService(db);
   const wsHub = new RealtimeWsHub(db);
+  const progress = new ThreadProgressCoordinator({
+    onEmit: (snapshot) => {
+      wsHub.emitProgress(snapshot.state, snapshot.updatedAt, snapshot.activeRunId);
+    },
+  });
   const scheduler = new RoutineScheduler(db, runStore);
 
   let runWorker: BuiltInRunWorker | null = null;
@@ -322,15 +342,6 @@ export function startAiloraServer(
     ...(config.browserCdpUrl ? { cdpUrl: config.browserCdpUrl } : {}),
     liveCards: createBrowserCardCallbacks(db, () => wsHub.flushPendingEvents()),
   });
-  try {
-    const bootIso = new Date().toISOString();
-    db.prepare(
-      "UPDATE browser_sessions SET state = 'closed', pause_reason = NULL, ended_at = ?, end_reason = 'restart', updated_at = ? WHERE state != 'closed'",
-    ).run(bootIso, bootIso);
-  } catch (err) {
-    logger.warn({ err }, 'browser.startup_recovery_failed');
-  }
-
   const watchLinkChecker = createPolicyGatedLinkChecker(db, (url, abortSignal) =>
     httpConnector.execute({
       url,
@@ -401,6 +412,9 @@ export function startAiloraServer(
       watchObserver,
       workerRegistry,
       onSlotAvailable: triggerRunDrain,
+      onProgress: (event) => {
+        progress.note(event);
+      },
       onApprovalPresentation: (input) => {
         workerDeskBridge.emitApprovalCard(input);
       },
@@ -671,10 +685,79 @@ export function startAiloraServer(
         };
       }
       const paused = pool.interruptRun(existing.id, 'user_paused');
+      progress.note({
+        threadId: existing.thread_id,
+        runId: existing.id,
+        state: 'idle',
+        reason: 'run_paused',
+        terminal: true,
+        isRoot: !existing.parent_run_id,
+      });
       return { ok: true, status: paused.status };
     }
     if (existing.status === 'running' || existing.status === 'queued') {
       return { ok: true, status: existing.status };
+    }
+    if (existing.status === 'interrupted') {
+      try {
+        if (input.mode === 'redo') {
+          const result = redoInterruptedRun({
+            db,
+            store: runStore,
+            runId: existing.id,
+            ...(input.instruction !== undefined ? { instruction: input.instruction } : {}),
+          });
+          progress.note({
+            threadId: existing.thread_id,
+            runId: existing.id,
+            state: 'idle',
+            reason: 'run_redone',
+            terminal: true,
+            isRoot: !existing.parent_run_id,
+          });
+          progress.note({
+            threadId: result.newRun.thread_id,
+            runId: result.newRun.id,
+            state: 'working',
+            reason: 'run_redo_started',
+            isRoot: !result.newRun.parent_run_id,
+          });
+          triggerRunDrain();
+          return {
+            ok: true,
+            status: result.newRun.status,
+            run_id: result.newRun.id,
+            source_run_id: existing.id,
+            mode: 'redo',
+          };
+        }
+        const resumed = resumeInterruptedRun({
+          db,
+          store: runStore,
+          runId: existing.id,
+          ...(input.instruction !== undefined ? { instruction: input.instruction } : {}),
+        });
+        progress.note({
+          threadId: existing.thread_id,
+          runId: existing.id,
+          state: 'working',
+          reason: 'run_resumed_interrupted',
+          isRoot: !existing.parent_run_id,
+        });
+        triggerRunDrain();
+        return {
+          ok: true,
+          status: resumed.status,
+          run_id: resumed.id,
+          source_run_id: existing.id,
+          mode: 'resume',
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to recover interrupted task.',
+        };
+      }
     }
     if (existing.status !== 'paused') {
       return {
@@ -683,8 +766,20 @@ export function startAiloraServer(
       };
     }
     const resumed = pool.resumeRun(existing.id, 'user_resumed');
+    progress.note({
+      threadId: existing.thread_id,
+      runId: existing.id,
+      state: 'working',
+      reason: 'run_resumed',
+      isRoot: !existing.parent_run_id,
+    });
     triggerRunDrain();
-    return { ok: true, status: resumed.status };
+    return {
+      ok: true,
+      status: resumed.status,
+      run_id: existing.id,
+      mode: 'resume',
+    };
   };
 
   const router = new DualModeTurnRouter(db, runStore, steward, gateway, wsHub, triggerRunDrain, {
@@ -692,6 +787,7 @@ export function startAiloraServer(
     projector,
     capabilityBridge,
     runControl,
+    progress,
   });
 
   const moduleDir = dirname(fileURLToPath(import.meta.url));
@@ -728,6 +824,7 @@ export function startAiloraServer(
     mcpOAuthComplete: (serverId, input) => mcpManager.completeOAuth(serverId, input),
     onRunSpawned: triggerRunDrain,
     runControl,
+    progress,
     onApprovalDecided: triggerRunDrain,
     onDrain: () => {
       setImmediate(() => {
@@ -766,25 +863,17 @@ export function startAiloraServer(
   const maintenanceInterval = setInterval(() => {
     let expiredCount = 0;
     let expiredAttention = 0;
-    let reconciledLegacy = 0;
     try {
       const attentionMaintenance = runAttentionMaintenance({ approvalGate, triage });
       expiredCount = attentionMaintenance.expiredApprovals;
       expiredAttention = attentionMaintenance.expiredAttention;
-      reconciledLegacy = attentionMaintenance.reconciledLegacy;
     } catch (err) {
       logger.warn({ err }, 'attention.maintenance_failed');
     }
     const findings = inspectActiveRunsReadOnly(db);
     const transitioned = enforceWatchdogFindings(runStore, findings);
     const watchNew = watchObserver.inspectAll();
-    if (
-      expiredCount > 0 ||
-      transitioned > 0 ||
-      watchNew.length > 0 ||
-      expiredAttention > 0 ||
-      reconciledLegacy > 0
-    ) {
+    if (expiredCount > 0 || transitioned > 0 || watchNew.length > 0 || expiredAttention > 0) {
       wsHub.flushPendingEvents();
     }
     triggerRunDrain();

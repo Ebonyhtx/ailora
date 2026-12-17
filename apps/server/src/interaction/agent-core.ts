@@ -11,7 +11,6 @@ import {
   type MemorySteward,
 } from '../steward/index.js';
 import { resolveSafeDataPath } from './library-fs.js';
-import { projectMessageTextForRole, projectStoredSummaryText } from './message-projection.js';
 import { AILORA_SELF_HANDBOOK, buildSelfManifestText } from './self-handbook.js';
 
 export interface MessageAttachmentRef {
@@ -70,7 +69,7 @@ export const AILORA_SELF_KNOWLEDGE_CONTRACT = [
   '4. `present_media`: One generic tool that renders any rich content block inside dialogue — `blocks[]` (image, gallery, video, audio, file, table, chart, board_preview, citation), `library_item_ids[]` (any Collection file/item, auto-typed by MIME), `asset_ids[]` (e.g. `avatar:all` or `avatar:<state>` from the `<self_manifest>` in context), or `asset_paths[]`. ALWAYS call it in the same turn whenever the user asks to see your look/avatar or any image/file/media/app; never invent URLs and never claim you showed something without a successful call. There is no separate avatar-only tool.',
   '5. `present_question`: Show ONE calm structured slip (1-4 mixed `single_select`, `multi_select`, `text`, or `theme` questions) appearing cleanly right below your reply. Always provide >=2 concrete options for choice questions and avoid redundant slips.',
   '6. `delegate_worker`: Hand off every real deliverable or multi-step execution — writing documents/essays/reports/notes (`.md`), building an explicitly requested interactive app/page/tool (`应用`), research, code changes, or anything that needs files, commands, or browsing. Write a self-contained brief: `goal`, `constraints`, `acceptance_criteria`, `deliverables`, and any `context_refs`. Keep the brief faithful to what the user actually said: NEVER convert vague wording such as "每篇几百字" into a concrete numeric requirement or acceptance criterion like "400–600 字". Use numeric length/form limits ONLY when the user explicitly gave those numbers. Acceptance criteria are internal checks for the worker, never instructions to append word counts, self-scores, or process notes to the deliverable; prefer qualitative checks and leave `acceptance_criteria` empty when the user gave no explicit criteria. The Task does NOT inherit this conversation, so the brief must stand alone. Refer to existing apps/items/threads/goals by their human titles (for example 「灯下三篇」), never paste internal `brd_`/`lib_`/`gol_`/`rtn_` IDs into `goal`, `constraints`, `acceptance_criteria`, or deliverable descriptions; `context_refs` is the sole place for machine references. One Task may produce several files. Never claim a document/app/task is written, saved, dispatched, or running unless you actually called `delegate_worker` in this same turn.',
-  '7. `steer_worker` & `inspect_worker`: Pass live mid-flight updates (steer), pause/resume, or cancellations to running tasks, or inspect active/recent runs, plans, Watch goals, Commitments, and Collection items read-only. When the user changes an existing task ("第三份换个主题"), steer the task instead of creating a second one. If several tasks are active and the user has not named which one, check `inspect_worker` or ask the user which task they mean rather than guessing; omitting `run_id` with multiple active tasks returns an ambiguity error.',
+  '7. `steer_worker` & `inspect_worker`: Pass live mid-flight updates (steer), pause/resume, or cancellations to running tasks, resume or redo interrupted tasks (after a restart/legacy upgrade all unfinished tasks are `interrupted`; `action="resume"` continues preserving state/artifacts, `action="redo"` starts a fresh task from the original brief), or inspect active/recent runs, plans, Watch goals, Commitments, and Collection items read-only. When the user changes an existing task ("第三份换个主题"), steer the task instead of creating a second one. If several tasks are active and the user has not named which one, check `inspect_worker` or ask the user which task they mean rather than guessing; omitting `run_id` with multiple active tasks returns an ambiguity error.',
   '8. `read_webpage` & `manage_collection_trash`: When the user shares a public URL or asks whether you can read a webpage, call `read_webpage` directly instead of saying you lack web access. When the user asks to recover a deleted file or app from Collection, call `manage_collection_trash` (`list` / `restore`).',
   '9. `recall_messages`: When the user asks when an earlier message was sent, refers to a message outside the visible context, or asks what was discussed at a certain time, call `recall_messages` (read-only). It returns exact `created_at` plus user-local time. Do not guess or invent a timestamp.',
   '10. `update_preference`: When the user asks you to change how or when you reach out — "以后别在早上提醒我", "周末不要发摘要", "每日最多提醒两条", "静默时段 23:00-07:30" — call `update_preference` with a short stable `key` and the rule as `value`. It writes only the managed standing preference file; never write arbitrary files or paths. Do not create a task for a preference change.',
@@ -164,14 +163,9 @@ export function buildQuotedMessageBlock(
     if (row) {
       resolved = true;
       try {
-        const parsed = JSON.parse(row.content_json) as {
-          text?: unknown;
-          preserve_replacement_char?: unknown;
-        };
+        const parsed = JSON.parse(row.content_json) as { text?: unknown };
         if (typeof parsed.text === 'string' && parsed.text.trim()) {
-          excerpt = projectMessageTextForRole(row.role, parsed.text, {
-            allowReplacementChar: parsed.preserve_replacement_char === true,
-          }).trim();
+          excerpt = parsed.text.trim();
         }
       } catch {
         // Keep the client-provided excerpt when the stored payload is unreadable.
@@ -326,6 +320,14 @@ export function buildLiveWorkspaceSnapshot(db: DatabaseSync): string {
        ORDER BY updated_at DESC LIMIT 8`,
     )
     .all() as Array<{ id: string; title: string; status: string; worker_adapter: string }>;
+  const interruptedRuns = db
+    .prepare(
+      `SELECT id, title, recovery_state_json FROM runs
+       WHERE COALESCE(agent_role, 'worker') <> 'verifier'
+         AND status = 'interrupted'
+       ORDER BY updated_at DESC LIMIT 8`,
+    )
+    .all() as Array<{ id: string; title: string; recovery_state_json: string | null }>;
   const pendingReqCount = (
     db.prepare("SELECT COUNT(*) AS cnt FROM approvals WHERE status = 'pending'").get() as {
       cnt: number;
@@ -340,6 +342,25 @@ export function buildLiveWorkspaceSnapshot(db: DatabaseSync): string {
     lines.push(
       `active_workers (${activeRuns.length}): ` +
         activeRuns.map((r) => `[${r.id}] ${r.title} (${r.status}/${r.worker_adapter})`).join(' | '),
+    );
+  }
+  if (interruptedRuns.length > 0) {
+    lines.push(
+      `interrupted_workers (${interruptedRuns.length}; resume with steer_worker action="resume" or redo with action="redo"): ` +
+        interruptedRuns
+          .map((r) => {
+            let legacyNote = '';
+            try {
+              const parsed = JSON.parse(r.recovery_state_json ?? '{}') as {
+                legacy_protocol?: unknown;
+              };
+              if (parsed.legacy_protocol === true) legacyNote = ', legacy-protocol';
+            } catch {
+              legacyNote = '';
+            }
+            return `[${r.id}] ${r.title} (interrupted${legacyNote})`;
+          })
+          .join(' | '),
     );
   }
   if (goals.length > 0) {
@@ -567,15 +588,11 @@ export function loadTurnAgentContext(
   for (const row of historyRows) {
     const parsed = safeJsonParse<{
       text?: string;
-      preserve_replacement_char?: boolean;
       quote?: MessageQuote;
       attachments?: MessageAttachmentRef[];
       refs?: ComposerContextRef[];
     }>(row.content_json);
-    const rawText = parsed.text ?? '';
-    const txt = projectMessageTextForRole(row.role, rawText, {
-      allowReplacementChar: parsed.preserve_replacement_char === true,
-    }).trim();
+    const txt = (parsed.text ?? '').trim();
     const refsList = Array.isArray(parsed.refs) ? parsed.refs : undefined;
     if (
       !txt &&
@@ -724,9 +741,7 @@ export function loadTurnAgentContext(
       'Ailora quiet desk companion.',
     toolSchemasJson,
     pinnedCoreMemory,
-    threadSummary: summaryRow?.summary_md
-      ? projectStoredSummaryText(summaryRow.summary_md)
-      : undefined,
+    threadSummary: summaryRow?.summary_md ?? undefined,
     localDate: localDateStr,
     focusMode,
     activeRunDelta: workspaceSnapshot,

@@ -47,9 +47,9 @@ import {
   normalizeReplyWhitespace,
   projectReplyText,
 } from './reply-projection.js';
-import { projectMessageContentForWrite } from './message-projection.js';
 import { toolMetadataFor, toolRequiresRecordedRun, toolsForProfile } from './tool-metadata.js';
 import { createInteractionAgentTools, type DeferredTurnCard, type RunControlFn } from './tools.js';
+import type { ThreadProgressCoordinator } from './progress.js';
 import { resolveTurnControl } from './turn-control.js';
 import type { CapabilityBridge } from './workspace-tools.js';
 import type { RealtimeWsHub } from './ws-hub.js';
@@ -343,6 +343,7 @@ export class DualModeTurnRouter {
   private runtimeProjector?: IdentityAndMarkdownProjector | undefined;
   private capabilityBridge?: CapabilityBridge | undefined;
   private readonly runControl?: RunControlFn | undefined;
+  private readonly progress?: ThreadProgressCoordinator | undefined;
   private readonly compactor: ThreadCompactor;
   private donePresenceTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -359,12 +360,14 @@ export class DualModeTurnRouter {
       readonly capabilityBridge?: CapabilityBridge | undefined;
       readonly compactor?: ThreadCompactor | undefined;
       readonly runControl?: RunControlFn | undefined;
+      readonly progress?: ThreadProgressCoordinator | undefined;
     },
   ) {
     this.runtimeDataDir = options?.dataDir ?? mkdtempSync(join(tmpdir(), 'ailora-router-data-'));
     this.runtimeProjector = options?.projector;
     this.capabilityBridge = options?.capabilityBridge;
     this.runControl = options?.runControl;
+    this.progress = options?.progress;
     this.compactor = options?.compactor ?? new ThreadCompactor(db, gateway);
   }
 
@@ -949,6 +952,7 @@ export class DualModeTurnRouter {
         projector: this.runtimeProjector,
         onRunSpawned: this.onRunSpawned,
         runControl: this.runControl,
+        onProgress: (event) => this.progress?.note(event),
         deferCardPersistence: true,
         onDeferredCard: (card) => {
           pendingTurnCards.push(card);
@@ -1548,10 +1552,17 @@ export class DualModeTurnRouter {
   ): MessageRow {
     const id = `msg_${randomUUID()}`;
     const nowIso = options.nowIso ?? new Date().toISOString();
-    // ADR-0041 §8: canonical message-write projection; reads use the same boundary adapter.
-    const projectedContent = projectMessageContentForWrite(role, content, {
-      ...(options.allowReplacementChar === true ? { allowReplacementChar: true } : {}),
-    });
+    // ADR-0041 §8 canonical write boundary: persist already-projected text for new messages.
+    const rawText = content['text'];
+    const projectedContent =
+      role === 'ailora' && typeof rawText === 'string'
+        ? (() => {
+            const cleaned = projectReplyText(rawText, {
+              allowReplacementChar: options.allowReplacementChar === true,
+            });
+            return cleaned === rawText ? content : { ...content, text: cleaned };
+          })()
+        : content;
     const bodyText = typeof projectedContent['text'] === 'string' ? projectedContent['text'] : '';
 
     return withImmediateTx(this.db, () => {

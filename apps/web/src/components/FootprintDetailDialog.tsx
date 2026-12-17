@@ -536,6 +536,12 @@ export function FootprintDetailDialog({
           bg: 'var(--ailora-surface-subtle)',
           fg: 'var(--ailora-text-muted)',
         };
+      case 'interrupted':
+        return {
+          label: isEn ? 'Interrupted' : '上次中断',
+          bg: 'rgba(176, 116, 40, 0.14)',
+          fg: 'var(--ailora-accent-amber)',
+        };
       case 'cancelled':
         return {
           label: isEn ? 'Stopped' : '已停下',

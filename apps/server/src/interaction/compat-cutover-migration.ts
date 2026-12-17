@@ -3,11 +3,49 @@ import type { DatabaseSync } from 'node:sqlite';
 import { AiloraError, COMPAT_RELEASE_STAGE, type CompatReleaseStage } from '@ailora/protocol';
 import { withImmediateTx } from '../db/index.js';
 import { projectModelText } from '../llm/index.js';
-import {
-  projectEventPayloadForRead,
-  projectMessageContentJsonForRole,
-  projectStoredSummaryText,
-} from './message-projection.js';
+import { projectReplyText } from './reply-projection.js';
+
+const LEGACY_PRESERVE_REPLACEMENT_KEY = 'preserve_replacement_char';
+
+function projectLegacyAiloraContentJson(contentJson: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(contentJson) as unknown;
+  } catch {
+    return contentJson;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return contentJson;
+  const content = parsed as Record<string, unknown>;
+  const hadMarker = content[LEGACY_PRESERVE_REPLACEMENT_KEY] === true;
+  const text = content['text'];
+  if (typeof text !== 'string') {
+    if (!hadMarker) return contentJson;
+    const next = { ...content };
+    delete next[LEGACY_PRESERVE_REPLACEMENT_KEY];
+    return JSON.stringify(next);
+  }
+  const cleaned = projectReplyText(text, { allowReplacementChar: hadMarker });
+  const next: Record<string, unknown> = { ...content, text: cleaned };
+  delete next[LEGACY_PRESERVE_REPLACEMENT_KEY];
+  const hadKey = Object.prototype.hasOwnProperty.call(content, LEGACY_PRESERVE_REPLACEMENT_KEY);
+  if (cleaned === text && !hadKey) return contentJson;
+  return JSON.stringify(next);
+}
+
+function projectLegacyEventPayload(payload: Record<string, unknown>): Record<string, unknown> {
+  if (payload['role'] !== 'ailora') return payload;
+  const content = payload['content'];
+  if (!content || typeof content !== 'object' || Array.isArray(content)) return payload;
+  const rawContent = content as Record<string, unknown>;
+  const hadMarker = rawContent[LEGACY_PRESERVE_REPLACEMENT_KEY] === true;
+  const text = rawContent['text'];
+  if (typeof text !== 'string') return payload;
+  const cleaned = projectReplyText(text, { allowReplacementChar: hadMarker });
+  if (cleaned === text && !hadMarker) return payload;
+  const nextContent: Record<string, unknown> = { ...rawContent, text: cleaned };
+  delete nextContent[LEGACY_PRESERVE_REPLACEMENT_KEY];
+  return { ...payload, content: nextContent };
+}
 
 /**
  * ADR-0043 one-time compatibility cutover (release N -> N+1).
@@ -175,7 +213,7 @@ function canonicalizeMessageRows(
   for (const row of rows) {
     const contentJson = row['content_json'];
     if (typeof contentJson !== 'string') continue;
-    const projected = projectMessageContentJsonForRole('ailora', contentJson);
+    const projected = projectLegacyAiloraContentJson(contentJson);
     if (projected === contentJson) continue;
     const id = String(row['id']);
     if (archiveRawRow(db, 'messages', id, row, nowIso)) archived += 1;
@@ -212,7 +250,7 @@ function canonicalizeEventLogRows(
       continue;
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
-    const projected = projectEventPayloadForRead(parsed as Record<string, unknown>);
+    const projected = projectLegacyEventPayload(parsed as Record<string, unknown>);
     if (projected === parsed) continue;
     const nextJson = JSON.stringify(projected);
     if (nextJson === payloadJson) continue;
@@ -342,7 +380,7 @@ export function verifyCompatCutoverData(db: DatabaseSync): void {
     .prepare("SELECT id, content_json FROM messages WHERE role = 'ailora'")
     .all() as unknown as Array<{ id: string; content_json: string }>;
   for (const row of messageRows) {
-    if (projectMessageContentJsonForRole('ailora', row.content_json) !== row.content_json) {
+    if (projectLegacyAiloraContentJson(row.content_json) !== row.content_json) {
       throw new AiloraError(
         'ERR_TX_INVARIANT',
         `Message "${row.id}" still has a legacy pre-projection content_json`,
@@ -361,7 +399,7 @@ export function verifyCompatCutoverData(db: DatabaseSync): void {
       continue;
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
-    const projected = projectEventPayloadForRead(parsed as Record<string, unknown>);
+    const projected = projectLegacyEventPayload(parsed as Record<string, unknown>);
     if (projected !== parsed) {
       throw new AiloraError(
         'ERR_TX_INVARIANT',
@@ -375,7 +413,7 @@ export function verifyCompatCutoverData(db: DatabaseSync): void {
     columns: readonly string[];
     projector: (raw: string) => string;
   }> = [
-    { table: 'runs', columns: ['summary_md'], projector: projectStoredSummaryText },
+    { table: 'runs', columns: ['summary_md'], projector: projectReplyText },
     {
       table: 'run_steps',
       columns: ['name', 'detail_md'],
@@ -386,7 +424,7 @@ export function verifyCompatCutoverData(db: DatabaseSync): void {
       columns: ['title', 'summary', 'acceptance_criterion'],
       projector: (raw) => projectModelText(raw),
     },
-    { table: 'thread_summaries', columns: ['summary_md'], projector: projectStoredSummaryText },
+    { table: 'thread_summaries', columns: ['summary_md'], projector: projectReplyText },
     { table: 'watch_findings', columns: ['summary'], projector: (raw) => projectModelText(raw) },
   ];
   for (const target of textTargets) {
@@ -559,7 +597,7 @@ export function runCompatCutover(
     canonicalized += events.canonicalized;
 
     for (const target of [
-      { table: 'runs', columns: ['summary_md'], projector: projectStoredSummaryText },
+      { table: 'runs', columns: ['summary_md'], projector: projectReplyText },
       {
         table: 'run_steps',
         columns: ['name', 'detail_md'],
@@ -570,7 +608,7 @@ export function runCompatCutover(
         columns: ['title', 'summary', 'acceptance_criterion'],
         projector: (raw: string) => projectModelText(raw),
       },
-      { table: 'thread_summaries', columns: ['summary_md'], projector: projectStoredSummaryText },
+      { table: 'thread_summaries', columns: ['summary_md'], projector: projectReplyText },
       {
         table: 'watch_findings',
         columns: ['summary'],

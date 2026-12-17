@@ -31,7 +31,15 @@ const { MockLanguageModelV4 } = await importResolved('ai/test');
 const { assertSubagentDispatchAllowed } = await importResolved('@ailora/protocol');
 const { openAiloraDatabase, runMigrations } = await dist('db/index.js');
 const { ModelGateway } = await dist('llm/index.js');
-const { BuiltInRunWorker, RunStore, resolveRunDispatch } = await dist('orchestrator/index.js');
+const {
+  BuiltInRunWorker,
+  RunStore,
+  parseRunRecoveryState,
+  redoInterruptedRun,
+  resolveRunDispatch,
+  resumeInterruptedRun,
+  runStartupRecovery,
+} = await dist('orchestrator/index.js');
 const { buildSafePresentationFallback } = await dist('interaction/acceptance-presentation.js');
 const { SealedVault, SecretRedactor } = await dist('vault/index.js');
 const { WorkerRegistry } = await dist('worker/index.js');
@@ -217,10 +225,12 @@ try {
   const registry = new WorkerRegistry();
   registry.register(makeMarkdownAdapter(adapterState));
   const records = [];
+  const progressEvents = [];
   const worker = new BuiltInRunWorker(probe.db, probe.store, probe.gateway, undefined, {
     dataDir: probe.dir,
     workerRegistry: registry,
     onPresentation: fallbackPresenter(records),
+    onProgress: (event) => progressEvents.push({ state: event.state, reason: event.reason }),
   });
   const run = spawnRun(probe.store, {
     key: 'e2e:check-only',
@@ -283,11 +293,17 @@ try {
       )
       .all();
     assert.equal(nonMainCards.length, 0);
+    assert.equal(progressEvents[0].state, 'working');
+    assert.ok(progressEvents.some((e) => e.state === 'checking'));
+    assert.equal(progressEvents[progressEvents.length - 1].state, 'idle');
+    assert.ok(!progressEvents.some((e) => e.state === 'needs_attention'));
+    assert.ok(progressEvents.every((e) => Object.keys(e).sort().join(',') === 'reason,state'));
     return {
       run_id: run.id,
       route: after.verification_route,
       adapter_calls: adapterState.calls,
       model_calls: modelCalls,
+      progress_states: progressEvents.map((e) => e.state),
     };
   });
 } finally {
@@ -304,10 +320,12 @@ try {
   const registry = new WorkerRegistry();
   registry.register(makeMarkdownAdapter(adapterState));
   const records = [];
+  const progressEvents = [];
   const worker = new BuiltInRunWorker(failing.db, failing.store, failing.gateway, undefined, {
     dataDir: failing.dir,
     workerRegistry: registry,
     onPresentation: fallbackPresenter(records),
+    onProgress: (event) => progressEvents.push({ state: event.state, reason: event.reason }),
   });
   const run = spawnRun(failing.store, {
     key: 'e2e:failed-check',
@@ -365,10 +383,14 @@ try {
       assert.equal(state.repair_attempts, 2);
       assert.equal(records.length, 1);
       assert.equal(records[0].verification, null);
+      assert.ok(progressEvents.some((e) => e.reason === 'repair_retry' && e.state === 'working'));
+      assert.ok(!progressEvents.some((e) => e.state === 'needs_attention'));
+      assert.equal(progressEvents[progressEvents.length - 1].state, 'idle');
       return {
         run_id: run.id,
         adapter_calls: adapterState.calls,
         decisions: decisions.map((d) => d.action),
+        progress_states: progressEvents.map((e) => e.state),
         failed_checks: handoff.acceptance_evidence
           .filter((ev) => ev.status === 'failed')
           .map((ev) => ev.check_id),
@@ -393,6 +415,7 @@ try {
   const registry = new WorkerRegistry();
   registry.register(makeMarkdownAdapter(adapterState));
   const records = [];
+  const progressEvents = [];
   const worker = new BuiltInRunWorker(
     unavailable.db,
     unavailable.store,
@@ -402,6 +425,7 @@ try {
       dataDir: unavailable.dir,
       workerRegistry: registry,
       onPresentation: fallbackPresenter(records),
+      onProgress: (event) => progressEvents.push({ state: event.state, reason: event.reason }),
     },
   );
   const run = spawnRun(unavailable.store, {
@@ -478,10 +502,17 @@ try {
         )
         .all();
       assert.equal(nonMainMessages.length, 0);
+      assert.ok(progressEvents.some((e) => e.state === 'checking' && e.reason === 'verifier'));
+      assert.deepEqual(progressEvents[progressEvents.length - 1], {
+        state: 'needs_attention',
+        reason: 'verifier_unavailable',
+      });
+      assert.ok(!progressEvents.some((e) => e.state === 'idle'));
       return {
         run_id: run.id,
         verifier_run_id: verifierRun.id,
         decision: decision.action,
+        progress_states: progressEvents.map((e) => e.state),
         user_text: text.slice(0, 120),
       };
     },
@@ -572,6 +603,169 @@ try {
   });
 } finally {
   depth.cleanup();
+}
+
+const recovery = createHarness(() => textResponse('unused'));
+try {
+  await scenario(
+    'startup recovery: unfinished/legacy runs interrupted, state/artifacts/handoff preserved, resume & redo',
+    async () => {
+      const nowIso = '2026-12-17T12:00:00.000Z';
+      const resumeSource = spawnRun(recovery.store, {
+        key: 'e2e:recovery-resume',
+        title: '中断后续跑',
+        criteria: ['保留上下文'],
+        brief: {
+          deliverable_count: 1,
+          artifact_kind: 'markdown_document',
+          artifact_kinds: ['markdown_document'],
+        },
+      });
+      const redoSource = spawnRun(recovery.store, {
+        key: 'e2e:recovery-redo',
+        title: '旧协议重做',
+        intent: '写一份周报',
+        criteria: ['包含结论'],
+        brief: {
+          deliverable_count: 1,
+          artifact_kind: 'markdown_document',
+          artifact_kinds: ['markdown_document'],
+        },
+      });
+      recovery.store.transitionRun(resumeSource.id, 'running', {
+        leaseOwner: 'worker-pool',
+        nowIso,
+      });
+      recovery.store.transitionRun(redoSource.id, 'running', {
+        leaseOwner: 'worker-pool',
+        nowIso,
+      });
+      recovery.db
+        .prepare('UPDATE runs SET route_mapping_version = NULL, route_rule_id = NULL WHERE id = ?')
+        .run(redoSource.id);
+      const runningStep = recovery.store.reserveStep({
+        runId: resumeSource.id,
+        stepIndex: 1,
+        name: '写文件',
+        capability: 'worker.write',
+        idempotencyKey: `${resumeSource.id}:s1`,
+        nowIso,
+      });
+      recovery.db
+        .prepare(
+          `INSERT INTO subagent_handoffs (
+             handoff_id, run_id, thread_id, structured_json, presentation_title,
+             presentation_text, content_hash, created_at, updated_at
+           ) VALUES ('hof_recovery', ?, 'thread_main', ?, '中断后续跑', '', 'hash_recovery', ?, ?)`,
+        )
+        .run(
+          resumeSource.id,
+          JSON.stringify({ status: 'failed', summary: '中断前草稿' }),
+          nowIso,
+          nowIso,
+        );
+      recovery.db
+        .prepare(
+          `INSERT INTO library_items (
+             id, title, artifact_kind, mime_type, storage_path, content_hash, bytes,
+             source_run_id, created_at
+           ) VALUES ('lib_recovery', '草稿', 'markdown', 'text/markdown', 'tasks/x/draft.md', 'h_rec', 10, ?, ?)`,
+        )
+        .run(resumeSource.id, nowIso);
+
+      const report = runStartupRecovery({ db: recovery.db, nowIso });
+      assert.ok(report.interruptedRuns >= 2);
+      assert.equal(report.legacyRuns, 1);
+      assert.equal(report.interruptedSteps, 1);
+      const beforeResume = recovery.store.requireRun(resumeSource.id);
+      assert.equal(beforeResume.status, 'interrupted');
+      assert.equal(beforeResume.lease_owner, null);
+      const resumeState = parseRunRecoveryState(beforeResume.recovery_state_json);
+      assert.equal(resumeState.previous_status, 'running');
+      assert.equal(resumeState.reason, 'startup_restart');
+      assert.equal(resumeState.legacy_protocol, false);
+      const redoState = parseRunRecoveryState(
+        recovery.store.requireRun(redoSource.id).recovery_state_json,
+      );
+      assert.equal(redoState.previous_status, 'running');
+      assert.equal(redoState.reason, 'legacy_upgrade');
+      assert.equal(redoState.legacy_protocol, true);
+      assert.equal(
+        recovery.db.prepare('SELECT status FROM run_steps WHERE id = ?').get(runningStep.step.id)
+          .status,
+        'interrupted',
+      );
+      assert.equal(
+        recovery.db
+          .prepare("SELECT source_run_id FROM library_items WHERE id = 'lib_recovery'")
+          .get().source_run_id,
+        resumeSource.id,
+      );
+      assert.equal(
+        recovery.db
+          .prepare('SELECT COUNT(*) AS cnt FROM subagent_handoffs WHERE run_id = ?')
+          .get(resumeSource.id).cnt,
+        1,
+      );
+      assert.equal(
+        runStartupRecovery({ db: recovery.db, nowIso: '2026-12-17T12:01:00.000Z' }).interruptedRuns,
+        0,
+      );
+
+      const resumed = resumeInterruptedRun({
+        db: recovery.db,
+        store: recovery.store,
+        runId: resumeSource.id,
+        instruction: '先补一句总结',
+        nowIso: '2026-12-17T12:02:00.000Z',
+      });
+      assert.equal(resumed.status, 'running');
+      assert.equal(resumed.lease_owner, 'resume_pending');
+      const resumedRecovery = parseRunRecoveryState(resumed.recovery_state_json);
+      assert.equal(resumedRecovery.resume_instruction, '先补一句总结');
+      assert.ok(resumedRecovery.resumed_at);
+      assert.equal(
+        recovery.db
+          .prepare(
+            "SELECT status FROM router_signals WHERE run_id = ? AND signal_type = 'worker.steer'",
+          )
+          .get(resumeSource.id).status,
+        'pending',
+      );
+
+      const redone = redoInterruptedRun({
+        db: recovery.db,
+        store: recovery.store,
+        runId: redoSource.id,
+        instruction: '更精简',
+        nowIso: '2026-12-17T12:03:00.000Z',
+      });
+      assert.notEqual(redone.newRun.id, redoSource.id);
+      assert.equal(redone.newRun.status, 'queued');
+      assert.ok(redone.newRun.route_mapping_version);
+      const redoCheckpoint = recovery.store.getLatestCheckpoint(redone.newRun.id);
+      assert.match(String(redoCheckpoint.state.intent), /更精简/);
+      assert.equal(
+        parseRunRecoveryState(redone.newRun.recovery_state_json).redo_of_run_id,
+        redoSource.id,
+      );
+      const sourceAfter = recovery.store.requireRun(redoSource.id);
+      assert.equal(sourceAfter.status, 'cancelled');
+      assert.equal(
+        parseRunRecoveryState(sourceAfter.recovery_state_json).redone_as_run_id,
+        redone.newRun.id,
+      );
+      return {
+        interrupted_runs: report.interruptedRuns,
+        legacy_runs: report.legacyRuns,
+        resume_run_id: resumeSource.id,
+        redo_run_id: redone.newRun.id,
+        redo_of_run_id: redoSource.id,
+      };
+    },
+  );
+} finally {
+  recovery.cleanup();
 }
 
 const failed = checks.filter((c) => c.status !== 'passed');

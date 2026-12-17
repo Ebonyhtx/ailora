@@ -50,11 +50,8 @@ import {
   type ApprovalPolicyState,
 } from '../approval/index.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
-import {
-  projectMessageContentJsonForRole,
-  projectStoredSummaryText,
-} from './message-projection.js';
 import { resetCompatCutoverState } from './compat-cutover-migration.js';
+import type { ThreadProgressCoordinator } from './progress.js';
 import {
   ApiProtocolSchema,
   ModelStudioConfigSchema,
@@ -62,7 +59,6 @@ import {
   ReasoningEffortSchema,
   TierCatalogSchema,
   inferModelCapabilities,
-  projectModelText,
   synthesizeStudioFromCatalog,
   type ModelGateway,
 } from '../llm/index.js';
@@ -78,7 +74,10 @@ import {
   listCapabilities,
   nextEnabledRunAt,
   parseRoutineConfig,
+  parseRunRecoveryState,
   projectRunFootprint,
+  redoInterruptedRun,
+  resumeInterruptedRun,
   reassignThreadOwnedGoalsAndRoutines,
   summarizeRouteMetrics,
   setGoalLifecycleStatus,
@@ -94,7 +93,6 @@ import {
   getPersonalityProposal,
   getLatestLookCandidates,
   HandoffStore,
-  listLegacyHandoffsForRuns,
   loadCharacterState,
   resolveEffectiveDailyLimit,
   resolveUserTimeZone,
@@ -189,7 +187,6 @@ interface GoalActivityDbRow {
   readonly title: string;
   readonly status: string;
   readonly summary_md: string | null;
-  readonly canonical_handoff_id: string | null;
   readonly idempotency_key: string;
   readonly routine_id: string | null;
   readonly goal_id: string | null;
@@ -268,7 +265,6 @@ function loadGoalActivity(db: DatabaseSync, goal: GoalRouteRow, limit = 20): Goa
                 NULLIF(TRIM(sh.presentation_text), ''),
                 runs.summary_md
               ) AS summary_md,
-              sh.handoff_id AS canonical_handoff_id,
               runs.idempotency_key,
               runs.routine_id, runs.goal_id, runs.created_at, runs.updated_at,
               routines.title AS routine_title,
@@ -281,36 +277,24 @@ function loadGoalActivity(db: DatabaseSync, goal: GoalRouteRow, limit = 20): Goa
        LIMIT ?`,
     )
     .all(goal.id, limit) as unknown as GoalActivityDbRow[];
-  const legacyHandoffs = new Map(
-    listLegacyHandoffsForRuns(
-      db,
-      rows.filter((r) => !r.canonical_handoff_id).map((r) => r.id),
-    ).map((handoff) => [handoff.run_id, handoff]),
-  );
-  const runActivity: GoalActivityView[] = rows.map((r) => {
-    const legacySummary = legacyHandoffs.get(r.id)?.presentation_text;
-    const rawSummary = legacySummary ?? r.summary_md;
-    return {
-      id: r.id,
-      run_id: r.id,
-      kind: 'run' as const,
-      title: r.title,
-      summary:
-        (typeof rawSummary === 'string' ? projectStoredSummaryText(rawSummary).trim() : '') ||
-        r.title,
-      status: r.status,
-      routine_id: r.routine_id,
-      routine_title: r.routine_title,
-      routine_last_status: r.routine_last_status,
-      trigger_source:
-        r.idempotency_key.includes(':manual:') ||
-        (!r.routine_id && !r.idempotency_key.startsWith('routine:'))
-          ? 'manual'
-          : 'scheduled',
-      created_at: r.created_at,
-      updated_at: r.updated_at,
-    };
-  });
+  const runActivity: GoalActivityView[] = rows.map((r) => ({
+    id: r.id,
+    run_id: r.id,
+    kind: 'run' as const,
+    title: r.title,
+    summary: (typeof r.summary_md === 'string' ? r.summary_md.trim() : '') || r.title,
+    status: r.status,
+    routine_id: r.routine_id,
+    routine_title: r.routine_title,
+    routine_last_status: r.routine_last_status,
+    trigger_source:
+      r.idempotency_key.includes(':manual:') ||
+      (!r.routine_id && !r.idempotency_key.startsWith('routine:'))
+        ? 'manual'
+        : 'scheduled',
+    created_at: r.created_at,
+    updated_at: r.updated_at,
+  }));
 
   // Outputs produced by goal runs (collection items and apps) are part of the unified timeline.
   const libraryOutputs = db
@@ -661,7 +645,7 @@ function deriveGoalCurrentState(
   }
   const latestHandoff = runtime.latestHandoff ?? null;
   const handoffSnippet = latestHandoff
-    ? projectStoredSummaryText(latestHandoff.summary_md).replace(/\s+/g, ' ').trim().slice(0, 140)
+    ? latestHandoff.summary_md.replace(/\s+/g, ' ').trim().slice(0, 140)
     : '';
   const nowMs = Date.now();
   const recentOutput = activity.find((item) => {
@@ -807,22 +791,6 @@ function buildGoalRuntimeSummary(
            ORDER BY created_at DESC LIMIT 1`,
         )
         .get(...runIds) as GoalHandoffRecord | undefined) ?? null;
-    if (!latestHandoff) {
-      const legacy = listLegacyHandoffsForRuns(db, runIds)[0];
-      if (legacy) {
-        latestHandoff = {
-          id: legacy.id,
-          run_id: legacy.run_id,
-          summary_md: legacy.presentation_text,
-          status: legacy.status,
-          acceptance: legacy.acceptance,
-          delivery_status: legacy.delivery_status,
-          decision: legacy.decision,
-          created_at: legacy.created_at,
-          updated_at: legacy.updated_at,
-        };
-      }
-    }
   }
   const currentState = deriveGoalCurrentState(goal, routines, activity, derivedStatus, {
     attention,
@@ -896,6 +864,7 @@ export interface CreateInteractionAppDeps {
   readonly onRunSpawned?: (() => void) | undefined;
   readonly runControl?: RunControlFn | undefined;
   readonly onApprovalDecided?: ((approval: { readonly status: string }) => void) | undefined;
+  readonly progress?: ThreadProgressCoordinator | undefined;
 }
 
 const ApprovalDecideRouteSchema = z
@@ -1802,14 +1771,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     ) as Array<{ _cursor: number } & Record<string, unknown>>;
 
     const last = rows.at(-1);
-    const items = [...rows].reverse().map((row) => {
-      if (typeof row['content_json'] !== 'string') return row;
-      const cleanJson = projectMessageContentJsonForRole(
-        typeof row['role'] === 'string' ? row['role'] : '',
-        row['content_json'],
-      );
-      return cleanJson === row['content_json'] ? row : { ...row, content_json: cleanJson };
-    });
+    const items = [...rows].reverse();
     return c.json({
       items,
       next_cursor: rows.length === parsedQuery.limit && last ? String(last._cursor) : null,
@@ -1830,20 +1792,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       forceDurableRun: body.force_durable_run,
       deliveryIntent: body.delivery_intent,
     });
-    const projectedOutcome =
-      outcome.replyMessage && typeof outcome.replyMessage.content_json === 'string'
-        ? {
-            ...outcome,
-            replyMessage: {
-              ...outcome.replyMessage,
-              content_json: projectMessageContentJsonForRole(
-                'ailora',
-                outcome.replyMessage.content_json,
-              ),
-            },
-          }
-        : outcome;
-    return c.json(projectedOutcome, outcome.deduplicated ? 200 : 201);
+    return c.json(outcome, outcome.deduplicated ? 200 : 201);
   });
 
   app.post('/api/threads/:id/stop', (c) => {
@@ -2112,10 +2061,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
            FROM runs WHERE id = ? AND COALESCE(agent_role, 'worker') <> 'verifier'`,
         )
         .get(runId) as Record<string, unknown> | undefined;
-      if (!row) return null;
-      return typeof row['summary_md'] === 'string'
-        ? { ...row, summary_md: projectStoredSummaryText(row['summary_md']) }
-        : row;
+      return row ?? null;
     };
     const loadThread = (threadId: string | null | undefined) => {
       if (!threadId) return null;
@@ -2506,19 +2452,46 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
     if (updated.run_id) {
       const linkedRun = deps.runStore.getRunById(updated.run_id);
-      if (linkedRun?.status === 'awaiting_approval') {
+      if (
+        linkedRun &&
+        (linkedRun.status === 'awaiting_approval' || linkedRun.status === 'interrupted')
+      ) {
         if (updated.status === 'approved') {
+          const wasInterrupted = linkedRun.status === 'interrupted';
           deps.runStore.transitionRun(linkedRun.id, 'running', {
-            reason: 'approval_approved',
+            reason: wasInterrupted ? 'approval_approved_interrupted' : 'approval_approved',
             leaseOwner: 'resume_pending',
             leaseExpiresAt: new Date(Date.now() + 120_000).toISOString(),
             nextStep: 'resume_worker',
+            ...(wasInterrupted
+              ? {
+                  recoveryState: {
+                    ...parseRunRecoveryState(linkedRun.recovery_state_json),
+                    resumed_at: new Date().toISOString(),
+                  },
+                }
+              : {}),
           });
           deps.onApprovalDecided?.(updated);
+          deps.progress?.note({
+            threadId: linkedRun.thread_id,
+            runId: linkedRun.id,
+            state: 'working',
+            reason: wasInterrupted ? 'approval_resumed_interrupted' : 'approval_approved',
+            isRoot: !linkedRun.parent_run_id,
+          });
         } else if (updated.status === 'denied') {
           deps.runStore.transitionRun(linkedRun.id, 'cancelled', {
             reason: 'approval_denied',
             acceptanceStatus: 'not_applicable',
+          });
+          deps.progress?.note({
+            threadId: linkedRun.thread_id,
+            runId: linkedRun.id,
+            state: 'idle',
+            reason: 'approval_denied',
+            terminal: true,
+            isRoot: !linkedRun.parent_run_id,
           });
         }
       }
@@ -3076,7 +3049,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       text?: string;
       attachments?: Array<Record<string, unknown>>;
       refs?: Array<{ url?: string }>;
-    }>(projectMessageContentJsonForRole(row.role, row.content_json));
+    }>(row.content_json);
     let citedIds: string[] = [];
     try {
       const rawIds = JSON.parse(row.cited_claim_ids_json) as unknown;
@@ -3212,12 +3185,6 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         typeof row['id'] === 'string' ? projectRunFootprint(deps.db, row['id']) : null;
       return {
         ...row,
-        ...(typeof row['summary_md'] === 'string'
-          ? { summary_md: projectStoredSummaryText(row['summary_md']) }
-          : {}),
-        ...(typeof row['active_step_name'] === 'string'
-          ? { active_step_name: projectModelText(row['active_step_name']) }
-          : {}),
         has_plan: projection?.has_plan ?? false,
         plan: projection?.plan ?? null,
         worker: projection?.worker ?? null,
@@ -3247,19 +3214,11 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           chosen.set(key, row);
         }
       }
-      return [...chosen.values()]
-        .sort(
-          (a, b) =>
-            Number(a['step_index'] ?? 0) - Number(b['step_index'] ?? 0) ||
-            String(a['started_at'] ?? '').localeCompare(String(b['started_at'] ?? '')),
-        )
-        .map((row) => ({
-          ...row,
-          ...(typeof row['name'] === 'string' ? { name: projectModelText(row['name']) } : {}),
-          ...(typeof row['detail_md'] === 'string'
-            ? { detail_md: projectModelText(row['detail_md']) }
-            : {}),
-        }));
+      return [...chosen.values()].sort(
+        (a, b) =>
+          Number(a['step_index'] ?? 0) - Number(b['step_index'] ?? 0) ||
+          String(a['started_at'] ?? '').localeCompare(String(b['started_at'] ?? '')),
+      );
     };
     const steps = dedupeRunSteps(
       deps.db
@@ -3280,10 +3239,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       label:
         (typeof cr['worker_label'] === 'string' && cr['worker_label']) ||
         `子智能体 ${String(idx + 1).padStart(2, '0')}`,
-      run:
-        typeof cr['summary_md'] === 'string'
-          ? { ...cr, summary_md: projectStoredSummaryText(cr['summary_md']) }
-          : cr,
+      run: cr,
       steps: dedupeRunSteps(childStepsStmt.all(cr.id)),
     }));
     const relatedIds = [run.id, ...childRunRows.map((cr) => cr.id)];
@@ -3300,6 +3256,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       .all(...relatedIds);
     const checkpoint = deps.runStore.getLatestCheckpoint(run.id);
     const footprint = projectRunFootprint(deps.db, run.id);
+    const recoveryState = parseRunRecoveryState(run.recovery_state_json);
+    const handoff = deps.db
+      .prepare('SELECT * FROM subagent_handoffs WHERE run_id = ? ORDER BY created_at DESC LIMIT 1')
+      .get(run.id) as Record<string, unknown> | undefined;
     const watchFindings = deps.db
       .prepare(
         `SELECT id, run_id, concern, severity, fingerprint, summary, status, created_at, resolved_at
@@ -3316,13 +3276,12 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     return c.json({
       run: {
         ...run,
-        ...(typeof run.summary_md === 'string'
-          ? { summary_md: projectStoredSummaryText(run.summary_md) }
-          : {}),
         plan_version: footprint?.plan_version ?? run.plan_version ?? 0,
         acceptance_status: footprint?.acceptance_status ?? 'unknown',
         worker: footprint?.worker ?? null,
+        recovery_state: recoveryState,
       },
+      handoff: handoff ?? null,
       steps,
       child_runs: childRuns,
       deliverables,
@@ -3335,7 +3294,36 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   });
 
   app.post('/api/runs/:id/stop', (c) => {
-    const stopped = deps.runStore.requestExplicitStop(c.req.param('id'));
+    const runId = c.req.param('id');
+    const stopped = deps.runStore.requestExplicitStop(runId);
+    const treeRows = deps.db
+      .prepare(
+        `WITH RECURSIVE run_tree(id) AS (
+           SELECT id FROM runs WHERE parent_run_id = ?
+           UNION ALL
+           SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
+         )
+         SELECT id FROM run_tree`,
+      )
+      .all(runId) as Array<{ id: string }>;
+    for (const child of treeRows) {
+      deps.progress?.note({
+        threadId: stopped.thread_id,
+        runId: child.id,
+        state: 'idle',
+        reason: 'explicit_stop_child',
+        terminal: true,
+        isRoot: false,
+      });
+    }
+    deps.progress?.note({
+      threadId: stopped.thread_id,
+      runId: stopped.id,
+      state: 'idle',
+      reason: 'explicit_stop',
+      terminal: true,
+      isRoot: !stopped.parent_run_id,
+    });
     deps.wsHub.flushPendingEvents();
     return c.json(stopped);
   });
@@ -3370,16 +3358,64 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   app.post('/api/runs/:id/resume', async (c) => {
     const id = c.req.param('id');
     const run = deps.runStore.requireRun(id);
+    const body = await parseJsonRequest(
+      c,
+      z
+        .object({
+          mode: z.enum(['resume', 'redo']).default('resume'),
+          instruction: z.string().max(2000).optional(),
+        })
+        .strict(),
+    );
     if (run.status === 'running' || run.status === 'queued') {
-      return c.json({ ok: true, run });
+      return c.json({ ok: true, run, source_run_id: id, mode: 'resume' as const });
     }
-    if (run.status !== 'paused') {
+    if (run.status !== 'paused' && run.status !== 'interrupted') {
       throw new AiloraError('ERR_CONFLICT', `Run "${id}" is ${run.status} and cannot be resumed`);
     }
+    if (run.status === 'paused' && body.mode === 'redo') {
+      throw new AiloraError(
+        'ERR_CONFLICT',
+        `Run "${id}" is paused; only interrupted runs can be redone`,
+      );
+    }
+    const nowIso = new Date().toISOString();
+    const instruction = body.instruction?.trim();
+    let resolvedRunId = id;
+    let effectiveMode: 'resume' | 'redo' = body.mode;
     if (deps.runControl) {
-      const res = await deps.runControl({ runId: id, action: 'resume' });
+      const res = await deps.runControl({
+        runId: id,
+        action: 'resume',
+        mode: body.mode,
+        ...(instruction ? { instruction } : {}),
+      });
       if (!res.ok) {
         throw new AiloraError('ERR_CONFLICT', res.error ?? `Failed to resume run "${id}"`);
+      }
+      resolvedRunId = res.run_id ?? id;
+      effectiveMode = res.mode ?? body.mode;
+    } else if (run.status === 'interrupted') {
+      if (body.mode === 'redo') {
+        const redone = redoInterruptedRun({
+          db: deps.db,
+          store: deps.runStore,
+          runId: id,
+          ...(instruction ? { instruction } : {}),
+          nowIso,
+        });
+        resolvedRunId = redone.newRun.id;
+        effectiveMode = 'redo';
+      } else {
+        const resumed = resumeInterruptedRun({
+          db: deps.db,
+          store: deps.runStore,
+          runId: id,
+          ...(instruction ? { instruction } : {}),
+          nowIso,
+        });
+        resolvedRunId = resumed.id;
+        effectiveMode = 'resume';
       }
     } else {
       deps.runStore.transitionRun(id, 'running', {
@@ -3390,7 +3426,12 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     }
     deps.wsHub.flushPendingEvents();
     deps.onRunSpawned?.();
-    return c.json({ ok: true, run: deps.runStore.requireRun(id) });
+    return c.json({
+      ok: true,
+      run: deps.runStore.requireRun(resolvedRunId),
+      source_run_id: id,
+      mode: effectiveMode,
+    });
   });
 
   app.post('/api/runs/:id/steer', async (c) => {
@@ -4574,8 +4615,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         .get(item.source_run_id) as { content_json: string } | undefined;
       if (msg) {
         try {
-          const projected = projectMessageContentJsonForRole('ailora', msg.content_json);
-          const parsed = JSON.parse(projected) as { text?: string };
+          const parsed = JSON.parse(msg.content_json) as { text?: string };
           if (parsed.text) {
             return new Response(parsed.text, {
               status: 200,
@@ -5220,11 +5260,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       title: string;
     }>;
     const threadTitles = new Map(threadRows.map((t) => [t.id, t.title]));
-    const makeSnippet = (raw: string, role: string): string => {
-      const projected = projectMessageContentJsonForRole(role, raw);
-      let text = projected;
+    const makeSnippet = (raw: string): string => {
+      let text = raw;
       try {
-        const parsed = JSON.parse(projected) as { text?: unknown };
+        const parsed = JSON.parse(raw) as { text?: unknown };
         if (typeof parsed.text === 'string') text = parsed.text;
       } catch {
         // fall back to raw JSON text
@@ -5241,11 +5280,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const messages = Array.from(msgMap.values())
       .slice(0, 15)
       .map((m) => {
-        const contentJson = projectMessageContentJsonForRole(m.role, m.content_json);
         return {
           ...m,
-          content_json: contentJson,
-          snippet: makeSnippet(contentJson, m.role),
+          snippet: makeSnippet(m.content_json),
           thread_title: threadTitles.get(m.thread_id) ?? '',
         };
       });
@@ -5756,9 +5793,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       run_id: item.run_id,
       parent_run_id: item.parent_run_id,
       thread_id: item.thread_id,
-      title: projectStoredSummaryText(item.title),
+      title: item.title,
       status: item.status,
-      presentation_text: projectStoredSummaryText(item.presentation_text),
+      presentation_text: item.presentation_text,
       content_hash: item.content_hash,
       acceptance: item.acceptance,
       freshness_json: item.freshness_json,
@@ -5767,7 +5804,6 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       delivery_status: item.delivery_status,
       decided_at: item.decided_at,
       delivered_at: item.delivered_at,
-      legacy: item.legacy,
       created_at: item.created_at,
       updated_at: item.updated_at,
     }));
@@ -6564,8 +6600,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       id: r.id,
       title: r.title,
       status: r.status,
-      summary_md:
-        typeof r.summary_md === 'string' ? projectStoredSummaryText(r.summary_md) : r.summary_md,
+      summary_md: r.summary_md,
       trigger_source: r.idempotency_key.includes(':manual:') ? 'manual' : 'scheduled',
       created_at: r.created_at,
       updated_at: r.updated_at,
@@ -7345,6 +7380,19 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
               state: 'idle',
               updated_at: new Date().toISOString(),
             }),
+          );
+          const progressSnapshot = deps.progress?.getSnapshot();
+          ws.send(
+            JSON.stringify(
+              progressSnapshot
+                ? {
+                    kind: 'progress.state',
+                    state: progressSnapshot.state,
+                    updated_at: progressSnapshot.updatedAt,
+                    active_run_id: progressSnapshot.activeRunId,
+                  }
+                : deps.wsHub.getProgressFrame(),
+            ),
           );
           logger.info({ device_id: session.deviceId, since_seq: sinceSeq }, 'ws.connected');
         },

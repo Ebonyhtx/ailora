@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
+import { runCompatCutover } from '../interaction/compat-cutover-migration.js';
 import type { ModelGateway } from '../llm/index.js';
 import { RunStore } from '../orchestrator/index.js';
 import { WatchObserver, projectRunFootprint, runDeterministicAcceptance } from '../watch/index.js';
@@ -751,7 +752,7 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
     }
   });
 
-  it('projects legacy plan and step markup in the read-only footprint projection without mutating rows', () => {
+  it('canonicalizes legacy plan and step markup through the cutover before the read-only footprint projection', () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
       runMigrations(db);
@@ -790,6 +791,7 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
         ).run(run.id, legacyName, nowIso, nowIso, legacyDetail);
       });
 
+      runCompatCutover(db);
       const projection = projectRunFootprint(db, run.id);
       expect(projection?.has_plan).toBe(true);
       expect(projection?.steps[0]?.title).toBe('计划标题。');
@@ -806,14 +808,14 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
         )
         .get() as { title: string; summary: string; acceptance_criterion: string };
       expect(rawPlan).toEqual({
-        title: legacyTitle,
-        summary: legacySummary,
-        acceptance_criterion: legacyCriterion,
+        title: '计划标题。',
+        summary: '计划说明。',
+        acceptance_criterion: '验收条件。',
       });
       const rawStep = db
         .prepare("SELECT name, detail_md FROM run_steps WHERE id = 'step_proj_1'")
         .get() as { name: string; detail_md: string };
-      expect(rawStep).toEqual({ name: legacyName, detail_md: legacyDetail });
+      expect(rawStep).toEqual({ name: '读取文件。', detail_md: '步骤详情。' });
     } finally {
       db.close();
     }

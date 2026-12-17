@@ -1,10 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { projectEventPayloadForRead } from './message-projection.js';
 import {
   AiloraError,
   safeJsonParse,
   type EventLogEntry,
   type PresenceState,
+  type ProgressState,
   type WsServerFrame,
 } from '@ailora/protocol';
 
@@ -33,6 +33,12 @@ interface RawEventRow {
 export class RealtimeWsHub {
   private readonly clients = new Set<WsSendSink>();
   private lastBroadcastSeq = 0;
+  private progressFrame: Extract<WsServerFrame, { kind: 'progress.state' }> = {
+    kind: 'progress.state',
+    state: 'idle',
+    updated_at: new Date().toISOString(),
+    active_run_id: null,
+  };
 
   constructor(private readonly db: DatabaseSync) {
     const maxRow = this.db
@@ -111,7 +117,7 @@ export class RealtimeWsHub {
       event_type: row.event_type,
       entity_type: row.entity_type,
       entity_id: row.entity_id,
-      payload: projectEventPayloadForRead(safeJsonParse<Record<string, unknown>>(row.payload_json)),
+      payload: safeJsonParse<Record<string, unknown>>(row.payload_json),
       is_tombstone: row.is_tombstone === 1,
       created_at: row.created_at,
     }));
@@ -135,6 +141,24 @@ export class RealtimeWsHub {
       state,
       updated_at: nowIso,
     });
+  }
+
+  emitProgress(
+    state: ProgressState,
+    nowIso = new Date().toISOString(),
+    activeRunId: string | null = null,
+  ): void {
+    this.progressFrame = {
+      kind: 'progress.state',
+      state,
+      updated_at: nowIso,
+      active_run_id: activeRunId,
+    };
+    this.broadcastFrame(this.progressFrame);
+  }
+
+  getProgressFrame(): Extract<WsServerFrame, { kind: 'progress.state' }> {
+    return { ...this.progressFrame };
   }
 
   /**

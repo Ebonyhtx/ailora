@@ -62,7 +62,7 @@ function normalize(relPath) {
 function withinAllowlist(relPath, allowlist) {
   const normalized = normalize(relPath);
   return allowlist.some((entry) => {
-    const normalizedEntry = normalize(entry);
+    const normalizedEntry = normalize(entry).replace(/\/+$/, '');
     return normalized === normalizedEntry || normalized.startsWith(`${normalizedEntry}/`);
   });
 }
@@ -194,6 +194,7 @@ for (const pattern of manifest.retired_patterns) {
   }
   for (const relPath of files) {
     if (withinAllowlist(relPath, allowlist)) continue;
+    if (relPath === 'scripts/check-compat-release.mjs') continue;
     const source = readFileSync(join(ROOT, relPath), 'utf8');
     if (regex.test(source)) {
       fail(`retired pattern /${pattern}/ still referenced in ${relPath}`);

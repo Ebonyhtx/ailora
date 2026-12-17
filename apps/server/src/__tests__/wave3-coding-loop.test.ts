@@ -1105,14 +1105,16 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       h.db
         .prepare(
           `INSERT INTO boards (
-             id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id, config_json, created_at, updated_at
-           ) VALUES (?, ?, ?, 'layout-grid', 'html_app', 0, 0, NULL, ?, ?, ?)`,
+             id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id,
+             config_json, source_run_id, created_at, updated_at
+           ) VALUES (?, ?, ?, 'layout-grid', 'html_app', 0, 0, NULL, ?, ?, ?, ?)`,
         )
         .run(
           'brd_nolib',
           'board-nolib',
           '无条目应用',
-          JSON.stringify({ summary: '无库条目预览', source_run_id: boardRun.id }),
+          JSON.stringify({ summary: '无库条目预览' }),
+          boardRun.id,
           nowIso,
           nowIso,
         );

@@ -23,7 +23,7 @@ import {
   Sparkle as Sparkles,
   Trash as Trash2,
 } from '@phosphor-icons/react';
-import type { PresenceState } from '@ailora/protocol';
+import type { PresenceState, ProgressState } from '@ailora/protocol';
 import type { CopyBundle } from '../lib/i18n.js';
 import type {
   BoardRecord,
@@ -50,6 +50,7 @@ export interface TopCompanionBarProps {
   readonly copy: CopyBundle;
   readonly displayName: string;
   readonly presence: PresenceState;
+  readonly progress: ProgressState;
   readonly liveVideoEnabled: boolean;
   readonly presetId?: PresetAvatarId | undefined;
   readonly avatarConfig?: CharacterAvatarConfig | undefined;
@@ -81,6 +82,7 @@ export function TopCompanionBar({
   copy,
   displayName,
   presence,
+  progress,
   liveVideoEnabled,
   presetId = 'companion',
   avatarConfig,
@@ -115,8 +117,14 @@ export function TopCompanionBar({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const anchorContainerRef = useRef<HTMLDivElement | null>(null);
 
-  const captionText = presence === 'idle' ? displayName || 'Ailora' : copy.presenceLabels[presence];
+  const progressActive = progress !== 'idle';
+  const captionText = progressActive
+    ? copy.progressLabels[progress]
+    : presence === 'idle'
+      ? displayName || 'Ailora'
+      : copy.presenceLabels[presence];
   const isLiveState =
+    progressActive ||
     presence === 'listening' ||
     presence === 'thinking' ||
     presence === 'working' ||
@@ -186,7 +194,9 @@ export function TopCompanionBar({
   const compactMode = companionPanelOpen || workspaceView !== 'dialogue';
   const effectiveRibbonOpen = ribbonOpen || companionPanelOpen || workspaceView !== 'dialogue';
   const companionAriaLabel =
-    presence === 'idle' ? displayName || 'Ailora' : `${displayName || 'Ailora'} · ${captionText}`;
+    !progressActive && presence === 'idle'
+      ? displayName || 'Ailora'
+      : `${displayName || 'Ailora'} · ${captionText}`;
 
   useEffect(() => {
     if (!effectiveRibbonOpen && branchMenuOpen) {
@@ -201,6 +211,7 @@ export function TopCompanionBar({
         ref={anchorContainerRef}
         className="top-companion-anchor"
         data-compact={compactMode ? 'true' : 'false'}
+        data-progress={progress}
       >
         {/* Centered floating living companion (hides cleanly in workspaces or when Left Panel opens) */}
         <div className="top-portrait-cluster" data-hidden={compactMode ? 'true' : 'false'}>
@@ -209,6 +220,7 @@ export function TopCompanionBar({
             type="button"
             className="top-companion-trigger"
             data-live={isLiveState ? 'true' : 'false'}
+            data-progress={progress}
             aria-label={companionAriaLabel}
             onClick={onClickCompanion}
           >

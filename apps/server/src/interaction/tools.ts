@@ -13,16 +13,19 @@ import {
 } from '@ailora/protocol';
 import { isWebFetchAllowed } from '../approval/index.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
-import { projectModelText } from '../llm/index.js';
 import {
   createRoutineWithWatchGoal,
   describeCronScheduleZh,
   linkRoutineToGoal,
+  parseRunRecoveryState,
   projectRunFootprint,
+  redoInterruptedRun,
   resolveRunDispatch,
+  resumeInterruptedRun,
   setGoalLifecycleStatus,
   type RunRow,
   type RunStore,
+  type RuntimeProgressEvent,
 } from '../orchestrator/index.js';
 import {
   createPersonalityProposal,
@@ -38,7 +41,6 @@ import {
   type IdentityAndMarkdownProjector,
 } from '../steward/index.js';
 import type { CapabilityBridge } from './workspace-tools.js';
-import { projectStoredSummaryText } from './message-projection.js';
 import { recallMessages } from './message-recall.js';
 import { resolveAvatarAssetManifest } from './self-handbook.js';
 
@@ -56,11 +58,16 @@ export interface RunControlResult {
   readonly ok: boolean;
   readonly status?: string | undefined;
   readonly error?: string | undefined;
+  readonly run_id?: string | undefined;
+  readonly source_run_id?: string | undefined;
+  readonly mode?: 'resume' | 'redo' | undefined;
 }
 
 export type RunControlFn = (input: {
   readonly runId: string;
   readonly action: 'pause' | 'resume';
+  readonly mode?: 'resume' | 'redo' | undefined;
+  readonly instruction?: string | undefined;
 }) => RunControlResult | Promise<RunControlResult>;
 
 function boundedLevenshtein(a: string, b: string, maxDistance: number): number {
@@ -233,6 +240,7 @@ export interface InteractionToolsContext {
   readonly capabilityBridge?: CapabilityBridge | undefined;
   readonly onRunSpawned?: (() => void) | undefined;
   readonly runControl?: RunControlFn | undefined;
+  readonly onProgress?: ((event: RuntimeProgressEvent) => void) | undefined;
   readonly onBlocksEmitted?: ((blocks: readonly ContentBlock[]) => void) | undefined;
   readonly onToolExecuted?:
     | ((info: {
@@ -1164,6 +1172,13 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             },
             nowIso,
           });
+          ctx.onProgress?.({
+            threadId: ctx.threadId,
+            runId: spawned.run.id,
+            state: 'working',
+            reason: 'run_dispatched',
+            isRoot: !parentRunId,
+          });
 
           return {
             runId: spawned.run.id,
@@ -1546,14 +1561,14 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     steer_worker: tool({
       description:
-        'Control an active or queued Worker run: send mid-flight updated instructions (steer), pause at a checkpoint (pause), resume a paused run (resume), or cancel. If multiple runs are active, pass run_id or ask the user which task they mean; omitting run_id with multiple active runs returns an ambiguity error instead of guessing.',
+        'Control a background Worker run: send mid-flight updated instructions (steer), pause at a checkpoint (pause), resume a paused run (resume), resume an interrupted run (resume, optionally with instruction to adjust), redo an interrupted run as a fresh run from the original brief (redo), or cancel. If multiple runs are active or interrupted, pass run_id or ask the user which task they mean; omitting run_id with multiple candidates returns an ambiguity error instead of guessing.',
       inputSchema: z.object({
         run_id: z.string().min(1).optional(),
-        action: z.enum(['steer', 'cancel', 'pause', 'resume']).default('steer'),
+        action: z.enum(['steer', 'cancel', 'pause', 'resume', 'redo']).default('steer'),
         instruction: z.string().max(2000).optional(),
       }),
       execute: async ({ run_id, action, instruction }) => {
-        const activeStatuses = ['queued', 'running', 'awaiting_approval', 'paused'];
+        const actionableStatuses = ['queued', 'running', 'awaiting_approval', 'paused'];
         let target: RunRow | undefined;
         if (run_id) {
           target = ctx.db
@@ -1573,19 +1588,19 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               `SELECT * FROM runs
                WHERE thread_id = ? AND parent_run_id IS NULL
                  AND COALESCE(agent_role, 'worker') <> 'verifier'
-                 AND status IN ('queued', 'running', 'awaiting_approval', 'paused')
+                 AND status IN ('queued', 'running', 'awaiting_approval', 'paused', 'interrupted')
                ORDER BY updated_at DESC LIMIT 10`,
             )
             .all(ctx.threadId) as unknown as RunRow[];
           if (active.length === 0) {
-            return { ok: false, error: '当前对话没有正在进行或排队的后台任务。' };
+            return { ok: false, error: '当前对话没有正在进行、排队或中断的后台任务。' };
           }
           if (active.length > 1) {
             return {
               ok: false,
               ambiguous: true,
               error:
-                '当前有多个进行中的任务。请指定 run_id，或先向用户确认要操作哪一个，不要猜测。',
+                '当前有多个进行中或中断的任务。请指定 run_id，或先向用户确认要操作哪一个，不要猜测。',
               active_runs: active.map((r) => ({
                 run_id: r.id,
                 title: r.title,
@@ -1597,20 +1612,24 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         }
 
         if (!target) {
-          return { ok: false, error: '当前对话没有正在进行或排队的后台任务。' };
-        }
-        if (!run_id && !activeStatuses.includes(target.status)) {
-          return {
-            ok: false,
-            error: `任务「${target.title}」当前状态为 ${target.status}，已经不在进行中。`,
-          };
+          return { ok: false, error: '当前对话没有正在进行、排队或中断的后台任务。' };
         }
 
         const nowIso = new Date().toISOString();
-        if (action === 'pause' || action === 'resume') {
+        const trimmedInstruction = instruction?.trim();
+        if (action === 'pause' || action === 'resume' || action === 'redo') {
+          const mode = action === 'redo' ? 'redo' : 'resume';
           let result: RunControlResult;
           if (ctx.runControl) {
-            result = await ctx.runControl({ runId: target.id, action });
+            result =
+              action === 'pause'
+                ? await ctx.runControl({ runId: target.id, action: 'pause' })
+                : await ctx.runControl({
+                    runId: target.id,
+                    action: 'resume',
+                    mode,
+                    ...(trimmedInstruction ? { instruction: trimmedInstruction } : {}),
+                  });
           } else if (action === 'pause') {
             if (target.status === 'paused') {
               result = { ok: true, status: 'paused' };
@@ -1633,6 +1652,57 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                 error: `任务「${target.title}」当前状态为 ${target.status}，无法暂停。`,
               };
             }
+          } else if (action === 'redo') {
+            if (target.status !== 'interrupted') {
+              result = {
+                ok: false,
+                error: `任务「${target.title}」当前状态为 ${target.status}，无法重新开始。`,
+              };
+            } else {
+              try {
+                const redone = redoInterruptedRun({
+                  db: ctx.db,
+                  store: ctx.runStore,
+                  runId: target.id,
+                  ...(trimmedInstruction ? { instruction: trimmedInstruction } : {}),
+                  nowIso,
+                });
+                result = {
+                  ok: true,
+                  status: redone.newRun.status,
+                  run_id: redone.newRun.id,
+                  source_run_id: target.id,
+                  mode: 'redo',
+                };
+              } catch (err) {
+                result = {
+                  ok: false,
+                  error: err instanceof Error ? err.message : '重新开始任务失败。',
+                };
+              }
+            }
+          } else if (target.status === 'interrupted') {
+            try {
+              const resumed = resumeInterruptedRun({
+                db: ctx.db,
+                store: ctx.runStore,
+                runId: target.id,
+                ...(trimmedInstruction ? { instruction: trimmedInstruction } : {}),
+                nowIso,
+              });
+              result = {
+                ok: true,
+                status: resumed.status,
+                run_id: resumed.id,
+                source_run_id: target.id,
+                mode: 'resume',
+              };
+            } catch (err) {
+              result = {
+                ok: false,
+                error: err instanceof Error ? err.message : '继续任务失败。',
+              };
+            }
           } else if (target.status === 'paused') {
             const resumed = ctx.runStore.transitionRun(target.id, 'running', {
               reason: 'user_resumed',
@@ -1640,7 +1710,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               leaseExpiresAt: new Date(Date.now() + 120_000).toISOString(),
               nowIso,
             });
-            result = { ok: true, status: resumed.status };
+            result = { ok: true, status: resumed.status, run_id: target.id, mode: 'resume' };
           } else if (target.status === 'running' || target.status === 'queued') {
             result = { ok: true, status: target.status };
           } else {
@@ -1663,27 +1733,67 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               plane: 'interaction',
               action: `worker.${action}`,
               targetRef: target!.id,
-              metadata: { via: 'steer_worker' },
+              metadata: {
+                via: 'steer_worker',
+                ...(action === 'pause' ? {} : { mode }),
+                ...(result.run_id ? { result_run_id: result.run_id } : {}),
+              },
               timestamp: nowIso,
             });
           });
           ctx.onToolExecuted?.({
             name: 'steer_worker',
-            summary: `${action === 'pause' ? '暂停任务' : '继续任务'}：${target.title}`,
+            summary: `${action === 'pause' ? '暂停任务' : action === 'redo' ? '重新开始任务' : '继续任务'}：${target.title}`,
             ok: true,
           });
           ctx.flushEvents();
-          if (action === 'resume') ctx.onRunSpawned?.();
+          if (action === 'resume' || action === 'redo') ctx.onRunSpawned?.();
+          if (action === 'pause') {
+            ctx.onProgress?.({
+              threadId: ctx.threadId,
+              runId: target.id,
+              state: 'idle',
+              reason: 'run_paused',
+              terminal: true,
+              isRoot: !target.parent_run_id,
+            });
+          } else if (action === 'redo') {
+            ctx.onProgress?.({
+              threadId: ctx.threadId,
+              runId: target.id,
+              state: 'idle',
+              reason: 'run_redone',
+              terminal: true,
+              isRoot: !target.parent_run_id,
+            });
+            ctx.onProgress?.({
+              threadId: ctx.threadId,
+              runId: result.run_id ?? target.id,
+              state: 'working',
+              reason: 'run_redo_started',
+              isRoot: !target.parent_run_id,
+            });
+          } else {
+            ctx.onProgress?.({
+              threadId: ctx.threadId,
+              runId: result.run_id ?? target.id,
+              state: 'working',
+              reason: 'run_resumed',
+              isRoot: !target.parent_run_id,
+            });
+          }
           return {
             ok: true,
-            run_id: target.id,
+            run_id: result.run_id ?? target.id,
+            source_run_id: target.id,
+            ...(result.mode ? { mode: result.mode } : {}),
             action,
             title: target.title,
             status: result.status ?? target.status,
           };
         }
 
-        if (!activeStatuses.includes(target.status)) {
+        if (!actionableStatuses.includes(target.status)) {
           return {
             ok: false,
             error: `任务「${target.title}」当前状态为 ${target.status}，已经不在进行中，无法${action === 'cancel' ? '取消' : '补充指引'}。`,
@@ -1711,7 +1821,23 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             } catch {
               // Ignore already-terminal children
             }
+            ctx.onProgress?.({
+              threadId: ctx.threadId,
+              runId: child.id,
+              state: 'idle',
+              reason: 'explicit_stop_child',
+              terminal: true,
+              isRoot: false,
+            });
           }
+          ctx.onProgress?.({
+            threadId: ctx.threadId,
+            runId: target.id,
+            state: 'idle',
+            reason: 'explicit_stop',
+            terminal: true,
+            isRoot: !target.parent_run_id,
+          });
         }
 
         const signalId = enqueueRouterSignal(ctx.db, {
@@ -1766,23 +1892,35 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
       execute: async ({ scope, run_id }) => {
         const result: Record<string, unknown> = {};
         if (scope === 'runs' || scope === 'all') {
-          const runs = run_id
-            ? ctx.db
-                .prepare(
-                  `SELECT id, title, status, worker_adapter, worker_id, worker_label, worker_role,
-                          plan_version, acceptance_status, summary_md, updated_at
-                   FROM runs WHERE id = ? AND thread_id = ?
-                     AND COALESCE(agent_role, 'worker') <> 'verifier'`,
-                )
-                .all(run_id, ctx.threadId)
-            : ctx.db
-                .prepare(
-                  `SELECT id, title, status, worker_adapter, worker_id, worker_label, worker_role,
-                          plan_version, acceptance_status, summary_md, updated_at
-                   FROM runs WHERE thread_id = ? AND COALESCE(agent_role, 'worker') <> 'verifier'
-                   ORDER BY updated_at DESC LIMIT 12`,
-                )
-                .all(ctx.threadId);
+          const runsRaw = (
+            run_id
+              ? ctx.db
+                  .prepare(
+                    `SELECT id, title, status, worker_adapter, worker_id, worker_label, worker_role,
+                            plan_version, acceptance_status, summary_md, recovery_state_json, updated_at
+                     FROM runs WHERE id = ? AND thread_id = ?
+                       AND COALESCE(agent_role, 'worker') <> 'verifier'`,
+                  )
+                  .all(run_id, ctx.threadId)
+              : ctx.db
+                  .prepare(
+                    `SELECT id, title, status, worker_adapter, worker_id, worker_label, worker_role,
+                            plan_version, acceptance_status, summary_md, recovery_state_json, updated_at
+                     FROM runs WHERE thread_id = ? AND COALESCE(agent_role, 'worker') <> 'verifier'
+                     ORDER BY updated_at DESC LIMIT 12`,
+                  )
+                  .all(ctx.threadId)
+          ) as Array<Record<string, unknown>>;
+          const runs = runsRaw.map((row) => {
+            const { recovery_state_json, ...rest } = row;
+            const recoveryState = parseRunRecoveryState(
+              typeof recovery_state_json === 'string' ? recovery_state_json : null,
+            );
+            return {
+              ...rest,
+              ...(Object.keys(recoveryState).length > 0 ? { recovery_state: recoveryState } : {}),
+            };
+          });
           const visibleRunId = run_id && runs.length > 0 ? run_id : undefined;
           const steps = visibleRunId
             ? ctx.db
@@ -1791,17 +1929,9 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                 )
                 .all(visibleRunId)
             : [];
-          result['runs'] = (runs as Array<Record<string, unknown>>).map((row) =>
-            typeof row['summary_md'] === 'string'
-              ? { ...row, summary_md: projectStoredSummaryText(row['summary_md']) }
-              : row,
-          );
+          result['runs'] = runs;
           if (steps.length > 0) {
-            result['steps'] = (steps as Array<Record<string, unknown>>).map((step) =>
-              typeof step['name'] === 'string'
-                ? { ...step, name: projectModelText(step['name']) }
-                : step,
-            );
+            result['steps'] = steps;
           }
           if (visibleRunId) {
             const footprint = projectRunFootprint(ctx.db, visibleRunId);

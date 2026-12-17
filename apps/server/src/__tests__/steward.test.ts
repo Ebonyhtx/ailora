@@ -303,9 +303,7 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
           insertMsg.run(
             `m_c_${String(i).padStart(2, '0')}`,
             role,
-            JSON.stringify(
-              explicitReplacement ? { text, preserve_replacement_char: true } : { text },
-            ),
+            JSON.stringify({ text }),
             `2026-12-12T10:${String(i).padStart(2, '0')}:00.000Z`,
           );
         }
@@ -674,7 +672,7 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       }>;
       expect(dreamRows.some((r) => r.stage === 'rem' && r.status === 'completed')).toBe(true);
 
-      // 5. Quiet-hours NO_REPLY suppression + reconcileRunCompletion
+      // 5. Quiet-hours NO_REPLY suppression
       withImmediateTx(db, () => {
         db.prepare("UPDATE user_state SET timezone = 'Asia/Shanghai' WHERE id = 1").run();
         db.prepare(
@@ -698,14 +696,6 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
            ) VALUES ('run_att_1', 'thread_main', 'ik_att_1', 'tr_att_1', '晨报整理完成', 'react',
                      'completed', 4, 1.0, 60000, 'async', '2026-12-12T10:00:00.000Z', '2026-12-12T10:00:00.000Z')`,
         ).run();
-        db.prepare(
-          `INSERT INTO router_signals (
-             id, lane, source_layer, signal_type, thread_id, run_id, payload_json,
-             status, available_at, created_at, updated_at
-           ) VALUES ('sig_att_done', 'background', 'worker', 'attention.run_completed',
-                     'thread_main', 'run_att_1', '{"title":"晨报整理完成","status":"completed"}',
-                     'pending', '2026-12-12T15:30:00.000Z', '2026-12-12T15:30:00.000Z', '2026-12-12T15:30:00.000Z')`,
-        ).run();
       });
 
       const triage = new AttentionTriageEngine(db);
@@ -719,10 +709,6 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
         nowIso: '2026-12-12T15:30:00.000Z',
       });
       expect(quietSuppressed.surface_target).toBe('archive');
-
-      // Daytime (10:00 Asia/Shanghai == 02:00 UTC) consumes pending run completion signal
-      const reconciled = triage.reconcileRunCompletion('run_att_1', '2026-12-12T02:00:00.000Z');
-      expect(reconciled).toHaveLength(1);
     } finally {
       db.close();
       rmSync(dataDir, { recursive: true, force: true });
@@ -788,7 +774,7 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
     }
   });
 
-  it('purges 30-day expired trash items/boards, scrubs legacy U+FFFD messages, and writes REM alignment synthesis', async () => {
+  it('purges 30-day expired trash items/boards and writes REM alignment synthesis', async () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     const dataDir = mkdtempSync(join(tmpdir(), 'ailora-trash-rem-'));
     try {
@@ -812,21 +798,6 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
           `INSERT INTO boards (id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id, config_json, created_at, updated_at, deleted_at)
            VALUES ('brd_old', 'old-app', '旧画板', 'layout-grid', 'html_app', 0, 1, NULL, '{}', ?, ?, ?)`,
         ).run(oldIso, oldIso, oldIso);
-
-        db.prepare(
-          `INSERT INTO messages (id, thread_id, role, content_json, unread, created_at)
-           VALUES ('msg_legacy_fffd', 'thread_main', 'ailora', ?, 0, ?)`,
-        ).run(JSON.stringify({ text: '端口上的东\uFFFD西要查一下' }), recentIso);
-        db.prepare(
-          `INSERT INTO messages (id, thread_id, role, content_json, unread, created_at)
-           VALUES ('msg_explicit_fffd', 'thread_main', 'ailora', ?, 0, ?)`,
-        ).run(
-          JSON.stringify({
-            text: '端口上的东\uFFFD西要保留',
-            preserve_replacement_char: true,
-          }),
-          recentIso,
-        );
       });
 
       const steward = new MemorySteward(db);
@@ -840,22 +811,9 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
 
       const hk = runNightlyHousekeeping({ db, dataDir });
       expect(hk.purgedTrashItems).toBeGreaterThanOrEqual(2);
-      expect(hk.scrubbedLegacyMessages).toBe(1);
       expect(existsSync(join(dataDir, 'library', 'old_trash.txt'))).toBe(false);
       expect(existsSync(join(dataDir, 'library', 'recent_trash.txt'))).toBe(true);
       expect(db.prepare('SELECT id FROM boards WHERE id = ?').get('brd_old')).toBeUndefined();
-
-      const cleanedMsg = db
-        .prepare('SELECT content_json FROM messages WHERE id = ?')
-        .get('msg_legacy_fffd') as { content_json: string };
-      expect(JSON.parse(cleanedMsg.content_json).text).toBe('端口上的东西要查一下');
-      const explicitMsg = db
-        .prepare('SELECT content_json FROM messages WHERE id = ?')
-        .get('msg_explicit_fffd') as { content_json: string };
-      expect(JSON.parse(explicitMsg.content_json)).toEqual({
-        text: '端口上的东\uFFFD西要保留',
-        preserve_replacement_char: true,
-      });
 
       const rem = await runMemoryDreaming({ db, dataDir, mode: 'rem' });
       expect(rem.status).toBe('completed');
@@ -944,19 +902,16 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
         ).run(
           'msg_tz_ailora_explicit',
           'ailora',
-          JSON.stringify({
-            text: '显式提及 \uFFFD 保留',
-            preserve_replacement_char: true,
-          }),
+          JSON.stringify({ text: '显式提及 \uFFFD 保留' }),
           '2026-12-12T16:20:00.000Z',
         );
         db.prepare(
           `INSERT INTO messages (id, thread_id, role, content_json, created_at)
            VALUES (?, 'thread_main', ?, ?, ?)`,
         ).run(
-          'msg_tz_ailora_noise',
+          'msg_tz_ailora_canonical',
           'ailora',
-          JSON.stringify({ text: '旧噪声东\uFFFD西' }),
+          JSON.stringify({ text: '旧噪声东西' }),
           '2026-12-12T16:25:00.000Z',
         );
       });

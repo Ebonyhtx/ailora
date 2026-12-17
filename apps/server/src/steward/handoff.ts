@@ -8,11 +8,6 @@ import {
 import { appendEventLog, withImmediateTx } from '../db/index.js';
 import { projectModelText } from '../llm/index.js';
 import type { AttentionGate, AttentionQueueRow } from './attention-gate.js';
-import {
-  listLegacyHandoffsForThread,
-  readLegacyHandoffById,
-  readLegacyHandoffByRun,
-} from './legacy-handoff-adapter.js';
 
 export type HandoffDecision = 'pending' | 'send' | 'skip' | 'nothing_to_do';
 export type HandoffDeliveryStatus =
@@ -34,9 +29,8 @@ export interface HandoffEnvelope {
   readonly delivery_status: HandoffDeliveryStatus;
   readonly decided_at: string | null;
   readonly delivered_at: string | null;
-  /** Canonical structured handoff; null only for read-only legacy release-N rows. */
+  /** Canonical structured handoff. */
   readonly structured: SubagentHandoff | null;
-  readonly legacy: boolean;
   readonly created_at: string;
   readonly updated_at: string;
 }
@@ -141,7 +135,6 @@ function rowToEnvelope(row: SubagentHandoffRow): HandoffEnvelope {
     decided_at: row.decided_at,
     delivered_at: row.delivered_at,
     structured: parseStructuredJson(row.structured_json),
-    legacy: false,
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -282,8 +275,7 @@ function suggestedFor(
 
 /**
  * Durable Handoff envelopes (ADR-0022/ADR-0043): a completed Task/Worker never writes directly
- * to the user stream. New-protocol handoffs live only in `subagent_handoffs`; old `run_handoffs`
- * rows are read through the release-N read-only adapter and are never written again.
+ * to the user stream. Release N+1 stores and reads handoffs exclusively in `subagent_handoffs`.
  */
 export class HandoffStore {
   constructor(private readonly db: DatabaseSync) {}
@@ -373,7 +365,7 @@ export class HandoffStore {
   }
 
   getByRun(runId: string): HandoffEnvelope | null {
-    return this.canonicalByRun(runId) ?? readLegacyHandoffByRun(this.db, runId);
+    return this.canonicalByRun(runId);
   }
 
   /** Reads the persisted structured SubagentHandoff (ADR-0041); legacy rows return null. */
@@ -494,24 +486,17 @@ export class HandoffStore {
   }
 
   getById(id: string): HandoffEnvelope | null {
-    return this.canonicalById(id) ?? readLegacyHandoffById(this.db, id);
+    return this.canonicalById(id);
   }
 
   listForThread(threadId: string, limit = 50): readonly HandoffEnvelope[] {
-    const canonical = (
+    return (
       this.db
         .prepare(
           'SELECT * FROM subagent_handoffs WHERE thread_id = ? AND parent_run_id IS NULL ORDER BY created_at DESC LIMIT ?',
         )
         .all(threadId, limit) as unknown as SubagentHandoffRow[]
     ).map(rowToEnvelope);
-    const canonicalRunIds = new Set(canonical.map((item) => item.run_id));
-    const legacy = listLegacyHandoffsForThread(this.db, threadId, limit).filter(
-      (item) => !canonicalRunIds.has(item.run_id),
-    );
-    return [...canonical, ...legacy]
-      .sort((a, b) => b.created_at.localeCompare(a.created_at))
-      .slice(0, limit);
   }
 
   private updateDecision(
@@ -532,7 +517,7 @@ export class HandoffStore {
         )
         .run(decision, deliveryStatus, nowIso, markDelivered ? 1 : 0, nowIso, nowIso, id);
       if (result.changes === 0) {
-        throw new Error('Legacy handoffs are read-only in release N');
+        throw new Error('Handoff not found');
       }
     });
     const updated = this.canonicalById(id);

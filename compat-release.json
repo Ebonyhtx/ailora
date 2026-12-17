@@ -1,6 +1,6 @@
 {
   "schema_version": "ailora.compat-release.v1",
-  "stage": "N",
+  "stage": "N+1",
   "covered_data": [
     "run_handoffs (raw legacy handoff rows archived verbatim; never synthesized)",
     "messages.content_json (Ailora rows)",
@@ -13,37 +13,7 @@
     "boards.config_json source_run_id/deliverable_key duplicates",
     "router_signals attention.run_completed pending legacy signals"
   ],
-  "legacy_adapters": [
-    {
-      "file": "apps/server/src/steward/legacy-handoff-adapter.ts",
-      "symbols": ["readLegacyHandoffByRun", "readLegacyHandoffById", "listLegacyHandoffsForThread"]
-    },
-    {
-      "file": "apps/server/src/interaction/message-projection.ts",
-      "symbols": [
-        "projectMessageTextForRole",
-        "projectMessageContentJsonForRole",
-        "projectStoredSummaryText",
-        "projectEventPayloadForRead"
-      ]
-    },
-    {
-      "file": "apps/server/src/steward/triage.ts",
-      "symbols": ["reconcileRunCompletion"]
-    },
-    {
-      "file": "apps/server/src/orchestrator/built-in-sops.ts",
-      "patterns": ["json_extract\\(config_json, '\\$\\.source_run_id'\\)"]
-    },
-    {
-      "file": "apps/server/src/orchestrator/acceptance-pipeline.ts",
-      "patterns": ["json_extract\\(b\\.config_json, '\\$\\.source_run_id'\\)"]
-    },
-    {
-      "file": "apps/server/src/worker/builtin-agent.ts",
-      "patterns": ["json_extract\\(config_json, '\\$\\.source_run_id'\\)"]
-    }
-  ],
+  "legacy_adapters": [],
   "deletion_targets": [
     {
       "path": "apps/server/src/steward/legacy-handoff-adapter.ts"
@@ -87,7 +57,13 @@
   ],
   "migration_allowlist": [
     "apps/server/src/interaction/compat-cutover-migration.ts",
+    "apps/server/src/__tests__/compat-cutover.test.ts",
     "scripts/compat-cutover.mjs",
     "apps/server/src/db/migrations/"
+  ],
+  "non_regression_retained": [
+    "apps/server/src/watch/plan-projection.ts legacy_steps (ADR-0027 product fallback over canonical run_steps for old runs without plans)",
+    "apps/server/src/interaction/backup.ts legacy_json format (external backup archive format compatibility, not a legacy row/field encoding)",
+    "apps/server/src/interaction/workspace-tools.ts legacy leading-slash source tags (canonical workspace path normalization)"
   ]
 }

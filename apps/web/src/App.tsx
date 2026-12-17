@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { EventLogEntry, PresenceState } from '@ailora/protocol';
+import type { EventLogEntry, PresenceState, ProgressState } from '@ailora/protocol';
 import type { ThemeId, ThemePreference } from '@ailora/design-tokens';
 import { ailoraApi, ApiRequestError } from './lib/api.js';
 import { formatLocalizedError } from './lib/errors.js';
@@ -316,6 +316,7 @@ export function App() {
   const [avatarConfig, setAvatarConfig] = useState<CharacterAvatarConfig | undefined>(undefined);
   const [liveVideoEnabled, setLiveVideoEnabled] = useState(true);
   const [presence, setPresence] = useState<PresenceState>('idle');
+  const [progress, setProgress] = useState<ProgressState>('idle');
 
   // Top-center & Dual-zone navigation state
   const [ribbonOpen, setRibbonOpen] = useState(false);
@@ -1251,6 +1252,7 @@ export function App() {
       },
       onEvent: handleSyncEvent,
       onPresence: (st) => setPresence(st),
+      onProgress: (st) => setProgress(st),
       onStreamUpdate: (stream) => {
         if (stream.status !== 'streaming') {
           if (stream.threadId === activeThreadIdRef.current) {
@@ -2206,6 +2208,26 @@ export function App() {
     userState.timezone,
   ]);
 
+  const effectiveProgress: ProgressState = useMemo(() => {
+    if (progress !== 'idle') return progress;
+    if (hasVisibleWaitSlip) return 'awaiting_user';
+    return 'idle';
+  }, [hasVisibleWaitSlip, progress]);
+
+  const chromePresence: PresenceState = useMemo(() => {
+    switch (effectiveProgress) {
+      case 'working':
+        return 'working';
+      case 'checking':
+        return 'thinking';
+      case 'awaiting_user':
+      case 'needs_attention':
+        return 'wait';
+      default:
+        return effectivePresence;
+    }
+  }, [effectivePresence, effectiveProgress]);
+
   const startSplitResize = useCallback((evt: React.PointerEvent<HTMLDivElement>) => {
     evt.preventDefault();
     setIsResizingSplit(true);
@@ -2278,7 +2300,8 @@ export function App() {
       <TopCompanionBar
         copy={copy}
         displayName={displayName}
-        presence={effectivePresence}
+        presence={chromePresence}
+        progress={effectiveProgress}
         liveVideoEnabled={liveVideoEnabled}
         presetId={presetId}
         avatarConfig={avatarConfig}
@@ -2328,7 +2351,8 @@ export function App() {
         open={companionPanelOpen}
         activeTab={companionTab}
         displayName={displayName}
-        presence={effectivePresence}
+        presence={chromePresence}
+        progress={effectiveProgress}
         liveVideoEnabled={liveVideoEnabled}
         presetId={presetId}
         avatarConfig={avatarConfig}

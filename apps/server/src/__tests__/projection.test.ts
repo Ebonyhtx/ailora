@@ -6,12 +6,6 @@ import { describe, expect, it } from 'vitest';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import { recallMessages } from '../interaction/message-recall.js';
 import {
-  projectEventPayloadForRead,
-  projectMessageContentForWrite,
-  projectMessageContentJsonForRole,
-  projectStoredSummaryText,
-} from '../interaction/message-projection.js';
-import {
   createReplyTextProjector,
   projectReplyText,
   stripReplyTimestamps,
@@ -150,63 +144,15 @@ describe('ADR-0041 Phase 4 canonical text projection', () => {
     }
   });
 
-  it('projects message writes and legacy stored message reads through one role-aware adapter', () => {
-    const legacyAilora = JSON.stringify({
-      text: '[2026-12-17 10:00] 旧答复。</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]',
-    });
-    expect(projectMessageContentJsonForRole('ailora', legacyAilora)).toBe(
-      JSON.stringify({ text: '旧答复。' }),
-    );
-    expect(projectMessageContentJsonForRole('user', legacyAilora)).toBe(legacyAilora);
-    expect(projectMessageContentJsonForRole('ailora', '{not json')).toBe('{not json');
-
-    const write = projectMessageContentForWrite('ailora', {
-      text: '<think>hidden</think>整理好了。</summary>\n<｜｜DSML｜｜x',
-      blocks: [{ type: 'text' }],
-    });
-    expect(write).toEqual({ text: '整理好了。', blocks: [{ type: 'text' }] });
-    const userContent = { text: '<summary>用户原文</summary>' };
-    expect(projectMessageContentForWrite('user', userContent)).toBe(userContent);
-    expect(projectStoredSummaryText('摘要。</summary>\n<｜｜DSML｜｜x')).toBe('摘要。');
-
-    expect(projectMessageContentForWrite('ailora', { text: '东\uFFFD西' })).toEqual({
-      text: '东西',
-    });
-    const markedWrite = projectMessageContentForWrite(
-      'ailora',
-      { text: '字符 \uFFFD 保留。' },
-      { allowReplacementChar: true },
-    );
-    expect(markedWrite).toEqual({
-      text: '字符 \uFFFD 保留。',
-      preserve_replacement_char: true,
-    });
-    expect(
-      JSON.parse(projectMessageContentJsonForRole('ailora', JSON.stringify(markedWrite))),
-    ).toEqual({ text: '字符 \uFFFD 保留。' });
-    expect(
-      projectEventPayloadForRead({
-        role: 'ailora',
-        content: { text: '字符 \uFFFD 保留。', preserve_replacement_char: true },
-      }),
-    ).toEqual({ role: 'ailora', content: { text: '字符 \uFFFD 保留。' } });
-    expect(
-      projectEventPayloadForRead({
-        role: 'ailora',
-        content: { text: '事件旧答复。</summary>\n<｜｜DSML｜｜x' },
-      }),
-    ).toEqual({ role: 'ailora', content: { text: '事件旧答复。' } });
-    const userEvent = { role: 'user', content: { text: '<summary>原文</summary>' } };
-    expect(projectEventPayloadForRead(userEvent)).toBe(userEvent);
-
+  it('reads canonical stored message content as-is in recall (release N+1 has no read-time projection adapter)', () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
       runMigrations(db);
       withImmediateTx(db, () => {
         db.prepare(
           `INSERT INTO messages (id, thread_id, role, content_json, created_at)
-           VALUES ('msg_legacy_projection', 'thread_main', 'ailora', ?, '2026-12-17T01:00:00.000Z')`,
-        ).run(legacyAilora);
+           VALUES ('msg_canonical_projection', 'thread_main', 'ailora', ?, '2026-12-17T01:00:00.000Z')`,
+        ).run(JSON.stringify({ text: '旧答复。' }));
         db.prepare(
           `INSERT INTO messages (id, thread_id, role, content_json, created_at)
            VALUES ('msg_user_projection', 'thread_main', 'user', ?, '2026-12-17T01:01:00.000Z')`,
@@ -218,14 +164,10 @@ describe('ADR-0041 Phase 4 canonical text projection', () => {
         timeZone: 'UTC',
         limit: 12,
       });
-      expect(recalled.find((row) => row.id === 'msg_legacy_projection')?.text).toBe('旧答复。');
+      expect(recalled.find((row) => row.id === 'msg_canonical_projection')?.text).toBe('旧答复。');
       expect(recalled.find((row) => row.id === 'msg_user_projection')?.text).toBe(
         '<summary>用户原文</summary>',
       );
-      const rawStored = db
-        .prepare("SELECT content_json FROM messages WHERE id = 'msg_legacy_projection'")
-        .get() as { content_json: string };
-      expect(rawStored.content_json).toBe(legacyAilora);
     } finally {
       db.close();
     }

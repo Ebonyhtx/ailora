@@ -3,6 +3,7 @@ import { withImmediateTx } from '../db/index.js';
 import { projectModelText } from '../llm/index.js';
 import type { WorkerSteerMessage } from '../worker/index.js';
 import type { RunRow, RunStore } from './checkpointer.js';
+import { parseRunRecoveryState } from './recovery.js';
 import type { RouterSignalBus } from './signal-bus.js';
 
 export type PoolTaskExecutor = (
@@ -80,11 +81,23 @@ export class ConcurrentRunPool {
 
   resumeRun(runId: string, reason = 'resumed'): RunRow {
     const existing = this.store.requireRun(runId);
-    if (existing.status === 'paused' || existing.status === 'failed') {
+    if (
+      existing.status === 'paused' ||
+      existing.status === 'failed' ||
+      existing.status === 'interrupted'
+    ) {
       return this.store.transitionRun(runId, 'running', {
         reason,
         leaseOwner: 'resume_pending',
         leaseExpiresAt: new Date(Date.now() + 120_000).toISOString(),
+        ...(existing.status === 'interrupted'
+          ? {
+              recoveryState: {
+                ...parseRunRecoveryState(existing.recovery_state_json),
+                resumed_at: new Date().toISOString(),
+              },
+            }
+          : {}),
       });
     }
     return existing;
@@ -119,8 +132,8 @@ export class ConcurrentRunPool {
             drainSteers: () => this.drainSteers(run.id),
           });
           // Completion delivery is handled once through the unified Handoff → Attention
-          // Gate exit; the pool must not enqueue a second `attention.run_completed` signal
-          // that would linger as a permanently pending row or duplicate the notification.
+          // Gate exit; the pool must not enqueue a second legacy completion signal that
+          // would linger as a permanently pending row or duplicate the notification.
           // An interrupted executor is unwinding from a pause; it must never overwrite
           // summary for a run that may already have been resumed by a fresh executor.
           if (!ac.signal.aborted) {

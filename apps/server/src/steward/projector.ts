@@ -14,7 +14,6 @@ import {
 import { dirname, join } from 'node:path';
 import { AiloraError } from '@ailora/protocol';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
-import { projectModelText } from '../llm/index.js';
 import { loadCharacterState } from './character.js';
 import type { ClaimRow, MemorySteward } from './claims.js';
 import { buildLineDiff } from './standing-docs.js';
@@ -372,21 +371,8 @@ export class IdentityAndMarkdownProjector {
       for (const msg of timeline) {
         let text = '';
         try {
-          const parsed = JSON.parse(msg.content_json) as {
-            text?: string;
-            preserve_replacement_char?: boolean;
-          };
-          const rawText = parsed.text ?? '';
-          text = (
-            msg.role === 'ailora'
-              ? projectModelText(rawText, {
-                  allowReplacementChar: parsed.preserve_replacement_char === true,
-                })
-              : rawText
-          )
-            .replace(/\s+/g, ' ')
-            .trim()
-            .slice(0, 400);
+          const parsed = JSON.parse(msg.content_json) as { text?: string };
+          text = (parsed.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 400);
         } catch {
           text = '';
         }

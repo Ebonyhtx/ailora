@@ -565,8 +565,14 @@ async function main() {
         await page.waitForTimeout(380);
       }
 
+      const initialProgress = await page
+        .locator('#topCompanionTrigger')
+        .getAttribute('data-progress');
+      if (initialProgress !== 'idle') {
+        throw new Error(`Expected five-state progress idle on desk ready, got ${initialProgress}`);
+      }
       await page.screenshot({ path: join(screenshotsDir, 'S01-02-desk-ready.png') });
-      return { composerVisible: true };
+      return { composerVisible: true, progress: initialProgress };
     });
 
     // S02: Multi-turn Chat + Rapid Send + Page Reload Persistence + DOM Overlap Check

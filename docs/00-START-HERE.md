@@ -70,7 +70,7 @@ apps/server/src/
   steward/       claims、压缩、dreaming、projector、triage、housekeeping
   approval/      审批门（fail-closed）
   vault/         AES-256-GCM + Argon2id、cred:// 句柄、SSRF 防护
-  llm/           ModelGateway（model_usage 唯一写者）、目录、缓存、流 hygiene
+  llm/           ModelGateway（model_usage 唯一写者）、目录、缓存、单一文本投影 `projection.ts`
   db/            node:sqlite、迁移、事务
   config/        配置与安全默认值
 packages/
@@ -96,13 +96,13 @@ node scripts/check-public-repo.mjs
 node scripts/check-boundaries.mjs
 node scripts/check-foundation.mjs
 node scripts/e2e-live.mjs --mode=smoke   # 13/13，0 console/page errors
-pnpm e2e:phase2                         # ADR-0040/0041/0042 确定性运行时四不变量门禁（先 build）
+pnpm e2e:phase2                         # ADR-0040/0041/0042 + 恢复/进度确定性运行时门禁（6 checks，先 build）
 ```
 
 - Node 24 LTS（仓库锁定 `.nvmrc`），pnpm 10。
 - 数据库是 `node:sqlite` + FTS5；没有 Postgres/Redis/外部向量库。
 - `pnpm dev` 起开发服务；E2E 会自起隔离实例，不需要手工造数据。
-- 当前测试基线：server 28 suites / 322 tests，web 4 suites / 42 tests，core 4 tests，protocol 1 suite / 22 tests，design-tokens 5 tests，model-option-map 2 suites / 11 tests，broker 2 files（11 passed + 1 个需本机 Docker daemon 的集成测试，缺环境时 skip），`pnpm eval` 18/18，`pnpm verify` 全绿，E2E 13/13，`pnpm e2e:phase2` 4/4 确定性运行时边界门禁，真实模型连续验收 A01–A17。
+- 当前测试基线（Phase 5，2026-12-17）：server 31 suites / 334 tests，web 4 suites / 43 tests，protocol 1 suite / 23 tests，core 4 / design-tokens 5 / model-option-map 2 suites / 11 tests，broker 2 files（11 passed + 1 个需本机 Docker daemon 的集成测试，缺环境时 skip），`pnpm eval` 18/18，`pnpm verify` 全绿（含 ADR-0043 `check-compat-release` stage N+1），E2E smoke 13/13，`pnpm e2e:phase2` 6/6 确定性运行时边界门禁，真实模型连续验收 A01–A17。
 
 ---
 

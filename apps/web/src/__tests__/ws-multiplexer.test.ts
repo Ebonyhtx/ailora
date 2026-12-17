@@ -143,4 +143,52 @@ describe('AiloraWsMultiplexer cursor gap recovery', () => {
     expect(mux.cursor.currentSeq).toBe(4);
     mux.disconnect();
   });
+
+  it('delivers five-state progress.state frames to onProgress only', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/ws-ticket') return jsonResponse({ ticket: 'ticket-3' });
+      throw new Error(`Unexpected fetch ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    vi.stubGlobal('SharedWorker', undefined);
+
+    const progressStates: string[] = [];
+    const presenceStates: string[] = [];
+    const mux = new AiloraWsMultiplexer({
+      onStatus: () => undefined,
+      onEvent: () => undefined,
+      onPresence: (state) => presenceStates.push(state),
+      onProgress: (state) => progressStates.push(state),
+      onStreamUpdate: () => undefined,
+      onCursorExpired: () => undefined,
+      onAuthRequired: () => undefined,
+    });
+    mux.connect(0);
+    await flushAsync();
+    const socket = FakeWebSocket.instances[0];
+    expect(socket).toBeDefined();
+    socket!.onopen?.();
+    socket!.emitFrame({
+      kind: 'progress.state',
+      state: 'checking',
+      updated_at: '2026-12-17T09:00:00.000Z',
+      active_run_id: 'run_1',
+    });
+    socket!.emitFrame({
+      kind: 'progress.state',
+      state: 'needs_attention',
+      updated_at: '2026-12-17T09:00:01.000Z',
+      active_run_id: 'run_1',
+    });
+    socket!.emitFrame({
+      kind: 'progress.state',
+      state: 'made_up',
+      updated_at: '2026-12-17T09:00:02.000Z',
+    });
+    expect(progressStates).toEqual(['checking', 'needs_attention']);
+    expect(presenceStates).toEqual([]);
+    mux.disconnect();
+  });
 });
