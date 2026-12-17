@@ -744,21 +744,34 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
   const singleKind = count === 1 && kindsRaw.length === 1 && kindsRaw[0] ? kindsRaw[0] : undefined;
   const base = { mapping_version: ROUTE_MAPPING_VERSION } as const;
 
-  const declaredHumanReasons: HumanCheckpointReason[] = [];
-  if (humanCriteria.length > 0) declaredHumanReasons.push('declared_human_criteria');
-  if (requiredCheckpoints.length > 0) declaredHumanReasons.push('declared_checkpoint');
+  const anyHumanOnlyKind = kindsRaw.some((kind) => isHumanOnlyArtifactKind(kind));
+  const allHumanOnlyKinds =
+    kindsRaw.length > 0 && kindsRaw.every((kind) => isHumanOnlyArtifactKind(kind));
+  const humanReasons: HumanCheckpointReason[] = [];
+  if (humanCriteria.length > 0) humanReasons.push('declared_human_criteria');
+  if (requiredCheckpoints.length > 0) humanReasons.push('declared_checkpoint');
+  if (anyHumanOnlyKind) humanReasons.push('human_only_artifact_kind');
+  const declaredHumanSignal = humanReasons.some(
+    (reason) => reason === 'declared_human_criteria' || reason === 'declared_checkpoint',
+  );
+  const humanRouteFields =
+    humanReasons.length > 0
+      ? {
+          human_checkpoint_required: true,
+          human_checkpoint_reasons: humanReasons,
+        }
+      : EMPTY_HUMAN_ROUTE;
+  const humanRouteCodes = humanReasonCodes(humanReasons);
 
   if (input.external_commitment === true) {
-    const externalHuman = humanReasonCodes(declaredHumanReasons);
     return {
       ...base,
       route: 'external_commitment',
       matched_rule_id: 'R-EXT-01',
       ...(singleKind ? { artifact_kind: singleKind } : {}),
       criterion_check_ids: validateStructuredCriteria(rawCriteria, '').ids,
-      reason_codes: ['external_commitment', ...externalHuman],
-      human_checkpoint_required: declaredHumanReasons.length > 0,
-      human_checkpoint_reasons: declaredHumanReasons,
+      reason_codes: ['external_commitment', ...humanRouteCodes],
+      ...humanRouteFields,
     };
   }
 
@@ -769,8 +782,8 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
         route: 'check_plus_verifier',
         matched_rule_id: 'R-COMPLEX-FC-01',
         criterion_check_ids: validateStructuredCriteria(rawCriteria, '').ids,
-        reason_codes: ['incomplete_manifest'],
-        ...EMPTY_HUMAN_ROUTE,
+        reason_codes: ['incomplete_manifest', ...humanRouteCodes],
+        ...humanRouteFields,
       };
     }
     return {
@@ -793,16 +806,6 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
     flags.dynamic_content === true ||
     flags.interactive_semantics === true ||
     flags.user_intent_alignment === true;
-  const anyHumanOnlyKind = kindsRaw.some((kind) => isHumanOnlyArtifactKind(kind));
-  const allHumanOnlyKinds =
-    kindsRaw.length > 0 && kindsRaw.every((kind) => isHumanOnlyArtifactKind(kind));
-  const humanReasons: HumanCheckpointReason[] = [];
-  if (humanCriteria.length > 0) humanReasons.push('declared_human_criteria');
-  if (requiredCheckpoints.length > 0) humanReasons.push('declared_checkpoint');
-  if (anyHumanOnlyKind) humanReasons.push('human_only_artifact_kind');
-  const declaredHumanSignal = humanReasons.some(
-    (reason) => reason === 'declared_human_criteria' || reason === 'declared_checkpoint',
-  );
 
   if (
     count === 1 &&
@@ -853,8 +856,8 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
       matched_rule_id: 'R-COMPLEX-FC-01',
       ...(singleKind ? { artifact_kind: singleKind } : {}),
       criterion_check_ids: criteria.ids,
-      reason_codes: [fcReason],
-      ...EMPTY_HUMAN_ROUTE,
+      reason_codes: [fcReason, ...humanRouteCodes],
+      ...humanRouteFields,
     };
   }
 
@@ -874,15 +877,6 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
       human_checkpoint_reasons: humanReasons,
     };
   }
-
-  const humanRouteFields =
-    humanReasons.length > 0
-      ? {
-          human_checkpoint_required: true,
-          human_checkpoint_reasons: humanReasons,
-        }
-      : EMPTY_HUMAN_ROUTE;
-  const humanRouteCodes = humanReasonCodes(humanReasons);
 
   const complex02Reasons: RouteReasonCode[] = [];
   if (count > 1) complex02Reasons.push('multi_artifact');

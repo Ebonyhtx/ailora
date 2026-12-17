@@ -614,6 +614,38 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       });
       expect(directSteerRes.status).toBe(200);
 
+      const briefOnlyRes = await ctx.app.request(`/api/runs/${spawned.run.id}/steer`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          acceptance_criteria: ['新要求：保持简洁'],
+          verification_brief: {
+            deliverable_count: 1,
+            artifact_kind: 'plain_text_document',
+            artifact_kinds: ['plain_text_document'],
+          },
+        }),
+      });
+      expect(briefOnlyRes.status).toBe(200);
+      const briefOnlyBody = (await briefOnlyRes.json()) as Record<string, unknown>;
+      expect(briefOnlyBody['ok']).toBe(true);
+      expect(Number(briefOnlyBody['brief_version'])).toBeGreaterThanOrEqual(2);
+      expect(briefOnlyBody['acknowledged']).toBe(false);
+      expect(briefOnlyBody['pending']).toBe(true);
+
+      const emptySteerRes = await ctx.app.request(`/api/runs/${spawned.run.id}/steer`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({}),
+      });
+      expect(emptySteerRes.status).toBe(400);
+      const unknownSteerFieldRes = await ctx.app.request(`/api/runs/${spawned.run.id}/steer`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ instruction: '保留', unexpected_field: true }),
+      });
+      expect(unknownSteerFieldRes.status).toBe(400);
+
       const steerSignals = ctx.db
         .prepare(
           "SELECT signal_type, payload_json FROM router_signals WHERE run_id = ? AND signal_type = 'worker.steer'",

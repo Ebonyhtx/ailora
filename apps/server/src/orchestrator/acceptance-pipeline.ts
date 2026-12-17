@@ -11,6 +11,7 @@ import {
   allowedCheckIdsForArtifactKind,
   deriveRouteDecision,
   inferArtifactKindFromMetadata,
+  isHumanOnlyArtifactKind,
   isKnownArtifactKind,
   stricterVerificationRoute,
   type CheckpointEvidenceRef,
@@ -2657,8 +2658,23 @@ function resolveHumanDeliveryGate(params: {
         cp.required !== false,
       ),
   );
+  const briefKinds =
+    params.brief.artifact_kinds && params.brief.artifact_kinds.length > 0
+      ? params.brief.artifact_kinds
+      : params.brief.artifact_kind
+        ? [params.brief.artifact_kind]
+        : [];
+  const briefHasHumanOnlyKind = briefKinds.some(
+    (kind) => typeof kind === 'string' && isHumanOnlyArtifactKind(kind.trim()),
+  );
+  const briefHasDeclaredHumanCriteria = (params.brief.human_judgment_criteria ?? []).some(
+    (criterion) => String(criterion).trim().length > 0,
+  );
   const humanRequired =
-    params.routeDecision.human_checkpoint_required || declaredRequired.length > 0;
+    params.routeDecision.human_checkpoint_required ||
+    declaredRequired.length > 0 ||
+    briefHasHumanOnlyKind ||
+    briefHasDeclaredHumanCriteria;
   if (!humanRequired) return { kind: 'none' };
   if (params.artifacts.length === 0) return { kind: 'none' };
 
@@ -2697,7 +2713,9 @@ function resolveHumanDeliveryGate(params: {
   const requiresDeliveryApproval =
     params.routeDecision.route === 'human_checkpoint' ||
     params.routeDecision.reason_codes.includes('artifact_kind_not_verifiable') ||
-    params.routeDecision.reason_codes.includes('human_judgment');
+    params.routeDecision.reason_codes.includes('human_judgment') ||
+    briefHasHumanOnlyKind ||
+    briefHasDeclaredHumanCriteria;
   if (!requiresDeliveryApproval) {
     return {
       kind: 'satisfied',

@@ -1658,6 +1658,97 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
     });
     expect(simpleStillSimple.route).toBe('check_only');
     expect(simpleStillSimple.human_checkpoint_required).toBe(false);
+
+    // Fail-closed and external branches must carry human routing requirements too: malformed
+    // criteria, incomplete manifests and external commitments cannot drop image/PDF/media or
+    // declared human criteria delivery checkpoints.
+    const fcUnmappedImage = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'image_png',
+      artifact_kinds: ['image_png'],
+      check_criteria: [{ check_id: 'doc.file_exists' }],
+    });
+    expect(fcUnmappedImage.route).toBe('check_plus_verifier');
+    expect(fcUnmappedImage.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(fcUnmappedImage.human_checkpoint_required).toBe(true);
+    expect(fcUnmappedImage.human_checkpoint_reasons).toEqual(['human_only_artifact_kind']);
+    expect(fcUnmappedImage.reason_codes).toEqual(
+      expect.arrayContaining(['unmapped_criterion', 'artifact_kind_not_verifiable']),
+    );
+    expect(RouteDecisionSchema.safeParse(fcUnmappedImage).success).toBe(true);
+
+    const fcUnmappedImageWithHumanCriteria = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'image_png',
+      artifact_kinds: ['image_png'],
+      check_criteria: [{ check_id: 'doc.file_exists' }],
+      human_judgment_criteria: ['好看'],
+    });
+    expect(fcUnmappedImageWithHumanCriteria.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(fcUnmappedImageWithHumanCriteria.human_checkpoint_required).toBe(true);
+    expect(fcUnmappedImageWithHumanCriteria.human_checkpoint_reasons).toEqual([
+      'declared_human_criteria',
+      'human_only_artifact_kind',
+    ]);
+    expect(fcUnmappedImageWithHumanCriteria.reason_codes).toEqual(
+      expect.arrayContaining([
+        'unmapped_criterion',
+        'human_judgment',
+        'artifact_kind_not_verifiable',
+      ]),
+    );
+
+    const fcIncompleteImage = deriveRouteDecision({
+      deliverable_count: 2,
+      artifact_kinds: ['image_png'],
+    });
+    expect(fcIncompleteImage.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(fcIncompleteImage.human_checkpoint_required).toBe(true);
+    expect(fcIncompleteImage.human_checkpoint_reasons).toEqual(['human_only_artifact_kind']);
+    expect(fcIncompleteImage.reason_codes).toEqual([
+      'incomplete_manifest',
+      'artifact_kind_not_verifiable',
+    ]);
+
+    const fcZeroCountImage = deriveRouteDecision({
+      deliverable_count: 0,
+      artifact_kinds: ['image_png'],
+    });
+    expect(fcZeroCountImage.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(fcZeroCountImage.human_checkpoint_required).toBe(true);
+    expect(fcZeroCountImage.human_checkpoint_reasons).toEqual(['human_only_artifact_kind']);
+
+    const fcMalformedCriteriaWithHuman = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'markdown_document',
+      artifact_kinds: ['markdown_document'],
+      human_judgment_criteria: ['风格克制'],
+      check_criteria: [{ check_id: 'bogus.check' }],
+    });
+    expect(fcMalformedCriteriaWithHuman.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(fcMalformedCriteriaWithHuman.human_checkpoint_required).toBe(true);
+    expect(fcMalformedCriteriaWithHuman.human_checkpoint_reasons).toEqual([
+      'declared_human_criteria',
+    ]);
+    expect(fcMalformedCriteriaWithHuman.reason_codes).toEqual(
+      expect.arrayContaining(['unmapped_criterion', 'human_judgment']),
+    );
+
+    const externalImage = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'image_png',
+      artifact_kinds: ['image_png'],
+      external_commitment: true,
+    });
+    expect(externalImage.route).toBe('external_commitment');
+    expect(externalImage.matched_rule_id).toBe('R-EXT-01');
+    expect(externalImage.human_checkpoint_required).toBe(true);
+    expect(externalImage.human_checkpoint_reasons).toEqual(['human_only_artifact_kind']);
+    expect(externalImage.reason_codes).toEqual([
+      'external_commitment',
+      'artifact_kind_not_verifiable',
+    ]);
+    expect(RouteDecisionSchema.safeParse(externalImage).success).toBe(true);
   });
 
   it('keeps old briefs compatible and validates human brief/route/evidence shapes', () => {

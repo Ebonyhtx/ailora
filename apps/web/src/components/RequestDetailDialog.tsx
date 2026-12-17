@@ -732,14 +732,24 @@ export function RequestDetailDialog({
                       <pre className="request-code">{detail.approval.script_preview}</pre>
                     </details>
                   ) : null}
-                  {(detail.status === 'expired' || detail.approval.status === 'expired') &&
-                  !detail.approval.dismissed_at ? (
+                  {detail.approval.dismissed_at ? (
+                    <div className="request-empty-answer">
+                      {isEn
+                        ? 'Ignored — no permission was granted or consumed.'
+                        : '已忽略，没有授权或消耗任何额度。'}
+                    </div>
+                  ) : null}
+                  {detail.status === 'expired' ||
+                  detail.approval.status === 'expired' ||
+                  Boolean(detail.approval.dismissed_at) ? (
                     <div className="space-y-2">
-                      <p className="request-body-text">
-                        {isEn
-                          ? 'This confirmation has expired. Reissue it for a fresh 15 minutes, or ignore it.'
-                          : '这张确认已经过期。可以重新发起（新的 15 分钟有效期），或者忽略它。'}
-                      </p>
+                      {!detail.approval.dismissed_at ? (
+                        <p className="request-body-text">
+                          {isEn
+                            ? 'This confirmation has expired. Reissue it for a fresh 15 minutes, or ignore it.'
+                            : '这张确认已经过期。可以重新发起（新的 15 分钟有效期），或者忽略它。'}
+                        </p>
+                      ) : null}
                       {actionError ? (
                         <div className="cp-decision-error" role="alert">
                           {actionError}
@@ -766,7 +776,7 @@ export function RequestDetailDialog({
                                 : '重新发起'}
                           </button>
                         ) : null}
-                        {onDismissApproval ? (
+                        {!detail.approval.dismissed_at && onDismissApproval ? (
                           <button
                             type="button"
                             className="slip-btn slip-btn-quiet"
@@ -781,13 +791,6 @@ export function RequestDetailDialog({
                           </button>
                         ) : null}
                       </div>
-                    </div>
-                  ) : null}
-                  {detail.approval.dismissed_at ? (
-                    <div className="request-empty-answer">
-                      {isEn
-                        ? 'Ignored — no permission was granted or consumed.'
-                        : '已忽略，没有授权或消耗任何额度。'}
                     </div>
                   ) : null}
                 </section>

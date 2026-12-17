@@ -578,6 +578,49 @@ describe('ADR-0050 request detail and footprint checkpoint decisions', () => {
     await waitFor(() => expect(onDismissApproval).toHaveBeenCalledWith('apr_expired'));
 
     cleanup();
+    const onReissueDismissed = vi.fn(async () => undefined);
+    const dismissedDetail: RequestDetailPayload = {
+      ...expiredApprovalDetail,
+      dismissed_at: '2026-12-17T11:56:00.000Z',
+      approval: {
+        id: 'apr_expired',
+        connector: 'browser',
+        destination: 'shop.example.com',
+        use_case: 'browser_purchase',
+        impact_summary: '支付确认已过期',
+        action_summary: '向 shop.example.com 支付款项（仅本次）',
+        risk_reason: '支付会实际扣款',
+        script_preview: null,
+        scope: 'once',
+        risk_tier: 'high',
+        status: 'expired',
+        expires_at: '2026-12-17T11:55:00.000Z',
+        decided_at: '2026-12-17T11:55:00.000Z',
+        consumed_at: null,
+        granted_by_device_id: null,
+        dismissed_at: '2026-12-17T11:56:00.000Z',
+      },
+    };
+    render(
+      <RequestDetailDialog
+        open
+        detail={dismissedDetail}
+        loading={false}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        copy={getCopy('zh-CN')}
+        onClose={() => undefined}
+        onReissueApproval={onReissueDismissed}
+        onDismissApproval={onDismissApproval}
+        nowMs={NOW}
+      />,
+    );
+    expect(screen.getByText('已忽略，没有授权或消耗任何额度。')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '忽略' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '重新发起' }));
+    await waitFor(() => expect(onReissueDismissed).toHaveBeenCalledWith('apr_expired'));
+
+    cleanup();
     const onDecideCheckpoint = vi.fn(async () => undefined);
     const runDetail: RunDetailPayload = {
       run: runRecord({ id: 'run_fp', status: 'awaiting_user' }),

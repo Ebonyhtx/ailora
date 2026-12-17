@@ -300,6 +300,7 @@ export function WatchWorkspace({
   const derivedStatusLabel = (status: GoalDerivedStatus): string => {
     if (status === 'running') return isEn ? 'Running' : '执行中';
     if (status === 'awaiting_approval') return isEn ? 'Waiting' : '等你点头';
+    if (status === 'awaiting_user') return isEn ? 'Waiting' : '等你点个头';
     if (status === 'scheduled') return isEn ? 'Scheduled' : '已排期';
     if (status === 'paused') return isEn ? 'Paused' : '已暂停';
     if (status === 'done') return isEn ? 'Done' : '已完成';
@@ -334,6 +335,9 @@ export function WatchWorkspace({
     if (status === 'awaiting_approval') {
       return { dot: 'var(--ailora-accent-amber)', label: isEn ? 'Waiting' : '等你点头' };
     }
+    if (status === 'awaiting_user') {
+      return { dot: 'var(--ailora-accent-amber)', label: isEn ? 'Waiting' : '等你点个头' };
+    }
     if (status === 'interrupted') {
       return { dot: 'var(--ailora-accent-amber)', label: isEn ? 'Interrupted' : '上次中断' };
     }
@@ -350,6 +354,7 @@ export function WatchWorkspace({
     if (data.activity.some((a) => a.status === 'running' || a.status === 'queued')) {
       return 'running';
     }
+    if (data.activity.some((a) => a.status === 'awaiting_user')) return 'awaiting_user';
     if (data.activity.some((a) => a.status === 'awaiting_approval')) return 'awaiting_approval';
     if (data.routines.some((r) => r.enabled === 1)) return 'scheduled';
     if (data.routines.some((r) => r.cron_expr.trim() !== '@once')) return 'paused';

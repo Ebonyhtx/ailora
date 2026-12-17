@@ -138,11 +138,30 @@ describe('ADR-0050 worker evidence normalization and checkpoint requests', () =>
       insertRun(h.db, 'run_other');
       const workspace = join(h.dir, 'tasks', 'run_ck');
       mkdirSync(workspace, { recursive: true });
-      const png = Buffer.concat([
-        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-        Buffer.from('fake-ihdr'),
-      ]);
+      const png = Buffer.alloc(33);
+      png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+      png.writeUInt32BE(13, 8);
+      png.write('IHDR', 12, 'latin1');
+      png.writeUInt32BE(64, 16);
+      png.writeUInt32BE(32, 20);
+      png[24] = 8;
+      png[25] = 6;
       writeFileSync(join(workspace, 'preview.png'), png);
+      const wav = Buffer.alloc(44 + 16000);
+      wav.write('RIFF', 0, 'latin1');
+      wav.writeUInt32LE(36 + 16000, 4);
+      wav.write('WAVE', 8, 'latin1');
+      wav.write('fmt ', 12, 'latin1');
+      wav.writeUInt32LE(16, 16);
+      wav.writeUInt16LE(1, 20);
+      wav.writeUInt16LE(1, 22);
+      wav.writeUInt32LE(8000, 24);
+      wav.writeUInt32LE(16000, 28);
+      wav.writeUInt16LE(2, 32);
+      wav.writeUInt16LE(16, 34);
+      wav.write('data', 36, 'latin1');
+      wav.writeUInt32LE(16000, 40);
+      writeFileSync(join(workspace, 'clip.wav'), wav);
       const deskBridge = createSqliteFallbackDeskBridge(h.db, h.dir, () => {});
       const params = {
         db: h.db,
@@ -162,6 +181,7 @@ describe('ADR-0050 worker evidence normalization and checkpoint requests', () =>
             { kind: 'image', title: '方案 A', path_ref: 'preview.png' },
             { kind: 'text', title: '备注', text: `卡号 4111 1111 1111 1111 ${'长'.repeat(2500)}` },
             { kind: 'link', title: '参考链接', path_ref: 'https://example.com/ref' },
+            { kind: 'audio', title: '试听', path_ref: 'clip.wav' },
           ],
         },
         params,
@@ -169,11 +189,17 @@ describe('ADR-0050 worker evidence normalization and checkpoint requests', () =>
       expect(ok.ok).toBe(true);
       if (!ok.ok) throw new Error('expected normalized request');
       expect(ok.request.kind).toBe('aesthetic');
-      expect(ok.request.evidence).toHaveLength(3);
+      expect(ok.request.evidence).toHaveLength(4);
       const image = ok.request.evidence[0]!;
       expect(image.kind).toBe('image');
       expect(image.mime_type).toBe('image/png');
       expect(image.bytes).toBe(png.byteLength);
+      expect(image.width).toBe(64);
+      expect(image.height).toBe(32);
+      const audio = ok.request.evidence[3]!;
+      expect(audio.kind).toBe('audio');
+      expect(audio.mime_type).toBe('audio/wav');
+      expect(audio.duration_ms).toBe(1000);
       expect(image.library_item_id).toMatch(/^lib_/);
       expect(image.path_ref).toBe('tasks/run_ck/preview.png');
       const lib = h.db

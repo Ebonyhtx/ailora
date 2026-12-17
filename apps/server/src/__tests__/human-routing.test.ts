@@ -311,6 +311,88 @@ describe('ADR-0051 human delivery routing, media floor checks, and verifier boun
     }
   });
 
+  it('keeps the human delivery checkpoint for external image commitments and fallback route data', async () => {
+    let workerCalls = 0;
+    let verifierCalls = 0;
+    const h = setupRuntime((options) => {
+      const raw = JSON.stringify(options);
+      if (raw.includes('Ailora Verifier')) {
+        verifierCalls += 1;
+        return textResponse('{"verdict":"pass","reasons":[],"required_changes":[]}');
+      }
+      workerCalls += 1;
+      if (workerCalls === 1) {
+        return toolResponse(
+          'finish',
+          { summary: '对外发布的海报已画好。', deliverable_paths: ['poster.png'] },
+          `tc_finish_${workerCalls}`,
+        );
+      }
+      return textResponse('海报已完成。');
+    });
+    try {
+      const runId = spawnRun(
+        h.runStore,
+        'human:media:external',
+        {
+          deliverable_count: 1,
+          artifact_kind: 'image_png',
+          artifact_kinds: ['image_png'],
+          external_commitment: true,
+        },
+        { title: '对外发布一张海报' },
+      );
+      const runRow = h.runStore.requireRun(runId);
+      expect(runRow.verification_route).toBe('external_commitment');
+      expect(runRow.route_rule_id).toBe('R-EXT-01');
+      expect(runRow.route_human_checkpoint_required).toBe(1);
+      writeWorkspaceFile(h, runId, 'poster.png', makePng(64, 32));
+      const presentations: Array<{ action: string; includeDeliverables: boolean }> = [];
+      const worker = makeWorker(h, presentations);
+      await worker.drainQueuedRuns(1);
+      expect(verifierCalls).toBeGreaterThanOrEqual(1);
+      const waiting = h.runStore.requireRun(runId);
+      expect(waiting.status).toBe('awaiting_user');
+      const rows = h.checkpointStore.listRowsByRun(runId);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.kind).toBe('delivery');
+      expect(rows[0]?.status).toBe('pending');
+      expect(presentations).toHaveLength(0);
+
+      // Defense in depth: even if persisted route metadata was missing the human flag, the
+      // human-only brief artifact kind still forces a delivery checkpoint.
+      const fallbackRunId = spawnRun(
+        h.runStore,
+        'human:media:route-fallback',
+        {
+          deliverable_count: 1,
+          artifact_kind: 'image_png',
+          artifact_kinds: ['image_png'],
+        },
+        { title: '兜底交付检查' },
+      );
+      h.db
+        .prepare(
+          `UPDATE runs SET verification_route = 'check_plus_verifier', route_rule_id = 'R-COMPLEX-01',
+             route_human_checkpoint_required = 0, route_human_checkpoint_reasons_json = '[]'
+           WHERE id = ?`,
+        )
+        .run(fallbackRunId);
+      writeWorkspaceFile(h, fallbackRunId, 'poster.png', makePng(32, 32));
+      workerCalls = 0;
+      verifierCalls = 0;
+      await worker.drainQueuedRuns(1);
+      const fallbackWaiting = h.runStore.requireRun(fallbackRunId);
+      expect(fallbackWaiting.status).toBe('awaiting_user');
+      const fallbackRows = h.checkpointStore.listRowsByRun(fallbackRunId);
+      expect(fallbackRows.some((row) => row.kind === 'delivery' && row.status === 'pending')).toBe(
+        true,
+      );
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it('keeps verifier scoped to objective criteria and requires a human checkpoint for subjective criteria with changes/reject lifecycle', async () => {
     let workerCalls = 0;
     let verifierCalls = 0;

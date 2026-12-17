@@ -74,6 +74,164 @@ function artifactKindForEvidence(
   return 'file';
 }
 
+type EvidenceMediaMetadata = {
+  readonly width?: number;
+  readonly height?: number;
+  readonly duration_ms?: number;
+};
+
+function asciiAt(buffer: Buffer, offset: number, length: number): string | null {
+  if (offset < 0 || length <= 0 || offset + length > buffer.length) return null;
+  return buffer.toString('latin1', offset, offset + length);
+}
+
+function parseProbeImageDimensions(buffer: Buffer): { width: number; height: number } | null {
+  try {
+    if (
+      buffer.length >= 24 &&
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47 &&
+      asciiAt(buffer, 12, 4) === 'IHDR'
+    ) {
+      const width = buffer.readUInt32BE(16);
+      const height = buffer.readUInt32BE(20);
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+    if (buffer.length >= 10) {
+      const header = asciiAt(buffer, 0, 6);
+      if (header === 'GIF87a' || header === 'GIF89a') {
+        const width = buffer.readUInt16LE(6);
+        const height = buffer.readUInt16LE(8);
+        return width > 0 && height > 0 ? { width, height } : null;
+      }
+    }
+    if (
+      buffer.length >= 30 &&
+      asciiAt(buffer, 0, 4) === 'RIFF' &&
+      asciiAt(buffer, 8, 4) === 'WEBP'
+    ) {
+      const chunkType = asciiAt(buffer, 12, 4);
+      if (
+        chunkType === 'VP8 ' &&
+        buffer[23] === 0x9d &&
+        buffer[24] === 0x01 &&
+        buffer[25] === 0x2a
+      ) {
+        const width = buffer.readUInt16LE(26) & 0x3fff;
+        const height = buffer.readUInt16LE(28) & 0x3fff;
+        return width > 0 && height > 0 ? { width, height } : null;
+      }
+      if (chunkType === 'VP8L' && buffer[20] === 0x2f) {
+        const bits = buffer.readUInt32LE(21);
+        return { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 };
+      }
+      if (chunkType === 'VP8X') {
+        return { width: buffer.readUIntLE(24, 3) + 1, height: buffer.readUIntLE(27, 3) + 1 };
+      }
+    }
+    if (buffer.length >= 4 && buffer[0] === 0xff && buffer[1] === 0xd8) {
+      const sof = new Set([
+        0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf,
+      ]);
+      let offset = 2;
+      let segments = 0;
+      while (offset < buffer.length && segments < 2048) {
+        segments += 1;
+        while (offset < buffer.length && buffer[offset] === 0xff) offset += 1;
+        if (offset >= buffer.length) return null;
+        const marker = buffer[offset]!;
+        offset += 1;
+        if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+        if (marker === 0xd9 || marker === 0xda) return null;
+        if (offset + 2 > buffer.length) return null;
+        const segmentLength = buffer.readUInt16BE(offset);
+        if (segmentLength < 2 || offset + segmentLength > buffer.length) return null;
+        if (sof.has(marker)) {
+          if (segmentLength < 7) return null;
+          const height = buffer.readUInt16BE(offset + 3);
+          const width = buffer.readUInt16BE(offset + 5);
+          return width > 0 && height > 0 ? { width, height } : null;
+        }
+        offset += segmentLength;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function parseProbeMediaDurationMs(buffer: Buffer): number | null {
+  try {
+    if (
+      buffer.length >= 44 &&
+      asciiAt(buffer, 0, 4) === 'RIFF' &&
+      asciiAt(buffer, 8, 4) === 'WAVE'
+    ) {
+      let offset = 12;
+      let byteRate = 0;
+      let dataSize = 0;
+      let chunks = 0;
+      while (offset + 8 <= buffer.length && chunks < 4096) {
+        chunks += 1;
+        const id = asciiAt(buffer, offset, 4);
+        const size = buffer.readUInt32LE(offset + 4);
+        const dataStart = offset + 8;
+        if (id === 'fmt ' && size >= 16 && dataStart + 12 <= buffer.length) {
+          byteRate = buffer.readUInt32LE(dataStart + 8);
+        } else if (id === 'data') {
+          dataSize = Math.min(size, buffer.length - dataStart);
+        }
+        offset = dataStart + size + (size % 2);
+        if (byteRate > 0 && dataSize > 0) break;
+      }
+      if (byteRate > 0 && dataSize > 0) {
+        const duration = Math.round((dataSize / byteRate) * 1000);
+        return Number.isFinite(duration) && duration >= 0 ? duration : null;
+      }
+    }
+    const mvhd = buffer.indexOf('mvhd', 0, 'latin1');
+    if (mvhd >= 4 && mvhd + 32 <= buffer.length) {
+      const version = buffer[mvhd + 4]!;
+      if (version === 0) {
+        const timescale = buffer.readUInt32BE(mvhd + 16);
+        const duration = buffer.readUInt32BE(mvhd + 20);
+        if (timescale > 0 && duration > 0) {
+          const ms = Math.round((duration / timescale) * 1000);
+          return Number.isFinite(ms) ? ms : null;
+        }
+      } else if (version === 1 && mvhd + 40 <= buffer.length) {
+        const timescale = buffer.readUInt32BE(mvhd + 24);
+        const duration = Number(buffer.readBigUInt64BE(mvhd + 28));
+        if (timescale > 0 && duration > 0 && Number.isFinite(duration)) {
+          const ms = Math.round((duration / timescale) * 1000);
+          return Number.isFinite(ms) ? ms : null;
+        }
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function probeEvidenceMediaMetadata(
+  kind: CheckpointEvidenceKind,
+  bytes: Buffer,
+): EvidenceMediaMetadata {
+  if (kind === 'image') {
+    const dims = parseProbeImageDimensions(bytes);
+    return dims ? { width: dims.width, height: dims.height } : {};
+  }
+  if (kind === 'audio' || kind === 'video') {
+    const duration = parseProbeMediaDurationMs(bytes);
+    return duration !== null ? { duration_ms: duration } : {};
+  }
+  return {};
+}
+
 function resolveEvidenceFile(params: {
   readonly dataDir: string;
   readonly workspaceSubdir: string;
@@ -302,6 +460,24 @@ export function normalizeCheckpointEvidence(
         }
         const finalKind =
           declaredKind === 'file' || declaredKind === 'document' ? inferred : declaredKind;
+        let libraryMetadata: EvidenceMediaMetadata = {};
+        if (finalKind === 'image' || finalKind === 'audio' || finalKind === 'video') {
+          try {
+            const safeStored = resolveSafeDataPath(params.dataDir, lib.storage_path);
+            if (
+              existsSync(safeStored.absPath) &&
+              statSync(safeStored.absPath).isFile() &&
+              statSync(safeStored.absPath).size <= MAX_EVIDENCE_FILE_BYTES
+            ) {
+              libraryMetadata = probeEvidenceMediaMetadata(
+                finalKind,
+                readFileSync(safeStored.absPath),
+              );
+            }
+          } catch {
+            libraryMetadata = {};
+          }
+        }
         normalized.push(
           CheckpointEvidenceRefSchema.parse({
             kind: finalKind,
@@ -309,6 +485,7 @@ export function normalizeCheckpointEvidence(
             library_item_id: lib.id,
             mime_type: lib.mime_type,
             bytes: lib.bytes,
+            ...libraryMetadata,
             ...(note ? { note } : {}),
           }),
         );
@@ -349,6 +526,7 @@ export function normalizeCheckpointEvidence(
         tags: ['checkpoint_evidence', `checkpoint_evidence_kind:${finalKind}`],
         sourcePath: resolved.workspaceRel,
       });
+      const mediaMetadata = probeEvidenceMediaMetadata(finalKind, bytes);
       normalized.push(
         CheckpointEvidenceRefSchema.parse({
           kind: finalKind,
@@ -357,6 +535,7 @@ export function normalizeCheckpointEvidence(
           path_ref: resolved.pathRef.slice(0, 500),
           mime_type: mime,
           bytes: bytes.byteLength,
+          ...mediaMetadata,
           ...(note ? { note } : {}),
         }),
       );
