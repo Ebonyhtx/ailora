@@ -4,7 +4,7 @@
 >
 > **Scope**: `apps/web` + `packages/design-tokens`（Web/PWA；不改 `server` / `protocol` / DB / 信息架构）
 >
-> **Authority**: [`DESIGN.md`](../DESIGN.md)、[`docs/06-ui-ux-spec.md`](06-ui-ux-spec.md)、[`docs/12-cross-platform-ux-matrix.md`](12-cross-platform-ux-matrix.md) 与 `web.test.tsx` / `e2e-live.mjs` 守护的渲染 DOM；本提案只做精修，不改既有气质与语义。
+> **Authority**: [`DESIGN.md`](../DESIGN.md)、[`docs/06-ui-ux-spec.md`](06-ui-ux-spec.md)、[`docs/12-cross-platform-ux-matrix.md`](12-cross-platform-ux-matrix.md) 与 `web.test.tsx` / `e2e-live.mjs` 守护的渲染 DOM；本方案只做精修，不改既有气质与语义。
 
 ---
 
