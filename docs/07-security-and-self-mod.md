@@ -91,6 +91,6 @@
 | Tier | Customizable Surface | Gate & Safety Pipeline |
 | :--- | :--- | :--- |
 | **Tier 1: Instant & Reversible** | `theme.tokens.json` (DTCG palette), `character.json` (tone/bio), avatar assets, Focus Mode defaults | Zod schema + WCAG AA contrast check → Theme Preview Card → 1-click undo |
-| **Tier 2: Do + Inform** | `SKILL.md` playbooks, declarative Routines/SOP params, Attention Triage weights, non-destructive claims | Snapshot → schema/rule lint → apply → tell user (`"改回去"` restores snapshot) |
+| **Tier 2: Do + Inform** | `SKILL.md` playbooks, declarative Routine params, Attention Triage weights, non-destructive claims | Snapshot → schema/rule lint → apply → tell user (`"改回去"` restores snapshot) |
 | **Tier 3: Confirm + Sandbox Verify** | Memory deletes, core rules, outbound connectors/MCP servers, budget caps, sandboxed scripts | Restate exact impact → explicit approval → static check + `ailora-sandbox` test → single-run canary → promote |
 | **Tier 4: Immutable Kernel** | Five-layer core code (`interaction` / `orchestrator` / `worker` / `watch` / `capabilities` / `steward`), `packages/protocol` Zod schemas, agent role/tool-profile matrix, route mapping/deterministic check catalog, `approval/`, `vault/`, pairing/auth, `audit_logs` | **Agent NEVER edits at runtime.** Changes ship exclusively via reviewed human code & releases. |

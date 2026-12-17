@@ -683,6 +683,18 @@ export class RunWorker {
     await this.executeWithWorkerAdapter(run, helpers);
   }
 
+  private emitBuiltInFlowAborted(run: RunRow, flow: BuiltInSopCatalogItem): void {
+    // Parity with the pre-ADR-0056 outer flow: an abort/pause settles the progress coordinator with
+    // the flow's terminal idle event and flushes buffered events.
+    this.emitRunProgress(
+      run,
+      'idle',
+      flow.id === 'sop.reminder.deliver' ? 'reminder_complete' : 'sop_settled',
+      { terminal: true },
+    );
+    this.onEventsFlushed?.();
+  }
+
   private async executeBuiltInSop(
     run: RunRow,
     flow: BuiltInSopCatalogItem,
@@ -692,6 +704,10 @@ export class RunWorker {
     },
   ): Promise<void> {
     const signal = helpers?.abortSignal;
+    if (signal?.aborted) {
+      this.emitBuiltInFlowAborted(run, flow);
+      return;
+    }
     let currentRun = run;
     if (
       currentRun.status === 'paused' ||
@@ -699,6 +715,9 @@ export class RunWorker {
       currentRun.status === 'awaiting_approval'
     ) {
       // A paused run or human wait resumes through its explicit decision/resume path.
+      // Built-in flows never create approval/human gates; historical rows stay handled by the
+      // generic worker interruption path instead of being silently executed here.
+      this.emitBuiltInFlowAborted(currentRun, flow);
       return;
     }
     if (currentRun.status === 'queued' || currentRun.status === 'failed') {
@@ -720,9 +739,13 @@ export class RunWorker {
           );
       });
     } else {
+      this.emitBuiltInFlowAborted(currentRun, flow);
       return;
     }
-    if (signal?.aborted) return;
+    if (signal?.aborted) {
+      this.emitBuiltInFlowAborted(currentRun, flow);
+      return;
+    }
 
     const startedMs = Date.parse(currentRun.created_at);
     const settleLimitFailure = (): boolean => {
@@ -777,7 +800,10 @@ export class RunWorker {
           isRoutine: true,
           ...(this.options?.onPresentation ? { onPresentation: this.options.onPresentation } : {}),
         });
-        if (signal?.aborted) return;
+        if (signal?.aborted) {
+          this.emitBuiltInFlowAborted(currentRun, flow);
+          return;
+        }
         if (presented.deliverToChat) {
           this.postRunReplyToThread(
             currentRun.thread_id,
@@ -809,7 +835,10 @@ export class RunWorker {
           { nextStep: null },
         );
       }
-      if (signal?.aborted) return;
+      if (signal?.aborted) {
+        this.emitBuiltInFlowAborted(currentRun, flow);
+        return;
+      }
       this.store.transitionRun(currentRun.id, 'completed', {
         checkpointState: { completed_steps: [step.stepId], contextByStep: {} },
         nextStep: null,
@@ -828,7 +857,10 @@ export class RunWorker {
     for (let idx = 0; idx < steps.length; idx += 1) {
       const step = steps[idx];
       if (!step) continue;
-      if (signal?.aborted) return;
+      if (signal?.aborted) {
+        this.emitBuiltInFlowAborted(currentRun, flow);
+        return;
+      }
       if (!settleLimitFailure()) return;
       const idempotencyKey = `${currentRun.id}:${step.stepId}`;
       const reservation = this.store.reserveStep({
@@ -912,7 +944,10 @@ export class RunWorker {
             prompt: `Task: ${flow.titleZh}\nGoals:\n${goalLines || '(none)'}\nSparks:\n${sparkLines || '(none)'}\nMemories:\n${claimLines || '(none)'}`,
             ...(signal ? { abortSignal: signal } : {}),
           });
-          if (signal?.aborted) return;
+          if (signal?.aborted) {
+            this.emitBuiltInFlowAborted(currentRun, flow);
+            return;
+          }
           bodyMd = gen.text;
         } else {
           bodyMd = [
@@ -928,7 +963,10 @@ export class RunWorker {
             claimLines || '- 记忆库仍很轻盈。',
           ].join('\n');
         }
-        if (signal?.aborted) return;
+        if (signal?.aborted) {
+          this.emitBuiltInFlowAborted(currentRun, flow);
+          return;
+        }
         result = {
           step_id: step.stepId,
           attempt: 1,
@@ -982,14 +1020,20 @@ export class RunWorker {
         };
       }
 
-      if (signal?.aborted) return;
+      if (signal?.aborted) {
+        this.emitBuiltInFlowAborted(currentRun, flow);
+        return;
+      }
       this.store.completeStep(reservation.step.id, result, {
         nextStep: steps[idx + 1]?.stepId ?? null,
       });
       contextByStep[step.stepId] = result.outputs;
     }
 
-    if (signal?.aborted) return;
+    if (signal?.aborted) {
+      this.emitBuiltInFlowAborted(currentRun, flow);
+      return;
+    }
     this.store.transitionRun(currentRun.id, 'completed', {
       checkpointState: { completed_steps: steps.map((step) => step.stepId), contextByStep },
       nextStep: null,

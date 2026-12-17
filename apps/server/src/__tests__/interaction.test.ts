@@ -2271,6 +2271,66 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM goals').get() as { cnt: number }).cnt,
       ).toBe(2);
 
+      // Legacy pending setup cards (created before ADR-0056) and legacy API callers that still
+      // carry the retired pseudo id normalize to sop_id = NULL instead of writing it back.
+      const legacyNow = new Date().toISOString();
+      withImmediateTx(ctx.db, () => {
+        ctx.db
+          .prepare(
+            `INSERT INTO interaction_cards (
+               id, thread_id, message_id, run_id, approval_id, card_kind, title,
+               questions_json, status, blocks_presence, expires_at, created_at, updated_at
+             ) VALUES ('card_legacy_sop', 'thread_main', 'msg_legacy_sop', NULL, NULL, 'routine_setup',
+                       '旧版自动约定', ?, 'pending', 0, ?, ?, ?)`,
+          )
+          .run(
+            JSON.stringify({
+              title: '旧版自动约定',
+              cron_expr: '0 11 * * *',
+              sop_id: 'sop.agent.task',
+              intent: '旧卡恢复',
+              goal_id: null,
+              time_zone: 'UTC',
+              one_shot: false,
+            }),
+            legacyNow,
+            legacyNow,
+            legacyNow,
+          );
+      });
+      const legacyCardRes = await ctx.app.request('/api/routines/setup/card_legacy_sop/decide', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ decision: 'allow_auto' }),
+      });
+      expect(legacyCardRes.status).toBe(200);
+      const legacyCreated = (await legacyCardRes.json()) as { routine_id: string | null };
+      expect(legacyCreated.routine_id).toBeTruthy();
+      expect(
+        (
+          ctx.db
+            .prepare('SELECT sop_id FROM routines WHERE id = ?')
+            .get(legacyCreated.routine_id!) as { sop_id: string | null }
+        ).sop_id,
+      ).toBeNull();
+      const legacyApiRes = await ctx.app.request('/api/routines', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          title: '旧接口约定',
+          cron_expr: '0 12 * * *',
+          sop_id: 'sop.agent.task',
+        }),
+      });
+      expect(legacyApiRes.status).toBe(201);
+      const legacyApiRoutine = (await legacyApiRes.json()) as {
+        id: string;
+        kind: string;
+        sop_id: string | null;
+      };
+      expect(legacyApiRoutine.kind).toBe('agent');
+      expect(legacyApiRoutine.sop_id).toBeNull();
+
       // Reminder routines still create immediately without an extra card or goal.
       const reminder = (await (tools.manage_commitment as ExecTool).execute!(
         { action: 'create_once', title: '十分钟后起身', delay_minutes: 10 },

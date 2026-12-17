@@ -1433,10 +1433,7 @@ export interface SystemResetResult {
 }
 
 export type BuiltInSopId =
-  | 'sop.digest.daily'
-  | 'sop.review.weekly'
-  | 'sop.library.triage'
-  | 'sop.reminder.deliver';
+  'sop.digest.daily' | 'sop.review.weekly' | 'sop.library.triage' | 'sop.reminder.deliver';
 
 export interface BuiltInSopSummary {
   readonly sop_id: BuiltInSopId;

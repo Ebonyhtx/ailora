@@ -213,21 +213,22 @@ for (const target of manifest.deletion_targets) {
   const abs = join(ROOT, target.path);
   const hasSymbols = Array.isArray(target.symbols) && target.symbols.length > 0;
   const hasPatterns = Array.isArray(target.patterns) && target.patterns.length > 0;
+  if ((hasSymbols || hasPatterns) && !existsSync(abs)) {
+    fail(
+      `deletion target file is missing (update compat-release.json after a rename): ${target.path}`,
+    );
+  }
   if (hasSymbols) {
-    if (existsSync(abs)) {
-      for (const symbol of target.symbols) {
-        if (fileContainsSymbol(target.path, symbol)) {
-          fail(`deletion target symbol ${symbol} still exists in ${target.path}`);
-        }
+    for (const symbol of target.symbols) {
+      if (fileContainsSymbol(target.path, symbol)) {
+        fail(`deletion target symbol ${symbol} still exists in ${target.path}`);
       }
     }
   }
   if (hasPatterns) {
-    if (existsSync(abs)) {
-      for (const pattern of target.patterns) {
-        if (fileMatchesPattern(target.path, pattern)) {
-          fail(`deletion target pattern /${pattern}/ still exists in ${target.path}`);
-        }
+    for (const pattern of target.patterns) {
+      if (fileMatchesPattern(target.path, pattern)) {
+        fail(`deletion target pattern /${pattern}/ still exists in ${target.path}`);
       }
     }
   }

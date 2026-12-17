@@ -8,11 +8,7 @@ import { ApprovalGate } from '../approval/index.js';
 import type { SandboxBrokerClient } from '../capabilities/index.js';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
 import { ModelGateway } from '../llm/index.js';
-import {
-  RunWorker,
-  RunStore,
-  createSqliteFallbackDeskBridge,
-} from '../orchestrator/index.js';
+import { RunWorker, RunStore, createSqliteFallbackDeskBridge } from '../orchestrator/index.js';
 import type { AcceptancePresentationCallback } from '../orchestrator/acceptance-pipeline.js';
 import { buildSafePresentationFallback } from '../interaction/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';

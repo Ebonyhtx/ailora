@@ -6898,7 +6898,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           threadId: card.thread_id,
           title: params.title,
           cronExpr: params.cron_expr,
-          sopId: params.sop_id,
+          sopId: null,
           misfirePolicy: 'run_once',
           ...(params.next_run_at ? { nextRunAtIso: params.next_run_at } : {}),
           nowMs,
@@ -7071,9 +7071,18 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       body.delay_minutes !== undefined
         ? new Date(Date.now() + body.delay_minutes * 60_000).toISOString()
         : undefined;
+    const rawSopId = body.sop_id ?? null;
     const resolvedKind =
-      body.kind ?? (body.sop_id?.startsWith('sop.reminder') ? 'reminder' : 'sop');
-    const resolvedSopId = resolvedKind === 'agent' ? null : (body.sop_id ?? 'sop.reminder.deliver');
+      body.kind ??
+      (rawSopId === 'sop.agent.task'
+        ? 'agent'
+        : rawSopId?.startsWith('sop.reminder')
+          ? 'reminder'
+          : 'sop');
+    const resolvedSopId =
+      resolvedKind === 'agent' || rawSopId === 'sop.agent.task'
+        ? null
+        : (rawSopId ?? 'sop.reminder.deliver');
     const createdResult = createRoutineWithWatchGoal(deps.db, {
       threadId,
       title: body.title,

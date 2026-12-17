@@ -655,6 +655,20 @@ describe('apps/server SQLite DB & migrations', () => {
         notnull: number;
       }>;
       expect(columns.find((c) => c.name === 'sop_id')?.notnull).toBe(0);
+      const tableSql = (
+        db
+          .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'routines'")
+          .get() as { sql: string }
+      ).sql;
+      expect(tableSql).toMatch(/STRICT\s*$/i);
+      const rowidRows = db.prepare('SELECT rowid, id FROM routines ORDER BY rowid').all() as Array<{
+        rowid: number;
+        id: string;
+      }>;
+      expect(rowidRows).toEqual([
+        { rowid: 1, id: 'rtn_agent_31' },
+        { rowid: 2, id: 'rtn_reminder_31' },
+      ]);
       const rows = db
         .prepare('SELECT id, sop_id, goal_id, paused_by, resume_enabled FROM routines ORDER BY id')
         .all() as Array<{
@@ -688,7 +702,7 @@ describe('apps/server SQLite DB & migrations', () => {
       expect(indexes).toEqual(
         expect.arrayContaining(['idx_routines_due', 'idx_routines_thread', 'idx_routines_goal']),
       );
-      // Nullable column accepts new agent routines with no pseudo flow id.
+      // Nullable column accepts new agent routines with no pseudo flow id; CHECKs survive rebuild.
       expect(() =>
         db
           .prepare(
@@ -699,6 +713,36 @@ describe('apps/server SQLite DB & migrations', () => {
           )
           .run(now, now),
       ).not.toThrowError();
+      expect(() =>
+        db
+          .prepare(
+            `INSERT INTO routines (
+               id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
+               next_run_at, created_at, thread_id
+             ) VALUES ('rtn_bad_misfire', 'Bad misfire', '0 9 * * *', NULL, '{}', 'always', 1, ?, ?, 'thread_main')`,
+          )
+          .run(now, now),
+      ).toThrowError();
+      expect(() =>
+        db
+          .prepare(
+            `INSERT INTO routines (
+               id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
+               next_run_at, created_at, thread_id, paused_by
+             ) VALUES ('rtn_bad_paused', 'Bad pause', '0 9 * * *', NULL, '{}', 'run_once', 1, ?, ?, 'thread_main', 'manual')`,
+          )
+          .run(now, now),
+      ).toThrowError();
+      expect(() =>
+        db
+          .prepare(
+            `INSERT INTO routines (
+               id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
+               next_run_at, created_at, thread_id, resume_enabled
+             ) VALUES ('rtn_bad_resume', 'Bad resume', '0 9 * * *', NULL, '{}', 'run_once', 1, ?, ?, 'thread_main', 2)`,
+          )
+          .run(now, now),
+      ).toThrowError();
       db.prepare('DELETE FROM goals WHERE id = ?').run('gol_sop31');
       expect(
         (

@@ -14,11 +14,7 @@ import {
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
 import { decideHumanCheckpoint } from '../interaction/checkpoint-routes.js';
 import { ModelGateway } from '../llm/index.js';
-import {
-  RunWorker,
-  RunStore,
-  createSqliteFallbackDeskBridge,
-} from '../orchestrator/index.js';
+import { RunWorker, RunStore, createSqliteFallbackDeskBridge } from '../orchestrator/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 import {
   BuiltinGeneralWorkerAdapter,

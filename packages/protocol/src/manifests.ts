@@ -171,7 +171,6 @@ export const SkillManifestSchema = z
 
 export type SkillManifest = z.infer<typeof SkillManifestSchema>;
 
-
 export const BoardActionSchema = z.enum([
   'quote_to_chat',
   'update_board_state',

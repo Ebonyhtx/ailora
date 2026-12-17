@@ -60,18 +60,55 @@ describe('apps/server Durable Orchestrator (RunStore, built-in flows, Watchdog, 
         'sop.library.triage',
         'sop.reminder.deliver',
       ]);
-      for (const flow of BUILT_IN_SOPS) {
-        expect(flow.description.length).toBeGreaterThan(0);
-        expect(flow.steps.length).toBeGreaterThan(0);
-        const stepIds = flow.steps.map((step) => step.stepId);
-        expect(new Set(stepIds).size).toBe(stepIds.length);
-        if (flow.id === 'sop.reminder.deliver') {
-          expect(flow.steps.map((step) => step.kind)).toEqual(['deliver']);
-        } else {
-          expect(flow.steps[0]?.kind).toBe('collect');
-          expect(flow.steps.filter((step) => step.kind === 'synthesize')).toHaveLength(1);
-        }
-      }
+      expect(
+        BUILT_IN_SOPS.map((flow) => ({
+          id: flow.id,
+          descriptionLength: flow.description.length > 0,
+          maxCostUsd: flow.constraints.maxCostUsd,
+          timeoutMs: flow.constraints.timeoutMs,
+          steps: flow.steps.map((step) => [step.stepId, step.kind, step.capability]),
+        })),
+      ).toEqual([
+        {
+          id: 'sop.digest.daily',
+          descriptionLength: true,
+          maxCostUsd: 0.25,
+          timeoutMs: 180_000,
+          steps: [
+            ['collect_context', 'collect', 'steward.context.read'],
+            ['synthesize_digest', 'synthesize', 'llm.fast_cheap.generate'],
+            ['publish_digest', 'publish', 'interaction.digest.publish'],
+          ],
+        },
+        {
+          id: 'sop.review.weekly',
+          descriptionLength: true,
+          maxCostUsd: 0.4,
+          timeoutMs: 240_000,
+          steps: [
+            ['collect_week_context', 'collect', 'steward.context.read'],
+            ['compose_reflection', 'synthesize', 'llm.balanced.generate'],
+            ['archive_review', 'publish', 'library.markdown.save'],
+          ],
+        },
+        {
+          id: 'sop.library.triage',
+          descriptionLength: true,
+          maxCostUsd: 0.25,
+          timeoutMs: 180_000,
+          steps: [
+            ['scan_items', 'collect', 'steward.sparks.read'],
+            ['apply_triage', 'synthesize', 'library.triage.apply'],
+          ],
+        },
+        {
+          id: 'sop.reminder.deliver',
+          descriptionLength: true,
+          maxCostUsd: 0.1,
+          timeoutMs: 60_000,
+          steps: [['deliver_reminder', 'deliver', 'interaction.reminder.deliver']],
+        },
+      ]);
 
       // Incident 3-reopen circuit breaker escalates a running run
       const r2 = store.spawnRun({ ...cmd, idempotency_key: 'turn-inc-2' }).run;

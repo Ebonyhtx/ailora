@@ -49,7 +49,7 @@ PRAGMA temp_store = MEMORY;
    - **Real-model gate**: `pnpm e2e:agent` runs the continuous A01–A17 real-user flow with hard USD/total/per-scenario token caps, backend data-flow/log audits, footprint/request UI click-through, desktop/mobile screenshots, and a long-run warm-cache floor of 97% (configurable floor via `AILORA_AGENT_E2E_MIN_WARM_CACHE_HIT`).
 2. **Tiered Model Routing**:
    - `fast_cheap`: Spark classification, thread compaction, milestone verification, Watchdog checks
-   - `balanced`: Daily conversation & standard SOP steps
+   - `balanced`: Daily conversation & standard built-in routine flows
    - `deep`: Complex planning & debugging only
 3. **Coalesced Streaming**: Server batches token chunks every `30–50ms` over WebSocket (avoiding thousands of tiny WS frames); clients paint text inside `requestAnimationFrame` (`streamdown`) to eliminate layout thrashing.
 

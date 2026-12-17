@@ -443,18 +443,12 @@ try {
   registry.register(makeMarkdownAdapter(adapterState));
   const records = [];
   const progressEvents = [];
-  const worker = new RunWorker(
-    unavailable.db,
-    unavailable.store,
-    unavailable.gateway,
-    undefined,
-    {
-      dataDir: unavailable.dir,
-      workerRegistry: registry,
-      onPresentation: fallbackPresenter(records),
-      onProgress: (event) => progressEvents.push({ state: event.state, reason: event.reason }),
-    },
-  );
+  const worker = new RunWorker(unavailable.db, unavailable.store, unavailable.gateway, undefined, {
+    dataDir: unavailable.dir,
+    workerRegistry: registry,
+    onPresentation: fallbackPresenter(records),
+    onProgress: (event) => progressEvents.push({ state: event.state, reason: event.reason }),
+  });
   const run = spawnRun(unavailable.store, {
     key: 'e2e:verifier-unavailable',
     title: '深度报告',
