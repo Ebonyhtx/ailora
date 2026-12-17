@@ -13,6 +13,7 @@ import {
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import { cancelPendingCheckpointsForRun, CheckpointStore } from '../approval/index.js';
 import type { RunRow, RunStore } from './checkpointer.js';
+import { enqueueSteer } from './signal-bus.js';
 
 function parseJsonObject(raw: string | null | undefined): Record<string, unknown> {
   if (!raw) return {};
@@ -236,27 +237,13 @@ function enqueueResumeSteerIfNeeded(input: {
 }): void {
   const instruction = input.instruction.trim();
   if (!instruction) return;
-  input.db
-    .prepare(
-      `INSERT INTO router_signals (
-         id, lane, source_layer, signal_type, thread_id, run_id, dedup_key,
-         payload_json, status, attempts, available_at, created_at, updated_at
-       ) VALUES (?, 'urgent', 'chat', 'worker.steer', ?, ?, NULL, ?, 'pending', 0, ?, ?, ?)`,
-    )
-    .run(
-      `sig_${randomUUID().slice(0, 12)}`,
-      input.threadId,
-      input.runId,
-      JSON.stringify({
-        run_id: input.runId,
-        action: 'steer',
-        instruction,
-        via: input.via ?? 'recovery_resume',
-      }),
-      input.nowIso,
-      input.nowIso,
-      input.nowIso,
-    );
+  enqueueSteer(input.db, {
+    runId: input.runId,
+    threadId: input.threadId,
+    instruction,
+    via: input.via ?? 'recovery_resume',
+    nowIso: input.nowIso,
+  });
 }
 
 /**

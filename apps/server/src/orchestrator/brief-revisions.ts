@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   AiloraError,
@@ -26,6 +25,7 @@ import {
 } from '../db/index.js';
 import { projectModelText } from '../llm/index.js';
 import type { RunRow } from './checkpointer.js';
+import { enqueueSteer } from './signal-bus.js';
 
 const UPDATABLE_BRIEF_STATUSES = new Set<string>([
   'queued',
@@ -392,26 +392,14 @@ export function updateRunBrief(input: UpdateRunBriefInput): UpdateRunBriefResult
 
     let signalId: string | null = null;
     if (trimmedInstruction) {
-      signalId = `sig_${randomUUID().slice(0, 12)}`;
-      db.prepare(
-        `INSERT INTO router_signals (
-           id, lane, source_layer, signal_type, thread_id, run_id, dedup_key,
-           payload_json, status, attempts, available_at, created_at, updated_at
-         ) VALUES (?, 'urgent', 'chat', 'worker.steer', ?, ?, NULL, ?, 'pending', 0, ?, ?, ?)`,
-      ).run(
-        signalId,
-        existing.thread_id,
-        existing.id,
-        JSON.stringify({
-          run_id: existing.id,
-          action: 'steer',
-          instruction: trimmedInstruction,
-          brief_version: nextVersion,
-        }),
+      signalId = enqueueSteer(db, {
+        runId: existing.id,
+        threadId: existing.thread_id,
+        instruction: trimmedInstruction,
+        briefVersion: nextVersion,
+        via: input.via ?? cause,
         nowIso,
-        nowIso,
-        nowIso,
-      );
+      });
     }
 
     const updated = db

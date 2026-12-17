@@ -1555,6 +1555,8 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       expect(rows.map((r) => r.title).sort()).toEqual(['data.csv', 'deck.html', 'essay.md']);
       expect(isInternalDeliverablePath('RESULT.md')).toBe(true);
       expect(isInternalDeliverablePath('./result.md')).toBe(true);
+      expect(isInternalDeliverablePath(' RESULT.md ')).toBe(true);
+      expect(isInternalDeliverablePath('././RESULT.md')).toBe(true);
       expect(isInternalDeliverablePath('notes/result.md')).toBe(false);
     } finally {
       h.cleanup();

@@ -136,6 +136,9 @@ implemented modules and real user-visible behavior:
   renders a read-only “观察” section mapping concern levels to human copy. WATCH remains
   read-only (imports db/llm/config/protocol only); `enforceWatchdogFindings` remains in
   `orchestrator/watchdog.ts`; worker results still pass through Handoff/Attention.
+  **Amended 2026-12-18 (ADR-0059):** `watch_signals` is historical/read-only — WATCH no longer
+  writes `watch.*` router signals; loop and reopen-limit detection/enforcement moved to
+  `orchestrator/watchdog.ts`, while `inspectAcceptance` stays a read-only deterministic gate.
 - Honest polling copy appears in goal detail and commitment dialogs for non-one-shot routines
   (next-run/manual check model, no fake real-time promise).
 

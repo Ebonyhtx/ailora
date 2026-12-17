@@ -41,7 +41,7 @@ import {
   runStartupRecovery,
 } from './orchestrator/index.js';
 import {
-  AttentionTriageEngine,
+  AttentionGate,
   HandoffStore,
   IdentityAndMarkdownProjector,
   MemorySteward,
@@ -103,11 +103,11 @@ export interface AttentionMaintenanceResult {
  */
 export function runAttentionMaintenance(input: {
   readonly approvalGate: { expireStaleApprovals(): number };
-  readonly triage: AttentionTriageEngine;
+  readonly attentionGate: AttentionGate;
   readonly nowIso?: string | undefined;
 }): AttentionMaintenanceResult {
   const expiredApprovals = input.approvalGate.expireStaleApprovals();
-  const expiredAttention = input.triage.expireStale(input.nowIso);
+  const expiredAttention = input.attentionGate.expireStale(input.nowIso);
   return { expiredApprovals, expiredAttention };
 }
 
@@ -249,7 +249,7 @@ export function startAiloraServer(
   const runStore = new RunStore(db);
   const steward = new MemorySteward(db, gateway);
   const projector = new IdentityAndMarkdownProjector(db, steward);
-  const triage = new AttentionTriageEngine(db, { dataDir: config.dataDir });
+  const attentionGate = new AttentionGate(db, { dataDir: config.dataDir });
   const handoffStore = new HandoffStore(db);
   const skillSteward = new SkillSteward(db);
   // Claims/relationship writes trigger a debounced Markdown projection so files never lag
@@ -583,7 +583,7 @@ export function startAiloraServer(
           const decision = handoffStore.decideDelivery(envelope, {
             isRoutine: request.isRoutine,
             userRequested: explicitReminder || needsAttention,
-            gate: triage.attentionGate,
+            gate: attentionGate,
           });
           return {
             deliverToChat: decision.deliverToChat,
@@ -856,7 +856,7 @@ export function startAiloraServer(
     approvalGate,
     steward,
     projector,
-    triage,
+    attentionGate,
     gateway,
     logger,
     secureCookies: config.nodeEnv === 'production',
@@ -897,7 +897,7 @@ export function startAiloraServer(
     let transitioned = 0;
     let watchNewCount = 0;
     try {
-      const attentionMaintenance = runAttentionMaintenance({ approvalGate, triage });
+      const attentionMaintenance = runAttentionMaintenance({ approvalGate, attentionGate });
       expiredCount = attentionMaintenance.expiredApprovals;
       expiredAttention = attentionMaintenance.expiredAttention;
     } catch (err) {
@@ -1009,7 +1009,7 @@ export function startAiloraServer(
         () =>
           createTrashExpiryReminders({
             db,
-            gate: triage.attentionGate,
+            gate: attentionGate,
             threadId: 'thread_main',
           }),
       );
@@ -1129,7 +1129,7 @@ export function startAiloraServer(
       const result = await runHeartbeatWake({
         db,
         gateway,
-        gate: triage.attentionGate,
+        gate: attentionGate,
         dataDir: config.dataDir,
         nowMs,
       });

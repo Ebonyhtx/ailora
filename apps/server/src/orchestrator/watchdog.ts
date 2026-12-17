@@ -1,8 +1,17 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { MAX_INCIDENT_REOPENS } from '@ailora/protocol';
+import { projectModelText } from '../llm/index.js';
 import type { RunStore } from './checkpointer.js';
 
 export type WatchdogReason =
-  'lease_expired' | 'cost_budget_exceeded' | 'timeout_exceeded' | 'max_rounds_exceeded';
+  | 'lease_expired'
+  | 'cost_budget_exceeded'
+  | 'timeout_exceeded'
+  | 'max_rounds_exceeded'
+  | 'loop_detected'
+  | 'reopen_limit_exceeded';
+
+const MAX_CONSECUTIVE_DUPLICATE_STEPS = 3;
 
 export interface WatchdogFinding {
   readonly runId: string;
@@ -13,8 +22,9 @@ export interface WatchdogFinding {
 
 /**
  * Strictly READ-ONLY deterministic Watchdog (`AGENTS.md` Section 2.2):
- * inspects SQLite `runs`, `run_checkpoints`, and `model_usage` without ever mutating prompts
- * or contacting users directly.
+ * inspects SQLite `runs`, `run_steps`, `run_checkpoints`, and `model_usage` without ever
+ * mutating prompts or contacting users directly. Loop/reopen detection lives here so the
+ * orchestrator owns active-run enforcement; WATCH only records read-only findings.
  */
 export function inspectActiveRunsReadOnly(
   db: DatabaseSync,
@@ -39,6 +49,16 @@ export function inspectActiveRunsReadOnly(
 
   const costStmt = db.prepare(
     'SELECT COALESCE(SUM(cost_usd), 0) AS spent FROM model_usage WHERE run_id = ?',
+  );
+  const stepsStmt = db.prepare(
+    `SELECT name, capability, error_code
+     FROM run_steps
+     WHERE run_id = ?
+     ORDER BY step_index DESC LIMIT 8`,
+  );
+  const reopenCountStmt = db.prepare(
+    `SELECT COUNT(*) AS cnt FROM run_checkpoints
+     WHERE run_id = ? AND next_step = 'reopen'`,
   );
 
   const findings: WatchdogFinding[] = [];
@@ -88,7 +108,45 @@ export function inspectActiveRunsReadOnly(
           recommendedStatus: 'failed',
           detail: `Worker lease expired at ${run.lease_expires_at}`,
         });
+        continue;
       }
+    }
+
+    const recentSteps = stepsStmt.all(run.id) as Array<{
+      name: string;
+      capability: string;
+      error_code: string | null;
+    }>;
+    if (recentSteps.length >= MAX_CONSECUTIVE_DUPLICATE_STEPS) {
+      const signatures = recentSteps.map((step) =>
+        step.error_code
+          ? `hash:${step.error_code}`
+          : `${step.capability}:${projectModelText(step.name)}`,
+      );
+      const lead = signatures[0]!;
+      let streak = 1;
+      for (let i = 1; i < signatures.length; i += 1) {
+        if (signatures[i] === lead) streak += 1;
+        else break;
+      }
+      if (streak >= MAX_CONSECUTIVE_DUPLICATE_STEPS) {
+        findings.push({
+          runId: run.id,
+          reason: 'loop_detected',
+          recommendedStatus: 'escalated',
+          detail: `Step "${lead}" repeated ${streak} consecutive times`,
+        });
+      }
+    }
+
+    const reopens = (reopenCountStmt.get(run.id) as { cnt: number }).cnt;
+    if (reopens >= MAX_INCIDENT_REOPENS) {
+      findings.push({
+        runId: run.id,
+        reason: 'reopen_limit_exceeded',
+        recommendedStatus: 'escalated',
+        detail: `Run reopens ${reopens} >= max_reopens ${MAX_INCIDENT_REOPENS}`,
+      });
     }
   }
 

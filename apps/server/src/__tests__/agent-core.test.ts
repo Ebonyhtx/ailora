@@ -38,11 +38,7 @@ import {
 import { resolveTurnControl } from '../interaction/turn-control.js';
 import { ModelGateway } from '../llm/index.js';
 import { RunStore, projectRunFootprint } from '../orchestrator/index.js';
-import {
-  AttentionTriageEngine,
-  IdentityAndMarkdownProjector,
-  MemorySteward,
-} from '../steward/index.js';
+import { AttentionGate, IdentityAndMarkdownProjector, MemorySteward } from '../steward/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 
 type StreamChunkList = Array<Record<string, unknown>>;
@@ -238,7 +234,7 @@ function createAgentTestCtx(options: {
   });
   const auth = new AuthAndPairingService(db);
   const approvalGate = new ApprovalGate(db);
-  const triage = new AttentionTriageEngine(db);
+  const attentionGate = new AttentionGate(db);
   const { app } = createInteractionApp({
     db,
     dataDir: dir,
@@ -249,7 +245,7 @@ function createAgentTestCtx(options: {
     approvalGate,
     steward,
     projector,
-    triage,
+    attentionGate,
     gateway,
   });
 
@@ -1871,6 +1867,60 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         .join('');
       expect(reply.text).toBe(joined);
       expect(reply.text).toBe('你好世界，今天也好。');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('does not splice unrelated validated text on a one-character overlap', async () => {
+    const manual = createManualStream();
+    const ctx = createAgentTestCtx({
+      streams: [],
+      openStream: async () => manual.stream,
+    });
+    const frames: Array<Record<string, unknown>> = [];
+    const originalBroadcast = ctx.wsHub.broadcastFrame.bind(ctx.wsHub);
+    ctx.wsHub.broadcastFrame = (frame) => {
+      frames.push(frame as unknown as Record<string, unknown>);
+      originalBroadcast(frame);
+    };
+    try {
+      const turnPromise = ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '单字符重叠测试。',
+      });
+      manual.push({ type: 'text-start', id: 't1' });
+      manual.push({
+        type: 'text-delta',
+        id: 't1',
+        delta: '{"action_claims":[],"reply_text":"The end"',
+      });
+      await waitForCondition(() =>
+        frames.some(
+          (frame) =>
+            frame['kind'] === 'chat.delta' &&
+            typeof frame['text'] === 'string' &&
+            frame['text'].includes('The end'),
+        ),
+      );
+      manual.push({
+        type: 'text-delta',
+        id: 't1',
+        delta: ',"reply_text":"darkness falls"}',
+      });
+      manual.push({ type: 'text-end', id: 't1' });
+      for (const chunk of finishChunks()) manual.push(chunk);
+      manual.close();
+
+      const outcome = await turnPromise;
+      const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
+      const joined = frames
+        .filter((frame) => frame['kind'] === 'chat.delta')
+        .map((frame) => String(frame['text'] ?? ''))
+        .join('');
+      expect(reply.text).toBe(joined);
+      expect(reply.text.endsWith('\n\ndarkness falls')).toBe(true);
+      expect(reply.text).not.toContain('endarkness');
     } finally {
       ctx.cleanup();
     }

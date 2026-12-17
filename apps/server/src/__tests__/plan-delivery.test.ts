@@ -23,7 +23,7 @@ import { ModelGateway } from '../llm/index.js';
 import { RunWorker, RunStore, projectRunFootprint } from '../orchestrator/index.js';
 import type { AcceptancePresentationCallback } from '../orchestrator/acceptance-pipeline.js';
 import {
-  AttentionTriageEngine,
+  AttentionGate,
   IdentityAndMarkdownProjector,
   MemorySteward,
   createPersonalityProposal,
@@ -920,7 +920,7 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
       });
       const auth = new AuthAndPairingService(h.db);
       const approvalGate = new ApprovalGate(h.db);
-      const triage = new AttentionTriageEngine(h.db);
+      const attentionGate = new AttentionGate(h.db);
       const { app } = createInteractionApp({
         db: h.db,
         dataDir: h.dir,
@@ -931,7 +931,7 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
         approvalGate,
         steward,
         projector,
-        triage,
+        attentionGate,
         gateway: h.gateway,
       });
 

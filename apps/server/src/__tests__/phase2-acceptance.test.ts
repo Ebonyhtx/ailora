@@ -1964,6 +1964,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
         isReminder: true,
         reminderDetail: '记得验证一下浏览器备份',
       });
+      expect(presented.usedFallback).toBe(false);
       expect(presented.presentationText).toContain('提醒我备份浏览器书签');
       expect(presented.presentationText).toContain('记得验证一下浏览器备份');
       expect(capturedRaw).toContain('提醒我备份浏览器书签');

@@ -18,12 +18,11 @@ export type PoolTaskExecutor = (
 
 /**
  * Bounded Concurrent Worker Pool (`maxConcurrency = 3` default):
- * tracks active run handles, accepts parked mid-flight steers, supports interrupt -> checkpoint
- * -> resume, and emits ATTENTION signals upon terminal transitions.
+ * tracks active run handles, drains durable mid-flight steers through `RouterSignalBus`,
+ * and supports interrupt -> checkpoint -> resume.
  */
 export class ConcurrentRunPool {
   private readonly activeControllers = new Map<string, AbortController>();
-  private readonly parkedSteers = new Map<string, WorkerSteerMessage[]>();
 
   constructor(
     private readonly db: DatabaseSync,
@@ -41,26 +40,8 @@ export class ConcurrentRunPool {
     return [...this.activeControllers.keys()];
   }
 
-  parkSteer(runId: string, instruction: string, steerId = `stk_${Date.now()}`): void {
-    const clean = instruction.trim();
-    if (!clean) return;
-    const list = this.parkedSteers.get(runId) ?? [];
-    list.push({
-      id: steerId,
-      runId,
-      instruction: clean,
-      receivedAt: new Date().toISOString(),
-    });
-    this.parkedSteers.set(runId, list);
-  }
-
   drainSteers(runId: string): WorkerSteerMessage[] {
-    const busSteers = this.signalBus.drainRunSteers(runId);
-    const parked = this.parkedSteers.get(runId) ?? [];
-    if (parked.length > 0) {
-      this.parkedSteers.delete(runId);
-    }
-    return [...parked, ...busSteers];
+    return this.signalBus.drainRunSteers(runId);
   }
 
   interruptRun(runId: string, reason = 'user_paused'): RunRow {

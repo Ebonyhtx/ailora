@@ -1069,59 +1069,6 @@ export class RunWorker {
     this.onEventsFlushed?.();
   }
 
-  private drainPendingSteers(runId: string): WorkerSteerMessage[] {
-    const rows = this.db
-      .prepare(
-        `SELECT id, run_id, payload_json, created_at
-         FROM router_signals
-         WHERE run_id = ? AND signal_type IN ('worker.steer', 'worker.cancel') AND status = 'pending'
-         ORDER BY created_at ASC`,
-      )
-      .all(runId) as Array<{
-      id: string;
-      run_id: string;
-      payload_json: string;
-      created_at: string;
-    }>;
-
-    if (rows.length === 0) return [];
-    const nowIso = new Date().toISOString();
-    const out: WorkerSteerMessage[] = [];
-    withImmediateTx(this.db, () => {
-      for (const r of rows) {
-        this.db
-          .prepare(
-            "UPDATE router_signals SET status = 'done', processed_at = ?, updated_at = ? WHERE id = ?",
-          )
-          .run(nowIso, nowIso, r.id);
-        try {
-          const parsed = JSON.parse(r.payload_json) as {
-            instruction?: string;
-            brief_version?: unknown;
-          };
-          if (parsed.instruction) {
-            const briefVersion =
-              typeof parsed.brief_version === 'number' &&
-              Number.isFinite(parsed.brief_version) &&
-              parsed.brief_version >= 1
-                ? Math.floor(parsed.brief_version)
-                : undefined;
-            out.push({
-              id: r.id,
-              runId: r.run_id,
-              instruction: parsed.instruction,
-              receivedAt: r.created_at,
-              ...(briefVersion !== undefined ? { briefVersion } : {}),
-            });
-          }
-        } catch {
-          // ignore
-        }
-      }
-    });
-    return out;
-  }
-
   private async executeWithWorkerAdapter(
     run: RunRow,
     helpers?: {
@@ -1312,14 +1259,8 @@ export class RunWorker {
       onProgress: (state: ProgressState, reason: string) => {
         this.emitRunProgress(run, state, reason);
       },
-      drainSteers: () => {
-        const fromCheckpoints = this.drainPendingSteers(run.id);
-        const fromPool = helpers?.drainSteers?.() ?? [];
-        if (fromPool.length === 0) return fromCheckpoints;
-        if (fromCheckpoints.length === 0) return [...fromPool];
-        const seen = new Set(fromCheckpoints.map((s) => s.id));
-        return [...fromCheckpoints, ...fromPool.filter((s) => !seen.has(s.id))];
-      },
+      drainSteers: () =>
+        helpers?.drainSteers ? helpers.drainSteers() : this.signalBus.drainRunSteers(run.id),
     });
     const persistSummary = (text: string): void => {
       withImmediateTx(this.db, () => {

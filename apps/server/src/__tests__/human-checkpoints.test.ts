@@ -968,7 +968,7 @@ describe('ADR-0050 D4/D11 approval expiry dismissal, reissue, and HTTP routes', 
         approvalGate: h.approvalGate,
         steward: {} as never,
         projector: {} as never,
-        triage: {} as never,
+        attentionGate: {} as never,
         gateway: {} as never,
         dataDir: h.dir,
         progress: {

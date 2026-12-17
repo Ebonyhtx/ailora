@@ -254,7 +254,7 @@ describe('apps/server Durable Orchestrator (RunStore, built-in flows, Watchdog, 
     }
   });
 
-  it('processes RouterSignalBus priority lanes/dedup/drop, verifies SOP DAGs, and bounds ConcurrentRunPool steers', async () => {
+  it('unifies durable steering on RouterSignalBus and bounds ConcurrentRunPool steers', async () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     const dir = mkdtempSync(join(tmpdir(), 'ailora-pool-'));
     try {
@@ -262,57 +262,43 @@ describe('apps/server Durable Orchestrator (RunStore, built-in flows, Watchdog, 
       const store = new RunStore(db);
       const bus = new RouterSignalBus(db);
 
-      // 1. RouterSignalBus priority + dedup + 3x fail -> dropped
-      const bgId = bus.enqueue({
-        lane: 'background',
-        sourceLayer: 'attention',
-        signalType: 'att.note',
-        dedupKey: 'dedup:bg',
-        payload: { seq: 1 },
-        nowIso: '2026-12-12T08:00:00.000Z',
-      });
-      const bgDedupId = bus.enqueue({
-        lane: 'background',
-        sourceLayer: 'attention',
-        signalType: 'att.note',
-        dedupKey: 'dedup:bg',
-        payload: { seq: 2 },
-        nowIso: '2026-12-12T08:00:00.500Z',
-      });
-      expect(bgDedupId).toBe(bgId);
-
-      const normId = bus.enqueue({
-        lane: 'normal',
-        sourceLayer: 'watch',
-        signalType: 'watch.stalled',
-        payload: { note: 'slow' },
-        nowIso: '2026-12-12T08:00:01.000Z',
-      });
-      const urgentId = bus.enqueue({
-        lane: 'urgent',
-        sourceLayer: 'chat',
-        signalType: 'worker.steer',
+      // 1. RouterSignalBus is the sole durable steer transport with versioned drain.
+      expect(
+        db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'run_steers'")
+          .get(),
+      ).toBeUndefined();
+      const steerId = bus.enqueueSteer({
+        runId: 'run_signal_test',
         threadId: 'thread_main',
-        payload: { instruction: 'change angle' },
+        instruction: 'change angle',
+        briefVersion: 2,
         nowIso: '2026-12-12T08:00:02.000Z',
       });
-
-      const firstClaim = bus.claimNext('2026-12-12T08:00:03.000Z');
-      expect(firstClaim?.id).toBe(urgentId);
-      bus.ack(urgentId);
-
-      const secondClaim = bus.claimNext('2026-12-12T08:00:03.000Z');
-      expect(secondClaim?.id).toBe(normId);
-      expect(bus.fail(normId, 'err 1', 0)).toBe('pending');
-      bus.claimNext(new Date(Date.now() + 60_000).toISOString());
-      expect(bus.fail(normId, 'err 2', 0)).toBe('pending');
-      bus.claimNext(new Date(Date.now() + 120_000).toISOString());
-      expect(bus.fail(normId, 'err 3', 0)).toBe('dropped');
+      const stored = db
+        .prepare('SELECT lane, source_layer, signal_type, status FROM router_signals WHERE id = ?')
+        .get(steerId) as {
+        lane: string;
+        source_layer: string;
+        signal_type: string;
+        status: string;
+      };
+      expect(stored).toEqual({
+        lane: 'urgent',
+        source_layer: 'chat',
+        signal_type: 'worker.steer',
+        status: 'pending',
+      });
+      const drainedSteers = bus.drainRunSteers('run_signal_test', '2026-12-12T08:00:03.000Z');
+      expect(
+        drainedSteers.map((s) => ({ instruction: s.instruction, briefVersion: s.briefVersion })),
+      ).toEqual([{ instruction: 'change angle', briefVersion: 2 }]);
+      expect(bus.drainRunSteers('run_signal_test')).toEqual([]);
 
       // 2. Built-in flows expose stable unique identifiers
       expect(new Set(BUILT_IN_SOPS.map((flow) => flow.id)).size).toBe(BUILT_IN_SOPS.length);
 
-      // 3. ConcurrentRunPool maxConcurrency=2 + parked steer + interrupt/resume + completion signal
+      // 2. ConcurrentRunPool maxConcurrency=2 + durable steer drain + interrupt/resume
       const pool = new ConcurrentRunPool(db, store, bus, 2);
       const runIds: string[] = [];
       for (let i = 1; i <= 3; i += 1) {
@@ -339,7 +325,11 @@ describe('apps/server Durable Orchestrator (RunStore, built-in flows, Watchdog, 
         );
       }
 
-      pool.parkSteer(runIds[0]!, 'prefer concise output');
+      bus.enqueueSteer({
+        runId: runIds[0]!,
+        threadId: 'thread_main',
+        instruction: 'prefer concise output',
+      });
       const drained = await pool.drainOnce(async (run, helpers) => {
         store.transitionRun(run.id, 'running');
         const steers = helpers.drainSteers();

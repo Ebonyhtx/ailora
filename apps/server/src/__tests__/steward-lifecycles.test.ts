@@ -23,7 +23,6 @@ import { ModelGateway } from '../llm/index.js';
 import { RunStore } from '../orchestrator/index.js';
 import {
   AttentionGate,
-  AttentionTriageEngine,
   HandoffStore,
   IdentityAndMarkdownProjector,
   MemorySteward,
@@ -105,7 +104,7 @@ function createHarness() {
   const steward = new MemorySteward(db, gateway);
   const projector = new IdentityAndMarkdownProjector(db, steward);
   projector.syncIdentityDocs();
-  const triage = new AttentionTriageEngine(db, { dataDir: dir });
+  const attentionGate = new AttentionGate(db, { dataDir: dir });
   const router = new MainTurnRouter(db, runStore, steward, gateway, wsHub, undefined, {
     dataDir: dir,
     projector,
@@ -119,7 +118,7 @@ function createHarness() {
     approvalGate: new ApprovalGate(db),
     steward,
     projector,
-    triage,
+    attentionGate,
     gateway,
     dataDir: dir,
   });
@@ -134,7 +133,7 @@ function createHarness() {
     gateway,
     steward,
     projector,
-    triage,
+    attentionGate,
     app,
     headers,
     cleanup() {

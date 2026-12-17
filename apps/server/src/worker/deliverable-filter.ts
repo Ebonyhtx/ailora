@@ -4,9 +4,10 @@
  * (never a user deliverable); nested files named `result.md` remain legitimate content.
  */
 export function isInternalDeliverablePath(relPath: string): boolean {
-  const normalized = relPath
-    .replace(/\\/g, '/')
-    .replace(/^\.?\//, '')
-    .replace(/^\/+/, '');
+  let normalized = relPath.trim().replace(/\\/g, '/');
+  while (normalized.startsWith('./') || normalized.startsWith('/')) {
+    normalized = normalized.startsWith('./') ? normalized.slice(2) : normalized.slice(1);
+  }
+  normalized = normalized.replace(/\/+/g, '/');
   return normalized.toLowerCase() === 'result.md';
 }

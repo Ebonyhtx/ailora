@@ -334,59 +334,6 @@ function buildLibraryItemBlock(db: DatabaseSync, row: LibraryBlockRow): ContentB
   };
 }
 
-function enqueueRouterSignal(
-  db: DatabaseSync,
-  params: {
-    readonly lane: 'urgent' | 'normal' | 'background';
-    readonly sourceLayer: 'chat' | 'router' | 'worker' | 'watch' | 'attention' | 'system';
-    readonly signalType: string;
-    readonly threadId: string;
-    readonly runId?: string | undefined;
-    readonly dedupKey?: string | undefined;
-    readonly payload: Record<string, unknown>;
-    readonly nowIso: string;
-  },
-): string {
-  const sigId = `sig_${randomUUID().slice(0, 12)}`;
-  withImmediateTx(db, () => {
-    if (params.dedupKey) {
-      const existing = db
-        .prepare(
-          `SELECT id FROM router_signals
-           WHERE dedup_key = ? AND status IN ('pending', 'processing')`,
-        )
-        .get(params.dedupKey) as { id: string } | undefined;
-      if (existing) {
-        db.prepare('UPDATE router_signals SET payload_json = ?, updated_at = ? WHERE id = ?').run(
-          JSON.stringify(params.payload),
-          params.nowIso,
-          existing.id,
-        );
-        return;
-      }
-    }
-    db.prepare(
-      `INSERT INTO router_signals (
-         id, lane, source_layer, signal_type, thread_id, run_id, dedup_key,
-         payload_json, status, attempts, available_at, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?)`,
-    ).run(
-      sigId,
-      params.lane,
-      params.sourceLayer,
-      params.signalType,
-      params.threadId,
-      params.runId ?? null,
-      params.dedupKey ?? null,
-      JSON.stringify(params.payload),
-      params.nowIso,
-      params.nowIso,
-      params.nowIso,
-    );
-  });
-  return sigId;
-}
-
 /**
  * Constructs the pure conversational, desk-state, and orchestration primitives for the
  * one Agent Core (`present_question`, `present_media`, `manage_watch`, `manage_commitment`,
@@ -1180,21 +1127,6 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               );
           });
 
-          enqueueRouterSignal(ctx.db, {
-            lane: 'normal',
-            sourceLayer: 'chat',
-            signalType: 'run.dispatch',
-            threadId: ctx.threadId,
-            runId: spawned.run.id,
-            dedupKey: `dispatch:${spawned.run.id}`,
-            payload: {
-              run_id: spawned.run.id,
-              task_kind: taskKind,
-              adapter: workerProfile,
-              title: runTitle,
-            },
-            nowIso,
-          });
           ctx.onProgress?.({
             threadId: ctx.threadId,
             runId: spawned.run.id,
@@ -1960,27 +1892,12 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           }
         }
 
-        const signalId = enqueueRouterSignal(ctx.db, {
-          lane: 'urgent',
-          sourceLayer: 'chat',
-          signalType: 'worker.cancel',
-          threadId: ctx.threadId,
-          runId: target.id,
-          payload: {
-            run_id: target.id,
-            action,
-            instruction: trimmedInstruction ?? '',
-          },
-          nowIso,
-        });
-
         withImmediateTx(ctx.db, () => {
           appendAuditLog(ctx.db, {
             actor: 'user',
             plane: 'interaction',
             action: `worker.${action}`,
             targetRef: target!.id,
-            metadata: { signal_id: signalId },
             timestamp: nowIso,
           });
         });
@@ -1995,7 +1912,6 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         return {
           ok: true,
           run_id: target.id,
-          signal_id: signalId,
           action,
           title: target.title,
         };

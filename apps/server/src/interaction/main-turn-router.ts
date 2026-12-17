@@ -15,7 +15,7 @@ import {
 import { appendEventLog, withImmediateTx } from '../db/index.js';
 import { type ModelGateway } from '../llm/index.js';
 import { projectModelText, requestMentionsReplacementChar } from '../llm/projection.js';
-import { type RunRow, type RunStore } from '../orchestrator/index.js';
+import { enqueueSteer, type RunRow, type RunStore } from '../orchestrator/index.js';
 import {
   ThreadCompactor,
   loadCharacterState,
@@ -167,10 +167,20 @@ function reconcileStreamedReplyDelta(emittedRaw: string, validatedReplyRaw: stri
   if (!validated || validated === emitted) return '';
   if (validated.startsWith(emitted)) return validated.slice(emitted.length);
   const maxOverlap = Math.min(emitted.length, validated.length);
-  for (let length = maxOverlap; length > 0; length -= 1) {
+  // Require a real overlap (>=2 chars, or a whitespace/punctuation boundary) so a single
+  // unrelated shared character cannot splice two different sentences together. A strict
+  // suffix (validated already contained in emitted) yields '' — no retraction is allowed.
+  for (let length = maxOverlap; length >= 2; length -= 1) {
     if (emitted.endsWith(validated.slice(0, length))) {
       return validated.slice(length);
     }
+  }
+  if (
+    maxOverlap >= 1 &&
+    /[\s，。,.!?;:！？；：、…]/.test(emitted.slice(-1)) &&
+    emitted.endsWith(validated.slice(0, 1))
+  ) {
+    return validated.slice(1);
   }
   return `\n\n${validatedReplyRaw}`;
 }
@@ -701,24 +711,11 @@ export class MainTurnRouter {
     if (input.deliveryIntent === 'steer') {
       const activeRun = activeRuns[0];
       if (activeRun && cleanText) {
-        const steerIso = nextCausalIso(userCreatedAt);
-        withImmediateTx(this.db, () => {
-          this.db
-            .prepare(
-              `INSERT INTO router_signals (
-                 id, lane, source_layer, signal_type, thread_id, run_id, dedup_key,
-                 payload_json, status, attempts, available_at, created_at, updated_at
-               ) VALUES (?, 'urgent', 'chat', 'worker.steer', ?, ?, NULL, ?, 'pending', 0, ?, ?, ?)`,
-            )
-            .run(
-              `sig_${randomUUID().slice(0, 12)}`,
-              input.threadId,
-              activeRun.id,
-              JSON.stringify({ run_id: activeRun.id, action: 'steer', instruction: cleanText }),
-              steerIso,
-              steerIso,
-              steerIso,
-            );
+        enqueueSteer(this.db, {
+          runId: activeRun.id,
+          threadId: input.threadId,
+          instruction: cleanText,
+          nowIso: nextCausalIso(userCreatedAt),
         });
       }
     }

@@ -4459,12 +4459,14 @@ export function createBuiltinWorkerTools(
           const chosenFinishTitles = new Map<string, string>();
           for (const relPath of deliverable_paths) {
             const normRequested = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
-            if (isInternalDeliverablePath(normRequested)) continue;
+            if (isInternalDeliverablePath(relPath) || isInternalDeliverablePath(normRequested))
+              continue;
             if (publishedBoardPaths.has(relPath) || publishedBoardPaths.has(normRequested))
               continue;
             const resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, relPath);
             if (!existsSync(resolved.absPath) || !statSync(resolved.absPath).isFile()) continue;
             const normRel = resolved.relPosix.replace(/^\//, '');
+            if (isInternalDeliverablePath(normRel)) continue;
             if (
               state.deliverables.some(
                 (d) => Boolean(d.libraryItemId) && (d.path === relPath || d.path === normRel),

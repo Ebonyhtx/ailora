@@ -4,18 +4,21 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import { runCompatCutover } from '../interaction/compat-cutover-migration.js';
-import { RunStore } from '../orchestrator/index.js';
+import {
+  RunStore,
+  enforceWatchdogFindings,
+  inspectActiveRunsReadOnly,
+} from '../orchestrator/index.js';
 import { WatchObserver, projectRunFootprint, runDeterministicAcceptance } from '../watch/index.js';
 
 describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations)', () => {
-  it('detects liveness stall, loop streak, 80%/100% cost budget, reopen circuit breaker, and deduplicates findings without mutating runs or messages', async () => {
+  it('records read-only liveness/cost findings with zero router signals while watchdog enforces loop/reopen', async () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
       runMigrations(db);
       const store = new RunStore(db);
       const observer = new WatchObserver(db, {
         stallThresholdMs: 60_000,
-        maxConsecutiveDuplicateSteps: 3,
         maxReopens: 3,
       });
 
@@ -34,7 +37,7 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
           constraints: {
             max_rounds: 6,
             max_cost_usd: 1.0,
-            timeout_ms: 120_000,
+            timeout_ms: 600_000,
             durability: 'async',
           },
           input_refs: [],
@@ -87,17 +90,23 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
       ).cnt;
       const runBefore = store.requireRun(run.id);
 
-      // Run inspectAll 2 minutes later (triggers liveness + progress loop + cost 80% + circuit breaker)
+      // WATCH records only read-only liveness/cost observations; loop/reopen belong to Watchdog.
       const firstFindings = observer.inspectAll(Date.parse('2026-12-12T10:02:30.000Z'));
       const concerns = new Set(firstFindings.map((f) => f.concern));
       expect(concerns.has('liveness')).toBe(true);
-      expect(concerns.has('progress')).toBe(true);
       expect(concerns.has('cost')).toBe(true);
-      expect(concerns.has('acceptance')).toBe(true);
+      expect(concerns.has('progress')).toBe(false);
+      expect(concerns.has('acceptance')).toBe(false);
 
       // Second pass at same moment deduplicates cleanly
       const secondFindings = observer.inspectAll(Date.parse('2026-12-12T10:02:30.000Z'));
       expect(secondFindings).toHaveLength(0);
+
+      // Watchdog detects loop and reopen limit, then enforcement escalates the run.
+      const loopFindings = inspectActiveRunsReadOnly(db, Date.parse('2026-12-12T10:02:30.000Z'));
+      const loopReasons = loopFindings.filter((f) => f.runId === run.id).map((f) => f.reason);
+      expect(loopReasons).toContain('loop_detected');
+      expect(loopReasons).toContain('reopen_limit_exceeded');
 
       // Increase cost past 100% -> emits critical cost finding
       withImmediateTx(db, () => {
@@ -124,16 +133,13 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
       expect(runAfter.status).toBe(runBefore.status);
       expect(runAfter.updated_at).toBe(runBefore.updated_at);
 
-      // Advisory signals written to router_signals
-      const signals = db
-        .prepare('SELECT lane, signal_type FROM router_signals WHERE run_id = ?')
-        .all(run.id) as Array<{ lane: string; signal_type: string }>;
-      expect(
-        signals.some((s) => s.signal_type === 'watch.loop_detected' && s.lane === 'urgent'),
-      ).toBe(true);
-      expect(
-        signals.some((s) => s.signal_type === 'watch.cost_exceeded' && s.lane === 'urgent'),
-      ).toBe(true);
+      // Dead watch.* router signals are no longer written; enforcement lives in the Watchdog.
+      const routerSignals = db
+        .prepare('SELECT COUNT(*) AS cnt FROM router_signals WHERE run_id = ?')
+        .get(run.id) as { cnt: number };
+      expect(routerSignals.cnt).toBe(0);
+      expect(enforceWatchdogFindings(store, loopFindings)).toBe(1);
+      expect(store.requireRun(run.id).status).toBe('escalated');
 
       // inspectAcceptance rejects when circuit breaker is open, passes on clean completed run
       const blockedAcc = await observer.inspectAcceptance(run.id, 'tr-acc-1');

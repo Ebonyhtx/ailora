@@ -35,7 +35,7 @@ import {
   type RunControlFn,
 } from '../interaction/tools.js';
 import {
-  AttentionTriageEngine,
+  AttentionGate,
   IdentityAndMarkdownProjector,
   MemorySteward,
   evaluateMainPreferenceGate,
@@ -119,7 +119,7 @@ function createTestServer(options: { readonly runControl?: RunControlFn | undefi
   const runStore = new RunStore(db);
   const steward = new MemorySteward(db, gateway);
   const projector = new IdentityAndMarkdownProjector(db, steward);
-  const triage = new AttentionTriageEngine(db);
+  const attentionGate = new AttentionGate(db);
   projector.syncIdentityDocs();
 
   const auth = new AuthAndPairingService(db);
@@ -142,7 +142,7 @@ function createTestServer(options: { readonly runControl?: RunControlFn | undefi
     approvalGate,
     steward,
     projector,
-    triage,
+    attentionGate,
     gateway,
     dataDir: dir,
     ...(options.runControl ? { runControl: options.runControl } : {}),
@@ -4688,7 +4688,7 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       expect(handoffDetail.events?.some((e) => e.kind === 'event')).toBe(true);
       expect(handoffDetail.activity.every((a) => a.kind !== 'event')).toBe(true);
 
-      const gate = new AttentionTriageEngine(ctx.db);
+      const gate = new AttentionGate(ctx.db);
       const attention = gate.evaluateAndEnqueue({
         kind: 'run_alert',
         refId: run.run.id,
@@ -4725,11 +4725,11 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
     try {
       const creds = ctx.auth.issueDeviceCredentials({ name: 'Attention Audit', platform: 'web' });
       const headers = { authorization: `Bearer ${creds.deviceToken}` };
-      const triage = new AttentionTriageEngine(ctx.db);
+      const attentionGate = new AttentionGate(ctx.db);
       const surfaces: string[] = [];
       for (let i = 0; i < 4; i += 1) {
         surfaces.push(
-          triage.evaluateAndEnqueue({
+          attentionGate.evaluateAndEnqueue({
             kind: 'run_alert',
             refId: `audit_run_${i}`,
             title: `进展 ${i}`,
@@ -4775,7 +4775,7 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       });
       ctx.runStore.transitionRun(run.run.id, 'running', { reason: 'test' });
       ctx.runStore.transitionRun(run.run.id, 'completed', { reason: 'test' });
-      triage.evaluateAndEnqueue({
+      attentionGate.evaluateAndEnqueue({
         kind: 'run_alert',
         refId: run.run.id,
         title: '已交付任务',
@@ -4795,7 +4795,7 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       // Card-backed attention rows stay out of capsule/digest duplication and resolve when
       // the linked request card is answered.
       const cardTitle = '请选一个整理方向';
-      const cardAttention = triage.evaluateAndEnqueue({
+      const cardAttention = attentionGate.evaluateAndEnqueue({
         kind: 'run_alert',
         refId: run.run.id,
         title: cardTitle,
@@ -4805,7 +4805,7 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         dedupeKey: `worker_card:${run.run.id}:${cardTitle}`,
         nowIso: '2026-12-14T10:05:00.000Z',
       });
-      expect(triage.getCapsuleItems().some((i) => i.id === cardAttention.id)).toBe(true);
+      expect(attentionGate.getCapsuleItems().some((i) => i.id === cardAttention.id)).toBe(true);
       const capsuleFiltered = (await (
         await ctx.app.request('/api/attention/capsule', { headers })
       ).json()) as { capsule_items?: Array<{ id: string }> };
@@ -4855,7 +4855,7 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       ).toBeTruthy();
 
       // Expiry sweep resolves stale attention rows (production maintenance calls this).
-      const expiring = triage.evaluateAndEnqueue({
+      const expiring = attentionGate.evaluateAndEnqueue({
         kind: 'digest',
         refId: 'expire_target',
         title: '过期提醒',
@@ -4865,7 +4865,7 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         expiresAt: '2026-12-14T10:06:00.000Z',
         nowIso: '2026-12-14T10:05:00.000Z',
       });
-      expect(triage.expireStale('2026-12-14T10:07:00.000Z')).toBeGreaterThanOrEqual(1);
+      expect(attentionGate.expireStale('2026-12-14T10:07:00.000Z')).toBeGreaterThanOrEqual(1);
       expect(
         (
           ctx.db
@@ -4875,7 +4875,7 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       ).toBeTruthy();
 
       // Production maintenance helper (what the 10s interval calls) expires stale attention.
-      const staleForMaintenance = triage.evaluateAndEnqueue({
+      const staleForMaintenance = attentionGate.evaluateAndEnqueue({
         kind: 'digest',
         refId: 'expire_maint_target',
         title: '维护周期过期提醒',
@@ -4887,7 +4887,7 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       });
       const maintenance = runAttentionMaintenance({
         approvalGate: new ApprovalGate(ctx.db),
-        triage,
+        attentionGate,
         nowIso: '2026-12-14T10:07:00.000Z',
       });
       expect(maintenance.expiredAttention).toBeGreaterThanOrEqual(1);
@@ -5621,6 +5621,7 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       ).toBe(false);
       expect(containsInternalFailureLeak('browser verification unavailable')).toBe(false);
       expect(containsInternalFailureLeak('Browser unavailable')).toBe(false);
+      expect(containsInternalFailureLeak('You can use read-only mode here.')).toBe(false);
       expect(containsInternalFailureLeak('I will write a short report for you.')).toBe(false);
       expect(containsInternalFailureLeak('先调用 shell 再 write 文件')).toBe(true);
       expect(containsInternalFailureLeak('使用 browser 打开页面')).toBe(true);

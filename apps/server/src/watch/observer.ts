@@ -10,7 +10,6 @@ import {
   type BrowserSessionPort,
 } from '@ailora/protocol';
 import { withImmediateTx } from '../db/index.js';
-import { projectModelText } from '../llm/index.js';
 import {
   runDeterministicAcceptance,
   type AcceptanceCheckTarget,
@@ -58,7 +57,6 @@ export interface AcceptanceInspectionResult {
 
 export interface WatchObserverOptions {
   readonly stallThresholdMs?: number | undefined;
-  readonly maxConsecutiveDuplicateSteps?: number | undefined;
   readonly maxReopens?: number | undefined;
   readonly dataDir?: string | undefined;
   readonly browserPort?: Pick<BrowserSessionPort, 'verifyHtml'> | undefined;
@@ -111,13 +109,13 @@ function inferCanonicalKind(input: {
 
 /**
  * Strictly READ-ONLY WATCH Observer (`apps/server/src/watch/`):
- * - `inspectAll` observes active runs/steps/cost/reopens and records advisory findings.
+ * - `inspectAll` records advisory liveness/cost observations for Footprint display; active-run
+ *   loop/reopen/cost enforcement belongs to `orchestrator/watchdog.ts`.
  * - `inspectAcceptance` is the ADR-0042 closed deterministic acceptance check gate:
  *   fact-only, no LLM calls, no artifact/run mutations, only reports structured evidence.
  */
 export class WatchObserver {
   private readonly stallThresholdMs: number;
-  private readonly maxConsecutiveDuplicateSteps: number;
   private readonly maxReopens: number;
   private readonly dataDir?: string | undefined;
   private readonly browserPort?: Pick<BrowserSessionPort, 'verifyHtml'> | undefined;
@@ -128,7 +126,6 @@ export class WatchObserver {
     options: WatchObserverOptions = {},
   ) {
     this.stallThresholdMs = options.stallThresholdMs ?? WORKER_STALL_TIMEOUT_MS;
-    this.maxConsecutiveDuplicateSteps = options.maxConsecutiveDuplicateSteps ?? 3;
     this.maxReopens = options.maxReopens ?? 3;
     this.dataDir = options.dataDir;
     this.browserPort = options.browserPort;
@@ -143,21 +140,11 @@ export class WatchObserver {
     const costStmt = this.db.prepare(
       'SELECT total_cost_usd, total_input_tokens, total_output_tokens FROM v_run_cost WHERE run_id = ?',
     );
-    const stepsStmt = this.db.prepare(
-      `SELECT name, capability, status, error_code
-       FROM run_steps
-       WHERE run_id = ?
-       ORDER BY step_index DESC LIMIT 8`,
-    );
-    const reopenCountStmt = this.db.prepare(
-      `SELECT COUNT(*) AS cnt FROM run_checkpoints
-       WHERE run_id = ? AND next_step = 'reopen'`,
-    );
 
     const emitted: WatchFindingRow[] = [];
 
     for (const run of activeRuns) {
-      // 1. Liveness check (stalled running task)
+      // Liveness observation (stalled running task); enforcement stays in orchestrator Watchdog.
       if (run.status === 'running') {
         const lastActivityMs = Date.parse(run.last_step_at ?? run.updated_at);
         if (Number.isFinite(lastActivityMs) && nowMs - lastActivityMs > this.stallThresholdMs) {
@@ -169,49 +156,12 @@ export class WatchObserver {
             fingerprint: `stalled:${run.step_count}`,
             summary: `Run "${run.title}" stalled with no step progress for ${Math.round((nowMs - lastActivityMs) / 1000)}s.`,
             details: { stall_ms: nowMs - lastActivityMs, step_count: run.step_count },
-            signalLane: 'normal',
-            signalType: 'watch.stalled',
           });
           if (finding) emitted.push(finding);
         }
       }
 
-      // 2. Progress & loop detection (>= 3 identical consecutive tool/step signatures)
-      const recentSteps = stepsStmt.all(run.run_id) as Array<{
-        name: string;
-        capability: string;
-        status: string;
-        error_code: string | null;
-      }>;
-      if (recentSteps.length >= this.maxConsecutiveDuplicateSteps) {
-        const sigs = recentSteps.map((s) =>
-          s.error_code ? `hash:${s.error_code}` : `${s.capability}:${projectModelText(s.name)}`,
-        );
-        const lead = sigs[0]!;
-        const safeRunTitle = projectModelText(run.title);
-        const safeLead = projectModelText(lead);
-        let streak = 1;
-        for (let i = 1; i < sigs.length; i += 1) {
-          if (sigs[i] === lead) streak += 1;
-          else break;
-        }
-        if (streak >= this.maxConsecutiveDuplicateSteps) {
-          const finding = this.recordFindingOnce({
-            runId: run.run_id,
-            threadId: run.thread_id,
-            concern: 'progress',
-            severity: 'critical',
-            fingerprint: `loop:${lead}`,
-            summary: `Detected loop in "${safeRunTitle}": step "${safeLead}" repeated ${streak} consecutive times.`,
-            details: { repeated_signature: lead, consecutive_count: streak },
-            signalLane: 'urgent',
-            signalType: 'watch.loop_detected',
-          });
-          if (finding) emitted.push(finding);
-        }
-      }
-
-      // 3. Cost gate (80% soft warn, 100% hard critical)
+      // Cost observation (80% soft warn, 100% critical); Watchdog enforces the hard cap.
       const costRow = costStmt.get(run.run_id) as
         | { total_cost_usd: number; total_input_tokens: number; total_output_tokens: number }
         | undefined;
@@ -225,8 +175,6 @@ export class WatchObserver {
           fingerprint: 'cost:100pct',
           summary: `Cost budget exceeded ($${spent.toFixed(4)} / $${run.max_cost_usd.toFixed(4)}).`,
           details: { spent_usd: spent, max_cost_usd: run.max_cost_usd },
-          signalLane: 'urgent',
-          signalType: 'watch.cost_exceeded',
         });
         if (finding) emitted.push(finding);
       } else if (run.max_cost_usd > 0 && spent >= run.max_cost_usd * 0.8) {
@@ -238,25 +186,6 @@ export class WatchObserver {
           fingerprint: 'cost:80pct',
           summary: `Cost budget reached 80% ($${spent.toFixed(4)} / $${run.max_cost_usd.toFixed(4)}).`,
           details: { spent_usd: spent, max_cost_usd: run.max_cost_usd },
-          signalLane: 'normal',
-          signalType: 'watch.cost_warning',
-        });
-        if (finding) emitted.push(finding);
-      }
-
-      // 4. Reopen circuit breaker check
-      const reopens = (reopenCountStmt.get(run.run_id) as { cnt: number }).cnt;
-      if (reopens >= this.maxReopens) {
-        const finding = this.recordFindingOnce({
-          runId: run.run_id,
-          threadId: run.thread_id,
-          concern: 'acceptance',
-          severity: 'critical',
-          fingerprint: `circuit_open:${reopens}`,
-          summary: `Run "${run.title}" tripped max_reopens=${this.maxReopens} circuit breaker.`,
-          details: { reopens, max_reopens: this.maxReopens },
-          signalLane: 'urgent',
-          signalType: 'watch.circuit_open',
         });
         if (finding) emitted.push(finding);
       }
@@ -312,8 +241,6 @@ export class WatchObserver {
         fingerprint: `circuit_open:${reopens}`,
         summary: `Circuit breaker open after ${reopens} reopens.`,
         details: { reopens },
-        signalLane: 'urgent',
-        signalType: 'watch.circuit_open',
       });
       return {
         passed: false,
@@ -598,8 +525,6 @@ export class WatchObserver {
           ? 'check_only route is missing structured check criteria.'
           : 'check_only route has malformed structured check criteria.',
         details: { acceptance_evidence: evidence },
-        signalLane: 'normal',
-        signalType: 'watch.acceptance_failed',
       });
       return {
         passed: false,
@@ -681,8 +606,6 @@ export class WatchObserver {
           failure_class: finalOutcome.failure_class ?? null,
           acceptance_evidence: finalOutcome.acceptance_evidence,
         },
-        signalLane: 'normal',
-        signalType: 'watch.acceptance_failed',
       });
     }
 
@@ -703,13 +626,9 @@ export class WatchObserver {
     readonly fingerprint: string;
     readonly summary: string;
     readonly details: Record<string, unknown>;
-    readonly signalLane: 'urgent' | 'normal' | 'background';
-    readonly signalType: string;
   }): WatchFindingRow | null {
     const nowIso = new Date().toISOString();
     const id = `wf_${randomUUID().slice(0, 12)}`;
-    const sigId = `sig_${randomUUID().slice(0, 12)}`;
-    const dedupKey = `watch:${params.runId}:${params.concern}:${params.fingerprint}`;
 
     return withImmediateTx(this.db, () => {
       const existing = this.db
@@ -741,40 +660,7 @@ export class WatchObserver {
           nowIso,
         );
 
-      // Emit deduplicated advisory signal into router_signals (never touches messages or runs)
-      const activeSig = this.db
-        .prepare(
-          `SELECT id FROM router_signals WHERE dedup_key = ? AND status IN ('pending', 'processing')`,
-        )
-        .get(dedupKey) as { id: string } | undefined;
-      if (!activeSig) {
-        this.db
-          .prepare(
-            `INSERT INTO router_signals (
-               id, lane, source_layer, signal_type, thread_id, run_id, dedup_key,
-               payload_json, status, attempts, available_at, created_at, updated_at
-             ) VALUES (?, ?, 'watch', ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?)`,
-          )
-          .run(
-            sigId,
-            params.signalLane,
-            params.signalType,
-            params.threadId,
-            params.runId,
-            dedupKey,
-            JSON.stringify({
-              finding_id: id,
-              concern: params.concern,
-              severity: params.severity,
-              summary: params.summary,
-              ...params.details,
-            }),
-            nowIso,
-            nowIso,
-            nowIso,
-          );
-      }
-
+      // WATCH records findings only; dead `watch.*` router_signals are no longer written.
       return this.db
         .prepare('SELECT * FROM watch_findings WHERE id = ?')
         .get(id) as unknown as WatchFindingRow | null;

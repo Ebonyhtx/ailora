@@ -47,6 +47,7 @@ describe('apps/server SQLite DB & migrations', () => {
         '0029',
         '0030',
         '0031',
+        '0032',
       ]);
 
       const second = runMigrations(db);
@@ -56,7 +57,7 @@ describe('apps/server SQLite DB & migrations', () => {
         key: string;
         value: string;
       }>;
-      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0031');
+      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0032');
       const seededState = db
         .prepare('SELECT interruption_budget_daily FROM user_state WHERE id = 1')
         .get() as { interruption_budget_daily: number };
@@ -751,6 +752,67 @@ describe('apps/server SQLite DB & migrations', () => {
           }
         ).goal_id,
       ).toBeNull();
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('drops the empty run_steers table and closes dead non-steer signals in migration 0032', () => {
+    const sourceDir = join(process.cwd(), 'src/db/migrations');
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-mig-0032-'));
+    const partialDir = join(dir, 'migrations');
+    mkdirSync(partialDir, { recursive: true });
+    for (const name of readdirSync(sourceDir).filter((n) => /^\d{4}_.+\.sql$/.test(n))) {
+      if (name.startsWith('0032_')) continue;
+      writeFileSync(join(partialDir, name), readFileSync(join(sourceDir, name), 'utf8'), 'utf8');
+    }
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db, partialDir);
+      const now = '2026-12-18T00:00:00.000Z';
+      db.prepare(
+        `INSERT INTO runs (
+           id, thread_id, idempotency_key, trace_id, title, mode, status, created_at, updated_at
+         ) VALUES ('run_mig32', 'thread_main', 'k_mig32', 'tr_mig32', '迁移测试', 'react', 'running', ?, ?)`,
+      ).run(now, now);
+      const insertSignal = db.prepare(
+        `INSERT INTO router_signals (
+           id, lane, source_layer, signal_type, thread_id, run_id, dedup_key,
+           payload_json, status, attempts, available_at, created_at, updated_at
+         ) VALUES (?, 'urgent', 'chat', ?, 'thread_main', 'run_mig32', NULL, '{}', ?, 0, ?, ?, ?)`,
+      );
+      insertSignal.run('sig_dead_watch', 'watch.stalled', 'pending', now, now, now);
+      insertSignal.run('sig_dead_dispatch', 'run.dispatch', 'pending', now, now, now);
+      insertSignal.run('sig_live_steer', 'worker.steer', 'pending', now, now, now);
+      db.prepare(
+        `INSERT INTO run_steers (
+           id, run_id, thread_id, instruction, status, idempotency_key, created_at, updated_at
+         ) VALUES ('steer_mig32', 'run_mig32', 'thread_main', '旧的空壳引导', 'pending', 'k_steer32', ?, ?)`,
+      ).run(now, now);
+
+      const applied = runMigrations(db, sourceDir);
+      expect(applied.map((m) => m.version)).toContain('0032');
+      expect(
+        db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'run_steers'")
+          .get(),
+      ).toBeUndefined();
+      const rows = db
+        .prepare('SELECT id, status, processed_at FROM router_signals ORDER BY id')
+        .all() as Array<{ id: string; status: string; processed_at: string | null }>;
+      expect(rows.find((row) => row.id === 'sig_dead_watch')).toMatchObject({
+        status: 'done',
+      });
+      expect(rows.find((row) => row.id === 'sig_dead_watch')?.processed_at).toBeTruthy();
+      expect(rows.find((row) => row.id === 'sig_dead_dispatch')).toMatchObject({
+        status: 'done',
+      });
+      expect(rows.find((row) => row.id === 'sig_live_steer')).toEqual({
+        id: 'sig_live_steer',
+        status: 'pending',
+        processed_at: null,
+      });
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });

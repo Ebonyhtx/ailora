@@ -36,7 +36,7 @@ import {
 } from '../orchestrator/index.js';
 import { verifyInteractiveAppHtml } from '../worker/index.js';
 import {
-  AttentionTriageEngine,
+  AttentionGate,
   IdentityAndMarkdownProjector,
   MemorySteward,
   applyCustomAvatarPack,
@@ -352,7 +352,7 @@ function setupLiveHarness(options: { unlockVaultInitially?: boolean } = {}) {
     approvalGate: new ApprovalGate(db),
     steward,
     projector: new IdentityAndMarkdownProjector(db, steward),
-    triage: new AttentionTriageEngine(db),
+    attentionGate: new AttentionGate(db),
     dataDir: dir,
     gateway,
   });

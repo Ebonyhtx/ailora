@@ -15,7 +15,7 @@ import { AiloraError } from '@ailora/protocol';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import { ModelGateway } from '../llm/index.js';
 import {
-  AttentionTriageEngine,
+  AttentionGate,
   IdentityAndMarkdownProjector,
   MemorySteward,
   ThreadCompactor,
@@ -246,11 +246,11 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
     }
   });
 
-  it('routes AttentionTriageEngine items by Focus Mode and enforces daily interruption budget', () => {
+  it('routes AttentionGate items by Focus Mode and enforces daily interruption budget', () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
       runMigrations(db);
-      const triage = new AttentionTriageEngine(db);
+      const triage = new AttentionGate(db);
 
       // Deep Focus suppresses medium-urgency digest updates out of capsule
       withImmediateTx(db, () => {
@@ -700,7 +700,7 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
         ).run();
       });
 
-      const triage = new AttentionTriageEngine(db);
+      const triage = new AttentionGate(db);
       // 15:30 UTC == 23:30 Asia/Shanghai (inside 23:00-07:30 quiet hours) -> NO_REPLY archive
       const quietSuppressed = triage.evaluateAndEnqueue({
         kind: 'run_alert',

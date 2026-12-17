@@ -13,11 +13,7 @@ import {
 } from '../interaction/index.js';
 import { ModelGateway } from '../llm/index.js';
 import { RunStore } from '../orchestrator/index.js';
-import {
-  AttentionTriageEngine,
-  IdentityAndMarkdownProjector,
-  MemorySteward,
-} from '../steward/index.js';
+import { AttentionGate, IdentityAndMarkdownProjector, MemorySteward } from '../steward/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 
 function createStaticServedApp() {
@@ -78,7 +74,7 @@ function createStaticServedApp() {
     approvalGate: new ApprovalGate(db),
     steward,
     projector: new IdentityAndMarkdownProjector(db, steward),
-    triage: new AttentionTriageEngine(db),
+    attentionGate: new AttentionGate(db),
     gateway,
     staticDir,
   });

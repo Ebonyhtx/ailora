@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Hono } from 'hono';
 import {
@@ -17,7 +16,12 @@ import {
   type HumanCheckpointRow,
 } from '../approval/index.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
-import { parseRunRecoveryState, type RunRow, type RunStore } from '../orchestrator/index.js';
+import {
+  enqueueSteer,
+  parseRunRecoveryState,
+  type RunRow,
+  type RunStore,
+} from '../orchestrator/index.js';
 import type { HonoEnv } from './app.js';
 import type { ThreadProgressCoordinator } from './progress.js';
 
@@ -235,28 +239,14 @@ export function decideHumanCheckpoint(
         const instruction = `用户对检查点「${checkpoint.title}」提出了修改意见：${
           comment || '请按更高质量调整'
         }`.slice(0, 2000);
-        deps.db
-          .prepare(
-            `INSERT INTO router_signals (
-               id, lane, source_layer, signal_type, thread_id, run_id, dedup_key,
-               payload_json, status, attempts, available_at, created_at, updated_at
-             ) VALUES (?, 'urgent', 'chat', 'worker.steer', ?, ?, NULL, ?, 'pending', 0, ?, ?, ?)`,
-          )
-          .run(
-            `sig_${randomUUID().slice(0, 12)}`,
-            run.thread_id,
-            run.id,
-            JSON.stringify({
-              run_id: run.id,
-              action: 'steer',
-              instruction,
-              via: 'checkpoint_changes_requested',
-              checkpoint_id: checkpoint.id,
-            }),
-            nowIso,
-            nowIso,
-            nowIso,
-          );
+        enqueueSteer(deps.db, {
+          runId: run.id,
+          threadId: run.thread_id,
+          instruction,
+          via: 'checkpoint_changes_requested',
+          checkpointId: checkpoint.id,
+          nowIso,
+        });
       }
       appendEventLog(deps.db, {
         eventType: 'checkpoint.decided',

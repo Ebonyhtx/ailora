@@ -35,11 +35,7 @@ import {
   RunStore,
   isPrivateOrLocalUrl,
 } from '../orchestrator/index.js';
-import {
-  AttentionTriageEngine,
-  IdentityAndMarkdownProjector,
-  MemorySteward,
-} from '../steward/index.js';
+import { AttentionGate, IdentityAndMarkdownProjector, MemorySteward } from '../steward/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 import {
   discoverSkillCatalog,
@@ -241,7 +237,7 @@ function createHarness() {
   const steward = new MemorySteward(db, gateway);
   const projector = new IdentityAndMarkdownProjector(db, steward);
   projector.syncIdentityDocs();
-  const triage = new AttentionTriageEngine(db, { dataDir: dir });
+  const attentionGate = new AttentionGate(db, { dataDir: dir });
   const router = new MainTurnRouter(db, runStore, steward, gateway, wsHub, undefined, {
     dataDir: dir,
     projector,
@@ -256,7 +252,7 @@ function createHarness() {
     approvalGate,
     steward,
     projector,
-    triage,
+    attentionGate,
     gateway,
     dataDir: dir,
     browserSessionManager: sessionManager,

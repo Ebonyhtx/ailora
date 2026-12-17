@@ -373,6 +373,22 @@ function collectArtifacts(params: {
   };
 
   for (const row of libRows) {
+    try {
+      const tags = JSON.parse(row.tags_json) as unknown;
+      if (
+        Array.isArray(tags) &&
+        tags.some(
+          (tag) =>
+            typeof tag === 'string' &&
+            tag.startsWith('worker_source_path:') &&
+            isInternalDeliverablePath(tag.slice('worker_source_path:'.length)),
+        )
+      ) {
+        continue;
+      }
+    } catch {
+      // malformed legacy tags never affect artifact collection
+    }
     const kind =
       params.routeKind ??
       inferCanonicalKind({

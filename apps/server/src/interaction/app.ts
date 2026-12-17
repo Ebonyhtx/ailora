@@ -122,7 +122,7 @@ import {
   updateCharacterState,
   listStewardJobs,
   withStewardJob,
-  type AttentionTriageEngine,
+  type AttentionGate,
   type IdentityAndMarkdownProjector,
   type IdentityDocKey,
   type MemorySteward,
@@ -866,7 +866,7 @@ export interface CreateInteractionAppDeps {
   readonly approvalGate: ApprovalGate;
   readonly steward: MemorySteward;
   readonly projector: IdentityAndMarkdownProjector;
-  readonly triage: AttentionTriageEngine;
+  readonly attentionGate: AttentionGate;
   readonly gateway: ModelGateway;
   readonly logger?: Logger | undefined;
   readonly secureCookies?: boolean | undefined;
@@ -1519,7 +1519,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
     // Rows tied to a request card/reminder are already rendered in the 请示 ledger; keep a
     // single surface instead of duplicating them as non-interactive capsule/digest bullets.
-    const withoutCardBacked = (items: ReturnType<typeof deps.triage.getCapsuleItems>) =>
+    const withoutCardBacked = (items: ReturnType<typeof deps.attentionGate.getCapsuleItems>) =>
       items.filter(
         (item) =>
           !(
@@ -1530,8 +1530,8 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       );
     return c.json({
       user_state: state ? { ...state, interruption_budget_daily: effectiveDailyLimit } : state,
-      capsule_items: withoutCardBacked(deps.triage.getCapsuleItems()),
-      digest_items: withoutCardBacked(deps.triage.getDigestItems()),
+      capsule_items: withoutCardBacked(deps.attentionGate.getCapsuleItems()),
+      digest_items: withoutCardBacked(deps.attentionGate.getDigestItems()),
       look_candidates: getLatestLookCandidates(deps.db),
       pending_approvals: pendingApprovals,
       unreviewed_sparks_count: sparksCount.cnt,
@@ -1539,7 +1539,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   });
 
   app.get('/api/attention/digest', (c) => {
-    const items = deps.triage
+    const items = deps.attentionGate
       .getDigestItems()
       .filter(
         (item) =>
@@ -3635,6 +3635,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
          FROM watch_findings WHERE run_id = ? ORDER BY created_at DESC LIMIT 20`,
       )
       .all(run.id);
+    // Legacy read-only rows: WATCH stopped writing `watch.*` router signals (ADR-0059).
     const watchSignals = deps.db
       .prepare(
         `SELECT id, signal_type, status, created_at FROM router_signals
@@ -5580,7 +5581,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       c,
       z.object({ feedback: z.enum(['accepted', 'ignored', 'snoozed']) }).strict(),
     );
-    const updated = deps.triage.recordFeedback(c.req.param('id'), body.feedback);
+    const updated = deps.attentionGate.recordFeedback(c.req.param('id'), body.feedback);
     return c.json(updated);
   });
 
@@ -6277,7 +6278,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         () =>
           createTrashExpiryReminders({
             db: deps.db,
-            gate: deps.triage.attentionGate,
+            gate: deps.attentionGate,
             threadId: 'thread_main',
           }),
       );
@@ -7649,7 +7650,6 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         DELETE FROM watch_findings;
         DELETE FROM memory_dream_runs;
         DELETE FROM run_plan_steps;
-        DELETE FROM run_steers;
         DELETE FROM run_checkpoints;
         DELETE FROM run_context;
         DELETE FROM run_incidents;

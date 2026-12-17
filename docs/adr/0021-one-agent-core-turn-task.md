@@ -3,7 +3,7 @@
 - **Status**: Accepted (Waves 1–5 shipped 2026-12-14)
 - **Date**: 2026-12-14
 - **Domain**: Interaction / Orchestrator / Worker / Protocol
-- **Amends**: ADR-0017 (interaction/router/worker relationship). Shipped behavior remains authoritative; Waves 1–4 landed 2026-12-14: Wave 1 (One Agent Core, `delegate_worker`, validator, inline memory), Wave 2 (`run_plan_steps`/worker identity, WATCH projection, `delivery_group`, plan Footprint, `请示` detail, desktop hover actions), Wave 3 (unified sandbox image, tool transcript, acceptance gate, structured code ops) and Wave 4 (Attention Gate, `run_handoffs`, memory v2 four-file identity, steward lifecycles, Day-0 reset). Steering inbox `run_steers` remains scaffolded while `router_signals` carries active steering.
+- **Amends**: ADR-0017 (interaction/router/worker relationship). Shipped behavior remains authoritative; Waves 1–4 landed 2026-12-14: Wave 1 (One Agent Core, `delegate_worker`, validator, inline memory), Wave 2 (`run_plan_steps`/worker identity, WATCH projection, `delivery_group`, plan Footprint, `请示` detail, desktop hover actions), Wave 3 (unified sandbox image, tool transcript, acceptance gate, structured code ops) and Wave 4 (Attention Gate, `run_handoffs`, memory v2 four-file identity, steward lifecycles, Day-0 reset). Steering inbox `run_steers` remains scaffolded while `router_signals` carries active steering; **amended 2026-12-18 (ADR-0059)**: `run_steers` was dropped by migration 0032 and `router_signals(worker.steer)` via `enqueueSteer` is the sole durable steering transport.
 
 ## Context
 
@@ -58,7 +58,7 @@ A Turn may edit only whitelisted standing-memory files (`USER.md`, `PROACTIVE_PR
 - Every message is persisted before a model call; the thread owns the conversation, not the Task.
 - Per-thread **Turn Lane** serializes/coalesces turns; a new message can interrupt a streaming reply, while task steering does not block the current reply.
 - **Task Registry** exposes compact active-task state to the main agent.
-- **Steering Inbox** is a durable per-task queue (`run_steers`), consumed at safe checkpoints; restart-safe and idempotent.
+- **Steering Inbox** is a durable per-task queue (originally scaffolded as `run_steers`; superseded by `router_signals(worker.steer)` through `enqueueSteer` per ADR-0059, consumed at safe checkpoints; restart-safe and idempotent).
 - Task control tools: `steer_worker`, `inspect_worker`, `pause_worker`, `resume_worker`, `cancel_worker`.
 - Ambiguous task references are clarified in natural language; no task-selection mode or persistent task chip is introduced.
 - Browser sessions are live cards that can be dismissed without stopping; only the explicit stop action ends the session. (Browser-specific decisions are in ADR-0023.)
@@ -74,7 +74,7 @@ Implementation waves will introduce, behind feature flags:
 - `run_plan_steps` (plan title/summary/status/acceptance/evidence/worker/order);
 - `run_steps` extensions (`plan_step_id`, `worker_id`, `tool_name`, `approval_state`, `output_ref`);
 - `runs.worker_id`, `worker_label`, `worker_role`, `plan_version`, `acceptance_status`;
-- `run_steers` (durable steering queue);
+- `run_steers` (durable steering queue; scaffolded in migration 0005 and dropped by migration 0032 per ADR-0059, with `router_signals(worker.steer)` as the canonical transport);
 - `interaction_cards` (durable card definition/response/expiry/detail);
 - `handoff` envelope persistence;
 - `prompt_cache_events` (prefix/profile/cache metrics);

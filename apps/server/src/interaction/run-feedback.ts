@@ -29,7 +29,7 @@ const FORBIDDEN_USER_FACING_RE = new RegExp(
 // Plain tool words such as "write"/"read"/"browser"/"shell" are also everyday English/UI
 // vocabulary; only flag them when explicitly named as a callable tool.
 const TOOL_INVOCATION_RE = new RegExp(
-  `(?:\\b(?:call(?:ing)?|invoke|use)\\s+|(?:调用|使用|运行)\\s*)(?:${PLAIN_TOOL_PATTERN})\\b`,
+  `(?:\\b(?:call(?:ing)?|invoke|use)\\s+|(?:调用|使用|运行)\\s*)(?:${PLAIN_TOOL_PATTERN})(?![\\w-])`,
   'i',
 );
 
