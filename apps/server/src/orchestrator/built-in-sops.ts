@@ -30,7 +30,13 @@ import type {
   SandboxBrokerClient,
 } from '../capabilities/index.js';
 import { resolveSafeDataPath } from '../config/workspace-fs.js';
-import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+import {
+  appendAuditLog,
+  appendEventLog,
+  getRunBriefVersion,
+  parseAcceptanceCriteriaJson,
+  withImmediateTx,
+} from '../db/index.js';
 import { projectModelText, type ModelGateway } from '../llm/index.js';
 import {
   BuiltinGeneralWorkerAdapter,
@@ -958,13 +964,23 @@ export class BuiltInRunWorker {
           )
           .run(nowIso, nowIso, r.id);
         try {
-          const parsed = JSON.parse(r.payload_json) as { instruction?: string };
+          const parsed = JSON.parse(r.payload_json) as {
+            instruction?: string;
+            brief_version?: unknown;
+          };
           if (parsed.instruction) {
+            const briefVersion =
+              typeof parsed.brief_version === 'number' &&
+              Number.isFinite(parsed.brief_version) &&
+              parsed.brief_version >= 1
+                ? Math.floor(parsed.brief_version)
+                : undefined;
             out.push({
               id: r.id,
               runId: r.run_id,
               instruction: parsed.instruction,
               receivedAt: r.created_at,
+              ...(briefVersion !== undefined ? { briefVersion } : {}),
             });
           }
         } catch {
@@ -1016,15 +1032,7 @@ export class BuiltInRunWorker {
       (typeof checkpoint?.state['intent'] === 'string' && checkpoint.state['intent']) ||
       run.title;
 
-    let criteria: string[] = [];
-    if (run.acceptance_criteria_json) {
-      try {
-        const parsed = JSON.parse(run.acceptance_criteria_json);
-        if (Array.isArray(parsed)) criteria = parsed.map((c) => String(c));
-      } catch {
-        criteria = [];
-      }
-    }
+    let criteria: string[] = parseAcceptanceCriteriaJson(run.acceptance_criteria_json);
 
     const adapterKind = (run.worker_adapter ?? 'builtin') as WorkerAdapterKind;
     const agentRole = normalizeRunAgentRole(run.agent_role);
@@ -1071,44 +1079,49 @@ export class BuiltInRunWorker {
       taskMeta['workspace_subdir'] === `tasks/${run.parent_run_id}`
         ? taskMeta['workspace_subdir']
         : `tasks/${run.id}`;
-    const buildSpec = () => ({
-      runId: run.id,
-      threadId: run.thread_id,
-      traceId: run.trace_id,
-      title: run.title,
-      intent,
-      mode: run.mode,
-      sopId: run.sop_id,
-      adapter: adapterKind,
-      agentRole: normalizeRunAgentRole(run.agent_role),
-      acceptanceCriteria: criteria,
-      workspaceSubdir,
-      maxRounds: run.max_rounds,
-      maxCostUsd: run.max_cost_usd,
-      timeoutMs: run.timeout_ms,
-      inputRefs: Array.isArray(taskMeta['input_refs'])
-        ? taskMeta['input_refs'].map((r) => String(r))
-        : [],
-      metadata: {
-        ...taskMeta,
-        ...(() => {
-          try {
-            const row = this.db
-              .prepare(
-                "SELECT value_json FROM run_context WHERE run_id = ? AND key = 'active_attempt_idempotency_key'",
-              )
-              .get(run.id) as { value_json: string } | undefined;
-            if (!row) return {};
-            const parsed = JSON.parse(row.value_json) as { key?: unknown };
-            return typeof parsed.key === 'string' && parsed.key.trim()
-              ? { repair_idempotency_key: parsed.key.trim() }
-              : {};
-          } catch {
-            return {};
-          }
-        })(),
-      },
-    });
+    const buildSpec = () => {
+      const latestRun = this.store.getRunById(run.id) ?? run;
+      const latestCriteria = parseAcceptanceCriteriaJson(latestRun.acceptance_criteria_json);
+      return {
+        runId: run.id,
+        threadId: run.thread_id,
+        traceId: run.trace_id,
+        title: latestRun.title,
+        intent,
+        mode: latestRun.mode,
+        sopId: latestRun.sop_id,
+        adapter: adapterKind,
+        agentRole: normalizeRunAgentRole(latestRun.agent_role),
+        acceptanceCriteria: latestCriteria,
+        briefVersion: getRunBriefVersion(this.db, run.id),
+        workspaceSubdir,
+        maxRounds: latestRun.max_rounds,
+        maxCostUsd: latestRun.max_cost_usd,
+        timeoutMs: latestRun.timeout_ms,
+        inputRefs: Array.isArray(taskMeta['input_refs'])
+          ? taskMeta['input_refs'].map((r) => String(r))
+          : [],
+        metadata: {
+          ...taskMeta,
+          ...(() => {
+            try {
+              const row = this.db
+                .prepare(
+                  "SELECT value_json FROM run_context WHERE run_id = ? AND key = 'active_attempt_idempotency_key'",
+                )
+                .get(run.id) as { value_json: string } | undefined;
+              if (!row) return {};
+              const parsed = JSON.parse(row.value_json) as { key?: unknown };
+              return typeof parsed.key === 'string' && parsed.key.trim()
+                ? { repair_idempotency_key: parsed.key.trim() }
+                : {};
+            } catch {
+              return {};
+            }
+          })(),
+        },
+      };
+    };
     const buildContext = () => ({
       db: this.db,
       dataDir: this.dataDir,
@@ -1162,6 +1175,7 @@ export class BuiltInRunWorker {
         new CheckpointStore(this.db).markInjected(ids);
       },
       workerId: run.worker_id ?? run.id,
+      briefVersion: getRunBriefVersion(this.db, run.id),
       ...(this.options?.onSkillOutcome ? { onSkillOutcome: this.options.onSkillOutcome } : {}),
       abortSignal,
       onProgress: (state: ProgressState, reason: string) => {
@@ -1201,6 +1215,7 @@ export class BuiltInRunWorker {
         return;
       }
       const activeRun = latestRun;
+      criteria = parseAcceptanceCriteriaJson(activeRun.acceptance_criteria_json);
 
       const handleApprovalInterruption = async (): Promise<boolean> => {
         if (!(res.status === 'interrupted' && res.interruption?.awaiting === 'approval')) {

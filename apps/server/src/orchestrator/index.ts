@@ -49,3 +49,4 @@ export {
   summarizeRouteMetrics,
   listVerificationDecisionsForRunTree,
 } from './acceptance-pipeline.js';
+export * from './brief-revisions.js';

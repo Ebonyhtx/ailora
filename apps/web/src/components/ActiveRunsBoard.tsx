@@ -142,6 +142,15 @@ export function ActiveRunsBoard({
                         {isEn ? 'Waiting for you' : '等你确认'}
                       </span>
                     ) : null}
+                    {run.brief_pending_ack ? (
+                      <span
+                        className="active-run-badge"
+                        data-brief-pending="true"
+                        data-testid="active-run-brief-pending"
+                      >
+                        {isEn ? 'Change pending' : '变更待确认'}
+                      </span>
+                    ) : null}
                   </span>
                   <span
                     className="block truncate text-xs"

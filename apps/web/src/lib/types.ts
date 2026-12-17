@@ -517,6 +517,8 @@ export interface RunRecord {
   readonly worker_role?: string | null | undefined;
   readonly plan_version?: number | undefined;
   readonly acceptance_status?: string | undefined;
+  readonly brief_version?: number | undefined;
+  readonly brief_pending_ack?: boolean | undefined;
   readonly has_plan?: boolean | undefined;
   readonly plan?: RunPlanSummary | null | undefined;
   readonly worker?: RunWorker | null | undefined;
@@ -585,8 +587,34 @@ export interface WatchFindingRecord {
   readonly resolved_at?: string | null | undefined;
 }
 
+export interface BriefRevisionRecord {
+  readonly id: string;
+  readonly version: number;
+  readonly cause: 'initial' | 'steer' | 'override';
+  readonly created_by: string;
+  readonly created_at: string;
+  readonly acked_at: string | null;
+  readonly ack_note: string | null;
+  readonly verification_route: string;
+  readonly route_rule_id: string | null;
+  readonly route_mapping_version: string | null;
+  readonly acceptance_criteria: readonly string[];
+  readonly brief: Record<string, unknown> | null;
+}
+
+export interface RunBriefStatus {
+  readonly version: number;
+  readonly acked_version: number;
+  readonly pending_ack: boolean;
+  readonly latest_acked_at: string | null;
+  readonly revision_count: number;
+  readonly revisions: readonly BriefRevisionRecord[];
+}
+
 export interface RunDetailPayload {
   readonly run: RunRecord;
+  readonly brief?: RunBriefStatus | null | undefined;
+  readonly brief_revisions?: readonly BriefRevisionRecord[] | undefined;
   readonly steps: readonly RunStepRecord[];
   readonly child_runs?: readonly RunChildGroup[] | undefined;
   readonly deliverables?: readonly RunDeliverableLink[] | undefined;

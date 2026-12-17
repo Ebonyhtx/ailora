@@ -16,7 +16,7 @@
  * Requires `pnpm build` first. No credentials, network, or real model calls are used.
  */
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -29,20 +29,23 @@ const importResolved = (specifier) => import(pathToFileURL(serverRequire.resolve
 
 const { MockLanguageModelV4 } = await importResolved('ai/test');
 const { assertSubagentDispatchAllowed } = await importResolved('@ailora/protocol');
-const { openAiloraDatabase, runMigrations, withImmediateTx } = await dist('db/index.js');
+const { getBriefRevisionStatus, openAiloraDatabase, runMigrations, withImmediateTx } =
+  await dist('db/index.js');
 const { ModelGateway } = await dist('llm/index.js');
 const {
   BuiltInRunWorker,
   RunStore,
   parseRunRecoveryState,
+  createSqliteFallbackDeskBridge,
   redoInterruptedRun,
   resolveRunDispatch,
   resumeInterruptedRun,
   runStartupRecovery,
+  updateRunBrief,
 } = await dist('orchestrator/index.js');
 const { buildSafePresentationFallback } = await dist('interaction/acceptance-presentation.js');
 const { SealedVault, SecretRedactor } = await dist('vault/index.js');
-const { WorkerRegistry } = await dist('worker/index.js');
+const { BuiltinGeneralWorkerAdapter, WorkerRegistry } = await dist('worker/index.js');
 const {
   ActionAuthorizer,
   ApprovalGate,
@@ -1392,6 +1395,129 @@ await scenario(
         0,
       );
       return { status: done.status, worker_executions: workerExecutions };
+    } finally {
+      harness.cleanup();
+    }
+  },
+);
+
+await scenario(
+  'brief revision steer: worker acknowledges the new brief, finish waits, and acceptance uses the latest criteria',
+  async () => {
+    let workerCalls = 0;
+    let verifierCalls = 0;
+    let briefUpdated = false;
+    let onFirstWorkerCall = null;
+    const workerPrompts = [];
+    const verifierPrompts = [];
+    const harness = createHarness((options) => {
+      const raw = JSON.stringify(options);
+      if (raw.includes('Ailora Verifier')) {
+        verifierCalls += 1;
+        verifierPrompts.push(raw);
+        return textResponse('{"verdict":"pass","reasons":[],"required_changes":[]}');
+      }
+      workerCalls += 1;
+      workerPrompts.push(raw);
+      if (!briefUpdated) {
+        briefUpdated = true;
+        onFirstWorkerCall?.();
+        return toolResponse(
+          'finish',
+          { summary: '旧稿完成。', deliverable_paths: ['essay.md'] },
+          'tc_finish_old',
+        );
+      }
+      if (workerCalls === 2) return textResponse('等待新要求确认。');
+      if (workerCalls === 3) {
+        return toolResponse(
+          'finish',
+          { summary: '已按新要求写好。', deliverable_paths: ['essay.md'] },
+          'tc_finish_new',
+        );
+      }
+      return textResponse('已按新要求完成。');
+    });
+    try {
+      const approvalGate = new ApprovalGate(harness.db);
+      const deskBridge = createSqliteFallbackDeskBridge(harness.db, harness.dir, () => {});
+      const registry = new WorkerRegistry();
+      registry.register(new BuiltinGeneralWorkerAdapter());
+      const presentations = [];
+      const worker = new BuiltInRunWorker(harness.db, harness.store, harness.gateway, undefined, {
+        dataDir: harness.dir,
+        approvalGate,
+        deskBridge,
+        workerRegistry: registry,
+        onPresentation: fallbackPresenter(presentations),
+      });
+      const run = spawnRun(harness.store, {
+        key: 'e2e:brief-revision',
+        title: '写一篇随笔',
+        criteria: ['旧要求：内容准确'],
+        brief: {
+          deliverable_count: 1,
+          artifact_kind: 'markdown_document',
+          artifact_kinds: ['markdown_document'],
+        },
+      });
+      const taskDir = join(harness.dir, 'tasks', run.id);
+      mkdirSync(taskDir, { recursive: true });
+      writeFileSync(join(taskDir, 'essay.md'), '# 随笔\n\n内容准确。\n', 'utf8');
+      onFirstWorkerCall = () => {
+        updateRunBrief({
+          db: harness.db,
+          runId: run.id,
+          createdBy: 'main',
+          acceptanceCriteria: ['新要求：语气克制'],
+          instruction: '请按新要求调整',
+          via: 'e2e_phase2',
+        });
+      };
+      await worker.drainQueuedRuns(1);
+      const completed = harness.store.requireRun(run.id);
+      assert.equal(completed.status, 'completed');
+      assert.equal(completed.brief_version, 2);
+      assert.ok(workerCalls >= 4, 'expected finish guard to defer completion until ack');
+      assert.ok(verifierCalls >= 1, 'expected semantic verifier for check_plus route');
+      assert.ok(workerPrompts[1].includes('尚未确认'), 'finish should wait for brief ack');
+      assert.ok(workerPrompts[2].includes('brief_revision'));
+      assert.ok(workerPrompts[2].includes('新要求：语气克制'));
+      for (const prompt of verifierPrompts) {
+        assert.ok(prompt.includes('新要求：语气克制'));
+        assert.ok(!prompt.includes('旧要求：内容准确'));
+      }
+      const revision = harness.db
+        .prepare(
+          'SELECT version, acked_at, ack_note FROM run_brief_revisions WHERE run_id = ? ORDER BY version DESC LIMIT 1',
+        )
+        .get(run.id);
+      assert.equal(revision.version, 2);
+      assert.ok(revision.acked_at);
+      assert.ok(revision.ack_note.includes('affects_current_step=true'));
+      assert.equal(getBriefRevisionStatus(harness.db, run.id).pending, false);
+      const ackEvent = harness.db
+        .prepare(
+          "SELECT payload_json FROM event_log WHERE event_type = 'brief.acked' AND entity_id = ? ORDER BY seq DESC LIMIT 1",
+        )
+        .get(run.id);
+      assert.equal(JSON.parse(ackEvent.payload_json).brief_version, 2);
+      const handoff = JSON.parse(
+        harness.db
+          .prepare(
+            'SELECT structured_json FROM subagent_handoffs WHERE run_id = ? ORDER BY created_at DESC LIMIT 1',
+          )
+          .get(run.id).structured_json,
+      );
+      assert.equal(handoff.brief.brief_version, 2);
+      assert.ok(handoff.brief.acceptance_criteria.includes('新要求：语气克制'));
+      assert.equal(presentations.length, 1);
+      return {
+        route: completed.verification_route,
+        brief_version: completed.brief_version,
+        worker_calls: workerCalls,
+        verifier_calls: verifierCalls,
+      };
     } finally {
       harness.cleanup();
     }

@@ -157,6 +157,8 @@ Wave 3 后 Ailora 已形成**编程闭环**：读后写与 stale 拒写、显式
 
 ---
 
+| **Run brief versioning & steer sync (ADR-0052, 2026-12-17)** — migration `0028_run_brief_revisions.sql` adds `runs.brief_version` + immutable `run_brief_revisions` (criteria/brief/route/ack snapshot, backfill v1, initial row in `spawnRun`); `orchestrator/brief-revisions.ts` `updateRunBrief` (single `BEGIN IMMEDIATE`, unknown/terminal rejection, no-silent-downgrade route combining, versioned `worker.steer` signal, audit/event), `steer_worker` + `POST /api/runs/:id/steer` fields and pending response; built-in worker round-start `<brief_revision>` injection + `brief_version_acked`/ack note/`brief.acked` event/`worker.brief` step + finish/natural-completion guard; acceptance/verifier/handoff latest-version refresh; RunDetail/`/api/runs`/ActiveRunsBoard/FootprintDetailDialog version & pending/acked display | **implemented (2026-12-17)** | migrations `0028_run_brief_revisions.sql`, `packages/protocol/src/{verification,sync,tool-registry}.ts`, `apps/server/src/db/brief-revisions.ts`, `apps/server/src/orchestrator/{brief-revisions,checkpointer,built-in-sops,acceptance-pipeline}.ts`, `apps/server/src/worker/{adapter,builtin-agent,builtin-tools}.ts`, `apps/server/src/interaction/{tools,app}.ts`, `apps/web/src/{lib/types.ts,components/ActiveRunsBoard.tsx,components/FootprintDetailDialog.tsx}`, tests `brief-revisions.test.ts`, `agent-core.test.ts`, `scripts/e2e-phase2-invariants.mjs` (10/10) |
+
 ## 4. 当前验证基线
 
 ```text

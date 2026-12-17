@@ -19,6 +19,7 @@ import {
   appendAuditLog,
   appendEventLog,
   finalizeRunPlanInTx,
+  insertBriefRevisionRow,
   withImmediateTx,
   withImmediateTxIfNeeded,
 } from '../db/index.js';
@@ -62,6 +63,7 @@ export interface RunRow {
   readonly route_human_checkpoint_reasons_json?: string | null | undefined;
   readonly plan_version?: number | undefined;
   readonly acceptance_status?: string | undefined;
+  readonly brief_version?: number | undefined;
   readonly created_at: string;
   readonly updated_at: string;
   readonly completed_at: string | null;
@@ -244,6 +246,18 @@ export class RunStore {
         verification_route: routeDecision.route,
         route_decision: routeDecision,
       };
+
+      insertBriefRevisionRow({
+        db: this.db,
+        runId: id,
+        version: 1,
+        briefJson: JSON.stringify(brief),
+        acceptanceCriteria: safeAcceptanceCriteria,
+        routeDecision,
+        cause: 'initial',
+        createdBy: 'system:orchestrator',
+        createdAt: nowIso,
+      });
 
       this.db
         .prepare(

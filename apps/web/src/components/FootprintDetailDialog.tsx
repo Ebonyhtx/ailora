@@ -469,6 +469,8 @@ export function FootprintDetailDialog({
   const footprint: RunFootprintProjection | null =
     detail?.footprint ?? detail?.plan_projection ?? null;
   const hasPlan = Boolean(footprint?.has_plan && footprint.steps.length > 0);
+  const briefVersion = detail?.brief?.version ?? run?.brief_version ?? 1;
+  const briefPending = Boolean(detail?.brief?.pending_ack ?? run?.brief_pending_ack);
 
   const entries = useMemo(() => {
     const list: SelectedEntry[] = [];
@@ -843,6 +845,26 @@ export function FootprintDetailDialog({
                     {isEn
                       ? `${footprint.plan.done} / ${footprint.plan.total} steps`
                       : `已做好 ${footprint.plan.done}/${footprint.plan.total} 步`}
+                  </span>
+                ) : null}
+                {briefVersion > 1 || briefPending ? (
+                  <span
+                    className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs"
+                    data-testid="footprint-brief-version"
+                    data-brief-pending={briefPending ? 'true' : 'false'}
+                    style={{
+                      background: 'var(--ailora-surface-subtle)',
+                      color: 'var(--ailora-text-secondary)',
+                    }}
+                  >
+                    {isEn ? `Brief v${briefVersion}` : `要求 v${briefVersion}`}
+                    {briefPending
+                      ? isEn
+                        ? ' · change pending'
+                        : ' · 变更待确认'
+                      : isEn
+                        ? ' · confirmed'
+                        : ' · 已确认'}
                   </span>
                 ) : null}
                 <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>

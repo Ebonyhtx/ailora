@@ -15,7 +15,15 @@ import {
   type SubagentRole,
 } from '@ailora/protocol';
 import { guessMimeType, resolveSafeDataPath } from '../config/workspace-fs.js';
-import { appendEventLog, getRunningPlanStep, withImmediateTx } from '../db/index.js';
+import {
+  ackBriefRevision,
+  appendEventLog,
+  formatBriefRevisionPrompt,
+  getBriefRevisionStatus,
+  getLatestAcceptanceCriteria,
+  getRunningPlanStep,
+  withImmediateTx,
+} from '../db/index.js';
 import type {
   WorkerAdapter,
   WorkerApprovalRequest,
@@ -1092,7 +1100,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
         checks,
         sandboxClient: ctx.sandboxClient,
         sandboxImage: ctx.sandboxImage,
-        mode: spec.acceptanceCriteria.length > 0 ? 'hard' : 'advisory',
+        mode: getLatestAcceptanceCriteria(ctx.db, spec.runId).length > 0 ? 'hard' : 'advisory',
         ...(ctx.routineId ? { routineId: ctx.routineId } : {}),
         ...(ctx.permissionMode ? { permissionMode: ctx.permissionMode } : {}),
       });
@@ -1203,7 +1211,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
         }
         throw err;
       }
-      const criteriaPresent = spec.acceptanceCriteria.length > 0;
+      const criteriaPresent = getLatestAcceptanceCriteria(ctx.db, spec.runId).length > 0;
       const acceptancePassed = criteriaPresent
         ? record.checks_run > 0
           ? record.passed
@@ -1513,6 +1521,18 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
     const persistConversation = (): void => {
       savePersistedWorkerConversation(ctx.db, spec, role, messages);
     };
+    const briefStatusAtStart = getBriefRevisionStatus(ctx.db, spec.runId);
+    let ackedBriefVersion = briefStatusAtStart.acked_version;
+    if (!persistedConversation && briefStatusAtStart.latest_version > ackedBriefVersion) {
+      const initialAckNote = `brief v${briefStatusAtStart.latest_version} received in fresh task context; affects_current_step=false; rollback_required=false`;
+      ackBriefRevision({
+        db: ctx.db,
+        runId: spec.runId,
+        version: briefStatusAtStart.latest_version,
+        note: initialAckNote,
+      });
+      ackedBriefVersion = briefStatusAtStart.latest_version;
+    }
     const loopStartedAt = Date.now();
     let stagnantRounds = 0;
     let emptyRounds = 0;
@@ -1709,6 +1729,39 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
             : pendingTranscript,
         );
         pendingTranscript = '';
+      }
+      const pendingBriefStatus = getBriefRevisionStatus(ctx.db, spec.runId);
+      if (pendingBriefStatus.latest_version > ackedBriefVersion) {
+        const pendingRevision =
+          pendingBriefStatus.latest_revision &&
+          pendingBriefStatus.latest_revision.version === pendingBriefStatus.latest_version
+            ? pendingBriefStatus.latest_revision
+            : null;
+        prefaces.push(
+          pendingRevision
+            ? formatBriefRevisionPrompt(pendingRevision)
+            : `<brief_revision version="${pendingBriefStatus.latest_version}">
+任务要求已更新到第 ${pendingBriefStatus.latest_version} 版，请以最新验收标准为准继续执行。
+</brief_revision>`,
+        );
+        const ackNote = `brief v${pendingBriefStatus.latest_version} received; affects_current_step=true; rollback_required=false`;
+        ackBriefRevision({
+          db: ctx.db,
+          runId: spec.runId,
+          version: pendingBriefStatus.latest_version,
+          note: ackNote,
+        });
+        ackedBriefVersion = pendingBriefStatus.latest_version;
+        recordWorkerStepRow(
+          ctx,
+          spec.runId,
+          stepIndex++,
+          `已确认第 ${pendingBriefStatus.latest_version} 版要求`,
+          'worker.brief',
+          true,
+          undefined,
+          `已收到任务要求第 ${pendingBriefStatus.latest_version} 版，并纳入本轮执行上下文。`,
+        );
       }
       if (steers.length > 0) {
         const steerText = steers.map((s) => `- ${s.instruction}`).join('\n');
@@ -2103,7 +2156,13 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       // If no steers arrived and model produced final natural text without calling finish,
       // exit cleanly after prompting once unless finish is still needed. Interactive app
       // tasks always require an explicit accepted finish with a verified published app.
-      if (!options.appMode && ctx.drainSteers().length === 0 && round >= 1 && gen.text.trim()) {
+      if (
+        !options.appMode &&
+        ctx.drainSteers().length === 0 &&
+        round >= 1 &&
+        gen.text.trim() &&
+        !getBriefRevisionStatus(ctx.db, spec.runId).pending
+      ) {
         return complete(gen.text.trim(), round, state.deliverables.length > 0);
       }
     }

@@ -40,6 +40,7 @@ import {
   McpOAuthStartSchema,
   formatApprovalDestinationLabel,
   MessageReceiptSchema,
+  SteerBriefFieldsSchema,
   safeJsonParse,
   type McpOAuthStartResponse,
 } from '@ailora/protocol';
@@ -55,7 +56,14 @@ import {
   type ApprovalGate,
   type ApprovalPolicyState,
 } from '../approval/index.js';
-import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+import {
+  appendAuditLog,
+  appendEventLog,
+  getBriefRevisionStatus,
+  listBriefRevisions,
+  parseAcceptanceCriteriaJson,
+  withImmediateTx,
+} from '../db/index.js';
 import { resetCompatCutoverState } from './compat-cutover-migration.js';
 import type { ThreadProgressCoordinator } from './progress.js';
 import {
@@ -89,6 +97,7 @@ import {
   reassignThreadOwnedGoalsAndRoutines,
   summarizeRouteMetrics,
   setGoalLifecycleStatus,
+  updateRunBrief,
   type BrowserBroker,
   type RunStore,
 } from '../orchestrator/index.js';
@@ -3509,7 +3518,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
                   (SELECT rs.name FROM run_steps rs WHERE rs.run_id = r.id ORDER BY rs.step_index DESC LIMIT 1)
                 ) AS active_step_name,
                 (SELECT COUNT(*) FROM run_steps rs WHERE rs.run_id = r.id) AS step_count,
-                (SELECT COUNT(*) FROM runs cr WHERE cr.parent_run_id = r.id AND cr.agent_role <> 'verifier') AS child_run_count
+                (SELECT COUNT(*) FROM runs cr WHERE cr.parent_run_id = r.id AND cr.agent_role <> 'verifier') AS child_run_count,
+                (SELECT br.version FROM run_brief_revisions br WHERE br.run_id = r.id ORDER BY br.version DESC LIMIT 1) AS brief_latest_revision_version,
+                (SELECT br.acked_at FROM run_brief_revisions br WHERE br.run_id = r.id ORDER BY br.version DESC LIMIT 1) AS brief_latest_acked_at
          FROM runs r
          WHERE r.parent_run_id IS NULL AND r.agent_role <> 'verifier'
          ORDER BY r.created_at DESC
@@ -3519,8 +3530,20 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const items = rows.map((row) => {
       const projection =
         typeof row['id'] === 'string' ? projectRunFootprint(deps.db, row['id']) : null;
+      const {
+        brief_latest_revision_version: briefLatestRevisionVersion,
+        brief_latest_acked_at: briefLatestAckedAt,
+        ...rest
+      } = row;
+      const briefVersion = Number(rest['brief_version'] ?? 1);
+      const latestRevisionVersion =
+        typeof briefLatestRevisionVersion === 'number' ? briefLatestRevisionVersion : briefVersion;
       return {
-        ...row,
+        ...rest,
+        brief_version: briefVersion,
+        brief_pending_ack:
+          latestRevisionVersion > 1 &&
+          (briefLatestAckedAt === null || briefLatestAckedAt === undefined),
         has_plan: projection?.has_plan ?? false,
         plan: projection?.plan ?? null,
         worker: projection?.worker ?? null,
@@ -3648,14 +3671,54 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         risk_reason: projected.risk_reason,
       };
     });
+    const briefRevisions = listBriefRevisions(deps.db, run.id, 50).map((revision) => {
+      let parsedBrief: Record<string, unknown> | null = null;
+      try {
+        const parsed = JSON.parse(revision.brief_json) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          parsedBrief = parsed as Record<string, unknown>;
+        }
+      } catch {
+        parsedBrief = null;
+      }
+      return {
+        id: revision.id,
+        version: revision.version,
+        cause: revision.cause,
+        created_by: revision.created_by,
+        created_at: revision.created_at,
+        acked_at: revision.acked_at,
+        ack_note: revision.ack_note,
+        verification_route: revision.verification_route,
+        route_rule_id: revision.route_rule_id,
+        route_mapping_version: revision.route_mapping_version,
+        acceptance_criteria: parseAcceptanceCriteriaJson(revision.acceptance_criteria_json),
+        brief: parsedBrief,
+      };
+    });
+    const briefStatus = getBriefRevisionStatus(deps.db, run.id);
+    const latestRevision = briefRevisions[0] ?? null;
+    const brief = {
+      version: Math.max(briefStatus.latest_version, Number(run.brief_version ?? 1)),
+      acked_version: briefStatus.acked_version,
+      pending_ack:
+        Math.max(briefStatus.latest_version, Number(run.brief_version ?? 1)) > 1 &&
+        briefStatus.pending,
+      latest_acked_at: latestRevision?.acked_at ?? null,
+      revision_count: briefRevisions.length,
+      revisions: briefRevisions,
+    };
     return c.json({
       run: {
         ...run,
-        plan_version: footprint?.plan_version ?? run.plan_version ?? 0,
+        brief_version: Number(run.brief_version ?? 1),
+        plan_version: footprint?.plan_version ?? 0,
         acceptance_status: footprint?.acceptance_status ?? 'unknown',
         worker: footprint?.worker ?? null,
         recovery_state: recoveryState,
       },
+      brief,
+      brief_revisions: briefRevisions,
       handoff: handoff ?? null,
       steps,
       child_runs: childRuns,
@@ -3828,39 +3891,42 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         .object({
           instruction: z.string().min(1).max(2000),
         })
+        .extend(SteerBriefFieldsSchema.shape)
         .strict(),
     );
     const nowIso = new Date().toISOString();
-    const signalId = `sig_${randomUUID().slice(0, 12)}`;
-    withImmediateTx(deps.db, () => {
-      deps.db
-        .prepare(
-          `INSERT INTO router_signals (
-             id, lane, source_layer, signal_type, thread_id, run_id, dedup_key,
-             payload_json, status, attempts, available_at, created_at, updated_at
-           ) VALUES (?, 'urgent', 'chat', 'worker.steer', ?, ?, NULL, ?, 'pending', 0, ?, ?, ?)`,
-        )
-        .run(
-          signalId,
-          run.thread_id,
-          run.id,
-          JSON.stringify({ run_id: run.id, action: 'steer', instruction: body.instruction.trim() }),
-          nowIso,
-          nowIso,
-          nowIso,
-        );
-      appendAuditLog(deps.db, {
-        actor: c.get('session')?.deviceId ?? 'user',
-        plane: 'interaction',
-        action: 'worker.steer',
-        targetRef: run.id,
-        metadata: { signal_id: signalId },
-        timestamp: nowIso,
-      });
+    const actor = c.get('session')?.deviceId ?? 'user';
+    const updated = updateRunBrief({
+      db: deps.db,
+      runId: run.id,
+      cause: 'steer',
+      createdBy: actor,
+      ...(body.acceptance_criteria !== undefined
+        ? { acceptanceCriteria: body.acceptance_criteria }
+        : {}),
+      ...(body.verification_brief !== undefined
+        ? { verificationBrief: body.verification_brief }
+        : {}),
+      instruction: body.instruction.trim(),
+      nowIso,
+      via: 'api_steer',
+      auditActor: actor,
+      auditPlane: 'interaction',
+      auditAction: 'worker.steer',
     });
     deps.wsHub.flushPendingEvents();
     deps.onRunSpawned?.();
-    return c.json({ ok: true, run_id: run.id, signal_id: signalId });
+    return c.json({
+      ok: true,
+      run_id: run.id,
+      signal_id: updated.signal_id,
+      brief_version: updated.version,
+      acknowledged: false,
+      pending: true,
+      verification_route: updated.routeDecision.route,
+      route_rule_id: updated.routeDecision.matched_rule_id,
+      ...(updated.route_downgrade_prevented ? { route_downgrade_prevented: true } : {}),
+    });
   });
 
   app.get('/api/goals', (c) => {

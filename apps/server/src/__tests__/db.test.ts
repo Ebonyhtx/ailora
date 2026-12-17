@@ -43,6 +43,7 @@ describe('apps/server SQLite DB & migrations', () => {
         '0024',
         '0025',
         '0027',
+        '0028',
       ]);
 
       const second = runMigrations(db);
@@ -52,7 +53,7 @@ describe('apps/server SQLite DB & migrations', () => {
         key: string;
         value: string;
       }>;
-      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0027');
+      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0028');
       const seededState = db
         .prepare('SELECT interruption_budget_daily FROM user_state WHERE id = 1')
         .get() as { interruption_budget_daily: number };
@@ -187,7 +188,8 @@ describe('apps/server SQLite DB & migrations', () => {
           name.startsWith('0021_') ||
           name.startsWith('0023_') ||
           name.startsWith('0024_') ||
-          name.startsWith('0025_')
+          name.startsWith('0025_') ||
+          name.startsWith('0028_')
         ) {
           continue;
         }
@@ -305,7 +307,8 @@ describe('apps/server SQLite DB & migrations', () => {
           name.startsWith('0020_') ||
           name.startsWith('0021_') ||
           name.startsWith('0024_') ||
-          name.startsWith('0025_')
+          name.startsWith('0025_') ||
+          name.startsWith('0028_')
         ) {
           continue;
         }
@@ -416,7 +419,8 @@ describe('apps/server SQLite DB & migrations', () => {
           name.startsWith('0020_') ||
           name.startsWith('0021_') ||
           name.startsWith('0024_') ||
-          name.startsWith('0025_')
+          name.startsWith('0025_') ||
+          name.startsWith('0028_')
         ) {
           continue;
         }

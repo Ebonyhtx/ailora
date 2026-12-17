@@ -8,6 +8,7 @@ import {
   ContentBlockSchema,
   DelegateWorkerInputSchema,
   InteractionQuestionSchema,
+  SteerBriefFieldsSchema,
   WORKER_ADAPTER_LABELS,
   buildVerificationBrief,
   wrapUntrustedExternalContent,
@@ -27,6 +28,7 @@ import {
   resumeInterruptedRun,
   resumePausedRun,
   setGoalLifecycleStatus,
+  updateRunBrief,
   type RunRow,
   type RunStore,
   type RuntimeProgressEvent,
@@ -1582,20 +1584,25 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     steer_worker: tool({
       description:
-        'Control a background Worker run: send mid-flight updated instructions (steer), pause at a checkpoint (pause), resume a paused run (resume), resume an interrupted run (resume, optionally with instruction to adjust), redo an interrupted run as a fresh run from the original brief (redo), or cancel. If multiple runs are active or interrupted, pass run_id or ask the user which task they mean; omitting run_id with multiple candidates returns an ambiguity error instead of guessing.',
-      inputSchema: z.object({
-        run_id: z.string().min(1).optional(),
-        action: z.enum(['steer', 'cancel', 'pause', 'resume', 'redo']).default('steer'),
-        instruction: z.string().max(2000).optional(),
-      }),
-      execute: async ({ run_id, action, instruction }) => {
+        'Control a background Worker run: send mid-flight updated instructions (steer), optionally with updated acceptance_criteria / verification_brief so the brief version, route, worker context, and acceptance stay in sync; pause at a checkpoint (pause), resume a paused run (resume), resume an interrupted run (resume, optionally with instruction to adjust), redo an interrupted run as a fresh run from the original brief (redo), or cancel. If multiple runs are active or interrupted, pass run_id or ask the user which task they mean; omitting run_id with multiple candidates returns an ambiguity error instead of guessing.',
+      inputSchema: z
+        .object({
+          run_id: z.string().min(1).optional(),
+          action: z.enum(['steer', 'cancel', 'pause', 'resume', 'redo']).default('steer'),
+          instruction: z.string().max(2000).optional(),
+        })
+        .extend(SteerBriefFieldsSchema.shape),
+      execute: async ({ run_id, action, instruction, acceptance_criteria, verification_brief }) => {
         const actionableStatuses = [
           'queued',
           'running',
           'awaiting_approval',
           'awaiting_user',
           'paused',
+          'interrupted',
         ];
+        const hasBriefUpdate =
+          acceptance_criteria !== undefined || verification_brief !== undefined;
         let target: RunRow | undefined;
         if (run_id) {
           target = ctx.db
@@ -1644,6 +1651,14 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
         const nowIso = new Date().toISOString();
         const trimmedInstruction = instruction?.trim();
+        if (action !== 'steer' && hasBriefUpdate) {
+          return {
+            ok: false,
+            run_id: target.id,
+            action,
+            error: 'acceptance_criteria 和 verification_brief 只能与 action="steer" 一起使用。',
+          };
+        }
         if (
           (action === 'pause' || action === 'resume' || action === 'redo') &&
           target.status === 'awaiting_user'
@@ -1850,8 +1865,12 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             error: `任务「${target.title}」当前状态为 ${target.status}，已经不在进行中，无法${action === 'cancel' ? '取消' : '补充指引'}。`,
           };
         }
-        if (action === 'steer' && (!instruction || !instruction.trim())) {
-          return { ok: false, error: 'instruction is required when action is "steer".' };
+        if (action === 'steer' && (!instruction || !instruction.trim()) && !hasBriefUpdate) {
+          return {
+            ok: false,
+            error:
+              'instruction, acceptance_criteria, or verification_brief is required when action is "steer".',
+          };
         }
 
         if (action === 'cancel') {
@@ -1891,16 +1910,66 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           });
         }
 
+        if (action === 'steer') {
+          try {
+            const updated = updateRunBrief({
+              db: ctx.db,
+              runId: target.id,
+              cause: 'steer',
+              createdBy: 'main',
+              ...(acceptance_criteria !== undefined
+                ? { acceptanceCriteria: acceptance_criteria }
+                : {}),
+              ...(verification_brief !== undefined
+                ? { verificationBrief: verification_brief }
+                : {}),
+              ...(trimmedInstruction ? { instruction: trimmedInstruction } : {}),
+              nowIso,
+              via: 'steer_worker',
+              auditActor: 'user',
+              auditPlane: 'interaction',
+              auditAction: 'worker.steer',
+            });
+            ctx.onToolExecuted?.({
+              name: 'steer_worker',
+              summary: `补充指引：${target.title}`,
+              ok: true,
+            });
+            ctx.flushEvents();
+            ctx.onRunSpawned?.();
+            return {
+              ok: true,
+              run_id: target.id,
+              signal_id: updated.signal_id,
+              action: 'steer',
+              title: target.title,
+              brief_version: updated.version,
+              acknowledged: false,
+              pending: true,
+              verification_route: updated.routeDecision.route,
+              route_rule_id: updated.routeDecision.matched_rule_id,
+              ...(updated.route_downgrade_prevented ? { route_downgrade_prevented: true } : {}),
+            };
+          } catch (err) {
+            return {
+              ok: false,
+              run_id: target.id,
+              action,
+              error: err instanceof Error ? err.message : '更新任务要求失败。',
+            };
+          }
+        }
+
         const signalId = enqueueRouterSignal(ctx.db, {
           lane: 'urgent',
           sourceLayer: 'chat',
-          signalType: action === 'cancel' ? 'worker.cancel' : 'worker.steer',
+          signalType: 'worker.cancel',
           threadId: ctx.threadId,
           runId: target.id,
           payload: {
             run_id: target.id,
             action,
-            instruction: instruction?.trim() ?? '',
+            instruction: trimmedInstruction ?? '',
           },
           nowIso,
         });

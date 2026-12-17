@@ -460,6 +460,18 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         { action: 'redo' },
         { run_id: 'run_1', action: 'resume', instruction: '继续' },
         { action: 'steer', instruction: '补充要求' },
+        {
+          action: 'steer',
+          instruction: '补充要求',
+          acceptance_criteria: ['新要求'],
+          verification_brief: {
+            deliverable_count: 1,
+            artifact_kind: 'markdown_document',
+            artifact_kinds: ['markdown_document'],
+          },
+        },
+        { action: 'steer', acceptance_criteria: ['仅标准'] },
+        { action: 'steer', verification_brief: { bogus: true } },
         { action: 'bogus' },
         { action: 'redo', instruction: 'x'.repeat(2001) },
         { action: 'redo', run_id: '' },

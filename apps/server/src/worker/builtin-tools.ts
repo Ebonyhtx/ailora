@@ -27,7 +27,12 @@ import {
 } from '../config/workspace-fs.js';
 import { ActionAuthorizer, isWebFetchAllowed } from '../approval/index.js';
 import { projectModelText } from '../llm/projection.js';
-import { appendAuditLog, applyWorkerPlanUpdate, withImmediateTx } from '../db/index.js';
+import {
+  appendAuditLog,
+  applyWorkerPlanUpdate,
+  getBriefRevisionStatus,
+  withImmediateTx,
+} from '../db/index.js';
 import type {
   WorkerApprovalRequest,
   WorkerDeliverable,
@@ -4275,6 +4280,14 @@ export function createBuiltinWorkerTools(
           .optional(),
       }),
       execute: async ({ summary, deliverable_paths, publish_boards }) => {
+        const pendingBriefBefore = getBriefRevisionStatus(ctx.db, spec.runId);
+        if (pendingBriefBefore.latest_version > 1 && pendingBriefBefore.pending) {
+          return {
+            ok: false,
+            accepted: false,
+            error: `任务要求已更新到第 ${pendingBriefBefore.latest_version} 版，尚未确认。请先按下一轮上下文中的最新要求核对产出，再重新调用 finish。`,
+          };
+        }
         const cleanSummary = projectModelText(summary, { stripXmlTags: true });
         const resultMdPath = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, 'RESULT.md');
         const lines = [
@@ -4529,6 +4542,14 @@ export function createBuiltinWorkerTools(
           ctx.deskBridge.flushEvents();
         }
 
+        const pendingBriefAfter = getBriefRevisionStatus(ctx.db, spec.runId);
+        if (pendingBriefAfter.latest_version > 1 && pendingBriefAfter.pending) {
+          return {
+            ok: false,
+            accepted: false,
+            error: `任务要求已更新到第 ${pendingBriefAfter.latest_version} 版，尚未确认。请先按下一轮上下文中的最新要求核对产出，再重新调用 finish。`,
+          };
+        }
         state.finishSummary = cleanSummary;
         state.finishAccepted = true;
         withImmediateTx(ctx.db, () => {

@@ -570,6 +570,12 @@ export const VerificationBriefSchema = z
   .strict();
 export type VerificationBrief = z.infer<typeof VerificationBriefSchema>;
 
+export const SteerBriefFieldsSchema = z.object({
+  acceptance_criteria: z.array(z.string().min(1).max(500)).max(24).optional(),
+  verification_brief: VerificationBriefSchema.optional(),
+});
+export type SteerBriefFields = z.infer<typeof SteerBriefFieldsSchema>;
+
 export const RouteDecisionSchema = z
   .object({
     route: VerificationRouteSchema,
@@ -1101,6 +1107,7 @@ export const SubagentHandoffSchema = z
         workspace_ref: z.string().min(1).max(500),
         verification_route: VerificationRouteSchema,
         trigger_reasons: z.array(RouteReasonCodeSchema),
+        brief_version: z.number().int().min(1).max(100000).optional(),
       })
       .strict(),
     artifacts: z.array(HandoffArtifactSchema).max(64),

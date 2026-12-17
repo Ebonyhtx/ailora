@@ -53,6 +53,7 @@ export interface WorkerSteerMessage {
   readonly runId: string;
   readonly instruction: string;
   readonly receivedAt: string;
+  readonly briefVersion?: number | undefined;
 }
 
 export interface WorkerTaskSpec {
@@ -66,6 +67,7 @@ export interface WorkerTaskSpec {
   readonly adapter: WorkerAdapterKind;
   readonly agentRole?: SubagentRole | undefined;
   readonly acceptanceCriteria: readonly string[];
+  readonly briefVersion?: number | undefined;
   readonly workspaceSubdir: string;
   readonly maxRounds: number;
   readonly maxCostUsd: number;
@@ -183,6 +185,7 @@ export interface WorkerExecutionContext {
   readonly workerId?: string | undefined;
   readonly onSkillOutcome?: ((slug: string, ok: boolean) => void) | undefined;
   readonly abortSignal: AbortSignal;
+  readonly briefVersion?: number | undefined;
   readonly drainSteers: () => readonly WorkerSteerMessage[];
   /** Runtime-driven progress hook (ADR-0041 §10; fixed state keys, never user copy). */
   readonly onProgress?: ((state: ProgressState, reason: string) => void) | undefined;

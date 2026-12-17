@@ -36,6 +36,8 @@ import {
 } from '@ailora/protocol';
 import {
   appendEventLog,
+  getRunBriefVersion,
+  parseAcceptanceCriteriaJson,
   reopenLastPlanStepForAcceptance,
   withImmediateTx,
   withImmediateTxIfNeeded,
@@ -1427,6 +1429,7 @@ function buildStructuredHandoff(params: {
       workspace_ref: params.workspaceSubdir.slice(0, 500),
       verification_route: params.routeDecision.route,
       trigger_reasons: (params.routeDecision.reason_codes as RouteReasonCode[]).slice(0, 16),
+      brief_version: getRunBriefVersion(params.db, params.run.id),
     },
     artifacts: buildHandoffArtifacts(params.artifacts),
     acceptance_evidence: buildAcceptanceEvidenceList(params.acceptanceEvidence),
@@ -2753,7 +2756,8 @@ async function runWorkerAcceptancePipeline(
   input: RunAcceptancePipelineInput,
 ): Promise<RunAcceptancePipelineResult> {
   const { db, dataDir, store, run, agentRole } = input;
-  const brief = parseBrief(run);
+  let currentRun = run;
+  let brief = parseBrief(currentRun);
   const rootRunId = getRootRunId(db, run.id);
   let taskState = getOrCreateTaskState(db, rootRunId);
   const handoffId = resolveHandoffId(db, run.id);
@@ -2768,7 +2772,21 @@ async function runWorkerAcceptancePipeline(
   let verification: VerificationDecision | null = null;
   let verificationRefs: string[] = [];
   const humanCheckpointRefs: string[] = [];
-  let routeDecision = loadRouteDecision(run, input.criteria);
+  let criteria =
+    currentRun.acceptance_criteria_json !== undefined
+      ? parseAcceptanceCriteriaJson(currentRun.acceptance_criteria_json)
+      : [...input.criteria];
+  let routeDecision = loadRouteDecision(currentRun, criteria);
+  const refreshLatestBrief = (): void => {
+    const latest = store.getRunById(run.id);
+    if (!latest) return;
+    currentRun = latest;
+    brief = parseBrief(currentRun);
+    if (currentRun.acceptance_criteria_json !== undefined) {
+      criteria = parseAcceptanceCriteriaJson(currentRun.acceptance_criteria_json);
+    }
+    routeDecision = loadRouteDecision(currentRun, criteria);
+  };
   let allEvidence: AcceptanceEvidence[] = [];
   let failureClass: FailureClass | null = null;
   let failureInternalCode: string | undefined;
@@ -2791,6 +2809,7 @@ async function runWorkerAcceptancePipeline(
       }
       const result = await input.executeAttempt(options);
       roundsDelta += 1;
+      refreshLatestBrief();
       return result;
     } catch (err) {
       return {
@@ -2908,6 +2927,7 @@ async function runWorkerAcceptancePipeline(
     });
   };
 
+  refreshLatestBrief();
   if (res.status === 'completed') {
     let artifacts = collectArtifacts({
       db,
@@ -2920,11 +2940,11 @@ async function runWorkerAcceptancePipeline(
     routeDecision = reconcileRoute({
       db,
       run,
-      criteria: input.criteria,
+      criteria,
       brief,
       artifacts,
     });
-    routeDecision = loadRouteDecision(store.requireRun(run.id), input.criteria);
+    routeDecision = loadRouteDecision(store.requireRun(run.id), criteria);
 
     // Deterministic check hard gate (ADR-0042): always before any verifier.
     const runDeterministicCheck = async (
@@ -3034,7 +3054,7 @@ async function runWorkerAcceptancePipeline(
               status: 'failed',
               routeDecision,
               brief,
-              criteria: input.criteria,
+              criteria,
               workspaceSubdir: input.workspaceSubdir,
               artifacts,
               acceptanceEvidence: allEvidence,
@@ -3071,7 +3091,7 @@ async function runWorkerAcceptancePipeline(
               status: 'blocked_needs_user',
               routeDecision,
               brief,
-              criteria: input.criteria,
+              criteria,
               workspaceSubdir: input.workspaceSubdir,
               artifacts,
               acceptanceEvidence: allEvidence,
@@ -3144,8 +3164,8 @@ async function runWorkerAcceptancePipeline(
           resArtifacts: res.artifacts,
           includeTree: false,
         });
-        routeDecision = reconcileRoute({ db, run, criteria: input.criteria, brief, artifacts });
-        routeDecision = loadRouteDecision(store.requireRun(run.id), input.criteria);
+        routeDecision = reconcileRoute({ db, run: currentRun, criteria, brief, artifacts });
+        routeDecision = loadRouteDecision(store.requireRun(run.id), criteria);
         inspection = await runDeterministicCheck(artifacts);
         continue;
       }
@@ -3187,7 +3207,7 @@ async function runWorkerAcceptancePipeline(
         const humanCriteriaSet = new Set(
           (brief.human_judgment_criteria ?? []).map((criterion) => String(criterion).trim()),
         );
-        const verifierCriteria = input.criteria.filter(
+        const verifierCriteria = criteria.filter(
           (criterion) => !humanCriteriaSet.has(criterion.trim()),
         );
         const verifierOutcome = await runVerifierSubagent({
@@ -3295,7 +3315,7 @@ async function runWorkerAcceptancePipeline(
               status: 'failed',
               routeDecision,
               brief,
-              criteria: input.criteria,
+              criteria,
               workspaceSubdir: input.workspaceSubdir,
               artifacts,
               acceptanceEvidence: allEvidence,
@@ -3336,7 +3356,7 @@ async function runWorkerAcceptancePipeline(
               status: 'blocked_needs_user',
               routeDecision,
               brief,
-              criteria: input.criteria,
+              criteria,
               workspaceSubdir: input.workspaceSubdir,
               artifacts,
               acceptanceEvidence: allEvidence,
@@ -3404,8 +3424,8 @@ async function runWorkerAcceptancePipeline(
             resArtifacts: res.artifacts,
             includeTree: false,
           });
-          routeDecision = reconcileRoute({ db, run, criteria: input.criteria, brief, artifacts });
-          routeDecision = loadRouteDecision(store.requireRun(run.id), input.criteria);
+          routeDecision = reconcileRoute({ db, run: currentRun, criteria, brief, artifacts });
+          routeDecision = loadRouteDecision(store.requireRun(run.id), criteria);
           inspection = await runDeterministicCheck(artifacts);
         }
         // Deterministic failures after a verifier-triggered repair also consume the reserved
@@ -3480,7 +3500,7 @@ async function runWorkerAcceptancePipeline(
                 status: 'failed',
                 routeDecision,
                 brief,
-                criteria: input.criteria,
+                criteria,
                 workspaceSubdir: input.workspaceSubdir,
                 artifacts,
                 acceptanceEvidence: allEvidence,
@@ -3521,7 +3541,7 @@ async function runWorkerAcceptancePipeline(
                 status: 'blocked_needs_user',
                 routeDecision,
                 brief,
-                criteria: input.criteria,
+                criteria,
                 workspaceSubdir: input.workspaceSubdir,
                 artifacts,
                 acceptanceEvidence: allEvidence,
@@ -3588,8 +3608,8 @@ async function runWorkerAcceptancePipeline(
             resArtifacts: res.artifacts,
             includeTree: false,
           });
-          routeDecision = reconcileRoute({ db, run, criteria: input.criteria, brief, artifacts });
-          routeDecision = loadRouteDecision(store.requireRun(run.id), input.criteria);
+          routeDecision = reconcileRoute({ db, run: currentRun, criteria, brief, artifacts });
+          routeDecision = loadRouteDecision(store.requireRun(run.id), criteria);
           inspection = await runDeterministicCheck(artifacts);
         }
         if (repairFailed) {
@@ -3633,7 +3653,7 @@ async function runWorkerAcceptancePipeline(
             status: 'blocked_needs_user',
             routeDecision,
             brief,
-            criteria: input.criteria,
+            criteria,
             workspaceSubdir: input.workspaceSubdir,
             artifacts,
             acceptanceEvidence: allEvidence,
@@ -3726,7 +3746,7 @@ async function runWorkerAcceptancePipeline(
       status,
       routeDecision,
       brief,
-      criteria: input.criteria,
+      criteria,
       workspaceSubdir: input.workspaceSubdir,
       artifacts,
       acceptanceEvidence: allEvidence,
@@ -3829,7 +3849,7 @@ async function runWorkerAcceptancePipeline(
       status: 'failed',
       routeDecision,
       brief,
-      criteria: input.criteria,
+      criteria,
       workspaceSubdir: input.workspaceSubdir,
       artifacts: [],
       acceptanceEvidence: [],
@@ -3885,7 +3905,7 @@ async function runWorkerAcceptancePipeline(
         status: 'blocked_needs_user',
         routeDecision,
         brief,
-        criteria: input.criteria,
+        criteria,
         workspaceSubdir: input.workspaceSubdir,
         artifacts: [],
         acceptanceEvidence: [],
@@ -3978,7 +3998,7 @@ async function runWorkerAcceptancePipeline(
     status,
     routeDecision,
     brief,
-    criteria: input.criteria,
+    criteria,
     workspaceSubdir: input.workspaceSubdir,
     artifacts: failedArtifacts,
     acceptanceEvidence: [],

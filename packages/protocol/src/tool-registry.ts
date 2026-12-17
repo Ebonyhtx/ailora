@@ -7,6 +7,7 @@ import {
   type ToolSideEffectScope,
 } from './agent.js';
 import { CheckpointKindSchema } from './checkpoints.js';
+import { SteerBriefFieldsSchema } from './verification.js';
 import { AiloraError } from './errors.js';
 import { ContentBlockSchema, InteractionQuestionSchema } from './runtime-v2.js';
 
@@ -230,12 +231,14 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   steer_worker: conversationTool({
     name: 'steer_worker',
     description:
-      'Control an active, queued, paused, or interrupted Worker run: send mid-flight updated instructions (`steer`), pause at a checkpoint (`pause`), resume a paused run (`resume`), resume an interrupted run preserving state/artifacts (`resume`, optionally with instruction), restart an interrupted run as a fresh task from its original brief (`redo`), or cancel (`cancel`). If multiple runs are active or interrupted, pass `run_id` or ask the user which task they mean; omitting `run_id` with multiple candidates returns an ambiguity error instead of guessing.',
-    inputSchema: z.object({
-      run_id: z.string().min(1).optional(),
-      action: z.enum(['steer', 'cancel', 'pause', 'resume', 'redo']).default('steer'),
-      instruction: z.string().max(2000).optional(),
-    }),
+      'Control an active, queued, paused, or interrupted Worker run: send mid-flight updated instructions (`steer`), optionally with updated `acceptance_criteria` / `verification_brief` so the brief version, route, worker context, and acceptance stay in sync; pause at a checkpoint (`pause`), resume a paused run (`resume`), resume an interrupted run preserving state/artifacts (`resume`, optionally with instruction), restart an interrupted run as a fresh task from its original brief (`redo`), or cancel (`cancel`). If multiple runs are active or interrupted, pass `run_id` or ask the user which task they mean; omitting `run_id` with multiple candidates returns an ambiguity error instead of guessing.',
+    inputSchema: z
+      .object({
+        run_id: z.string().min(1).optional(),
+        action: z.enum(['steer', 'cancel', 'pause', 'resume', 'redo']).default('steer'),
+        instruction: z.string().max(2000).optional(),
+      })
+      .extend(SteerBriefFieldsSchema.shape),
     execution: 'inline',
     read_only: false,
     mutating: true,
