@@ -677,14 +677,16 @@ export function OnboardingHero({
             </div>
 
             <div className="onboarding-model-advanced">
-              <button
-                type="button"
-                aria-expanded={showModelAdvanced}
-                onClick={() => setShowModelAdvanced((v) => !v)}
-                className="onboarding-secondary-link"
-              >
-                {copy.onboardingMoreOptions}
-              </button>
+              {selectedPreset === 'custom' ? null : (
+                <button
+                  type="button"
+                  aria-expanded={showModelAdvanced}
+                  onClick={() => setShowModelAdvanced((v) => !v)}
+                  className="onboarding-secondary-link"
+                >
+                  {copy.onboardingMoreOptions}
+                </button>
+              )}
               {showModelAdvanced || selectedPreset === 'custom' ? (
                 <div className="onboarding-form-grid pt-2">
                   <label className="onboarding-field">

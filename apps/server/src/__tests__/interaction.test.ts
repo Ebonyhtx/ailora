@@ -1041,7 +1041,18 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
           'wk_api_result',
           '2026-12-14T08:02:00.000Z',
           '2026-12-14T08:02:01.000Z',
-          'tasks/run_x/RESULT.md',
+          `tasks/${parentRun.run.id}/RESULT.md`,
+        );
+        insertStep.run(
+          'step_api_nested_result',
+          parentRun.run.id,
+          3,
+          '写入 notes/result.md',
+          'worker.write',
+          'wk_api_nested_result',
+          '2026-12-14T08:03:00.000Z',
+          '2026-12-14T08:03:01.000Z',
+          'notes/result.md',
         );
       });
 
@@ -1066,8 +1077,11 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       };
       expect(detailJson.child_runs).toHaveLength(1);
       expect(detailJson.child_runs[0]?.label).toBe('子智能体 01');
-      expect(detailJson.steps).toHaveLength(1);
-      expect(detailJson.steps[0]?.['id']).toBe('step_api_human');
+      expect(detailJson.steps).toHaveLength(2);
+      expect(detailJson.steps.map((step) => step['id'])).toEqual([
+        'step_api_human',
+        'step_api_nested_result',
+      ]);
       expect(JSON.stringify(detailJson.steps)).not.toMatch(
         /idempotency_key|meta_json|worker\.start|RESULT\.md/,
       );

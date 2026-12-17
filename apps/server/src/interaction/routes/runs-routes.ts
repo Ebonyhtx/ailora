@@ -77,20 +77,23 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
     if (run.agent_role === 'verifier') {
       throw new AiloraError('ERR_NOT_FOUND', `Run "${run.id}" not found`);
     }
-    const dedupeRunSteps = (rows: unknown[]): unknown[] => {
+    const dedupeRunSteps = (rows: unknown[], runId: string): unknown[] => {
       const chosen = new Map<string, Record<string, unknown>>();
       for (const raw of rows) {
         if (!raw || typeof raw !== 'object') continue;
         const row = raw as Record<string, unknown>;
         if (
-          !isProjectableRunStep({
-            name: String(row['name'] ?? ''),
-            capability: String(row['capability'] ?? ''),
-            output_ref:
-              typeof row['output_ref'] === 'string' || row['output_ref'] === null
-                ? (row['output_ref'] as string | null)
-                : null,
-          })
+          !isProjectableRunStep(
+            {
+              name: String(row['name'] ?? ''),
+              capability: String(row['capability'] ?? ''),
+              output_ref:
+                typeof row['output_ref'] === 'string' || row['output_ref'] === null
+                  ? (row['output_ref'] as string | null)
+                  : null,
+            },
+            runId,
+          )
         ) {
           continue;
         }
@@ -115,7 +118,7 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
        detail_md, plan_step_id, worker_id, tool_name, approval_state, output_ref,
        started_at, finished_at
        FROM run_steps WHERE run_id = ? ORDER BY step_index ASC, started_at ASC`;
-    const steps = dedupeRunSteps(deps.db.prepare(projectedStepSelect).all(run.id));
+    const steps = dedupeRunSteps(deps.db.prepare(projectedStepSelect).all(run.id), run.id);
     const childRunRows = deps.db
       .prepare(
         `SELECT * FROM runs
@@ -129,7 +132,7 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
         (typeof cr['worker_label'] === 'string' && cr['worker_label']) ||
         `子智能体 ${String(idx + 1).padStart(2, '0')}`,
       run: cr,
-      steps: dedupeRunSteps(childStepsStmt.all(cr.id)),
+      steps: dedupeRunSteps(childStepsStmt.all(cr.id), cr.id),
     }));
     const relatedIds = [run.id, ...childRunRows.map((cr) => cr.id)];
     const placeholders = relatedIds.map(() => '?').join(', ');

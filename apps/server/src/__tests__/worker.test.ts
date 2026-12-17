@@ -33,6 +33,7 @@ import {
   createDefaultExternalAdapters,
   ensureCollectionDeliverablePublished,
   isInternalDeliverablePath,
+  shouldExposeWorkerSessionTool,
   spillLargeToolOutput,
 } from '../worker/index.js';
 
@@ -256,6 +257,20 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('defense-filters main inline conversation tools even when listed in allowed worker names', () => {
+    const widened = new Set<string>([
+      ...toolsForProfileNames('worker'),
+      'present_question',
+      'update_preference',
+      'propose_personality_edit',
+    ]);
+    expect(shouldExposeWorkerSessionTool('present_question', widened)).toBe(false);
+    expect(shouldExposeWorkerSessionTool('update_preference', widened)).toBe(false);
+    expect(shouldExposeWorkerSessionTool('propose_personality_edit', widened)).toBe(false);
+    expect(shouldExposeWorkerSessionTool('read', widened)).toBe(true);
+    expect(shouldExposeWorkerSessionTool('read', new Set())).toBe(false);
   });
 
   it('exposes the canonical worker tools + finish, performs atomic multi-hunk rollback, and blocks subagent spawning', async () => {

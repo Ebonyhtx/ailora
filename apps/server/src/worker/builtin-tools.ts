@@ -136,6 +136,20 @@ export interface WorkerToolsSessionState {
 }
 
 /**
+ * Defense-in-depth admission check for worker/verifier tool sessions: a tool must be in
+ * the role profile and (when registered) use durable worker execution, never a main-only
+ * inline conversation execution mode.
+ */
+export function shouldExposeWorkerSessionTool(
+  name: string,
+  allowedToolNames: ReadonlySet<string>,
+): boolean {
+  if (!allowedToolNames.has(name)) return false;
+  const meta = getToolDefinition(name)?.metadata;
+  return !meta || meta.execution === 'durable';
+}
+
+/**
  * Constructs Ailora's canonical built-in worker toolset: workspace file tools,
  * structured code tools (unified `git` / `apply_patch` / snapshots), sandbox shell,
  * web/MCP/browser tools, plan/steering coordination and `finish`.
@@ -3955,13 +3969,9 @@ export function createBuiltinWorkerTools(
   ]);
   const guarded: Record<string, unknown> = {};
   for (const [name, entry] of Object.entries(tools)) {
-    // ADR-0040 structural profile boundary: tools outside the role profile are neither
-    // exposed to the model nor callable through this session.
-    if (!allowedToolNames.has(name)) continue;
-    // Defense in depth for routine/worker subagents: never expose main inline
-    // conversation tools even if a future registry entry misses its profile restriction.
-    const meta = getToolDefinition(name)?.metadata;
-    if (meta && meta.execution !== 'durable') continue;
+    // ADR-0040 structural profile boundary + defense in depth: tools outside the role
+    // profile or using main-only inline conversation execution are never exposed here.
+    if (!shouldExposeWorkerSessionTool(name, allowedToolNames)) continue;
     const toolEntry = entry as {
       readonly execute?: (...args: unknown[]) => Promise<unknown>;
     };

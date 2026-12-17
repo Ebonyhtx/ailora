@@ -1003,6 +1003,10 @@ describe('Ailora v9.0 Web App', () => {
     expect(screen.queryByText('模型名称')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '更多设置（模型与接口）' }));
     expect(screen.getByText('模型名称')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '自定义提供商' }));
+    expect(screen.queryByRole('button', { name: '更多设置（模型与接口）' })).toBeNull();
+    expect(screen.getByText('模型名称')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Claude' }));
     fireEvent.click(screen.getByRole('button', { name: '填好了，走进桌前' }));
     await waitFor(() =>
       expect(onQuickModelSetup).toHaveBeenCalledWith(

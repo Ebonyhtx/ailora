@@ -322,14 +322,28 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
           'wk_result',
           started,
           finished,
-          'tasks/run_x/RESULT.md',
+          `tasks/${run.id}/RESULT.md`,
+        );
+        insert.run(
+          'step_nested_result',
+          run.id,
+          4,
+          '写入 notes/result.md',
+          'worker.write',
+          'wk_nested_result',
+          started,
+          finished,
+          'notes/result.md',
         );
       });
       const projection = projectRunFootprint(h.db, run.id);
       expect(projection?.has_plan).toBe(false);
       expect(projection?.steps).toHaveLength(0);
-      expect(projection?.legacy_steps).toHaveLength(1);
-      expect(projection?.legacy_steps[0]?.name).toBe('旧执行步骤');
+      expect(projection?.legacy_steps).toHaveLength(2);
+      expect(projection?.legacy_steps.map((s) => s.name)).toEqual([
+        '旧执行步骤',
+        '写入 notes/result.md',
+      ]);
       expect(JSON.stringify(projection)).not.toMatch(/worker\.start|worker\.complete|RESULT\.md/);
     } finally {
       h.cleanup();
@@ -394,9 +408,36 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
           planStep.id,
           'RESULT.md',
         );
+        insert.run(
+          'ev_nested_result',
+          run.id,
+          3,
+          '写入 notes/result.md',
+          'worker.write',
+          'wk_ev_nested',
+          started,
+          finished,
+          planStep.id,
+          'notes/result.md',
+        );
+        insert.run(
+          'ev_name_result',
+          run.id,
+          4,
+          '写入 RESULT.md',
+          'worker.write',
+          'wk_ev_name_result',
+          started,
+          finished,
+          planStep.id,
+          null,
+        );
       });
       const projection = projectRunFootprint(h.db, run.id);
-      expect(projection?.steps[0]?.evidence.map((e) => e.id)).toEqual(['ev_human']);
+      expect(projection?.steps[0]?.evidence.map((e) => e.id)).toEqual([
+        'ev_human',
+        'ev_nested_result',
+      ]);
     } finally {
       h.cleanup();
     }

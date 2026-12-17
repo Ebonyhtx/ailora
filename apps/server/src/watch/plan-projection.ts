@@ -167,18 +167,58 @@ const INTERNAL_EVIDENCE_CAPABILITIES = new Set([
   'worker.finish',
 ]);
 
+function normalizeResultReference(raw: string): string {
+  let normalized = raw.trim().replace(/\\/g, '/');
+  if (normalized.toLowerCase().startsWith('worker_source_path:')) {
+    normalized = normalized.slice('worker_source_path:'.length);
+  }
+  while (normalized.startsWith('./') || normalized.startsWith('/')) {
+    normalized = normalized.startsWith('./') ? normalized.slice(2) : normalized.slice(1);
+  }
+  return normalized.replace(/\/+/g, '/').toLowerCase();
+}
+
+/**
+ * Path-aware counterpart of the worker deliverable rule: only a workspace-root
+ * `RESULT.md` or the task-root `tasks/<runId>/RESULT.md` is internal bookkeeping.
+ * Legitimate nested deliverables such as `notes/result.md` stay visible.
+ */
+function isInternalResultReference(raw: string, runId?: string | null): boolean {
+  const normalized = normalizeResultReference(raw);
+  if (!normalized) return false;
+  if (normalized === 'result.md') return true;
+  if (runId) {
+    return normalized === `tasks/${runId.toLowerCase()}/result.md`;
+  }
+  return /^tasks\/[^/]+\/result\.md$/.test(normalized);
+}
+
+function mentionsInternalResult(raw: string, runId?: string | null): boolean {
+  if (isInternalResultReference(raw, runId)) return true;
+  const tokenRe = /(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_.-]+\/)*result\.md\b/gi;
+  for (const match of raw.matchAll(tokenRe)) {
+    if (isInternalResultReference(match[0], runId)) return true;
+  }
+  return false;
+}
+
 /**
  * Server-side footprint whitelist: only user-readable evidence is exposed to the UI.
- * Raw internal bookkeeping steps and RESULT.md bookkeeping references stay private.
+ * Raw internal bookkeeping steps and root/task-root RESULT.md references stay private;
+ * nested deliverables named `result.md` remain visible.
  */
-export function isProjectableRunStep(row: {
-  readonly name: string;
-  readonly capability: string;
-  readonly output_ref?: string | null | undefined;
-}): boolean {
-  const ref = `${row.name} ${row.output_ref ?? ''}`;
-  if (/\bRESULT\.md\b/i.test(ref)) return false;
-  return !INTERNAL_EVIDENCE_CAPABILITIES.has(row.capability);
+export function isProjectableRunStep(
+  row: {
+    readonly name: string;
+    readonly capability: string;
+    readonly output_ref?: string | null | undefined;
+  },
+  runId?: string | null,
+): boolean {
+  if (INTERNAL_EVIDENCE_CAPABILITIES.has(row.capability)) return false;
+  if (row.output_ref && isInternalResultReference(row.output_ref, runId)) return false;
+  if (mentionsInternalResult(row.name, runId)) return false;
+  return true;
 }
 
 function dedupeEvidenceRows(rows: readonly EvidenceRow[]): EvidenceRow[] {
@@ -206,7 +246,7 @@ function listEvidence(db: DatabaseSync, runId: string, label: string | null): Pr
     )
     .all(runId) as unknown as EvidenceRow[];
   return dedupeEvidenceRows(rows)
-    .filter(isProjectableRunStep)
+    .filter((row) => isProjectableRunStep(row, runId))
     .map((row) => ({
       id: row.id,
       step_index: row.step_index,
@@ -248,7 +288,7 @@ function projectPlan(
     byPlanStep.set(
       step.id,
       dedupeEvidenceRows(rows)
-        .filter(isProjectableRunStep)
+        .filter((row) => isProjectableRunStep(row, runRow.id))
         .map((row) => ({
           id: row.id,
           step_index: row.step_index,

@@ -63,6 +63,7 @@ import { registerMcpRoutes } from './routes/mcp-routes.js';
 import { registerStewardRoutes } from './routes/steward-routes.js';
 export { SESSION_COOKIE_NAME } from './routes/shared.js';
 export type { HonoEnv } from './routes/shared.js';
+export type { GoalAttentionMarker, GoalCurrentState } from './routes/goals-routines-routes.js';
 
 export interface CreateInteractionAppDeps {
   readonly db: DatabaseSync;
