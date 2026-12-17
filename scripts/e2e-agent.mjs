@@ -3311,24 +3311,35 @@ async function main() {
       }
       if (goalStatus !== 'done') throw new Error('Marking Watch goal done did not persist');
       const routinesAfterGoalDone = (await apiGet(page, '/api/routines')).body?.routines ?? [];
-      const stillEnabledLinked = routinesAfterGoalDone.filter(
-        (r) => r.goal_id === createdGoal.id && r.enabled !== 0,
+      if (routinesAfterGoalDone.some((r) => r.id === linkedReminder.id)) {
+        throw new Error(
+          'Completing a Watch goal left lifecycle-closed routine visible in global list',
+        );
+      }
+      const completedGoalDetail = (
+        await apiGet(page, `/api/goals/${encodeURIComponent(createdGoal.id)}/detail`)
+      ).body;
+      const closedLinkedReminder = (completedGoalDetail?.routines ?? []).find(
+        (r) => r.id === linkedReminder.id,
+      );
+      if (
+        !closedLinkedReminder ||
+        closedLinkedReminder.enabled !== 0 ||
+        closedLinkedReminder.goal_id !== createdGoal.id ||
+        closedLinkedReminder.closed_by_goal !== true
+      ) {
+        throw new Error(
+          `Completing a Watch goal did not close its linked routine with binding kept: ${JSON.stringify(closedLinkedReminder)}`,
+        );
+      }
+      const stillEnabledLinked = (completedGoalDetail?.routines ?? []).filter(
+        (r) => r.enabled !== 0,
       );
       if (stillEnabledLinked.length > 0) {
         throw new Error(
           `Completing a Watch goal left linked routines enabled: ${JSON.stringify(
             stillEnabledLinked.map((r) => [r.id, r.title, r.enabled]),
           )}`,
-        );
-      }
-      const linkedReminderAfterDone = routinesAfterGoalDone.find((r) => r.id === linkedReminder.id);
-      if (
-        !linkedReminderAfterDone ||
-        linkedReminderAfterDone.enabled !== 0 ||
-        linkedReminderAfterDone.goal_id !== null
-      ) {
-        throw new Error(
-          `Completing a Watch goal did not detach its linked routine: ${JSON.stringify(linkedReminderAfterDone)}`,
         );
       }
       const completedToggle = watchSurface.getByRole('button', { name: /已完成 \(1\)/ });
@@ -3349,6 +3360,18 @@ async function main() {
         if (goalStatus === 'active') break;
       }
       if (goalStatus !== 'active') throw new Error('Restoring Watch goal to active failed');
+      let restoredReminder = null;
+      for (let i = 0; i < 20; i += 1) {
+        await page.waitForTimeout(200);
+        const routinesNow = (await apiGet(page, '/api/routines')).body?.routines ?? [];
+        restoredReminder = routinesNow.find((r) => r.id === linkedReminder.id) ?? null;
+        if (restoredReminder?.enabled === 1) break;
+      }
+      if (!restoredReminder || restoredReminder.enabled !== 1) {
+        throw new Error(
+          `Restoring a Watch goal did not reopen its linked routine: ${JSON.stringify(restoredReminder)}`,
+        );
+      }
       await ensureDialogueView(page);
       return {
         goal_id: createdGoal.id,
