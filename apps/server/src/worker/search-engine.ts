@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
+import { buildWorkerChildEnv } from './child-env.js';
 
 const MAX_TS_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_RG_STDOUT_BYTES = 16 * 1024 * 1024;
@@ -305,7 +306,7 @@ function runRipgrep(cwd: string, args: readonly string[]): Promise<RgRunResult> 
     try {
       child = spawn('rg', [...args], {
         cwd,
-        env: { ...process.env },
+        env: buildWorkerChildEnv(),
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });

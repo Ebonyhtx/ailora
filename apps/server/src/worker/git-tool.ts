@@ -2,14 +2,12 @@ import { execFile } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { buildWorkerChildEnv } from './child-env.js';
 
 const execFileAsync = promisify(execFile);
 
 const GIT_TIMEOUT_MS = 30_000;
 const GIT_MAX_BUFFER = 4 * 1024 * 1024;
-const SENSITIVE_ENV_KEY_RE =
-  /(?:KEY|TOKEN|SECRET|PASS|CREDENTIAL|AUTH|COOKIE|PRIVATE|DATABASE|MASTER)/i;
-
 const DANGEROUS_ARG_KEYS = new Set([
   'config',
   'c',
@@ -87,11 +85,7 @@ interface RawGitResult {
 }
 
 function buildScrubbedEnv(): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value === undefined || SENSITIVE_ENV_KEY_RE.test(key)) continue;
-    env[key] = value;
-  }
+  const env = buildWorkerChildEnv();
   env['CI'] = '1';
   env['GIT_TERMINAL_PROMPT'] = '0';
   env['GIT_ASKPASS'] = 'echo';

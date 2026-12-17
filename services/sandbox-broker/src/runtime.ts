@@ -91,6 +91,7 @@ export class DockerCliRunner implements SandboxProcessRunner, PersistentSandboxP
   }> {
     return new Promise((resolve, reject) => {
       const child = spawn('docker', [...input.dockerArgs], {
+        env: dockerChildEnv(),
         stdio: [input.stdinText !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       });
       if (input.stdinText !== undefined && child.stdin) {
@@ -175,6 +176,7 @@ export class DockerCliRunner implements SandboxProcessRunner, PersistentSandboxP
   }): Promise<PersistentContainerHandle> {
     return new Promise((resolve, reject) => {
       const child = spawn('docker', [...input.dockerArgs], {
+        env: dockerChildEnv(),
         stdio: ['pipe', 'pipe', 'pipe'],
       });
 
@@ -280,11 +282,25 @@ export class DockerCliRunner implements SandboxProcessRunner, PersistentSandboxP
 
   async killContainer(containerName: string): Promise<void> {
     await new Promise<void>((resolve) => {
-      execFile('docker', ['kill', containerName], { timeout: 5000 }, () => {
+      execFile('docker', ['kill', containerName], { timeout: 5000, env: dockerChildEnv() }, () => {
         resolve();
       });
     });
   }
+}
+
+const DOCKER_ENV_ALLOWLIST = [
+  'PATH', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'SystemRoot', 'SYSTEMROOT', 'ComSpec', 'COMSPEC', 'PATHEXT', 'TEMP', 'TMP', 'TMPDIR', 'XDG_RUNTIME_DIR',
+  'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_TLS_VERIFY', 'DOCKER_CERT_PATH',
+];
+
+function dockerChildEnv(): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of DOCKER_ENV_ALLOWLIST) {
+    const value = process.env[key];
+    if (value !== undefined) env[key] = value;
+  }
+  return env;
 }
 
 export interface BrokerRuntimeOptions {
