@@ -58,7 +58,7 @@ function isHigherOrEqual(next: ProgressState, previous: ProgressState): boolean 
  * - retries/repairs only emit `working`; failures never flash;
  * - terminal `idle` clears a run's entry; settled attention states persist until a new run
  *   starts, the approval/user action resolves, or the run is cleared.
- * No subagent prose ever enters this coordinator; only state keys and internal reason tags.
+ * No subagent prose ever enters this progress coordinator; only state keys and internal reason tags.
  */
 export class ThreadProgressCoordinator {
   private readonly entries = new Map<string, ProgressEntry>();

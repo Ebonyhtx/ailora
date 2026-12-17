@@ -914,7 +914,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     delegate_worker: tool({
       description:
-        'Hand off one self-contained Task: writing documents, building an explicitly requested app, research, code changes, or any multi-step work that needs files, commands, or browsing. One call creates one Task; for two or more separate apps either pass `project_apps[]` (each entry fans out an independent durable app Task with its own workspace, deliverable_key, verification and delivery) or call this tool once per app. Never pack multiple apps into one goal or merge multiple apps into one HTML file. Use the default `agent_role: "worker"` for normal tasks; use `coordinator` only for large multi-step/parallel work. Never dispatch a standalone `verifier`: the acceptance pipeline spawns bounded read-only verifiers automatically against a task manifest. The brief must stand alone because the Task does not inherit this conversation. `acceptance_criteria` are checks only — never ask the worker to add word counts, self-scores, or process notes to the deliverable. Never claim work was done unless this tool was actually called.',
+        'Hand off one self-contained Task: writing documents, building an explicitly requested app, research, code changes, or any multi-step work that needs files, commands, or browsing. One call creates one Task; for two or more separate apps either pass `project_apps[]` (each entry fans out an independent durable app Task with its own workspace, deliverable_key, verification and delivery) or call this tool once per app. Never pack multiple apps into one goal or merge multiple apps into one HTML file. Always use `agent_role: "worker"` (coordinator was retired by ADR-0047). Never dispatch a standalone `verifier`: the acceptance pipeline spawns bounded read-only verifiers automatically against a task manifest. The brief must stand alone because the Task does not inherit this conversation. `acceptance_criteria` are checks only — never ask the worker to add word counts, self-scores, or process notes to the deliverable. Never claim work was done unless this tool was actually called.',
       inputSchema: DelegateWorkerInputSchema,
       execute: async (input) => {
         const nowIso = new Date().toISOString();
@@ -938,15 +938,24 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           description: cleanDelegateText(softenUnsupportedLengthBounds(d.description, userText)),
         }));
         const workerProfile = input.worker_profile ?? 'builtin';
-        const agentRole = input.agent_role ?? 'worker';
-        if (agentRole !== 'worker' && workerProfile !== 'builtin') {
+        const requestedRole = String((input as { agent_role?: unknown }).agent_role ?? 'worker');
+        if (requestedRole === 'coordinator') {
           return {
             ok: false,
             error_code: 'ERR_VALIDATION',
             error:
-              'Coordinator and verifier roles are built-in only; external executors are workers.',
+              'The coordinator role was retired by ADR-0047; delegate_worker only dispatches worker tasks.',
           };
         }
+        if (requestedRole !== 'worker') {
+          return {
+            ok: false,
+            error_code: 'ERR_VALIDATION',
+            error:
+              'Verifier runs are dispatched automatically by the acceptance pipeline against a subject task manifest; main cannot dispatch a standalone verifier.',
+          };
+        }
+        const agentRole = 'worker' as const;
         const resolvedContextRefs = resolveDelegatedContextRefs(ctx.db, input.context_refs);
         if (resolvedContextRefs.unresolved.length > 0) {
           return {
@@ -966,8 +975,8 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           }
           parentRunId = parent.id;
         }
-        // ADR-0040: `main` dispatches at depth 1, and any nested dispatch must pass the
-        // closed role-edge matrix and MAX_SUBAGENT_DEPTH=2 before a run is created.
+        // ADR-0040/ADR-0047: `main` dispatches workers at depth 1; the closed two-layer
+        // matrix and MAX_SUBAGENT_DEPTH=1 are enforced before any run is created.
         try {
           resolveRunDispatch(ctx.db, {
             parentRunId,
@@ -980,15 +989,6 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           }
           throw err;
         }
-        if (agentRole === 'verifier' && !parentRunId) {
-          return {
-            ok: false,
-            error_code: 'ERR_VALIDATION',
-            error:
-              'Verifier runs are dispatched automatically by the acceptance pipeline against a subject task manifest; main cannot dispatch a standalone verifier.',
-          };
-        }
-
         const spawnOne = (params: {
           readonly goalText: string;
           readonly runTitle: string;

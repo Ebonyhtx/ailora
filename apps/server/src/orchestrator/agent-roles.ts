@@ -26,8 +26,8 @@ export interface ResolvedRunDispatch {
 /**
  * Validates one Run-creation dispatch against ADR-0040's closed role/depth matrix.
  * Root Runs are children of `main` at depth 1; a Run's depth is its parent-chain length
- * with the root at depth 1, so a coordinator at depth 1 may create depth-2 children and
- * anything deeper is rejected before insertion.
+ * with the root at depth 1. Workers and verifiers cannot dispatch children, so any nested
+ * dispatch is rejected before insertion (MAX_SUBAGENT_DEPTH = 1, ADR-0047).
  */
 export function resolveRunDispatch(
   db: DatabaseSync,

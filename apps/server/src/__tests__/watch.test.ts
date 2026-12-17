@@ -679,20 +679,20 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
     try {
       runMigrations(db);
       const store = new RunStore(db);
-      const coordinator = store.spawnRun({
+      const parentRun = store.spawnRun({
         schema_version: '1.0',
         idempotency_key: 'watch-footprint-parent',
         trace_id: 'tr_fp',
         thread_id: 'thread_main',
         session_key: 'ailora:web:thread_main',
-        title: '协调父任务',
-        intent: '协调',
+        title: '父任务',
+        intent: '写文档',
         acceptance_criteria: [],
         mode: 'react',
         credential_scope: [],
         constraints: { max_rounds: 4, max_cost_usd: 1.0, timeout_ms: 60_000, durability: 'async' },
         input_refs: [],
-        agent_role: 'coordinator',
+        agent_role: 'worker',
       }).run;
       const workerChild = store.spawnRun({
         schema_version: '1.0',
@@ -707,7 +707,6 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
         credential_scope: [],
         constraints: { max_rounds: 4, max_cost_usd: 1.0, timeout_ms: 60_000, durability: 'async' },
         input_refs: [],
-        parent_run_id: coordinator.id,
         agent_role: 'worker',
       }).run;
       const verifierChild = store.spawnRun({
@@ -723,10 +722,15 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
         credential_scope: [],
         constraints: { max_rounds: 4, max_cost_usd: 0.25, timeout_ms: 60_000, durability: 'async' },
         input_refs: [],
-        parent_run_id: coordinator.id,
         agent_role: 'verifier',
       }).run;
-      const projection = projectRunFootprint(db, coordinator.id);
+      // Legacy parent-linked rows are preserved read-only; inject the links directly.
+      db.prepare('UPDATE runs SET parent_run_id = ? WHERE id IN (?, ?)').run(
+        parentRun.id,
+        workerChild.id,
+        verifierChild.id,
+      );
+      const projection = projectRunFootprint(db, parentRun.id);
       expect(projection).toBeTruthy();
       expect(projection?.child_runs.map((child) => child.run_id)).toEqual([workerChild.id]);
       expect(projection?.child_runs.some((child) => child.run_id === verifierChild.id)).toBe(false);

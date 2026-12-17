@@ -146,8 +146,7 @@ export const SpawnRunCommandSchema = z
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['agent_role'],
-        message:
-          'Built-in SOP runs are worker-role only; coordinator/verifier cannot run SOP paths',
+        message: 'Built-in SOP runs are worker-role only; verifier cannot run SOP paths',
       });
     }
     if (val.mode === 'sop' && val.parent_run_id) {

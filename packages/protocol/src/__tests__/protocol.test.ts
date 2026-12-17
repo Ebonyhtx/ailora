@@ -62,6 +62,7 @@ import {
   shouldEscalateIncident,
   shouldSurfaceAttention,
   toolsForProfileNames,
+  allToolDefinitions,
   wrapUntrustedArtifact,
   wrapUntrustedExternalContent,
   wrapUntrustedToolResult,
@@ -465,15 +466,14 @@ describe('@ailora/protocol manifests & focus mode', () => {
   });
 });
 
-describe('@ailora/protocol ADR-0040 agent roles, dispatch matrix & tool profiles', () => {
-  it('defines exactly the four closed roles and the two-level dispatch matrix', () => {
-    expect(AgentRoleSchema.options).toEqual(['main', 'coordinator', 'worker', 'verifier']);
+describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix & tool profiles', () => {
+  it('defines the three closed roles and the one-level dispatch matrix', () => {
+    expect(AgentRoleSchema.options).toEqual(['main', 'worker', 'verifier']);
     expect(AgentToolProfileSchema.options).toEqual(AgentRoleSchema.options);
-    expect(SubagentRoleSchema.options).toEqual(['worker', 'coordinator', 'verifier']);
-    expect(MAX_SUBAGENT_DEPTH).toBe(2);
+    expect(SubagentRoleSchema.options).toEqual(['worker', 'verifier']);
+    expect(MAX_SUBAGENT_DEPTH).toBe(1);
     expect(SUBAGENT_DISPATCH_MATRIX).toEqual({
-      main: ['worker', 'coordinator', 'verifier'],
-      coordinator: ['worker', 'verifier'],
+      main: ['worker', 'verifier'],
       worker: [],
       verifier: [],
     });
@@ -482,10 +482,7 @@ describe('@ailora/protocol ADR-0040 agent roles, dispatch matrix & tool profiles
   it('validates dispatch edges and depth at protocol level', () => {
     const valid: SubagentDispatch[] = [
       { parent_role: 'main', parent_depth: 0, child_role: 'worker' },
-      { parent_role: 'main', parent_depth: 0, child_role: 'coordinator' },
       { parent_role: 'main', parent_depth: 0, child_role: 'verifier' },
-      { parent_role: 'coordinator', parent_depth: 1, child_role: 'worker' },
-      { parent_role: 'coordinator', parent_depth: 1, child_role: 'verifier' },
     ];
     for (const dispatch of valid) {
       expect(SubagentDispatchSchema.safeParse(dispatch).success).toBe(true);
@@ -499,9 +496,10 @@ describe('@ailora/protocol ADR-0040 agent roles, dispatch matrix & tool profiles
     const invalid = [
       { parent_role: 'main', parent_depth: 1, child_role: 'worker' },
       { parent_role: 'main', parent_depth: 0, child_role: 'main' },
+      { parent_role: 'main', parent_depth: 0, child_role: 'coordinator' },
       { parent_role: 'coordinator', parent_depth: 0, child_role: 'worker' },
-      { parent_role: 'coordinator', parent_depth: 1, child_role: 'coordinator' },
-      { parent_role: 'coordinator', parent_depth: 2, child_role: 'worker' },
+      { parent_role: 'coordinator', parent_depth: 1, child_role: 'worker' },
+      { parent_role: 'coordinator', parent_depth: 1, child_role: 'verifier' },
       { parent_role: 'worker', parent_depth: 1, child_role: 'worker' },
       { parent_role: 'verifier', parent_depth: 1, child_role: 'verifier' },
     ];
@@ -513,7 +511,6 @@ describe('@ailora/protocol ADR-0040 agent roles, dispatch matrix & tool profiles
 
   it('splits the unified tool registry into closed role profiles', () => {
     const mainTools = toolsForProfileNames('main').sort();
-    const coordinatorTools = toolsForProfileNames('coordinator').sort();
     const workerTools = toolsForProfileNames('worker').sort();
     const verifierTools = toolsForProfileNames('verifier').sort();
 
@@ -579,39 +576,16 @@ describe('@ailora/protocol ADR-0040 agent roles, dispatch matrix & tool profiles
     ]) {
       expect(workerTools).not.toContain(denied);
     }
-    expect(coordinatorTools).toEqual(
-      expect.arrayContaining([
-        'read',
-        'read_library',
-        'read_skill',
-        'glob',
-        'grep',
-        'workspace_diff',
-        'spawn_subagent',
-        'list_children',
-        'wait_subagent',
-        'collect_subagent',
-        'steer_subagent',
-        'cancel_subagent',
-        'update_plan',
-        'finish',
-      ]),
-    );
-    for (const denied of [
-      'present_media',
-      'present_question',
-      'write',
-      'edit',
-      'apply_patch',
-      'shell',
-      'run_tests',
-      'web_fetch',
-      'browser',
-      'mcp_call',
-      'github',
-      'update_preference',
+    expect(allToolDefinitions().some((def) => def.metadata.name === 'spawn_subagent')).toBe(false);
+    for (const retired of [
+      'spawn_subagent',
+      'list_children',
+      'wait_subagent',
+      'collect_subagent',
+      'steer_subagent',
+      'cancel_subagent',
     ]) {
-      expect(coordinatorTools).not.toContain(denied);
+      expect(getToolDefinition(retired)).toBeUndefined();
     }
     expect(verifierTools).toEqual(['glob', 'grep', 'read', 'read_library']);
     expect(workerTools).not.toContain('git_status');
@@ -620,23 +594,16 @@ describe('@ailora/protocol ADR-0040 agent roles, dispatch matrix & tool profiles
 
   it('authorizes every tool call against the caller role with a structured protocol error', () => {
     expect(isToolAllowedForRole('main', 'present_media')).toBe(true);
-    expect(isToolAllowedForRole('coordinator', 'spawn_subagent')).toBe(true);
     expect(isToolAllowedForRole('verifier', 'read')).toBe(true);
     expect(isToolAllowedForRole('worker', 'present_media')).toBe(false);
     expect(isToolAllowedForRole('worker', 'spawn_subagent')).toBe(false);
 
     const denied: Array<[Parameters<typeof assertToolAllowedForRole>[0], string]> = [
       ['worker', 'present_media'],
-      ['worker', 'spawn_subagent'],
       ['verifier', 'write'],
       ['verifier', 'shell'],
       ['verifier', 'web_fetch'],
-      ['verifier', 'spawn_subagent'],
-      ['coordinator', 'present_question'],
-      ['coordinator', 'write'],
-      ['coordinator', 'shell'],
       ['main', 'write'],
-      ['main', 'spawn_subagent'],
     ];
     for (const [role, tool] of denied) {
       let caught: unknown;
@@ -650,27 +617,32 @@ describe('@ailora/protocol ADR-0040 agent roles, dispatch matrix & tool profiles
       expect((caught as AiloraError).details?.['role']).toBe(role);
       expect((caught as AiloraError).details?.['tool']).toBe(tool);
     }
+    let legacyRoleError: unknown;
+    try {
+      assertToolAllowedForRole('coordinator' as never, 'read');
+    } catch (err) {
+      legacyRoleError = err;
+    }
+    expect(legacyRoleError).toBeInstanceOf(AiloraError);
+    expect((legacyRoleError as AiloraError).code).toBe('ERR_AUTH_FORBIDDEN');
     expect(() => assertToolAllowedForRole('worker', 'definitely_not_a_tool')).toThrowError(
       /Unknown tool/,
     );
     expect(() => assertToolAllowedForRole('worker', 'ask_user')).toThrowError(/Unknown tool/);
     expect(() => assertToolAllowedForRole('main', 'present_media')).not.toThrow();
-    expect(() => assertToolAllowedForRole('coordinator', 'steer_subagent')).not.toThrow();
     expect(() => assertToolAllowedForRole('verifier', 'grep')).not.toThrow();
   });
 
-  it('accepts only subagent roles in delegate_worker and SpawnRunCommand', () => {
-    const valid = DelegateWorkerInputSchema.safeParse({
-      goal: '整理三篇文档',
-      agent_role: 'coordinator',
-    });
-    expect(valid.success).toBe(true);
+  it('accepts only worker dispatch in delegate_worker and rejects retired coordinator roles', () => {
+    expect(DelegateWorkerInputSchema.safeParse({ goal: '整理三篇文档' }).success).toBe(true);
     expect(
-      DelegateWorkerInputSchema.safeParse({ goal: '核实', agent_role: 'verifier' }).success,
+      DelegateWorkerInputSchema.safeParse({ goal: '整理三篇文档', agent_role: 'worker' }).success,
     ).toBe(true);
-    expect(
-      DelegateWorkerInputSchema.safeParse({ goal: '自我派发', agent_role: 'main' }).success,
-    ).toBe(false);
+    for (const retired of ['coordinator', 'verifier', 'main']) {
+      expect(
+        DelegateWorkerInputSchema.safeParse({ goal: '整理三篇文档', agent_role: retired }).success,
+      ).toBe(false);
+    }
     const base = {
       schema_version: '1.0',
       idempotency_key: 'role-001',
@@ -692,9 +664,12 @@ describe('@ailora/protocol ADR-0040 agent roles, dispatch matrix & tool profiles
         parent_run_id: 'run_parent',
       }).success,
     ).toBe(true);
+    expect(SpawnRunCommandSchema.safeParse({ ...base, agent_role: 'coordinator' }).success).toBe(
+      false,
+    );
     expect(SpawnRunCommandSchema.safeParse({ ...base, agent_role: 'main' }).success).toBe(false);
 
-    // ADR-0040 Phase 1: built-in SOP runs are worker-role only.
+    // ADR-0040/0047: built-in SOP runs are worker-role only.
     const sopBase = {
       ...base,
       mode: 'sop',
@@ -1054,6 +1029,12 @@ describe('@ailora/protocol ADR-0041/0042 verification contracts', () => {
       }).success,
     ).toBe(false);
     expect(SubagentHandoffSchema.safeParse({ ...handoff, role: 'verifier' }).success).toBe(false);
+    const legacyCoordinatorHandoff = SubagentHandoffSchema.safeParse({
+      ...handoff,
+      role: 'coordinator',
+    });
+    expect(legacyCoordinatorHandoff.success).toBe(true);
+    expect(legacyCoordinatorHandoff.success && legacyCoordinatorHandoff.data.role).toBe('worker');
   });
 
   it('rejects route criteria and acceptance evidence outside the closed ADR-0042 catalog', () => {

@@ -217,7 +217,7 @@ function baseEntries(db: DatabaseSync, policyStore: PolicyStore): CatalogEntry[]
           kind: 'tool',
           name: 'Worker 通用工具链',
           summary:
-            '单一协议注册表驱动的持久化 Worker 角色工具集（ADR-0040）：文件、检索、Git、快照、沙箱/后台任务、包与测试、浏览器与 MCP；子代理派发与生命周期工具只属于 coordinator，presentation 工具只属于 main。',
+            '单一协议注册表驱动的持久化 Worker 角色工具集（ADR-0040/ADR-0047）：文件、检索、Git、快照、沙箱/后台任务、包与测试、浏览器与 MCP；worker 不可派发子代理，presentation 工具只属于 main。',
           status: 'ready',
           policy: describePolicy(policyStore, 'sandbox'),
           schema_version: '1.0',

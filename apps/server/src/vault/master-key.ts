@@ -12,10 +12,7 @@ import { dirname, join, resolve } from 'node:path';
 import { AiloraError } from '@ailora/protocol';
 
 export type VaultMasterKeySource =
-  | 'env'
-  | 'external_seal'
-  | 'legacy_seal_migrated'
-  | 'generated_external';
+  'env' | 'external_seal' | 'legacy_seal_migrated' | 'generated_external';
 
 export interface ResolveVaultMasterKeyInput {
   /** Ailora data directory (contains `vault/vault.enc` and possibly the legacy `vault/.local-seal.key`). */
@@ -49,11 +46,13 @@ export interface ResolvedVaultMasterKey {
  * data directory by default, so copying/backing up the data directory does not copy the
  * encryption key alongside `vault.enc`.
  */
-export function resolveVaultSealKeyPath(input: {
-  readonly sealKeyPath?: string | undefined;
-  readonly env?: NodeJS.ProcessEnv | undefined;
-  readonly platform?: NodeJS.Platform | undefined;
-} = {}): string {
+export function resolveVaultSealKeyPath(
+  input: {
+    readonly sealKeyPath?: string | undefined;
+    readonly env?: NodeJS.ProcessEnv | undefined;
+    readonly platform?: NodeJS.Platform | undefined;
+  } = {},
+): string {
   const explicit = input.sealKeyPath?.trim();
   if (explicit) return resolve(explicit);
   const env = input.env ?? process.env;
@@ -62,8 +61,7 @@ export function resolveVaultSealKeyPath(input: {
   const platform = input.platform ?? process.platform;
   if (platform === 'win32') {
     const appData =
-      env['APPDATA']?.trim() ||
-      join(env['USERPROFILE']?.trim() || homedir(), 'AppData', 'Roaming');
+      env['APPDATA']?.trim() || join(env['USERPROFILE']?.trim() || homedir(), 'AppData', 'Roaming');
     return join(appData, 'Ailora', 'seal.key');
   }
   const configHome =
@@ -111,9 +109,7 @@ function writeExternalSealFile(path: string, key: string): void {
  * When `vault.enc` exists but no valid key can be obtained, this fails closed and never
  * generates a new key that would make the existing vault undecryptable.
  */
-export function resolveVaultMasterKey(
-  input: ResolveVaultMasterKeyInput,
-): ResolvedVaultMasterKey {
+export function resolveVaultMasterKey(input: ResolveVaultMasterKeyInput): ResolvedVaultMasterKey {
   const sealKeyPath = resolveVaultSealKeyPath({
     ...(input.sealKeyPath !== undefined ? { sealKeyPath: input.sealKeyPath } : {}),
     ...(input.env !== undefined ? { env: input.env } : {}),
@@ -134,11 +130,7 @@ export function resolveVaultMasterKey(
   const legacySealPath = join(input.dataDir, 'vault', '.local-seal.key');
   if (existsSync(legacySealPath)) {
     const legacyKey = readSealFile(legacySealPath, 'legacy vault seal key file');
-    if (
-      existsSync(vaultPath) &&
-      input.verifyLegacyKey &&
-      !input.verifyLegacyKey(legacyKey)
-    ) {
+    if (existsSync(vaultPath) && input.verifyLegacyKey && !input.verifyLegacyKey(legacyKey)) {
       throw new AiloraError(
         'ERR_VAULT_DECRYPT_FAILED',
         'Legacy seal key cannot unlock the existing vault; set AILORA_MASTER_KEY or AILORA_SEAL_KEY_PATH explicitly',

@@ -1,6 +1,6 @@
 # ADR-0041: Structured Handoffs, Graded Verification, Action Receipts, Streaming & Delivery Lifecycle
 
-- **Status**: Accepted (2026-12-16)
+- **Status**: Accepted (2026-12-16); **amended by ADR-0047 (2026-12-17)** — coordinator acceptance ownership removed; single worker pipeline; pipeline verifier runs are root runs
 - **Date**: 2026-12-16
 - **Domain**: Interaction / Orchestrator / Worker / Watch / LLM Gateway / Protocol / DB / Testing
 - **Amends**: ADR-0017 (runtime), ADR-0021 (one Agent Core), ADR-0027 (delivery), ADR-0028/0029 (runtime contract), ADR-0036 (model acceptance), ADR-0037/0038/0039 (presentation, permissions, hands-off delivery)

@@ -4224,11 +4224,11 @@ async function main() {
       // ADR-0040 Phase 1 role-boundary invariants over the real flow:
       // - every Run carries a valid subagent role;
       // - no child run / non-main role ever produces a user bubble or card;
-      // - workers never dispatch children and the run tree depth never exceeds 2.
+      // - workers/verifiers never dispatch children; new verifier runs are pipeline-dispatched roots, and the run tree depth never exceeds 1.
       const invalidRunRoles = dbQuery(
         dbPathLocal,
         `SELECT id, agent_role FROM runs
-         WHERE agent_role IS NULL OR agent_role NOT IN ('worker', 'coordinator', 'verifier')`,
+         WHERE agent_role IS NULL OR agent_role NOT IN ('worker', 'verifier')`,
       );
       if (invalidRunRoles.length > 0) {
         throw new Error(
@@ -4257,15 +4257,14 @@ async function main() {
           `Non-main child run produced direct interaction cards: ${JSON.stringify(childRunCards)}`,
         );
       }
-      const workerDispatchedChildren = dbQuery(
+      const childRuns = dbQuery(
         dbPathLocal,
-        `SELECT c.id AS child_id, p.id AS parent_id
-         FROM runs c JOIN runs p ON p.id = c.parent_run_id
-         WHERE p.agent_role <> 'coordinator'`,
+        `SELECT c.id AS child_id, p.id AS parent_id, p.agent_role AS parent_role
+         FROM runs c JOIN runs p ON p.id = c.parent_run_id`,
       );
-      if (workerDispatchedChildren.length > 0) {
+      if (childRuns.length > 0) {
         throw new Error(
-          `Non-coordinator role dispatched child runs despite ADR-0040 matrix: ${JSON.stringify(workerDispatchedChildren)}`,
+          `Child runs are forbidden in the two-layer model (ADR-0047); verifier runs must be pipeline-dispatched roots: ${JSON.stringify(childRuns)}`,
         );
       }
       const maxRunTreeDepth = Number(
@@ -4279,8 +4278,8 @@ async function main() {
            SELECT COALESCE(MAX(depth), 0) AS max_depth FROM run_tree`,
         )[0]?.max_depth ?? 0,
       );
-      if (maxRunTreeDepth > 2) {
-        throw new Error(`Run tree exceeded MAX_SUBAGENT_DEPTH=2 (max depth ${maxRunTreeDepth})`);
+      if (maxRunTreeDepth > 1) {
+        throw new Error(`Run tree exceeded MAX_SUBAGENT_DEPTH=1 (max depth ${maxRunTreeDepth})`);
       }
       // ADR-0041/0042 Phase 2 graded verification & acceptance invariants over the real flow:
       // - persisted routes/rule ids/mapping version are from the closed contract;

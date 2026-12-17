@@ -10,8 +10,8 @@
  *   1. check_only routes dispatch zero verifiers and produce one structured handoff;
  *   2. a failed deterministic check is never overridden by a verifier (repairs cap at 2);
  *   3. verifier unavailable never auto-passes and explicitly tells the user;
- *   4. subagent/non-main roles emit zero direct user bubbles/cards, and dispatch beyond
- *      MAX_SUBAGENT_DEPTH=2 (or outside the role edge matrix) is rejected.
+ *   4. subagent/non-main roles emit zero direct user bubbles/cards, and nested dispatch
+ *      beyond MAX_SUBAGENT_DEPTH=1 (or outside the two-layer role matrix) is rejected.
  *
  * Requires `pnpm build` first. No credentials, network, or real model calls are used.
  */
@@ -29,7 +29,7 @@ const importResolved = (specifier) => import(pathToFileURL(serverRequire.resolve
 
 const { MockLanguageModelV4 } = await importResolved('ai/test');
 const { assertSubagentDispatchAllowed } = await importResolved('@ailora/protocol');
-const { openAiloraDatabase, runMigrations } = await dist('db/index.js');
+const { openAiloraDatabase, runMigrations, withImmediateTx } = await dist('db/index.js');
 const { ModelGateway } = await dist('llm/index.js');
 const {
   BuiltInRunWorker,
@@ -498,7 +498,7 @@ try {
       const nonMainMessages = unavailable.db
         .prepare(
           `SELECT m.id FROM messages m JOIN runs r ON r.id = m.run_id
-         WHERE r.agent_role <> 'worker' AND r.agent_role <> 'coordinator'`,
+         WHERE r.agent_role <> 'worker'`,
         )
         .all();
       assert.equal(nonMainMessages.length, 0);
@@ -523,84 +523,147 @@ try {
 
 const depth = createHarness(() => textResponse('unused'));
 try {
-  await scenario('depth & role boundaries: depth >2 and invalid spawn edges rejected', async () => {
-    const rootCoord = spawnRun(depth.store, {
-      key: 'e2e:depth-root',
-      title: '协调根任务',
-      agentRole: 'coordinator',
-    });
-    const resolved = resolveRunDispatch(depth.db, {
-      parentRunId: rootCoord.id,
-      childRole: 'worker',
-    });
-    assert.equal(resolved.parentRole, 'coordinator');
-    assert.equal(resolved.childDepth, 2);
-    const depth2 = spawnRun(depth.store, {
-      key: 'e2e:depth-child',
-      title: '深度二 worker',
-      agentRole: 'worker',
-      parentRunId: rootCoord.id,
-    });
-    assert.throws(
-      () => resolveRunDispatch(depth.db, { parentRunId: depth2.id, childRole: 'worker' }),
-      /Subagent dispatch denied/,
-    );
-    assert.throws(
-      () =>
-        spawnRun(depth.store, {
-          key: 'e2e:depth-grandchild',
-          title: '非法深度三',
-          agentRole: 'worker',
-          parentRunId: depth2.id,
-        }),
-      /Subagent dispatch denied|ERR_FORBIDDEN|ERR_VALIDATION/,
-    );
-    assert.throws(
-      () =>
+  await scenario(
+    'depth & role boundaries: two-layer matrix rejects nested dispatch and retired coordinator',
+    async () => {
+      assert.equal(
         assertSubagentDispatchAllowed({
-          parent_role: 'coordinator',
-          parent_depth: 2,
+          parent_role: 'main',
+          parent_depth: 0,
           child_role: 'worker',
         }),
-      /Subagent dispatch denied/,
-    );
-    assert.throws(
-      () =>
-        resolveRunDispatch(depth.db, {
-          parentRunId: depth2.id,
-          childRole: 'verifier',
+        1,
+      );
+      assert.equal(
+        assertSubagentDispatchAllowed({
+          parent_role: 'main',
+          parent_depth: 0,
+          child_role: 'verifier',
         }),
-      /Subagent dispatch denied/,
-    );
-    assert.throws(
-      () =>
-        resolveRunDispatch(depth.db, {
-          parentRunId: rootCoord.id,
-          childRole: 'coordinator',
-        }),
-      /Subagent dispatch denied/,
-    );
-    const maxDepth = depth.db
-      .prepare(
-        `WITH RECURSIVE run_tree(id, depth) AS (
+        1,
+      );
+      assert.throws(
+        () =>
+          assertSubagentDispatchAllowed({
+            parent_role: 'main',
+            parent_depth: 0,
+            child_role: 'coordinator',
+          }),
+        /Subagent dispatch denied/,
+      );
+      assert.throws(
+        () =>
+          assertSubagentDispatchAllowed({
+            parent_role: 'worker',
+            parent_depth: 1,
+            child_role: 'worker',
+          }),
+        /Subagent dispatch denied/,
+      );
+      assert.throws(
+        () =>
+          assertSubagentDispatchAllowed({
+            parent_role: 'worker',
+            parent_depth: 1,
+            child_role: 'verifier',
+          }),
+        /Subagent dispatch denied/,
+      );
+      assert.throws(
+        () =>
+          assertSubagentDispatchAllowed({
+            parent_role: 'coordinator',
+            parent_depth: 1,
+            child_role: 'worker',
+          }),
+        /Subagent dispatch denied/,
+      );
+
+      const rootWorker = spawnRun(depth.store, {
+        key: 'e2e:depth-root',
+        title: '根 worker 任务',
+        agentRole: 'worker',
+      });
+      assert.throws(
+        () => resolveRunDispatch(depth.db, { parentRunId: rootWorker.id, childRole: 'worker' }),
+        /Subagent dispatch denied/,
+      );
+      assert.throws(
+        () => resolveRunDispatch(depth.db, { parentRunId: rootWorker.id, childRole: 'verifier' }),
+        /Subagent dispatch denied/,
+      );
+      assert.throws(
+        () =>
+          spawnRun(depth.store, {
+            key: 'e2e:depth-child',
+            title: '非法嵌套 worker',
+            agentRole: 'worker',
+            parentRunId: rootWorker.id,
+          }),
+        /Subagent dispatch denied|ERR_FORBIDDEN|ERR_VALIDATION/,
+      );
+      assert.throws(
+        () =>
+          spawnRun(depth.store, {
+            key: 'e2e:retired-coordinator',
+            title: '已退役协调者',
+            agentRole: 'coordinator',
+          }),
+        /ERR_VALIDATION|Invalid SpawnRunCommand/,
+      );
+
+      // Historical coordinator rows stay readable in the DB but cannot create new children.
+      const legacyCoordinatorId = 'run_e2e_legacy_coordinator';
+      withImmediateTx(depth.db, () => {
+        depth.db
+          .prepare(
+            `INSERT INTO runs (
+             id, thread_id, parent_run_id, idempotency_key, trace_id, title, mode, status,
+             agent_role, created_at, updated_at
+           ) VALUES (?, 'thread_main', NULL, 'k_e2e_legacy_coord', 'tr_legacy', 'Legacy coordinator',
+             'react', 'interrupted', 'coordinator', '2026-12-12T00:00:00Z', '2026-12-12T00:00:00Z')`,
+          )
+          .run(legacyCoordinatorId);
+      });
+      assert.throws(
+        () =>
+          resolveRunDispatch(depth.db, {
+            parentRunId: legacyCoordinatorId,
+            childRole: 'worker',
+          }),
+        /Subagent dispatch denied/,
+      );
+      assert.throws(
+        () =>
+          resolveRunDispatch(depth.db, {
+            parentRunId: legacyCoordinatorId,
+            childRole: 'verifier',
+          }),
+        /Subagent dispatch denied/,
+      );
+
+      const maxDepth = depth.db
+        .prepare(
+          `WITH RECURSIVE run_tree(id, depth) AS (
            SELECT id, 1 FROM runs WHERE parent_run_id IS NULL
            UNION ALL
            SELECT r.id, t.depth + 1 FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
          )
          SELECT COALESCE(MAX(depth), 0) AS max_depth FROM run_tree`,
-      )
-      .get().max_depth;
-    assert.ok(maxDepth <= 2);
-    assert.equal(
-      depth.db.prepare('SELECT COUNT(*) AS cnt FROM runs WHERE agent_role = ?').get('verifier').cnt,
-      0,
-    );
-    return {
-      root_id: rootCoord.id,
-      depth2_id: depth2.id,
-      max_depth_observed: maxDepth,
-    };
-  });
+        )
+        .get().max_depth;
+      assert.ok(maxDepth <= 1);
+      assert.equal(
+        depth.db.prepare('SELECT COUNT(*) AS cnt FROM runs WHERE agent_role = ?').get('verifier')
+          .cnt,
+        0,
+      );
+      return {
+        root_id: rootWorker.id,
+        max_depth_observed: maxDepth,
+      };
+    },
+  );
 } finally {
   depth.cleanup();
 }

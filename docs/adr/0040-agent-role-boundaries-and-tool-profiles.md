@@ -1,6 +1,6 @@
 # ADR-0040: Agent Role Boundaries, Two-Level Subagent Depth, Tool Profiles & Single Presentation Exit
 
-- **Status**: Accepted (2026-12-16)
+- **Status**: Accepted (2026-12-16); **amended by ADR-0047 (2026-12-17)** — coordinator role retired, two layers (`main`/`worker`/`verifier`), `MAX_SUBAGENT_DEPTH = 1`, coordinator tools/profile/acceptance deleted
 - **Date**: 2026-12-16
 - **Domain**: Interaction / Orchestrator / Worker / Watch / Protocol / Testing
 - **Amends**: ADR-0017 (five-layer runtime), ADR-0021 (one Agent Core Turn/Task), ADR-0024 (acceptance gate), ADR-0039 (presentation isolation)

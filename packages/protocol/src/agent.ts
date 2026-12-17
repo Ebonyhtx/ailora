@@ -26,28 +26,27 @@ export const ToolIdempotencySchema = z.enum(['required', 'optional']);
 export type ToolIdempotency = z.infer<typeof ToolIdempotencySchema>;
 
 /**
- * Frozen agent role taxonomy (ADR-0040): `main` is the sole user-facing role and
- * presentation exit; `coordinator` / `worker` / `verifier` are subagent roles.
+ * Two-layer agent role taxonomy (ADR-0040 amended by ADR-0047): `main` is the sole
+ * user-facing role and presentation exit; `worker` / `verifier` are subagent roles.
  * Tool profiles use the same closed set so role and tool authorization cannot drift.
  */
-export const AgentRoleSchema = z.enum(['main', 'coordinator', 'worker', 'verifier']);
+export const AgentRoleSchema = z.enum(['main', 'worker', 'verifier']);
 export type AgentRole = z.infer<typeof AgentRoleSchema>;
 
 export const AgentToolProfileSchema = AgentRoleSchema;
 export type AgentToolProfile = AgentRole;
 
 /** Roles that a durable Run may hold (subagents only; `main` is the Turn, never a Run). */
-export const SubagentRoleSchema = z.enum(['worker', 'coordinator', 'verifier']);
+export const SubagentRoleSchema = z.enum(['worker', 'verifier']);
 export type SubagentRole = z.infer<typeof SubagentRoleSchema>;
 
-/** Frozen two-level subagent cap (ADR-0040/ADR-0041): main=0, main children=1, coordinator children=2. */
-export const MAX_SUBAGENT_DEPTH = 2;
+/** Two-layer subagent cap (ADR-0040 amended by ADR-0047): main=0, main children=1; workers/verifiers cannot spawn. */
+export const MAX_SUBAGENT_DEPTH = 1;
 
-/** Closed dispatch-edge matrix (ADR-0040). Any edge not listed is forbidden. */
+/** Closed dispatch-edge matrix (ADR-0040 amended by ADR-0047). Any edge not listed is forbidden. */
 export const SUBAGENT_DISPATCH_MATRIX: Readonly<Record<AgentRole, readonly SubagentRole[]>> =
   Object.freeze({
-    main: ['worker', 'coordinator', 'verifier'],
-    coordinator: ['worker', 'verifier'],
+    main: ['worker', 'verifier'],
     worker: [],
     verifier: [],
   });
@@ -60,7 +59,6 @@ export function isSubagentDispatchAllowed(
   if (!Number.isInteger(parentDepth) || parentDepth < 0) return false;
   if (!SUBAGENT_DISPATCH_MATRIX[parentRole].includes(childRole)) return false;
   if (parentRole === 'main' && parentDepth !== 0) return false;
-  if (parentRole === 'coordinator' && parentDepth !== 1) return false;
   return parentDepth + 1 <= MAX_SUBAGENT_DEPTH;
 }
 
@@ -217,9 +215,12 @@ export const DelegateWorkerInputSchema = z
     worker_profile: z
       .enum(['builtin', 'codex', 'claude_code', 'acp', 'http_agent'])
       .default('builtin'),
-    agent_role: SubagentRoleSchema.optional().describe(
-      'Role of the dispatched subagent: worker (default) or coordinator (large tasks only). Standalone verifier dispatch is rejected; verifiers are spawned by the acceptance pipeline against a task manifest.',
-    ),
+    agent_role: z
+      .literal('worker')
+      .optional()
+      .describe(
+        'Role of the dispatched subagent. Only worker is accepted; coordinator was retired by ADR-0047 and standalone verifier dispatch is rejected (verifiers are spawned by the acceptance pipeline against a task manifest).',
+      ),
     parent_run_id: z.string().min(1).max(80).optional(),
   })
   .strict();

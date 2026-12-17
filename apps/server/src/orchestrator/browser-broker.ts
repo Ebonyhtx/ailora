@@ -479,7 +479,7 @@ export class BrowserBroker implements BrowserToolBridge {
 
   /**
    * ADR-0040 Phase 1: only a root worker Run may project a user-visible live browser card.
-   * Child runs and coordinator/verifier runs keep sessions internal; direct user sessions
+   * Legacy child runs and verifier runs keep sessions internal; direct user sessions
    * without a Run id remain card-eligible.
    */
   private liveCardAllowedForRun(runId: string | null | undefined): boolean {

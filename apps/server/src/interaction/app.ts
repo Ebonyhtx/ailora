@@ -6322,20 +6322,17 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const parsedBody = raw.trim()
       ? safeJsonParse(raw, TestModelRequestSchema)
       : TestModelRequestSchema.parse({});
-    const result = await deps.gateway.testConnection(
-      {
-        profileId: parsedBody.profile_id,
-        provider: parsedBody.provider,
-        apiProtocol: parsedBody.api_protocol,
-        modelId: parsedBody.model_id,
-        credentialHandle: parsedBody.credential_handle,
-        apiKey: parsedBody.api_key,
-        baseUrl: parsedBody.base_url,
-        allowPrivateHost: parsedBody.allow_private_host,
-        reasoningEffort: parsedBody.reasoning_effort,
-      },
-      c.get('traceId'),
-    );
+    const result = await deps.gateway.testConnection({
+      profileId: parsedBody.profile_id,
+      provider: parsedBody.provider,
+      apiProtocol: parsedBody.api_protocol,
+      modelId: parsedBody.model_id,
+      credentialHandle: parsedBody.credential_handle,
+      apiKey: parsedBody.api_key,
+      baseUrl: parsedBody.base_url,
+      allowPrivateHost: parsedBody.allow_private_host,
+      reasoningEffort: parsedBody.reasoning_effort,
+    });
     return c.json(result);
   });
 

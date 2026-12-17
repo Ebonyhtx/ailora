@@ -13,7 +13,7 @@ import { ContentBlockSchema, InteractionQuestionSchema } from './runtime-v2.js';
  * Unified tool registry (`docs/adr/0034-toolchain-hardening-unified-registry-and-long-horizon-runtime.md`
  * section 5, role profiles frozen by ADR-0040): the single source of truth for every tool's
  * schema, description, metadata, approval policy, result budget and role profile
- * (`main` / `coordinator` / `worker` / `verifier`).
+ * (`main` / `worker` / `verifier`).
  */
 
 export interface RegistryApprovalPolicy {
@@ -215,7 +215,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   delegate_worker: conversationTool({
     name: 'delegate_worker',
     description:
-      'Hand off one self-contained Task: writing documents, building an explicitly requested app, research, code changes, or any multi-step work that needs files, commands, or browsing. One call creates one Task; for two or more separate apps either pass `project_apps[]` (each entry fans out an independent durable app Task with its own workspace, deliverable_key, verification and delivery) or call this tool once per app. Never pack multiple apps into one goal or merge multiple apps into one HTML file. Use the default `agent_role: "worker"` for normal tasks; use `coordinator` only for large multi-step/parallel work. Never dispatch a standalone `verifier` from main: the acceptance pipeline spawns bounded read-only verifiers automatically against a task manifest. The brief must stand alone because the Task does not inherit this conversation. `acceptance_criteria` are checks only — never ask the worker to add word counts, self-scores, or process notes to the deliverable. Never claim work was done unless this tool was actually called.',
+      'Hand off one self-contained Task: writing documents, building an explicitly requested app, research, code changes, or any multi-step work that needs files, commands, or browsing. One call creates one Task; for two or more separate apps either pass `project_apps[]` (each entry fans out an independent durable app Task with its own workspace, deliverable_key, verification and delivery) or call this tool once per app. Never pack multiple apps into one goal or merge multiple apps into one HTML file. Always use `agent_role: "worker"` (coordinator was retired by ADR-0047). Never dispatch a standalone `verifier` from main: the acceptance pipeline spawns bounded read-only verifiers automatically against a task manifest. The brief must stand alone because the Task does not inherit this conversation. `acceptance_criteria` are checks only — never ask the worker to add word counts, self-scores, or process notes to the deliverable. Never claim work was done unless this tool was actually called.',
     inputSchema: DelegateWorkerInputSchema,
     execution: 'inline',
     read_only: false,
@@ -452,7 +452,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     requires_approval: false,
     risk_tier: 'low',
     side_effect_scope: 'workspace',
-    profiles: ['worker', 'coordinator', 'verifier'],
+    profiles: ['worker', 'verifier'],
   }),
 
   read_library: workerTool({
@@ -468,7 +468,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     requires_approval: false,
     risk_tier: 'low',
     side_effect_scope: 'workspace',
-    profiles: ['worker', 'coordinator', 'verifier'],
+    profiles: ['worker', 'verifier'],
   }),
 
   read_skill: workerTool({
@@ -484,7 +484,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     requires_approval: false,
     risk_tier: 'low',
     side_effect_scope: 'workspace',
-    profiles: ['worker', 'coordinator'],
+    profiles: ['worker'],
   }),
 
   save_skill: workerTool({
@@ -581,7 +581,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     requires_approval: false,
     risk_tier: 'low',
     side_effect_scope: 'workspace',
-    profiles: ['worker', 'coordinator', 'verifier'],
+    profiles: ['worker', 'verifier'],
   }),
 
   grep: workerTool({
@@ -605,7 +605,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     requires_approval: false,
     risk_tier: 'low',
     side_effect_scope: 'workspace',
-    profiles: ['worker', 'coordinator', 'verifier'],
+    profiles: ['worker', 'verifier'],
   }),
 
   // ---------------------------------------------------------------------------
@@ -731,7 +731,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     requires_approval: false,
     risk_tier: 'low',
     side_effect_scope: 'workspace',
-    profiles: ['worker', 'coordinator'],
+    profiles: ['worker'],
   }),
 
   // ---------------------------------------------------------------------------
@@ -1041,103 +1041,6 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     side_effect_scope: 'external',
   }),
 
-  // ---------------------------------------------------------------------------
-  // Worker profile (`durable`) — subagent lifecycle and coordination tools.
-  // ---------------------------------------------------------------------------
-  spawn_subagent: workerTool({
-    name: 'spawn_subagent',
-    description:
-      'Coordinator-only: dispatch a bounded child subtask as a worker or read-only verifier (max nesting depth 2) and return immediately with its run handle. Workers and verifiers cannot spawn subagents.',
-    inputSchema: z.object({
-      title: z.string().min(1).max(120),
-      intent: z.string().min(1).max(2000),
-      agent_role: z.enum(['worker', 'verifier']).default('worker'),
-      acceptance_criteria: z.array(z.string().min(1).max(300)).max(8).optional(),
-      idempotency_key: z.string().min(1).max(128).optional(),
-    }),
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'medium',
-    side_effect_scope: 'workspace',
-    profiles: ['coordinator'],
-  }),
-
-  list_children: workerTool({
-    name: 'list_children',
-    description:
-      'List child subtasks spawned by this task with status, bounded summary and artifact references.',
-    inputSchema: z.object({
-      active_only: z.boolean().default(false),
-    }),
-    read_only: true,
-    mutating: false,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'none',
-    profiles: ['coordinator'],
-  }),
-
-  wait_subagent: workerTool({
-    name: 'wait_subagent',
-    description:
-      'Wait up to timeout_ms for child subtasks (all or selected run_ids) to finish, returning their statuses and bounded summaries. May return pending=true if still running.',
-    inputSchema: z.object({
-      run_id: z.string().min(1).optional(),
-      timeout_ms: z.number().int().min(0).max(60_000).default(15_000),
-    }),
-    read_only: true,
-    mutating: false,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'none',
-    profiles: ['coordinator'],
-  }),
-
-  collect_subagent: workerTool({
-    name: 'collect_subagent',
-    description:
-      'Collect one child subtask result: final status, bounded summary and artifact/library references.',
-    inputSchema: z.object({
-      run_id: z.string().min(1),
-    }),
-    read_only: true,
-    mutating: false,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'none',
-    profiles: ['coordinator'],
-  }),
-
-  steer_subagent: workerTool({
-    name: 'steer_subagent',
-    description: 'Send a mid-flight instruction to a running child subtask.',
-    inputSchema: z.object({
-      run_id: z.string().min(1),
-      instruction: z.string().min(1).max(2000),
-    }),
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'medium',
-    side_effect_scope: 'workspace',
-    profiles: ['coordinator'],
-  }),
-
-  cancel_subagent: workerTool({
-    name: 'cancel_subagent',
-    description: 'Cancel a queued/running child subtask owned by this task.',
-    inputSchema: z.object({
-      run_id: z.string().min(1),
-    }),
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'medium',
-    side_effect_scope: 'workspace',
-    profiles: ['coordinator'],
-  }),
-
   update_plan: workerTool({
     name: 'update_plan',
     description:
@@ -1206,7 +1109,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     requires_approval: false,
     risk_tier: 'low',
     side_effect_scope: 'none',
-    profiles: ['worker', 'coordinator'],
+    profiles: ['worker'],
   }),
 
   finish: workerTool({
@@ -1231,7 +1134,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     risk_tier: 'low',
     side_effect_scope: 'workspace',
     idempotency: 'required',
-    profiles: ['worker', 'coordinator'],
+    profiles: ['worker'],
   }),
 };
 

@@ -132,7 +132,7 @@ function createHarness() {
 function specFor(
   runId: string,
   metadata: Record<string, unknown> = {},
-  agentRole?: 'worker' | 'coordinator' | 'verifier',
+  agentRole?: 'worker' | 'verifier',
 ): WorkerTaskSpec {
   return {
     runId,
@@ -158,7 +158,7 @@ function makeWorkerTools(
   runId: string,
   ctxExtra: Record<string, unknown> = {},
   metadata: Record<string, unknown> = {},
-  agentRole?: 'worker' | 'coordinator' | 'verifier',
+  agentRole?: 'worker' | 'verifier',
 ) {
   const spec = specFor(runId, metadata, agentRole);
   return createBuiltinWorkerTools(spec, {
@@ -311,7 +311,6 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
     try {
       const mainTools = toolsForProfileNames('main').sort();
       const workerTools = toolsForProfileNames('worker').sort();
-      const coordinatorTools = toolsForProfileNames('coordinator').sort();
       const verifierTools = toolsForProfileNames('verifier').sort();
       expect(Object.keys(CHAT_TOOL_METADATA).sort()).toEqual(mainTools);
       expect(Object.keys(CORE_WORKER_TOOL_CONTRACTS).sort()).toEqual(workerTools);
@@ -335,23 +334,6 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
           'finish',
         ]),
       );
-      expect(coordinatorTools).toEqual(
-        expect.arrayContaining([
-          'spawn_subagent',
-          'list_children',
-          'wait_subagent',
-          'collect_subagent',
-          'steer_subagent',
-          'cancel_subagent',
-          'read',
-          'read_library',
-          'finish',
-        ]),
-      );
-      expect(coordinatorTools).not.toContain('present_media');
-      expect(coordinatorTools).not.toContain('write');
-      expect(coordinatorTools).not.toContain('shell');
-      expect(coordinatorTools).not.toContain('web_fetch');
       expect(verifierTools).toEqual(['glob', 'grep', 'read', 'read_library']);
 
       const { tools } = makeWorkerTools(h, h.spawnRun());
@@ -841,73 +823,6 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
         .all(run2) as Array<{ id: string; deliverable_key: string }>;
       expect(run2RowsFinal.map((r) => r.deliverable_key)).toEqual(['one', 'two']);
       expect(run2RowsFinal[0]!.id).toBe(run2RowsAfterPartial[0]!.id);
-    } finally {
-      h.cleanup();
-    }
-  });
-
-  it('closes the subagent loop with ownership-scoped lifecycle tools and a parent finish gate', async () => {
-    const h = createHarness();
-    const parentId = h.spawnRun({ title: 'Parent Task' });
-    const childId = h.spawnRun({ title: 'Child Task' });
-    const otherParentId = h.spawnRun({ title: 'Other Parent' });
-    const foreignChildId = h.spawnRun({ title: 'Foreign Child' });
-    withImmediateTx(h.db, () => {
-      h.db.prepare('UPDATE runs SET parent_run_id = ? WHERE id = ?').run(parentId, childId);
-      h.db
-        .prepare('UPDATE runs SET parent_run_id = ? WHERE id = ?')
-        .run(otherParentId, foreignChildId);
-    });
-    try {
-      const { tools } = makeWorkerTools(h, parentId, {}, {}, 'coordinator');
-      const blocked = await exec(tools.finish!, { summary: '准备结束。' });
-      expect(blocked['ok']).toBe(false);
-      expect(String(blocked['error'])).toContain('Cannot finish');
-      const active = blocked['active_children'] as Array<{ run_id: string; status: string }>;
-      expect(active.map((c) => c.run_id)).toContain(childId);
-      expect(active.map((c) => c.run_id)).not.toContain(foreignChildId);
-
-      const waiting = await exec(tools.wait_subagent!, { timeout_ms: 0 });
-      expect(waiting['ok']).toBe(true);
-      expect(waiting['pending']).toBe(true);
-      const foreignCollect = await exec(tools.collect_subagent!, { run_id: foreignChildId });
-      expect(foreignCollect['ok']).toBe(false);
-
-      const legacyChildSummary =
-        '子任务摘要与产物已经准备好。</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]';
-      withImmediateTx(h.db, () => {
-        h.db
-          .prepare("UPDATE runs SET status = 'completed', summary_md = ? WHERE id = ?")
-          .run(legacyChildSummary, childId);
-      });
-      const listed = await exec(tools.list_children!, {});
-      expect(listed['ok']).toBe(true);
-      expect(
-        (listed['children'] as Array<{ runId: string; status: string; summary: string }>)[0],
-      ).toMatchObject({
-        runId: childId,
-        status: 'completed',
-        summary: '子任务摘要与产物已经准备好。',
-      });
-      const collected = await exec(tools.collect_subagent!, { run_id: childId });
-      expect(collected['ok']).toBe(true);
-      expect(collected['child']).toMatchObject({
-        status: 'completed',
-        summary: '子任务摘要与产物已经准备好。',
-      });
-      const waited = await exec(tools.wait_subagent!, { timeout_ms: 0 });
-      expect(waited['pending']).toBe(false);
-      expect((waited['children'] as Array<{ runId: string; summary: string }>)[0]?.summary).toBe(
-        '子任务摘要与产物已经准备好。',
-      );
-      const rawChildSummary = h.db
-        .prepare('SELECT summary_md FROM runs WHERE id = ?')
-        .get(childId) as { summary_md: string };
-      expect(rawChildSummary.summary_md).toBe(legacyChildSummary);
-
-      const finished = await exec(tools.finish!, { summary: '父任务完成。' });
-      expect(finished['ok']).toBe(true);
-      expect(finished['accepted']).toBe(true);
     } finally {
       h.cleanup();
     }

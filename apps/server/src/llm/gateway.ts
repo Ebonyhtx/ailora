@@ -600,10 +600,7 @@ export class ModelGateway {
     return saved;
   }
 
-  async testConnection(
-    input: TestProfileInput = {},
-    traceId = `tr_test_${randomUUID()}`,
-  ): Promise<{
+  async testConnection(input: TestProfileInput = {}): Promise<{
     readonly ok: boolean;
     readonly model?: string | undefined;
     readonly provider?: string | undefined;
@@ -677,9 +674,6 @@ export class ModelGateway {
       };
     } catch (err) {
       const latencyMs = Math.max(1, Math.round(performance.now() - started));
-      const classified = classifyModelError(err, traceId);
-      if (candidate) {
-      }
       return {
         ok: false,
         latency_ms: latencyMs,

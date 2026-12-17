@@ -5,7 +5,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_SANDBOX_IMAGE } from '@ailora/protocol';
 import type { SandboxBrokerClient, SandboxAuthorizationReceipt } from '../capabilities/index.js';
 import { prepareSandboxWorkspaceDir, sandboxShellCommand } from '../config/workspace-fs.js';
-import { readRunContextJson, writeRunContextJson } from './run-state.js';
+import { writeRunContextJson } from './run-state.js';
 import { spillLargeToolOutput } from './tool-contracts.js';
 
 export type DeclaredCheckName = 'test' | 'typecheck' | 'lint' | 'build' | 'custom';
@@ -462,4 +462,3 @@ export function persistAcceptanceResult(
 ): void {
   writeRunContextJson(db, runId, 'acceptance_result', record);
 }
-

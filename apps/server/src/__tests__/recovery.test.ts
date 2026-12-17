@@ -232,7 +232,7 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
           idempotency_key: 'k_parent',
           title: '父任务',
           acceptance_criteria: ['完成子任务'],
-          agent_role: 'coordinator',
+          agent_role: 'worker',
           verification_brief: { deliverable_count: 1, artifact_kind: 'markdown_document' },
         }),
         nowIso,
@@ -242,11 +242,12 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
         baseCommand({
           idempotency_key: 'k_child',
           title: '子任务',
-          parent_run_id: parent.id,
           worker_role: 'subagent',
         }),
         nowIso,
       ).run;
+      // Simulate a legacy parent-linked descendant directly (new dispatches cannot create children).
+      db.prepare('UPDATE runs SET parent_run_id = ? WHERE id = ?').run(parent.id, child.id);
       store.transitionRun(child.id, 'running', { leaseOwner: 'worker-pool', nowIso });
       const checkpointsBefore = (
         db
@@ -333,7 +334,7 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
           intent: '写一份活动方案',
           acceptance_criteria: ['方案包含预算', '方案包含时间表'],
           input_refs: ['lib_seed', 'lib_extra'],
-          agent_role: 'coordinator',
+          agent_role: 'worker',
           verification_brief: { deliverable_count: 1, artifact_kind: 'markdown_document' },
         }),
         nowIso,
@@ -365,11 +366,11 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
         baseCommand({
           idempotency_key: 'k_redo_child',
           title: '旧子任务',
-          parent_run_id: source.id,
           worker_role: 'subagent',
         }),
         nowIso,
       ).run;
+      db.prepare('UPDATE runs SET parent_run_id = ? WHERE id = ?').run(source.id, child.id);
       store.transitionRun(child.id, 'running', { nowIso });
       runStartupRecovery({ db, nowIso });
 
@@ -648,6 +649,44 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
         .get(paused2.id);
       expect(steer2).toBeUndefined();
       expect(() => resumePausedRun({ db, store, runId: paused2.id })).toThrowError(AiloraError);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('keeps historical coordinator runs read-only by rejecting resume, paused resume and redo', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const nowIso = '2026-12-17T11:00:00.000Z';
+      const legacy = store.spawnRun(
+        baseCommand({ idempotency_key: 'k_legacy_coord', title: '历史协调任务' }),
+        nowIso,
+      ).run;
+      db.prepare(
+        "UPDATE runs SET status = 'interrupted', agent_role = 'coordinator' WHERE id = ?",
+      ).run(legacy.id);
+      let resumeError: unknown;
+      try {
+        resumeInterruptedRun({ db, store, runId: legacy.id });
+      } catch (err) {
+        resumeError = err;
+      }
+      expect(resumeError).toBeInstanceOf(AiloraError);
+      expect((resumeError as AiloraError).code).toBe('ERR_CONFLICT');
+      expect((resumeError as AiloraError).details?.['reason']).toBe('legacy_role_retired');
+      let redoError: unknown;
+      try {
+        redoInterruptedRun({ db, store, runId: legacy.id });
+      } catch (err) {
+        redoError = err;
+      }
+      expect(redoError).toBeInstanceOf(AiloraError);
+      expect((redoError as AiloraError).code).toBe('ERR_CONFLICT');
+      expect((redoError as AiloraError).details?.['reason']).toBe('legacy_role_retired');
+      db.prepare("UPDATE runs SET status = 'paused' WHERE id = ?").run(legacy.id);
+      expect(() => resumePausedRun({ db, store, runId: legacy.id })).toThrowError(AiloraError);
     } finally {
       db.close();
     }

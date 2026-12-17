@@ -3,11 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { AiloraError } from '@ailora/protocol';
-import {
-  resolveVaultMasterKey,
-  resolveVaultSealKeyPath,
-  SealedVault,
-} from '../vault/index.js';
+import { resolveVaultMasterKey, resolveVaultSealKeyPath, SealedVault } from '../vault/index.js';
 
 function tempDir(): string {
   return mkdtempSync(join(tmpdir(), 'ailora-master-key-'));

@@ -4,7 +4,7 @@ import { chatToolMetadata, type AgentToolProfile, type ToolMetadata } from '@ail
  * Tool metadata is the executable contract for the `main` role profile (`ADR-0021`,
  * `ADR-0034`, `ADR-0040`). A Turn registers only tools whose `profile` contains `main`;
  * presentation, dispatch and inline-memory tools belong exclusively to `main`. Worker-layer
- * roles (`coordinator` / `worker` / `verifier`) use their own closed tool profiles. The
+ * subagent roles (`worker` / `verifier`) use their own closed tool profiles. The
  * single source of truth is `@ailora/protocol`'s `TOOL_REGISTRY`; this module exposes the
  * `main`-profile projection.
  */

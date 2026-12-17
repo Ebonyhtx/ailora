@@ -47,6 +47,16 @@ function buildRecoveryState(
   return { ...parseRunRecoveryState(previousRaw), ...patch };
 }
 
+/** ADR-0047: legacy coordinator runs are preserved read-only and cannot be resumed/redone. */
+function rejectRetiredCoordinatorRun(run: RunRow, action: 'resume' | 'redo'): void {
+  if (run.agent_role !== 'coordinator') return;
+  throw new AiloraError(
+    'ERR_CONFLICT',
+    `Run "${run.id}" used the retired coordinator role and is read-only; ${action} is not available. Start a new task instead.`,
+    { details: { reason: 'legacy_role_retired', run_id: run.id } },
+  );
+}
+
 export interface StartupRecoveryRunSummary {
   readonly runId: string;
   readonly previousStatus: RunStatus;
@@ -252,7 +262,7 @@ function enqueueResumeSteerIfNeeded(input: {
  * merges recovery metadata (`resumed_at`, optional `resume_instruction`), writes a resume
  * checkpoint that retains the prior checkpoint state (intent/criteria/input_refs/session),
  * queues an optional steer signal, and cascades the same resume to interrupted descendants
- * in one atomic `BEGIN IMMEDIATE` transaction so a coordinator tree never splits mid-resume.
+ * in one atomic `BEGIN IMMEDIATE` transaction so a legacy parent chain never splits mid-resume.
  */
 export function resumeInterruptedRun(input: {
   readonly db: DatabaseSync;
@@ -264,6 +274,7 @@ export function resumeInterruptedRun(input: {
   const nowIso = input.nowIso ?? new Date().toISOString();
   return withImmediateTx(input.db, () => {
     const run = input.store.requireRun(input.runId);
+    rejectRetiredCoordinatorRun(run, 'resume');
     if (run.status !== 'interrupted') {
       throw new AiloraError(
         'ERR_CONFLICT',
@@ -331,6 +342,7 @@ export function resumePausedRun(input: {
   const nowIso = input.nowIso ?? new Date().toISOString();
   return withImmediateTx(input.db, () => {
     const run = input.store.requireRun(input.runId);
+    rejectRetiredCoordinatorRun(run, 'resume');
     if (run.status !== 'paused') {
       throw new AiloraError(
         'ERR_CONFLICT',
@@ -389,6 +401,7 @@ export function redoInterruptedRun(input: {
   const nowIso = input.nowIso ?? new Date().toISOString();
   return withImmediateTx(input.db, () => {
     const source = input.store.requireRun(input.runId);
+    rejectRetiredCoordinatorRun(source, 'redo');
     if (source.status !== 'interrupted') {
       throw new AiloraError(
         'ERR_CONFLICT',
@@ -445,10 +458,7 @@ export function redoInterruptedRun(input: {
         typeof entry === 'string' && /^cred:\/\/[a-z0-9._-]+$/.test(entry),
     );
 
-    const agentRole =
-      source.agent_role === 'coordinator' || source.agent_role === 'verifier'
-        ? source.agent_role
-        : 'worker';
+    const agentRole = source.agent_role === 'verifier' ? 'verifier' : 'worker';
     const workerRole =
       source.worker_role === 'lead' ||
       source.worker_role === 'subagent' ||

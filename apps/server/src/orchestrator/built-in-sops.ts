@@ -12,7 +12,6 @@ import {
   WORKER_HEARTBEAT_INTERVAL_MS,
   type BrowserToolBridge,
   type ProgressState,
-  type SubagentRole,
   type SopSpec,
   type WorkerAdapterKind,
 } from '@ailora/protocol';
@@ -36,7 +35,6 @@ import {
   extractCleanBoardHtml,
   generateBoardHtmlDetailed,
   sanitizeBoardHtml,
-  type WorkerChildSummary,
   type WorkerDeskBridge,
   type WorkerMcpBridge,
   type WorkerRunResult,
@@ -605,47 +603,6 @@ export function createSqliteFallbackDeskBridge(
   };
 }
 
-function summarizeChildTask(
-  db: DatabaseSync,
-  childRunId: string,
-  parentRunId: string,
-): WorkerChildSummary | null {
-  const row = db
-    .prepare(
-      `SELECT id, title, status, summary_md, updated_at FROM runs
-       WHERE id = ? AND parent_run_id = ? AND agent_role <> 'verifier'`,
-    )
-    .get(childRunId, parentRunId) as
-    | {
-        id: string;
-        title: string;
-        status: string;
-        summary_md: string | null;
-        updated_at: string;
-      }
-    | undefined;
-  if (!row) return null;
-  const artifacts = db
-    .prepare(
-      `SELECT id, title, mime_type FROM library_items
-       WHERE source_run_id = ? AND deleted_at IS NULL
-       ORDER BY created_at DESC LIMIT 6`,
-    )
-    .all(row.id) as Array<{ id: string; title: string; mime_type: string }>;
-  return {
-    runId: row.id,
-    title: row.title,
-    status: row.status,
-    summary: projectModelText(row.summary_md ?? '', { stripXmlTags: true }).slice(0, 1200),
-    updatedAt: row.updated_at,
-    artifacts: artifacts.map((a) => ({
-      title: a.title,
-      mimeType: a.mime_type,
-      libraryItemId: a.id,
-    })),
-  };
-}
-
 export class BuiltInRunWorker {
   private readonly sopRunner: SopDagRunner;
   private readonly dataDir: string;
@@ -727,6 +684,20 @@ export class BuiltInRunWorker {
       readonly drainSteers?: (() => readonly WorkerSteerMessage[]) | undefined;
     },
   ): Promise<void> {
+    if (run.agent_role === 'coordinator') {
+      // ADR-0047: the coordinator role is retired. Historical coordinator runs are read-only;
+      // never execute them as workers and never pick them up again from the durable queue.
+      const activeStatuses = new Set(['queued', 'running', 'awaiting_approval', 'paused']);
+      if (activeStatuses.has(run.status) && !helpers?.abortSignal?.aborted) {
+        this.store.transitionRun(run.id, 'interrupted', {
+          reason: 'legacy_role_retired',
+          acceptanceStatus: 'not_applicable',
+        });
+      }
+      this.emitRunProgress(run, 'idle', 'legacy_role_retired', { terminal: true });
+      this.onEventsFlushed?.();
+      return;
+    }
     const agentRole = normalizeRunAgentRole(run.agent_role);
     this.emitRunProgress(run, 'working', 'run_started');
     if (run.mode === 'sop' && (run.parent_run_id || agentRole !== 'worker')) {
@@ -1098,8 +1069,8 @@ export class BuiltInRunWorker {
     const adapterKind = (run.worker_adapter ?? 'builtin') as WorkerAdapterKind;
     const agentRole = normalizeRunAgentRole(run.agent_role);
     if (agentRole !== 'worker' && adapterKind !== 'builtin') {
-      // Coordinator/verifier boundaries are enforced by the built-in role profiles; external
-      // execution runtimes have workspace write/exec capabilities and are workers only.
+      // Verifier boundaries are enforced by the built-in role profiles; external execution
+      // runtimes have workspace write/exec capabilities and are workers only.
       this.store.transitionRun(run.id, 'failed', {
         reason: `role_adapter_mismatch:${agentRole}:${adapterKind}`,
         acceptanceStatus: 'not_applicable',
@@ -1225,193 +1196,6 @@ export class BuiltInRunWorker {
         const seen = new Set(fromCheckpoints.map((s) => s.id));
         return [...fromCheckpoints, ...fromPool.filter((s) => !seen.has(s.id))];
       },
-      spawnChildTask: async (child: {
-        readonly parentRunId: string;
-        readonly threadId: string;
-        readonly title: string;
-        readonly intent: string;
-        readonly adapter?: WorkerAdapterKind | undefined;
-        readonly agentRole?: SubagentRole | undefined;
-        readonly acceptanceCriteria?: readonly string[] | undefined;
-        readonly verificationBrief?: import('@ailora/protocol').VerificationBrief | undefined;
-        readonly metadata?: Record<string, unknown> | undefined;
-      }) => {
-        // ADR-0040: run creation validates the parent's role/depth and persists
-        // parent_run_id + agent_role atomically (no post-insert parent rewrite).
-        const cleanChildText = (value: string): string =>
-          projectModelText(value, { stripXmlTags: true }).trim();
-        const safeTitle =
-          cleanChildText(child.title).replace(/\s+/g, ' ').slice(0, 120).trim() || '子智能体';
-        const safeIntent = cleanChildText(child.intent).slice(0, 2000).trim() || safeTitle;
-        const safeAcceptanceCriteria = (child.acceptanceCriteria ?? [])
-          .map((criterion) => cleanChildText(criterion).slice(0, 300))
-          .filter((criterion) => criterion.length > 0);
-        const spawned = this.store.spawnRun({
-          schema_version: '1.0',
-          idempotency_key: `child:${child.parentRunId}:${randomUUID().slice(0, 8)}`,
-          trace_id: run.trace_id,
-          thread_id: child.threadId,
-          session_key: `ailora:web:${child.threadId}`,
-          title: safeTitle,
-          intent: safeIntent,
-          acceptance_criteria: safeAcceptanceCriteria,
-          mode: 'react',
-          credential_scope: [],
-          constraints: {
-            max_rounds: 8,
-            max_cost_usd: 0.75,
-            timeout_ms: 300_000,
-            durability: 'async',
-          },
-          input_refs: [],
-          worker_label: safeTitle.slice(0, 120) || '子智能体',
-          worker_role: 'subagent',
-          agent_role: child.agentRole ?? 'worker',
-          parent_run_id: child.parentRunId,
-          ...(child.verificationBrief ? { verification_brief: child.verificationBrief } : {}),
-        });
-        const childTaskMeta = {
-          intent: safeIntent,
-          ...(child.metadata ?? {}),
-        };
-        withImmediateTx(this.db, () => {
-          this.db
-            .prepare(
-              `INSERT OR REPLACE INTO run_context (run_id, key, value_json, updated_at)
-               VALUES (?, 'task_meta', ?, ?)`,
-            )
-            .run(spawned.run.id, JSON.stringify(childTaskMeta), new Date().toISOString());
-          appendEventLog(this.db, {
-            eventType: 'run.updated',
-            entityType: 'run',
-            entityId: child.parentRunId,
-            payload: {
-              run_id: child.parentRunId,
-              child_run_id: spawned.run.id,
-              agent_role: spawned.run.agent_role ?? child.agentRole ?? 'worker',
-            },
-            createdAt: new Date().toISOString(),
-          });
-        });
-        this.onEventsFlushed?.();
-        queueMicrotask(() => {
-          void this.drainQueuedRuns(this.pool.maxConcurrency).catch(() => undefined);
-        });
-        return { runId: spawned.run.id, status: spawned.run.status };
-      },
-      listChildTasks: async (input: { readonly parentRunId: string }) => {
-        const rows = this.db
-          .prepare(
-            `SELECT id FROM runs WHERE parent_run_id = ? AND agent_role <> 'verifier' ORDER BY created_at ASC LIMIT 50`,
-          )
-          .all(input.parentRunId) as Array<{ id: string }>;
-        return rows
-          .map((row) => summarizeChildTask(this.db, row.id, input.parentRunId))
-          .filter((item): item is NonNullable<typeof item> => item !== null);
-      },
-      getChildTask: async (input: { readonly parentRunId: string; readonly runId: string }) =>
-        summarizeChildTask(this.db, input.runId, input.parentRunId),
-      waitChildTasks: async (input: {
-        readonly parentRunId: string;
-        readonly runIds?: readonly string[] | undefined;
-        readonly timeoutMs: number;
-      }) => {
-        const deadline = Date.now() + Math.max(0, Math.min(input.timeoutMs, 60_000));
-        const terminal = new Set(['completed', 'failed', 'cancelled']);
-        let children: Array<NonNullable<ReturnType<typeof summarizeChildTask>>> = [];
-        for (;;) {
-          const ids = this.db
-            .prepare(
-              `SELECT id, status, agent_role AS agent_role FROM runs
-               WHERE parent_run_id = ? ORDER BY created_at ASC LIMIT 50`,
-            )
-            .all(input.parentRunId) as Array<{ id: string; status: string; agent_role: string }>;
-          const wanted = input.runIds && input.runIds.length > 0 ? new Set(input.runIds) : null;
-          const selected = ids.filter((row) => !wanted || wanted.has(row.id));
-          children = selected
-            .filter((row) => row.agent_role !== 'verifier')
-            .map((row) => summarizeChildTask(this.db, row.id, input.parentRunId))
-            .filter((item): item is NonNullable<typeof item> => item !== null)
-            .map((item) => ({
-              runId: item.runId,
-              title: item.title,
-              status: item.status,
-              summary: item.summary,
-              updatedAt: item.updatedAt,
-              artifacts: item.artifacts,
-            }));
-          // Verifier children stay hidden from the returned child list but are included in the
-          // pending predicate so a coordinator cannot finish before their decision is persisted.
-          const pending = selected.some((row) => !terminal.has(row.status));
-          if (!pending || Date.now() >= deadline || abortSignal.aborted) {
-            return { children, pending };
-          }
-          await new Promise((resolve) => setTimeout(resolve, 300));
-        }
-      },
-      steerChildTask: async (input: {
-        readonly parentRunId: string;
-        readonly runId: string;
-        readonly instruction: string;
-      }) => {
-        const child = summarizeChildTask(this.db, input.runId, input.parentRunId);
-        if (!child) return { ok: false, error: `Child run "${input.runId}" not found.` };
-        if (['completed', 'failed', 'cancelled'].includes(child.status)) {
-          return { ok: false, error: `Child run "${input.runId}" already ${child.status}.` };
-        }
-        const nowIso = new Date().toISOString();
-        withImmediateTx(this.db, () => {
-          this.db
-            .prepare(
-              `INSERT INTO router_signals (
-                 id, lane, source_layer, signal_type, thread_id, run_id, dedup_key,
-                 payload_json, status, attempts, available_at, created_at, updated_at
-               ) VALUES (?, 'urgent', 'worker', 'worker.steer', ?, ?, NULL, ?, 'pending', 0, ?, ?, ?)`,
-            )
-            .run(
-              `sig_${randomUUID().slice(0, 12)}`,
-              run.thread_id,
-              child.runId,
-              JSON.stringify({
-                run_id: child.runId,
-                action: 'steer',
-                instruction: input.instruction,
-              }),
-              nowIso,
-              nowIso,
-              nowIso,
-            );
-        });
-        return { ok: true };
-      },
-      cancelChildTask: async (input: { readonly parentRunId: string; readonly runId: string }) => {
-        const child = summarizeChildTask(this.db, input.runId, input.parentRunId);
-        if (!child) return { ok: false, error: `Child run "${input.runId}" not found.` };
-        if (['completed', 'failed', 'cancelled'].includes(child.status)) {
-          return { ok: true };
-        }
-        this.store.requestExplicitStop(input.runId);
-        const nowIso = new Date().toISOString();
-        withImmediateTx(this.db, () => {
-          this.db
-            .prepare(
-              `INSERT INTO router_signals (
-                 id, lane, source_layer, signal_type, thread_id, run_id, dedup_key,
-                 payload_json, status, attempts, available_at, created_at, updated_at
-               ) VALUES (?, 'urgent', 'worker', 'worker.cancel', ?, ?, NULL, ?, 'pending', 0, ?, ?, ?)`,
-            )
-            .run(
-              `sig_${randomUUID().slice(0, 12)}`,
-              run.thread_id,
-              input.runId,
-              JSON.stringify({ run_id: input.runId, action: 'cancel', instruction: '' }),
-              nowIso,
-              nowIso,
-              nowIso,
-            );
-        });
-        return { ok: true };
-      },
     });
     const persistSummary = (text: string): void => {
       withImmediateTx(this.db, () => {
@@ -1444,9 +1228,10 @@ export class BuiltInRunWorker {
           return false;
         }
         if (activeRun.parent_run_id || normalizeRunAgentRole(activeRun.agent_role) !== 'worker') {
-          // ADR-0040: child/non-worker approval interruptions never emit user cards or approval
-          // rows (fail closed internally), but they still persist a structured blocked handoff so
-          // their coordinator/main surfaces approval_required instead of worker_failed.
+          // Legacy/defensive (ADR-0040/ADR-0047): under the two-layer model neither workers nor
+          // verifiers spawn child runs; a malformed/historical child or non-worker approval
+          // interruption never emits user cards or approval rows (fail closed internally) and
+          // persists a structured blocked handoff.
           const roleForApproval = normalizeRunAgentRole(activeRun.agent_role);
           persistApprovalBlockedHandoff(this.db, activeRun);
           this.store.transitionRun(run.id, 'failed', {
@@ -1627,7 +1412,7 @@ export class BuiltInRunWorker {
         store: this.store,
         gateway: this.gateway,
         run: activeRun,
-        agentRole: role === 'coordinator' ? 'coordinator' : 'worker',
+        agentRole: 'worker',
         adapter,
         adapterKind,
         executeAttempt: async (attemptOptions) => {
@@ -1695,7 +1480,7 @@ export class BuiltInRunWorker {
       if (pipelineResult.runStatus === 'completed') {
         this.store.transitionRun(run.id, 'completed', {
           currentRound: Math.max(1, roundsSeen),
-          reason: role === 'coordinator' ? 'coordinator_completed' : 'worker_completed',
+          reason: 'worker_completed',
           acceptanceStatus: pipelineResult.acceptanceStatus,
         });
       } else if (pipelineResult.res.status === 'cancelled') {
@@ -1712,14 +1497,7 @@ export class BuiltInRunWorker {
       }
       const isChildRun = Boolean(latestRun.parent_run_id);
       const rootWorkerRun = !latestRun.parent_run_id && role === 'worker';
-      const coordinatorRootWithMain =
-        !latestRun.parent_run_id && role === 'coordinator' && Boolean(this.options?.onPresentation);
-      if (
-        pipelineResult.deliverToChat &&
-        finalSummary &&
-        !isReminderRun &&
-        (rootWorkerRun || coordinatorRootWithMain)
-      ) {
+      if (pipelineResult.deliverToChat && finalSummary && !isReminderRun && rootWorkerRun) {
         this.postRunReplyToThread(run.thread_id, run.id, finalSummary, nowIso, {
           includeDeliverables: pipelineResult.includeDeliverables,
           messageRunId: rootWorkerRun ? run.id : null,

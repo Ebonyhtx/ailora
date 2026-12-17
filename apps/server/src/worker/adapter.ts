@@ -142,19 +142,6 @@ export interface WorkerMcpBridge {
   }>;
 }
 
-export interface WorkerChildSummary {
-  readonly runId: string;
-  readonly title: string;
-  readonly status: string;
-  readonly summary: string;
-  readonly updatedAt: string;
-  readonly artifacts: ReadonlyArray<{
-    readonly title: string;
-    readonly mimeType: string;
-    readonly libraryItemId: string;
-  }>;
-}
-
 export interface WorkerExecutionContext {
   readonly db: DatabaseSync;
   readonly dataDir: string;
@@ -214,51 +201,6 @@ export interface WorkerExecutionContext {
         readonly meta?: Record<string, unknown> | undefined;
         readonly toolHash?: string | undefined;
       }) => void)
-    | undefined;
-  readonly spawnChildTask?:
-    | ((input: {
-        readonly parentRunId: string;
-        readonly threadId: string;
-        readonly title: string;
-        readonly intent: string;
-        readonly adapter?: WorkerAdapterKind | undefined;
-        readonly agentRole?: SubagentRole | undefined;
-        readonly acceptanceCriteria?: readonly string[] | undefined;
-        readonly verificationBrief?: import('@ailora/protocol').VerificationBrief | undefined;
-        readonly metadata?: Record<string, unknown> | undefined;
-      }) => Promise<{ readonly runId: string; readonly status: string }>)
-    | undefined;
-  readonly listChildTasks?:
-    | ((input: { readonly parentRunId: string }) => Promise<readonly WorkerChildSummary[]>)
-    | undefined;
-  readonly getChildTask?:
-    | ((input: {
-        readonly parentRunId: string;
-        readonly runId: string;
-      }) => Promise<WorkerChildSummary | null>)
-    | undefined;
-  readonly waitChildTasks?:
-    | ((input: {
-        readonly parentRunId: string;
-        readonly runIds?: readonly string[] | undefined;
-        readonly timeoutMs: number;
-      }) => Promise<{
-        readonly children: readonly WorkerChildSummary[];
-        readonly pending: boolean;
-      }>)
-    | undefined;
-  readonly steerChildTask?:
-    | ((input: {
-        readonly parentRunId: string;
-        readonly runId: string;
-        readonly instruction: string;
-      }) => Promise<{ readonly ok: boolean; readonly error?: string | undefined }>)
-    | undefined;
-  readonly cancelChildTask?:
-    | ((input: {
-        readonly parentRunId: string;
-        readonly runId: string;
-      }) => Promise<{ readonly ok: boolean; readonly error?: string | undefined }>)
     | undefined;
 }
 

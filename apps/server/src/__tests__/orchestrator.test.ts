@@ -858,7 +858,7 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
   });
 });
 
-describe('ADR-0040 run-creation role and depth enforcement', () => {
+describe('ADR-0040/0047 run-creation two-layer role and depth enforcement', () => {
   const baseCommand = (key: string, overrides: Record<string, unknown> = {}) => ({
     schema_version: '1.0' as const,
     idempotency_key: key,
@@ -880,7 +880,7 @@ describe('ADR-0040 run-creation role and depth enforcement', () => {
     ...overrides,
   });
 
-  it('persists agent_role/parent_run_id and enforces closed dispatch edges and depth <= 2', () => {
+  it('persists agent_role/parent_run_id and enforces closed two-layer dispatch edges and depth <= 1', () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
       runMigrations(db);
@@ -889,30 +889,11 @@ describe('ADR-0040 run-creation role and depth enforcement', () => {
       expect(roots.run.agent_role).toBe('worker');
       expect(roots.run.parent_run_id).toBeNull();
 
-      const coordinator = store.spawnRun(
-        baseCommand('role_root_coord', { agent_role: 'coordinator' }),
+      const rootVerifier = store.spawnRun(
+        baseCommand('role_root_verifier', { agent_role: 'verifier' }),
       );
-      expect(coordinator.run.agent_role).toBe('coordinator');
-      expect(coordinator.run.parent_run_id).toBeNull();
-
-      const childWorker = store.spawnRun(
-        baseCommand('role_child_worker', {
-          parent_run_id: coordinator.run.id,
-          agent_role: 'worker',
-        }),
-      );
-      expect(childWorker.run.agent_role).toBe('worker');
-      expect(childWorker.run.parent_run_id).toBe(coordinator.run.id);
-      expect(childWorker.run.worker_role).toBe('subagent');
-
-      const childVerifier = store.spawnRun(
-        baseCommand('role_child_verifier', {
-          parent_run_id: coordinator.run.id,
-          agent_role: 'verifier',
-        }),
-      );
-      expect(childVerifier.run.agent_role).toBe('verifier');
-      expect(childVerifier.run.parent_run_id).toBe(coordinator.run.id);
+      expect(rootVerifier.run.agent_role).toBe('verifier');
+      expect(rootVerifier.run.parent_run_id).toBeNull();
 
       const expectRejected = (fn: () => unknown, pattern: RegExp) => {
         const countBefore = (
@@ -933,7 +914,7 @@ describe('ADR-0040 run-creation role and depth enforcement', () => {
         expect(countAfter).toBe(countBefore);
       };
 
-      // Worker and verifier may never spawn, and coordinator may not spawn coordinator.
+      // Workers and verifiers may never spawn; every nested dispatch is rejected at depth 1.
       expectRejected(
         () => store.spawnRun(baseCommand('role_worker_child', { parent_run_id: roots.run.id })),
         /ERR_AUTH_FORBIDDEN|not permitted|denied/,
@@ -942,7 +923,7 @@ describe('ADR-0040 run-creation role and depth enforcement', () => {
         () =>
           store.spawnRun(
             baseCommand('role_verifier_child', {
-              parent_run_id: childVerifier.run.id,
+              parent_run_id: rootVerifier.run.id,
               agent_role: 'worker',
             }),
           ),
@@ -951,33 +932,39 @@ describe('ADR-0040 run-creation role and depth enforcement', () => {
       expectRejected(
         () =>
           store.spawnRun(
-            baseCommand('role_coord_child_coord', {
-              parent_run_id: coordinator.run.id,
-              agent_role: 'coordinator',
+            baseCommand('role_verifier_child_verifier', {
+              parent_run_id: rootVerifier.run.id,
+              agent_role: 'verifier',
             }),
           ),
         /ERR_AUTH_FORBIDDEN|not permitted|denied/,
       );
 
-      // Depth > 2: simulate a malformed depth-2 coordinator row, then reject its child.
-      const deepId = 'run_malformed_depth2_coord';
+      // The retired coordinator role is rejected by protocol validation for new runs.
+      expectRejected(
+        () => store.spawnRun(baseCommand('role_retired_coord', { agent_role: 'coordinator' })),
+        /ERR_VALIDATION|Invalid SpawnRunCommand/,
+      );
+
+      // Legacy coordinator rows can still exist in the database; new nested dispatch under them is rejected.
+      const legacyCoordId = 'run_legacy_coord_parent';
       withImmediateTx(db, () => {
         db.prepare(
           `INSERT INTO runs (
              id, thread_id, parent_run_id, idempotency_key, trace_id, title, mode, status,
              agent_role, created_at, updated_at
-           ) VALUES (?, 'thread_main', ?, 'k_malformed_depth2', 'tr_deep', 'Depth 2 coord', 'react', 'running', 'coordinator', '2026-12-12T00:00:00Z', '2026-12-12T00:00:00Z')`,
-        ).run(deepId, coordinator.run.id);
+           ) VALUES (?, 'thread_main', NULL, 'k_legacy_coord_parent', 'tr_legacy', 'Legacy coord', 'react', 'interrupted', 'coordinator', '2026-12-12T00:00:00Z', '2026-12-12T00:00:00Z')`,
+        ).run(legacyCoordId);
       });
       expectRejected(
         () =>
           store.spawnRun(
-            baseCommand('role_depth3_child', {
-              parent_run_id: deepId,
+            baseCommand('role_legacy_coord_child', {
+              parent_run_id: legacyCoordId,
               agent_role: 'worker',
             }),
           ),
-        /ERR_AUTH_FORBIDDEN|depth/i,
+        /ERR_AUTH_FORBIDDEN|not permitted|denied/,
       );
 
       // `main` is a Turn role, never a Run role.
@@ -986,7 +973,7 @@ describe('ADR-0040 run-creation role and depth enforcement', () => {
         /ERR_VALIDATION|Invalid SpawnRunCommand/,
       );
 
-      // Built-in SOP runs are worker-role only (no coordinator/verifier SOP fast path).
+      // Built-in SOP runs are worker-role only and root-only.
       expectRejected(
         () =>
           store.spawnRun(
@@ -1016,7 +1003,7 @@ describe('ADR-0040 run-creation role and depth enforcement', () => {
               mode: 'sop',
               sop_id: 'sop.reminder.deliver',
               agent_role: 'worker',
-              parent_run_id: coordinator.run.id,
+              parent_run_id: legacyCoordId,
             }),
           ),
         /ERR_VALIDATION|Built-in SOP/,

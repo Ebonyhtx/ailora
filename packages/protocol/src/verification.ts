@@ -702,7 +702,9 @@ export const SubagentHandoffSchema = z
     handoff_id: z.string().min(1).max(120),
     run_id: z.string().min(1).max(120),
     parent_run_id: z.string().min(1).max(120).optional(),
-    role: z.enum(['worker', 'coordinator']),
+    role: z
+      .enum(['worker', 'coordinator'])
+      .transform((role) => (role === 'coordinator' ? 'worker' : role)),
     status: z.enum(['completed', 'failed', 'blocked_needs_user', 'partial']),
     brief: z
       .object({

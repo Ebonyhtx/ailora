@@ -2996,14 +2996,14 @@ describe('Interaction prompt cache stability across steward memory updates', () 
         trace_id: 'tr_agent_core_verifier_parent',
         thread_id: 'thread_main',
         session_key: 'ailora:web:thread_main',
-        title: '协调父任务',
-        intent: '协调父任务',
+        title: '父任务',
+        intent: '父任务',
         acceptance_criteria: [],
         mode: 'react',
         credential_scope: [],
         constraints: { max_rounds: 4, max_cost_usd: 1.0, timeout_ms: 60_000, durability: 'async' },
         input_refs: [],
-        agent_role: 'coordinator',
+        agent_role: 'worker',
       }).run;
       const verifier = store.spawnRun({
         schema_version: '1.0',
@@ -3018,9 +3018,10 @@ describe('Interaction prompt cache stability across steward memory updates', () 
         credential_scope: [],
         constraints: { max_rounds: 4, max_cost_usd: 0.25, timeout_ms: 60_000, durability: 'async' },
         input_refs: [],
-        parent_run_id: parent.id,
         agent_role: 'verifier',
       }).run;
+      // Simulate a legacy parent-linked verifier row (new protocols never nest verifier children).
+      ctx.db.prepare('UPDATE runs SET parent_run_id = ? WHERE id = ?').run(parent.id, verifier.id);
       const hiddenRes = await ctx.app.request(`/api/runs/${verifier.id}`, { headers });
       expect(hiddenRes.status).toBe(404);
       const parentRes = await ctx.app.request(`/api/runs/${parent.id}`, { headers });
