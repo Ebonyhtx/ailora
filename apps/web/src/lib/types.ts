@@ -389,6 +389,27 @@ export interface PreapprovalItem {
   readonly used_count?: number | undefined;
 }
 
+export type AuthorizationKind = 'capability_grant' | 'preapproval' | 'browser_session_grant';
+
+export interface AuthorizationEntry {
+  readonly id: string;
+  readonly kind: AuthorizationKind;
+  readonly connector: string;
+  readonly destination: string;
+  readonly destination_label_zh: string;
+  readonly destination_label_en: string;
+  readonly use_case: string;
+  readonly expires_at: string | null;
+  readonly max_actions: number | null;
+  readonly used_count: number | null;
+  readonly remaining_actions: number | null;
+  readonly routine_id: string | null;
+  readonly run_id: string | null;
+  readonly site: string | null;
+  readonly action_class: 'click' | 'type' | null;
+  readonly created_at: string;
+}
+
 export interface CapabilityGrantItem {
   readonly id: string;
   readonly connector: string;

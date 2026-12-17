@@ -6,7 +6,7 @@ import { handleDialogBackdropDismiss } from '../lib/motion.js';
 import type {
   ApiProtocol,
   ApprovalPolicyState,
-  CapabilityGrantItem,
+  AuthorizationEntry,
   BackupPreviewPayload,
   BackupRestoreResult,
   BackupScope,
@@ -18,7 +18,6 @@ import type {
   ModelConfigState,
   ModelStudioConfig,
   PairingInvitePayload,
-  PreapprovalItem,
   PersonalVaultItem,
   PersonalVaultPayload,
   ProviderKind,
@@ -77,8 +76,7 @@ export interface SettingsDialogProps {
   readonly mcpServers?: readonly McpServerRecord[] | undefined;
   readonly backupPreview?: BackupPreviewPayload | null | undefined;
   readonly approvalPolicy?: ApprovalPolicyState | null | undefined;
-  readonly preapprovals?: readonly PreapprovalItem[] | undefined;
-  readonly capabilityGrants?: readonly CapabilityGrantItem[] | undefined;
+  readonly authorizations?: readonly AuthorizationEntry[] | undefined;
   readonly usageBreakdown?: UsageBreakdownPayload | null | undefined;
   readonly usageRange?: UsageRange | undefined;
   readonly onClose: () => void;
@@ -154,8 +152,7 @@ export interface SettingsDialogProps {
   readonly onInspectMcpServer?: ((id: string) => Promise<McpInspectPayload>) | undefined;
   readonly onPatchApprovalPolicy?:
     ((patch: { web_fetch?: 'auto' | 'ask' | undefined }) => Promise<void>) | undefined;
-  readonly onRevokePreapproval?: ((id: string) => Promise<void>) | undefined;
-  readonly onRevokeCapabilityGrant?: ((id: string) => Promise<void>) | undefined;
+  readonly onRevokeAuthorization?: ((id: string) => Promise<void>) | undefined;
   readonly onResetPermissions?: (() => Promise<void>) | undefined;
   readonly onChangeUsageRange?: ((range: UsageRange) => Promise<void>) | undefined;
   readonly onExportBackup: () => Promise<void>;
@@ -199,8 +196,7 @@ export function SettingsDialog({
   mcpServers = [],
   backupPreview = null,
   approvalPolicy = null,
-  preapprovals = [],
-  capabilityGrants = [],
+  authorizations = [],
   usageBreakdown = null,
   usageRange = '30d',
   onClose,
@@ -224,8 +220,7 @@ export function SettingsDialog({
   onDeleteMcpServer,
   onInspectMcpServer,
   onPatchApprovalPolicy,
-  onRevokePreapproval,
-  onRevokeCapabilityGrant,
+  onRevokeAuthorization,
   onResetPermissions,
   onChangeUsageRange,
   onExportBackup,
@@ -381,13 +376,11 @@ export function SettingsDialog({
         <SecuritySection
           locale={locale}
           approvalPolicy={approvalPolicy}
-          preapprovals={preapprovals}
-          capabilityGrants={capabilityGrants}
+          authorizations={authorizations}
           personalVault={personalVault}
           mcpServers={mcpServers}
           onPatchApprovalPolicy={onPatchApprovalPolicy}
-          onRevokePreapproval={onRevokePreapproval}
-          onRevokeCapabilityGrant={onRevokeCapabilityGrant}
+          onRevokeAuthorization={onRevokeAuthorization}
           onResetPermissions={onResetPermissions}
           onCreatePersonalVaultItem={onCreatePersonalVaultItem}
           onUpdatePersonalVaultItem={onUpdatePersonalVaultItem}

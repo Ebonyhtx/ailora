@@ -15,8 +15,7 @@ import {
   THEME_PREF_STORAGE_KEY,
 } from './lib/theme.js';
 import type {
-  CapabilityGrantItem,
-  PreapprovalItem,
+  AuthorizationEntry,
   ApprovalPolicyState,
   BackupPreviewPayload,
   BoardRecord,
@@ -401,8 +400,7 @@ export function App() {
   const [modelConfig, setModelConfig] = useState<ModelConfigState | null>(null);
   const [vaultCredentials, setVaultCredentials] = useState<VaultCredentialsPayload | null>(null);
   const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicyState | null>(null);
-  const [preapprovals, setPreapprovals] = useState<PreapprovalItem[]>([]);
-  const [capabilityGrants, setCapabilityGrants] = useState<CapabilityGrantItem[]>([]);
+  const [authorizations, setAuthorizations] = useState<AuthorizationEntry[]>([]);
   const [usageBreakdown, setUsageBreakdown] = useState<UsageBreakdownPayload | null>(null);
   const [usageRange, setUsageRange] = useState<UsageRange>('30d');
   const [providersState, setProvidersState] = useState<ProvidersV2State | null>(null);
@@ -626,12 +624,8 @@ export function App() {
       .then((p) => setApprovalPolicy(p))
       .catch(() => undefined);
     void ailoraApi
-      .listPreapprovals()
-      .then((p) => setPreapprovals(Array.isArray(p?.items) ? p.items : []))
-      .catch(() => undefined);
-    void ailoraApi
-      .listCapabilityGrants()
-      .then((g) => setCapabilityGrants(Array.isArray(g?.items) ? g.items : []))
+      .listAuthorizations()
+      .then((a) => setAuthorizations(Array.isArray(a?.items) ? a.items : []))
       .catch(() => undefined);
     void ailoraApi
       .getUsageBreakdown(usageRange)
@@ -2027,17 +2021,15 @@ export function App() {
           ...(options?.rememberScope ? { remember_scope: true } : {}),
           ...(options?.rememberBrowserSession ? { remember_browser_session: true } : {}),
         });
-        const [reqRes, runRes, preRes, grantRes] = await Promise.all([
+        const [reqRes, runRes, authRes] = await Promise.all([
           ailoraApi.listRequests(),
           ailoraApi.listRuns(),
-          ailoraApi.listPreapprovals().catch(() => null),
-          ailoraApi.listCapabilityGrants().catch(() => null),
+          ailoraApi.listAuthorizations().catch(() => null),
         ]);
         setRequests(reqRes.items);
         setRuns(runRes.items);
-        if (preRes) setPreapprovals(Array.isArray(preRes.items) ? preRes.items : []);
-        if (grantRes) {
-          setCapabilityGrants(Array.isArray(grantRes.items) ? grantRes.items : []);
+        if (authRes) {
+          setAuthorizations(Array.isArray(authRes.items) ? authRes.items : []);
         }
       } catch (err) {
         await loadMessagesForThread(activeThreadIdRef.current).catch(() => undefined);
@@ -3186,8 +3178,7 @@ export function App() {
             mcpServers={mcpServers}
             backupPreview={backupPreview}
             approvalPolicy={approvalPolicy}
-            preapprovals={preapprovals}
-            capabilityGrants={capabilityGrants}
+            authorizations={authorizations}
             usageBreakdown={usageBreakdown}
             usageRange={usageRange}
             onClose={() => setSettingsOpen(false)}
@@ -3341,25 +3332,16 @@ export function App() {
               const next = await ailoraApi.patchApprovalPolicy(patch);
               setApprovalPolicy(next);
             }}
-            onRevokePreapproval={async (id) => {
-              await ailoraApi.revokePreapproval(id);
-              const res = await ailoraApi.listPreapprovals();
-              setPreapprovals(Array.isArray(res?.items) ? res.items : []);
-            }}
-            onRevokeCapabilityGrant={async (id) => {
-              await ailoraApi.revokeCapabilityGrant(id);
-              const res = await ailoraApi.listCapabilityGrants();
-              setCapabilityGrants(Array.isArray(res?.items) ? res.items : []);
+            onRevokeAuthorization={async (id) => {
+              await ailoraApi.revokeAuthorization(id);
+              const res = await ailoraApi.listAuthorizations();
+              setAuthorizations(Array.isArray(res?.items) ? res.items : []);
             }}
             onResetPermissions={async () => {
               const reset = await ailoraApi.resetPermissions();
               if (reset?.approval_policy) setApprovalPolicy(reset.approval_policy);
-              const [grantRes, preapprovalRes] = await Promise.all([
-                ailoraApi.listCapabilityGrants(),
-                ailoraApi.listPreapprovals(),
-              ]);
-              setCapabilityGrants(Array.isArray(grantRes?.items) ? grantRes.items : []);
-              setPreapprovals(Array.isArray(preapprovalRes?.items) ? preapprovalRes.items : []);
+              const res = await ailoraApi.listAuthorizations();
+              setAuthorizations(Array.isArray(res?.items) ? res.items : []);
             }}
             onChangeUsageRange={async (nextRange) => {
               setUsageRange(nextRange);

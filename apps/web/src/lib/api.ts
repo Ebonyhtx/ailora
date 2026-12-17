@@ -439,6 +439,21 @@ export const ailoraApi = {
     });
   },
 
+  listAuthorizations(): Promise<{ items: import('./types.js').AuthorizationEntry[] }> {
+    return requestJson('/api/authorizations');
+  },
+
+  revokeAuthorization(id: string): Promise<{
+    ok: boolean;
+    id: string;
+    kind: import('./types.js').AuthorizationKind;
+    revoked_at: string;
+  }> {
+    return requestJson(`/api/authorizations/${encodeURIComponent(id)}/revoke`, {
+      method: 'POST',
+    });
+  },
+
   listCapabilityGrants(): Promise<{ items: import('./types.js').CapabilityGrantItem[] }> {
     return requestJson('/api/capability-grants');
   },

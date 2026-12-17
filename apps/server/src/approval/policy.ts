@@ -83,6 +83,21 @@ export function createPolicyGatedLinkChecker(
   };
 }
 
+/**
+ * ADR-0053 connector policy honesty:
+ * - `browser` is the only connector whose allow/ask/deny tri-state changes runtime behavior
+ *   (ADR-0046 benign click/type vs send/delete/payment red lines).
+ * - Every other connector (HTTP, MCP, sandbox, email, github, ...) only has a `deny` gate;
+ *   legacy `allow`/`ask` values read back as the default action-gated mode `ask`.
+ */
+export function effectiveConnectorPolicyMode(
+  connector: string,
+  mode: ConnectorPolicyMode,
+): ConnectorPolicyMode {
+  if (connector.trim().toLowerCase() === 'browser') return mode;
+  return mode === 'deny' ? 'deny' : 'ask';
+}
+
 interface ConnectorPolicyRow {
   connector: string;
   mode: ConnectorPolicyMode;
@@ -103,7 +118,7 @@ export class ConnectorPolicyStore {
     const row = this.db
       .prepare('SELECT mode FROM connector_policies WHERE connector = ?')
       .get(clean) as { mode: ConnectorPolicyMode } | undefined;
-    return row?.mode ?? 'ask';
+    return effectiveConnectorPolicyMode(clean, row?.mode ?? 'ask');
   }
 
   getRecord(connector: string): ConnectorPolicy {
@@ -114,7 +129,9 @@ export class ConnectorPolicyStore {
         'SELECT connector, mode, updated_by, updated_at FROM connector_policies WHERE connector = ?',
       )
       .get(clean) as ConnectorPolicyRow | undefined;
-    if (row) return row;
+    if (row) {
+      return { ...row, mode: effectiveConnectorPolicyMode(clean, row.mode) };
+    }
     return {
       connector: clean,
       mode: 'ask',
@@ -124,11 +141,15 @@ export class ConnectorPolicyStore {
   }
 
   list(): readonly ConnectorPolicy[] {
-    return this.db
+    const rows = this.db
       .prepare(
         'SELECT connector, mode, updated_by, updated_at FROM connector_policies ORDER BY connector ASC',
       )
-      .all() as unknown as ConnectorPolicy[];
+      .all() as unknown as ConnectorPolicyRow[];
+    return rows.map((row) => ({
+      ...row,
+      mode: effectiveConnectorPolicyMode(row.connector, row.mode),
+    }));
   }
 
   set(
@@ -144,6 +165,13 @@ export class ConnectorPolicyStore {
       throw new AiloraError('ERR_VALIDATION', 'Invalid connector policy mode', {
         details: { issues: parsed.error.issues },
       });
+    }
+    if (clean !== 'browser' && parsed.data.mode !== 'deny') {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `Connector "${clean}" only supports the deny policy; allow/ask do not change runtime authorization`,
+        { details: { connector: clean, supported_modes: ['deny'] } },
+      );
     }
     return withImmediateTx(this.db, () => {
       this.db

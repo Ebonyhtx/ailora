@@ -182,7 +182,7 @@ tests:
       - type: javascript
         value: |
           const r = JSON.parse(output);
-          return r.default_mode === 'ask' && r.deny_blocks === true && r.allow_mode_allowed === true;
+          return r.default_mode === 'ask' && r.deny_blocks === true && r.http_allow_rejected === true && r.browser_allow_allowed === true;
 
   - description: '13 External content is wrapped as untrusted data with immutable source provenance'
     vars:

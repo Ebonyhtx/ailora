@@ -50,8 +50,10 @@ import {
   ConnectorPolicyStore,
   PreapprovalStore,
   enrichCheckpointRecordForDisplay,
+  listActiveAuthorizations,
   loadApprovalPolicy,
   parsePaymentRequestJson,
+  revokeAuthorization,
   projectApprovalActionSummary,
   rowToCheckpointRecord,
   type ApprovalGate,
@@ -3163,6 +3165,18 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const updated = connectorPolicy.set(c.req.param('connector'), body, c.get('session').deviceId);
     deps.wsHub.flushPendingEvents();
     return c.json(updated);
+  });
+
+  app.get('/api/authorizations', (c) => c.json({ items: listActiveAuthorizations(deps.db) }));
+
+  app.post('/api/authorizations/:id/revoke', (c) => {
+    const result = revokeAuthorization({
+      db: deps.db,
+      id: c.req.param('id'),
+      actor: c.get('session').deviceId,
+    });
+    deps.wsHub.flushPendingEvents();
+    return c.json(result);
   });
 
   app.get('/api/preapprovals', (c) => c.json({ items: preapprovalStore.list() }));

@@ -544,11 +544,18 @@ const gates = {
       } catch (err) {
         denied = /deny|ERR_APPROVAL_DENIED/i.test(safeErrorCode(err));
       }
-      store.set('http', { mode: 'allow' }, 'user:eval');
+      let httpAllowRejected = false;
+      try {
+        store.set('http', { mode: 'allow' }, 'user:eval');
+      } catch (err) {
+        httpAllowRejected = /only supports the deny policy/i.test(safeErrorCode(err));
+      }
+      store.set('browser', { mode: 'allow' }, 'user:eval');
       return {
         default_mode: defaultMode,
         deny_blocks: denied,
-        allow_mode_allowed: store.assertNotDenied('http') === 'allow',
+        http_allow_rejected: httpAllowRejected,
+        browser_allow_allowed: store.assertNotDenied('browser') === 'allow',
       };
     });
   },

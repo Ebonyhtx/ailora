@@ -16,27 +16,24 @@ import { formatLocalizedError } from '../../lib/errors.js';
 import { getCopy } from '../../lib/i18n.js';
 import type {
   ApprovalPolicyState,
-  CapabilityGrantItem,
+  AuthorizationEntry,
   LocaleCode,
   McpInspectPayload,
   McpServerRecord,
   PersonalVaultItem,
   PersonalVaultPayload,
-  PreapprovalItem,
 } from '../../lib/types.js';
 import { SettingsConfirmDialog } from './SettingsConfirmDialog.js';
 
 export interface SecuritySectionProps {
   readonly locale: LocaleCode;
   readonly approvalPolicy?: ApprovalPolicyState | null | undefined;
-  readonly preapprovals?: readonly PreapprovalItem[] | undefined;
-  readonly capabilityGrants?: readonly CapabilityGrantItem[] | undefined;
+  readonly authorizations?: readonly AuthorizationEntry[] | undefined;
   readonly personalVault?: PersonalVaultPayload | null | undefined;
   readonly mcpServers?: readonly McpServerRecord[] | undefined;
   readonly onPatchApprovalPolicy?:
     ((patch: { web_fetch?: 'auto' | 'ask' | undefined }) => Promise<void>) | undefined;
-  readonly onRevokePreapproval?: ((id: string) => Promise<void>) | undefined;
-  readonly onRevokeCapabilityGrant?: ((id: string) => Promise<void>) | undefined;
+  readonly onRevokeAuthorization?: ((id: string) => Promise<void>) | undefined;
   readonly onResetPermissions?: (() => Promise<void>) | undefined;
   readonly onCreatePersonalVaultItem?:
     | ((input: {
@@ -117,10 +114,10 @@ function maskAccount(value: string): string {
 }
 
 function describeCapability(
-  row: Pick<CapabilityGrantItem, 'connector' | 'destination' | 'use_case'> & {
-    destination_label_zh?: string | undefined;
-    destination_label_en?: string | undefined;
-  },
+  row: Pick<
+    AuthorizationEntry,
+    'connector' | 'destination' | 'use_case' | 'destination_label_zh' | 'destination_label_en'
+  >,
   isEn: boolean,
 ): string {
   const byUseCase = USE_CASE_LABELS[row.use_case];
@@ -138,16 +135,69 @@ function describeCapability(
   return `${label} · ${readable}`;
 }
 
+function describeAuthorizationMeta(
+  row: AuthorizationEntry,
+  isEn: boolean,
+): { readonly typeLabel: string; readonly details: string } {
+  const scopeLabel =
+    row.kind === 'capability_grant'
+      ? isEn
+        ? 'Capability grant'
+        : '能力授权'
+      : row.kind === 'browser_session_grant'
+        ? isEn
+          ? 'Browser session grant'
+          : '浏览器会话授权'
+        : row.routine_id
+          ? isEn
+            ? 'Routine authorization'
+            : '定时任务授权'
+          : isEn
+            ? 'Scoped pre-approval'
+            : '范围预授权';
+  const details: string[] = [scopeLabel];
+  if (row.kind === 'preapproval') {
+    if (row.max_actions !== null) {
+      const used = row.used_count ?? 0;
+      const remaining = row.remaining_actions ?? Math.max(0, row.max_actions - used);
+      details.push(
+        row.routine_id
+          ? isEn
+            ? `${used}/${row.max_actions} used · ${remaining} left`
+            : `已用 ${used}/${row.max_actions} 次 · 剩余 ${remaining} 次`
+          : isEn
+            ? `${remaining} left`
+            : `剩余 ${remaining} 次`,
+      );
+    } else {
+      details.push(isEn ? 'Unlimited' : '不限次数');
+    }
+    if (row.expires_at) {
+      const expiresMs = Date.parse(row.expires_at);
+      if (Number.isFinite(expiresMs)) {
+        const formatted = new Intl.DateTimeFormat(isEn ? 'en-US' : 'zh-CN', {
+          month: 'numeric',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        }).format(new Date(expiresMs));
+        details.push(isEn ? `expires ${formatted}` : `到期 ${formatted}`);
+      }
+    }
+  } else if (row.kind === 'browser_session_grant') {
+    details.push(row.action_class === 'click' ? (isEn ? 'click' : '点击') : isEn ? 'type' : '输入');
+  }
+  return { typeLabel: scopeLabel, details: details.join(' · ') };
+}
+
 export function SecuritySection({
   locale,
   approvalPolicy,
-  preapprovals = [],
-  capabilityGrants = [],
+  authorizations = [],
   personalVault,
   mcpServers = [],
   onPatchApprovalPolicy,
-  onRevokePreapproval,
-  onRevokeCapabilityGrant,
+  onRevokeAuthorization,
   onResetPermissions,
   onCreatePersonalVaultItem,
   onUpdatePersonalVaultItem,
@@ -187,90 +237,7 @@ export function SecuritySection({
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
 
   const webEnabled = approvalPolicy?.web_fetch !== 'ask';
-  const PAYMENT_PREAPPROVAL_RE =
-    /(?:payment|pay_|purchase|transfer_funds|charge_card|create_order|checkout|billing|subscribe|cancel_subscription)/i;
-  const activePreapprovals = preapprovals.filter(
-    (item) =>
-      !item.revoked_at &&
-      Date.parse(item.expires_at) > Date.now() &&
-      (item.max_actions === null ||
-        item.max_actions === undefined ||
-        (item.used_count ?? 0) < item.max_actions) &&
-      item.merchant == null &&
-      item.max_amount_usd == null &&
-      !PAYMENT_PREAPPROVAL_RE.test(item.use_case) &&
-      !(item.connector.toLowerCase() === 'sandbox' && /^tasks\//.test(item.destination.trim())),
-  );
-  // Legacy own-workspace command grants (if any exist from older builds) are default-allowed
-  // internal work, never a user-facing capability switch.
-  const activeCapabilityGrants = capabilityGrants.filter(
-    (item) =>
-      !item.revoked_at &&
-      !(item.connector.toLowerCase() === 'sandbox' && /^tasks\//.test(item.destination.trim())),
-  );
-  // Settings expose capability switches only: one deduplicated row per capability scope.
-  // One-off approval history is never listed here.
-  const capabilityScopes = new Map<
-    string,
-    {
-      key: string;
-      connector: string;
-      destination: string;
-      destination_label_zh?: string | undefined;
-      destination_label_en?: string | undefined;
-      use_case: string;
-      grantIds: string[];
-      preapprovalIds: string[];
-      routinePreapprovalIds: string[];
-      usageNote: string | null;
-    }
-  >();
-  for (const grant of activeCapabilityGrants) {
-    const key = `${grant.connector.toLowerCase()}::${grant.destination}::${grant.use_case}`;
-    const existing = capabilityScopes.get(key);
-    if (existing) {
-      existing.grantIds.push(grant.id);
-    } else {
-      capabilityScopes.set(key, {
-        key,
-        connector: grant.connector,
-        destination: grant.destination,
-        destination_label_zh: grant.destination_label_zh,
-        destination_label_en: grant.destination_label_en,
-        use_case: grant.use_case,
-        grantIds: [grant.id],
-        preapprovalIds: [],
-        routinePreapprovalIds: [],
-        usageNote: null,
-      });
-    }
-  }
-  for (const item of activePreapprovals) {
-    const key = `${item.connector.toLowerCase()}::${item.destination}::${item.use_case}`;
-    const existing = capabilityScopes.get(key);
-    const isRoutineBound = Boolean(item.routine_id);
-    const usage =
-      isRoutineBound && item.max_actions != null
-        ? `${item.used_count ?? 0}/${item.max_actions}`
-        : null;
-    if (existing) {
-      existing.preapprovalIds.push(item.id);
-      if (isRoutineBound) existing.routinePreapprovalIds.push(item.id);
-      if (!existing.usageNote && usage) existing.usageNote = usage;
-      continue;
-    }
-    capabilityScopes.set(key, {
-      key,
-      connector: item.connector,
-      destination: item.destination,
-      use_case: item.use_case,
-      grantIds: [],
-      preapprovalIds: [item.id],
-      routinePreapprovalIds: isRoutineBound ? [item.id] : [],
-      usageNote: usage,
-    });
-  }
-  const capabilityRows = [...capabilityScopes.values()];
+  const authorizationRows = authorizations;
   const vaultItems = personalVault?.items ?? [];
 
   const openCreateView = () => {
@@ -403,56 +370,48 @@ export function SecuritySection({
             <h4 className="settings-card-title">
               {isEn ? 'Allowed capabilities' : '已允许的能力'}
               <span className="settings-capability-count">
-                {isEn ? `${capabilityRows.length}` : `${capabilityRows.length} 项`}
+                {isEn ? `${authorizationRows.length}` : `${authorizationRows.length} 项`}
               </span>
             </h4>
             <p className="settings-card-desc">
               {isEn
-                ? 'Scopes Ailora remembers so she can act without asking; revoke anytime. Writes and builds in her task workspace stay default-allowed and never appear here.'
-                : 'Ailora 已记住、可直接执行的范围，随时可以收回；任务工作区里的写文件、构建和自检默认放行，不会出现在这里。'}
+                ? 'Every remembered scope Ailora may act under, with its type, remaining uses and expiry; revoke any row. Writes and builds in her task workspace stay default-allowed and never appear here.'
+                : 'Ailora 已记住、可直接执行的全部授权范围（类型、剩余次数与到期时间），可逐项收回；任务工作区里的写文件、构建和自检默认放行，不会出现在这里。'}
             </p>
           </div>
         </div>
-        {capabilityRows.length === 0 || (!onRevokePreapproval && !onRevokeCapabilityGrant) ? (
+        {authorizationRows.length === 0 || !onRevokeAuthorization ? (
           <p className="settings-capability-empty">
             {isEn ? 'No extra permissions yet.' : '还没有额外授权。'}
           </p>
         ) : (
           <ul className="settings-list">
-            {capabilityRows.map((row) => (
-              <li key={row.key} className="settings-list-row">
-                <span className="settings-list-label">
-                  {describeCapability(row, isEn)}
-                  {row.routinePreapprovalIds.length > 0 ? (
+            {authorizationRows.map((row) => {
+              const meta = describeAuthorizationMeta(row, isEn);
+              return (
+                <li key={`${row.kind}:${row.id}`} className="settings-list-row">
+                  <span className="settings-list-label">
+                    <span>{describeCapability(row, isEn)}</span>
                     <span className="settings-row-desc" style={{ display: 'block' }}>
-                      {isEn
-                        ? `Routine authorization${row.usageNote ? ` · ${row.usageNote} used` : ''}`
-                        : `定时任务授权${row.usageNote ? ` · 已用 ${row.usageNote} 次` : ''}`}
+                      {meta.details}
                     </span>
-                  ) : null}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const work: Promise<void>[] = [];
-                    for (const id of row.grantIds) {
-                      if (onRevokeCapabilityGrant) work.push(onRevokeCapabilityGrant(id));
-                    }
-                    for (const id of row.preapprovalIds) {
-                      if (onRevokePreapproval) work.push(onRevokePreapproval(id));
-                    }
-                    void Promise.all(work)
-                      .then(() =>
-                        onNotify(isEn ? 'Capability revoked.' : '已收回这项能力。', 'info'),
-                      )
-                      .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'));
-                  }}
-                  className="settings-link-danger"
-                >
-                  {isEn ? 'Revoke' : '收回'}
-                </button>
-              </li>
-            ))}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void onRevokeAuthorization(row.id)
+                        .then(() =>
+                          onNotify(isEn ? 'Capability revoked.' : '已收回这项能力。', 'info'),
+                        )
+                        .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'));
+                    }}
+                    className="settings-link-danger"
+                  >
+                    {isEn ? 'Revoke' : '收回'}
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         )}
         {onResetPermissions ? (

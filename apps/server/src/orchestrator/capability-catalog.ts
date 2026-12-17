@@ -36,6 +36,7 @@ function baseEntries(db: DatabaseSync, policyStore: PolicyStore): CatalogEntry[]
       docs_md: [
         '# HTTP connector',
         '',
+        '- Connector policy for HTTP has only one effective switch: `deny` blocks all requests. `allow`/`ask` are not supported for HTTP and read back as the default action-gated mode.',
         '- Public GET/HEAD reads are allowed unless connector policy is `deny`.',
         '- Mutating requests and credentialed requests require an approval grant matching connector `http`, destination host, and use case.',
         '- Responses are redacted and wrapped as untrusted external data.',
@@ -67,6 +68,7 @@ function baseEntries(db: DatabaseSync, policyStore: PolicyStore): CatalogEntry[]
         '# BrowserBroker',
         '',
         '- Providers: `server-headless`, `extension-tab`, `mobile-viewer`, `local-headed`.',
+        '- Connector policy tri-state applies to browser actions: `allow` default-allows benign click/type, `ask` asks (or reuses same-run/same-site session grants), `deny` blocks; detected send/delete/payment intents always require a fresh high-risk `once` approval regardless of policy.',
         '- Actions: `inspect_url`, `smoke_test_html`, `navigate`, `snapshot`, `click`, `type`, `scroll`, `screenshot`, `takeover`, `handback`, `close`.',
         '- HTML verification (`smoke_test_html`) runs on a transient BrowserBroker CDP page. When the managed browser/sidecar is unavailable, a CSP-safe parseable self-contained app passes the deterministic static floor with `smokeTestedInBrowser: false` and an explicit warning; real errors reported by a running browser still fail verification.',
         '- Live session cards stay alive when dismissed; only `停止` closes the session.',
@@ -254,7 +256,7 @@ function baseEntries(db: DatabaseSync, policyStore: PolicyStore): CatalogEntry[]
         policy: describePolicy(policyStore, `mcp:${row.id}`),
         schema_version: '1.0',
       }),
-      docs_md: `# MCP ${row.name}\n\nTransport: \`${row.transport}\`. Discover tools with \`mcp_list_tools({ server_id })\` or \`GET /api/capabilities/mcp:${row.id}\`; non-read-only or non-low-risk tools always require approval.`,
+      docs_md: `# MCP ${row.name}\n\nTransport: \`${row.transport}\`. Connector policy for MCP supports only \`deny\` (blocks all calls); \`allow\`/\`ask\` are not supported and read back as the default action-gated mode. Discover tools with \`mcp_list_tools({ server_id })\` or \`GET /api/capabilities/mcp:${row.id}\`; non-read-only or non-low-risk tools always require approval.`,
       tool_schema: {
         server_id: row.id,
         transport: row.transport,

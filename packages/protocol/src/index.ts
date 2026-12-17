@@ -1,6 +1,7 @@
 export * from './errors.js';
 export * from './runs.js';
 export * from './approvals.js';
+export * from './authorizations.js';
 export * from './manifests.js';
 export * from './sync.js';
 export * from './broker.js';

@@ -1109,6 +1109,49 @@ describe('ADR-0050 D4/D11 approval expiry dismissal, reissue, and HTTP routes', 
         scope: 'once',
       });
 
+      // ADR-0053 unified authorization view + unified revoke endpoint.
+      const authGrant = h.preapprovalStore.createCapabilityGrant({
+        connector: 'http',
+        destination: 'authorized.example',
+        use_case: 'worker_web_fetch',
+        actorDeviceId: 'dev_test',
+      }).grant;
+      const authListRes = await app.request('/api/authorizations', { headers });
+      expect(authListRes.status).toBe(200);
+      const authList = (await authListRes.json()) as {
+        items: Array<Record<string, unknown>>;
+      };
+      expect(authList.items).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: authGrant.id,
+            kind: 'capability_grant',
+            connector: 'http',
+            destination: 'authorized.example',
+            use_case: 'worker_web_fetch',
+          }),
+        ]),
+      );
+      const authRevokeRes = await app.request(`/api/authorizations/${authGrant.id}/revoke`, {
+        method: 'POST',
+        headers,
+      });
+      expect(authRevokeRes.status).toBe(200);
+      expect(await authRevokeRes.json()).toMatchObject({
+        ok: true,
+        id: authGrant.id,
+        kind: 'capability_grant',
+      });
+      const authAfter = (await (await app.request('/api/authorizations', { headers })).json()) as {
+        items: Array<Record<string, unknown>>;
+      };
+      expect(authAfter.items.some((item) => item['id'] === authGrant.id)).toBe(false);
+      const authMissingRes = await app.request('/api/authorizations/auth_missing/revoke', {
+        method: 'POST',
+        headers,
+      });
+      expect(authMissingRes.status).toBe(404);
+
       // Invalid strict decision body is rejected.
       insertRun(h.db, 'run_http_bad');
       h.runStore.transitionRun('run_http_bad', 'awaiting_user', { reason: 'test' });

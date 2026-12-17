@@ -1215,6 +1215,30 @@ describe('Ailora v9.0 Web App', () => {
         routineSetupBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
         return jsonResponse({ ok: true, decision: 'allow_auto', routine_id: 'rt_new' });
       }
+      if (url === '/api/authorizations') {
+        return jsonResponse({
+          items: [
+            {
+              id: 'pre_1',
+              kind: 'preapproval',
+              connector: 'http',
+              destination: 'example.com',
+              destination_label_zh: 'example.com',
+              destination_label_en: 'example.com',
+              use_case: 'worker_web_fetch',
+              expires_at: '2027-01-01T00:00:00.000Z',
+              max_actions: 200,
+              used_count: 2,
+              remaining_actions: 198,
+              routine_id: 'rt_1',
+              run_id: null,
+              site: null,
+              action_class: null,
+              created_at: '2026-12-12T08:00:00.000Z',
+            },
+          ],
+        });
+      }
       if (url === '/api/preapprovals') {
         return jsonResponse({
           items: [
@@ -1597,14 +1621,9 @@ describe('Ailora v9.0 Web App', () => {
     expect(within(dlg).getByRole('button', { name: '彻底重置' })).toBeTruthy();
   });
 
-  it('shows only deduplicated capability switches with a calm empty state and no approval history', async () => {
+  it('renders the unified authorization list with type, remaining uses, expiry, and revoke', async () => {
     const emptyView = render(
-      <SecuritySection
-        locale="zh-CN"
-        preapprovals={[]}
-        capabilityGrants={[]}
-        onNotify={() => undefined}
-      />,
+      <SecuritySection locale="zh-CN" authorizations={[]} onNotify={() => undefined} />,
     );
     expect(screen.getByText('已允许的能力')).toBeTruthy();
     expect(screen.getByText('还没有额外授权。')).toBeTruthy();
@@ -1617,8 +1636,7 @@ describe('Ailora v9.0 Web App', () => {
     const emptyResettable = render(
       <SecuritySection
         locale="zh-CN"
-        preapprovals={[]}
-        capabilityGrants={[]}
+        authorizations={[]}
         onResetPermissions={emptyReset}
         onNotify={() => undefined}
       />,
@@ -1629,122 +1647,124 @@ describe('Ailora v9.0 Web App', () => {
     emptyResettable.unmount();
 
     const onResetPermissions = vi.fn(async () => undefined);
+    const onRevokeAuthorization = vi.fn(async () => undefined);
+    const expiresAt = new Date(Date.now() + 86_400_000).toISOString();
     render(
       <SecuritySection
         locale="zh-CN"
-        preapprovals={[
+        authorizations={[
           {
             id: 'pre_1',
+            kind: 'preapproval',
             connector: 'http',
             destination: 'example.com',
+            destination_label_zh: 'example.com',
+            destination_label_en: 'example.com',
             use_case: 'worker_web_fetch',
-            merchant: null,
-            max_amount_usd: null,
-            currency: 'USD',
-            constraints: {},
-            expires_at: new Date(Date.now() + 86_400_000).toISOString(),
-            granted_by_device_id: 'dev_1',
-            revoked_at: null,
-            created_at: new Date().toISOString(),
-            routine_id: 'rtn_1',
+            expires_at: expiresAt,
             max_actions: 200,
             used_count: 1,
+            remaining_actions: 199,
+            routine_id: 'rtn_1',
+            run_id: null,
+            site: null,
+            action_class: null,
+            created_at: new Date().toISOString(),
           },
           {
             id: 'pre_global',
+            kind: 'preapproval',
             connector: 'http',
             destination: 'docs.example',
+            destination_label_zh: 'docs.example',
+            destination_label_en: 'docs.example',
             use_case: 'worker_web_fetch',
-            merchant: null,
-            max_amount_usd: null,
-            currency: 'USD',
-            constraints: {},
-            expires_at: new Date(Date.now() + 86_400_000).toISOString(),
-            granted_by_device_id: 'dev_1',
-            revoked_at: null,
-            created_at: new Date().toISOString(),
-            routine_id: null,
+            expires_at: expiresAt,
             max_actions: null,
             used_count: 0,
-          },
-          {
-            id: 'pre_payment',
-            connector: 'browser',
-            destination: 'shop.example',
-            use_case: 'browser_payment',
-            merchant: 'Shop',
-            max_amount_usd: 50,
-            currency: 'USD',
-            constraints: {},
-            expires_at: new Date(Date.now() + 86_400_000).toISOString(),
-            granted_by_device_id: 'dev_1',
-            revoked_at: null,
-            created_at: new Date().toISOString(),
+            remaining_actions: null,
             routine_id: null,
-            max_actions: null,
-            used_count: 0,
+            run_id: null,
+            site: null,
+            action_class: null,
+            created_at: new Date().toISOString(),
           },
-        ]}
-        capabilityGrants={[
           {
             id: 'cap_1',
+            kind: 'capability_grant',
             connector: 'http',
             destination: 'example.com',
+            destination_label_zh: 'example.com',
+            destination_label_en: 'example.com',
             use_case: 'worker_web_fetch',
-            source_approval_id: null,
-            granted_by_device_id: 'dev_1',
+            expires_at: null,
+            max_actions: null,
+            used_count: 0,
+            remaining_actions: null,
+            routine_id: null,
+            run_id: null,
+            site: null,
+            action_class: null,
             created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-            revoked_at: null,
-            use_count: 0,
-            last_used_at: null,
-          },
-          {
-            id: 'cap_shell',
-            connector: 'sandbox',
-            destination: 'tasks/run_abc',
-            use_case: 'worker_shell_exec',
-            source_approval_id: null,
-            granted_by_device_id: 'dev_1',
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-            revoked_at: null,
-            use_count: 0,
-            last_used_at: null,
           },
           {
             id: 'cap_pkg',
+            kind: 'capability_grant',
             connector: 'sandbox',
             destination: 'package:pnpm:left-pad@0123456789abcdef0123456789abcdef',
             destination_label_zh: 'left-pad · pnpm（依赖集 01234567）',
             destination_label_en: 'left-pad · pnpm (deps 01234567)',
             use_case: 'worker_package_install',
-            source_approval_id: null,
-            granted_by_device_id: 'dev_1',
+            expires_at: null,
+            max_actions: null,
+            used_count: 0,
+            remaining_actions: null,
+            routine_id: null,
+            run_id: null,
+            site: null,
+            action_class: null,
             created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-            revoked_at: null,
-            use_count: 0,
-            last_used_at: null,
+          },
+          {
+            id: 'bsg_1',
+            kind: 'browser_session_grant',
+            connector: 'browser',
+            destination: 'shop.example.com',
+            destination_label_zh: 'shop.example.com',
+            destination_label_en: 'shop.example.com',
+            use_case: 'browser_click',
+            expires_at: null,
+            max_actions: null,
+            used_count: null,
+            remaining_actions: null,
+            routine_id: null,
+            run_id: 'run_1',
+            site: 'shop.example.com',
+            action_class: 'click',
+            created_at: new Date().toISOString(),
           },
         ]}
-        onRevokeCapabilityGrant={async () => undefined}
-        onRevokePreapproval={async () => undefined}
+        onRevokeAuthorization={onRevokeAuthorization}
         onResetPermissions={onResetPermissions}
         onNotify={() => undefined}
       />,
     );
-    // Same tuple merges to one row; own-workspace command legacy grants are not displayed as
-    // user-facing capability switches, and the account is masked in the list.
-    expect(screen.getAllByText(/读取网页 · example\.com/)).toHaveLength(1);
+    // Unified server list is rendered directly (no client union/dedupe): same scope from a
+    // capability grant and a routine pre-approval appears as two typed rows.
+    expect(screen.getAllByText(/读取网页 · example\.com/)).toHaveLength(2);
     expect(screen.getAllByText(/读取网页 · docs\.example/)).toHaveLength(1);
+    expect(screen.getByText(/定时任务授权 · 已用 1\/200 次 · 剩余 199 次/)).toBeTruthy();
+    expect(screen.getByText(/范围预授权 · 不限次数/)).toBeTruthy();
+    expect(screen.getByText(/浏览器会话授权 · 点击/)).toBeTruthy();
     expect(screen.queryByText(/运行任务命令/)).toBeNull();
-    expect(screen.queryByText(/网页支付|shop\.example/)).toBeNull();
-    expect(screen.getAllByText(/定时任务授权/)).toHaveLength(1);
-    expect(screen.getByText(/定时任务授权 · 已用 1\/200 次/)).toBeTruthy();
+    expect(screen.queryByText(/网页支付/)).toBeNull();
     expect(screen.queryByText(/^tester$/)).toBeNull();
     expect(screen.getByText(/安装项目依赖 · left-pad · pnpm（依赖集 01234567）/)).toBeTruthy();
     expect(screen.queryByText(/package:pnpm/)).toBeNull();
+    const revokeButtons = screen.getAllByRole('button', { name: '收回' });
+    expect(revokeButtons).toHaveLength(5);
+    fireEvent.click(revokeButtons[0]!);
+    await waitFor(() => expect(onRevokeAuthorization).toHaveBeenCalledTimes(1));
     const resetBtn = screen.getByRole('button', { name: '恢复默认权限' });
     fireEvent.click(resetBtn);
     const confirmReset = await screen.findByRole('button', { name: '确认恢复' });
