@@ -819,9 +819,9 @@ async function assertChatDomIntegrity(page) {
 }
 
 // Retired UI labels that are also common Chinese words must not false-positive on natural
-// prose ("不用惦记着这件事"). `惦记` is allowed only in recognizable prose usage; `身份`/`旁聊`
-// are retired product labels in every context, including compound labels.
-const PROSE_ALLOWED_LABELS = new Set(['惦记']);
+// prose ("不用惦记着这件事", "以原应用身份发布更新"). `惦记` and contextual `身份` are allowed
+// only in recognizable prose usage; standalone/compound product labels and `旁聊` still fail.
+const PROSE_ALLOWED_LABELS = new Set(['惦记', '身份']);
 
 function isNaturalMemorizeUse(haystack, index) {
   const before = haystack.slice(Math.max(0, index - 6), index);
@@ -833,12 +833,27 @@ function isNaturalMemorizeUse(haystack, index) {
   return proseBefore || proseAfter;
 }
 
+function isNaturalIdentityUse(haystack, index) {
+  const before = haystack.slice(Math.max(0, index - 10), index).trimEnd();
+  const after = haystack.slice(index + 2, index + 10);
+  const compoundBefore =
+    /(?:以|用|原|现有|当前|应用|用户|模型|助手|角色|账号|本人|作者|发布者|旧|新)$/.test(before);
+  const compoundAfter = /^(?:验证|认证|标识|信息|切换|发布|更新|进入|运行|绑定|权限)/.test(after);
+  return compoundBefore || compoundAfter;
+}
+
+function isNaturalProseUse(banned, haystack, index) {
+  if (banned === '惦记') return isNaturalMemorizeUse(haystack, index);
+  if (banned === '身份') return isNaturalIdentityUse(haystack, index);
+  return false;
+}
+
 function includesRetiredLabel(text, banned) {
   const haystack = String(text ?? '');
   if (!PROSE_ALLOWED_LABELS.has(banned)) return haystack.includes(banned);
   let index = haystack.indexOf(banned);
   while (index >= 0) {
-    if (!isNaturalMemorizeUse(haystack, index)) return true;
+    if (!isNaturalProseUse(banned, haystack, index)) return true;
     index = haystack.indexOf(banned, index + 1);
   }
   return false;
@@ -1603,6 +1618,45 @@ async function main() {
         activeProgressState =
           (await page.locator('.top-companion-anchor').getAttribute('data-progress')) ?? '';
         await shot('A04-00-progress-active.png');
+        await page.setViewportSize({ width: 390, height: 844 });
+        try {
+          await page.waitForTimeout(220);
+          const mobileProgressState =
+            (await page.locator('.top-companion-anchor').getAttribute('data-progress')) ?? '';
+          const mobileProgressCaption =
+            (await page
+              .locator('.top-companion-caption')
+              .innerText()
+              .catch(() => '')) ?? '';
+          const mobileProgressOverflow = await page.evaluate(() => ({
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+          }));
+          if (!mobileProgressState || mobileProgressState === 'idle') {
+            throw new Error(
+              `A04 mobile progress state ended before capture: ${mobileProgressState}`,
+            );
+          }
+          if (
+            !mobileProgressCaption.trim() ||
+            /run_[a-z0-9]|lib_[a-z0-9]|\bERR_[A-Z_]+|worker|verifier|sidecar|check_id|tasks\//i.test(
+              mobileProgressCaption,
+            )
+          ) {
+            throw new Error(
+              `A04 mobile progress caption invalid or leaked internal copy: ${JSON.stringify(mobileProgressCaption)}`,
+            );
+          }
+          if (mobileProgressOverflow.scrollWidth > mobileProgressOverflow.innerWidth + 4) {
+            throw new Error(
+              `A04 mobile progress chrome overflows: ${JSON.stringify(mobileProgressOverflow)}`,
+            );
+          }
+          await shot('A04-04-progress-mobile.png');
+        } finally {
+          await page.setViewportSize({ width: 1360, height: 860 });
+          await page.waitForTimeout(180);
+        }
       } catch {
         // The mutation log still records any very brief active state; final assertions below verify it.
       }
@@ -2414,6 +2468,46 @@ async function main() {
         await approvalSlip.scrollIntoViewIfNeeded();
         await page.waitForTimeout(350);
         await shot('A09-01-approval-slip.png');
+        await page.setViewportSize({ width: 390, height: 844 });
+        try {
+          await page.waitForTimeout(250);
+          const mobileAwaitProgress = await page
+            .locator('.top-companion-anchor')
+            .getAttribute('data-progress');
+          const mobileAwaitCaption =
+            (await page
+              .locator('.top-companion-caption')
+              .innerText()
+              .catch(() => '')) ?? '';
+          const mobileAwaitOverflow = await page.evaluate(() => ({
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+          }));
+          if (mobileAwaitProgress !== 'awaiting_user') {
+            throw new Error(
+              `A09 mobile approval wait must expose awaiting_user, got ${mobileAwaitProgress}`,
+            );
+          }
+          if (
+            !mobileAwaitCaption.trim() ||
+            /run_[a-z0-9]|lib_[a-z0-9]|\bERR_[A-Z_]+|worker|verifier|sidecar|check_id|tasks\//i.test(
+              mobileAwaitCaption,
+            )
+          ) {
+            throw new Error(
+              `A09 mobile progress caption invalid or leaked internal copy: ${JSON.stringify(mobileAwaitCaption)}`,
+            );
+          }
+          if (mobileAwaitOverflow.scrollWidth > mobileAwaitOverflow.innerWidth + 4) {
+            throw new Error(
+              `A09 mobile approval wait overflows: ${JSON.stringify(mobileAwaitOverflow)}`,
+            );
+          }
+          await shot('A09-04-approval-mobile-progress.png');
+        } finally {
+          await page.setViewportSize({ width: 1360, height: 860 });
+          await page.waitForTimeout(200);
+        }
 
         await openCompanionPanel(page);
         const openAside = page.locator('aside[aria-label="Companion Panel"][data-open="true"]');

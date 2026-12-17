@@ -744,7 +744,12 @@ export class BuiltInRunWorker {
         reason: `role_sop_forbidden:${run.parent_run_id ? 'child:' : ''}${agentRole}`,
         acceptanceStatus: 'not_applicable',
       });
-      this.emitRunProgress(run, 'idle', 'sop_forbidden_failed', { terminal: true });
+      this.emitRunProgress(
+        run,
+        run.parent_run_id ? 'idle' : 'needs_attention',
+        run.parent_run_id ? 'child_failed' : 'run_failed',
+        { terminal: true },
+      );
       this.onEventsFlushed?.();
       return;
     }
@@ -984,6 +989,13 @@ export class BuiltInRunWorker {
           .run(projectModelText(presented.presentationText).slice(0, 2000), nowIso, run.id);
       });
       this.emitRunProgress(run, 'idle', 'delivery_complete', { terminal: true });
+    } else if (result.status === 'failed' || result.status === 'escalated') {
+      this.emitRunProgress(
+        run,
+        run.parent_run_id ? 'idle' : 'needs_attention',
+        run.parent_run_id ? 'child_failed' : 'run_failed',
+        { terminal: true },
+      );
     } else {
       this.emitRunProgress(run, 'idle', 'sop_settled', { terminal: true });
     }
@@ -1437,9 +1449,12 @@ export class BuiltInRunWorker {
               : `role_approval_forbidden:${roleForApproval}`,
             acceptanceStatus: 'not_applicable',
           });
-          this.emitRunProgress(activeRun, 'idle', 'approval_forbidden_failed', {
-            terminal: true,
-          });
+          this.emitRunProgress(
+            activeRun,
+            activeRun.parent_run_id ? 'idle' : 'needs_attention',
+            activeRun.parent_run_id ? 'child_failed' : 'run_failed',
+            { terminal: true },
+          );
           this.onEventsFlushed?.();
           return true;
         }
@@ -1450,9 +1465,12 @@ export class BuiltInRunWorker {
             reason: 'approval_gate_unavailable',
             acceptanceStatus: 'not_applicable',
           });
-          this.emitRunProgress(activeRun, 'idle', 'approval_gate_unavailable', {
-            terminal: true,
-          });
+          this.emitRunProgress(
+            activeRun,
+            activeRun.parent_run_id ? 'idle' : 'needs_attention',
+            activeRun.parent_run_id ? 'child_failed' : 'run_failed',
+            { terminal: true },
+          );
           this.onEventsFlushed?.();
           return true;
         }

@@ -30,6 +30,7 @@ import {
 } from '../capabilities/index.js';
 import type { SandboxBrokerClient } from '../capabilities/index.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+import { projectModelText } from '../llm/index.js';
 import { BrowserExtensionBridge } from './browser-bridge.js';
 
 interface BrowserSessionRow {
@@ -925,13 +926,16 @@ export class BrowserBroker implements BrowserToolBridge {
     const events = this.options.db
       .prepare('SELECT COUNT(*) AS cnt FROM browser_session_events WHERE session_id = ?')
       .get(session.id) as { cnt: number };
-    const detail = [
-      `结束了网页会话 **${session.title || session.url}**（${session.site || session.url}）。`,
-      session.last_screenshot_path ? `最近截图：\`${session.last_screenshot_path}\`` : '',
-      `操作记录 ${events.cnt} 条 · 结束原因：${reason}`,
-    ]
-      .filter(Boolean)
-      .join('\n');
+    const detail = projectModelText(
+      [
+        `结束了网页会话 **${session.title || session.url}**（${session.site || session.url}）。`,
+        session.last_screenshot_path ? `最近截图：\`${session.last_screenshot_path}\`` : '',
+        `操作记录 ${events.cnt} 条 · 结束原因：${reason}`,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      { stripXmlTags: true },
+    );
     try {
       this.options.db
         .prepare(
@@ -944,7 +948,9 @@ export class BrowserBroker implements BrowserToolBridge {
           `rstep_${randomUUID().slice(0, 12)}`,
           session.run_id,
           maxRow.max_idx + 1,
-          `浏览结束：${session.title || session.site || '网页会话'}`,
+          projectModelText(`浏览结束：${session.title || session.site || '网页会话'}`, {
+            stripXmlTags: true,
+          }).slice(0, 120),
           `browser_close:${session.id}`,
           session.created_at,
           nowIso,

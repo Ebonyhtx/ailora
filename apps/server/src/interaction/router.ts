@@ -14,7 +14,7 @@ import {
 } from '@ailora/protocol';
 import { appendEventLog, withImmediateTx } from '../db/index.js';
 import { type ModelGateway } from '../llm/index.js';
-import { requestMentionsReplacementChar } from '../llm/projection.js';
+import { projectModelText, requestMentionsReplacementChar } from '../llm/projection.js';
 import { type RunRow, type RunStore } from '../orchestrator/index.js';
 import {
   ThreadCompactor,
@@ -1241,10 +1241,9 @@ export class DualModeTurnRouter {
         if (!wasAborted && hasNonChatExecution) {
           const createdRunId = `run_${randomUUID()}`;
           recordedRunId = createdRunId;
-          const runTitle = (
-            executedToolDetails[0]?.summary ||
-            displayFallbackText ||
-            '案头随手办理'
+          const runTitle = projectModelText(
+            executedToolDetails[0]?.summary || displayFallbackText || '案头随手办理',
+            { stripXmlTags: true },
           ).slice(0, 64);
 
           this.db
@@ -1276,7 +1275,7 @@ export class DualModeTurnRouter {
                 `step_${randomUUID()}`,
                 createdRunId,
                 idx,
-                entry.summary.slice(0, 120),
+                projectModelText(entry.summary, { stripXmlTags: true }).slice(0, 120),
                 `desk.${entry.name}`,
                 entry.ok ? 'succeeded' : 'failed',
                 `turn_${traceId}_${idx}`,

@@ -71,7 +71,7 @@ These names are reserved by [`ADR-0021`](adr/0021-one-agent-core-turn-task.md), 
 | **Capability** | 受审批与 vault 约束的外部能力：连接器、MCP、sandbox、browser。 |
 | **Steward** | 后台异步管家：claims、压缩、dreaming、四份站立手稿、技能生命周期、受控进化、清洁与反熵；不是第二人格。 |
 | **Attention Gate** | 独立投递闸门：专注模式、静默时段、每日打扰预算、去重/冷却、过期、反馈债务；只决定是否/如何投递，不改写文案。 |
-| **Handoff** | Task/Worker 完成后写入的耐久简报（`run_handoffs`）；主 Agent 复验新鲜度与是否重复，再交 Attention Gate 决定进对话/摘要/归档。 |
+| **Handoff** | Task/Worker 完成后写入的耐久简报（规范表 `subagent_handoffs`；旧 `run_handoffs` 在 release N+1 已归档为只读 `legacy_run_handoffs_archive`）；主 Agent 复验新鲜度与是否重复，再交 Attention Gate 决定进对话/摘要/归档。 |
 | **四份站立手稿** | `IDENTITY.md` / `SOUL.md` / `USER.md` / `MEMORY.md`，分别对应自述、心性、关于你、记忆；旧版本可查、可撤销。 |
 | **Watch** | 只读观察层：验收、足迹投影、目标进度；不得修改 Run 或联系用户。 |
 | **审批门（Approval Gate）** | 唯一能授予 `{connector, destination, use_case, scope, expires_at, granted_by}` 的组件；fail-closed。 |

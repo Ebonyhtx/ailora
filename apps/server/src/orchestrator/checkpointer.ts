@@ -13,11 +13,13 @@ import {
   type StepExecutionResult,
 } from '@ailora/protocol';
 import { resolveRunDispatch } from './agent-roles.js';
+import { projectModelText } from '../llm/index.js';
 import {
   appendAuditLog,
   appendEventLog,
   finalizeRunPlanInTx,
   withImmediateTx,
+  withImmediateTxIfNeeded,
 } from '../db/index.js';
 
 export interface RunRow {
@@ -132,7 +134,7 @@ export class RunStore {
     }
     const cmd = parsed.data;
 
-    return withImmediateTx(this.db, () => {
+    return withImmediateTxIfNeeded(this.db, () => {
       const existing = this.db
         .prepare('SELECT * FROM runs WHERE idempotency_key = ?')
         .get(cmd.idempotency_key) as RunRow | undefined;
@@ -286,7 +288,7 @@ export class RunStore {
     } = {},
   ): RunRow {
     const nowIso = options.nowIso ?? new Date().toISOString();
-    return withImmediateTx(this.db, () => {
+    return withImmediateTxIfNeeded(this.db, () => {
       const current = this.requireRun(runId);
       if (!isValidRunTransition(current.status, toStatus)) {
         throw new AiloraError(
@@ -462,7 +464,8 @@ export class RunStore {
     readonly nowIso?: string | undefined;
   }): { readonly alreadySucceeded: boolean; readonly step: RunStepRow } {
     const nowIso = input.nowIso ?? new Date().toISOString();
-    return withImmediateTx(this.db, () => {
+    const safeName = projectModelText(input.name, { stripXmlTags: true }).slice(0, 120);
+    return withImmediateTxIfNeeded(this.db, () => {
       const existing = this.db
         .prepare('SELECT * FROM run_steps WHERE idempotency_key = ?')
         .get(input.idempotencyKey) as RunStepRow | undefined;
@@ -508,7 +511,7 @@ export class RunStore {
           id,
           input.runId,
           input.stepIndex,
-          input.name,
+          safeName,
           input.capability,
           input.idempotencyKey,
           nowIso,
@@ -522,7 +525,7 @@ export class RunStore {
           run_id: input.runId,
           step_id: id,
           step_index: input.stepIndex,
-          name: input.name,
+          name: safeName,
           status: 'running',
         },
         createdAt: nowIso,

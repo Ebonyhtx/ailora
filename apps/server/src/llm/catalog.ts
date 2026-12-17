@@ -638,12 +638,13 @@ export function compactOversizedRawToolInputHistory(messages: ModelMessage[]): M
  *    and turns the whole tool call payload into a cache miss. OpenAI-compatible chat accepts the
  *    raw JSON string as tool-call input, so we stash the emitted string in provider metadata and
  *    restore it on the next request.
- * 2. Drop historical assistant `reasoning` parts before provider replay. OpenAI-compatible chat
- *    (e.g. DeepSeek) does not require prior CoT to be concatenated into later requests, and
- *    replaying long reasoning makes the next prompt's biggest segment depend on provider-side
- *    generation caching, which can partially miss. Tool calls/results alone keep the uncached
- *    suffix tiny and prefix-cache reuse stable. Other protocols keep their own conversion
- *    semantics (Anthropic thinking signatures, OpenAI Responses reasoning items).
+ * 2. Drop historical assistant `reasoning` parts before provider replay on the third-party
+ *    OpenAI-compatible chat path (`openai_compatible` + `openai_chat`, e.g. DeepSeek). For that
+ *    path prior CoT is optional in later tool-call requests, and replaying long reasoning makes
+ *    the next prompt's biggest segment depend on provider-side generation caching, which can
+ *    partially miss. Tool calls/results alone keep the uncached suffix tiny and prefix-cache
+ *    reuse stable. Native `openai` chat, `openai_responses`, Anthropic, and Google routes do not
+ *    pass through this middleware and keep their own reasoning/signature/item semantics.
  */
 export function wrapOpenAICompatibleRawToolInput(
   model: Exclude<LanguageModel, string>,

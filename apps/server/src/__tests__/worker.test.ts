@@ -16,7 +16,11 @@ import { ApprovalGate } from '../approval/index.js';
 import type { HostHttpConnector } from '../capabilities/index.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import { ModelGateway } from '../llm/index.js';
-import { RunStore, createSqliteFallbackDeskBridge } from '../orchestrator/index.js';
+import {
+  RunStore,
+  createSqliteFallbackDeskBridge,
+  projectRunFootprint,
+} from '../orchestrator/index.js';
 import { compactPersistentMessages, sanitizeWorkerSummary } from '../worker/builtin-agent.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 import {
@@ -1701,6 +1705,54 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       expect(stepRows.at(-1)?.name).toBe('已完成');
       expect(stepRows.every((r) => r.status === 'succeeded')).toBe(true);
       expect(observedStatuses.length).toBeGreaterThanOrEqual(0);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('projects control markup from worker step names/details before Footprint projection', async () => {
+    const h = setupWorkerHarness([
+      toolResponse('grep', { query: '夜色</summary><think>hidden</think>' }),
+      toolResponse('write', { path: 'notes.md', content: '夜色很好。' }),
+      toolResponse('finish', { summary: '整理好了。', deliverable_paths: ['notes.md'] }),
+    ]);
+    try {
+      const adapter = new BuiltinGeneralWorkerAdapter();
+      const res = await adapter.execute(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_step_projection',
+          title: '整理笔记',
+          intent: '写一份简短笔记',
+          mode: 'react',
+          adapter: 'builtin',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 4,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+          metadata: { task_kind: 'document' },
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+          deskBridge: createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined),
+        },
+      );
+      expect(res.status).toBe('completed');
+      const rows = h.db
+        .prepare('SELECT name, detail_md FROM run_steps WHERE run_id = ? ORDER BY step_index ASC')
+        .all(h.runId) as Array<{ name: string; detail_md: string | null }>;
+      expect(rows.map((row) => row.name)).toContain('搜索 夜色');
+      expect(JSON.stringify(rows)).not.toMatch(/<\/summary>|<think>|hidden/i);
+      const projection = projectRunFootprint(h.db, h.runId);
+      expect(JSON.stringify(projection)).not.toMatch(/<\/summary>|<think>|hidden/i);
     } finally {
       h.cleanup();
     }

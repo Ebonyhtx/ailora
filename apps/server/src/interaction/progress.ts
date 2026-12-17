@@ -86,9 +86,10 @@ export class ThreadProgressCoordinator {
     const safeNow = Number.isFinite(nowMs) ? nowMs : this.now();
     const updatedAtIso = new Date(safeNow).toISOString();
     const existing = this.entries.get(note.runId);
+    const effectiveRoot = note.isRoot ?? existing?.isRoot ?? true;
 
     if (note.terminal === true) {
-      if (note.state === 'idle' || note.isRoot === false) {
+      if (note.state === 'idle' || !effectiveRoot) {
         this.entries.delete(note.runId);
       } else {
         this.entries.set(note.runId, {
@@ -106,6 +107,12 @@ export class ThreadProgressCoordinator {
       return;
     }
 
+    // Defense in depth (ADR-0041 §10): only root runs may surface user-attention states.
+    // Child/subagent events can never raise awaiting_user/needs_attention in the chrome.
+    if (!effectiveRoot && (note.state === 'needs_attention' || note.state === 'awaiting_user')) {
+      return;
+    }
+
     if (note.state === 'working' && note.reason === 'run_started') {
       // Starting a fresh task clears previously settled attention banners in the same thread.
       for (const [runId, entry] of this.entries) {
@@ -120,7 +127,7 @@ export class ThreadProgressCoordinator {
       threadId: note.threadId,
       state: note.state,
       reason: note.reason,
-      isRoot: note.isRoot ?? existing?.isRoot ?? true,
+      isRoot: effectiveRoot,
       settled: note.state === 'needs_attention' || note.state === 'awaiting_user',
       updatedAt: safeNow,
       updatedAtIso,

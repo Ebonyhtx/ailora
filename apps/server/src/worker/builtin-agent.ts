@@ -531,9 +531,13 @@ function recordCheckpointRow(
   });
 }
 
+function safeWorkerStepName(raw: string): string {
+  return projectModelText(raw, { stripXmlTags: true }).slice(0, 120);
+}
+
 function clipDetailMd(raw?: string): string | null {
   if (!raw) return null;
-  const trimmed = raw.trim();
+  const trimmed = projectModelText(raw, { stripXmlTags: true }).trim();
   if (!trimmed) return null;
   return trimmed.length > 4000 ? `${trimmed.slice(0, 3980)}\n\n…(已截断)` : trimmed;
 }
@@ -592,7 +596,7 @@ function beginWorkerStepRow(
           )
           .run(
             stepIndex,
-            name.slice(0, 120),
+            safeWorkerStepName(name),
             capability.slice(0, 80),
             clipDetailMd(detailMd),
             serializeMeta(meta),
@@ -618,7 +622,7 @@ function beginWorkerStepRow(
         stepId,
         runId,
         stepIndex,
-        name.slice(0, 120),
+        safeWorkerStepName(name),
         capability.slice(0, 80),
         stableKey ?? `wk_${runId}_${stepIndex}_${randomUUID().slice(0, 6)}`,
         clipDetailMd(detailMd),
@@ -674,7 +678,7 @@ function finishWorkerStepRow(
            WHERE id = ?`,
         )
         .run(
-          name.slice(0, 120),
+          safeWorkerStepName(name),
           ok ? 'succeeded' : 'failed',
           toolHash ?? null,
           detailVal,
@@ -704,7 +708,7 @@ function finishWorkerStepRow(
         stepId ?? `step_${randomUUID().slice(0, 10)}`,
         runId,
         stepIndex,
-        name.slice(0, 120),
+        safeWorkerStepName(name),
         capability.slice(0, 80),
         ok ? 'succeeded' : 'failed',
         `wk_${runId}_${stepIndex}_${randomUUID().slice(0, 6)}`,

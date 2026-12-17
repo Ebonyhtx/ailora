@@ -97,6 +97,23 @@ describe('apps/server Phase 5 five-state progress coordinator', () => {
       });
       expect(coordinator.getSnapshot()).toMatchObject({ state: 'checking', activeRunId: 'run_v' });
 
+      // Child runs can never raise user-attention states in the chrome (defense in depth).
+      coordinator.note({
+        threadId: 'thread_main',
+        runId: 'run_child_attention',
+        state: 'needs_attention',
+        reason: 'billing_pause',
+        isRoot: false,
+      });
+      coordinator.note({
+        threadId: 'thread_main',
+        runId: 'run_child_approval',
+        state: 'awaiting_user',
+        reason: 'approval_required',
+        isRoot: false,
+      });
+      expect(coordinator.getSnapshot()).toMatchObject({ state: 'checking', activeRunId: 'run_v' });
+
       coordinator.note({
         threadId: 'thread_main',
         runId: 'run_w',

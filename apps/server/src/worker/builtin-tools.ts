@@ -4369,6 +4369,10 @@ ${intent}`,
         advance_to,
         complete_current,
       }) => {
+        // Phase 4/5 single projection boundary: update_plan inputs are model output, so
+        // title/summary/criterion/reference strings are canonicalized before persistence.
+        const cleanPlanText = (value: string): string =>
+          projectModelText(value, { stripXmlTags: true });
         try {
           const res = applyWorkerPlanUpdate(ctx.db, {
             runId: spec.runId,
@@ -4378,10 +4382,12 @@ ${intent}`,
                 ? {
                     steps: steps.map((step) => ({
                       ...(step.id ? { id: step.id } : {}),
-                      title: step.title,
-                      ...(step.summary !== undefined ? { summary: step.summary } : {}),
+                      title: cleanPlanText(step.title),
+                      ...(step.summary !== undefined
+                        ? { summary: cleanPlanText(step.summary) }
+                        : {}),
                       ...(step.acceptance_criterion !== undefined
-                        ? { acceptance_criterion: step.acceptance_criterion }
+                        ? { acceptance_criterion: cleanPlanText(step.acceptance_criterion) }
                         : {}),
                       ...(step.depends_on !== undefined ? { depends_on: step.depends_on } : {}),
                       ...(step.owner_run_id !== undefined
@@ -4400,10 +4406,12 @@ ${intent}`,
               ...(add_steps !== undefined
                 ? {
                     add_steps: add_steps.map((step) => ({
-                      title: step.title,
-                      ...(step.summary !== undefined ? { summary: step.summary } : {}),
+                      title: cleanPlanText(step.title),
+                      ...(step.summary !== undefined
+                        ? { summary: cleanPlanText(step.summary) }
+                        : {}),
                       ...(step.acceptance_criterion !== undefined
-                        ? { acceptance_criterion: step.acceptance_criterion }
+                        ? { acceptance_criterion: cleanPlanText(step.acceptance_criterion) }
                         : {}),
                       ...(step.depends_on !== undefined ? { depends_on: step.depends_on } : {}),
                       ...(step.owner_run_id !== undefined
@@ -4415,18 +4423,20 @@ ${intent}`,
                       ...(step.parallel_group !== undefined
                         ? { parallel_group: step.parallel_group }
                         : {}),
-                      ...(step.after !== undefined ? { after: step.after } : {}),
+                      ...(step.after !== undefined ? { after: cleanPlanText(step.after) } : {}),
                     })),
                   }
                 : {}),
               ...(update_steps !== undefined
                 ? {
                     update_steps: update_steps.map((step) => ({
-                      step: step.step,
-                      ...(step.title !== undefined ? { title: step.title } : {}),
-                      ...(step.summary !== undefined ? { summary: step.summary } : {}),
+                      step: cleanPlanText(step.step),
+                      ...(step.title !== undefined ? { title: cleanPlanText(step.title) } : {}),
+                      ...(step.summary !== undefined
+                        ? { summary: cleanPlanText(step.summary) }
+                        : {}),
                       ...(step.acceptance_criterion !== undefined
-                        ? { acceptance_criterion: step.acceptance_criterion }
+                        ? { acceptance_criterion: cleanPlanText(step.acceptance_criterion) }
                         : {}),
                       ...(step.depends_on !== undefined ? { depends_on: step.depends_on } : {}),
                       ...(step.owner_run_id !== undefined
@@ -4442,8 +4452,10 @@ ${intent}`,
                     })),
                   }
                 : {}),
-              ...(remove_steps !== undefined ? { remove_steps } : {}),
-              ...(advance_to !== undefined ? { advance_to } : {}),
+              ...(remove_steps !== undefined
+                ? { remove_steps: remove_steps.map(cleanPlanText) }
+                : {}),
+              ...(advance_to !== undefined ? { advance_to: cleanPlanText(advance_to) } : {}),
               ...(complete_current !== undefined ? { complete_current } : {}),
             },
           });

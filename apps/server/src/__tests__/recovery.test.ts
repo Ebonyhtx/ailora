@@ -291,6 +291,19 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
         }
       ).cnt;
       expect(checkpointsAfter).toBe(checkpointsBefore + 1);
+      const latestCheckpoint = store.getLatestCheckpoint<Record<string, unknown>>(parent.id);
+      expect(latestCheckpoint?.state).toMatchObject({
+        intent: '整理一份测试清单',
+        acceptance_criteria: ['完成子任务'],
+        input_refs: ['lib_seed'],
+        session_key: 'ailora:web:thread_main',
+        resumed_from_interrupted: true,
+        resume_instruction: '优先整理成表格',
+      });
+      expect(store.getLatestCheckpoint<Record<string, unknown>>(child.id)?.state).toMatchObject({
+        intent: '整理一份测试清单',
+        resumed_from_interrupted: true,
+      });
       const steer = db
         .prepare(
           "SELECT signal_type, status, payload_json FROM router_signals WHERE run_id = ? AND signal_type = 'worker.steer'",
@@ -420,6 +433,154 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
       );
 
       expect(() => redoInterruptedRun({ db, store, runId: source.id })).toThrowError(AiloraError);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('rolls back resume and redo atomically when a late write fails', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const nowIso = '2026-12-17T11:00:00.000Z';
+
+      const resumeTarget = store.spawnRun(
+        baseCommand({ idempotency_key: 'k_atomic_resume', title: '原子恢复任务' }),
+        nowIso,
+      ).run;
+      runStartupRecovery({ db, nowIso });
+      const resumeCheckpointsBefore = (
+        db
+          .prepare('SELECT COUNT(*) AS cnt FROM run_checkpoints WHERE run_id = ?')
+          .get(resumeTarget.id) as { cnt: number }
+      ).cnt;
+      db.exec(
+        `CREATE TRIGGER fail_resume_steer BEFORE INSERT ON router_signals
+         BEGIN SELECT RAISE(ABORT, 'boom_resume_steer'); END;`,
+      );
+      expect(() =>
+        resumeInterruptedRun({
+          db,
+          store,
+          runId: resumeTarget.id,
+          instruction: '补充说明',
+          nowIso,
+        }),
+      ).toThrow();
+      expect(store.requireRun(resumeTarget.id).status).toBe('interrupted');
+      expect(
+        (
+          db
+            .prepare('SELECT COUNT(*) AS cnt FROM run_checkpoints WHERE run_id = ?')
+            .get(resumeTarget.id) as { cnt: number }
+        ).cnt,
+      ).toBe(resumeCheckpointsBefore);
+      expect(
+        (db.prepare('SELECT COUNT(*) AS cnt FROM router_signals').get() as { cnt: number }).cnt,
+      ).toBe(0);
+      db.exec('DROP TRIGGER fail_resume_steer');
+
+      const redoSource = store.spawnRun(
+        baseCommand({ idempotency_key: 'k_atomic_redo', title: '原子重做任务' }),
+        nowIso,
+      ).run;
+      runStartupRecovery({ db, nowIso });
+      const runsBefore = (db.prepare('SELECT COUNT(*) AS cnt FROM runs').get() as { cnt: number })
+        .cnt;
+      const auditBefore = (
+        db
+          .prepare("SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'run.redo_requested'")
+          .get() as { cnt: number }
+      ).cnt;
+      db.exec(
+        `CREATE TRIGGER fail_redo_cancel BEFORE UPDATE OF status ON runs
+         WHEN NEW.id = '${redoSource.id}' AND NEW.status = 'cancelled'
+         BEGIN SELECT RAISE(ABORT, 'boom_redo_cancel'); END;`,
+      );
+      expect(() => redoInterruptedRun({ db, store, runId: redoSource.id, nowIso })).toThrow();
+      expect(store.requireRun(redoSource.id).status).toBe('interrupted');
+      expect((db.prepare('SELECT COUNT(*) AS cnt FROM runs').get() as { cnt: number }).cnt).toBe(
+        runsBefore,
+      );
+      expect(
+        (
+          db
+            .prepare("SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'run.redo_requested'")
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(auditBefore);
+      expect(
+        parseRunRecoveryState(store.requireRun(redoSource.id).recovery_state_json),
+      ).not.toHaveProperty('redone_as_run_id');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('redo preserves worker adapter, routine/goal lineage and dispatch mode, and caps long intents', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const nowIso = '2026-12-17T12:00:00.000Z';
+      db.prepare(
+        `INSERT INTO routines (id, title, cron_expr, sop_id, config_json, misfire_policy, enabled, next_run_at, created_at)
+         VALUES ('rtn_redo', '每日整理', '0 9 * * *', 'sop.agent.task', '{}', 'run_once', 1, ?, ?)`,
+      ).run(nowIso, nowIso);
+      db.prepare(
+        `INSERT INTO goals (id, kind, title, status, created_at, updated_at)
+         VALUES ('goal_redo', 'goal', '整理目标', 'active', ?, ?)`,
+      ).run(nowIso, nowIso);
+
+      const longIntent = '甲'.repeat(3990);
+      const source = store.spawnRun(
+        baseCommand({
+          idempotency_key: 'k_redo_lineage',
+          title: '长意图任务',
+          intent: longIntent,
+          acceptance_criteria: [],
+          input_refs: [],
+        }),
+        nowIso,
+      ).run;
+      db.prepare(
+        `UPDATE runs
+         SET worker_adapter = 'codex', routine_id = 'rtn_redo', goal_id = 'goal_redo',
+             dispatch_mode = 'steer'
+         WHERE id = ?`,
+      ).run(source.id);
+      runStartupRecovery({ db, nowIso });
+
+      const instruction = '乙'.repeat(2000);
+      const result = redoInterruptedRun({
+        db,
+        store,
+        runId: source.id,
+        instruction,
+        nowIso,
+      });
+      expect(result.newRun.worker_adapter).toBe('codex');
+      expect(result.newRun.dispatch_mode).toBe('steer');
+      const lineage = db
+        .prepare('SELECT routine_id, goal_id FROM runs WHERE id = ?')
+        .get(result.newRun.id) as { routine_id: string | null; goal_id: string | null };
+      expect(lineage).toEqual({ routine_id: 'rtn_redo', goal_id: 'goal_redo' });
+
+      const checkpointIntent = String(
+        store.getLatestCheckpoint<Record<string, unknown>>(result.newRun.id)?.state?.['intent'] ??
+          '',
+      );
+      expect(checkpointIntent.length).toBeLessThanOrEqual(4000);
+      expect(checkpointIntent).toContain('补充要求：');
+      expect(checkpointIntent.endsWith('乙')).toBe(true);
+      const meta = db
+        .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+        .get(result.newRun.id) as { value_json: string };
+      const metaIntent = String(
+        (JSON.parse(meta.value_json) as Record<string, unknown>)['intent'] ?? '',
+      );
+      expect(metaIntent).toBe(checkpointIntent);
     } finally {
       db.close();
     }

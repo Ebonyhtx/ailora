@@ -414,6 +414,86 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
     }
   });
 
+  it('projects model control markup out of update_plan text before persistence and footprint projection', async () => {
+    const h = createHarness();
+    try {
+      const runStore = new RunStore(h.db);
+      const run = spawnBasicRun(runStore, { key: 'wave2:plan-projection' });
+      const spec: WorkerTaskSpec = {
+        runId: run.id,
+        threadId: 'thread_main',
+        traceId: 'tr_plan_projection',
+        title: '整理提纲',
+        intent: '整理提纲',
+        mode: 'react',
+        adapter: 'builtin',
+        acceptanceCriteria: [],
+        workspaceSubdir: `tasks/${run.id}`,
+        maxRounds: 4,
+        maxCostUsd: 1,
+        timeoutMs: 60_000,
+        inputRefs: [],
+      };
+      const ctx: WorkerExecutionContext = {
+        db: h.db,
+        dataDir: h.dir,
+        gateway: h.gateway,
+        approvalGate: new ApprovalGate(h.db),
+        abortSignal: new AbortController().signal,
+        drainSteers: () => [],
+        workerId: run.id,
+      };
+      const { tools } = createBuiltinWorkerTools(spec, ctx);
+      type Exec = (input: unknown) => Promise<unknown>;
+      const exec = (t: unknown, input: unknown) => (t as { execute: Exec }).execute(input);
+
+      const dirtyTitle = '整理提纲</summary> <|｜DSML｜| parameter name="x">["a"]';
+      const created = (await exec(tools.update_plan, {
+        steps: [
+          {
+            title: dirtyTitle,
+            summary: '<think>hidden</think>可见摘要',
+            acceptance_criterion: '标准</summary>',
+          },
+        ],
+      })) as { ok: boolean };
+      expect(created.ok).toBe(true);
+      const row = h.db
+        .prepare(
+          'SELECT title, summary, acceptance_criterion FROM run_plan_steps WHERE run_id = ? LIMIT 1',
+        )
+        .get(run.id) as { title: string; summary: string; acceptance_criterion: string };
+      expect(row.title).toContain('整理提纲');
+      expect(row.title).not.toMatch(/DSML|<\/summary>|<think>/i);
+      expect(row.summary).toContain('可见摘要');
+      expect(row.summary).not.toMatch(/hidden|<\/summary>|<think>/i);
+      expect(row.acceptance_criterion).toContain('标准');
+      expect(row.acceptance_criterion).not.toContain('</summary>');
+
+      const updated = (await exec(tools.update_plan, {
+        update_steps: [
+          {
+            step: dirtyTitle,
+            title: '改写<think>内部</think>提纲</summary>',
+            summary: '改写摘要</summary>',
+          },
+        ],
+      })) as { ok: boolean };
+      expect(updated.ok).toBe(true);
+      const after = h.db
+        .prepare('SELECT title, summary FROM run_plan_steps WHERE run_id = ? LIMIT 1')
+        .get(run.id) as { title: string; summary: string };
+      expect(after.title).toBe('改写提纲');
+      expect(after.summary).toBe('改写摘要');
+
+      const footprint = projectRunFootprint(h.db, run.id);
+      expect(footprint?.plan.current_step_title).toBe('改写提纲');
+      expect(JSON.stringify(footprint)).not.toMatch(/DSML|<\/summary>|<think>|hidden/i);
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it('publishes one delivery_group block on the assistant message for multi-file deliverables', async () => {
     const h = createHarness();
     try {
