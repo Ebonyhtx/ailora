@@ -2411,6 +2411,41 @@ async function main() {
         .locator('li')
         .filter({ hasText: 'S13 归档验收目标' })
         .first();
+      // Closed goal detail shows linked routines as closed with the reopen note and no add form.
+      await archivedRow.locator('button').filter({ hasText: 'S13 归档验收目标' }).first().click();
+      const closedDetail = page.locator('dialog[open]').first();
+      await closedDetail.waitFor({ state: 'visible', timeout: 5000 });
+      await closedDetail
+        .getByRole('button', { name: /查看约定 S13 归档自动提醒/ })
+        .waitFor({ state: 'visible', timeout: 5000 });
+      await closedDetail.getByText('随关注收起').waitFor({ state: 'visible', timeout: 5000 });
+      if ((await closedDetail.getByText(/恢复关注后可继续添加约定/).count()) === 0) {
+        throw new Error('Closed goal detail missing reopen add-routine hint');
+      }
+      if ((await closedDetail.locator('input[placeholder="添一个每日约定…"]').count()) !== 0) {
+        throw new Error('Closed goal detail still offers the add-routine form');
+      }
+      await page.waitForTimeout(320);
+      await page.screenshot({
+        path: join(screenshotsDir, 'S13-06-closed-goal-detail-desktop.png'),
+      });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.waitForTimeout(260);
+      const closedDetailOverflow = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      if (closedDetailOverflow.scrollWidth > closedDetailOverflow.innerWidth + 1) {
+        throw new Error(
+          `S13 closed goal detail overflows mobile: ${JSON.stringify(closedDetailOverflow)}`,
+        );
+      }
+      await page.screenshot({ path: join(screenshotsDir, 'S13-07-closed-goal-detail-mobile.png') });
+      await page.setViewportSize({ width: 1360, height: 860 });
+      await page.waitForTimeout(200);
+      await closedDetail.getByRole('button', { name: /收合|Close/ }).click();
+      await closedDetail.waitFor({ state: 'hidden', timeout: 5000 });
+
       await archivedRow.getByRole('button', { name: /更多操作|More options/ }).click();
       const unarchiveItem = page.getByRole('menuitem', { name: /取消归档|Unarchive/ });
       await unarchiveItem.waitFor({ state: 'visible', timeout: 5_000 });
@@ -2435,6 +2470,35 @@ async function main() {
           `Unarchive did not restore linked routine: ${JSON.stringify(restoredRoutine)}`,
         );
       }
+      // Delete confirmation loads linked routine names and keeps confirm disabled until then.
+      await watchSurface.getByRole('button', { name: /返回|Back/ }).click();
+      await watchSurface.getByText('S13 归档验收目标').waitFor({ state: 'visible', timeout: 5000 });
+      const activeRow = watchSurface.locator('li').filter({ hasText: 'S13 归档验收目标' }).first();
+      await activeRow.getByRole('button', { name: /更多操作|More options/ }).click();
+      await page.getByRole('menuitem', { name: /删除|Delete/ }).click();
+      const deleteConfirm = page.locator('dialog.ailora-dialog-switch-confirm[open]');
+      await deleteConfirm.waitFor({ state: 'visible', timeout: 5000 });
+      await deleteConfirm
+        .getByText(/S13 归档自动提醒/)
+        .waitFor({ state: 'visible', timeout: 5000 });
+      await page.waitForTimeout(320);
+      await page.screenshot({ path: join(screenshotsDir, 'S13-08-delete-confirm-desktop.png') });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.waitForTimeout(260);
+      const deleteConfirmOverflow = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      if (deleteConfirmOverflow.scrollWidth > deleteConfirmOverflow.innerWidth + 1) {
+        throw new Error(
+          `S13 delete confirm overflows mobile: ${JSON.stringify(deleteConfirmOverflow)}`,
+        );
+      }
+      await page.screenshot({ path: join(screenshotsDir, 'S13-09-delete-confirm-mobile.png') });
+      await page.setViewportSize({ width: 1360, height: 860 });
+      await page.waitForTimeout(200);
+      await deleteConfirm.getByRole('button', { name: /取消|Cancel/ }).click();
+      await deleteConfirm.waitFor({ state: 'hidden', timeout: 5000 });
 
       // Settings -> capability switch row, revoke reset, and default/connector policy reset.
       const permSetup = await page.evaluate(async () => {
