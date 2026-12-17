@@ -11,7 +11,7 @@ Following UI/UX alignment, an end-to-end audit of Ailora's non-UI engineering fo
 - `sandbox-broker` and lazy `ailora-browser` needed an explicit authenticated RPC schema and host-path traversal guard (`^tasks/[a-zA-Z0-9_-]+$`).
 
 ## Decision
-1. **Database-Enforced Security & Structural Invariants (`docs/schemas/0001_initial.sql`)**:
+1. **Database-Enforced Security & Structural Invariants (`apps/server/src/db/migrations/0001_initial.sql`, single source of truth; old `docs/schemas` SQL copies removed 2026-12-17)**:
    - Enforce append-only `audit_logs` via SQLite `BEFORE UPDATE` and `BEFORE DELETE` triggers (`RAISE(ABORT, ...)`).
    - Enforce `CHECK (NOT (risk_tier = 'high' AND scope = 'always'))` directly on `approvals` alongside `biometric_verified` tracking.
    - Enforce a single `main` thread per Brain via partial unique index `idx_threads_single_main`, unique `runs.idempotency_key`, and add `pairing_invites`, `config_snapshots`, `mcp_servers`, and `messages_fts`.

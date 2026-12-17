@@ -2,7 +2,7 @@
 
 > **Document Status**: Authoritative v9.0 (2026-12-14)  
 > **Database Engine**: Single WAL-mode SQLite database (`data/ailora.db`) via Node.js **`node:sqlite`** + **FTS5** (live). **`sqlite-vec`** semantic recall and **`drizzle-orm/node-sqlite`** are planned (`docs/09` P2-4), not yet installed.  
-> **Concrete DDL Reference**: [`docs/schemas/0001_initial.sql`](schemas/0001_initial.sql) … [`0010_memory_autonomy_default.sql`](schemas/0010_memory_autonomy_default.sql) · **Tuning & Budgets**: [`docs/13-performance-and-efficiency.md`](13-performance-and-efficiency.md).
+> **Concrete DDL Reference**: forward-only SQL migrations under [`apps/server/src/db/migrations/`](../apps/server/src/db/migrations/0001_initial.sql) (`0001`–`0022`, single source of truth) · **Tuning & Budgets**: [`docs/13-performance-and-efficiency.md`](13-performance-and-efficiency.md).
 
 ---
 
@@ -49,7 +49,7 @@ $AILORA_DATA_DIR/
 
 ---
 
-## 3. Core Tables Overview (See [`schemas/0001_initial.sql`](schemas/0001_initial.sql))
+## 3. Core Tables Overview (See [`0001_initial.sql`](../apps/server/src/db/migrations/0001_initial.sql))
 
 - **System, Pairing & Focus**: `system_meta` (tracks `schema_version`, `embedding_model`, and `embedding_dim`), `devices`, `pairing_invites` (ephemeral QR/SAS handshake state & brute-force attempt counters), `user_state` (singleton storing active `focus_mode`, IANA `timezone`, `locale`, `interruption_budget_daily`, `interrupts_today`, `memory_paused`), `threads` (`main` enforced singleton via partial unique index `idx_threads_single_main` | `branch` with optional `parent_message_id`), `thread_summaries`, `messages` + `messages_fts` (`FTS5` full-text message search).
 - **Attention, Handoff, Skills & Steward Jobs (Wave 4 migration `0007`)**: `attention_queue` gains `dedupe_key`, `suppressed_reason`, `feedback`, `feedback_at`, `score`; canonical `subagent_handoffs` (migration `0019`) stores durable Handoff envelopes (freshness, artifacts, evidence, acceptance, decision, delivery_status), while the legacy `run_handoffs` table is archive-only `legacy_run_handoffs_archive` after release N+1 (migration `0021`, no runtime reads/writes); `skill_registry` tracks system/user skill source, status, manifest hash, tool grants, usage/success rates and quarantine reasons; `steward_jobs` records leases, idempotency keys and dry-run flags; `evolution_proposals` stores proposal/evaluation/canary/rollback state.

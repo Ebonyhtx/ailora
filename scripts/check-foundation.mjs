@@ -74,69 +74,20 @@ function verifyDeployAndEvalConfigs() {
 }
 
 function verifySqliteDdl() {
-  const ddlPath = join(ROOT, 'docs/schemas/0001_initial.sql');
-  const ddl = readFileSync(ddlPath, 'utf8');
-  const serverMigrationPath = join(ROOT, 'apps/server/src/db/migrations/0001_initial.sql');
-  if (existsSync(serverMigrationPath)) {
-    const serverDdl = readFileSync(serverMigrationPath, 'utf8');
-    if (serverDdl !== ddl) {
-      throw new Error(
-        'Schema drift: apps/server/src/db/migrations/0001_initial.sql differs from docs/schemas/0001_initial.sql',
-      );
-    }
-  }
-
-  const ddl2Path = join(ROOT, 'docs/schemas/0002_five_layer_runtime.sql');
-  const ddl2 = readFileSync(ddl2Path, 'utf8');
-  const serverMigration2Path = join(
-    ROOT,
-    'apps/server/src/db/migrations/0002_five_layer_runtime.sql',
+  const migrationsDir = join(ROOT, 'apps/server/src/db/migrations');
+  const migrationFiles = [
+    '0001_initial.sql',
+    '0002_five_layer_runtime.sql',
+    '0003_footprint_step_details.sql',
+    '0004_trash_and_runtime_evolution.sql',
+  ];
+  const migrationSql = migrationFiles.map((file) =>
+    readFileSync(join(migrationsDir, file), 'utf8'),
   );
-  if (existsSync(serverMigration2Path)) {
-    const serverDdl2 = readFileSync(serverMigration2Path, 'utf8');
-    if (serverDdl2 !== ddl2) {
-      throw new Error(
-        'Schema drift: apps/server/src/db/migrations/0002_five_layer_runtime.sql differs from docs/schemas/0002_five_layer_runtime.sql',
-      );
-    }
-  }
-
-  const ddl3Path = join(ROOT, 'docs/schemas/0003_footprint_step_details.sql');
-  const ddl3 = readFileSync(ddl3Path, 'utf8');
-  const serverMigration3Path = join(
-    ROOT,
-    'apps/server/src/db/migrations/0003_footprint_step_details.sql',
-  );
-  if (existsSync(serverMigration3Path)) {
-    const serverDdl3 = readFileSync(serverMigration3Path, 'utf8');
-    if (serverDdl3 !== ddl3) {
-      throw new Error(
-        'Schema drift: apps/server/src/db/migrations/0003_footprint_step_details.sql differs from docs/schemas/0003_footprint_step_details.sql',
-      );
-    }
-  }
-
-  const ddl4Path = join(ROOT, 'docs/schemas/0004_trash_and_runtime_evolution.sql');
-  const ddl4 = readFileSync(ddl4Path, 'utf8');
-  const serverMigration4Path = join(
-    ROOT,
-    'apps/server/src/db/migrations/0004_trash_and_runtime_evolution.sql',
-  );
-  if (existsSync(serverMigration4Path)) {
-    const serverDdl4 = readFileSync(serverMigration4Path, 'utf8');
-    if (serverDdl4 !== ddl4) {
-      throw new Error(
-        'Schema drift: apps/server/src/db/migrations/0004_trash_and_runtime_evolution.sql differs from docs/schemas/0004_trash_and_runtime_evolution.sql',
-      );
-    }
-  }
 
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON;');
-  db.exec(ddl);
-  db.exec(ddl2);
-  db.exec(ddl3);
-  db.exec(ddl4);
+  for (const sql of migrationSql) db.exec(sql);
 
   const tables = db
     .prepare("SELECT name FROM sqlite_master WHERE type='table'")
