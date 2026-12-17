@@ -161,7 +161,9 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       const projector = new IdentityAndMarkdownProjector(db, steward);
       const exported = projector.exportMarkdownFiles(dataDir, '2026-12-12T12:10:00Z');
       expect(exported.length).toBeGreaterThanOrEqual(2);
-      expect(readFileSync(join(dataDir, 'memory', 'MEMORY.md'), 'utf8')).toContain('bookbinder');
+      expect(readFileSync(join(dataDir, 'memory', 'memory-projection.md'), 'utf8')).toContain(
+        'bookbinder',
+      );
 
       const reflPath = projector.writeInferredReflection(
         dataDir,
@@ -819,10 +821,9 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       expect(rem.status).toBe('completed');
       expect(rem.alignmentWritten).toBe(true);
       expect(existsSync(join(dataDir, 'memory', 'reflections', 'alignment.md'))).toBe(true);
-      const meta = db
-        .prepare("SELECT value FROM system_meta WHERE key = 'alignment_synthesis_v1'")
-        .get() as { value: string } | undefined;
-      expect(meta?.value).toBeTruthy();
+      const alignmentText = readFileSync(join(dataDir, 'memory', 'ALIGNMENT.md'), 'utf8');
+      expect(alignmentText).toContain('inferred: true');
+      expect(alignmentText).toContain('version: 1');
     } finally {
       db.close();
       rmSync(dataDir, { recursive: true, force: true });
@@ -848,8 +849,14 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       });
       expect(notified).toBe(1);
 
-      const confirmed = steward.confirmInboxClaim(claim.id, '2026-12-12T16:05:00.000Z');
-      expect(confirmed.tier).toBe('archival');
+      const second = steward.upsertClaim({
+        topic: 'fact',
+        tier: 'archival',
+        text: '用户计划下月读完两本散文集',
+        sourceQuote: '下个月想把两本散文集读完',
+        nowIso: '2026-12-12T16:05:00.000Z',
+      });
+      expect(second.tier).toBe('archival');
       expect(notified).toBe(2);
 
       steward.forgetClaim(claim.id, 'user_forgot', '2026-12-12T16:10:00.000Z');

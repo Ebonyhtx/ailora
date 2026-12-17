@@ -347,32 +347,9 @@ export function WatchWorkspace({
     return { dot: 'var(--ailora-accent-danger)', label: isEn ? 'Interrupted' : '未完成' };
   };
 
-  const resolveDerivedStatus = (data: GoalDetailPayload): GoalDerivedStatus => {
-    if (data.derived_status) return data.derived_status;
-    if (data.goal.status === 'done') return 'done';
-    if (data.goal.status === 'archived') return 'archived';
-    if (data.activity.some((a) => a.status === 'running' || a.status === 'queued')) {
-      return 'running';
-    }
-    if (data.activity.some((a) => a.status === 'awaiting_user')) return 'awaiting_user';
-    if (data.activity.some((a) => a.status === 'awaiting_approval')) return 'awaiting_approval';
-    if (data.routines.some((r) => r.enabled === 1)) return 'scheduled';
-    if (data.routines.some((r) => r.cron_expr.trim() !== '@once')) return 'paused';
-    return 'active';
-  };
+  const detailDerivedStatus: GoalDerivedStatus | null = detailData?.derived_status ?? null;
+  const detailNextRunAt: string | null = detailData?.next_run_at ?? null;
 
-  const resolveNextRunAt = (data: GoalDetailPayload): string | null => {
-    if (data.next_run_at) return data.next_run_at;
-    const times = data.routines
-      .filter((r) => r.enabled === 1)
-      .map((r) => r.next_run_at)
-      .filter((value) => Boolean(value))
-      .sort();
-    return times[0] ?? null;
-  };
-
-  const detailDerivedStatus = detailData ? resolveDerivedStatus(detailData) : null;
-  const detailNextRunAt = detailData ? resolveNextRunAt(detailData) : null;
   const timelineItems = detailData
     ? [...(detailData.events ?? []), ...detailData.activity]
         .sort((a, b) => b.created_at.localeCompare(a.created_at))

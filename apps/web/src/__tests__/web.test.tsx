@@ -2834,7 +2834,6 @@ describe('Ailora v9.0 Web App', () => {
               attention: 'needs_action',
               provenance: { source: 'run', ref_id: 'run_1', at: nowIso },
             },
-            attention_marker: 'needs_action',
           },
           {
             id: 'goal_archived',
@@ -2853,7 +2852,6 @@ describe('Ailora v9.0 Web App', () => {
               attention: 'none',
               provenance: { source: 'goal', ref_id: 'goal_archived', at: nowIso },
             },
-            attention_marker: 'none',
           },
         ]}
         onToggleDock={() => undefined}

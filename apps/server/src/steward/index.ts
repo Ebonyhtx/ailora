@@ -4,6 +4,7 @@ export * from './dreaming.js';
 export * from './projector.js';
 export * from './triage.js';
 export * from './attention-gate.js';
+export * from './alignment.js';
 export * from './handoff.js';
 export * from './preference-gate.js';
 export * from './look-candidates.js';

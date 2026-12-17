@@ -5,6 +5,7 @@ import { AILORA_WORKING_CHARTER, safeJsonParse, type FocusMode } from '@ailora/p
 import { buildPrefixStablePrompt, type ModelCapabilities } from '../llm/index.js';
 import {
   loadCharacterState,
+  readAlignmentDocument,
   readProactivePreferences,
   sanitizeIdentityDocContent,
   type IdentityDocRow,
@@ -635,19 +636,7 @@ export function loadTurnAgentContext(
   const recalledItems = steward.recallClaims({ query, limit: 6 });
   const recalled = recalledItems.map((item) => item.claim.text);
   const recalledClaimIds = recalledItems.map((item) => item.claim.id);
-  const alignRow = db
-    .prepare("SELECT value FROM system_meta WHERE key = 'alignment_synthesis_v1'")
-    .get() as { value: string } | undefined;
-  const alignFile = (() => {
-    try {
-      const abs = `${dataDir}/memory/ALIGNMENT.md`;
-      if (!existsSync(abs)) return '';
-      return readFileSync(abs, 'utf8').trim();
-    } catch {
-      return '';
-    }
-  })();
-  const alignBody = alignFile || alignRow?.value?.trim() || '';
+  const alignBody = readAlignmentDocument(dataDir).body;
   const preferences = readProactivePreferences(dataDir, 3000);
 
   // Freeze the identity/portrait/memory baseline per thread so steward's post-turn memory

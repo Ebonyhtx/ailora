@@ -9,6 +9,11 @@ import {
   type InlineMemoryDocument,
   type PersonalityProposalDocument,
 } from '@ailora/protocol';
+import {
+  SYSTEM_META_KEYS,
+  parseDailyBudgetDirective,
+  readSystemMeta,
+} from '../config/system-meta.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import type { IdentityDocKey, IdentityDocRow, IdentityAndMarkdownProjector } from './projector.js';
 
@@ -195,7 +200,32 @@ export function updateProactivePreference(params: {
     renameSync(tempPath, absPath);
   }
 
+  const budgetDirective =
+    parseDailyBudgetDirective(value) ?? parseDailyBudgetDirective(`${key} ${value}`);
+
   withImmediateTx(params.db, () => {
+    if (budgetDirective !== null) {
+      let prefs: Record<string, unknown> = {};
+      const rawPrefs = readSystemMeta(params.db, SYSTEM_META_KEYS.uiPrefs);
+      if (rawPrefs) {
+        try {
+          const parsed = JSON.parse(rawPrefs) as unknown;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            prefs = parsed as Record<string, unknown>;
+          }
+        } catch {
+          prefs = {};
+        }
+      }
+      prefs['max_proactive_per_day'] = budgetDirective;
+      params.db
+        .prepare(
+          `INSERT INTO system_meta (key, value, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+        )
+        .run(SYSTEM_META_KEYS.uiPrefs, JSON.stringify(prefs), nowIso);
+    }
     appendAuditLog(params.db, {
       actor: 'user',
       plane: 'interaction',
@@ -262,10 +292,9 @@ function isProposalDocKey(value: string): value is PersonalityProposalDocument {
  */
 export function isPersonalityAutoApproveEnabled(db: DatabaseSync): boolean {
   try {
-    const row = db.prepare("SELECT value FROM system_meta WHERE key = 'ui_prefs_v1'").get() as
-      { value: string } | undefined;
-    if (!row) return true;
-    const parsed = JSON.parse(row.value) as Record<string, unknown>;
+    const raw = readSystemMeta(db, SYSTEM_META_KEYS.uiPrefs);
+    if (!raw) return true;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
     return parsed['auto_approve_personality_edits'] !== false;
   } catch {
     return true;

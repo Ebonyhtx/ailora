@@ -113,6 +113,8 @@ import {
   getLatestLookCandidates,
   HandoffStore,
   loadCharacterState,
+  readAlignmentDocument,
+  renderAlignmentDocument,
   resolveEffectiveDailyLimit,
   resolveUserTimeZone,
   restoreDefaultCompanionAvatar,
@@ -793,7 +795,6 @@ function buildGoalRuntimeSummary(
   readonly active_routine_count: number;
   readonly last_activity_at: string | null;
   readonly current_state: GoalCurrentState;
-  readonly attention_marker: GoalAttentionMarker;
   readonly evaluated_at: string;
 } {
   const activeCount = routines.filter((r) => r.enabled === 1).length;
@@ -845,7 +846,6 @@ function buildGoalRuntimeSummary(
     active_routine_count: activeCount,
     last_activity_at: activity[0]?.updated_at ?? null,
     current_state: currentState,
-    attention_marker: currentState.attention,
     evaluated_at: nowIso,
   };
 }
@@ -5527,27 +5527,11 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     return c.json(deps.steward.explainClaim(c.req.param('id')));
   });
 
-  app.post('/api/memory/inbox/ingest', (c) => {
-    const items = deps.steward.ingestMemoryInbox(workspaceDataDir);
-    deps.wsHub.flushPendingEvents();
-    return c.json({ items, count: items.length });
-  });
-
-  app.post('/api/memory/inbox/:id/confirm', (c) => {
-    const confirmed = deps.steward.confirmInboxClaim(c.req.param('id'));
-    deps.wsHub.flushPendingEvents();
-    return c.json(confirmed);
-  });
-
   app.get('/api/memory/alignment', (c) => {
-    const abs = join(workspaceDataDir, 'memory', 'ALIGNMENT.md');
-    const content = existsSync(abs) ? readFileSync(abs, 'utf8') : '';
-    const versionRow = deps.db
-      .prepare("SELECT value FROM system_meta WHERE key = 'alignment_version'")
-      .get() as { value: string } | undefined;
+    const alignment = readAlignmentDocument(workspaceDataDir);
     return c.json({
-      content_md: content,
-      version: versionRow ? Number(versionRow.value) || 1 : 1,
+      content_md: alignment.content_md,
+      version: alignment.version,
       inferred: true,
     });
   });
@@ -5560,8 +5544,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const nowIso = new Date().toISOString();
     const abs = join(workspaceDataDir, 'memory', 'ALIGNMENT.md');
     mkdirSync(join(workspaceDataDir, 'memory'), { recursive: true });
-    if (existsSync(abs)) {
-      const prior = readFileSync(abs, 'utf8');
+    const existing = readAlignmentDocument(workspaceDataDir);
+    if (existing.exists) {
+      const prior = existing.content_md;
       withImmediateTx(deps.db, () => {
         deps.db
           .prepare(
@@ -5576,36 +5561,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           );
       });
     }
-    const vRow = deps.db
-      .prepare("SELECT value FROM system_meta WHERE key = 'alignment_version'")
-      .get() as { value: string } | undefined;
-    const nextVersion = (vRow ? Number(vRow.value) || 1 : 1) + 1;
-    const rendered = [
-      '<!-- provenance: inferred; 可以查看和修正，不会变成刻板印象 -->',
-      '---',
-      'inferred: true',
-      `version: ${nextVersion}`,
-      `updated_at: ${nowIso}`,
-      '---',
-      '',
-      body.content_md.trim(),
-      '',
-    ].join('\n');
+    const nextVersion = existing.version + 1;
+    const rendered = renderAlignmentDocument(body.content_md.trim(), nextVersion, nowIso);
     writeFileSync(abs, rendered, 'utf8');
-    withImmediateTx(deps.db, () => {
-      deps.db
-        .prepare(
-          `INSERT INTO system_meta (key, value, updated_at) VALUES ('alignment_version', ?, ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        )
-        .run(String(nextVersion), nowIso);
-      deps.db
-        .prepare(
-          `INSERT INTO system_meta (key, value, updated_at) VALUES ('alignment_synthesis_v1', ?, ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        )
-        .run(body.content_md.trim(), nowIso);
-    });
     deps.wsHub.flushPendingEvents();
     return c.json({ ok: true, version: nextVersion, content_md: rendered });
   });

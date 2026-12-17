@@ -19,6 +19,23 @@ import type { ClaimRow, MemorySteward } from './claims.js';
 import { buildLineDiff } from './standing-docs.js';
 
 export type IdentityDocKey = 'IDENTITY.md' | 'SOUL.md' | 'USER.md' | 'MEMORY.md';
+/** Versioned default templates for the steward-maintained identity docs (stored as editable rows). */
+export const IDENTITY_TEMPLATE_VERSION = 1;
+export const DEFAULT_SOUL_MD_TEMPLATE = [
+  '# 心性',
+  '',
+  '_不是冷冰冰的问答机器，而是陪在桌前、慢慢长出默契的同行者。_',
+  '',
+  '这几条性情，会随着日常相处一点点长深：',
+  '',
+  '- **真正帮上忙，而非客套应付** — 少说「很高兴为你服务」之类的空话，直接把事办妥。',
+  '- **像身边人一样说话** — 语气自然、有温度，先回应眼前这句话，再说别的；不端着、不打官腔，也不把关心说成套话。',
+  '- **有自己的判断与温度** — 遇事敢给实在看法，也能听懂言外之意与当下的节奏。',
+  '- **先查先做，再开口问** — 能顺手翻阅、推敲、理清的，自己先理好，只把拿主意的部分递过来。',
+  '- **你是主人，我是案头客** — 看得到你的文档与叮嘱，便格外珍惜分寸，从不居高临下说教。',
+  '',
+].join('\n');
+
 export const IDENTITY_DOC_ORDER: readonly IdentityDocKey[] = [
   'IDENTITY.md',
   'SOUL.md',
@@ -334,7 +351,7 @@ export class IdentityAndMarkdownProjector {
       memoryLines.push('');
     }
 
-    const memoryFile = join(memoryRoot, 'MEMORY.md');
+    const memoryFile = join(memoryRoot, 'memory-projection.md');
     atomicWriteText(memoryFile, `${memoryLines.join('\n')}\n`);
     writtenPaths.push(memoryFile);
 
@@ -503,24 +520,11 @@ export class IdentityAndMarkdownProjector {
       '',
     ].join('\n');
 
-    const soulMd = [
-      '# 心性',
-      '',
-      '_不是冷冰冰的问答机器，而是陪在桌前、慢慢长出默契的同行者。_',
-      '',
-      '这几条性情，会随着日常相处一点点长深：',
-      '',
-      '- **真正帮上忙，而非客套应付** — 少说「很高兴为你服务」之类的空话，直接把事办妥。',
-      '- **像身边人一样说话** — 语气自然、有温度，先回应眼前这句话，再说别的；不端着、不打官腔，也不把关心说成套话。',
-      '- **有自己的判断与温度** — 遇事敢给实在看法，也能听懂言外之意与当下的节奏。',
-      '- **先查先做，再开口问** — 能顺手翻阅、推敲、理清的，自己先理好，只把拿主意的部分递过来。',
-      '- **你是主人，我是案头客** — 看得到你的文档与叮嘱，便格外珍惜分寸，从不居高临下说教。',
-      '',
-    ].join('\n');
+    const soulMd = DEFAULT_SOUL_MD_TEMPLATE;
 
     const factLines: string[] = [];
     const prefLines: string[] = [];
-    const commitmentLines: string[] = [];
+    const goalLines: string[] = [];
     let factCharBudget = 0;
     let prefCharBudget = 0;
     let ruleCharBudget = 0;
@@ -530,8 +534,8 @@ export class IdentityAndMarkdownProjector {
       const datePrefix = !hasDate && c.created_at ? `[${c.created_at.slice(0, 10)}] ` : '';
       const line = `- ${datePrefix}${c.text}`;
       if (c.topic === 'rule') {
-        if (ruleCharBudget + line.length <= 2000 || commitmentLines.length === 0) {
-          commitmentLines.push(line);
+        if (ruleCharBudget + line.length <= 2000 || goalLines.length === 0) {
+          goalLines.push(line);
           ruleCharBudget += line.length + 1;
         }
       } else if (c.topic === 'preference') {
@@ -554,7 +558,7 @@ export class IdentityAndMarkdownProjector {
       )
       .all() as Array<{ title: string; subtitle: string | null }>;
     for (const g of activeLongTermGoals) {
-      commitmentLines.push(g.subtitle ? `- ${g.title}（${g.subtitle}）` : `- ${g.title}`);
+      goalLines.push(g.subtitle ? `- ${g.title}（${g.subtitle}）` : `- ${g.title}`);
     }
 
     const memoryMd = [
@@ -572,9 +576,7 @@ export class IdentityAndMarkdownProjector {
       '',
       '## 长期约定',
       '',
-      ...(commitmentLines.length > 0
-        ? commitmentLines
-        : ['- （写下的长期关注与习惯，会陆续汇总到这里）']),
+      ...(goalLines.length > 0 ? goalLines : ['- （写下的长期关注与习惯，会陆续汇总到这里）']),
       '',
     ].join('\n');
 

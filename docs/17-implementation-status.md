@@ -88,7 +88,7 @@ Wave 3 后 Ailora 已形成**编程闭环**：读后写与 stale 拒写、显式
 
 | 能力 | 锚点 | 实际行为 |
 | :--- | :--- | :--- |
-| Attention Gate | `steward/attention-gate.ts`、`steward/triage.ts` | 独立投递闸门：焦点模式、静默时段、每日预算（含 `PROACTIVE_PREFERENCES.md` 覆盖；默认 3，migration 0015 对齐旧种子）、dedupe/cooldown、过期、反馈债务；过期判断先于一切豁免；每次入队写 `attention.enqueued` 审计；用户明确请求的提醒豁免偏好/静默/预算；主对话语义偏好门缺失快模型/超时/异常/不可解析时 fail-closed 静默；不重写文案。 |
+| Attention Gate | `steward/attention-gate.ts`、`steward/triage.ts` | 独立投递闸门：焦点模式、静默时段、每日预算（`ui_prefs_v1.max_proactive_per_day` 单一权威；`update_preference` 写入预算指令时同步；默认 3，migration 0015 对齐旧种子）、dedupe/cooldown、过期、反馈债务；过期判断先于一切豁免；每次入队写 `attention.enqueued` 审计；用户明确请求的提醒豁免偏好/静默/预算；主对话语义偏好门缺失快模型/超时/异常/不可解析时 fail-closed 静默；不重写文案。 |
 | Handoff Envelope | `steward/handoff.ts`、`main.ts`、`orchestrator/built-in-sops.ts` | Run 完成/失败写规范 `subagent_handoffs`（release N+1 起旧表仅归档）；主 Agent 复验新鲜度与 24h 重复内容（`nothing_to_do`），例行动作交 Attention Gate；交互式任务只投递一次；重启不重复。 |
 | 四文件记忆 v2 | `steward/projector.ts`、`steward/claims.ts`、`interaction/agent-core.ts`、`main.ts`、`apps/web` | `IDENTITY/SOUL/USER/MEMORY.md`；`USER.md` 可看可改、历史/一键撤销；`propose_personality_edit` 可提议 USER.md；`性格` 四卡；daily `memory/YYYY-MM-DD.md`、CJK 稳定 hash 的 people/groups 页与索引、`PROACTIVE_PREFERENCES.md`、版本化 `ALIGNMENT.md`；claims 写入触发 1.2s 防抖 Markdown 导出，daily/claim/timeline 按用户本地时区日切。 |
 | 记忆质量与血缘 | `steward/claims.ts`、`steward/housekeeping.ts`、`steward/dreaming.ts` | inbox `pending` 需确认才进 recall；近似重复 claims 在夜间合并；`explainClaim` 返回来源路径/行号、原话、版本、supersede 链；`inferred` reflections 隔离；遗忘 tombstone/审计。 |

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { AiloraError, CredentialHandleSchema, safeJsonParse } from '@ailora/protocol';
+import { SYSTEM_META_KEYS } from '../config/system-meta.js';
 import { appendAuditLog, withImmediateTx } from '../db/index.js';
 import { validateOutboundUrl } from '../vault/index.js';
 import type {
@@ -14,9 +15,9 @@ import type {
   TierCatalog,
 } from './catalog.js';
 
-export const CATALOG_META_KEY = 'llm_catalog_v1';
-export const MODEL_PROFILES_META_KEY = 'llm_profiles_v1';
-export const PROVIDERS_V2_META_KEY = 'llm_providers_v2';
+export const CATALOG_META_KEY = SYSTEM_META_KEYS.llmCatalog;
+export const MODEL_PROFILES_META_KEY = SYSTEM_META_KEYS.llmProfiles;
+export const PROVIDERS_V2_META_KEY = SYSTEM_META_KEYS.llmProvidersV2;
 
 export const ReasoningEffortSchema = z.enum([
   'default',

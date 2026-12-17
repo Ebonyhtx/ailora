@@ -322,6 +322,14 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
       });
       expect(p1.surface_target).toBe('capsule');
       expect(p2.surface_target).toBe('digest');
+      const syncedPrefs = JSON.parse(
+        (
+          h.db.prepare("SELECT value FROM system_meta WHERE key = 'ui_prefs_v1'").get() as {
+            value: string;
+          }
+        ).value,
+      ) as { max_proactive_per_day: number };
+      expect(syncedPrefs.max_proactive_per_day).toBe(1);
 
       // Expired items are resolved and never surface late.
       const expired = gate.evaluateAndEnqueue({
@@ -670,49 +678,34 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
       const alignText = readFileSync(join(h.dir, 'memory', 'ALIGNMENT.md'), 'utf8');
       expect(alignText).toContain('inferred: true');
       expect(alignText).toContain('version: 1');
-      const v1 = (
-        h.db.prepare("SELECT value FROM system_meta WHERE key = 'alignment_version'").get() as {
-          value: string;
-        }
-      ).value;
-      expect(v1).toBe('1');
+      const readVersion = (): number => {
+        const text = readFileSync(join(h.dir, 'memory', 'ALIGNMENT.md'), 'utf8');
+        return Number(/^version:\s*(\d+)\s*$/m.exec(text)?.[1] ?? 0);
+      };
+      expect(readVersion()).toBe(1);
       await runMemoryDreaming({
         db: h.db,
         dataDir: h.dir,
         mode: 'rem',
         nowIso: '2026-12-14T10:20:00.000Z',
       });
-      const v2 = (
-        h.db.prepare("SELECT value FROM system_meta WHERE key = 'alignment_version'").get() as {
-          value: string;
-        }
-      ).value;
-      expect(v2).toBe('1');
+      expect(readVersion()).toBe(1);
     } finally {
       h.cleanup();
     }
   });
 
-  it('keeps inbox candidates pending until confirmed, explains claim lineage, and merges near-duplicate claims', () => {
+  it('keeps pending claims out of recall, explains claim lineage, and merges near-duplicate claims', () => {
     const h = createHarness();
     try {
-      const inboxDir = join(h.dir, 'memory', 'inbox');
-      mkdirSync(inboxDir, { recursive: true });
-      writeFileSync(
-        join(inboxDir, 'notes.md'),
-        '# 收到的小纸条\n\n- 用户计划明年春天去京都看樱花\n- 用户养了一只叫团子的橘猫\n',
-        'utf8',
-      );
-      const candidates = h.steward.ingestMemoryInbox(h.dir);
-      expect(candidates).toHaveLength(2);
-      expect(candidates.every((c) => c.tier === 'pending')).toBe(true);
-      // Unconfirmed inbox items do not leak into normal recall.
+      // Pending candidates stay out of normal recall until promoted by the memory lifecycle.
+      h.steward.upsertClaim({
+        topic: 'fact',
+        tier: 'pending',
+        text: '用户计划明年春天去京都看樱花',
+        sourceQuote: '计划明年春天去京都看樱花',
+      });
       expect(h.steward.recallClaims({ query: '京都 樱花' })).toHaveLength(0);
-      expect(h.steward.ingestMemoryInbox(h.dir)).toHaveLength(0);
-
-      const confirmed = h.steward.confirmInboxClaim(candidates[0]!.id);
-      expect(confirmed.tier).toBe('archival');
-      expect(h.steward.recallClaims({ query: '京都 樱花' }).length).toBeGreaterThanOrEqual(1);
 
       // Claim lineage & supersede chain.
       const c1 = h.steward.upsertClaim({
@@ -1131,7 +1124,7 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
     }
   });
 
-  it('exposes USER.md edit/undo, inbox confirmation, claim explanation and reminder APIs over HTTP', async () => {
+  it('exposes USER.md edit/undo, claim explanation, alignment single-source and reminder APIs over HTTP', async () => {
     const h = createHarness();
     try {
       const list = await h.app.request('/api/identity/files', { headers: h.headers });
@@ -1161,32 +1154,13 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
       const undoJson = (await undo.json()) as { doc: { content_md: string } };
       expect(undoJson.doc.content_md).toContain('# 关于你');
 
-      const inboxDir = join(h.dir, 'memory', 'inbox');
-      mkdirSync(inboxDir, { recursive: true });
-      writeFileSync(join(inboxDir, 'a.md'), '- 用户计划春天去京都看樱花\n', 'utf8');
+      // The retired inbox endpoints are gone; claim lineage remains served by /explain.
       const ingest = await h.app.request('/api/memory/inbox/ingest', {
         method: 'POST',
         headers: h.headers,
         body: '{}',
       });
-      const ingestJson = (await ingest.json()) as { items: Array<{ id: string; tier: string }> };
-      expect(ingestJson.items).toHaveLength(1);
-      expect(ingestJson.items[0]?.tier).toBe('pending');
-      const confirm = await h.app.request(`/api/memory/inbox/${ingestJson.items[0]!.id}/confirm`, {
-        method: 'POST',
-        headers: h.headers,
-        body: '{}',
-      });
-      expect(confirm.status).toBe(200);
-      const explain = await h.app.request(`/api/memory/claims/${ingestJson.items[0]!.id}/explain`, {
-        headers: h.headers,
-      });
-      const explainJson = (await explain.json()) as {
-        lineage: { origin_path: string };
-        learned_at: string;
-      };
-      expect(explainJson.lineage.origin_path).toContain('memory/inbox/a.md');
-      expect(explainJson.learned_at).toBeTruthy();
+      expect(ingest.status).toBe(404);
 
       const alignPut = await h.app.request('/api/memory/alignment', {
         method: 'PUT',

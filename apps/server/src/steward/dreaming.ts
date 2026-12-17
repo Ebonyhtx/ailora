@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { appendAuditLog, withImmediateTx } from '../db/index.js';
 import type { ModelGateway } from '../llm/index.js';
+import { readAlignmentDocument, renderAlignmentDocument } from './alignment.js';
 import type { ClaimRow } from './claims.js';
 
 export type DreamStage = 'light' | 'rem';
@@ -283,38 +284,17 @@ export async function runMemoryDreaming(input: {
         ].join('\n');
         writeAtomicReflection(alignTarget, alignDoc);
 
-        // Versioned ALIGNMENT.md: only write/snapshot when content actually changed so
-        // prompt prefix and diff history stay stable.
+        // Versioned ALIGNMENT.md is the single source of truth (content + version). Only
+        // write/snapshot when the inferred body actually changed so prompt prefix and diff
+        // history stay stable.
         const rootTarget = join(input.dataDir, 'memory', 'ALIGNMENT.md');
-        const previousBody = existsSync(rootTarget)
-          ? readFileSync(rootTarget, 'utf8').trimEnd()
-          : '';
-        const nextBody = [
-          '<!-- provenance: inferred; 可以查看和修正，不会变成刻板印象 -->',
-          '---',
-          'inferred: true',
-          `version: __VERSION__`,
-          `updated_at: ${nowIso}`,
-          '---',
-          '',
-          alignmentSummary.trim(),
-          '',
-        ].join('\n');
-        let version = 1;
-        try {
-          const vRow = input.db
-            .prepare("SELECT value FROM system_meta WHERE key = 'alignment_version'")
-            .get() as { value: string } | undefined;
-          if (vRow) version = Math.max(1, Number(vRow.value) || 1);
-        } catch {
-          version = 1;
-        }
+        const existingAlignment = readAlignmentDocument(input.dataDir);
+        let version = existingAlignment.exists ? existingAlignment.version : 1;
         const changed =
-          previousBody !== '' && !previousBody.includes(alignmentSummary.trim())
-            ? true
-            : previousBody === '';
+          !existingAlignment.exists || existingAlignment.body !== alignmentSummary.trim();
         if (changed) {
-          if (previousBody) {
+          if (existingAlignment.exists) {
+            const previousBody = existingAlignment.content_md.trimEnd();
             withImmediateTx(input.db, () => {
               input.db
                 .prepare(
@@ -330,7 +310,7 @@ export async function runMemoryDreaming(input: {
             });
             version += 1;
           }
-          const versioned = nextBody.replace('__VERSION__', String(version));
+          const versioned = renderAlignmentDocument(alignmentSummary.trim(), version, nowIso);
           writeAtomicReflection(rootTarget, versioned);
           const dreamDir = join(input.dataDir, 'memory', 'dreams');
           mkdirSync(dreamDir, { recursive: true });
@@ -347,22 +327,6 @@ export async function runMemoryDreaming(input: {
             ].join('\n'),
           );
         }
-        withImmediateTx(input.db, () => {
-          input.db
-            .prepare(
-              `INSERT INTO system_meta (key, value, updated_at)
-               VALUES ('alignment_synthesis_v1', ?, ?)
-               ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-            )
-            .run(alignmentSummary.trim(), nowIso);
-          input.db
-            .prepare(
-              `INSERT INTO system_meta (key, value, updated_at)
-               VALUES ('alignment_version', ?, ?)
-               ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-            )
-            .run(String(version), nowIso);
-        });
         alignmentWritten = true;
       }
     }

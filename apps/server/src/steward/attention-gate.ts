@@ -3,9 +3,10 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { AiloraError, shouldSurfaceAttention, type FocusMode } from '@ailora/protocol';
+import { SYSTEM_META_KEYS, readSystemMeta } from '../config/system-meta.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 
-export type AttentionKind = 'approval' | 'digest' | 'spark_review' | 'run_alert';
+export type AttentionKind = 'approval' | 'digest' | 'run_alert';
 export type SurfaceTarget = 'capsule' | 'digest' | 'goals' | 'archive';
 export type AttentionFeedback = 'accepted' | 'ignored' | 'snoozed';
 
@@ -44,7 +45,6 @@ export interface AttentionCandidateInput {
 }
 
 export interface ProactivePolicy {
-  readonly budgetOverride: number | null;
   readonly quietStart: string | null;
   readonly quietEnd: string | null;
   readonly proactiveDisabled: boolean;
@@ -56,7 +56,6 @@ export interface ProactivePolicy {
  */
 export function readProactivePolicy(dataDir: string | undefined): ProactivePolicy {
   const empty: ProactivePolicy = {
-    budgetOverride: null,
     quietStart: null,
     quietEnd: null,
     proactiveDisabled: false,
@@ -70,15 +69,11 @@ export function readProactivePolicy(dataDir: string | undefined): ProactivePolic
   } catch {
     return empty;
   }
-  const budgetMatch =
-    /(?:每日|每天)\s*(?:最多|上限)?\s*[:：]?\s*(\d{1,3})\s*条/.exec(text) ??
-    /daily\s+(?:budget|max|limit)\s*[:：]?\s*(\d{1,3})/i.exec(text);
   const quietMatch =
     /静默(?:时段|时间)\s*[:：]?\s*(\d{1,2}:\d{2})\s*[-~至到–]\s*(\d{1,2}:\d{2})/.exec(text) ??
     /quiet\s+hours\s*[:：]?\s*(\d{1,2}:\d{2})\s*[-~to]+\s*(\d{1,2}:\d{2})/i.exec(text);
   const disabled = /(?:暂停|关闭|停止)主动(?:联系|提醒|打扰)/.test(text);
   return {
-    budgetOverride: budgetMatch?.[1] ? Math.max(0, Math.min(999, Number(budgetMatch[1]))) : null,
     quietStart: quietMatch?.[1] ?? null,
     quietEnd: quietMatch?.[2] ?? null,
     proactiveDisabled: disabled,
@@ -92,12 +87,10 @@ interface AttentionWeights {
 }
 
 function readWeights(db: DatabaseSync): AttentionWeights {
-  const row = db
-    .prepare("SELECT value FROM system_meta WHERE key = 'attention_feedback_v1'")
-    .get() as { value: string } | undefined;
-  if (!row) return { debt: 0, accepted: 0, ignored: 0 };
+  const raw = readSystemMeta(db, SYSTEM_META_KEYS.attentionFeedback);
+  if (!raw) return { debt: 0, accepted: 0, ignored: 0 };
   try {
-    const parsed = JSON.parse(row.value) as Partial<AttentionWeights>;
+    const parsed = JSON.parse(raw) as Partial<AttentionWeights>;
     return {
       debt: Math.max(0, Math.min(20, Number(parsed.debt ?? 0) || 0)),
       accepted: Math.max(0, Number(parsed.accepted ?? 0) || 0),
@@ -111,9 +104,9 @@ function readWeights(db: DatabaseSync): AttentionWeights {
 function writeWeights(db: DatabaseSync, weights: AttentionWeights, nowIso: string): void {
   db.prepare(
     `INSERT INTO system_meta (key, value, updated_at)
-     VALUES ('attention_feedback_v1', ?, ?)
+     VALUES (?, ?, ?)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-  ).run(JSON.stringify(weights), nowIso);
+  ).run(SYSTEM_META_KEYS.attentionFeedback, JSON.stringify(weights), nowIso);
 }
 
 /**
@@ -214,9 +207,7 @@ export class AttentionGate {
           .run(todayDate, nowIso);
       }
 
-      const baseLimit = resolveEffectiveDailyLimit(this.db, {
-        ...(this.options.dataDir ? { dataDir: this.options.dataDir } : {}),
-      });
+      const baseLimit = resolveEffectiveDailyLimit(this.db);
       const proactiveAllowed = prefs.proactive_reminders_enabled && !filePolicy.proactiveDisabled;
       const effectiveDailyLimit = proactiveAllowed ? Math.max(0, Math.min(999, baseLimit)) : 0;
       const quietStart = filePolicy.quietStart ?? prefs.quiet_hours_start;
@@ -504,8 +495,7 @@ export interface UiPrefs {
 }
 
 function loadUiPrefs(db: DatabaseSync): UiPrefs {
-  const row = db.prepare("SELECT value FROM system_meta WHERE key = 'ui_prefs_v1'").get() as
-    { value: string } | undefined;
+  const raw = readSystemMeta(db, SYSTEM_META_KEYS.uiPrefs);
   const defaults: UiPrefs = {
     quiet_hours_enabled: true,
     quiet_hours_start: '23:00',
@@ -513,9 +503,9 @@ function loadUiPrefs(db: DatabaseSync): UiPrefs {
     proactive_reminders_enabled: true,
     max_proactive_per_day: DEFAULT_DAILY_PROACTIVE_BUDGET,
   };
-  if (!row) return defaults;
+  if (!raw) return defaults;
   try {
-    const parsed = JSON.parse(row.value) as Record<string, unknown>;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
     return {
       quiet_hours_enabled:
         parsed['quiet_hours_enabled'] === undefined ? true : Boolean(parsed['quiet_hours_enabled']),
@@ -540,12 +530,12 @@ function loadUiPrefs(db: DatabaseSync): UiPrefs {
 /** Single source of truth for the effective daily proactive interruption budget. */
 export function resolveEffectiveDailyLimit(
   db: DatabaseSync,
-  options: { readonly dataDir?: string | undefined } = {},
+  _options: { readonly dataDir?: string | undefined } = {},
 ): number {
-  const prefs = loadUiPrefs(db);
-  const filePolicy = readProactivePolicy(options.dataDir);
-  if (filePolicy.budgetOverride !== null) return filePolicy.budgetOverride;
-  return prefs.max_proactive_per_day;
+  void _options;
+  // Single authoritative budget: ui_prefs_v1.max_proactive_per_day. Chat preference updates
+  // synchronize into the same field; PROACTIVE_PREFERENCES.md is never parsed for a budget.
+  return Math.max(0, Math.min(999, loadUiPrefs(db).max_proactive_per_day));
 }
 
 export function parseMinutes(hhmm: string): number {

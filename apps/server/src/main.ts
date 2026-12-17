@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { SYSTEM_META_KEYS } from './config/system-meta.js';
 import { randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -927,8 +928,8 @@ export function startAiloraServer(
         const userTz = resolveUserTimeZone(db);
         const localDate = localDreamDateKey(nowIso, userTz);
         const lastRemRow = db
-          .prepare("SELECT value FROM system_meta WHERE key = 'last_rem_dream_date'")
-          .get() as { value: string } | undefined;
+          .prepare('SELECT value FROM system_meta WHERE key = ?')
+          .get(SYSTEM_META_KEYS.lastRemDreamDate) as { value: string } | undefined;
         const shouldRunRem =
           isLocalNightWindow(nowIso, userTz) && (!lastRemRow || lastRemRow.value !== localDate);
         const dreamStage = shouldRunRem ? 'rem' : 'light';
@@ -954,9 +955,9 @@ export function startAiloraServer(
           withImmediateTx(db, () => {
             db.prepare(
               `INSERT INTO system_meta (key, value, updated_at)
-               VALUES ('last_rem_dream_date', ?, ?)
+               VALUES (?, ?, ?)
                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-            ).run(localDate, new Date().toISOString());
+            ).run(SYSTEM_META_KEYS.lastRemDreamDate, localDate, new Date().toISOString());
           });
         }
 

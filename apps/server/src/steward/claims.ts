@@ -1,6 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { AiloraError, safeJsonParse } from '@ailora/protocol';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
@@ -609,111 +607,6 @@ export class MemorySteward {
       versions,
       supersedes_chain: chain,
     };
-  }
-
-  /**
-   * Ingests user-authored markdown notes from `memory/inbox/*.md` as `pending` candidates.
-   * Nothing enters core/recall until the user explicitly confirms it (`confirmInboxClaim`).
-   */
-  ingestMemoryInbox(dataDir: string, nowIso = new Date().toISOString()): readonly ClaimRow[] {
-    const inboxDir = join(dataDir, 'memory', 'inbox');
-    if (!existsSync(inboxDir)) return [];
-    const created: ClaimRow[] = [];
-    let files: string[] = [];
-    try {
-      files = readdirSync(inboxDir)
-        .filter((name) => name.toLowerCase().endsWith('.md'))
-        .sort();
-    } catch {
-      return [];
-    }
-    for (const file of files) {
-      const full = join(inboxDir, file);
-      let raw = '';
-      try {
-        raw = readFileSync(full, 'utf8');
-      } catch {
-        continue;
-      }
-      const lines = raw.split(/\r?\n/);
-      lines.forEach((line, idx) => {
-        const trimmed = line.trim();
-        if (
-          !trimmed ||
-          trimmed.startsWith('#') ||
-          trimmed.startsWith('---') ||
-          trimmed.startsWith('<!--')
-        ) {
-          return;
-        }
-        const text = trimmed.replace(/^[-*]\s+/, '').trim();
-        if (text.length < 4 || text.startsWith('- （')) return;
-        const digest = createHash('sha256')
-          .update(`${file}:${text}`, 'utf8')
-          .digest('hex')
-          .slice(0, 24);
-        const metaKey = `memory_inbox_seen:${digest}`;
-        const seen = this.db.prepare('SELECT value FROM system_meta WHERE key = ?').get(metaKey) as
-          { value: string } | undefined;
-        if (seen) return;
-        const claim = this.upsertClaim({
-          topic: 'fact',
-          tier: 'pending',
-          text,
-          sourceQuote: text,
-          sourceUri: `memory/inbox/${file}#L${idx + 1}`,
-          actor: 'steward',
-          reason: 'memory_inbox_ingest',
-          nowIso,
-        });
-        withImmediateTx(this.db, () => {
-          this.db
-            .prepare(
-              `INSERT INTO system_meta (key, value, updated_at) VALUES (?, ?, ?)
-               ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-            )
-            .run(metaKey, claim.id, nowIso);
-        });
-        created.push(claim);
-      });
-    }
-    return created;
-  }
-
-  /** Promotes a confirmed inbox candidate from `pending` into durable `archival` memory. */
-  confirmInboxClaim(claimId: string, nowIso = new Date().toISOString()): ClaimRow {
-    const confirmed = withImmediateTx(this.db, () => {
-      const claim = this.db.prepare('SELECT * FROM claims WHERE id = ?').get(claimId) as
-        ClaimRow | undefined;
-      if (!claim) throw new AiloraError('ERR_NOT_FOUND', `Claim "${claimId}" not found`);
-      if (claim.tier !== 'pending') {
-        throw new AiloraError('ERR_CONFLICT', 'This claim is not an inbox candidate');
-      }
-      this.db
-        .prepare("UPDATE claims SET tier = 'archival', updated_at = ? WHERE id = ?")
-        .run(nowIso, claimId);
-      appendEventLog(this.db, {
-        eventType: 'claim.updated',
-        entityType: 'claim',
-        entityId: claimId,
-        payload: { claim_id: claimId, tier: 'archival', status: claim.status },
-        createdAt: nowIso,
-      });
-      appendAuditLog(this.db, {
-        actor: 'user',
-        plane: 'steward',
-        action: 'claim.inbox_confirmed',
-        targetRef: claimId,
-        metadata: { from_tier: 'pending' },
-        timestamp: nowIso,
-      });
-      const updated = this.db.prepare('SELECT * FROM claims WHERE id = ?').get(claimId) as
-        ClaimRow | undefined;
-      if (!updated) throw new AiloraError('ERR_TX_INVARIANT', 'Missing claim after confirmation');
-      return updated;
-    });
-    this.notifyClaimsChanged();
-    return confirmed;
   }
 
   captureSpark(input: {

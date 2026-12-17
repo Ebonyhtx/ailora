@@ -11,7 +11,7 @@
 
 1. **Prepare Host Data Directory & Permissions**:
    ```sh
-   mkdir -p /var/lib/ailora-data/{data,vault,memory/reflections,memory/inbox,config/skills,library,tasks,cache,logs}
+   mkdir -p /var/lib/ailora-data/{data,vault,memory/reflections,config/skills,library,tasks,cache,logs}
    chmod 700 /var/lib/ailora-data/vault
    ```
 2. **Generate High-Entropy Secrets (`.env` — never commit)**:

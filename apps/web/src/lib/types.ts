@@ -352,7 +352,6 @@ export interface GoalRecord {
   readonly active_routine_count?: number | undefined;
   readonly last_activity_at?: string | null | undefined;
   readonly current_state?: GoalCurrentState | undefined;
-  readonly attention_marker?: 'needs_action' | 'new_information' | 'none' | undefined;
   readonly evaluated_at?: string | undefined;
   readonly closed_routine_ids?: readonly string[] | undefined;
   readonly reopened_routine_ids?: readonly string[] | undefined;
@@ -687,7 +686,6 @@ export interface GoalDetailPayload {
   readonly active_routine_count?: number | undefined;
   readonly last_activity_at?: string | null | undefined;
   readonly current_state?: GoalCurrentState | undefined;
-  readonly attention_marker?: 'needs_action' | 'new_information' | 'none' | undefined;
   readonly evaluated_at?: string | undefined;
 }
 
@@ -959,7 +957,7 @@ export interface UserStateRecord {
 
 export interface CapsuleItemRecord {
   readonly id: string;
-  readonly kind: 'approval' | 'digest' | 'spark_review' | 'run_alert';
+  readonly kind: 'approval' | 'digest' | 'run_alert';
   readonly ref_id: string;
   readonly title: string;
   readonly surface_target: string;
