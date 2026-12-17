@@ -657,9 +657,14 @@ export function wrapOpenAICompatibleRawToolInput(
       let changed = false;
       const nextPrompt = prompt.map((message) => {
         if (!message || typeof message !== 'object') return message;
-        const record = message as { role?: unknown; content?: unknown };
+        const record = message as {
+          role?: unknown;
+          content?: unknown;
+          providerOptions?: Record<string, unknown>;
+        };
         if (record.role !== 'assistant' || !Array.isArray(record.content)) return message;
         let contentChanged = false;
+        let removedReasoning = false;
         const nextContent: unknown[] = [];
         for (const part of record.content) {
           if (!part || typeof part !== 'object') {
@@ -669,6 +674,7 @@ export function wrapOpenAICompatibleRawToolInput(
           const partType = (part as { type?: unknown }).type;
           if (partType === 'reasoning') {
             contentChanged = true;
+            removedReasoning = true;
             continue;
           }
           const toolPart = part as RawToolCallPartLike;
@@ -686,7 +692,37 @@ export function wrapOpenAICompatibleRawToolInput(
         }
         if (!contentChanged || nextContent.length === 0) return message;
         changed = true;
-        return { ...record, content: nextContent };
+        const nextMessage: Record<string, unknown> = { ...record, content: nextContent };
+        // DeepSeek-style thinking relays re-inject cached chain-of-thought when a historical
+        // assistant tool-call message omits `reasoning_content`, inflating the next prompt by
+        // the whole CoT and breaking the prefix cache as soon as a new user turn drops it.
+        // Send an explicit empty placeholder so the dropped CoT stays dropped across tool-loop
+        // steps and checkpoint resumes (both requests keep the same cached prefix).
+        if (
+          removedReasoning &&
+          nextContent.some(
+            (part) =>
+              Boolean(part) &&
+              typeof part === 'object' &&
+              (part as { type?: unknown }).type === 'tool-call',
+          )
+        ) {
+          const existing = record.providerOptions;
+          const existingCompatible =
+            existing &&
+            typeof existing['openaiCompatible'] === 'object' &&
+            existing['openaiCompatible']
+              ? (existing['openaiCompatible'] as Record<string, unknown>)
+              : {};
+          nextMessage['providerOptions'] = {
+            ...(existing ?? {}),
+            openaiCompatible: {
+              ...existingCompatible,
+              reasoning_content: '',
+            },
+          };
+        }
+        return nextMessage;
       });
       return changed ? ({ ...params, prompt: nextPrompt } as typeof params) : params;
     },

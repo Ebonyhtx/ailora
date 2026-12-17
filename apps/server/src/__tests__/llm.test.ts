@@ -2023,6 +2023,14 @@ describe('apps/server OpenAI-compatible raw tool-call cache prefix', () => {
       // Historical reasoning is dropped for OpenAI-compatible replay so the next prompt's
       // cacheable prefix is the user/tool context instead of an uncached generated CoT tail.
       expect(assistant?.content.some((part) => part.type === 'reasoning')).toBe(false);
+      // Thinking-mode relays re-inject cached CoT when the field is absent; the explicit empty
+      // placeholder keeps both tool-loop steps and checkpoint resumes on the same cached prefix.
+      expect(
+        (
+          assistant as
+            { providerOptions?: { openaiCompatible?: { reasoning_content?: unknown } } } | undefined
+        )?.providerOptions?.openaiCompatible?.reasoning_content,
+      ).toBe('');
       // Small tool calls keep the byte-identical raw arguments for KV-cache prefix reuse.
       expect(planPart.input).toBe(rawPlan);
       // Normal ~9KB source writes stay byte-identical too: compacting them would break the KV

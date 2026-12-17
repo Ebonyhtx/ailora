@@ -733,16 +733,55 @@ async function messageStats(page) {
       lastMessageId: items.at(-1)?.id ?? null,
       activeStream: Boolean(msgJson.active_stream),
       activeRuns: (Array.isArray(runsJson.items) ? runsJson.items : [])
-        .filter((r) => ['queued', 'running', 'awaiting_approval'].includes(r.status))
+        .filter((r) =>
+          ['queued', 'running', 'awaiting_approval', 'awaiting_user'].includes(r.status),
+        )
         .map((r) => ({ id: r.id, status: r.status, title: r.title })),
     };
   });
 }
 
+const approvedHumanCheckpointIds = new Set();
+
+async function approveVisibleHumanCheckpoint(
+  page,
+  { timeoutMs = 2500, onBeforeClick = null } = {},
+) {
+  const slips = page.locator('.ephemeral-slip[data-slip-kind="checkpoint"]');
+  let slip;
+  if (timeoutMs > 0) {
+    slip = slips.last();
+    try {
+      await slip.waitFor({ state: 'visible', timeout: timeoutMs });
+    } catch {
+      return false;
+    }
+  } else {
+    if ((await slips.count()) === 0) return false;
+    slip = slips.last();
+    if (!(await slip.isVisible().catch(() => false))) return false;
+  }
+  const checkpointId = (await slip.getAttribute('data-checkpoint-id')) ?? '';
+  if (checkpointId && approvedHumanCheckpointIds.has(checkpointId)) return false;
+  const approve = slip.getByRole('button', { name: /可以，继续|Yes, continue/i }).first();
+  if ((await approve.count()) === 0) return false;
+  if (onBeforeClick) await onBeforeClick(checkpointId);
+  await approve.click();
+  if (checkpointId) approvedHumanCheckpointIds.add(checkpointId);
+  return true;
+}
+
 async function waitForSettled(
   page,
   budget,
-  { minAilora, timeoutMs, allowAwaitingApproval = false, stopWhen = null },
+  {
+    minAilora,
+    timeoutMs,
+    allowAwaitingApproval = false,
+    stopWhen = null,
+    autoApproveCheckpoints = true,
+    onBeforeCheckpointApproval = null,
+  },
 ) {
   const deadline = Date.now() + timeoutMs;
   let lastSignature = '';
@@ -758,7 +797,7 @@ async function waitForSettled(
       const dbActive = dbQuery(
         activeE2eDbPath,
         `SELECT id, status, title FROM runs
-         WHERE status IN ('queued', 'running', 'awaiting_approval')`,
+         WHERE status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user')`,
       );
       for (const row of dbActive) {
         if (!activeRuns.some((r) => r.id === row.id)) {
@@ -774,6 +813,12 @@ async function waitForSettled(
     if (stopWhen && stopWhen(stats)) return stats;
     if (!allowAwaitingApproval && activeRuns.some((r) => r.status === 'awaiting_approval')) {
       throw new Error(`Run is awaiting approval unexpectedly: ${JSON.stringify(activeRuns)}`);
+    }
+    if (autoApproveCheckpoints && activeRuns.some((r) => r.status === 'awaiting_user')) {
+      await approveVisibleHumanCheckpoint(page, {
+        timeoutMs: 0,
+        onBeforeClick: onBeforeCheckpointApproval,
+      }).catch(() => false);
     }
     const signature = `${stats.messageCount}:${stats.lastMessageId}:${stats.ailoraCount}`;
     // Delivery-group and app-preview messages can have empty prose; settle on stable message
@@ -1088,7 +1133,7 @@ async function main() {
         const res = await fetch('/api/runs', { credentials: 'include' });
         const json = await res.json().catch(() => ({}));
         const active = (Array.isArray(json.items) ? json.items : []).filter((r) =>
-          ['queued', 'running', 'awaiting_approval'].includes(r.status),
+          ['queued', 'running', 'awaiting_approval', 'awaiting_user'].includes(r.status),
         );
         for (const run of active) {
           await fetch(`/api/runs/${encodeURIComponent(run.id)}/stop`, {
@@ -1449,9 +1494,16 @@ async function main() {
         page,
         '请写三篇独立的短文并分别保存到收藏，标题分别是《留一盏灯》《冬晨的物候》《开始这件小事》，每篇 300 字左右，文字安静克制。请把三篇放在同一个交付组里一起交给我（共三份文档，不要拆成几条消息）。',
       );
+      let approvedDeliveryCheckpoint = false;
       await waitForSettled(page, budget, {
         minAilora: before.ailoraCount + 1,
         timeoutMs: opts.timeoutMs,
+        onBeforeCheckpointApproval: async () => {
+          if (!approvedDeliveryCheckpoint) {
+            await shot('A03-00-human-checkpoint.png');
+            approvedDeliveryCheckpoint = true;
+          }
+        },
       });
       assertLatestRunHealthy(dbPath, 'A03');
 
@@ -1617,6 +1669,7 @@ async function main() {
         pdfEntries: pdfEntries.map((e) => ({ name: e.name, bytes: e.bytes.length })),
         mobileIntegrity,
         deliveryGroup: articleGroup,
+        approvedDeliveryCheckpoint,
       };
     });
 
