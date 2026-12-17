@@ -4466,7 +4466,7 @@ export function createBuiltinWorkerTools(
             const resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, relPath);
             if (!existsSync(resolved.absPath) || !statSync(resolved.absPath).isFile()) continue;
             const normRel = resolved.relPosix.replace(/^\//, '');
-            if (isInternalDeliverablePath(normRel)) continue;
+            if (isInternalDeliverablePath(normRel, { dataRelative: true })) continue;
             if (
               state.deliverables.some(
                 (d) => Boolean(d.libraryItemId) && (d.path === relPath || d.path === normRel),

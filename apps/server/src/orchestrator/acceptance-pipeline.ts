@@ -362,6 +362,12 @@ function collectArtifacts(params: {
     const title = safeText(artifact.title, 240, '成品');
     const identityPath = artifact.pathRef ?? artifact.storagePath ?? title;
     if (isInternalDeliverablePath(identityPath)) return;
+    if (
+      artifact.storagePath &&
+      isInternalDeliverablePath(artifact.storagePath, { dataRelative: true })
+    ) {
+      return;
+    }
     const key = artifact.libraryItemId
       ? `lib:${artifact.libraryItemId}`
       : artifact.pathRef
@@ -381,7 +387,9 @@ function collectArtifacts(params: {
           (tag) =>
             typeof tag === 'string' &&
             tag.startsWith('worker_source_path:') &&
-            isInternalDeliverablePath(tag.slice('worker_source_path:'.length)),
+            isInternalDeliverablePath(tag.slice('worker_source_path:'.length), {
+              dataRelative: true,
+            }),
         )
       ) {
         continue;

@@ -2374,8 +2374,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       const storagePath = `library/${run.id}-external.md`;
       mkdirSync(join(h.dir, 'library'), { recursive: true });
       writeFileSync(join(h.dir, storagePath), '# 外部产物\n\n完整内容。\n', 'utf8');
-      mkdirSync(join(h.dir, `tasks/${run.id}`), { recursive: true });
-      const legacyResultStorage = `tasks/${run.id}/RESULT.md`;
+      const legacyResultStorage = `library/${run.id}-legacy-result.md`;
       writeFileSync(join(h.dir, legacyResultStorage), '# 内部记录\n\n不该交付。\n', 'utf8');
       const nowIso = new Date().toISOString();
       h.db

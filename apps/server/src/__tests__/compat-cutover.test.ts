@@ -302,34 +302,58 @@ describe('ADR-0043 release N compatibility cutover', () => {
       const runId = seedRun(db, 'compat:upgrade-attention');
       const now = '2026-12-18T02:00:00.000Z';
       withImmediateTx(db, () => {
-        db.prepare(
+        const insert = db.prepare(
           `INSERT INTO router_signals (
              id, lane, source_layer, signal_type, thread_id, run_id, payload_json, status,
              attempts, available_at, created_at, updated_at
-           ) VALUES ('sig_upgrade_attention', 'background', 'worker', 'attention.run_completed',
-                     'thread_main', ?, ?, 'pending', 0, ?, ?, ?)`,
-        ).run(runId, JSON.stringify({ title: '旧通知', status: 'completed' }), now, now, now);
+           ) VALUES (?, 'background', 'worker', 'attention.run_completed',
+                     'thread_main', ?, ?, ?, 0, ?, ?, ?)`,
+        );
+        insert.run(
+          'sig_upgrade_attention',
+          runId,
+          JSON.stringify({ title: '旧通知', status: 'completed' }),
+          'pending',
+          now,
+          now,
+          now,
+        );
+        insert.run(
+          'sig_upgrade_attention_processing',
+          runId,
+          JSON.stringify({ title: '旧处理中通知', status: 'completed' }),
+          'processing',
+          now,
+          now,
+          now,
+        );
       });
       const applied = runMigrations(db, sourceDir);
       expect(applied.map((m) => m.version)).toContain('0032');
-      const pendingBeforeCutover = db
-        .prepare("SELECT status FROM router_signals WHERE id = 'sig_upgrade_attention'")
-        .get() as { status: string } | undefined;
-      expect(pendingBeforeCutover?.status).toBe('pending');
+      const preserved = db
+        .prepare(
+          "SELECT id, status FROM router_signals WHERE id LIKE 'sig_upgrade_attention%' ORDER BY id",
+        )
+        .all() as Array<{ id: string; status: string }>;
+      expect(preserved).toEqual([
+        { id: 'sig_upgrade_attention', status: 'pending' },
+        { id: 'sig_upgrade_attention_processing', status: 'processing' },
+      ]);
 
       const result = runCompatCutover(db, { nowIso: '2026-12-18T02:05:00.000Z' });
-      expect(result.drainedSignals).toBe(1);
+      expect(result.drainedSignals).toBe(2);
       const drained = db
-        .prepare("SELECT status FROM router_signals WHERE id = 'sig_upgrade_attention'")
-        .get() as { status: string };
-      expect(drained.status).toBe('done');
+        .prepare("SELECT status FROM router_signals WHERE id LIKE 'sig_upgrade_attention%'")
+        .all() as Array<{ status: string }>;
+      expect(drained.every((row) => row.status === 'done')).toBe(true);
       const archived = db
         .prepare(
-          "SELECT payload_json FROM legacy_data_archive WHERE dataset = 'router_signals' AND entity_id = 'sig_upgrade_attention'",
+          "SELECT entity_id, payload_json FROM legacy_data_archive WHERE dataset = 'router_signals' AND entity_id LIKE 'sig_upgrade_attention%' ORDER BY entity_id",
         )
-        .get() as { payload_json: string } | undefined;
-      expect(archived).toBeTruthy();
-      expect(JSON.parse(archived!.payload_json).payload_json).toContain('旧通知');
+        .all() as Array<{ entity_id: string; payload_json: string }>;
+      expect(archived).toHaveLength(2);
+      expect(JSON.parse(archived[0]!.payload_json).payload_json).toContain('旧通知');
+      expect(JSON.parse(archived[1]!.payload_json).payload_json).toContain('旧处理中通知');
       expect(() => verifyCompatCutoverData(db)).not.toThrow();
     } finally {
       db.close();
