@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { AiloraError, FocusModeSchema } from '@ailora/protocol';
+import { AiloraError } from '@ailora/protocol';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../../db/index.js';
 import {
   BUILT_IN_SOPS,
@@ -19,7 +18,6 @@ import {
   setGoalLifecycleStatus,
 } from '../../orchestrator/index.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
-
 interface GoalRouteRow {
   readonly id: string;
   readonly kind: string;
@@ -715,29 +713,6 @@ const RoutineSetupParamsSchema = z
     goal_subtitle: z.string().max(300).nullable().optional(),
     next_run_at: z.string().datetime({ offset: true }).optional(),
     remind_at: z.string().datetime({ offset: true }).optional(),
-  })
-  .strict();
-
-const InviteCreateSchema = z
-  .object({
-    ttl_seconds: z.number().int().min(30).max(300).optional(),
-  })
-  .strict();
-
-const InviteRedeemSchema = z
-  .object({
-    invite_id: z.string().min(1),
-    one_time_secret: z.string().min(1),
-    client_x25519_pub: z.string().optional(),
-    device_name: z.string().min(1).max(80).default('Paired Device'),
-    platform: z.enum(['web', 'pwa', 'ios', 'android', 'desktop', 'cli']).default('web'),
-    web_cookie: z.boolean().optional(),
-  })
-  .strict();
-
-const FocusUpdateSchema = z
-  .object({
-    focus_mode: FocusModeSchema,
   })
   .strict();
 

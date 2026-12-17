@@ -1,4 +1,3 @@
-import { resolve } from 'node:path';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { AiloraError, formatApprovalDestinationLabel, safeJsonParse } from '@ailora/protocol';

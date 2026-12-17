@@ -3,7 +3,6 @@ import { resolve, sep } from 'node:path';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { AiloraError, BrowserActionRequestSchema, BrowserProviderSchema } from '@ailora/protocol';
-import { type BrowserSessionManager } from '../../orchestrator/index.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
 
 export function registerBrowserRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps): void {
