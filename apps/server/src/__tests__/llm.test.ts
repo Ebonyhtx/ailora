@@ -9,7 +9,6 @@ import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.
 import { createOpenAI } from '@ai-sdk/openai';
 import {
   ModelGateway,
-  OtelGenAiAdapter,
   TransportTextProjector,
   applyProviderCacheHints,
   buildPrefixStablePrompt,
@@ -101,41 +100,6 @@ describe('apps/server LLM prefix cache & OTel privacy adapter', () => {
     expect(turn1.dynamicSuffix).toContain('<self_manifest');
     expect(turn2.dynamicSuffix).toContain('avatar_mode=custom_file');
     expect(turn1.dynamicSuffix).not.toBe(turn2.dynamicSuffix);
-  });
-
-  it('disables raw content capture by default and redacts opted-in debug payloads', () => {
-    const redactor = new SecretRedactor();
-    redactor.registerSecret('vault_secret_token_999');
-
-    const safeOtel = new OtelGenAiAdapter({ redactor });
-    const hidden = safeOtel.recordSpan({
-      traceId: 'tr-1',
-      plane: 'interaction',
-      operation: 'chat',
-      system: 'openai',
-      model: 'gpt-4o-mini',
-      inputTokens: 10,
-      outputTokens: 5,
-      durationMs: 42,
-      status: 'ok',
-      rawContentForDebug: 'Secret vault_secret_token_999',
-    });
-    expect(hidden.attributes['ailora.content_captured']).toBe(false);
-    expect(hidden.redactedPreview).toBeUndefined();
-
-    const debugOtel = new OtelGenAiAdapter({ captureContent: true, redactor });
-    const captured = debugOtel.recordSpan({
-      traceId: 'tr-2',
-      plane: 'interaction',
-      operation: 'chat',
-      system: 'openai',
-      model: 'gpt-4o-mini',
-      durationMs: 12,
-      status: 'ok',
-      rawContentForDebug: 'Leaky Bearer top.secret.jwt and vault_secret_token_999',
-    });
-    expect(captured.attributes['ailora.content_captured']).toBe(true);
-    expect(captured.redactedPreview).toBe('Leaky [REDACTED] and [REDACTED]');
   });
 });
 

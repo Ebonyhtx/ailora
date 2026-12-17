@@ -51,11 +51,11 @@
 
 ---
 
-## 4. Structured Observability, OTel GenAI Adapter & Secret Redaction
+## 4. Structured Observability & Secret Redaction
 
 - **`pino` Structured JSON**: Compact fields (`timestamp`, `level`, `trace_id`, `run_id`, `plane`, `event`, `duration_ms`).
 - **Mandatory Redaction Sink**: Strips `Authorization`, `Cookie`, `x-api-key`, Bearer tokens, common provider key prefixes (`sk-*`, `ghp_*`, `AIza*`), and active Vault plaintext digests **before** logs, `run_incidents`, or `RESULT.md` hit disk. Verified by mandatory unit tests.
-- **Privacy-Safe OpenTelemetry GenAI Adapter**: Structural spans (`gen_ai.*` attributes across Model, Tool, Workflow, and MCP boundaries) route exclusively through a single internal `otel-adapter.ts` mapper so upstream `Development`-stability renames stay isolated. Raw prompt/completion payload capture is **disabled by default** (`LLM02` protection) and strictly opt-in behind log-redaction filters for local debugging.
+- **Structured Local Observability**: Runtime attribution lives in SQLite (`model_usage` per provider step, `run_steps`, `event_log`, `audit_logs`) and structured `pino` logs redacted by the secret-redaction serializer; no external telemetry/analytics beacons are shipped. The unused in-memory OTel GenAI adapter was removed on 2026-12-17 (no sink/consumer; it was an unbounded array with no exporter), and raw prompt/completion payloads are never persisted in logs (`LLM02` protection).
 
 ---
 

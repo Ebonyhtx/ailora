@@ -18,7 +18,7 @@ import type { ZodTypeAny } from 'zod';
 import { AiloraError, CredentialHandleSchema } from '@ailora/protocol';
 import { estimateCatalogCostUsd, PRICING_CATALOG_CHECKED_AT } from '@ailora/model-option-map';
 import { appendAuditLog, withImmediateTx } from '../db/index.js';
-import { validateOutboundUrl, type SealedVault, type SecretRedactor } from '../vault/index.js';
+import { validateOutboundUrl, type SealedVault } from '../vault/index.js';
 import {
   buildProviderOptionsForRoute,
   classifyErrorDetails,
@@ -53,7 +53,6 @@ import {
   type ModelStudioConfig,
   type ProvidersConfigV2,
 } from './config-store.js';
-import { OtelGenAiAdapter } from './otel-adapter.js';
 import {
   TransportTextProjector,
   createModelTextProjector,
@@ -73,8 +72,6 @@ export interface ModelGatewayOptions {
   readonly vault: SealedVault;
   readonly catalog: TierCatalog;
   readonly allowPrivateEgressHosts?: readonly string[] | undefined;
-  readonly redactor?: SecretRedactor | undefined;
-  readonly otel?: OtelGenAiAdapter | undefined;
   readonly maxAttemptsPerRoute?: number | undefined;
   readonly baseBackoffMs?: number | undefined;
   readonly resolveLanguageModel?:
@@ -404,7 +401,6 @@ function extractStepToolNames(step: {
  * - Pre-call run cost gate + wire `prompt_cache_key` & Anthropic <=4 breakpoints
  */
 export class ModelGateway {
-  private readonly otel: OtelGenAiAdapter;
   private readonly maxAttemptsPerRoute: number;
   private readonly baseBackoffMs: number;
   private activeCatalog: TierCatalog;
@@ -415,7 +411,6 @@ export class ModelGateway {
   private readonly lastPrefixShaByKey = new Map<string, string>();
 
   constructor(private readonly options: ModelGatewayOptions) {
-    this.otel = options.otel ?? new OtelGenAiAdapter({ redactor: options.redactor });
     this.maxAttemptsPerRoute = options.maxAttemptsPerRoute ?? 2;
     this.baseBackoffMs = options.baseBackoffMs ?? 150;
     this.activeCatalog = loadPersistedTierCatalog(options.db) ?? options.catalog;
@@ -673,15 +668,6 @@ export class ModelGateway {
       });
 
       const latencyMs = Math.max(1, Math.round(performance.now() - started));
-      this.otel.recordSpan({
-        traceId,
-        plane: 'interaction',
-        operation: 'chat',
-        system: candidate.provider,
-        model: candidate.modelId,
-        durationMs: latencyMs,
-        status: 'ok',
-      });
 
       return {
         ok: true,
@@ -693,16 +679,6 @@ export class ModelGateway {
       const latencyMs = Math.max(1, Math.round(performance.now() - started));
       const classified = classifyModelError(err, traceId);
       if (candidate) {
-        this.otel.recordSpan({
-          traceId,
-          plane: 'interaction',
-          operation: 'chat',
-          system: candidate.provider,
-          model: candidate.modelId,
-          durationMs: latencyMs,
-          status: 'error',
-          errorCode: classified.code,
-        });
       }
       return {
         ok: false,
@@ -1271,21 +1247,6 @@ export class ModelGateway {
           const costUsd = usageRecord.costUsd;
           const thinkStats = usageRecord.thinkingTokens;
 
-          this.otel.recordSpan({
-            traceId: req.traceId,
-            runId: req.runId,
-            plane: req.plane,
-            operation: 'chat',
-            system: candidate.provider,
-            model: candidate.modelId,
-            inputTokens: tokens.inputTokens,
-            outputTokens: tokens.outputTokens,
-            cacheReadTokens: tokens.cacheReadTokens,
-            durationMs: latencyMs,
-            status: 'ok',
-            rawContentForDebug: cleanText,
-          });
-
           return {
             text: cleanText,
             provider: candidate.provider,
@@ -1314,18 +1275,6 @@ export class ModelGateway {
             failedSignatures.add(signature);
             this.providerCooldownUntil.set(signature, Date.now() + details.cooldownMs);
           }
-
-          this.otel.recordSpan({
-            traceId: req.traceId,
-            runId: req.runId,
-            plane: req.plane,
-            operation: 'chat',
-            system: candidate.provider,
-            model: candidate.modelId,
-            durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
-            status: 'error',
-            errorCode: details.error.code,
-          });
 
           // Route-level failures (auth, billing, quota, invalid request, network, etc.) fall
           // through to the next configured candidate profile instead of aborting the whole
@@ -1380,17 +1329,6 @@ export class ModelGateway {
         failedSignatures.add(signature);
         this.providerCooldownUntil.set(signature, Date.now() + details.cooldownMs);
       }
-      this.otel.recordSpan({
-        traceId: req.traceId,
-        runId: req.runId,
-        plane: req.plane,
-        operation: 'chat',
-        system: candidate.provider,
-        model: candidate.modelId,
-        durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
-        status: 'error',
-        errorCode: details.error.code,
-      });
     };
 
     const createSlot = (candidate: ModelRouteCandidate) => {
@@ -1694,21 +1632,6 @@ export class ModelGateway {
           const costUsd = usageRecord.costUsd;
           const thinkStats = usageRecord.thinkingTokens;
 
-          this.otel.recordSpan({
-            traceId: req.traceId,
-            runId: req.runId,
-            plane: req.plane,
-            operation: 'chat',
-            system: activeSlot.candidate.provider,
-            model: activeSlot.candidate.modelId,
-            inputTokens: tokens.inputTokens,
-            outputTokens: tokens.outputTokens,
-            cacheReadTokens: tokens.cacheReadTokens,
-            durationMs: latencyMs,
-            status: 'ok',
-            rawContentForDebug: text,
-          });
-
           return {
             text,
             provider: activeSlot.candidate.provider,
@@ -1770,18 +1693,6 @@ export class ModelGateway {
         cacheStatus: 'unknown',
         latencyMs,
         costUsd,
-      });
-
-      this.otel.recordSpan({
-        traceId: req.traceId,
-        runId: req.runId,
-        plane: req.plane,
-        operation: 'embeddings',
-        system: primary.provider,
-        model: primary.modelId,
-        inputTokens,
-        durationMs: latencyMs,
-        status: 'ok',
       });
 
       return {
