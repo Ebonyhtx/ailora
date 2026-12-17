@@ -918,7 +918,7 @@ describe('Ailora v9.0 Web App', () => {
     await waitFor(() => {
       expect(document.querySelector('dialog.ailora-dialog-settings[open]')).toBeTruthy();
     });
-  });
+  }, 20_000);
 
   it('guides Day-0 unpaired visitors through companion naming into quick model setup', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

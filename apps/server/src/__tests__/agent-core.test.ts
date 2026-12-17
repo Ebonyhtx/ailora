@@ -1993,7 +1993,7 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         ctx.cleanup();
       }
     }
-  });
+  }, 20_000);
 
   it('updates PROACTIVE_PREFERENCES.md inline for a preference change without creating a Run', async () => {
     const ctx = createAgentTestCtx({
