@@ -9,6 +9,7 @@ import {
   VERIFIER_MAX_TOOL_CALLS,
   HumanCheckpointRequestSchema,
   assertToolAllowedForRole,
+  getToolDefinition,
   toolsForProfileNames,
   wrapUntrustedArtifact,
   wrapUntrustedExternalContent,
@@ -3957,6 +3958,10 @@ export function createBuiltinWorkerTools(
     // ADR-0040 structural profile boundary: tools outside the role profile are neither
     // exposed to the model nor callable through this session.
     if (!allowedToolNames.has(name)) continue;
+    // Defense in depth for routine/worker subagents: never expose main inline
+    // conversation tools even if a future registry entry misses its profile restriction.
+    const meta = getToolDefinition(name)?.metadata;
+    if (meta && meta.execution !== 'durable') continue;
     const toolEntry = entry as {
       readonly execute?: (...args: unknown[]) => Promise<unknown>;
     };
