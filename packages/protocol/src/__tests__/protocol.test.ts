@@ -63,6 +63,7 @@ import {
   safeJsonParse,
   shouldEscalateIncident,
   shouldSurfaceAttention,
+  chatToolMetadata,
   toolsForProfileNames,
   allToolDefinitions,
   wrapUntrustedArtifact,
@@ -552,6 +553,22 @@ describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix 
         'propose_personality_edit',
       ].sort(),
     );
+    for (const routineTool of [
+      'manage_commitment',
+      'manage_watch',
+      'update_preference',
+      'update_companion_name',
+      'tidy_memory',
+      'propose_personality_edit',
+    ]) {
+      expect(workerTools).not.toContain(routineTool);
+    }
+    expect(
+      Object.values(chatToolMetadata()).every(
+        (meta) => typeof meta.requires_approval === 'boolean',
+      ),
+    ).toBe(true);
+
     expect(workerTools).toEqual(
       expect.arrayContaining([
         'read',
