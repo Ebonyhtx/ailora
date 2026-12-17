@@ -91,7 +91,6 @@ import {
   applyTrashReminderDecision,
   createTrashExpiryReminders,
   decidePersonalityProposal,
-  EvolutionSteward,
   getEntropyMetrics,
   getPersonalityProposal,
   getLatestLookCandidates,
@@ -5966,10 +5965,6 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       return c.json({ ok: false, skipped_reason: job.skippedReason ?? 'lease_held' }, 409);
     }
     return c.json(job.result);
-  });
-
-  app.get('/api/steward/evolution', (c) => {
-    return c.json({ items: new EvolutionSteward(deps.db).list() });
   });
 
   app.post('/api/models/vault/unlock', async (c) => {

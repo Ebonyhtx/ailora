@@ -1,7 +1,6 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MockLanguageModelV4 } from 'ai/test';
 import { describe, expect, it } from 'vitest';
 import { AiloraError, type SopSpec } from '@ailora/protocol';
 import { ApprovalGate } from '../approval/index.js';
@@ -9,7 +8,6 @@ import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.
 import { ModelGateway } from '../llm/index.js';
 import {
   BUILT_IN_SOPS,
-  BoundedReactRunner,
   BuiltInRunWorker,
   ConcurrentRunPool,
   RoutineScheduler,
@@ -47,7 +45,6 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
             capability: 'http.get',
             depends_on: ['step_b'],
             idempotency_key_template: '{run_id}:{step_id}',
-            fallback_to_bounded_react: false,
           },
           {
             step_id: 'step_b',
@@ -55,7 +52,6 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
             capability: 'http.get',
             depends_on: ['step_a'],
             idempotency_key_template: '{run_id}:{step_id}',
-            fallback_to_bounded_react: false,
           },
         ],
       };
@@ -76,7 +72,6 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
             depends_on: ['collect_items'],
             idempotency_key_template: '{run_id}:{step_id}',
             human_gate: { required: true, risk_tier: 'medium', use_case: 'send_digest' },
-            fallback_to_bounded_react: false,
           },
           {
             step_id: 'collect_items',
@@ -84,7 +79,6 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
             capability: 'rss',
             depends_on: [],
             idempotency_key_template: '{run_id}:{step_id}',
-            fallback_to_bounded_react: false,
           },
         ],
       };
@@ -182,113 +176,12 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
     }
   });
 
-  it('executes BoundedReactRunner with milestone verification and enforces Watchdog & Cron Scheduler', async () => {
+  it('enforces Watchdog & Cron Scheduler deterministically', async () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
-    const dir = mkdtempSync(join(tmpdir(), 'ailora-react-'));
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-scheduler-'));
     try {
       runMigrations(db);
       const store = new RunStore(db);
-      const vault = new SealedVault(join(dir, 'vault.enc'));
-      vault.create('react-test-master-key-1234');
-
-      let modelCallCount = 0;
-      const gateway = new ModelGateway({
-        db,
-        vault,
-        catalog: {
-          balanced: [
-            {
-              provider: 'openai',
-              modelId: 'planner',
-              credentialHandle: 'cred://openai',
-              inputCostPer1M: 1,
-              outputCostPer1M: 2,
-            },
-          ],
-          fast_cheap: [
-            {
-              provider: 'openai',
-              modelId: 'verifier',
-              credentialHandle: 'cred://openai',
-              inputCostPer1M: 0.2,
-              outputCostPer1M: 0.4,
-            },
-          ],
-        },
-        resolveLanguageModel: (route) =>
-          new MockLanguageModelV4({
-            doGenerate: async () => {
-              modelCallCount += 1;
-              if (route.modelId === 'verifier') {
-                return {
-                  content: [{ type: 'text', text: 'PASS' }],
-                  finishReason: { unified: 'stop', raw: 'stop' },
-                  usage: {
-                    inputTokens: { total: 50, noCache: 50, cacheRead: 0, cacheWrite: 0 },
-                    outputTokens: { total: 5, text: 5, reasoning: 0 },
-                  },
-                  warnings: [],
-                };
-              }
-              const payload =
-                modelCallCount === 1
-                  ? JSON.stringify({
-                      action: 'tool_call',
-                      capability: 'search',
-                      thought: 'Check status first',
-                      args: { q: 'ailora' },
-                    })
-                  : JSON.stringify({
-                      action: 'finish',
-                      summary: 'Completed lookup cleanly.',
-                    });
-              return {
-                content: [{ type: 'text', text: payload }],
-                finishReason: { unified: 'stop', raw: 'stop' },
-                usage: {
-                  inputTokens: { total: 100, noCache: 80, cacheRead: 20, cacheWrite: 0 },
-                  outputTokens: { total: 30, text: 30, reasoning: 0 },
-                },
-                warnings: [],
-              };
-            },
-          }),
-      });
-
-      const run = store.spawnRun({
-        schema_version: '1.0',
-        idempotency_key: 'react-1',
-        trace_id: 'tr-react-1',
-        thread_id: 'thread_main',
-        session_key: 'ailora:web:u1',
-        title: 'Explore topic',
-        intent: 'Run search then summarize',
-        acceptance_criteria: [],
-        mode: 'react',
-        credential_scope: [],
-        constraints: { max_rounds: 5, max_cost_usd: 1.0, timeout_ms: 60_000, durability: 'async' },
-        input_refs: [],
-      }).run;
-
-      const reactRunner = new BoundedReactRunner(db, store, gateway);
-      const outcome = await reactRunner.execute({
-        runId: run.id,
-        traceId: 'tr-react-1',
-        systemPrompt: 'Plan calmly',
-        goalPrompt: 'Summarize status',
-        verifyMilestone: true,
-        dispatchTool: async ({ round }) => ({
-          step_id: `r${round}`,
-          attempt: 1,
-          status: 'succeeded',
-          summary: 'Found green CI status',
-          outputs: { green: true },
-          artifacts: [],
-        }),
-      });
-      expect(outcome.run.status).toBe('completed');
-      expect(outcome.summary).toBe('Completed lookup cleanly.');
-      expect(outcome.roundsExecuted).toBe(2);
 
       // Watchdog catches expired lease cleanly
       const stalled = store.spawnRun(

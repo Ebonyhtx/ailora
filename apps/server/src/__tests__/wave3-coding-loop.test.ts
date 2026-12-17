@@ -904,7 +904,7 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       };
       const registry = new WorkerRegistry();
       registry.register(adapter);
-      const observer = new WatchObserver(h.db, { gateway: h.gateway });
+      const observer = new WatchObserver(h.db);
       const worker = new BuiltInRunWorker(h.db, h.runStore, h.gateway, undefined, {
         onPresentation: deliverWithFallback,
         dataDir: h.dir,

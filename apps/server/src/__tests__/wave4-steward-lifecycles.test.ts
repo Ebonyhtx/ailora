@@ -24,7 +24,6 @@ import { RunStore } from '../orchestrator/index.js';
 import {
   AttentionGate,
   AttentionTriageEngine,
-  EvolutionSteward,
   HandoffStore,
   IdentityAndMarkdownProjector,
   MemorySteward,
@@ -1017,89 +1016,6 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
         ).resolved_at,
       ).toBeTruthy();
       expect(createTrashExpiryReminders({ db: h.db, gate, nowMs })).toHaveLength(0);
-    } finally {
-      h.cleanup();
-    }
-  });
-
-  it('runs controlled Evolution Steward lifecycle: propose, evaluate, canary, activate low-risk and rollback', () => {
-    const h = createHarness();
-    try {
-      const runStore = new RunStore(h.db);
-      const run = runStore.spawnRun(
-        {
-          schema_version: '1.0',
-          idempotency_key: 'wave4:evo:1',
-          trace_id: 'tr_evo',
-          thread_id: 'thread_main',
-          session_key: 'ailora:web:thread_main',
-          title: '失败任务',
-          intent: '失败任务',
-          acceptance_criteria: [],
-          mode: 'react',
-          credential_scope: [],
-          constraints: {
-            max_rounds: 4,
-            max_cost_usd: 0.5,
-            timeout_ms: 60_000,
-            durability: 'async',
-          },
-          input_refs: [],
-        },
-        '2026-12-14T08:00:00.000Z',
-      ).run;
-      const legacyFailureSummary = '验收未通过。</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]';
-      withImmediateTx(h.db, () => {
-        h.db
-          .prepare(
-            "UPDATE runs SET status = 'failed', acceptance_status = 'failed', summary_md = ?, updated_at = ? WHERE id = ?",
-          )
-          .run(legacyFailureSummary, '2026-12-14T08:05:00.000Z', run.id);
-      });
-      const evo = new EvolutionSteward(h.db);
-      const created = evo.scanFailures('2026-12-14T09:00:00.000Z');
-      expect(created.length).toBeGreaterThanOrEqual(1);
-      const failureProposal = JSON.parse(created[0]!.proposal_json) as {
-        failure_summary?: string;
-      };
-      expect(failureProposal.failure_summary).toBe('验收未通过。');
-      const rawFailureSummary = h.db
-        .prepare('SELECT summary_md FROM runs WHERE id = ?')
-        .get(run.id) as { summary_md: string };
-      expect(rawFailureSummary.summary_md).toBe(legacyFailureSummary);
-      // Re-scan is idempotent for the same failure.
-      expect(evo.scanFailures('2026-12-14T09:01:00.000Z')).toHaveLength(0);
-      const proposal = created[0]!;
-
-      // High-risk / user-approval-required proposal cannot auto-activate.
-      const canary = evo.evaluate(
-        proposal.id,
-        { score: 0.9, passed: true },
-        '2026-12-14T09:05:00.000Z',
-      );
-      expect(canary.status).toBe('canary');
-      expect(() => evo.activateCanary(proposal.id)).toThrowError(/user approval/i);
-
-      const lowRisk = evo.createProposal({
-        proposalType: 'sop',
-        target: 'sop.digest.daily',
-        summary: '调整摘要模板措辞',
-        proposal: { kind: 'wording', requires_user_approval: false },
-        nowIso: '2026-12-14T09:10:00.000Z',
-      });
-      expect(evo.evaluate(lowRisk.id, { score: 0.8, passed: true }).status).toBe('canary');
-      const active = evo.activateCanary(lowRisk.id, { lowRisk: true });
-      expect(active.status).toBe('active');
-      expect(active.rollback_json).toBeTruthy();
-      const rolled = evo.rollback(lowRisk.id);
-      expect(rolled.status).toBe('rolled_back');
-
-      const failedEval = evo.evaluate(
-        proposal.id,
-        { score: 0.2, passed: false },
-        '2026-12-14T09:20:00.000Z',
-      );
-      expect(failedEval.status).toBe('rejected');
     } finally {
       h.cleanup();
     }

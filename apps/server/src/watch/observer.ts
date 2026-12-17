@@ -10,7 +10,7 @@ import {
   type BrowserToolBridge,
 } from '@ailora/protocol';
 import { withImmediateTx } from '../db/index.js';
-import { projectModelText, type ModelGateway } from '../llm/index.js';
+import { projectModelText } from '../llm/index.js';
 import {
   runDeterministicAcceptance,
   type AcceptanceCheckTarget,
@@ -35,13 +35,6 @@ export interface WatchFindingRow {
   readonly resolved_at: string | null;
 }
 
-/** Legacy option kept for caller compatibility; semantic excerpts are no longer judged here. */
-export interface AcceptanceDeliverableExcerpt {
-  readonly title: string;
-  readonly text: string;
-  readonly evidence?: string | undefined;
-}
-
 export interface AcceptanceInspectOptions {
   readonly artifacts?: readonly AcceptanceCheckTarget[] | undefined;
   readonly checkCriteria?: readonly unknown[] | undefined;
@@ -49,8 +42,6 @@ export interface AcceptanceInspectOptions {
   readonly dataDir?: string | undefined;
   readonly browserBridge?: Pick<BrowserToolBridge, 'verifyHtml'> | undefined;
   readonly linkChecker?: LinkChecker | undefined;
-  /** Deprecated compatibility field; deterministic checks never use deliverable excerpts or LLM. */
-  readonly deliverableExcerpts?: readonly AcceptanceDeliverableExcerpt[] | undefined;
 }
 
 export interface AcceptanceInspectionResult {
@@ -72,8 +63,6 @@ export interface WatchObserverOptions {
   readonly dataDir?: string | undefined;
   readonly browserBridge?: Pick<BrowserToolBridge, 'verifyHtml'> | undefined;
   readonly linkChecker?: LinkChecker | undefined;
-  /** Deprecated compatibility option; ADR-0042 forbids LLM/semantic calls in checks. */
-  readonly gateway?: ModelGateway | undefined;
 }
 
 interface ActiveRunViewRow {

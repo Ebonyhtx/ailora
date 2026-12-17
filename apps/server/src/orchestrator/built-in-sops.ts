@@ -691,7 +691,7 @@ export class BuiltInRunWorker {
       options?.maxConcurrency ?? 3,
       options?.onSlotAvailable,
     );
-    this.watchObserver = options?.watchObserver ?? new WatchObserver(db, { gateway });
+    this.watchObserver = options?.watchObserver ?? new WatchObserver(db);
   }
 
   getPool(): ConcurrentRunPool {

@@ -63,10 +63,6 @@
               "use_case": { "type": "string", "minLength": 1 }
             }
           },
-          "fallback_to_bounded_react": {
-            "type": "boolean",
-            "default": false
-          },
           "retry_policy": {
             "type": "object",
             "additionalProperties": false,

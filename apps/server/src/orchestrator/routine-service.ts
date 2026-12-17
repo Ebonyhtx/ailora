@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { AiloraError, safeJsonParse } from '@ailora/protocol';
+import { AiloraError, WorkerAdapterKindSchema, safeJsonParse } from '@ailora/protocol';
 import { z } from 'zod';
 import { appendEventLog, withImmediateTxIfNeeded } from '../db/index.js';
 
@@ -9,7 +9,7 @@ export const RoutineConfigSchema = z
     intent: z.string().min(1).default('Scheduled routine execution'),
     kind: z.enum(['sop', 'reminder', 'agent']).default('sop'),
     permission_mode: z.enum(['auto', 'ask']).default('auto'),
-    worker_adapter: z.enum(['builtin', 'codex', 'claude_code', 'openclaw']).default('builtin'),
+    worker_adapter: WorkerAdapterKindSchema.default('builtin'),
     goal_id: z.string().min(1).optional(),
     one_shot: z.boolean().default(false),
     target_thread_id: z.string().min(1).optional(),

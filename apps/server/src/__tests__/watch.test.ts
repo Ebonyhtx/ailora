@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import { runCompatCutover } from '../interaction/compat-cutover-migration.js';
-import type { ModelGateway } from '../llm/index.js';
 import { RunStore } from '../orchestrator/index.js';
 import { WatchObserver, projectRunFootprint, runDeterministicAcceptance } from '../watch/index.js';
 
@@ -530,18 +529,7 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
       const beforeMessages = (
         db.prepare('SELECT COUNT(*) AS cnt FROM messages').get() as { cnt: number }
       ).cnt;
-      let llmCalls = 0;
-      const throwingGateway = {
-        isScenarioReady: () => true,
-        isTierReady: () => true,
-        generateText: async () => {
-          llmCalls += 1;
-          throw new Error('deterministic check must never call an LLM');
-        },
-      };
-      const observer = new WatchObserver(db, {
-        gateway: throwingGateway as unknown as ModelGateway,
-      });
+      const observer = new WatchObserver(db);
       const result = await observer.inspectAcceptance(run.id, 'tr-det-gate', {
         artifacts: [{ title: 'note.md', kind: 'markdown_document', content: '正文内容' }],
         checkCriteria: [{ check_id: 'doc.non_empty' }],
@@ -549,7 +537,6 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
       expect(result.passed).toBe(true);
       expect(result.status).toBe('passed');
       expect(result.checks.map((c) => c.check_id)).toEqual(['doc.non_empty']);
-      expect(llmCalls).toBe(0);
       const afterRun = store.requireRun(run.id);
       expect(afterRun.status).toBe(beforeRun.status);
       expect(afterRun.updated_at).toBe(beforeRun.updated_at);
@@ -569,7 +556,6 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
       expect(missingCriteria.status).toBe('failed');
       expect(missingCriteria.note).toBe('missing_check_criteria');
       expect(missingCriteria.failure_class).toBe('deliverable_defect');
-      expect(llmCalls).toBe(0);
 
       // Persisted hard workspace checks are factual sandbox evidence and block before any verifier.
       const sandboxRun = store.spawnRun({
@@ -612,7 +598,6 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
         true,
       );
       expect(sandboxResult.acceptance_evidence.some((e) => e.kind === 'sandbox')).toBe(true);
-      expect(llmCalls).toBe(0);
 
       // Advisory workspace checks (no acceptance criteria) never block delivery.
       const advisoryRun = store.spawnRun({
@@ -648,7 +633,6 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
       });
       const advisoryResult = await observer.inspectAcceptance(advisoryRun.id, 'tr-advisory');
       expect(advisoryResult.passed).toBe(true);
-      expect(llmCalls).toBe(0);
     } finally {
       db.close();
     }

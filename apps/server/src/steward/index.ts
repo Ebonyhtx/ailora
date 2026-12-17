@@ -9,7 +9,6 @@ export * from './preference-gate.js';
 export * from './look-candidates.js';
 export * from './retention.js';
 export * from './skill-steward.js';
-export * from './evolution.js';
 export * from './jobs.js';
 export * from './housekeeping.js';
 export * from './character.js';

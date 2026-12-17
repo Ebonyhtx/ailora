@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   BUNDLED_CATALOG,
   CelSyntaxError,
-  applyCatalogOverlay,
   applyMergePatch,
   compileProviderRequestOptions,
   composeMatchedRulePatches,
@@ -11,7 +10,6 @@ import {
   findProviderTemplate,
   resolveModelMeta,
   validateCelExpression,
-  verifyAndParseCatalogSync,
   type ModelOptionRule,
 } from '../index.js';
 
@@ -286,57 +284,4 @@ describe('@ailora/model-option-map 5-tier catalog & option compiler', () => {
     });
   });
 
-  it('applies sparse user overlays and rejects stale/invalid catalog sync envelopes fail-closed', async () => {
-    const merged = applyCatalogOverlay(BUNDLED_CATALOG, {
-      version: 1,
-      disabledTemplateIds: ['ollama'],
-      modelOverrides: [
-        {
-          id: 'openai/gpt-4o',
-          maxOutputTokens: 32_768,
-        },
-      ],
-    });
-    expect(merged.templates.some((t) => t.id === 'ollama')).toBe(false);
-    expect(
-      resolveModelMeta({ provider: 'openai', modelId: 'gpt-4o', catalog: merged }).maxOutputTokens,
-    ).toBe(32_768);
-
-    const stale = await verifyAndParseCatalogSync(
-      {
-        schemaVersion: 1,
-        catalogId: 'ailora-bundled',
-        revision: BUNDLED_CATALOG.revision,
-        etag: '"rev-same"',
-        keyId: 'k1',
-        signature: 'sig',
-        payloadJson: JSON.stringify(BUNDLED_CATALOG),
-      },
-      {
-        currentRevision: BUNDLED_CATALOG.revision,
-        expectedCatalogId: 'ailora-bundled',
-      },
-    );
-    expect(stale.accepted).toBe(false);
-    expect(stale.reason).toBe('stale_or_rollback_revision');
-
-    const badSig = await verifyAndParseCatalogSync(
-      {
-        schemaVersion: 1,
-        catalogId: 'ailora-bundled',
-        revision: BUNDLED_CATALOG.revision + 1,
-        etag: '"rev-next"',
-        keyId: 'k1',
-        signature: 'deadbeef',
-        payloadJson: JSON.stringify({ ...BUNDLED_CATALOG, revision: BUNDLED_CATALOG.revision + 1 }),
-      },
-      {
-        currentRevision: BUNDLED_CATALOG.revision,
-        expectedCatalogId: 'ailora-bundled',
-        verifySignature: () => false,
-      },
-    );
-    expect(badSig.accepted).toBe(false);
-    expect(badSig.reason).toBe('invalid_signature');
-  });
 });

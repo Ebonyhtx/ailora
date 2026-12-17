@@ -201,7 +201,6 @@ export const SopSpecSchema = z
               })
               .strict()
               .optional(),
-            fallback_to_bounded_react: z.boolean().default(false),
             retry_policy: z
               .object({
                 max_attempts: z.number().int().min(1).max(5),
