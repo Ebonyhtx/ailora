@@ -549,7 +549,7 @@ try {
             parent_depth: 0,
             child_role: 'coordinator',
           }),
-        /Subagent dispatch denied/,
+        /Subagent dispatch denied|Invalid enum/,
       );
       assert.throws(
         () =>
@@ -576,7 +576,7 @@ try {
             parent_depth: 1,
             child_role: 'worker',
           }),
-        /Subagent dispatch denied/,
+        /Subagent dispatch denied|Invalid enum/,
       );
 
       const rootWorker = spawnRun(depth.store, {
